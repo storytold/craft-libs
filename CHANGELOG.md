@@ -4,6 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
+
+- Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just
+  opened, or the system passed the focus through another window as it closed, every menu closed with it. Apps change
+  nothing.
+
+### craft-pathops: outlines that touch at a point close the area between them
+
+- `shape_builder`, `live_paint` and `adjacency` give outlines that touch without crossing, to within 1.6e-5, one anchor
+  at the contact. Three circles that touch each other now enclose a fourth region with the gap off and at every gap
+  length. The area between them is a region of its own inside another shape too, and `FaceMerger` merges it alone.
+- Gap detection finds bridges and merges on overlapping art where it reported `TooManyPieces`, such as a ring of 12
+  circles with two more about its center at 3, 6 and 12 pt. It no longer measures pairs of curves that can't hold a
+  bridge. The work limit is unchanged.
+- `FaceMerger` merges the faces beside a thin overlap into one outline when other outlines of the art touch.
+
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
@@ -16,6 +32,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Deliberate difference from the app-local copies this replaces: a curve whose ends round equal to 1/100 px but whose
   control point is away from them is kept, since it has extent. Only segments whose every point rounds equal are
   skipped.
+
+### craft-ui-patterns and craft-menu: a shared What's New list
+
+- `patterns::whats_new` shows a version's main new features: a picture, a name, one line and Show Me for each, and a
+  Turn On switch for a feature with a setting. The app supplies the entries and does what the buttons ask for.
+- `WhatsNewButton` opens the list from a title bar or a start screen, with a dot or a count while entries are unread.
+  The user can turn the dot off in the list.
+- `HelpMenu::whats_new(true)` adds What's New… to the Help menu. It runs `help.whatsNew`, as the button does.
 
 ### craft-ui-widgets: large document tabs are only taller
 
@@ -30,6 +54,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   is now cut before the indent narrows.
 - `TreeLeaves::NoDisclosure` gives a `List` of nested rows that never open or close the same layout.
 
+### craft-ui-contract: Undo in the same frame as the typing before it takes that typing back
+
+- When typing, a paste or an input method's text and an Undo arrived in one frame, a text field or an editor that had
+  nothing to undo before that frame sent the Undo to the app, which took back a step of the document. The Undo now
+  waits for the next frame, with the input after it, so the field or editor takes back its own edit. Redo does the same
+  after an Undo. An editor that keeps no history still passes both on to the app, in the order they were pressed.
+- Two Undo or two Redo presses in one frame take two steps; only the first one counted before. When the first press takes
+  the last step of an editor's own history, the second one goes on to the app.
+
 ### craft-ui-patterns: `NamedPresetRow` keeps its icon buttons beside the picker in a narrow panel
 
 - With `NamedPresetStyle::Menu` the Manage presets button, and with `NamedPresetStyle::Icons` the Save and Delete
@@ -37,6 +70,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   They wrap only where the picker at its least width leaves them no room. Text buttons and file entries wrap as before.
 - `layout::fits_one_line_narrowed` tells whether a line fits its room with every control at its least width.
 - The name prompt of a `Menu` row opens after the Manage presets button instead of before it.
+
+### craft-ui-patterns: a refused `ui.dialog.set` list leaves a properties dialog as it was
+
+- When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
+  empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
 
 ### craft-testkit: a loopback port a test can close and open again
 
@@ -65,6 +103,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `guard::entities_expand_past` and `guard::entity_holds_markup` also count the entities a file declares as parameter
   entities.
 
+### craft-svg: the attribute limits count an entity's elements at each reference
+
+- `guard::too_wide` adds the attributes in an entity's value each time the file refers to the entity, as an XML reader
+  builds those elements again. It counted them once.
+- An entity that ends inside a tag with attributes, which XML does not allow, is over the limit where it is referenced.
+- `guard::too_wide` and `guard::entity_holds_markup` are true of a file that declares an entity whose name is longer
+  than 256 bytes. `preflight` and `tree` already refused these files.
+- `guard::entities_expand_past` and `guard::too_wide` refuse entities that refer to one another more than 16 deep in
+  whatever order the file declares them. In some orders they counted such entities as if they were not that deep.
+
+### craft-xml: a DTD's names end at XML's own white space
+
+- `dtd::parse` ends names only at a space, tab, carriage return or line feed, so a name keeps the other characters that
+  XML allows in it.
+- `dtd::parse` returns an error for a declaration whose parts are separated by white space that XML does not have, such
+  as a no-break space. It read such a declaration as if it had an ordinary space.
+- `dtd::parse` reads no declaration, comment or parameter entity reference inside a processing instruction, and returns
+  an error for a processing instruction that does not end.
+- `dtd::parse` reads a `<!--` in a quoted string as text. It took it for the start of a comment.
+- `dtd::parse` expands no parameter entity reference inside a quoted string. An entity's value is expanded where the
+  entity is referenced. A referenced value that held the string's quote ended the string early.
+
 ### craft-openpgp: `pgp` 0.23.1 and `rsa` 0.10.0, whose advisories are fixed
 
 - craft-openpgp uses `pgp` 0.23.1 instead of 0.21.0, and craft-pkcs7 and craft-smime use `rsa` 0.10.0 instead of
@@ -78,6 +138,39 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A block of Public keys with a packet of partial or indeterminate length in it isn't read: the limit on the number of
   packets didn't count what followed such a packet.
 - An app that pins a release candidate of `rsa` 0.10.0 needs to move to 0.10.0.
+
+### craft-openpgp: revocations and secret keys that reading missed
+
+- `secret::read` returns `Error::Unreadable` for a file with a public subkey that can't be read or that no signature
+  binds, and `Error::SeveralKeys` for one with more packets after the end of its key, such as a Public key. Before, a
+  revocation there was left out, and `can_sign` could be true for a revoked subkey.
+- `secret::read` also returns `Error::Unreadable` for a file with a signature that can't be read, or with a revocation
+  by the key itself that doesn't check, such as one after another part of the key than the one it is for. Before, both
+  were left out.
+- `can_sign` is false when the primary key is revoked.
+- When a key holds the same subkey more than once, a revocation on any copy counts. Before, it could be missed.
+- `KeyRing::insert` takes a subkey's revocation from a copy of the key that lacks the signature binding the subkey.
+- `secret::holds_secret` finds a binary secret key that comes after data of partial length, such as an encrypted
+  message.
+
+### craft-svg: a drawing with many gradients opens in time that grows with their number
+
+- `vendor/usvg` is a copy of usvg 0.48.1 that lists the gradients, patterns, clip paths, masks and filters of a drawing
+  without comparing each with every one before it, and reads the content of a shared one once. The lists and their order
+  are the same. An app gets it with
+  `usvg = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }` in its own `[patch.crates-io]`.
+
+### craft-svg: long styles are read in time that grows with their length
+
+- `vendor/simplecss` is a copy of simplecss 0.2.2 whose parser reads a long style sheet or `style` attribute in time
+  that grows with its length. A sheet keeps at most 4,000,000 rules and declarations, and `StyleSheet::truncated` tells
+  whether it left any out. An app gets it with
+  `simplecss = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }` in its own `[patch.crates-io]`.
+- `tree::parse` and `tree::text` give `Error::Stylesheet` for a drawing whose style sheets hold more than that, instead
+  of a result with styles missing, and for one with too many sheets to put in order. The new
+  `tree::check_text` counts a style sheet of the caller's own too, and `craft_pdf::write::svg` uses it. An embedded SVG
+  left out for this counts in `ImageUsage::svg_resource_limit_images`.
+- `paths::import` and `tree` read a style sheet of many at-rules once.
 
 ### craft-svg: the checks before parsing read a damaged document type once
 
@@ -355,6 +448,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   its box and the focus, ignores presses and reports busy to a screen reader.
 - `Link::muted_sentence` sets the words around a link in the muted ink. `Link::keep_together` keeps the words of a link
   in a sentence on one line where the line can hold them.
+
+### craft-ui-panels: a tool rail counts the buttons in its footer, and can hold them in one row
+
+- `ToolRail::footer_cells(n)` counts `n` buttons of the host's footer as cells of the rail, so a toolbar of commands
+  takes more than one column when its panel is widened. Count them in the panel's `DockGrid::rail` as well. The default
+  is none, and the rail lays out as before.
+- With `ToolRail::footer_in_row` the footer follows the rail's buttons in the same row where the width holds all of
+  them. `RailFooter::in_row` tells the footer that it stands there. A narrower rail, or one that shows a caption, keeps
+  the footer under its buttons (vectorcraft#15057).
+- craft-ui-contract: a control of a footer that stands in a scrolling body (`FooterPlace::Body`) is scrolled into view
+  when it takes the focus.
+- craft-ui-contract: a `Row` in a `Row` measured in a width without a bound no longer takes a NaN width, and a footer
+  that stands in the body is as wide as its content right to left too.
 
 ### craft-ui-panels: `FooterButton::focus_without_enter` is public
 
@@ -759,6 +865,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and the next request tries again. Before, that request and every later one stayed queued until the app was restarted.
 - In the Fonts panel, a license or NOTICE text whose background job could not start or stopped shows the error with a
   Retry instead of no text. An update of the font sources that could not start shows the error too.
+
+### craft-font-store, craft-font-manager: a panic while a font preview loads fails that preview only
+
+- `Previews` gives a request whose load panics back as the new `PreviewError::Stopped`, and its thread goes on to the
+  next request. Before, the preview stayed loading and the thread ended. Once every thread had ended, no preview loaded
+  until the app was restarted.
+- A cached file that panics the WOFF2 decoder is removed and fetched again.
+- The Fonts panel offers the whole-family preview for a family whose preview panicked, and does not ask for that preview
+  again on its 30-second retry. It asks again when the preview settings change, and when Try Again or a finished
+  download ends the notice about a preview server that doesn't answer.
+- After a change of the preview settings, the Fonts panel ignores failures that waited from before it.
+- A panic in the `Previews::on_ready` callback no longer ends the worker thread that called it.
 
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
