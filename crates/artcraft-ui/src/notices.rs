@@ -287,6 +287,11 @@ fn more_pictures(before: CreditNews, now: CreditNews) -> bool {
     (had, spent) != (pictures, credits) || matches!((before_left, left), (Some(before), Some(now)) if now < before)
 }
 
+/// Whether the balance grew from `before` to `now`.
+fn bought(before: CreditNews, now: CreditNews) -> bool {
+    matches!((before, now), (CreditNews::Used { left: Some(before), .. }, CreditNews::Used { left: Some(now), .. }) if now > before)
+}
+
 /// Whether the notice of a finished picture says in `now`, and not in `before`, that the credits are low.
 const fn now_low(before: CreditNews, now: CreditNews) -> bool {
     matches!((before, now), (CreditNews::Used { low: None, .. }, CreditNews::Used { low: Some(_), .. }))
@@ -365,7 +370,7 @@ impl AccountNotices {
                     if more || (now_low(before, now) && !self.low_told) {
                         self.marks[Kind::Used as usize] = Mark::default();
                     }
-                    self.low_told &= !more;
+                    self.low_told &= !more && !bought(before, now);
                     if let (CreditNews::NotEnough { price: cost, balance: had, .. }, CreditNews::NotEnough { price, balance, .. }) = (before, now)
                         && (cost, had) != (price, balance)
                     {

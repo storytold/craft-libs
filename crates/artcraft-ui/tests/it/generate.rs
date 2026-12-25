@@ -359,6 +359,55 @@ fn a_held_press_does_not_agree_to_a_new_price() {
     }
     rig.fixture.frame(vec![enter(false, false)]).settle();
     assert_eq!(rig.asked(), [], "the key is still down from the first press");
+    rig.fixture.advance(1.0).idle(1).settle();
+    rig.change(|view| view.price = Price::Known(8));
+    rig.fixture.frame(vec![enter(true, false)]);
+    for _ in 0..4 {
+        rig.fixture.advance(1.0).frame(vec![enter(true, true)]);
+    }
+    rig.fixture.frame(vec![enter(false, false)]).settle();
+    assert_eq!(rig.asked(), [], "the key went down too soon");
+    rig.fixture.frame(vec![enter(true, false)]).frame(vec![enter(false, false)]).settle();
+    assert_eq!(rig.asked(), [GenerateAction::generate(8)]);
+}
+
+/// A browser can leave out the release of a shortcut's letter.
+#[trial]
+fn a_letter_that_stays_down_does_not_stop_generate() {
+    let mut rig = PanelRig::new(known(512), view());
+    rig.fixture.frame(vec![egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+    rig.change(|view| view.price = Price::Known(7));
+    rig.fixture.advance(1.0).idle(1).settle();
+    assert_eq!(rig.press("Generate for 7 credits"), [GenerateAction::generate(7)]);
+}
+
+/// A press on Generate closes a popup elsewhere in the window and still counts.
+#[trial]
+fn a_popup_beside_the_panel_does_not_stop_generate() {
+    let (account, view, actions) = (known(512), view(), Rc::new(RefCell::new(Vec::new())));
+    let (seen, mut draft, mut notices, mut open) = (actions.clone(), draft(), AccountNotices::new(), true);
+    let popups = Rc::new(Cell::new(0));
+    let listed = popups.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        listed.set(open_popups(ui.ctx()).len());
+        let part = |x, width| egui::UiBuilder::new().id_salt("part").max_rect(egui::Rect::from_min_size(egui::pos2(x, 0.0), vec2(width, 1400.0)));
+        ui.scope_builder(part(0.0, 340.0), |ui| {
+            seen.borrow_mut().extend(GeneratePanel::new(APP, &account, &view, &mut draft, &mut notices).show(ui));
+        });
+        ui.scope_builder(part(700.0, 200.0), |ui| {
+            let opener = Button::new(OPENER).show(ui);
+            Popover::new("Other", Bind::bound(&mut open)).opened_by(&opener).show(ui, |ui, _| {
+                Button::new("Inside").show(ui);
+            });
+        });
+    });
+    fixture.window(vec2(1000.0, 1400.0)).frame(vec![egui::Event::WindowFocused(true)]);
+    fixture.settle().advance(1.0).idle(1).settle();
+    assert_eq!(popups.get(), 1, "the popup is open");
+    let at = find(&fixture, GENERATE).rect.center();
+    fixture.frame(vec![pointer::moved(at), pointer::press(at)]).idle(3).frame(vec![pointer::release(at)]).settle();
+    assert_eq!(popups.get(), 0, "the press closed it");
+    assert_eq!(actions.take(), [GenerateAction::generate(5)]);
 }
 
 /// A click that closes a menu of the panel can be the first half of a double click.
@@ -543,6 +592,12 @@ fn low_credits_are_reported_once() {
     assert_eq!((said(&rig.fixture), rig.asked()), (vec![], vec![]));
     // Another picture is news.
     rig.change(|view| view.credit = Some(used(2, 6, 6, Some(1))));
+    assert_eq!(rig.asked(), [GenerateAction::LowShown]);
+    // So are credits that get low after the person bought some.
+    rig.press(CLOSE_CREDIT);
+    rig.change(|view| view.credit = Some(used(2, 6, 506, None)));
+    assert_eq!(rig.asked(), []);
+    rig.change(|view| view.credit = Some(used(2, 6, 506, Some(2))));
     assert_eq!(rig.asked(), [GenerateAction::LowShown]);
 }
 

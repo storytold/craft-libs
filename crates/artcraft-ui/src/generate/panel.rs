@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use craft_behavior::{IconId, Proposal};
+use craft_keymap::Key;
 use craft_theme::variant::Tone;
 use craft_ui::contract::{Gap, Props as _, RowAlign, Show as _, ShowContainer as _};
 use craft_ui::display::{Divider, Shade, Text};
@@ -55,10 +56,20 @@ struct Offer {
     /// The last frame of the window that showed the panel.
     frame: u64,
     /// When the wait began. It begins in the frame after the one that first shows the price, because a slow frame shows
-    /// nothing until it ends, and not before the person lets go of the pointer and the keys.
+    /// nothing until it ends, and not before the person lets go of the pointer, Enter and Space.
     since: Option<f64>,
-    /// The pointer went down before the wait was over, so its press does not count.
+    /// The person is pressing the pointer, Enter or Space.
+    pressing: bool,
+    /// That press began before the wait was over, so it does not count.
     early: bool,
+}
+
+/// Whether the person presses the pointer, Enter or Space in the running pass, and whether they still hold it. Other keys
+/// do not press a button, and a browser can leave out the release of a shortcut's letter.
+fn pressing(ctx: &Context) -> (bool, bool) {
+    let key = held(ctx).iter().any(|key| matches!(key, Key::Enter | Key::Space));
+    let (down, turned) = ctx.input(|input| (input.pointer.any_down(), input.pointer.any_pressed() || input.pointer.any_released()));
+    (key || down || turned, key || down)
 }
 
 impl Offer {
@@ -66,7 +77,7 @@ impl Offer {
     fn follow(&mut self, ctx: &Context, credits: Option<u64>, covers: usize) {
         let frame = ctx.cumulative_frame_nr();
         let last = std::mem::replace(&mut self.frame, frame);
-        let held = ctx.input(|input| input.pointer.any_down()) || !held(ctx).is_empty();
+        let (pressing, held) = pressing(ctx);
         if (self.credits, self.covers) != (credits, covers) {
             (self.credits, self.covers, self.since) = (credits, covers, None);
         } else if self.since.is_none() && frame != last && !held {
@@ -75,15 +86,8 @@ impl Offer {
         if self.since.is_none() && !held {
             request_repaint(ctx);
         }
-        let (pressed, up) = ctx.input(|input| {
-            let pointer = &input.pointer;
-            (pointer.any_pressed(), !pointer.any_down() && !pointer.any_released())
-        });
-        if pressed {
-            self.early = !self.waited(ctx);
-        } else if up {
-            self.early = false;
-        }
+        let goes_on = std::mem::replace(&mut self.pressing, pressing);
+        self.early = pressing && if goes_on { self.early } else { !self.waited(ctx) };
     }
 
     /// Whether the wait is over.
@@ -344,7 +348,9 @@ impl<'a> GeneratePanel<'a> {
         if !measure::active(&ctx) {
             // A failure stands in place of the button, and a dialog or a menu can stand over it: the wait begins again when
             // that goes. A popup that stays holds nothing back, because the panel can be in one itself.
-            let covers = usize::from(failed) + usize::from(covered_by_modal(&ctx)) + open_popups(&ctx).len();
+            let here = ui.max_rect().intersect(ui.clip_rect());
+            let popups = open_popups(&ctx).iter().filter(|(_, _, popup)| popup.intersects(here)).count();
+            let covers = usize::from(failed) + usize::from(covered_by_modal(&ctx)) + popups;
             notices.panel.offers.entry(panel_key).or_default().follow(&ctx, ask.offered(), covers);
         }
         if !measure::active(&ctx) && account.name().is_some() {

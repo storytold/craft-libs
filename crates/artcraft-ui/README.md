@@ -86,7 +86,7 @@ match action {
 2. On `GenerateAction::Generate` set `view.work` to `Work::Sending` and check the price again. When it is another one, set
    `Price::changed` and send nothing. When the person has not allowed sending, open a `SendDialog` first.
    The panel reports no `Generate` for half a second after a press, after a price came or changed, and after the button
-   could not be pressed.
+   could not be pressed or a dialog or a menu stood over the panel. A press that begins in that time does not count.
 3. Set `view.work` to `Work::making` with the picture's id in the list, then to `Work::finished`, `Work::not_saved` or `Work::failed`. When no answer
    arrived, set `Work::Unsure`: the panel then asks the person whether ArtCraft started the picture, and Generate waits
    for the answer.
