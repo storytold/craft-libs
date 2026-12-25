@@ -203,6 +203,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `overlay::Placement` also holds the `size` the overlay was given and the `anchor` it hangs from, which reaches out to
   the avoided rect when the overlay stands off it.
 
+### craft-artcraft-ui: the Generate Image panel
+
+- `GeneratePanel` makes a picture from a description. It shows the account and its credits, the form with the model, the
+  shape and the size, the price above Generate, the picture under way or just finished, and the recent pictures with
+  what can be done with each. The app gives it a `GenerateView` and one `Draft`, and gets a `GenerateAction` back.
+- Generate has the price in its name. It is disabled, and says why, while the price is not known, while another picture
+  is being made, and while it is not known whether ArtCraft started the last one. It takes no press for half a second
+  after a press or a new price, so that a double click makes one picture.
+- `SendDialog` asks before a description is sent. `StopWaitingDialog`, `NewTryDialog` and `QuitDialog` ask before the
+  person gives something up. `PermissionRow` shows the permission to send and turns it off.
+- `AccountNotices` also shows the notices about the connection and the credits: not enough, used and low.
+  `AccountNotices::still_out_of_reach` announces the connection notice again after a try that failed.
+  `SignOutDialog::not_private` adds that a new picture may still be visible to other people.
+- `WebPage::AboutCredits` is a new page to open. An app that shows the panel needs its address.
+
+### craft-ui-widgets: a text hosted in a notice keeps all its lines
+
+- An inline or card `Notice` measures the components of `Notice::content` at the width they are shown across. A hosted
+  text that wraps there used to lose every line after the first.
+- A `Text` that is measured for a room of a given size wraps at the width of the room.
+
 ### craft-artcraft-ui: the ArtCraft account screens
 
 - New crate, `craft::artcraft_ui` behind the feature `artcraft-ui`. `SignInDialog` shows the code to compare with the
