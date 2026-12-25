@@ -820,27 +820,6 @@ fn part_mods(cx: &Cx<'_, ListRow<'_>>, part: PartRef, source: FireSource) -> Mod
 }
 
 impl ListRow<'_> {
-    /// Declares the part of `room_tip`: the label's band past its text and its detail, over the row's height. It senses
-    /// nothing, so a press there stays the row's. None while the row is renamed or its label is a component.
-    fn room_tip_part(&self, placed: &Placed, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let Some(tip) = self.room_tip.as_ref().filter(|_| !self.renaming && self.label_field.is_none() && !self.label_has_field()) else {
-            return;
-        };
-        let width = |run: &TextRun<'_>| cx.layout_at(run, f32::INFINITY).size().x;
-        let label = width(&self.label_run(cx.resolved.label).role(cx.style.text.role));
-        let detail = self.detail.as_ref().map_or(0.0, |detail| width(&self.detail_run(detail).role(cx.style.detail.role)));
-        let gap = cx.style.sizes.gap;
-        let text = if self.detail_line() || detail <= 0.0 { label.max(detail) } else { label + gap + detail };
-        let from = text + gap;
-        let room = placed.label.width() - from;
-        if room <= 0.0 {
-            return;
-        }
-        let x = if cx.flow.is_rtl() { placed.label.left() } else { placed.label.left() + from };
-        let free = Rect::from_x_y_ranges(x..=x + room, rect.y_range());
-        cx.part(ROOM_TIP, free).tooltip(tip.clone());
-    }
-
     /// Declares a part per thumbnail, in the row's order; whether one of them is a focus stop.
     fn thumb_parts(&self, placed: &Placed, cx: &mut PartsCx<'_, Self>) -> bool {
         let mut focusable = false;
@@ -905,6 +884,27 @@ impl ListRow<'_> {
             }
         }
         focusable
+    }
+
+    /// Declares the part of `room_tip`: the label's band past its text and its detail, over the row's height. It senses
+    /// nothing, so a press there stays the row's. None while the row is renamed or its label is a component.
+    fn room_tip_part(&self, placed: &Placed, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let Some(tip) = self.room_tip.as_ref().filter(|_| !self.renaming && self.label_field.is_none() && !self.label_has_field()) else {
+            return;
+        };
+        let width = |run: &TextRun<'_>| cx.layout_at(run, f32::INFINITY).size().x;
+        let label = width(&self.label_run(cx.resolved.label).role(cx.style.text.role));
+        let detail = self.detail.as_ref().map_or(0.0, |detail| width(&self.detail_run(detail).role(cx.style.detail.role)));
+        let gap = cx.style.sizes.gap;
+        let text = if self.detail_line() || detail <= 0.0 { label.max(detail) } else { label + gap + detail };
+        let from = text + gap;
+        let room = placed.label.width() - from;
+        if room <= 0.0 {
+            return;
+        }
+        let x = if cx.flow.is_rtl() { placed.label.left() } else { placed.label.left() + from };
+        let free = Rect::from_x_y_ranges(x..=x + room, rect.y_range());
+        cx.part(ROOM_TIP, free).tooltip(tip.clone());
     }
 
     /// The access nodes of the toggle cells and of the toggles in them, `selected` as the row is.
