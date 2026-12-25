@@ -203,6 +203,39 @@ fn a_ring_at_the_bottom_of_its_room_does_not_open_above_the_pointer() {
     }
 }
 
+/// Past the edge of its host's region the pointer is still in the window: what the region cuts off picks no hue and no
+/// value of the square, and what shows still picks.
+#[trial]
+fn what_the_room_cuts_off_picks_nothing() {
+    for edge_crossing in [true, false] {
+        // The room ends half way down the square and above the ring's lower band.
+        let region = Rect::from_min_max(Pos2::ZERO, pos2(600.0, AT.y + 30.0));
+        let mut rig = Rig::sized(edge_crossing, Vec2::splat(100.0), 300.0, Some(region));
+        let area = rig.area();
+        let (band, square) = (rig.polar(180.0, 120.0), pos2(area.center().x, area.bottom() - 10.0));
+        assert!(band.y > region.bottom() && square.y > region.bottom(), "{band:?} and {square:?} are cut off");
+
+        // From the press in the square to the band that does not show: with edge crossing the square is left at the
+        // room's edge, half way down it.
+        rig.move_to(band);
+        let [hue, saturation, brightness] = rig.hsb();
+        assert!(close(hue, 210.0), "{edge_crossing}: the band that does not show: {hue}");
+        if edge_crossing {
+            assert!(close(saturation, 50.0) && close(brightness, 50.0), "{saturation}/{brightness}");
+        } else {
+            assert_eq!(rig.color.get(), START);
+        }
+
+        let picked = rig.color.get();
+        rig.move_to(square);
+        assert_eq!(rig.color.get(), picked, "{edge_crossing}: the square that does not show");
+
+        let shown = rig.polar(60.0, 120.0);
+        rig.move_to(shown);
+        assert!(close(rig.hsb()[0], 60.0), "{edge_crossing}: the band that shows: {}", rig.hsb()[0]);
+    }
+}
+
 /// In a layer moved on screen, the screen's edge cuts the HUD off, not the layer's own.
 #[trial]
 fn a_ring_in_a_moved_layer_is_cut_off_at_the_screens_edge() {

@@ -171,7 +171,8 @@ fn origin(geometry: Geometry, pad: f32, at: Pos2, start: Option<Srgba>) -> Pos2 
 /// The area and hue strip (or ring, [`HudGeometry::ring`]) in a popover at `at`, with the start colour under it, driven by the host's press: the pick
 /// maps the runtime's pass pointer through `ColorArea` and the strip's `value_at`, on a pass the pointer moved in
 /// (a rerun pass of the frame has no move and picks nothing); no pick while the pointer is still `at`; one gesture
-/// per open; Escape or `held(false)` commits and closes.
+/// per open; Escape or `held(false)` commits and closes. What the room cuts off an [unframed](ColorHud::unframed) HUD
+/// picks nothing.
 ///
 /// The host shows the HUD while its press is held and stops showing it once `closed` is reported. A host that keeps
 /// the reported `hue` and gives it back through [`ColorHud::hue`] keeps the hue of a grey, black or white: across opens,
@@ -216,10 +217,10 @@ impl<'a> ColorHud<'a> {
         self
     }
 
-    /// Picks saturation and brightness where the pointer leaves the square. Hue picks only on the painted strip,
-    /// excluding its first and last screen pixel rows, or on the ring's band. A HUD that was read-only for a while
-    /// picks at the pointer once it takes edits again. This mode expects the host's press to be the secondary button,
-    /// pressed at `at`.
+    /// Picks saturation and brightness where the pointer leaves the square, or what shows of it where the HUD is cut
+    /// off. Hue picks only on the painted strip, excluding its first and last screen pixel rows, or on the ring's
+    /// painted band. A HUD that was read-only for a while picks at the pointer once it takes edits again. This mode
+    /// expects the host's press to be the secondary button, pressed at `at`.
     pub fn with_edge_crossing(mut self) -> Self {
         self.edge_crossing = true;
         self
@@ -233,7 +234,9 @@ impl<'a> ColorHud<'a> {
 
     /// Draws the square and the strip or ring straight over what lies under the HUD, without the popover's plate, frame,
     /// padding or shadow: what lies under it shows in the gap between them. The HUD still takes the focus when it
-    /// opens, closes on Escape and stands in its own layer above the canvas, as the framed HUD does.
+    /// opens, closes on Escape and stands in its own layer above the canvas, as the framed HUD does. One that does not
+    /// fit its room (the window, or the region its host keeps popovers in) is cut off at the room's edges, and what is
+    /// cut off picks nothing.
     pub fn unframed(mut self) -> Self {
         self.unframed = true;
         self
@@ -250,8 +253,11 @@ impl<'a> ColorHud<'a> {
         let to_screen = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or(TSTransform::IDENTITY);
         let at = to_screen * at;
         let origin = origin(geometry, pad, at, start);
-        let part = unframed.then(|| part_in(popup_room(ui), origin, geometry.size()));
-        let origin = to_screen.inverse() * (origin + part.map_or(Vec2::ZERO, |part| part.min.to_vec2()));
+        let cut = unframed.then(|| {
+            let room = popup_room(ui);
+            Cut { part: part_in(room, origin, geometry.size()), room }
+        });
+        let origin = to_screen.inverse() * (origin + cut.map_or(Vec2::ZERO, |cut| cut.part.min.to_vec2()));
         let popover = Popover::new(label.clone(), Bind::given(true)).at_point(origin).initial_focus(Initial::First);
         // The popover without a surface keeps its layer, focus, close rules, role and name, and pads nothing.
         // It is placed at the point itself: hung from it, a size rounded up past the room would open above the point.
@@ -262,7 +268,7 @@ impl<'a> ColorHud<'a> {
                 body.request_close();
             }
             let live = held && body.is_open();
-            let edit = HudPick::new(label.clone(), color.reborrowed(), at, live, hue, &mut shown, edge_crossing).sized(host).cut_to(part).show(ui);
+            let edit = HudPick::new(label.clone(), color.reborrowed(), at, live, hue, &mut shown, edge_crossing).sized(host).cut_to(cut).show(ui);
             // A commit while the press is held is Escape's: the picked colour stays and the popover closes.
             if held && (&edit.events).into_iter().any(|event| matches!(event, EditEvent::Commit { .. })) {
                 body.request_close_as(CloseReason::Escape);
@@ -314,6 +320,15 @@ struct HudPickStyle {
     strip_inset: f32,
 }
 
+/// Where the room cuts an unframed HUD off.
+#[derive(Clone, Copy)]
+struct Cut {
+    /// The part of the content that shows ([`part_in`]).
+    part: Rect,
+    /// The room, on screen: nothing is painted past its edges.
+    room: Rect,
+}
+
 /// The preceding pointer sample and any model components the bound RGB could not represent, for this open only.
 #[derive(Clone, Copy, Default)]
 struct PickPath {
@@ -362,7 +377,7 @@ impl PickPath {
     }
 }
 
-/// The square is convex, so a segment leaves it at most once: from inside, or after entering it.
+/// The square, whole or as far as it shows, is convex, so a segment leaves it at most once: from inside, or after entering it.
 fn square_exit(area: Rect, from: Pos2, to: Pos2) -> Option<Pos2> {
     let point = |p: Pos2| Point::new(f64::from(p.x), f64::from(p.y));
     let rect = PlaneRect::new(f64::from(area.min.x), f64::from(area.min.y), f64::from(area.max.x), f64::from(area.max.y));
@@ -399,15 +414,17 @@ impl HueTarget {
     }
 }
 
-fn pick_sample(area: Rect, hue: HueTarget, ppp: f32, previous: Option<Pos2>, at: Pos2, values: &mut ModelValues) -> bool {
+/// Only what `shown` holds of the square and the hue control takes the pointer; their values stay those of the whole.
+fn pick_sample(area: Rect, hue: HueTarget, shown: Rect, ppp: f32, previous: Option<Pos2>, at: Pos2, values: &mut ModelValues) -> bool {
     if previous == Some(at) {
         return false;
     }
-    let square = if area.contains(at) { Some(at) } else { previous.and_then(|from| square_exit(area, from, at)) };
+    let seen = area.intersect(shown);
+    let square = if seen.contains(at) { Some(at) } else { previous.filter(|_| seen.is_positive()).and_then(|from| square_exit(seen, from, at)) };
     if let Some(point) = square {
         *values = ColorArea::new("", MODE, Bind::given(*values)).value_at(area, values, point);
     }
-    let picked = hue.pick(values, at, ppp);
+    let picked = shown.contains(at).then(|| hue.pick(values, at, ppp)).flatten();
     if let Some(picked) = picked {
         *values = picked;
     }
@@ -439,13 +456,13 @@ struct HudPick<'a> {
     edge_crossing: bool,
     /// The host's sizes, in place of the style's.
     host: Option<HudGeometry>,
-    /// The part of the content that shows ([`part_in`]); `None` for all of it.
-    part: Option<Rect>,
+    /// Where the content is cut off; `None` where all of it shows.
+    cut: Option<Cut>,
 }
 
 impl<'a> HudPick<'a> {
     fn new(label: impl Into<Label>, color: Bind<'a, Srgba>, at: Pos2, live: bool, hue: Option<f32>, shown: &'a mut f32, edge_crossing: bool) -> Self {
-        HudPick { common: Common::new(), color, at, live, hue, shown, edge_crossing, host: None, part: None }.label(label)
+        HudPick { common: Common::new(), color, at, live, hue, shown, edge_crossing, host: None, cut: None }.label(label)
     }
 
     /// Takes the host's sizes, if it gave any, in place of the style's.
@@ -454,15 +471,20 @@ impl<'a> HudPick<'a> {
         self
     }
 
-    /// Shows only `part` of the content.
-    fn cut_to(mut self, part: Option<Rect>) -> Self {
-        self.part = part;
+    /// Shows, and picks on, only what `cut` leaves of the content.
+    fn cut_to(mut self, cut: Option<Cut>) -> Self {
+        self.cut = cut;
         self
     }
 
     /// The content's top left when the component stands in `rect`: outside it where the content is cut off.
     fn content_min(&self, rect: Rect) -> Pos2 {
-        rect.min - self.part.map_or(Vec2::ZERO, |part| part.min.to_vec2())
+        rect.min - self.cut.map_or(Vec2::ZERO, |cut| cut.part.min.to_vec2())
+    }
+
+    /// Where the pointer can pick when the component stands in `rect`: what is painted of a cut HUD, else anywhere.
+    fn pickable(&self, rect: Rect) -> Rect {
+        self.cut.map_or(Rect::EVERYTHING, |cut| rect.intersect(cut.room))
     }
 
     /// The host's sizes, else the style's.
@@ -501,7 +523,7 @@ impl Component for HudPick<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        self.part.map_or_else(|| Geometry::chosen(self.host, cx.tokens).size(), |part| part.size())
+        self.cut.map_or_else(|| Geometry::chosen(self.host, cx.tokens).size(), |cut| cut.part.size())
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, Srgba>> {
@@ -570,6 +592,7 @@ impl HudPick<'_> {
         let min = self.content_min(cx.rect);
         let area = geometry.area(min);
         let hue_rect = geometry.hue(min);
+        let pickable = self.pickable(cx.rect);
         // A cancelled pass still samples its moves, as the default picker does.
         if self.edge_crossing && phase == Some(GesturePhase::Commit) {
             return;
@@ -601,14 +624,14 @@ impl HudPick<'_> {
                     && !pass.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. }))
                     && let Some(at) = pass.hover.filter(|pointer| *pointer != self.at || running)
                 {
-                    picked = pick_sample(area, target, ppp, None, at, &mut values);
+                    picked = pick_sample(area, target, pickable, ppp, None, at, &mut values);
                     path.previous = Some(at);
                 }
                 // Reruns and modifier-only passes contain no moves. Keep the actual order when a frame has several.
                 for event in &pass.events {
                     match *event {
                         PointerEvent::Moved { at, .. } => {
-                            picked |= pick_sample(area, target, ppp, path.previous, at, &mut values);
+                            picked |= pick_sample(area, target, pickable, ppp, path.previous, at, &mut values);
                             path.previous = Some(at);
                         }
                         PointerEvent::Pressed { button: PointerButton::Secondary, pos, .. } if pos == self.at => {
@@ -629,7 +652,7 @@ impl HudPick<'_> {
             (values, Some(path), picked)
         } else {
             let moved = pointer::with_pass_pointer(&cx.ctx, |pass| pass.stirred.then_some(pass.hover).flatten());
-            let Some(pointer) = moved.filter(|pointer| *pointer != self.at || running) else { return };
+            let Some(pointer) = moved.filter(|pointer| (*pointer != self.at || running) && pickable.contains(*pointer)) else { return };
             let square = area.contains(pointer).then(|| ColorArea::new("", MODE, Bind::given(stored)).value_at(area, &stored, pointer));
             let from = square.unwrap_or(stored);
             let hue = match geometry.hue {
@@ -684,7 +707,7 @@ pub(crate) mod tests {
             (pos2(960.0, 650.0), pos2(960.0, 300.0), 24.0, 100.0),
         ] {
             let mut values = start();
-            assert!(pick_sample(AREA, HueTarget::Strip(BAR), 1.0, Some(from), to, &mut values));
+            assert!(pick_sample(AREA, HueTarget::Strip(BAR), Rect::EVERYTHING, 1.0, Some(from), to, &mut values));
             let [h, s, b, ..] = values.values;
             assert_eq!(h, start().values[0]);
             assert!((s.round() - saturation).abs() <= 1.0 && (b.round() - brightness).abs() <= 1.0, "{from:?} → {to:?}: {s}/{b}");
@@ -695,21 +718,21 @@ pub(crate) mod tests {
     fn strip_arrival_picks_both_the_square_edge_and_hue_then_only_valid_regions_pick() {
         let mut values = start();
         let strip_point = pos2(1117.0, 400.0);
-        assert!(pick_sample(AREA, HueTarget::Strip(BAR), 1.0, Some(CENTER), strip_point, &mut values));
+        assert!(pick_sample(AREA, HueTarget::Strip(BAR), Rect::EVERYTHING, 1.0, Some(CENTER), strip_point, &mut values));
         assert_eq!(values.values[0], strip::value_at(hue_span(BAR, 1.0), MODE, &start(), strip_point).values[0]);
         assert!((values.values[1] - 100.0).abs() <= 1.0 && (values.values[2] - 71.0).abs() <= 1.0);
 
         let after_strip = values;
         let mut previous = strip_point;
         for at in [pos2(1117.0, 370.0), pos2(1200.0, 400.0), pos2(1085.0, 420.0), pos2(1117.0, 526.0)] {
-            assert!(!pick_sample(AREA, HueTarget::Strip(BAR), 1.0, Some(previous), at, &mut values));
+            assert!(!pick_sample(AREA, HueTarget::Strip(BAR), Rect::EVERYTHING, 1.0, Some(previous), at, &mut values));
             assert_eq!(values, after_strip);
             previous = at;
         }
-        assert!(pick_sample(AREA, HueTarget::Strip(BAR), 1.0, Some(previous), pos2(1117.0, 470.0), &mut values));
+        assert!(pick_sample(AREA, HueTarget::Strip(BAR), Rect::EVERYTHING, 1.0, Some(previous), pos2(1117.0, 470.0), &mut values));
         assert_ne!(values.values[0], after_strip.values[0]);
         let hue = values.values[0];
-        assert!(pick_sample(AREA, HueTarget::Strip(BAR), 1.0, Some(pos2(1117.0, 470.0)), CENTER, &mut values));
+        assert!(pick_sample(AREA, HueTarget::Strip(BAR), Rect::EVERYTHING, 1.0, Some(pos2(1117.0, 470.0)), CENTER, &mut values));
         assert_eq!(values.values[0], hue);
         assert!((values.values[1] - 50.0).abs() <= 1.0 && (values.values[2] - 50.0).abs() <= 1.0);
     }
@@ -727,7 +750,7 @@ pub(crate) mod tests {
         }
         for y in [373.0, 525.5] {
             let mut values = start();
-            assert!(pick_sample(AREA, HueTarget::Strip(BAR), 1.0, Some(CENTER), pos2(1117.0, y), &mut values));
+            assert!(pick_sample(AREA, HueTarget::Strip(BAR), Rect::EVERYTHING, 1.0, Some(CENTER), pos2(1117.0, y), &mut values));
             assert_eq!(values.values[0], start().values[0], "an end row only clips the square pick");
             assert_ne!(values, start());
         }
@@ -740,7 +763,7 @@ pub(crate) mod tests {
             let hue_at = |y: f32| {
                 let mut values = start();
                 values.values[0] = 180.0;
-                assert!(pick_sample(AREA, HueTarget::Strip(BAR), ppp, None, pos2(1117.0, y), &mut values));
+                assert!(pick_sample(AREA, HueTarget::Strip(BAR), Rect::EVERYTHING, ppp, None, pos2(1117.0, y), &mut values));
                 values.values[0]
             };
             for within_row in [0.0, 0.9 * px] {
@@ -751,13 +774,32 @@ pub(crate) mod tests {
     }
 
     #[trial]
+    fn what_is_cut_off_picks_nothing_and_the_square_is_left_at_the_cut() {
+        let shown = Rect::from_min_max(AREA.min, pos2(BAR.right(), 450.0));
+        let pick = |from: Pos2, to: Pos2| {
+            let mut values = start();
+            pick_sample(AREA, HueTarget::Strip(BAR), shown, 1.0, Some(from), to, &mut values).then_some(values)
+        };
+        // The cut-off square and strip.
+        for (from, to) in [(pos2(1000.0, 480.0), pos2(1000.0, 500.0)), (pos2(1117.0, 480.0), pos2(1117.0, 500.0))] {
+            assert_eq!(pick(from, to), None, "{from:?} → {to:?}");
+        }
+        // Onto the cut-off square: the edge is the cut, and the value is the one painted there.
+        let left = pick(pos2(1000.0, 400.0), pos2(1000.0, 500.0)).expect("the pointer left what shows of the square");
+        assert_eq!(left, ColorArea::new("", MODE, Bind::given(start())).value_at(AREA, &start(), pos2(1000.0, 450.0)));
+    }
+
+    #[trial]
     fn a_skipped_pass_or_cancellation_cannot_invent_a_square_exit() {
         let outside = pos2(1200.0, 400.0);
         for skipped in [true, false] {
             let mut path = PickPath::default();
             let mut values = start();
             path.shown(CENTER, 1, false);
-            assert!(pick_sample(AREA, HueTarget::Strip(BAR), 1.0, path.previous, outside, &mut values), "a fresh opening can sample from the press");
+            assert!(
+                pick_sample(AREA, HueTarget::Strip(BAR), Rect::EVERYTHING, 1.0, path.previous, outside, &mut values),
+                "a fresh opening can sample from the press"
+            );
 
             let inside = pos2(940.0, 500.0);
             path.previous = Some(inside);
@@ -772,7 +814,7 @@ pub(crate) mod tests {
             };
             path.shown(CENTER, next_pass, running);
             let mut values = start();
-            assert!(!pick_sample(AREA, HueTarget::Strip(BAR), 1.0, path.previous, outside, &mut values));
+            assert!(!pick_sample(AREA, HueTarget::Strip(BAR), Rect::EVERYTHING, 1.0, path.previous, outside, &mut values));
             assert_eq!(values, start(), "there was no observed departure from the square");
             assert!(path.sampled.is_none());
         }
@@ -782,12 +824,12 @@ pub(crate) mod tests {
     fn latent_hue_survives_black_but_an_external_color_wins() {
         let mut values = MODE.model().from_srgb(BLACK);
         let at = BAR.center();
-        assert!(pick_sample(AREA, HueTarget::Strip(BAR), 1.0, None, at, &mut values));
+        assert!(pick_sample(AREA, HueTarget::Strip(BAR), Rect::EVERYTHING, 1.0, None, at, &mut values));
         assert_ne!(values.values[0], 0.0);
         assert_eq!(MODE.model().to_srgb(&values.values), BLACK);
         let mut path = PickPath { sampled: Some((BLACK, values)), ..Default::default() };
         let mut picked = path.values_for(BLACK, MODE.model().from_srgb(BLACK));
-        assert!(pick_sample(AREA, HueTarget::Strip(BAR), 1.0, Some(at), CENTER, &mut picked));
+        assert!(pick_sample(AREA, HueTarget::Strip(BAR), Rect::EVERYTHING, 1.0, Some(at), CENTER, &mut picked));
         assert_eq!(picked.values[0], values.values[0]);
 
         let changed = Srgba::rgb(0.4, 0.6, 0.8);
