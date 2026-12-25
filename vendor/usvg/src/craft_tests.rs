@@ -139,8 +139,31 @@ fn a_resource_used_many_times_is_listed_once() {
     assert_eq!(clips, ["c", "d"]);
 }
 
-/// Checks 200 rectangles that share one resource with 200 shapes in it, each with a resource too.
-fn assert_shared_content_is_read_once(defs: &str, inner: &str, tag: &str, attributes: &str) {
+/// The kind and the id of each linear gradient, pattern, clip path, mask and filter `tree` lists.
+fn listed(tree: &Tree) -> Vec<String> {
+    let gradients = tree.linear_gradients().iter();
+    let patterns = tree.patterns().iter();
+    let clips = tree.clip_paths().iter();
+    let masks = tree.masks().iter();
+    let filters = tree.filters().iter();
+    gradients
+        .map(|g| format!("linearGradient {}", g.id()))
+        .chain(patterns.map(|p| format!("pattern {}", p.id())))
+        .chain(clips.map(|c| format!("clipPath {}", c.id())))
+        .chain(masks.map(|m| format!("mask {}", m.id())))
+        .chain(filters.map(|f| format!("filter {}", f.id())))
+        .collect()
+}
+
+/// Checks 200 rectangles that share one resource with 200 shapes in it, which share a resource too.
+/// `expected` is what `listed` returns for the drawing.
+fn assert_shared_content_is_read_once(
+    defs: &str,
+    inner: &str,
+    tag: &str,
+    attributes: &str,
+    expected: &[&str],
+) {
     let n = 200;
     let shape = r#"<rect width="5" height="5""#;
     let content = format!(
@@ -154,11 +177,7 @@ fn assert_shared_content_is_read_once(defs: &str, inner: &str, tag: &str, attrib
     // reads the content once. Content read again for every rectangle takes over 40,000.
     assert!(lookups >= n, "{tag}: {lookups} lookups");
     assert!(lookups <= 20 * n, "{tag}: {lookups} lookups");
-    let listed = tree.linear_gradients().len()
-        + tree.clip_paths().len()
-        + tree.masks().len()
-        + tree.filters().len();
-    assert!(listed > 0, "{tag}: nothing in it is listed");
+    assert_eq!(listed(&tree), expected, "{tag}");
 }
 
 #[test]
@@ -171,24 +190,36 @@ fn the_content_of_a_shared_resource_is_read_once() {
         r#"fill="url(#g)""#,
         r#"<pattern id="s" patternUnits="userSpaceOnUse" width="9" height="9">"#,
         r#"fill="url(#s)""#,
+        &["linearGradient g", "pattern s"],
     );
     assert_shared_content_is_read_once(
         r#"<clipPath id="c"><rect width="3" height="3"/></clipPath>"#,
         r#"clip-path="url(#c)""#,
         r#"<clipPath id="s">"#,
         r#"clip-path="url(#s)""#,
+        &["clipPath s", "clipPath c"],
     );
-    let mask = r#"<mask id="s" maskUnits="userSpaceOnUse" x="0" y="0" width="9" height="9">"#;
+    // A mask or a filter with a place of its own is shared. One without gets a copy for each shape.
+    let place = r#"x="0" y="0" width="9" height="9""#;
+    let mask = format!(r#"<mask id="s" maskUnits="userSpaceOnUse" {place}>"#);
+    let nested_mask = format!(
+        r#"<mask id="m" maskUnits="userSpaceOnUse" {place}><rect width="3" height="3" fill="white"/></mask>"#
+    );
     assert_shared_content_is_read_once(
-        r#"<mask id="m"><rect width="3" height="3" fill="white"/></mask>"#,
+        &nested_mask,
         r#"fill="white" mask="url(#m)""#,
-        mask,
+        &mask,
         r#"mask="url(#s)""#,
+        &["mask s", "mask m"],
+    );
+    let nested_filter = format!(
+        r#"<filter id="f" filterUnits="userSpaceOnUse" {place}><feGaussianBlur stdDeviation="1"/></filter>"#
     );
     assert_shared_content_is_read_once(
-        r#"<filter id="f"><feGaussianBlur stdDeviation="1"/></filter>"#,
+        &nested_filter,
         r#"fill="white" filter="url(#f)""#,
-        mask,
+        &mask,
         r#"mask="url(#s)""#,
+        &["mask s", "filter f"],
     );
 }

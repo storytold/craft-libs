@@ -20,7 +20,7 @@
     { "path": "README.md", "source_sha256": "cd3c2aff71e5417894b51e4b5f00b2fb7e82a05eda051ea46ec0094153b6a951", "source_git_blob": null, "sha256": "cd3c2aff71e5417894b51e4b5f00b2fb7e82a05eda051ea46ec0094153b6a951" },
     { "path": "docs/post-processing.md", "source_sha256": "36c45f80a220c3616a49f44354f7316dbedf390ba21c422d9df29960fde8265e", "source_git_blob": null, "sha256": "36c45f80a220c3616a49f44354f7316dbedf390ba21c422d9df29960fde8265e" },
     { "path": "docs/spec.adoc", "source_sha256": "65ef2b08c9beec5104de17a418be7c564af537eb78db10fab0fa1490ac5c19fb", "source_git_blob": null, "sha256": "65ef2b08c9beec5104de17a418be7c564af537eb78db10fab0fa1490ac5c19fb" },
-    { "path": "src/craft_tests.rs", "source_sha256": null, "source_git_blob": null, "sha256": "a27aa1c43925fc6825898811660ac9e527a6baf78b3e9d90e350c7c4238afcc6" },
+    { "path": "src/craft_tests.rs", "source_sha256": null, "source_git_blob": null, "sha256": "009a1cf5195b22d9e3c773841bcf490b3ba2da7f00fde38a0a511687c02c2f9a" },
     { "path": "src/lib.rs", "source_sha256": "5660bd30e03e5e5421a58f218b3d3c18774b53a12be81d7421739547329f4f36", "source_git_blob": null, "sha256": "bf4411b41f659d634c939a070a01c5f2206370754d0e4b6493395f590f6b74d8" },
     { "path": "src/main.rs", "source_sha256": "8f18b22aaa0064dfa93124cf7b0fda50e5dbfa4589e4a6ec23e1e6e342f1d8e1", "source_git_blob": null, "sha256": "8f18b22aaa0064dfa93124cf7b0fda50e5dbfa4589e4a6ec23e1e6e342f1d8e1" },
     { "path": "src/parser/clippath.rs", "source_sha256": "7c5fe4eca5cd4913b528e11578d19a5b79ecfe5fb8983e793e389ffb3ef3094e", "source_git_blob": null, "sha256": "7c5fe4eca5cd4913b528e11578d19a5b79ecfe5fb8983e793e389ffb3ef3094e" },
