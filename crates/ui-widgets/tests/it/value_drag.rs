@@ -601,7 +601,7 @@ fn in_a_free_scope_a_focused_number_field_leaves_the_wheel_elsewhere_to_the_canv
 }
 
 /// A swipe that scrolls a panel goes on scrolling it as momentum when it brings the focused field of a free scope under
-/// the pointer: the field does not step.
+/// the pointer: the field does not step. The momentum of a swipe that began over the field stays with it.
 #[trial]
 fn the_momentum_of_a_panel_passes_over_the_focused_field_of_a_free_scope() {
     use craft_ui::contract::{ContainerProps, Scroll, ShowContainer as _};
@@ -657,6 +657,16 @@ fn the_momentum_of_a_panel_passes_over_the_focused_field_of_a_free_scope() {
     frames.idle(1, &mut show);
     assert_eq!(number.get(), START, "the field does not step");
     assert!(top.get() < before, "the panel goes on: {before} to {}", top.get());
+    frames.idle(60, &mut show);
+    let over = field.get().map(|(_, rect)| rect.center()).expect("the field shows");
+    frames.frame(vec![pointer::moved(over), swipe(-60.0, TouchPhase::Start, MouseWheelSource::Trackpad)], &mut show);
+    frames.frame(vec![swipe(0.0, TouchPhase::End, MouseWheelSource::Trackpad)], &mut show);
+    let (stepped, rested) = (number.get(), top.get());
+    frames.frame(vec![swipe(-60.0, TouchPhase::Move, MouseWheelSource::Momentum)], &mut show);
+    frames.idle(1, &mut show);
+    assert_ne!(stepped, START, "a swipe over the field steps it");
+    assert_ne!(number.get(), stepped, "the momentum of the field's own swipe steps it on");
+    assert_eq!(top.get(), rested, "the panel rests");
 }
 
 /// A focused number field in a free scope, covered by a floating panel, leaves the wheel to the panel.

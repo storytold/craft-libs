@@ -613,8 +613,9 @@ impl State {
             self.clear_claim(Claim::default());
             self.recipients.clear();
         }
-        // A running gesture the split hands to another owner starts its claims again: the new owner claimed none.
+        // A running gesture the split hands to another owner starts its total and its claims again: the new owner took none.
         if previous_owner.is_some() && self.gesture.owner != previous_owner {
+            (self.gathered, self.zoom_gathered) = (Vec2::ZERO, Vec2::ZERO);
             self.clear_claim(Claim::default());
         }
         self.held = either(self.held, either(mods, held_mods));

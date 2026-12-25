@@ -402,7 +402,8 @@ fn a_folded_pinch_before_a_release_reads_no_alt_pressed_after_it() {
     assert_eq!((held[0].mods.alt, panel[0].mods.alt), (false, true), "Alt is down after the release: {held:?} and {panel:?}");
 }
 
-/// The end a value control hears when the pointer leaves it in a running gesture carries what the gesture gathered.
+/// The end a value control hears when the pointer leaves it in a running gesture carries what the gesture gathered, and
+/// the view that goes on gathers only its own motion.
 #[trial]
 fn the_end_of_a_gesture_the_pointer_left_carries_its_total() {
     let mut turns = HeldPress::new(true);
@@ -411,7 +412,7 @@ fn the_end_of_a_gesture_the_pointer_left_carries_its_total() {
     assert_eq!((step[0].gathered.y, next[0].gathered.y), (-30.0, -40.0), "CONTROL: the control gathers its gesture: {next:?}");
     let (end, panel) = turns.turn(vec![pointer::moved(HeldPress::BESIDE), pointer::wheel(-5.0)]);
     assert_eq!((end[0].phase, end[0].scroll.y, end[0].gathered.y), (WheelPhase::End, 0.0, -40.0), "{end:?}");
-    assert_eq!(scrolls(&panel), [-5.0], "the view beside goes on");
+    assert_eq!((panel[0].scroll.y, panel[0].gathered.y), (-5.0, -5.0), "the view beside gathers its own motion: {panel:?}");
 }
 
 /// A wheel that leaves a released value control begins a gesture of its own: it gathers only its own motion and holds
