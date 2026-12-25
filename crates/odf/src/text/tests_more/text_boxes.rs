@@ -47,6 +47,129 @@ fn a_box_in_line_and_a_picture_inside_it() {
     assert_eq!(boxes(&d), [((144.0, 72.0), false, "Inline box".to_string())]);
 }
 
+/// The shapes in the text of each text box: (its kind, its text).
+fn shapes_in_boxes(d: &Document) -> Vec<(ShapeKind, String)> {
+    let story_text = |id: &u32| {
+        let part = d.parts.get(id).expect("a story");
+        part.blocks.iter().filter_map(|b| b.as_para()).map(|p| p.text.replace(OBJ, "")).collect::<Vec<_>>().join("|")
+    };
+    let mut out = Vec::new();
+    for b in d.body.iter() {
+        let Some(p) = b.as_para() else { continue };
+        for o in &p.objects {
+            let InlineObject::Shape { kind: ShapeKind::TextBox, story: Some(id), .. } = o else { continue };
+            for q in d.parts.get(id).expect("the box's story").blocks.iter().filter_map(|b| b.as_para()) {
+                for o in &q.objects {
+                    if let InlineObject::Shape { kind, story, .. } = o {
+                        out.push((*kind, story.as_ref().map(story_text).unwrap_or_default()));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_shape_in_a_text_box_keeps_its_text() {
+    let d = open(
+        r#"text:anchor-type="paragraph""#,
+        r#"<text:p>In the box<draw:rect text:anchor-type="paragraph" svg:width="3cm" svg:height="1cm"><text:p>In the rectangle</text:p></draw:rect></text:p>"#,
+    );
+    // The rectangle is in the box's text, and its text is its own, not the box's.
+    assert_eq!(shapes_in_boxes(&d), [(ShapeKind::Rectangle, "In the rectangle".to_string())]);
+    assert_eq!(boxes(&d).len(), 1);
+    assert_eq!(boxes(&d)[0].2, "In the box");
+    // A shape in that shape's text is still left out, with its text.
+    let d = open(
+        r#"text:anchor-type="paragraph""#,
+        r#"<text:p>Box<draw:rect svg:width="3cm" svg:height="1cm"><text:p>Outer<draw:ellipse svg:width="1cm" svg:height="1cm"><text:p>Inner</text:p></draw:ellipse></text:p></draw:rect></text:p>"#,
+    );
+    assert_eq!(shapes_in_boxes(&d), [(ShapeKind::Rectangle, "Outer".to_string())]);
+}
+
+/// A text box after a rectangle (`id1`) and an ellipse (`id2`) anchored to its paragraph, its
+/// text `inner`.
+fn after_shapes(inner: &str) -> Document {
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_D}><office:body><office:text><text:p><draw:rect text:anchor-type="paragraph" xml:id="id1" draw:id="id1" svg:width="1in" svg:height="0.5in" svg:x="0in" svg:y="0in"/><draw:ellipse text:anchor-type="paragraph" xml:id="id2" draw:id="id2" svg:width="1in" svg:height="0.5in" svg:x="3in" svg:y="1in"/><draw:frame svg:width="4in" svg:height="3in" text:anchor-type="paragraph"><draw:text-box><text:p>{inner}</text:p></draw:text-box></draw:frame>Text.</text:p></office:text></office:body></office:document-content>"#
+    );
+    import(&package(&content, None)).unwrap()
+}
+
+/// The connectors in text boxes' text: (frame x, y, w, h, the drawing ids its ends are glued to).
+fn connectors_in_boxes(d: &Document) -> Vec<([f32; 4], Option<u32>, Option<u32>)> {
+    d.parts
+        .values()
+        .filter(|p| p.kind == PartKind::TextBox)
+        .flat_map(|p| p.blocks.iter().filter_map(|b| b.as_para()))
+        .flat_map(|p| p.objects.iter())
+        .filter_map(|o| match o {
+            InlineObject::Shape { kind, w, h, float, extra, .. } if kind.is_connector() => {
+                Some(([float.x, float.y, *w, *h], extra.start.map(|e| e.id), extra.end.map(|e| e.id)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_connector_in_a_text_box_is_not_glued_to_the_paragraphs_shapes() {
+    let line = r#"<draw:connector text:anchor-type="paragraph" svg:x1="2in" svg:y1="2in" svg:x2="3in" svg:y2="2.5in""#;
+    let glued = format!(r#"{line} draw:start-shape="id1" draw:start-glue-point="2" draw:end-shape="id2" draw:end-glue-point="0"/>"#);
+    // Glued to the shapes beside the box: unglued, and where its own coordinates put it.
+    let unglued = connectors_in_boxes(&after_shapes(&format!("{line}/>")));
+    assert_eq!(unglued.len(), 1);
+    assert_eq!(connectors_in_boxes(&after_shapes(&glued)), unglued);
+    // Glued to a shape in the box too: that end stays glued.
+    let d = after_shapes(&format!(
+        r#"<draw:rect text:anchor-type="paragraph" xml:id="in" draw:id="in" svg:width="1in" svg:height="1in"/>{line} draw:start-shape="in" draw:start-glue-point="2" draw:end-shape="id2" draw:end-glue-point="0"/>"#
+    ));
+    let c = connectors_in_boxes(&d);
+    assert_eq!(c.len(), 1);
+    assert!(c[0].1.is_some() && c[0].2.is_none(), "{c:?}");
+}
+
+#[test]
+fn a_connector_in_a_text_box_is_not_glued_to_another_boxs_shapes() {
+    let frame = |inner: &str| {
+        format!(
+            r#"<draw:frame svg:width="4in" svg:height="3in" text:anchor-type="paragraph"><draw:text-box><text:p>{inner}</text:p></draw:text-box></draw:frame>"#
+        )
+    };
+    let rect = |id: &str| format!(r#"<draw:rect text:anchor-type="paragraph" xml:id="{id}" draw:id="{id}" svg:width="1in" svg:height="1in"/>"#);
+    // Box B's connector runs from box A's rectangle to box B's own.
+    let a = frame(&rect("a"));
+    let b = frame(&format!(
+        r#"{}<draw:connector text:anchor-type="paragraph" svg:x1="2in" svg:y1="2in" svg:x2="3in" svg:y2="2.5in" draw:start-shape="a" draw:start-glue-point="2" draw:end-shape="b" draw:end-glue-point="0"/>"#,
+        rect("b")
+    ));
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_D}><office:body><office:text><text:p>{a}{b}Text.</text:p></office:text></office:body></office:document-content>"#
+    );
+    let c = connectors_in_boxes(&import(&package(&content, None)).unwrap());
+    assert_eq!(c.len(), 1);
+    assert!(c[0].1.is_none() && c[0].2.is_some(), "{c:?}");
+}
+
+#[test]
+fn an_index_entry_over_a_shape_in_a_text_box_is_kept() {
+    let d = open(
+        r#"text:anchor-type="paragraph""#,
+        r#"<text:p><text:alphabetical-index-mark-start text:id="m1"/>pear<draw:rect text:anchor-type="paragraph" svg:width="3cm" svg:height="1cm"><text:p>In the rectangle</text:p></draw:rect> tart<text:alphabetical-index-mark-end text:id="m1"/></text:p>"#,
+    );
+    assert_eq!(shapes_in_boxes(&d), [(ShapeKind::Rectangle, "In the rectangle".to_string())]);
+    let xe: Vec<&String> = d
+        .parts
+        .values()
+        .flat_map(|p| p.blocks.iter().filter_map(|b| b.as_para()))
+        .flat_map(|p| p.objects.iter())
+        .filter_map(|o| if let InlineObject::Field { instr, .. } = o { Some(instr) } else { None })
+        .collect();
+    assert_eq!(xe.len(), 1, "{xe:?}");
+    assert!(xe[0].starts_with("XE ") && xe[0].contains("pear"), "{xe:?}");
+}
+
 #[test]
 fn text_boxes_round_trip() {
     let d = open(r#"text:anchor-type="paragraph""#, "<text:p>Inside</text:p><text:p>the box</text:p>");
@@ -58,7 +181,12 @@ fn text_boxes_round_trip() {
 #[test]
 fn hostile_text_boxes_do_not_panic() {
     let deep = r#"<draw:frame svg:width="1in" svg:height="1in"><draw:text-box><text:p>"#.repeat(100);
-    for inner in [deep.as_str(), "<text:p>unclosed", "<text:p>a<text:note><text:note-body><text:p>n</text:p></text:note-body></text:note></text:p>"] {
+    for inner in [
+        deep.as_str(),
+        "<text:p>unclosed",
+        r#"<text:p>a<draw:rect svg:width="1cm" svg:height="1cm"><text:p>unclosed"#,
+        "<text:p>a<text:note><text:note-body><text:p>n</text:p></text:note-body></text:note></text:p>",
+    ] {
         let d = open(r#"text:anchor-type="paragraph""#, inner);
         let _ = export(&d).unwrap();
     }

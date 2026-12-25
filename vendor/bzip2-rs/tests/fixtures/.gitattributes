@@ -1,0 +1,3 @@
+# Byte-for-byte decoder inputs and expected output must survive Windows checkout.
+*.ref -text
+*.bz2 -text

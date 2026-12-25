@@ -2,7 +2,7 @@ use crate::format::Format;
 
 /// Errors produced by this crate. Decoders never panic on malformed input;
 /// they return [`CodecError::Malformed`] instead.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum CodecError {
     #[error("unrecognized image format")]
     UnknownFormat,
@@ -27,5 +27,9 @@ impl CodecError {
     }
     pub(crate) fn unsupported(format: Format, reason: impl Into<String>) -> Self {
         CodecError::Unsupported { format, reason: reason.into() }
+    }
+    /// `format`'s codec is behind the Cargo feature `feature`, which this build leaves out.
+    pub(crate) fn feature_missing(format: Format, feature: &str) -> Self {
+        CodecError::unsupported(format, format!("this build leaves out the {feature} feature"))
     }
 }

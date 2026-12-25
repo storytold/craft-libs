@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use crate::style::{ColorRef, Effects, Fill};
 use crate::table::{Cell, Row, Table};
 use crate::text::{Anchor, TextDir};
-use crate::{Geom, MediaClip, PhType, Placeholder, Shape, ShapeId, ShapeKind, ShapeStyle};
+use crate::{AspectLock, Geom, MediaClip, PhType, Placeholder, Shape, ShapeId, ShapeKind, ShapeStyle};
 use craft_drawingml::color::SchemeSlot;
 use craft_drawingml::{Xfrm, preset};
 
@@ -135,6 +135,16 @@ fn is_locked(l: &El) -> bool {
     set.iter().all(|a| l.attr_local(a).and_then(value::to_bool) == Some(true))
 }
 
+fn aspect_lock(locks: Option<&El>) -> Option<AspectLock> {
+    locks.and_then(|l| l.attr_local("noChangeAspect")).and_then(value::to_bool).map(AspectLock::Explicit)
+}
+
+/// A picture's (or media clip's) own setting: omitted when its `picLocks` has no valid value.
+fn picture_aspect_lock(pic: &El) -> AspectLock {
+    let locks = pic.path(&[Local("nvPicPr"), Local("cNvPicPr"), Local("picLocks")]);
+    aspect_lock(locks).unwrap_or(AspectLock::Omitted)
+}
+
 /// Common non-visual properties (`p:nvSpPr`, `p:nvPicPr`…).
 fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>) -> Shape {
     let c = nv.and_then(|n| n.child(Local("cNvPr")));
@@ -153,10 +163,16 @@ fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>) -> Shape {
             match e.local() {
                 "cNvSpPr" => {
                     s.text_box = e.attr_local("txBox").and_then(value::to_bool).unwrap_or(false);
-                    s.locked = e.child(Local("spLocks")).is_some_and(is_locked);
+                    let locks = e.child(Local("spLocks"));
+                    s.locked = locks.is_some_and(is_locked);
+                    s.aspect_lock = aspect_lock(locks);
                 }
                 "cNvPicPr" | "cNvGrpSpPr" | "cNvCxnSpPr" | "cNvGraphicFramePr" => {
-                    s.locked = e.elements().find(|l| l.local().ends_with("Locks")).is_some_and(is_locked);
+                    let locks = e.elements().find(|l| l.local().ends_with("Locks"));
+                    s.locked = locks.is_some_and(is_locked);
+                    if matches!(e.local(), "cNvGrpSpPr" | "cNvCxnSpPr" | "cNvGraphicFramePr") {
+                        s.aspect_lock = aspect_lock(locks);
+                    }
                 }
                 "nvPr" => {
                     if let Some(ph) = e.child(Local("ph")) {
@@ -341,6 +357,7 @@ fn read_model_alternate(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> 
 
 fn pic(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
     let mut s = base(imp, part, ctx, e.child(Local("nvPicPr")));
+    s.aspect_lock = Some(picture_aspect_lock(e));
     if let Some(pr) = e.child(Local("spPr")) {
         sp_pr(imp, part, &mut s, pr);
     }
@@ -757,6 +774,8 @@ fn diagram_outline(imp: &Imp, part: &Part, rel_ids: &El, data: &El) -> Option<cr
         nodes,
         style,
         colors,
+        font_size: craft_drawingml::diagram::parts::text_size(data),
+        text_color: craft_drawingml::diagram::parts::text_color(data),
         imported: true,
         layout_id: id,
         layout_xml,

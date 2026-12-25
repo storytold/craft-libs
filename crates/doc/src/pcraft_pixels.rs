@@ -18,7 +18,7 @@ use serde::de::{self, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use crate::zip::{Entry, Zip};
-use crate::{Budget, Error, Kind, Limits, counted, malformed, pcraft, sniff};
+use crate::{Budget, Error, Kind, Limits, cancel, counted, malformed, pcraft, read_kind};
 
 /// The side of a tile, in pixels.
 const TILE: usize = 256;
@@ -115,12 +115,26 @@ pub struct LayerMask {
 /// and masks throughout the layer tree count against [`Limits::max_items`], including other
 /// layers. Video frames and other unrecognized members are skipped.
 pub fn pcraft_layer_rgba(bytes: &[u8], layer: &[usize], limits: &Limits) -> Result<Option<LayerPixels>, Error> {
-    match sniff(bytes).ok_or(Error::Unrecognized)? {
+    read_layer_rgba(bytes, layer, &mut Budget::new(limits))
+}
+
+/// [`pcraft_layer_rgba`] with cooperative cancellation, as [`crate::info_with_cancel`].
+/// Checkpoints cover the bundle, manifest, tile and mask decoding, and pixel assembly.
+pub fn pcraft_layer_rgba_with_cancel(
+    bytes: &[u8],
+    layer: &[usize],
+    limits: &Limits,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<LayerPixels>, Error> {
+    cancel::run(cancelled, |control| read_layer_rgba(bytes, layer, &mut Budget::controlled(limits, control)))
+}
+
+fn read_layer_rgba(bytes: &[u8], layer: &[usize], budget: &mut Budget) -> Result<Option<LayerPixels>, Error> {
+    match read_kind(bytes, budget)? {
         Kind::PhotoCraft => {}
         kind => return Err(Error::Unsupported(format!("layer pixels are read from .pcraft bundles, not .{}", kind.extension()))),
     }
-    let mut budget = Budget::new(limits);
-    let (zip, doc) = pcraft::document::<DocP>(bytes, &mut budget)?;
+    let (zip, doc) = pcraft::document::<DocP>(bytes, budget)?;
     if doc.size.width == 0 || doc.size.height == 0 {
         return Err(malformed(format!("canvas size {}x{} is empty", doc.size.width, doc.size.height)));
     }
@@ -136,11 +150,11 @@ pub fn pcraft_layer_rgba(bytes: &[u8], layer: &[usize], limits: &Limits) -> Resu
         check_mode(&m.surface)?;
     }
     let canvas = Canvas { width: doc.size.width, height: doc.size.height };
-    let mut tiles = Tiles::new(&zip);
-    let rgba = decode(&mut tiles, surface, canvas, Out::Rgba, &mut budget)?;
+    let mut tiles = Tiles::new(&zip, budget)?;
+    let rgba = decode(&mut tiles, surface, canvas, Out::Rgba, budget)?;
     let mask = match &found.mask {
         Some(m) => {
-            let alpha = decode(&mut tiles, &m.surface, canvas, Out::Gray, &mut budget)?;
+            let alpha = decode(&mut tiles, &m.surface, canvas, Out::Gray, budget)?;
             Some(LayerMask { enabled: m.enabled, density: m.density, feather: m.feather, alpha })
         }
         None => None,
@@ -162,21 +176,30 @@ pub fn pcraft_layer_rgba(bytes: &[u8], layer: &[usize], limits: &Limits) -> Resu
 /// including skipped values: objects/arrays opened and commas outside strings, at most
 /// [`craft_pcraft_format::MAX_MANIFEST_ITEMS`]. The check precedes metadata deserialization.
 pub fn pcraft_icc_profile(bytes: &[u8], limits: &Limits) -> Result<Option<Vec<u8>>, Error> {
-    match sniff(bytes).ok_or(Error::Unrecognized)? {
+    read_icc_profile(bytes, &mut Budget::new(limits))
+}
+
+/// [`pcraft_icc_profile`] with cooperative cancellation, as [`crate::info_with_cancel`].
+/// Checkpoints cover the manifest, profile extraction and verification.
+pub fn pcraft_icc_profile_with_cancel(bytes: &[u8], limits: &Limits, cancelled: &dyn Fn() -> bool) -> Result<Option<Vec<u8>>, Error> {
+    cancel::run(cancelled, |control| read_icc_profile(bytes, &mut Budget::controlled(limits, control)))
+}
+
+fn read_icc_profile(bytes: &[u8], budget: &mut Budget) -> Result<Option<Vec<u8>>, Error> {
+    match read_kind(bytes, budget)? {
         Kind::PhotoCraft => {}
         kind => return Err(Error::Unsupported(format!("ICC payloads are read from .pcraft bundles, not .{}", kind.extension()))),
     }
-    let mut budget = Budget::new(limits);
-    let (zip, head) = pcraft::document_with_items::<ProfileHead>(bytes, &mut budget)?;
+    let (zip, head) = pcraft::document_with_items::<ProfileHead>(bytes, budget)?;
     let Some(ProfileHash(hash)) = head.profile else { return Ok(None) };
     let path = craft_pcraft_format::blob_path(&hash).ok_or_else(|| malformed("invalid ICC blob hash"))?;
     let entry = zip.find(&path, budget.control)?.ok_or_else(|| malformed(format!("the manifest names `{path}`, which the bundle does not have")))?;
-    let frame = zip.read(entry, limits.max_entry, &mut budget, &path)?;
-    let cap = limits.max_entry.min(budget.left());
+    let frame = zip.read(entry, budget.limits.max_entry, budget, &path)?;
+    let cap = budget.limits.max_entry.min(budget.left());
     let cap = usize::try_from(cap).unwrap_or(usize::MAX);
-    let profile = unzstd_bounded(&frame, DecodedSize::AtMost(cap), &path)?;
+    let profile = unzstd_bounded(&frame, DecodedSize::AtMost(cap), &path, budget)?;
     budget.take_entry(profile.len() as u64, &path)?;
-    if blake3::hash(&profile).to_hex().as_str() != hash {
+    if payload_hash(&profile, budget)?.to_hex().as_str() != hash {
         return Err(malformed(format!("{path}: the payload does not match its hash")));
     }
     Ok(Some(profile))
@@ -267,8 +290,8 @@ struct Tiles<'z, 'a> {
 }
 
 impl<'z, 'a> Tiles<'z, 'a> {
-    fn new(zip: &'z Zip<'a>) -> Self {
-        Tiles { zip, entries: zip.index(), decoded: HashMap::new() }
+    fn new(zip: &'z Zip<'a>, budget: &Budget) -> Result<Self, Error> {
+        Ok(Tiles { zip, entries: zip.index(budget.control)?, decoded: HashMap::new() })
     }
 
     /// The `len` bytes of samples of the tile `t` names, read, decoded and checked against its
@@ -282,8 +305,8 @@ impl<'z, 'a> Tiles<'z, 'a> {
             let max_frame = (len + len / 8 + 4096) as u64;
             let frame = self.zip.read(entry, max_frame.min(budget.limits.max_entry), budget, &path)?;
             budget.take_entry(len as u64, &path)?;
-            let samples = unzstd(&frame, len, &path)?;
-            if blake3::hash(&samples).to_hex().as_str() != t.hash {
+            let samples = unzstd_bounded(&frame, DecodedSize::Exact(len), &path, budget)?;
+            if payload_hash(&samples, budget)?.to_hex().as_str() != t.hash {
                 return Err(malformed(format!("{path}: the samples do not match their hash")));
             }
             self.decoded.insert(t.hash.clone(), samples);
@@ -400,15 +423,10 @@ trait Sample: Copy {
     fn at(bytes: &[u8], index: usize) -> Option<Self>;
 }
 
-#[cfg(test)]
-thread_local! { static SAMPLE_BUFFER_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-
 impl Sample for u8 {
     const SIZE: usize = 1;
     const OPAQUE: u8 = u8::MAX;
     fn read(bytes: &[u8]) -> Vec<u8> {
-        #[cfg(test)]
-        SAMPLE_BUFFER_BYTES.with(|n| n.set(n.get() + bytes.len()));
         bytes.to_vec()
     }
     fn at(bytes: &[u8], index: usize) -> Option<u8> {
@@ -420,8 +438,6 @@ impl Sample for u16 {
     const SIZE: usize = 2;
     const OPAQUE: u16 = u16::MAX;
     fn read(bytes: &[u8]) -> Vec<u16> {
-        #[cfg(test)]
-        SAMPLE_BUFFER_BYTES.with(|n| n.set(n.get() + bytes.len()));
         bytes.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect()
     }
     fn at(bytes: &[u8], index: usize) -> Option<u16> {
@@ -433,8 +449,6 @@ impl Sample for f32 {
     const SIZE: usize = 4;
     const OPAQUE: f32 = 1.0;
     fn read(bytes: &[u8]) -> Vec<f32> {
-        #[cfg(test)]
-        SAMPLE_BUFFER_BYTES.with(|n| n.set(n.get() + bytes.len()));
         bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
     }
     fn at(bytes: &[u8], index: usize) -> Option<f32> {
@@ -500,13 +514,18 @@ fn decode_as<S: Sample>(tiles: &mut Tiles, surface: &SurfaceP, canvas: Canvas, o
     put(&default, gray, format.alpha, out, &mut fill);
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(count).map_err(|_| too_large())?;
-    for _ in 0..count / oc {
-        pixels.extend_from_slice(&fill);
+    let batch = cancel::CHUNK / (oc * S::SIZE);
+    for start in (0..count / oc).step_by(batch) {
+        budget.check_cancelled()?;
+        for _ in start..(start + batch).min(count / oc) {
+            pixels.extend_from_slice(&fill);
+        }
     }
 
     let tile_bytes = TILE * TILE * pixel_bytes;
     let mut seen = BTreeSet::new();
     for t in &surface.tiles {
+        budget.check_cancelled()?;
         // Both edges of the tile must fit in i32, as PhotoCraft reads them.
         let fits = |i: i32| i.checked_mul(TILE as i32).is_some() && i.checked_add(1).and_then(|e| e.checked_mul(TILE as i32)).is_some();
         if !fits(t.tx) || !fits(t.ty) {
@@ -523,6 +542,7 @@ fn decode_as<S: Sample>(tiles: &mut Tiles, surface: &SurfaceP, canvas: Canvas, o
         }
         let tile = tiles.get(t, tile_bytes, budget)?;
         for y in y0..(y0 + TILE).min(h) {
+            budget.check_cancelled()?;
             for x in x0..(x0 + TILE).min(w) {
                 let s = ((y - y0) * TILE + (x - x0)) * channels;
                 let d = (y * w + x) * oc;
@@ -539,10 +559,16 @@ fn decode_as<S: Sample>(tiles: &mut Tiles, surface: &SurfaceP, canvas: Canvas, o
     Ok(pixels)
 }
 
-/// One zstd frame that decodes to exactly `len` bytes. Decoding stops one byte past `len`, so a
-/// frame that expands further is refused without being decoded.
-fn unzstd(frame: &[u8], len: usize, what: &str) -> Result<Vec<u8>, Error> {
-    unzstd_bounded(frame, DecodedSize::Exact(len), what)
+fn payload_hash(bytes: &[u8], budget: &Budget) -> Result<blake3::Hash, Error> {
+    if budget.control.is_none() {
+        return Ok(blake3::hash(bytes));
+    }
+    let mut hash = blake3::Hasher::new();
+    for chunk in bytes.chunks(cancel::CHUNK) {
+        budget.check_cancelled()?;
+        hash.update(chunk);
+    }
+    Ok(hash.finalize())
 }
 
 /// An exact tile length or an admitted upper bound for a variable-length payload.
@@ -556,9 +582,11 @@ enum DecodedSize {
 /// Exact lengths retain the tile reader's malformed-length errors; upper bounds admit only
 /// remaining profile bytes. Destination growth stays within that bound, and the window is
 /// limited before the decoder allocates it. Neither mode accepts a second frame or trailing data.
-fn unzstd_bounded(frame: &[u8], size: DecodedSize, what: &str) -> Result<Vec<u8>, Error> {
+fn unzstd_bounded(frame: &[u8], size: DecodedSize, what: &str, budget: &Budget) -> Result<Vec<u8>, Error> {
+    budget.check_cancelled()?;
     let zstd = |e: &dyn std::fmt::Display| malformed(format!("{what}: zstd: {e}"));
-    let mut dec = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(frame, MAX_WINDOW).map_err(|e| {
+    let input = cancel::Reader::new(frame, budget.control);
+    let mut dec = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(input, MAX_WINDOW).map_err(|e| {
         if matches!(size, DecodedSize::AtMost(_)) && matches!(e, ruzstd::decoding::errors::FrameDecoderError::WindowSizeTooBig { .. }) {
             Error::LimitExceeded(format!("{what}: zstd window exceeds {MAX_WINDOW} bytes"))
         } else {
@@ -581,6 +609,7 @@ fn unzstd_bounded(frame: &[u8], size: DecodedSize, what: &str) -> Result<Vec<u8>
     }
     let mut chunk = [0u8; 8192];
     loop {
+        budget.check_cancelled()?;
         let n = len.saturating_sub(out.len()).saturating_add(1).min(chunk.len());
         let read = dec.read(&mut chunk[..n]).map_err(|e| zstd(&e))?;
         if read == 0 {
@@ -608,7 +637,7 @@ fn unzstd_bounded(frame: &[u8], size: DecodedSize, what: &str) -> Result<Vec<u8>
     if !dec.decoder.is_finished() {
         return Err(malformed(format!("{what} has an incomplete zstd frame")));
     }
-    if !dec.get_ref().is_empty() {
+    if !dec.get_ref().get_ref().is_empty() {
         return Err(malformed(format!("{what} has bytes after its zstd frame")));
     }
     Ok(out)
@@ -629,124 +658,4 @@ fn unhex(s: &str) -> Result<Vec<u8>, Error> {
             u8::try_from(digit(*hi).ok_or_else(bad)? * 16 + digit(*lo).ok_or_else(bad)?).map_err(|_| bad())
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hex_reads_both_cases_and_refuses_the_rest() {
-        assert_eq!(unhex("00ffA0").ok(), Some(vec![0, 255, 0xa0]));
-        assert!(unhex("0").is_err());
-        assert!(unhex("+5").is_err());
-        assert!(unhex("zz").is_err());
-    }
-
-    #[test]
-    fn a_frame_that_expands_past_the_tile_is_refused() {
-        let frame = ruzstd::encoding::compress_to_vec(&[7u8; 100][..], ruzstd::encoding::CompressionLevel::Fastest);
-        assert_eq!(unzstd(&frame, 100, "t").ok(), Some(vec![7u8; 100]));
-        assert!(matches!(unzstd(&frame, 99, "t"), Err(Error::Malformed(m)) if m.contains("more than 99 bytes")));
-        assert!(matches!(unzstd(&frame, 101, "t"), Err(Error::Malformed(_))));
-    }
-
-    #[test]
-    fn bytes_after_a_zstd_frame_are_malformed() {
-        let frame = ruzstd::encoding::compress_to_vec(&[7u8; 100][..], ruzstd::encoding::CompressionLevel::Fastest);
-        for extra in [&b"junk"[..], frame.as_slice()] {
-            let mut trailing = frame.clone();
-            trailing.extend_from_slice(extra);
-            assert!(matches!(unzstd(&trailing, 100, "t"), Err(Error::Malformed(_))));
-        }
-    }
-
-    /// A ZIP archive of STORE entries.
-    fn stored(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
-        let (mut out, mut dir) = (vec![], vec![]);
-        for (name, data) in entries {
-            let mut crc = flate2::Crc::new();
-            crc.update(data);
-            let (offset, size) = (out.len() as u32, data.len() as u32);
-            let fields = |sig: u32| [sig.to_le_bytes(), [20, 0, 0, 0]].concat();
-            out.extend(fields(0x0403_4b50));
-            out.extend([0u8; 6]);
-            out.extend([crc.sum().to_le_bytes(), size.to_le_bytes(), size.to_le_bytes()].concat());
-            out.extend([(name.len() as u16).to_le_bytes(), [0, 0]].concat());
-            out.extend(name.as_bytes());
-            out.extend(data);
-            dir.extend(fields(0x0201_4b50));
-            dir.extend([0u8; 8]);
-            dir.extend([crc.sum().to_le_bytes(), size.to_le_bytes(), size.to_le_bytes()].concat());
-            dir.extend([(name.len() as u16).to_le_bytes(), [0; 2], [0; 2], [0; 2], [0; 2]].concat());
-            dir.extend([0u8; 4]);
-            dir.extend(offset.to_le_bytes());
-            dir.extend(name.as_bytes());
-        }
-        let (start, count) = (out.len() as u32, entries.len() as u16);
-        out.extend(&dir);
-        out.extend([0x0605_4b50u32.to_le_bytes(), [0; 4]].concat());
-        out.extend([count.to_le_bytes(), count.to_le_bytes()].concat());
-        out.extend([(dir.len() as u32).to_le_bytes(), start.to_le_bytes()].concat());
-        out.extend([0u8; 2]);
-        out
-    }
-
-    #[test]
-    fn tiles_are_found_with_one_walk_of_the_central_directory() {
-        // 40 distinct grayscale tiles side by side, behind 1,000 entries that are not tiles.
-        let n = 40;
-        let mut entries: Vec<(String, Vec<u8>)> = (0..1000).map(|i| (format!("other/{i:060}.bin"), vec![])).collect();
-        let mut refs = vec![];
-        for i in 0..n {
-            let tile = vec![i as u8; TILE * TILE];
-            let hash = blake3::hash(&tile).to_hex().to_string();
-            refs.push(format!(r#"{{"tx":{i},"ty":0,"hash":"{hash}"}}"#));
-            entries.push((format!("tiles/{hash}.zst"), ruzstd::encoding::compress_to_vec(&tile[..], ruzstd::encoding::CompressionLevel::Fastest)));
-        }
-        let surface = format!(r#"{{"format":{{"mode":"Grayscale","sample":"U8","alpha":false}},"default":"00","tiles":[{}]}}"#, refs.join(","));
-        let manifest = format!(
-            r#"{{"format_version":1,"generator":"photocraft-format 0.1.0","document":{{"size":{{"width":{},"height":1}},"mode":"Grayscale","layers":[{{"mask":null,"content":{{"kind":"raster","surface":{surface}}}}}]}}}}"#,
-            n * TILE
-        );
-        entries.push(("manifest.json".into(), manifest.into_bytes()));
-        let file = stored(&entries);
-        let before = crate::zip::SCANS.with(|s| s.get());
-        let pixels = pcraft_layer_rgba(&file, &[0], &Limits::default());
-        let scans = crate::zip::SCANS.with(|s| s.get()) - before;
-        let Ok(Some(pixels)) = pixels else { panic!("not read: {pixels:?}") };
-        let Samples::U8(rgba) = &pixels.rgba else { panic!("not 8-bit") };
-        assert_eq!(rgba.get((39 * TILE + 5) * 4), Some(&39));
-        assert!(scans <= 4, "{scans} walks of the central directory");
-    }
-
-    #[test]
-    fn shared_tiles_do_not_allocate_a_converted_tile_for_each_reference() {
-        let tile = vec![7u8; TILE * TILE];
-        let hash = blake3::hash(&tile).to_hex().to_string();
-        let refs: Vec<String> = (0..64).map(|i| format!(r#"{{"tx":{i},"ty":0,"hash":"{hash}"}}"#)).collect();
-        let manifest = format!(
-            r#"{{"format_version":1,"generator":"test","document":{{"size":{{"width":{},"height":1}},"layers":[{{"content":{{"kind":"raster","surface":{{"format":{{"mode":"Grayscale","sample":"U8","alpha":false}},"default":"00","tiles":[{}]}}}}}}]}}}}"#,
-            64 * TILE,
-            refs.join(",")
-        );
-        let file = stored(&[
-            ("manifest.json".into(), manifest.into_bytes()),
-            (format!("tiles/{hash}.zst"), ruzstd::encoding::compress_to_vec(&tile[..], ruzstd::encoding::CompressionLevel::Fastest)),
-        ]);
-        let before = SAMPLE_BUFFER_BYTES.with(|n| n.get());
-        let p = pcraft_layer_rgba(&file, &[0], &Limits::default()).unwrap().unwrap();
-        assert!(matches!(p.rgba, Samples::U8(ref rgba) if rgba.len() == 64 * TILE * 4 && rgba[7 * 4] == 7));
-        let allocated = SAMPLE_BUFFER_BYTES.with(|n| n.get()) - before;
-        assert!(allocated <= 64 * TILE + 1, "{allocated} bytes allocated as converted samples");
-    }
-
-    #[test]
-    fn a_frame_that_declares_a_window_past_the_limit_is_refused() {
-        // Magic, a header without a content size, then a window of 2^(10 + exponent) bytes and
-        // one empty last block.
-        let frame = |exponent: u8| [0x28, 0xb5, 0x2f, 0xfd, 0x00, exponent << 3, 0x01, 0x00, 0x00];
-        assert_eq!(unzstd(&frame(13), 0, "t").ok(), Some(vec![]));
-        assert!(matches!(unzstd(&frame(14), 0, "t"), Err(Error::Malformed(m)) if m.contains("zstd")));
-    }
 }

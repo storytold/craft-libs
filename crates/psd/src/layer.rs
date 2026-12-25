@@ -445,12 +445,22 @@ impl ChannelData {
         Ok(())
     }
 
-    /// Decodes into planar big-endian samples.
+    /// Decodes into planar big-endian samples. An uncompressed channel left in the source reads
+    /// only the bytes of its plane, however many bytes the channel says it holds.
     pub fn decode(&self, width: usize, height: usize, depth: u16, version: Version) -> Result<Vec<u8>> {
         let layout = PlaneLayout { planes: 1, width, height, depth, version };
-        match self.compression {
-            Some(c) => decode_planes(c, &self.encoded()?, &layout),
-            None => {
+        match (self.compression, &self.stored) {
+            (Some(Compression::Raw), Some(s)) => {
+                let total = layout.decoded_len()?;
+                if s.len < total as u64 {
+                    // The error `decode_planes` gives for a channel shorter than its plane.
+                    let have = s.len as usize;
+                    return Err(PsdError::UnexpectedEof { offset: have, needed: total - have });
+                }
+                s.read_part(0, total as u64)
+            }
+            (Some(c), _) => decode_planes(c, &self.encoded()?, &layout),
+            (None, _) => {
                 if layout.decoded_len()? == 0 {
                     Ok(Vec::new())
                 } else {

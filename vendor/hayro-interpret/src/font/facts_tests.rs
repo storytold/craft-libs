@@ -431,6 +431,33 @@ fn fonts_with_one_dictionary_are_one_font_unless_kept_per_object() {
     assert_eq!(keys, drawn);
 }
 
+/// Fonts that can't be read draw with the Helvetica fallback. With a font kept per object, the
+/// fallback each object draws with still has that object's key, so two such objects stay apart.
+#[cfg(feature = "embed-fonts")]
+#[test]
+fn a_fallback_for_a_font_kept_per_object_has_that_objects_key() {
+    let broken = b"<< /Type /Font /Subtype /Type0 /BaseFont /Broken /Encoding /Identity-H >>".to_vec();
+    let pdf = document(
+        "/F1 5 0 R /F2 6 0 R",
+        "BT /F1 10 Tf <0041> Tj /F2 10 Tf <0041> Tj ET",
+        &[broken.clone(), broken],
+    );
+    let apart = glyphs_with(
+        &pdf,
+        InterpreterSettings {
+            font_per_object: true,
+            ..InterpreterSettings::default()
+        },
+    );
+    assert!(apart.len() >= 2, "both fonts draw: {}", apart.len());
+    let mut keys: Vec<u128> = page_fonts(&pdf).iter().map(font_object_key).collect();
+    keys.sort_unstable();
+    let mut drawn: Vec<u128> = apart.iter().map(|g| g.key).collect();
+    drawn.sort_unstable();
+    drawn.dedup();
+    assert_eq!(drawn, keys, "each fallback has its object's key");
+}
+
 /// A Type 3 font's facts: the codes with a glyph procedure, their `/Widths`, the encoding's
 /// names, the code as the glyph's id, and its descriptor.
 #[test]
@@ -475,7 +502,9 @@ fn a_type3_fonts_facts_give_its_procedures_widths_and_names() {
 }
 
 /// A simple Type 1 font's facts: the encoding's names with its `/Differences`, `/BaseFont` as
-/// written and the descriptor.
+/// written and the descriptor. The font draws with the standard-font stand-in, which only the
+/// `embed-fonts` resolver gives.
+#[cfg(feature = "embed-fonts")]
 #[test]
 fn a_type1_fonts_facts_give_its_encoding_names() {
     let pdf = document(
@@ -531,6 +560,7 @@ fn a_truetype_fonts_facts_give_its_program_and_code_glyphs() {
     let a = &seen[0].facts;
     assert_eq!(a.kind, FontKind::TrueType);
     assert_eq!(a.program_glyphs_in_program, Some(5));
+    assert_eq!(a.program_glyphs, Some(5), "an embedded TrueType program gives its `maxp` count");
     assert!(!a.has_encoding);
     let code_glyph = a.code_glyph.as_ref().unwrap();
     assert_eq!(code_glyph[0].0, GlyphId::new(3));
@@ -597,6 +627,71 @@ fn an_identity_cid_truetype_fonts_facts_give_text_and_widths_by_glyph_id() {
         (seen[1].facts.gid, seen[1].facts.id),
         (GlyphId::new(2), Some(2))
     );
+}
+
+/// A simple font over a bare CFF program (`FontFile3 /Type1C`): the facts give its number of
+/// charstrings, as for a CID-keyed one.
+#[test]
+fn a_simple_cff_fonts_facts_give_its_glyph_count() {
+    let program: &[u8] = include_bytes!("../../assets/FoxitFixed.pfb");
+    let count = crate::font::blob::CffFontBlob::new(std::sync::Arc::new(program.to_vec()))
+        .expect("the stand-in is a CFF program")
+        .num_glyphs();
+    let pdf = document(
+        "/F1 5 0 R",
+        "BT /F1 10 Tf (A) Tj ET",
+        &[
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Synthetic /FirstChar 65 /LastChar 65                /Widths [600] /FontDescriptor 6 0 R >>"
+                .to_vec(),
+            b"<< /Type /FontDescriptor /Flags 4 /FontFile3 7 0 R >>".to_vec(),
+            stream(program, "/Subtype /Type1C"),
+        ],
+    );
+    let seen = glyphs(&pdf);
+    assert_eq!(seen.len(), 1);
+    let a = &seen[0].facts;
+    assert_eq!(a.kind, FontKind::Cff);
+    assert!(count > 0);
+    assert_eq!(a.program_glyphs, Some(count));
+}
+
+/// A Type 0 font over a CID-keyed CFF program with an identity CMap and a `/ToUnicode`: its
+/// codes are CIDs, but its CIDs are glyph ids only where the charset says so. With charset
+/// `[0 34 66]` glyph 1 is CID 34, so no text is given by glyph id and the `/ToUnicode` can't be
+/// checked against one; with charset `[0 1 2]` both are. Widths stay by CID either way.
+#[test]
+fn a_cid_cff_fonts_text_by_glyph_id_needs_an_identity_charset() {
+    let to_unicode = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap         1 begincodespacerange <0000> <FFFF> endcodespacerange         4 beginbfchar <0001> <0041> <0002> <0042> <0022> <0043> <0042> <0044> endbfchar endcmap end end";
+    let facts = |cids: &[u16], content: &str| {
+        let pdf = document(
+            "/F1 5 0 R",
+            content,
+            &[
+                b"<< /Type /Font /Subtype /Type0 /BaseFont /Synthetic /Encoding /Identity-H                    /DescendantFonts [6 0 R] /ToUnicode 9 0 R >>"
+                    .to_vec(),
+                b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Synthetic                    /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>                    /W [1 [700 800] 34 [667] 66 [556]] /FontDescriptor 7 0 R >>"
+                    .to_vec(),
+                b"<< /Type /FontDescriptor /Flags 4 /FontFile3 8 0 R >>".to_vec(),
+                stream(&cid_keyed_cff(cids), "/Subtype /CIDFontType0C"),
+                stream(to_unicode, ""),
+            ],
+        );
+        let seen = glyphs(&pdf);
+        assert!(!seen.is_empty());
+        seen.into_iter().next().unwrap().facts
+    };
+    let apart = facts(&[34, 66], "BT /F1 10 Tf <0022> Tj ET");
+    assert_eq!(apart.kind, FontKind::CidCff);
+    assert!(apart.has_to_unicode && !apart.to_unicode_checkable, "CIDs 34 and 66 are not glyph ids");
+    assert_eq!(apart.id_text, None);
+    assert_eq!(apart.id, Some(34));
+    let same = facts(&[1, 2], "BT /F1 10 Tf <0001> Tj ET");
+    assert!(same.to_unicode_checkable, "charset [0 1 2]: CIDs are glyph ids");
+    assert_eq!(
+        same.id_text,
+        Some(vec![None, Some(BfString::Char('A')), Some(BfString::Char('B')), None])
+    );
+    assert_eq!(same.id_width.as_ref().and_then(|w| w.get(1).copied()), Some(Some(700.0)));
 }
 
 /// A Type 0 font over a CID-keyed CFF program: the facts give its charset's CIDs, in glyph
@@ -671,7 +766,9 @@ fn a_built_cid_fonts_charset_is_what_its_facts_give() {
 }
 
 /// A Type 0 font without a program draws with a substitute, whose glyph ids are its own: no
-/// program is given, and the font is of no kind a reader reads by number.
+/// program is given, and the font is of no kind a reader reads by number. The substitute comes
+/// from the `embed-fonts` resolver.
+#[cfg(feature = "embed-fonts")]
 #[test]
 fn a_substitute_cid_fonts_facts_give_no_program() {
     let pdf = document(

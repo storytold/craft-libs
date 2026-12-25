@@ -10,6 +10,7 @@
 //!   left neighbour with 2^(P − Pt − 1) for its first sample; later lines predict their first
 //!   sample from the one above and the rest with the selected predictor. Differences are added
 //!   modulo 2^16 (H.1.2.2) and the SSSS = 16 category is 32768 with no extra bits.
+//!   Failed 16-bit scans can use the category-16 payload recovery in [`crate::ljpeg::decode`].
 //! - Restart intervals (DRI, RSTn) that span whole lines.
 
 /// Why a lossless JPEG stream cannot be decoded.
@@ -154,11 +155,12 @@ struct Bits<'a> {
     n: u32,
     /// The marker that ended the data (after 0xFF), if one was met.
     marker: Option<u8>,
+    overrun: u32,
 }
 
 impl<'a> Bits<'a> {
     fn new(data: &'a [u8], pos: usize) -> Self {
-        Bits { data, pos, acc: 0, n: 0, marker: None }
+        Bits { data, pos, acc: 0, n: 0, marker: None, overrun: 0 }
     }
 
     fn fill(&mut self) {
@@ -197,6 +199,9 @@ impl<'a> Bits<'a> {
                     }
                     None => self.marker = Some(0xD9),
                 }
+            }
+            if self.marker.is_some() {
+                self.overrun += 8;
             }
             self.acc |= u64::from(byte) << (56 - self.n);
             self.n += 8;
@@ -382,7 +387,19 @@ pub fn decode(data: &[u8], max_samples: usize) -> Result<Decoded> {
                     return Err(Error::Truncated);
                 }
                 let params = ScanParams { width, height, precision, predictor, pt, restart: restart_interval };
-                let samples = scan(data, pos + len, &hufs, &params)?;
+                let samples = scan(data, pos + len, &hufs, &params).or_else(|original| {
+                    // Share the full decoder's category-16 recovery and strict padding checks.
+                    if precision == 16
+                        && pt == 0
+                        && hufs.iter().any(|t| t.values.contains(&16))
+                        && matches!(original, Error::Malformed(_))
+                        && let Ok(frame) = crate::ljpeg::decode(data, n)
+                        && (frame.width, frame.height, frame.components) == (width, height, comps.len())
+                    {
+                        return Ok(frame.data);
+                    }
+                    Err(original)
+                })?;
                 return Ok(Decoded { width, height, components: comps.len(), precision, predictor, samples });
             }
             0xC0..=0xC2 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => {
@@ -453,6 +470,11 @@ fn scan(data: &[u8], start: usize, hufs: &[&Huffman], params: &ScanParams) -> Re
             5 => line::<5>(&mut bits, hufs, cur, above, initial)?,
             6 => line::<6>(&mut bits, hufs, cur, above, initial)?,
             _ => line::<7>(&mut bits, hufs, cur, above, initial)?,
+        }
+        // Match the full decoder's lookahead allowance. Beyond it the
+        // standard scan has lost alignment and may need a payload retry.
+        if bits.overrun > 64 * 8 {
+            return Err(Error::Malformed("lossless JPEG: entropy data exhausted"));
         }
         line_in_interval += 1;
     }
