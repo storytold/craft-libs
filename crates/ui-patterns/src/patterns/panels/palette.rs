@@ -121,6 +121,13 @@ enum Line {
     SeeAll,
 }
 
+impl Line {
+    /// The position of the row's command in the app's entries.
+    fn entry(self) -> Option<usize> {
+        if let Line::Entry(at) = self { Some(at) } else { None }
+    }
+}
+
 /// What the dialog's footer says; the body decides it in the pass it lists, the footer reads it.
 enum Status {
     /// Nothing to say: an empty query lists the recent commands.
@@ -162,6 +169,8 @@ pub struct PaletteOutput {
     /// The disabled command of the active row Enter was pressed on in this pass: nothing ran and the palette stays
     /// open, its footer saying why. An app that closes the palette there and reports the reason itself reads it.
     pub refused: Option<CommandRef>,
+    /// The command of the row under the pointer, disabled or not: a host that shows where a command lives reads it.
+    pub hovered: Option<CommandRef>,
 }
 
 impl crate::contract::Outcome for PaletteOutput {
@@ -424,7 +433,14 @@ impl<'a> CommandPalette<'a> {
                 conclude(cx, &ctx, &chosen, &label, recent, &mut recents);
             });
         let closed = shown.output.closed;
-        PaletteOutput { response: shown.output.response, picked: chosen.picked, closed, fallback: chosen.fallback, refused: chosen.refused }
+        PaletteOutput {
+            response: shown.output.response,
+            picked: chosen.picked,
+            closed,
+            fallback: chosen.fallback,
+            refused: chosen.refused,
+            hovered: chosen.hovered,
+        }
     }
 
     fn show_in_place(self, ui: &mut Ui) -> PaletteOutput {
@@ -536,7 +552,14 @@ impl<'a> CommandPalette<'a> {
                 }
             });
         });
-        PaletteOutput { response: shown.output, picked: chosen.picked, closed, fallback: chosen.fallback, refused: chosen.refused }
+        PaletteOutput {
+            response: shown.output,
+            picked: chosen.picked,
+            closed,
+            fallback: chosen.fallback,
+            refused: chosen.refused,
+            hovered: chosen.hovered,
+        }
     }
 
     fn show_docked(self, ui: &mut Ui) -> PaletteOutput {
@@ -684,7 +707,14 @@ impl<'a> CommandPalette<'a> {
                 None => *cx.memory::<PaletteState>() = shared,
             }
         });
-        PaletteOutput { response: response.output, picked: chosen.picked, closed, fallback: chosen.fallback, refused: chosen.refused }
+        PaletteOutput {
+            response: response.output,
+            picked: chosen.picked,
+            closed,
+            fallback: chosen.fallback,
+            refused: chosen.refused,
+            hovered: chosen.hovered,
+        }
     }
 }
 
@@ -700,6 +730,8 @@ struct Chosen {
     refused: Option<CommandRef>,
     /// The "see all results" row.
     see_all: bool,
+    /// The command of the row under the pointer.
+    hovered: Option<CommandRef>,
 }
 
 /// What the list body reads, the same for every face.
@@ -799,13 +831,13 @@ fn show_rows(
     if input.callout.is_none() {
         list = list.empty(input.words.palette_empty.clone());
     }
-    let events = list.show_items(ui, &source, &mut |key, item| rows[position(&listed.keys, *key)].row(item.row.lead, item.row.hovered)).events;
+    let out = list.show_items(ui, &source, &mut |key, item| rows[position(&listed.keys, *key)].row(item.row.lead, item.row.hovered));
     if bound {
         selection.lead = lead;
     }
-    let mut chosen = Chosen::default();
     let command = |at: usize| input.entries.get(at).map(|entry| entry.command().clone());
-    for event in events {
+    let mut chosen = Chosen { hovered: out.hovered.and_then(Line::entry).and_then(command), ..Chosen::default() };
+    for event in out.events {
         match event {
             CollectionEvent::LeadMoved { key, .. } => selection.lead = Some(key),
             CollectionEvent::Activate(Line::Entry(at)) => chosen.picked = command(at),
@@ -867,17 +899,17 @@ fn show_results(
     let keys: Vec<Line> = matched.into_iter().map(Line::Entry).collect();
     let rows = row_data(&RowsInput { compact: None, ..*input }, &keys, "", "", "", env);
     let source = Listed { keys: &keys, rows: &rows };
-    let events = List::new(words.palette_section.clone())
+    let out = List::new(words.palette_section.clone())
         .id(input.list_id.with(("results", all)))
         .select(SelectMode::Single)
         .activate(ActivateOn::Click)
         .lead_on_open(LeadOnOpen::First)
         .rows_stamp(stamp_of(&value.query))
         .sizing(Sizing::Fill)
-        .show_items(ui, &source, &mut |key, _| rows[position(&keys, *key)].card())
-        .events;
+        .show_items(ui, &source, &mut |key, _| rows[position(&keys, *key)].card());
     let command = |at: usize| input.entries.get(at).map(|entry| entry.command().clone());
-    for event in events {
+    chosen.hovered = out.hovered.and_then(Line::entry).and_then(command);
+    for event in out.events {
         match event {
             CollectionEvent::Activate(Line::Entry(at)) => chosen.picked = command(at),
             CollectionEvent::Refused(Line::Entry(at)) => chosen.refused = command(at),

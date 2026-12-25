@@ -1,4 +1,4 @@
-//! Display and status components: `AppIcon`, `Badge`, `Lamp`, `Kbd`, `Progress`, `Spinner`, `StatusCard`, `TargetMark`, `Text`, `Icon`, `Picture` and `Divider`.
+//! Display and status components: `AppIcon`, `Badge`, `Lamp`, `Kbd`, `Progress`, `Spinner`, `StatusCard`, `TargetMark`, `TargetNote`, `Text`, `Icon`, `Picture` and `Divider`.
 //!
 //! None of them takes input or a Tab stop. A tooltip, or a label no text paints, gives the root a hover sense so the
 //! tooltip can show.
@@ -15,6 +15,7 @@ pub(crate) mod progress;
 pub(crate) mod spinner;
 pub(crate) mod status_card;
 pub(crate) mod target_mark;
+pub(crate) mod target_note;
 pub(crate) mod text;
 mod words;
 
@@ -30,6 +31,7 @@ pub use progress::{Progress, ProgressStyle, bar_fill, bar_track, bar_well};
 pub use spinner::{Spinner, SpinnerSize, SpinnerStyle};
 pub use status_card::{StatusCard, StatusCardStyle, StatusCardTitleSize};
 pub use target_mark::{TargetMark, TargetMarkStyle};
+pub use target_note::{TargetNote, TargetNoteStyle};
 pub use text::{Elide, Shade, Text, TextStyle, grown_role};
 pub use words::DisplayWords;
 

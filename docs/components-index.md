@@ -52,6 +52,7 @@ Grouped by gallery level, then shape, then name.
 | `Stack` | Body | `craft_ui_widgets::layout_components` | Children one under another |
 | `StatusHost` | Body | `craft_ui_widgets::display::status_card` | The always-open layer a [`StatusCard`] shown over a body sits in ([`StatusCard::show_over`]): it mounts the card on its status overlay, unpadded, takes no input and adds nothing to the access tree |
 | `TargetMark` | Body | `craft_ui_widgets::display::target_mark` | A ring around `target` that pulses in the accent colour, still where motion is off |
+| `TargetNote` | Body | `craft_ui_widgets::display::target_note` | A box with a short text beside `target`, with a [`TargetMark`] around the target |
 
 ### Controls
 

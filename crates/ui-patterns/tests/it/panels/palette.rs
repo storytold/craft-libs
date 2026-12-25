@@ -1071,3 +1071,32 @@ fn see_all_results_opens_a_view_that_back_leaves_step_by_step() {
     assert_eq!(state.borrow().view, PaletteView::Suggestions);
     assert!(picked.borrow().is_some(), "the best match ran");
 }
+
+/// The palette names the command under the pointer, a disabled one too, for a host that shows where it lives
+/// (storytold/photocraft#26896).
+#[trial]
+fn the_output_names_the_command_under_the_pointer() {
+    let hovered = Rc::new(RefCell::new(None));
+    let seen = hovered.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [HelpEntry::new(TrialCommand::Flip, "Turn over"), HelpEntry::new(EditCommands::Undo, "Turn back")];
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let view = env.view();
+        let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
+        let palette = CommandPalette::new("Commands", &entries, &index, Bind::given(true)).face(PaletteFace::Docked);
+        *seen.borrow_mut() = palette.show(ui).hovered;
+    });
+    fixture.command_state(EditCommands::Undo, CommandState::new().enabled(false));
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    fixture.type_text("turn").settle();
+    assert_eq!(*hovered.borrow(), None);
+    for (label, command) in [("Turn over", CommandRef::from(TrialCommand::Flip)), ("Turn back", EditCommands::Undo.into())] {
+        let tree = fixture.tree();
+        let row = fixture.by_role(Role::LIST_BOX_OPTION).into_iter().find(|row| tree.name_of(row.node).is_some_and(|name| name.starts_with(label)));
+        let at = row.unwrap_or_else(|| panic!("no row {label}")).rect.center();
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]).settle();
+        assert_eq!(*hovered.borrow(), Some(command));
+    }
+}
