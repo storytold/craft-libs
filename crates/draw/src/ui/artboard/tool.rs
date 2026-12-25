@@ -18,8 +18,9 @@ use egui::Pos2;
 /// `ToolHost::run` and drains [`take_events`](Self::take_events). The tool never changes the document.
 ///
 /// - A drag on the pasteboard draws a board ([`drawn_rect`]); a drag under the click slop (3 screen points) draws
-///   nothing. Shift makes the board a square of the drag's shorter side. Esc cancels the drag; Cmd held is the app's
-///   momentary Move tool (`ToolHost::momentary`).
+///   nothing. Shift makes the board a square of the drag's shorter side, except under the rules where a Shift press is
+///   a marquee ([`ArtboardRules::multi_select`]). Esc cancels the drag; Cmd held is the app's momentary Move tool
+///   (`ToolHost::momentary`).
 /// - Under [`ArtboardRules::move_by_label`] a press inside a board off its [`content`](ArtboardItem::content) reports
 ///   `HandOff` and keeps the press open with nothing more to do, so the app's move tool, made current, takes its drag.
 /// - Illustrator's rules add: Shift-drag on the pasteboard is a marquee that selects the boards it touches, a click on
@@ -46,7 +47,7 @@ pub struct ArtboardTool {
 }
 
 /// A drag on the pasteboard.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Drag {
     /// A new board, or a marquee.
     run: Option<Run<Rect>>,
@@ -164,16 +165,29 @@ impl ArtboardTool {
         let rect = drag.board();
         (drag.run.is_some() && pointer.distance(drag.press) > slop && rect.width() >= 1.0 && rect.height() >= 1.0).then_some(rect)
     }
+
+    /// Takes the running drag to `pointer` and its Shift, reports the change of the board and returns it.
+    fn follow(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> Option<Rect> {
+        let at = Self::point(pointer, cx)?;
+        let square = self.square(pointer);
+        let drag = self.drag.as_mut()?;
+        (drag.at, drag.square) = (at, square);
+        let rect = Self::drawn(drag, cx.slop, pointer.pos)?;
+        if let Some(run) = drag.run.as_mut() {
+            self.events.extend(run.follow(rect).into_iter().map(ArtboardEvent::Draw));
+        }
+        Some(rect)
+    }
 }
 
 impl CanvasTool for ArtboardTool {
-    /// Hands the host the overlay's snap lines of this pass and, while a board is drawn, the lines of the board under
-    /// the pointer: every pass, also those where the pointer rests and the host calls no `drag`.
+    /// Hands the host the overlay's snap lines of this pass and, while a board is drawn, takes it to the pointer and
+    /// hands over its lines: every pass, also those where the pointer rests and the host calls no `drag`, so a Shift
+    /// pressed or released there shows at once.
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         cx.add_snapped(std::mem::take(&mut self.overlay_snapped));
-        let (Some(drag), Some(pointer)) = (self.drag.as_ref(), cx.pointer) else { return };
-        let Some(at) = Self::point(&pointer, cx) else { return };
-        if let Some(rect) = Self::drawn(&Drag { at, square: self.square(&pointer), ..drag.clone() }, cx.slop, pointer.pos) {
+        let Some(pointer) = cx.pointer else { return };
+        if let Some(rect) = self.follow(&pointer, cx) {
             cx.add_aligned(rect);
         }
     }
@@ -208,16 +222,7 @@ impl CanvasTool for ArtboardTool {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let Some(at) = Self::point(pointer, cx) else { return };
-        let Some(mut drag) = self.drag.take() else { return };
-        drag.at = at;
-        drag.square = self.square(pointer);
-        if let Some(rect) = Self::drawn(&drag, cx.slop, pointer.pos)
-            && let Some(run) = drag.run.as_mut()
-        {
-            self.events.extend(run.follow(rect).into_iter().map(ArtboardEvent::Draw));
-        }
-        self.drag = Some(drag);
+        self.follow(pointer, cx);
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
