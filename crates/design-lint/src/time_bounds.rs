@@ -134,7 +134,52 @@ const TESTS: [&str; 3] = ["is_none", "is_some", "is_zero"];
 /// Methods that take the value out of a `Result` or an `Option`.
 const UNWRAPS: [&str; 5] = ["expect", "unwrap", "unwrap_or", "unwrap_or_default", "unwrap_or_else"];
 /// Methods that give any of the elements of an array.
-const ELEMENTS: [&str; 5] = ["first", "into_iter", "iter", "iter_mut", "last"];
+const ELEMENTS: [&str; 7] = ["first", "get", "get_mut", "into_iter", "iter", "iter_mut", "last"];
+/// Methods that give their receiver, or some of its elements, without a change to an element.
+const KEEPS: [&str; 42] = [
+    "as_deref",
+    "as_mut",
+    "as_ref",
+    "as_slice",
+    "borrow",
+    "by_ref",
+    "chain",
+    "clone",
+    "cloned",
+    "collect",
+    "copied",
+    "cycle",
+    "filter",
+    "find",
+    "fuse",
+    "inspect",
+    "inspect_err",
+    "into",
+    "map_err",
+    "max_by",
+    "max_by_key",
+    "min_by",
+    "min_by_key",
+    "next",
+    "next_back",
+    "nth",
+    "ok",
+    "ok_or",
+    "ok_or_else",
+    "or",
+    "or_else",
+    "peek",
+    "peekable",
+    "pop",
+    "rev",
+    "skip",
+    "skip_while",
+    "step_by",
+    "take",
+    "take_while",
+    "to_owned",
+    "to_vec",
+];
 /// The types that can hold a reading.
 const TIMES: [&str; 17] =
     ["Duration", "Instant", "SystemTime", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"];
@@ -754,12 +799,23 @@ struct Value {
     order: Clocks,
     /// The readings that a truth value such as `took.is_zero()` tests.
     truth: Clocks,
-    /// The elements of a tuple or an array.
     parts: Vec<Value>,
-    /// Whether `parts` are the elements of an array. Any other collection is the value that each of its elements holds.
-    array: bool,
+    shape: Shape,
     /// What calling a closure or a function returns. `None` when the check does not know it.
     returns: Option<Box<Value>>,
+}
+
+/// What the parts of a value are.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Shape {
+    /// The fields of a tuple. A value without parts has this shape too.
+    #[default]
+    Tuple,
+    /// The elements of an array.
+    Array,
+    /// One array that stands for every element of a collection, an iterator or an `Option`. When the elements are not
+    /// arrays, the collection is the value that each of them holds.
+    Each,
 }
 
 impl From<Clocks> for Value {
@@ -773,15 +829,29 @@ impl Value {
         Clocks::OTHER.into()
     }
 
-    /// A tuple or an array with these elements. One of more than `MAX_PARTS` values is a single value.
-    fn aggregate(array: bool, parts: Vec<Self>) -> Self {
+    /// A tuple or an array with these parts.
+    fn aggregate(shape: Shape, parts: Vec<Self>) -> Self {
         if parts.is_empty() {
             return Self::other();
         }
-        if parts.iter().map(Self::size).sum::<usize>() > MAX_PARTS {
-            return parts.iter().map(Self::any).fold(Clocks::OTHER, Clocks::union).into();
+        Self { parts, shape, ..Self::other() }.shrunk()
+    }
+
+    /// A collection each of whose elements may hold `element`.
+    fn each(element: Self) -> Self {
+        if element.shape == Shape::Array { Self::aggregate(Shape::Each, vec![element]) } else { element }
+    }
+
+    /// This value with at most `MAX_PARTS` values in its parts: large parts become single values, or all of it does.
+    fn shrunk(mut self) -> Self {
+        if self.size() > MAX_PARTS + 1 {
+            if self.parts.len() > MAX_PARTS {
+                return self.any().into();
+            }
+            let limit = MAX_PARTS / self.parts.len();
+            self.change_parts(|part| if part.size() > limit { part.any().into() } else { part });
         }
-        Self { parts, array, ..Self::other() }
+        self
     }
 
     /// How many values it holds, itself included.
@@ -800,9 +870,14 @@ impl Value {
 
     /// A reading that one side holds as a whole may be in any element of the other.
     fn union(mut self, mut other: Self) -> Self {
-        if self.array != other.array {
-            return if self.array { self.union_each(other) } else { other.union_each(self) };
-        }
+        let shape = match (self.shape, other.shape) {
+            (left, right) if left == right => left,
+            _ if self.parts.is_empty() => other.shape,
+            _ if other.parts.is_empty() => self.shape,
+            (Shape::Array, Shape::Tuple) => return self.union_each(other),
+            (Shape::Tuple, Shape::Array) => return other.union_each(self),
+            _ => return self.any().union(other.any()).into(),
+        };
         if self.parts.is_empty() {
             other.spread(self.clock);
         } else if other.parts.is_empty() {
@@ -823,21 +898,19 @@ impl Value {
             order: self.order.union(other.order),
             truth: self.truth.union(other.truth),
             parts,
-            array: self.array,
+            shape,
             returns: union_returns(self.returns, other.returns),
         }
+        .shrunk()
     }
 
     /// This array, any element of which may hold `each`.
     fn union_each(mut self, each: Self) -> Self {
         if each.tracked() {
-            if self.size() + self.parts.len() * each.size() > MAX_PARTS {
-                return self.any().union(each.any()).into();
-            }
             self.change_parts(|part| part.union(each.clone()));
         }
         self.clock = self.clock.union(each.clock);
-        self
+        self.shrunk()
     }
 
     /// Adds a reading of the whole value to each element.
@@ -871,7 +944,7 @@ impl Value {
 
     /// What each element of an array or a collection may hold.
     fn elements(&self) -> Self {
-        if !self.array {
+        if self.shape == Shape::Tuple {
             return self.clone();
         }
         self.parts.iter().cloned().reduce(Self::union).unwrap_or_else(Self::other)
@@ -880,23 +953,54 @@ impl Value {
     /// The element of an array or a collection that `index` names, or any of them.
     fn at(&self, index: Option<usize>) -> Self {
         match index.and_then(|index| self.parts.get(index)) {
-            Some(part) if self.array => part.clone(),
+            Some(part) if self.shape == Shape::Array => part.clone(),
             _ => self.elements(),
         }
+    }
+
+    /// What field `index` of a tuple holds.
+    fn field(&self, index: usize) -> Self {
+        match self.parts.get(index) {
+            Some(part) if self.shape == Shape::Tuple => part.clone(),
+            _ => self.clock.into(),
+        }
+    }
+
+    /// What a `Result` or an `Option` holds.
+    fn unwrapped(&self) -> Self {
+        let value = if self.shape == Shape::Each { self.elements() } else { self.clone() };
+        Self { order: Clocks::default(), ..value }
+    }
+
+    /// What a method that the check does not know returns. Where it puts the parts of a tuple is unknown.
+    fn unshaped(&self) -> Self {
+        let flat = self.shape == Shape::Array && self.parts.iter().all(|part| part.parts.is_empty());
+        Self { truth: self.truth, ..(if flat { self.any() } else { self.clock }).into() }
+    }
+
+    /// What `map` gives. `mapper` tells what the closure returns for an input, when the check knows it. An unknown
+    /// closure may put a reading of its input anywhere in its result.
+    fn mapped<'v>(&self, mapper: impl Fn(&Self) -> Option<&'v Self>) -> Self {
+        let map = |input: &Self| mapper(input).cloned().unwrap_or_else(|| input.clone().union(input.any().into()));
+        if self.shape == Shape::Array {
+            return Self::aggregate(Shape::Array, self.parts.iter().map(map).collect());
+        }
+        // Whether a `Result` holds a value does not depend on what the closure returns.
+        Self { order: self.order, ..Self::each(map(&self.elements())) }
     }
 
     /// What element `index` of `len` holds in a slice pattern, a tuple pattern or a tuple of targets, where `rest` is
     /// the position of a `..`. `None` when that element holds no reading that the check tracks.
     fn element(&self, index: usize, len: usize, rest: Option<usize>, slice: bool) -> Option<Self> {
         let after = |index: usize| (self.parts.len() + index).checked_sub(len);
-        let value = if slice && !self.array {
-            self.clone()
+        let value = if slice && self.shape != Shape::Array {
+            if rest == Some(index) { self.clone() } else { self.elements() }
         } else if rest == Some(index) {
-            let parts = after(index + 1).and_then(|end| self.parts.get(index..end)).unwrap_or(&self.parts);
-            Self::aggregate(self.array, parts.to_vec())
+            let parts = after(index + 1).and_then(|end| self.parts.get(index..end)).unwrap_or_default();
+            Self::aggregate(self.shape, parts.to_vec())
         } else {
             let part = if rest.is_some_and(|rest| index > rest) { after(index) } else { Some(index) };
-            part.and_then(|part| self.parts.get(part)).cloned().unwrap_or_else(|| if self.array { self.elements() } else { self.clock.into() })
+            part.and_then(|part| self.parts.get(part)).cloned().unwrap_or_else(|| self.clock.into())
         };
         value.tracked().then_some(value)
     }
@@ -908,6 +1012,7 @@ impl Value {
             return;
         };
         match *step {
+            Step::Field(_) if self.shape != Shape::Tuple => return,
             Step::Field(field) => {
                 if field >= self.parts.len() {
                     if !value.tracked() || field >= MAX_PARTS {
@@ -918,24 +1023,23 @@ impl Value {
                 self.parts[field].assign(steps, value);
             }
             Step::Index(index) => {
-                if self.array
-                    && let Some(part) = index.and_then(|index| self.parts.get_mut(index))
-                {
-                    part.assign(steps, value);
-                    return;
-                }
                 let changed = |part: Self| {
                     let mut changed = part.clone();
                     changed.assign(steps, value.clone());
                     part.union(changed)
                 };
-                if self.array {
-                    self.change_parts(changed);
-                } else {
+                if self.shape == Shape::Tuple {
                     *self = changed(std::mem::take(self));
+                } else if self.shape == Shape::Array
+                    && let Some(part) = index.and_then(|index| self.parts.get_mut(index))
+                {
+                    part.assign(steps, value);
+                } else {
+                    self.change_parts(changed);
                 }
             }
         }
+        *self = std::mem::take(self).shrunk();
     }
 
     /// What a caller gets back when the body ends in this value. A truth value is not a time.
@@ -1298,13 +1402,13 @@ impl<'ast> Visit<'ast> for Scan<'_> {
             Expr::Closure(e) => self.closure_value(e, None),
             Expr::MethodCall(m) if m.method == "map" && matches!(m.args.first(), Some(Expr::Closure(_))) => {
                 self.visit_expr(&m.receiver);
-                if self.live
-                    && let Some(arg @ Expr::Closure(closure)) = m.args.first()
+                if let Some(Expr::Closure(closure)) = m.args.first()
+                    && self.live
                 {
-                    let mapper = self.closure_value(closure, Some(self.value(&m.receiver).elements()));
-                    self.values.insert(std::ptr::from_ref(arg), mapper);
+                    self.map_value(&self.value(&m.receiver), closure)
+                } else {
+                    Value::default()
                 }
-                self.method_value(m)
             }
             _ => {
                 visit::visit_expr(self, expr);
@@ -1396,6 +1500,16 @@ impl<'ast> Visit<'ast> for Scan<'_> {
 }
 
 impl Scan<'_> {
+    /// What `receiver.map(closure)` holds. The closure is read with the elements that hold a reading, and again with
+    /// the others.
+    fn map_value(&mut self, receiver: &Value, closure: &syn::ExprClosure) -> Value {
+        let elements = if receiver.shape == Shape::Array { receiver.parts.clone() } else { vec![receiver.elements()] };
+        let (timed, untimed): (Vec<_>, Vec<_>) = elements.into_iter().partition(Value::tracked);
+        let timed = timed.into_iter().reduce(Value::union).and_then(|input| self.closure_value(closure, Some(input)).returns);
+        let untimed = untimed.into_iter().next().and_then(|input| self.closure_value(closure, Some(input)).returns);
+        receiver.mapped(|input| if input.tracked() { timed.as_deref() } else { untimed.as_deref() })
+    }
+
     /// `input` is what a call passes, when the check knows it.
     fn closure_value(&mut self, e: &syn::ExprClosure, input: Option<Value>) -> Value {
         let before = self.scopes.clone();
@@ -1403,7 +1517,7 @@ impl Scan<'_> {
         let exits = std::mem::take(&mut self.exits);
         self.scopes.push(HashMap::new());
         for pat in &e.inputs {
-            self.bind_let(pat, input.clone().filter(Value::tracked));
+            self.bind_let(pat, input.clone().filter(Value::tracked).map(Value::bound));
         }
         // The parameters that may hold a reading.
         let mut names = Names::default();
@@ -1422,7 +1536,7 @@ impl Scan<'_> {
         let untimed = matches!(&e.output, ReturnType::Type(_, ty) if !self.holds_time(ty));
         let returned = if untimed { Value::other() } else { value.returned() };
         // What a closure makes of a parameter that may hold a reading is unknown.
-        let known = returned.tracked() || !names.mentioned(|mention| mention.visit_expr(&e.body));
+        let known = returned.tracked() || names_element(&e.body) || !names.mentioned(|mention| mention.visit_expr(&e.body));
         Value { returns: known.then(|| Box::new(returned)), ..Value::other() }
     }
 
@@ -1589,7 +1703,17 @@ impl Scan<'_> {
         self.frames.push(Rc::new(Frame::new(false, items)));
         for stmt in &block.stmts {
             if self.live || matches!(stmt, syn::Stmt::Item(_)) {
+                // A build may leave out a statement under `#[cfg(..)]`.
+                let without = stmt_attrs(stmt).iter().any(|attr| attr.path().is_ident("cfg")).then(|| self.scopes.clone());
                 self.visit_stmt(stmt);
+                if let Some(without) = without {
+                    if self.live {
+                        merge(&mut self.scopes, &without);
+                    } else {
+                        self.scopes = without;
+                        self.live = true;
+                    }
+                }
             }
         }
         let value = if self.live { self.tail_value(block) } else { Value::default() };
@@ -1806,18 +1930,25 @@ impl Scan<'_> {
             return Value { truth: Clocks(receiver.clock.union(receiver.truth).0 & !Clocks::OTHER.0), ..Value::other() };
         }
         if UNWRAPS.iter().any(|name| m.method == *name) {
-            return Value { order: Clocks::default(), ..self.value(&m.receiver) };
+            return self.value(&m.receiver).unwrapped();
         }
         if ELEMENTS.iter().any(|name| m.method == *name) {
-            return self.value(&m.receiver).elements();
+            return Value::each(self.value(&m.receiver).elements());
+        }
+        if m.method == "flatten" {
+            return Value::each(self.value(&m.receiver).elements().elements());
+        }
+        if m.method == "enumerate" {
+            return Value::aggregate(Shape::Tuple, vec![Value::other(), self.value(&m.receiver).elements()]);
+        }
+        if m.method == "zip"
+            && let Some(arg) = m.args.first()
+        {
+            return Value::aggregate(Shape::Tuple, vec![self.value(&m.receiver).elements(), self.value(arg).elements()]);
         }
         if m.method == "map" {
-            let receiver = self.value(&m.receiver);
             let mapper = m.args.first().and_then(|arg| self.value(arg).returns);
-            // An unknown mapper may put a reading of its input anywhere in its result.
-            let map = |input: &Value| mapper.as_deref().cloned().unwrap_or_else(|| input.clone().union(input.any().into()));
-            let mapped = if receiver.array { Value::aggregate(true, receiver.parts.iter().map(map).collect()) } else { map(&receiver) };
-            return Value { order: receiver.order.union(mapped.order), ..mapped };
+            return self.value(&m.receiver).mapped(|_| mapper.as_deref());
         }
         if m.args.is_empty() && (m.method == "min" || m.method == "max") {
             return self.value(&m.receiver);
@@ -1839,8 +1970,10 @@ impl Scan<'_> {
             } else {
                 value.into()
             }
-        } else {
+        } else if KEEPS.iter().any(|name| m.method == *name) {
             self.value(&m.receiver)
+        } else {
+            self.value(&m.receiver).unshaped()
         }
     }
 
@@ -1851,7 +1984,7 @@ impl Scan<'_> {
                 c.args.iter().map(|arg| self.clock(arg)).fold(Clocks::OTHER, Clocks::arithmetic).into()
             }
             Expr::Path(p) if c.args.len() == 1 && p.path.segments.last().is_some_and(|s| s.ident == "Some" || s.ident == "Ok") => {
-                Value { order: Clocks::default(), ..self.value(&c.args[0]) }
+                Value::each(Value { order: Clocks::default(), ..self.value(&c.args[0]) })
             }
             func => self.value(func).returns.map_or_else(Value::other, |returned| *returned),
         }
@@ -1878,25 +2011,21 @@ impl Scan<'_> {
             Expr::Group(g) => self.value(&g.expr),
             Expr::Reference(r) => self.value(&r.expr),
             Expr::Cast(c) => self.value(&c.expr),
-            Expr::Try(t) => Value { order: Clocks::default(), ..self.value(&t.expr) },
+            Expr::Try(t) => self.value(&t.expr).unwrapped(),
             Expr::Await(a) => self.value(&a.base),
             Expr::Unary(u) if matches!(u.op, UnOp::Deref(_)) => self.value(&u.expr),
             Expr::Path(p) => self.path_value(&p.path),
-            Expr::Tuple(t) => Value::aggregate(false, t.elems.iter().map(|elem| self.value(elem)).collect()),
-            Expr::Array(a) => Value::aggregate(true, a.elems.iter().map(|elem| self.value(elem)).collect()),
-            Expr::Repeat(r) => {
-                let elem = self.value(&r.expr);
-                match literal_index(&r.len) {
-                    Some(len) if len <= MAX_REPEATS => Value::aggregate(true, vec![elem; len]),
-                    // One element stands for all of a longer array.
-                    _ if elem.tracked() => Value::aggregate(true, vec![elem]),
-                    _ => Value::other(),
-                }
-            }
+            Expr::Tuple(t) => Value::aggregate(Shape::Tuple, t.elems.iter().map(|elem| self.value(elem)).collect()),
+            Expr::Array(a) => Value::aggregate(Shape::Array, a.elems.iter().map(|elem| self.value(elem)).collect()),
+            Expr::Repeat(r) => match literal_index(&r.len) {
+                Some(len) if len <= MAX_REPEATS => Value::aggregate(Shape::Array, vec![self.value(&r.expr); len]),
+                _ => Value::each(self.value(&r.expr)),
+            },
             Expr::Field(f) => match &f.member {
-                Member::Unnamed(index) => self.value(&f.base).parts.get(index.index as usize).cloned().unwrap_or_else(Value::other),
+                Member::Unnamed(index) => self.value(&f.base).field(index.index as usize),
                 Member::Named(_) => Value::other(),
             },
+            Expr::Index(i) if matches!(&*i.index, Expr::Range(_)) => Value::each(self.value(&i.expr).elements()),
             Expr::Index(i) => self.value(&i.expr).at(literal_index(&i.index)),
             _ => Value::other(),
         }
@@ -2173,13 +2302,55 @@ impl Mentions<'_> {
             match token {
                 proc_macro2::TokenTree::Group(group) => self.tokens(group.stream()),
                 proc_macro2::TokenTree::Ident(ident) => self.found |= self.names.contains(&ident.to_string()),
-                _ => {}
+                // A format string can name a local: `"{took:?}"`.
+                proc_macro2::TokenTree::Literal(literal) => {
+                    self.found |= literal.to_string().split('{').skip(1).any(|rest| {
+                        let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(rest.len());
+                        self.names.contains(&rest[..end])
+                    });
+                }
+                proc_macro2::TokenTree::Punct(_) => {}
             }
         }
     }
 }
 
+/// Whether a statement only passes values on: a call with no `&mut`, or a macro that checks or prints.
+fn discards(stmt: &syn::Stmt) -> bool {
+    struct Borrows(bool);
+    impl<'ast> Visit<'ast> for Borrows {
+        fn visit_expr_reference(&mut self, e: &'ast syn::ExprReference) {
+            self.0 |= e.mutability.is_some();
+            visit::visit_expr_reference(self, e);
+        }
+        fn visit_expr_return(&mut self, _: &'ast syn::ExprReturn) {
+            self.0 = true;
+        }
+        fn visit_expr_assign(&mut self, _: &'ast syn::ExprAssign) {
+            self.0 = true;
+        }
+    }
+    match stmt {
+        syn::Stmt::Macro(mac) => mac.mac.path.segments.last().is_some_and(|name| {
+            let name = name.ident.to_string();
+            name.starts_with("assert") || name.starts_with("debug_assert") || matches!(name.as_str(), "print" | "println" | "eprint" | "eprintln")
+        }),
+        syn::Stmt::Expr(expr @ Expr::Call(_), Some(_)) => {
+            let mut borrows = Borrows(false);
+            borrows.visit_expr(expr);
+            !borrows.0
+        }
+        _ => false,
+    }
+}
+
 impl<'ast> Visit<'ast> for Mentions<'_> {
+    fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
+        if !discards(stmt) {
+            visit::visit_stmt(self, stmt);
+        }
+    }
+
     fn visit_ident(&mut self, ident: &'ast proc_macro2::Ident) {
         self.found |= self.names.contains(&ident.to_string());
     }
@@ -2223,6 +2394,46 @@ fn element_expr(expr: &Expr, index: usize) -> Option<&Expr> {
         Expr::Group(e) => element_expr(&e.expr, index),
         Expr::Reference(e) => element_expr(&e.expr, index),
         _ => None,
+    }
+}
+
+/// Whether an expression only names a local or one of its elements, such as `row[0].1`.
+fn names_element(expr: &Expr) -> bool {
+    match expr {
+        Expr::Path(_) => true,
+        Expr::Paren(p) => names_element(&p.expr),
+        Expr::Reference(r) => names_element(&r.expr),
+        Expr::Unary(u) => matches!(u.op, UnOp::Deref(_)) && names_element(&u.expr),
+        Expr::Field(f) => matches!(f.member, Member::Unnamed(_)) && names_element(&f.base),
+        Expr::Index(i) => names_element(&i.expr),
+        _ => false,
+    }
+}
+
+/// The attributes of a statement that can change a local or end a path.
+fn stmt_attrs(stmt: &syn::Stmt) -> &[Attribute] {
+    match stmt {
+        syn::Stmt::Local(local) => &local.attrs,
+        syn::Stmt::Macro(mac) => &mac.attrs,
+        syn::Stmt::Item(_) => &[],
+        syn::Stmt::Expr(expr, _) => match expr {
+            Expr::Assign(e) => &e.attrs,
+            Expr::Binary(e) => &e.attrs,
+            Expr::Block(e) => &e.attrs,
+            Expr::Break(e) => &e.attrs,
+            Expr::Call(e) => &e.attrs,
+            Expr::Continue(e) => &e.attrs,
+            Expr::ForLoop(e) => &e.attrs,
+            Expr::If(e) => &e.attrs,
+            Expr::Loop(e) => &e.attrs,
+            Expr::Macro(e) => &e.attrs,
+            Expr::Match(e) => &e.attrs,
+            Expr::MethodCall(e) => &e.attrs,
+            Expr::Return(e) => &e.attrs,
+            Expr::Unsafe(e) => &e.attrs,
+            Expr::While(e) => &e.attrs,
+            _ => &[],
+        },
     }
 }
 

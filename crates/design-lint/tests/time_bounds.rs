@@ -791,6 +791,31 @@ fn a_return_ends_its_path() {
 }
 
 #[test]
+fn a_statement_under_a_cfg_may_be_left_out() {
+    let body = concat!(
+        "    #[cfg(miri)]\n",
+        "    return;\n",
+        "    #[cfg(not(unix))]\n",
+        "    { return; }\n",
+        "    let mut took = start.elapsed();\n",
+        "    #[cfg(windows)]\n",
+        "    { took = Duration::ZERO; }\n",
+        "    assert!(took < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(10, TIME_BOUND)]);
+    let returns = concat!(
+        "fn t() { assert!(took() < LIMIT); }\n",
+        "fn took() -> Duration {\n",
+        "    #[cfg(windows)]\n",
+        "    return Duration::ZERO;\n",
+        "    #[cfg(unix)]\n",
+        "    return start.elapsed();\n",
+        "}\n",
+    );
+    assert_eq!(lines(returns), [1]);
+}
+
+#[test]
 fn an_instant_or_the_time_left_keeps_its_kind_through_a_call() {
     let src = concat!(
         "fn t() {\n",
@@ -875,6 +900,55 @@ fn a_mapper_that_leaves_its_input_out_gives_its_own_result() {
 }
 
 #[test]
+fn a_mapper_is_read_with_each_kind_of_element() {
+    let body = concat!(
+        "    let [took, wait] = [start.elapsed(), WAIT].map(|d| d.as_millis());\n",
+        "    assert_eq!(wait, 50);\n",
+        "    assert_eq!(took, 50);\n",
+        "    let steps = [(start.elapsed(), 3)].map(|(took, steps)| { record(took); println!(\"{took:?}\"); steps });\n",
+        "    assert_eq!(steps[0], 3);\n",
+        "    let texts = [start.elapsed()].map(|took| format!(\"{took:.0?}\"));\n",
+        "    assert_eq!(texts[0], \"0ns\");\n",
+        "    let filled = [start.elapsed()].map(|took| { let mut text = String::new(); fill(&mut text, took); text });\n",
+        "    assert_eq!(filled[0], \"0ns\");\n",
+        "    Some(Instant::now()).map(|before| { step(); assert!(Instant::now() >= before); });\n",
+        "    Some(Instant::now()).map(|before| assert!(before.elapsed() < LIMIT));\n",
+        "    let runs = [(start.elapsed(), 3), (start.elapsed(), 4)];\n",
+        "    assert_eq!(runs.iter().enumerate().map(|(i, _)| i).max().unwrap(), 1);\n",
+        "    assert!(runs.iter().enumerate().map(|(_, (took, _))| took).max().unwrap() < LIMIT);\n",
+        "    assert_eq!(runs.iter().zip([1, 2]).map(|((_, steps), n)| steps * n).max().unwrap(), 8);\n",
+        "    assert_eq!(runs.iter().filter_map(|(_, steps)| Some(steps)).max().unwrap(), 4);\n",
+    );
+    let found: Vec<_> = hits(&in_test(body), false).into_iter().map(|(line, _)| line).collect();
+    assert_eq!(found, [5, 9, 11, 13, 16]);
+}
+
+#[test]
+fn a_collection_of_arrays_is_not_one_of_them() {
+    let body = concat!(
+        "    let grid = [[Duration::ZERO, start.elapsed()], [Duration::ZERO, start.elapsed()]];\n",
+        "    assert!(grid.iter().map(|row| row[0]).max().unwrap() < LIMIT);\n",
+        "    assert!(grid.iter().map(|row| row[1]).max().unwrap() < LIMIT);\n",
+        "    let rows: Vec<_> = grid.iter().collect();\n",
+        "    assert!(rows[0][0] < LIMIT);\n",
+        "    assert!(rows[0][1] < LIMIT);\n",
+        "    assert!(grid[1..][0][0] < LIMIT);\n",
+        "    assert!(grid[1..][0][1] < LIMIT);\n",
+        "    assert!(grid.iter().flatten().max().unwrap() < LIMIT);\n",
+        "    let pair = Some([Duration::ZERO, start.elapsed()]);\n",
+        "    assert!(pair.map(|pair| pair[0]).unwrap() < LIMIT);\n",
+        "    assert!(pair.unwrap()[1] < LIMIT);\n",
+        "    let [first, ..] = grid.to_vec()[..] else { return };\n",
+        "    let mut rows: Vec<_> = (0..2).map(|_| [Duration::ZERO, Duration::ZERO]).collect();\n",
+        "    rows[0][1] = start.elapsed();\n",
+        "    assert!(rows[1][0] < LIMIT);\n",
+        "    assert!(rows[1][1] < LIMIT);\n",
+    );
+    let found: Vec<_> = hits(&in_test(body), false).into_iter().map(|(line, _)| line).collect();
+    assert_eq!(found, [5, 8, 10, 11, 14, 19]);
+}
+
+#[test]
 fn either_of_two_callables_may_hold_the_reading_of_an_element() {
     let body = concat!(
         "    let time: fn() -> [Duration; 2] = if pick {\n",
@@ -922,6 +996,23 @@ fn a_value_nested_in_itself_stays_small() {
     let doubled = "    let value = [value, value];\n".repeat(64);
     let body = format!("    let value = [start.elapsed(), start.elapsed()];\n{doubled}    assert!(value[0] < LIMIT);\n");
     assert_eq!(hits(&in_test(&body), false), [(68, TIME_BOUND)]);
+    let nested = concat!(
+        "    let mut table = [[0_u8; 8]; 8];\n",
+        "    for i in 1..8 { table[i] = table.clone().into(); table[i] = *table.get(i - 1).unwrap(); }\n",
+        "    let mut table = [start.elapsed(), Duration::ZERO];\n",
+        "    for i in 1..8 { table[i] = table.clone(); }\n",
+        "    assert!(table[0] < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(nested), false), [(7, TIME_BOUND)]);
+}
+
+#[test]
+fn a_time_beside_a_long_table_keeps_its_field() {
+    let table = "1, ".repeat(300);
+    let body = format!(
+        "    let run = (start.elapsed(), [{table}]);\n    assert!(run.0 < LIMIT);\n    let (took, table) = run;\n    assert_eq!(table, expected);\n"
+    );
+    assert_eq!(hits(&in_test(&body), false), [(4, TIME_BOUND)]);
 }
 
 #[test]
@@ -945,9 +1036,14 @@ fn a_named_rest_and_a_repeated_array_keep_their_elements() {
         "    assert!(steps < LIMIT);\n",
         "    let none = [start.elapsed(); 0];\n",
         "    assert_eq!(none, []);\n",
+        "    let mut times = [start.elapsed(); COUNT];\n",
+        "    times[0] = Duration::ZERO;\n",
+        "    assert!(times[1] < LIMIT);\n",
+        "    let [_, rest @ ..] = [start.elapsed(); 100];\n",
+        "    assert!(rest[0] < LIMIT);\n",
     );
     let found: Vec<_> = hits(&in_test(body), false).into_iter().map(|(line, _)| line).collect();
-    assert_eq!(found, [4, 7, 12, 14, 17]);
+    assert_eq!(found, [4, 7, 12, 14, 17, 23, 25]);
 }
 
 #[test]
@@ -1096,10 +1192,15 @@ fn which_of_two_times_is_later_stays_known_through_a_local() {
         "    let stamp = SystemTime::now().duration_since(UNIX_EPOCH);\n",
         "    assert_eq!(stamp.is_ok(), true);\n",
         "    assert_eq!(start.elapsed().is_zero(), true);\n",
+        "    let millis: Result<u32, _> = start.elapsed().as_millis().try_into();\n",
+        "    assert_eq!(millis.is_ok(), true);\n",
+        "    let timed = work().map(|()| start.elapsed());\n",
+        "    assert_eq!(timed.is_ok(), expected);\n",
+        "    assert!(timed.unwrap() < LIMIT);\n",
         "}\n",
         "fn left(deadline: SystemTime) -> Result<Duration, SystemTimeError> { deadline.duration_since(SystemTime::now()) }\n",
     );
-    assert_eq!(lines(src), [4, 6, 8, 10, 15]);
+    assert_eq!(lines(src), [4, 6, 8, 10, 15, 20]);
 }
 
 #[test]
