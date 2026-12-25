@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw, craft-ui-patterns: the Brushes panel can select a group
+
+- `BrushesPanel::select_groups` lets a click select a group: the panel outlines it and reports the change, and loads no
+  brush. Off by default.
+- `PresetBrowser::toggle_picked_groups` keeps the grid's one-click open and close of a group when `select_groups` is on.
+
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high

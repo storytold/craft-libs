@@ -423,6 +423,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// Lets selection interactions include titled groups in both views. Group disclosure remains a separate control.
     #[prop]
     select_groups: bool,
+    /// With `select_groups`, a click without modifiers on a group's header in the grid also opens or closes the group,
+    /// as it does without `select_groups`. Off by default. The list is unchanged.
+    #[prop]
+    toggle_picked_groups: bool,
     /// Scrolls this preset into view once.
     #[prop]
     reveal: Option<K>,
@@ -615,6 +619,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             selection: None,
             select: SelectMode::Single,
             select_groups: false,
+            toggle_picked_groups: false,
             reveal: None,
             cell_shape: CellShape::Square,
             tiles: PresetTiles::Thumbnails,
@@ -1033,6 +1038,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             selection,
             select,
             select_groups,
+            toggle_picked_groups,
             reveal,
             cell_shape,
             tiles: tile_size,
@@ -1213,6 +1219,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 selection: held.clone(),
                 select,
                 select_groups,
+                toggle_picked_groups,
                 reveal: reveal.clone(),
                 menu_target,
                 cell_shape,
@@ -1395,6 +1402,7 @@ struct ListProps<'p, 'a, K: 'static> {
     selection: Selection<K>,
     select: SelectMode,
     select_groups: bool,
+    toggle_picked_groups: bool,
     reveal: Option<K>,
     menu_target: Option<K>,
     cell_shape: CellShape,
@@ -1844,7 +1852,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                     toggle(&mut open_flags, &mut events, at, Some(open));
                 }
             }
-            GridEvent::GroupPicked { group, .. } if !select_groups => {
+            GridEvent::GroupPicked { group, mods } if !select_groups || (props.toggle_picked_groups && mods == Mods::NONE) => {
                 if let Some(&at) = grid_group_row(&shown, rows, group) {
                     toggle(&mut open_flags, &mut events, at, None);
                 }
