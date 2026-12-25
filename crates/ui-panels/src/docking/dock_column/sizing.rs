@@ -227,6 +227,17 @@ pub fn stacked_height<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, siz
     floors(&group_sizes(column, spec, sizes), sizes.strip).iter().sum()
 }
 
+/// [`stacked_height`] with the last open group at the height the user gave it too: the least height of a body that is
+/// sized to its groups, such as a floating window that fits its content. A divider moved up in such a body gives the
+/// last group the height it takes from the group above, so the body keeps its height and the divider can go back. A
+/// group open alone has no divider, so it counts its minimum as in [`stacked_height`].
+pub fn stacked_saved_height<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, sizes: &DockSizes) -> f32 {
+    if column.groups.iter().filter(|group| !group.minimized).count() < 2 {
+        return stacked_height(column, spec, sizes);
+    }
+    group_sizes(column, spec, sizes).iter().map(|group| group.floor(sizes.strip)).sum()
+}
+
 /// Whether groups that need the height `least` scroll in a column `room` high. A drag of a divider to its limit makes
 /// the two equal, so a rounding error between them does not start a scroll.
 pub fn column_scrolls(least: f32, room: f32) -> bool {

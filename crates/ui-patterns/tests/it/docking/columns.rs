@@ -1692,7 +1692,7 @@ fn a_column_does_not_scroll_for_the_height_saved_for_its_last_group() {
 #[trial]
 fn a_scrolled_columns_divider_stays_under_the_pointer() {
     // The first group was never resized: it takes none of the room the drag frees.
-    let (mut fixture, shown) = floor_area([None, Some(500.0), None]);
+    let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(500.0), None]);
     fixture.room(Vec2::new(900.0, 400.0)).settle();
     let view = |panel: u32| shown.borrow().iter().find(|(shown, _, _)| *shown == panel).expect("the group's view runs").1;
     fixture.frame(vec![pointer::moved(Pos2::new(view(10).center().x, 200.0))]);
@@ -1715,6 +1715,7 @@ fn a_scrolled_columns_divider_stays_under_the_pointer() {
     let (released, last) = (view(11), view(12));
     assert!((released.height() - held.height()).abs() < 1.0, "the release keeps the dragged height: {released:?} for {held:?}");
     assert!((last.bottom() - 400.0).abs() < 1.0, "no room is left under the last group: {last:?}");
+    assert_eq!(saved_height(&hosted, 2), None, "the room the last group took during the drag is not saved for it");
 
     // The column still scrolls, so the divider goes back down and the column gets longer.
     let grip = Pos2::new(released.center().x, released.bottom());
@@ -1864,6 +1865,68 @@ fn a_drag_that_ends_without_the_area_changes_no_heights_of_the_next_workspace() 
         fixture.room(Vec2::new(900.0, 1000.0)).settle();
         assert_eq!(heights(&shown), want, "saved {first:?}");
     }
+}
+
+/// The height saved for the group at `index` of the hosted workspace's column.
+fn saved_height(hosted: &HostedWorkspace, index: usize) -> Option<f32> {
+    end_columns(hosted.borrow().as_ref().expect("the host draws a workspace").layout())[0].groups[index].height
+}
+
+/// The middle of the divider under the group of panel 11, the one above the last group.
+fn last_grip(shown: &ShownViews) -> Pos2 {
+    let above = shown.borrow().iter().find(|(panel, _, _)| *panel == 11).expect("the group's view runs").1;
+    Pos2::new(above.center().x, above.bottom())
+}
+
+/// The heights a drag showed for the groups that were never resized are saved at its release in the arrangement it ran
+/// in alone: another arrangement that replaced it before the release keeps its groups as they are, and so does a group
+/// the host gave a height in the meantime.
+#[trial]
+fn a_drags_shown_heights_do_not_reach_what_the_host_changed_before_the_release() {
+    type Change = fn(&mut Workspace<u32>);
+    let changes: [(&str, Change, Option<f32>); 2] = [
+        ("another arrangement", |workspace| workspace.replace(Arc::unwrap_or_clone(floor_workspace([None, Some(250.0), None]))), None),
+        ("a height of its own", |workspace| drop(workspace.apply(Action::resize_group(10, Some(150.0)), false, |_| Permissions::ALL)), Some(150.0)),
+    ];
+    for (name, change, expected) in changes {
+        let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(500.0), None]);
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        let (grip, up) = (last_grip(&shown), Vec2::new(0.0, -250.0));
+        fixture.drag_hold_at(grip, up);
+        change(Arc::make_mut(hosted.borrow_mut().as_mut().expect("the host draws a workspace")));
+        fixture.release_at(grip + up).settle();
+        assert!(shown.borrow().iter().all(|(_, rect, clip)| clip.contains_rect(*rect)), "{name}: the groups fit: {:?}", shown.borrow());
+        assert_eq!(saved_height(&hosted, 0), expected, "{name}");
+    }
+}
+
+/// The keys move a scrolling column's last divider as the pointer does: when the move ends the scroll, the group above
+/// that was never resized keeps the height it showed, so the divider stays where the key put it.
+#[trial]
+fn a_key_that_ends_a_columns_scroll_keeps_the_groups_heights() {
+    let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(500.0), None]);
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    let fits = || shown.borrow().iter().all(|(_, rect, clip)| clip.contains_rect(*rect));
+    assert!(!fits(), "the column scrolls: {:?}", shown.borrow());
+    let grip = last_grip(&shown);
+    let focused = |fixture: &Fixture| {
+        let node = craft_ui::testing::access::focused_key(fixture.tree());
+        fixture.by_role(Role::SPLITTER).into_iter().any(|divider| divider.node == node && divider.rect.expand(1.0).contains(grip))
+    };
+    for _ in 0..24 {
+        if focused(&fixture) {
+            break;
+        }
+        fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert!(focused(&fixture), "Tab reaches the last divider");
+    let unsized_group = || shown.borrow().iter().find(|(panel, _, _)| *panel == 10).expect("the group's view runs").1.height();
+    let before = unsized_group();
+    fixture.key(egui::Key::Home, Modifiers::NONE).settle();
+    assert!(fits(), "the column no longer scrolls: {:?}", shown.borrow());
+    let above = saved_height(&hosted, 1);
+    assert!(above.is_some_and(|height| height < 200.0), "the key takes the group above the divider to its minimum: {above:?}");
+    assert!((unsized_group() - before).abs() < 1.0, "the group above keeps its height: {} for {before}", unsized_group());
 }
 
 /// The scrolling sizing path reaches host views too, including those drawn apart from the dock tree.

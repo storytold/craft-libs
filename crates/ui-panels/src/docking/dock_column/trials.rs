@@ -135,6 +135,22 @@ fn the_last_open_groups_saved_height_does_not_make_a_column_scroll() {
     }
 }
 
+/// A body sized to its groups counts the height saved for the last open group below another open one. A group open alone
+/// has no divider to change its height, so its saved height leaves no blank room.
+#[trial]
+fn a_body_sized_to_its_groups_counts_the_last_groups_saved_height_below_another() {
+    use crate::docking::{stacked_height, stacked_saved_height};
+    let sizes = DockSizes { strip: 20.0, least: 0.0, ..DockSizes::of(&egui::Context::default()) };
+    let spec = |_: &u8| PanelSpec::new("Panel").limits(crate::contract::SizeLimits::at_least(PANEL_MINIMUM));
+    let mut column = Column::new((1..=2).map(|panel| Group::new(vec![panel], 0)).collect());
+    (column.groups[0].height, column.groups[1].height) = (Some(150.0), Some(500.0));
+    assert_eq!(stacked_saved_height(&column, &spec, &sizes), 650.0);
+    column.groups[0].minimized = true;
+    assert_eq!(stacked_saved_height(&column, &spec, &sizes), stacked_height(&column, &spec, &sizes), "above a minimized group");
+    column.groups.remove(0);
+    assert_eq!(stacked_saved_height(&column, &spec, &sizes), PANEL_MINIMUM.y + sizes.strip, "alone");
+}
+
 /// A saved height remains a floor while scrolling, even when another group's compact height competes for room.
 #[trial]
 fn scrolling_columns_preserve_saved_height_floors() {

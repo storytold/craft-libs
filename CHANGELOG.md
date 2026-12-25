@@ -367,8 +367,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A dock column's last open group fills the column, so the height saved for it (from an earlier divider drag or a
   taller window) no longer makes the column scroll over blank room. `stacked_height` counts that group's minimum. The
   column still scrolls when the groups' least heights do not fit.
-- `DockColumnOutput::dividing` says that the pointer drags a divider between two groups. `DockArea` makes a scrolling
-  column no shorter until such a drag ends, so the divider stays under the pointer.
+- `DockColumnOutput::dividing` says that the pointer drags a divider between two groups, or that a key moved it.
+  `DockArea` makes a scrolling column no shorter until such a drag ends, so the divider stays under the pointer.
+  `DockColumnOutput::resized` no longer names the last open group of a scrolling column.
+- `stacked_saved_height` also counts the height saved for the last open group when another open group is above it. A
+  floating window that is sized to its groups uses it, so a divider moved up there can go back down.
 - In a scrolling column, the divider above the last open group goes down past that group's minimum and makes the column
   longer.
 - `column_scrolls` says whether a column's groups scroll. A rounding error in their heights no longer starts a scroll.

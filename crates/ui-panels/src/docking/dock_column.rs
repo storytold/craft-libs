@@ -35,7 +35,9 @@ mod sizing;
 use bar::panel_names;
 
 pub(super) use bar::{BarRecord, CHEVRON, ColumnGrip, bar_band, bar_name, bar_slots, describe_chevron, paint_chevron, show_bar};
-pub use sizing::{GroupSize, column_cells, column_scrolls, fit_widths, group_heights, scale_widths, stacked, stacked_height, width_bounds};
+pub use sizing::{
+    GroupSize, column_cells, column_scrolls, fit_widths, group_heights, scale_widths, stacked, stacked_height, stacked_saved_height, width_bounds,
+};
 use sizing::{group_sizes, scrolled_heights};
 
 /// The host's script name for a source's access node.
@@ -142,18 +144,19 @@ pub struct DockColumnOutput<P> {
     pub iconic: Option<bool>,
     /// The dock row the user picked in the column menu.
     pub picked: Option<GroupItem>,
-    /// The groups whose height the user changed this pass, each named by its first panel, with the new height.
+    /// The groups whose height the user changed this pass, each named by its first panel, with the new height. Where the
+    /// column scrolls ([`DockColumn::saved_height_floors`]) the last open group is not named: it fills the column.
     pub resized: Vec<(P, f32)>,
     /// The width the user gave the column on its inner edge this pass.
     pub width: Option<f32>,
     /// The dividers drawn this pass: between each two open groups and on the inner edge, each with the rect of its
     /// handle and the id of the handle's accessibility node.
     pub dividers: Vec<(DividerKind<P>, Rect, Id)>,
-    /// Set while the pointer drags the divider between two of the column's groups: the shown height of each open group
-    /// but the last that was never resized, named by the group's first panel. A host that scrolls the column makes it
-    /// no shorter until the drag ends, so the scroll does not move the divider away from the pointer. When the groups
-    /// fit without a scroll at the end of the drag, the host saves these heights, so the release does not move the
-    /// divider either.
+    /// Set while the pointer drags the divider between two of the column's groups, and in the pass a key moves it: the
+    /// shown height of each open group but the last that was never resized, named by the group's first panel. A host
+    /// that scrolls the column makes it no shorter until the drag ends, so the scroll does not move the divider away
+    /// from the pointer. When the groups fit without a scroll after the drag or the key, the host saves these heights,
+    /// so the end of the scroll does not move the divider either.
     pub dividing: Option<Vec<(P, f32)>>,
 }
 
@@ -629,21 +632,25 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
             dividing.set(dividing.get() || drag.and_then(Drag::coord).is_some());
             drag
         });
-        self.dividing = dividing.get().then(|| {
-            let above_last = plan.open.split_last().map_or(&[][..], |(_, above)| above);
-            let unsized_groups = above_last.iter().filter(|at| self.column.groups.get(**at).is_some_and(|group| group.height.is_none()));
-            unsized_groups.filter_map(|at| Some((self.anchor(*at)?.clone(), *plan.heights.get(*at)?))).collect()
-        });
         let dividers = base.dividers(base.divider_room(rect, rtl), sizes.reach);
         let keyed: Vec<(u64, Divider)> = dividers.iter().map(|(key, _, divider)| (*key, *divider)).collect();
         if let Some((key, coord)) = divider::keys(cx, DIVIDER, &keyed, sizes.step, sizes.jump)
             && let Some((_, index, divider)) = dividers.iter().find(|(at, ..)| *at == key)
         {
             plan.move_divider(*index, coord - divider.at);
+            dividing.set(true);
         }
-        // The groups whose height the drag or the keys changed, each named by its first panel.
+        self.dividing = dividing.get().then(|| {
+            let above_last = plan.open.split_last().map_or(&[][..], |(_, above)| above);
+            let unsized_groups = above_last.iter().filter(|at| self.column.groups.get(**at).is_some_and(|group| group.height.is_none()));
+            unsized_groups.filter_map(|at| Some((self.anchor(*at)?.clone(), *plan.heights.get(*at)?))).collect()
+        });
+        // The groups whose height the drag or the keys changed, each named by its first panel. In a scrolling column the
+        // last open group takes the room a drag frees until the release, which is no height the user gave it.
+        let filling = plan.open.last().copied().filter(|_| self.saved_height_floors);
         for group in 0..plan.heights.len() {
             if plan.heights[group] != base.heights[group]
+                && Some(group) != filling
                 && let Some(anchor) = self.anchor(group)
             {
                 self.resized.push((anchor.clone(), plan.heights[group]));
