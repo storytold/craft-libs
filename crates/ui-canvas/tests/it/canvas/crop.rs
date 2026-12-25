@@ -167,6 +167,7 @@ fn the_crop_size_readout_follows_the_hosts_decimals() {
         let mut setup = Setup::new();
         setup.rulers = Some(text);
         let mut rig = Rig::new(CropBox::upright(RECT), setup);
+        rig.frames.host(crate::english_numbers());
         rig.frame(Vec::new());
         // The right edge's handle, dragged to a width that is no round number of millimetres.
         let from = rig.at(300.0, 150.0);
@@ -177,8 +178,7 @@ fn the_crop_size_readout_follows_the_hosts_decimals() {
         let sizes: Vec<usize> = painted
             .iter()
             .filter_map(|text| text.strip_suffix("mm"))
-            // The decimal mark is the system's: a comma on a German one.
-            .map(|value| value.trim().rsplit_once(['.', ',']).map_or(0, |(_, rest)| rest.len()))
+            .map(|value| value.trim().split_once('.').map_or(0, |(_, rest)| rest.len()))
             .collect();
         assert_eq!(sizes.len(), 2, "the width and the height show: {painted:?}");
         sizes

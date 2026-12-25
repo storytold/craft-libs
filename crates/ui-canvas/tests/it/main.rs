@@ -15,6 +15,14 @@ mod detail_plan;
 
 craft_ui::registry!();
 
+/// A host that writes numbers the en-US way, so a trial that reads them does not depend on the system's language.
+pub(crate) fn english_numbers() -> std::sync::Arc<craft_host::Host> {
+    let i18n = craft_i18n::I18n::from_owned([("en".to_owned(), String::new(), String::new())], &["en"]).0;
+    i18n.set_format(craft_i18n::Format::new(&craft_i18n::Region::default(), craft_i18n::Digits::Latin));
+    let app = craft_host::AppInfo { id: "trial", name: "Trial", version: "0" };
+    std::sync::Arc::new(craft_host::Host::builder(app).i18n(std::sync::Arc::new(i18n)).build())
+}
+
 fn main() {
     craft_ui::testing::run(
         module_path!(),

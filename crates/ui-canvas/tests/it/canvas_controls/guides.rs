@@ -311,7 +311,7 @@ fn a_dragged_guides_readout_follows_the_hosts_decimals() {
                 let _ = Guides::new("Guides", id, Bind::bound(&mut *shown.borrow_mut())).interactive(true).show_at(ui, cx.rect);
             });
         });
-        fixture.room(Vec2::new(700.0, 500.0)).settle();
+        fixture.host(crate::english_numbers()).room(Vec2::new(700.0, 500.0)).settle();
         fixture.frame(vec![pointer::moved(pos2(200.0, 300.0))]);
         fixture.frame(vec![pointer::press(pos2(200.0, 300.0))]);
         // Control turns snapping off, so the guide lands where the pointer is.
@@ -320,8 +320,7 @@ fn a_dragged_guides_readout_follows_the_hosts_decimals() {
         fixture.frame(vec![pointer::moved(pos2(300.0, 300.0))]);
         let painted = fixture.texts();
         let value = painted.iter().find_map(|run| run.text.strip_suffix("mm")).unwrap_or_else(|| panic!("no readout in millimetres"));
-        // The decimal mark is the system's: a comma on a German one.
-        value.trim().rsplit_once(['.', ',']).map_or(0, |(_, rest)| rest.len())
+        value.trim().split_once('.').map_or(0, |(_, rest)| rest.len())
     };
     assert_eq!(digits(millimetres), 2, "the unit's own digits");
     assert_eq!(digits(millimetres.with_value_decimals(4)), 4);
