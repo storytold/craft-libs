@@ -17,6 +17,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::memory::{SaveKey, run_value, set_run_value};
 use craft_ui::tile_grid::{BadgeKind, BadgeSlot, GridEvent, GridZoom, ThumbnailSlider, TileBadge, TileGrid, TileZoom};
 use egui::Ui;
 
@@ -553,6 +554,20 @@ pub(crate) struct GridPicks<'a> {
     pub(crate) selection: &'a mut craft_behavior::Selection<usize>,
     /// The selection leaves the raw shown out: see [`RawFilmstrip::apart`](super::filmstrip::RawFilmstrip::apart).
     pub(crate) apart: &'a mut bool,
+    /// It leaves it out because a drag swept other tiles, not because of a pick.
+    pub(crate) swept: bool,
+}
+
+/// The selection a press in the grid found: a drag from empty space builds on it, and gives it back when it is cancelled.
+const DRAG_START_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.grid_drag_start");
+
+#[derive(Clone, Debug, PartialEq)]
+struct DragStart {
+    selection: craft_behavior::Selection<usize>,
+    apart: bool,
+    swept: bool,
+    /// Shift, Cmd/Ctrl or Alt was held: the drag adds, turns or takes out tiles.
+    modified: bool,
 }
 
 /// What the grid view reports.
@@ -562,8 +577,9 @@ pub(crate) struct GridOutput {
     pub(crate) picked: Option<usize>,
     /// Stars clicked on a tile: the tiles and the stars.
     pub(crate) rated: Option<(Vec<usize>, u8)>,
-    /// A drag swept tiles without the shown raw's, which is out of the selection now.
-    pub(crate) swept: bool,
+    /// A drag swept tiles without the shown raw's, which is out of the selection now; or, cancelled, gave the selection
+    /// back with what held before it (see [`GridPicks::swept`]).
+    pub(crate) swept: Option<bool>,
 }
 
 /// The grid view: the raws `order` shows as large tiles with their names, stars and edited dot, and the size slider.
@@ -572,7 +588,7 @@ pub(crate) struct GridOutput {
 /// the grid shows the photos the marks act on. Tiles swept without the shown raw's leave it out of the selection, and
 /// its tile then carries an eye badge that says so: the ring round it is the same as a selected tile's.
 pub(crate) fn grid_view(ui: &mut Ui, items: &[RawFilmItem], order: &[usize], picks: GridPicks<'_>, browse: &mut RawBrowse) -> GridOutput {
-    let GridPicks { current, selection, apart } = picks;
+    let GridPicks { current, selection, apart, swept } = picks;
     let words = Env::of(ui).words::<RawDevelopWords>();
     let mut out = GridOutput::default();
     let show_marks = browse.show_marks;
@@ -581,6 +597,16 @@ pub(crate) fn grid_view(ui: &mut Ui, items: &[RawFilmItem], order: &[usize], pic
         let _ = ThumbnailSlider::new(words.thumbnail_size.clone(), Bind::bound(&mut size), GRID_ZOOM).show(ui);
         keep_shown(selection, current, apart);
         let left_out = *apart;
+        let ctx = ui.ctx().clone();
+        let held = craft_ui::runtime::pointer::mods(&ctx);
+        if ui.input(|input| input.pointer.primary_pressed()) {
+            let modified = held.shift || held.cmd || held.ctrl || held.alt;
+            set_run_value(&ctx, &DRAG_START_KEY, Some(DragStart { selection: selection.clone(), apart: *apart, swept, modified }));
+        }
+        let start = run_value::<Option<DragStart>>(&ctx, &DRAG_START_KEY);
+        if !ui.input(|input| input.pointer.primary_down()) {
+            set_run_value::<Option<DragStart>>(&ctx, &DRAG_START_KEY, None);
+        }
         let grid = TileGrid::<usize>::new(words.grid_view.clone())
             .zoom(GridZoom::Bound(Bind::bound(&mut size), GRID_ZOOM))
             .select(SelectMode::Multi)
@@ -599,7 +625,6 @@ pub(crate) fn grid_view(ui: &mut Ui, items: &[RawFilmItem], order: &[usize], pic
                 }
             });
         // A Shift- or Cmd/Ctrl-click changes the selection only: the raw shown stays.
-        let held = craft_ui::runtime::pointer::mods(ui.ctx());
         let modified = held.shift || held.cmd;
         for event in grid.response.events {
             match event {
@@ -607,11 +632,34 @@ pub(crate) fn grid_view(ui: &mut Ui, items: &[RawFilmItem], order: &[usize], pic
                 // A drag from empty space selects the tiles it sweeps and no other (the grid reports a set of tiles
                 // without modifiers only for it: a plain click clears the picks beside the shown raw). Tiles swept
                 // without the shown raw's leave it out of the selection, so a mark meant for them does not reach it.
-                CollectionEvent::Selection { change: SelectionChange::Set(swept), by: LeadSource::Pointer, mods }
-                    if !(mods.shift || mods.cmd || mods.ctrl || mods.alt) && !swept.contains(&current) =>
+                CollectionEvent::Selection { change: SelectionChange::Set(tiles), by: LeadSource::Pointer, mods }
+                    if !(mods.shift || mods.cmd || mods.ctrl || mods.alt) =>
                 {
-                    *apart = true;
-                    out.swept = true;
+                    // The grid knows the photos of its tiles only; the ones the filter hides stay selected, but for a
+                    // plain drag, which replaces the selection.
+                    let shown = |index: &usize| order.contains(index);
+                    match &start {
+                        // The drag was cancelled, or is back where it started.
+                        Some(start) if tiles.iter().eq(order.iter().filter(|index| start.selection.contains(index))) => {
+                            selection.clone_from(&start.selection);
+                            *apart = start.apart;
+                            out.swept = Some(start.swept);
+                        }
+                        Some(start) if start.modified => {
+                            selection.items.extend(start.selection.items.iter().filter(|index| !shown(index)));
+                        }
+                        _ if !tiles.contains(&current) => {
+                            *apart = true;
+                            out.swept = Some(true);
+                        }
+                        _ => {}
+                    }
+                }
+                // A Shift-, Cmd/Ctrl- or Alt-drag that leaves none of the tiles selected.
+                CollectionEvent::Selection { change: SelectionChange::Clear, by: LeadSource::Pointer, .. } => {
+                    if let Some(start) = start.as_ref().filter(|start| start.modified) {
+                        selection.items.extend(start.selection.items.iter().filter(|index| !order.contains(index)));
+                    }
                 }
                 _ => {}
             }
