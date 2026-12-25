@@ -118,13 +118,18 @@ pub fn curvature_handles(anchors: &[Point], corners: &[bool], closed: bool) -> V
     handles
 }
 
-/// Whether the segments into and out of anchor `i` of `n` join two corner points. [`curvature_handles`] has no curve
-/// for such a segment, so an edit elsewhere on a finished path leaves its handles as they are.
-pub fn joins_corners(n: usize, corners: &[bool], closed: bool, i: usize) -> (bool, bool) {
-    let corner = |i: usize| i < n && corners.get(i).copied().unwrap_or(false);
-    let before = if i > 0 { Some(i - 1) } else { n.checked_sub(1).filter(|_| closed) };
-    let after = if i + 1 < n { Some(i + 1) } else { closed.then_some(0) };
-    (corner(i) && before.is_some_and(corner), corner(i) && after.is_some_and(corner))
+/// Whether the in and out handle of anchor `i` of `n` are not the curve's to set when a finished path is edited, as they
+/// may be set by hand: those of a corner point at an open path's end, towards another corner, or of a path of two
+/// anchors. [`curvature_handles`] has no curve there and gives the anchor.
+pub fn keeps_handles(n: usize, corners: &[bool], closed: bool, i: usize) -> (bool, bool) {
+    let corner = |i: usize| corners.get(i).copied().unwrap_or(false);
+    if i >= n || !corner(i) {
+        return (false, false);
+    }
+    if n < 3 || (!closed && (i == 0 || i + 1 == n)) {
+        return (true, true);
+    }
+    (corner((i + n - 1) % n), corner((i + 1) % n))
 }
 
 /// Writes the handles of the curve through three or more anchors, `run` their indices in order.

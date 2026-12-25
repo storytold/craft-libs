@@ -5,7 +5,7 @@
 use kurbo::{ParamCurve, Point, Vec2};
 
 use super::model::{EditPath, EditSubpath, HandleSide, Knot, KnotRef, PathEdit};
-use crate::geometry::curvature::{carried_handles, joins_corners};
+use crate::geometry::curvature::{carried_handles, keeps_handles};
 
 fn lerp(a: Point, b: Point, t: f64) -> Point {
     a + (b - a) * t
@@ -94,15 +94,15 @@ impl EditSubpath {
 
     /// The Curvature reflow of a finished path: the knots' handles become
     /// [`curvature_handles`](crate::geometry::curvature::curvature_handles) of the subpath's
-    /// anchors, with the corner knots (`!smooth`) as corners and `closed` as it is. A segment between two corners
-    /// keeps its handles: they may be set by hand.
+    /// anchors, with the corner knots (`!smooth`) as corners and `closed` as it is. The corners' handles that
+    /// [`keeps_handles`] names stay: they may be set by hand.
     pub fn reflow(&mut self) {
         let corners = self.corners();
         let held: Vec<(Point, Point)> = self.knots.iter().map(|k| (k.in_ctrl, k.out_ctrl)).collect();
         self.reflow_kept(0);
         let n = self.knots.len();
         for (i, (k, held)) in self.knots.iter_mut().zip(held).enumerate() {
-            let (into, out) = joins_corners(n, &corners, self.closed, i);
+            let (into, out) = keeps_handles(n, &corners, self.closed, i);
             if into {
                 k.in_ctrl = held.0;
             }
@@ -129,19 +129,21 @@ impl EditSubpath {
         self.knots.iter().map(|k| !k.smooth).collect()
     }
 
-    /// Retracts the handles of the segments that join `knot` to another corner, so they are straight.
+    /// Makes the segments between the new corner `knot` and corners beside it straight: the other corner's handle was
+    /// the end of the curve that is gone. An open path's end keeps its own.
     fn straighten_beside_corner(&mut self, knot: usize) {
-        let n = self.knots.len();
-        let (into, out) = joins_corners(n, &self.corners(), self.closed, knot);
-        if into {
-            self.knots[knot].in_ctrl = self.knots[knot].anchor;
-            let before = &mut self.knots[(knot + n - 1) % n];
-            before.out_ctrl = before.anchor;
+        let (n, corners) = (self.knots.len(), self.corners());
+        if n < 3 || !corners[knot] {
+            return;
         }
-        if out {
-            self.knots[knot].out_ctrl = self.knots[knot].anchor;
-            let after = &mut self.knots[(knot + 1) % n];
-            after.in_ctrl = after.anchor;
+        let inner = |i: usize| self.closed || (i > 0 && i + 1 < n);
+        let (before, after) = ((knot + n - 1) % n, (knot + 1) % n);
+        let (straight_before, straight_after) = (corners[before] && inner(before), corners[after] && inner(after));
+        if straight_before {
+            self.knots[before].out_ctrl = self.knots[before].anchor;
+        }
+        if straight_after {
+            self.knots[after].in_ctrl = self.knots[after].anchor;
         }
     }
 }
