@@ -178,19 +178,22 @@ fn on_a_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> std
     std::thread::Builder::new().name("crash-other-thread".into()).spawn(f).expect("spawn").join()
 }
 
+/// Runs its function when a panic drops it.
+#[cfg(not(target_arch = "wasm32"))]
+struct OnDrop<F: FnMut()>(F);
+#[cfg(not(target_arch = "wasm32"))]
+impl<F: FnMut()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
 // A panic inside catch is in the crash log and is never kept for take_last, not even while it unwinds to catch: the drop
 // of a value reads the slot between the hook and the return of catch. The panic kept before it stays, and so does one
 // with the same message that another thread raises in that gap.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_caught_panic_leaves_the_kept_one_alone() {
-    /// Runs its function when a panic drops it.
-    struct OnDrop<F: FnMut()>(F);
-    impl<F: FnMut()> Drop for OnDrop<F> {
-        fn drop(&mut self) {
-            (self.0)();
-        }
-    }
     alone("a_caught_panic_leaves_the_kept_one_alone", || {
         let dir = std::env::temp_dir().join(format!("craft-crash-caught-{}", std::process::id()));
         install("CrashTest", "1.2.3", Some(dir.clone()));
@@ -229,12 +232,15 @@ fn a_nested_catch_leaves_its_outer_one_in_place() {
         install("CrashTest", "1.2.3", None);
         let inners: [fn(); 2] = [|| panic!("the inner job failed"), || ()];
         for inner in inners {
+            let mut unwinding = None;
             let caught = catch(|| {
                 let _ = catch(inner);
                 assert!(take_last().is_none());
+                let _read = OnDrop(|| unwinding = Some(take_last()));
                 panic!("the outer job failed")
             });
             assert_eq!(caught, Err::<(), _>(Panicked { message: "the outer job failed".into() }));
+            assert_eq!(unwinding, Some(None), "take_last has nothing while the outer panic unwinds");
             assert!(take_last().is_none(), "the outer catch returned the panic");
         }
         assert!(std::panic::catch_unwind(|| panic!("the frame failed")).is_err());
@@ -340,6 +346,91 @@ fn a_panic_recovered_inside_catch_is_kept() {
         assert_eq!(caught, Ok(true));
         assert!(take_last().is_some_and(|last| last.starts_with("the job failed (at ")), "the newest panic is kept");
         assert!(take_last().is_none());
+
+        let read = catch(|| {
+            recover();
+            assert!(on_a_thread(|| panic!("the job failed")).is_err());
+            on_a_thread(take_last).expect("the other thread read the kept panic")
+        });
+        assert!(matches!(read, Ok(Some(last)) if last.starts_with("the job failed (at ")));
+        assert!(take_last().is_none(), "no older panic is shown after a newer one");
+    });
+}
+
+// Two panics can have one message. The one catch returns is taken back, whichever came first: the other was recovered
+// while the returned one unwound, or before the returned one was resumed from another thread.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn catch_takes_back_its_own_of_two_equal_messages() {
+    fn recover(tile: usize) {
+        assert!(std::panic::catch_unwind(|| panic!("tile {tile} failed")).is_err());
+    }
+    /// Recovers from a panic of the tile when it is dropped.
+    struct RecoversInDrop(usize);
+    impl Drop for RecoversInDrop {
+        fn drop(&mut self) {
+            recover(self.0);
+        }
+    }
+    alone("catch_takes_back_its_own_of_two_equal_messages", || {
+        install("CrashTest", "1.2.3", None);
+        let tile = MAX_KEPT;
+        recover(tile);
+        let recovered = take_last();
+        assert!(recovered.is_some());
+
+        let caught = catch(|| -> () {
+            let _recovers = RecoversInDrop(tile);
+            panic!("tile {tile} failed")
+        });
+        assert!(caught.is_err());
+        assert_eq!(take_last(), recovered);
+
+        let caught = catch(|| -> () {
+            recover(tile);
+            on_a_thread(move || panic!("tile {tile} failed")).unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+        });
+        assert!(caught.is_err());
+        assert_eq!(take_last(), recovered);
+        assert!(take_last().is_none());
+    });
+}
+
+// The allocator can give the text of a resumed panic the address a recovered one's text had. The newer one has it, so
+// that is the one returned.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_reused_text_address_is_of_the_newer_panic() {
+    let kept = |number: u64, catch: Option<u64>| Kept {
+        number,
+        thread: std::thread::current().id(),
+        catch,
+        text: Text::Owned(8),
+        message: "tile 1 failed".into(),
+        summary: String::new(),
+        superseded: false,
+    };
+    let mut panics = vec![kept(2, Some(1)), kept(3, None)];
+    take_back(&mut panics, 1, Text::Owned(8), "tile 1 failed");
+    assert_eq!(panics.iter().map(|panic| panic.number).collect::<Vec<_>>(), [2]);
+}
+
+// The payload of a caught panic is dropped after catch took the panic back, and its drop can use the crash log.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_payload_drops_after_its_panic_is_taken_back() {
+    /// Reads take_last when it is dropped.
+    struct ReadsInDrop(std::sync::mpsc::Sender<Option<String>>);
+    impl Drop for ReadsInDrop {
+        fn drop(&mut self) {
+            let _ = self.0.send(take_last());
+        }
+    }
+    alone("a_payload_drops_after_its_panic_is_taken_back", || {
+        install("CrashTest", "1.2.3", None);
+        let (read, last) = std::sync::mpsc::channel();
+        assert!(catch(|| std::panic::panic_any(ReadsInDrop(read))).is_err());
+        assert_eq!(last.recv().expect("the payload was dropped"), None);
     });
 }
 
@@ -377,6 +468,19 @@ fn a_bounded_number_of_panics_is_kept() {
         assert_eq!(caught, Err::<(), _>(Panicked { message: "the import failed".into() }));
         assert!(take_last().is_some_and(|last| last.starts_with(&format!("tile {MAX_KEPT} failed (at "))));
         assert!(take_last().is_none());
+
+        /// Recovers from a panic in each of `depth` nested catches; the innermost counts the kept panics.
+        fn nested(depth: usize) -> usize {
+            if depth == 0 {
+                return lock(&KEPT).len();
+            }
+            assert!(std::panic::catch_unwind(|| panic!("job {depth} failed")).is_err());
+            catch(|| nested(depth - 1)).expect("no catch returns a panic")
+        }
+        assert_eq!(catch(|| nested(MAX_KEPT + 1)), Ok(MAX_KEPT + 1), "each running catch has its own");
+        let kept = lock(&KEPT).len();
+        assert_eq!(kept, MAX_KEPT, "none runs any more");
+        assert!(take_last().is_some_and(|last| last.starts_with("job 1 failed (at ")));
     });
 }
 

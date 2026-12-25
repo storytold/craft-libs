@@ -63,9 +63,37 @@ struct Kept {
     thread: ThreadId,
     /// The number of the [`catch`] running there: until it returns, it may be about to return this panic.
     catch: Option<u64>,
+    /// The text of its payload.
+    text: Text,
     /// The redacted message, as in [`Panicked`].
     message: String,
     summary: String,
+    /// [`take_last`] returned a newer one while this one waited for its `catch`.
+    superseded: bool,
+}
+
+/// Where the text of a panic's payload is, which tells the panic from others with the same message: std moves the text
+/// from the hook to the payload a `catch_unwind` returns, and `resume_unwind` passes that payload on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Text {
+    /// The address of a `String`'s buffer. No later panic has it while the payload lives; an earlier one can have had it.
+    Owned(usize),
+    /// The address of a literal, the same in each of its panics.
+    Literal(usize),
+    /// The payload has no text.
+    None,
+}
+
+impl Text {
+    fn of(payload: &(dyn std::any::Any + Send)) -> Text {
+        if let Some(text) = payload.downcast_ref::<String>() {
+            Text::Owned(text.as_ptr().addr())
+        } else if let Some(text) = payload.downcast_ref::<&str>() {
+            Text::Literal(text.as_ptr().addr())
+        } else {
+            Text::None
+        }
+    }
 }
 
 /// The panic the hook reported last and when.
@@ -100,20 +128,24 @@ fn monotonic_secs() -> f64 {
     crate::clock::monotonic_ms() / 1000.0
 }
 
+/// Drops the oldest panics over [`MAX_KEPT`] that a newer one follows. The newest of each running [`catch`] and of none
+/// stay, so there are never more than those.
+fn trim(kept: &mut Vec<Kept>) {
+    while kept.len() > MAX_KEPT {
+        let followed = kept.iter().enumerate().position(|(i, old)| kept.iter().skip(i + 1).any(|newer| newer.catch == old.catch));
+        let Some(followed) = followed else { return };
+        kept.remove(followed);
+    }
+}
+
 /// Keeps the panic that starts on this thread for [`take_last`].
-fn keep(message: String, summary: String) {
+fn keep(text: Text, message: String, summary: String) {
     // Where a panic ends the process instead of unwinding, no `catch` returns it.
     let catch = if cfg!(panic = "unwind") { RUNNING.try_with(Cell::get).ok().flatten() } else { None };
     let number = NEXT_NUMBER.fetch_add(1, Ordering::Relaxed);
     let mut kept = lock(&KEPT);
-    kept.push(Kept { number, thread: std::thread::current().id(), catch, message, summary });
-    if kept.len() > MAX_KEPT {
-        // The newest of each running `catch` and of none stay, so there are never more than those.
-        let replaced = kept.iter().enumerate().position(|(i, old)| kept.iter().skip(i + 1).any(|newer| newer.catch == old.catch));
-        if let Some(replaced) = replaced {
-            kept.remove(replaced);
-        }
-    }
+    kept.push(Kept { number, thread: std::thread::current().id(), catch, text, message, summary, superseded: false });
+    trim(&mut kept);
 }
 
 /// The number of the report the hook makes of the panic `summary` at the Unix time `unix` and the monotonic time `now`,
@@ -225,7 +257,7 @@ pub fn install(app: &'static str, version: &'static str, dir: Option<PathBuf>) {
             let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
             let thread = std::thread::current().name().unwrap_or("unnamed").to_owned();
             let summary = format!("{message} (at {at}, thread {thread})");
-            keep(message, summary.clone());
+            keep(Text::of(info.payload()), message, summary.clone());
             #[cfg_attr(target_arch = "wasm32", allow(unused_variables, reason = "the file side is native only"))]
             let Some(number) = report_now(&summary, unix_secs(), monotonic_secs()) else {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -291,15 +323,17 @@ pub fn record(message: &str) {
 pub fn take_last() -> Option<String> {
     // filmcraft: crates/ui-egui/src/crash.rs:50
     let recovered = (!std::thread::panicking()).then(|| std::thread::current().id());
-    let mut last = None;
-    lock(&KEPT).retain_mut(|panic| {
-        let waits = panic.catch.is_some() && Some(panic.thread) != recovered;
-        if !waits {
-            last = Some(std::mem::take(&mut panic.summary));
-        }
-        waits
+    let mut kept = lock(&KEPT);
+    let newest = kept.iter().rposition(|panic| !panic.superseded && (panic.catch.is_none() || Some(panic.thread) == recovered))?;
+    let last = kept.remove(newest).summary;
+    // An older one whose `catch` still runs stays until that returns: it may be the one returned.
+    let mut older = 0..newest;
+    kept.retain_mut(|panic| {
+        let is_older = older.next().is_some();
+        panic.superseded |= is_older;
+        !is_older || panic.catch.is_some()
     });
-    last
+    Some(last)
 }
 
 /// Today's crash log file, when [`install`] was given a directory.
@@ -330,32 +364,47 @@ pub fn catch<T>(f: impl FnOnce() -> T) -> Result<T, Panicked> {
     let outer = RUNNING.replace(Some(number));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
     RUNNING.set(outer);
-    // The hook kept the redacted message; comparing the raw one would keep a quoted panic.
-    let result = result.map_err(|payload| Panicked::of(&*payload));
-    let mut kept = lock(&KEPT);
-    if let Err(panicked) = &result {
-        take_back(&mut kept, number, &panicked.message);
-    }
-    for recovered in kept.iter_mut().filter(|panic| panic.catch == Some(number)) {
-        recovered.catch = None;
-    }
-    result
+    let result = result.map_err(|payload| (Panicked::of(&*payload), payload));
+    settle(number, result.as_ref().err().map(|(panicked, payload)| (Text::of(&**payload), panicked.message.as_str())));
+    // The payload goes last, with no lock held: its drop is the panicking code's.
+    result.map_err(|(panicked, _payload)| panicked)
 }
 
-/// Removes the panic with `message` that the [`catch`] of `number` returns: the one that started in it, or else, resumed
-/// from other threads, those kept since it started, or else the newest, from a thread that panicked before or in another
-/// `catch`.
-fn take_back(kept: &mut Vec<Kept>, number: u64, message: &str) {
-    if let Some(here) = kept.iter().rposition(|panic| panic.catch == Some(number) && panic.message == message) {
-        kept.remove(here);
-        return;
+/// Ends the [`catch`] of `number`: the panic it `returned`, by the text of its payload and its redacted message, is taken
+/// back, and the others that started in it wait no longer.
+fn settle(number: u64, returned: Option<(Text, &str)>) {
+    let mut kept = lock(&KEPT);
+    if let Some((text, message)) = returned {
+        take_back(&mut kept, number, text, message);
     }
-    let before = kept.len();
-    kept.retain(|panic| panic.catch.is_some() || panic.number < number || panic.message != message);
-    if kept.len() == before
-        && let Some(newest) = kept.iter().rposition(|panic| panic.message == message)
-    {
-        kept.remove(newest);
+    kept.retain_mut(|panic| {
+        if panic.catch != Some(number) {
+            return true;
+        }
+        panic.catch = None;
+        !panic.superseded
+    });
+    trim(&mut kept);
+}
+
+/// Removes the panic with this text and `message` that the [`catch`] of `number` returns. When it was resumed from another
+/// thread that panicked since the `catch` started, the ones of the same message on other threads since then go too.
+fn take_back(kept: &mut Vec<Kept>, number: u64, text: Text, message: &str) {
+    let newest = |catch: Option<Option<u64>>| {
+        kept.iter().rposition(|panic| panic.text == text && panic.message == message && catch.is_none_or(|catch| panic.catch == catch))
+    };
+    let returned = match text {
+        // An older one with the address had it before.
+        Text::Owned(_) => newest(None),
+        // Any of them can be the one: rather one that started in this `catch`, then one that waits for no other.
+        Text::Literal(_) | Text::None => newest(Some(Some(number))).or_else(|| newest(Some(None))).or_else(|| newest(None)),
+    };
+    let Some(returned) = returned else { return };
+    let meanwhile = |panic: &Kept| panic.catch.is_none() && panic.number > number && panic.message == message;
+    if kept.get(returned).is_some_and(meanwhile) {
+        kept.retain(|panic| !meanwhile(panic));
+    } else {
+        kept.remove(returned);
     }
 }
 
