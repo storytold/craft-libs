@@ -118,6 +118,15 @@ impl RasterImage<'_> {
             func(image);
         }
     }
+
+    /// Craft patch (default spaces): the default color space (`/DefaultGray`, `/DefaultRGB` or
+    /// `/DefaultCMYK` of the resources in scope, ISO 32000-2 §8.6.5.6) that this draw of the
+    /// image uses in place of its device space, with the cache key of the object it was read
+    /// from. `None` when the image is drawn in its own color space. The same image drawn where a
+    /// default is in scope and where none is answers each draw by its own scope.
+    pub fn default_color_space(&self) -> Option<(&crate::color::ColorSpace, u128)> {
+        self.0.default_color_space()
+    }
 }
 
 /// Craft patch (flatten): a raster image decoded into inks rather than RGB.
@@ -195,6 +204,11 @@ pub struct RgbData {
     pub height: u32,
     /// Whether the image should be interpolated.
     pub interpolate: bool,
+    /// PdfCraft patch (#1700): whether the source is 1 bit per component (a `/BitsPerComponent 1`
+    /// image, or a stencil mask). Minified, such a source is area-averaged instead of sampled:
+    /// picking samples drops one-pixel strokes (image-mask glyphs, fax-era and OCR fonts). See
+    /// `Renderer::draw_image`.
+    pub one_bit: bool,
     /// Additional scaling factors to apply to the image.
     ///
     /// In most cases, those factors will just be 1.0, and you can
@@ -221,6 +235,8 @@ pub struct LumaData {
     pub height: u32,
     /// Whether the image should be interpolated.
     pub interpolate: bool,
+    /// PdfCraft patch (#1700): whether the source is 1 bit per component, as for [`RgbData`].
+    pub one_bit: bool,
     /// Additional scaling factors to apply to the image.
     ///
     /// In most cases, those factors will just be 1.0, and you can
@@ -267,6 +283,15 @@ impl ImageData {
         match self {
             Self::Rgb(d) => d.interpolate,
             Self::Luma(d) => d.interpolate,
+        }
+    }
+
+    /// PdfCraft patch (#1700): whether the source is 1 bit per component, so a minified draw
+    /// averages its pixels instead of picking them.
+    pub fn one_bit(&self) -> bool {
+        match self {
+            Self::Rgb(d) => d.one_bit,
+            Self::Luma(d) => d.one_bit,
         }
     }
 
@@ -338,24 +363,6 @@ pub struct StrokeProps {
     pub dash_array: SmallVec<[f32; 4]>,
     /// The dash offset.
     pub dash_offset: f32,
-}
-
-/// PdfCraft patch: longest dash array kept. A longer one strokes solid; it is copied by every
-/// saved graphics state, and real dash patterns have a handful of entries.
-pub(crate) const MAX_DASH_ENTRIES: usize = 256;
-
-/// PdfCraft patch: the dash array a `d` operator or `/D` entry sets, from its numbers.
-pub(crate) fn dash_array(values: impl Iterator<Item = f32>) -> SmallVec<[f32; 4]> {
-    // kurbo apparently cannot properly deal with offsets that are exactly 0.
-    let dashes: SmallVec<[f32; 4]> = values
-        .take(MAX_DASH_ENTRIES + 1)
-        .map(|n| if n == 0.0 { 0.01 } else { n })
-        .collect();
-    if dashes.len() > MAX_DASH_ENTRIES {
-        warn!("dash array is too long; stroking solid");
-        return smallvec![];
-    }
-    dashes
 }
 
 impl Default for StrokeProps {

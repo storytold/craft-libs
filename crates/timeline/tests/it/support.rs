@@ -5,13 +5,13 @@
 use std::ops::Range;
 
 use craft_timeline::fx::Standard;
-use craft_timeline::model::{
+use craft_timeline::interchange::{
     AudioStreamInfo, Catalog, ClipId, EffectDef, EffectInstance, EffectKind, Generator, ItemId, ItemKind, Label, MediaClip, MediaInfo, MediaKind,
     MediaRef, ParamDef, ParamValue, Project, Sequence, SequenceSettings, Track, TrackId, TrackItem, TrackKind, Transition, TransitionAlign,
     TransitionId, VideoStreamInfo,
 };
-use craft_timeline::time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 use craft_timeline::{Error, ExportOptions, Format, ImportOptions, Imported, Report, fcp7, fcpxml, otio};
+use craft_timeline::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
 /// [`Standard`] and a few effects an application adds: a blur, a grade, two transitions.
 pub struct TestCatalog;
@@ -27,6 +27,27 @@ fn extra() -> Vec<EffectDef> {
     };
     let float = |id: &str, label: &str, v: f64| ParamDef { id: id.into(), label: label.into(), default: ParamValue::Float(v) };
     vec![
+        def(
+            "matte",
+            "Test Matte",
+            EffectKind::Video,
+            "Test",
+            vec![
+                ParamDef { id: "layer".into(), label: "Source Layer".into(), default: ParamValue::Choice(0) },
+                ParamDef { id: "tint".into(), label: "Tint".into(), default: ParamValue::Color([0.0; 4]) },
+            ],
+        ),
+        def(
+            "mix",
+            "Test Mix",
+            EffectKind::Audio,
+            "Test",
+            vec![
+                ParamDef { id: "enabled".into(), label: "Enabled".into(), default: ParamValue::Bool(true) },
+                ParamDef { id: "note".into(), label: "Note".into(), default: ParamValue::Text(String::new()) },
+                float("gain", "Gain", 0.0),
+            ],
+        ),
         def("gaussian_blur", "Gaussian Blur", EffectKind::Video, "Blur & Sharpen", vec![float("blurriness", "Blurriness", 0.0)]),
         def("lumetri", "Lumetri Color", EffectKind::Video, "Color Correction", vec![float("exposure", "Exposure", 0.0)]),
         def("dip_to_white", "Dip to White", EffectKind::VideoTransition, "Dissolve", vec![]),

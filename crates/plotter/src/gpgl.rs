@@ -42,6 +42,6 @@ pub fn encode(job: &Job) -> Result<Program, Error> {
         }
     }
     // Park below the cut, head up.
-    c.push(Command::Raw(format!("M{},0", units(prepared.bbox_mm.2 + job.end_feed_mm.max(0.0), UNITS_PER_MM))));
+    c.push(Command::Raw(format!("M{},0", units(prepared.bbox_mm.2 + dm + job.end_feed_mm.max(0.0), UNITS_PER_MM))));
     Ok(Program { commands: c, bbox_mm: Some(prepared.bbox_mm), framing: Framing::Etx, registration_wait: None })
 }
