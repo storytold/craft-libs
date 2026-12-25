@@ -410,8 +410,9 @@ impl Disk {
             std::thread::sleep(LOCK_POLL);
             match self.write_newer_of(Some(&unread), tries + 1 >= READ_TRIES, &mut time) {
                 Some(left) => (unread, tries) = (left, tries + 1),
-                // The window that has the lock may be changing the same file, so the reads start again.
-                None => tries = 1,
+                // The window that has the lock may be changing the same file, so the reads start again. This
+                // try read nothing.
+                None => tries = 0,
             }
         }
         // What is left stays in memory for the next call: nothing is written without the lock.
@@ -430,23 +431,43 @@ impl Disk {
             if only.is_some_and(|only| !only.contains(id)) {
                 return true;
             }
-            let Some(newer) = newer else {
-                return !self.delete_file(id);
-            };
             let on_disk = self.read_file(id);
-            if !last && is_not_given(&on_disk) {
+            let given = !is_not_given(&on_disk);
+            if !last && !given {
                 unread.push(id.clone());
                 return true;
             }
+            let Some(newer) = newer else {
+                // While the file stayed, another window may have found the picture of this request.
+                if on_disk.is_ok_and(|record| record.is_some_and(|record| record.job.is_some() && !record.removed)) {
+                    return false;
+                }
+                return !given || !self.delete_file(id);
+            };
             self.write(&newer.with(on_disk.ok().flatten().as_ref())).is_err()
         });
         Some(unread)
     }
 
-    /// Deletes the record. One that cannot be deleted counts as deleted in this process.
+    /// Deletes the record. One that cannot be deleted now counts as deleted in this process, and
+    /// [`Self::write_newer`] deletes it later. When the app ends before that, the file asks its question
+    /// at the next start.
     pub fn delete(&self, id: &JobId) {
-        // Another window that has read the file for a change would write it back.
-        let _lock = self.lock_change(&mut LockTime::new());
+        // A file that stays asks a question in the other windows, so this waits for as long as it can.
+        let mut time = LockTime::new();
+        let lock = loop {
+            match self.lock_change(&mut time) {
+                Err(NoLock::Held) if !time.is_spent() => {}
+                result => break result,
+            }
+        };
+        if matches!(lock, Err(NoLock::Held)) {
+            // The window that has the lock may have read the file for a change, and would write it back.
+            let mut memory = self.memory();
+            memory.newer.insert(id.clone(), None);
+            memory.percent.remove(id);
+            return;
+        }
         self.delete_now(id);
     }
 
@@ -459,21 +480,23 @@ impl Disk {
             memory.newer.insert(id.clone(), None);
         }
         memory.percent.remove(id);
-        drop(memory);
-        // The lock file means nothing without the record.
-        let _ = fs::remove_file(self.lock_file(id));
     }
 
     /// Whether the file is gone.
     fn delete_file(&self, id: &JobId) -> bool {
-        match self.fs.remove(&self.record_file(id)) {
+        let gone = match self.fs.remove(&self.record_file(id)) {
             Ok(()) => {
                 // A record that comes back after a power failure asks a question and sends nothing.
                 let _ = self.fs.sync_dir(&self.dir);
                 true
             }
             Err(error) => error.kind() == io::ErrorKind::NotFound,
+        };
+        if gone {
+            // The lock file means nothing without the record.
+            let _ = fs::remove_file(self.lock_file(id));
         }
+        gone
     }
 
     /// Deletes the records of rows that were removed long ago. The pictures stay.

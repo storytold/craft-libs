@@ -178,6 +178,18 @@ impl Desk {
         }
     }
 
+    /// A press that is stopped while another window has the change lock. Returns the record that stays.
+    fn stopped_while_the_lock_is_held(&self) -> PathBuf {
+        let (approval, cancel) = (self.approval(), CancelToken::new());
+        let stop = cancel.clone();
+        *self.trouble.during.lock().unwrap() = Some(Box::new(move || stop.cancel()));
+        *self.records.disk.change_held.lock().unwrap() = vec![FOR_LONG; 2];
+        assert_eq!(self.generator.submit(approval, &cancel).unwrap_err(), NotSent::Cancelled);
+        let mut left = self.files("json");
+        assert_eq!(left.len(), 1, "the file stays while the other window has the lock");
+        left.remove(0)
+    }
+
     fn paid(&self) -> usize {
         self.server.recorded().iter().filter(|request| request.path == GENERATE).count()
     }
@@ -289,6 +301,51 @@ fn a_record_is_deleted_while_no_other_window_can_write_it_back() {
 }
 
 #[test]
+fn a_record_that_another_window_may_be_changing_is_deleted_by_a_later_call() {
+    let desk = Desk::new(|_| {});
+    let left = desk.stopped_while_the_lock_is_held();
+    assert_eq!(*desk.records.disk.change_waited.lock().unwrap(), LOCK_WAITS, "it waits for as long as a call can");
+    assert!(left.with_extension("lock").exists(), "the lock file of the job stays too");
+    assert!(desk.records.jobs().unwrap().jobs.is_empty(), "it counts as deleted here");
+
+    // The next press deletes it first.
+    let next = desk.started();
+    assert!(!left.exists() && !left.with_extension("lock").exists());
+    assert_eq!(*desk.trouble.deleted_alone.lock().unwrap(), [true]);
+    assert_eq!(desk.after_a_restart().iter().map(|job| &job.id).collect::<Vec<_>>(), [&next.id]);
+}
+
+#[test]
+fn a_record_that_waits_to_be_deleted_is_kept_when_another_window_found_its_picture() {
+    let desk = Desk::new(|_| {});
+    let left = desk.stopped_while_the_lock_is_held();
+    let asks = Record::from_json(&fs::read(&left).unwrap()).unwrap();
+    let theirs = Record { stage: Stage::Started, job: Some("job_1".to_owned()), ..asks };
+    fs::write(&left, theirs.to_json()).unwrap();
+    // The file is not given for a moment, and the call waits for what it says.
+    *desk.records.disk.reads_refused.lock().unwrap() = 3;
+    desk.records.disk.write_newer();
+    let kept = desk.records.disk.known(&theirs.id).unwrap();
+    assert_eq!((kept.record.stage, kept.unsaved), (Stage::Started, false));
+}
+
+#[test]
+fn a_record_is_deleted_when_there_can_be_no_lock() {
+    let desk = Desk::new(|_| {});
+    let record = desk.records.disk.known(&desk.started().id).unwrap().record;
+    let folder = tempfile::tempdir().unwrap();
+    let disk = Records::open(&folders(folder.path()), &mira()).unwrap().disk;
+    assert!(disk.lock_sending().is_ok(), "this makes the folder");
+    disk.create(&record).unwrap();
+    // A folder in the place of the lock file cannot be opened as one.
+    let file = files(folder.path(), "json").remove(0);
+    fs::create_dir(file.with_file_name("change.lock")).unwrap();
+    assert!(matches!(disk.lock_change(&mut LockTime::new()), Err(NoLock::Failed(_))));
+    disk.delete(&record.id);
+    assert!(!file.exists(), "no other window has the lock");
+}
+
+#[test]
 fn a_file_that_the_system_does_not_give_at_first_is_read_again() {
     let mut reads = 0;
     let listed = read_again(|| {
@@ -340,7 +397,7 @@ fn a_paid_picture_is_not_left_behind_when_its_record_is_not_given_for_a_moment()
 
 #[test]
 fn what_another_window_wrote_is_kept_when_its_record_is_not_given_for_a_moment() {
-    let calls: [fn(&Records, &JobId); 5] = [
+    let calls: [fn(&Records, &JobId); 6] = [
         |records, _| records.disk.write_newer(),
         |records, _| {
             // The other window has the lock at the last of the tries, and the file is in use after that too.
@@ -352,6 +409,12 @@ fn what_another_window_wrote_is_kept_when_its_record_is_not_given_for_a_moment()
             // It has the lock for a second time, right before the last of the tries.
             *records.disk.change_held.lock().unwrap() = [vec![FREE, FOR_LONG], vec![FREE; 47], vec![FOR_LONG]].concat();
             *records.disk.reads_refused.lock().unwrap() = 49;
+            records.disk.write_newer();
+        },
+        |records, _| {
+            // After the refused locks, only the last of the 50 new reads gets the file.
+            *records.disk.change_held.lock().unwrap() = vec![FREE, FOR_LONG, FOR_LONG];
+            *records.disk.reads_refused.lock().unwrap() = 1 + 49;
             records.disk.write_newer();
         },
         |records, id| records.stop_waiting(id).unwrap(),
