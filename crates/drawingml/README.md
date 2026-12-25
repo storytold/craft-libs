@@ -31,6 +31,8 @@ These modules hold types only; their readers and writers are not here yet.
 
 A picture or sound is a `MediaId`; whoever owns the package keeps the bytes. Themes are not here yet.
 
+`chart::patch` (`cache_mut`, `set_name`, `set_points`) writes new series names and points into the caches of a chart part kept as XML.
+
 ## Preset shapes and text warps
 
 Preset names are the file's (`roundRect`, `rightArrow`, `textArchUp`) so files round-trip. The
