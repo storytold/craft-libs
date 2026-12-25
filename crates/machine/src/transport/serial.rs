@@ -2,7 +2,7 @@
 //! — Grbl/Marlin boards, many sign plotters, Graphtec CE serial ports — and
 //! Bluetooth cutters once OS pairing exposes an RFCOMM port.
 
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::time::{Duration, Instant};
 
 use super::{DEFAULT_TIMEOUT, Transport};
@@ -11,6 +11,34 @@ use crate::MachineError;
 /// How long a write waits without the port taking a byte, so that a cutter which holds the
 /// sender off while it works does not end the job.
 const STALL_LIMIT: Duration = Duration::from_secs(120);
+
+/// How much goes to the port at once. A tty write blocks until all of it is queued, so a long one
+/// would not come back from a device that holds the sender off.
+const CHUNK: usize = 256;
+
+/// Writes all of `data`, giving up after `stall` without the port taking a byte.
+fn write_through<W: std::io::Write + ?Sized>(port: &mut W, data: &[u8], stall: Duration) -> std::io::Result<()> {
+    use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    let mut rest = data;
+    let mut progress = Instant::now();
+    while !rest.is_empty() {
+        match port.write(rest.get(..CHUNK).unwrap_or(rest)) {
+            Ok(n) if n > 0 => {
+                rest = rest.get(n..).unwrap_or_default();
+                progress = Instant::now();
+                continue;
+            }
+            Ok(_) => std::thread::sleep(Duration::from_millis(10)),
+            // Held off by flow control: the port's timeout is shorter than a long cut.
+            Err(e) if matches!(e.kind(), TimedOut | Interrupted | WouldBlock) => {}
+            Err(e) => return Err(e),
+        }
+        if progress.elapsed() >= stall {
+            return Err(std::io::Error::new(TimedOut, format!("the device took no data for {} s", stall.as_secs())));
+        }
+    }
+    Ok(())
+}
 
 /// Who tells the sender to wait while the device's buffer is full.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -58,24 +86,7 @@ impl SerialTransport {
 
 impl Transport for SerialTransport {
     fn write(&mut self, data: &[u8]) -> Result<usize, MachineError> {
-        let mut rest = data;
-        let mut progress = Instant::now();
-        while !rest.is_empty() {
-            match self.port.write(rest) {
-                Ok(n) if n > 0 => {
-                    rest = rest.get(n..).unwrap_or_default();
-                    progress = Instant::now();
-                    continue;
-                }
-                Ok(_) => std::thread::sleep(Duration::from_millis(10)),
-                // Held off by flow control: the port's timeout is shorter than a long cut.
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock) => {}
-                Err(e) => return Err(MachineError::Transport(format!("{}: {e}", self.name))),
-            }
-            if progress.elapsed() >= STALL_LIMIT {
-                return Err(MachineError::Transport(format!("{}: the device took no data for {} s", self.name, STALL_LIMIT.as_secs())));
-            }
-        }
+        write_through(&mut *self.port, data, STALL_LIMIT).map_err(|e| MachineError::Transport(format!("{}: {e}", self.name)))?;
         Ok(data.len())
     }
 
@@ -97,5 +108,41 @@ impl Transport for SerialTransport {
 
     fn describe(&self) -> String {
         self.name.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Takes `room` bytes, at most three at a time, then nothing.
+    struct Slow {
+        taken: Vec<u8>,
+        room: usize,
+    }
+
+    impl std::io::Write for Slow {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            let n = data.len().min(3).min(self.room);
+            if n == 0 {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            self.room -= n;
+            self.taken.extend(data.iter().take(n));
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_write_sends_every_piece_and_gives_up_when_nothing_moves() {
+        let mut port = Slow { taken: Vec::new(), room: 8 };
+        assert!(write_through(&mut port, b"PD100,0;", Duration::ZERO).is_ok());
+        assert_eq!(port.taken, b"PD100,0;");
+        let stalled = write_through(&mut port, b"PU;", Duration::ZERO);
+        assert!(matches!(stalled, Err(e) if e.kind() == std::io::ErrorKind::TimedOut));
     }
 }
