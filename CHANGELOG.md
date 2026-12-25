@@ -60,9 +60,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ui-contract: a shortcut on an arrow with Cmd, Ctrl or Alt runs with the document canvas focused
 
-- An arrow with Cmd, Ctrl or Alt that the keymap binds to an enabled command runs it while the document canvas has the
-  focus, as it does with nothing focused. Before, the focused canvas took every arrow as a nudge. An unbound arrow, a
-  plain one and one with Shift alone nudge as before, and a text editor keeps its caret keys.
+- An arrow with Cmd, Ctrl or Alt that the keymap binds runs its command while the document canvas has the focus, as it
+  does with nothing focused, when the binding applies to the canvas: an application one, or one in a scope around the
+  canvas or of the canvas itself. While that command is disabled the press does nothing. Before, the focused canvas took
+  every arrow as a nudge. An unbound arrow, one only another panel binds, a plain one and one with Shift alone nudge as
+  before, and a text editor keeps its caret keys.
 
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 

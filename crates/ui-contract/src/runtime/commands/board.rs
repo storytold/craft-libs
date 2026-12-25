@@ -1459,6 +1459,31 @@ fn binds_where(ctx: &Context, viewport: ViewportId, chord: &Chord, enabled: bool
     keys.matching(false, |active, outer| !matches!(keys.keymap.lookup_where(chord, false, active, outer, &accept), craft_keymap::Lookup::None))
 }
 
+/// Whether the window's keymap binds a single press of `chord` in `viewport` in a scope that applies to its document canvas
+/// `canvas`, whether or not the command is enabled: a scope that applies to the focus ([`scope_applies`]), or one the canvas
+/// is itself an instance of, which it is with nothing focused too. A binding that would run only through panel fallthrough
+/// (another panel's key) does not count. Notes no reader.
+pub(crate) fn binds_on_canvas(ctx: &Context, viewport: ViewportId, canvas: Id, chord: &Chord) -> bool {
+    let Some((keys, _)) = key_scopes_at_focus(ctx, viewport) else { return false };
+    let own = with(ctx, |board| board.scopes_around(&[canvas]));
+    let keymap = &keys.keymap;
+    let platform = keymap.platform();
+    let want = chord.effective(platform);
+    keys.matching(false, |active, outer| {
+        let accept = |command: &CommandRef| {
+            let home = with(ctx, |board| keys.reaches(board, command).then(|| board.def(command).map_or_else(Scope::app, |def| def.scope.clone())));
+            home.is_some_and(|home| {
+                keymap.bindings(command).iter().any(|binding| {
+                    let scope = binding.scope.as_ref().unwrap_or(&home);
+                    binding.trigger.single_chord().is_some_and(|chord| chord.effective(platform) == want)
+                        && (scope_applies(keymap.scopes(), scope, active, outer) || own.contains(&scope.as_str()))
+                })
+            })
+        };
+        !matches!(keymap.lookup_where(chord, false, active, outer, &accept), craft_keymap::Lookup::None)
+    })
+}
+
 /// Whether `scope` applies to the focus that `active` and `outer` describe: the application scope, the focused panel, a panel
 /// around it (`outer`), a panel it shares shortcuts with, or an active context. Not another panel, whose keymap binding
 /// runs only through panel fallthrough.
