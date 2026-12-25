@@ -167,9 +167,9 @@ pub struct TextOptions {
     /// Enter does something in the field itself (it saves or runs a search): the field takes the `Submit` intent, so the
     /// enclosing dialog's default button does not act on it.
     pub submits: bool,
-    /// The Enter that ends an edit (it commits a typed value) is the field's, so the enclosing dialog's default button
-    /// does not act on it; an Enter with no edit under way goes on to that button. A field the user types a value
-    /// into, then presses Enter again to accept the dialog.
+    /// The Enter that ends an edit (it commits a typed value, or refuses one that does not parse) is the field's, so the
+    /// enclosing dialog's default button does not act on it; an Enter with no edit under way goes on to that button. A
+    /// field the user types a value into, then presses Enter again to accept the dialog.
     pub submits_edit: bool,
     /// An Enter that commits, and Escape, end the edit and give up the focus, as leaving the field does: a field the
     /// user types one value into and goes back to what they were doing (a timecode). An Enter whose text is no value
@@ -499,7 +499,9 @@ pub struct EditorState<'a> {
     /// The editor draws the marked text of the pre-edits it is given ([`EditorState::marked`]). Such an editor that
     /// reports `composing: false` while the input method still composes ended the composition itself, even in the pass
     /// the pre-edit arrived in (a pre-edit and a refused deletion in one frame), and the OS composition is interrupted.
-    /// An editor that shows no marked text leaves it `false`, so the OS composes for it until the commit.
+    /// An editor that shows no marked text leaves it `false`, so the OS composes for it until the commit. When the
+    /// window loses the focus first, it gets the pre-edit as a commit, and an editor that draws marked text gets
+    /// `EditorInput::EndComposition`.
     pub shows_marked: bool,
     /// Whether undo and redo have something to do; false sends them to the app command (11.3).
     pub can_undo: bool,

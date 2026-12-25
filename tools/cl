@@ -69,7 +69,7 @@ ROOT = "feature-root"
 # Domain crates the story renderer can link, by the crate's short name.
 RENDER_FEATURES = {
     "automation", "browse", "color-ui", "draw", "imaging", "layers", "menu", "pages", "print", "review", "table", "text",
-    "theme-store", "timeline", "audio", "dialogs", "font-manager", "update",
+    "theme-store", "timeline", "artcraft-ui", "audio", "dialogs", "font-manager", "update",
 }
 # The egui crates every framework crate builds on: a feature only a dev-dependency line asks of one rebuilds the framework.
 EGUI_FAMILY = {"egui", "epaint", "epaint_default_fonts", "emath", "ecolor"}

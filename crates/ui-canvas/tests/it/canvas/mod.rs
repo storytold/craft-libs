@@ -24,6 +24,9 @@ pub(crate) mod memo_reads;
 pub(crate) mod modal_wheel;
 
 pub(crate) mod momentary_modifiers;
+pub(crate) mod momentary_open_outline;
+
+pub(crate) mod momentary_other_window;
 
 pub(crate) mod navigate;
 
@@ -70,6 +73,8 @@ pub(crate) mod rotate_view_cursor;
 pub(crate) mod rotate_options_dial;
 
 pub(crate) mod scrollbars;
+
+pub(crate) mod surround_color;
 
 pub(crate) mod scroll_limit_keys_wheel;
 

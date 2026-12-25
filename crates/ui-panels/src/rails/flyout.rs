@@ -162,9 +162,10 @@ impl DoubleOpen {
 
     /// A double-click opens on press but still activates on a click release. A real hold or drag
     /// loses that exception. Only a pass with the button still `down` times the hold: a quick release
-    /// the press machine delivers in a later pass must not become a hold by that delay.
+    /// the press machine delivers in a later pass must not become a hold by that delay, and neither must a release
+    /// seen while a newer press holds the button: `down` then belongs to that press, not to the one that ended.
     fn activates_as_click(&mut self, phase: PressPhase, down: bool, now: f64, hold_delay: f64) -> bool {
-        if down && phase.start().is_some_and(|start| now >= start.time + hold_delay) {
+        if down && phase.button_down() && phase.start().is_some_and(|start| now >= start.time + hold_delay) {
             self.click_opening = false;
         }
         self.click_opening
@@ -190,6 +191,12 @@ struct Laid {
 /// release that ends a hold fires nothing. With `double_click_opens` a double-click opens the flyout on its second press,
 /// a one-row flyout on a one-tool button, and still activates as a click on release. A modified press is never a double
 /// click.
+///
+/// A primary press on the button while its flyout is open closes the flyout, and its release is the click it is with
+/// the flyout closed. Held past the hold deadline, the press opens the flyout again on a button that has a flyout: not
+/// on a one-tool button with no lead row, whose one-row flyout only a double-click opens, so a hold there leaves it
+/// closed. A right click counts toward the double-click: a double-click that follows one at once ends with the flyout
+/// closed.
 ///
 /// With `tear_off` a bar runs down the flyout's end edge, named by `RailWords::tear_off`: a press on it dragged past
 /// the press slop, a click on it, or the release over it of the press that opened the flyout closes the flyout and
@@ -507,7 +514,13 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             };
             // A reveal of another tool than the shown one opens the flyout on its row; it selects nothing.
             let reveal = self.reveal_row.is_some_and(|at| at != shown_at);
-            if (away || reveal || double_open) && !menu.is_open(cx) {
+            // A press on the slot closes the open flyout at once, so its release is a plain click; held on, the hold above
+            // opens the flyout again. A press right after a right click counts as a double-click's second, and closes too.
+            let pressed = matches!(phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary);
+            if pressed && menu.is_open(cx) {
+                menu.close(cx);
+            } else if (double_open || (self.has_flyout() && (away || reveal))) && !menu.is_open(cx) {
+                // One-tool slots opt in to double-click only, never ordinary drag or reveal.
                 menu.open(cx);
             }
             open = menu.is_open(cx);
@@ -518,7 +531,12 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let pressing = cx.press().phase.is_press();
         let activated = cx.activation().is_some();
         let held = {
+            let new_press = matches!(cx.press().phase, PressPhase::Down { .. });
             let slot = cx.memory::<Held>();
+            // A press can follow a release with no pass between them: what the last press opened is not this one's.
+            if new_press {
+                slot.0 = false;
+            }
             if pressing {
                 slot.0 |= open;
             }

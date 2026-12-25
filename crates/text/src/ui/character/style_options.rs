@@ -1,19 +1,20 @@
 //! `TextStyleOptions`: the body of the Character Style and Paragraph Style options dialogs, a name and one include
 //! check with a field per row.
 
-use craft_behavior::{EditEvent, IconId, Mixed};
+use craft_behavior::{ColumnWidth, EditEvent, IconId, Mixed};
 use craft_theme::Srgba;
 use craft_ui::buttons::IconButton;
 use craft_ui::choice::{Checkbox, Swatch};
 use craft_ui::contract::{
     Bind, Entry, FieldLayout, GlyphLabel, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, clicked,
 };
-use craft_ui::display::Text;
+use craft_ui::display::{Divider, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::patterns::form_dialogs::HostRequests;
-use craft_ui::runtime::env::{Env, Label, WordTemplate};
-use craft_ui::text::TextField;
+use craft_ui::runtime::env::{Env, Label, WordTemplate, with_env};
+use craft_ui::style::TypeRole;
+use craft_ui::text::{NumberEnter, TextField};
 use egui::{Response, Ui};
 
 use super::paragraph::{INDENT_RANGE, SPACE_RANGE};
@@ -204,6 +205,14 @@ const ALIGNS: [(TextAlign, &str); 7] = [
     (TextAlign::JustifyAll, "justify-all"),
 ];
 
+/// Whether the rows stand on the page of a dialog ([`TextStyleOptions::page`]): the check has a column of its own
+/// width and the field takes the rest of the row, instead of half the row each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+struct OnPage(bool);
+
+/// The columns of a row on the page of a dialog.
+const PAGE_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Toggle, ColumnWidth::fill(1.0)];
+
 /// The options of a character or paragraph style: a name field, then one include check and field per row of `rows`.
 /// A row that is not included shows the inherited value and takes no input; every length row is in the type unit.
 #[must_use = "show the editor with `show`"]
@@ -220,6 +229,12 @@ pub struct TextStyleOptions<'a> {
     /// The name field takes input.
     #[prop]
     renamable: bool,
+    /// The editor is the page of this name in a dialog, which has the title and the close button: no title row, the
+    /// page's name as a heading with a line under it between the name field and the rows, and the Enter that ends an
+    /// edit, or that the field refuses, stays in its field; an Enter with no edit under way reaches the dialog's OK.
+    /// Under the app's [`NumberEnter::Commits`] the number fields keep every Enter.
+    #[prop(into)]
+    page: Option<Label>,
     /// The family field is craft-font-manager's font picker over `source`.
     #[cfg(feature = "font-picker")]
     #[prop(name = "font_picker")]
@@ -244,6 +259,7 @@ impl<'a> TextStyleOptions<'a> {
             styles,
             unit: DocUnit::points(),
             renamable: true,
+            page: None,
             #[cfg(feature = "font-picker")]
             picker: None,
         }
@@ -252,7 +268,7 @@ impl<'a> TextStyleOptions<'a> {
     /// Shows the editor and returns the changes the user made.
     pub fn show(self, ui: &mut Ui) -> TextStyleOptionsOutput {
         let (label, values, rows) = (self.label, self.values, self.rows);
-        let (families, styles, unit, renamable) = (self.families, self.styles, self.unit, self.renamable);
+        let (families, styles, unit, renamable, page) = (self.families, self.styles, self.unit, self.renamable, self.page);
         #[cfg(feature = "font-picker")]
         let mut picker = self.picker;
         let env = Env::of(ui);
@@ -290,15 +306,23 @@ impl<'a> TextStyleOptions<'a> {
         let mut requests = HostRequests::new();
         let mut closed = false;
 
-        let shown = Stack::new().label(label.clone()).show(ui, |ui, _| {
-            Row::new().fill_width().show(ui, |ui, _| {
-                Text::new(label.clone()).show(ui);
-                let close = IconButton::new(IconId::new("close")).label(words.close.clone()).show(ui);
-                closed = clicked(&close);
+        let mut body = |ui: &mut Ui| {
+            if page.is_none() {
+                Row::new().fill_width().show(ui, |ui, _| {
+                    Text::new(label.clone()).show(ui);
+                    let close = IconButton::new(IconId::new("close")).label(words.close.clone()).show(ui);
+                    closed = clicked(&close);
+                });
+            }
+            let renamed = Field::new(words.name.clone()).show(ui, |ui, _| {
+                let field = TextField::new(words.name.clone(), Bind::given(values.name.clone())).enabled(renamable);
+                if page.is_some() { field.enter_ends_edit() } else { field }.show(ui).events
             });
-            let renamed = Field::new(words.name.clone())
-                .show(ui, |ui, _| TextField::new(words.name.clone(), Bind::given(values.name.clone())).enabled(renamable).show(ui).events);
             edits.extend(renamed.inner.unwrap_or_default().map(StyleOptionsChange::Rename));
+            if let Some(page) = &page {
+                Text::new(page.clone()).role(TypeRole::Heading).show(ui);
+                Divider::horizontal().show(ui);
+            }
 
             for &attribute in rows {
                 if !has_paragraph && StyleAttribute::PARAGRAPH.contains(&attribute) {
@@ -460,6 +484,25 @@ impl<'a> TextStyleOptions<'a> {
                 };
                 edits.extend(found);
             }
+        };
+        let shown = Stack::new().label(label.clone()).show(ui, |ui, _| {
+            if page.is_some() {
+                // An app that keeps every Enter in its number fields (`Commits`) keeps that on the page.
+                let enter = match Env::of(ui).get::<NumberEnter>() {
+                    NumberEnter::DefaultAction => NumberEnter::EndsEdit,
+                    apps => apps,
+                };
+                with_env(
+                    ui,
+                    |env| {
+                        env.values.set(enter);
+                        env.values.set(OnPage(true));
+                    },
+                    &mut body,
+                );
+            } else {
+                body(ui);
+            }
         });
         TextStyleOptionsOutput { response: shown.output, edits, requests, closed }
     }
@@ -506,7 +549,8 @@ fn include_row(
     let name = attribute_name(attribute, &env.words::<CharacterWords>(), &env.words::<ParagraphWords>());
     let include = Label::from(include.fill(&[("attribute", name.as_str())]));
     let mut found = Vec::new();
-    Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
+    let columns = if env.get::<OnPage>().0 { &PAGE_COLUMNS } else { &TWO_COLUMNS };
+    Grid::new(columns).fill_width().show(ui, |ui, _| {
         let check = Field::new(include.clone()).side(hidden_side()).show(ui, |ui, _| Checkbox::new(Bind::given(Mixed::Same(on))).show(ui).events);
         found.extend(check.inner.unwrap_or_default().map(move |on| StyleOptionsChange::Include { attribute, on }));
         Stack::new().enabled(on).show(ui, |ui, _| found.extend(field(ui)));
