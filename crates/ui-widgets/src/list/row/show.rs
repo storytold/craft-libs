@@ -5,7 +5,7 @@ use super::output::{RowEvent, RowOutput};
 use super::paint::{draw_clip_arrow, part_face};
 use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
 use super::style::{FillKey, ListRowStyle, RowForm, disabled_ink_on, fill_ink_of, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
-use super::thumb::{RowThumb, target_at};
+use super::thumb::{RowThumb, ThumbTarget, target_at};
 use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key, progress_key};
 use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
 use crate::buttons::ControlPlace;
@@ -652,7 +652,7 @@ impl Component for ListRow<'_> {
             let node = access.node(target.part(), if button.is_some() { Role::BUTTON } else { Role::IMAGE });
             node.bounds(rect);
             node.name = Name::Text(named(name, label));
-            node.description = description.as_ref().map(|text| text.as_str().to_owned());
+            node.description = description.as_ref().or_else(|| self.thumb_tip_of(*target)).map(|text| cx.env.resolve(text).as_str().to_owned());
             if let Some(Some(open)) = button {
                 node.expanded(open);
             }
@@ -819,6 +819,11 @@ fn part_mods(cx: &Cx<'_, ListRow<'_>>, part: PartRef, source: FireSource) -> Mod
 }
 
 impl ListRow<'_> {
+    /// The tooltip over the thumbnail `target` (`thumb_tip`).
+    fn thumb_tip_of(&self, target: ThumbTarget) -> Option<&Label> {
+        self.thumb_tips.iter().find(|(held, _)| *held == target).map(|(_, tip)| tip)
+    }
+
     /// Declares a part per thumbnail, in the row's order; whether one of them is a focus stop.
     fn thumb_parts(&self, placed: &Placed, cx: &mut PartsCx<'_, Self>) -> bool {
         let mut focusable = false;
@@ -834,6 +839,10 @@ impl ListRow<'_> {
                 part.sense(pick | Sense::DRAG)
             } else {
                 part.sense(pick | Sense::PASSES_DRAG).drag_to_root()
+            };
+            let part = match self.thumb_tip_of(target) {
+                Some(tip) => part.tooltip(tip.clone()),
+                None => part,
             };
             if let Some((_, cursor)) = self.cursors.iter().find(|(held, _)| *held == target) {
                 part.cursor(cursor.clone());
@@ -1104,6 +1113,7 @@ impl ListRow<'_> {
             if cx.part_if_declared(part).is_some() {
                 let node = access.node(part, Role::IMAGE);
                 node.name = Name::Text(label.to_owned());
+                node.description = self.thumb_tip_of(target).map(|tip| cx.env.resolve(tip).as_str().to_owned());
                 node.full_key(key.clone());
             }
         }

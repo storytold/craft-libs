@@ -102,6 +102,13 @@ pub trait LayerTree: PlainData {
     /// Paint.NET modes).
     fn blend_modes(&self, group: bool, current: &str) -> Vec<Entry<String>>;
 
+    /// The Mode filter's blend modes, `current` being the one it filters by: by default
+    /// [`blend_modes`](Self::blend_modes) without Pass Through. An app that disables the modes its document cannot give a
+    /// layer returns them enabled here, as a layer may hold one already.
+    fn filter_blend_modes(&self, current: &str) -> Vec<Entry<String>> {
+        self.blend_modes(false, current)
+    }
+
     /// What the footer shows: the mask and delete wording, what is enabled, the two menus.
     fn footer(&self) -> LayersFooterState {
         LayersFooterState::new("")
