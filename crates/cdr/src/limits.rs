@@ -46,14 +46,20 @@ pub struct Limits {
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub image_bytes: usize,
-    /// Bytes of all bitmaps' decoded pixels and transparency masks together, counted as
-    /// `image_bytes` counts them, each bitmap once however many objects show it or are filled with
-    /// it, and the pictures of pattern fills likewise. They count in the order the objects name
-    /// them, so big fills leave less for the bitmap objects after them. Past them a
-    /// bitmap is left out, with the [`Warning::TooDeep`] warning.
+    /// Bytes of the decoded pixels and transparency masks of all bitmaps that bitmap objects show,
+    /// counted as `image_bytes` counts them, each bitmap once however many objects show it. One
+    /// that a fill has read by then counts toward `tile_bytes` alone. Past them a bitmap object is
+    /// left out, with the [`Warning::TooDeep`] warning.
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub bitmap_bytes: usize,
+    /// Bytes of the decoded pictures of all fills of tiles, counted as `image_bytes` counts them,
+    /// each picture once however many shapes it fills. One that a bitmap object has read by then
+    /// counts toward `bitmap_bytes` alone. Past them a shape reads without its fill, with the
+    /// [`Warning::TooDeep`] warning.
+    ///
+    /// [`Warning::TooDeep`]: crate::Warning::TooDeep
+    pub tile_bytes: usize,
     /// Paragraphs, characters and character styles of all text together, counted before they are
     /// read, a text's counted again for every container that names the clipped group holding it.
     /// A record that is parsed again instead of reused is also charged its frames, from the second
@@ -81,6 +87,7 @@ impl Default for Limits {
             clipped_chunks: 2_000_000,
             image_bytes: 320 * MIB,
             bitmap_bytes: 512 * MIB,
+            tile_bytes: 320 * MIB,
             text: 4_000_000,
         }
     }
@@ -101,6 +108,7 @@ impl Default for Limits {
             clipped_chunks: 2_000_000,
             image_bytes: 160 << 20,
             bitmap_bytes: 256 << 20,
+            tile_bytes: 160 << 20,
             text: 2_000_000,
         }
     }
@@ -117,6 +125,7 @@ pub(crate) struct Budget {
     dashes: usize,
     clipped_chunks: usize,
     bitmap_bytes: usize,
+    tile_bytes: usize,
     text: usize,
     measured: usize,
     /// A request for coordinates was refused since [`Budget::coordinates_refused`] last asked.
@@ -134,14 +143,16 @@ impl Budget {
             dashes: 0,
             clipped_chunks: 0,
             bitmap_bytes: 0,
+            tile_bytes: 0,
             text: 0,
             measured: 0,
             refused: false,
         }
     }
 
-    /// A bitmap that decodes to `bytes` bytes, or `false` when it is bigger than one bitmap may
-    /// be or past the bytes the read's bitmaps may take (nothing is taken then).
+    /// A bitmap object's bitmap that decodes to `bytes` bytes, or `false` when it is bigger than
+    /// one bitmap may be or past the bytes the read's bitmap objects may take (nothing is taken
+    /// then).
     pub(crate) fn take_bitmap(&mut self, bytes: usize) -> bool {
         if bytes > self.limits.image_bytes {
             return false;
@@ -149,6 +160,21 @@ impl Budget {
         match self.bitmap_bytes.checked_add(bytes).filter(|&t| t <= self.limits.bitmap_bytes) {
             Some(t) => {
                 self.bitmap_bytes = t;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// [`Budget::take_bitmap`] for the picture of a fill of tiles, which takes from bytes of its
+    /// own.
+    pub(crate) fn take_tile(&mut self, bytes: usize) -> bool {
+        if bytes > self.limits.image_bytes {
+            return false;
+        }
+        match self.tile_bytes.checked_add(bytes).filter(|&t| t <= self.limits.tile_bytes) {
+            Some(t) => {
+                self.tile_bytes = t;
                 true
             }
             None => false,
