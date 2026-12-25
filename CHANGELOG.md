@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: a picked segment has the accent edge at high contrast
+
+- Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
+  contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
+  a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
+
 ### craft-ui-widgets, craft-ui-panels, craft-ui-patterns: a search can point at where a result lives
 
 - `CommandPalette` reports the command of the row under the pointer in `PaletteOutput::hovered`, a disabled one too.
@@ -11,12 +17,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A `ToolRail` slot tells `commands::shown` where its tools are: its button shows one tool and holds the ones behind it
   (`Shown::holder`). The command palette's callout now rings the slot of a tool, too.
 - `commands::shown_all` lists every control that shows or holds a command, not only the first.
-
-### craft-ui-widgets: a picked segment has the accent edge at high contrast
-
-- Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
-  contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
-  a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
 
 ### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
 
