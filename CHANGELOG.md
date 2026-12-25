@@ -1337,6 +1337,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Breaking: `Shape` gains a public field, so a struct literal adds `tiles: None` or starts from `Shape::new`.
 - `write` refuses a drawing with tiles, and `write_cmx` leaves them out and sets `Written::left_out`.
 
+### craft-cdr: tile fills have a memory limit of their own
+
+- The pictures of tile fills count toward the new `Limits::tile_bytes` (320 MiB, 160 MiB on wasm32) and no longer toward
+  `Limits::bitmap_bytes`. Big fills no longer cause the bitmap objects after them to be left out. A picture that a fill
+  and a bitmap object share is decoded once and counts toward the limit of the one read first; when that limit refuses
+  it, the other can still read it.
+- One read may decode up to `tile_bytes` more than before. Fills whose pictures together take more than `tile_bytes`
+  lose the later ones, also when the drawing holds no bitmap objects. A caller that does not draw tiles sets it to 0;
+  its tile fills then read as no fill, with `Warning::TooDeep`.
+- Breaking: `Limits` gains a public field. A struct literal adds `tile_bytes` or ends with `..Limits::default()`.
+
 ### craft-pathops: gap bridges between closed contours that touch elsewhere
 
 - `find_gaps`, `try_find_gaps` and the gap-aware Live Paint and Shape Builder maps bridge a near approach of two closed
