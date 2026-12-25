@@ -24,6 +24,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
 
+### craft-host: background jobs have a larger stack
+
+- `ThreadJobs` gives each job's thread an explicit stack size, larger than the platform default, so a job that reads a
+  document has more room before the app runs out of stack. Apps change nothing. `RUST_MIN_STACK` no longer sets the size of these
+  threads.
+
 ### craft-pathops: an inset with Bevel joins keeps the shape
 
 - `offset_path` and `try_offset_path` no longer drop a whole island of an inset when its middle lies in the space a
@@ -57,8 +63,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   signing out in one removed it for both. `Store::at` and `Store::open` follow the folder, so apps change nothing.
 - Nobody is signed out by the update. The first time such a folder uses an account an earlier build signed in, the token
   is copied to the folder's own entry, on each computer the folder is used on. The earlier entry stays for the installed
-  apps, and nothing removes it when they do not use it. The copy is the same session on the server, so the first place
-  that ends it, by a sign-out or by a new sign-in that replaces it, ends it for both.
+  apps, and nothing removes it when they do not use it. The copy is of the token the earlier entry holds at that
+  moment, which is a newer one when the installed apps signed in again since. It is the same session on the server, so
+  the first place that ends it, by a sign-out or by a new sign-in that replaces it, ends it for both.
+- `migrate::adopt` removes an app's own session file only after the folder's own entry holds a token. When the
+  token can't be copied there, also because the folder can't be written or locked, it returns an error and the file
+  stays. Without a usable keychain it still returns `Adopted::Kept`. An app that signs the person out while its file is
+  still there removes the file too.
 - The folder's id is in the new file `keychain-entries.json` beside `accounts.json`. A portable folder that is moved
   stays signed in. On one computer, a copy of the folder shares its entries.
 - Update all apps of a portable folder together. An updated app and an earlier one there share the account list but not
@@ -526,6 +537,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   scale can install a `SystemReader`, for reduced motion and the caret's blink, and keep its size.
 - `RootEnv::scale` is unchanged: it takes that text size out, so a set 100% is 100% of the display.
 
+### craft-layers, craft-ui-widgets: the empty part of a layer row can show a tooltip
+
+- `LayerTree::row_tip` gives the tooltip over the empty part of a layer's row, right of its name. It shows below
+  the row; the name, the thumbnails and the indicators keep their own. The default is none, so no panel changes until
+  its app gives one.
+- `ListRow::room_tip` is the same for any list row: a tooltip over the room between the label's end and the trailing
+  items, or before the detail on a heading row.
+
 ### craft-ui-contract: a tooltip no longer flashes as the pointer goes from one part of a control to the next
 
 - The pointer that goes from a part whose tooltip shows to another part, such as the next segment of a `Segmented`, gets
@@ -608,6 +627,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   more under the pointer. At rest it used to be nearly the track's colour in most themes. A canvas bar with document
   chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
   `Thin` see no change.
+
+### craft-ui-widgets, craft-ui-panels, craft-ui-patterns: a search can point at where a result lives
+
+- `CommandPalette` reports the command of the row under the pointer in `PaletteOutput::hovered`, a disabled one too.
+- `TargetNote` is a short text beside a part of the window that a `TargetMark` rings. It takes no presses and no focus.
+- A `ToolRail` slot tells `commands::shown` where its tools are: its button shows one tool and holds the ones behind it
+  (`Shown::holder`). The command palette's callout now rings the slot of a tool, too.
+- `commands::shown_all` lists every control that shows or holds a command, not only the first.
 
 ### craft-font-instructions: older Chinese and Japanese fonts are drawn with their strokes in place
 
@@ -2822,6 +2849,14 @@ Breaking (migrate as shown):
 - `TextField::enter_ends_edit` gives a text field the same Enter; number fields have it as `NumberEnter::EndsEdit`.
 - Under both, an Enter on typed text the field refuses stays in the field too. It used to go on to the dialog's OK, which
   could close the dialog with the value from before the edit.
+
+### craft-text: the style options editor can set kerning, case, position and Roman alignment
+
+- `StyleAttribute` has `Kerning`, `Case`, `Position` and `UprightRoman`. They are not in `StyleAttribute::CHARACTER`: an
+  app that stores them lists them in its rows. A Kerning row right before Tracking shares its line, and a line stands
+  above Case. The kerning menu has only Metrics and Optical.
+- `CharacterValues::upright_roman` and `CharacterChange::UprightRoman` carry the Roman alignment: `true` stands the
+  letters upright in vertical type.
 
 ### Windows tool windows
 

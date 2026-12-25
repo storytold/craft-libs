@@ -15,7 +15,7 @@ use crate::docking::{DockGrid, DockSizes};
 use crate::layout::RowAlign;
 use crate::layout_components::{Row, Stack};
 use crate::runtime::access::{Name, part_key};
-use crate::runtime::commands::{ResolvedCommand, resolver_in};
+use crate::runtime::commands::{self, ResolvedCommand, resolver_in};
 use crate::runtime::env::{AppValues, Env, EnvValue, Label};
 use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
 use crate::tabs::TornOff;
@@ -727,6 +727,19 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
     (edit_toolbar, shown_at)
 }
 
+/// Tells `commands::shown` where a slot's tools are: its button shows the tool `shown`, and its flyout holds the rest.
+/// `states` are the resolved commands of `tools`, in order. A measuring run shows nothing.
+fn note_shown<T>(ui: &Ui, rect: Rect, tools: &[&RailTool<T>], shown: &RailTool<T>, states: &[Option<Arc<ResolvedCommand>>]) {
+    if crate::runtime::measure::active(ui.ctx()) {
+        return;
+    }
+    let is_shown = |tool: &RailTool<T>| std::ptr::eq(tool, shown);
+    let state = tools.iter().position(|tool| is_shown(tool)).and_then(|at| states.get(at)).and_then(Option::as_ref);
+    let label = state.map_or(Label::Empty, |state| Label::Shared(Arc::clone(&state.label)));
+    let behind = tools.iter().filter(|tool| !is_shown(tool)).map(|tool| tool.command.clone()).collect();
+    commands::shows_group(ui, rect, label, &Arc::new(shown.command.clone()), &behind);
+}
+
 /// The Extra Tools slot in the Edit Toolbar button's cell.
 struct ExtraSlot<'a, T> {
     slot: &'a ToolSlot<T>,
@@ -776,6 +789,7 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
             button = button.marked_row(at);
         }
         let out = show_tooltip(button, ui, tips, &shown.id);
+        note_shown(ui, out.response.rect, &tools, shown, &states);
         // The slot wears the mark; while its flyout is open the tool's row does.
         if marked.is_some() && !out.opened {
             TargetMark::new(out.response.rect).id_salt(("mark", slot.id)).show_mark(ui);
@@ -903,6 +917,7 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
         button = button.row_keys(rows.clone());
     }
     let out = show_tooltip(button, ui, tips, &shown.id);
+    note_shown(ui, out.response.rect, &tools, shown, &states);
     // The slot wears the mark; while its flyout is open the tool's row does.
     if marked.is_some() && !out.opened {
         TargetMark::new(out.response.rect).id_salt(("mark", slot.id)).show_mark(ui);
