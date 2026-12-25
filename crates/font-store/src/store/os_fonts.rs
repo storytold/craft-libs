@@ -13,8 +13,10 @@
 //!
 //! An update deletes nothing before every new copy is in place, registered and listed as `active`:
 //! when a step before that fails, the new copies go and the earlier ones are what they were. A
-//! withdrawal moves the copies aside, saves them as `adding`, deletes them, then takes them out of
-//! the ledger. A failure, or a crash, puts back the ones not deleted yet.
+//! withdrawal moves the copies aside, saves them as `adding` and `withdrawing`, deletes them, then
+//! takes them out of the ledger. A failure, or a crash, puts back the ones not deleted yet. When
+//! only the last save fails, the family is withdrawn all the same: the next change drops its
+//! `withdrawing` entries, and an update makes no copies for it.
 //!
 //! On Windows each copy is also a per-user font value in the registry, which the ledger names
 //! (listed before the copy is made, like the copy), loaded into the running session with
@@ -370,6 +372,9 @@ struct LedgerFile {
     /// Windows: the per-user font value in the registry that names the copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     registry: Option<String>,
+    /// A withdrawal is taking the file out. Listed before a copy is deleted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    withdrawing: bool,
 }
 
 impl LedgerFile {
@@ -400,6 +405,28 @@ impl LedgerFamily {
 
     fn has_copies_for_removal(&self, files: Option<&[String]>) -> bool {
         self.copies().any(|f| f.touched(files))
+    }
+
+    /// Whether a withdrawal is taking out every file.
+    fn withdrawing(&self) -> bool {
+        self.files.iter().all(|f| f.withdrawing)
+    }
+
+    /// Once the files are settled: a withdrawal that left a copy in place didn't go through, so the
+    /// family stays available. After one that did, the references to system files go too.
+    fn settle_withdrawal(&mut self) {
+        let mut stopped = false;
+        for f in self.files.iter_mut().filter(|f| f.withdrawing && f.mechanism == Mechanism::Copy) {
+            f.withdrawing = file_sha256(&f.path).as_ref() != Some(&f.sha256);
+            stopped |= !f.withdrawing;
+        }
+        self.files.retain_mut(|f| {
+            if f.mechanism == Mechanism::Copy || !f.withdrawing {
+                return true;
+            }
+            f.withdrawing = false;
+            stopped
+        });
     }
 }
 
@@ -460,6 +487,17 @@ impl Ledger {
                 match file_sha256(&f.path) {
                     Some(sha) if sha == f.sha256 => {}
                     Some(sha) if f.replacing.as_ref() == Some(&sha) => f.sha256 = sha,
+                    None if f.withdrawing && std::fs::symlink_metadata(&f.path).is_ok_and(|m| !m.is_file()) => {
+                        // Something else took the place of a copy that a withdrawal left aside, so the
+                        // withdrawal goes through.
+                        if file_sha256(&replaced).as_ref() == Some(&f.sha256) {
+                            let _ = std::fs::remove_file(&replaced);
+                        }
+                        return folder.unregister(f).is_err();
+                    }
+                    // A copy that a withdrawal left, but that can't go back or be read yet: the next
+                    // change tries again.
+                    None if f.withdrawing && (f.path.is_file() || replaced.is_file()) => return true,
                     _ => return folder.unregister(f).is_err(),
                 }
                 // One the OS doesn't list yet waits for the next make-available, which registers it.
@@ -469,6 +507,7 @@ impl Ledger {
                 drop_replaced(f);
                 true
             });
+            family.settle_withdrawal();
         }
         self.families.retain(|f| !f.files.is_empty());
     }
@@ -787,17 +826,26 @@ impl FontStore {
             }
             let (folder, lock) = ready?;
             let mut ledger = self.read_ledger()?;
-            let withdrawn = only_listed && ledger.family(source, name).is_none();
+            // A family whose copies are only missing, as after a share that stopped, isn't withdrawn.
+            let withdrawn = |ledger: &Ledger| only_listed && ledger.family(source, name).is_none_or(LedgerFamily::withdrawing);
+            let maybe_withdrawn = withdrawn(&ledger);
             // A manifest that can't be read doesn't show that the family isn't installed.
             let installed = self.try_read_manifest()?.families;
             let family = installed.into_iter().find(|f| f.is(source, name)).ok_or_else(|| Error::NotInstalled(name.to_string()))?;
-            if withdrawn {
+            let listed = ledger.family(source, name).is_some();
+            if listed || !only_listed {
+                ledger.settle(folder);
+            }
+            if maybe_withdrawn && withdrawn(&ledger) {
+                // The withdrawal took the copies out, but couldn't save the ledger without them.
+                if listed && let Err(e) = self.write_ledger(&ledger) {
+                    log::warn!("{e}");
+                }
                 drop(lock);
                 // The installer's last scan may have read the copies.
                 self.rescan();
                 return Ok(Vec::new());
             }
-            ledger.settle(folder);
             let before = ledger.clone();
             let planned = self.plan(folder, &family)?;
             let earlier: Vec<LedgerFile> = ledger.family(source, name).map(|f| f.files.clone()).unwrap_or_default();
@@ -840,6 +888,7 @@ impl FontStore {
                         state: State::Active,
                         replacing: None,
                         registry: None,
+                        withdrawing: false,
                     });
                     continue;
                 }
@@ -871,6 +920,7 @@ impl FontStore {
                     // A copy that is up to date may still have an earlier one aside to delete.
                     replacing: earlier_copy.and_then(|e| if state == State::Adding { Some(e.sha256.clone()) } else { e.replacing.clone() }),
                     registry: p.registry.clone(),
+                    withdrawing: false,
                 });
             }
             if !conflicts.is_empty() {
@@ -1019,12 +1069,16 @@ impl FontStore {
         let going = |f: &LedgerFile| only.is_none_or(|o| o.contains(&f.store_file));
         if let Some(entry) = ledger.families.iter_mut().find(|f| f.is(source, name)) {
             taken = Withdrawal::take(folder, &entry.dir, entry.copies().filter(|f| going(f)).cloned().collect())?;
-            for f in entry.files.iter_mut().filter(|f| f.mechanism == Mechanism::Copy && going(f)) {
-                f.state = State::Adding;
+            for f in entry.files.iter_mut().filter(|f| going(f)) {
+                f.withdrawing = true;
+                if f.mechanism == Mechanism::Copy {
+                    f.state = State::Adding;
+                }
             }
         }
         // Nothing is deleted before the ledger could be saved. As `adding` entries, the copies a
         // crash leaves aside go back at the next change, and the deleted ones leave the ledger.
+        // `withdrawing` tells an update that they weren't lost, so it doesn't make them again.
         if let Err(e) = self.write_ledger(&ledger) {
             taken.put_back(folder);
             return Err(e);
@@ -1327,6 +1381,7 @@ mod tests {
             state: State::Active,
             replacing: None,
             registry: None,
+            withdrawing: false,
         };
         let earlier = [file("fonts/Old.ttf", Mechanism::Copy), file("system/Same.ttf", Mechanism::Present)];
         let ours = |held: &str| is_ours(Path::new(held), Path::new("fonts/New.ttf"), &earlier);

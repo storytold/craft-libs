@@ -809,6 +809,130 @@ fn copies_withdrawn_while_a_new_build_goes_in_stay_withdrawn() {
     }
 }
 
+/// The withdrawal deletes the copies, but can't save the ledger without them.
+#[test]
+fn a_withdrawal_whose_last_save_fails_stays_withdrawn() {
+    let [old, new] = [500, 600].map(|width| font("My Sans", "Regular", width));
+    let ledger_name = super::super::os_fonts::LEDGER;
+    for (replace, copy_left) in [(false, false), (true, false), (false, true)] {
+        let mut f = Fixture::new();
+        let read = f.install(&[&old]);
+        let copy = f.store.make_available(SOURCE, "My Sans").unwrap().remove(0);
+        // A file the system has too: the ledger lists it, and there is no copy to delete.
+        let system = f.root.join("System.ttf");
+        std::fs::write(&system, &old).unwrap();
+        let ledger = f.store.dir.join(ledger_name);
+        let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+        let files = json["families"][0]["files"].as_array_mut().unwrap();
+        let mut present = files[0].clone();
+        present["mechanism"] = "present".into();
+        present["store_file"] = "Present.ttf".into();
+        present["path"] = system.to_str().unwrap().into();
+        files.push(present);
+        std::fs::write(&ledger, serde_json::to_vec(&json).unwrap()).unwrap();
+
+        // A folder takes the ledger's place right before its second save.
+        let saves = AtomicUsize::new(0);
+        f.store.before_write = Some(Box::new(move |path| {
+            if path.ends_with(ledger_name) && saves.fetch_add(1, Ordering::Relaxed) == 1 {
+                std::fs::rename(path, path.with_extension("saved")).unwrap();
+                std::fs::create_dir(path).unwrap();
+            }
+        }));
+        assert!(f.store.withdraw(SOURCE, "My Sans").unwrap().is_empty());
+        f.store.before_write = None;
+        std::fs::remove_dir(&ledger).unwrap();
+        std::fs::rename(ledger.with_extension("saved"), &ledger).unwrap();
+        assert!(!copy.exists() && f.store.is_available(SOURCE, "My Sans"), "the ledger still lists the copy");
+        if copy_left {
+            // A crash before the copy was deleted leaves the same ledger.
+            std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+            std::fs::write(aside, &old).unwrap();
+        }
+
+        let updated = if replace {
+            f.store.replace_own_family(&read, &[&new], &Cancel::new()).unwrap()
+        } else {
+            f.store.install_own_family(APP, &[&new]).unwrap()
+        };
+        f.assert_holds(&updated, &[]);
+        let copies = f.store.available_files(SOURCE, "My Sans");
+        assert_eq!(contents(&copies), vec![new.clone(); usize::from(copy_left)], "replace: {replace}, copy left: {copy_left}");
+        assert_eq!(f.store.is_available(SOURCE, "My Sans"), copy_left, "replace: {replace}");
+
+        // The user can still make them.
+        let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+        assert_eq!(contents(&copies), std::slice::from_ref(&new));
+        assert!(!std::fs::read_to_string(&ledger).unwrap().contains("withdrawing"));
+    }
+}
+
+/// Makes "My Sans" available, then lists its only copy as a crash in a withdrawal does. Returns it.
+fn withdrawal_stopped(f: &Fixture) -> PathBuf {
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    let copy = f.store.make_available(SOURCE, "My Sans").unwrap().remove(0);
+    let ledger = f.store.dir.join(super::super::os_fonts::LEDGER);
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    let file = &mut json["families"][0]["files"][0];
+    file["state"] = "adding".into();
+    file["withdrawing"] = true.into();
+    std::fs::write(&ledger, serde_json::to_vec(&json).unwrap()).unwrap();
+    copy
+}
+
+/// A crash left the copy aside, and a folder is where it would go back.
+#[test]
+fn a_withdrawal_goes_through_when_its_copy_has_no_place_to_go_back_to() {
+    let f = Fixture::new();
+    let copy = withdrawal_stopped(&f);
+    let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+    std::fs::rename(&copy, &aside).unwrap();
+    std::fs::create_dir(&copy).unwrap();
+
+    f.install(&[&font("My Sans", "Regular", 600)]);
+    assert!(!f.store.is_available(SOURCE, "My Sans"));
+    assert!(!aside.exists() && copy.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_a_withdrawal_left_stays_listed_until_it_can_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let copy = withdrawal_stopped(&f);
+    let set_mode = |mode| std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o000);
+    if std::fs::read(&copy).is_ok() {
+        return; // Modes don't hold root back.
+    }
+    f.install(&[&font("My Sans", "Regular", 600)]);
+    assert_eq!(f.store.available_files(SOURCE, "My Sans"), std::slice::from_ref(&copy));
+
+    set_mode(0o644);
+    let new = font("My Sans", "Regular", 700);
+    f.install(&[&new]);
+    assert_eq!(contents(&f.store.available_files(SOURCE, "My Sans")), [new]);
+    assert!(!copy.exists());
+}
+
+/// A share that stopped before its copy was made isn't a withdrawal: the next update makes it.
+#[test]
+fn an_update_makes_the_copies_of_a_share_that_stopped() {
+    let f = Fixture::new();
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    let copy = f.store.make_available(SOURCE, "My Sans").unwrap().remove(0);
+    std::fs::remove_file(&copy).unwrap();
+    let ledger = f.store.dir.join(super::super::os_fonts::LEDGER);
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    json["families"][0]["files"][0]["state"] = "adding".into();
+    std::fs::write(&ledger, serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let new = font("My Sans", "Regular", 600);
+    f.install(&[&new]);
+    assert_eq!(contents(&f.store.available_files(SOURCE, "My Sans")), [new]);
+}
+
 /// Another program's removal takes the family out of the manifest, can't withdraw its copy, and is
 /// about to put the family back when the replacement looks at the manifest for the last time.
 #[test]
