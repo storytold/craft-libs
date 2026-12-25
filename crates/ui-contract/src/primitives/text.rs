@@ -9,7 +9,7 @@ use crate::style::{DataColor, LetterCase, StyleColor, TypeRole, UiTokens};
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_i18n::Direction;
 use craft_theme::variant::Tone;
-use egui::epaint::text::FontCacheRevision;
+use egui::epaint::text::{FontCacheRevision, PlacedRow};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, Context, Galley};
 use std::borrow::Cow;
@@ -186,20 +186,61 @@ pub(super) fn anchored_at_start(mut galley: Arc<Galley>) -> Arc<Galley> {
 
 /// The galley with each row placed within the widest one by `align`: at the left edge or the right, the centre, with
 /// Start and End swapping sides in a right-to-left paragraph. One rule for both directions, so a run measures the same
-/// by direction. The rect of the galley already spans its widest row, which stays where it is.
+/// by direction. The rect of the galley already spans its widest row. Rows that start at the right edge then
+/// move left by what they draw past it ([`pixels_past_edge`]), where their first letter would be cut.
 pub(super) fn aligned_rows(mut galley: Arc<Galley>, align: HAlign, rtl: bool, pixels_per_point: f32) -> Arc<Galley> {
     let share = free_room_before(align, rtl);
     let width = galley.rect.width();
-    if share == 0.0 || galley.rows.iter().all(|placed| placed.size.x >= width) {
+    if share == 0.0 {
+        return galley;
+    }
+    let starts_right = rtl && align == HAlign::Start;
+    let at = |placed: &PlacedRow| {
+        let start = ((width - placed.size.x).max(0.0) * share * pixels_per_point).round();
+        let past = if starts_right { pixels_past_edge(placed, start, width * pixels_per_point, pixels_per_point) } else { 0.0 };
+        (start - past) / pixels_per_point
+    };
+    if galley.rows.iter().all(|placed| placed.pos.x == at(placed)) {
         return galley;
     }
     let galley_mut = Arc::make_mut(&mut galley);
     for placed in &mut galley_mut.rows {
-        let free = (width - placed.size.x).max(0.0);
-        placed.pos.x = (free * share * pixels_per_point).round() / pixels_per_point;
+        placed.pos.x = at(placed);
     }
+    let bounds = |placed: &PlacedRow| placed.visuals.mesh_bounds.translate(placed.pos.to_vec2());
+    galley_mut.mesh_bounds = galley_mut.rows.iter().map(bounds).fold(egui::Rect::NOTHING, egui::Rect::union);
     galley
 }
+
+/// How many whole pixels a row of a right-to-left paragraph that starts at pixel `start` moves left so its first letter
+/// is whole in a text `width` pixels wide. Glyphs are drawn on whole pixels, so a row can reach a pixel or two past the
+/// width its advances add up to. A row without right-to-left letters reads from the left, so it moves only into the room
+/// before it. The result does not depend on where the text is painted or on its clip, so the edge counts as the whole
+/// pixels of `width`: the rest of a pixel shows only at some places.
+fn pixels_past_edge(placed: &PlacedRow, start: f32, width: f32, pixels_per_point: f32) -> f32 {
+    let past = drawn_past(placed, start, width, pixels_per_point);
+    if past == 0.0 || placed.glyphs.iter().any(|glyph| glyph.is_rtl() && glyph.chr.is_alphabetic()) {
+        return past;
+    }
+    past.min((start + drawn(placed).min * pixels_per_point + PIXEL_ERROR).floor().max(0.0))
+}
+
+/// How many whole pixels the glyphs of a row that starts at pixel `start` reach past the whole pixels of `width`; 0 for
+/// a row that draws none.
+fn drawn_past(placed: &PlacedRow, start: f32, width: f32, pixels_per_point: f32) -> f32 {
+    (start + drawn(placed).max * pixels_per_point - (width + PIXEL_ERROR).floor() - PIXEL_ERROR).ceil().max(0.0)
+}
+
+/// The width the glyphs of a row cover, from the row's left edge, without its highlights and lines; `Rangef::NOTHING`
+/// for a row that draws none.
+fn drawn(placed: &PlacedRow) -> egui::Rangef {
+    let visuals = &placed.visuals;
+    let glyphs = visuals.mesh.vertices.get(visuals.glyph_vertex_range.clone()).unwrap_or_default();
+    glyphs.iter().fold(egui::Rangef::NOTHING, |range, vertex| egui::Rangef::new(range.min.min(vertex.pos.x), range.max.max(vertex.pos.x)))
+}
+
+/// How far float error may leave a count of pixels from the whole number it stands for.
+const PIXEL_ERROR: f32 = 0.01;
 
 /// `galley` laid out again at `scale` times its sizes, for a layer that shows its points `scale` times larger (a zoomed
 /// canvas body): egui rasterises glyphs at the layout's size and the layer transform only stretches the mesh, so the
@@ -1020,6 +1061,12 @@ impl TextLayout {
     /// The layout with `galley` in place of its own, the same text placed elsewhere.
     pub(super) fn with_galley(self, galley: Arc<Galley>) -> TextLayout {
         TextLayout { galley, runs: Arc::default(), ..self }
+    }
+
+    /// How many whole pixels the rows draw past the right edge of the layout.
+    pub(super) fn pixels_past_edge(&self, pixels_per_point: f32) -> f32 {
+        let width = self.galley.rect.width() * pixels_per_point;
+        self.galley.rows.iter().map(|placed| drawn_past(placed, placed.pos.x * pixels_per_point, width, pixels_per_point)).fold(0.0, f32::max)
     }
 
     /// The full text, as the tooltip and accessible name of an elided run.

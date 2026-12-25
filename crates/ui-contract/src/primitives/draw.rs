@@ -447,8 +447,19 @@ impl<'a> Draw<'a> {
     /// Where `layout` of `run` starts in `rect`'s width: the free room shared out by the run's alignment, the reading
     /// start being the right edge in a right-to-left paragraph.
     pub fn text_x(&self, rect: Rect, run: &TextRun<'_>, layout: &TextLayout) -> f32 {
-        let rtl = self.text_direction == Direction::Rtl && !run.ltr;
-        rect.left() + (rect.width() - layout.size().x).max(0.0) * super::text::free_room_before(run.align, rtl)
+        self.placed_x(rect, layout, run.align, self.text_direction == Direction::Rtl && !run.ltr)
+    }
+
+    /// Where `layout` starts in `rect`'s width by `align`. Text that starts at the right edge and still draws past the
+    /// layout's ([`TextLayout::pixels_past_edge`]) takes that from the free room before it.
+    fn placed_x(&self, rect: Rect, layout: &TextLayout, align: super::text::HAlign, rtl: bool) -> f32 {
+        let before = (rect.width() - layout.size().x).max(0.0) * super::text::free_room_before(align, rtl);
+        if !rtl || align != super::text::HAlign::Start || before == 0.0 {
+            return rect.left() + before;
+        }
+        let pixels_per_point = self.painter.pixels_per_point();
+        let past = layout.pixels_past_edge(pixels_per_point).min((before * pixels_per_point).floor());
+        rect.left() + before - past / pixels_per_point
     }
 
     /// Paints a one-line `run` as `text` does, with the middle of its lowercase letters (the x-height) on the middle
@@ -496,8 +507,7 @@ impl<'a> Draw<'a> {
         let layout = text.layout(self.painter.ctx(), self.env.tokens, self.text_direction);
         let anchored = super::text::anchored_at_start(layout.galley.clone());
         let layout = layout.with_galley(anchored);
-        let share = super::text::free_room_before(text.align, self.text_direction == Direction::Rtl);
-        let x = rect.left() + (rect.width() - layout.size().x).max(0.0) * share;
+        let x = self.placed_x(rect, &layout, text.align, self.text_direction == Direction::Rtl);
         // The runs' colours are data.
         if self.data == DataMode::Dimmed {
             self.faded(craft_theme::Opacity::DISABLED, |draw| draw.galley(Pos2::new(x, rect.top()), &layout));
