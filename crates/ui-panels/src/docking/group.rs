@@ -287,7 +287,7 @@ struct ShowHidden(bool);
 #[derive(Clone, Copy, Default)]
 struct MenuAsked(Option<Pos2>);
 
-/// Whether the open press on [`ITEMS_ROOM`] went down where the host's items leave the room empty.
+/// Whether the open press on [`ITEMS_ROOM`] went down where the host's items leave the room empty; false once it ends.
 #[derive(Clone, Copy, Default)]
 struct RoomPress(bool);
 
@@ -1069,14 +1069,18 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             if handle == ITEMS_ROOM {
                 // The host's items lie over their room: a press on a disabled one, on one that only drags or on an
                 // app's own egui widget reaches the room too, and moves no group. The press keeps the answer of the
-                // pass it went down in: the focus it gives the panel may change the items under the pointer.
-                if matches!(press.phase, PressPhase::Down { .. }) {
+                // pass it went down in: the focus it gives the panel may change the items under the pointer. An item that
+                // clicks and passes its drag (`Sense::PASSES_DRAG`) hands the room a `DragStart` with no `Down` before
+                // it, so the answer goes when its press ends.
+                let empty = if matches!(press.phase, PressPhase::Down { .. }) {
                     let own = cx.press_is_own(&press);
                     self.reported.room_pressed = own;
-                    let empty = own && !cx.press_under_hover(&press);
-                    cx.memory::<RoomPress>().0 = empty;
-                }
-                if !cx.memory::<RoomPress>().0 {
+                    own && !cx.press_under_hover(&press)
+                } else {
+                    press.phase.button_down() && cx.memory::<RoomPress>().0
+                };
+                cx.memory::<RoomPress>().0 = empty;
+                if !empty {
                     continue;
                 }
             }

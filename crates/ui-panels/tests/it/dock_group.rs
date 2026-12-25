@@ -1,10 +1,12 @@
 //! A docked panel group.
 
+use craft_behavior::{Metrics, PartKey, Sense};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::contract::{Common, Component, Cx, MeasureCx, PartsCx, Show as _, ShowContainer as _};
 use craft_ui::docking::{DockGroup, DragUnit, GroupGrip, PanelKey, PanelTitle, Titles};
+use craft_ui::style::{ComponentStyle, StyleCx};
 use craft_ui::testing::{Fixture, Frames, pointer, trial};
-use egui::{Pos2, Rect, Vec2};
+use egui::{Pos2, Rect, Response, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -866,6 +868,80 @@ fn a_press_on_an_end_placed_item_that_takes_no_click_is_not_the_groups() {
         fixture.drag_at(at, Vec2::new(0.0, 60.0)).settle();
         assert_eq!(drags.get(), 0, "a drag from the item moves no group ({item})");
     }
+}
+
+const HANDLE: PartKey = PartKey::new("handle");
+
+/// A style with no look.
+#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+struct PlainStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+}
+
+/// An app's own header item that clicks and passes its drag to the shape under it.
+#[derive(craft_ui::contract::Component)]
+struct PassingItem {
+    #[common]
+    common: Common,
+}
+
+impl Component for PassingItem {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: PassingItemStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::splat(16.0)
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        cx.part(HANDLE, rect).sense(Sense::CLICK | Sense::PASSES_DRAG).pointer_only("the trial presses it with the pointer");
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+// The items' room gets the drag of an item that clicks and passes its drag, with no press before it. That drag is the
+// item's and moves no group, also right after a drag from the empty room moved it.
+#[trial]
+fn a_drag_an_end_placed_item_passes_on_is_not_the_groups() {
+    use craft_ui::contract::Props as _;
+    use craft_ui::docking::HeaderPlace;
+    let drags = Rc::new(Cell::new(0usize));
+    let dragged = Rc::clone(&drags);
+    let shown = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&shown);
+    let panels = tabs_of(&[1, 2], &["Align", "Pathfinder"]);
+    let mut fixture = Fixture::new(move |ui| {
+        let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).menu(panel_rows);
+        let seen = Rc::clone(&seen);
+        let group = group.header_place(HeaderPlace::end(0.2)).extra(move |ui, _| {
+            seen.set(PassingItem { common: Common::new() }.id_salt("passing").show(ui).rect);
+        });
+        let out = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(420.0, 200.0)), |_, _| ());
+        dragged.set(dragged.get() + usize::from(out.output.drag_started));
+    });
+    fixture.settle();
+    let (item, last) = (shown.get(), fixture.by_label("Pathfinder").map_or(Rect::NOTHING, |node| node.rect));
+    assert!(item.is_positive() && last.is_positive(), "the item {item:?} and the last tab {last:?} show");
+    let empty = Pos2::new((last.center().x + item.center().x) / 2.0, last.center().y);
+    assert!(!last.contains(empty) && !item.contains(empty), "{empty:?} is between the tab {last:?} and the item {item:?}");
+    fixture.drag_at(empty, Vec2::new(0.0, 60.0)).settle();
+    assert_eq!(drags.get(), 1, "a drag from the empty room moves the group");
+    fixture.drag_at(item.center(), Vec2::new(0.0, 60.0)).settle();
+    assert_eq!(drags.get(), 1, "a drag the item passes on moves no group");
 }
 
 // The items' room is on the tabs' line: a press on the caption under the tabs, which is in the header too, neither folds
