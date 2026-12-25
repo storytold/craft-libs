@@ -122,6 +122,19 @@ pub(super) fn window_info(ctx: &Context, viewport: ViewportId, base: &ShellInfo)
     info
 }
 
+/// Whether `viewport`'s window is maximized, as the platform tells it now; the state the window last reported where the
+/// platform does not tell. False in full screen. See `WindowHost::maximized_now`.
+pub(super) fn maximized_now(ctx: &Context, viewport: ViewportId) -> bool {
+    let viewport = crate::runtime::egui::root::target(ctx, viewport);
+    let reported = window_info(ctx, viewport, &base_shell(ctx)).state;
+    if reported == WindowState::Fullscreen {
+        return false;
+    }
+    let system = shared(ctx, |shared| shared.system.clone());
+    let told = system.zip(viewports::title_of(ctx, viewport)).and_then(|(system, title)| system.window_maximized(&title));
+    told.unwrap_or(reported == WindowState::Maximized)
+}
+
 /// The shell as `viewport` sees it: the OS-level fields from install, the window facts of that viewport.
 #[doc(hidden)]
 pub fn shell_of(ctx: &Context, viewport: ViewportId) -> ShellInfo {

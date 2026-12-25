@@ -426,6 +426,7 @@ Zoom rules as pure functions on a [`CanvasView`]: the zoom scheme's range and Zo
   - `pub fn truncate_display(mut self, places: usize) -> Self`. Cuts the written value toward zero at `places`.
   - `pub fn numeric_only(mut self) -> Self`. Limits inserted text to supported decimal digits, the reader's decimal mark and minus.
   - `pub fn strict_decimal(mut self) -> Self`. The same codec reading the locale's decimal mark only ([`Reader::read_tagged_strict`]): in a dot or comma locale the other of the two marks is never a group mark.
+  - `pub fn keeps_leading_number(mut self) -> Self`. The same codec reading text it cannot read as the number the text begins with ([`Reader::leading_number`]), with [`ParseNote::wrong_decimal`] set, so the field keeps that number and reports an invalid entry ("50%" is 50 in a field without percentages, "12abc" is 12).
   - `pub const fn is_strict_decimal(&self) -> bool`. Whether the codec reads with [`strict_decimal`].
   - `pub const fn is_numeric_only(&self) -> bool`. Whether inserted characters use the numeric-only alphabet.
   - `pub fn refuse_letters(mut self) -> Self`. Limits inserted text to supported decimal digits, the reader's decimal mark, minus and the arithmetic operators `+`, `*` and `/`, so letters are refused while typed arithmetic ("100/2", "10+5", "3*4") still reaches the parser.
@@ -1761,6 +1762,7 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
   - `pub fn read(&self, text: &str, start: Option<f64>) -> Result<f64, NotAValue>`. The value of `text`. `start` is the value relative input applies to.
   - `pub fn read_tagged(&self, text: &str, start: Option<f64>) -> Result<(f64, Option<u32>), NotAValue>`. The value of `text` and the tag of the unit its last quantity named (`None` for a bare number or an untagged unit).
   - `pub fn read_tagged_strict(&self, text: &str, start: Option<f64>) -> Result<(f64, Option<u32>), StrictReadError>`. Reads a quantity with the locale's decimal mark.
+  - `pub fn leading_number(&self, text: &str, start: Option<f64>) -> Option<f64>`. The number `text` begins with, in the reader's base unit using its bare factor: what a field that restores the number in front of text it cannot read goes back to ("50%" is 50 where no unit is written `%`, "12abc" is 12).
   - `pub fn share(&self, text: &str) -> Option<f64>`. The fraction a lone percentage writes (`50%` is 0.5): a number and `%`, with no sign, unit or operator; `None` for any other text.
 - `craft_behavior::quantity::StrictReadError`: `pub enum StrictReadError { Invalid, WrongDecimalSeparator { leading: f64 } }`. Why a strict decimal entry could not be read.
 - `craft_behavior::quantity::is_unit_spelling`: `pub fn is_unit_spelling(spelling: &str) -> bool`. Whether `spelling` can be registered with [`Reader::unit`]: letters and unit symbols only, so the reader can tell it from a number or an operator, or one `/` followed by them (`/in`, a count per inch).
@@ -4836,6 +4838,7 @@ The focus service: stops, scopes and roving groups registered per pass, the focu
 - `craft_ui::runtime::focus::has`: `pub fn has(ctx: &Context, id: Id) -> bool`. Whether focus is on the component `id` or on one of its parts (a canvas's editor part), from the focus record of the stop focus is on.
 - `craft_ui::runtime::focus::has_any`: `pub fn has_any(ctx: &Context) -> bool`. Whether anything holds keyboard focus in the current viewport, including framework components, their hosted parts and foreign egui widgets.
 - `craft_ui::runtime::focus::host_canvas`: `pub fn host_canvas(ctx: &Context, id: Id, keys: KeyUse)`. Registers the app's own egui widget `id`, drawn in the running pass, as its window's document canvas: its focus stop takes `keys` and is marked as the canvas (`KeyUse::chrome_key`), in place of the stop it has as one of the app's focusable egui widgets, at the same place in Tab order.
+- `craft_ui::runtime::focus::host_empty_canvas`: `pub fn host_empty_canvas(ctx: &Context)`. Declares that the running pass shows its window's document area with no document in it, so the window has no canvas to register.
 - `craft_ui::runtime::focus::is_focused`: `pub fn is_focused(ctx: &Context, id: Id) -> bool`. Whether the focus stop is the component `id`: the focused member or item of its arena, or a root that holds focus while none of its members is the stop.
 - `craft_ui::runtime::focus::release_keyboard`: `pub fn release_keyboard(ctx: &Context)`. Releases the keyboard in the running viewport for one pass: the focused component takes that pass's keys as usual, a text part being edited commits its draft as on any focus loss, and at the pass's end nothing holds the keyboard.
 - `craft_ui::runtime::focus::request`: `pub fn request(ctx: &Context, target: FocusTarget) -> bool`. Moves focus to `target`, leaves modality unchanged and asks the enclosing scroll owner to reveal it.
@@ -5440,7 +5443,9 @@ The wheel service (8.6): takers register their view rects, the begin hook splits
   - `pub fn desktop_pointer(&self) -> Option<Pos2>`. The system pointer in desktop points, as the platform tells it or, failing that, as the window a drag started in saw it.
   - `pub fn main_window_handle(&self) -> Option<std::num::NonZeroIsize>`. The main window's native handle (the Win32 `HWND` value, read through the safe `HasWindowHandle` API), `None` on other platforms and where no window is open.
   - `pub fn native_window_handle(&self, viewport: ViewportId) -> Option<std::num::NonZeroIsize>`. The Win32 HWND of the given viewport's window, for owning a native dialog.
-  - `pub fn facts(&self, viewport: ViewportId) -> Option<WindowFacts>`. `viewport`'s window facts, once it has reported its inner rect.
+  - `pub fn maximized_now(&self, viewport: ViewportId) -> bool`. Whether `viewport`'s window is maximized, read from the platform at the call.
+  - `pub fn facts(&self, viewport: ViewportId) -> Option<WindowFacts>`. `viewport`'s window facts, once it has reported its inner rect. A platform that tells no window positions (Wayland, the web) reports none, so this stays `None` there; [`focused`] reads the focus on every platform.
+  - `pub fn focused(&self, viewport: ViewportId) -> bool`. Whether `viewport`'s window has OS focus, as its last pass began. It needs no window position, unlike [`facts`]. Where the platform does not tell the window's focus (the web), the focus of the pass's input stands for it. A window that has run no pass is not focused.
   - `pub fn any_focused(&self) -> bool`. True while some open app window reports [`WindowFacts::focused`]; a window that has not reported its facts yet counts as focused.
   - `pub fn key_window(&self) -> ViewportId`. The window that has the keys: the one the platform reports focused, else the main window.
   - `pub fn typing(&self) -> bool`. Whether a text field has the keys in [`key_window`], as its last pass ended.

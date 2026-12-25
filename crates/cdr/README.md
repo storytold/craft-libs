@@ -28,6 +28,7 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Two-color pattern, color bitmap and texture fills of shapes from version 6 | tiles: the pattern's 1-bit picture with its two colors, or the `bmp ` bitmap, and the matrix that places the first tile, from the bottom left corner of the shape's box in the drawing. A picture that several shapes use is read once |
 | The fill's winding flag | the nonzero fill rule, or even-odd |
 | Outlines: width, caps, joins, dashes, the no-outline and behind-the-fill flags, and from version 13 a library color named in their property list | outlines |
+| The arrowheads that outlines name, from version 6 | arrowheads at the ends of the shape's open subpaths: each head's shape in outline widths, with the end of the line at the origin, and how far from its end the line stops. A head that several shapes use is read once. Shapes without an open subpath, bitmaps and text take none |
 | Uniform transparency (version 7 on) and its merge mode | the shape's opacity and blend mode |
 | Styles (`LIST stlt`, versions 7 to 15) that objects name | the fill and outline of an object that has none of its own |
 | Bitmaps from version 6 (object type 5 and the `bmp ` chunk it names): RGB, CMYK, grayscale, 1-bit, indexed and L\*a\*b\* pixels, and the transparency mask | images: the pixels from the top row down (1-bit pixels as stored, one bit each), the mask as alpha, the box the object places them in, its transform, and the object's fill and outline; on a 1-bit bitmap the outline's color shows the black pixels and the fill the white ones. A bitmap that several objects show is read once |
@@ -54,12 +55,16 @@ a bitmap, and tiles whose place is past what a 64-bit float holds are left out w
 The `.cdr` writer refuses a drawing with tiles, and the `.cmx` writer leaves them out and reports
 it.
 
+The reader looks up an arrowhead only for a shape with an outline and an open subpath. When the file
+does not hold it, the shape is read without it, with the arrowheads warning. The `.cdr` writer
+refuses a drawing with arrowheads, and the `.cmx` writer leaves them out and reports it.
+
 Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
 linked groups that hold no objects (blends, drop shadows, extrusions), B-spline curves, fountain,
 vector pattern and PostScript fills, pattern and texture fills before version 6, outline
-arrowheads, lenses, transparency other than uniform transparency of version 7 and later, merge
-modes without a VectorCraft blend mode, and groups that a bitmap or a text object would clip are
-not read; the drawing's `warnings` name each kind it held.
+arrowheads before version 6, lenses, transparency other than uniform transparency of version 7 and
+later, merge modes without a VectorCraft blend mode, and groups that a bitmap or a text object
+would clip are not read; the drawing's `warnings` name each kind it held.
 Its `left_out` counts the text, bitmaps, linked groups without objects and objects of other types
 left out, and the clipping containers, bitmaps and text objects that lost what they clip: a bitmap
 or text object counts there when it names a group to clip that holds objects, whether the object

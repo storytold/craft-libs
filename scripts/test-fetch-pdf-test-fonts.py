@@ -17,6 +17,12 @@ URL = "https://example.invalid/font.ttf"
 
 
 class FetchTests(unittest.TestCase):
+    def setUp(self):
+        # The stubbed failures stay out of the CI log, where they would read as real ones.
+        stdout = patch.object(sys, "stdout", new_callable=io.StringIO)
+        self.output = stdout.start()
+        self.addCleanup(stdout.stop)
+
     def test_success_needs_no_retry(self):
         with patch.object(fetcher.urllib.request, "urlopen", return_value=io.BytesIO(b"font")) as request:
             with patch.object(fetcher.time, "sleep") as sleep:
@@ -51,18 +57,33 @@ class FetchTests(unittest.TestCase):
                     fetcher.fetch(URL)
                 self.assertEqual(request.call_count, 1)
                 sleep.assert_not_called()
+        self.assertEqual(self.output.getvalue(), f"Attempt 1 of 7 for {URL} failed: HTTP Error 404: missing\n")
 
-    def test_transient_failure_stops_after_five_attempts(self):
+    def test_each_failed_attempt_is_printed_before_its_wait(self):
+        busy = urllib.error.HTTPError(URL, 503, "Backend.max_conn reached", {}, None)
+        self.addCleanup(busy.close)
+        printed = []
+        with patch.object(fetcher.urllib.request, "urlopen", side_effect=[busy, TimeoutError("timed out"), io.BytesIO(b"font")]):
+            with patch.object(fetcher.random, "uniform", return_value=0):
+                with patch.object(fetcher.time, "sleep", side_effect=lambda _: printed.append(self.output.getvalue())):
+                    self.assertEqual(fetcher.fetch(URL), b"font")
+        first = f"Attempt 1 of 7 for {URL} failed: HTTP Error 503: Backend.max_conn reached\nTrying again in 5 s\n"
+        second = f"Attempt 2 of 7 for {URL} failed: timed out\nTrying again in 10 s\n"
+        self.assertEqual(printed, [first, first + second])
+        self.assertEqual(self.output.getvalue(), first + second)
+
+    def test_transient_failure_stops_after_seven_attempts(self):
         error = urllib.error.URLError("unavailable")
         with patch.object(fetcher.urllib.request, "urlopen", side_effect=error) as request:
             with patch.object(fetcher.time, "sleep") as sleep:
                 with self.assertRaises(urllib.error.URLError):
                     fetcher.fetch(URL)
-                self.assertEqual(request.call_count, 5)
+                self.assertEqual(request.call_count, 7)
                 delays = [call.args[0] for call in sleep.call_args_list]
-                self.assertEqual(len(delays), 4)
-                for delay, floor in zip(delays, [5, 10, 20, 40]):
+                self.assertEqual(len(delays), 6)
+                for delay, floor in zip(delays, [5, 10, 20, 40, 60, 60]):
                     self.assertTrue(floor <= delay <= floor + 1)
+        self.assertTrue(self.output.getvalue().endswith(f"Attempt 7 of 7 for {URL} failed: <urlopen error unavailable>\n"))
 
     def test_retry_after_header_is_honoured_and_capped(self):
         for header, floor, ceiling in [("30", 30, 31), ("9999", 120, 121), ("soon", 5, 6)]:
