@@ -120,13 +120,19 @@ impl LatinEncoding {
         Ok(Some(Self { letters }))
     }
 
-    /// `s` in this encoding; characters it can't write become `?`, as [`super::win_ansi`] does.
+    /// `s` in this encoding; characters it can't write become `?`, as [`super::win_ansi`] does,
+    /// and so does a WinAnsi character whose code an extra letter took.
     pub fn encode(&self, s: &str) -> Vec<u8> {
         s.chars()
             .map(|c| match self.letters.iter().find(|(l, ..)| *l == c) {
                 Some(&(_, code, _)) => code,
                 None if c == '\t' => b' ',
-                None => super::win_ansi_byte(c).unwrap_or(b'?'),
+                // A WinAnsi code an extra letter took draws and reads as that letter (review on
+                // craft-libs#2702): only the text the encoding was made for never uses one.
+                None => match super::win_ansi_byte(c) {
+                    Some(b) if !self.letters.iter().any(|&(_, code, _)| code == b) => b,
+                    _ => b'?',
+                },
             })
             .collect()
     }
@@ -301,6 +307,20 @@ mod tests {
         assert_eq!(unique.len(), codes.len());
         let encoded = e.encode(&text);
         assert_eq!(encoded.get(encoded.len().saturating_sub(3)..), Some(&[0x80, b' ', 0xE9][..]));
+    }
+
+    /// A WinAnsi character whose code an extra letter took, encoded later with the same
+    /// encoding, is written as `?`: its byte would draw and read as that letter. The text the
+    /// encoding was made for keeps its bytes, since its own characters' codes are never taken.
+    #[test]
+    fn a_winansi_character_whose_code_a_letter_took_is_written_as_a_question_mark() {
+        let letters: String = EXTRA_LETTERS.iter().map(|(c, ..)| *c).collect();
+        let e = LatinEncoding::for_text(&letters).expect("an encoding");
+        assert!(e.differences().iter().any(|&(code, _)| code == 0x80), "a letter takes €'s code");
+        assert_eq!(e.encode("€"), b"?");
+        assert_eq!(e.encode("a"), b"a", "control: a code no letter took");
+        let encoded = e.encode(&letters);
+        assert!(!encoded.contains(&b'?'), "the encoding's own text keeps its codes");
     }
 
     /// Every extra letter, with all of WinAnsi above 0x80 used too: the codes run out, there's
