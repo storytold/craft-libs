@@ -93,13 +93,23 @@ pub struct DockScene<'a, P> {
     locked: bool,
     permissions: &'a dyn Fn(&P) -> Permissions,
     floated: &'a [(P, Location<P>)],
+    unpruned: Option<&'a Layout<P>>,
 }
 
 impl<'a, P> DockScene<'a, P> {
     /// A scene over `layout`. `locked` is `WorkspaceSet::locked`; `permissions` is what the host passes to
     /// `Workspace::apply_all`.
     pub fn new(layout: &'a Layout<P>, space: &'a FloatSpace<P>, locked: bool, permissions: &'a dyn Fn(&P) -> Permissions) -> Self {
-        DockScene { layout, space, source: None, locked, permissions, floated: &[] }
+        DockScene { layout, space, source: None, locked, permissions, floated: &[], unpruned: None }
+    }
+
+    /// The workspace's layout before a host hid panels from `layout`, which the actions apply to. Minimize reads its
+    /// row under the canvas there: hiding a neighbour can leave a group alone in its row on screen that still has the
+    /// neighbour beside it in the workspace, and the action is refused for it. Without it Minimize reads `layout`.
+    #[must_use]
+    pub fn unpruned(mut self, layout: &'a Layout<P>) -> Self {
+        self.unpruned = Some(layout);
+        self
     }
 
     /// The docked places floating panels left (`Workspace::floated`), which Dock Panel returns them to.
@@ -367,7 +377,7 @@ pub fn dock_states<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, panel: &P) ->
         (DockCommands::CloseGroup, enabled(shown && allowed.closable)),
         (DockCommands::StepGroupUp, enabled(layout.can_step_group(panel, true, policy))),
         (DockCommands::StepGroupDown, enabled(layout.can_step_group(panel, false, policy))),
-        (DockCommands::ToggleMinimized, enabled(layout.minimizes(panel, policy))),
+        (DockCommands::ToggleMinimized, enabled(scene.unpruned.unwrap_or(layout).minimizes(panel, policy))),
         (DockCommands::CollapseToIcons, CommandState::new().enabled(collapsible).checked(iconic.unwrap_or(false))),
         (DockCommands::ToggleMaximize, enabled(shown && !floating)),
         (DockCommands::AutoCollapse, enabled(true)),

@@ -17,6 +17,7 @@ const EPS: f32 = 0.01;
 const A: usize = 0;
 const B: usize = 1;
 const C: usize = 2;
+const D: usize = 3;
 
 fn sizes() -> DockSizes {
     super::sizes(0.0, 0.0, HEADER)
@@ -120,4 +121,68 @@ fn a_minimized_row_gives_its_height_to_the_canvas_and_takes_it_back() {
         let back = heights(&minimize(root, false));
         assert!(near(back[1], open[1]) && near(back[2], open[2]), "the row opens at its old height: {open:?} to {back:?}");
     }
+}
+
+/// Minimizes or opens the groups of `panels` in `root`, under the canvas panels `canvas` names.
+fn set_minimized(root: Node<usize>, panels: &[usize], canvas: &[usize], on: bool) -> Node<usize> {
+    let rights = |panel: &usize| if canvas.contains(panel) { Permissions::PROTECTED } else { Permissions::ALL };
+    let mut layout = Layout::new(Some(root), Vec::new());
+    for panel in panels {
+        layout.apply_with_permissions(Action::set_minimized(*panel, on), rights).expect("the row minimizes");
+    }
+    layout.root.expect("the tree")
+}
+
+/// A divider above a minimized row, in rows that nest to the right (`Y(A, Y(B, Y(C, D)))`), moves the row beyond the
+/// strip, and the rows below it keep their sizes: the sizes of the far rows are written at the far rows' own splits.
+#[trial]
+fn a_divider_above_a_minimized_row_leaves_the_rows_below_the_row_beyond_it_alone() {
+    let rect = area(WIDTH);
+    let sizes = super::sizes(4.0, 0.0, HEADER);
+    let canvas = |panel: &usize| *panel == A;
+    let rules = FrameRules::new(&limits).stripless(&canvas);
+    let heights =
+        |root: &Node<usize>| tree::frames(root, rect, &sizes, &rules, false).groups.iter().map(|group| group.rect.height()).collect::<Vec<_>>();
+    let leaf = |panel| Node::tabs(vec![panel], 0);
+    let lower = Node::split(Axis::Y, SplitSize::FixedFirst(70.0), leaf(C), leaf(D));
+    let rows = Node::split(Axis::Y, SplitSize::FixedFirst(60.0), leaf(B), lower);
+    let mut root = set_minimized(Node::split(Axis::Y, SplitSize::Ratio(0.3), leaf(A), rows), &[B], &[A], true);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.1;
+    let before = heights(&root);
+    let edits = tree::drag_sizes(&root, rect, &sizes, &rules, &[], -30.0);
+    tree::apply_sizes(&mut root, &edits);
+    let after = heights(&root);
+    assert!(
+        near(after[0], before[0] - 30.0) && near(after[1], HEADER) && near(after[2], before[2] + 30.0) && near(after[3], before[3]),
+        "the divider takes 30 from the canvas for the row beyond the strip: {before:?} to {after:?}"
+    );
+}
+
+/// Two canvases side by side each have a minimized row under them. A row opens at the height it had when its own canvas
+/// has the room, however little the other one has.
+#[trial]
+fn minimized_rows_under_separate_canvases_reopen_by_their_own_rooms() {
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIDTH, 508.0));
+    let sizes = super::sizes(4.0, 0.0, HEADER);
+    let canvases = [A, 10];
+    let canvas = |panel: &usize| canvases.contains(panel);
+    let limits = |panel: &usize| SizeLimits::at_least(Vec2::new(LEAST_WIDTH, if canvases.contains(panel) { 100.0 } else { 0.0 }));
+    let rules = FrameRules::new(&limits).stripless(&canvas);
+    let heights =
+        |root: &Node<usize>| tree::frames(root, rect, &sizes, &rules, false).groups.iter().map(|group| group.rect.height()).collect::<Vec<_>>();
+    let leaf = |panel| Node::tabs(vec![panel], 0);
+    let branch = |canvas, row, bottom| {
+        let rows = Node::split(Axis::Y, SplitSize::FixedFirst(200.0), leaf(row), leaf(bottom));
+        Node::split(Axis::Y, SplitSize::FixedFirst(200.0), leaf(canvas), rows)
+    };
+    let (left, right) = (branch(A, B, C), branch(10, 11, 12));
+    let open = Node::split(Axis::X, SplitSize::Ratio(0.5), left, right);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.1;
+    let mut root = set_minimized(open.clone(), &[B, 11], &canvases, true);
+    let divider = tree::frames(&root, rect, &sizes, &rules, false).handles.into_iter().find(|handle| handle.path == [false]);
+    let divider = divider.expect("the left canvas has a divider above its strip");
+    let edits = tree::drag_sizes(&root, rect, &sizes, &rules, &divider.path, 10.0);
+    tree::apply_sizes(&mut root, &edits);
+    let back = heights(&set_minimized(root, &[B, 11], &canvases, false));
+    assert!(near(back[1], 200.0) && near(back[4], 200.0), "both rows open at the height they had: {back:?}");
 }

@@ -562,15 +562,13 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                     }
                     DockPlacement::Split(zone) => {
                         let path = place.tree_path().ok_or(DockError::InvalidPlacement)?;
-                        let (panels, active) = flatten(moving.column.groups);
                         let root = self.root.as_mut().ok_or(DockError::MissingTarget)?;
-                        if split_frame(root, path, Node::tabs(panels, active), zone) { Ok(()) } else { Err(DockError::MissingTarget) }
+                        if split_frame(root, path, tabs_of(moving.column.groups), zone) { Ok(()) } else { Err(DockError::MissingTarget) }
                     }
                     DockPlacement::SplitSized { zone, size, outer } => {
                         let path = place.tree_path().ok_or(DockError::InvalidPlacement)?;
-                        let (panels, active) = flatten(moving.column.groups);
                         let root = self.root.as_mut().ok_or(DockError::MissingTarget)?;
-                        if split_frame_sized(root, path, Node::tabs(panels, active), zone, size, outer) {
+                        if split_frame_sized(root, path, tabs_of(moving.column.groups), zone, size, outer) {
                             Ok(())
                         } else {
                             Err(DockError::InvalidPlacement)
@@ -609,8 +607,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                         if matches!(node, Node::Dock { .. }) {
                             return Err(DockError::InvalidPlacement);
                         }
-                        let (panels, active) = flatten(moving.column.groups);
-                        let new = Node::tabs(panels, active);
+                        let new = tabs_of(moving.column.groups);
                         let old = std::mem::replace(node, Node::tabs(Vec::new(), 0));
                         let axis = if matches!(zone, DockSide::Top | DockSide::Bottom) { Axis::Y } else { Axis::X };
                         let (first, second, size) = if matches!(zone, DockSide::Top | DockSide::Start) { (new, old, 0.25) } else { (old, new, 0.75) };
@@ -696,6 +693,14 @@ pub(super) fn leaf_holds<P: PartialEq>(leaf: &Node<P>, panel: &P) -> bool {
 pub(super) fn flatten<P>(groups: Vec<Group<P>>) -> (Vec<P>, usize) {
     let selected = groups.first().map_or(0, |g| g.active.min(g.panels.len().saturating_sub(1)));
     (groups.into_iter().flat_map(|g| g.panels).collect(), selected)
+}
+
+/// The tab group of the moving groups, as [`flatten`] orders it, minimized when the first group is: a moved row keeps
+/// its state wherever it lands as a row.
+fn tabs_of<P>(groups: Vec<Group<P>>) -> Node<P> {
+    let minimized = groups.first().is_some_and(|group| group.minimized);
+    let (panels, active) = flatten(groups);
+    Node::Tabs { panels, active, minimized }
 }
 
 pub(super) fn valid_column<P>(column: &Column<P>) -> bool {

@@ -1128,3 +1128,38 @@ fn a_row_under_the_canvas_minimizes_over_another_row() {
     layout.apply_with_permissions(Action::set_minimized(1, false), rights).unwrap();
     assert_eq!(layout, open);
 }
+
+/// A minimized row dropped at another row position under the canvas stays minimized; one dropped beside another panel
+/// opens.
+#[test]
+fn a_minimized_row_moved_to_another_row_position_keeps_its_state() {
+    let rows = Node::split(Axis::Y, SplitSize::Ratio(0.4), tabs(&[1], 0), Node::split(Axis::Y, SplitSize::Ratio(0.5), tabs(&[2], 0), tabs(&[3], 0)));
+    let root = Node::split(Axis::Y, SplitSize::Ratio(0.3), tabs(&[9], 0), rows);
+    let rights = |panel: &u32| if *panel == 9 { Permissions::PROTECTED } else { Permissions::ALL };
+    let mut layout = Layout::new(Some(root), Vec::new());
+    layout.apply_with_permissions(Action::set_minimized(1, true), rights).unwrap();
+    for placement in [DockPlacement::Split(DockSide::Top), DockPlacement::Split(DockSide::Bottom)] {
+        let mut moved = layout.clone();
+        moved.apply_with_permissions(Action::move_group(1, Target::at(3, placement)), rights).unwrap();
+        assert!(moved.minimized(&1), "the row keeps its state at its new place");
+    }
+    let mut beside = layout.clone();
+    beside.apply_with_permissions(Action::move_group(1, Target::at(3, DockPlacement::Split(DockSide::End))), rights).unwrap();
+    assert!(!beside.minimized(&1), "beside another panel it is no row");
+}
+
+/// A hidden panel that comes back beside a minimized row opens the row, as a drop beside it does.
+#[test]
+fn a_panel_reopened_beside_a_minimized_row_opens_it() {
+    let upper = Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), tabs(&[3], 0));
+    let rows = Node::split(Axis::Y, SplitSize::Ratio(0.5), upper, tabs(&[2], 0));
+    let root = Node::split(Axis::Y, SplitSize::Ratio(0.4), tabs(&[9], 0), rows);
+    let rights = |panel: &u32| if *panel == 9 { Permissions::PROTECTED } else { Permissions::ALL };
+    let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+    workspace.set_visible(3, false, None, false, rights).unwrap();
+    workspace.apply(Action::set_minimized(1, true), false, rights).unwrap();
+    assert!(workspace.layout().minimized(&1));
+    workspace.set_visible(3, true, None, false, rights).unwrap();
+    assert!(workspace.layout().contains(&3));
+    assert!(!workspace.layout().minimized(&1), "the row has a panel beside it again");
+}

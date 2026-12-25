@@ -567,7 +567,7 @@ impl<P> Sizer<'_, '_, P> {
             push_size(path, *size, first_size, near_size + far_size, out);
             visit(near, end, near_grow, path, out);
             if far_grow != 0.0 {
-                visit(far, if self.is_strip(near.0) { end } else { !end }, far_grow, path, out);
+                visit(far, !end, far_grow, path, out);
             }
         } else {
             visit(a, false, grow, path, out);

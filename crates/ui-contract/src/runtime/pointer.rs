@@ -149,8 +149,9 @@ pub struct PassPointer {
 pub(crate) struct PressCount {
     count: u64,
     /// The last presses, the newest first: a press can reach its target a pass or two after the pointer read it, with
-    /// later presses read since.
-    recent: std::collections::VecDeque<(PressStart, TakenPress)>,
+    /// later presses read since. Each belongs to the viewport that read it: two windows can take presses at the same
+    /// place, time and click count.
+    recent: std::collections::VecDeque<(ViewportId, PressStart, TakenPress)>,
 }
 
 /// How many presses [`taken_press`] knows.
@@ -168,10 +169,14 @@ pub struct TakenPress {
     pub mods: Mods,
 }
 
-/// What the pointer read with the press `press`; `None` for one several presses ago.
+/// What the pointer read with the press `press` in the viewport whose pass runs; `None` for one several presses ago,
+/// or one another viewport took.
 pub fn taken_press(ctx: &Context, press: &PressStart) -> Option<TakenPress> {
+    let viewport = pass::current_viewport(ctx);
     let is = |held: &PressStart| (held.origin, held.button, held.time, held.clicks) == (press.origin, press.button, press.time, press.clicks);
-    crate::runtime::pass_state::with::<PressCount, _>(ctx, |presses| presses.recent.iter().find(|(held, _)| is(held)).map(|(_, taken)| *taken))
+    crate::runtime::pass_state::with::<PressCount, _>(ctx, |presses| {
+        presses.recent.iter().find(|(own, held, _)| *own == viewport && is(held)).map(|(_, _, taken)| *taken)
+    })
 }
 
 /// Ends the open press an owner holds in a viewport with a reason, and returns whether the owner holds one there.
@@ -594,7 +599,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
             presses.count += 1;
             if let Some(press) = press {
                 presses.recent.truncate(TAKEN_PRESSES - 1);
-                presses.recent.push_front((press, TakenPress { number: presses.count, mods: press_mods.unwrap_or(mods) }));
+                presses.recent.push_front((viewport, press, TakenPress { number: presses.count, mods: press_mods.unwrap_or(mods) }));
             }
         });
     }

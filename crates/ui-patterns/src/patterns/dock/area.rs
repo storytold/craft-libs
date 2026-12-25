@@ -1989,7 +1989,7 @@ fn dock_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockP
 /// allow ([`dock_states`]), and disabled where the host's `dock_command_enabled` holds the command.
 fn menu_states<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPanels<P>, panel: &P) -> Vec<(DockCommands, CommandState)> {
     let permissions = |panel: &P| scene.permissions(panel);
-    let states = dock_states(&DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated), panel);
+    let states = dock_states(&DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated).unpruned(scene.unpruned), panel);
     let held = |(command, state): (DockCommands, CommandState)| {
         let state = if panels.dock_command_enabled(panel, command) { state } else { state.enabled(false) };
         (command, state)
@@ -2754,7 +2754,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // group that has no minimized state takes none.
         if output.toggle_minimized
             && !self.held(shown, DockCommands::ToggleMinimized)
-            && scene.layout.minimizes(shown, |panel| scene.permissions(panel))
+            && scene.unpruned.minimizes(shown, |panel| scene.permissions(panel))
         {
             self.report.actions.push(
                 match look.section {
