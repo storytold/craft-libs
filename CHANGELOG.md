@@ -876,6 +876,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   nothing. `decode_stages_within` is unchanged.
 - What those methods return has a capacity of at most twice its length.
 
+### craft-metafile: the writers can invert what is below a shape
+
+- `write::Op::Invert` inverts what is below a path's interior in an EMF or a WMF, as a white fill under the `R2_NOT`
+  mix mode. A reader that plays no mix modes paints the path white. `write::Wmf::oversized_inversions` says that a WMF
+  left out an inverted path that one record cannot hold.
+- `write::PictWriter::invert_poly` writes a QuickDraw `InvertPoly`.
+- An app that matches every `write::Op` variant gets a new one to handle.
+
 ### craft-metafile: QuickDraw pictures play their transfer modes and more QuickTime images
 
 - `parse_pict_blended` reads a PICT with the blend each item needs (`Blended`, `Blend`), so inverted shapes and the
