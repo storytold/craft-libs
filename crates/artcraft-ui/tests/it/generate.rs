@@ -339,6 +339,13 @@ fn a_held_press_does_not_agree_to_a_new_price() {
     assert_eq!(rig.asked(), []);
     rig.fixture.advance(1.0).idle(1).settle();
     assert_eq!(rig.press(dearer), [GenerateAction::generate(7)]);
+    // A press that begins too soon stays too soon, however late it ends. The next one counts.
+    rig.fixture.advance(1.0).idle(1).settle();
+    rig.change(|view| view.price = Price::Known(8));
+    rig.fixture.frame(vec![pointer::moved(at), pointer::press(at)]).advance(1.0).idle(1);
+    rig.fixture.frame(vec![pointer::release(at)]).settle();
+    assert_eq!(rig.asked(), []);
+    assert_eq!(rig.press("Generate for 8 credits"), [GenerateAction::generate(8)]);
 
     let enter = |pressed, repeat| egui::Event::Key { key: Key::Enter, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE };
     let mut rig = PanelRig::new(known(512), view());
@@ -394,6 +401,13 @@ fn a_panel_in_a_popup_makes_pictures() {
     fixture.idle(2).settle();
     click(&mut fixture, "Generate for 7 credits");
     assert_eq!(actions.take(), [], "a new price waits here, too");
+    fixture.advance(1.0).idle(1).settle();
+    click(&mut fixture, "Shape");
+    fixture.advance(1.0).idle(3).settle();
+    assert_eq!(popups.get(), 2, "the list of the shapes is open");
+    key(&mut fixture, Key::Escape);
+    click(&mut fixture, "Generate for 7 credits");
+    assert_eq!(actions.take(), [], "so does Generate after a menu closes");
 }
 
 /// Two panels do not stand in each other's way.
@@ -519,6 +533,16 @@ fn low_credits_are_reported_once() {
     assert_eq!(rig.press(CLOSE_CREDIT), [GenerateAction::Dismissed(CreditNewsKind::Used)]);
     rig.change(|view| view.credit = Some(used(1, 5, 7, Some(1))));
     assert!(has(&rig.fixture, joined));
+    assert_eq!(rig.asked(), [GenerateAction::LowShown]);
+    // Closed again, it stays closed when the price goes and another size has one.
+    rig.press(CLOSE_CREDIT);
+    said(&rig.fixture);
+    rig.change(|view| view.credit = Some(used(1, 5, 7, None)));
+    rig.change(|view| view.credit = Some(used(1, 5, 7, Some(2))));
+    assert!(!has(&rig.fixture, CLOSE_CREDIT));
+    assert_eq!((said(&rig.fixture), rig.asked()), (vec![], vec![]));
+    // Another picture is news.
+    rig.change(|view| view.credit = Some(used(2, 6, 6, Some(1))));
     assert_eq!(rig.asked(), [GenerateAction::LowShown]);
 }
 

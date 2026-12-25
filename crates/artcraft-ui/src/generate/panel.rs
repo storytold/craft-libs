@@ -50,34 +50,50 @@ enum PriceAsked {
 struct Offer {
     /// The price; `None` while the button cannot be pressed.
     credits: Option<u64>,
-    /// Whether something stands over the button or in its place.
-    covered: bool,
+    /// How many things can stand over the button or in its place.
+    covers: usize,
     /// The last frame of the window that showed the panel.
     frame: u64,
     /// When the wait began. It begins in the frame after the one that first shows the price, because a slow frame shows
     /// nothing until it ends, and not before the person lets go of the pointer and the keys.
     since: Option<f64>,
+    /// The pointer went down before the wait was over, so its press does not count.
+    early: bool,
 }
 
 impl Offer {
     /// Follows the price that can be pressed in the running pass.
-    fn follow(&mut self, ctx: &Context, credits: Option<u64>, covered: bool) {
+    fn follow(&mut self, ctx: &Context, credits: Option<u64>, covers: usize) {
         let frame = ctx.cumulative_frame_nr();
         let last = std::mem::replace(&mut self.frame, frame);
         let held = ctx.input(|input| input.pointer.any_down()) || !held(ctx).is_empty();
-        if (self.credits, self.covered) != (credits, covered) {
-            (self.credits, self.covered, self.since) = (credits, covered, None);
+        if (self.credits, self.covers) != (credits, covers) {
+            (self.credits, self.covers, self.since) = (credits, covers, None);
         } else if self.since.is_none() && frame != last && !held {
             self.since = Some(clock(ctx));
         }
         if self.since.is_none() && !held {
             request_repaint(ctx);
         }
+        let (pressed, up) = ctx.input(|input| {
+            let pointer = &input.pointer;
+            (pointer.any_pressed(), !pointer.any_down() && !pointer.any_released())
+        });
+        if pressed {
+            self.early = !self.waited(ctx);
+        } else if up {
+            self.early = false;
+        }
+    }
+
+    /// Whether the wait is over.
+    fn waited(&self, ctx: &Context) -> bool {
+        self.since.is_some() && takes_press(ctx, self.since)
     }
 
     /// Whether the press of the running pass counts. The next one has to wait again.
     fn take(&mut self, ctx: &Context) -> bool {
-        let taken = self.since.is_some() && takes_press(ctx, self.since);
+        let taken = self.waited(ctx) && !self.early;
         if taken {
             self.since = None;
             request_repaint(ctx);
@@ -328,8 +344,8 @@ impl<'a> GeneratePanel<'a> {
         if !measure::active(&ctx) {
             // A failure stands in place of the button, and a dialog or a menu can stand over it: the wait begins again when
             // that goes. A popup that stays holds nothing back, because the panel can be in one itself.
-            let covered = failed || covered_by_modal(&ctx) || !open_popups(&ctx).is_empty();
-            notices.panel.offers.entry(panel_key).or_default().follow(&ctx, ask.offered(), covered);
+            let covers = usize::from(failed) + usize::from(covered_by_modal(&ctx)) + open_popups(&ctx).len();
+            notices.panel.offers.entry(panel_key).or_default().follow(&ctx, ask.offered(), covers);
         }
         if !measure::active(&ctx) && account.name().is_some() {
             for news in notices.panel.follow(&env, &words, app, view, &ask) {

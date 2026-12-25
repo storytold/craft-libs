@@ -108,6 +108,8 @@ pub struct AccountNotices {
     credit: Option<(CreditNews, f64)>,
     /// The notice that the credits are low was shown, and the app has not been told.
     low_shown: bool,
+    /// The notice of these finished pictures has said that the credits are low.
+    low_told: bool,
     /// The news of a finished picture that was announced while a more pressing notice stood in the place of its own.
     said_under: Option<CreditNews>,
     /// What the picture panel remembers.
@@ -342,7 +344,7 @@ impl AccountNotices {
                 self.marks[kind as usize] = Mark::default();
             }
             self.asked = Asked::No;
-            self.low_shown = false;
+            (self.low_shown, self.low_told) = (false, false);
             self.said_under = None;
             self.panel = PanelMemory::default();
         }
@@ -351,13 +353,19 @@ impl AccountNotices {
                 self.marks[kind as usize] = Mark::default();
             }
         }
+        if Kind::Used.is_over(account, news) {
+            self.low_told = false;
+        }
         if let Some(News { credit, .. }) = news {
             let before = self.credit.map(|(before, _)| before);
             if before != credit {
                 if let (Some(before), Some(now)) = (before, credit) {
-                    if more_pictures(before, now) || now_low(before, now) {
+                    let more = more_pictures(before, now);
+                    // How many pictures the credits are enough for goes and comes with the price.
+                    if more || (now_low(before, now) && !self.low_told) {
                         self.marks[Kind::Used as usize] = Mark::default();
                     }
+                    self.low_told &= !more;
                     if let (CreditNews::NotEnough { price: cost, balance: had, .. }, CreditNews::NotEnough { price, balance, .. }) = (before, now)
                         && (cost, had) != (price, balance)
                     {
@@ -388,6 +396,7 @@ impl AccountNotices {
         self.low_shown |= say
             && matches!(self.credit, Some((CreditNews::Low { .. } | CreditNews::Used { low: Some(_), .. }, _)))
             && kind.is_some_and(|kind| kind.credit().is_some());
+        self.low_told |= self.low_shown;
         let ready = news.and_then(|news| news.credit).filter(|credit| matches!(credit, CreditNews::Used { .. }));
         if news.is_some() {
             self.said_under.take_if(|said| ready.is_none_or(|ready| more_pictures(*said, ready) || now_low(*said, ready)));
