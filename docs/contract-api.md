@@ -426,6 +426,7 @@ Zoom rules as pure functions on a [`CanvasView`]: the zoom scheme's range and Zo
   - `pub fn truncate_display(mut self, places: usize) -> Self`. Cuts the written value toward zero at `places`.
   - `pub fn numeric_only(mut self) -> Self`. Limits inserted text to supported decimal digits, the reader's decimal mark and minus.
   - `pub fn strict_decimal(mut self) -> Self`. The same codec reading the locale's decimal mark only ([`Reader::read_tagged_strict`]): in a dot or comma locale the other of the two marks is never a group mark.
+  - `pub fn keeps_leading_number(mut self) -> Self`. The same codec reading text it cannot read as the number the text begins with ([`Reader::leading_number`]), with [`ParseNote::wrong_decimal`] set, so the field keeps that number and reports an invalid entry ("50%" is 50 in a field without percentages, "12abc" is 12).
   - `pub const fn is_strict_decimal(&self) -> bool`. Whether the codec reads with [`strict_decimal`].
   - `pub const fn is_numeric_only(&self) -> bool`. Whether inserted characters use the numeric-only alphabet.
   - `pub fn refuse_letters(mut self) -> Self`. Limits inserted text to supported decimal digits, the reader's decimal mark, minus and the arithmetic operators `+`, `*` and `/`, so letters are refused while typed arithmetic ("100/2", "10+5", "3*4") still reaches the parser.
@@ -622,6 +623,7 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn tab(before: Option<P>) -> Self`. Builds [`DockPlacement::Tab`].
   - `pub fn group(below: bool, height: Option<f32>) -> Self`. Builds [`DockPlacement::Group`].
   - `pub fn column(after: bool) -> Self`. Builds [`DockPlacement::Column`].
+  - `pub fn split_sized(zone: DockSide, size: SplitSize, outer: SplitSize) -> Self`. Builds [`DockPlacement::SplitSized`]: the new split takes `size`, and the enclosing split that gives the room takes `outer`.
   - `pub fn allowed_by(&self, anchor: Permissions) -> bool`. Whether the anchor's permissions take this placement: tabs need `accepts_tabs` and `shares_column`, a group in the anchor's column `shares_column`, and side splits `accepts_splits`.
 - `craft_behavior::dock::DocumentGroup`: `pub struct DocumentGroup<D> { pub id: u64, pub documents: Vec<D>, pub shown: Option<D> }`. A document group: the documents in one tab strip, one of them shown.
   - `pub fn new(id: u64, documents: Vec<D>) -> Self`. A group with id `id` holding `documents`, none shown.
@@ -1761,6 +1763,7 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
   - `pub fn read(&self, text: &str, start: Option<f64>) -> Result<f64, NotAValue>`. The value of `text`. `start` is the value relative input applies to.
   - `pub fn read_tagged(&self, text: &str, start: Option<f64>) -> Result<(f64, Option<u32>), NotAValue>`. The value of `text` and the tag of the unit its last quantity named (`None` for a bare number or an untagged unit).
   - `pub fn read_tagged_strict(&self, text: &str, start: Option<f64>) -> Result<(f64, Option<u32>), StrictReadError>`. Reads a quantity with the locale's decimal mark.
+  - `pub fn leading_number(&self, text: &str, start: Option<f64>) -> Option<f64>`. The number `text` begins with, in the reader's base unit using its bare factor: what a field that restores the number in front of text it cannot read goes back to ("50%" is 50 where no unit is written `%`, "12abc" is 12).
   - `pub fn share(&self, text: &str) -> Option<f64>`. The fraction a lone percentage writes (`50%` is 0.5): a number and `%`, with no sign, unit or operator; `None` for any other text.
 - `craft_behavior::quantity::StrictReadError`: `pub enum StrictReadError { Invalid, WrongDecimalSeparator { leading: f64 } }`. Why a strict decimal entry could not be read.
 - `craft_behavior::quantity::is_unit_spelling`: `pub fn is_unit_spelling(spelling: &str) -> bool`. Whether `spelling` can be registered with [`Reader::unit`]: letters and unit symbols only, so the reader can tell it from a number or an operator, or one `/` followed by them (`/in`, a count per inch).
@@ -2355,6 +2358,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub const fn rename_selects_name(mut self, on: bool) -> Self`. The rename editor selects the name without its extension: the text before its last dot.
   - `pub const fn label_double_click_rename(mut self, on: bool) -> Self`. A double click on the label of a renamable item (`rename`, `Collection::can_rename`) opens its rename editor; the double click elsewhere on the row activates it, on the release.
   - `pub const fn rename_on_name_only(mut self, on: bool) -> Self`. A double click on the `rename_column` renames only on the item's painted name; on the rest of the column it activates the item.
+  - `pub const fn rename_plain_enter(mut self, on: bool) -> Self`. Shift+Enter and Ctrl/Cmd+Enter do nothing in the rename editor instead of committing the name; Enter and Alt+Enter still commit it.
   - `pub fn columns(mut self, columns: Vec<ColumnSpec>) -> Self`. The columns.
   - `pub fn sort(mut self, sort: impl Into<Option<ColumnSort>>) -> Self`. The column the rows are sorted by.
   - `pub const fn activate(mut self, on: ActivateOn) -> Self`. What activates an item with the pointer.
@@ -3030,6 +3034,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn close<C: Component>(self, cx: &mut Cx<'_, C>)`. Queues a close; step 15 writes the slot, so this pass still shows the popup open.
   - `pub fn close_and_refresh<C: Component>(self, cx: &mut Cx<'_, C>)`. Queues a close like [`close`]; when the popup is open, the memoized view around the component also runs once more.
   - `pub fn changed<C: Component>(self, cx: &mut Cx<'_, C>) -> bool`. Whether a toggle, `open` or `close` queued in this pass leaves the popup's open state different from the state the pass began with.
+  - `pub fn ended<C: Component>(self, cx: &mut Cx<'_, C>) -> bool`. Whether [`end_popups`] closed the popup and its owner takes that close in this pass.
   - `pub fn bind_open<C: Component>(self, cx: &mut Cx<'_, C>, mut open: BindMut<'_, bool>) -> bool`. Binds the popup's open state to `open`: call it in `update`, after the toggles and closes the component queues.
   - `pub fn is_open<C: Component>(self, cx: &mut Cx<'_, C>) -> bool`. Whether the popup is open in this pass: valid from step 8, with the changes queued so far applied.
 - `craft_ui::contract::PopupKind`: re-export of `craft_ui::runtime::access::PopupKind`.
@@ -3356,6 +3361,7 @@ Chapter 15: the `Overlay` data, its presets, popup handles, `OverlayUi` and the 
   - `pub fn close<C: Component>(self, cx: &mut Cx<'_, C>)`. Queues a close; step 15 writes the slot, so this pass still shows the popup open.
   - `pub fn close_and_refresh<C: Component>(self, cx: &mut Cx<'_, C>)`. Queues a close like [`close`]; when the popup is open, the memoized view around the component also runs once more.
   - `pub fn changed<C: Component>(self, cx: &mut Cx<'_, C>) -> bool`. Whether a toggle, `open` or `close` queued in this pass leaves the popup's open state different from the state the pass began with.
+  - `pub fn ended<C: Component>(self, cx: &mut Cx<'_, C>) -> bool`. Whether [`end_popups`] closed the popup and its owner takes that close in this pass.
   - `pub fn bind_open<C: Component>(self, cx: &mut Cx<'_, C>, mut open: BindMut<'_, bool>) -> bool`. Binds the popup's open state to `open`: call it in `update`, after the toggles and closes the component queues.
   - `pub fn is_open<C: Component>(self, cx: &mut Cx<'_, C>) -> bool`. Whether the popup is open in this pass: valid from step 8, with the changes queued so far applied.
 - `craft_ui::contract::overlay::PopupRegion`: `pub struct PopupRegion(pub Option<egui::Rect>)`. The screen rect the popups opened in an env are contained in, and the popups opened from those: the menus of a menu bar stay below the bar. `None`, the root's, lets popups take the whole safe rect.
@@ -3600,10 +3606,15 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn cached_texture<K: std::hash::Hash + 'static>(&self, key: K, image: impl FnOnce() -> egui::ColorImage) -> TextureId`. The texture for `key` from the `TextureCache` of the context this painter paints in, for [`texture`]:
   - `pub fn checker(&self, checker: &super::Checker, rect: Rect, radius: CornerRadius)`. Paints `checker` over `rect` with corners `radius`, a light cell at the rect's top left.
   - `pub fn swatch_well(&self, well: Rect, radius: CornerRadius, fill: impl Into<WellFill>)`. Paints the well of a colour swatch over `well` with corners `radius`: the colour, over a checkerboard where it is translucent; else the empty well in `surface.sunken`, with a `text.muted` dash for `Mixed` or question mark for `Question`, a `status.bad` diagonal from the bottom start to the top end for `None`, and nothing for `Empty`.
+  - `pub fn mixed_well_in(&self, well: Rect, radius: CornerRadius, mark: MixedMark, room: Rect)`. The well of a mixed value: [`Self::swatch_well`] with `mark` centered in `room`, the part of `well` that nothing painted later covers.
   - `pub fn swatch_disc_well(&self, well: Rect, fill: impl Into<WellFill>)`. [`Self::swatch_well`] over the circle that fills the square of `well`'s shorter side (a round label swatch): the same parts, the checkerboard cut to the circle and the `None` diagonal kept inside it.
   - `pub fn swatch_polygon_well(&self, corners: &[Pos2], fill: impl Into<WellFill>)`. [`Self::swatch_well`] over the convex polygon `corners` (a honeycomb cell): the same parts, the checkerboard and the marks cut to the polygon.
+  - `pub fn mark_within(&self, run: &TextRun<'_>, room: Rect)`. Paints `run`, a mark of a glyph or two, with the glyphs' own bounds, turned as the run is, centered in `room` to the nearest pixel, scaled down where the whole pixels of `room` hold less.
   - `pub fn data_channel(&self, channel: crate::style::DataChannel) -> Color32`. The `tokens.color.data` colour of `channel` from the env's tokens, through the same data mode as a data colour (dimmed when disabled): for a body that paints a data colour where no style step runs.
   - `pub fn dashed(&self, path: &[Pos2], pattern: Dashes, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>)`. Strokes the open path `path` as dashes (copy marks, drag previews, reference lines), with the width and colour [`Self::stroke`] takes. `kit::dashed` is the one implementation; the kit painter's `dashed` calls it too.
+  - `pub fn disabled_outline(&self, rect: Rect, radius: impl Into<CornerRadius>, state: &crate::style::StateSet) -> bool`. The broken outline of a part a component paints itself (a lamp), inside `rect`, where `state` is disabled at high contrast: in `text.disabled`, or in the surface's ink on an accent fill or a picture.
+  - `pub fn disabled_ink(&self) -> StyleColor`. The ink [`disabled_outline`] draws in, for a mark inside the outline.
+  - `pub fn disabled_outline_in(&self, rect: Rect, radius: impl Into<CornerRadius>, state: &crate::style::StateSet, ink: StyleColor) -> bool`. [`disabled_outline`] in `ink`, for a part on a fill where the panel's disabled ink may not read, such as the accent under the disabled half of a split button.
   - `pub fn dashes(&self) -> Dashes`. The theme's dash pattern: `stroke.dash` dashes with `stroke.dash_gap` gaps.
   - `pub fn clip_rect(&self) -> Rect`. The rect painting is cut to: the part of the content in view.
   - `pub fn clipped(&self, rect: Rect, paint: impl FnOnce(&Draw<'_>))`. Runs `paint` with a `Draw` whose painting is cut to `rect` (inside the clip already in force): scrolled content under a frozen band, a bracket cut at a lane's edge.
@@ -3744,6 +3755,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn reserve(painter: &Painter) -> Self`. Reserves an empty shape at the end of `painter`'s layer, clipped like the painter.
   - `pub fn extend(self, ctx: &Context, shapes: Vec<Shape>)`. Adds `shapes` to the slot, after the shapes it holds, keeping the slot's clip.
   - `pub fn take_after(self, ctx: &Context) -> Vec<Shape>`. Takes the shapes painted on the slot's layer after it, in paint order, leaving empty shapes in their places.
+  - `pub fn shapes_after(self, ctx: &Context) -> Vec<ClippedShape>`. The shapes painted on the slot's layer after it, in paint order, left in place, each with its clip.
 - `craft_ui::primitives::PartResult`: `pub struct PartResult { pub rect: Rect, pub press: PressState, pub hovered: bool, pub flags: Flags, pub sense: Sense, pub inactive: bool, pub held: bool }`. A part's results this pass.
   - `pub const IDLE: PartResult`. What a read returns for a part with no press history: face mode, or a part first registered this pass.
   - `pub fn pressed(&self) -> bool`. The part paints pressed: its own press, or one its component holds on it.
@@ -3804,6 +3816,10 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
 - `craft_ui::primitives::SubmitKey`: `pub enum SubmitKey { CommandEnter, Enter }`. Which Enter chord submits a multi-line text.
 - `craft_ui::primitives::Surface`: `pub struct Surface`. The surface painter: shadow, fill, then edge.
   - `pub fn shapes(style: &SurfaceStyle, fill: Option<Color32>, rect: Rect, corners: Corners, direction: Direction, pixels_per_point: f32,) -> Vec<Shape>`. The shapes of `style` over `rect`, snapped to the pixel grid: shadow, fill, edge. `fill` replaces the kind's fill (the state fill), so washes never stack.
+- `craft_ui::primitives::SurroundTile`: `pub struct SurroundTile`. The repeating tile a surround's pattern is painted with: its texture and what the texture shows, for code that has to know the colour painted at a point.
+  - `pub fn of(ctx: &egui::Context, look: &SurroundLook) -> Option<Self>`. The tile [`paint_surround`] paints `look`'s pattern with; `None` for a look without one.
+  - `pub fn texture(&self) -> egui::TextureId`. The tile's texture.
+  - `pub fn texel(&self, uv: Pos2) -> [f32; 4]`. The tile's colour at the texture coordinates `uv`, premultiplied, from 0 to 1 each: filtered and repeated as the renderer samples it.
 - `craft_ui::primitives::TabKey`: `pub enum TabKey { Moves, Inserts, Rewrites, Reports }`. What Tab does in a text field.
 - `craft_ui::primitives::TextKey`: `pub struct TextKey<V>`. A text part's key, typed by the value its codec gives.
   - `pub const fn new(key: PartKey) -> Self`. The key of the text part `key`.
@@ -3960,6 +3976,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
 - `craft_ui::primitives::ramp`: `pub fn ramp(rect: Rect, radius: CornerRadius, stops: &[(f32, DataColor)], axis: Axis) -> Vec<Shape>`. A colour ramp over `rect` with corners of `radius` (`CornerRadius::ZERO` for square ones): the strip shades from stop to stop along `axis` (`Axis::X` runs left to right, `Axis::Y` top to bottom).
 - `craft_ui::primitives::reduce_image`: `pub fn reduce_image(image: &ColorImage, factor: u32) -> ColorImage`. `image` box-averaged by the whole `factor`, in premultiplied values.
 - `craft_ui::primitives::register_app_icons`: `pub fn register_app_icons(set: &'static AppIcons)`. Registers `set` in the process-wide list beside the built-in catalog; runs before the first pass.
+- `craft_ui::primitives::surround_tessellator`: `pub fn surround_tessellator(ctx: &egui::Context, pixels_per_point: f32) -> Tessellator`. A tessellator that turns the shapes painted around a page into the triangles egui draws at `pixels_per_point`.
 - `craft_ui::primitives::swath`: `pub fn swath(tokens: &UiTokens, points: &[Pos2], width: f32) -> Vec<Shape>`. A line `width` points wide along `points`, with round dots at every point, in the theme's text-selection fill (translucent, so the content under it shows): the swath a rubbing tool leaves.
 - `craft_ui::primitives::texture_factor`: `pub fn texture_factor(size: PixelSize, side: u32) -> u32`. How many document pixels per side one texel of the base texture holds for a document of `size` with textures at most `side` per side: 1 when it fits.
 - `craft_ui::primitives::texture_side`: `pub fn texture_side(ctx: &Context) -> u32`. The texture side on this device: [`MAX_TEXTURE`], or the device's smaller limit (2048 on some older GPUs and WebGL); past it egui asserts and the backend fails.
@@ -4287,8 +4304,8 @@ The command board: the registry and typed sets, per-frame state, the queue, firi
   - `fn resolve_command(&self, command: impl Into<CommandRef>) -> Option<Arc<ResolvedCommand>>`. `command` as this context shows it: the label, icon and chord with the scoped bindings of the scopes above the context, and the enabled state of its instance. `None` when the command is scoped and no instance of its scope is above the context.
 - `craft_ui::runtime::commands::FirePhase`: `pub enum FirePhase { Press, Repeat, Release }`. The phase of the key press that fired a command.
 - `craft_ui::runtime::commands::FireSource`: `pub enum FireSource { Key, Menu, Palette, Pointer, Automation, Access, Keytip }`. Where a fired command came from.
-- `craft_ui::runtime::commands::Fired`: `pub struct Fired { pub command: CommandRef, pub target: Option<Id>, pub source: FireSource, pub phase: FirePhase, pub cycle: bool, pub alt_variant: bool, pub time: f64, pub mods: craft_keymap::Mods, pub place: Option<usize>, pub pasted: Option<ClipContent>, pub paste_at: Option<egui::Pos2> }`. A command a surface or a key fired, as the instance or the app takes it.
-  - `pub fn new(command: CommandRef, source: FireSource, phase: FirePhase, time: f64) -> Fired`. `command` fired from `source` in `phase` at the input time `time`, for the app scope (no target), without a group cycle, the Alt variant or paste content.
+- `craft_ui::runtime::commands::Fired`: `pub struct Fired { pub command: CommandRef, pub target: Option<Id>, pub source: FireSource, pub phase: FirePhase, pub cycle: bool, pub alt_variant: bool, pub from_hold: bool, pub time: f64, pub mods: craft_keymap::Mods, pub place: Option<usize>, pub pasted: Option<ClipContent>, pub paste_at: Option<egui::Pos2> }`. A command a surface or a key fired, as the instance or the app takes it.
+  - `pub fn new(command: CommandRef, source: FireSource, phase: FirePhase, time: f64) -> Fired`. `command` fired from `source` in `phase` at the input time `time`, for the app scope (no target), without a group cycle, the Alt variant, a hold binding or paste content.
   - `pub fn mods(self, mods: craft_keymap::Mods) -> Fired`. The command with `mods` as the modifiers its firing input carried.
 - `craft_ui::runtime::commands::GateDecision`: `pub enum GateDecision { Allow, Block, Modal }`. What the app's gate allows a command to do.
 - `craft_ui::runtime::commands::ResolvedCommand`: `pub struct ResolvedCommand { pub label: Arc<str>, pub catalog_label: Option<Arc<str>>, pub icon: Option<Cow<'static, str>>, pub chord: Option<Chord>, pub chord_text: Option<Arc<str>>, pub enabled: bool, pub checked: Option<bool>, pub marked: bool, pub hint: Option<Arc<str>>, pub hint_alone: bool, pub kind: CommandKind, pub edit: bool, pub instance: Option<Id> }`. A command as a surface shows and fires it.
@@ -4415,6 +4432,7 @@ The drag session (8.4): one per context.
 - `craft_ui::runtime::drag::drop_modifiers`: `pub fn drop_modifiers(ctx: &Context) -> Mods`. The release's modifiers for a drop being delivered; on a running drag, the current pick modifiers.
 - `craft_ui::runtime::drag::end_detached`: `pub fn end_detached(ctx: &Context, source: Id, started: u64) -> bool`. Ends the session `source` started as the session counted `started` by [`started`], without a drop, for a host whose press already ended while the session ran on.
 - `craft_ui::runtime::drag::ended_with`: `pub fn ended_with<P: Clone + 'static>(ctx: &Context, layer: Layer) -> Option<DragEnd<P>>`. How the drag that carried a payload of type `P` ended at a release in the previous frame, whatever component started it: the drop's operation (`None` when no target took it), the release point in the space of `layer`, the payload and what the topmost target under a release no target took refused, as [`Cx::drag_ended`](crate::contract::Pointer::drag_ended) reads them. `None` after a cancel, and in another window when the release point cannot be placed in it.
+- `craft_ui::runtime::drag::front_window_only`: `pub fn front_window_only(ctx: &Context)`. Has the running session drop only in the frontmost window under the pointer: a target whose window is minimized, or lies behind another window of the app there ([`WindowHost::covered_at`]), takes nothing, and no tab there is selected by the drag resting on it.
 - `craft_ui::runtime::drag::mark`: `pub fn mark(ctx: &Context) -> Option<DropMark>`. The mark of the target that would take a drop now, in screen space: `None` while no target accepts the payload, and once the release was seen and the drop only waits to be delivered.
 - `craft_ui::runtime::drag::start`: `pub fn start(ctx: &Context, source: Id, env: &EnvView<'_>, payload: Arc<dyn Any + Send + Sync>, also: Vec<Arc<dyn Any + Send + Sync>>, preview: DragPreview,)`. Starts the context's drag session for `source` with `payload`, which also carries the payloads `also`, one per type; `env` is the source's, which `preview` paints with beside the pointer.
 - `craft_ui::runtime::drag::started`: `pub fn started(ctx: &Context) -> u64`. How many sessions have started on this context: the count a host records to end its own session later with [`end_detached`].
@@ -4827,6 +4845,7 @@ The focus service: stops, scopes and roving groups registered per pass, the focu
 - `craft_ui::runtime::focus::has`: `pub fn has(ctx: &Context, id: Id) -> bool`. Whether focus is on the component `id` or on one of its parts (a canvas's editor part), from the focus record of the stop focus is on.
 - `craft_ui::runtime::focus::has_any`: `pub fn has_any(ctx: &Context) -> bool`. Whether anything holds keyboard focus in the current viewport, including framework components, their hosted parts and foreign egui widgets.
 - `craft_ui::runtime::focus::host_canvas`: `pub fn host_canvas(ctx: &Context, id: Id, keys: KeyUse)`. Registers the app's own egui widget `id`, drawn in the running pass, as its window's document canvas: its focus stop takes `keys` and is marked as the canvas (`KeyUse::chrome_key`), in place of the stop it has as one of the app's focusable egui widgets, at the same place in Tab order.
+- `craft_ui::runtime::focus::host_empty_canvas`: `pub fn host_empty_canvas(ctx: &Context)`. Declares that the running pass shows its window's document area with no document in it, so the window has no canvas to register.
 - `craft_ui::runtime::focus::is_focused`: `pub fn is_focused(ctx: &Context, id: Id) -> bool`. Whether the focus stop is the component `id`: the focused member or item of its arena, or a root that holds focus while none of its members is the stop.
 - `craft_ui::runtime::focus::release_keyboard`: `pub fn release_keyboard(ctx: &Context)`. Releases the keyboard in the running viewport for one pass: the focused component takes that pass's keys as usual, a text part being edited commits its draft as on any focus loss, and at the pass's end nothing holds the keyboard.
 - `craft_ui::runtime::focus::request`: `pub fn request(ctx: &Context, target: FocusTarget) -> bool`. Moves focus to `target`, leaves modality unchanged and asks the enclosing scroll owner to reveal it.
@@ -5431,7 +5450,9 @@ The wheel service (8.6): takers register their view rects, the begin hook splits
   - `pub fn desktop_pointer(&self) -> Option<Pos2>`. The system pointer in desktop points, as the platform tells it or, failing that, as the window a drag started in saw it.
   - `pub fn main_window_handle(&self) -> Option<std::num::NonZeroIsize>`. The main window's native handle (the Win32 `HWND` value, read through the safe `HasWindowHandle` API), `None` on other platforms and where no window is open.
   - `pub fn native_window_handle(&self, viewport: ViewportId) -> Option<std::num::NonZeroIsize>`. The Win32 HWND of the given viewport's window, for owning a native dialog.
-  - `pub fn facts(&self, viewport: ViewportId) -> Option<WindowFacts>`. `viewport`'s window facts, once it has reported its inner rect.
+  - `pub fn maximized_now(&self, viewport: ViewportId) -> bool`. Whether `viewport`'s window is maximized, read from the platform at the call.
+  - `pub fn facts(&self, viewport: ViewportId) -> Option<WindowFacts>`. `viewport`'s window facts, once it has reported its inner rect. A platform that tells no window positions (Wayland, the web) reports none, so this stays `None` there; [`focused`] reads the focus on every platform.
+  - `pub fn focused(&self, viewport: ViewportId) -> bool`. Whether `viewport`'s window has OS focus, as its last pass began. It needs no window position, unlike [`facts`]. Where the platform does not tell the window's focus (the web), the focus of the pass's input stands for it. A window that has run no pass is not focused.
   - `pub fn any_focused(&self) -> bool`. True while some open app window reports [`WindowFacts::focused`]; a window that has not reported its facts yet counts as focused.
   - `pub fn key_window(&self) -> ViewportId`. The window that has the keys: the one the platform reports focused, else the main window.
   - `pub fn typing(&self) -> bool`. Whether a text field has the keys in [`key_window`], as its last pass ended.
@@ -5440,8 +5461,10 @@ The wheel service (8.6): takers register their view rects, the begin hook splits
   - `pub fn monitor_of(&self, viewport: ViewportId) -> Option<Monitor>`. The monitor `viewport`'s window lies on: the one its top-left corner is on, at the window's own scale where the platform reports it outside macOS, else at each monitor's scale, the rule its scale ([`WindowFacts::scale`]) falls back to. `None` before the window has reported its rect, or where the platform lists no monitor under the corner.
   - `pub fn set_outer(&self, viewport: ViewportId, outer: Rect) -> bool`. Places `viewport`'s outer rect at `outer`: its position, and the inner size that leaves the window's decoration as it is.
   - `pub fn viewport_of(&self, id: Id) -> Option<ViewportId>`. The viewport of the container `id` while its window is open.
-  - `pub fn viewport_at(&self, at: Pos2) -> Option<ViewportId>`. The shown window under the desktop point `at`: where windows overlap, the focused one, else the one focused last, else the smallest.
+  - `pub fn viewport_at(&self, at: Pos2) -> Option<ViewportId>`. The shown window under the desktop point `at`: where windows overlap, the one at the highest level (a palette or another window that stays on top), else the focused one, else the one focused last, else the smallest.
   - `pub fn viewports_at(&self, at: Pos2) -> Vec<ViewportId>`. The shown windows under the desktop point `at`, the topmost first (the order of [`Self::viewport_at`]).
+  - `pub fn viewports_under(&self, viewport: ViewportId, at: Pos2) -> Vec<ViewportId>`. The shown windows under the point `at` of `viewport`'s window, the topmost first, as [`Self::viewports_at`] lists them.
+  - `pub fn covered_at(&self, viewport: ViewportId, at: Pos2) -> bool`. Whether the point `at` of `viewport`'s window does not show on the desktop: another window of the app lies in front of it there, or the window is minimized or hidden.
   - `pub fn frame(&self) -> Frame`. Who draws the running viewport's frame, and the caption buttons it shows.
   - `pub fn lights_room(&self) -> Option<Rect>`. The room the macOS traffic lights take over the running viewport's content: `leading` wide at the end they sit at, twice their centre's distance from the top high. `None` for any other frame and in full screen, where the lights are not over the content.
   - `pub fn desktop(&self) -> Option<Desktop>`. The desktop the app's windows open on, as the installed frame decision detected it; `None` when the app installed no decision (an embedded shell, a trial).
@@ -5622,6 +5645,8 @@ The style layer: the state set and its resolver, style parts and `ComponentStyle
   - `pub fn surface(&self, kind: SurfaceKind) -> SurfaceStyle`. What a surface of `kind` draws.
   - `pub fn over_picture_surface(&self) -> SurfaceLook`. The surface of content over a picture: a pill scrim, shared by `BarLook::OverPicture` bars and hints painted with `Draw::surface_look`.
   - `pub fn kind_edge(&self, kind: SurfaceKind, line: Stateful<StyleColor>) -> Stateful<StyleColor>`. The state border of a [`SurfaceLook`] of `kind`: `line` while the kind's edge is a line, so the component keeps its own colours (usually with [`SurfaceLook::border_replaces_edge`]); clear in its off and on states while the kind bevels, so the bevel shows, or has no edge.
+  - `pub fn disabled_surface(&self, style: &super::SurfaceStyle, edge: Rgba) -> super::SurfaceStyle`. The surface of a part a component paints itself (a knob, a fader's cap) while disabled, from its enabled `style`.
+  - `pub fn disabled_ink_on(&self, fill: Rgba) -> StyleColor`. The ink of a disabled label on `fill` over the panel: `text.disabled`, moved at high contrast where it does not read there, such as on a selection's fill.
   - `pub fn text_well(&self) -> SurfaceLook`. The look of a text well: the well surface with an edge that takes the focus colour while the well holds focus, in any modality, and the quieter divider colour while it is disabled.
   - `pub fn field(&self) -> SurfaceLook`. The look of a text or value field: the text well with the failure colour on its edge while its value is invalid.
   - `pub fn recording_edge(&self) -> StyleColor`. The edge of a field-like frame whose value is written live (`Flags::RECORDING`): `status.bad.solid`.

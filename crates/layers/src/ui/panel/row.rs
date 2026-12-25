@@ -100,6 +100,13 @@ fn with_load_cursor<'r>(row: ListRow<'r>, held: Mods, target: ThumbTarget, part:
     if held.cmd && thumb_click_replaces_select(part, held, info) { row.thumb_cursor(target, load_cursor(held)) } else { row }
 }
 
+/// `row` with the tooltip of a type layer's T thumbnail; other layers' thumbnails show none, and neither does one with
+/// the missing-font badge (photocraft#27148).
+fn with_type_tip<'r>(row: ListRow<'r>, words: &LayersPanelWords, info: &LayerInfo) -> ListRow<'r> {
+    let plain_type = info.kind == LayerKind::Text && info.thumb_badge != Some(ThumbBadge::MissingFont);
+    if plain_type { row.thumb_tip(ThumbTarget::First, words.type_thumb_tip.clone()) } else { row }
+}
+
 /// `pattern` with `{row}` replaced by `row`.
 pub(super) fn named(pattern: &Label, row: &str) -> Label {
     Label::from(craft_i18n::fmt(pattern.as_str(), &[("row", row)]))
@@ -554,6 +561,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         });
         let first_name = if frame { &words.frame_thumb } else { &words.content_thumb };
         row = row.thumb_name(ThumbTarget::First, first_name.clone(), None).thumb_button(ThumbTarget::First, stack);
+        row = with_type_tip(row, words, &info);
         row = with_load_cursor(row, cx.held, ThumbTarget::First, first, &info);
         if frame {
             let (layer, stack) = (id.clone(), stack_badge(LayerPart::FrameContent));

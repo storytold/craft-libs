@@ -110,6 +110,12 @@ fn an_arrowhead_row_scrub_reports_the_whole_value_from_the_popover_and_the_panel
 
 /// Types `text` over the field named `label` and commits it with Enter.
 fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
+    type_without_commit(fixture, label, text);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+}
+
+/// Types `text` over the whole text of the field named `label` and leaves the edit open.
+fn type_without_commit(fixture: &mut Fixture, label: &str, text: &str) {
     let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field"));
     fixture.click(&field).settle();
     fixture.key(Key::A, Modifiers::COMMAND);
@@ -118,7 +124,6 @@ fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
     } else {
         fixture.type_text(text);
     }
-    fixture.key(Key::Enter, Modifiers::NONE).settle();
 }
 
 struct AlertingPopover {
@@ -367,6 +372,7 @@ fn unit_bar(radius: f64, stroke_width: f64) -> (Fixture, Rc<RefCell<UnitHost>>) 
     let mut fixture = Fixture::new(move |ui| {
         let mut held = shown.borrow_mut();
         let UnitHost { settings, look, units } = &mut *held;
+        note_mark(ui);
         let bar = |ui: &mut egui::Ui| ShapeBar::new(ShapeKind::Rectangle, settings, look, 300.0).length_units(units.0, units.1).show(ui);
         let Some(out) = Bar::new("Shape options", BarKind::Options).show(ui, |ui, _| bar(ui)).inner else { return };
         for event in &out.events {
@@ -453,6 +459,20 @@ fn the_stroke_width_and_radius_units_menus_convert_one_field_and_keep_the_length
     assert!(width.starts_with("0.5"), "the width shows in inches: {width:?}");
 }
 
+/// photocraft#28398: the bar's stroke width in pixels is stored with the two decimals it shows; a width that rounds to
+/// the one held is no edit. The Radius keeps every decimal typed, and so does a width in another unit.
+#[trial]
+fn the_bar_s_stroke_width_in_pixels_is_stored_with_two_decimals() {
+    let (mut fixture, host) = unit_bar(10.0, 6.0);
+    type_into(&mut fixture, "Stroke width", &local("2.345"));
+    assert_eq!(host.borrow().look.stroke_width, 2.35, "the width takes the two decimals shown");
+    type_into(&mut fixture, "Radius", &local("2.3456"));
+    assert_eq!(host.borrow().settings.corner_radius, 2.3456, "the radius keeps the typed value");
+    type_into(&mut fixture, "Stroke width", &local("0.12345 in"));
+    let width = host.borrow().look.stroke_width;
+    assert!((width - 0.12345 * 300.0).abs() < 1e-9, "a width in inches keeps its length: {width}");
+}
+
 /// storytold/photocraft#16814: over a Shape bar field the pointer is the text cursor and a drag selects, never
 /// changing the value; a drag on the Radius caption still scrubs.
 #[trial]
@@ -473,23 +493,48 @@ fn a_drag_on_a_shape_bar_field_leaves_the_value_and_its_caption_scrubs() {
 
 struct SidesHost {
     settings: ShapeToolSettings,
+    look: ShapeAppearance,
     alerts: Vec<RangeAlert>,
+    emptied: Vec<RangeAlert>,
+    invalid: Vec<RangeAlert>,
 }
 
-/// The options bar of `kind` with its Sides field bound to the host's settings.
+impl SidesHost {
+    /// What the bar's number cells hold: the stroke width, the Rectangle's and the Triangle's Radius, the Weight, the sides.
+    fn numbers(&self) -> [f64; 5] {
+        let s = &self.settings;
+        [self.look.stroke_width, s.corner_radius, s.triangle_corner_radius, s.line_weight, f64::from(s.sides)]
+    }
+}
+
+/// The options bar of `kind` with its number fields bound to the host's settings.
 fn sides_bar(kind: ShapeKind) -> (Fixture, Rc<RefCell<SidesHost>>) {
-    let host = Rc::new(RefCell::new(SidesHost { settings: ShapeToolSettings::default(), alerts: Vec::new() }));
+    let host = Rc::new(RefCell::new(SidesHost {
+        settings: ShapeToolSettings::default(),
+        look: ShapeAppearance::new(Paint::None, Paint::None, 0.0),
+        alerts: Vec::new(),
+        emptied: Vec::new(),
+        invalid: Vec::new(),
+    }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut held = shown.borrow_mut();
-        let SidesHost { settings, alerts } = &mut *held;
-        let look = ShapeAppearance::new(Paint::None, Paint::None, 0.0);
-        let out = Bar::new("Shape options", BarKind::Options).show(ui, |ui, _| ShapeBar::new(kind, settings, &look, 72.0).show(ui)).inner;
+        let SidesHost { settings, look, alerts, emptied, invalid } = &mut *held;
+        let out = Bar::new("Shape options", BarKind::Options).show(ui, |ui, _| ShapeBar::new(kind, settings, look, 72.0).show(ui)).inner;
         let Some(out) = out else { return };
-        if let Some(ShapeChange::Sides(n)) = out.events.iter().rev().find_map(|event| event.value()) {
-            settings.sides = *n;
+        for change in out.events.iter().filter_map(|event| event.value()) {
+            match change {
+                ShapeChange::StrokeWidth(width) => look.stroke_width = *width,
+                ShapeChange::CornerRadius(radius) if kind == ShapeKind::Triangle => settings.triangle_corner_radius = *radius,
+                ShapeChange::CornerRadius(radius) => settings.corner_radius = *radius,
+                ShapeChange::Weight(weight) => settings.line_weight = *weight,
+                ShapeChange::Sides(n) => settings.sides = *n,
+                _ => {}
+            }
         }
         alerts.extend(out.out_of_range);
+        emptied.extend(out.emptied);
+        invalid.extend(out.invalid_entry);
     });
     fixture.settle();
     (fixture, host)
@@ -526,16 +571,22 @@ struct WeightHost {
     weight: f64,
     look: ShapeAppearance,
     alerts: Vec<RangeAlert>,
+    invalid: Vec<RangeAlert>,
 }
 
 /// A fixture with the Line tool's options bar over a weight of `weight`.
 #[allow(clippy::field_reassign_with_default, reason = "ShapeToolSettings is non_exhaustive: no struct literal outside its crate")]
 fn line_bar(weight: f64) -> (Fixture, Rc<RefCell<WeightHost>>) {
-    let host = Rc::new(RefCell::new(WeightHost { weight, look: ShapeAppearance::new(Paint::None, Paint::None, 2.0), alerts: Vec::new() }));
+    let host = Rc::new(RefCell::new(WeightHost {
+        weight,
+        look: ShapeAppearance::new(Paint::None, Paint::None, 2.0),
+        alerts: Vec::new(),
+        invalid: Vec::new(),
+    }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut held = shown.borrow_mut();
-        let WeightHost { weight, look, alerts } = &mut *held;
+        let WeightHost { weight, look, alerts, invalid } = &mut *held;
         note_mark(ui);
         let mut settings = ShapeToolSettings::default();
         settings.line_weight = *weight;
@@ -545,6 +596,7 @@ fn line_bar(weight: f64) -> (Fixture, Rc<RefCell<WeightHost>>) {
             *weight = *next;
         }
         alerts.extend(out.out_of_range);
+        invalid.extend(out.invalid_entry);
     });
     fixture.settle();
     (fixture, host)
@@ -576,6 +628,52 @@ fn star_points_take_3_to_20_and_polygon_sides_keep_3_to_100() {
     type_into(&mut fixture, "Sides", "101");
     assert_eq!(host.borrow().settings.sides, 100, "polygon: 101 keeps 100");
     assert_eq!(host.borrow().alerts.last().map(|a| a.range.clone()), Some(3.0..=100.0), "polygon: the alert names 3 to 100");
+}
+
+/// photocraft#28395: the bar's Weight keeps the number in front of text it cannot read, or the weight from before the
+/// edit when it begins with none, and reports the entry once and never as a range.
+#[trial]
+fn the_bar_s_weight_reports_text_it_cannot_read_and_keeps_its_leading_number() {
+    let (mut fixture, host) = line_bar(10.0);
+    for (count, (text, kept)) in [("50%", 50.0), ("abc", 50.0), ("7 up", 7.0)].into_iter().enumerate() {
+        type_without_commit(&mut fixture, "Weight", text);
+        fixture.settle();
+        assert_eq!(host.borrow().invalid.len(), count, "{text}: nothing is reported while it is typed");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        let host = host.borrow();
+        assert_eq!((host.weight, host.invalid.len()), (kept, count + 1), "{text}: kept, with one invalid entry");
+        assert!(host.alerts.is_empty(), "{text}: no range alert");
+        assert_eq!(host.invalid[count].range, 0.0..=1000.0, "{text}: the entry names the field's range");
+    }
+    type_into(&mut fixture, "Weight", "25");
+    assert_eq!((host.borrow().weight, host.borrow().invalid.len()), (25.0, 3), "a number reports nothing");
+}
+
+/// photocraft#28397: a cell emptied and committed keeps its value. The stroke width, the Rectangle's Radius and the
+/// Weight report that as out of range, the Polygon's Sides as emptied; the Triangle's Radius and the Star's points were
+/// not measured and report nothing.
+#[trial]
+fn an_emptied_shape_bar_cell_keeps_its_value_and_reports_it_once() {
+    for (kind, label, out_of_range, emptied) in [
+        (ShapeKind::Rectangle, "Stroke width", 1, 0),
+        (ShapeKind::Rectangle, "Radius", 1, 0),
+        (ShapeKind::Line, "Weight", 1, 0),
+        (ShapeKind::Polygon, "Sides", 0, 1),
+        (ShapeKind::Triangle, "Radius", 0, 0),
+        (ShapeKind::Star, "Sides", 0, 0),
+    ] {
+        let (mut fixture, host) = sides_bar(kind);
+        // Not a default or a range's end, so a value written by mistake shows.
+        type_into(&mut fixture, label, "12");
+        let (before, held) = (shown(&fixture, label), host.borrow().numbers());
+        assert!(held.contains(&12.0), "{kind:?} {label}: the fixture stores the typed value: {held:?}");
+        type_into(&mut fixture, label, "");
+        assert_eq!(shown(&fixture, label), before, "{kind:?} {label}: the value is back");
+        let host = host.borrow();
+        assert_eq!(host.numbers(), held, "{kind:?} {label}: the stored value stays");
+        assert!(host.invalid.is_empty(), "{kind:?} {label}: no invalid entry: {:?}", host.invalid);
+        assert_eq!((host.alerts.len(), host.emptied.len()), (out_of_range, emptied), "{kind:?} {label}: {:?} {:?}", host.alerts, host.emptied);
+    }
 }
 
 /// A host whose numbers are written as the region `tag` writes them.
@@ -694,6 +792,24 @@ fn the_line_weight_takes_0_to_1000_px_with_decimals_and_reports_a_value_past_100
     type_into(&mut fixture, "Weight", "1001");
     assert_eq!(host.borrow().shape, LiveShape::line(1000.0), "panel: 1001 keeps 1000");
     assert_eq!(host.borrow().alerts.len(), 1, "panel: 1001 is reported once");
+}
+
+/// storytold/photocraft#28399: the Rectangle's Radius and the Line's Weight show a pixel length to three decimals, the
+/// stroke width beside them to two; each keeps the whole value it was given.
+#[trial]
+fn the_radius_and_the_line_weight_show_a_decimal_more_than_the_stroke_width() {
+    let (mut fixture, host) = unit_bar(5.0, 5.0);
+    type_into(&mut fixture, "Radius", &local("2.3456"));
+    assert_eq!(host.borrow().settings.corner_radius, 2.3456, "the radius is kept as typed");
+    assert_eq!(shown(&fixture, "Radius"), 2.346, "the radius shows three decimals");
+    host.borrow_mut().look.stroke_width = 2.3456;
+    fixture.settle();
+    assert_eq!(shown(&fixture, "Stroke width"), 2.35, "the stroke width shows two decimals");
+
+    let (mut fixture, host) = line_bar(3.0);
+    type_into(&mut fixture, "Weight", &local("2.3456"));
+    assert_eq!(host.borrow().weight, 2.3456, "the weight is kept as typed");
+    assert_eq!(shown(&fixture, "Weight"), 2.346, "the weight shows three decimals");
 }
 
 /// Types each of `cases` into the field named `label` of the open arrowhead popover: the text typed, the value the

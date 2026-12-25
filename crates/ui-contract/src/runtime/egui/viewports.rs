@@ -198,9 +198,83 @@ pub fn current(ctx: &Context) -> Facts {
     ctx.input(|input| facts_of(input.viewport()))
 }
 
+/// Whether the last input of `viewport` says it has the keys (`RawInput::focused`): the web tells the page's focus here
+/// and not in the window's facts.
+pub(crate) fn input_focused(ctx: &Context, viewport: ViewportId) -> bool {
+    ctx.input_for(viewport, |input| input.focused)
+}
+
+/// What a viewport's builder says of where its window stands; `None` for what it leaves unset.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Built {
+    pub level: Option<WindowLevel>,
+    pub passes_pointer: Option<bool>,
+    pub visible: Option<bool>,
+    /// The viewport whose window owns this one on Windows.
+    pub owner: Option<ViewportId>,
+}
+
+impl Built {
+    /// What `builder` says.
+    pub(crate) fn of(builder: &ViewportBuilder) -> Self {
+        Self { level: builder.window_level, passes_pointer: builder.mouse_passthrough, visible: builder.visible, owner: builder.owner }
+    }
+
+    /// These settings with those of a `later` builder, which leaves what it does not set as it is
+    /// (`ViewportBuilder::patch`).
+    pub(crate) fn patched(self, later: Self) -> Self {
+        Self {
+            level: later.level.or(self.level),
+            passes_pointer: later.passes_pointer.or(self.passes_pointer),
+            visible: later.visible.or(self.visible),
+            owner: later.owner.or(self.owner),
+        }
+    }
+}
+
+/// What a pass's commands to a viewport say of where its window stands; `None` for what no command sets.
+pub(crate) struct Commanded<'a> {
+    pub viewport: ViewportId,
+    /// The viewport's builder, which reaches the window before the commands do.
+    pub builder: &'a ViewportBuilder,
+    /// The levels the commands give the window, in order.
+    pub levels: Vec<WindowLevel>,
+    pub passes_pointer: Option<bool>,
+    pub visible: Option<bool>,
+}
+
+/// The viewports whose level, visibility or pointer passthrough the commands in `output` set, in the order the output
+/// lists them: the backend runs the commands in that order.
+pub(crate) fn commanded(output: &egui::FullOutput) -> impl Iterator<Item = Commanded<'_>> {
+    output.viewport_output.iter().filter_map(|(viewport, output)| {
+        let (mut levels, mut passes_pointer, mut visible) = (Vec::new(), None, None);
+        for command in &output.commands {
+            match command {
+                ViewportCommand::WindowLevel(level) => levels.push(*level),
+                ViewportCommand::MousePassthrough(on) => passes_pointer = Some(*on),
+                ViewportCommand::Visible(on) => visible = Some(*on),
+                _ => {}
+            }
+        }
+        let any = visible.is_some() || passes_pointer.is_some() || !levels.is_empty();
+        any.then_some(Commanded { viewport: *viewport, builder: &output.builder, levels, passes_pointer, visible })
+    })
+}
+
+/// The running viewport's builder, as its opener last gave it.
+pub(crate) fn builder_of_running(ctx: &Context) -> ViewportBuilder {
+    ctx.viewport(|viewport| viewport.builder.clone())
+}
+
 /// The facts of every viewport the last root input reported, from outside a pass.
 pub(crate) fn reported(ctx: &Context) -> Vec<(ViewportId, Facts)> {
     ctx.input(|input| input.raw.viewports.iter().map(|(id, info)| (*id, facts_of(info))).collect())
+}
+
+/// The title the platform last reported for `viewport`'s window; `None` for a window with no title, and on X11 and
+/// Wayland, which report an empty one.
+pub(crate) fn title_of(ctx: &Context, viewport: ViewportId) -> Option<String> {
+    ctx.input(|input| input.raw.viewports.get(&viewport).and_then(|info| info.title.clone())).filter(|title| !title.is_empty())
 }
 
 /// The window that has the keys: the one the running pass's input reports focused, else the root. Where it reports

@@ -252,9 +252,7 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         key.write(&scope.to_le_bytes());
         let reads = crate::runtime::lazy::app_value_reads(ctx, id);
         let mut geometry = MemoKey::of_view(ctx);
-        if env.values.has_read_keys() {
-            env.values.read_key(&mut geometry, Some(&reads));
-        }
+        env.geometry_key(&mut geometry, &reads);
         crate::runtime::replay::note_app_values(ctx, &reads);
         props.key(&mut key);
         #[cfg(feature = "testing")]

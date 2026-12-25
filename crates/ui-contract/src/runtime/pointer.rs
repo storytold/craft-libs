@@ -1627,7 +1627,8 @@ impl Under {
 /// The press winners at `at` for egui's press targets `targets` ([`Under::press`]): the pass's hover answer when the
 /// press is at the hover point, else found once per point and targets. A secondary press (`button`) is resolved among
 /// the shapes that sense `Sense::CONTEXT_CLICK` alone: a shape on top that takes no context click passes it to the next
-/// one under it, so a box that only drags leaves a right-click to the page beneath.
+/// one under it, so a box that only drags leaves a right-click to the page beneath. A middle press likewise passes the
+/// shapes that sense `Sense::PASSES_MIDDLE`.
 pub(crate) fn press_winners(ctx: &Context, at: Pos2, targets: PressTargets, button: PointerButton) -> PressWinners {
     let held = frame_raw(ctx).mods;
     let mods = if button == PointerButton::Primary {
@@ -1647,7 +1648,8 @@ fn press_winners_with(ctx: &Context, at: Pos2, targets: PressTargets, button: Po
     let found = PerViewport::<Shapes>::with(ctx, viewport, |record| {
         // Hover is qualified by held modifiers, not the modifiers saved with a button down. Reusing it after
         // Alt was released in the same input batch would give the press back to the control under the region.
-        let hover = (!record.last_qualified || (button == PointerButton::Primary && mods == held))
+        // The hover answer is a primary press's: a middle press can pass over the shapes that won it.
+        let hover = (button != PointerButton::Middle && (!record.last_qualified || (button == PointerButton::Primary && mods == held)))
             .then_some(&record.hover)
             .and_then(|hover| hover.as_ref())
             .filter(|(point, asked, _)| *point == at && *asked == targets)
@@ -1913,14 +1915,18 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
             {
                 top = Some((rank, winner, root));
             }
-            let takes_context = |index: &usize| {
+            let takes_button = |index: &usize| {
                 let sense = entry.shapes[*index].sense;
-                !sense.takes_press() || sense.contains(craft_behavior::Sense::CONTEXT_CLICK)
+                match button {
+                    PointerButton::Secondary => !sense.takes_press() || sense.contains(craft_behavior::Sense::CONTEXT_CLICK),
+                    PointerButton::Middle => !sense.contains(craft_behavior::Sense::PASSES_MIDDLE),
+                    _ => true,
+                }
             };
-            let context_kept: Vec<usize>;
-            let pressable: &[usize] = if context {
-                context_kept = kept.iter().copied().filter(takes_context).collect();
-                &context_kept
+            let button_kept: Vec<usize>;
+            let pressable: &[usize] = if matches!(button, PointerButton::Secondary | PointerButton::Middle) {
+                button_kept = kept.iter().copied().filter(takes_button).collect();
+                &button_kept
             } else {
                 &kept
             };
