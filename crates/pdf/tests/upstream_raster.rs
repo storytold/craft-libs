@@ -191,7 +191,8 @@ trailer << /Root 1 0 R >>
             content.len()
         );
         let p = render(pdf.as_bytes());
-        // The dark pixels of the i-th letter: how many, its top row (y down) and right column.
+        // The dark pixels of the i-th letter: how many, its top row (y down) and its right
+        // column from the letter's own cell, so letters at different places compare.
         let ink = |i: u32| {
             let (mut count, mut top, mut right) = (0u32, u32::MAX, 0u32);
             for y in 0..p.height {
@@ -203,7 +204,7 @@ trailer << /Root 1 0 R >>
                     }
                 }
             }
-            (count, top, right)
+            (count, top, right.saturating_sub(8 + 40 * i))
         };
         for pair in 0..letters.len() as u32 / 2 {
             let (base, built) = (ink(2 * pair), ink(2 * pair + 1));
