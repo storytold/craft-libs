@@ -73,8 +73,9 @@ fn in_line(anchor: Point, kept: Point, bent: Point) -> Option<Point> {
 ///   at Local Maximum Curvature", 2017), whose curvature peaks at the anchors. An anchor that is
 ///   evenly placed between its neighbours moves towards the circle through the three, as far as the
 ///   circles of the anchors beside it agree, so anchors on a circle give that circle.
-/// - Each segment is the cubic with those tangents and curvatures at its ends.
-/// - The ends of an open path have no handle on their outer side.
+/// - Each segment is the cubic with those tangents and, as far as one exists, those curvatures at its ends.
+/// - The ends of an open path have no handle on their outer side. An end beside a corner aims straight at it, a
+///   third of the way long.
 /// - `corners[i]` true keeps anchor `i`'s handles on the anchor (a corner point); an index past
 ///   `corners` is smooth.
 /// - Fewer than three anchors give straight segments: every handle on its anchor.
@@ -91,7 +92,19 @@ pub fn curvature_handles(anchors: &[Point], corners: &[bool], closed: bool) -> V
     let corner = |i: usize| corners.get(i).copied().unwrap_or(false);
     for i in 0..if closed { n } else { n - 1 } {
         let j = (i + 1) % n;
-        let (a, b) = segment_lengths(anchors[j] - anchors[i], frames[i], frames[j]);
+        let chord = anchors[j] - anchors[i];
+        let straight = !closed && ((i == 0 && corner(j)) || (j + 1 == n && corner(i)));
+        if straight {
+            // Both ends lie on the chord; the corner's own handle stays on its anchor.
+            if !corner(i) {
+                handles[i].1 = anchors[i] + chord / 3.0;
+            }
+            if !corner(j) {
+                handles[j].0 = anchors[j] - chord / 3.0;
+            }
+            continue;
+        }
+        let (a, b) = segment_lengths(chord, frames[i], frames[j]);
         if !corner(i) {
             handles[i].1 = anchors[i] + frames[i].tangent * a;
         }
@@ -187,7 +200,7 @@ fn frames(anchors: &[Point], closed: bool) -> Vec<Frame> {
 /// Bezier per inner anchor, with its curvature's peak on the anchor. `None` when the curve gives none (coincident
 /// anchors).
 fn kappa_frame(run: &[Point], slot: usize) -> Option<Frame> {
-    const STEPS: usize = 40;
+    const STEPS: usize = 100;
     let (first, last) = (run.first()?.to_vec2(), run.last()?.to_vec2());
     let anchors: Vec<Vec2> = run.get(1..run.len() - 1)?.iter().map(|p| p.to_vec2()).collect();
     let m = anchors.len();
@@ -200,6 +213,9 @@ fn kappa_frame(run: &[Point], slot: usize) -> Option<Frame> {
         i => mid[i - 1].lerp(mid[i], split[i - 1]),
     };
     let mut peaks = vec![0.5; m];
+    // Each joint's share of a step and its last change: near a sharp fold a full step overshoots for ever, and an
+    // unsettled curve would flicker while an anchor is dragged.
+    let mut pace = vec![(0.7, 0.0); m - 1];
     for step in 0..STEPS {
         for (i, t) in peaks.iter_mut().enumerate() {
             *t = peak(joint(&mid, &split, i), anchors[i], joint(&mid, &split, i + 1));
@@ -243,8 +259,13 @@ fn kappa_frame(run: &[Point], slot: usize) -> Option<Frame> {
                 if before + after > 0.0 { before / (before + after) } else { 0.5 }
             })
             .collect();
-        let settled = step > 0 && next.iter().zip(&split).all(|(a, b)| (a - b).abs() < 1e-9);
-        split = next;
+        let settled = step > 0 && next.iter().zip(&split).all(|(a, b)| (a - b).abs() < 1e-7);
+        for ((at, to), (rate, last)) in split.iter_mut().zip(next).zip(&mut pace) {
+            let change: f64 = to - *at;
+            *rate = if change * *last < 0.0 { f64::max(*rate * 0.6, 0.02) } else { f64::min(*rate * 1.05, 1.0) };
+            *last = change;
+            *at += change * *rate;
+        }
         if settled {
             break;
         }
@@ -254,7 +275,7 @@ fn kappa_frame(run: &[Point], slot: usize) -> Option<Frame> {
     let t = match slot {
         0 => 0.0,
         s if s > m => 1.0,
-        _ => peaks[i],
+        _ => peak(joint(&mid, &split, i), anchors[i], joint(&mid, &split, i + 1)),
     };
     let along = a.lerp(b, t);
     Frame::new(along, 0.5 * a.cross(b) / along.hypot().powi(3))
@@ -264,65 +285,90 @@ fn kappa_frame(run: &[Point], slot: usize) -> Option<Frame> {
 /// (the published condition, a cubic with one root in 0..=1).
 fn peak(start: Vec2, anchor: Vec2, end: Vec2) -> f64 {
     let (chord, back) = (end - start, start - anchor);
-    let value = |t: f64| ((chord.hypot2() * t + 3.0 * chord.dot(back)) * t + (start * 3.0 - anchor * 2.0 - end).dot(back)) * t - back.hypot2();
-    let (mut low, mut high) = (0.0, 1.0);
+    let (c2, c1, c0) = (3.0 * chord.dot(back), (start * 3.0 - anchor * 2.0 - end).dot(back), -back.hypot2());
+    let c3 = chord.hypot2();
+    // Newton's steps, halving the range where one leaves it.
+    let (mut low, mut high, mut t) = (0.0, 1.0, 0.5);
     for _ in 0..48 {
-        let t = 0.5 * (low + high);
-        if value(t) < 0.0 {
+        let value = ((c3 * t + c2) * t + c1) * t + c0;
+        if value < 0.0 {
             low = t;
         } else {
             high = t;
         }
+        let next = t - value / ((3.0 * c3 * t + 2.0 * c2) * t + c1);
+        let next = if next > low && next < high { next } else { 0.5 * (low + high) };
+        let settled = (next - t).abs() < 1e-12;
+        t = next;
+        if settled {
+            break;
+        }
     }
-    (0.5 * (low + high)).clamp(1e-3, 1.0 - 1e-3)
+    t.clamp(1e-3, 1.0 - 1e-3)
 }
 
 /// The two handle lengths of the cubic over `chord` that has the tangents and curvatures of `start` and `end`.
+///
+/// Up to three cubics have them, or none, so the lengths are the least-squares solution near an even curve's: that
+/// changes steadily while an anchor is dragged. The constants are fitted to the curves this follows.
 fn segment_lengths(chord: Vec2, start: Frame, end: Frame) -> (f64, f64) {
     /// The longest handle, in chords.
-    const LONGEST: f64 = 0.6;
+    const LONGEST: f64 = 0.55;
+    /// How much the lengths keep to the even curve's.
+    const PULL: f64 = 5e-3;
+    /// Shortens the steps, so they do not leap from one solution to another.
+    const DAMPING: f64 = 1.0;
     let length = chord.hypot();
     if !(length > 0.0 && length.is_finite()) {
         return (0.0, 0.0);
     }
-    // In units of the chord, handles a and b satisfy 1.5 k0 a² = s0 - b s2 and 1.5 k1 b² = s1 - a s2.
-    let (k0, k1) = (start.curvature * length, end.curvature * length);
+    // In chords, handles a and b satisfy n0 a² = s0 - b s2 and n1 b² = s1 - a s2.
+    let (n0, n1) = (1.5 * start.curvature * length, 1.5 * end.curvature * length);
     let (s0, s1, s2) = (start.tangent.cross(chord) / length, chord.cross(end.tangent) / length, start.tangent.cross(end.tangent));
-    let alone = |s: f64, k: f64| {
-        if k.abs() < FLAT && s.abs() < FLAT {
-            return 1.0 / 3.0;
-        }
-        // An end that bends against its chord has no length of its own; about half the chord fits.
-        let square = s / k / 1.5;
-        if square > 0.0 { square.sqrt().min(LONGEST) } else { 0.49 }
-    };
-    if k0 * k1 <= 0.0 {
-        // The curve changes its bend: the flatter end first, then the other one from it.
-        let (a, b) = if k0.abs() <= k1.abs() {
-            let a = alone(s0, k0);
-            (a, alone(s1 - a * s2, k1))
-        } else {
-            let b = alone(s1, k1);
-            (alone(s0 - b * s2, k0), b)
-        };
-        return (a * length, b * length);
-    }
-    // Damped Gauss-Newton steps from about a third: near a parabola the solution is a multiple root, and uneven runs
-    // may have none, so the damping also picks the pair.
-    const DAMPING: f64 = 3e-4;
-    let (n0, n1) = (1.5 * k0, 1.5 * k1);
-    let (mut a, mut b) = (alone(s0, k0).min(0.33), alone(s1, k1).min(0.33));
-    for _ in 0..16 {
-        let (f0, f1) = (a * a + (b * s2 - s0) / n0, b * b + (a * s2 - s1) / n1);
-        let (j00, j01, j10, j11) = (2.0 * a, s2 / n0, s2 / n1, 2.0 * b);
-        let (g0, g1) = (j00 * f0 + j10 * f1, j01 * f0 + j11 * f1);
-        let (p, q, r) = (j00 * j00 + j10 * j10 + DAMPING, j00 * j01 + j10 * j11, j01 * j01 + j11 * j11 + DAMPING);
+
+    // The even curve: two thirds of the way to where the tangents meet, shorter at the end that turns less.
+    let (turn0, turn1) = (s0.abs(), s1.abs());
+    let turn = (turn0 + turn1).max(1e-9);
+    let ratio = (turn0.min(turn1) / turn0.max(turn1).max(1e-9)).powf(0.466);
+    let shorter = 0.949 * 2.0 * ratio / (1.0 + ratio * ratio);
+    let first_turns_more = smooth((turn0 - turn1) / turn / 0.05 + 0.5);
+    let meeting = |other: f64| (other / s2.abs().max(0.35 * turn)).min(1.0) * 2.0 / 3.0;
+    let even0 = meeting(turn1) * lerp(shorter, 1.0, first_turns_more);
+    let even1 = meeting(turn0) * lerp(1.0, shorter, first_turns_more);
+
+    // Damped Gauss-Newton steps.
+    let (w0, w1) = (1.0 / (n0.abs() + 0.573), 1.0 / (n1.abs() + 0.573));
+    let (mut a, mut b) = (even0, even1);
+    for _ in 0..100 {
+        let (f0, f1) = (n0 * a * a - s0 + b * s2, n1 * b * b - s1 + a * s2);
+        let (j0, j1) = (2.0 * n0 * a, 2.0 * n1 * b);
+        let (g0, g1) = (w0 * j0 * f0 + w1 * s2 * f1 + PULL * (a - even0), w0 * s2 * f0 + w1 * j1 * f1 + PULL * (b - even1));
+        let p = w0 * j0 * j0 + w1 * s2 * s2 + PULL + DAMPING;
+        let q = (w0 * j0 + w1 * j1) * s2;
+        let r = w0 * s2 * s2 + w1 * j1 * j1 + PULL + DAMPING;
         let det = p * r - q * q;
         let (da, db) = ((r * g0 - q * g1) / det, (p * g1 - q * g0) / det);
         if !(da.is_finite() && db.is_finite()) {
+            return (0.0, 0.0);
+        }
+        (a, b) = ((a - da).clamp(0.0, LONGEST), (b - db).clamp(0.0, LONGEST));
+        if da.abs().max(db.abs()) < 1e-9 {
             break;
         }
-        (a, b) = ((a - da).clamp(0.02, LONGEST), (b - db).clamp(0.02, LONGEST));
     }
-    (a * length, b * length)
+
+    // No handle is longer than it would be if the other end had none; an end that bends against its chord has no such
+    // length, and twice that of the opposite bend fits.
+    let alone = |s: f64, n: f64| ((s.abs() + 1e-4) / n.abs().max(1e-12)).sqrt() * if s * n < 0.0 { 2.0 } else { 1.0 };
+    (a.min(alone(s0, n0)) * length, b.min(alone(s1, n1)) * length)
+}
+
+fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+/// 0 up to 0, 1 from 1, smooth between.
+fn smooth(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }

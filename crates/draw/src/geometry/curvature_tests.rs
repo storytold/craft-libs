@@ -46,6 +46,35 @@ fn a_zigzag_is_smooth_and_a_new_anchor_changes_only_the_ones_near_it() {
     assert!(bend(0.0) > bend(0.25) && bend(1.0) > bend(0.75), "the bend is at the anchors");
 }
 
+// Dragging an anchor past sharp folds moves the curve along with it; it never snaps from one step to the next.
+#[trial]
+fn a_dragged_anchor_never_makes_the_curve_snap() {
+    let middle = |y: f64| {
+        let anchors = [p(100.0, 300.0), p(250.0, 150.0), p(400.0, 300.0), p(599.5, y)];
+        let h = curvature_handles(&anchors, &[], true);
+        [0, 1, 2, 3].map(|i| CubicBez::new(anchors[i], h[i].1, h[(i + 1) % 4].0, anchors[(i + 1) % 4]).eval(0.5))
+    };
+    let mut last = middle(200.0);
+    for step in 1..=400 {
+        let now = middle(200.0 + f64::from(step) * 0.5);
+        for (i, (a, b)) in last.iter().zip(&now).enumerate() {
+            assert!(a.distance(*b) < 10.0, "segment {i} snaps at step {step}: {a:?} to {b:?}");
+        }
+        last = now;
+    }
+}
+
+// A corner point keeps its handles on itself, and an open path's end beside it is joined to it by a straight line.
+#[trial]
+fn an_open_end_beside_a_corner_is_straight() {
+    let anchors = [p(0.0, 60.0), p(50.0, 0.0), p(120.0, 80.0), p(170.0, 10.0)];
+    let h = curvature_handles(&anchors, &[false, true], false);
+    assert_eq!(h[1], (anchors[1], anchors[1]));
+    let (chord, out) = (anchors[1] - anchors[0], h[0].1 - anchors[0]);
+    assert!(out.cross(chord).abs() < 1e-9 && out.dot(chord) > 0.0, "{out:?}");
+    assert!((h[3].0 - anchors[3]).cross(anchors[2] - anchors[3]).abs() > 1.0, "the other end still bends");
+}
+
 // Coincident, collinear and doubled-back anchors give finite handles no longer than their segment.
 #[trial]
 fn degenerate_anchors_give_finite_handles() {
