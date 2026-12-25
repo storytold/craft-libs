@@ -676,6 +676,10 @@ fn validate_op(caps: &Capabilities, op: &Operation, holders: u8) -> Result<(), M
     if op.holder < 1 || op.holder > holders {
         return limit(format!("tool holder {} outside 1..={holders}", op.holder));
     }
+    // The plain GP-GL stream carries no tool select, so another holder would be silently ignored.
+    if op.holder > 1 && caps.protocol == ProtocolId::Gpgl {
+        return limit(format!("tool holder {} can't be selected over plain GP-GL: pick the tool on the machine's panel", op.holder));
+    }
     for (name, value, range) in [("force", s.force, &caps.force), ("speed", s.speed, &caps.speed)] {
         match (value, range) {
             (Some(v), Some(r)) if !r.contains(v) => {
