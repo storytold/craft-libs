@@ -273,9 +273,15 @@ impl ScreenModeFollow {
             self.asked_out -= 1;
         }
         let now = ctx.input(|input| input.time);
-        // A window still in full screen this long after the last exit was sent does not report it any more.
-        if in_full_screen && now - self.asked_out_at > RETURN_SECONDS {
-            self.asked_out = 0;
+        // A window still in full screen this long after the last exit was sent does not report it any more. An idle window
+        // is woken for it: the next pass may be the one that first sees the window system's own exit.
+        if in_full_screen && self.asked_out > 0 {
+            let wait = self.asked_out_at + RETURN_SECONDS - now;
+            if wait > 0.0 {
+                request_repaint_after(ctx, wait);
+            } else {
+                self.asked_out = 0;
+            }
         }
         if in_full_screen || !target.is_full_screen() || !self.applied.is_full_screen() {
             self.returns_by = None;

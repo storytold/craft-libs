@@ -17,6 +17,7 @@ use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::windows::{Out, Windows};
 use egui::{Event, Key, Modifiers, Pos2, Rect, ViewportCommand, ViewportId, ViewportInfo};
 use std::sync::Arc;
+use std::time::Duration;
 
 const WINDOW: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(800.0, 600.0) };
 const SETTLED_FRAMES: usize = 3;
@@ -173,9 +174,9 @@ fn a_late_report_of_the_shells_own_exit_keeps_full_screen() {
 #[trial]
 fn an_os_exit_after_an_unreported_exit_of_the_shell_is_followed_after_a_wait() {
     let (windows, mut mode) = in_full_screen_on_wayland();
+    let settled = frame(&windows, &mut mode).root_repaint;
     toggle(&windows, &mut mode);
     settle(&windows, &mut mode);
-    let settled = frame(&windows, &mut mode).root_repaint;
     windows.root_info(unplaced(false));
     let waiting = frame(&windows, &mut mode);
     assert_eq!((mode, screen_commands(&waiting)), (ScreenMode::FullScreen, vec![]), "the window may be on its way back");
@@ -200,14 +201,22 @@ fn an_os_exit_after_an_unreported_exit_of_the_shell_is_followed_after_a_wait() {
 }
 
 /// A window that stayed in full screen longer than the wait does not report the shell's exit any more, so the window
-/// system's own exit is followed at once.
+/// system's own exit is followed at once. An idle window is woken when the wait ends, and rests after it.
 #[trial]
 fn an_unreported_exit_of_the_shell_is_forgotten_in_full_screen() {
+    let wait = Duration::from_secs(1);
     let (windows, mut mode) = in_full_screen_on_wayland();
+    let settled = frame(&windows, &mut mode).root_repaint;
+    assert!(settled > wait, "the window is idle before: {settled:?}");
     toggle(&windows, &mut mode);
+    settle(&windows, &mut mode);
+    let pending = frame(&windows, &mut mode).root_repaint;
+    assert!(pending > wait / 2 && pending < wait, "an idle window wakes when the wait ends: {pending:?}");
     for _ in 0..LATER_FRAMES {
         frame(&windows, &mut mode);
     }
+    let after = frame(&windows, &mut mode).root_repaint;
+    assert!(after > wait, "nothing is left to wait for: {after:?}");
     windows.root_info(unplaced(false));
     frame(&windows, &mut mode);
     assert_eq!(mode, ScreenMode::Standard);
