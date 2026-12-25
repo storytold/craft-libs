@@ -1,0 +1,274 @@
+//! Suitcase fonts: classic Mac OS font files whose data fork is empty and whose fonts are `sfnt`
+//! resources in the resource fork (Microsoft Office installs its fonts this way in
+//! `/Library/Fonts/Microsoft`). macOS lists them as installed; a reader of the file's data finds
+//! nothing, so the scan reads the resource fork. The fork's layout is Apple's published resource
+//! file format (Inside Macintosh: More Macintosh Toolbox, "Resource Manager").
+
+use std::io;
+use std::path::Path;
+
+use crate::confined::Confinement;
+
+/// Caps on what a (possibly damaged) fork can make the scan read.
+const MAX_FORK: u64 = 256 << 20;
+const MAX_TYPES: usize = 1 << 12;
+const MAX_FONTS: usize = 256;
+
+fn be16(b: &[u8], at: usize) -> Option<usize> {
+    b.get(at..at.checked_add(2)?).and_then(|s| s.try_into().ok()).map(|s| u16::from_be_bytes(s) as usize)
+}
+
+fn be32(b: &[u8], at: usize) -> Option<usize> {
+    b.get(at..at.checked_add(4)?).and_then(|s| s.try_into().ok()).map(|s| u32::from_be_bytes(s) as usize)
+}
+
+/// The font files (`sfnt` resources) of a resource fork, in the order its map lists them. A
+/// fork that isn't well formed gives the fonts read before the damage, or none.
+pub(crate) fn sfnt_resources(fork: &[u8]) -> Vec<&[u8]> {
+    let mut fonts = Vec::new();
+    let _ = collect(fork, &mut fonts);
+    fonts
+}
+
+fn collect<'a>(fork: &'a [u8], fonts: &mut Vec<&'a [u8]>) -> Option<()> {
+    // The header: where the data and the map start.
+    let data = be32(fork, 0)?;
+    let map = fork.get(be32(fork, 4)?..)?;
+    // The map: its type list starts at the offset kept 24 bytes in, and counts from the map.
+    let types = be16(map, 24)?;
+    // Counts are stored less one, so a list of none is 0xFFFF.
+    let n_types = (be16(map, types)? + 1) & 0xFFFF;
+    let mut total = 0usize;
+    for t in 0..n_types.min(MAX_TYPES) {
+        let at = types + 2 + t * 8;
+        if map.get(at..at.checked_add(4)?)? != b"sfnt" {
+            continue;
+        }
+        let count = (be16(map, at + 4)? + 1) & 0xFFFF;
+        // Each reference: its data's offset is the low three bytes of the word 4 bytes in.
+        let refs = types + be16(map, at + 6)?;
+        for r in 0..count {
+            let start = data.checked_add(be32(map, refs + r * 12 + 4)? & 0x00FF_FFFF)?;
+            let len = be32(fork, start)?;
+            // References can share data: cap the total too, as every font is copied out.
+            total = total.checked_add(len)?;
+            if fonts.len() >= MAX_FONTS || total as u64 > MAX_FORK {
+                return Some(());
+            }
+            fonts.push(fork.get(start.checked_add(4)?..start.checked_add(4)?.checked_add(len)?)?);
+        }
+    }
+    Some(())
+}
+
+/// The fonts of the suitcase font at `path` ([`check_suitcase`]), read from its resource fork; none off macOS,
+/// the only place such a fork is a part of a file.
+/// A fork past the cap gives the fonts of its first [`MAX_FORK`] bytes, as it always has.
+/// An error when the fork can't be read now, is gone, or was opened outside `confinement`.
+pub(crate) fn read_fonts(path: &Path, confinement: Option<&Confinement>) -> io::Result<Vec<Vec<u8>>> {
+    Ok(scan_fonts(path, confinement)?.0)
+}
+
+/// [`read_fonts`], and the metadata of the opened resource fork: its size, and the times and number of the file it is in.
+pub(crate) fn scan_fonts(path: &Path, confinement: Option<&Confinement>) -> io::Result<(Vec<Vec<u8>>, Option<std::fs::Metadata>)> {
+    let (fork, opened) = read_fork(path, MAX_FORK, confinement)?;
+    Ok((fonts_of(&fork), opened))
+}
+
+/// [`read_fonts`], refusing a whole resource fork (whose size the catalog reports for each face) of more than `max`
+/// bytes, or of more than [`MAX_FORK`], in place of reading its prefix.
+pub(crate) fn read_fonts_within(path: &Path, max: u64, confinement: Option<&Confinement>) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
+    let (max, limit) = fork_limits(max);
+    fonts_within(&read_fork(path, limit, confinement)?.0, max)
+}
+
+fn fonts_within(fork: &[u8], max: u64) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
+    match fork.len() as u64 {
+        size if size > max => Err(crate::FontFileError::TooLarge { size, max }),
+        _ => Ok(fonts_of(fork)),
+    }
+}
+
+fn fonts_of(fork: &[u8]) -> Vec<Vec<u8>> {
+    sfnt_resources(fork).into_iter().map(<[u8]>::to_vec).collect()
+}
+
+// Clamp before reserving the sentinel, even at the catalog's own cap.
+fn fork_limits(requested: u64) -> (u64, u64) {
+    let max = requested.min(MAX_FORK);
+    (max, max + 1)
+}
+
+/// The bytes reading the file at `path` holds in memory at most: for a suitcase font its resource fork and the fonts
+/// copied out of it, at most [`MAX_FORK`] each; 0 for any other file, which is read in parts.
+pub(crate) fn read_cost(path: &Path) -> u64 {
+    if is_suitcase(path) { fork_len(path).min(MAX_FORK).saturating_mul(2) } else { 0 }
+}
+
+/// Whether the file at `path` is a suitcase font: nothing in its data fork and something in its
+/// resource fork.
+pub(crate) fn is_suitcase(path: &Path) -> bool {
+    check_suitcase(path).unwrap_or(false)
+}
+
+/// [`is_suitcase`], with an error when the file's data is empty and its resource fork can't be looked at now.
+pub(crate) fn check_suitcase(path: &Path) -> io::Result<bool> {
+    // Off macOS no file has a fork: don't look at every font file twice.
+    if !cfg!(target_os = "macos") {
+        return Ok(false);
+    }
+    std::fs::metadata(path).map_or(Ok(false), |meta| check_suitcase_of(path, &meta))
+}
+
+/// [`check_suitcase`] of the file at `path` whose metadata is `meta`.
+pub(crate) fn check_suitcase_of(path: &Path, meta: &std::fs::Metadata) -> io::Result<bool> {
+    if meta.is_file() && meta.len() == 0 { has_fork(fork_size(path)) } else { Ok(false) }
+}
+
+/// Whether a file has something in its resource fork, from the fork's length: a file without a fork has nothing,
+/// and any other failure stays an error.
+fn has_fork(size: io::Result<u64>) -> io::Result<bool> {
+    match size {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        size => Ok(size? > 0),
+    }
+}
+
+/// The length of the file's resource fork; 0 when there is none or it can't be looked at.
+pub(crate) fn fork_len(path: &Path) -> u64 {
+    fork_size(path).unwrap_or(0)
+}
+
+#[cfg(target_os = "macos")]
+fn fork_path(path: &Path) -> std::path::PathBuf {
+    path.join("..namedfork/rsrc")
+}
+
+/// [`fork_len`], with an error when there is no resource fork or it can't be looked at.
+#[cfg(target_os = "macos")]
+pub(crate) fn fork_size(path: &Path) -> io::Result<u64> {
+    std::fs::metadata(fork_path(path)).map(|m| m.len())
+}
+
+/// The first `limit` bytes of the file's resource fork, and the opened fork's metadata after they were read.
+#[cfg(target_os = "macos")]
+fn read_fork(path: &Path, limit: u64, confinement: Option<&Confinement>) -> io::Result<(Vec<u8>, Option<std::fs::Metadata>)> {
+    use std::io::Read;
+    let file = std::fs::File::open(fork_path(path))?;
+    if let Some(confinement) = confinement {
+        confinement.check(&file, path)?;
+    }
+    let mut fork = Vec::new();
+    (&file).take(limit).read_to_end(&mut fork)?;
+    Ok((fork, file.metadata().ok()))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn fork_size(_: &Path) -> io::Result<u64> {
+    Ok(0)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_fork(_: &Path, _: u64, _: Option<&Confinement>) -> io::Result<(Vec<u8>, Option<std::fs::Metadata>)> {
+    Ok((Vec::new(), None))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fork_read_keeps_the_sentinel_at_the_catalog_cap() {
+        assert_eq!(fork_limits(48 << 20), (48 << 20, (48 << 20) + 1));
+        assert_eq!(fork_limits(MAX_FORK), (MAX_FORK, MAX_FORK + 1));
+        assert_eq!(fork_limits(u64::MAX), (MAX_FORK, MAX_FORK + 1));
+    }
+
+    /// A resource fork holding `fonts` as `sfnt` resources and one other resource (a `vers`), as
+    /// a font utility writes them.
+    pub(crate) fn fork_of(fonts: &[Vec<u8>]) -> Vec<u8> {
+        let mut data = Vec::new();
+        let mut offsets = Vec::new();
+        for body in fonts.iter().map(Vec::as_slice).chain([&b"1.0"[..]]) {
+            offsets.push(data.len() as u32);
+            data.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            data.extend_from_slice(body);
+        }
+        let n = fonts.len();
+        // The type list: `vers` (1 resource) then `sfnt`, each entry pointing at its references.
+        let list = 2 + 2 * 8;
+        let mut types = Vec::new();
+        types.extend_from_slice(&1u16.to_be_bytes());
+        types.extend_from_slice(b"vers");
+        types.extend_from_slice(&0u16.to_be_bytes());
+        types.extend_from_slice(&(list as u16).to_be_bytes());
+        types.extend_from_slice(b"sfnt");
+        types.extend_from_slice(&((n - 1) as u16).to_be_bytes());
+        types.extend_from_slice(&((list + 12) as u16).to_be_bytes());
+        let reference = |id: i16, offset: u32| {
+            let mut r = Vec::new();
+            r.extend_from_slice(&id.to_be_bytes());
+            r.extend_from_slice(&0xFFFFu16.to_be_bytes());
+            r.extend_from_slice(&offset.to_be_bytes());
+            r.extend_from_slice(&[0; 4]);
+            r
+        };
+        types.extend(reference(1, offsets[n]));
+        // The fonts' references set an attribute (purgeable, 0x20) in the byte above the offset.
+        for (i, o) in offsets[..n].iter().enumerate() {
+            types.extend(reference(5000 + i as i16, 0x20 << 24 | *o));
+        }
+        // The map: a copy of the header, a handle, attributes, then the offsets of the lists.
+        let mut map = vec![0; 24];
+        map.extend_from_slice(&28u16.to_be_bytes());
+        map.extend_from_slice(&((28 + types.len()) as u16).to_be_bytes());
+        map.extend(types);
+        let mut fork = Vec::new();
+        for v in [256u32, 256 + data.len() as u32, data.len() as u32, map.len() as u32] {
+            fork.extend_from_slice(&v.to_be_bytes());
+        }
+        fork.resize(256, 0);
+        fork.extend(data);
+        fork.extend(map);
+        fork
+    }
+
+    #[test]
+    fn a_bounded_fork_read_refuses_one_byte_over() {
+        let font = b"\0\x01\0\0 regular".to_vec();
+        let fork = fork_of(std::slice::from_ref(&font));
+        let size = fork.len() as u64;
+        assert_eq!(fonts_within(&fork, size).ok(), Some(vec![font.clone()]));
+        assert!(matches!(fonts_within(&fork, size - 1), Err(crate::FontFileError::TooLarge { size: s, max }) if s == size && max == size - 1));
+        // The legacy read keeps no size check: the fonts of whatever prefix it read.
+        assert_eq!(fonts_of(&fork), [font]);
+    }
+
+    #[test]
+    fn a_fork_that_cannot_be_looked_at_is_an_error_and_a_missing_one_is_no_fork() {
+        for kind in [io::ErrorKind::TimedOut, io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
+            assert_eq!(has_fork(Err(kind.into())).unwrap_err().kind(), kind);
+        }
+        assert!(!has_fork(Err(io::ErrorKind::NotFound.into())).unwrap());
+        assert!(!has_fork(Ok(0)).unwrap());
+        assert!(has_fork(Ok(286)).unwrap());
+    }
+
+    #[test]
+    fn a_resource_fork_gives_up_its_font_files() {
+        let (regular, bold) = (b"\0\x01\0\0 regular".to_vec(), b"\0\x01\0\0 bold face".to_vec());
+        let fork = fork_of(&[regular.clone(), bold.clone()]);
+        assert_eq!(sfnt_resources(&fork), [regular.as_slice(), bold.as_slice()]);
+        // Damage keeps what was read before it, and never panics.
+        for cut in [0, 3, 16, 300, fork.len() - 1] {
+            let _ = sfnt_resources(&fork[..cut]);
+        }
+        // Cut inside the second font's reference (the map starts after the header and the data,
+        // its type list 28 bytes in, the second `sfnt` reference 42 bytes into the list).
+        let map = u32::from_be_bytes([fork[4], fork[5], fork[6], fork[7]]) as usize;
+        assert_eq!(sfnt_resources(&fork[..map + 28 + 42 + 6]), [regular.as_slice()]);
+        assert!(sfnt_resources(&[0xFF; 600]).is_empty());
+        // A fork can't make the scan read more than so many fonts.
+        assert_eq!(sfnt_resources(&fork_of(&vec![b"font".to_vec(); 300])).len(), MAX_FONTS);
+    }
+}

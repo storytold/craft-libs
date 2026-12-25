@@ -1,0 +1,49 @@
+[package]
+name = "craft-theme-store"
+description = "The Craft suite's theme files, machine-local theme library and shared suite selection, with a lock/revision protocol for concurrent apps. Optional egui appearance controls."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+autotests = false
+
+[lib]
+# The lib's test target is the crate's one test executable: its trials and, with `screen-testing`, the
+# screen tests in tests/it.
+harness = false
+
+[features]
+default = []
+ui = ["dep:craft-behavior", "dep:craft-ui-widgets", "dep:egui"]
+screen-testing = ["ui", "craft-ui-widgets/testing"]
+suite = ["screen-testing", "craft-ui-widgets/suite"]
+
+[dependencies]
+craft-behavior = { workspace = true, optional = true }
+craft-ui-widgets = { workspace = true, optional = true }
+egui = { workspace = true, optional = true }
+craft-theme = { workspace = true }
+craft-tracked = { workspace = true }
+craft-ui-macros = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-atomic = { workspace = true }
+dirs = "7"
+
+# The suite in the page's localStorage, and the `storage` listener that follows other tabs.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+craft-settings = { workspace = true }
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["EventTarget", "StorageEvent", "Window"] }
+
+[dev-dependencies]
+# The browser backend's trials run over `craft_settings::testing::MemoryItems`.
+craft-settings = { workspace = true, features = ["testing"] }
+craft-ui-widgets = { workspace = true, features = ["suite"] }
+tempfile = "3"
+
+[lints]
+workspace = true

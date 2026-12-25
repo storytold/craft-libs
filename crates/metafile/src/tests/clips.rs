@@ -1,0 +1,887 @@
+//! Clip combinations, regions, masked and keyed bitmaps, raster operations with a brush, and the
+//! limits that hold them.
+
+use std::sync::Arc;
+
+use super::model::NO_CLIP_OPS;
+use super::*;
+use crate::canvas::{MAX_CLIP_PATHS, Obj, Raw, RawTile};
+use crate::combine::MAX_REGION_RECTS;
+use crate::{Picture, budget};
+
+/// Whether `(x, y)` is in a path of straight lines, by its fill rule.
+fn inside(segs: &[Seg], even_odd: bool, (x, y): (f32, f32)) -> bool {
+    let (mut start, mut at) = ((0.0, 0.0), (0.0, 0.0));
+    let (mut crossings, mut winding) = (0, 0);
+    let mut edge = |a: (f32, f32), b: (f32, f32)| {
+        if (a.1 <= y) != (b.1 <= y) && a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0) > x {
+            crossings += 1;
+            winding += if a.1 < b.1 { 1 } else { -1 };
+        }
+    };
+    for s in segs {
+        match *s {
+            Seg::Move(x, y) => {
+                edge(at, start);
+                (start, at) = ((x, y), (x, y));
+            }
+            Seg::Line(x, y) => {
+                edge(at, (x, y));
+                at = (x, y);
+            }
+            Seg::Cubic(..) => panic!("the shapes of these tests have straight sides"),
+            Seg::Close => {
+                edge(at, start);
+                at = start;
+            }
+        }
+    }
+    edge(at, start);
+    if even_odd { crossings % 2 == 1 } else { winding != 0 }
+}
+
+/// Whether an item's clip shows `p`.
+fn clipped_in(item: &Item, p: (f32, f32)) -> bool {
+    let (region, clips) = match item {
+        Item::Path { region, clips, .. } | Item::Bitmap { region, clips, .. } | Item::Pattern { region, clips, .. } => (region, clips),
+        Item::Text(t) => (&t.region, &t.clips),
+    };
+    let in_region = |rects: &Vec<[f32; 4]>| rects.iter().any(|r| r[0] < p.0 && p.0 < r[2] && r[1] < p.1 && p.1 < r[3]);
+    region.as_ref().is_none_or(in_region) && clips.iter().all(|c| inside(&c.segs, c.even_odd, p))
+}
+
+/// Whether the path items after the first cover `p`. The first one is drawn without a clip, so that
+/// it gives the picture its size.
+fn shown(p: &Picture, at: (f32, f32)) -> bool {
+    p.items.iter().skip(1).any(|item| {
+        let (segs, _, _, even_odd) = path_segs(item);
+        inside(segs, even_odd, at) && clipped_in(item, at)
+    })
+}
+
+fn rect_at([l, t, r, b]: [i32; 4]) -> Vec<u8> {
+    erec(43, &cat(vec![e32(l), e32(t), e32(r), e32(b)]))
+}
+
+/// The whole drawing, clipped by `clip` when it is drawn again.
+fn drawn_under(clip: Vec<Vec<u8>>) -> Picture {
+    let whole = rect_at([0, 0, 100, 100]);
+    let mut recs = vec![whole.clone()];
+    recs.extend(clip);
+    recs.push(whole);
+    parse(&emf(&recs, [0; 4], [0; 4])).unwrap()
+}
+
+/// A path bracket around `r`, selected as the clip in `mode`.
+fn clip_path(r: [i32; 4], mode: u32) -> Vec<Vec<u8>> {
+    vec![erec(59, &[]), rect_at(r), erec(60, &[]), erec(67, &h32(mode))]
+}
+
+/// EMR_EXTSELECTCLIPRGN with `rects` in `mode`.
+fn clip_region(rects: &[[i32; 4]], mode: u32) -> Vec<u8> {
+    let mut data = cat(vec![h32(32), h32(1), h32(rects.len() as u32), h32(16 * rects.len() as u32), vec![0; 16]]);
+    data.extend(rects.iter().flatten().flat_map(|v| v.to_le_bytes()));
+    erec(75, &cat(vec![h32(data.len() as u32), h32(mode), data]))
+}
+
+const LEFT: [i32; 4] = [0, 0, 60, 60];
+const RIGHT: [i32; 4] = [40, 0, 100, 60];
+/// Points only in `LEFT`, in both, only in `RIGHT`, and in neither.
+const POINTS: [((f32, f32), bool, bool); 4] =
+    [((20.0, 30.0), true, false), ((50.0, 30.0), true, true), ((80.0, 30.0), false, true), ((50.0, 90.0), false, false)];
+
+/// What a `RGN_*` mode makes of a point that is in the clip or not, and in the new shape or not.
+fn combined(mode: u32, clip: bool, new: bool) -> bool {
+    match mode {
+        1 => clip && new,
+        2 => clip || new,
+        3 => clip != new,
+        4 => clip && !new,
+        _ => new,
+    }
+}
+
+#[test]
+fn clip_paths_and_regions_combine_in_every_mode() {
+    for mode in 1..=5 {
+        for (first, second) in [
+            (clip_path(LEFT, 5), clip_path(RIGHT, mode)),
+            (clip_path(LEFT, 5), vec![clip_region(&[RIGHT], mode)]),
+            (vec![clip_region(&[LEFT], 5)], clip_path(RIGHT, mode)),
+            (vec![clip_region(&[LEFT], 5)], vec![clip_region(&[RIGHT], mode)]),
+        ] {
+            let regions = first.len() + second.len() == 2;
+            let p = drawn_under(first.into_iter().chain(second).collect());
+            // Two overlapping outlines are merged; two lists of rectangles need no merging.
+            if mode == 2 && NO_CLIP_OPS && !regions {
+                assert_eq!(p.ignored_clips, 1);
+                continue;
+            }
+            assert_eq!(p.ignored_clips, 0, "mode {mode}");
+            for (at, a, b) in POINTS {
+                assert_eq!(shown(&p, at), combined(mode, a, b), "mode {mode} at {at:?}");
+            }
+        }
+        // With no clip before it, the clip is the whole surface.
+        let p = drawn_under(clip_path(RIGHT, mode));
+        for (at, _, b) in POINTS {
+            assert_eq!(shown(&p, at), combined(mode, true, b), "mode {mode} on no clip at {at:?}");
+        }
+    }
+}
+
+#[test]
+fn a_region_of_many_rectangles_clips_to_all_of_them() {
+    let row = |n: usize| -> Vec<[i32; 4]> { (0..n as i32).map(|i| [i * 2, 0, i * 2 + 1, 10]).collect() };
+    let under = |n: usize| {
+        let whole = rect_at([0, 0, 2 * n as i32, 10]);
+        parse(&emf(&[whole.clone(), clip_region(&row(n), 5), whole], [0; 4], [0; 4])).unwrap()
+    };
+    let p = under(MAX_REGION_RECTS);
+    assert_eq!((p.items.len(), p.ignored_clips), (2, 0));
+    for i in [0.0, 100.0, MAX_REGION_RECTS as f32 - 1.0] {
+        assert!(shown(&p, (i * 2.0 + 0.5, 5.0)) && !shown(&p, (i * 2.0 + 1.5, 5.0)), "rectangle {i}");
+    }
+    // One more is not read, and the clip stays as it was.
+    let p = under(MAX_REGION_RECTS + 1);
+    assert_eq!((p.items.len(), p.ignored_clips), (2, 1));
+    assert!(shown(&p, (1.5, 5.0)));
+}
+
+/// CREATEREGION with scans `(top, bottom, x values)`.
+fn wmf_region(scans: &[(i32, i32, &[i32])]) -> Vec<u8> {
+    let mut b = cat(vec![h16(0), h16(6), h32(0), h16(0), h16(scans.len() as i32), h16(2), h16(0), h16(0), h16(0), h16(0)]);
+    for (top, bottom, xs) in scans {
+        b.extend(cat(vec![h16(xs.len() as i32), h16(*top), h16(*bottom)]));
+        b.extend(xs.iter().flat_map(|x| h16(*x)));
+        b.extend(h16(xs.len() as i32));
+    }
+    wrec(0x06FF, &b)
+}
+
+#[test]
+fn wmf_regions_clip_and_move() {
+    let whole = wrec(0x041B, &cat(vec![h16(100), h16(100), h16(0), h16(0)]));
+    let under = |recs: Vec<Vec<u8>>| {
+        let mut all = vec![whole.clone()];
+        all.extend(recs);
+        all.push(whole.clone());
+        parse(&wmf(&all, None)).unwrap()
+    };
+    let ell = wmf_region(&[(0, 10, &[0, 20]), (10, 20, &[0, 10])]);
+    // SELECTCLIPREGION and SELECTOBJECT both clip to a region.
+    for select in [0x012C, 0x012D] {
+        let p = under(vec![ell.clone(), wrec(select, &h16(0))]);
+        assert_eq!((p.skipped_records, p.ignored_clips), (0, 0));
+        assert!(shown(&p, (15.0, 5.0)) && shown(&p, (5.0, 15.0)), "{select:#x}");
+        assert!(!shown(&p, (15.0, 15.0)) && !shown(&p, (50.0, 50.0)), "{select:#x}");
+    }
+    // OFFSETCLIPRGN gives the vector as y, then x.
+    let p = under(vec![ell.clone(), wrec(0x012C, &h16(0)), wrec(0x0220, &cat(vec![h16(30), h16(50)]))]);
+    assert_eq!(p.skipped_records, 0);
+    assert!(shown(&p, (65.0, 35.0)) && !shown(&p, (65.0, 45.0)) && !shown(&p, (5.0, 5.0)));
+    // A region whose scans run past its record keeps its handle, and selecting it leaves the clip.
+    // So does one whose last scan ends without its second count, or with another number there.
+    let cut = |bytes: usize| {
+        let mut short = ell.clone();
+        short.truncate(short.len() - bytes);
+        let words = (short.len() / 2) as u32;
+        short[..4].copy_from_slice(&words.to_le_bytes());
+        short
+    };
+    let mut other = ell.clone();
+    let end = other.len() - 2;
+    other[end..].copy_from_slice(&4u16.to_le_bytes());
+    for (region, what) in [(cut(6), "no values"), (cut(2), "no second count"), (other, "two counts")] {
+        let brush = wrec(0x02FC, &cat(vec![h16(0), h32(0x0000_00FF), h16(0)]));
+        let p = under(vec![region, brush, wrec(0x012C, &h16(0)), wrec(0x012D, &h16(1))]);
+        assert_eq!(p.ignored_clips, 1, "{what}");
+        assert_eq!(path_segs(&p.items[1]).1, Some([255, 0, 0, 255]), "the brush has the handle after the region: {what}");
+        assert!(shown(&p, (50.0, 50.0)), "{what}");
+    }
+    // With a brush in slot 0, handle 0 is no region and brings the default clip back. The brush's
+    // handle elsewhere leaves the clip.
+    let brush = wrec(0x02FC, &cat(vec![h16(0), h32(0x0000_00FF), h16(0)]));
+    let select = |i: i32| wrec(0x012C, &h16(i));
+    let p = under(vec![brush.clone(), ell.clone(), select(1), select(0)]);
+    assert!(p.ignored_clips == 0 && shown(&p, (50.0, 50.0)));
+    let p = under(vec![brush.clone(), ell, brush, select(1), select(2)]);
+    assert!(p.ignored_clips == 1 && shown(&p, (15.0, 5.0)) && !shown(&p, (50.0, 50.0)));
+}
+
+#[test]
+fn an_offset_moves_the_clip_and_a_metaregion_bounds_later_clips() {
+    let offset = erec(26, &cat(vec![e32(30), e32(50)]));
+    for clip in [clip_path([0, 0, 20, 20], 5), vec![clip_region(&[[0, 0, 20, 20]], 5)]] {
+        let mut recs = clip;
+        recs.push(offset.clone());
+        let p = drawn_under(recs);
+        assert_eq!(p.skipped_records, 0);
+        assert!(shown(&p, (40.0, 60.0)) && !shown(&p, (10.0, 10.0)));
+    }
+    // SETMETARGN: a clip that replaces the region cannot show more than the metaregion.
+    for first in [clip_path(LEFT, 5), vec![clip_region(&[LEFT], 5)], vec![clip_region(&[[0, 0, 60, 30], [0, 30, 60, 60]], 5)]] {
+        let mut recs = first;
+        recs.extend([erec(28, &[]), clip_region(&[RIGHT], 5)]);
+        let p = drawn_under(recs);
+        assert_eq!(p.skipped_records, 0);
+        for (at, a, b) in POINTS {
+            assert_eq!(shown(&p, at), a && b, "{at:?}");
+        }
+    }
+    // RESTOREDC brings the metaregion back with the rest.
+    let p = drawn_under(vec![erec(33, &[]), clip_region(&[LEFT], 5), erec(28, &[]), erec(34, &e32(-1))]);
+    assert!(shown(&p, (80.0, 80.0)));
+    // The same region over and over is held once, and paths past the cap are merged.
+    let halves = [clip_region(&[[0, 0, 60, 30], [0, 30, 60, 60]], 5), erec(28, &[])];
+    let times = MAX_CLIP_PATHS * 2;
+    let p = drawn_under(halves.iter().cycle().take(times * 2).cloned().collect());
+    assert!(!p.truncated && p.ignored_clips == 0 && p.items.len() == 2);
+    assert!(shown(&p, (20.0, 30.0)) && !shown(&p, (80.0, 30.0)));
+    // A rectangle of the metaregion holds whatever paths past the cap cannot be merged: 32 L shapes
+    // that overlap, then a region of two rectangles.
+    let ell = |far: i32| -> Vec<Vec<u8>> {
+        let lines = [(0, 90), (50, 90), (50, 50), (far, 50), (far, 0)].map(|(x, y)| erec(54, &cat(vec![e32(x), e32(y)])));
+        let mut recs = vec![erec(59, &[]), erec(27, &cat(vec![e32(0), e32(0)]))];
+        recs.extend(lines);
+        recs.extend([erec(61, &[]), erec(60, &[]), erec(67, &h32(5)), erec(28, &[])]);
+        recs
+    };
+    let mut recs = vec![clip_region(&[[0, 0, 100, 40]], 5), erec(28, &[])];
+    recs.extend((0..MAX_CLIP_PATHS as i32).flat_map(|i| ell(60 + i)));
+    recs.extend([clip_region(&[[0, 0, 20, 100], [30, 0, 100, 100]], 5), erec(28, &[])]);
+    let p = drawn_under(recs);
+    assert!(!p.truncated && shown(&p, (10.0, 20.0)) && !shown(&p, (10.0, 60.0)));
+    if NO_CLIP_OPS {
+        assert_eq!(p.ignored_clips, 1);
+    }
+    let holes = MAX_CLIP_PATHS as i32 + 8;
+    let recs = (0..holes).flat_map(|i| [clip_path([i * 2, 0, i * 2 + 1, 100], 4), vec![erec(28, &[])]].concat());
+    let p = drawn_under(recs.collect());
+    assert!(!p.truncated && p.ignored_clips == 0 && p.items.len() == 2);
+    for i in 0..holes {
+        let x = i as f32 * 2.0;
+        assert!(!shown(&p, (x + 0.5, 50.0)) && shown(&p, (x + 1.5, 50.0)), "hole {i}");
+    }
+}
+
+/// A 2 x 2 one-bit mask: set at the top left and the bottom right.
+fn mask_dib() -> (Vec<u8>, Vec<u8>) {
+    let mut info = info_header(2, 2, 1, 8);
+    info.extend([0, 0, 0, 0, 255, 255, 255, 0]);
+    (info, vec![0x40, 0, 0, 0, 0x80, 0, 0, 0])
+}
+
+/// A record whose source bitmap is [`dib24_bottom_up`] when `source` is set, with [`mask_dib`] as its
+/// mask. `at` holds the offsets of the source's bmi and bits pairs and of the mask's; the bitmaps
+/// follow the `head` bytes.
+fn masked(typ: u32, head: usize, at: [usize; 4], source: bool, fields: &[(usize, i32)]) -> Vec<u8> {
+    let dib = dib24_bottom_up();
+    let (info, bits) = dib.split_at(40);
+    let (mask, mask_bits) = mask_dib();
+    let mut all: Vec<(usize, u32)> = fields.iter().map(|(o, v)| (*o, *v as u32)).collect();
+    let (mut end, mut blobs) = (head, Vec::new());
+    for (o, blob) in at.into_iter().zip([info, bits, &mask, &mask_bits]) {
+        if source || o >= at[2] {
+            all.extend([(o, end as u32), (o + 4, blob.len() as u32)]);
+            blobs.push((end, blob));
+            end += blob.len();
+        }
+    }
+    erec_at(typ, end, &all, &blobs)
+}
+
+/// MASKBLT of 2 x 2 source pixels into `size`, with the mask read from `x`.
+fn maskblt(size: [i32; 2], rops: u32, source: bool, x: i32) -> Vec<u8> {
+    masked(78, 128, [84, 92, 112, 120], source, &[(32, size[0]), (36, size[1]), (40, rops as i32), (100, x)])
+}
+
+fn pixels(item: &Item) -> (u32, u32, Vec<[u8; 4]>) {
+    let Item::Bitmap { width, height, rgba, .. } = item else { panic!("expected a bitmap: {item:?}") };
+    (*width, *height, rgba.as_chunks::<4>().0.to_vec())
+}
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+fn one(recs: &[Vec<u8>]) -> Picture {
+    let p = parse(&emf(recs, [0; 4], [0; 4])).unwrap();
+    assert_eq!((p.items.len(), p.skipped_records, p.dropped_images, p.unplayed_raster_ops), (1, 0, 0, 0));
+    p
+}
+
+/// A red brush in slot 1, selected.
+fn red_brush() -> [Vec<u8>; 2] {
+    [erec(39, &cat(vec![h32(1), h32(0), h32(0xFF), h32(0)])), erec(37, &h32(1))]
+}
+
+#[test]
+fn maskblt_draws_where_its_mask_is_set() {
+    // SRCCOPY where the mask is set, and the destination (table AA) elsewhere.
+    let copy = 0xAACC_0020;
+    let p = one(&[maskblt([2, 2], copy, true, 0)]);
+    let (w, h, px) = pixels(&p.items[0]);
+    assert_eq!((w, h, px[0], px[1][3], px[2][3], px[3]), (2, 2, RED, 0, 0, GREEN));
+    // The mask read from its second column.
+    let p = one(&[maskblt([2, 2], copy, true, 1)]);
+    let px = pixels(&p.items[0]).2;
+    assert_eq!((px[0][3], px[1], px[2], px[3][3]), (0, WHITE, BLUE, 0));
+    // PATCOPY through the mask needs no source. The mask repeats across the drawing.
+    let mut recs = red_brush().to_vec();
+    recs.push(maskblt([4, 3], 0xAAF0_0021, false, 0));
+    let p = one(&recs);
+    let (w, h, px) = pixels(&p.items[0]);
+    assert_eq!((w, h), (4, 3));
+    for (i, c) in px.iter().enumerate() {
+        let set = (i % 4 + i / 4).is_multiple_of(2);
+        assert_eq!(*c, if set { RED } else { [0; 4] }, "pixel {i}");
+    }
+    // A mask that cannot be read leaves the bitmap out.
+    let mut bad = maskblt([2, 2], copy, true, 0);
+    bad[116..120].copy_from_slice(&4u32.to_le_bytes());
+    let p = parse(&emf(&[bad], [0; 4], [0; 4])).unwrap();
+    assert_eq!((p.items.len(), p.dropped_images), (0, 1));
+    // With the null brush selected there is nothing to fill with.
+    let null = erec(37, &h32(0x8000_0005));
+    let p = parse(&emf(&[null, maskblt([4, 3], 0xAAF0_0021, false, 0)], [0; 4], [0; 4])).unwrap();
+    assert_eq!((p.items.len(), p.unplayed_raster_ops), (0, 1));
+    // A drawing of more pixels than the limit gets fewer.
+    let mut recs = red_brush().to_vec();
+    recs.push(maskblt([4000, 4000], 0xAAF0_0021, false, 0));
+    let (w, h, _) = pixels(&one(&recs).items[0]);
+    assert_eq!((w, h), (2000, 2000));
+}
+
+#[test]
+fn a_copy_from_a_device_context_counts_rows_from_the_top() {
+    // One row of the bitmap: row 0 is red and white, row 1 is blue and green.
+    let dib = dib24_bottom_up();
+    let (info, bits) = dib.split_at(40);
+    let row = |typ: u32, y: u32| {
+        let rop = match typ {
+            114 => 0x00FF_0000,
+            116 => 0x0001_0203,
+            78 => 0xCCCC_0020,
+            _ => 0x00CC_0020,
+        };
+        let mut fields = vec![(32, 2), (36, 1), (40, rop), (48, y), (84, 128), (88, 40), (92, 168), (96, bits.len() as u32)];
+        if typ != 78 {
+            fields.extend([(100, 2), (104, 1)]);
+        }
+        let p = one(&[erec_at(typ, 128 + dib.len(), &fields, &[(128, info), (168, bits)])]);
+        pixels(&p.items[0]).2
+    };
+    for typ in [76, 77, 78, 114, 116] {
+        assert_eq!(row(typ, 0), [RED, WHITE], "record {typ}");
+        assert_eq!(row(typ, 1), [BLUE, GREEN], "record {typ}");
+    }
+}
+
+#[test]
+fn a_clip_moved_back_and_forth_is_held_once() {
+    budget::start(budget::MAX_WORK);
+    let mut cv = Canvas::new();
+    let row: Vec<[f64; 4]> = (0..100).map(|i| [f64::from(i) * 2.0, 0.0, f64::from(i) * 2.0 + 1.0, 1.0]).collect();
+    cv.select_clip_rects(&row, 5);
+    cv.offset_clip((30.0, 0.0));
+    cv.offset_clip((-30.0, 0.0));
+    let used = cv.used();
+    assert!(used > 0, "a region of 100 rectangles is a clip path");
+    for _ in 0..10 {
+        cv.offset_clip((30.0, 0.0));
+        cv.offset_clip((-30.0, 0.0));
+    }
+    assert_eq!(cv.used(), used);
+}
+
+#[test]
+fn plgblt_places_the_corners_and_masks_the_source() {
+    // The top edge of the source goes down the right side of a 10 x 20 box, the left edge along its top.
+    let corners = [(24, 10), (28, 0), (32, 10), (36, 20), (40, 0), (44, 0), (56, 2), (60, 2)];
+    let p = one(&[masked(79, 140, [96, 104, 124, 132], true, &corners)]);
+    let px = pixels(&p.items[0]).2;
+    assert_eq!((px[0], px[1][3], px[2][3], px[3]), (RED, 0, 0, GREEN));
+    let Item::Bitmap { transform, .. } = &p.items[0] else { panic!("expected a bitmap") };
+    for (got, want) in transform.iter().zip([0.0, 20.0, -10.0, 0.0, 10.0, 0.0]) {
+        assert!((got - want).abs() < 1e-9, "{transform:?}");
+    }
+}
+
+#[test]
+fn transparentblt_leaves_its_color_out() {
+    let dib = dib24_bottom_up();
+    let (info, bits) = dib.split_at(40);
+    let fields = [(32, 2), (36, 2), (40, 0x00FF_FFFF), (84, 108), (88, 40), (92, 148), (96, bits.len() as u32), (100, 2), (104, 2)];
+    let p = one(&[erec_at(116, 108 + dib.len(), &fields, &[(108, info), (148, bits)])]);
+    let px = pixels(&p.items[0]).2;
+    assert_eq!((px[0], px[1][3], px[2], px[3]), (RED, 0, BLUE, GREEN));
+}
+
+#[test]
+fn raster_operations_read_the_brush() {
+    let brush = wrec(0x02FC, &cat(vec![h16(0), h32(0x0000_00FF), h16(0)]));
+    let select = wrec(0x012D, &h16(0));
+    // STRETCHDIB of the 2 x 2 bitmap over a red brush.
+    let drawn = |rop: u32| {
+        let blt = cat(vec![h32(rop), h16(0), h16(2), h16(2), h16(0), h16(0), h16(10), h16(20), h16(0), h16(0), dib24_bottom_up()]);
+        let p = parse(&wmf(&[brush.clone(), select.clone(), wrec(0x0F43, &blt)], None)).unwrap();
+        assert_eq!((p.items.len(), p.unplayed_raster_ops), (1, 0), "{rop:#x}");
+        pixels(&p.items[0]).2
+    };
+    const BLACK: [u8; 4] = [0, 0, 0, 255];
+    const CYAN: [u8; 4] = [0, 255, 255, 255];
+    assert_eq!(drawn(0x00C0_00CA), [RED, RED, BLACK, BLACK], "MERGECOPY is the brush AND the source");
+    assert_eq!(drawn(0x0033_0008), [CYAN, BLACK, [255, 255, 0, 255], [255, 0, 255, 255]], "NOTSRCCOPY");
+    // Without a source: the brush inverted.
+    let mut recs = red_brush().to_vec();
+    let mut payload = vec![0u8; 92];
+    payload[16..32].copy_from_slice(&cat(vec![e32(0), e32(0), e32(10), e32(10)]));
+    payload[32..36].copy_from_slice(&0x000F_0001u32.to_le_bytes());
+    recs.push(erec(76, &payload));
+    assert_eq!(path_segs(&one(&recs).items[0]).1, Some(CYAN));
+}
+
+fn region_node([x, y, w, h]: [f32; 4]) -> Vec<u8> {
+    cat(vec![h32(0x1000_0000), f32s(&[x, y, w, h])])
+}
+
+/// An EMF+ region object in slot 6: one node of `mode` over two others.
+fn plus_region(mode: u32, a: Vec<u8>, b: Vec<u8>) -> Vec<u8> {
+    prec(0x4008, 0x0400 | 6, &cat(vec![h32(0xDBC0_1002), h32(2), h32(mode), a, b]))
+}
+
+fn plus_fill(rect: [f32; 4]) -> Vec<u8> {
+    prec(0x400A, 0x8000, &cat(vec![h32(0xFF00_0000), h32(1), f32s(&rect)]))
+}
+
+#[test]
+fn emfplus_clips_combine_in_every_mode() {
+    let clip = |mode: u16, [l, t, r, b]: [i32; 4]| prec(0x4032, mode << 8, &f32s(&[l as f32, t as f32, (r - l) as f32, (b - t) as f32]));
+    let node = |[l, t, r, b]: [i32; 4]| region_node([l as f32, t as f32, (r - l) as f32, (b - t) as f32]);
+    // GDI+ modes 1 to 5 as what they make of the clip and the new area.
+    let want = |mode: u16, a: bool, b: bool| match mode {
+        1 => a && b,
+        2 => a || b,
+        3 => a != b,
+        4 => a && !b,
+        _ => b && !a,
+    };
+    let whole = plus_fill([0.0, 0.0, 100.0, 100.0]);
+    for mode in 1..=5u16 {
+        let clips = vec![clip(0, LEFT), clip(mode, RIGHT)];
+        let region = vec![plus_region(u32::from(mode), node(LEFT), node(RIGHT)), prec(0x4034, 6, &[])];
+        for setup in [clips, region] {
+            let mut recs = vec![whole.clone()];
+            recs.extend(setup);
+            recs.push(whole.clone());
+            let p = plus_pic(recs);
+            assert_eq!(p.ignored_clips, 0, "mode {mode}: the two rectangles make up one");
+            for (at, a, b) in POINTS {
+                assert_eq!(shown(&p, at), want(mode, a, b), "mode {mode} at {at:?}");
+            }
+        }
+    }
+    // A clip path that is not convex keeps its shape.
+    let ell = f32s(&[0.0, 0.0, 60.0, 0.0, 60.0, 30.0, 30.0, 30.0, 30.0, 60.0, 0.0, 60.0]);
+    let ell = cat(vec![h32(0xDBC0_1002), h32(6), h32(0), ell, vec![0, 1, 1, 1, 1, 0x81]]);
+    let p = plus_pic(vec![whole.clone(), prec(0x4008, 0x0300 | 9, &ell), prec(0x4033, 9, &[]), whole.clone()]);
+    assert!(shown(&p, (45.0, 15.0)) && shown(&p, (15.0, 45.0)) && !shown(&p, (45.0, 45.0)));
+    // OffsetClip moves it.
+    let offset = prec(0x4035, 0, &f32s(&[30.0, 30.0]));
+    let p = plus_pic(vec![whole.clone(), prec(0x4008, 0x0300 | 9, &ell), prec(0x4033, 9, &[]), offset, whole]);
+    assert!(shown(&p, (75.0, 45.0)) && !shown(&p, (75.0, 75.0)) && !shown(&p, (15.0, 15.0)));
+}
+
+#[test]
+fn emfplus_fills_regions_of_any_shape() {
+    let fill = prec(0x4013, 0x8000 | 6, &h32(0xFF30_A040));
+    let ring = plus_region(4, region_node([0.0, 0.0, 60.0, 60.0]), region_node([20.0, 20.0, 20.0, 20.0]));
+    let p = plus_pic(vec![plus_fill([0.0, 0.0, 100.0, 100.0]), ring, fill.clone()]);
+    assert!(shown(&p, (10.0, 30.0)) && !shown(&p, (30.0, 30.0)) && !shown(&p, (80.0, 80.0)));
+    // Two L shapes that meet, in a file whose header gives no frame: one is filled under a clip of
+    // the other.
+    let shape = |pts: &[f32], types: Vec<u8>| {
+        let path = cat(vec![h32(0xDBC0_1002), h32(types.len() as u32), h32(0), f32s(pts), types]);
+        cat(vec![h32(0x1000_0001), h32(path.len() as u32), path])
+    };
+    let ell = |pts: [f32; 12]| shape(&pts, vec![0, 1, 1, 1, 1, 0x81]);
+    let upper = ell([0.0, 0.0, 60.0, 0.0, 60.0, 30.0, 30.0, 30.0, 30.0, 60.0, 0.0, 60.0]);
+    let lower = ell([0.0, 0.0, 20.0, 0.0, 20.0, 10.0, 60.0, 10.0, 60.0, 60.0, 0.0, 60.0]);
+    let cut = plus_region(4, upper.clone(), region_node([5.0, 5.0, 10.0, 10.0]));
+    for (region, drawn) in [(plus_region(1, upper.clone(), lower), [true, false, false]), (cut, [false, true, false])] {
+        let p = plus_pic(vec![plus_fill([0.0, 0.0, 100.0, 100.0]), region, fill.clone()]);
+        assert_eq!([(10.0, 10.0), (45.0, 5.0), (45.0, 45.0)].map(|at| shown(&p, at)), drawn);
+        assert!(shown(&p, (10.0, 45.0)) && p.ignored_clips == 0);
+    }
+    // The box the shapes have in common gives the picture its size, whichever comes first, however
+    // small the box around the longer one is, and also when that is a rectangle or all is turned.
+    let large = ell([0.0, 0.0, 9000.0, 0.0, 9000.0, 50.0, 50.0, 50.0, 50.0, 9000.0, 0.0, 9000.0]);
+    let long = ell([0.0, 0.0, 9000.0, 0.0, 9000.0, 0.125, 50.0, 0.125, 50.0, 0.25, 0.0, 0.25]);
+    let strip = region_node([0.0, 0.0, 9000.0, 0.25]);
+    let quarter = prec(0x402F, 0, &f32s(&[90.0]));
+    for (other, height, notched) in [(large, 60.0, false), (long, 0.25, true), (strip, 0.25, false)] {
+        for region in [plus_region(1, other.clone(), upper.clone()), plus_region(1, upper.clone(), other)] {
+            let p = plus_pic(vec![region.clone(), fill.clone()]);
+            assert_eq!((p.items.len(), p.width, p.height, p.ignored_clips), (1, 60.0, height, 0));
+            let (segs, _, _, even_odd) = path_segs(&p.items[0]);
+            let drawn = [(40.0, 0.0625), (55.0, 0.1875)].map(|at| inside(segs, even_odd, at) && clipped_in(&p.items[0], at));
+            assert_eq!(drawn, [true, !notched]);
+            let p = plus_pic(vec![quarter.clone(), region, fill.clone()]);
+            assert_eq!((p.items.len(), p.width, p.height), (1, height, 60.0));
+        }
+    }
+    // A curved shape that reaches past that box keeps its curves.
+    let bent = shape(&[0.0, 0.0, 9000.0, 0.0, 9000.0, 0.0625, 50.0, 0.0625, 50.0, 0.25, 0.0, 0.25], vec![0, 1, 1, 3, 3, 0x83]);
+    let p = plus_pic(vec![plus_region(1, bent, upper.clone()), fill.clone()]);
+    assert_eq!((p.items.len(), p.width, p.height, p.ignored_clips), (1, 60.0, 0.25, 0));
+    let Item::Path { clips, .. } = &p.items[0] else { panic!("expected a path") };
+    assert!(clips.iter().any(|c| c.segs.iter().any(|s| matches!(s, Seg::Cubic(..)))));
+    // A polygon of many corners is cut to the box as well, and not left out.
+    let corner = |i: u32| (f64::from(i) * std::f64::consts::TAU / 2000.0).sin_cos();
+    let points: Vec<f32> = (0..2000).map(corner).flat_map(|(s, c)| [c as f32 * 9000.0, s as f32 * 9000.0]).collect();
+    let round = shape(&points, [vec![0], vec![1; 1998], vec![0x81]].concat());
+    let p = plus_pic(vec![plus_region(1, round, upper.clone()), fill.clone()]);
+    assert_eq!((p.items.len(), p.width, p.height, p.ignored_clips), (1, 60.0, 60.0, 0));
+    // So is a rectangle that stands for everywhere.
+    let everywhere = region_node([-1.0e20, -1.0e20, 2.0e20, 2.0e20]);
+    let p = plus_pic(vec![plus_region(1, everywhere, upper.clone()), fill.clone()]);
+    assert_eq!((p.items.len(), p.width, p.height, p.ignored_clips), (1, 60.0, 60.0, 0));
+    // A diamond turned upright is smaller than the turned box, and is filled itself.
+    let diamond = ell([50.0, 0.0, 75.0, 25.0, 100.0, 50.0, 50.0, 100.0, 0.0, 50.0, 30.0, 30.0]);
+    let notched = ell([1.0, 0.0, 101.0, 0.0, 101.0, 101.0, 60.0, 101.0, 55.0, 90.0, 1.0, 101.0]);
+    let p = plus_pic(vec![prec(0x402F, 0, &f32s(&[45.0])), plus_region(1, diamond, notched), fill.clone()]);
+    assert!(p.items.len() == 1 && p.width < 71.0 && p.height < 71.0, "{} by {}", p.width, p.height);
+    // Two that lie apart have nothing in common, and leave the size of the picture as it was.
+    let away = ell([500.0, 500.0, 560.0, 500.0, 560.0, 530.0, 530.0, 530.0, 530.0, 560.0, 500.0, 560.0]);
+    let p = plus_pic(vec![plus_fill([0.0, 0.0, 100.0, 100.0]), plus_region(1, upper, away), fill.clone()]);
+    assert_eq!((p.items.len(), p.width, p.height), (1, 100.0, 100.0));
+    // Everything outside a rectangle is filled up to the picture frame.
+    let outside = plus_region(4, h32(0x1000_0003), region_node([20.0, 20.0, 20.0, 20.0]));
+    let recs = [plus_comment(&[plus_header(false), plus_fill([0.0, 0.0, 10.0, 10.0]), outside.clone(), fill.clone()])];
+    // 100 x 50 device units.
+    let p = parse(&emf(&recs, [0, 0, 99, 49], [0, 0, 2500, 1250])).unwrap();
+    let k = p.width / 100.0;
+    assert!(shown(&p, (90.0 * k, 40.0 * k)) && shown(&p, (5.0 * k, 45.0 * k)) && !shown(&p, (30.0 * k, 30.0 * k)));
+    // Under as many clip paths as an item can have, the region is still not filled where it is not:
+    // when it cannot be joined to them, the fill is left out and counted.
+    let mut recs = vec![plus_header(false), plus_fill([0.0, 0.0, 10.0, 10.0])];
+    for i in 0..MAX_CLIP_PATHS {
+        let far = 90.0 + i as f32 * 0.25;
+        let ell = f32s(&[0.0, 0.0, far, 0.0, far, 50.0, 50.0, 50.0, 50.0, 90.0, 0.0, 90.0]);
+        let ell = cat(vec![h32(0xDBC0_1002), h32(6), h32(0), ell, vec![0, 1, 1, 1, 1, 0x81]]);
+        recs.extend([prec(0x4008, 0x0300 | 9, &ell), prec(0x4033, 0x0100 | 9, &[])]);
+    }
+    recs.extend([outside, fill]);
+    let p = parse(&emf(&[plus_comment(&recs)], [0, 0, 99, 99], [0, 0, 2540, 2540])).unwrap();
+    let k = p.width / 100.0;
+    assert!(!shown(&p, (30.0 * k, 30.0 * k)));
+    if NO_CLIP_OPS {
+        assert_eq!((p.items.len(), p.ignored_clips), (1, 1));
+    }
+}
+
+#[test]
+fn clip_paths_past_the_cap_are_merged() {
+    // Holes side by side: their outlines do not overlap, so they merge without the feature too.
+    let holes = MAX_CLIP_PATHS as i32 + 8;
+    let recs: Vec<Vec<u8>> = (0..holes).flat_map(|i| clip_path([i * 2, 0, i * 2 + 1, 100], 4)).collect();
+    let p = drawn_under(recs);
+    assert!(!p.truncated && p.ignored_clips == 0);
+    let Item::Path { clips, .. } = &p.items[1] else { panic!("expected a path") };
+    assert!(clips.len() <= MAX_CLIP_PATHS, "{}", clips.len());
+    for i in 0..holes {
+        let x = i as f32 * 2.0;
+        assert!(!shown(&p, (x + 0.5, 50.0)) && shown(&p, (x + 1.5, 50.0)), "hole {i}");
+    }
+}
+
+#[test]
+fn a_region_fill_keeps_its_holes_under_the_winding_rule() {
+    // SETPOLYFILLMODE WINDING among the plain records of a file that plays both kinds.
+    let hole = plus_region(3, region_node([0.0, 0.0, 60.0, 60.0]), region_node([20.0, 20.0, 20.0, 20.0]));
+    let recs = [plus_header(false), plus_fill([0.0, 0.0, 100.0, 100.0]), hole, prec(0x4013, 0x8000 | 6, &h32(0xFF30_A040))];
+    let p = parse(&emf(&[erec(19, &h32(2)), plus_comment(&recs)], [0; 4], [0; 4])).unwrap();
+    assert!(shown(&p, (10.0, 30.0)) && !shown(&p, (30.0, 30.0)));
+}
+
+#[test]
+fn a_nested_picture_keeps_its_own_clips() {
+    let mut recs = vec![clip_region(&[[0, 0, 10, 4], [0, 6, 10, 10]], 5)];
+    recs.extend(clip_path([0, 0, 5, 10], 1));
+    recs.push(rect_at([0, 0, 10, 10]));
+    let inner = emf(&recs, [0; 4], [0; 4]);
+    let obj = cat(vec![h32(0xDBC0_1002), h32(2), h32(3), h32(inner.len() as u32), inner]);
+    // Ten nested units go to 40 across and 20 down.
+    let image = prec(0x4008, 0x0500 | 3, &obj);
+    let p = plus_pic(vec![plus_fill([0.0, 0.0, 100.0, 100.0]), image.clone(), draw_image(3, [0.0, 0.0, 40.0, 20.0])]);
+    assert!(shown(&p, (10.0, 4.0)) && shown(&p, (10.0, 16.0)));
+    assert!(!shown(&p, (30.0, 4.0)), "outside the nested clip path");
+    assert!(!shown(&p, (10.0, 10.0)), "between the nested region's rectangles");
+    // The clip of the outer file holds as well.
+    let outer = prec(0x4032, 0, &f32s(&[0.0, 0.0, 100.0, 8.0]));
+    let p = plus_pic(vec![plus_fill([0.0, 0.0, 100.0, 100.0]), image, outer, draw_image(3, [0.0, 0.0, 40.0, 20.0])]);
+    assert!(shown(&p, (10.0, 4.0)) && !shown(&p, (10.0, 16.0)) && !shown(&p, (30.0, 4.0)));
+}
+
+#[test]
+fn a_clip_to_the_outside_is_placed_whatever_lies_far_away() {
+    let mut recs = vec![rect_at([0, 0, 100, 100])];
+    recs.extend(clip_path([20, 20, 40, 40], 4));
+    recs.extend([rect_at([0, 0, 100, 100]), rect_at([4_000_000, 0, 4_000_010, 10])]);
+    let p = parse(&emf(&recs, [0, 0, 99, 99], [0, 0, 2540, 2540])).unwrap();
+    let placed = p.place(kurbo::Rect::new(0.0, 0.0, 100.0, 100.0), [0.0; 4]);
+    assert_eq!(placed.len(), 2, "only the far item is left out");
+    let crate::PlacedItem::Path { clips, .. } = &placed[1] else { panic!("expected a path") };
+    assert_eq!(clips.len(), 1);
+    // The hole and the ground around it, by the even-odd rule.
+    use kurbo::Shape;
+    let odd = |x: f64, y: f64| clips[0].path.winding(kurbo::Point::new(x, y)) % 2 != 0;
+    assert!(clips[0].even_odd && odd(10.0, 10.0) && odd(90.0, 90.0) && !odd(30.0, 30.0));
+    // SETWORLDTRANSFORM: an item past the range of the picture's numbers is left out alone.
+    recs.pop();
+    recs.extend([erec(35, &f32s(&[1.0e37, 0.0, 0.0, 1.0e37, 0.0, 0.0])), rect_at([0, 0, 100, 100])]);
+    let p = parse(&emf(&recs, [0, 0, 99, 99], [0, 0, 2540, 2540])).unwrap();
+    assert_eq!(p.items.len(), 2);
+    let k = p.width / 100.0;
+    let clipped = |x: f32, y: f32| clipped_in(&p.items[1], (x * k, y * k));
+    assert!(clipped(10.0, 10.0) && !clipped(30.0, 30.0));
+}
+
+fn tile() -> RawTile {
+    RawTile::new(8, 8, vec![255; 8 * 8 * 4], 1.0)
+}
+
+/// The color a picture shows at a point (picture units): that of the item's tile there.
+fn tile_at(t: &crate::Tile, (x, y): (f32, f32)) -> [u8; 4] {
+    let cell = |v: f32, origin: f32, size: f32, n: u32| ((v - origin) / size).floor().rem_euclid(n as f32) as u32;
+    let (i, j) = (cell(x, t.origin[0], t.cell[0], t.width), cell(y, t.origin[1], t.cell[1], t.height));
+    let at = (j * t.width + i) as usize * 4;
+    t.rgba[at..at + 4].try_into().unwrap()
+}
+
+#[test]
+fn a_shaded_tile_starts_and_ends_with_the_shape() {
+    // Black to white from edge to edge of a square that starts within a column of the tile.
+    let (start, side) = (10.8, 128.0);
+    let mut cv = Canvas::new();
+    let square = crate::geom::rect(start, start, start + side, start + side);
+    cv.shade_shape(&square, &|p| {
+        let k = |v: f64| {
+            assert!(v > start && v < start + side, "sampled inside the shape: {v}");
+            ((v - start) / side * 255.0) as u8
+        };
+        [k(p.0), k(p.1), 0, 255]
+    });
+    let p = crate::build(cv.items, None);
+    let t = pattern_of(&p.items[0]);
+    // White is never next to black in the tile's image.
+    assert!(close(t.origin[0], 0.0) && close(t.origin[1], 0.0), "{:?}", t.origin);
+    let row: Vec<u8> = t.rgba.as_chunks::<4>().0[..t.width as usize].iter().map(|c| c[0]).collect();
+    assert!(row.len() > 1 && row.is_sorted(), "{row:?}");
+    let middle = tile_at(t, (64.0, 64.0));
+    assert!(middle[0].abs_diff(127) < 3 && middle[1].abs_diff(127) < 3, "{middle:?}");
+    for (at, dark) in [(0.05, true), (127.95, false)] {
+        for px in [tile_at(t, (at, 64.0))[0], tile_at(t, (64.0, at))[1]] {
+            assert!(if dark { px < 3 } else { px > 252 }, "{at}: {px}");
+        }
+    }
+}
+
+#[test]
+fn a_nested_picture_carries_its_tiles_with_it() {
+    // A brush of 2 x 2 pixels, each its own color, over ten units of a picture.
+    let mut cv = Canvas::new();
+    let px = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255]];
+    cv.tile_shape(&crate::geom::rect(0.0, 0.0, 10.0, 10.0), RawTile::new(2, 2, px.concat(), 5.0));
+    let pic = crate::build(cv.items, None);
+    // Placed 40 across and 20 down at (3, 7), then mirrored both ways.
+    for (m, corners) in [
+        ([4.0, 0.0, 0.0, 2.0, 3.0, 7.0], [0, 1, 2, 3]),
+        ([-4.0, 0.0, 0.0, 2.0, 43.0, 7.0], [1, 0, 3, 2]),
+        ([4.0, 0.0, 0.0, -2.0, 3.0, 27.0], [2, 3, 0, 1]),
+    ] {
+        let raw = crate::emfplus::nested_tile(pattern_of(&pic.items[0]), m);
+        assert_eq!(raw.cell, [20.0, 10.0]);
+        let shape = Raw::Pattern {
+            ops: crate::geom::rect(3.0, 7.0, 43.0, 27.0),
+            even_odd: false,
+            tile: Arc::new(raw),
+            region: crate::canvas::RawClip::default(),
+        };
+        // The picture starts at the shape's corner.
+        let p = crate::build(vec![shape], None);
+        let t = pattern_of(&p.items[0]);
+        let at = [(5.0, 5.0), (35.0, 5.0), (5.0, 15.0), (35.0, 15.0)].map(|p| tile_at(t, p));
+        assert_eq!(at, corners.map(|c| px[c]), "{m:?}");
+    }
+    // Through a file: two rectangles with one hatch in a nested picture, drawn 40 across and 20 down.
+    let brush = erec(39, &cat(vec![h32(1), h32(2), h32(0xFF), h32(4)]));
+    let inner = emf(&[brush, erec(37, &h32(1)), erec(37, &h32(0x8000_0008)), rect_at([0, 0, 4, 10]), rect_at([6, 0, 10, 10])], [0; 4], [0; 4]);
+    let alone = parse(&inner).unwrap();
+    let obj = cat(vec![h32(0xDBC0_1002), h32(2), h32(3), h32(inner.len() as u32), inner]);
+    let p = plus_pic(vec![plus_fill([0.0, 0.0, 100.0, 100.0]), prec(0x4008, 0x0500 | 3, &obj), draw_image(3, [30.0, 50.0, 40.0, 20.0])]);
+    assert_eq!(p.items.len(), 3);
+    let (own, t) = (pattern_of(&alone.items[0]), pattern_of(&p.items[1]));
+    assert!(std::ptr::eq(t, pattern_of(&p.items[2])), "the two fills share the tile");
+    let k = [40.0 / alone.width, 20.0 / alone.height];
+    assert!(close(t.cell[0], own.cell[0] * k[0]) && close(t.cell[1], own.cell[1] * k[1]), "{:?} {:?}", t.cell, own.cell);
+    assert!(close(t.origin[0], 30.0 + own.origin[0] * k[0]) && close(t.origin[1], 50.0 + own.origin[1] * k[1]), "{:?}", t.origin);
+}
+
+#[test]
+fn a_gradient_turns_with_its_nested_picture_and_a_hatch_does_not() {
+    // Black to red from left to right of a square ten units wide.
+    let mut cv = Canvas::new();
+    let square = crate::geom::rect(0.0, 0.0, 10.0, 10.0);
+    cv.shade_shape(&square, &|p| [(p.0 * 25.0) as u8, 0, 0, 255]);
+    // The hatch covers its square without repeating too.
+    cv.tile_shape(&square, RawTile::new(2, 2, [[255; 4], [0; 4], [0; 4], [255; 4]].concat(), 10.0));
+    let pic = crate::build(cv.items, None);
+    let (gradient, hatch) = (pattern_of(&pic.items[0]), pattern_of(&pic.items[1]));
+    // A quarter turn puts the left edge at the top; a half turn, with a sine that is not quite
+    // zero, puts it on the right.
+    let quarter = [0.0, 1.0, -1.0, 0.0, 10.0, 0.0];
+    let half = [-1.0, 1.0e-7, -1.0e-7, -1.0, 10.0, 10.0];
+    for (m, dark, bright) in [(quarter, (5.0, 0.2), (5.0, 9.8)), (half, (9.8, 5.0), (0.2, 5.0))] {
+        let shade = crate::emfplus::nested_shade(gradient, m).expect("a gradient turns");
+        assert!(shade(dark)[0] < 10 && shade(bright)[0] > 235, "{m:?}: {:?} {:?}", shade(dark), shade(bright));
+        // Past an edge its color goes on.
+        let past = |(x, y): (f64, f64)| (5.0 + (x - 5.0) * 2.0, 5.0 + (y - 5.0) * 2.0);
+        assert!(shade(past(dark))[0] < 10 && shade(past(bright))[0] > 235, "{m:?}");
+        assert!(crate::emfplus::nested_shade(hatch, m).is_none());
+    }
+    // A square of 1600 cells has 40 along each side and a spare one; a thin bar keeps the most
+    // along its length.
+    let mut cv = Canvas::new();
+    let (large, bar) = (crate::geom::rect(0.0, 0.0, 100.0, 100.0), crate::geom::rect(0.0, 0.0, 1.0, 100.0));
+    cv.shade_device(large.clone(), false, Default::default(), 1600, &|_| [1; 4]);
+    cv.shade_device(bar, false, Default::default(), 1600, &|_| [1; 4]);
+    // An empty clip keeps nothing, so nothing is sampled.
+    cv.intersect_clip_rect([0.0, 0.0, 1.0, 1.0]);
+    cv.exclude_clip_rect([0.0, 0.0, 1.0, 1.0]);
+    cv.shade_device(large, false, Default::default(), 1600, &|_| panic!("sampled under an empty clip"));
+    let [Raw::Pattern { tile, .. }, Raw::Pattern { tile: thin, .. }] = &cv.items[..] else { panic!("two fills") };
+    assert_eq!((tile.w, tile.h, tile.sampled), (41, 41, true));
+    assert_eq!((thin.h, thin.sampled), (129, true));
+    // Through a file: the world turned a quarter around a nested gradient.
+    let brush =
+        cat(vec![h32(0xDBC0_1002), h32(4), h32(0), h32(0), f32s(&[0.0, 0.0, 100.0, 100.0]), h32(0xFF00_0000), h32(0xFFFF_0000), h32(0), h32(0)]);
+    let fill = prec(0x400A, 0, &cat(vec![h32(5), h32(1), f32s(&[0.0, 0.0, 100.0, 100.0])]));
+    let inner = emf(&[plus_comment(&[plus_header(false), prec(0x4008, 0x0100 | 5, &brush), fill])], [0; 4], [0; 4]);
+    let obj = cat(vec![h32(0xDBC0_1002), h32(2), h32(3), h32(inner.len() as u32), inner]);
+    let world = prec(0x402A, 0, &f32s(&[0.0, 1.0, -1.0, 0.0, 100.0, 0.0]));
+    let p = plus_pic(vec![prec(0x4008, 0x0500 | 3, &obj), world, draw_image(3, [0.0, 0.0, 100.0, 100.0])]);
+    assert_eq!(p.items.len(), 1);
+    let t = pattern_of(&p.items[0]);
+    assert!(tile_at(t, (50.0, 1.0))[0] < 10 && tile_at(t, (50.0, 99.0))[0] > 245, "the gradient runs down");
+}
+
+#[test]
+fn brush_tiles_are_shared_and_held_to_the_work_and_byte_budgets() {
+    let square = crate::geom::rect(0.0, 0.0, 10.0, 10.0);
+    budget::start(100);
+    let mut cv = Canvas::new();
+    cv.tile_shape(&square, tile());
+    assert_eq!((cv.items.len(), cv.full()), (1, false));
+    // 36 steps are left of 100: the second tile of 64 pixels is not made.
+    cv.tile_shape(&square, tile());
+    assert_eq!((cv.items.len(), cv.full()), (1, true));
+    budget::start(budget::MAX_WORK);
+    let mut cv = Canvas::new();
+    cv.hold(MAX_BYTES - 200);
+    cv.tile_shape(&square, tile());
+    assert_eq!((cv.items.len(), cv.full()), (0, true), "256 bytes of pixels do not fit");
+    // Two fills with the same hatch hold one tile.
+    let brush = erec(39, &cat(vec![h32(1), h32(2), h32(0xFF), h32(4)]));
+    let recs = [brush, erec(37, &h32(1)), erec(37, &h32(0x8000_0008)), rect_at([0, 0, 10, 10]), rect_at([20, 0, 30, 10])];
+    let p = parse(&emf(&recs, [0; 4], [0; 4])).unwrap();
+    assert_eq!(p.items.len(), 2);
+    assert!(std::ptr::eq(pattern_of(&p.items[0]), pattern_of(&p.items[1])));
+}
+
+#[test]
+fn regions_and_raster_operations_are_held_to_the_budgets() {
+    // Selecting one region over and over costs its rectangles each time: 32 steps each.
+    let rects: Vec<[f64; 4]> = (0..8).map(|i| [f64::from(i) * 2.0, 0.0, f64::from(i) * 2.0 + 1.0, 1.0]).collect();
+    budget::start(300);
+    let mut cv = Canvas::new();
+    cv.select_clip_rects(&rects, 5);
+    assert!(!cv.full());
+    cv.select_clip_rects(&rects, 5);
+    assert!(cv.full());
+    // A region object is charged for its rectangles.
+    let mut cv = Canvas::new();
+    cv.hold(MAX_BYTES - 8 * 32);
+    cv.add_object(None, Obj::Region(Some(std::sync::Arc::new(rects.clone()))));
+    assert!(!cv.full());
+    cv.add_object(None, Obj::Region(Some(std::sync::Arc::new(rects))));
+    assert!(cv.full());
+    // A raster operation is worked out for every pixel of its bitmap.
+    let img = || Rgba { w: 2, h: 2, px: vec![255; 16] };
+    for (steps, items) in [(4, 1), (3, 0)] {
+        budget::start(steps);
+        let mut cv = Canvas::new();
+        cv.bitmap_rop([0.0, 0.0, 2.0, 2.0], img(), 0x0033_0008);
+        assert_eq!((cv.items.len(), cv.full(), cv.dropped_images), (items, items == 0, u32::from(items == 0)), "{steps} steps");
+    }
+    // Clips that take turns are held, and charged, once each.
+    budget::start(budget::MAX_WORK);
+    let mut cv = Canvas::new();
+    let row = |y: f64| -> Vec<[f64; 4]> { (0..100).map(|i| [f64::from(i) * 2.0, y, f64::from(i) * 2.0 + 1.0, y + 1.0]).collect() };
+    let regions = [row(0.0), row(5.0)];
+    for r in &regions {
+        cv.select_clip_rects(r, 5);
+    }
+    let used = cv.used();
+    assert!(used > 0, "a region of 100 rectangles is a clip path");
+    for r in regions.iter().cycle().take(10) {
+        cv.select_clip_rects(r, 5);
+    }
+    assert_eq!(cv.used(), used);
+    // An allowance is no more than what is left, and what it uses is taken from the total.
+    budget::start(10);
+    assert_eq!(budget::within(100, std::mem::take), 10);
+    assert!(!budget::spend(1));
+    // A parse starts with the whole budget again.
+    let p = parse(&emf(&[maskblt([2, 2], 0xAACC_0020, true, 0)], [0; 4], [0; 4])).unwrap();
+    assert_eq!(p.items.len(), 1);
+}
+
+#[test]
+fn truncated_and_mutated_clips_and_masks_never_panic() {
+    let mut recs = red_brush().to_vec();
+    recs.extend(clip_path(LEFT, 5));
+    for mode in 2..=4 {
+        recs.extend(clip_path(RIGHT, mode));
+        recs.push(clip_region(&[LEFT, [70, 70, 80, 80]], mode));
+        recs.push(rect_at([0, 0, 90, 90]));
+    }
+    recs.extend([
+        clip_region(&[LEFT], 5),
+        erec(26, &cat(vec![e32(3), e32(5)])),
+        rect_at([0, 0, 100, 100]),
+        maskblt([2, 2], 0xAAC0_00CA, true, 1),
+        masked(79, 140, [96, 104, 124, 132], true, &[(24, 10), (32, 10), (36, 20), (56, 2), (60, 2)]),
+        erec(28, &[]),
+        rect_at([0, 0, 50, 50]),
+    ]);
+    let efile = emf(&recs, [0, 0, 100, 100], [0, 0, 2540, 2540]);
+    let ell = wmf_region(&[(0, 10, &[0, 20]), (10, 20, &[0, 10])]);
+    let whole = wrec(0x041B, &cat(vec![h16(100), h16(100), h16(0), h16(0)]));
+    let wfile = wmf(&[ell, wrec(0x012C, &h16(0)), wrec(0x0220, &cat(vec![h16(1), h16(2)])), whole], None);
+    assert!(!parse(&efile).unwrap().items.is_empty() && !parse(&wfile).unwrap().items.is_empty());
+    for file in [&efile, &wfile] {
+        for n in 0..=file.len() {
+            let _ = parse(&file[..n]);
+        }
+        for at in 0..file.len() {
+            for v in [0x00, 0x7F, 0xFF] {
+                let mut bad = file.clone();
+                bad[at] = v;
+                let _ = parse(&bad);
+            }
+        }
+    }
+}

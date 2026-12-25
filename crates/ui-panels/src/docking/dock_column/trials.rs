@@ -1,0 +1,184 @@
+//! Trials of `DockColumn`: the corners of columns shown as cards.
+#![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
+
+use super::card_rect;
+use crate::docking::{CardInset, ColumnCards, DockColumn, DockSizes, PanelSpec};
+use crate::runtime::env::{Env, Scale};
+use crate::style::UiTokens;
+use crate::tabs::PanelTabLook;
+use crate::testing::memory::global;
+use crate::testing::{Fixture, trial};
+use craft_behavior::dock::{Column, DockEdge, Group};
+use egui::{CornerRadius, Pos2, Rect, Vec2};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// How far a painted edge may lie from the card's and still meet it, in points: the rounding to the pixel grid.
+const SLACK: f32 = 0.75;
+
+/// The size of each of the trial's two columns.
+const COLUMN: Vec2 = Vec2::new(200.0, 240.0);
+
+/// The room the fixture shows the two columns in.
+const ROOM: Vec2 = Vec2::new(500.0, 400.0);
+
+/// The minimum panel size in the scrolling and drop-region trials.
+const PANEL_MINIMUM: Vec2 = Vec2::new(0.0, 80.0);
+
+/// The column width in the scrolling height trials.
+const SCROLLING_COLUMN_WIDTH: f32 = 200.0;
+
+/// The available width in the card-column drop-region trial.
+const DROP_ROOM_WIDTH: f32 = 400.0;
+
+fn spec(_: &u8) -> PanelSpec {
+    PanelSpec::new("Tools")
+}
+
+/// What two card columns side by side in one layer paint beside tabs in `look` at interface scale `scale`, the first at
+/// the window edge and the second inward of it: the filled rects, each card's rect and the cards' corner radius.
+fn card_paint(look: PanelTabLook, scale: f32) -> (Vec<egui::epaint::RectShape>, Vec<Rect>, CornerRadius) {
+    let seen: Rc<RefCell<(Vec<Rect>, CornerRadius)>> = Rc::default();
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::hosted(move |ui| {
+        let column = Column::new(vec![Group::new(vec![0_u8], 0)]);
+        let sizes = DockSizes { column_cards: ColumnCards::All, ..DockSizes::of_scope(ui) };
+        let size = COLUMN;
+        let mut cards = Vec::new();
+        for (at, place) in [CardInset::Edge, CardInset::Gutter].into_iter().enumerate() {
+            let rect = Rect::from_min_size(Pos2::new(at as f32 * size.x, 0.0), size);
+            cards.push(card_rect(rect, Some(place), &sizes, DockEdge::Start, false));
+            let card_column = DockColumn::new("Panels", global("dock column card corners", at), &column, &spec).card(place).tab_look(look);
+            let _ = card_column.show_groups_at(ui, rect, |_, _, _, _| {});
+        }
+        *shown.borrow_mut() = (cards, UiTokens::corner(Env::of(ui).tokens.shape.radius.surface));
+        ui.advance_cursor_after_rect(Rect::from_min_size(Pos2::ZERO, Vec2::new(2.0 * size.x, size.y)));
+        None
+    });
+    fixture.scale(Scale::new(scale)).room(ROOM).settle();
+    let shapes = fixture.frame_shapes();
+    let (cards, radius) = seen.borrow().clone();
+    let rects = shapes
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 => Some(rect),
+            _ => None,
+        })
+        .collect();
+    (rects, cards, radius)
+}
+
+/// A card column's bar beside block tabs (`PanelTabLook::Block`, VectorCraft's) and the card under it keep to the
+/// card's rounded top corners: every surface inside the card that reaches one of them is rounded there at least as the
+/// card is, so no square corner of the card shows past the bar's. Each of two columns in one layer keeps to its own
+/// card. Beside plain tabs the card alone shows, rounded alike. At interface scales 1 and 2.
+#[trial]
+fn a_card_columns_bar_and_card_share_the_cards_top_corners() {
+    let near = |a: f32, b: f32| (a - b).abs() <= SLACK;
+    for look in [PanelTabLook::Block, PanelTabLook::Plain] {
+        for scale in [1.0, 2.0] {
+            let (rects, cards, radius) = card_paint(look, scale);
+            assert!(radius.nw > 0 && radius.ne > 0, "the cards' corners are rounded: {radius:?}");
+            assert_eq!(cards.len(), 2, "both columns show");
+            for (at, card) in cards.iter().enumerate() {
+                let inside: Vec<_> = rects.iter().filter(|rect| card.expand(SLACK).contains_rect(rect.rect)).collect();
+                let reaches = |right: bool| {
+                    inside
+                        .iter()
+                        .filter(|rect| near(rect.rect.top(), card.top()))
+                        .filter(|rect| if right { near(rect.rect.right(), card.right()) } else { near(rect.rect.left(), card.left()) })
+                        .collect::<Vec<_>>()
+                };
+                let (left, right) = (reaches(false), reaches(true));
+                assert!(!left.is_empty() && !right.is_empty(), "{look:?} at {scale}, card {at}: its top is painted: {inside:?} in {card:?}");
+                for rect in left {
+                    assert!(rect.corner_radius.nw >= radius.nw, "{look:?} at {scale}, card {at}: a square corner shows at its top left: {rect:?}");
+                }
+                for rect in right {
+                    assert!(rect.corner_radius.ne >= radius.ne, "{look:?} at {scale}, card {at}: a square corner shows at its top right: {rect:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A saved height remains a floor while scrolling, even when another group's compact height competes for room.
+#[trial]
+fn scrolling_columns_preserve_saved_height_floors() {
+    use crate::docking::{ColumnBar, DockHeights, stacked_height};
+    let sizes = DockSizes { strip: 20.0, least: 0.0, ..DockSizes::of(&egui::Context::default()) };
+    let spec = |panel: &u8| {
+        let spec = PanelSpec::new("Panel").limits(crate::contract::SizeLimits::at_least(PANEL_MINIMUM));
+        if *panel == 2 { spec.heights(DockHeights::new(380.0).compact(380.0)) } else { spec }
+    };
+    for saved_at in [0, 2] {
+        for saved in [Some(400.0), Some(f32::NAN), Some(f32::INFINITY), Some(-1.0), None] {
+            let mut column = Column::new(vec![Group::new(vec![1], 0), Group::new(vec![2], 0), Group::new(vec![3], 0)]);
+            column.groups[saved_at].height = saved;
+            let height = stacked_height(&column, &spec, &sizes);
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCROLLING_COLUMN_WIDTH, height));
+            let plan = super::column_plan(&column, &spec, rect, ColumnBar::Window, &sizes, true, |_, _| None);
+            let floor = saved.filter(|h| h.is_finite()).unwrap_or(100.0).max(100.0);
+            assert!(plan.heights[saved_at] >= floor, "saved group {saved_at} keeps {floor}: {:?}", plan.heights);
+            assert!(plan.heights.iter().all(|height| *height >= 100.0), "unsaved groups keep their minimums");
+            assert!(plan.heights.iter().sum::<f32>() <= height + 0.01, "groups fit the allocated content");
+            if saved_at == 0 && saved == Some(400.0) {
+                let fitting = super::column_plan(&column, &spec, rect, ColumnBar::Window, &sizes, false, |_, _| None);
+                assert!(fitting.heights[0] < floor, "ordinary fitting layout retains its shrink behavior");
+            }
+            column.groups[saved_at].minimized = true;
+            let height = stacked_height(&column, &spec, &sizes);
+            let rect = rect.with_max_y(height);
+            let plan = super::column_plan(&column, &spec, rect, ColumnBar::Window, &sizes, true, |_, _| None);
+            assert_eq!(plan.heights[saved_at], sizes.strip, "a minimized group ignores its saved height");
+        }
+    }
+}
+
+/// Partial drops into card columns use the scrolling fallback when only the card insets cause overflow.
+#[trial]
+fn card_column_drop_regions_account_for_vertical_insets() {
+    use crate::docking::{Placing, placed_rect, stacked_height};
+    use craft_behavior::dock::{Floating, Layout, Node};
+    let spec = |_: &u8| PanelSpec::new("Panel").limits(crate::contract::SizeLimits::at_least(PANEL_MINIMUM));
+    let column = Column::new(vec![Group::new(vec![1], 0), Group::new(vec![2], 0)]);
+    let sizes = DockSizes { card: 10.0, column_cards: ColumnCards::All, ..DockSizes::of(&egui::Context::default()) };
+    let height = stacked_height(&column, &spec, &sizes) + sizes.bar;
+    let layout = Layout::new(Some(Node::dock(DockEdge::End, vec![column.clone()])), Vec::new());
+    for rtl in [false, true] {
+        for extra in [0.0, sizes.card, 2.0 * sizes.card, 3.0 * sizes.card] {
+            let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(DROP_ROOM_WIDTH, height + extra));
+            let placing = Placing::new(sizes, &spec, &|_| false);
+            assert_eq!(placed_rect(&layout, &[1], room, &placing, rtl).is_some(), extra >= 2.0 * sizes.card);
+            assert!(placed_rect(&layout, &[1, 2], room, &placing, rtl).is_some(), "whole columns keep their cell mark");
+            let plain = Placing::new(DockSizes { column_cards: ColumnCards::None, ..sizes }, &spec, &|_| false);
+            assert!(placed_rect(&layout, &[1], room, &plain, rtl).is_some(), "uncarded groups fit");
+            let floating = Layout::new(None, vec![Floating::new(7, column.clone(), room)]);
+            assert!(placed_rect(&floating, &[1], room, &placing.window(7), rtl).is_some(), "floating windows have no column card");
+        }
+        let short = Rect::from_min_size(Pos2::ZERO, Vec2::new(DROP_ROOM_WIDTH, height - 1.0));
+        let plain = Placing::new(DockSizes { column_cards: ColumnCards::None, ..sizes }, &spec, &|_| false);
+        assert!(placed_rect(&layout, &[1], short, &plain, rtl).is_none(), "ordinary overflow also uses the fallback");
+    }
+}
+
+/// A saved layout height does not prevent the user from deliberately reducing it with a divider.
+#[trial]
+fn scrolling_saved_heights_can_be_resized() {
+    use crate::docking::{ColumnBar, stacked_height};
+    let sizes = DockSizes { strip: 20.0, least: 0.0, ..DockSizes::of(&egui::Context::default()) };
+    let spec = |_: &u8| PanelSpec::new("Panel").limits(crate::contract::SizeLimits::at_least(PANEL_MINIMUM));
+    let mut column = Column::new(vec![Group::new(vec![1], 0), Group::new(vec![2], 0)]);
+    column.groups[0].height = Some(400.0);
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCROLLING_COLUMN_WIDTH, stacked_height(&column, &spec, &sizes)));
+    let mut plan = super::column_plan(&column, &spec, room, ColumnBar::Window, &sizes, true, |_, _| None);
+    let original = plan.heights.clone();
+    plan.move_divider(0, -50.0);
+    assert!(plan.heights[0] < original[0] && plan.heights[1] > original[1], "a deliberate move reduces the saved height");
+    plan.move_divider(0, -1000.0);
+    assert!(plan.heights[0] >= 100.0, "the panel minimum still bounds the drag");
+    let shortened = plan.heights[0];
+    plan.move_divider(0, 50.0);
+    assert!(plan.heights[0] > shortened, "the divider moves back in the other direction");
+    assert!((plan.heights.iter().sum::<f32>() - room.height()).abs() < 0.01, "resizing keeps the total height");
+}

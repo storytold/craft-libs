@@ -1,0 +1,34 @@
+# craft-design-lint test-lint baseline: findings in test code, counted per file and rule.
+# `craft-design-lint test-lint` fails when a file's count of a rule rises above its entry here.
+# When a fix removes a site, lower the count, and delete the file's table when it is empty.
+# Do not raise a count: fix the new test, or exempt it with `// <rule>: allow(<reason>)`.
+
+["crates/cloud-local/tests/it/save_path_regressions.rs"]
+"test/sleep" = 1
+
+["crates/draw/tests/it/paint_bar.rs"]
+"test/thread-jobs" = 1
+
+["crates/ipc/tests/it/connection_limits.rs"]
+"test/sleep" = 7
+
+["crates/ipc/tests/it/fetch.rs"]
+"test/sleep" = 2
+
+["crates/ipc/tests/it/protocol.rs"]
+"test/sleep" = 1
+
+["crates/ipc/tests/it/security.rs"]
+"test/sleep" = 1
+
+["crates/platform/src/clipboard/offer/tests.rs"]
+"test/sleep" = 1
+
+["crates/platform/src/watch_tests.rs"]
+"test/sleep" = 1
+
+["crates/ui-patterns/tests/it/form_dialogs/save_for_web.rs"]
+"test/control-click" = 1
+
+["crates/video/src/mpeg2/vlc.rs"]
+"test/no-assertion" = 1
