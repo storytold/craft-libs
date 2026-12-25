@@ -1060,7 +1060,7 @@ pub(crate) mod cached {
 
     impl CachedPages {
         pub(crate) fn new(xref: Arc<XRef>) -> Option<Self> {
-            Self::build(xref, MAX_PAGE_TREE_WORK, false)
+            Self::new_with_limit(xref, MAX_PAGE_TREE_WORK)
         }
 
         /// PdfCraft patch (59): as [`Self::new`], and a page tree that leads to no page (its
