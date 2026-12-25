@@ -157,14 +157,21 @@ fn a_split_buttons_divider_is_not_the_added_edge() {
         let mut split = fixture(Mode::Dark, Contrast::High, move |ui| {
             let _ = SplitButton::new(NAME, &entries).variant(variant).show(ui);
         });
-        let (rects, bounds) = rects(&mut split);
-        let upright = |rect: &&RectShape| rect.rect.width() < 3.0 && rect.rect.height() > bounds.height() / 2.0;
-        let line = rects.iter().filter(upright).find(|rect| rect.fill.a() > 0);
-        assert_eq!(line.is_some(), shown, "{variant:?}: {rects:?}");
-        if let Some(line) = line {
-            let ink = StyleCx::with_root(split.ctx(), |cx| cx.with_variant(variant).variant_look().text.off.rest);
-            assert_eq!(line.fill, ink.egui(), "{variant:?}");
-        }
+        let bounds = split.by_label(NAME).expect("the button shows").rect;
+        let lines: Vec<_> = split
+            .frame_shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::LineSegment { points: [from, to], stroke }
+                    if from.x == to.x && (to.y - from.y).abs() > bounds.height() / 2.0 && bounds.contains(from) && stroke.color.a() > 0 =>
+                {
+                    Some(stroke.color)
+                }
+                _ => None,
+            })
+            .collect();
+        let ink = StyleCx::with_root(split.ctx(), |cx| cx.with_variant(variant).variant_look().text.off.rest);
+        assert_eq!(lines, if shown { vec![ink.egui()] } else { vec![] }, "{variant:?}");
     }
 }
 
@@ -180,7 +187,8 @@ fn assert_inside(parts: &[RectShape], inside: Rect, who: &str) {
 /// with a mixed value.
 #[trial]
 fn a_bevelled_button_keeps_its_bevel() {
-    let kinds: [(&str, fn(&mut Ui)); 3] = [
+    type Show = fn(&mut Ui);
+    let kinds: [(&str, Show); 3] = [
         ("plain", |ui| drop(Button::new(NAME).variant(Variant::PRIMARY).show(ui))),
         ("popup", |ui| drop(Button::new(NAME).variant(Variant::PRIMARY).popup(PopupKind::Menu).show(ui))),
         ("mixed", |ui| drop(ToggleButton::new(NAME, Bind::given(Mixed::<bool>::Mixed)).meaning(SwitchMeaning::Record).show(ui))),
