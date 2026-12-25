@@ -964,3 +964,44 @@ fn escape_in_the_docked_face_hides_the_results_then_clears_the_query() {
     assert_eq!((listed, query.as_str(), announced.len()), (start, "", 0), "a further Escape does nothing");
     assert!(open.get(), "Escape never closes the panel");
 }
+
+/// Compact rows: at most as many matches as asked for, each with its innermost menu after the label and no chord; the
+/// active row alone ends in its action word, and the pointer over another row does not make that one active.
+#[trial]
+fn compact_rows_name_the_innermost_menu_and_only_the_active_one_its_action() {
+    let entries: Vec<HelpEntry> = (0..6)
+        .map(|n| entry(&format!("levels{n}"), &format!("Levels {n}")).with_path(["Image", "Adjustments"]).with_action("Open"))
+        .chain([entry("levelsTool", "Levels Tool").with_path(["Tool"]).with_home("").with_action("Select").with_tie_order(1)])
+        .collect();
+    let index = |ui: &Ui, entries: &[HelpEntry]| {
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let view = env.view();
+        SearchIndex::new(&view, entries, &Synonyms::of(&view.words::<SearchWords>()))
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        let index = index(ui, &entries);
+        CommandPalette::new("Commands", &entries, &index, Bind::given(true)).compact_rows(4).show(ui);
+    });
+    fixture.settle();
+    fixture.type_text("levels").settle();
+    let listed = names(&fixture);
+    assert_eq!(listed.len(), 4, "{listed:?}");
+    assert_eq!(listed[0], "Levels 0 Adjustments");
+    let opens = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        fixture.by_role(Role::LIST_BOX_OPTION).iter().map(|row| tree.description_of(row.node).map(str::to_owned)).collect::<Vec<_>>()
+    };
+    let open = Some("Open".to_owned());
+    assert_eq!(opens(&fixture), [open.clone(), None, None, None]);
+    assert_eq!(painted(&fixture, "Open"), 1);
+
+    let third = fixture.by_role(Role::LIST_BOX_OPTION)[2].rect.center();
+    fixture.frame(vec![craft_ui::testing::pointer::moved(third)]).settle();
+    assert_eq!(opens(&fixture), [open.clone(), None, None, None], "the pointer leaves the active row");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(opens(&fixture), [None, open, None, None]);
+
+    fixture.type_text(" tool").settle();
+    assert_eq!(names(&fixture), ["Levels Tool"], "an empty home shows no place");
+    assert_eq!(painted(&fixture, "Select"), 1);
+}

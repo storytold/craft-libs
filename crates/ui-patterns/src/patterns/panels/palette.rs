@@ -21,7 +21,7 @@ use crate::runtime::keys;
 use crate::runtime::memory::Remember as _;
 use crate::runtime::overlay::{self, CloseReason};
 use crate::runtime::words::common::CommonWords;
-use crate::style::{FieldLook, TypeRole};
+use crate::style::{FieldLook, Span, TypeRole};
 use crate::text::TextField;
 use callout::Pointed;
 use craft_behavior::overlay::MinWidth;
@@ -148,6 +148,8 @@ impl crate::contract::Outcome for PaletteOutput {
 ///   (dropped when the label would get too narrow) and the command's chord at the end. A command is enabled as the
 ///   window under the palette has it: the palette closes before the command runs, so its own modal layer blocks none.
 ///   A disabled command is listed and does not run.
+/// - Compact rows ([`compact_rows`](Self::compact_rows)): a short list whose rows are the icon, the label and the
+///   innermost menu in bold, with an action word on the active row.
 /// - Faces: [`PaletteFace::Dialog`] is a centred modal box. [`PaletteFace::InPlace`] is a search box where it is laid
 ///   out, showing the `placeholder`; it opens to the field with the key focus in the pass that opens it and lists the
 ///   results in a popup under the field. The in-place field is the palette's face, so it is named by the palette's
@@ -220,6 +222,12 @@ pub struct CommandPalette<'a> {
     /// field's width.
     #[prop(quantity = "least width of the in-place result list, in points")]
     popup_min_width: Option<f32>,
+    /// Compact rows, at most this many for a query (at least one): the icon, the label and, in bold after it, the
+    /// entry's home or else the innermost menu of its path, without the chord. The active row ends in the entry's
+    /// action word ([`HelpEntry::with_action`]); the pointer over a row does not make it the active one.
+    /// Unset, the rows show the whole path and the chord.
+    #[prop]
+    compact_rows: Option<usize>,
 }
 
 impl<'a> CommandPalette<'a> {
@@ -241,6 +249,7 @@ impl<'a> CommandPalette<'a> {
             fallback: None,
             least_width: LeastWidth::Palette,
             popup_min_width: None,
+            compact_rows: None,
         }
     }
 
@@ -261,7 +270,9 @@ impl<'a> CommandPalette<'a> {
     }
 
     fn show_dialog(self, ui: &mut Ui) -> PaletteOutput {
-        let CommandPalette { label, entries, index, open, state, uses, mut recents, placeholder, suggested, fallback, least_width, .. } = self;
+        let CommandPalette {
+            label, entries, index, open, state, uses, mut recents, placeholder, suggested, fallback, least_width, compact_rows, ..
+        } = self;
         let bound = RefCell::new(state);
         let shared = RefCell::new(None::<PaletteState>);
         let initial = RefCell::new(None::<PaletteState>);
@@ -354,6 +365,7 @@ impl<'a> CommandPalette<'a> {
                             recent: &recent,
                             fill: true,
                             callout: Some(palette_rect),
+                            compact: compact_rows,
                         };
                         let before = initial.borrow().clone();
                         let mut value = shared.borrow().clone().unwrap_or_default();
@@ -388,6 +400,7 @@ impl<'a> CommandPalette<'a> {
             suggested,
             fallback,
             popup_min_width,
+            compact_rows,
             ..
         } = self;
         let ctx = ui.ctx().clone();
@@ -468,6 +481,7 @@ impl<'a> CommandPalette<'a> {
                         recent: &recent,
                         fill: false,
                         callout: None,
+                        compact: compact_rows,
                     };
                     chosen = show_rows(ui, &input, session, &popup.env, &mut shared, bound.is_some()).0;
                     conclude(popup, &ctx, &chosen, &label, recent, &mut recents);
@@ -484,7 +498,7 @@ impl<'a> CommandPalette<'a> {
     }
 
     fn show_docked(self, ui: &mut Ui) -> PaletteOutput {
-        let CommandPalette { label, entries, index, mut open, state: mut bound, uses, mut recents, look, placeholder, suggested, fallback, .. } =
+        let CommandPalette { label, entries, index, mut open, state: mut bound, uses, mut recents, look, placeholder, suggested, fallback, compact_rows, .. } =
             self;
         let ctx = ui.ctx().clone();
         let words = Env::of(ui).words::<PanelWords>();
@@ -555,6 +569,7 @@ impl<'a> CommandPalette<'a> {
                     recent: &recent,
                     fill: true,
                     callout: None,
+                    compact: compact_rows,
                 };
                 let mut session = cx.memory::<Session>().clone();
                 chosen = show_rows(ui, &input, &mut session, &cx.env, &mut shared, bound.is_some()).0;
@@ -606,6 +621,15 @@ struct RowsInput<'a> {
     /// The dialog's box: the active row's control gets a callout clear of it, and the footer says what the list does
     /// not. `None` in place, where the list itself says when nothing matches.
     callout: Option<Rect>,
+    /// The compact rows and the most of them a query lists (`CommandPalette::compact_rows`).
+    compact: Option<usize>,
+}
+
+impl RowsInput<'_> {
+    /// The most commands a query lists.
+    fn most(&self) -> usize {
+        self.compact.map_or(RESULTS, |most| most.max(1))
+    }
 }
 
 /// The commands last run, read through the `recents` binding.
@@ -656,7 +680,7 @@ fn show_rows(
     };
     let heading = input.suggested.map(|(label, _)| env.resolve(label).as_str().to_owned()).unwrap_or_default();
     let fallback_text = input.fallback.map(|template| template.fill(&[("text", found.as_str())])).unwrap_or_default();
-    let rows = row_data(input.ctx, input.entries, &listed.keys, &heading, &fallback_text, env);
+    let rows = row_data(input, &listed.keys, &heading, &fallback_text, env);
     let source = Listed { keys: &listed.keys, rows: &rows };
     let mut lead = selection.lead;
     let mut list = List::options(input.words.palette_list.clone())
@@ -665,6 +689,10 @@ fn show_rows(
         .selection(Bind::bound(&mut selection))
         .rows_stamp(stamp)
         .sizing(if input.fill { Sizing::Fill } else { Sizing::FillWidth });
+    if input.compact.is_some() {
+        // The pointer tints the row under it and leaves the active row, whose action word names what Enter does.
+        list = list.hover_lead(crate::contract::HoverLead::Off);
+    }
     if bound {
         // PLAN: assumed List::keyboard_lead(Bind<'_, Option<Line>>) -> Self (panels-w12)
         list = list.keyboard_lead(Bind::bound(&mut lead));
@@ -672,7 +700,7 @@ fn show_rows(
     if input.callout.is_none() {
         list = list.empty(input.words.palette_empty.clone());
     }
-    let events = list.show_items(ui, &source, &mut |key, _| rows[position(&listed.keys, *key)].row()).events;
+    let events = list.show_items(ui, &source, &mut |key, item| rows[position(&listed.keys, *key)].row(item.row.lead, item.row.hovered)).events;
     if bound {
         selection.lead = lead;
     }
@@ -726,7 +754,7 @@ fn status_of(
     let entry = &input.entries[at];
     let row = &rows[position(&listed.keys, Line::Entry(at))];
     let pointed = callout::show(ui, entry.command(), palette);
-    let home = entry.home().map(|home| env.resolve(home).as_str().to_owned());
+    let home = entry.home().map(|home| env.resolve(home).as_str().to_owned()).filter(|home| !home.is_empty());
     match (row.hint.as_ref().filter(|_| !row.enabled), home) {
         (Some(hint), _) => Status::Line(hint.to_string()),
         (None, Some(home)) if pointed == Pointed::Nowhere => Status::Line(home),
@@ -791,8 +819,8 @@ impl Listing {
 }
 
 /// The entries the list shows, by position in `entries`, and how many matched in all: the matches for a query, best
-/// first and at most `RESULTS`, else the newest `RECENT` commands last run that have an entry, else the first entries.
-/// A command appears once. `active` is the entry the user is on: when better matches would push it past the cap it
+/// first and at most `RowsInput::most`, else the newest `RECENT` commands last run that have an entry, else the first
+/// entries. A command appears once. `active` is the entry the user is on: when better matches would push it past the cap it
 /// takes the last row, so the list does not move under it.
 fn listing(input: &RowsInput<'_>, query: &str, active: Option<usize>) -> (Vec<usize>, usize) {
     let entries = input.entries;
@@ -822,8 +850,8 @@ fn listing(input: &RowsInput<'_>, query: &str, active: Option<usize>) -> (Vec<us
         return (keys, total);
     }
     let total = keys.len();
-    let held = active.filter(|key| keys.iter().position(|at| at == key).is_some_and(|at| at >= RESULTS));
-    keys.truncate(if held.is_some() { RESULTS - 1 } else { RESULTS });
+    let held = active.filter(|key| keys.iter().position(|at| at == key).is_some_and(|at| at >= input.most()));
+    keys.truncate(if held.is_some() { input.most() - 1 } else { input.most() });
     keys.extend(held);
     (keys, total)
 }
@@ -874,7 +902,7 @@ fn stamp_of(query: &str) -> u64 {
 /// What one listed row shows.
 struct RowData {
     label: String,
-    /// The entry's home, else its menu path.
+    /// The entry's home, else its menu path; a compact row's innermost menu.
     path: Option<String>,
     chord: Option<String>,
     enabled: bool,
@@ -885,28 +913,60 @@ struct RowData {
     heading: bool,
     /// The row is the line between the commands and the fallback row.
     separator: bool,
+    /// The path stands in bold after the label (`CommandPalette::compact_rows`).
+    compact: bool,
+    /// What running the row does, shown at the end of a compact row while it is the active one and can run.
+    action: Option<String>,
 }
 
 impl RowData {
     /// A row of `label` alone: the heading, the separator or the fallback row.
     fn plain(label: &str, heading: bool, separator: bool) -> RowData {
-        RowData { label: label.to_owned(), path: None, chord: None, enabled: true, icon: None, hint: None, heading, separator }
+        RowData {
+            label: label.to_owned(),
+            path: None,
+            chord: None,
+            enabled: true,
+            icon: None,
+            hint: None,
+            heading,
+            separator,
+            compact: false,
+            action: None,
+        }
     }
 
     /// One line: the icon, the label, then the home or menu path, which drops out when the label would get too
-    /// narrow, and the chord at the end.
-    fn row(&self) -> ListRow<'static> {
+    /// narrow, and the chord at the end. A compact row has the path in bold after the label, and while it is `active`
+    /// its action word at the end; the pointer tints it, as it does not make it the active one.
+    fn row(&self, active: bool, hovered: bool) -> ListRow<'static> {
         if self.heading {
             return ListRow::new(self.label.clone()).heading();
         }
         if self.separator {
             return ListRow::separator();
         }
-        let row = ListRow::new(self.label.clone()).option().command_row().enabled(self.enabled);
+        let place = self.path.as_ref().filter(|_| self.compact);
+        let row = match place {
+            Some(place) => ListRow::new(format!("{} {place}", self.label)).label_spans(vec![
+                Span::new(self.label.clone()),
+                Span::new(" "),
+                Span::new(place.clone()).strong(),
+            ]),
+            None => ListRow::new(self.label.clone()),
+        };
+        let row = row.option().command_row().enabled(self.enabled);
         let row = match &self.icon {
             Some(icon) => row.icon(icon.clone()),
             None => row,
         };
+        if self.compact {
+            let row = row.highlight(hovered && !active);
+            return match self.action.as_ref().filter(|_| active && self.enabled) {
+                Some(action) => row.trailing(action.clone()).description(action.clone()),
+                None => row,
+            };
+        }
         // The first trailing item is the outermost: the chord ends the row and the path sits before it.
         let row = match &self.chord {
             Some(chord) => row.trailing(chord.clone()),
@@ -927,14 +987,7 @@ fn command_icon(command: &ResolvedCommand) -> Option<IconSpec<'static>> {
     }
 }
 
-fn row_data(
-    ctx: &egui::Context,
-    entries: &[HelpEntry],
-    keys: &[Line],
-    heading: &str,
-    fallback: &str,
-    env: &crate::runtime::env::EnvView<'_>,
-) -> Vec<RowData> {
+fn row_data(input: &RowsInput<'_>, keys: &[Line], heading: &str, fallback: &str, env: &crate::runtime::env::EnvView<'_>) -> Vec<RowData> {
     let (os, layout) = (env.shell().os, env.keyboard_layout());
     let separator = env.words::<CommonWords>().path_separator.as_str().to_owned();
     keys.iter()
@@ -943,10 +996,12 @@ fn row_data(
             Line::Separator => RowData::plain("", false, true),
             Line::Fallback => RowData::plain(fallback, false, false),
             Line::Entry(at) => {
-                let entry = &entries[*at];
-                let resolved = commands::resolve_beneath(ctx, entry.command().clone());
+                let entry = &input.entries[*at];
+                let resolved = commands::resolve_beneath(input.ctx, entry.command().clone());
+                let compact = input.compact.is_some();
                 let path = match entry.home() {
                     Some(home) => env.resolve(home).as_str().to_owned(),
+                    None if compact => entry.path().last().map(|menu| env.resolve(menu).as_str().to_owned()).unwrap_or_default(),
                     None => entry.path().iter().map(|label| env.resolve(label).as_str().to_owned()).collect::<Vec<_>>().join(&separator),
                 };
                 RowData {
@@ -958,6 +1013,8 @@ fn row_data(
                     hint: resolved.hint.clone(),
                     heading: false,
                     separator: false,
+                    compact,
+                    action: entry.action().map(|action| env.resolve(action).as_str().to_owned()),
                 }
             }
         })
