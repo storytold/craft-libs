@@ -115,11 +115,19 @@ pub fn read_with_password(bytes: &[u8], password: Option<&str>) -> Result<craft_
 /// an importer for `w:altChunk` content in formats other than WordprocessingML (see
 /// [`ChunkImporter`]).
 pub fn read_with(bytes: &[u8], opts: &ReadOptions) -> Result<craft_wordmodel::Document, DocxError> {
+    read_with_budget(bytes, opts, package::MAX_TOTAL)
+}
+
+/// [`read_with`] for a package whose parts may take `max_total` bytes in all when unpacked, in place of the default
+/// 512 MiB: a long manuscript with many metafiles needs more, and a constrained worker may want less. All of it can be
+/// in memory at once, so the caller answers for having that much. More than 2 GiB counts as 2 GiB, the most the reader
+/// can keep the drawings' order for. The limit of one part (256 MiB) stays.
+pub fn read_with_budget(bytes: &[u8], opts: &ReadOptions, max_total: u64) -> Result<craft_wordmodel::Document, DocxError> {
     if is_encrypted(bytes) {
         let package = zeroize::Zeroizing::new(decrypt(bytes, opts.password)?);
-        return read::read_package(&package, opts.chunks);
+        return read::read_package(&package, opts.chunks, max_total);
     }
-    read::read_package(bytes, opts.chunks)
+    read::read_package(bytes, opts.chunks, max_total)
 }
 
 /// Which kind of WordprocessingML package to write. The main part's content type differs per

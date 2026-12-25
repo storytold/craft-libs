@@ -142,13 +142,18 @@ pub fn read(bytes: &[u8]) -> Result<Document, DocxError> {
     if crate::is_encrypted(bytes) {
         return crate::read_with_password(bytes, None);
     }
-    read_package(bytes, None)
+    read_package(bytes, None, crate::package::MAX_TOTAL)
+}
+
+/// The unpacked size a read asked to allow `max_total` bytes gets.
+fn package_budget(max_total: u64) -> u64 {
+    max_total.min(craft_wordmodel::para::FileOrderScan::MAX_SOURCE_BYTES)
 }
 
 /// [`read`] for bytes known not to be an encrypted package; `chunks` imports alternative format
-/// chunks in formats other than WordprocessingML.
-pub(crate) fn read_package(bytes: &[u8], chunks: Option<ChunkImporter>) -> Result<Document, DocxError> {
-    read_opened(&Package::open(bytes)?, chunks)
+/// chunks in formats other than WordprocessingML, and the parts may unpack to `max_total` bytes in all.
+pub(crate) fn read_package(bytes: &[u8], chunks: Option<ChunkImporter>, max_total: u64) -> Result<Document, DocxError> {
+    read_opened(&Package::open_limited(bytes, crate::package::MAX_PART, package_budget(max_total))?, chunks)
 }
 
 /// Read a package whose parts are already unpacked (from a zip, a Flat OPC file or a converted
@@ -500,4 +505,16 @@ fn keep_glued_ids(doc: &mut Document, glued: &HashSet<u32>) {
         InlineObject::Group { children, .. } => children.iter_mut().for_each(|c| clear(&mut c.obj)),
         o => clear(o),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::package_budget;
+    use crate::package::MAX_TOTAL;
+
+    #[test]
+    fn a_package_budget_is_taken_as_given_up_to_2_gib() {
+        assert_eq!((package_budget(MAX_TOTAL), package_budget(1024)), (512 << 20, 1024));
+        assert_eq!((package_budget(2 << 30), package_budget(u64::MAX)), (2 << 30, 2 << 30));
+    }
 }

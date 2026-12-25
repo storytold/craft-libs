@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-docx: a caller can choose how much a package may unpack to
+
+- `read_with_budget(bytes, &options, max_total)` is `read_with` with a limit of the caller's for all parts of a package
+  together, up to 2 GiB, for long manuscripts with many EMF figures (wordcraft#11409). `read`, `read_with` and
+  `read_with_password` keep the 512 MiB they had, and `ReadOptions` is unchanged.
+
 ### craft-pathops: an inset with Bevel joins keeps the shape
 
 - `offset_path` and `try_offset_path` no longer drop a whole island of an inset when its middle lies in the space a

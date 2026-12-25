@@ -237,6 +237,7 @@ pub struct Package {
 }
 
 impl Package {
+    #[cfg(test)]
     pub fn open(bytes: &[u8]) -> Result<Package, DocxError> {
         Package::open_limited(bytes, MAX_PART, MAX_TOTAL)
     }
