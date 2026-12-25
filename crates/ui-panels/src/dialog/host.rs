@@ -787,28 +787,17 @@ impl DialogHost {
             })
             .collect();
         if windows.iter().any(|&(_, _, modeless)| !modeless) {
-            let screen = ctx.content_rect();
-            let viewport = ctx.viewport_id();
-            let backdrop = egui::Area::new(egui::Id::unique(("craft_windowed_modal", viewport)))
-                .order(egui::Order::Foreground)
-                .fixed_pos(screen.min)
-                .show(ctx, |ui| ui.allocate_rect(screen, egui::Sense::CLICK | egui::Sense::DRAG))
-                .inner;
             // The panel is a separate window, so it covers no caption area of this one, but the
             // backdrop does: a drag started on a caption move area still moves the window, as
             // behind an in-window modal.
-            // The press is read first: the caption regions take the context's lock, which `input` holds.
-            let press = ctx.input(|i| i.pointer.press_origin());
-            let on_caption = press.is_some_and(|p| {
+            let on_caption = crate::runtime::overlay::block_behind_window(ctx).is_some_and(|p| {
                 crate::runtime::windows::WindowHost::of(ctx)
-                    .caption_regions(viewport)
+                    .caption_regions(ctx.viewport_id())
                     .is_some_and(|regions| regions.moves.iter().any(|moves| moves.contains(p)))
             });
-            if backdrop.drag_started() && on_caption {
+            if on_caption {
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
-            ctx.move_to_top(backdrop.layer_id);
-            ctx.memory_mut(|m| m.set_modal_layer(backdrop.layer_id));
         }
         for (id, serial, _) in windows {
             let Some(at) = self.position_by_id(id) else { continue };

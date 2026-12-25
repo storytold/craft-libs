@@ -1159,6 +1159,14 @@ pub fn end_stack_dialog(ctx: &Context, dialog: Id) {
     }
 }
 
+/// A dialog host shows a modal dialog in an OS window of its own: for this pass nothing in the running viewport, the
+/// window the dialog was opened from, takes the pointer. In the pass a drag begins there, returns where its press went
+/// down, so the host can still move the window by a caption area.
+#[doc(hidden)]
+pub fn block_behind_window(ctx: &Context) -> Option<Pos2> {
+    areas::show_window_block(ctx)
+}
+
 /// Records the layer shown in this pass, parent first: a layer is recorded once its body ran, after the layers opened
 /// from inside it, so it goes in front of them, and every layer then stacks above the layer it was opened from. A
 /// layer shown again in a discarded pass replaces its entry. A replay of the run that showed the layer records the
