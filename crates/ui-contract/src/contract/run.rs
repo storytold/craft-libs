@@ -446,6 +446,7 @@ fn blank_core<'a>(
         toggles: Vec::new(),
         reset_part: None,
         root_sense: Sense::empty(),
+        widget_sense: Sense::empty(),
         roving_lead: None,
         collection_events: None,
         visible_rows: 0..0,
@@ -929,6 +930,7 @@ fn sense_root(
                 activation: sensed.activated,
                 activated_member: None,
                 sense: Sense::empty(),
+                widget_sense: Sense::empty(),
             }
         }
         None if spec.own_sense.is_empty() && spec.own.is_empty() && !owns_arena => sensing::sense_none(ui, spec.id, spec.rect),
@@ -1309,11 +1311,12 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
             activation: false,
             activated_member: None,
             sense: Sense::empty(),
+            widget_sense: Sense::empty(),
         }
     } else {
         sense_root(ui, member, RootSpec { id, rect: hit, own_sense: own, own: decls, enabled }, arena, facts.canvas_control)
     };
-    let sensing::RootResult { mut response, parts: results, press, activation, activated_member, sense: root_sense } = sensed;
+    let sensing::RootResult { mut response, parts: results, press, activation, activated_member, sense: root_sense, widget_sense } = sensed;
     if label.is_some() {
         let shown = response.rect.intersect(rect);
         response.rect = Rect::from_min_max(shown.min, shown.max.max(shown.min));
@@ -1366,6 +1369,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     core.own_reset_parts = declared_with(&parts, |extras| extras.own_reset);
     core.results = results;
     core.root_sense = root_sense;
+    core.widget_sense = widget_sense;
     core.press = press;
     core.member_of = member.map(|arena| arena.0);
     // A key or AccessKit activation of a member reaches its arena root, which names the member.

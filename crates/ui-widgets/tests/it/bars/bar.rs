@@ -694,6 +694,35 @@ fn a_scroll_bar_keeps_its_own_presses_from_an_egui_widget_behind_the_container()
     assert_eq!(behind.get(), (0, 1), "a click beside the container");
 }
 
+/// A container shown through a transform: its scroll bar scrolls it, and a press just beside a plain egui button in it
+/// reaches the button.
+#[trial]
+fn a_scroll_bar_of_a_transformed_container_takes_its_own_presses_only() {
+    let container = Rect::from_min_size(egui::pos2(20.0, 20.0), Vec2::new(200.0, 150.0));
+    for scroll in [Scroll::vertical(), Scroll::vertical().overlay().at_rest()] {
+        let id = egui::Id::unique("transformed rows");
+        let button = Rc::new(Cell::new((Rect::NOTHING, 0)));
+        let seen = Rc::clone(&button);
+        let mut fixture = Fixture::new(move |ui| {
+            let transform = craft_behavior::CanvasTransform::new(1.0, Vec2::ZERO);
+            Stack::new().label("Rows").fill().scroll(scroll).transform(transform).id(id).show_at(ui, container, |ui, _| {
+                let response = ui.add(egui::Button::new("Go").min_size(Vec2::new(20.0, 12.0)).small());
+                seen.set((response.rect, seen.get().1 + u32::from(response.clicked())));
+                for row in 0..40 {
+                    ui.label(format!("Row {row}"));
+                }
+            });
+        });
+        fixture.room(Vec2::new(400.0, 300.0)).settle();
+        let rect = button.get().0;
+        fixture.click_at(egui::pos2(rect.max.x + 2.0, rect.center().y)).settle();
+        assert_eq!(button.get().1, 1, "{scroll:?}: a press beside the button");
+        fixture.advance(1.0).drag_at(egui::pos2(container.max.x - 3.0, container.min.y + 10.0), Vec2::new(0.0, 30.0)).settle();
+        assert!(craft_ui::contract::scroll_position(fixture.ctx(), id).y > 0.0, "{scroll:?}: a drag of the thumb");
+        assert_eq!(button.get().1, 1, "{scroll:?}: the press on the bar reaches no button");
+    }
+}
+
 /// The rects of `count` buttons in a tool bar `width` wide that wraps or scrolls.
 fn tools(width: f32, wrap: bool, count: usize) -> Vec<Rect> {
     let seen = Rc::new(std::cell::RefCell::new(Vec::new()));

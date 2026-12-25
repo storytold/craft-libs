@@ -200,8 +200,10 @@ pub struct CxCore<'a> {
     pub toggles: Vec<Toggle>,
     /// The part a reset targeted that declared `own_reset`; step 9 leaves its value to `update`.
     pub(crate) reset_part: Option<PartRef>,
-    /// The sense the root's egui widget carries, for the forwarding widget of a transformed body.
+    /// The sense of the root and its parts (`RootResult::sense`).
     pub(crate) root_sense: Sense,
+    /// The sense the root's egui widget carries, for the forwarding widget of a transformed body.
+    pub(crate) widget_sense: Sense,
     /// The member of the container's roving group that moves start from, set by `Cx::roving_lead`.
     pub(crate) roving_lead: Option<Id>,
     /// The component joined the roving group of the body it is shown in this pass (`Cx::join_roving`).

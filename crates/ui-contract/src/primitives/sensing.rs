@@ -886,10 +886,11 @@ pub(crate) struct RootResult {
     pub activation: bool,
     /// The member a click activated.
     pub activated_member: Option<Id>,
-    /// The sense of the root at step 8: its own and its parts', and focus while it holds key focus for a member. Its egui
-    /// widget carries it but for the presses of the parts that sense apart (`RootSpec::senses_apart`). Its members'
-    /// senses join it once its body has run (`widen_root`).
+    /// The sense of the root at step 8: its own and its parts', and focus while it holds key focus for a member.
     pub sense: Sense,
+    /// What the root's egui widget carries of `sense`: all but the presses of the parts that sense apart
+    /// (`RootSpec::senses_apart`). Its members' senses join it once its body has run (`widen_root`).
+    pub widget_sense: Sense,
 }
 
 pub(crate) type PartResults = HashMap<(PartKey, Option<u64>), PartResult>;
@@ -908,7 +909,8 @@ pub(crate) fn sense_root(ui: &Ui, spec: RootSpec<'_>) -> RootResult {
     let sense = if crate::runtime::focus::held_for_member(ctx, spec.id) { sense | Sense::FOCUS } else { sense };
     // The response rect is the root's whole rect and egui's hit test uses its part inside the clip (`interact_rect`),
     // as for any egui widget: a root the clip cuts reports and reveals where it is, not where it shows.
-    let response = response::widget(ui, spec.id, spec.rect, sense.difference(spec.presses_apart()));
+    let widget_sense = sense.difference(spec.presses_apart());
+    let response = response::widget(ui, spec.id, spec.rect, widget_sense);
     // Each edge or handle part that reaches outside the root rect and each part that senses apart from the root gets
     // its own widget, resolved as the root.
     let mut widgets = vec![spec.id, sub(spec.id, "transform")];
@@ -974,7 +976,7 @@ pub(crate) fn sense_root(ui: &Ui, spec: RootSpec<'_>) -> RootResult {
     let parts = part_results_in(&outcome, &known, inputs, spec.id, spec.own);
     #[cfg(feature = "testing")]
     known.tally(ctx, read.viewport);
-    RootResult { response, parts, press: shape_press_in(&outcome, inputs.0, inputs.1, spec.id), activation, activated_member, sense }
+    RootResult { response, parts, press: shape_press_in(&outcome, inputs.0, inputs.1, spec.id), activation, activated_member, sense, widget_sense }
 }
 
 /// The `over` parts that take a press: above the body's members and nested roots (8.3). The body ones are the rows'
@@ -1176,7 +1178,15 @@ pub(crate) fn sense_none(ui: &Ui, id: Id, rect: Rect) -> RootResult {
     let ctx = ui.ctx();
     let response = response::widget(ui, id, rect, Sense::empty());
     pointer::record_widgets(ctx, ui.layer_id(), id, &[id, sub(id, "transform")], false);
-    RootResult { response, parts: PartResults::new(), press: PressState::IDLE, activation: false, activated_member: None, sense: Sense::empty() }
+    RootResult {
+        response,
+        parts: PartResults::new(),
+        press: PressState::IDLE,
+        activation: false,
+        activated_member: None,
+        sense: Sense::empty(),
+        widget_sense: Sense::empty(),
+    }
 }
 
 /// A member's step 8: it joins the arena and builds its `Response` and results from the arena's outcome.
