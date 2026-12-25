@@ -796,6 +796,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. A host that applies
   `DockDropped::action` itself applies them in order after its workspace accepts that action.
 
+### craft-ui-patterns, craft-draw: an open preset picker can scroll to a preset
+
+- `PresetPicker::reveal` scrolls a preset into view in the open popover, once, and `PresetState::open_around` opens the
+  groups a row stands in.
+- `BrushPickerState::reveal` asks the open Brush Preset picker for both, for a preset the user just made.
+
 ### craft-ui: five layouts that kept another size than they drew
 
 - An icon-only `ToggleButton` with a trailing icon has room for both icons and the gap between them, in a row and stacked. It
