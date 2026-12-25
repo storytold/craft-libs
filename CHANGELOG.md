@@ -422,6 +422,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PerspectiveCropOutput::zone` says whether the pointer is inside the quad, on a handle or outside it
   (`PerspectiveCropZone`), and keeps the running drag's own; `PerspectiveCropOutput::dragging` says that one runs, and
   `PerspectiveCropTool::drawing` that a box drag is drawing a new quad.
+- A Perspective Crop drag that an app undo or a change of the app's value cancels while the button is held no longer
+  commits when the button is released.
 - `InfoMeasure::angle` shows an angle A with no length beside it.
 
 ### craft-psd: stricter 1-bit plane and layer RGBA conversion

@@ -109,6 +109,15 @@ enum Pressed {
     Outside,
 }
 
+/// Every part a press can land on, with what it is pressed as.
+fn grabs() -> impl Iterator<Item = (PartRef, Pressed)> {
+    [(PartRef::from(INSIDE), Pressed::Inside)]
+        .into_iter()
+        .chain((0..OUTSIDE_PARTS).map(|at| (OUTSIDE.at(at), Pressed::Outside)))
+        .chain((0..CORNERS).map(|at| (CORNER.at(at), Pressed::Corner(at as usize))))
+        .chain((0..CORNERS).map(|at| (EDGE.at(at), Pressed::Edge(at as usize))))
+}
+
 /// Where the pointer is on the quad, which is what a drag from there does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -145,8 +154,8 @@ struct Drag {
 #[derive(Clone, Default)]
 struct Live {
     drag: Option<Drag>,
-    /// The runtime cancelled the edit under a press still held (an undo or a change of the host's value): the press
-    /// drags and commits nothing, its release included.
+    /// The runtime cancelled the edit under a press still held (an undo or a change of the host's value, its removal
+    /// of the quad included): the press drags and commits nothing, its release included.
     cancelled: bool,
 }
 
@@ -652,27 +661,28 @@ impl Component for PerspectiveCropQuad<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let space = space_of(&cx.env, cx.rect);
+        let mut live = cx.memory::<Live>().clone();
+        // The edit was cancelled this pass, which the host removing the quad does too.
+        let cancel = matches!(cx.gesture(), Some(GesturePhase::Cancel));
         let Some(quad) = shown(cx.value()) else {
-            // A press can end unseen from here, so a quad shown later starts with no drag.
-            cx.memory::<Live>().drag = None;
+            // A drag does not outlast its quad: its press stays cancelled while it is held, so a quad shown again
+            // under it does not move.
+            live.cancelled |= cancel || live.drag.is_some();
+            live.cancelled &= grabs().any(|(part, _)| cx.part_if_declared(part).is_some_and(|result| result.press.phase.button_down()));
+            live.drag = None;
+            *cx.memory::<Live>() = live;
             return;
         };
         let view = space.view;
         let bounds = self.bounds;
-        let mut live = cx.memory::<Live>().clone();
-        // The edit was cancelled this pass: the drag ends with it, and its press changes nothing until it is released.
-        if matches!(cx.gesture(), Some(GesturePhase::Cancel)) {
+        // The drag ends with its cancelled edit, and its press changes nothing until it is released.
+        if cancel {
             live.drag = None;
             live.cancelled = true;
         }
         let mut held = false;
-        let grabs = [(PartRef::from(INSIDE), Pressed::Inside)]
-            .into_iter()
-            .chain((0..OUTSIDE_PARTS).map(|at| (OUTSIDE.at(at), Pressed::Outside)))
-            .chain((0..CORNERS).map(|at| (CORNER.at(at), Pressed::Corner(at as usize))))
-            .chain((0..CORNERS).map(|at| (EDGE.at(at), Pressed::Edge(at as usize))));
         let mut turn_at = None;
-        for (part, pressed) in grabs {
+        for (part, pressed) in grabs() {
             let Some(result) = cx.part_if_declared(part) else { continue };
             let press = result.press;
             held |= press.phase.button_down();

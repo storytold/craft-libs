@@ -600,4 +600,26 @@ fn a_drag_the_runtime_cancels_stays_over_when_the_pointer_is_released() {
     // The next press drags again.
     rig.drag((200.0, 90.0), (200.0, 110.0), Modifiers::NONE);
     assert_ne!(rig.quad(), cancelled, "a new press drags");
+
+    // The app removes the quad under a drag (an undo past its drawing) and brings it back before the release.
+    rig.set(start);
+    assert_eq!(rig.zone_at((200.0, 150.0)), (Some(PerspectiveCropZone::Inside), false));
+    rig.button(press, true, Modifiers::NONE);
+    rig.fixture.frame(vec![Event::PointerMoved(rig.at(200.0, 120.0))]);
+    rig.fixture.frame(vec![Event::PointerMoved(rig.at(200.0, 90.0))]);
+    assert!(rig.zone.get().1, "the drag runs");
+    rig.tool.borrow_mut().set(None);
+    rig.fixture.frame(Vec::new());
+    rig.fixture.frame(Vec::new());
+    rig.set(start);
+    rig.fixture.frame(Vec::new());
+    rig.fixture.frame(vec![Event::PointerMoved(rig.at(250.0, 60.0))]);
+    assert!(near(rig.quad(), start), "the restored quad stays under the held press: {:?}", rig.quad());
+    assert!(!rig.zone.get().1);
+    rig.button(release, false, Modifiers::NONE);
+    rig.fixture.frame(Vec::new());
+    assert!(near(rig.quad(), start), "its release commits nothing: {:?}", rig.quad());
+
+    rig.drag((200.0, 150.0), (200.0, 170.0), Modifiers::NONE);
+    assert!(!near(rig.quad(), start), "a new press drags");
 }
