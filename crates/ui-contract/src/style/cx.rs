@@ -560,6 +560,12 @@ impl<'a> StyleCx<'a> {
         super::text_measure::line_width(self.ctx, self.tokens, stack_facts(self.ctx), self.direction, role, text)
     }
 
+    /// The height of one row of text in the face of `role`, as layout sets it: the face's row height in whole points.
+    pub(crate) fn row_height(&self, role: craft_theme::TypeRole) -> f32 {
+        let font = self.tokens.font_weighted(stack_facts(self.ctx), role, false, false);
+        self.ctx.fonts_mut(|fonts| fonts.row_height(&font)).ceil()
+    }
+
     /// What a surface of `kind` draws.
     pub fn surface(&self, kind: SurfaceKind) -> SurfaceStyle {
         surface_style(self.tokens, kind)

@@ -726,9 +726,14 @@ impl Component for TipText<'_> {
 
     fn style(cx: &StyleCx<'_>, _: TipTextStyleKey) -> TipStyle {
         let fill = StyleColor(cx.surface(SurfaceKind::Popup).fill);
+        // A one-line card is a control high; a taller text keeps the same space above and below it.
+        let mut card = cx.control().metrics();
+        let space = ((card.min_size.y - cx.row_height(craft_theme::TypeRole::Label)) / 2.0).max(0.0);
+        card.padding.top = space;
+        card.padding.bottom = space;
         TipStyle {
             surface: SurfaceLook::new(Stateful::new(fill)).kind(SurfaceKind::Popup),
-            card: cx.control().metrics(),
+            card,
             metrics: Metrics::new(),
             below: cx.tokens.size.hit.target,
         }
