@@ -540,10 +540,13 @@ impl<'a> TextStyleOptions<'a> {
                 }
             };
             let mut rows = rows.iter().copied().filter(|row| has_paragraph || !StyleAttribute::PARAGRAPH.contains(row)).peekable();
+            let mut first = true;
             while let Some(attribute) = rows.next() {
-                if attribute == StyleAttribute::Case {
+                // The line sets Case apart from the rows above it.
+                if attribute == StyleAttribute::Case && !first {
                     Divider::horizontal().show(ui);
                 }
+                first = false;
                 let beside = rows.next_if(|next| (attribute, *next) == (StyleAttribute::Kerning, StyleAttribute::Tracking));
                 match beside {
                     Some(beside) => {
