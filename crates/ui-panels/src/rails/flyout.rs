@@ -37,6 +37,20 @@ pub enum FlyoutReleaseAway {
     StaysOpen,
 }
 
+/// Which rail buttons draw the corner triangle of a tool group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum FlyoutMarks {
+    /// The buttons that stand for more than one tool, or have a lead row.
+    #[default]
+    Groups,
+    /// Every button with a tool or a lead row, a one-tool button included. On a one-tool button it is a mark only: a press
+    /// there is a press on the button, and what opens its one-row flyout is up to `double_click_opens` and `hover_opens`.
+    Every,
+    /// None. The buttons keep their flyouts, and the corner is then part of the button like the rest of it.
+    None,
+}
+
 /// The face over the whole button.
 const FACE: PartKey = PartKey::new("face");
 /// Tool slots reveal their flyout after 150 ms, and a held second press is told from a click by
@@ -228,6 +242,10 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     /// the pointer has left both ([`HoverOpen`]). Off by default; click, hold, context and drag-away are unchanged.
     #[prop]
     hover_opens: bool,
+    /// Whether the button draws the corner triangle. Without it a press on the corner is a press on the button; what
+    /// the button reports to assistive technology is the same either way.
+    #[prop]
+    marks: FlyoutMarks,
     /// Whether holding the press also selects the shown tool.
     #[prop]
     hold_selects: bool,
@@ -306,6 +324,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             shown,
             double_click_opens: false,
             hover_opens: false,
+            marks: FlyoutMarks::Groups,
             hold_selects: true,
             opens: Side::End,
             edit: None,
@@ -339,6 +358,24 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
         self.edit.is_none() && (self.lead_row.is_some() || self.tools.len() > 1)
     }
 
+    /// Whether the button draws the corner triangle.
+    fn marked(&self) -> bool {
+        match self.marks {
+            FlyoutMarks::Groups => self.has_flyout(),
+            FlyoutMarks::Every => self.has_flyout() || (self.edit.is_none() && !self.tools.is_empty()),
+            FlyoutMarks::None => false,
+        }
+    }
+
+    /// `face` with the button's popup and corner triangle.
+    fn with_mark(&self, face: IconButton<'static>) -> IconButton<'static> {
+        // The face draws its mark only with a popup; the button's own node is what reports one (`access`).
+        if !self.marked() {
+            return if self.has_flyout() { face.popup(PopupKind::Menu) } else { face };
+        }
+        face.popup(PopupKind::Menu).popup_mark(PopupMark::ToolGroup)
+    }
+
     /// Whether the flyout can show: the button has one, or it is a one-tool button whose double-click or hover opens a
     /// one-row flyout, as the reference application's Zoom tool does. Only those two open that one.
     fn can_open(&self) -> bool {
@@ -365,7 +402,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
     fn face(&self, laid: &Laid, selected: bool, glyphs: GlyphRole) -> IconButton<'static> {
         if self.idle(selected) {
             let face = IconButton::new(IconSpec::svg(self.idle_glyph())).glyphs(glyphs);
-            return if self.has_flyout() { face.popup(PopupKind::Menu).popup_mark(PopupMark::ToolGroup) } else { face };
+            return self.with_mark(face);
         }
         // The shown tool's own icon, when it has one and the face stands for it, else its command's.
         let own = if self.click.is_none() { self.tools.get(laid.shown).and_then(|tool| tool.icon.clone()) } else { None };
@@ -381,11 +418,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             Some(command) => IconButton::command(icon, command),
             None => IconButton::new(icon),
         };
-        let mut face = face.selected(selected).glyphs(glyphs);
-        if self.has_flyout() {
-            face = face.popup(PopupKind::Menu).popup_mark(PopupMark::ToolGroup);
-        }
-        face
+        self.with_mark(face.selected(selected).glyphs(glyphs))
     }
 
     fn resolve(&self, cx: &MeasureCx<'_, Self>) -> Laid {
@@ -478,8 +511,10 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             } else {
                 Rect::from_min_size(rect.max - Vec2::splat(side), Vec2::splat(side))
             };
+            // Without the triangle the corner takes no press of its own. The part stays: it is what gives the button's
+            // node its open state, Expand and Collapse, and Alt+Down.
             cx.part(MARK, mark)
-                .sense(Sense::CLICK)
+                .sense(if self.marked() { Sense::CLICK } else { Sense::empty() })
                 .priority(HitPriority::new(HitLevel::Handle, 0))
                 .pointer_only("the Menu key and a right click open the flyout")
                 .toggles("menu");
