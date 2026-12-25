@@ -14,8 +14,8 @@ use crate::layout::{self, Profile};
 use crate::limits::Budget;
 use crate::linked::{Bounds, Linked};
 use crate::model::{
-    Align, Arrowhead, Arrowheads, Blend, Color, Drawing, Flags, Geometry, Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono, Object, Outline,
-    Page, Paragraph, Pixels, Pt, Raster, Run, Shape, Text, Tiles,
+    Align, Arrowhead, Arrowheads, Blend, Color, Drawing, Flags, FountainKind, Geometry, Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono,
+    Object, OpacityMask, Outline, Page, Paragraph, Pixels, Pt, Raster, Run, Shape, Text, Tiles,
 };
 use crate::records::{self, Fill, Loda, TileFill, TileSource};
 use crate::riff::{Chunk, Index, push};
@@ -47,12 +47,15 @@ const ARG_NAME: u32 = 1000;
 const ARG_LENS: u32 = 8000;
 const ARG_CONTAINER: u32 = 8005;
 const ARG_POLYGON: u32 = 11000;
+const ARG_GRADIENT: u32 = 12010;
 const ARG_WINDING: u32 = 14001;
 const ARG_GUIDE: u32 = 16000;
 const ARG_PAGE_SIZE: u32 = 19130;
 /// Where a bitmap object's image id lies in its argument 30: after four coordinates and 32 bytes
 /// (R79).
 const BITMAP_ID_AT: usize = 48;
+/// From version 9 (R100), the bitmap's outline point count follows its id and 20 bytes.
+const BITMAP_PATH_AT: usize = BITMAP_ID_AT + 4 + 20;
 
 /// The colors of a 1-bit bitmap that nothing colors (R79).
 const BLACK_AND_WHITE: Mono = Mono { foreground: Some(Color::Gray(1.0)), background: Some(Color::Gray(0.0)) };
@@ -704,6 +707,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                     // The outermost linked group has given its shapes their last place.
                     if stack.last().is_some_and(|parent| !parent.around.linked) {
                         tiles::settle(&mut done.objects, self.warn);
+                        crate::linked::settle_clips(&mut done.objects, self.warn);
                     }
                 }
                 if let Some(parent) = stack.last_mut() {
@@ -945,7 +949,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         let is_text = matches!(loda.kind, text::ARTISTIC | text::PARAGRAPH) && (text::FIRST..text::AFTER).contains(&ix.version());
         let geometry = if is_text { None } else { Some(self.geometry(&loda)?) };
-        let (opacity, blend) = self.see_through(&loda);
+        let (opacity, blend, opacity_mask) = self.see_through(&loda, !is_text && !matches!(loda.kind, BITMAP));
         let nonzero = self.nonzero(&loda);
         let Some(matrix) = self.own_matrix(list) else {
             if is_text {
@@ -968,17 +972,37 @@ impl<'a, 'b> Ctx<'a, 'b> {
             return text;
         };
         let (fill_id, outline_id) = self.paint_ids(&loda);
-        let (fill, tiles) = match fill_id.map(|id| self.fill_record(id)) {
-            Some(Fill::Uniform(c)) => (Some(c), None),
-            Some(Fill::Tiles(t)) => (None, self.tiles(t, &geometry, &matrix, around.linked)),
-            Some(Fill::None) | None => (None, None),
+        let (fill, fountain, tiles) = match fill_id.map(|id| self.fill_record(id)) {
+            Some(Fill::Uniform(color)) => (Some(color), None, None),
+            Some(Fill::Fountain(gradient)) => (None, Some(gradient), None),
+            Some(Fill::Tiles(t)) => (None, None, self.tiles(t, &geometry, &matrix, around.linked)),
+            Some(Fill::None) | None => (None, None, None),
         };
         let outline = outline_id.and_then(|id| self.outline(id));
+        let linear_fountain_ends = fountain
+            .as_ref()
+            .filter(|f| f.kind == FountainKind::Linear && f.linear_frame.is_none())
+            .and_then(|_| loda.arg(ARG_GRADIENT))
+            .and_then(|bytes| linear_ends(bytes, &self.p));
         let arrowheads = match outline_id {
             Some(id) if outline.is_some() && has_ends(&geometry) => self.arrowheads(id),
             _ => Arrowheads::default(),
         };
-        let shape = Box::new(Shape { geometry, matrix, fill, tiles, outline, arrowheads, nonzero, opacity, blend, flags });
+        let shape = Box::new(Shape {
+            geometry,
+            matrix,
+            fill,
+            fountain,
+            linear_fountain_ends,
+            opacity_mask,
+            tiles,
+            outline,
+            arrowheads,
+            nonzero,
+            opacity,
+            blend,
+            flags,
+        });
         // A container clips the group its argument 8005 names (R46). An argument too short to name
         // one is damage, and the container has lost what it clips as one whose group is missing
         // has.
@@ -1091,14 +1115,37 @@ impl<'a, 'b> Ctx<'a, 'b> {
     }
 
     /// An object's opacity and blend mode. A uniform transparency from version 7 applies (R47); a
-    /// lens, a transparency made of another kind of fill (R69), and one of an earlier version, is
-    /// not applied: the object shows opaque.
-    fn see_through(&mut self, loda: &Loda) -> (f32, Blend) {
-        let Some(b) = loda.arg(ARG_LENS) else { return (1.0, Blend::Normal) };
+    /// graded transparency from versions 13 to 15 is read only when the caller opted into fountains
+    /// and `allow_mask` is set; its referenced grayscale fountain becomes an [`OpacityMask`]
+    /// (R103). A lens, a transparency made of another kind of fill (R69), and one of an earlier
+    /// version, is not applied: the object shows opaque.
+    fn see_through(&mut self, loda: &Loda, allow_mask: bool) -> (f32, Blend, Option<Arc<OpacityMask>>) {
+        let Some(b) = loda.arg(ARG_LENS) else { return (1.0, Blend::Normal, None) };
         let read = records::transparency(b, &self.p);
         // The fill it is made of; `None` for one that is missing.
         let fill = read.and_then(|t| self.fill_kind(t.fill));
         match read {
+            Some(t) if t.mask_ends.is_some() => {
+                let Some(ends) = t.mask_ends else { return (1.0, Blend::Normal, None) };
+                // A graded object transparency becomes an editable opacity mask only with the
+                // caller's fountain opt-in and when the named fill is a linear grayscale fountain.
+                if allow_mask && self.budget.reads_fountains() {
+                    match self.fill_record(t.fill) {
+                        Fill::Fountain(gradient)
+                            if gradient.kind == FountainKind::Linear && gradient.stops.iter().all(|s| matches!(s.color, Color::Gray(_))) =>
+                        {
+                            (1.0, t.blend, Some(Arc::new(OpacityMask { fill: gradient, ends })))
+                        }
+                        _ => {
+                            push(self.warn, Warning::Lenses);
+                            (1.0, Blend::Normal, None)
+                        }
+                    }
+                } else {
+                    push(self.warn, Warning::Lenses);
+                    (1.0, Blend::Normal, None)
+                }
+            }
             // A fill of a type past uniform varies over the object.
             Some(t) if fill.and_then(|f| f.kind).is_none_or(|k| k <= 1) => {
                 // A fill that is missing or can't be read is damage; id 0 without a record is no
@@ -1106,11 +1153,11 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 if fill.map_or(t.fill != 0, |f| f.damaged) {
                     push(self.warn, Warning::Damaged);
                 }
-                (t.opacity, t.blend)
+                (t.opacity, t.blend, None)
             }
             _ => {
                 push(self.warn, Warning::Lenses);
-                (1.0, Blend::Normal)
+                (1.0, Blend::Normal, None)
             }
         }
     }
@@ -1184,9 +1231,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 records::coord(&mut r, &self.p)?,
                 records::coord(&mut r, &self.p)?,
             ];
-            Some((corners, Rd::at(b, BITMAP_ID_AT).u32()?))
+            Some((corners, Rd::at(b, BITMAP_ID_AT).u32()?, b))
         });
-        let Some(([x1, y1, x2, y2], id)) = place.filter(|([x1, y1, x2, y2], _)| x1 != x2 && y1 != y2) else {
+        let Some(([x1, y1, x2, y2], id, coords)) = place.filter(|([x1, y1, x2, y2], _, _)| x1 != x2 && y1 != y2) else {
             push(self.warn, Warning::Damaged);
             return None;
         };
@@ -1196,8 +1243,10 @@ impl<'a, 'b> Ctx<'a, 'b> {
         };
         let (w, h) = (f64::from(raster.width), f64::from(raster.height));
         let fit = Matrix([(x2 - x1) / w, 0.0, 0.0, (y2 - y1) / h, x1, y1]);
-        let (opacity, blend) = self.see_through(loda);
-        let matrix = self.own_matrix(list)?.after(&fit);
+        let (opacity, blend, _) = self.see_through(loda, false);
+        let transform = self.own_matrix(list)?;
+        let matrix = transform.after(&fit);
+        let clip = if self.ix.version() >= 900 { bitmap_clip(coords, [x1, y1, x2, y2], &self.p, transform, self.budget, self.warn) } else { None };
         let (fill, outline) = self.paint(loda);
         // A bitmap does not clip: a group its argument 8005 names is left out as objects not read.
         self.left_out_group(loda);
@@ -1211,7 +1260,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 BLACK_AND_WHITE
             }
         });
-        Some(Object::Image(Box::new(Image { raster, matrix, fill, outline, mono, opacity, blend, flags })))
+        Some(Object::Image(Box::new(Image { raster, matrix, clip, clip_transform: None, fill, outline, mono, opacity, blend, flags })))
     }
 
     /// The bitmap of image `id`, decoded once however many objects show it; the fault, with a
@@ -1306,7 +1355,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         Object::Clip { container, objects }
     }
 
-    /// A text object of versions 7 to 15, placed as `placed` says, from the `txsm` chunk its list
+    /// A text object of versions 7 to 17, placed as `placed` says, from the `txsm` chunk its list
     /// holds (R81). Its characters take `fill` and `outline`, the object's, unless their style
     /// names others. A list without a `txsm` chunk, such as a later frame of paragraph text that
     /// flows from frame to frame, is left out as not read; one whose chunk doesn't parse, or a
@@ -1769,13 +1818,13 @@ impl<'a, 'b> Ctx<'a, 'b> {
         g
     }
 
-    /// The fill color of text or of a bitmap. Tiles are read on shapes alone: elsewhere they are
-    /// no fill, with the unsupported-fills warning.
+    /// The fill color of text or of a bitmap. Tiles and fountains are read on shapes alone:
+    /// elsewhere they are no fill, with the unsupported-fills warning.
     fn fill(&mut self, id: u32) -> Option<Color> {
         match self.fill_record(id) {
             Fill::None => None,
             Fill::Uniform(c) => Some(c),
-            Fill::Tiles(_) => {
+            Fill::Fountain(_) | Fill::Tiles(_) => {
                 push(self.warn, Warning::UnsupportedFills);
                 None
             }
@@ -1793,7 +1842,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             push(self.warn, Warning::Damaged);
         }
         let read = self.fill_chunks.get(&id).map_or(Fill::None, |chunk| {
-            records::fill(chunk.data, &self.p, self.warn).map_or_else(
+            records::fill(chunk.data, &self.p, self.budget, self.warn).map_or_else(
                 || {
                     push(self.warn, Warning::Damaged);
                     Fill::None
@@ -1893,6 +1942,98 @@ impl<'a, 'b> Ctx<'a, 'b> {
             self.outlines.insert(id, read);
         }
     }
+}
+
+/// An object's linear ramp endpoints (R101); the consumer checks them against its shape.
+fn linear_ends(bytes: &[u8], p: &Profile) -> Option<[Pt; 2]> {
+    if p.short || bytes.len() != 24 {
+        return None;
+    }
+    let mut r = Rd::at(bytes, 4);
+    if r.u16()? != 1 {
+        return None;
+    }
+    r.skip(2)?;
+    let mut point = || Some(Pt { x: records::coord(&mut r, p)?, y: records::coord(&mut r, p)? });
+    let (a, b) = (point()?, point()?);
+    (a != b).then_some([a, b])
+}
+
+/// The bitmap's object-local outline, separate from the rectangle that places its pixels (R100).
+/// A missing outline or a redundant full-box contour needs no clip.
+fn bitmap_clip(
+    coords: &[u8],
+    [x1, y1, x2, y2]: [f64; 4],
+    p: &Profile,
+    matrix: Matrix,
+    budget: &mut Budget,
+    warn: &mut Vec<Warning>,
+) -> Option<crate::model::Path> {
+    let bytes = coords.get(BITMAP_PATH_AT..).filter(|b| !b.is_empty())?;
+    let Some(count) = Rd::new(bytes).u32() else {
+        push(warn, Warning::Damaged);
+        return None;
+    };
+    if count == 0 {
+        return None;
+    }
+    if u64::from(count) * (2 * p.word() + 1) as u64 + 4 > bytes.len() as u64 {
+        push(warn, Warning::Damaged);
+        return None;
+    }
+    let mut clip = geometry::point_list(bytes, p, budget, warn)?;
+    if clip.subpaths.is_empty() || clip.subpaths.iter().any(|s| !s.closed || s.segments.len() < 2) {
+        push(warn, Warning::Damaged);
+        return None;
+    }
+    let near = |a: f64, b: f64| (a - b).abs() <= p.unit() * 2.0;
+    if let [s] = clip.subpaths.as_slice() {
+        let mut vertices = vec![s.start];
+        for seg in s.segments.iter().take(4) {
+            if let crate::model::Segment::Line(pt) = seg {
+                vertices.push(*pt);
+            }
+        }
+        if (s.segments.len() == 3 && vertices.len() == 4)
+            || (s.segments.len() == 4 && vertices.len() == 5 && near(vertices[4].x, s.start.x) && near(vertices[4].y, s.start.y))
+        {
+            let corners = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)];
+            let full = (0..4).any(|k| {
+                [1, 3].into_iter().any(|step| {
+                    vertices.iter().take(4).enumerate().all(|(i, pt)| {
+                        let (x, y) = corners[(k + step * i) % 4];
+                        near(pt.x, x) && near(pt.y, y)
+                    })
+                })
+            });
+            if full {
+                return None;
+            }
+        }
+    }
+    for s in &mut clip.subpaths {
+        s.start = matrix.apply(s.start);
+        for seg in &mut s.segments {
+            use crate::model::Segment::{Cubic, Line};
+            *seg = match *seg {
+                Line(pt) => Line(matrix.apply(pt)),
+                Cubic(a, b, pt) => Cubic(matrix.apply(a), matrix.apply(b), matrix.apply(pt)),
+            };
+        }
+    }
+    let point_ok = |p: &Pt| p.x.is_finite() && p.y.is_finite();
+    let finite = clip.subpaths.iter().all(|s| {
+        point_ok(&s.start)
+            && s.segments.iter().all(|seg| match *seg {
+                crate::model::Segment::Line(p) => point_ok(&p),
+                crate::model::Segment::Cubic(a, b, c) => point_ok(&a) && point_ok(&b) && point_ok(&c),
+            })
+    });
+    if !finite {
+        push(warn, Warning::Damaged);
+        return None;
+    }
+    Some(clip)
 }
 
 /// Ends the run of `units` in the look `look`: it joins the last of `runs` when that one looks

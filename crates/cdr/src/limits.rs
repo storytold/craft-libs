@@ -118,6 +118,8 @@ pub(crate) struct Budget {
     clipped_chunks: usize,
     bitmap_bytes: usize,
     text: usize,
+    /// Remaining stops across distinct fountain fills, or `None` when the caller did not opt in.
+    fountain_stops: Option<usize>,
     measured: usize,
     /// A request for coordinates was refused since [`Budget::coordinates_refused`] last asked.
     refused: bool,
@@ -135,9 +137,27 @@ impl Budget {
             clipped_chunks: 0,
             bitmap_bytes: 0,
             text: 0,
+            fountain_stops: None,
             measured: 0,
             refused: false,
         }
+    }
+
+    pub(crate) fn with_fountains(mut self, stops: Option<usize>) -> Self {
+        self.fountain_stops = stops;
+        self
+    }
+
+    pub(crate) fn reads_fountains(&self) -> bool {
+        self.fountain_stops.is_some()
+    }
+
+    /// Charges a fill once, before decoding its stops. Cached uses share the decoded fill.
+    pub(crate) fn take_fountain_stops(&mut self, count: usize) -> bool {
+        let Some(left) = &mut self.fountain_stops else { return false };
+        let Some(rest) = left.checked_sub(count) else { return false };
+        *left = rest;
+        true
     }
 
     /// A bitmap that decodes to `bytes` bytes, or `false` when it is bigger than one bitmap may

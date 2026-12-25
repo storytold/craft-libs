@@ -14,6 +14,9 @@ pub(crate) struct Profile {
     pub(crate) matrix_skip: usize,
     /// Fill and outline records start with tagged records (R11, R12).
     pub(crate) tagged: bool,
+    /// Tagged fountain fills are read: the 45-byte stop layout from version 15 (R98), and the
+    /// 24-byte stop layout of version 13 (R104).
+    pub(crate) fountain: bool,
     /// Outline: bytes after the join, after the stretch, after the nib angle and after the color
     /// (R12).
     pub(crate) outl_after_join: usize,
@@ -48,6 +51,8 @@ pub(crate) struct Profile {
     pub(crate) bmp_head: Option<usize>,
     /// How a transparency is laid out (R47); `None` before version 7, where no source says.
     pub(crate) transparency: Option<TransparencyLayout>,
+    /// Graded object transparency records are read (versions 13 to 15, R103).
+    pub(crate) graded_mask: bool,
 }
 
 /// Where the fields of a transparency lie in its record: the body of a tagged record from version
@@ -102,6 +107,7 @@ const fn profile(from: u16) -> Profile {
         trfd_head: if from >= 1300 { 8 } else { 0 },
         matrix_skip: if short { 0 } else { 6 },
         tagged: from >= 1300,
+        fountain: from >= 1300,
         outl_after_join: if from >= 600 && from < 1300 { 2 } else { 0 },
         outl_after_stretch: if short { 0 } else { 2 },
         outl_after_angle: if from >= 1300 {
@@ -138,6 +144,7 @@ const fn profile(from: u16) -> Profile {
         } else {
             None
         },
+        graded_mask: from >= 1300 && from < 1600,
     }
 }
 

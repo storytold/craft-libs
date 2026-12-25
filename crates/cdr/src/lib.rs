@@ -25,6 +25,7 @@ mod build;
 mod bytes;
 mod cmx;
 mod cmx_write;
+mod fountain;
 mod geometry;
 mod inline;
 mod layout;
@@ -100,12 +101,37 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Read a drawing within `limits`.
+/// Read a drawing within `limits`, leaving fountain fills out with a warning.
 pub fn read(bytes: &[u8], limits: Limits) -> Result<Drawing, Error> {
+    read_impl(bytes, limits, None)
+}
+
+/// Options for consumers that handle [`model::Shape::fountain`] as well as uniform fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FountainOptions {
+    /// Stops of all distinct fountain records decoded for one drawing. Uses of the same record
+    /// share the fill and count once. Past this limit the shape stays without a fill, with a warning.
+    pub stops: usize,
+}
+
+impl Default for FountainOptions {
+    fn default() -> Self {
+        Self { stops: 65_536 }
+    }
+}
+
+/// Read a drawing like [`read`], keeping supported linear and radial fountain paints on shapes.
+/// This only decodes the records: the caller places the paint on the shape and applies the
+/// stored midpoint and edge offset, or reports any placement it cannot reproduce.
+pub fn read_with_fountains(bytes: &[u8], limits: Limits, options: FountainOptions) -> Result<Drawing, Error> {
+    read_impl(bytes, limits, Some(options.stops))
+}
+
+fn read_impl(bytes: &[u8], limits: Limits, fountain_stops: Option<usize>) -> Result<Drawing, Error> {
     if bytes.len() > limits.input {
         return Err(Error::Limit("input size"));
     }
-    let mut budget = limits::Budget::new(limits);
+    let mut budget = limits::Budget::new(limits).with_fountains(fountain_stops);
     // Versions 1 and 2 are not RIFF files (R40).
     if wl::is_wl(bytes) {
         return wl::drawing(bytes, &mut budget);

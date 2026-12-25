@@ -1,9 +1,13 @@
 //! Hand-written decoders of the records a drawing's objects refer to: the `loda` argument table
 //! (R6), transforms (R8), colors (R14), fills (R11, R89) and outlines (R12, R13).
 
+use std::sync::Arc;
+
 use crate::bytes::Rd;
+use crate::fountain;
 use crate::layout::{ColorLayout, Profile};
-use crate::model::{Blend, Cap, Color, Join, Matrix, Outline};
+use crate::limits::Budget;
+use crate::model::{Blend, Cap, Color, FountainFill, Join, Matrix, Outline, Pt};
 use crate::riff::push;
 use crate::{Limits, Warning};
 
@@ -272,6 +276,8 @@ pub(crate) fn untinted(rgb: [f32; 3], tint: f32) -> [f32; 3] {
 pub(crate) enum Fill {
     None,
     Uniform(Color),
+    /// A fountain fill read from a record of type 2 (R98, R104).
+    Fountain(Arc<FountainFill>),
     /// A two-color pattern, a color bitmap or a texture, repeated as tiles (R89).
     Tiles(TileFill),
 }
@@ -316,10 +322,10 @@ const MAX_PERCENT: i32 = 1000;
 
 /// A fill record: its id and what it holds. Fills of kinds not read are none, with a warning
 /// (R11).
-pub(crate) fn fill(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<(u32, Fill)> {
+pub(crate) fn fill(b: &[u8], p: &Profile, budget: &mut Budget, warn: &mut Vec<Warning>) -> Option<(u32, Fill)> {
     let mut r = Rd::new(b);
     let id = r.u32()?;
-    let body = if p.tagged { tagged_body(&mut r)? } else { r.bytes(r.left())? };
+    let (body, complete) = if p.tagged { tagged_body(&mut r)? } else { (r.bytes(r.left())?, true) };
     let mut r = Rd::new(body);
     let kind = r.u16()?;
     let fill = match kind {
@@ -337,6 +343,20 @@ pub(crate) fn fill(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<(u3
             r.skip(2)?;
             Fill::Uniform(color(&mut r, p, warn)?)
         }
+        2 if p.fountain && budget.reads_fountains() => {
+            if !complete || r.u32()? != TAG_1300 {
+                return None;
+            }
+            let len = r.u32()? as usize;
+            let fountain = r.bytes(len)?;
+            match fountain::read(fountain, r, p, budget, warn) {
+                Ok(gradient) => Fill::Fountain(Arc::new(gradient)),
+                Err(warning) => {
+                    push(warn, warning);
+                    Fill::None
+                }
+            }
+        }
         // Files of 16-bit fields hold tiles that no public file shows: they are not read.
         TWO_COLOR_PATTERN if !p.short => Fill::Tiles(pattern(&mut r, p, warn)?),
         COLOR_BITMAP | TEXTURE if !p.short => Fill::Tiles(image_tiles(&mut r, p, warn)?),
@@ -353,7 +373,7 @@ pub(crate) fn fill(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<(u3
 /// and the one of the 1 bits, each a property list from version 13.
 fn pattern(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<TileFill> {
     let mut r = if p.tagged {
-        Rd::new(tagged_body(r)?)
+        Rd::new(tagged_body(r)?.0)
     } else {
         r.skip(2)?;
         *r
@@ -371,7 +391,9 @@ fn pattern(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<TileFill>
 /// one with the tile, 17 bytes and the id.
 fn image_tiles(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<TileFill> {
     let (mut r, after) = if p.tagged {
-        (Rd::new(tagged_body(&mut Rd::new(tagged_body(r)?))?), 17)
+        let outer = tagged_body(r)?.0;
+        let outer = tagged_body(&mut Rd::new(outer))?.0;
+        (Rd::new(outer), 17)
     } else {
         r.skip(2 + 4)?;
         (*r, 21)
@@ -428,19 +450,21 @@ pub(crate) struct FillKind {
 /// give are left out.
 pub(crate) fn fill_kind(b: &[u8], p: &Profile) -> FillKind {
     let mut r = Rd::at(b, 4);
-    let kind = if p.tagged { tagged_body(&mut r).and_then(|body| Rd::new(body).u16()) } else { r.u16() };
+    let kind = if p.tagged { tagged_body(&mut r).and_then(|(body, _)| Rd::new(body).u16()) } else { r.u16() };
     let mut warn = Vec::new();
-    let damaged = fill(b, p, &mut warn).is_none() || warn.contains(&Warning::Damaged);
+    // A fresh budget without the fountain opt-in classifies the fill without charging stops.
+    let mut budget = crate::limits::Budget::new(Default::default());
+    let damaged = fill(b, p, &mut budget, &mut warn).is_none() || warn.contains(&Warning::Damaged);
     FillKind { kind, damaged }
 }
 
 /// The body of the record tagged 1300 that follows tagged records of later layouts (R11).
-fn tagged_body<'a>(r: &mut Rd<'a>) -> Option<&'a [u8]> {
+fn tagged_body<'a>(r: &mut Rd<'a>) -> Option<(&'a [u8], bool)> {
     for _ in 0..=MAX_SKIPPED {
         let (tag, len) = (r.u32()?, r.u32()? as usize);
         let body = r.bytes(len.min(r.left()))?;
         if tag == TAG_1300 {
-            return Some(body);
+            return Some((body, body.len() == len));
         }
     }
     None
@@ -540,20 +564,26 @@ pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<
     Some(OutlineRecord { id, outline: Some(Outline { width, color, cap, join, dashes, behind_fill, scale_with }), heads })
 }
 
-/// The transparency an argument 8000 holds (R47).
+/// The transparency an argument 8000 holds (R47, R103).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Transparency {
     pub(crate) opacity: f32,
     pub(crate) blend: Blend,
     /// The id of the fill it is made of (R69).
     pub(crate) fill: u32,
+    /// A graded object transparency's opaque-to-transparent endpoints in the object's own space
+    /// (R103); `None` for a uniform transparency.
+    pub(crate) mask_ends: Option<[Pt; 2]>,
 }
 
-/// The transparency of argument 8000 (R47). From version 13 the argument holds records of a u32
-/// version, a u32 length and a body, and the body of version 1300 is the transparency's; before,
+/// The transparency of argument 8000 (R47, R103). From version 13 the argument holds records of a
+/// u32 version, a u32 length and a body, and the body of version 1300 is the transparency's; before,
 /// the whole argument is. VectorCraft reads the stored f64 as the transparency in percent, 0
-/// opaque and 100 clear. `None` for any other argument, such as a lens, for a version whose layout
-/// no source gives, and for a value out of range or a merge mode without a VectorCraft blend mode.
+/// opaque and 100 clear. Versions 13 to 15 also store a linear grayscale mask in the same body
+/// when byte 29 is 1 and the type at 37 is 1 (R103): the endpoints at bytes 41 and 49 are the mask's
+/// opaque end first, in the object's own space, with 0 and 100 at bytes 61 and 69. `None` for any
+/// other argument, such as a lens, for a version whose layout no source gives, and for a value out
+/// of range or a merge mode without a VectorCraft blend mode.
 pub(crate) fn transparency(b: &[u8], p: &Profile) -> Option<Transparency> {
     let at = p.transparency?;
     let body = if p.tagged { transparency_body(b)? } else { b };
@@ -566,7 +596,17 @@ pub(crate) fn transparency(b: &[u8], p: &Profile) -> Option<Transparency> {
         return None;
     }
     let blend = blend(*body.get(at.merge)?)?;
-    Some(Transparency { opacity: (1.0 - percent / 100.0) as f32, blend, fill: Rd::at(body, at.fill).u32()? })
+    let fill = Rd::at(body, at.fill).u32()?;
+    if p.graded_mask && Rd::at(body, 29).u32()? == 1 && Rd::at(body, 37).u16()? == 1 {
+        if Rd::at(body, 9).u32()? != 1 || percent != 0.0 || Rd::at(body, 69).f64()? != 100.0 {
+            return None;
+        }
+        let mut points = Rd::at(body, 41);
+        let start = Pt { x: coord(&mut points, p)?, y: coord(&mut points, p)? };
+        let end = Pt { x: coord(&mut points, p)?, y: coord(&mut points, p)? };
+        return Some(Transparency { opacity: 1.0, blend, fill, mask_ends: Some([start, end]) });
+    }
+    Some(Transparency { opacity: (1.0 - percent / 100.0) as f32, blend, fill, mask_ends: None })
 }
 
 /// What argument 8000 starts with when it holds a transparency; a lens has 1 there (R47).

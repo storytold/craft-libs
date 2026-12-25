@@ -1092,6 +1092,20 @@ pub fn bitmap_object(v: V, id: u32, top_left: (f64, f64), bottom_right: (f64, f6
 
 /// A bitmap object as [`bitmap_object`] builds it, with the arguments `extra` after argument 30.
 pub fn bitmap_object_with(v: V, id: u32, top_left: (f64, f64), bottom_right: (f64, f64), matrix: Option<[f64; 6]>, extra: &[(u32, Vec<u8>)]) -> Node {
+    let arg = bitmap_coordinates(v, id, top_left, bottom_right);
+    let args: Vec<(u32, Vec<u8>)> = std::iter::once((30, arg)).chain(extra.iter().cloned()).collect();
+    object(v, 5, &args, matrix)
+}
+
+/// A bitmap with an explicit object-local crop path (R100), separate from its pixel rectangle.
+pub fn cropped_bitmap(v: V, id: u32, top_left: (f64, f64), bottom_right: (f64, f64), matrix: Option<[f64; 6]>, outline: &[(f64, f64, u8)]) -> Node {
+    let mut arg = bitmap_coordinates(v, id, top_left, bottom_right);
+    arg.extend(v.points(outline));
+    arg.extend([0; 4]);
+    object(v, 5, &[(30, arg)], matrix)
+}
+
+fn bitmap_coordinates(v: V, id: u32, top_left: (f64, f64), bottom_right: (f64, f64)) -> Vec<u8> {
     let mut arg = Vec::new();
     for c in [top_left.0, top_left.1, bottom_right.0, bottom_right.1] {
         arg.extend(v.coord(c));
@@ -1099,8 +1113,7 @@ pub fn bitmap_object_with(v: V, id: u32, top_left: (f64, f64), bottom_right: (f6
     arg.extend([0; 32]);
     arg.extend(id.to_le_bytes());
     arg.extend([0; 20]);
-    let args: Vec<(u32, Vec<u8>)> = std::iter::once((30, arg)).chain(extra.iter().cloned()).collect();
-    object(v, 5, &args, matrix)
+    arg
 }
 
 /// A property list (R11, R12) of 12-byte color `color` and, when `name` is given, a type 8
