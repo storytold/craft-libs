@@ -4,12 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-imaging: the Magnetic Lasso drags the selection it is pressed in
-
-- With no outline open, a plain New press inside the selection drags it as the Lasso's does, and a click there is a zero
-  move, which the app takes as Deselect (photocraft#33368). Before, it started an outline.
-- `MagneticLassoTool::snapping` sets what the dragged selection snaps to, as the other selection tools' does.
-
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
@@ -78,6 +72,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `paths::keeps_own_entries` says whether a folder has its own entries. A `TokenStore` gets the folder's id, a dot and
   the account handle for them. A portable folder that is a link to the platform's suite folder is that folder.
 - An account list or a session file that grows past its size limit while it is read is refused.
+
+### craft-imaging: the Magnetic Lasso drags the selection it is pressed in
+
+- With no outline open, a plain New press inside the selection drags it as the Lasso's does, and a click there is a zero
+  move, which the app takes as Deselect (photocraft#33368). Before, it started an outline.
+- `MagneticLassoTool::snapping` sets what the dragged selection snaps to, as the other selection tools' does.
 
 ### craft-artcraft-ui: a panel with the person's own pictures
 

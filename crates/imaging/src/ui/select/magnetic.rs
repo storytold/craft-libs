@@ -618,8 +618,8 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         let search = tool.settings.search(pen_pressure(pointer));
         let p = place.doc(pointer.pos);
         // A double-click on the start closed the outline with its first press; its second must not take the new
-        // selection for a click inside it.
-        if tool.closed && pointer.clicks >= 2 && tool.outline.is_none() {
+        // selection for a click inside it. A Cmd press stays the app's.
+        if tool.closed && pointer.clicks >= 2 && tool.outline.is_none() && !pointer.mods.cmd {
             return ToolAction::Done;
         }
         tool.closed = false;
@@ -702,10 +702,12 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let tool = &mut *self.tool;
         let moved = tool.snap.moved;
-        if let Some(place) = Place::of(cx)
-            && let Some((inside, _)) = tool.inside.take()
-        {
-            tool.report.push(inside.end(place.doc(pointer.pos), pointer.mods, place.zoom(), &mut |rect| moved_selection_snap(cx, rect, moved)));
+        if let Some((inside, _)) = tool.inside.take() {
+            // Without a view the release has no document point: the drag ends unmoved.
+            tool.report.push(match Place::of(cx) {
+                Some(place) => inside.end(place.doc(pointer.pos), pointer.mods, place.zoom(), &mut |rect| moved_selection_snap(cx, rect, moved)),
+                None => inside.cancel(CancelReason::Removed),
+            });
             return;
         }
         let at = Place::of(cx).map(|place| place.doc(pointer.pos));
