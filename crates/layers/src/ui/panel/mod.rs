@@ -60,6 +60,7 @@ craft_ui::words! {
         list: "layersPanel.list" = "Layers";
         visibility: "layersPanel.visibility" = "Visibility {row}";
         lock_cell: "layersPanel.lockCell" = "Lock {row}";
+        lock_cell_hint: "layersPanel.lockCellHint" = "Lock {row}: {hint}";
         unlock: "layersPanel.unlock" = "Unlock {row}";
         unlock_hint: "layersPanel.unlockHint" = "Unlock {row}: {hint}";
         unlock_layer: "layersPanel.unlockLayer" = "Unlock Layer";
@@ -246,9 +247,9 @@ pub enum RenameOn {
 /// - **Keys**: the rows are one Tab stop (the list's keys: arrows, Home, End and Page with Shift;
 ///   Cmd/Ctrl moves the lead alone; Left and Right close and open a group, Alt for every group;
 ///   Cmd/Ctrl+] and [ move the selected layers, Shift to the ends; Enter activates; F2 renames; the app's
-///   [`visibility_key`](Self::visibility_key) flips the selected layers' eyes). Shift+Right and Shift+Left open and
-///   close the active layer's effects, Alt for every layer ([`LayersPanelKeys`], on the panel's scope, so they work
-///   wherever focus is in the panel). The panel-menu rows and the stacking keys outside the rows are the app's
+///   [`visibility_key`](Self::visibility_key) flips the selected layers' eyes, and its [`lock_key`](Self::lock_key)
+///   their locks in the lock column). Shift+Right and Shift+Left open and close the active layer's effects, Alt for
+///   every layer ([`LayersPanelKeys`], on the panel's scope, so they work wherever focus is in the panel). The panel-menu rows and the stacking keys outside the rows are the app's
 ///   commands ([`LayersPanelCommands`]).
 /// - **Pointer**: clicks select (Cmd/Ctrl toggles, Shift extends, the empty space clears), the eye
 ///   and lock columns sweep, Alt-click on an eye shows only that layer, the eye's right-click opens
@@ -269,7 +270,9 @@ pub struct LayersPanel<'a, T: LayerTree> {
     filter: Option<Bind<'a, LayerFilter>>,
     filter_switch: Option<Bind<'a, bool>>,
     lock_column: bool,
+    hidden_eye_box: bool,
     visibility_key: Option<craft_keymap::Chord>,
+    lock_key: Option<craft_keymap::Chord>,
     blend_rows: bool,
     filter_bar: bool,
     blend_controls_enabled: bool,
@@ -373,7 +376,9 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             filter: None,
             filter_switch: None,
             lock_column: false,
+            hidden_eye_box: true,
             visibility_key: None,
+            lock_key: None,
             blend_rows: true,
             filter_bar: true,
             blend_controls_enabled: true,
@@ -448,9 +453,18 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     }
 
     /// A lock toggle column after the eye (default off): its edits are [`LayersEvent::Toggle`] with
-    /// [`LayerColumn::Lock`].
+    /// [`LayerColumn::Lock`]. The column shows what a row's trailing lock indicator shows without it: a filled lock for
+    /// Lock All, an outlined one for any other lock, a dimmed one for an inherited lock, and [`LayerInfo::lock_hint`] in
+    /// the cell's name and tooltip. A row with a lock cell has no indicator; a spine has no cells and keeps it.
     pub fn lock_column(mut self, lock_column: bool) -> Self {
         self.lock_column = lock_column;
+        self
+    }
+
+    /// Whether a hidden layer's eye cell draws an empty box (default on). Off leaves the cell blank; it still takes
+    /// clicks and sweeps, and keeps its name and state.
+    pub fn hidden_eye_box(mut self, on: bool) -> Self {
+        self.hidden_eye_box = on;
         self
     }
 
@@ -471,10 +485,19 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
-    /// The app's key that flips the eyes of the selected layers as one gesture while the rows have focus (PhotoCraft's
-    /// Cmd+, for Hide Layers), shown in the eye's tooltip.
+    /// The app's key that flips the eyes of the selected layers while the rows have focus, as one
+    /// [`LayersEvent::Toggle`] (PhotoCraft's Cmd+, for Hide Layers), shown in the eye's tooltip.
     pub fn visibility_key(mut self, key: craft_keymap::Chord) -> Self {
         self.visibility_key = Some(key);
+        self
+    }
+
+    /// The app's key that flips the locks of the selected layers in the [`lock_column`](Self::lock_column) while the rows
+    /// have focus, as one [`LayersEvent::Toggle`], shown in the lock cell's tooltip. On a row outside the selection
+    /// (Cmd/Ctrl with an arrow key) it flips that row alone. A layer with only an inherited lock is left as it is. The
+    /// cells are no focus stops, so an app without this key needs another way to unlock a layer from the keyboard.
+    pub fn lock_key(mut self, key: craft_keymap::Chord) -> Self {
+        self.lock_key = Some(key);
         self
     }
 
@@ -693,7 +716,9 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             mut filter,
             mut filter_switch,
             lock_column,
+            hidden_eye_box,
             visibility_key,
+            lock_key,
             blend_rows,
             filter_bar,
             blend_controls_enabled,
@@ -746,7 +771,9 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             words: &words,
             list_words: &list_words,
             lock_column,
+            hidden_eye_box,
             visibility_key,
+            lock_key,
             trailing: trailing.as_deref(),
             trailing_fit,
             effects_parts,

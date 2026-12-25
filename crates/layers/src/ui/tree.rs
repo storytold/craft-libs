@@ -233,9 +233,10 @@ pub struct LayerInfo {
     pub dimmed: bool,
     /// The label colour that fills the eye cell; `None` for none.
     pub label: Option<LabelColor>,
-    /// The layer's locks: any of them shows the lock indicator.
+    /// The layer's locks: any of them shows the lock indicator, or the lock in the panel's lock column
+    /// ([`LayersPanel::lock_column`](super::panel::LayersPanel::lock_column)).
     pub locks: LayerLocks,
-    /// A parent locks this layer. With no own lock, the row shows a dimmed inherited indicator.
+    /// A parent locks this layer. With no own lock, the row shows a dimmed lock in the same place.
     /// `locks` continues to describe only the layer itself. The host supplies the group's explanation in `description`.
     pub inherited_lock: bool,
     /// The Background: it can't move below another layer, isn't renamed in place (a double click
@@ -244,8 +245,8 @@ pub struct LayerInfo {
     pub background: bool,
     /// The app's own words on what the layer's own lock means, for a lock the user may not read as a full one
     /// (PhotoCraft's Background: its pixels can still be painted, and the lock converts it to a normal layer). The
-    /// lock indicator's tooltip and screen-reader name give them after "Unlock {row}". Read only while `locks` has a
-    /// lock; `None` (the default) or an empty text names the indicator "Unlock {row}" alone.
+    /// lock indicator's tooltip and screen-reader name give them after "Unlock {row}", and the lock column's cell after
+    /// "Lock {row}". Read only while `locks` has a lock; `None` (the default) or an empty text leaves the plain name.
     pub lock_hint: Option<String>,
     /// Whether a double click or F2 renames the layer in place.
     pub renamable: bool,
@@ -566,7 +567,7 @@ impl MaskInfo {
 }
 
 impl LayerLocks {
-    /// Whether any lock is on: the row shows its lock indicator.
+    /// Whether any lock is on: the row shows a lock.
     pub fn any(&self) -> bool {
         self.transparency || self.pixels || self.position || self.artboard || self.all
     }

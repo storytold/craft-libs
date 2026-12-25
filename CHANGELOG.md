@@ -972,6 +972,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   handles lie outside it. The document stays centred. The scroll limits and the other view commands ignore it.
 - `ViewTarget::fitted_bounds()` gives the bounds Fit on Screen shows, for a window that sizes itself to the result.
 
+### craft-layers: one lock on a row with the lock column, and a blank cell for a hidden layer's eye
+
+- With `LayersPanel::lock_column(true)` a locked row shows its lock in the column alone. It showed a second one at its
+  end, which moved the host's trailing cells out of line with the unlocked rows. A spine has no lock cell and keeps the
+  lock at its end.
+- The column's lock is filled for Lock All and outlined for any other lock, as the lock at the row's end is, and its
+  name and tooltip give `LayerInfo::lock_hint` after "Lock {row}" (the new word `layersPanel.lockCellHint`).
+- `LayersPanel::lock_key(chord)` flips the selected layers' locks in the column while the rows have focus. The lock at
+  the row's end was a focus stop and the column's cells are not, so an app with the column needs this key, or a command
+  of its own, to unlock a layer from the keyboard.
+- `visibility_key` reports nothing for a spine, which has no eye cell. A key of either column reports the layers it
+  flipped as one `LayersEvent::Toggle`. It reported one for each.
+- The key of a toggle column (`ToggleColumn::key`) flips the selected rows when the lead's own cell is closed. It did
+  nothing. Its `ToggleEdit::mods` are none, so a key with Alt or Cmd is not taken for a click with them held.
+- `LayersPanel::hidden_eye_box(false)` leaves a hidden layer's eye cell blank in place of the empty box. The cell keeps
+  its name and state, and still takes clicks and sweeps. The default draws the box.
+
 ### craft-layers: a panel without the effects badge and disclosure
 
 - `LayersPanel::effects_parts(false)` leaves out the `fx` badge and the effects disclosure of a layer with effects, and
