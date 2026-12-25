@@ -164,6 +164,9 @@ pub(crate) fn fits_shadows(p: &Profile, intent: Intent) -> bool {
 /// Grays in the ramp of [`table_black`], from L* 0 to L* 100.
 const RAMP: usize = 256;
 
+/// Prints at most this far apart in L* are equal: the tables are evaluated in single precision.
+const LEVEL: f64 = 1e-3;
+
 /// Luminance of the black that the `intent` table of the destination `p` is made for: a ramp of
 /// grays goes through the table and is read back relative colorimetric, and [`shadow_start`] is its
 /// L*. L* 0, the paper's initial estimate for these intents, when the ramp has no shadows to
@@ -201,11 +204,12 @@ fn table_black(p: &Profile, intent: Intent) -> Result<f64, CmsError> {
 /// or its vertex when it stays above. The paper takes the vertex every time, as an approximation of
 /// the meeting point; a straight shadow has none, and there the two are far apart.
 ///
-/// `None` when the ramp does not get lighter, or has fewer than three grays to fit.
+/// `None` when the ramp or the part to fit does not get lighter, or there are fewer than three grays
+/// to fit.
 fn shadow_start(printed: &[f64]) -> Option<f64> {
     let (&black, &white) = (printed.first()?, printed.last()?);
     let range = white - black;
-    if range.is_nan() || range <= 0.0 {
+    if range.is_nan() || range <= LEVEL {
         return None;
     }
     let step = 100.0 / (printed.len() - 1) as f64;
@@ -222,8 +226,12 @@ fn shadow_start(printed: &[f64]) -> Option<f64> {
     if shadow.len() < 3 {
         return None;
     }
+    let (&(last, light), &(first, dark)) = (shadow.first()?, shadow.last()?);
+    if (light - dark) * range <= LEVEL {
+        // The vertex of a curve through equal prints is wherever rounding puts it.
+        return None;
+    }
     // x counts from -1 to 1 over the shadow, which keeps a narrow one well conditioned.
-    let (&(last, _), &(first, _)) = (shadow.first()?, shadow.last()?);
     let (middle, half) = ((first + last) / 2.0, (last - first) / 2.0);
     let (mut s, mut r) = ([0.0f64; 5], [0.0f64; 3]);
     for (l, y) in shadow {

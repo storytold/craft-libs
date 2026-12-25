@@ -162,6 +162,22 @@ fn preserved_black_is_as_dark_as_the_ordinary_transform_prints_it() {
     }
 }
 
+/// The printed ramp is evened out, so the reversal has to be found in the source itself.
+#[test]
+fn a_source_whose_black_reverses_is_refused() {
+    let press_of = |back: Vec<f32>| {
+        let tables = || (Curve::Identity, Curve::Table(back.clone()));
+        press(ColorSpace::Cmyk, Pcs::Lab, [tables(), tables(), tables()])
+    };
+    let dst = compressed(ColorSpace::Cmyk, Pcs::Lab);
+    for intent in COMPRESSING {
+        let opts = TransformOptions { intent, ..Default::default() };
+        assert!(BlackPreserving::new(&press_of(vec![0.0, 0.2, 0.6, 1.0]), &dst, opts).is_ok(), "{intent:?}");
+        let refused = BlackPreserving::new(&press_of(vec![0.0, 0.6, 0.2, 1.0]), &dst, opts);
+        assert!(matches!(refused, Err(CmsError::Unsupported(_))), "{intent:?}: {refused:?}");
+    }
+}
+
 #[test]
 fn tables_that_give_no_ramp_still_convert() {
     // Every gray prints alike.
@@ -205,6 +221,15 @@ fn shadows_start_where_the_fitted_curve_leaves_black() {
     assert_eq!(start(&|_| 40.0), None);
     assert_eq!(start(&|l| 100.0 - l), None);
     assert_eq!(start(&|l| if l < 60.0 { 0.0 } else { 100.0 }), None);
+    // The grays to fit print alike, or differ by less than the tables resolve.
+    for bend in [0.0, 1e-7] {
+        let level = |l: f64| match l {
+            ..20.0 => 0.0,
+            20.0..60.0 => 10.0 + bend * (l - 20.0).powi(2),
+            _ => 100.0,
+        };
+        assert_eq!(start(&level), None, "{bend}");
+    }
     assert_eq!(start(&|_| f64::NAN), None);
     assert_eq!(shadow_start(&[]), None);
     assert_eq!(shadow_start(&[20.0]), None);

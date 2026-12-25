@@ -56,6 +56,8 @@ impl BlackPreserving {
             // The transform compensates to the black of the destination's table, which its table
             // back to the PCS need not give. What the two print is on one scale.
             let print = TransformOptions { intent: Intent::RelativeColorimetric, bpc: false, ..opts };
+            // Refuses a source ramp that reverses, which the printed ramp evens out.
+            k_ramp_lightness(src, opts)?;
             (printed_k_ramp(&transform, dst, print)?, k_ramp_lightness(dst, print)?)
         } else {
             (k_ramp_lightness(src, opts)?, k_ramp_lightness(dst, opts)?)
