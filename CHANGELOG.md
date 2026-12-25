@@ -2070,6 +2070,17 @@ even when the embedding binary disables defaults.
 - Breaking, on wasm32 only: `egui::Tablet` is no longer `Send` or `Sync` there, as it holds the page's listeners. On macOS
   and Windows it already stays on its thread.
 
+### craft-ui-panels, craft-ui-patterns: docks can lie over the canvas in a normal window
+
+- `DockConfig::docks_over_canvas` lays the start and end docks over the canvas, which keeps the whole room, as they lie
+  in body-only mode: for a full-screen mode that keeps its panels. Off by default.
+- A panel dropped on a dock that lies over the canvas, in body-only mode too, no longer lands in the canvas group under
+  the dock.
+- The wheel, a pinch included, over a dock that lies over the canvas, in body-only mode too, no longer moves the canvas
+  under the dock (`WheelTaker::covers`, which `runtime::pointer::hold_ground` registers).
+- When `docks_over_canvas` changes during a press, the docks move once the press is over, so a click or a drag in one
+  ends there (`runtime::pointer::press_running`).
+
 ### craft-tablet: the Wayland pen shows the UI's cursor image (breaking)
 
 - On native Wayland at display scale 1, the pen shows the cursor image the UI sets

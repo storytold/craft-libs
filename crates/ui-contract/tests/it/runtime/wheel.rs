@@ -2,7 +2,7 @@
 
 use craft_behavior::nav::WheelCarry;
 use craft_behavior::overlay::{Align, Side};
-use craft_behavior::{GESTURE_GAP, Sense, Wheel, WheelNotch, WheelPhase, WheelSource, WheelTaker, WheelUnit};
+use craft_behavior::{GESTURE_GAP, Sense, SidewaysWheel, Wheel, WheelNotch, WheelPhase, WheelSource, WheelTaker, WheelUnit};
 use craft_host::target::Os;
 use craft_keymap::Mods;
 use craft_ui::contract::overlay::{Anchor, Place};
@@ -1353,6 +1353,37 @@ fn a_wheel_that_zooms_carries_its_lines_and_the_gesture_gathers_them() {
     fixture.advance(1.0);
     let alt = step(&mut fixture, vec![wheel_event(MouseWheelUnit::Line, Vec2::new(0.0, 1.0), TouchPhase::Move, Modifiers::ALT)]);
     assert!(alt.len() == 1 && near(alt[0].zoom_lines, Vec2::new(0.0, 1.0)), "one notch at three times the speed: {alt:?}");
+}
+
+/// A timeline turns the zoom wheel into a scroll. Under a dock over the canvas it does not reach that wheel, so the list
+/// in the dock is not scrolled by it.
+#[trial]
+fn a_covered_sideways_zone_leaves_the_zoom_wheel_of_the_dock_over_it_alone() {
+    let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+    let [timeline, dock, list] = ["covered_timeline", "covering_dock", "list_in_the_dock"].map(Id::unique);
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
+    let scrolled = |covers: bool| {
+        let read = Cell::new((None, None));
+        let mut show_frame = |ui: &mut Ui| {
+            let zone = WheelTaker::new(timeline, rect).horizontal(true).vertical(true).zoom(true).sideways(Some(SidewaysWheel::Command));
+            register(ui.ctx(), zone);
+            if covers {
+                register(ui.ctx(), WheelTaker::new(dock, rect).covers(true));
+                register(ui.ctx(), WheelTaker::new(list, rect).vertical(true).scrolls(true));
+            }
+            read.set((take(ui.ctx(), timeline), take(ui.ctx(), list)));
+        };
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show_frame);
+        frames.frame(vec![pointer::moved(rect.center())], &mut show_frame);
+        frames.hold(ctrl);
+        frames.frame(vec![wheel_event(MouseWheelUnit::Line, Vec2::new(0.0, -1.0), TouchPhase::Move, ctrl)], &mut show_frame);
+        let moves = |share: Option<Vec2>| share.is_some_and(|scroll| scroll.y != 0.0);
+        let (timeline, list) = read.get();
+        (moves(timeline), moves(list))
+    };
+    assert_eq!(scrolled(false), (true, false), "CONTROL: the bare timeline scrolls by the zoom wheel");
+    assert_eq!(scrolled(true), (false, false), "under the dock it does not, and neither does the list over it");
 }
 
 #[trial]

@@ -256,6 +256,24 @@ pub fn edge_bands<P: Clone + Eq + Hash>(
         .collect()
 }
 
+impl EdgeBand {
+    /// The parts of the band that `cover`, a dock that lies over the area, leaves bare along the band's edge: up to two,
+    /// before and after the cover. A band the cover does not reach stays as it is.
+    pub fn beside(self, cover: Rect) -> Vec<Self> {
+        if !self.band.intersect(cover).is_positive() {
+            return vec![self];
+        }
+        let upright = matches!(self.side, DockSide::Start | DockSide::End);
+        let (along, covered) = if upright { (self.band.y_range(), cover.y_range()) } else { (self.band.x_range(), cover.x_range()) };
+        let (before, after) = (egui::Rangef::new(along.min, covered.min), egui::Rangef::new(covered.max, along.max));
+        let part = |bare: egui::Rangef| {
+            let cut = |rect: Rect| if upright { Rect::from_x_y_ranges(rect.x_range(), bare) } else { Rect::from_x_y_ranges(bare, rect.y_range()) };
+            EdgeBand { band: cut(self.band), line: cut(self.line), ..self.clone() }
+        };
+        [before, after].into_iter().filter(|bare| bare.span() > 0.0).map(part).collect()
+    }
+}
+
 /// Registers the bands as the dock's edge spots, for the next pass's drops; over a tab strip each reaches
 /// `strip_reach` from its edge (`DockSizes::strip_reach`).
 pub fn register_edge_bands<P: Clone + PartialEq + Debug + Send + Sync + 'static>(ctx: &Context, dock: Id, bands: &[EdgeBand], strip_reach: f32) {
