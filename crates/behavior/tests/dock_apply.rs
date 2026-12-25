@@ -649,6 +649,74 @@ fn a_panel_that_docks_only_in_columns_never_lands_in_a_frame() {
     assert_eq!(sorted(saved.layout()), [1, 2, 3, 4, 6]);
 }
 
+/// Panels with `side_edge_columns` dropped at a side edge of the docked area take a dock column (photocraft#28295): the
+/// innermost of that edge's dock, or a new dock where the edge has none, outside a row below the canvas. It collapses
+/// to icons, closes and comes back as one. Without the permission, at the top and bottom, and where a frame stands
+/// between the canvas and the dock, the drop still adds a frame.
+#[test]
+fn a_side_edge_drop_makes_a_dock_column_for_panels_that_ask_for_one() {
+    let policy = |p: &u32| match p {
+        1 => Permissions::PROTECTED,
+        8 => Permissions::ALL,
+        _ => Permissions::ALL.side_edge_columns(true),
+    };
+    let edge = |panel: u32, side: DockSide| Action::move_group(panel, Target::at(1, DockPlacement::Edge(side)));
+    let node = |layout: &Layout<u32>, panel: u32| matches!(layout.place(&panel), Some(PanelPlace::Node(_)));
+
+    let mut layout = docked();
+    layout.apply_with_permissions(edge(6, DockSide::End), policy).unwrap();
+    assert_eq!(end_dock(&layout).last().unwrap().panels().collect::<Vec<_>>(), [&6, &7], "innermost, with its tabs");
+    assert_eq!(end_dock(&layout).len(), 3);
+    layout.apply_with_permissions(edge(4, DockSide::Start), policy).unwrap();
+    let start = layout.dock_path(DockEdge::Start).unwrap();
+    assert_eq!(start.len(), 1, "a new dock beside everything else, past the row below the canvas: {layout:?}");
+    layout.apply_with_permissions(edge(5, DockSide::Start), policy).unwrap();
+    let Some(PanelPlace::Dock { path, column: 1, .. }) = layout.place(&5) else { panic!("inside the column before it: {layout:?}") };
+    assert_eq!(path, layout.dock_path(DockEdge::Start).unwrap());
+
+    layout.apply_with_permissions(Action::set_iconic(5, true), policy).unwrap();
+    assert!(column_of(&layout, 5).iconic && !column_of(&layout, 4).iconic);
+    let kept = layout.clone();
+    layout.apply_with_permissions(edge(5, DockSide::Start), policy).unwrap();
+    assert_eq!(layout, kept, "the innermost column dropped on its own edge stays");
+    let mut workspace = Workspace::new(layout);
+    workspace.apply(Action::close(5), false, policy).unwrap();
+    workspace.apply(Action::open(5, None), false, policy).unwrap();
+    assert_eq!(workspace.layout(), &kept, "it comes back to its column");
+
+    for (panel, side) in [(8, DockSide::Start), (6, DockSide::Bottom), (6, DockSide::Top)] {
+        let mut framed = docked();
+        framed.apply_with_permissions(edge(panel, side), policy).unwrap();
+        assert!(node(&framed, panel), "{panel} at {side:?}: {framed:?}");
+    }
+
+    // A layout saved with a frame beside the canvas: the edge between them keeps adding frames, the other makes a column.
+    let mut old = docked();
+    old.apply(Action::move_group(5, Target::at(1, DockPlacement::Edge(DockSide::Start)))).unwrap();
+    assert!(node(&old, 5));
+    let mut inside = old.clone();
+    inside.apply_with_permissions(edge(6, DockSide::Start), policy).unwrap();
+    assert!(node(&inside, 6), "{inside:?}");
+    old.apply_with_permissions(edge(6, DockSide::End), policy).unwrap();
+    assert!(!node(&old, 6) && node(&old, 5), "{old:?}");
+}
+
+/// A column at the theme's width moved to the side edge it stands at keeps that width instead of its neighbour's.
+#[test]
+fn a_column_moved_to_its_own_side_edge_keeps_its_width() {
+    let columns = vec![Column::new(vec![g(&[2], 0)]).with_width(180.0), Column::new(vec![g(&[5], 0)])];
+    let split = Node::split(Axis::X, SplitSize::FixedSecond(300.0), tabs(&[1], 0), Node::dock(DockEdge::End, columns));
+    let before = Layout::new(Some(split), Vec::new());
+    let policy = |p: &u32| if *p == 1 { Permissions::PROTECTED } else { Permissions::ALL.side_edge_columns(true) };
+    let edge = || DockPlacement::Edge(DockSide::End);
+    let to = || Target::at(1, edge());
+    for action in [Action::move_beside(5, 1, edge()), Action::open_at(5, 1, edge()), Action::move_group(5, to()), Action::move_column(5, to())] {
+        let mut layout = before.clone();
+        layout.apply_with_permissions(action, policy).unwrap();
+        assert_eq!(layout, before);
+    }
+}
+
 /// A location whose anchor, sibling and tab-before name `anchor`.
 fn recorded(layout: &Layout<u32>, anchor: u32) -> craft_behavior::dock::Location<u32> {
     let mut location = layout.location(&5).unwrap();
