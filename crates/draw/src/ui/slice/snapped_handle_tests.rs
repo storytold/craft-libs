@@ -111,3 +111,26 @@ fn a_shift_corner_resize_judges_a_guide_where_it_lands() {
     let to = snapped_handle_to(rect, [1, 1], at, &over(&snap), land);
     assert_eq!(to.x, at.x, "the guide stops short of the landed corner");
 }
+
+/// A shift corner resize whose guide lookup cycles between the raw corner and the guide's coordinate leaves the
+/// corner unsnapped: the guide does not reach where the snapped corner would land.
+#[trial]
+fn a_cycling_guide_lookup_on_either_axis_leaves_the_corner_unsnapped() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    let from = handle_point(rect, [1, 1]);
+    let land = |p: Point| handle_point(crate::geometry::artboard::resized_keep_ratio(rect, [1, 1], p - from, false), [1, 1]);
+    let at = Point::new(112.1, 52.4);
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 110.0, SnapKind::Guide).pulls_within((55.5, 56.5)));
+    let to = snapped_handle_to(rect, [1, 1], at, &over(&targets), land);
+    assert_eq!(to, at, "the guide does not reach the corner snapped to it");
+
+    let rect = Rect::new(0.0, 0.0, 50.0, 100.0);
+    let from = handle_point(rect, [1, 1]);
+    let land = |p: Point| handle_point(crate::geometry::artboard::resized_keep_ratio(rect, [1, 1], p - from, false), [1, 1]);
+    let at = Point::new(52.4, 112.1);
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::X, 110.0, SnapKind::Guide).pulls_within((55.5, 56.5)));
+    let to = snapped_handle_to(rect, [1, 1], at, &over(&targets), land);
+    assert_eq!(to, at, "the guide does not reach the corner snapped to it in y");
+}

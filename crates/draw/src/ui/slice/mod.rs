@@ -385,27 +385,25 @@ pub(crate) fn snapped_handle_to(rect: Rect, handle: [i8; 2], point: Point, snap:
     }
     let x_at = |y: f64| {
         let mut x = point.x;
-        let mut next = x;
         for _ in 0..3 {
-            next = (snap.at)(Axis::Y, point.x, ys(land(Point::new(x, y))));
+            let next = (snap.at)(Axis::Y, point.x, ys(land(Point::new(x, y))));
             if next == x {
                 return next;
             }
             x = next;
         }
-        next
+        point.x
     };
     let y_at = |x: f64| {
         let mut y = point.y;
-        let mut next = y;
         for _ in 0..3 {
-            next = (snap.at)(Axis::X, point.y, xs(land(Point::new(x, y))));
+            let next = (snap.at)(Axis::X, point.y, xs(land(Point::new(x, y))));
             if next == y {
                 return next;
             }
             y = next;
         }
-        next
+        point.y
     };
     let x0 = x_at(point.y);
     let x_holds = |y: f64| {

@@ -357,3 +357,17 @@ fn a_shift_corner_resize_of_an_artboard_judges_a_guide_where_the_corner_lands() 
     assert_eq!(resized_with((52.2, 60.0)).width(), 110.0, "the guide reaches the snapped corner");
     assert_eq!(resized_with((51.0, 54.0)).width(), 112.0, "the guide stops short of the snapped corner");
 }
+
+/// A corner resize that flips past the opposite edge still judges a limited guide where the dragged corner lands.
+#[trial]
+fn a_flipped_corner_resize_tracks_the_dragged_corner() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    let room = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0));
+    let view = CanvasView::new(room, Point::ORIGIN, 1.0);
+    let pos = view.to_screen(Point::new(-12.0, -12.0));
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, -10.0, SnapKind::Guide).pulls_within((-20.0, -5.0)));
+    let rect = super::overlay::resize_to(&view, rect, [1, 1], pos, craft_keymap::Mods::NONE, &over(&targets));
+    assert_eq!(rect.x0, -10.0, "the dragged left edge meets the guide");
+    assert_eq!(rect.x1, 0.0);
+}

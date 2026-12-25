@@ -174,7 +174,23 @@ impl Snap {
             return (at, lines);
         }
         // Guides found in reach of the original point stay candidates when rounding takes the point out of their
-        // tolerance; a guide that no longer reaches where the point lands lets go.
+        // tolerance; a guide that no longer reaches where the point lands lets go, unless the rounded point finds a
+        // crossing that both guides hold.
+        let rounded_lookup = || {
+            let start = Point::new(self.rounded(point.x), self.rounded(point.y));
+            let (at, lines) = self.targets.snap_point_of(start, tolerance, kinds);
+            // A snapped coordinate can itself round off the other guide's extent: both hold where they can, else y alone
+            // (the vertical line goes), else x alone.
+            for dropped in [None, Some(Axis::Y), Some(Axis::X)] {
+                let kept: Vec<SnapLine> = lines.iter().filter(|line| Some(line.along) != dropped).copied().collect();
+                let x = if dropped == Some(Axis::Y) { start.x } else { at.x };
+                let y = if dropped == Some(Axis::X) { start.y } else { at.y };
+                if reaches(&kept, Point::new(x, y)) {
+                    return (Point::new(x, y), kept);
+                }
+            }
+            (start, Vec::new())
+        };
         for dropped in [Some(Axis::Y), Some(Axis::X)] {
             let kept: Vec<SnapLine> = lines.iter().filter(|line| Some(line.along) != dropped).copied().collect();
             if kept.is_empty() {
@@ -184,22 +200,16 @@ impl Snap {
             let y = if dropped == Some(Axis::X) { point.y } else { at.y };
             let candidate = Point::new(x, y);
             if reaches(&kept, candidate) {
+                if kept.len() == 1 {
+                    let (rounded, rounded_lines) = rounded_lookup();
+                    if rounded_lines.len() == 2 {
+                        return (rounded, rounded_lines);
+                    }
+                }
                 return (candidate, kept);
             }
         }
-        let start = Point::new(self.rounded(point.x), self.rounded(point.y));
-        let (at, lines) = self.targets.snap_point_of(start, tolerance, kinds);
-        // A snapped coordinate can itself round off the other guide's extent: both hold where they can, else y alone
-        // (the vertical line goes), else x alone.
-        for dropped in [None, Some(Axis::Y), Some(Axis::X)] {
-            let kept: Vec<SnapLine> = lines.iter().filter(|line| Some(line.along) != dropped).copied().collect();
-            let x = if dropped == Some(Axis::Y) { start.x } else { at.x };
-            let y = if dropped == Some(Axis::X) { start.y } else { at.y };
-            if reaches(&kept, Point::new(x, y)) {
-                return (Point::new(x, y), kept);
-            }
-        }
-        (start, Vec::new())
+        rounded_lookup()
     }
 
     /// Every line `point` could snap to, not only the nearest on each axis: for a tool that moves the point along a path

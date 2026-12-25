@@ -2,7 +2,7 @@
 //! names stay the `Pasteboard`'s.
 
 use super::{ArtboardEvent, ArtboardItem, ArtboardRules, ArtboardToolWords, Boards, KeyAct, key_events, label, resized};
-use crate::geometry::artboard::drawn_rect;
+use crate::geometry::artboard::{drawn_rect, resized_with_handle};
 use crate::geometry::slice::HANDLES;
 use crate::ui::add_beside::AddSide;
 use crate::ui::slice::{EdgeSnap, Run, handle_point, snapped_handle_to, snapped_move, whole};
@@ -577,7 +577,10 @@ fn lines_up(rect: DocRect, line: &SnapLine) -> bool {
 pub(super) fn resize_to(view: &craft_behavior::CanvasView, rect: DocRect, handle: [i8; 2], pos: Pos2, mods: Mods, snap: &EdgeSnap<'_>) -> DocRect {
     let doc = view.to_doc(pos);
     let from = handle_point(rect, handle);
-    let land = |p: Point| handle_point(resized(rect, handle, p - from, mods), handle);
+    let land = |p: Point| {
+        let (landed, dragged) = resized_with_handle(rect, handle, p - from, mods.shift, mods.alt);
+        handle_point(landed, dragged)
+    };
     let to = snapped_handle_to(rect, handle, doc, snap, land);
     resized(rect, handle, to - from, mods)
 }
