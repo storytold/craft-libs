@@ -85,6 +85,34 @@ fn text_keeps_paragraphs_runs_entities_spaces_tabs_and_breaks() {
 }
 
 #[test]
+fn a_document_field_is_the_text_stored_in_it() {
+    let cell = |inner: &str| {
+        let wb =
+            open(&row(&format!(r#"<table:table-cell office:value-type="string"><text:p>Before[{inner}]After</text:p></table:table-cell>"#))).unwrap();
+        shown(&wb.sheets[0], CellRef::new(0, 0))
+    };
+    for (field, shows) in [
+        (r#"<text:date style:data-style-name="N2" text:date-value="2026-11-18">11/18/26</text:date>"#, "11/18/26"),
+        ("<text:time>09:30:00</text:time>", "09:30:00"),
+        ("<text:sheet-name>Fields</text:sheet-name>", "Fields"),
+        ("<text:title>Q&amp;A  2026</text:title>", "Q&A 2026"),
+        ("<text:span><text:file-name>a.ods</text:file-name></text:span>", "a.ods"),
+        ("<text:sheet-name>Fields</text:sheet-name>/<text:page-count>3</text:page-count>", "Fields/3"),
+        ("<text:sender-company>Craft</text:sender-company>", "Craft"),
+        (r#"<text:user-defined text:name="Client">Ana</text:user-defined>"#, "Ana"),
+    ] {
+        assert_eq!(cell(field), text(&format!("Before[{shows}]After")), "{field}");
+    }
+    // Not part of the text the cell shows; the hidden text while its condition is true.
+    for other in [
+        r#"<text:hidden-text text:condition="ooow:1" text:string-value="no">no</text:hidden-text>"#,
+        "<text:note><text:note-citation>1</text:note-citation><text:note-body><text:p>no <text:title>no</text:title></text:p></text:note-body></text:note>",
+    ] {
+        assert_eq!(cell(other), text("Before[]After"), "{other}");
+    }
+}
+
+#[test]
 fn repeats_merges_names_and_an_empty_tail_stay_sparse() {
     let wb = open(&ods(r#"
       <table:table table:name="First &amp; Second">

@@ -11,7 +11,7 @@ and its merged ranges. A cell keeps the file's terms:
 |---|---|
 | `value_type` | `office:value-type`, or `calcext:value-type="error"` |
 | `raw`, `currency` | the value attribute for the type, `office:currency` |
-| `text`, `paragraphs` | the displayed paragraphs, white space collapsed as ODF says, annotations left out |
+| `text`, `paragraphs` | the displayed paragraphs, white space collapsed as ODF says, document fields as the text stored in them, annotations left out |
 | `formula` | `table:formula` as written (`of:=…`), not translated |
 | `style` | `table:style-name` |
 | `covered` | a `table:covered-table-cell` |
