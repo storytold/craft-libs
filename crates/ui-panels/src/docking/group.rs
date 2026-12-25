@@ -812,11 +812,9 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         let shown_at = listed.iter().position(|tab| tab.key == shown);
         let dressed = listed.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &[], &env));
         let least = panel_strip(Label::default(), self.tab_look).shrunk_width(cx.ui, dressed, shown_at).ceil();
-        if least < tabs {
-            return beside_share;
-        }
-        // Half a point over, so no rounding of the line leaves the items a hair short of the control.
-        beside_share.min(least + gap + control + 0.5)
+        // Half a point over, so no rounding of the line leaves the items a hair short of the control. The tabs at their
+        // least may need less than `tabs`, which counts the overflow button and the shown tab's count.
+        beside_share.min(least.max(tabs) + gap + control + 0.5)
     }
 
     /// Starts a drag of the whole group: its drop region shows the group's name.

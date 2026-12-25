@@ -999,6 +999,39 @@ fn a_large_end_share_settles_at_every_width() {
     }
 }
 
+// The shown tab with a long count beside an overflow button takes more than both tabs do once they shrink, as the count
+// goes first. In a wide group with items of a large share after them, every tab shows, and the drag band keeps the
+// width it has without items.
+#[trial]
+fn short_tabs_beside_a_large_end_share_keep_the_drag_band_whole() {
+    use craft_behavior::IconId;
+    use craft_ui::buttons::IconButton;
+    use craft_ui::contract::Props as _;
+    use craft_ui::docking::HeaderPlace;
+    use craft_ui::tabs::PanelTabLook;
+    let band = |place: Option<HeaderPlace>| {
+        let panels = vec![PanelTitle::new(PanelKey::new(1), "A").count(Some(1_000_000)), PanelTitle::new(PanelKey::new(2), "B")];
+        let mut fixture = Fixture::new(move |ui| {
+            let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).menu(panel_rows);
+            let mut group = group.tab_look(PanelTabLook::Underline);
+            if let Some(place) = place {
+                group = group.header_place(place).extra(|ui, _| {
+                    IconButton::new(IconId::new("settings")).label("Next size").show(ui);
+                });
+            }
+            let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(420.0, 200.0)), |_, _| ());
+        });
+        fixture.settle();
+        assert!(fixture.by_label("B").is_some_and(|node| node.rect.is_positive()), "the last tab shows ({place:?})");
+        fixture.by_label("Move tab group").map_or(0.0, |node| node.rect.width())
+    };
+    let whole = band(None);
+    assert!(whole > 0.0, "the drag band shows");
+    for place in [HeaderPlace::end(0.7), HeaderPlace::end_capped(0.7), HeaderPlace::end(1.0)] {
+        assert!((band(Some(place)) - whole).abs() < 0.5, "the drag band beside {place:?} is as wide as without items");
+    }
+}
+
 // With `HeaderShare::Always` (`HeaderPlace::end_capped`) the end items are held to their share even where the few tabs
 // leave the room, so wide items are cut to their share and the tabs keep the rest of the line.
 #[trial]
