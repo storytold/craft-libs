@@ -8,6 +8,8 @@ pub(crate) mod flyout_hold_threshold;
 pub(crate) mod locate;
 pub(crate) mod work;
 
+pub(crate) mod flyout_context_selects;
+
 use craft_behavior::{GesturePhase, Mixed, PartKey};
 use craft_ui::contract::overlay::{PlacementChange, PlacementKind};
 use craft_ui::contract::{Props as _, Role, Show as _, Tracked};
