@@ -1635,7 +1635,7 @@ fn altgr_and_an_alt_code_type_into_the_field_and_leave_the_bar_alone() {
     assert!(fixture.by_label("Open file").is_none(), "no menu opens");
 }
 
-/// Text typed in the frame of the key that moves the keyboard to the bar still goes into the field, as in a slow frame.
+/// Text typed in the frame of the key or the Alt tap that moves the keyboard to the bar still goes into the field, as in a slow frame.
 #[trial]
 fn text_typed_in_the_frame_of_a_menu_key_stays_in_the_field() {
     use craft_ui::contract::Bind;
@@ -1643,8 +1643,9 @@ fn text_typed_in_the_frame_of_a_menu_key_stays_in_the_field() {
     use std::cell::RefCell;
     let press = |key, pressed, modifiers| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers };
     let (none, alt) = (Modifiers::NONE, Modifiers::ALT);
-    let keys: [(&str, Vec<Event>, bool); 2] = [
+    let keys: [(&str, Vec<Event>, bool); 3] = [
         ("F10", vec![press(Key::F10, true, none), press(Key::F10, false, none)], false),
+        ("Alt", vec![Event::ModifiersChanged(alt), Event::ModifiersChanged(none)], false),
         ("Alt+F", vec![press(Key::AltLeft, true, alt), press(Key::F, true, alt), press(Key::F, false, alt), press(Key::AltLeft, false, none)], true),
     ];
     for (name, events, opens) in keys {

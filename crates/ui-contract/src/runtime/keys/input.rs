@@ -427,8 +427,7 @@ impl Strip<'_> {
         if held.alt && (held.shift || held.ctrl || held.cmd) {
             alt.other_key = true;
         }
-        let lone = !alt.other_key && !self.alt_code_ended && !arrival.focus_lost_next;
-        if !held.alt && alt.down && lone && (self.alt_claimed || self.os != Os::Mac) {
+        if self.taps_alt(alt, held, arrival.focus_lost_next) {
             if self.holds_drafts {
                 batch.refused = !self.menu_bar_without_alt && !self.quiet_alt;
             } else if self.alt_claimed {
@@ -438,6 +437,19 @@ impl Strip<'_> {
             }
         }
         alt.down = held.alt;
+    }
+
+    /// Whether the change to the modifiers `held` releases a lone Alt (`alt_change`).
+    fn taps_alt(&self, alt: &AltTrack, held: Mods, focus_lost_next: bool) -> bool {
+        let lone = !alt.other_key && !self.alt_code_ended && !focus_lost_next;
+        !held.alt && alt.down && lone && (self.alt_claimed || self.os != Os::Mac)
+    }
+
+    /// Whether `event` releases a lone Alt that moves the focus to the menu bar, after key input in the same batch.
+    fn taps_bar(&self, batch: &Batch, alt: &AltTrack, event: &KeyEvent, focus_lost_next: bool) -> bool {
+        let bar = self.menu_bar && !self.menu_bar_without_alt && !self.holds_drafts && !self.alt_claimed;
+        let KeyEvent::Modifiers(held) = event else { return false };
+        bar && batch.has_keys() && self.taps_alt(alt, *held, focus_lost_next)
     }
 
     /// What the key stage makes of a press of `key` with `input`.
@@ -660,12 +672,7 @@ impl Strip<'_> {
     /// another node after a text edit wait unless they only scroll. Key input waits for a request that may move focus
     /// or a text field replacement that must commit before the next draft. Editors apply replacements in input order.
     fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent) -> bool {
-        let typed = !batch.texts.is_empty()
-            || !batch.presses.is_empty()
-            || !batch.clips.is_empty()
-            || !batch.claimed.is_empty()
-            || !batch.escapes.is_empty()
-            || !batch.releases.is_empty();
+        let typed = batch.has_keys();
         let edited = batch.access.iter().any(|(request, _)| request.edits_text());
         let selected = batch.access.iter().any(|(request, _)| request.selects_text());
         let owner = |request: &raw_input::Action| Self::access_owner(ctx, request);
@@ -702,14 +709,15 @@ impl Strip<'_> {
         }
     }
 
-    /// Holds a raw event or the extracted IME edits after an accessibility request that may move focus.
+    /// Holds a raw event or the extracted IME edits after an accessibility request that may move focus. `waits`: the caller
+    /// holds this event for a reason of its own.
     fn hold_later(
         &self,
         ctx: &Context,
         viewport: ViewportId,
         batch: &Batch,
         event: &KeyEvent,
-        escape_after_release: bool,
+        waits: bool,
         split: &mut Option<crate::runtime::ime::InputSplit>,
     ) -> bool {
         use crate::runtime::ime::{self, InputSplit};
@@ -717,7 +725,7 @@ impl Strip<'_> {
         if split.is_some() {
             return true;
         }
-        if escape_after_release || self.ends_pass(ctx, viewport, batch, event) {
+        if waits || self.ends_pass(ctx, viewport, batch, event) {
             *split = Some(InputSplit::BeforeEvent(batch.place));
             return true;
         }
@@ -1069,7 +1077,16 @@ pub(crate) fn input_hook(
             let escape_after_release = released
                 && matches!(&read, KeyEvent::Press { key, input, .. } if matches!(strip.use_of(*key, input), PressUse::Escape)
                     || (primary_released && primary_drag_escape && *key == Key::Escape && input.mods.is_none()));
-            if strip.hold_later(ctx, viewport, &batch, &read, escape_after_release, &mut split) {
+            // A lone Alt moves the focus to the bar as it is released: the field reads the text typed before it first.
+            let focus_lost_next = focus_loss.is_some_and(|loss| loss > batch.place);
+            if strip.hold_later(
+                ctx,
+                viewport,
+                &batch,
+                &read,
+                escape_after_release || strip.taps_bar(&batch, &stage.alt, &read, focus_lost_next),
+                &mut split,
+            ) {
                 later.push(arrived.clone());
                 return false;
             }
@@ -1157,8 +1174,7 @@ pub(crate) fn input_hook(
                     stage.alt.down = false;
                 }
             }
-            let arrival =
-                Arrival { at: arrived.at, ime_next, press_next, focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place), focus_gained };
+            let arrival = Arrival { at: arrived.at, ime_next, press_next, focus_lost_next, focus_gained };
             follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(batch.place));
             let kept = strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival);
             quiet_text &= batch.last_press.is_some();
