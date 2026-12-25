@@ -126,6 +126,9 @@ pub struct SliderField<'a> {
     /// How positions along the slider's track map to values.
     #[prop]
     scale: SliderScale,
+    /// Reverse the track presentation while keeping numeric edits and steps unchanged.
+    #[prop]
+    reversed: bool,
     /// The number field's codec. Without one it reads and writes using the environment's locale and unit kind.
     /// Range limits, typed-value snapping and model-unit steps still belong to this slider field.
     #[prop]
@@ -331,6 +334,7 @@ impl<'a> SliderField<'a> {
             layout: SliderFieldLayout::Stacked,
             controls_tooltip: None,
             scale: SliderScale::Linear,
+            reversed: false,
             number_codec: None,
             truncate_display: None,
             step: None,
@@ -419,6 +423,7 @@ impl<'a> SliderField<'a> {
             typed_range: self.typed_range.clone(),
             numeric_range: self.numeric_range.clone(),
             scale: self.scale,
+            reversed: self.reversed,
             number_codec: self.number_codec.clone(),
             truncate_display: self.truncate_display,
             step: self.step,
@@ -474,6 +479,7 @@ struct Look {
     typed_range: Option<RangeInclusive<f64>>,
     numeric_range: Option<RangeInclusive<f64>>,
     scale: SliderScale,
+    reversed: bool,
     number_codec: Option<NumberCodec>,
     truncate_display: Option<usize>,
     step: Option<f64>,
@@ -548,6 +554,7 @@ impl Look {
         let slider = Slider::new(bind, self.range.clone())
             .track_press(self.track_press)
             .scale(self.scale)
+            .reversed(self.reversed)
             .fill(self.fill)
             .wraps(self.wraps)
             .thumb(self.thumb)

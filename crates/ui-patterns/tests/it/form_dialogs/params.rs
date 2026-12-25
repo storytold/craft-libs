@@ -3160,6 +3160,91 @@ fn choice_enter_policy_preserves_popup_escape_and_defers_closed_enter() {
     assert_eq!(cancelled[0], cancelled[1]);
 }
 
+/// Reversal changes only pointer presentation; the model, typing and ordinary ranges remain ascending.
+#[trial]
+fn a_reversed_piecewise_range_centres_gamma_and_keeps_numeric_edits() {
+    let gamma = Param::new("gamma", "Gamma", ParamKind::range(0.01, 9.99, 1.0, SliderScale::Table(&[(0.01, 0.0), (1.0, 0.5), (9.99, 1.0)])))
+        .decimals(2)
+        .range_reversed(true);
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![gamma], &values);
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the Gamma track");
+    fixture.click_at(slider.center()).settle();
+    assert!((values.borrow().number("gamma").unwrap() - 1.0).abs() < 0.05);
+    fixture.click_at(slider.center() - Vec2::new(slider.rect.width() / 4.0, 0.0)).settle();
+    assert!(values.borrow().number("gamma").unwrap() > 1.0, "the left side holds high values");
+    fixture.click_at(slider.center() + Vec2::new(slider.rect.width() / 4.0, 0.0)).settle();
+    assert!(values.borrow().number("gamma").unwrap() < 1.0, "the right side holds low values");
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the Gamma number");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("2.50").key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().number("gamma"), Some(2.5));
+    fixture.click(&field).key(Key::ArrowUp, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
+    assert!(values.borrow().number("gamma").unwrap() > 2.5, "numeric Up still increases");
+}
+
+/// Explicit signs compose with the existing truncated readout and do not rewrite the stored number.
+#[trial]
+fn a_range_can_show_explicit_plus_without_changing_its_precision() {
+    let params = vec![
+        Param::new("signed", "Signed", ParamKind::range(-100.0, 100.0, 2.529, SliderScale::Linear))
+            .decimals(2)
+            .truncated_range_display(2)
+            .range_explicit_plus(),
+        Param::new("plain", "Plain", ParamKind::range(-100.0, 100.0, 2.529, SliderScale::Linear)).decimals(2).truncated_range_display(2),
+    ];
+    let mut fields = DialogFields::new();
+    fields.set("signed", FieldValue::Number(2.529));
+    fields.set("plain", FieldValue::Number(2.529));
+    let values = Rc::new(RefCell::new(fields));
+    let fixture = rows(params, &values);
+    assert!(fixture.texts().iter().any(|text| text.text == "+2.52"));
+    assert!(fixture.texts().iter().any(|text| text.text == "2.52"));
+    assert_eq!(values.borrow().number("signed"), Some(2.529));
+}
+
+/// Inspection observes the container's real disclosure rather than inserting fake command fields.
+#[trial]
+fn hosted_groups_report_actual_disclosures_only_when_opted_in() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "groups", DialogFields::new(), |fields| {
+        let mut observed = Param::group("Observed").initially_open(false).report_group_expansion();
+        observed.key = "observed-group".to_owned();
+        ParamDialog::new(
+            "groups",
+            "Groups",
+            vec![
+                observed,
+                Param::new("inside", "Inside", ParamKind::bool(false)),
+                Param::group("Ordinary"),
+                Param::new("other", "Other", ParamKind::bool(false)),
+            ],
+        )
+        .values(Bind::bound(fields))
+    }));
+    fixture.settle();
+    {
+        let host = host.borrow();
+        let dialog = host.get_by_id::<HostedParamDialog>(id).unwrap();
+        assert_eq!(dialog.groups().len(), 1);
+        assert_eq!(dialog.groups()[0].key, "observed-group");
+        assert!(!dialog.groups()[0].expanded);
+        assert!(dialog.fields().get("observed-group").is_none());
+    }
+    let disclosure = fixture.by_label("Observed").expect("the actual group disclosure");
+    fixture.click(&disclosure).settle();
+    {
+        let host = host.borrow();
+        let dialog = host.get_by_id::<HostedParamDialog>(id).unwrap();
+        assert!(dialog.groups()[0].expanded);
+        assert!(dialog.fields().get("observed-group").is_none());
+    }
+    assert!(fixture.by_label("Inside").is_some(), "the real body is now shown");
+    fixture.click(&disclosure).settle();
+    assert!(!host.borrow().get_by_id::<HostedParamDialog>(id).unwrap().groups()[0].expanded);
+}
+
 /// A blend row takes the same opt-in: Enter on the closed list answers the form, Enter in the open list picks.
 #[trial]
 fn choice_enter_policy_covers_the_blend_row() {
@@ -3495,4 +3580,36 @@ fn an_extended_range_does_not_round_a_clamped_number_past_its_numeric_bound() {
             "the editor's accepted boundary survives remembering"
         );
     }
+}
+
+#[trial]
+fn repeated_group_keys_report_independent_disclosures() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "repeat", DialogFields::new(), |fields| {
+        let group = |label: &'static str| {
+            let mut head = Param::group(label).report_group_expansion();
+            head.key = "advanced".to_owned();
+            head
+        };
+        ParamDialog::new(
+            "repeat",
+            "Groups",
+            vec![
+                group("First"),
+                Param::new("a", "Inside first", ParamKind::bool(false)),
+                group("Second"),
+                Param::new("b", "Inside second", ParamKind::bool(false)),
+            ],
+        )
+        .values(Bind::bound(fields))
+    }));
+    fixture.settle();
+    let second = fixture.by_label("Second").expect("second disclosure");
+    fixture.click(&second).settle();
+    let host = host.borrow();
+    let groups = host.get_by_id::<HostedParamDialog>(id).unwrap().groups();
+    let reported: Vec<_> = groups.iter().map(|group| (group.key.as_str(), group.repeat, group.expanded)).collect();
+    assert_eq!(reported, [("advanced", 0, true), ("advanced", 1, false)]);
 }

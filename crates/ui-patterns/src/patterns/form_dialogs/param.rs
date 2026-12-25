@@ -665,6 +665,9 @@ pub(crate) struct RowOptions {
     /// Optional number-field bounds independent of a range row's physical slider track.
     pub(crate) numeric_range: Option<RangeInclusive<f64>>,
     pub(crate) truncated_range_display: Option<usize>,
+    pub(crate) range_reversed: bool,
+    pub(crate) range_explicit_plus: bool,
+    pub(crate) report_group_expansion: bool,
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
     /// Typed values keep the range row's decimals instead of snapping to its step ([`Param::arrow_step`]).
@@ -1778,6 +1781,33 @@ impl Param {
             ParamKind::OptionalNumber { decimals, .. } => *decimals = places,
             ParamKind::Range { .. } => self.options.get_or_insert_default().range_decimals = Some(places),
             _ => {}
+        }
+        self
+    }
+
+    /// Reverse a range row's inline track, leaving its model range and numeric editing unchanged.
+    #[must_use]
+    pub fn range_reversed(mut self, on: bool) -> Self {
+        if matches!(self.kind, ParamKind::Range { .. }) {
+            self.options.get_or_insert_default().range_reversed = on;
+        }
+        self
+    }
+
+    /// Show a plus sign on positive range values using the existing number-field codec.
+    #[must_use]
+    pub fn range_explicit_plus(mut self) -> Self {
+        if matches!(self.kind, ParamKind::Range { .. }) {
+            self.options.get_or_insert_default().range_explicit_plus = true;
+        }
+        self
+    }
+
+    /// Report this group's actual disclosure state separately from command values.
+    #[must_use]
+    pub fn report_group_expansion(mut self) -> Self {
+        if matches!(self.option().head(), Head::Group { .. }) {
+            self.options.get_or_insert_default().report_group_expansion = true;
         }
         self
     }

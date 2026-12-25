@@ -13,7 +13,7 @@ use super::host_requests::HostRequests;
 use super::param::{Param, ParamKind, edited_rows, open_fields, set_color_field};
 use super::preview::{PagerStep, PaneOverlay, PanePager, PreviewPane, PreviewState, PreviewView, PreviewZoom};
 
-use super::rows::{ParamRows, ParamRowsOutput, RadioLayout};
+use super::rows::{GroupExpansion, ParamRows, ParamRowsOutput, RadioLayout};
 
 use crate::contract::{
     Bind, BodyCx, CanvasGesture, CollectionEvent, Gap, NoValue, Outcome, Politeness, Props as _, Remember as _, Sampler as _, SaveKey, Show as _,
@@ -1630,7 +1630,7 @@ impl DialogRows<'_> {
             if let Some(note) = tab.note.as_ref().filter(|_| tab.read_only) {
                 Notice::new(Tone::Info, note.clone()).layout(NoticeLayout::Inline).show(ui);
             }
-            merge_rows(&mut out, self.group(ui, &tab.title, &tab.params, tab.read_only, values));
+            merge_rows(&mut out, self.group(ui, &tab.title, &tab.params, tab.read_only, values).on_tab(*shown));
         }
         if self.place == SharedRows::Below && !shared.is_empty() {
             merge_rows(&mut out, self.group(ui, title, shared, false, values));
@@ -1795,6 +1795,7 @@ pub struct HostedParamDialog {
     fields: DialogFields,
     build: Box<Build>,
     requests: HostRequests,
+    groups: Vec<GroupExpansion>,
     /// The drawn color the host last gave ([`StackDialog::drawn_colors`]), over the one `build` gives; `None` until the
     /// host gives one.
     drawn_colors: Option<Option<DrawnColors>>,
@@ -1955,6 +1956,7 @@ impl HostedParamDialog {
             fields,
             build: Box::new(build),
             requests: HostRequests::new(),
+            groups: Vec::new(),
             drawn_colors: None,
             range_alert: None,
             previews,
@@ -2006,6 +2008,12 @@ impl HostedParamDialog {
         self.id = dialog_id((self.key.as_str(), instance));
         self.instance = Some(self.id);
         self
+    }
+
+    /// Actual states of visible groups that opted into reporting, observed in the latest non-measuring pass.
+    /// Identify a group by its tab, key and repeat. These observations never enter `json_fields` or accepted command values.
+    pub fn groups(&self) -> &[GroupExpansion] {
+        &self.groups
     }
 
     /// The values the dialog shows.
@@ -2607,6 +2615,9 @@ impl StackDialog for HostedParamDialog {
                 self.filed_button = shown.accepting_button;
                 self.filed_tab = shown.accepted_tab;
             }
+        }
+        if !measuring {
+            self.groups = shown.rows.as_ref().map(|rows| rows.groups.clone()).unwrap_or_default();
         }
         if let Some(mut rows) = shown.rows {
             self.requests.absorb(&mut rows);

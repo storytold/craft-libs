@@ -61,6 +61,20 @@ const SEED_START: u64 = 0x9E37_79B9_7F4A_7C15;
 /// The chord that ends a row's sampling: held by the rows while one samples, so the dialog does not cancel.
 const ESCAPE: Chord = Chord::plain(Key::Escape);
 
+/// An opted-in group's actual disclosure state, separate from submitted command fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GroupExpansion {
+    /// The group parameter's stable key.
+    pub key: String,
+    /// Zero-based tab index for a tab's rows. Shared and standalone rows have no tab.
+    pub tab: Option<usize>,
+    /// Zero-based occurrence of this key among section heads within this row set, including hidden heads.
+    pub repeat: usize,
+    /// Whether its body is open after this pass's disclosure input.
+    pub expanded: bool,
+}
+
 /// What a [`ParamRows`] reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -102,9 +116,19 @@ pub struct ParamRowsOutput {
     pub action: Option<String>,
     /// The keys of the rows whose values an edit of this pass changed; defaults the pass fills in are no edit.
     pub edited: Vec<String>,
+    /// Actual states of visible groups that opt into `Param::report_group_expansion`.
+    pub groups: Vec<GroupExpansion>,
 }
 
 impl ParamRowsOutput {
+    /// Tag observations before combining a tab's rows with the shared rows.
+    pub(crate) fn on_tab(mut self, tab: usize) -> Self {
+        for group in &mut self.groups {
+            group.tab = Some(tab);
+        }
+        self
+    }
+
     /// This output and `later`'s, of rows shown after these in the same pass over the same values: the later rows'
     /// values and requests win, and the edited rows of both are kept.
     pub(crate) fn merged(mut self, later: ParamRowsOutput) -> ParamRowsOutput {
@@ -124,6 +148,7 @@ impl ParamRowsOutput {
             actions,
             action,
             edited,
+            groups,
         } = later;
         self.response = self.response.union(response);
         self.changed |= changed;
@@ -140,6 +165,7 @@ impl ParamRowsOutput {
         self.sampling_ended |= sampling_ended;
         self.actions.extend(actions);
         self.action = action.or(self.action);
+        self.groups.extend(groups);
         for key in edited {
             if !self.edited.contains(&key) {
                 self.edited.push(key);
@@ -464,6 +490,7 @@ impl<'a> ParamRows<'a> {
             actions,
             action,
             edited,
+            groups: pass.groups,
         }
     }
 }
@@ -548,6 +575,7 @@ struct Pass<'p> {
     heading: Option<String>,
     /// The rows share a line with the rows beside them ([`Param::beside_previous`]): each is compact, as a pair's.
     beside_run: bool,
+    groups: Vec<GroupExpansion>,
     /// Some row has an access key ([`Param::access_key`]): the pass notes where each row stands and which holds focus.
     access_keys: bool,
     /// How many rows the pass has shown.
@@ -769,6 +797,7 @@ impl<'p> Pass<'p> {
             shaded: false,
             heading: None,
             beside_run: false,
+            groups: Vec::new(),
             access_keys: false,
             shown_rows: 0,
             focused_row: None,
@@ -976,7 +1005,13 @@ impl<'p> Pass<'p> {
                 Section::fixed(title).id_salt(salt).strength(heading(ui, HeaderStrength::Section)).show(ui, |ui, _| self.body(ui, body));
             }
             Head::Group { open } => {
-                Section::new(title).initially_open(open).id_salt(salt).show(ui, |ui, _| self.body(ui, body));
+                let shown = Section::new(title).initially_open(open).id_salt(salt).show(ui, |ui, _| self.body(ui, body));
+                if head.option().report_group_expansion
+                    && !crate::runtime::measure::active(ui.ctx())
+                    && let Some(expanded) = shown.output.expanded
+                {
+                    self.groups.push(GroupExpansion { key: head.key.clone(), tab: None, repeat, expanded });
+                }
             }
             Head::Rule => {
                 Stack::new().id_salt(salt).fill_width().show(ui, |ui, _| {
@@ -1210,8 +1245,14 @@ impl<'p> Pass<'p> {
         let default = line.param.default_value().and_then(number_of);
         let short = option.short_slider();
         let mut show = |ui: &mut Ui| {
-            let mut slider =
-                SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout).after_slider(after);
+            let mut slider = SliderField::new(line.name.clone(), line.bind(value, default), range.clone())
+                .scale(scale)
+                .reversed(option.range_reversed)
+                .layout(layout)
+                .after_slider(after);
+            if option.range_explicit_plus {
+                slider = slider.explicit_plus();
+            }
             // `typed_range` leaves the field's default step to the track, where `SliderField::numeric_range` widens it too.
             if let Some(bounds) = &option.numeric_range {
                 slider = slider.typed_range(bounds.clone());
@@ -1343,6 +1384,9 @@ impl<'p> Pass<'p> {
                 .popup_slider_close_on_enter(option.popup_slider_close_on_enter)
                 .snap_popup_slider(snaps)
                 .scrub_by_label();
+                if option.range_explicit_plus {
+                    field = field.explicit_plus();
+                }
                 if whole {
                     field = field.whole_only(true);
                 }
