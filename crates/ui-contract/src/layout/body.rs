@@ -2907,9 +2907,10 @@ fn open_room(ui: &Ui, env: &Env) -> Vec2 {
         room.x = ui.max_rect().width();
     }
     // A body sized from its content offers its children the width it was offered, and a row body that placed its
-    // block behind a lead the width of its band; either less what they took.
+    // block behind a lead the width of its band; either less what they took. An offer without a bound stays without
+    // one: less an unbounded region it would be NaN.
     if let Some(offered) = env.offered.or(env.row_room) {
-        room.x += offered - ui.max_rect().width();
+        room.x = if offered.is_finite() { room.x + (offered - ui.max_rect().width()) } else { offered };
     }
     Vec2::new(if x { f32::INFINITY } else { room.x }, if y { f32::INFINITY } else { room.y })
 }

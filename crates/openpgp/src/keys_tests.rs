@@ -87,6 +87,46 @@ fn a_copy_with_a_subkey_revocation_stripped_never_undoes_it() {
     assert!(revoked(&outcome(&message, ALICE, &keys)));
 }
 
+/// A copy may bring a subkey's revocation without the signature that binds the subkey.
+#[test]
+fn a_copy_that_brings_a_subkey_revocation_without_its_binding_counts() {
+    let alice = secret(ALICE, Make { subkey: true, ..Make::default() });
+    let message = signed_at(&alice, made(&alice) + 100);
+    let mut only = subkey_revoked(&alice, made(&alice));
+    only.public_subkeys[0].signatures.retain(|s| s.typ() == Some(SignatureType::SubkeyRevocation));
+    let copy = PublicKey::parse(&only.to_bytes().unwrap()).unwrap().remove(0);
+    let mut keys = ring_of(&SignedPublicKey::from(alice.clone()));
+    assert!(matches!(outcome(&message, ALICE, &keys), Outcome::Verified(_)));
+    assert!(keys.insert(copy.clone()), "it is new");
+    assert!(revoked(&outcome(&message, ALICE, &keys)));
+    // The copy first, kept and read back, then the key.
+    let mut keys: KeyRing = PublicKey::parse(&copy.to_bytes()).unwrap().into_iter().collect();
+    assert!(keys.insert(public(&alice)));
+    assert!(revoked(&outcome(&message, ALICE, &keys)));
+}
+
+/// One key with the same subkey in it twice, either copy the revoked one, with its binding
+/// signature or without it.
+#[test]
+fn a_revocation_on_either_copy_of_a_subkey_counts() {
+    let alice = secret(ALICE, Make { subkey: true, ..Make::default() });
+    let message = signed_at(&alice, made(&alice) + 100);
+    let good = SignedPublicKey::from(alice.clone()).public_subkeys.remove(0);
+    let key = subkey_revoked(&alice, made(&alice));
+    let revoked_copy = key.public_subkeys[0].clone();
+    let mut only = revoked_copy.clone();
+    only.signatures.retain(|s| s.typ() == Some(SignatureType::SubkeyRevocation));
+    let with = |copies: Vec<_>| ring_of(&SignedPublicKey { public_subkeys: copies, ..key.clone() });
+    assert!(matches!(outcome(&message, ALICE, &with(vec![good.clone(), good.clone()])), Outcome::Verified(_)));
+    for copies in [vec![good.clone(), revoked_copy.clone()], vec![revoked_copy, good.clone()], vec![good.clone(), only.clone()], vec![only, good]] {
+        let keys = with(copies);
+        assert!(revoked(&outcome(&message, ALICE, &keys)));
+        // What is kept of it is revoked too, whichever copies those are.
+        let kept = &keys.keys()[0].inner().public_subkeys;
+        assert!(!kept.is_empty() && kept.iter().all(|s| s.signatures.iter().any(|s| s.typ() == Some(SignatureType::SubkeyRevocation))));
+    }
+}
+
 #[test]
 fn the_primary_keys_expiry_and_revocation_hold_for_its_subkeys() {
     let alice = secret(ALICE, Make { subkey: true, ..Make::default() });
