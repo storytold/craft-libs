@@ -19,8 +19,8 @@ use egui::Pos2;
 ///
 /// - A drag on the pasteboard draws a board ([`drawn_rect`]); a drag under the click slop (3 screen points) draws
 ///   nothing. Shift makes the board a square of the drag's shorter side, except under the rules where a Shift press is
-///   a marquee ([`ArtboardRules::multi_select`]). Esc cancels the drag; Cmd held is the app's momentary Move tool
-///   (`ToolHost::momentary`).
+///   a marquee ([`ArtboardRules::multi_select`]). Alt makes the press the board's centre. Esc cancels the drag; Cmd
+///   held is the app's momentary Move tool (`ToolHost::momentary`).
 /// - Under [`ArtboardRules::move_by_label`] a press inside a board off its [`content`](ArtboardItem::content) reports
 ///   `HandOff` and keeps the press open with nothing more to do, so the app's move tool, made current, takes its drag.
 /// - Illustrator's rules add: Shift-drag on the pasteboard is a marquee that selects the boards it touches, a click on
@@ -56,13 +56,16 @@ struct Drag {
     at: Point,
     /// The new board is a square (Shift).
     square: bool,
+    /// The press is the new board's centre (Alt).
+    centre: bool,
 }
 
 impl Drag {
-    /// The new board in whole pixels, with [`square`](Self::square) of the drag's shorter side. The points are rounded
-    /// first, so a press between pixels cannot make one side a pixel longer.
+    /// The new board in whole pixels, with [`square`](Self::square) of the drag's shorter side and with
+    /// [`centre`](Self::centre) as far to the press's other side as to the pointer. The points are rounded first, so a
+    /// press between pixels cannot make one side a pixel longer.
     fn board(&self) -> Rect {
-        let (a, b) = Constraint::Free.marquee_corners(self.start.round(), self.at.round(), self.square, false);
+        let (a, b) = Constraint::Free.marquee_corners(self.start.round(), self.at.round(), self.square, self.centre);
         drawn_rect(a, b)
     }
 }
@@ -166,12 +169,12 @@ impl ArtboardTool {
         (drag.run.is_some() && pointer.distance(drag.press) > slop && rect.width() >= 1.0 && rect.height() >= 1.0).then_some(rect)
     }
 
-    /// Takes the running drag to `pointer` and its Shift, reports the change of the board and returns it.
+    /// Takes the running drag to `pointer` and its Shift and Alt, reports the change of the board and returns it.
     fn follow(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> Option<Rect> {
         let at = Self::point(pointer, cx)?;
         let square = self.square(pointer);
         let drag = self.drag.as_mut()?;
-        (drag.at, drag.square) = (at, square);
+        (drag.at, drag.square, drag.centre) = (at, square, pointer.mods.alt);
         let rect = Self::drawn(drag, cx.slop, pointer.pos)?;
         if let Some(run) = drag.run.as_mut() {
             self.events.extend(run.follow(rect).into_iter().map(ArtboardEvent::Draw));
@@ -183,7 +186,7 @@ impl ArtboardTool {
 impl CanvasTool for ArtboardTool {
     /// Hands the host the overlay's snap lines of this pass and, while a board is drawn, takes it to the pointer and
     /// hands over its lines: every pass, also those where the pointer rests and the host calls no `drag`, so a Shift
-    /// pressed or released there shows at once.
+    /// or Alt pressed or released there shows at once.
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         cx.add_snapped(std::mem::take(&mut self.overlay_snapped));
         let Some(pointer) = cx.pointer else { return };
@@ -217,7 +220,7 @@ impl CanvasTool for ArtboardTool {
             let label = label(&cx.words::<ArtboardToolWords>().new_board);
             Some(Run::new(self.fresh(), label, Rect::from_origin_size(at, (0.0, 0.0))))
         };
-        self.drag = Some(Drag { run, press: pointer.pos, start: at, at, square: self.square(pointer) });
+        self.drag = Some(Drag { run, press: pointer.pos, start: at, at, square: self.square(pointer), centre: pointer.mods.alt });
         ToolAction::Claimed
     }
 
@@ -229,6 +232,7 @@ impl CanvasTool for ArtboardTool {
         let Some(mut drag) = self.drag.take() else { return };
         drag.at = Self::point(pointer, cx).unwrap_or(drag.at);
         drag.square = self.square(pointer);
+        drag.centre = pointer.mods.alt;
         let rect = drag.board();
         let moved = pointer.pos.distance(drag.press) > cx.slop;
         let mods: Mods = pointer.mods;

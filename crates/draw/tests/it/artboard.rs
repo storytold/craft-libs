@@ -110,6 +110,35 @@ fn placing_puts_a_board_at_a_click_and_a_drag_still_draws() {
     assert!(log.borrow().is_empty(), "a click with no placing size reports nothing: {:?}", log.borrow());
 }
 
+/// With Alt the press point is the centre of a drawn board, while it is dragged and once it is released; without Alt it
+/// is a corner. Alt counts as it is held now, not as it was at the press (photocraft#33114).
+#[trial]
+fn alt_draws_a_board_from_its_centre() {
+    let (mut fixture, _, log) = shown(None);
+    let room = fixture.canvas();
+    let press = Point::new((f64::from(room.rect.width()) / 2.0).round(), (f64::from(room.rect.height()) / 2.0).round());
+    let by = Vec2::new(60.0, -40.0);
+    let mut drawn = |at_press: egui::Modifiers, then: egui::Modifiers| {
+        fixture.fixture().hold(at_press);
+        fixture.press_at(room.center()).move_to(room.center() + by * 0.5);
+        fixture.fixture().hold(then);
+        fixture.move_to(room.center() + by).release_at(room.center() + by);
+        let events: Vec<ArtboardEvent> = log.borrow_mut().drain(..).collect();
+        match events.as_slice() {
+            [.., ArtboardEvent::Draw(EditEvent::Update { value: shown, .. }), ArtboardEvent::Draw(EditEvent::Commit { after, .. })] => {
+                assert_eq!(shown, after, "the release keeps the board the drag showed");
+                *after
+            }
+            other => panic!("a drag must end in an Update and a Commit, got {other:?}"),
+        }
+    };
+    let board = drawn(egui::Modifiers::NONE, egui::Modifiers::ALT);
+    assert_eq!(board.center(), press);
+    let plain = drawn(egui::Modifiers::ALT, egui::Modifiers::NONE);
+    assert_eq!((plain.x0, plain.y1), (press.x, press.y));
+    assert_eq!(board.size(), plain.size() * 2.0);
+}
+
 /// Over the pasteboard the cursor is the crosshair with the tool's board icon, the hotspot on the crosshair's centre;
 /// with the precise cursors (Caps Lock) the plain crosshair (photocraft#16823).
 #[trial]

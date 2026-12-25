@@ -98,6 +98,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ArtboardTool`: while a board is drawn, Shift makes it a square of the drag's shorter side. Under rules with
   `multi_select`, where a Shift press draws a marquee, drawing is unchanged.
 
+### craft-draw: Alt draws an artboard from its centre
+
+- `ArtboardTool`: while a board is drawn, Alt makes the press point the board's centre. With Shift as well, the board is
+  a square round that point, except under rules with `multi_select`, where a Shift press draws a marquee.
+
 ### craft-dialogs, craft-ui-contract, craft-ui-shell, craft-window: a floating document window stays in front of the main window
 
 - A `DocumentWindow` at `WindowLevel::Palette` belongs to the window it was opened from: owned on Windows, marked with
