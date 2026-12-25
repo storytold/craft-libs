@@ -47,7 +47,8 @@ pub(crate) trait ValueSteps<'a> {
     fn gesture(&self) -> Option<GesturePhase>;
     /// Whether the gesture stays canceled until its press is released.
     fn gesture_dead(&mut self) -> bool;
-    /// `Edit::begin`.
+    /// `Edit::begin` for a scrub's drag. A wheel run still running (a notch in the frame of the press) is committed
+    /// first, as a press ends one, so the drag's edit is its own and the wheel's end does not commit it.
     fn begin(&mut self);
     /// `Edit::commit`.
     fn commit(&mut self);
@@ -125,6 +126,10 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
     }
 
     fn begin(&mut self) {
+        let slot = gesture_key(self.vals.core.id);
+        if self.vals.core.memory.shown::<Gesture<V>>(slot).wheel {
+            self.vals.commit();
+        }
         self.vals.begin();
     }
 

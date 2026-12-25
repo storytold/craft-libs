@@ -70,7 +70,7 @@ pub fn inset_from_lights(lights: Lights) -> Option<MacInset> {
         && size <= 2.0 * centre_from_top
         && centre_from_top <= MAX_CENTRE_FROM_TOP
         && right <= MAX_RIGHT;
-    sane.then(|| MacInset { leading: right + (centre_from_top - size / 2.0), centre_from_top, lights_right: false })
+    sane.then_some(MacInset { leading: right + (centre_from_top - size / 2.0), centre_from_top, lights_right: false })
 }
 
 /// The inset for macOS `major` (26 for Tahoe) before a window exists to measure.
@@ -205,6 +205,44 @@ pub fn set_movable(movable: bool, applied: &mut Option<bool>) {
     }
     #[cfg(not(all(feature = "appkit", target_os = "macos")))]
     let _ = (movable, applied);
+}
+
+/// Whether AppKit calls the app's window titled `title` zoomed now (`NSWindow.isZoomed`). egui-winit reads the state on
+/// macOS only when it creates the window, so what it reports is out of date after the user zooms or resizes the window
+/// (<https://github.com/emilk/egui/issues/3494>).
+///
+/// A window is found by title, as in [`set_opacity`]. `None` when no window has the title, when several have it and
+/// their states differ, off the main thread and off macOS. Also `None` when a window with the title is a sheet, cannot
+/// be resized by the user or has no title bar: `isZoomed` does not tell the state of such a window, and another window
+/// with its title does not answer for it.
+pub fn is_zoomed(title: &str) -> Option<bool> {
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSApplication, NSWindowStyleMask};
+        use objc2_foundation::NSString;
+
+        let mtm = MainThreadMarker::new()?;
+        let title = NSString::from_str(title);
+        let zooms = NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable;
+        let mut state = None;
+        for window in NSApplication::sharedApplication(mtm).windows().iter().filter(|window| window.title().isEqualToString(&title)) {
+            if window.isSheet() || !window.styleMask().contains(zooms) {
+                return None;
+            }
+            let zoomed = window.isZoomed();
+            if state.is_some_and(|state| state != zoomed) {
+                return None;
+            }
+            state = Some(zoomed);
+        }
+        state
+    }
+    #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+    {
+        let _ = title;
+        None
+    }
 }
 
 /// Orders every visible or minimised app window to the front without activating the app. Returns whether it did: on

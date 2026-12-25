@@ -15,6 +15,7 @@ use linesweeper::topology::{ContourIdx, Contours, Topology, WindingNumber};
 
 use crate::PathOpsError;
 use crate::fit::{end_tangent, fit_single, is_straight, sample, start_tangent};
+use crate::weld::Welds;
 
 #[cfg(test)]
 thread_local! {
@@ -253,6 +254,8 @@ pub(crate) struct Arrangement {
     pub(crate) rules: Vec<FillRule>,
     /// Output cleanup that keeps the inputs' anchors.
     pub(crate) tidy: Tidy,
+    /// The tolerance it was swept with.
+    eps: f64,
 }
 
 /// Output cleanup settings: refit `precision`, and anchor positions that must survive (the
@@ -275,6 +278,9 @@ pub(crate) struct Tidy {
     /// The wide lookups in `curves` and in `keep` so far.
     curve_lookups: WideLookups,
     point_lookups: WideLookups,
+    /// The spots where the arrangement the contours come from has points of one crossing apart.
+    /// `None` finds them in the contours themselves, which must then be all there are.
+    pub(crate) welds: Option<Welds>,
 }
 
 /// The lookups in one list of [`Tidy`] with more than [`WIDE_WINDOW`] candidates along x: the
@@ -401,8 +407,18 @@ impl Arrangement {
             Topology::<Multi>::from_paths(paths.iter().enumerate().map(|(i, (p, _))| (p, i)), eps)
         }));
         let top = sweep.map_err(|_| PathOpsError::Degenerate)?.map_err(|_| PathOpsError::OpenPath)?;
-        let tidy = Tidy::keeping(DEFAULT_PRECISION, paths.iter().map(|p| &p.0));
-        Ok(Self { top, rules: paths.iter().map(|p| p.1).collect(), tidy })
+        let mut tidy = Tidy::keeping(DEFAULT_PRECISION, paths.iter().map(|p| &p.0));
+        tidy.welds = Some(Welds::of_topology(&top, eps, tidy.precision, &tidy.keep));
+        Ok(Self { top, rules: paths.iter().map(|p| p.1).collect(), tidy, eps })
+    }
+
+    /// Refit the results to `precision` instead of [`DEFAULT_PRECISION`].
+    pub(crate) fn refit_to(&mut self, precision: f64) {
+        self.tidy.precision = precision;
+        // The spots are the same at any precision from the default up.
+        if precision < DEFAULT_PRECISION {
+            self.tidy.welds = Some(Welds::of_topology(&self.top, self.eps, precision, &self.tidy.keep));
+        }
     }
 
     /// A flag per input telling whether it covers a face of winding `w`: the form the tests compare
@@ -499,13 +515,27 @@ impl Arrangement {
 
 /// Convert selected contours into a tidy compound path.
 pub(crate) fn contours_to_path(c: &Contours, idx: impl IntoIterator<Item = ContourIdx>, tidy: &Tidy) -> PathData {
+    match &tidy.welds {
+        Some(welds) => welded_contours_to_path(c, idx, tidy, welds),
+        None => welded_contours_to_path(c, idx, tidy, &Welds::of_contours(c, tidy.precision, &tidy.keep, None)),
+    }
+}
+
+/// [`all_contours_to_path`] for the contours of another sweep than the arrangement `tidy` is of:
+/// its points of one crossing are apart in places of their own.
+pub(crate) fn swept_again_to_path(c: &Contours, tidy: &Tidy) -> PathData {
+    let welds = Welds::of_contours(c, tidy.precision, &tidy.keep, tidy.welds.as_ref());
+    welded_contours_to_path(c, (0..c.contours().count()).map(ContourIdx), tidy, &welds)
+}
+
+fn welded_contours_to_path(c: &Contours, idx: impl IntoIterator<Item = ContourIdx>, tidy: &Tidy, welds: &Welds) -> PathData {
     let mut subpaths = Vec::new();
     for i in idx {
         let path = tidy.repair(&c[i].path);
         if is_sliver(&path, tidy.precision) {
             continue;
         }
-        if let Some(sp) = tidy_bezpath(&path, tidy) {
+        if let Some(sp) = tidy_bezpath(&path, tidy, welds) {
             subpaths.push(sp);
         }
     }
@@ -549,8 +579,8 @@ pub(crate) fn to_seg(s: PathSeg) -> Seg {
     }
 }
 
-fn tidy_bezpath(bp: &BezPath, tidy: &Tidy) -> Option<SubPath> {
-    let segs: Vec<Seg> = bp.segments().map(to_seg).collect();
+fn tidy_bezpath(bp: &BezPath, tidy: &Tidy, welds: &Welds) -> Option<SubPath> {
+    let segs = welds.weld(bp.segments().map(to_seg).collect());
     let segs = tidy_segments(segs, true, tidy);
     segs_to_subpath(&segs, true)
 }
@@ -922,7 +952,7 @@ fn try_boolean_with_check(
     strict: bool,
 ) -> Result<PathData, PathOpsError> {
     let (pa, pb) = (fill_bezpath(a), fill_bezpath(b));
-    let arr = Arrangement::new(vec![(pa.clone(), a_rule), (pb.clone(), b_rule)])?;
+    let mut arr = Arrangement::new(vec![(pa.clone(), a_rule), (pb.clone(), b_rule)])?;
     let c = arr.try_contours(|c| op.apply(c.contains(&0), c.contains(&1)))?;
     if !arrangement_adds_up(&arr, [&pa, &pb], strict) {
         if let Some(r) = resolved_boolean([(&pa, a_rule), (&pb, b_rule)], op, precision, strict) {
@@ -932,8 +962,8 @@ fn try_boolean_with_check(
             return Err(PathOpsError::Degenerate);
         }
     }
-    let tidy = Tidy { precision, ..arr.tidy };
-    boolean_contours(&c, &tidy, strict)
+    arr.refit_to(precision);
+    boolean_contours(&c, &arr.tidy, strict)
 }
 
 fn boolean_contours(contours: &Contours, tidy: &Tidy, strict: bool) -> Result<PathData, PathOpsError> {
@@ -1024,7 +1054,9 @@ fn resolved_boolean(inputs: [(&BezPath, FillRule); 2], op: BoolOp, precision: f6
     }
     let c = arr.try_contours(|c| op.apply(c.contains(&0), c.contains(&1))).ok()?;
     // The refit keeps the operands' own anchors, not only those of their resolved contours.
-    let tidy = Tidy::keeping(precision, [pa, pb]);
+    let mut tidy = Tidy::keeping(precision, [pa, pb]);
+    // Of the whole arrangement, so that the results of two operations still meet.
+    tidy.welds = Some(Welds::of_topology(&arr.top, arr.eps, precision, &tidy.keep));
     boolean_contours(&c, &tidy, strict).ok()
 }
 
@@ -1720,6 +1752,29 @@ mod tests {
         let (s, t) = (poly(&[(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]), poly(&[(2.0, 2.0), (6.0, 2.0), (6.0, 6.0), (2.0, 6.0)]));
         let arr = Arrangement::new(vec![(s.clone(), FillRule::NonZero), (t.clone(), FillRule::EvenOdd)]).unwrap();
         assert!(arrangement_adds_up(&arr, [&s, &t], false));
+    }
+
+    /// The results of two operations on operands resolved first have the same corner at a crossing:
+    /// here upright edges cut turned ellipses near their tops, where two cuts lie farthest apart.
+    #[test]
+    fn operations_on_resolved_operands_meet_at_a_crossing() {
+        for k in 0..60 {
+            let (turn, w) = (0.1 + 0.02 * f64::from(k), 25.0 + 0.37 * f64::from(k));
+            let mut ellipse = craft_geom::shapes::ellipse(kurbo::Rect::from_center_size((0.0, 0.0), (2.0 * w, 90.0)));
+            ellipse.transform(kurbo::Affine::rotate(turn));
+            let (s, c) = turn.sin_cos();
+            let top = (45.0 * 45.0 - w * w) * s * c / (w * w * s * s + 45.0 * 45.0 * c * c).sqrt();
+            let x = top + 0.05 * f64::from(k) - 1.5;
+            let cut = craft_geom::shapes::rectangle(kurbo::Rect::new(x, -200.0, x + 300.0, 200.0));
+            let (a, b) = (fill_bezpath(&ellipse), fill_bezpath(&cut));
+            let run = |op| resolved_boolean([(&a, FillRule::NonZero), (&b, FillRule::NonZero)], op, DEFAULT_PRECISION, false).unwrap();
+            let results = [run(BoolOp::Difference), run(BoolOp::Intersect)];
+            let at: Vec<Point> = results.iter().flat_map(|r| &r.subpaths).flat_map(|sp| &sp.anchors).map(|a| a.p).collect();
+            for (i, p) in at.iter().enumerate() {
+                let apart = at.iter().skip(i + 1).map(|q| p.distance(*q)).find(|d| (1e-9..DEFAULT_PRECISION / 16.0).contains(d));
+                assert_eq!(apart, None, "two anchors beside each other at {p:?}, ellipse {k}");
+            }
+        }
     }
 
     /// The union with every input swept on its own and then all their contours swept together.
