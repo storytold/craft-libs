@@ -1256,6 +1256,86 @@ fn a_drag_whose_release_was_lost_is_not_cancelled_later() {
     }
 }
 
+/// A press already down, then the pointer's move to `to` and its release in one frame, as after a slow frame.
+fn move_and_release(fixture: &mut Fixture, to: Pos2) {
+    fixture.frame(vec![pointer::moved(to), pointer::release(to)]);
+    fixture.settle();
+}
+
+fn press_at(fixture: &mut Fixture, at: Pos2) {
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::press(at)]);
+    fixture.frame(Vec::new());
+}
+
+/// The one gesture `events` holds began and committed; what it committed.
+fn begun_and_committed<'a>(events: impl IntoIterator<Item = &'a EditEvent<ValueLineEdit>>) -> ValueLineEdit {
+    let events: Vec<_> = events.into_iter().collect();
+    assert!(matches!(events.first(), Some(EditEvent::Begin { .. })), "{events:?}");
+    assert!(!events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "{events:?}");
+    match events.last() {
+        Some(EditEvent::Commit { after, .. }) => after.clone(),
+        _ => panic!("the drag commits: {events:?}"),
+    }
+}
+
+/// A drag that leaves the click distance in the frame of its release is reported over two passes, the button up in both:
+/// it commits, also a level drag already running from its first points.
+#[trial]
+fn a_drag_released_in_the_frame_of_its_move_commits() {
+    for what in ["level", "running level", "key", "bend"] {
+        let (mut fixture, model, seen) = panel();
+        model.borrow_mut().bends = vec![ValueBend::new(1, seconds(4.0), BENT)];
+        fixture.settle();
+        let place = Place::of(&fixture);
+        let from = match what {
+            "key" => place.at(3.0),
+            "bend" => fixture.by_label(BEND_NAME).expect("the bend's handle is shown").rect.center(),
+            _ => place.at(2.5),
+        };
+        seen.borrow_mut().edits.clear();
+        press_at(&mut fixture, from);
+        if what == "running level" {
+            fixture.frame(vec![pointer::moved(from + vec2(0.0, -3.0))]);
+            fixture.frame(Vec::new());
+            assert!(level(&seen.borrow()).is_some(), "premise: the level drag runs");
+        }
+        move_and_release(&mut fixture, from + vec2(10.0, -12.0));
+        let events = line_events(&seen.borrow());
+        let after = begun_and_committed(events.iter().map(|(_, event)| event));
+        // A level drag already running has followed the pointer to where it came up.
+        if what == "running level" {
+            assert!(matches!(after, ValueLineEdit::Level { position, .. } if position > LEVEL), "{after:?}");
+        }
+    }
+    for tool in [ValueTool::Draw, ValueTool::Line] {
+        let (mut fixture, seen) = tool_lane();
+        seen.borrow_mut().tool = tool;
+        fixture.settle();
+        let surface = fixture.by_label("Volume").expect("the line is shown").rect;
+        let from = on_surface(surface, 2.0, 0.5);
+        press_at(&mut fixture, from);
+        move_and_release(&mut fixture, from + vec2(60.0, -12.0));
+        match begun_and_committed(&seen.borrow().edits) {
+            ValueLineEdit::Stroke { points } => assert_eq!(points.len(), 2, "{tool:?}: {points:?}"),
+            other => panic!("{tool:?}: {other:?}"),
+        }
+    }
+}
+
+/// A still press held past the click's time starts its drag in the pass that reads its release, and still ends it.
+#[trial]
+fn a_long_still_press_on_the_line_ends_its_drag() {
+    let (mut fixture, _, seen) = panel();
+    let from = Place::of(&fixture).at(4.0);
+    press_at(&mut fixture, from);
+    fixture.advance(1.0);
+    fixture.frame(vec![pointer::release(from)]);
+    fixture.settle();
+    let events = line_events(&seen.borrow());
+    begun_and_committed(events.iter().map(|(_, event)| event));
+}
+
 /// A modifier that picks a tool is latched by the press, so one pressed for a moment during a level drag, or still held
 /// at its release, leaves the drag alone.
 #[trial]

@@ -296,6 +296,8 @@ struct LineDrag {
     press: PressStart,
     /// The drag was cancelled while its press is still down: the rest of that press does nothing.
     over: bool,
+    /// Its line read the drag's start or a move of it in this pass, so its release may still come.
+    read: bool,
 }
 
 /// The owner of the line whose drag runs in the lane; `None` with no drag, or one already cancelled.
@@ -324,12 +326,16 @@ pub(super) fn cancel_lost_drag<C: Component>(
     Some((owner, EditEvent::cancel(drag.id, why.into(), Some(Mixed::Same(drag.rest.clone())))))
 }
 
-/// Drops the edit drag the slot still holds once the lines have read the pass, if its button is up: no line read the
-/// release (the host changed the line's tool, or a key or bend went away), so nothing may end the drag later, when the
-/// host would revert the edits made since.
+/// Drops an edit drag whose release no line read (the host changed the line's tool, or a key or bend went away), so
+/// nothing ends it later, when the host would revert the edits made since. Call it once the lines have read the pass.
+/// A drag its line read in this pass stays although the button is up: a press that starts its drag and ends in one
+/// frame reports the start in one pass and the release in the next ([`craft_behavior::PressPhase`]).
 pub(super) fn drop_ended_drag<C: Component>(cx: &mut Cx<'_, C>) {
-    if !cx.response.ctx.input(|input| input.pointer.primary_down()) {
-        cx.press_slot::<LineDrag>().take_if(|drag| !matches!(drag.grab, Grab::Sweep { .. }));
+    let down = cx.response.ctx.input(|input| input.pointer.primary_down());
+    let slot = cx.press_slot::<LineDrag>();
+    let read = slot.as_mut().is_some_and(|drag| std::mem::take(&mut drag.read));
+    if !down && !read {
+        slot.take_if(|drag| !matches!(drag.grab, Grab::Sweep { .. }));
     }
 }
 
@@ -352,6 +358,7 @@ impl Default for LineDrag {
             now: rest,
             press: PressStart::new(Pos2::ZERO, PointerButton::Primary, 0.0, 1),
             over: false,
+            read: false,
         }
     }
 }
@@ -1097,7 +1104,7 @@ impl<'a> ValueLine<'a> {
         label: Arc<str>,
     ) -> EditEvent<ValueLineEdit> {
         let id = next_gesture_id(&cx.response.ctx);
-        *cx.press_slot::<LineDrag>() = Some(LineDrag { owner: self.owner, grab, id, rest: rest.clone(), now, press, over: false });
+        *cx.press_slot::<LineDrag>() = Some(LineDrag { owner: self.owner, grab, id, rest: rest.clone(), now, press, over: false, read: true });
         EditEvent::begin(id, Mixed::Same(rest), label, None)
     }
 
@@ -1120,6 +1127,9 @@ impl<'a> ValueLine<'a> {
         let drag = cx.press_slot::<LineDrag>().clone().filter(|drag| !drag.over && drag.owner == self.owner && mine(drag.grab))?;
         match phase {
             PressPhase::Drag { pos, .. } | PressPhase::Held { pos, .. } | PressPhase::DragStart { pos, .. } => {
+                if let Some(held) = cx.press_slot::<LineDrag>().as_mut() {
+                    held.read = true;
+                }
                 let now = self.edit_at(drag.grab, &drag.now, pos, axis);
                 // A drag at rest proposes the edit it already reached: the host is told an edit only when it changes,
                 // so a still drag doesn't redraw the host (or ask for another pass) every frame.
