@@ -3568,7 +3568,7 @@ fn range_typed_precision_preserves_native_label_scrubs() {
 fn a_number_rows_label_scrubs_in_whole_steps_up_to_its_bound_when_the_row_asks_for_it() {
     let fields = Rc::new(RefCell::new(DialogFields::new()));
     let held = fields.clone();
-    let row = |key: &str, label: &str| Param::number(key, label, 5.0, 1.0, 0).bounds(Some(2.0), Some(25.0)).whole_only();
+    let row = |key: &str, label: &'static str| Param::number(key, label, 5.0, 1.0, 0).bounds(Some(2.0), Some(25.0)).whole_only();
     let params = vec![row("still", "Still"), row("scrubbed", "Scrubbed").scrub_by_label()];
     let mut fixture = Fixture::new(move |ui| {
         ParamDialog::new("label-scrub", "Label scrub", params.clone()).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
