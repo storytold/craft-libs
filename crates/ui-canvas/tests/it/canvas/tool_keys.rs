@@ -15,7 +15,7 @@ use craft_behavior::{CancelReason, CanvasView};
 use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{CanvasTool, CropOverlay, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
-use craft_ui::contract::{Bind, CommandSet, Show as _, ShowContainer as _, Tracked};
+use craft_ui::contract::{Bind, CommandSet, Commands as _, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
