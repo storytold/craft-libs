@@ -918,6 +918,7 @@ prc = ["dep:craft-prc"]
 
 prepress = ["dep:craft-prepress"]
 prepress-flatten = ["prepress", "craft-prepress/flatten"]
+prepress-ps = ["prepress", "craft-prepress/ps"]
 
 press-print = ["dep:craft-press-print"]
 
