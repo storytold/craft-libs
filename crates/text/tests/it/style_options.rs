@@ -240,9 +240,9 @@ const ADVANCED: [StyleAttribute; 4] =
     [StyleAttribute::VerticalScale, StyleAttribute::HorizontalScale, StyleAttribute::BaselineShift, StyleAttribute::Language];
 
 /// The [`ADVANCED`] rows of a style that sets none of them, although text without it is at 100 % and in English, and the
-/// last change. A change is not taken over, as in an app that refuses it.
-fn advanced(included: Vec<StyleAttribute>) -> (Fixture, Rc<RefCell<Option<StyleOptionsChange>>>) {
-    let last = Rc::new(RefCell::new(None));
+/// changes since the last one was taken. A change is not taken over, as in an app that refuses it.
+fn advanced(included: Vec<StyleAttribute>) -> (Fixture, Rc<RefCell<Vec<StyleOptionsChange>>>) {
+    let last = Rc::new(RefCell::new(Vec::new()));
     let held = last.clone();
     let mut fixture = Fixture::new(move |ui| {
         let mut character = CharacterValues::default();
@@ -254,7 +254,7 @@ fn advanced(included: Vec<StyleAttribute>) -> (Fixture, Rc<RefCell<Option<StyleO
         let out = TextStyleOptions::new("Style Options", &values, &ADVANCED, &[], &[]).languages(&languages).show(ui);
         for event in out.edits {
             if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
-                *held.borrow_mut() = Some(after);
+                held.borrow_mut().push(after);
             }
         }
     });
@@ -271,6 +271,8 @@ fn the_scales_and_baseline_shift_stand_in_one_line_above_language() {
     assert!(line.windows(2).all(|pair| pair[0].right() <= pair[1].left() && pair[0].y_range().contains(pair[1].center().y)), "{line:?}");
     assert!(line.iter().all(|field| field.bottom() <= rect("Language").top()), "{line:?}");
     assert!(fixture.by_label("Include Vertical scale").is_none(), "a scale has no check");
+    let gaps = [line[1].left() - line[0].right(), line[2].left() - line[1].right()];
+    assert!((gaps[0] - gaps[1]).abs() < 1.0, "each field starts after the room of a check, as Baseline shift does: {gaps:?} {line:?}");
 }
 
 #[trial]
@@ -283,7 +285,12 @@ fn a_scale_the_style_does_not_set_takes_a_whole_percentage() {
             let field = fixture.by_label(label).expect(label);
             fixture.click(&field).idle(2);
             fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).idle(4);
-            assert_eq!(last.borrow_mut().take(), Some(StyleOptionsChange::Character(change(scale))), "{label}: {typed}");
+            let (attribute, scale) = match label {
+                "Vertical scale" => (StyleAttribute::VerticalScale, change(scale)),
+                _ => (StyleAttribute::HorizontalScale, change(scale)),
+            };
+            let expected = vec![StyleOptionsChange::include(attribute, true), StyleOptionsChange::Character(scale)];
+            assert_eq!(std::mem::take(&mut *last.borrow_mut()), expected, "{label}: {typed}");
         }
     }
 }
@@ -291,13 +298,13 @@ fn a_scale_the_style_does_not_set_takes_a_whole_percentage() {
 #[trial]
 fn emptying_a_scale_leaves_it_out_and_passing_a_blank_one_changes_nothing() {
     for (included, change) in
-        [(vec![StyleAttribute::VerticalScale], Some(StyleOptionsChange::include(StyleAttribute::VerticalScale, false))), (Vec::new(), None)]
+        [(vec![StyleAttribute::VerticalScale], vec![StyleOptionsChange::include(StyleAttribute::VerticalScale, false)]), (Vec::new(), Vec::new())]
     {
         let (mut fixture, last) = advanced(included.clone());
         let field = fixture.by_label("Vertical scale").expect("the field");
         fixture.click(&field).idle(2);
         fixture.key(Key::A, Modifiers::COMMAND).key(Key::Delete, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).idle(4);
-        assert_eq!(last.borrow_mut().take(), change, "{included:?}");
+        assert_eq!(std::mem::take(&mut *last.borrow_mut()), change, "{included:?}");
     }
 }
 
@@ -308,5 +315,7 @@ fn a_language_can_be_picked_while_the_style_sets_none() {
     fixture.click(&select).idle(6);
     let row = fixture.by_label("Arabic").expect("the row");
     fixture.click(&row).idle(6);
-    assert_eq!(last.borrow_mut().take(), Some(StyleOptionsChange::Character(CharacterChange::Language("ar".to_owned()))));
+    let picked =
+        vec![StyleOptionsChange::include(StyleAttribute::Language, true), StyleOptionsChange::Character(CharacterChange::Language("ar".to_owned()))];
+    assert_eq!(std::mem::take(&mut *last.borrow_mut()), picked, "the pick includes the attribute first");
 }

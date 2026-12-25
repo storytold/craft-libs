@@ -1,5 +1,8 @@
 //! `TextStyleOptions`: the body of the Character Style and Paragraph Style options dialogs, a name and one include
-//! check with a field per row.
+//! check with a field per row. The exception is the scale and Language rows: they have no check and take input while
+//! the style does not define them.
+
+use std::sync::Arc;
 
 use craft_behavior::{ColumnWidth, EditEvent, IconId, Mixed};
 use craft_theme::Srgba;
@@ -106,13 +109,15 @@ pub enum StyleAttribute {
     /// The standard vertical alignment of Roman letters, which stands them upright in vertical type.
     UprightRoman,
     /// Vertical scale, a whole percentage. A scale has no include check: its field is blank while the style does not
-    /// define it, takes input all the same, and emptying it reports the attribute as no longer included. In a row
-    /// list, Vertical scale, Horizontal scale and Baseline shift share one line when they follow each other.
+    /// define it, takes input all the same; a committed value reports the attribute as included first, and emptying
+    /// it reports the attribute as no longer included. In a row list, Vertical scale, Horizontal scale and Baseline
+    /// shift share one line when they follow each other.
     VerticalScale,
     /// Horizontal scale, as [`VerticalScale`](Self::VerticalScale).
     HorizontalScale,
     /// Language, below a line. It has no include check and takes input while the style does not define it: the list
-    /// then reads "Multiple". The row shows once [`TextStyleOptions::languages`] is given.
+    /// then reads "Multiple"; a language picked reports the attribute as included first. The row shows once
+    /// [`TextStyleOptions::languages`] is given.
     Language,
 }
 
@@ -176,7 +181,9 @@ impl StyleOptionValues {
 pub enum StyleOptionsChange {
     /// The style's new name.
     Rename(String),
-    /// An include check switched.
+    /// An include check switched; or a scale field was emptied (`on` false), or a scale value or a language was
+    /// committed while the style did not define it (`on` true, reported before the value's change), the rows that have
+    /// no check.
     #[non_exhaustive]
     Include {
         /// The attribute.
@@ -191,7 +198,8 @@ pub enum StyleOptionsChange {
 }
 
 impl StyleOptionsChange {
-    /// The include check of `attribute` switched to `on`.
+    /// The include check of `attribute` switched to `on`; for a row without a check, the attribute included (`on`) by
+    /// a value typed or picked, or left out (`!on`) by an emptied field.
     pub fn include(attribute: StyleAttribute, on: bool) -> Self {
         StyleOptionsChange::Include { attribute, on }
     }
@@ -252,7 +260,10 @@ fn shares_line(row: StyleAttribute, next: StyleAttribute) -> bool {
 }
 
 /// The options of a character or paragraph style: a name field, then one include check and field per row of `rows`.
-/// A row that is not included shows the inherited value and takes no input; every length row is in the type unit.
+/// A row that is not included shows the inherited value and takes no input; every length row is in the type unit. The
+/// scale and Language rows are the exception: they have no include check, show a blank field (or "Multiple") instead of
+/// the inherited value while not included, and take input; a value typed or picked there is reported after the change
+/// that includes the attribute.
 #[must_use = "show the editor with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct TextStyleOptions<'a> {
@@ -572,22 +583,23 @@ impl<'a> TextStyleOptions<'a> {
                         let out = Checkbox::new(Bind::given(mixed(c.upright_roman))).label(words.upright_roman.clone()).show(ui);
                         character(out.events.map(CharacterChange::UprightRoman))
                     }),
-                    StyleAttribute::VerticalScale => {
+                    StyleAttribute::VerticalScale => unchecked_row(ui, shares, |ui| {
                         let field = (cw.vertical_scale.clone(), mark(GlyphLabel::text("↕T"), None, FieldLayout::Inside));
                         let event = lengths.blank_percent(ui, field, c.vertical_scale.filter(|_| on), SCALE_RANGE);
-                        unset_when_emptied(event, attribute, CharacterChange::VerticalScale)
-                    }
-                    StyleAttribute::HorizontalScale => {
+                        unset_when_emptied(event, attribute, on, &cw.vertical_scale, CharacterChange::VerticalScale)
+                    }),
+                    StyleAttribute::HorizontalScale => unchecked_row(ui, shares, |ui| {
                         let field = (cw.horizontal_scale.clone(), mark(GlyphLabel::text("↔T"), None, FieldLayout::Inside));
                         let event = lengths.blank_percent(ui, field, c.horizontal_scale.filter(|_| on), SCALE_RANGE);
-                        unset_when_emptied(event, attribute, CharacterChange::HorizontalScale)
-                    }
+                        unset_when_emptied(event, attribute, on, &cw.horizontal_scale, CharacterChange::HorizontalScale)
+                    }),
                     StyleAttribute::Language => {
                         let tag = c.language.clone().filter(|tag| on && !tag.is_empty());
                         let side = text_side(&cw.language);
-                        character(dressed_select_row(ui, &cw.language, side, mixed(tag), &language_entries, CharacterChange::Language, |select| {
+                        let picked = dressed_select_row(ui, &cw.language, side, mixed(tag), &language_entries, CharacterChange::Language, |select| {
                             select.sizing(Sizing::FillWidth).mixed_label(words.no_language.clone())
-                        }))
+                        });
+                        including(character(picked), attribute, on, &cw.language)
                     }
                 }
             };
@@ -597,8 +609,11 @@ impl<'a> TextStyleOptions<'a> {
                 .filter(|row| has_paragraph || !StyleAttribute::PARAGRAPH.contains(row))
                 .filter(|row| languages.is_some() || *row != StyleAttribute::Language)
                 .collect();
-            for line in rows.chunk_by(|row, next| shares_line(*row, *next)) {
-                if let [StyleAttribute::Case | StyleAttribute::Language] = line {
+            for (index, line) in rows.chunk_by(|row, next| shares_line(*row, *next)).enumerate() {
+                // The heading of a page has its line already: a line is drawn between rows only.
+                if let [StyleAttribute::Case | StyleAttribute::Language] = line
+                    && (index > 0 || page.is_none())
+                {
                     Divider::horizontal().show(ui);
                 }
                 match line {
@@ -705,18 +720,59 @@ fn toggle_field(
     character(toggle_row(ui, None, &[Toggle::new(name, icon, on, Box::new(change))]))
 }
 
-/// The edits of a field without an include check: a number is the `change` it makes, an emptied field leaves
-/// `attribute` out of the style.
+/// The edits of a field without an include check, named `label`: a number is the `change` it makes, after the
+/// inclusion of `attribute` while the style does not define it (`on` false); an emptied field leaves `attribute` out of
+/// the style.
 fn unset_when_emptied(
     events: impl IntoIterator<Item = EditEvent<Option<f64>>>,
     attribute: StyleAttribute,
+    on: bool,
+    label: &Label,
     change: fn(f32) -> CharacterChange,
 ) -> Vec<EditEvent<StyleOptionsChange>> {
     let change = |value: Option<f64>| match value {
         Some(value) => StyleOptionsChange::Character(change(value as f32)),
         None => StyleOptionsChange::include(attribute, false),
     };
-    events.into_iter().map(|event| event.map(change)).collect()
+    including(events.into_iter().map(|event| event.map(change)).collect(), attribute, on, label)
+}
+
+/// The `events` of a field without an include check, named `label`. While the style does not define `attribute` (`on`
+/// false), each committed character value is preceded by the change that includes it, so a host that keeps the
+/// included attributes from the `Include` changes defines it with the value. A running gesture reports no inclusion.
+fn including(events: Vec<EditEvent<StyleOptionsChange>>, attribute: StyleAttribute, on: bool, label: &Label) -> Vec<EditEvent<StyleOptionsChange>> {
+    if on {
+        return events;
+    }
+    let mut found = Vec::with_capacity(events.len());
+    for event in events {
+        if let EditEvent::Set { after: StyleOptionsChange::Character(_), .. } | EditEvent::Commit { after: StyleOptionsChange::Character(_), .. } =
+            &event
+        {
+            let off = StyleOptionsChange::include(attribute, false);
+            found.push(EditEvent::set(Mixed::Same(off), StyleOptionsChange::include(attribute, true), Arc::from(label.as_str()), None));
+        }
+        found.push(event);
+    }
+    found
+}
+
+/// A row without an include check. On a line it shares, its field stands where the field of a row with a check does:
+/// after an empty cell as wide as the check.
+fn unchecked_row(
+    ui: &mut Ui,
+    shares: bool,
+    mut field: impl FnMut(&mut Ui) -> Vec<EditEvent<StyleOptionsChange>>,
+) -> Vec<EditEvent<StyleOptionsChange>> {
+    if !shares {
+        return field(ui);
+    }
+    let mut found = Vec::new();
+    Grid::new(&NARROW_CHECK).fill_width().show(ui, |ui, _| {
+        Stack::new().show(ui, |_, _| {});
+        found = field(ui);
+    });
+    found
 }
 
 /// Character edits as the editor's changes.
