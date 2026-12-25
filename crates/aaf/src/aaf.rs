@@ -50,7 +50,7 @@ pub(crate) mod store;
 pub mod turnover;
 mod write;
 
-use crate::model::Document;
+use crate::model::{Document, TrackMix};
 use crate::{Identity, Report, Result};
 
 /// How to write an AAF file.
@@ -67,7 +67,14 @@ pub struct WriteOptions<'a> {
 /// reported.
 pub fn write(doc: &Document, opts: &WriteOptions<'_>, report: &mut Report) -> Result<Vec<u8>> {
     let version = if opts.small_sectors { craft_cfb::Version::V3 } else { craft_cfb::Version::V4 };
-    write::write(doc, version, &opts.identity, &ReferenceOptions::default(), report)
+    write::write(doc, version, &opts.identity, &ReferenceOptions::default(), &[], report)
+}
+
+/// Like [`write()`], with the own gain and pan of the first composition's sound tracks: `mix` has one
+/// for each of its tracks, in order, and may be shorter.
+pub fn write_with_track_mix(doc: &Document, opts: &WriteOptions<'_>, mix: &[TrackMix], report: &mut Report) -> Result<Vec<u8>> {
+    let version = if opts.small_sectors { craft_cfb::Version::V3 } else { craft_cfb::Version::V4 };
+    write::write(doc, version, &opts.identity, &ReferenceOptions::default(), mix, report)
 }
 
 /// Optional interpretation choices for applications retaining older interchange behavior.
@@ -136,7 +143,7 @@ impl Default for ReferenceOptions {
 /// Write with explicitly selected reference and locator conventions.
 pub fn write_with_references(doc: &Document, opts: &WriteOptions<'_>, references: &ReferenceOptions, report: &mut Report) -> Result<Vec<u8>> {
     let version = if opts.small_sectors { craft_cfb::Version::V3 } else { craft_cfb::Version::V4 };
-    write::write(doc, version, &opts.identity, references, report)
+    write::write(doc, version, &opts.identity, references, &[], report)
 }
 
 /// Read an AAF file: its top-level compositions, the compositions nested in them and their

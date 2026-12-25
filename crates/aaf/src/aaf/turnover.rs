@@ -4,10 +4,14 @@
 use super::FileReference;
 use super::ids::{cls, def, pid};
 use super::linked_audio::DescriptorKind;
-use super::read::{DataKind, data_kind, package_umid};
+use super::read::{
+    DataKind, amplitude, compose_gain, data_kind, follows_lines, is_gain, is_pan, markers_of, package_umid, pan, stored_effect, usable, wraps_track,
+};
 use super::store::{self, Obj};
+use crate::model::{CMarker, Gain, MAX_TIME, TrackMix, units_to_ticks};
 use crate::{Error, Result};
 use craft_cfb::{CompoundFile, Limits};
+use craft_timeline::time::Tick;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek};
 
@@ -66,7 +70,55 @@ pub struct FileSource {
     /// Samples per second.
     pub sample_rate: u32,
 }
+/// A dissolve over a cut point, in seconds. The clip on each side has the media it needs for it, and
+/// a clip's two dissolves don't overlap. A dissolve too long for that is left a hard cut, with a warning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Dissolve {
+    /// How long before the cut point it begins.
+    pub before: Ratio,
+    /// How long after the cut point it ends.
+    pub after: Ratio,
+    /// Its curve, by the name [`crate::model::CTransition::effect`] has.
+    pub effect: String,
+}
+/// How a cut is mixed. Empty unless [`Options::mix`] asks for it.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct CutMix {
+    /// Its gain. The points of a varying one count from the cut's start, and begin before it where a
+    /// dissolve does.
+    pub gain: Option<Gain>,
+    /// The dissolve over its start, from the clip before it or from silence.
+    pub fade_in: Option<Dissolve>,
+    /// The dissolve over its end, to the clip after it or to silence.
+    pub fade_out: Option<Dissolve>,
+}
+/// What a read returns besides the dry edits.
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub struct Options {
+    /// Return each cut's gain and dissolves and the composition's markers. The warnings then name
+    /// only what is still left out. Without it they count these as bypassed.
+    pub mix: bool,
+    /// Return each track's own gain and pan too, and each cut's own gain alone.
+    pub tracks: bool,
+}
+impl Options {
+    /// Asks for the gain, dissolves and markers, and for each track's own gain and pan.
+    #[must_use]
+    pub fn with_track_mix() -> Self {
+        Self { mix: true, tracks: true }
+    }
+
+    /// Asks for the gain, dissolves and markers.
+    #[must_use]
+    pub fn with_mix() -> Self {
+        Self { mix: true, tracks: false }
+    }
+}
 /// A cut with exact times in seconds.
+#[non_exhaustive]
 pub struct Cut {
     /// Editorial clip name.
     pub name: String,
@@ -78,8 +130,11 @@ pub struct Cut {
     pub end: Ratio,
     /// Position in the file.
     pub offset: Ratio,
+    /// Its gain and dissolves.
+    pub mix: CutMix,
 }
 /// Ordered audio edits from one timeline slot.
+#[non_exhaustive]
 pub struct AudioTrack {
     /// Track name.
     pub name: String,
@@ -87,8 +142,14 @@ pub struct AudioTrack {
     pub cuts: Vec<Cut>,
     /// Exact length of the slot, including filler after the last cut.
     pub duration: Ratio,
+    /// The track's own gain and pan. Empty unless [`Options::tracks`] asks for them. A stereo track
+    /// is split into two mono ones, which have its gain but no pan, as one place between left and
+    /// right would put both channels there. Unless that pan is in the middle, a warning says
+    /// `bypassed the pan of a split channel pair`.
+    pub mix: TrackMix,
 }
 /// Selected composition ready for host media resolution.
+#[non_exhaustive]
 pub struct Turnover {
     /// Composition name.
     pub name: Option<String>,
@@ -98,6 +159,8 @@ pub struct Turnover {
     pub sources: Vec<FileSource>,
     /// Audio tracks in composition order.
     pub tracks: Vec<AudioTrack>,
+    /// The composition's markers. Empty unless [`Options::mix`] asks for them.
+    pub markers: Vec<CMarker>,
     /// Skipped non-audio slots and assumptions.
     pub warnings: Vec<String>,
 }
@@ -122,6 +185,10 @@ fn components(seg: &Obj) -> &[Obj] {
 fn length(item: &Obj) -> Result<i64> {
     item.i64(pid::LENGTH).filter(|n| *n >= 0).ok_or_else(|| bad("Invalid component length"))
 }
+/// Whether a sequence holds one operation that is around the whole track too.
+fn nested(seq: &Obj) -> bool {
+    matches!(components(seq), [one] if one.class == cls::OPERATION_GROUP) && wraps_track(seq)
+}
 fn same_span(parent: &Obj, child: &Obj) -> bool {
     data_kind(child) == DataKind::Sound && child.i64(pid::LENGTH) == parent.i64(pid::LENGTH)
 }
@@ -142,12 +209,27 @@ fn insert(item: &Obj) -> bool {
 
 #[derive(Default)]
 struct Mix {
+    /// Return gain and dissolves instead of only noting them.
+    keep: bool,
+    /// Around a whole track: stop at its sequence, and read its pan.
+    track: bool,
+    pan: Option<Gain>,
+    /// A pan was gone through, also one that couldn't be used.
+    panned: bool,
+    /// The gains [`Mix::dry`] went through since they were last taken, outermost first.
+    gains: Vec<Gain>,
+    /// Within a recording's own chain, which many cuts can share: a gain line there is left out unread.
+    recorded: bool,
+    lost_gain: bool,
+    /// A gain or pan line came back close to what is stored, not the same.
+    rough_line: bool,
     bypassed: bool,
     dissolve: bool,
     muted: bool,
 }
 impl Mix {
-    fn dry<'a>(&mut self, mut item: &'a Obj) -> Result<&'a Obj> {
+    /// The signal under the item's operations. `rate` is that of the item's slot.
+    fn dry<'a>(&mut self, mut item: &'a Obj, rate: Ratio) -> Result<&'a Obj> {
         for _ in 0..32 {
             if item.class != cls::OPERATION_GROUP {
                 return Ok(item);
@@ -177,15 +259,59 @@ impl Mix {
             if !same_span(item, dry) {
                 return Err(bad("Invalid audio operation span"));
             }
-            self.bypassed = true;
-            item = dry;
+            if self.keep && is_gain(item) {
+                let line = item.objs(pid::PARAMETERS).iter().any(|p| p.class == cls::VARYING_VALUE);
+                let span = units_to_ticks(length(item)?, rate.0, rate.1);
+                let gain = if self.recorded && line { None } else { amplitude(item, span) };
+                match gain.and_then(usable) {
+                    Some(gain) => {
+                        // A line longer than a time can be is squeezed into what can.
+                        self.rough_line |= !follows_lines(item) || (line && span == MAX_TIME);
+                        self.gains.push(gain);
+                    }
+                    None => self.lost_gain = true,
+                }
+            } else if self.track && !self.panned && is_pan(item) {
+                // Pans aren't nested: the outer one applies, and any under it is bypassed.
+                self.panned = true;
+                let span = units_to_ticks(length(item)?, rate.0, rate.1);
+                self.pan = pan(item, span);
+                self.bypassed |= self.pan.is_none();
+                self.rough_line |=
+                    self.pan.is_some() && (!follows_lines(item) || (matches!(self.pan, Some(Gain::Varying { .. })) && span == MAX_TIME));
+            } else {
+                self.bypassed = true;
+            }
+            item = inputs.first().filter(|seq| self.track && seq.class == cls::SEQUENCE && !nested(seq)).unwrap_or(dry);
         }
         Err(bad("Too many nested audio operations"))
     }
 
-    // Return outgoing and incoming trims. The overlap counts once, even
-    // for asymmetric dissolves or fades to/from filler.
-    fn trims(&mut self, transition: &Obj) -> Result<(i64, i64)> {
+    /// Takes the gains gone through as one. A gain line spans its own component, so where several
+    /// clips or another timeline lie inside it (`shared`) only static gain carries over.
+    fn gain(&mut self, shared: bool) -> Option<Gain> {
+        let mut all: Option<Gain> = None;
+        for gain in std::mem::take(&mut self.gains).into_iter().rev() {
+            if shared && matches!(gain, Gain::Varying { .. }) {
+                self.lost_gain = true;
+                continue;
+            }
+            all = self.combined(all, Some(gain));
+        }
+        all
+    }
+
+    /// The product of two gains. Two gain lines have none, so the inner one is kept.
+    fn combined(&mut self, inner: Option<Gain>, outer: Option<Gain>) -> Option<Gain> {
+        let (Some(a), Some(b)) = (&inner, &outer) else { return inner.or(outer) };
+        let product = compose_gain(a, b);
+        self.lost_gain |= product.is_none();
+        product.or(inner)
+    }
+
+    // Return outgoing and incoming trims, and the curve's name. The overlap counts once,
+    // even for asymmetric dissolves or fades to/from filler.
+    fn trims(&mut self, transition: &Obj) -> Result<(i64, i64, String)> {
         let n = length(transition)?;
         let cut = transition.i64(pid::CUT_POINT).filter(|c| (0..=n).contains(c)).ok_or_else(|| bad("Invalid dissolve cut point"))?;
         let group = transition.strong(pid::OPERATION_GROUP).ok_or_else(|| bad("Missing dissolve operation"))?;
@@ -198,8 +324,7 @@ impl Mix {
         {
             return Err(bad("Unsupported audio transition"));
         }
-        self.dissolve = true;
-        Ok((n - cut, cut))
+        Ok((n - cut, cut, stored_effect(group).unwrap_or_else(|| "constant_power".into())))
     }
 }
 struct Files<'a> {
@@ -282,14 +407,14 @@ impl<'a> Files<'a> {
                 return Err(bad("Unsupported referenced mob"));
             }
             let seg = slot.strong(pid::SEGMENT).ok_or_else(|| bad("Missing master segment"))?;
-            let seg = mix.dry(seg)?;
+            let seg = mix.dry(seg, er)?;
             let [next] = components(seg) else {
                 return Err(bad("Unsupported master sequence"));
             };
             if data_kind(seg) != DataKind::Sound || !same_span(seg, next) {
                 return Err(bad("Invalid referenced audio span"));
             }
-            let next = mix.dry(next)?;
+            let next = mix.dry(next, er)?;
             if next.class != cls::SOURCE_CLIP {
                 return Err(bad("Unsupported master segment"));
             }
@@ -315,25 +440,46 @@ fn primary_clock<'a>(slots: impl Iterator<Item = &'a Obj>) -> Result<Option<&'a 
     }
 }
 
+/// The gain with its points counted from the cut's start, `head` into the component.
+fn from_cut(gain: Gain, head: Tick) -> Gain {
+    match gain {
+        Gain::Varying { linear, points } => {
+            Gain::Varying { linear, points: points.into_iter().map(|(t, g)| (Tick(t.0.saturating_sub(head.0)), g)).collect() }
+        }
+        constant => constant,
+    }
+}
+
 const LIMITS: Limits = Limits { max_dir_entries: 400_000, max_stream_size: 32 << 20 };
 
 /// Read one composition, selected by SMPTE UMID URN when the AAF contains multiple choices.
 ///
 /// This is a dry edit list. Surface the returned warnings to the user: effects can be
 /// bypassed, stereo pairs split into mono tracks and dissolves reduced to hard cuts.
+/// [`read_with`] can return gain, dissolves and markers too.
 pub fn read(bytes: &[u8], selection: Option<&str>) -> Result<Turnover> {
+    read_with(bytes, selection, Options::default())
+}
+
+/// Like [`read`], with what `options` asks for.
+pub fn read_with(bytes: &[u8], selection: Option<&str>, options: Options) -> Result<Turnover> {
     let cf = CompoundFile::open_with(bytes, LIMITS).map_err(|e| bad(e.to_string()))?;
-    from_compound(&cf, selection)
+    from_compound(&cf, selection, options)
 }
 
 /// Like [`read`], from a seekable AAF without buffering the whole file. The reader indexes
 /// the compound file and reads editorial metadata, leaving embedded audio and locators unopened.
 pub fn read_from(reader: impl Read + Seek + Send + 'static, selection: Option<&str>) -> Result<Turnover> {
-    let cf = CompoundFile::open_reader(reader, LIMITS).map_err(|e| bad(e.to_string()))?;
-    from_compound(&cf, selection)
+    read_from_with(reader, selection, Options::default())
 }
 
-fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turnover> {
+/// Like [`read_from`], with what `options` asks for.
+pub fn read_from_with(reader: impl Read + Seek + Send + 'static, selection: Option<&str>, options: Options) -> Result<Turnover> {
+    let cf = CompoundFile::open_reader(reader, LIMITS).map_err(|e| bad(e.to_string()))?;
+    from_compound(&cf, selection, options)
+}
+
+fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Options) -> Result<Turnover> {
     let (mut root, essence) = store::read_turnover(cf).map_err(bad)?;
     super::classes::resolve(&mut root);
     let content = root.strong(pid::ROOT_HEADER).and_then(|h| h.strong(pid::CONTENT)).ok_or_else(|| bad("Missing content storage"))?;
@@ -357,11 +503,30 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
     let embedded = essence.into_keys().collect();
     let mut component_count = 0usize;
     let mut files = Files { mobs, embedded, indices: HashMap::new(), sources: Vec::new() };
-    let mut out = Turnover { name: comp.string(pid::MOB_NAME), timecode: None, sources: Vec::new(), tracks: Vec::new(), warnings: Vec::new() };
+    let mut out = Turnover {
+        name: comp.string(pid::MOB_NAME),
+        timecode: None,
+        sources: Vec::new(),
+        tracks: Vec::new(),
+        markers: Vec::new(),
+        warnings: Vec::new(),
+    };
     let primary = primary_clock(comp.objs(pid::SLOTS).iter())?;
     for slot in comp.objs(pid::SLOTS) {
         let seg = slot.strong(pid::SEGMENT).ok_or_else(|| bad("Missing slot segment"))?;
         let slot_id = slot.u32(pid::SLOT_ID).ok_or_else(|| bad("Missing slot ID"))?;
+        if options.mix
+            && slot.class == cls::EVENT_MOB_SLOT
+            && let Some((n, d)) = slot.rational(pid::EVENT_EDIT_RATE).filter(|(n, d)| *n > 0 && *d > 0)
+        {
+            let markers = markers_of(seg, (n, d));
+            // A slot that also holds something else is still checked like any other.
+            let only = !markers.is_empty() && markers.len() == components(seg).len();
+            out.markers.extend(markers);
+            if only {
+                continue;
+            }
+        }
         if data_kind(seg) == DataKind::Timecode {
             if !primary.is_some_and(|p| std::ptr::eq(slot, p)) {
                 out.warnings.push(format!("Skipped auxiliary timecode slot {slot_id}"));
@@ -391,27 +556,51 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
             Error::Parse { format, message } => Error::Parse { format, message: format!("{message} in {track}") },
             other => other,
         };
-        let mut mix = Mix::default();
-        let seg = mix.dry(seg).map_err(at)?;
+        let mut mix = Mix { keep: options.mix || options.tracks, track: options.tracks, ..Default::default() };
+        let seg = mix.dry(seg, er).map_err(at)?;
         let items = components(seg);
+        // A track's own gain can be a line over all its clips; otherwise it goes to each clip.
+        let track_gain = mix.gain(items.len() > 1 && !options.tracks);
+        let (mut track_mix, track_gain) =
+            if options.tracks { (TrackMix::new(track_gain, mix.pan.take()), None) } else { (TrackMix::default(), track_gain) };
+        mix.track = false;
         let mut lanes: [Vec<Cut>; 2] = Default::default();
         let mut width = None;
         let mut cursor = 0i64;
         let mut head = 0;
+        let mut fade_in: Option<Dissolve> = None;
+        // The length of that dissolve.
+        let mut faded = 0;
         component_count = component_count.checked_add(items.len()).filter(|n| *n <= 100_000).ok_or_else(|| bad("Too many audio components"))?;
         let mut iter = items.iter().peekable();
         while let Some(raw) = iter.next() {
             if data_kind(raw) != DataKind::Sound || raw.class == cls::TRANSITION {
                 return Err(at(bad("Invalid audio sequence component")));
             }
-            let (tail, next_head) = if let Some(t) = iter.next_if(|t| t.class == cls::TRANSITION) {
-                if iter.peek().is_none() || data_kind(t) != DataKind::Sound {
+            let (tail, next_head, effect) = if let Some(t) = iter.next_if(|t| t.class == cls::TRANSITION) {
+                let Some(next) = iter.peek().copied().filter(|_| data_kind(t) == DataKind::Sound) else {
                     return Err(at(bad("Invalid audio transition placement")));
-                }
-                mix.trims(t).map_err(at)?
+                };
+                // What a dissolve before this clip took of it, also when that one became a hard cut.
+                let taken = i64::max(faded, head);
+                let (tail, head, effect) = mix.trims(t).map_err(at)?;
+                let long = tail + head;
+                // What the transition after the next clip takes of that clip, as a dissolve or as a hard cut.
+                let left = iter.clone().nth(1).filter(|t| t.class == cls::TRANSITION).map_or(0, |t| {
+                    let n = t.i64(pid::LENGTH).unwrap_or(0).max(0);
+                    n.saturating_sub(t.i64(pid::CUT_POINT).unwrap_or(0).max(0)).max(0)
+                });
+                let fits = |item: &Obj, taken: i64| item.i64(pid::LENGTH).is_some_and(|n| long <= n.saturating_sub(taken));
+                let fits = options.mix && long > 0 && fits(raw, taken) && fits(next, left);
+                mix.dissolve |= !options.mix || (long > 0 && !fits);
+                faded = if fits { long } else { 0 };
+                (tail, head, fits.then_some(effect))
             } else {
-                (0, 0)
+                faded = 0;
+                (0, 0, None)
             };
+            let fade_out =
+                effect.map(|effect| Ok(Dissolve { before: er.units(next_head)?, after: er.units(tail)?, effect })).transpose().map_err(at)?;
             let original = length(raw).map_err(at)?;
             let span = original
                 .checked_sub(head)
@@ -419,7 +608,9 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
                 .filter(|n| *n >= 0)
                 .ok_or_else(|| at(bad("Dissolves exceed component")))?;
             let end = cursor.checked_add(span).ok_or_else(|| at(bad("Timeline length overflow")))?;
-            let item = mix.dry(raw).map_err(at)?;
+            let item = mix.dry(raw, er).map_err(at)?;
+            let gain = mix.gain(false);
+            let gain = mix.combined(gain, track_gain.clone()).map(|g| from_cut(g, units_to_ticks(head, er.0, er.1)));
             let clips = match item.class {
                 cls::FILLER => &[][..],
                 cls::SELECTOR if item.strong(pid::SELECTED).is_some_and(|s| s.class == cls::FILLER && same_span(item, s)) => {
@@ -452,27 +643,41 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
             if !clips.is_empty() && (span == 0 || *width.get_or_insert(clips.len()) != clips.len()) {
                 return Err(at(bad("Empty cut or inconsistent channel count")));
             }
+            mix.recorded = true;
             for (lane, clip) in lanes.iter_mut().zip(clips) {
                 if clip.mob_id(pid::SOURCE_ID) == Some([0; 32]) {
                     out.warnings.push(format!("Read a SourceClip with no source in {name} as silence"));
                     continue;
                 }
                 let (source, offset) = files.resolve(clip, er.units(original)?, &mut mix).map_err(at)?;
+                let recorded = mix.gain(true);
+                let mix = CutMix { gain: mix.combined(recorded, gain.clone()), fade_in: fade_in.clone(), fade_out: fade_out.clone() };
                 let offset = offset.plus(er.units(head)?)?;
                 if clips.len() == 2 && files.sources[source].channels != Some(1) {
                     return Err(at(bad("Expected mono channel input")));
                 }
                 let name = clip.mob_id(pid::SOURCE_ID).and_then(|id| files.mobs.get(&id)).and_then(|m| m.string(pid::MOB_NAME)).unwrap_or_default();
-                lane.push(Cut { name, source, offset, start: er.units(cursor)?, end: er.units(end)? });
+                lane.push(Cut { name, source, offset, start: er.units(cursor)?, end: er.units(end)?, mix });
             }
+            mix.recorded = false;
             head = next_head;
+            fade_in = fade_out;
             cursor = end;
         }
         if seg.class == cls::SEQUENCE && seg.i64(pid::LENGTH) != Some(cursor) {
             return Err(bad("Sequence declared length differs from components"));
         }
-        if mix.bypassed {
+        if mix.bypassed && mix.keep {
+            out.warnings.push(format!("{name}: bypassed audio processing (pan or plug-ins)"))
+        } else if mix.bypassed {
             out.warnings.push(format!("{name}: bypassed audio processing (gain, pan or plug-ins)"))
+        }
+        if mix.lost_gain {
+            out.warnings.push(format!("{name}: bypassed gain that isn't one level or one line for a clip"))
+        }
+        if mix.rough_line {
+            let what = if options.tracks { "gain or pan" } else { "gain" };
+            out.warnings.push(format!("{name}: read a {what} line as straight between the points that could be read"));
         }
         if mix.muted {
             out.warnings.push(format!("{name}: kept selected silence, omitted inactive alternatives"))
@@ -482,11 +687,20 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
         }
         let width = width.unwrap_or(1);
         if width == 2 {
-            out.warnings.push(format!("{name}: split channel pair into ordered mono tracks"))
+            out.warnings.push(format!("{name}: split channel pair into ordered mono tracks"));
+            // One place between left and right would put both channels there.
+            let middle = match track_mix.pan.take() {
+                None => true,
+                Some(Gain::Constant(pan)) => pan == 0.5,
+                Some(Gain::Varying { points, .. }) => points.iter().all(|p| p.1 == 0.5),
+            };
+            if !middle {
+                out.warnings.push(format!("{name}: bypassed the pan of a split channel pair"))
+            }
         }
         for (i, cuts) in lanes.into_iter().take(width).enumerate() {
             let name = if width == 2 { format!("{name} [{}]", i + 1) } else { name.clone() };
-            out.tracks.push(AudioTrack { name, cuts, duration: er.units(cursor)? });
+            out.tracks.push(AudioTrack { name, cuts, duration: er.units(cursor)?, mix: track_mix.clone() });
         }
     }
     out.sources = files.sources;
@@ -496,6 +710,37 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gain_line_longer_than_a_time_can_be_is_named() {
+        use super::super::{ids::path, store::Value};
+        for (hours, rough) in [(78, false), (96, true)] {
+            let span = hours * 3_600i64;
+            let sized = |class| {
+                Obj::new(class)
+                    .with(pid::DATA_DEFINITION, Value::Weak(path::DATA_DEFS.to_vec(), pid::IDENTIFICATION, super::super::ids::ddef::SOUND.to_vec()))
+                    .data_prop(pid::LENGTH, span.to_le_bytes().to_vec())
+            };
+            let point = |time| {
+                Obj::new(cls::CONTROL_POINT)
+                    .data_prop(pid::CP_TIME, store::rational(time, 1))
+                    .data_prop(pid::CP_VALUE, super::super::write::indirect(def::TYPE_RATIONAL, &store::rational(1, time + 1)))
+            };
+            let line = Obj::new(cls::VARYING_VALUE)
+                .data_prop(pid::PARAMETER_DEFINITION, def::PARAM_AMPLITUDE.to_vec())
+                .with(pid::INTERPOLATION, Value::Weak(path::INTERPOLATION_DEFS.to_vec(), pid::IDENTIFICATION, def::INTERP_LINEAR.to_vec()))
+                .with(pid::POINT_LIST, Value::StrongVec(vec![point(0), point(1)]));
+            let group = sized(cls::OPERATION_GROUP)
+                .with(pid::OPERATION, Value::Weak(path::OPERATION_DEFS.to_vec(), pid::IDENTIFICATION, def::MONO_AUDIO_GAIN.to_vec()))
+                .with(pid::INPUT_SEGMENTS, Value::StrongVec(vec![sized(cls::SOURCE_CLIP)]))
+                .with(pid::PARAMETERS, Value::StrongVec(vec![line]));
+            let mut mix = Mix { keep: true, ..Mix::default() };
+            mix.dry(&group, Ratio(1, 1)).unwrap();
+            assert!(matches!(mix.gains[..], [Gain::Varying { .. }]));
+            assert_eq!(mix.rough_line, rough, "{hours} hours");
+        }
+    }
+
     #[test]
     fn auxiliary_clock_order_does_not_select_the_session_clock() {
         use super::super::{ids::ddef, store::Value};

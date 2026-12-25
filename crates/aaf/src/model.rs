@@ -205,6 +205,23 @@ impl Source {
     }
 }
 
+/// A sound track's own fader and pan, apart from its clips' gain. The points of a varying one count
+/// from the start of the track.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct TrackMix {
+    /// The track's gain, on top of its clips'.
+    pub gain: Option<Gain>,
+    /// Where it sits between left (0) and right (1); 0.5 is the center.
+    pub pan: Option<Gain>,
+}
+impl TrackMix {
+    /// A track with this gain and pan.
+    pub fn new(gain: Option<Gain>, pan: Option<Gain>) -> Self {
+        Self { gain, pan }
+    }
+}
+
 /// The largest time read from a document (about 3.3 days).
 pub const MAX_TIME: Tick = Tick(1 << 56);
 
@@ -213,7 +230,7 @@ pub fn units_to_ticks(n: i64, num: i64, den: i64) -> Tick {
     if num <= 0 || den <= 0 {
         return Tick::ZERO;
     }
-    let t = n as i128 * den as i128 * TICKS_PER_SECOND as i128;
+    let t = (n as i128 * den as i128).saturating_mul(TICKS_PER_SECOND as i128);
     let q = t.div_euclid(num as i128);
     let r = t.rem_euclid(num as i128);
     // documents are untrusted: keep every time far from overflow (±3 days)

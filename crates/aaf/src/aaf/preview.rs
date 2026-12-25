@@ -9,7 +9,10 @@ use super::{
     ids::{cls, pid},
     read, store,
 };
-use crate::{Error, Report, Result, model::Document};
+use crate::{
+    Error, Report, Result,
+    model::{Document, TrackMix},
+};
 use craft_cfb::{CompoundFile, Limits};
 
 /// An open preview. Keep the input stable until extraction finishes.
@@ -17,6 +20,7 @@ pub struct Preview {
     cf: CompoundFile<'static>,
     document: Document,
     embedded: HashMap<usize, Embedded>,
+    track_mixes: read::TrackMixes,
 }
 
 struct Embedded {
@@ -69,6 +73,17 @@ impl Preview {
     /// Parse editorial metadata from a seekable input. No embedded essence is read, except the first
     /// bytes of a stream whose sample rate only its WAVE header gives.
     pub fn open(reader: impl Read + Seek + Send + 'static, options: &ReadOptions, report: &mut Report) -> Result<Self> {
+        Self::parse(reader, options, report, false)
+    }
+
+    /// Like [`Preview::open`], but reads the gain and pan around whole sound tracks for
+    /// [`Preview::track_mix`]. Without it they are dropped with a warning, except the gain of a track
+    /// of one clip, which becomes the clip's.
+    pub fn open_with_track_mix(reader: impl Read + Seek + Send + 'static, options: &ReadOptions, report: &mut Report) -> Result<Self> {
+        Self::parse(reader, options, report, true)
+    }
+
+    fn parse(reader: impl Read + Seek + Send + 'static, options: &ReadOptions, report: &mut Report, track_mix: bool) -> Result<Self> {
         let cf = CompoundFile::open_reader(reader, Limits::default()).map_err(error)?;
         let mut found = Vec::new();
         let mut root = store::read_tree(&cf, Some(&mut found)).map_err(error)?;
@@ -85,20 +100,28 @@ impl Preview {
             read::wave_rate(&head)
         };
         let mut embedded = HashMap::new();
-        let document = read::document(&root, options, report, Some(&streams), &rate, None, |index, id, desc| {
+        let mut track_mixes = read::TrackMixes::new();
+        let extras = read::Extras { references: None, track_mixes: track_mix.then_some(&mut track_mixes) };
+        let document = read::document(&root, options, report, Some(&streams), &rate, extras, |index, id, desc| {
             if let Some(&entry) = streams.get(&id)
                 && let Some(e) = cf.entry(entry)
             {
                 embedded.insert(index, Embedded { entry, pcm: layout(desc, e.size) });
             }
         })?;
-        Ok(Self { cf, document, embedded })
+        Ok(Self { cf, document, embedded, track_mixes })
     }
 
     /// The editorial model. Each nested reference exposes its addressed slot. The primary
     /// timecode is preferred over auxiliary clocks. Embedded byte buffers are omitted.
     pub fn document(&self) -> &Document {
         &self.document
+    }
+
+    /// The own gain and pan of a sound track, by its composition and its place among that one's tracks,
+    /// when it has any and [`Preview::open_with_track_mix`] opened the file.
+    pub fn track_mix(&self, composition: usize, track: usize) -> Option<&TrackMix> {
+        self.track_mixes.get(&(composition, track))
     }
 
     /// Whether the given document source has an embedded essence stream.
