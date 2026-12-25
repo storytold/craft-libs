@@ -164,25 +164,29 @@ impl<'a> Mapper<'a> {
         def.to_string()
     }
 
-    /// The definition `def` stands for on layer `layer`: where the main around the layer lists
-    /// `def` as a copy of another definition, that one. Unrelated components can list one id, one
-    /// as a definition of its own and another as such a copy, so the layer's own main decides.
+    /// The definition `def` stands for on layer `layer`, inside the main around it.
     fn layer_def(&self, layer: &str, def: String) -> String {
         let mut at = self.nodes.get(layer).and_then(|n| n.get("parentIndex")).and_then(|p| p.get("guid")).and_then(guid);
         for _ in 0..=MAX_DEPTH {
             let Some(id) = at else { break };
             let Some(node) = self.nodes.get(&id) else { break };
             if node.get("type").and_then(Kv::str) == Some("SYMBOL") {
-                let copy = node.get("componentPropDefs").map(Kv::list).unwrap_or_default().iter().find_map(|d| {
-                    (is_copy(d) && d.get("id").and_then(guid).as_deref() == Some(def.as_str()))
-                        .then(|| d.get("parentPropDefId").and_then(guid))
-                        .flatten()
-                });
-                return copy.unwrap_or(def);
+                return self.main_def(&id, def);
             }
             at = node.get("parentIndex").and_then(|p| p.get("guid")).and_then(guid);
         }
         def
+    }
+
+    /// The definition `def` stands for in main `main`: where the main lists `def` as a copy of
+    /// another definition, that one. Unrelated components can list one id, one as a definition of
+    /// its own and another as such a copy, so the main in question decides.
+    fn main_def(&self, main: &str, def: String) -> String {
+        let defs = self.nodes.get(main).and_then(|n| n.get("componentPropDefs")).map(Kv::list).unwrap_or_default();
+        let copy = defs.iter().find_map(|d| {
+            (is_copy(d) && d.get("id").and_then(guid).as_deref() == Some(def.as_str())).then(|| d.get("parentPropDefId").and_then(guid)).flatten()
+        });
+        copy.unwrap_or(def)
     }
 
     /// The definition `def` names: its own, or the set's for a variant's copy of it.
@@ -343,7 +347,8 @@ impl<'a> Mapper<'a> {
         let assignments = v.list("componentPropAssignments");
         let mut props = Obj::new();
         for a in assignments {
-            let Some((name, ty)) = a.get("defID").and_then(guid).and_then(|d| self.prop_def(&d).cloned()) else { continue };
+            let Some(def) = a.get("defID").and_then(guid).map(|d| self.main_def(&sym, d)) else { continue };
+            let Some((name, ty)) = self.prop_def(&def).cloned() else { continue };
             let val = assigned(a);
             let p = match ty {
                 "BOOL" => val.and_then(|x| x.get("boolValue")).and_then(Kv::bool).map(|b| json!({"type": "BOOLEAN", "value": b})),

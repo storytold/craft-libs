@@ -48,6 +48,16 @@ fn file() -> Kv<'static> {
                 ("componentPropAssignments", arr(vec![o(vec![("defID", g(42)), ("value", o(vec![("boolValue", Kv::Bool(false))]))])])),
             ],
         ),
+        node(
+            51,
+            Some((1, "$")),
+            "INSTANCE",
+            "Row set by copy",
+            vec![
+                ("symbolData", o(vec![("symbolID", g(41))])),
+                ("componentPropAssignments", arr(vec![o(vec![("defID", g(45)), ("value", o(vec![("boolValue", Kv::Bool(true))]))])])),
+            ],
+        ),
     ];
     o(vec![("nodeChanges", arr(nodes))])
 }
@@ -85,4 +95,12 @@ fn another_components_own_definition_with_that_id_still_holds() {
     let old = named(&json, "Old Row");
     let name = visible_ref_of(named(&json, "Old Grabber"));
     assert!(old["componentPropertyDefinitions"].get(name).is_some(), "{name} in {}", old["componentPropertyDefinitions"]);
+}
+
+#[test]
+fn an_assignment_through_a_copy_sets_the_property_the_layer_reads() {
+    let json = to_rest(&file(), "Fixture", &Options::default()).json;
+    let instance = named(&json, "Row set by copy");
+    let name = visible_ref_of(&instance["children"][0]);
+    assert!(instance["componentProperties"].get(name).is_some(), "{name} in {}", instance["componentProperties"]);
 }
