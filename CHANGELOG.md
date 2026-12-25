@@ -21,12 +21,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
   component is such a face.
 
-### craft-draw: a click outside the artboards hands over to the app's move tool
-
-- Under `ArtboardRules::move_by_label`, a click of the `ArtboardTool` outside the boards reports the new
-  `ArtboardEvent::HandOffClick`, with the clicked point and the modifiers. It used to report nothing. While a board is
-  being placed the click still places it, and a drag still draws.
-
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
@@ -98,6 +92,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A bar takes its lane and takes presses only along an axis whose content overflows. The horizontal bar of a body
   whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
   fits along an axis until the other bar takes its lane gets a bar there too.
+
+### craft-draw: a click outside the artboards hands over to the app's move tool
+
+- Under `ArtboardRules::move_by_label`, a click of the `ArtboardTool` outside the boards reports the new
+  `ArtboardEvent::HandOffClick`, with the clicked point and the modifiers. It used to report nothing. While a board is
+  being placed the click still places it, and a drag still draws.
 
 ### craft-dialogs, craft-ui-contract, craft-ui-shell, craft-window: a floating document window stays in front of the main window
 
