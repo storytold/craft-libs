@@ -1,31 +1,19 @@
 //! The crate's tokenizer ([`crate::Lexer`]) as the document reader takes its tokens: text and
 //! attribute values decoded, element and attribute names in lower case.
 
+use std::ops::Range;
+
 use crate::entity::unescape_in;
 use crate::{Token, unescape_attr};
 
-/// What a space and a tab written as character references (`&#32;`, `&#9;`) are in [`Tok::Text`]. Unlike literal
-/// source white space they are kept, as Word keeps them on paste: these noncharacters are not white space, so
-/// neither collapsing nor trimming touches them, until [`unmark`] puts the characters back.
-const SPACE_REF: char = '\u{FDD0}';
-const TAB_REF: char = '\u{FDD1}';
-
-fn mark(c: char) -> char {
-    match c {
-        ' ' => SPACE_REF,
-        '\t' => TAB_REF,
-        c => c,
-    }
-}
-
-/// `text` with the referenced spaces and tabs as the characters they name.
-pub(super) fn unmark(text: &str) -> String {
-    text.replace(SPACE_REF, " ").replace(TAB_REF, "\t")
-}
+/// Where [`Tok::Text`] has spaces and tabs written as character references (`&#32;`, `&#9;`): byte ranges, in
+/// order. Unlike literal source white space they are kept, as Word keeps them on paste. They are told apart out of
+/// band, so the text is exactly what the source says and no character of it can pass for a mark.
+pub(super) type Kept = Vec<Range<usize>>;
 
 #[derive(Debug)]
 pub(super) enum Tok {
-    Text(String),
+    Text(String, Kept),
     Start { name: String, attrs: Vec<(String, String)>, self_close: bool },
     End(String),
 }
@@ -58,7 +46,18 @@ impl<'a> Lexer<'a> {
 
     pub(super) fn next(&mut self) -> Option<Tok> {
         Some(match self.inner.next()? {
-            Token::Text(t) => Tok::Text(unescape_in(t, false, mark)),
+            Token::Text(t) => {
+                let mut kept = Kept::new();
+                let text = unescape_in(t, false, |at, c| {
+                    if matches!(c, ' ' | '\t') {
+                        match kept.last_mut() {
+                            Some(last) if last.end == at => last.end += 1,
+                            _ => kept.push(at..at + 1),
+                        }
+                    }
+                });
+                Tok::Text(text, kept)
+            }
             Token::Start(tag) => Tok::Start {
                 attrs: tag.attrs.iter().map(|(n, v)| (n.to_ascii_lowercase(), unescape_attr(v))).collect(),
                 name: tag.name,

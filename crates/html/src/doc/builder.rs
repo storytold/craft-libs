@@ -1,6 +1,6 @@
 use super::css::{OwnBackground, ParentStyle, apply_style, css_len_pt, strip_important};
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
-use super::lexer::unmark;
+use super::lexer::Kept;
 use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
     parse_color,
@@ -218,6 +218,10 @@ fn is_void(n: &str) -> bool {
             | "frame"
     )
 }
+
+/// Stands on both sides of referenced white space ([`Kept`]) in the paragraph being read, so that no trimming
+/// reaches it; [`Builder::flush`] takes the marks out. A field's end, which this reader never makes otherwise.
+const KEPT_EDGE: Inline = Inline::FieldEnd;
 
 pub(super) fn block_kind(n: &str) -> Option<ElKind> {
     Some(match n {
@@ -727,15 +731,26 @@ impl<'r> Builder<'r> {
     fn flush(&mut self) {
         let Some(mut p) = self.para.take() else { return };
         let (pre_lead, pre_tail) = (self.pre_lead.take().unwrap_or(false), std::mem::take(&mut self.pre_tail));
+        let kept = p.inlines.contains(&KEPT_EDGE);
         if p.kind != Kind::Code {
             // Preserved white space keeps its spaces and tabs at the edges; line breaks there
             // (source formatting) still go.
             const ALL: &[char] = &[' ', '\t', '\r', '\n'];
             const BREAKS: &[char] = &['\r', '\n'];
             p.trim_with(if pre_lead { BREAKS } else { ALL }, if pre_tail { BREAKS } else { ALL });
-            if p.text().trim().is_empty() {
+            if !kept && p.text().trim().is_empty() {
                 // Only white space (indentation between blocks): nothing to keep.
                 p.trim();
+            }
+        }
+        if kept {
+            // Join the text the marks kept apart.
+            for inline in std::mem::take(&mut p.inlines) {
+                match inline {
+                    KEPT_EDGE => {}
+                    Inline::Text(t, f) => p.push_text(&t, &f),
+                    other => p.inlines.push(other),
+                }
             }
         }
         if p.inlines.len() == 1 && p.text() == "\u{00A0}" {
@@ -752,11 +767,6 @@ impl<'r> Builder<'r> {
         if p.is_empty() && p.kind != Kind::Code && p.list.is_none() {
             // Whitespace-only text between blocks.
             return;
-        }
-        for inline in &mut p.inlines {
-            if let Inline::Text(t, _) = inline {
-                *t = unmark(t);
-            }
         }
         let cont = std::mem::take(&mut self.para_cont);
         let level = p.list.map(|l| l.level);
@@ -802,9 +812,25 @@ impl<'r> Builder<'r> {
         c.push(FBlock::Para(p));
     }
 
-    pub(super) fn text(&mut self, t: &str) {
+    /// Add `s` to the paragraph; `at` is where it starts in the text `kept` counts in.
+    fn push_marked(&mut self, s: &str, at: usize, kept: &Kept, f: &Fmt) {
+        let p = self.start_para();
+        let mut done = 0;
+        let first = kept.partition_point(|r| r.end <= at);
+        for r in kept.iter().skip(first).take_while(|r| r.start < at + s.len()) {
+            let (from, to) = (r.start.saturating_sub(at), r.end.saturating_sub(at));
+            p.push_text(s.get(done..from).unwrap_or(""), f);
+            p.inlines.push(KEPT_EDGE);
+            p.push_text(s.get(from..to).unwrap_or(""), f);
+            p.inlines.push(KEPT_EDGE);
+            done = to;
+        }
+        p.push_text(s.get(done..).unwrap_or(""), f);
+    }
+
+    pub(super) fn text(&mut self, t: &str, kept: &Kept) {
         if let Some(title) = &mut self.title {
-            title.push_str(&unmark(t));
+            title.push_str(t);
             return;
         }
         if self.in_head() {
@@ -822,14 +848,17 @@ impl<'r> Builder<'r> {
             let block = self.stack.iter().rev().find(|e| e.kind != ElKind::Inline && !(e.kind == ElKind::Block && is_row_group(&e.name)));
             self.para.as_ref().is_none_or(|p| p.inlines.is_empty()) && block.is_some_and(|e| matches!(e.kind, ElKind::Table | ElKind::Tr))
         };
-        if inside_table_only && (t.trim().is_empty() || (unmark(t).trim().is_empty() && between_parts())) {
+        if inside_table_only && t.trim().is_empty() && (kept.is_empty() || between_parts()) {
             return;
         }
         let code = self.stack.iter().any(|e| e.kind == ElKind::Pre);
         let f = self.fmt();
         if code {
             let mut first = true;
+            let mut at = 0;
             for line in t.split('\n') {
+                let line_at = at;
+                at += line.len() + 1;
                 if !first {
                     // A newline right after <pre> is ignored.
                     let empty_start = self.para.as_ref().is_none_or(|p| p.inlines.is_empty()) && self.pre_fresh();
@@ -841,7 +870,7 @@ impl<'r> Builder<'r> {
                 first = false;
                 let line = line.trim_end_matches('\r');
                 if !line.is_empty() {
-                    self.start_para().push_text(line, &Fmt { code: false, ..f.clone() });
+                    self.push_marked(line, line_at, kept, &Fmt { code: false, ..f.clone() });
                     self.mark_pre_used();
                 }
             }
@@ -849,7 +878,7 @@ impl<'r> Builder<'r> {
         }
         if self.preserve() {
             self.note_edge(true);
-            self.start_para().push_text(t, &f);
+            self.push_marked(t, 0, kept, &f);
             return;
         }
         // Collapse whitespace.
@@ -859,8 +888,19 @@ impl<'r> Builder<'r> {
             Some(_) => false,
             None => true,
         });
-        for c in t.chars() {
-            if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{000C}') {
+        // Where the referenced white space lands in `s`.
+        let mut kept_in_s = Kept::new();
+        let mut referenced = kept.iter().peekable();
+        for (i, c) in t.char_indices() {
+            while referenced.next_if(|r| r.end <= i).is_some() {}
+            if referenced.peek().is_some_and(|r| r.start <= i) {
+                match kept_in_s.last_mut() {
+                    Some(last) if last.end == s.len() => last.end += 1,
+                    _ => kept_in_s.push(s.len()..s.len() + 1),
+                }
+                s.push(c);
+                prev_space = false;
+            } else if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{000C}') {
                 if !prev_space {
                     s.push(' ');
                     prev_space = true;
@@ -874,7 +914,7 @@ impl<'r> Builder<'r> {
             return;
         }
         self.note_edge(false);
-        self.start_para().push_text(&s, &f);
+        self.push_marked(&s, 0, &kept_in_s, &f);
     }
 
     /// Record whether text about to be added keeps its white space (see `pre_lead`).

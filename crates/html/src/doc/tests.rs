@@ -2800,6 +2800,9 @@ fn space_and_tab_references_are_kept_and_literal_white_space_is_not() {
         ("<ul style=\"white-space:pre-wrap\">\n  <li>a</li>\n  <li>b</li>\n</ul>", &["a", "b"]),
         ("<div style=\"white-space:pre-wrap\">\n  <p>a</p>\n  <p>b</p>\n</div>", &["a", "b"]),
         ("<div style=\"white-space:pre-wrap\">\n  <p>&#9;</p>\n</div>", &["\t"]),
+        ("<div style=\"white-space:pre-wrap\">  &#9; </div>", &["  \t "]),
+        ("<pre><h1>&#9;</h1></pre>", &["\t"]),
+        ("<pre><h1>a\n&#32;b&#32;</h1></pre>", &["a", " b "]),
     ];
     for (html, expected) in cases {
         // The paragraphs' text without their style and list names.
@@ -2809,8 +2812,61 @@ fn space_and_tab_references_are_kept_and_literal_white_space_is_not() {
     let flow = parse("<table>&#9;<tr>&#32;<td>a&#9;b</td>&#32;</tr></table>");
     let FBlock::Table(table) = &flow.blocks[0] else { panic!("expected a table: {flow:?}") };
     assert_eq!(texts(&Flow { blocks: table.rows[0][0].blocks.clone(), meta: Default::default() }), ["NormalNone:a\tb"]);
-    // The readers beside paragraph text get the characters themselves, never their stand-ins.
+    // The readers beside paragraph text get the characters too.
     let flow = parse("<title>t&#32;t</title><p><ruby>b&#9;b<rt>r&#32;r</rt></ruby><math><mtext>m&#32;m</mtext></math></p>");
     let shown = format!("{:?} {:?}", flow.meta, flow.blocks);
     assert!(shown.contains("t t") && !shown.contains("fdd"), "{shown}");
+}
+
+/// U+FDD0 and U+FDD1, literally and as decimal and hex references, with the character each one is.
+const NONCHARACTERS: [(&str, char); 6] = [
+    ("\u{FDD0}", '\u{FDD0}'),
+    ("&#64976;", '\u{FDD0}'),
+    ("&#xFDD0;", '\u{FDD0}'),
+    ("\u{FDD1}", '\u{FDD1}'),
+    ("&#64977;", '\u{FDD1}'),
+    ("&#xfdd1;", '\u{FDD1}'),
+];
+
+/// Review of storytold/craft-libs#11173: no character stands for referenced white space, so these noncharacters
+/// stay themselves, alone and beside genuine references and collapsing white space.
+#[test]
+fn noncharacters_in_text_are_not_read_as_white_space() {
+    let shown =
+        |html: String| texts(&parse(&html)).iter().map(|t| t.split_once(':').map_or(t.as_str(), |(_, text)| text).to_owned()).collect::<Vec<_>>();
+    for (source, c) in NONCHARACTERS {
+        assert_eq!(shown(format!("<div>{source}</div>")), [format!("{c}")], "{source:?}");
+        assert_eq!(shown(format!("<div> {source}&#32;&#9;{source}  x{source} </div>")), [format!("{c} \t{c} x{c}")], "{source:?}");
+        assert_eq!(shown(format!("<pre>{source}&#32;{source}\n&#9;{source}</pre>")), [format!("{c} {c}"), format!("\t{c}")], "{source:?}");
+        assert_eq!(shown(format!("<div style=\"white-space:pre-wrap\">{source} &#9;</div>")), [format!("{c} \t")], "{source:?}");
+        assert_eq!(shown(format!("<p><img alt=\"{source}\"></p>")), [format!("{c}")], "{source:?}");
+    }
+}
+
+#[test]
+fn noncharacters_in_a_title_are_not_read_as_white_space() {
+    for (source, c) in NONCHARACTERS {
+        // A title's white space collapses, referenced or not.
+        let title = parse(&format!("<title>a{source}&#32;&#9;b</title>")).meta.title;
+        assert_eq!(title, format!("a{c} b"), "{source:?}");
+    }
+}
+
+#[test]
+fn noncharacters_in_ruby_are_not_read_as_white_space() {
+    for (source, c) in NONCHARACTERS {
+        let flow = parse(&format!("<p><ruby>a{source}&#32;b<rt>r{source}&#9;s</rt></ruby></p>"));
+        let FBlock::Para(p) = &flow.blocks[0] else { panic!("expected a paragraph: {flow:?}") };
+        let Some(Inline::Ruby { base, ruby, .. }) = p.inlines.first() else { panic!("expected ruby: {p:?}") };
+        assert_eq!((base, ruby), (&format!("a{c} b"), &format!("r{c} s")), "{source:?}");
+    }
+}
+
+#[test]
+fn noncharacters_in_math_are_not_read_as_white_space() {
+    for (source, c) in NONCHARACTERS {
+        let math = format!("{:?}", parse(&format!("<p><math><mtext>a{source}&#32;b</mtext></math></p>")).blocks);
+        // `{:?}` shows the noncharacter escaped.
+        assert!(math.contains(&format!("a{} b", c.escape_debug())), "{source:?}: {math}");
+    }
 }
