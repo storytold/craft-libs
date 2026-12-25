@@ -493,77 +493,6 @@ fn the_wheel_over_a_focused_slider_scrolls_the_settings_and_keeps_its_value() {
 }
 
 #[trial]
-fn the_scope_floats_and_docks_back_with_its_settings() {
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
-    let source = Source::new();
-    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), source.clone()));
-    fixture.idle(10);
-    let canvas = focus_canvas(&mut fixture);
-    fixture.key(Key::S, Modifiers::NONE).idle(2);
-    fixture.click(&canvas).idle(4);
-    assert!(readout_shown(&fixture), "a click of the Color Sampler tool adds a sampler");
-
-    let float = fixture.by_label("Float").expect("the docked scope offers Float");
-    fixture.click(&float).idle(6);
-    assert!(fixture.by_label("Float").is_none() && fixture.by_label("Dock").is_some(), "the floating scope offers Dock instead");
-    let dock = fixture.by_label("Dock").expect("Dock");
-    fixture.click(&dock).idle(6);
-    assert!(fixture.by_label("Float").is_some(), "Dock puts the scope back in the column");
-
-    fixture.key(Key::U, Modifiers::NONE).idle(4);
-    assert_eq!(scope_json(&host)["shadowWarning"], true, "U toggles the shadow warning of the scope's settings");
-
-    let probe: &dyn RawDevelopSource = &*source;
-    let settings = serde_json::json!({ "shadowWarning": true, "vectorscope": true, "selectedRegion": true, "view": "expanded" });
-    host.borrow_mut()
-        .get_mut::<Hosted>()
-        .expect("open")
-        .workspace_mut()
-        .set_json_field(fixture.ctx(), probe, "scope", settings)
-        .expect("scope field");
-    fixture.idle(4);
-    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
-    assert_eq!(host.borrow_mut().take::<Hosted>(), Some(DialogResult::Cancel));
-
-    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), source));
-    fixture.idle(10);
-    assert!(!readout_shown(&fixture), "samplers are never restored");
-    let restored = scope_json(&host);
-    assert_eq!(restored["shadowWarning"], true, "a second open restores the settings");
-    assert_eq!(restored["view"], "expanded");
-    assert_eq!(restored["vectorscope"], false, "the vectorscope starts off");
-    assert_eq!(restored["selectedRegion"], false, "the selected region is off without a selection");
-}
-
-#[trial]
-fn a_tone_zone_drag_moves_exposure_from_where_it_started() {
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let rerun = Rc::new(Cell::new(false));
-    let mut fixture = fixture(&host, &rerun);
-    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), Source::with_histogram()));
-    fixture.idle(10);
-    let start = RawDevelopSettings { exposure: -2.0, ..Default::default() };
-    host.borrow_mut().get_mut::<Hosted>().expect("open").workspace_mut().show_item(0, start.clone(), start, None);
-    fixture.idle(4);
-
-    // The Exposure zone spans the middle half of the plot: a drag of its width is half the plot's, 5 stops.
-    let zone = slider(&fixture, "Exposure");
-    let from = pos2(zone.rect.left() + 2.0, zone.center().y);
-    let by = Vec2::new(zone.rect.width(), 0.0);
-    fixture.frame(vec![pointer::moved(from)]);
-    fixture.frame(vec![pointer::press(from)]);
-    fixture.frame(vec![pointer::moved(from + by * 0.25)]);
-    rerun.set(true);
-    fixture.frame(vec![pointer::moved(from + by * 0.5)]);
-    fixture.frame(vec![pointer::moved(from + by)]);
-    fixture.frame(vec![pointer::release(from + by)]);
-    fixture.idle(4);
-    let moved = exposure(&host);
-    assert!((moved - 3.0).abs() < 0.01, "the drag counts from the press, a rerun pass inside a frame included: {moved}");
-}
-
-#[trial]
 fn a_long_filmstrip_scrolls_inside_the_workspace() {
     let mut reference = None;
     for count in [2, 12, 64] {
@@ -643,4 +572,75 @@ fn a_long_filmstrip_scrolls_inside_the_workspace() {
         assert!(fixture.by_label(&name(count - 1)).is_some_and(|tile| viewport.expand(0.5).contains_rect(tile.rect)), "active photo revealed");
         assert_eq!(measure(&fixture), geometry, "revealing the last photo moved the preview or a completion button");
     }
+}
+
+#[trial]
+fn the_scope_floats_and_docks_back_with_its_settings() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    let source = Source::new();
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), source.clone()));
+    fixture.idle(10);
+    let canvas = focus_canvas(&mut fixture);
+    fixture.key(Key::S, Modifiers::NONE).idle(2);
+    fixture.click(&canvas).idle(4);
+    assert!(readout_shown(&fixture), "a click of the Color Sampler tool adds a sampler");
+
+    let float = fixture.by_label("Float").expect("the docked scope offers Float");
+    fixture.click(&float).idle(6);
+    assert!(fixture.by_label("Float").is_none() && fixture.by_label("Dock").is_some(), "the floating scope offers Dock instead");
+    let dock = fixture.by_label("Dock").expect("Dock");
+    fixture.click(&dock).idle(6);
+    assert!(fixture.by_label("Float").is_some(), "Dock puts the scope back in the column");
+
+    fixture.key(Key::U, Modifiers::NONE).idle(4);
+    assert_eq!(scope_json(&host)["shadowWarning"], true, "U toggles the shadow warning of the scope's settings");
+
+    let probe: &dyn RawDevelopSource = &*source;
+    let settings = serde_json::json!({ "shadowWarning": true, "vectorscope": true, "selectedRegion": true, "view": "expanded" });
+    host.borrow_mut()
+        .get_mut::<Hosted>()
+        .expect("open")
+        .workspace_mut()
+        .set_json_field(fixture.ctx(), probe, "scope", settings)
+        .expect("scope field");
+    fixture.idle(4);
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(host.borrow_mut().take::<Hosted>(), Some(DialogResult::Cancel));
+
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), source));
+    fixture.idle(10);
+    assert!(!readout_shown(&fixture), "samplers are never restored");
+    let restored = scope_json(&host);
+    assert_eq!(restored["shadowWarning"], true, "a second open restores the settings");
+    assert_eq!(restored["view"], "expanded");
+    assert_eq!(restored["vectorscope"], false, "the vectorscope starts off");
+    assert_eq!(restored["selectedRegion"], false, "the selected region is off without a selection");
+}
+
+#[trial]
+fn a_tone_zone_drag_moves_exposure_from_where_it_started() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let rerun = Rc::new(Cell::new(false));
+    let mut fixture = fixture(&host, &rerun);
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), Source::with_histogram()));
+    fixture.idle(10);
+    let start = RawDevelopSettings { exposure: -2.0, ..Default::default() };
+    host.borrow_mut().get_mut::<Hosted>().expect("open").workspace_mut().show_item(0, start.clone(), start, None);
+    fixture.idle(4);
+
+    // The Exposure zone spans the middle half of the plot: a drag of its width is half the plot's, 5 stops.
+    let zone = slider(&fixture, "Exposure");
+    let from = pos2(zone.rect.left() + 2.0, zone.center().y);
+    let by = Vec2::new(zone.rect.width(), 0.0);
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(from + by * 0.25)]);
+    rerun.set(true);
+    fixture.frame(vec![pointer::moved(from + by * 0.5)]);
+    fixture.frame(vec![pointer::moved(from + by)]);
+    fixture.frame(vec![pointer::release(from + by)]);
+    fixture.idle(4);
+    let moved = exposure(&host);
+    assert!((moved - 3.0).abs() < 0.01, "the drag counts from the press, a rerun pass inside a frame included: {moved}");
 }
