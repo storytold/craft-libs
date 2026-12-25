@@ -41,6 +41,11 @@ fn fixture() -> Vec<u8> {
             .to_owned(),
         stream(stroked),
     ];
+    assemble(&objs)
+}
+
+/// The objects as a PDF file, object 1 first and the catalog.
+fn assemble(objs: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -86,6 +91,46 @@ fn red(p: &Pixmap) -> [usize; 6] {
 /// blue equal): any blue or green paint shows up here.
 fn not_red_or_white(p: &Pixmap) -> [usize; 6] {
     columns(p, |[r, g, b]| r < 200 || g.abs_diff(b) > 16)
+}
+
+/// A 100×50 pt page whose content is one isolated, non-knockout `/DeviceCMYK` transparency
+/// group holding a mode 3 `X` under a blue fill colour.
+fn cmyk_group_fixture() -> Vec<u8> {
+    let page = "/Fm Do";
+    let form = "0 0 1 rg BT /F1 40 Tf 3 Tr 2 10 Td (X) Tj ET";
+    let stream = |dict: &str, body: &str| format!("<< {dict} /Length {} >>\nstream\n{body}\nendstream", body.len());
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 50] /Resources << /XObject << /Fm 5 0 R >> >> /Contents 4 0 R >>".to_owned(),
+        stream("", page),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 50] /Group << /S /Transparency /I true /CS /DeviceCMYK >> \
+             /Resources << /Font << /F1 6 0 R >> >>",
+            form,
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    assemble(&objs)
+}
+
+/// Inside an isolated `/DeviceCMYK` group the requested colour is not mapped through the CMYK
+/// profile, which would dull a colour outside its gamut: pure red is painted as it was asked.
+#[test]
+fn the_requested_colour_is_exact_in_an_isolated_cmyk_group() {
+    let pdf = Pdf::new(cmyk_group_fixture()).unwrap();
+    let settings = RenderSettings { bg_color: WHITE, invisible_text: Some([255, 0, 0]), ..Default::default() };
+    let shown = render(&pdf.pages()[0], &RenderCache::new(), &InterpreterSettings::default(), &settings);
+    let mut exact = 0;
+    for y in 0..shown.height() {
+        for x in 0..shown.width() {
+            let s = shown.sample(x, y);
+            let [r, g, b] = [s.r, s.g, s.b];
+            assert!(r > 200 && g.abs_diff(b) <= 16, "only red and white are painted: {:?}", [r, g, b]);
+            exact += usize::from([r, g, b] == [255, 0, 0]);
+        }
+    }
+    assert!(exact > 0, "some pixel is exactly the requested colour");
 }
 
 #[test]

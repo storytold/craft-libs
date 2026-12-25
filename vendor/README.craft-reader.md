@@ -483,7 +483,9 @@ fills text in rendering modes 3 and 7 in one opaque sRGB colour; `None`, the def
 before. The colour wins over the fill colour, `color_replacement` and a coloured Type 3
 glyph's own colours: such a glyph, and any glyph its procedure shows, is drawn through
 `Type3Glyph::interpret_as_shape` (hayro-interpret), as if it began with `d1`. Tiling pattern
-cells and soft masks render with the setting off. Tests:
+cells and soft masks render with the setting off. Inside an isolated `DeviceCMYK` transparency
+group the hidden text makes the group decline CMYK blending (as reading colours do), so the
+group is drawn in RGB and the colour is not clamped to the CMYK profile's gamut. Tests:
 `hayro::invisible_text_tests` and `craft-pdf`'s `integration::invisible_text`.
 
 ## Craft patches for the flattener
