@@ -17,6 +17,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   is now cut before the indent narrows.
 - `TreeLeaves::NoDisclosure` gives a `List` of nested rows that never open or close the same layout.
 
+### craft-ui-patterns: `NamedPresetRow` keeps its icon buttons beside the picker in a narrow panel
+
+- With `NamedPresetStyle::Menu` the Manage presets button, and with `NamedPresetStyle::Icons` the Save and Delete
+  buttons, stay on the picker's line. The picker narrows and its name elides, where the buttons went to a second line.
+  They wrap only where the picker at its least width leaves them no room. Text buttons and file entries wrap as before.
+- `layout::fits_one_line_narrowed` tells whether a line fits its room with every control at its least width.
+- The name prompt of a `Menu` row opens after the Manage presets button instead of before it.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
