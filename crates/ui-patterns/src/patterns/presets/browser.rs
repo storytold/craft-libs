@@ -1889,6 +1889,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         // A secondary press or release selects the row it lands on so that the row's menu acts on it, and a middle
         // press can select the row it lands on too; neither selection is a pick, and a picker would commit it.
         let frame = crate::runtime::pointer::frame(ui.ctx());
+        // This run read the pointer only because it has events to place: a replay of it would hold an input that the
+        // next run, with no events, does not read. It runs once more instead.
+        crate::runtime::frame::note_unsettled(ui.ctx());
         let secondary = frame.buttons.intersects(craft_behavior::Buttons::SECONDARY | craft_behavior::Buttons::MIDDLE)
             || matches!(frame.release, Some(craft_behavior::PointerButton::Secondary | craft_behavior::PointerButton::Middle));
         let mods = frame.pick_mods;
