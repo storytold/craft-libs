@@ -800,7 +800,7 @@ pub struct LayerProperties {
     pub fill: f64,
     /// The layer's locks.
     pub locks: LayerLocks,
-    /// False for the Background: blend, Opacity and Fill grey out.
+    /// False for the Background and a layer with Lock all on: blend, Opacity and Fill grey out.
     pub editable: bool,
     /// False where the document takes no locks (an Indexed Color document): the five lock buttons grey out.
     pub locks_enabled: bool,

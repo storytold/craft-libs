@@ -5,7 +5,7 @@
 //! its source drops.
 //!
 //! The tabs are the caller's items (`ShowCollection::show_items` with one `Tab` per key). The source's
-//! `ItemSource::text` is each tab's name in the overflow menu. The drag payload of a tab is `ListDrag<K>`; a dock that
+//! `ItemSource::text` is each tab's name in the overflow menu, unless `TabStrip::entry_label` gives another. The drag payload of a tab is `ListDrag<K>`; a dock that
 //! carries panels reads the same payload with the panel key as `K`.
 
 mod end;
@@ -853,6 +853,25 @@ impl<K> TabEntryKeys<'_, K> {
     }
 }
 
+/// The text of the overflow list's entry of the tab of a key: `TabStrip::entry_label`.
+pub struct TabEntryLabels<'a, K>(EntryLabelFn<'a, K>);
+
+type EntryLabelFn<'a, K> = Box<dyn Fn(&K) -> Option<Label> + 'a>;
+
+impl<'a, K> TabEntryLabels<'a, K> {
+    /// The texts `labels` gives.
+    pub fn new(labels: impl Fn(&K) -> Option<Label> + 'a) -> Self {
+        TabEntryLabels(Box::new(labels))
+    }
+}
+
+impl<K> TabEntryLabels<'_, K> {
+    #[doc(hidden)]
+    pub fn label(&self, key: &K) -> Option<Label> {
+        (self.0)(key)
+    }
+}
+
 /// A strip of tabs: one Tab stop, arrows move the lead without showing its tab, a click, Space or Enter shows the tab,
 /// Enter and a double click activate, Cmd/Ctrl+] and [ (or a drag) move the tab later and earlier, Shift to the ends, the menu key
 /// asks for the tab's context menu.
@@ -926,6 +945,9 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     /// The key of each tab's entry in the overflow list, which names the entry's node `<strip key>.list.<key>`.
     #[prop(func = "Fn(&K) -> Option<std::sync::Arc<str>>")]
     entry_key: Option<TabEntryKeys<'a, K>>,
+    /// The text of each tab's entry in the overflow list; where it gives none, the entry has the source's text.
+    #[prop(func = "Fn(&K) -> Option<Label>")]
+    entry_label: Option<TabEntryLabels<'a, K>>,
     /// What the strip takes from drags that did not start in it, in order.
     drops: Vec<DropKind<'a, K>>,
     /// Where the strip's own drag may land: the test gets the drag, the tab under the pointer and the position before which the
@@ -995,6 +1017,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             roles: None,
             marks: None,
             entry_key: None,
+            entry_label: None,
             drops: Vec::new(),
             accepts: None,
             trailing: &[],
@@ -1544,7 +1567,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             .enumerate()
             .filter(|(at, _)| all || report.hidden.contains(at))
             .map(|(_, (key, text))| {
-                let entry = Entry::new(key.clone(), text.clone()).checked(all && self.shown.as_ref() == Some(key));
+                let label = self.entry_label.as_ref().and_then(|labels| labels.label(key)).unwrap_or_else(|| text.clone().into());
+                let entry = Entry::new(key.clone(), label).checked(all && self.shown.as_ref() == Some(key));
                 match self.entry_key.as_ref().and_then(|keys| keys.key(key)) {
                     Some(part) => entry.key(part),
                     None => entry,
