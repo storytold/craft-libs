@@ -214,7 +214,17 @@ fn resolve_pages<'a>(
                 }
                 // Resolve each indirect child with the original document context,
                 // preserving decode limits without accumulating an ancestor chain.
-                reader_ctx.xref().get_with::<Dict<'a>>(id.into(), reader_ctx)
+                let resolved = reader_ctx.xref().get_with::<Dict<'a>>(id.into(), reader_ctx);
+                // PdfCraft patch (52): another generation of an object stream's member reads as
+                // the member `n 0`, which the dictionary says it is. Reached by both references,
+                // it is the same entry, kept once where it first comes.
+                if let Some(read_as) = resolved.as_ref().and_then(Dict::obj_id)
+                    && read_as != ObjectIdentifier::from(id)
+                    && !visited.insert(read_as)
+                {
+                    continue;
+                }
+                resolved
             }
             MaybeRef::NotRef(object) => object.into_dict(),
         };
@@ -256,7 +266,8 @@ const MAX_SCANNED_PAGE_PARENTS: usize = 1024;
 /// `MAX_SCANNED_PAGE_PARENTS` nodes.
 ///
 /// `known` holds what each indirect node passes on, as worked out for an earlier page of the same
-/// scan, so the pages under one node look it up once and the scan reads each node about once.
+/// scan, so the pages under one node look it up once and the scan reads each node about once. A
+/// chain cut short by a loop or the limit is worked out again for each page.
 fn inherited_through_parents<'a>(
     page: &Dict<'a>,
     ctx: &ReaderContext<'a>,
@@ -268,9 +279,14 @@ fn inherited_through_parents<'a>(
         seen.insert(id);
     }
     let mut base = None;
-    let mut next = page.get::<Dict<'a>>(PARENT);
+    // Whether the walk reached the top of the chain (a node without a parent dictionary, or one
+    // already worked out). One cut short by a loop or by the limit lacks what lies past the cut,
+    // which a page entering the loop at another node inherits, so what it worked out isn't kept.
+    let mut whole = true;
+    let mut next = parent_of(page, ctx);
     while let Some(node) = next {
         if chain.len() >= MAX_SCANNED_PAGE_PARENTS {
+            whole = false;
             break;
         }
         if let Some(id) = node.obj_id() {
@@ -279,10 +295,11 @@ fn inherited_through_parents<'a>(
                 break;
             }
             if !seen.insert(id) {
+                whole = false;
                 break;
             }
         }
-        next = node.get::<Dict<'a>>(PARENT);
+        next = parent_of(&node, ctx);
         chain.push(node);
     }
     let (mut inherited, mut resources) =
@@ -292,11 +309,21 @@ fn inherited_through_parents<'a>(
         inherited.crop_box = node.get::<Rect>(CROP_BOX).or(inherited.crop_box);
         inherited.rotate = node.get::<i32>(ROTATE).or(inherited.rotate);
         resources = Resources::from_scope(node.get::<Dict<'a>>(RESOURCES), resources);
-        if let Some(id) = node.obj_id() {
+        if whole && let Some(id) = node.obj_id() {
             known.insert(id, (inherited.clone(), resources.clone()));
         }
     }
     (inherited, resources)
+}
+
+/// PdfCraft patch (59): the node `/Parent` names, read with the document's own context, as
+/// [`resolve_pages`] reads each kid: read through the dictionary that names it, a node already on
+/// the way up would read as absent, and a loop of parents would look like the top of the tree.
+fn parent_of<'a>(node: &Dict<'a>, ctx: &ReaderContext<'a>) -> Option<Dict<'a>> {
+    match node.get_ref(PARENT) {
+        Some(r) => ctx.xref().get_with::<Dict<'a>>(r.into(), ctx),
+        None => node.get::<Dict<'a>>(PARENT),
+    }
 }
 
 /// The rotation of the page.
@@ -1380,6 +1407,9 @@ mod page_tree_tests {
             "<< /Type /Page /Parent 8 0 R /Contents [] >>",
             "<< /Type /Pages /Parent 9 0 R /MediaBox [0 0 70 70] >>",
             "<< /Type /Pages /Parent 8 0 R /Rotate 180 >>",
+            // From the review of patch 59: a page entering the loop at the other node inherits
+            // the same, not what the walk from page 7 worked out for node 9 alone.
+            "<< /Type /Page /Parent 9 0 R /Contents [] >>",
         ]
         .map(str::to_string);
         let pdf = Pdf::new(pdf_bytes(&objects)).unwrap();
@@ -1395,7 +1425,8 @@ mod page_tree_tests {
                 (4, (100.0, 50.0), horizontal),
                 (5, (100.0, 50.0), horizontal),
                 (6, (300.0, 200.0), horizontal),
-                (7, (70.0, 70.0), flipped)
+                (7, (70.0, 70.0), flipped),
+                (10, (70.0, 70.0), flipped)
             ]
         );
     }

@@ -2056,7 +2056,17 @@ mod tests {
     #[test]
     fn a_member_of_an_object_stream_is_reached_by_another_generation() {
         let page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>";
-        for (kids, expected) in [("3 0 R 4 1 R 6 1 R", &[3, 4][..]), ("4 7 R", &[4][..]), ("4 0 R", &[4][..]), ("6 1 R 3 0 R", &[3][..])] {
+        // From the review of patch 52: a page reached by both `4 1 R` and `4 0 R` is listed once,
+        // where it first comes.
+        let cases = [
+            ("3 0 R 4 1 R 6 1 R", &[3, 4][..]),
+            ("4 7 R", &[4][..]),
+            ("4 0 R", &[4][..]),
+            ("6 1 R 3 0 R", &[3][..]),
+            ("4 1 R 4 0 R", &[4][..]),
+            ("4 0 R 3 0 R 4 1 R", &[4, 3][..]),
+        ];
+        for (kids, expected) in cases {
             let stored = vec![
                 (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
                 (2, alloc::format!("<< /Type /Pages /Kids [{kids}] /Count 3 >>").into_bytes()),

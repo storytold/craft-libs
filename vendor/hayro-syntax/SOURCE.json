@@ -56,7 +56,7 @@
       "path": "src/byte_reader.rs",
       "source_sha256": "aa8495ca920d5d1f27db8ec98557fd1dc6376a3b6823c1cf8bbd6ed9b9b0c8cf",
       "source_git_blob": "78b282c8f3df43ee43faee63c944b922539b2ec8",
-      "sha256": "d2a6f2dfd1a36ffb36a2cf0a2985b3604de8107f01d655645fd829146a73951b"
+      "sha256": "d1237ba52f13789b2f5903c143e7f0824cf19bce9716d15ec3bb679896d65547"
     },
     {
       "path": "src/content/gen_ops.py",
@@ -68,7 +68,7 @@
       "path": "src/content/mod.rs",
       "source_sha256": "b0f36badb2688c90691c27a4e5dcdfec7639858081553242744dd7bc39ffc0d0",
       "source_git_blob": "8e47324d0b0bd90ed15efe5ff1e9de0cb46e75d9",
-      "sha256": "09db511a1faff15a2adcf70a3d4ae526a481026a95391cb6d87e32f17ddbe625"
+      "sha256": "b01542e9ecd068a368c24c596b0f1f8205c8ba60e2c00e440725d2d37921ed8a"
     },
     {
       "path": "src/content/ops.rs",
@@ -230,7 +230,7 @@
       "path": "src/object/dict.rs",
       "source_sha256": "bcfefabe931614b79ea54940d02fce534eb2363f1b75a03d6428fd7a04c57981",
       "source_git_blob": "1e016b567e8ec17801fa8282c47f653092839cb5",
-      "sha256": "ddbae50715b9e3845eb491fd1152823e78476b4c9996a44b7b8ca01579b35d21"
+      "sha256": "5f98d51837d12dff289b1c793ed226d60bfc3a658efa5137d9e98a25726d5c9e"
     },
     {
       "path": "src/object/indirect.rs",
@@ -272,7 +272,7 @@
       "path": "src/object/ref.rs",
       "source_sha256": "b5ff0720a3946ef6e77922c8f56e4a0cacd7bbdb13280b9583740b5fd8a7c8fd",
       "source_git_blob": "71951f4d82b1e281c67bde79d1179766f4fd515f",
-      "sha256": "eebd7565edbfdb5c78fd5039120d2dd890b49cd8ce9c3be00d69f0436d8282c4"
+      "sha256": "e7e1c258b1e0be81611b0d0b24ed2336675f9f0497aa426bbb5844c0eb82d463"
     },
     {
       "path": "src/object/stream.rs",
@@ -296,13 +296,13 @@
       "path": "src/page.rs",
       "source_sha256": "17be32b2eaa03a3367f1f20040556f7ee5b207588cf44a1af3e5253386fb46f9",
       "source_git_blob": "d7f0ec953722a938508f1f31f0adaecc0a181d20",
-      "sha256": "fd5107c8eda51a034bf9cb95aeb60883787072ec8335cc05bf20869eb948f61c"
+      "sha256": "fd2127a2c1c2cae9a8fe45ee9f87e703c591e3cc027dcfc4a0a2ab3bb4b76074"
     },
     {
       "path": "src/pdf.rs",
       "source_sha256": "b6938cd27757a20dca83b49db46d73ab32a0ca2a474a0c4517d1d82b71a1be1c",
       "source_git_blob": "c196cb14acc1bfd4dd572d7fedd8345b40e44873",
-      "sha256": "47a3e69e3fd7189bfa8d8f64b1f51ad433042f5f3392431c0200f6343a632c7b"
+      "sha256": "59e05e720c895b02d03f2e128ef83ea442d4a18d57fab1b7db079144ee33cc5e"
     },
     {
       "path": "src/reader.rs",
@@ -338,7 +338,7 @@
       "path": "src/xref.rs",
       "source_sha256": "51ffeeb7d4ac035bae2cd5ba9288c180088ae06cdcefe2b29dfeda560a793aa0",
       "source_git_blob": "20e33a410489d42e438a3f2b87d70c7bb8d66eae",
-      "sha256": "f3ea09998fa9023d206669a0e89fd2c6ebfa4a1c569ca6725bc7ec006053182f"
+      "sha256": "cf8c90d8bdf2795bcd89bb0ee1427757237963f6fd02792e1de20fa83ed27cbb"
     },
     {
       "path": "src/decode_limits_tests.rs",
