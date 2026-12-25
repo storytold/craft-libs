@@ -71,8 +71,8 @@ pub mod testing {
 /// click meant for something else.
 const ARMED_AFTER: f64 = 0.5;
 
-/// Whether a dialog that changed at `since` under the person's press takes the next press: the second half of a double
-/// click lands on whatever stands in the pressed button's place.
+/// Whether a dialog or a button that changed at `since` under the person's press takes the next press: the second half of
+/// a double click lands on whatever stands in the pressed button's place.
 fn takes_press(ctx: &egui::Context, since: Option<f64>) -> bool {
     since.is_none_or(|since| craft_ui::runtime::frame::clock(ctx) - since >= ARMED_AFTER)
 }

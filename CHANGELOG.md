@@ -134,7 +134,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   shape and the size, the price above Generate, the picture under way or just finished, and the recent pictures with
   what can be done with each. The app gives it a `GenerateView` and one `Draft`, and gets a `GenerateAction` back.
 - Generate has the price in its name. It is disabled, and says why, while the price is not known, while another picture
-  is being made, and while it is not known whether ArtCraft started the last one.
+  is being made, and while it is not known whether ArtCraft started the last one. It takes no press for half a second
+  after a press or a new price, so that a double click makes one picture.
 - `SendDialog` asks before a description is sent. `StopWaitingDialog`, `NewTryDialog` and `QuitDialog` ask before the
   person gives something up. `PermissionRow` shows the permission to send and turns it off.
 - `AccountNotices` also shows the notices about the connection and the credits: not enough, used and low.

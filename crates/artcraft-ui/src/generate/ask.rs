@@ -201,8 +201,13 @@ impl Ask {
             overrides.values.set(ControlPlace::CallToAction);
         };
         let pressed = with_env(ui, place, |ui| clicked(&button.show(ui)));
-        let credits = self.credits.filter(|_| pressed && self.why_not.is_none())?;
+        let credits = self.offered().filter(|_| pressed)?;
         Some(GenerateAction::Generate { credits })
+    }
+
+    /// The price of a picture, when Generate can be pressed.
+    pub(crate) fn offered(&self) -> Option<u64> {
+        self.credits.filter(|_| self.why_not.is_none())
     }
 }
 

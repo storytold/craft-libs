@@ -1,6 +1,7 @@
 //! The Generate Image panel.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 use craft_behavior::{IconId, Proposal};
 use craft_theme::variant::Tone;
@@ -12,13 +13,13 @@ use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::env::{Env, Label, Overrides, with_env};
 use craft_ui::runtime::focus::{FocusRequest, focus_in_run, has_any};
-use craft_ui::runtime::frame::request_repaint;
-use craft_ui::runtime::keys::escape_places;
+use craft_ui::runtime::frame::{clock, request_repaint};
+use craft_ui::runtime::keys::{escape_places, held};
 use craft_ui::runtime::measure;
-use craft_ui::runtime::overlay::covered_by_modal;
+use craft_ui::runtime::overlay::{covered_by_modal, open_popups};
 use craft_ui::sections::{FooterEdge, Panel};
 use craft_ui::style::TypeRole;
-use egui::{Id, Ui};
+use egui::{Context, Id, Ui, ViewportId};
 
 use super::ask::Ask;
 use super::form::form;
@@ -26,12 +27,12 @@ use super::recent::recent;
 use super::view::{CreditNewsKind, Draft, GenerateAction, GenerateView, Models, PictureId, Price, Reach, RecordTrouble, Work};
 use super::work;
 use crate::account::{Account, AccountAction, SignedIn, WebPage, one_ending};
-use crate::by_person;
 use crate::look::{centered_text, end_gap, warning};
 use crate::notices::{AccountNotices, FocusIn, Kind, News, NoticePress, Step};
 use crate::page::{browser_link, page_link};
 use crate::row::balance_row;
 use crate::words::ArtCraftWords;
+use crate::{by_person, takes_press};
 
 /// Where a price that the person asked for stands.
 #[derive(Clone, Copy, Debug, Default)]
@@ -44,6 +45,45 @@ enum PriceAsked {
     Checking,
 }
 
+/// The price on a Generate that can be pressed, and since when the person sees it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Offer {
+    /// The price; `None` while the button cannot be pressed or something covers it.
+    credits: Option<u64>,
+    /// The last frame of the window that showed the panel.
+    frame: u64,
+    /// When the wait began. It begins in the frame after the one that first shows the price, because a slow frame shows
+    /// nothing until it ends, and not before the person lets go of the pointer and the keys.
+    since: Option<f64>,
+}
+
+impl Offer {
+    /// Follows the price that can be pressed in the running pass.
+    fn follow(&mut self, ctx: &Context, credits: Option<u64>) {
+        let frame = ctx.cumulative_frame_nr();
+        let last = std::mem::replace(&mut self.frame, frame);
+        let held = ctx.input(|input| input.pointer.any_down()) || !held(ctx).is_empty();
+        if self.credits != credits {
+            (self.credits, self.since) = (credits, None);
+        } else if self.since.is_none() && frame != last && !held {
+            self.since = Some(clock(ctx));
+        }
+        if self.since.is_none() && !held {
+            request_repaint(ctx);
+        }
+    }
+
+    /// Whether the press of the running pass counts. The next one has to wait again.
+    fn take(&mut self, ctx: &Context) -> bool {
+        let taken = self.since.is_some() && takes_press(ctx, self.since);
+        if taken {
+            self.since = None;
+            request_repaint(ctx);
+        }
+        taken
+    }
+}
+
 /// What the panel remembers between passes. It is kept with the account's notices, so that every window of the app says a
 /// thing once.
 #[derive(Clone, Debug, Default)]
@@ -51,6 +91,8 @@ pub(crate) struct PanelMemory {
     asked: PriceAsked,
     /// The price that changed at the press, once it was announced.
     changed: Option<(u64, u64)>,
+    /// What each panel offers, by its window and itself: a dialog can cover one of them.
+    offers: HashMap<(ViewportId, Id), Offer>,
     /// What was announced about the picture under way, and which one it was about, while it stands.
     told: Option<(Option<PictureId>, String)>,
     /// What was announced about the records.
@@ -245,6 +287,8 @@ impl Presses {
 ///   asks for permission with a [`SendDialog`](crate::SendDialog), sends and saves.
 /// - Generate has the price in its name. When it cannot be pressed, its tooltip and its description say why, and the
 ///   price line keeps its height.
+/// - Generate takes no press for half a second after a press, after a price came or changed, and after it could not be
+///   pressed: a double click makes one picture, and a press agrees to the price the person saw.
 /// - The panel tells a screen reader once when a picture failed, could not be saved or may have been charged, and it
 ///   tells the new price after the person changed a setting. The focus does not move when a picture finishes. When a button
 ///   pressed with the keyboard goes, Try Again of a failure or else the description takes the focus.
@@ -277,6 +321,14 @@ impl<'a> GeneratePanel<'a> {
         let words = env.words::<ArtCraftWords>();
         let step = notices.settle(ui, app, account, Some(News { credit: view.credit, reach: view.reach }));
         let ask = Ask::new(&env, &words, app, account, view, draft);
+        let failed = matches!(view.work, Work::Failed { .. });
+        let panel_key = (ctx.viewport_id(), step.owner);
+        if !measure::active(&ctx) {
+            // A failure stands in place of the button, and a dialog or a menu can stand over it: the wait begins again when
+            // that goes. A popup that stays holds nothing back, because the panel can be in one itself.
+            let covered = failed || covered_by_modal(&ctx) || !open_popups(&ctx).is_empty();
+            notices.panel.offers.entry(panel_key).or_default().follow(&ctx, ask.offered().filter(|_| !covered));
+        }
         if !measure::active(&ctx) && account.name().is_some() {
             for news in notices.panel.follow(&env, &words, app, view, &ask) {
                 announce(&ctx, news, Politeness::Polite);
@@ -286,7 +338,6 @@ impl<'a> GeneratePanel<'a> {
         let credits_focused = Cell::new(false);
         let before = draft.clone();
         let quiet = notices.panel.fresh.is_some();
-        let failed = matches!(view.work, Work::Failed { .. });
         let mut panel = Panel::new(words.generate_title.clone()).id_salt("artcraft generate");
         if let Some(signed_in) = account.signed_in() {
             let (step, presses, focused) = (&step, &presses, &credits_focused);
@@ -317,7 +368,10 @@ impl<'a> GeneratePanel<'a> {
         if measure::active(&ctx) {
             return None;
         }
-        let action = presses.0.into_inner().filter(|action| action.is_harmless() || by_person(&ctx));
+        let mut action = presses.0.into_inner().filter(|action| action.is_harmless() || by_person(&ctx));
+        if matches!(action, Some(GenerateAction::Generate { .. })) && !notices.panel.offers.entry(panel_key).or_default().take(&ctx) {
+            action = None;
+        }
         notices.panel.pressed(step.owner, view, action.as_ref(), *draft != before);
         if account.signed_in().is_none() {
             (notices.panel.to_description, notices.panel.refocus) = (None, None);

@@ -1,6 +1,6 @@
 //! The picture panel, its dialogs and the row about the permission to send.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_artcraft_ui::{
@@ -10,7 +10,11 @@ use craft_artcraft_ui::{
     SignedOut, SizeKey, StopWaitingDialog, StopWaitingRequest, Term, WebPage, Work,
 };
 use craft_i18n::{CalendarDate, DateTime};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::dialog::DialogResult;
+use craft_ui::popover::Popover;
+use craft_ui::runtime::overlay::open_popups;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, vec2};
@@ -113,7 +117,8 @@ impl PanelRig {
             seen.borrow_mut().extend(action);
         });
         fixture.window(vec2(340.0, 1400.0)).frame(vec![egui::Event::WindowFocused(true)]);
-        fixture.settle();
+        // Generate takes a press once its price has stood for a moment.
+        fixture.settle().advance(1.0).idle(1).settle();
         PanelRig { fixture, account, view, draft, notices, actions }
     }
 
@@ -164,9 +169,11 @@ fn generate_gives_the_price_it_showed() {
     assert_eq!(rig.press(GENERATE), [GenerateAction::generate(5)]);
     rig.change(|view| view.price = Price::Known(1));
     assert!(has(&rig.fixture, "1 credit. You will have 511 left."), "{}", names(&rig.fixture));
+    rig.fixture.advance(1.0).idle(1).settle();
     assert_eq!(rig.press("Generate for 1 credit"), [GenerateAction::generate(1)]);
     rig.change(|view| view.price = Price::changed(5, 7));
     assert!(has(&rig.fixture, "The price changed from 5 to 7 credits."));
+    rig.fixture.advance(1.0).idle(1).settle();
     assert_eq!(rig.press("Generate for 7 credits"), [GenerateAction::generate(7)]);
     rig.sign(Account::SignedIn(mira(Balance::Unknown(None))));
     rig.change(|view| view.price = Price::Known(5));
@@ -263,6 +270,158 @@ fn sending_takes_no_second_press() {
     assert_eq!(rig.asked(), [], "one press, one request");
     assert_eq!(focused(&rig.fixture), GENERATE);
     assert!(!has(&rig.fixture, "Stop Waiting"), "a request on its way cannot be stopped");
+}
+
+/// The app can be done with the first press before the second half of a double click arrives.
+#[trial]
+fn a_double_click_asks_for_one_picture() {
+    let mut rig = PanelRig::new(known(512), view());
+    assert_eq!(rig.press(GENERATE), [GenerateAction::generate(5)]);
+    assert_eq!(rig.press(GENERATE), [], "the app has not answered yet");
+    rig.change(|view| view.work = Work::Sending);
+    rig.change(|view| (view.work, view.trouble) = (Work::Idle, Some(RecordTrouble::DiskFull)));
+    assert_eq!(rig.press(GENERATE), [], "nothing was sent, and the button is back");
+    rig.fixture.advance(1.0).idle(1).settle();
+    assert_eq!(rig.press(GENERATE), [GenerateAction::generate(5)], "a new press");
+}
+
+/// A press agrees to the price the person saw, not to one that came under the pointer.
+#[trial]
+fn a_new_price_waits_before_it_takes_a_press() {
+    let dearer = "Generate for 7 credits";
+    let mut rig = PanelRig::new(known(512), view());
+    rig.press(GENERATE);
+    rig.change(|view| view.work = Work::Sending);
+    // The check takes longer than a double click.
+    rig.fixture.advance(1.0).idle(1).settle();
+    rig.change(|view| (view.work, view.price) = (Work::Idle, Price::changed(5, 7)));
+    assert_eq!(rig.press(dearer), []);
+    rig.fixture.advance(1.0).idle(1).settle();
+    assert_eq!(rig.press(dearer), [GenerateAction::generate(7)]);
+
+    // The first price comes under the pointer, too.
+    let mut rig = PanelRig::new(known(512), with(|view| view.price = Price::Checking));
+    rig.change(|view| view.price = Price::Known(7));
+    assert_eq!(rig.press(dearer), []);
+    rig.fixture.advance(1.0).idle(1).settle();
+    assert_eq!(rig.press(dearer), [GenerateAction::generate(7)]);
+
+    // While a failure shows, the button does not.
+    rig.change(|view| view.work = Work::failed(FailedBecause::Other, Some(7)));
+    rig.change(|view| view.price = Price::Known(9));
+    rig.fixture.advance(1.0).idle(1).settle();
+    rig.change(|view| view.work = Work::Idle);
+    assert_eq!(rig.press("Generate for 9 credits"), []);
+}
+
+/// The second half of a double click on Stop Waiting can land on Generate.
+#[trial]
+fn generate_waits_after_it_could_not_be_pressed() {
+    let mut rig = PanelRig::new(known(512), view());
+    rig.change(|view| view.work = Work::making(id("new"), None, 5));
+    rig.fixture.advance(1.0).idle(1).settle();
+    rig.change(|view| view.work = Work::Idle);
+    assert_eq!(rig.press(GENERATE), []);
+    rig.fixture.advance(1.0).idle(1).settle();
+    assert_eq!(rig.press(GENERATE), [GenerateAction::generate(5)]);
+}
+
+/// The person holds the pointer or a key down while the price changes.
+#[trial]
+fn a_held_press_does_not_agree_to_a_new_price() {
+    let dearer = "Generate for 7 credits";
+    let mut rig = PanelRig::new(known(512), view());
+    let at = find(&rig.fixture, GENERATE).rect.center();
+    rig.fixture.frame(vec![pointer::moved(at), pointer::press(at)]);
+    rig.change(|view| view.price = Price::Known(7));
+    rig.fixture.advance(1.0).idle(1).settle();
+    rig.fixture.frame(vec![pointer::release(at)]).settle();
+    assert_eq!(rig.asked(), []);
+    rig.fixture.advance(1.0).idle(1).settle();
+    assert_eq!(rig.press(dearer), [GenerateAction::generate(7)]);
+
+    let enter = |pressed, repeat| egui::Event::Key { key: Key::Enter, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE };
+    let mut rig = PanelRig::new(known(512), view());
+    let button = find(&rig.fixture, GENERATE);
+    rig.fixture.access(AccessActionKind::Focus, &button).settle();
+    rig.fixture.frame(vec![enter(true, false)]);
+    assert_eq!(rig.asked(), [GenerateAction::generate(5)]);
+    rig.change(|view| view.price = Price::changed(5, 7));
+    for _ in 0..4 {
+        rig.fixture.advance(1.0).frame(vec![enter(true, true)]);
+    }
+    rig.fixture.frame(vec![enter(false, false)]).settle();
+    assert_eq!(rig.asked(), [], "the key is still down from the first press");
+}
+
+/// A click that closes a menu of the panel can be the first half of a double click.
+#[trial]
+fn generate_waits_after_a_menu_closes() {
+    let picture = RecentPicture::new(id("old"), "A paper boat", "Sample Model", at(day(14), 9, 0), RecentState::Ready);
+    let mut rig = PanelRig::new(known(512), with(|view| view.recent = vec![picture]));
+    assert_eq!(pick(&mut rig, "Show in Folder"), [GenerateAction::ShowInFolder(id("old"))]);
+    assert_eq!(rig.press(GENERATE), []);
+    rig.fixture.advance(1.0).idle(1).settle();
+    assert_eq!(rig.press(GENERATE), [GenerateAction::generate(5)]);
+}
+
+/// A collapsed dock shows its panels in a popup.
+#[trial]
+fn a_panel_in_a_popup_makes_pictures() {
+    let (account, view, actions) = (known(512), view(), Rc::new(RefCell::new(Vec::new())));
+    let (seen, mut draft, mut notices, mut open) = (actions.clone(), draft(), AccountNotices::new(), true);
+    let popups = Rc::new(Cell::new(0));
+    let listed = popups.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        listed.set(open_popups(ui.ctx()).len());
+        let opener = Button::new(OPENER).show(ui);
+        Popover::new("Dock", Bind::bound(&mut open)).opened_by(&opener).show(ui, |ui, _| {
+            ui.allocate_ui(vec2(320.0, 900.0), |ui| {
+                seen.borrow_mut().extend(GeneratePanel::new(APP, &account, &view, &mut draft, &mut notices).show(ui));
+            });
+        });
+    });
+    fixture.window(vec2(680.0, 1400.0)).frame(vec![egui::Event::WindowFocused(true)]);
+    fixture.settle().advance(1.0).idle(1).settle();
+    assert_eq!(popups.get(), 1, "the panel is in the popup");
+    click(&mut fixture, GENERATE);
+    assert_eq!(actions.take(), [GenerateAction::generate(5)]);
+}
+
+/// Two panels do not stand in each other's way.
+#[trial]
+fn one_panel_offers_while_another_cannot() {
+    let (account, view, drafts) = (known(512), view(), Rc::new(RefCell::new([draft(), Draft::default()])));
+    let (actions, mut notices) = (Rc::new(RefCell::new(Vec::new())), AccountNotices::new());
+    let seen = actions.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let half = ui.available_width() / 2.0;
+        for (at, draft) in drafts.borrow_mut().iter_mut().enumerate() {
+            let rect = egui::Rect::from_min_size(egui::pos2(half * at as f32, 0.0), vec2(half, 1400.0));
+            ui.scope_builder(egui::UiBuilder::new().id_salt(at).max_rect(rect), |ui| {
+                seen.borrow_mut().extend(GeneratePanel::new(APP, &account, &view, draft, &mut notices).show(ui));
+            });
+        }
+    });
+    fixture.window(vec2(680.0, 1400.0)).frame(vec![egui::Event::WindowFocused(true)]);
+    fixture.settle().advance(1.0).idle(1).settle();
+    assert!(!fixture.next_frame_asked(), "nothing is under way");
+    click(&mut fixture, GENERATE);
+    assert_eq!(actions.take(), [GenerateAction::generate(5)]);
+}
+
+/// A click made while the app is busy with a slow frame was made at the old price.
+#[trial]
+fn a_slow_frame_does_not_use_up_the_wait() {
+    let mut rig = PanelRig::new(known(512), view());
+    let at = find(&rig.fixture, GENERATE).rect.center();
+    rig.asked();
+    rig.view.borrow_mut().price = Price::Known(7);
+    rig.fixture.idle(1).advance(2.0);
+    rig.fixture.frame(vec![pointer::moved(at), pointer::press(at), pointer::release(at)]).settle();
+    assert_eq!(rig.asked(), []);
+    rig.fixture.advance(1.0).idle(1).settle();
+    assert_eq!(rig.press("Generate for 7 credits"), [GenerateAction::generate(7)]);
 }
 
 #[trial]
@@ -648,7 +807,7 @@ fn a_press_in_one_panel_leaves_the_focus_of_another_alone() {
         }
     });
     fixture.window(vec2(680.0, 1400.0)).frame(vec![egui::Event::WindowFocused(true)]);
-    fixture.settle();
+    fixture.settle().advance(1.0).idle(1).settle();
     press_by_keyboard(&mut fixture, GENERATE);
     fixture.idle(5).settle();
     assert_eq!(focused(&fixture), GENERATE);
