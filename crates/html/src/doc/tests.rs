@@ -2808,14 +2808,16 @@ fn shown(blocks: &[FBlock]) -> Vec<String> {
     out
 }
 
-/// Many empty blocks with an anchor are read in time that grows with their number, not with its square.
+/// The anchors of many empty blocks are looked at a number of times that grows with their number, not with its square.
 #[test]
 fn many_empty_display_blocks_are_read_once() {
-    let html = "<a id=\"x\" style=\"display:block\"></a>".repeat(40_000) + "end";
-    let start = std::time::Instant::now();
+    let blocks = 2_000;
+    let html = "<a id=\"x\" style=\"display:block\"></a>".repeat(blocks) + "end";
+    super::builder::WAITING_READS.set(0);
     let flow = parse(&html);
     assert_eq!(flow.blocks.len(), 1);
-    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    let reads = super::builder::WAITING_READS.get();
+    assert!((blocks..=2 * blocks).contains(&reads), "{reads} reads for {blocks} blocks");
 }
 
 /// `display: block` on an inline element (storytold/wordcraft#6193); `|` separates paragraphs.

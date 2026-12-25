@@ -170,6 +170,18 @@ pub(super) fn decls(css: &str) -> impl Iterator<Item = (String, &str)> {
     })
 }
 
+// Each inline `break_for_display` looks at on this thread.
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static WAITING_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts an inline `break_for_display` looks at (a test checks that they stay linear).
+fn waiting_read() {
+    #[cfg(test)]
+    WAITING_READS.with(|reads| reads.set(reads.get().saturating_add(1)));
+}
+
 /// Whether CSS knows `value` (in lower case, its words one space apart) as a `display`: one keyword, or the words of
 /// the longer form in any order (css-display-3 §2). A function (`var()`) is known only once it is worked out, so it
 /// counts, as in a browser.
@@ -812,13 +824,16 @@ impl<'r> Builder<'r> {
     fn break_for_display(&mut self) {
         let mut checked = std::mem::take(&mut self.waiting);
         let anchors_only = self.para.as_ref().is_some_and(|p| {
-            let blank = p.inlines.iter().enumerate().skip(checked).all(|(i, inline)| match inline {
-                Inline::Anchor(_) => {
-                    checked = i + 1;
-                    true
+            let blank = p.inlines.iter().enumerate().skip(checked).all(|(i, inline)| {
+                waiting_read();
+                match inline {
+                    Inline::Anchor(_) => {
+                        checked = i + 1;
+                        true
+                    }
+                    Inline::Text(t, _) => t.trim_matches([' ', '\t', '\r', '\n']).is_empty(),
+                    _ => false,
                 }
-                Inline::Text(t, _) => t.trim_matches([' ', '\t', '\r', '\n']).is_empty(),
-                _ => false,
             });
             blank && checked > 0
         });
