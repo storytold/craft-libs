@@ -153,8 +153,10 @@ pub struct ContextMenuRequest<K> {
     /// assistive technology. A menu its caller hangs itself opens here, as a context menu opens at the pointer.
     pub pointer: Option<Pos2>,
     /// A secondary click asked for the menu, pressed and released on the same item and column, so a host that acts on a
-    /// secondary click as on a click may act on `key`. `false` when the press and the release, within click slop, lie on
-    /// different items or columns, and for a request that no secondary click made.
+    /// secondary click as on a click may act on `key`. The release is where the button went up, not where the pointer
+    /// ended the pass. `false` when the press and the release, within click slop, lie on different items or columns,
+    /// when the release is farther than click slop from the press or was added by the host for a lost button, and for
+    /// a request that no secondary click made.
     pub click: bool,
 }
 

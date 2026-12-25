@@ -410,6 +410,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         {
             self.drags.secondary_origin = None;
         }
+        let press_origin = self.drags.secondary_origin;
         let secondary_click =
             if released.release == Some(PointerButton::Secondary) { self.drags.secondary_origin.take().and(released.pos) } else { None };
         // On screen, as `in_rows`: under a body transform a shown row's layer point can lie outside `rect`.
@@ -444,7 +445,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             self.move_lead(at, LeadSource::Pointer);
             let mut request = self.menu_request(layout, Placement { rect, offset, rtl }, at, pos, local(pos));
             request.part = hover.find(|hit| hit.owner != cx.core.id).and_then(|hit| hit.part);
-            request.click = self.drags.secondary_target.take().is_some_and(|(key, column)| key == request.key && column == request.column);
+            // The click is where the button went up, not where the pointer is at the end of the pass: a release on
+            // another row that the pointer leaves again in the same pass is no click on the first. A release the host
+            // added because the button was lost is no click either.
+            let up = released.releases.iter().rev().find(|up| up.button == PointerButton::Secondary).filter(|up| !up.synthesized);
+            let up_target = up.zip(press_origin).filter(|(up, origin)| origin.distance(up.pos) <= released.slop).and_then(|(up, _)| {
+                let point = local(up.pos);
+                layout.hit(point, offset).map(|at| (self.source.key(at), self.column_under(layout, at, offset, point)))
+            });
+            request.click = self.drags.secondary_target.take().is_some_and(|press| up_target.as_ref() == Some(&press));
             self.ask_menu(request);
         }
         self.slow_click_due(comp, cx);
