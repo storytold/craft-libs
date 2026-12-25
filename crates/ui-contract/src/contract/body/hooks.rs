@@ -2738,6 +2738,7 @@ impl BodyHooks<'_> {
         }
         paint_rules(ui, env, &plan.regions);
         paint_edge_rule(ui, props, env, plan.rect);
+        super::window::paint_corner_marks(ui, props, env, pass.core());
     }
 }
 

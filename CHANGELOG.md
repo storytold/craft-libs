@@ -1118,6 +1118,11 @@ even when the embedding binary disables defaults.
   by its bottom right corner and not by either edge. Keyboard Size mode still moves the edges
   (storytold/photocraft#19786).
 
+### craft-ui-contract: a corner grip can show a mark
+
+- New `Resize::corner_marks` field and `Overlay::resize_corner_marks`, off by default, so existing layers are unchanged.
+  Each corner that resizes the layer then shows short diagonal lines in `text.muted`, inside the frame.
+
 ### craft-behavior: the page-switch keys belong to collections of pages
 
 - Cmd+Shift+] and Cmd+Shift+[ on macOS, and Ctrl+Page Down and Ctrl+Page Up elsewhere, switch pages only while a
