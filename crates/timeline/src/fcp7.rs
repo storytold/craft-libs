@@ -1292,6 +1292,19 @@ impl Exp<'_, '_> {
         }
     }
 
+    /// The source time a clip at normal speed starts at in the file, whose record span rounded to frames is `span`. Where
+    /// the rounding made the clip longer than what its media has left, it starts that much (less than a frame) earlier:
+    /// its place and its speed stay, and it asks for nothing past the end of the file. As it is when the media is shorter
+    /// than the span, or the clip ran past its end already.
+    fn source_in_for(&self, c: &TrackItem, base: ItemId, span: Tick) -> Tick {
+        let end = match self.p.item(base).map(|i| &i.kind) {
+            Some(ItemKind::Media(m)) => m.info.duration,
+            _ => return c.source_in,
+        };
+        let past = c.source_in + span - end;
+        if c.speed.abs() == 1.0 && past > Tick::ZERO && c.source_out() <= end && past <= c.source_in { c.source_in - past } else { c.source_in }
+    }
+
     fn write_clip(&mut self, c: &TrackItem, kind: TrackKind, seq: &Sequence, xid: &str, links: &[(String, TrackKind, usize, usize)]) {
         let rate = seq.settings.frame_rate;
         if !on_frame(rate, c.start) || !on_frame(rate, c.duration) {
@@ -1308,9 +1321,13 @@ impl Exp<'_, '_> {
         let is_seq = matches!(self.p.item(base).map(|i| &i.kind), Some(ItemKind::Sequence(_)));
         let tag = if generator.is_some() { "generatoritem" } else { "clipitem" };
         let hold = c.frame_hold;
-        let src_in = hold.unwrap_or(c.source_in);
+        let (start_f, end_f) = (frames_round(rate, c.start), frames_round(rate, c.end()));
+        let src_in = match hold {
+            Some(at) => at,
+            None => self.source_in_for(c, base, rate.tick_of(end_f) - rate.tick_of(start_f)),
+        };
         let src_out = if hold.is_some() { src_in + c.duration } else { c.source_out() };
-        let (start_f, end_f, in_f) = (frames_round(rate, c.start), frames_round(rate, c.end()), frames_round(rate, src_in));
+        let in_f = frames_round(rate, src_in);
         // At normal speed (and on a freeze frame) the source span is the record span. Rounded on its own
         // it can come out a frame shorter or longer than `end - start` (filmcraft#340), so derive it from them.
         let same_span = hold.is_some() || c.speed.abs() == 1.0;

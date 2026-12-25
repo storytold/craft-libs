@@ -693,6 +693,34 @@ fn sub_frame_audio_round_trips_at_normal_speed() {
     }
 }
 
+/// A clip that uses the last part of a frame of its file is a whole frame long once its edges are rounded. It is not
+/// written with a source end past the end of the file: it starts a little earlier in it, at its place and speed.
+#[trial]
+fn a_sub_frame_clip_at_the_end_of_its_file_stays_inside_the_file() {
+    let r = FrameRate::FPS_24;
+    let frame = r.tick_of(1);
+    let mut p = Project::new("P");
+    let wav = media(&mut p, "/m/short.wav", false, true, r);
+    let end = r.tick_of(2);
+    p.item_mut(wav).and_then(|i| i.as_media_mut()).unwrap().info.duration = end;
+    let s = sequence(&mut p, "t", r, false);
+    let a = clip(&mut p, s, TrackKind::Audio, 0, wav, 0..1, 0);
+    // the last three quarters of a frame, and the last frame and a half
+    for used in [Tick(frame.0 / 4 * 3), Tick(frame.0 / 2 * 3)] {
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(a).unwrap();
+        it.duration = used;
+        it.source_in = end - used;
+        let (imp, xml, _) = fcp7_roundtrip(&p, s, &xopts());
+        let (start_f, end_f, ppro_in, ppro_out) = clip_tick_spans(&xml)[0];
+        assert!(end_f > start_f && ppro_in >= 0 && ppro_out <= end.0, "asks for media past the end of the file: {xml}");
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let it = &q.audio_tracks[0].items[0];
+        assert_eq!(it.speed, 1.0, "{xml}");
+        let read = imp.project.item(it.item).and_then(|i| i.as_media()).unwrap().info.duration;
+        assert_eq!(read, end, "the import does not make the file longer");
+    }
+}
+
 /// The clip item ids of each track of an exported (unnested) sequence, in document order: video tracks first.
 fn track_clip_ids(xml: &str) -> Vec<Vec<String>> {
     xml.split("<track>")
