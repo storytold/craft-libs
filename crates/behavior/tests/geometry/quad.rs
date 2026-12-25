@@ -533,7 +533,7 @@ fn a_scale_about_the_reference_point_keeps_it_still() {
 
     let opposite = dragged(p(100.0, 50.0), p(150.0, 75.0), Mods { alt: true, ..Mods::NONE }, &rules);
     assert!(near(opposite.quad[0], start.quad[0]));
-    assert!(!near(opposite.pivot, start.pivot));
+    assert!(near(opposite.pivot, start.pivot), "a point on none of the nine places stays also when the box scales about a corner");
 
     let edge = dragged(p(100.0, 25.0), p(150.0, 25.0), Mods::NONE, &rules);
     let factor = (edge.quad[1].x - start.pivot.x) / (start.quad[1].x - start.pivot.x);
@@ -580,6 +580,50 @@ fn a_distorted_boxs_centre_is_one_point_for_the_picker_and_the_relative_fields()
     held.pivot = held.quad[0];
     let held = dragged_in(&held, BoxPart::Corner(2), Vec2::new(-60.0, -40.0), TransformMode::Distort);
     assert!(near(held.pivot, held.quad[0]));
+}
+
+/// Measured in the reference application (storytold/photocraft#28331).
+#[test]
+fn a_reference_point_off_the_centre_stays_or_goes_with_its_corner_or_edge() {
+    let rect = Rect::new(200.0, 200.0, 700.0, 500.0);
+    let from = |pivot: Point| BoxState { pivot, ..BoxState::from_rect(rect) };
+    let distort = |start: &BoxState, corner: u8, by: Vec2| dragged_in(start, BoxPart::Corner(corner), by, TransformMode::Distort);
+    let (inward, right_in) = (Vec2::new(100.0, 50.0), Vec2::new(-100.0, 50.0));
+
+    let free = from(p(300.0, 260.0));
+    let skewed = drag(&free, &free, BoxPart::Edge(0), p(450.0, 200.0), p(550.0, 200.0), Mods::CMD, &BoxRules::default());
+    let scaled = dragged_in(&free, BoxPart::Corner(2), Vec2::new(100.0, 60.0), TransformMode::Free);
+    let outside = from(p(800.0, 100.0));
+    for (start, end) in [(&free, distort(&free, 0, inward)), (&free, skewed), (&free, scaled), (&outside, distort(&outside, 1, right_in))] {
+        assert_ne!(end.quad, start.quad);
+        assert_eq!(end.pivot, start.pivot, "{end:?}");
+    }
+
+    let top = distort(&from(p(450.0, 200.0)), 0, inward);
+    assert!(near(top.pivot, p(500.0, 225.0)), "{top:?}");
+    let right = distort(&from(p(700.0, 350.0)), 1, right_in);
+    assert!(near(right.pivot, p(650.0, 375.0)), "{right:?}");
+    assert!(near(right.origin_of_pivot(rect), p(700.0, 350.0)), "the relative fields count from the edge's middle");
+    let corner = distort(&from(p(200.0, 200.0)), 0, inward);
+    assert!(near(corner.pivot, corner.quad[0]), "{corner:?}");
+    assert!(near(corner.origin_of_pivot(rect), rect.origin()));
+}
+
+/// The free point no longer goes with the box, so it can lie past the horizon of the box's perspective.
+#[test]
+fn a_distorted_box_scales_evenly_about_a_reference_point_anywhere() {
+    let start = BoxState::new([p(300.0, 200.0), p(400.0, 200.0), p(700.0, 500.0), p(0.0, 500.0)], p(0.0, 0.0));
+    for pivot in [p(350.0, -400.0), p(2000.0, 90.0), p(320.0, 260.0), start.point_at(Anchor9::Top), start.quad[2]] {
+        let start = BoxState { pivot, ..start };
+        let half = start.scaled_about_pivot(0.5, 0.5);
+        assert!(half.quad.iter().zip(start.quad).all(|(a, b)| near(*a, pivot.midpoint(b))), "{half:?}");
+        assert_eq!(half.pivot, pivot);
+
+        let rules = BoxRules::default().with_scale_origin(ScaleOrigin::Reference);
+        let press = start.quad[0];
+        let dragged = drag(&start, &start, BoxPart::Corner(0), press, pivot.midpoint(press), Mods::NONE, &rules);
+        assert!(dragged.quad.iter().zip(half.quad).all(|(a, b)| near(*a, b)), "{dragged:?}");
+    }
 }
 
 /// A box distorted by one corner and one in perspective, the reference point at the centre.
@@ -724,7 +768,7 @@ fn a_reference_point_on_a_tiny_box_is_on_the_nearest_of_its_places() {
 /// The canvas snaps a dragged reference point to the middles between the corners; the centre of a distorted box is the
 /// mean of its corners, not where its diagonals cross (its perspective).
 #[test]
-fn a_distorted_boxs_reference_point_is_on_a_place_between_the_corners_or_in_its_perspective() {
+fn a_distorted_boxs_reference_point_is_on_a_place_between_the_corners() {
     let quad = [p(20.0, 0.0), p(80.0, 0.0), p(100.0, 80.0), p(0.0, 80.0)];
     let on = |at: Point| BoxState::new(quad, at).anchor_of_pivot();
     let centre = BoxState::new(quad, p(0.0, 0.0)).point_at(Anchor9::Centre);
