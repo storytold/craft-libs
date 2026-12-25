@@ -62,6 +62,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `layout::fits_one_line_narrowed` tells whether a line fits its room with every control at its least width.
 - The name prompt of a `Menu` row opens after the Manage presets button instead of before it.
 
+### craft-ui-patterns: a refused `ui.dialog.set` list leaves a properties dialog as it was
+
+- When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
+  empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
