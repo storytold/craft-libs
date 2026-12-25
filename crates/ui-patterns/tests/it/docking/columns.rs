@@ -7,7 +7,8 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, BodyCx, Pad, PlainData, Role, Show as _, ShowContainer as _, SizeLimits, Tracked};
 use craft_ui::display::Text;
 use craft_ui::docking::{
-    ColumnCards, DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupAt, GroupSize, IconicMode, PanelSpec, PanelSpecs, group_heights,
+    ColumnCards, DividerKind, DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, DockSource, GroupAt, GroupSize, IconicMode, PanelSpec,
+    PanelSpecs, SourceKind, group_heights,
 };
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::dock::DockArea;
@@ -472,6 +473,43 @@ fn groups_taller_than_the_column_scroll_into_reach() {
     fixture.settle();
     let last = fixture.by_label("Body 15").expect("the last body shows after scrolling").rect;
     assert!(last.top() >= 0.0 && last.bottom() <= 300.0, "scrolling brings the last group's body inside the window: {last:?}");
+}
+
+/// The width an end-docked 250 pt column of six tall groups has after a drag of its inner edge 20 pt inward, in a window
+/// `height` points tall.
+fn width_after_edge_drag(height: f32) -> f32 {
+    let groups = (10..16).map(|panel| Group::new(vec![panel], 0)).collect();
+    let column = Column::new(groups).with_width(250.0);
+    let edges: Rc<RefCell<Vec<DockSource<u32>>>> = Rc::default();
+    let seen = Rc::clone(&edges);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![column]));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(TallBodies));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = Arc::clone(&held.borrow());
+        let out = DockArea::new("Width dock", Bind::given(Arc::clone(&workspace)), &specs, &mut TallBodies, DockConfig::default()).show(ui);
+        *seen.borrow_mut() = out.sources;
+        for action in out.actions {
+            drop(Arc::make_mut(&mut workspace).apply(action, false, |_| Permissions::ALL));
+        }
+        *held.borrow_mut() = workspace;
+    });
+    fixture.room(Vec2::new(900.0, height)).settle();
+    let edge = edges.borrow().iter().find(|source| matches!(source.kind, SourceKind::Divider(DividerKind::ColumnEdge(_)))).map(|source| source.rect);
+    let edge = edge.expect("the column reports its inner edge");
+    fixture.drag_at(edge.center(), Vec2::new(-20.0, 0.0)).settle();
+    let columns = end_columns(workspace.borrow().layout());
+    columns[0].width.expect("the drag gave the column a width")
+}
+
+/// A column that scrolls its groups reports its whole width, scroll bar included, when its inner edge is dragged, so a
+/// drag changes it by as much as it does when the groups fit.
+#[trial]
+fn dragging_the_edge_of_a_scrolling_column_changes_its_width_as_when_it_fits() {
+    let fits = width_after_edge_drag(1200.0);
+    let scrolls = width_after_edge_drag(300.0);
+    assert!(fits > 255.0, "the drag widens the column when the groups fit: {fits}");
+    assert!((fits - scrolls).abs() <= 0.5, "the drag widens a scrolling column as much: {fits} against {scrolls}");
 }
 
 #[trial]

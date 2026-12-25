@@ -3615,7 +3615,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .show_at(ui, cell, |ui, _| {
                     // design: allow[contract/allocate](the column lays its icons out in a rect of their own: the panel body claims their height and scrolls it, and a host's footer sits under them)
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
-                    draw(ui, rect, open.clone())
+                    let mut output = draw(ui, rect, open.clone());
+                    // The icons are laid out left of the scroll bar; the column is as wide as its cell.
+                    output.width = output.width.map(|width| width + (cell.width() - rect.width()));
+                    output
                 })
                 .inner
         };
@@ -3718,7 +3721,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     // The groups take drops and the pointer only where the view shows them.
                     let outer = self.scroll_clip.replace(ui.clip_rect());
                     DockTargets::<P>::register_clip(ui.ctx(), dock, self.scroll_clip);
-                    let output = show(ui, rect, true, self);
+                    let mut output = show(ui, rect, true, self);
+                    // The groups are laid out left of the scroll bar; the column is as wide as its cell.
+                    output.width = output.width.map(|width| width + (cell.width() - rect.width()));
                     DockTargets::<P>::register_clip(ui.ctx(), dock, outer);
                     self.scroll_clip = outer;
                     output
