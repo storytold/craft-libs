@@ -522,9 +522,12 @@ impl State {
             .filter_map(|taker| taker.for_mods(turn.read.mods))
             .map(|mut taker| {
                 taker.pointer_scoped |= over.field_by_pointer;
-                // Clipping stops new pointer-scoped gestures. A continuing one keeps its route while the pointer stays
-                // inside the taker's bounds, including momentum just after a device end.
-                if hidden.contains(&taker.owner) && latched.continuing != Some(taker.owner) && latched.scroll != Some(taker.owner) {
+                // Clipping stops new pointer-scoped gestures, and a gesture of another taker, its momentum included, starts
+                // none on a pointer-scoped field. A continuing one keeps its route while the pointer stays inside the
+                // taker's bounds, including momentum just after a device end.
+                let passed_over = taker.field && taker.pointer_scoped && latched.continuing.is_some();
+                let goes_on = latched.continuing == Some(taker.owner) || latched.scroll == Some(taker.owner);
+                if (hidden.contains(&taker.owner) || passed_over) && !goes_on {
                     taker.rect = Rect::NOTHING;
                 }
                 taker
@@ -599,6 +602,7 @@ impl State {
         let scroll = self.stand_in.filter(|(owner, _)| Some(*owner) == continuing).map(|(_, scroll)| scroll);
         let (eligible, share, focus) = self.offer(turn, over, hidden, Latched { running: running_owner, continuing, scroll });
         let (previous_owner, held, modal, claimed) = (self.gesture.owner, self.held, self.modal, self.claim);
+        let (gathered, zoom_gathered) = (self.gathered, self.zoom_gathered);
         let shares = split(&eligible, at, share, focus, self.armed, &mut self.gesture, now);
         self.by_press = turn.captured.is_some() && self.gesture.owner == turn.captured;
         // A momentum run resumes its swipe only on the swipe's owner; any split drops the ended swipe.
@@ -637,6 +641,7 @@ impl State {
             // mark reaches the rest of that gesture.
             let left = share.phase == WheelPhase::End && Some(owner) == previous_owner && self.gesture.owner != previous_owner;
             if left {
+                (share.gathered, share.zoom_gathered) = (gathered, zoom_gathered);
                 (share.held, share.modal) = (held, modal);
                 claimed.give(&mut share);
             }
