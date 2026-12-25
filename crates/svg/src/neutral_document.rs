@@ -95,7 +95,7 @@ pub enum Skipped {
     Text,
     Image,
     /// A `<use>` that draws nothing here: its target is missing, in another file or around the
-    /// `<use>` itself, or the document has more copies than this reader draws.
+    /// `<use>` itself, its size is out of range, or the document has more copies than this reader draws.
     Use,
     Style,
     /// A `rect` corner radius given as a percentage when the root has no viewport size to
@@ -324,7 +324,7 @@ fn use_targets(text: &str) -> HashMap<String, Range<usize>> {
     let mut reader = Reader::from_str(text);
     while let Ok(event) = reader.read_event() {
         match event {
-            XmlEvent::Start(e) | XmlEvent::Empty(e) if e.name().into_inner() == b"use" && wanted.len() < MAX_USES => {
+            XmlEvent::Start(e) | XmlEvent::Empty(e) if e.name().into_inner() == b"use" => {
                 wanted.extend(use_target(&e));
             }
             XmlEvent::Eof => break,
@@ -417,7 +417,7 @@ fn copied_viewport(e: &BytesStart<'_>, size: Size, outer: Size) -> Option<([f64;
         mul(translate((width - w * s) * share("xMin", "xMax"), (height - h * s) * share("YMin", "YMax")), scale(s, s))
     };
     let matrix = mul(place, mul(fitted, translate(-x, -y)));
-    matrix.iter().all(|v| v.is_finite()).then_some((matrix, (Some(w), Some(h))))
+    Some((matrix, (Some(w), Some(h))))
 }
 fn layer_name(raw: &str) -> String {
     let s: String = raw.trim().chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '$') { c } else { '_' }).take(128).collect();
@@ -494,7 +494,9 @@ impl Walker<'_> {
             *root = viewport(e);
             self.viewport_size = viewport_size(e);
         }
+        // A copy goes on the layer its `<use>` is on, also when it is a copy of a layer.
         if name == b"g"
+            && self.drawing.is_empty()
             && attr(e, b"inkscape:groupmode").as_deref() == Some("layer")
             && let Some(raw) = attr(e, b"inkscape:label").or_else(|| attr(e, b"id"))
         {
@@ -556,6 +558,10 @@ impl Walker<'_> {
             match reader.read_event().map_err(|e| Error(format!("SVG: {e}")))? {
                 XmlEvent::Start(e) => match (size.take(), e.name().into_inner()) {
                     (Some(size), b"symbol" | b"svg") => match copied_viewport(&e, size, self.viewport_size) {
+                        Some((inner, _)) if !hidden(&e) && !inner.iter().all(|v| v.is_finite()) => {
+                            self.note(Skipped::Use);
+                            self.skip = 1;
+                        }
                         Some((inner, viewport)) if !hidden(&e) => {
                             self.enter(&e, inner)?;
                             self.viewport_size = viewport;
@@ -850,11 +856,12 @@ mod tests {
         // The target comes after the first `<use>`, and `pair` is made of copies itself.
         let (got, doc) = circles(
             r##"<use href="#dot" x="10" y="20"/>
-            <defs><circle id="dot" cx="1" cy="2" r="1"/><g id="pair" transform="scale(2)"><use href="#dot"/><use xlink:href="#dot" x="5"/></g></defs>
+            <defs><circle id="dot" cx="1" cy="2" r="1"/><g id="pair" inkscape:groupmode="layer" inkscape:label="copied" transform="scale(2)"><use href="#dot"/><use xlink:href="#dot" x="5"/></g></defs>
             <g inkscape:groupmode="layer" inkscape:label="valves"><use xlink:href="#pair" x="3" transform="translate(30,40)"></use></g>"##,
         );
         assert_eq!(got, [[11., 22., 1., 1.], [35., 44., 2., 2.], [45., 44., 2., 2.]]);
         assert_eq!(doc.shapes.iter().map(|s| s.layer.as_str()).collect::<Vec<_>>(), ["0", "valves", "valves"]);
+        assert_eq!(doc.layers, ["valves"]);
         assert!(doc.skipped.is_empty(), "{:?}", doc.skipped);
     }
 
@@ -890,11 +897,14 @@ mod tests {
     }
 
     #[test]
-    fn a_copied_view_box_past_the_number_range_keeps_the_matrix_finite() {
-        for view_box in ["0 0 1e400 10", "0 0 1e-308 10", "1e308 0 1e-3 10"] {
-            let svg =
-                format!(r##"<svg><symbol id="s" viewBox="{view_box}"><circle r="1"/></symbol><use href="#s" width="1e308" height="10"/></svg>"##);
-            assert!(import(&svg).unwrap().shapes.iter().all(|s| s.transform.iter().all(|v| v.is_finite())), "{view_box}");
+    fn a_copy_whose_view_box_overflows_is_counted_not_drawn() {
+        for view_box in ["0 0 1e-308 10", "1e308 0 1e-3 10"] {
+            let doc = import(&format!(
+                r##"<svg><symbol id="s" viewBox="{view_box}" preserveAspectRatio="none"><circle r="1"/></symbol><use href="#s" width="1e308" height="10"/></svg>"##
+            ))
+            .unwrap();
+            assert!(doc.shapes.is_empty(), "{view_box}");
+            assert_eq!(doc.skipped, BTreeMap::from([(Skipped::Use, 1)]), "{view_box}");
         }
     }
 
