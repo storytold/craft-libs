@@ -24,6 +24,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
 
+### craft-host: background jobs have a larger stack
+
+- `ThreadJobs` gives each job's thread an explicit stack size, larger than the platform default, so a job that reads a
+  document has more room before the app runs out of stack. Apps change nothing. `RUST_MIN_STACK` no longer sets the size of these
+  threads.
+
 ### craft-pathops: an inset with Bevel joins keeps the shape
 
 - `offset_path` and `try_offset_path` no longer drop a whole island of an inset when its middle lies in the space a
