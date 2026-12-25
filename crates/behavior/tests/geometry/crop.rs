@@ -27,6 +27,31 @@ fn handles_resize_with_shift_alt_and_a_ratio() {
     assert_eq!(resize(Rect::new(20.0, 20.0, 60.0, 60.0), BoxPart::Edge(1), d(-50.0, 0.0), None, false), Rect::new(10.0, 20.0, 20.0, 60.0));
 }
 
+/// Auto Center Preview: a handle dragged past the opposite side flips the frame to that side of it, and the opposite
+/// edge or corner stays on the image (photocraft#11973).
+#[test]
+fn a_centred_resize_past_the_opposite_side_flips_the_frame() {
+    let page = Rect::new(0.0, 0.0, 800.0, 500.0);
+    // Measured in the reference application: the right edge dragged from 800 to -100.
+    let left = CropBox::upright(page).resized_centred(BoxPart::Edge(1), Vec2::new(-900.0, 0.0), AspectHold::Free, false);
+    assert_eq!(left, Some(CropBox::upright(Rect::new(-1000.0, 0.0, 0.0, 500.0))));
+    for angle in [0.0, 30.0] {
+        let frame = CropBox::new(page, angle);
+        for (part, opposite) in
+            (0..4u8).flat_map(|i| [(BoxPart::Edge(i), BoxPart::Edge((i + 2) % 4)), (BoxPart::Corner(i), BoxPart::Corner((i + 2) % 4))])
+        {
+            let fixed = frame.part_point(opposite).unwrap();
+            // Most of the way over the frame: past its middle on screen, so past the opposite side on the image.
+            let by = (fixed - frame.part_point(part).unwrap()) * 0.9;
+            let flipped = frame.resized_centred(part, by, AspectHold::Free, false).unwrap();
+            // The dragged side is now the opposite one's far side: the old fixed point is where `part` is.
+            assert!(flipped.part_point(part).unwrap().distance(fixed) < 1e-6, "{part:?} at {angle}: {flipped:?}");
+            let out = flipped.center() - fixed;
+            assert!(out.dot(fixed - frame.center()) > 0.0, "{part:?} at {angle} lies past the opposite side: {flipped:?}");
+        }
+    }
+}
+
 #[test]
 fn fitted_is_the_largest_frame_of_the_same_proportions_inside_the_canvas() {
     let canvas = Size::new(200.0, 100.0);
