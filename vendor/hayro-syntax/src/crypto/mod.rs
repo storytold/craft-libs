@@ -14,6 +14,7 @@ use crate::object::dict::keys::{
 };
 use crate::object::{Dict, Name, ObjectIdentifier};
 use crate::sync::HashMap;
+use alloc::borrow::Cow;
 use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -112,11 +113,11 @@ impl Decryptor {
                     // be read.
                     DecryptorTag::Unsupported => None,
                     DecryptorTag::Rc4 => decrypt_rc4(key, data, id),
-                    DecryptorTag::Aes128 => decrypt_aes128(key, data, id),
+                    DecryptorTag::Aes128 => decrypt_aes128(&aes128_file_key(key), data, id),
                     // PdfCraft patch (57): Algorithm 1.A (ISO 32000-2 §7.6.3.3) is for 256-bit
                     // file keys. A `/V 4` handler naming `/CFM /AESV3` with a 128-bit key
                     // derives each object's key as for `AESV2`, as pdfcraft-crypt reads it.
-                    DecryptorTag::Aes256 if key.len() != 32 => decrypt_aes128(key, data, id),
+                    DecryptorTag::Aes256 if key.len() != 32 => decrypt_aes128(&aes128_file_key(key), data, id),
                     DecryptorTag::Aes256 => decrypt_aes256(key, data),
                 }
             }
@@ -281,7 +282,7 @@ fn decryptor(
         }
     };
 
-    let mut decryption_key = if revision <= 4 {
+    let decryption_key = if revision <= 4 {
         // PdfCraft patch: (see vendor/README.md hayro-syntax (14)) the password is tried as
         // given and then in PDFDocEncoding, which revisions 2–4 specify.
         // PdfCraft patch (48): a file whose /EncryptMetadata is false but whose key was derived
@@ -322,11 +323,6 @@ fn decryptor(
         found?
     };
 
-    // See pdf.js issue 19484.
-    if encryption_v == 4 && decryption_key.len() < 16 {
-        decryption_key.resize(16, 0);
-    }
-
     match algorithm {
         DecryptorTag::None => Ok(Decryptor::None),
         DecryptorTag::Unsupported => Err(DecryptionError::UnsupportedAlgorithm),
@@ -341,6 +337,21 @@ fn decryptor(
             key: decryption_key,
             dict: data.unwrap(),
         }),
+    }
+}
+
+/// `key`, a `/V 4` file key, as AES-128 takes it: one shorter than 16 bytes is padded with zeros
+/// (see pdf.js issue 19484). Craft patch: only for AES. A `/CFM /V2` filter beside it decrypts
+/// with RC4, which derives each object's key from the file key as authenticated, its n + 5 bytes
+/// (ISO 32000-2 §7.6.3.2, Algorithm 1 steps b and d); padded first, a 40-bit key read every
+/// string and stream as noise.
+fn aes128_file_key(key: &[u8]) -> Cow<'_, [u8]> {
+    if key.len() < 16 {
+        let mut padded = key.to_vec();
+        padded.resize(16, 0);
+        Cow::Owned(padded)
+    } else {
+        Cow::Borrowed(key)
     }
 }
 
@@ -1102,7 +1113,7 @@ mod pdfcraft_password_tests {
             assert_eq!(unlock(&dict, "nope"), Err(DecryptionError::PasswordProtected), "R{revision}");
             // Shorter than 32 bytes is still malformed.
             let short = rev56_dict_wrapped(revision, b"user", b"owner", &key, 16);
-            assert_eq!(unlock(&short, "user"), Err(DecryptionError::InvalidEncryption), "R{revision}");
+            assert_eq!(unlock(&short, "user"), Err(InvalidEncryption), "R{revision}");
         }
     }
 
@@ -1199,7 +1210,7 @@ mod pdfcraft_password_tests {
         }
         assert_eq!(result("/V 2 /R 7 /P -4"), Some(DecryptionError::UnsupportedAlgorithm));
         assert_eq!(result("/V 3 /R 3 /P -4"), Some(DecryptionError::UnsupportedAlgorithm));
-        assert_eq!(result("/V 2 /P -4"), Some(DecryptionError::InvalidEncryption), "no /R");
+        assert_eq!(result("/V 2 /P -4"), Some(InvalidEncryption), "no /R");
     }
 
     /// PdfCraft patch (48): a `/V 4` file whose `/EncryptMetadata` is false, its key derived either
@@ -1235,6 +1246,37 @@ mod pdfcraft_password_tests {
         match get(&read_dict(&dict), id, b"") {
             Ok(Decryptor::Rc4 { key: opened }) => assert_eq!(opened, key),
             other => panic!("a 48-byte /U: {other:?}"),
+        }
+    }
+
+    /// Craft patch: a `/V 4` file whose `/CFM /V2` filter has a 40-bit key decrypts its strings
+    /// and streams with that key (ISO 32000-2 §7.6.3.2, Algorithm 1: each object's key is the
+    /// first n + 5 bytes of the hash of the n-byte file key and the object's numbers). The file
+    /// key was padded to 16 bytes for AES before RC4 used it too, and the data read as noise.
+    #[test]
+    #[cfg(feature = "std")]
+    fn a_v4_rc4_filter_with_a_40_bit_key_decrypts_with_that_key() {
+        let o_hex = "11".repeat(32);
+        let id = b"0123456789abcdef";
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let probe = format!("<< /O <{o_hex}> >>");
+        let probe = read_dict(&probe);
+        let o = probe.get::<object::String<'_>>(O).unwrap();
+        let perms = u32::from_be_bytes((-4_i32).to_be_bytes());
+        let key = decryption_key_rev1234(b"", true, 4, 5, &o, perms, id).unwrap();
+        let mut u = user_password_rev34(&key, id);
+        u.resize(32, 0);
+        let dict = format!(
+            "<< /Filter /Standard /V 4 /R 4 /P -4 /O <{o_hex}> /U <{}> /CF << /StdCF << /CFM /V2 /Length 5 >> >> /StmF /StdCF /StrF /StdCF >>",
+            hex(&u)
+        );
+        let decryptor = get(&read_dict(&dict), id, b"").unwrap();
+        let object = ObjectIdentifier::new(4, 0);
+        let object_key = md5::calculate(&[&key[..], &[4, 0, 0, 0, 0]].concat());
+        let plain = b"1 0 0 rg 0 0 200 200 re f";
+        let encrypted = Rc4::new(&object_key[..10]).decrypt(plain);
+        for target in [DecryptionTarget::Stream, DecryptionTarget::String] {
+            assert_eq!(decryptor.decrypt(object, &encrypted, target).as_deref(), Some(&plain[..]), "{target:?}");
         }
     }
 

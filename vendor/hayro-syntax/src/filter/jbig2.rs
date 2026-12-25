@@ -99,6 +99,17 @@ fn note_limited(error: Option<&hayro_jbig2::DecodeError>) {
 #[cfg(not(feature = "std"))]
 fn note_limited(_: Option<&hayro_jbig2::DecodeError>) {}
 
+/// Craft patch: the image decoded last on this thread was refused at a limit of the stream's own
+/// before the decoder ran (`decode_reduced`), so it is reported as content left out, as a refusal
+/// of the decoder's limits is, not as a failed image.
+#[cfg(feature = "std")]
+fn note_stream_limited() {
+    LIMITED.with(|limited| limited.set(STREAM_LIMIT));
+}
+
+#[cfg(not(feature = "std"))]
+fn note_stream_limited() {}
+
 /// PdfCraft patch (31): what the JBIG2 images decoded next on this thread may take, for a new page.
 #[cfg(feature = "std")]
 pub fn set_page_jbig2_work(work: u64) {
@@ -318,6 +329,7 @@ fn decode_reduced(image: &hayro_jbig2::Image<'_>, limit: usize) -> Option<Filter
     let mut reducer = Reducer::new(image.width(), image.height(), factor)?;
     if reducer.out_len > limit {
         warn!("embedded JBIG2 page decodes past the stream's limit, reduced");
+        note_stream_limited();
 
         return None;
     }
@@ -594,7 +606,12 @@ mod tests {
         assert!(decode_page(32_768, 16_385, true, false).is_none(), "past 2^29");
         assert_eq!(decode_page(64, 64, true, false).map(|r| r.data.len()), Some(64 * 64), "within the limit, at full size");
         // The reduced samples are held to the stream's limit too.
+        clear_jbig2_limited();
         let small = decode(&black_page_information(16_385, 16_384), &Dict::empty(), &params(16_385, 16_384, true, false), 5462 * 5462 - 1, DEFAULT_PIXELS);
         assert!(small.is_none());
+        // Refused at a limit of its own, which refuses it again whenever it is decoded: content
+        // left out, not a failed image (hayro-interpret's `decode_context`).
+        #[cfg(feature = "std")]
+        assert!(jbig2_limited_by_stream(), "the refusal is recorded as the stream's limit");
     }
 }
