@@ -1,7 +1,7 @@
 //! Waiting that a person can stop, and the clock behind it.
 use crate::error::{Error, ErrorKind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The threads that wait for the library's answers.
 const THREAD: &str = "artcraft-library";
@@ -97,6 +97,11 @@ pub trait Clock: Send + Sync {
 
     /// Waits for `time`. With a token, a cancel ends the wait early.
     fn pause(&self, time: Duration, cancel: Option<&CancelToken>);
+
+    /// The date and time. [`Self::now`] can stand still while the computer sleeps, and this does not.
+    fn date(&self) -> SystemTime {
+        SystemTime::now()
+    }
 }
 
 /// The computer's own clock.

@@ -833,6 +833,8 @@ pub struct LayersFooterState {
     /// Gradient…; a pick comes back as
     /// [`LayersFooterAction::Adjustment`](super::panel::LayersFooterAction::Adjustment).
     pub adjustment_menu: Vec<Entry<String>>,
+    /// The layer style (`fx`) button is enabled; `false` greys it, and a press opens no menu.
+    pub style_enabled: bool,
     /// The layer style (`fx`) menu: Blending Options…, a separator, one item per style kind; a
     /// pick comes back as [`LayersFooterAction::Style`](super::panel::LayersFooterAction::Style).
     pub style_menu: Vec<Entry<String>>,
@@ -840,7 +842,7 @@ pub struct LayersFooterState {
 
 impl LayersFooterState {
     /// A footer whose Delete button reads `delete_label`: New Layer enabled, Link Layers disabled, the mask button
-    /// greyed, Delete disabled, both menus empty.
+    /// greyed, Delete disabled, the layer style button enabled, both menus empty.
     pub fn new(delete_label: impl Into<String>) -> Self {
         Self {
             new_layer_enabled: true,
@@ -849,6 +851,7 @@ impl LayersFooterState {
             delete_label: delete_label.into(),
             delete_enabled: false,
             adjustment_menu: Vec::new(),
+            style_enabled: true,
             style_menu: Vec::new(),
         }
     }

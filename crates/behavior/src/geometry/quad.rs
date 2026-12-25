@@ -630,7 +630,8 @@ fn apply_drag(g: &Gesture, p: Point, mods: Mods, rules: &BoxRules) -> BoxState {
 }
 
 /// A plain corner or edge drag: scaling in the box's own frame (the unit square through the
-/// homography), so rotated and skewed boxes scale along their axes. A proportional corner follows
+/// homography), so rotated and skewed boxes scale along their axes. The grabbed corner or edge moves by the drag, so a
+/// press beside it keeps its distance. A proportional corner follows
 /// the pointer's projection on the diagonal, or the larger relative axis change when selected. Past the anchor
 /// the factor turns negative and the box flips. Each scaled side keeps at least `min_side`
 /// ([`scale_floor`]). `about_pivot` selects the reference point as anchor. A click without a drag leaves the box
@@ -638,6 +639,7 @@ fn apply_drag(g: &Gesture, p: Point, mods: Mods, rules: &BoxRules) -> BoxState {
 fn scale_drag(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, min_side: f64, larger_axis: bool) -> Option<BoxState> {
     let p = match g.part {
         BoxPart::Corner(i) => g.quad0[usize::from(i) % 4] + (p - g.start),
+        BoxPart::Edge(i) => point_on_edge(&g.quad0, i, g.start) + (p - g.start),
         _ => p,
     };
     let h = Homography::unit_to_quad(g.quad0)?;
@@ -656,7 +658,7 @@ fn scale_drag(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, min_side: f6
         _ => ((true, false), (false, false)),
     };
     // Each axis scales by `k` about the opposite side or the reference point.
-    // The dragged side follows the pointer.
+    // The dragged side moves by the drag from the point it was grabbed at.
     let axis = |moving: (bool, bool), at: f64, pivot: f64| -> (f64, f64) {
         if !moving.0 && !moving.1 {
             return (0.5, 1.0);
@@ -714,6 +716,15 @@ fn scale_drag(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, min_side: f6
     // The reference point stays put when it is the anchor; otherwise it rides along.
     let pivot = if about_pivot { g.pivot0 } else { carry_pivot(g.quad0, quad, g.pivot0) };
     Some(BoxState { quad, pivot })
+}
+
+/// The point of `quad`'s edge `i` (its line, past the corners too) nearest to `p`: what a press beside the edge took
+/// hold of. A press on the edge is its own point.
+fn point_on_edge(quad: &[Point; 4], i: u8, p: Point) -> Point {
+    let a = quad[usize::from(i) % 4];
+    let along = quad[(usize::from(i) + 1) % 4] - a;
+    let len2 = along.hypot2();
+    if len2 > 1e-12 { a + along * ((p - a).dot(along) / len2) } else { a }
 }
 
 /// The smallest factor a scale drag may give `quad`'s `axis` (0: u, 1: v) so its sides along that

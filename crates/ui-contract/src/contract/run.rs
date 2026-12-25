@@ -646,6 +646,8 @@ pub(crate) trait ErasedPass<'a> {
     /// The binding's validity message when it warns or refuses, and whether it warns.
     fn validity(&self) -> Option<(&crate::runtime::env::Message, bool)>;
     fn shows_label(&self) -> bool;
+    /// `Component::tooltip_anchor`.
+    fn tooltip_anchor(&self) -> Option<Rect>;
     fn activated(&self) -> bool;
     /// Whether the pass's events moved the value.
     fn changed(&self) -> bool;
@@ -1619,6 +1621,14 @@ fn paint_over_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostSte
     e.paint_over(ui, env);
     steps::unfade(ui, e.core(), fade);
     ui.set_clip_rect(h.outer_clip);
+    // A collection takes the presses of its items, so an item declares none itself. The parts of a data control that
+    // fades (a color wheel, a curve) take its presses; those of a composite show their own disabled look.
+    let part_pressed = || p.facts.faded && decls.iter().any(|part| part.sense.takes_press());
+    if e.shape() == ShapeKind::Item || e.comp_sense().takes_press() || part_pressed() {
+        // A collection gives its focus ring the shape of its lead item, not its own.
+        let shape = if e.shape() == ShapeKind::Item { None } else { steps::own_shape(e.core_ref(), decls) };
+        steps::paint_disabled_outline(ui, env, e.core_ref(), p.style, shape, None);
+    }
     if e.shape() == ShapeKind::Item && h.line.filter(|_| p.facts.rule && !h.cut).is_none() {
         steps::paint_focus(ui, e.core_ref(), p.style);
     }
@@ -1672,9 +1682,16 @@ fn report_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
             owns: e.roving().map(|_| steps::body_group(id)),
         },
     );
-    let shows_label = e.shows_label();
-    let tip_in =
-        tooltip::TipIn { ui: &*ui, env, rich: p.tip.take(), parts: &h.parts.decls, shows_label, canvas_control: facts.canvas_control, message };
+    let tip_in = tooltip::TipIn {
+        ui: &*ui,
+        env,
+        rich: p.tip.take(),
+        parts: &h.parts.decls,
+        shows_label: e.shows_label(),
+        canvas_control: facts.canvas_control,
+        anchor: e.tooltip_anchor(),
+        message,
+    };
     tooltip::run(e.core_ref(), tip_in);
     // Activations accumulate across the passes of a viewport mount; step 17 fires the bound command once, with the
     // injected source when there is one.

@@ -743,7 +743,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// Where a drop of the collection's own `payload` at `at` (the collection's layer space) lands, when the collection
     /// accepts it there. `step` is the indent step of a tree whose reorder rule lands items inside groups or, with
-    /// the `rule`'s `siblings_only`, between the siblings of the grabbed row.
+    /// the `rule`'s `siblings_only`, between the siblings of the grabbed row. `copies` is whether the drop would copy.
     fn own_spot(
         &self,
         comp: &C,
@@ -751,6 +751,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         place: Placement,
         (payload, at): (&ListDrag<C::Key>, Pos2),
         (rule, step): (ReorderRule, Option<f32>),
+        copies: bool,
     ) -> Option<Spot> {
         let Placement { rect, offset, rtl } = place;
         if self.source.is_empty() {
@@ -790,21 +791,32 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 return None;
             }
         }
+        // Nothing lands inside itself. A copy of all there is has no other row to go beside, so over its own rows it
+        // goes beside the dragged one, where the items may lie at the top level. A `siblings_only` rule keeps its drops
+        // between the siblings of the grabbed row, so it has no such place.
+        let spot = spot.and_then(|spot| {
+            let Some(step) = step else { return Some(spot) };
+            let Some(root) = self.dragged_around(payload, spot.parent) else { return Some(spot) };
+            if rule.siblings_only || !copies || !self.drags_every_root(payload) || !comp.top_level_takes(payload) {
+                return None;
+            }
+            let outline = Outline::new(&*self.source);
+            let gap = reorder::gap_beside(&outline, root, |row| self.screen(layout, rect, row, offset, rtl), rtl, step, at);
+            Some(Spot { over: root, insert: gap.insert, parent: gap.parent, mark: gap.mark.mapped(|point| self.on_screen(point)) })
+        });
         spot.filter(|spot| comp.accepts(payload, Some(&self.source.key(spot.over)), spot.insert))
-            .filter(|spot| step.is_none() || !self.inside_dragged(payload, spot.parent))
     }
 
-    /// Whether a drop inside the group row `parent` would put a dragged item inside itself.
-    fn inside_dragged(&self, payload: &ListDrag<C::Key>, parent: Option<usize>) -> bool {
+    /// The outermost dragged row a drop inside the group row `parent` would land in; `None` when it lands in none, so
+    /// that it puts no dragged item inside itself.
+    fn dragged_around(&self, payload: &ListDrag<C::Key>, parent: Option<usize>) -> Option<usize> {
         let outline = Outline::new(&*self.source);
-        let mut held = parent;
-        while let Some(row) = held {
-            if payload.keys.contains(&self.source.key(row)) {
-                return true;
-            }
-            held = reorder::parent_of(&outline, row);
-        }
-        false
+        std::iter::successors(parent, |&row| reorder::parent_of(&outline, row)).filter(|&row| payload.keys.contains(&self.source.key(row))).last()
+    }
+
+    /// Whether the drag carries every row of the top level.
+    fn drags_every_root(&self, payload: &ListDrag<C::Key>) -> bool {
+        (0..self.source.len()).filter(|&row| self.source.depth(row) == 0).all(|row| payload.keys.contains(&self.source.key(row)))
     }
 
     /// The move a drop of the collection's own `payload` at `landed` makes; `None` when the source holds none of the
@@ -1063,9 +1075,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
                 let groups = (rule.into_groups || rule.siblings_only) && matches!(layout.nav(), NavShape::Tree);
                 let step = groups.then(|| cx.env.control(cx.core.resolved.size).icon);
-                spot = self.own_spot(comp, layout, Placement { rect, offset, rtl }, (&payload, point), (rule, step));
                 let copy = rule.copy;
                 let op = drag::current_operation(&cx.core.ctx, copy.unwrap_or_default());
+                let copies = copy.is_some() && matches!(op, DropOperation::Copy);
+                spot = self.own_spot(comp, layout, Placement { rect, offset, rtl }, (&payload, point), (rule, step), copies);
                 let moved = std::cell::OnceCell::new();
                 let refused = std::cell::Cell::new(false);
                 // The runtime checks the target's zone before asking for the move.
@@ -1135,7 +1148,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let gap = reorder::key_move(self.source.len(), tree, &places, toward_end, mv.all_the_way);
         let gap = gap.and_then(|gap| self.key_drop_gap(comp, &drag, gap, groups));
         // The root row the gap moved into can be one of the moved rows.
-        let Some((gap, over)) = gap.filter(|(gap, _)| !groups || !self.inside_dragged(&drag, gap.parent)) else { return };
+        let Some((gap, over)) = gap.filter(|(gap, _)| !groups || self.dragged_around(&drag, gap.parent).is_none()) else { return };
         let Some(&from) = places.first() else { return };
         let to = reorder::move_all_to(&places, gap.insert);
         let parent = gap.parent.map(|row| self.source.key(row));

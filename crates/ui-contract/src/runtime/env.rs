@@ -1094,13 +1094,15 @@ impl Env {
         let os = windows::os_of(ctx);
         let scale = Scale(pixels_per_point);
         let line_ratio = crate::fonts::stack_facts(ctx).line_ratio;
-        let shell = Arc::new(windows::shell_of(ctx, pass::current_viewport(ctx)));
+        let viewport = pass::current_viewport(ctx);
+        let shell = Arc::new(windows::shell_of(ctx, viewport));
         let active = shell.window.active;
         let keyboard = Arc::new(crate::runtime::keys::layout_of(ctx));
-        // The window facts, the safe rect, the layout and the caret blink are tracked inputs: a view that read them runs
-        // when they change.
+        // The window facts, the focus of the input (`WindowHost::focused`), the safe rect, the layout and the caret blink
+        // are tracked inputs: a view that read them runs when they change.
         let safe = crate::runtime::egui::areas::safe_rect_raw(ctx);
-        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Shell, ((*shell).clone(), safe));
+        let focused = crate::runtime::egui::viewports::input_focused(ctx, viewport);
+        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Shell, ((*shell).clone(), safe, focused));
         crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Keyboard, (*keyboard).clone());
         crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Caret, motion.caret);
         let words = host_words(ctx, host.as_ref());
