@@ -1,21 +1,21 @@
 //! `ToolRail`: the rail of tool slots, with hidden tools, the last-used tool per slot and as many columns as its width
 //! holds.
 
-use super::flyout::{FlyoutButton, SlotEdit};
+use super::flyout::{FlyoutButton, FlyoutMarks, SlotEdit};
 use super::words::RailWords;
 use crate::buttons::{ActiveLook, IconButton};
 use crate::contract::{
-    Access, Common, Component, Container, ContainerProps, Cx, FooterRegion, Gap, LeastWidth, NoValue, Outcome, Pad, Pointer as _, Props as _, Role,
-    Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    Access, Common, Component, Container, ContainerProps, Cx, FooterPlace, FooterRegion, FooterSlot, Gap, LeastWidth, NoValue, Outcome, Pad,
+    Pointer as _, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::contract::{BodyCx, BodyLayout, MemoProps, MemoView, Outbox, PlainData, ThemeScope, Tracked};
-use crate::display::{Elide, Shade, TargetMark, Text};
+use crate::display::{Divider, Elide, Shade, TargetMark, Text};
 use crate::docking::divider::EdgeReach;
 use crate::docking::{DockGrid, DockSizes};
 use crate::layout::RowAlign;
 use crate::layout_components::{Row, Stack};
 use crate::runtime::access::{Name, part_key};
-use crate::runtime::commands::{ResolvedCommand, resolver_in};
+use crate::runtime::commands::{self, ResolvedCommand, resolver_in};
 use crate::runtime::env::{AppValues, Env, EnvValue, Label};
 use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
 use crate::tabs::TornOff;
@@ -119,6 +119,9 @@ impl RailDensity {
 pub struct RailFooter {
     /// The rail's columns: with more than one, the host lays its buttons side by side.
     pub columns: usize,
+    /// The footer stands in the rail's one row, after its buttons ([`ToolRail::footer_in_row`]): what the host draws
+    /// goes side by side.
+    pub in_row: bool,
 }
 
 /// The style of a tool rail: it paints its chrome surface and takes its spacing from the body gap its props name.
@@ -210,6 +213,11 @@ type FooterFn<'a> = Box<dyn FnMut(&mut Ui, RailFooter) + 'a>;
 /// click or a right click selects the slot's shown tool (the current extra tool, else the one used last, else the
 /// first); the right click and a hold also open its flyout, which lists the Edit Toolbar row and then every extra tool.
 ///
+/// A host whose footer holds buttons of its own (a toolbar of commands) counts them with
+/// [`footer_cells`](ToolRail::footer_cells), so the rail takes columns for them too, and with
+/// [`footer_in_row`](ToolRail::footer_in_row) they follow the rail's buttons in the same row where the width holds all
+/// of them.
+///
 /// With `captions` the caption of the first slot of a row group that has one ([`ToolSlot::captioned`]) stands above
 /// the group in the caption type, cut at the rail's width; without it a caption takes no room. The grid's width
 /// ([`DockGrid::rail`]) does not change for captions, which only add height. With `tear_off` a group
@@ -268,6 +276,13 @@ pub struct ToolRail<'a, T: Value + MemoProps + PlainData + 'static> {
     /// reference application; the rail still reports the double click. The Extra Tools slot does not take part.
     #[prop(flag)]
     double_click_flyouts: bool,
+    /// The pointer over a tool slot's or the Edit Toolbar button opens its flyout at once, a one-row one for a one-tool
+    /// slot, and leaving both closes it ([`FlyoutButton`]'s `hover_opens`).
+    #[prop(flag)]
+    hover_flyouts: bool,
+    /// Which buttons, the Edit Toolbar button's cell included, draw the corner triangle ([`FlyoutButton`]'s `marks`).
+    #[prop]
+    flyout_marks: FlyoutMarks,
     /// The tips the tools' buttons and flyout rows show in place of the command tooltip, where a tool has one.
     #[prop]
     tips: Option<&'a dyn ToolTips<T>>,
@@ -281,11 +296,41 @@ pub struct ToolRail<'a, T: Value + MemoProps + PlainData + 'static> {
     /// footer it scrolls with the slots instead of staying in view.
     #[prop(flag)]
     footer_scrolls: bool,
+    /// How many buttons of a rail button's size the host's footer lays out in the rail's columns; none unless set. The
+    /// rail takes up to as many columns as it has buttons of its own and these together, so the grid of its dock column
+    /// counts them as well ([`DockGrid::rail`]). The arrow keys that move over the rail's own buttons do not reach
+    /// them, wherever the footer stands. For a footer of buttons: with [`footer_scrolls`](ToolRail::footer_scrolls) an
+    /// item whose height follows the rail's width (a swatch pair that fills it) is measured as tall as it is in a wide
+    /// room, so a footer with one sets no cells.
+    #[prop]
+    footer_cells: usize,
+    /// Where the width holds the rail's own buttons and the [`footer_cells`](ToolRail::footer_cells) in one row, the
+    /// footer stands in that row after them, `space.gap.tight` apart and with no rule, and scrolls with them. A narrower
+    /// rail, one without footer cells and one that shows a caption keep the footer under the slots. For a footer that
+    /// draws nothing but its cells.
+    #[prop(flag)]
+    footer_in_row: bool,
     footer: Option<FooterFn<'a>>,
     /// The columns the rail lays out in this pass.
     columns: usize,
+    /// The footer stands in the row of the rail's buttons in this pass.
+    in_row: bool,
     /// The host's index and rect of each button the grid showed in this pass.
     shown: Rc<RefCell<Vec<(usize, Rect)>>>,
+}
+
+/// Where the host's footer stands in a pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FooterAt {
+    /// In the rail's footer region, in view under the slots.
+    Region,
+    /// In the body under the slots ([`ToolRail::footer_scrolls`]).
+    Body,
+    /// Counted cells that scroll: the footer region, at a slot under the grid.
+    Under,
+    /// Counted cells in the row of the rail's buttons ([`ToolRail::footer_in_row`]): the footer region, at a slot after
+    /// them.
+    Row,
 }
 
 impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
@@ -319,12 +364,17 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             mark: None,
             reveal: None,
             double_click_flyouts: false,
+            hover_flyouts: false,
+            flyout_marks: FlyoutMarks::Groups,
             tips: None,
             density: RailDensity::Regular,
             active_look: ActiveLook::Accent,
             footer_scrolls: false,
+            footer_cells: 0,
+            footer_in_row: false,
             footer: None,
             columns: 1,
+            in_row: false,
             shown: Rc::default(),
         }
         .label(label)
@@ -350,9 +400,17 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
         self
     }
 
-    /// The cells the rail lays out: its visible slots and the Edit Toolbar button.
+    /// The cells the rail has columns for: its visible slots, the Edit Toolbar button and the host's
+    /// [`footer_cells`](Self::footer_cells).
     fn cells(&self) -> usize {
-        visible_slots(self.slots, hidden_in(self.hidden)).len() + usize::from(self.edit_toolbar.is_some())
+        let slots = visible_slots(self.slots, hidden_in(self.hidden)).len();
+        slots.saturating_add(usize::from(self.edit_toolbar.is_some())).saturating_add(self.footer_cells)
+    }
+
+    /// Whether the host's footer stands in the rail's row at `columns` columns ([`footer_in_row`](Self::footer_in_row)).
+    fn joins_row(&self, columns: usize) -> bool {
+        let captioned = || self.captions && visible_slots(self.slots, hidden_in(self.hidden)).iter().any(|(at, _)| self.slots[*at].caption.is_some());
+        self.footer_in_row && self.footer_cells > 0 && columns >= self.cells() && !captioned()
     }
 
     /// The rail grid of `cells` cells in the scope `ui` is in, with the rail's own scope (`ContainerProps::theme`) on top,
@@ -375,8 +433,20 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             *scroll = scroll.clear(Env::of(ui).get::<EdgeReach>().0);
         }
         let footer: FooterFn<'a> = Box::new(footer);
-        // A footer that scrolls stands in the body, under the slots; one that stays in view is the rail's footer region.
-        let scrolled = if self.footer_scrolls {
+        self.in_row = self.joins_row(self.columns);
+        let place = match (self.in_row, self.footer_scrolls) {
+            (true, _) => FooterAt::Row,
+            (false, true) if self.footer_cells > 0 => FooterAt::Under,
+            (false, true) => FooterAt::Body,
+            (false, false) => FooterAt::Region,
+        };
+        // A footer that stays in view is the rail's footer region. One of counted cells is that region wherever it
+        // stands: its buttons keep their ids, so the focus, when the footer moves, and the arrow keys of the slots'
+        // grid do not count them. Any other footer that scrolls stands in the body.
+        if matches!(place, FooterAt::Row | FooterAt::Under) {
+            self.props.footer = Some(FooterRegion::new().place(FooterPlace::Body));
+        }
+        let scrolled = if place == FooterAt::Body {
             self.props.footer = None;
             Some(footer)
         } else {
@@ -401,7 +471,11 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             mark: self.mark,
             reveal: self.reveal,
             double_click_flyouts: self.double_click_flyouts,
+            hover_flyouts: self.hover_flyouts,
+            flyout_marks: self.flyout_marks,
             key: self.automation_key_ref().map(Arc::from),
+            place,
+            counted: self.footer_cells > 0,
             footer: scrolled,
         }
     }
@@ -433,13 +507,19 @@ struct GridProps<'a, T: PlainData> {
     mark: Option<&'a T>,
     reveal: Option<&'a T>,
     double_click_flyouts: bool,
+    hover_flyouts: bool,
+    flyout_marks: FlyoutMarks,
     /// The rail's automation key, which its slots and flyout rows are keyed under: a new key reruns the grid.
     key: Option<Arc<str>>,
+    /// The host's footer follows the buttons in their row, which the rail centres, so the grid is as wide as its buttons.
+    in_row: bool,
+    /// Counted footer cells stand under the buttons: the grid starts where their lines do, so the columns line up.
+    over_cells: bool,
     sent: Outbox<'a, RailEvent<T>>,
 }
 
-/// The host's tool tips, keyed by which tools have a tip, how they follow the tooltip preference, and the host's
-/// revision of their content.
+/// The host's tool tips, keyed by which tools have a tip, how they follow the tooltip preference, how long they wait,
+/// and the host's revision of their content.
 #[derive(MemoProps)]
 struct HostTips<'a, T> {
     #[memo_props(
@@ -450,6 +530,7 @@ struct HostTips<'a, T> {
     /// Whether each tool of the slots, in order, has a tip.
     has: Vec<bool>,
     independent_of_plain_tooltips: bool,
+    delay: Option<f64>,
     revision: u64,
 }
 
@@ -460,7 +541,7 @@ impl<'a, T> HostTips<'a, T> {
         T: 's,
     {
         let has = slots.into_iter().flat_map(|slot| &slot.tools).map(|tool| tips.has(&tool.id)).collect();
-        HostTips { tips, has, independent_of_plain_tooltips: tips.independent_of_plain_tooltips(), revision: tips.revision() }
+        HostTips { tips, has, independent_of_plain_tooltips: tips.independent_of_plain_tooltips(), delay: tips.delay(), revision: tips.revision() }
     }
 }
 
@@ -483,23 +564,56 @@ struct Draw<'a, T: PlainData> {
     mark: Option<&'a T>,
     reveal: Option<&'a T>,
     double_click_flyouts: bool,
+    hover_flyouts: bool,
+    flyout_marks: FlyoutMarks,
     key: Option<Arc<str>>,
-    /// The host's footer when it scrolls with the slots ([`ToolRail::footer_scrolls`]).
+    /// Where the host's footer stands.
+    place: FooterAt,
+    /// The host counted the footer's buttons ([`ToolRail::footer_cells`]).
+    counted: bool,
+    /// The host's footer when it stands in the body ([`FooterAt::Body`]).
     footer: Option<FooterFn<'a>>,
 }
 
 impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
     /// The rail's body: the grid, and under it the host's footer when it scrolls with the slots, after a divider rule
-    /// and `space.gap.inline` when that footer draws content, as the footer region shows it.
+    /// and `space.gap.inline` when that footer draws content, as the footer region shows it. A footer in the row of the
+    /// buttons follows them there, and the row sits at the centre of the rail as the grid alone does.
     fn body(&mut self, ui: &mut Ui, events: &mut Vec<RailEvent<T>>) -> (Option<Id>, Vec<(usize, Rect)>) {
+        let mut ran = None;
+        match self.place {
+            FooterAt::Row => {
+                // An empty grid would still take a gap before the footer's first button.
+                let buttons = self.edit_label.is_some() || !visible_slots(self.slots, hidden_in(self.hidden)).is_empty();
+                Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+                    // The slot fills the row it is in, so a row as wide as its content holds it for the centred one.
+                    Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                        ran = buttons.then(|| self.run(ui, events));
+                        let _ = FooterSlot::new().show(ui);
+                    });
+                });
+                return ran.unwrap_or_default();
+            }
+            FooterAt::Under => {
+                Stack::new().fill_width().gap(Gap::None).show(ui, |ui, _| {
+                    ran = Some(self.run(ui, events));
+                    Stack::new().fill_width().gap(Gap::Inline).show(ui, |ui, _| {
+                        Divider::horizontal().show(ui);
+                        let _ = FooterSlot::new().show(ui);
+                    });
+                });
+                return ran.unwrap_or_default();
+            }
+            FooterAt::Region | FooterAt::Body => {}
+        }
         let Some(mut footer) = self.footer.take() else { return self.run(ui, events) };
-        let (columns, mut ran) = (self.columns, None);
+        let columns = self.columns;
         Stack::new()
             .fill_width()
             // A least width makes the rail measure the stack again across the width its slots settle on, so a footer
             // item whose height follows its width (a swatch pair that fills it) is measured as tall as it shows.
             .least_width(LeastWidth::Points(1))
-            .footer(|ui, _| footer(ui, RailFooter { columns }))
+            .footer(|ui, _| footer(ui, RailFooter { columns, in_row: false }))
             .footer_rule()
             .footer_gap(Gap::Inline)
             .show(ui, |ui, _| ran = Some(self.run(ui, events)));
@@ -530,7 +644,11 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
             mark: self.mark,
             reveal: self.reveal,
             double_click_flyouts: self.double_click_flyouts,
+            hover_flyouts: self.hover_flyouts,
+            flyout_marks: self.flyout_marks,
             key: self.key.clone(),
+            in_row: self.place == FooterAt::Row,
+            over_cells: self.counted && self.place != FooterAt::Row,
             sent: Outbox::new(events),
         };
         MemoView::new("slots", props, grid::<T>).show(ui).unwrap_or_default()
@@ -557,6 +675,8 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
         mark,
         reveal,
         double_click_flyouts,
+        hover_flyouts,
+        flyout_marks,
         ..
     } = *props;
     let tips = tips.map(|tips| tips.tips);
@@ -573,8 +693,14 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
     let rail_key = props.key.clone();
     let row_keys = rail_key.as_deref().map(|rail| part_key(rail, "select"));
     let sent = &mut props.sent;
-    // The grid of buttons sits at the centre of the rail's width.
-    Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+    // The grid of buttons sits at the centre of the rail's width, unless the rail centres the row it shares or the
+    // grid may be short of the rail's columns over the footer's cells.
+    let row = match (props.in_row, props.over_cells) {
+        (true, _) => Row::new(),
+        (false, true) => Row::new().fill_width(),
+        (false, false) => Row::new().fill_width().align(RowAlign::Center),
+    };
+    row.show(ui, |ui, _| {
         // The centred row may run its body more than once in a pass (a measuring run first); the last run's buttons
         // are the ones shown.
         (edit_toolbar, shown_at) = (None, Vec::with_capacity(visible.len()));
@@ -608,6 +734,8 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                             marked: row_of(mark),
                                             reveal: row_of(reveal),
                                             double_click_flyouts,
+                                            hover_flyouts,
+                                            flyout_marks,
                                             key: rail_key.clone(),
                                             row_keys: row_keys.clone(),
                                             sent: Outbox::new(&mut events),
@@ -632,7 +760,18 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                         match extras.filter(|extras| !editing && !extras.tools.is_empty()) {
                                             Some(extras) => {
                                                 let marked = mark.and_then(|mark| extras.tools.iter().position(|tool| tool.id == *mark));
-                                                let extra = ExtraSlot { slot: extras, current, last_used, opens, label, icon, tips, marked };
+                                                let extra = ExtraSlot {
+                                                    slot: extras,
+                                                    current,
+                                                    last_used,
+                                                    opens,
+                                                    hover_flyouts,
+                                                    flyout_marks,
+                                                    label,
+                                                    icon,
+                                                    tips,
+                                                    marked,
+                                                };
                                                 for event in extra.show(ui) {
                                                     sent.send(event);
                                                 }
@@ -662,6 +801,8 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                                     .id_salt("edit-toolbar")
                                                     .label(label.clone())
                                                     .opens(opens)
+                                                    .hover_opens(hover_flyouts)
+                                                    .marks(flyout_marks)
                                                     .lead_row(label)
                                                     .idle_icon(icon);
                                                 // Only the host's current tool sets a state; otherwise the cell reports none.
@@ -692,12 +833,27 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
     (edit_toolbar, shown_at)
 }
 
+/// Tells `commands::shown` where a slot's tools are: its button shows the tool `shown`, and its flyout holds the rest.
+/// `states` are the resolved commands of `tools`, in order. A measuring run shows nothing.
+fn note_shown<T>(ui: &Ui, rect: Rect, tools: &[&RailTool<T>], shown: &RailTool<T>, states: &[Option<Arc<ResolvedCommand>>]) {
+    if crate::runtime::measure::active(ui.ctx()) {
+        return;
+    }
+    let is_shown = |tool: &RailTool<T>| std::ptr::eq(tool, shown);
+    let state = tools.iter().position(|tool| is_shown(tool)).and_then(|at| states.get(at)).and_then(Option::as_ref);
+    let label = state.map_or(Label::Empty, |state| Label::Shared(Arc::clone(&state.label)));
+    let behind = tools.iter().filter(|tool| !is_shown(tool)).map(|tool| tool.command.clone()).collect();
+    commands::shows_group(ui, rect, label, &Arc::new(shown.command.clone()), &behind);
+}
+
 /// The Extra Tools slot in the Edit Toolbar button's cell.
 struct ExtraSlot<'a, T> {
     slot: &'a ToolSlot<T>,
     current: &'a T,
     last_used: &'a LastUsed<T>,
     opens: Side,
+    hover_flyouts: bool,
+    flyout_marks: FlyoutMarks,
     /// The Edit Toolbar row's name, which also names the slot while it shows the edit icon.
     label: Label,
     icon: IconId,
@@ -710,7 +866,7 @@ struct ExtraSlot<'a, T> {
 impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
     /// Shows the slot's button; returns what it reported.
     fn show(self, ui: &mut Ui) -> Vec<RailEvent<T>> {
-        let ExtraSlot { slot, current, last_used, opens, label, icon, tips, marked } = self;
+        let ExtraSlot { slot, current, last_used, opens, hover_flyouts, flyout_marks, label, icon, tips, marked } = self;
         let resolve = resolver_in(ui);
         let states: Vec<Option<Arc<ResolvedCommand>>> = slot.tools.iter().map(|tool| resolve(tool.command.clone())).collect();
         let backdrop = crate::runtime::env::Env::of(ui).get::<crate::style::ModalBackdrop>();
@@ -727,6 +883,8 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
             .selected(selected)
             .resolved(&states)
             .opens(opens)
+            .hover_opens(hover_flyouts)
+            .marks(flyout_marks)
             .lead_row(label)
             .idle_icon(icon)
             .context_selects();
@@ -737,6 +895,7 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
             button = button.marked_row(at);
         }
         let out = show_tooltip(button, ui, tips, &shown.id);
+        note_shown(ui, out.response.rect, &tools, shown, &states);
         // The slot wears the mark; while its flyout is open the tool's row does.
         if marked.is_some() && !out.opened {
             TargetMark::new(out.response.rect).id_salt(("mark", slot.id)).show_mark(ui);
@@ -778,6 +937,8 @@ struct SlotProps<'a, T: PlainData> {
     marked: Option<usize>,
     reveal: Option<usize>,
     double_click_flyouts: bool,
+    hover_flyouts: bool,
+    flyout_marks: FlyoutMarks,
     /// The rail's automation key, which the slot is keyed under by the tool it shows.
     key: Option<Arc<str>>,
     /// The key the slot's flyout rows are keyed under.
@@ -788,8 +949,24 @@ struct SlotProps<'a, T: PlainData> {
 /// One slot's button, with the mark beside it while the slot wears it. The result is the button's rect, `None` for a
 /// slot whose tools are all hidden.
 fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, ui: &mut Ui) -> Option<Rect> {
-    let SlotProps { slots, index, current, last_used, hidden, editing, opens, columns, tear_off, tips, marked, reveal, double_click_flyouts, .. } =
-        *props;
+    let SlotProps {
+        slots,
+        index,
+        current,
+        last_used,
+        hidden,
+        editing,
+        opens,
+        columns,
+        tear_off,
+        tips,
+        marked,
+        reveal,
+        double_click_flyouts,
+        hover_flyouts,
+        flyout_marks,
+        ..
+    } = *props;
     let tips = tips.map(|tips| tips.tips);
     let slot = slots.get(index)?;
     let hidden = hidden_in(hidden);
@@ -812,9 +989,13 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
     let selected = current.is_some_and(|current| tools.iter().enumerate().any(|(at, tool)| tool.id == *current && on(at)));
     let mut button = FlyoutButton::new(&owned, &shown.id)
         .double_click_opens(double_click_flyouts)
+        .hover_opens(hover_flyouts)
+        .marks(flyout_marks)
         .id_salt(("slot", slot.id))
         .selected(selected)
         .enabled((0..tools.len()).any(on))
+        // A right click makes the slot's tool current, as a hold does (photocraft#28433).
+        .context_selects()
         .resolved(&states)
         .opens(opens);
     if editing {
@@ -842,6 +1023,7 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
         button = button.row_keys(rows.clone());
     }
     let out = show_tooltip(button, ui, tips, &shown.id);
+    note_shown(ui, out.response.rect, &tools, shown, &states);
     // The slot wears the mark; while its flyout is open the tool's row does.
     if marked.is_some() && !out.opened {
         TargetMark::new(out.response.rect).id_salt(("mark", slot.id)).show_mark(ui);
@@ -1016,9 +1198,16 @@ impl<T: Value + MemoProps + PlainData + 'static> ToolRail<'_, T> {
 impl<T: Value + MemoProps + PlainData + 'static> Container for ToolRail<'_, T> {
     /// The host's footer.
     fn footer(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
-        let columns = self.columns;
-        if let Some(footer) = &mut self.footer {
-            footer(ui, RailFooter { columns });
+        let at = RailFooter { columns: self.columns, in_row: self.in_row };
+        let Some(footer) = &mut self.footer else { return };
+        // The row and the stack have one id, so what they hold keeps its ids when the footer moves between them.
+        let cells = "footer-cells";
+        if at.in_row {
+            Row::new().id_salt(cells).gap(Gap::Tight).show(ui, |ui, _| footer(ui, at));
+        } else if self.footer_in_row {
+            Stack::new().id_salt(cells).fill_width().show(ui, |ui, _| footer(ui, at));
+        } else {
+            footer(ui, at);
         }
     }
 }

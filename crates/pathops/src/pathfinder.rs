@@ -10,7 +10,7 @@ use linesweeper::topology::{ContourIdx, Contours};
 
 use crate::boolean::{
     Arrangement, DEFAULT_PRECISION, Multi, Seg, Tidy, all_contours_to_path, contours_to_path, eps_for, fill_bezpath, normalize_bez, segs_to_subpath,
-    to_seg, unite_all, unite_all_with,
+    swept_again_to_path, to_seg, unite_all, unite_all_with,
 };
 
 #[cfg(test)]
@@ -95,7 +95,7 @@ impl Region {
 fn arrangement(shapes: &[Shape], precision: f64) -> Option<Arrangement> {
     let bps: Vec<(BezPath, FillRule)> = shapes.iter().map(|s| (fill_bezpath(&s.path), s.rule)).collect();
     let mut arr = Arrangement::new(bps).ok()?;
-    arr.tidy.precision = precision;
+    arr.refit_to(precision);
     Some(arr)
 }
 
@@ -657,7 +657,8 @@ pub fn merge_regions(regions: &[&Region]) -> PathData {
 /// neighbouring faces' outlines had been refit apart. Shapes with open paths (faces lines cut, as
 /// [`shape_builder`](crate::shape_builder) gives them) merge in their planar map the same way
 /// (#893), and so do faces with a gap closed paths enclose, which no shape covers (#1691), and
-/// faces of shapes that cross themselves (vectorcraft#12847). Either falls back to
+/// faces of shapes that cross themselves (vectorcraft#12847) or touch at a point inside another
+/// shape (vectorcraft#15023). Either falls back to
 /// [`merge_regions`] when it can't place a face.
 pub struct FaceMerger {
     /// The arrangement (`None`: open paths, or the sweep failed) and the number of shapes.
@@ -667,8 +668,10 @@ pub struct FaceMerger {
     divided: bool,
     /// The shapes, and their planar map once a merge has needed it (open paths, or a gap).
     lines: Option<(Vec<Shape>, std::cell::OnceCell<Option<crate::planar::Map>>)>,
-    /// With `divided`, the map of the edges that bound filled regions, once a merge has needed it.
+    /// With `arr`, the map of the edges that bound filled regions, once a merge has needed it.
     filled: std::cell::OnceCell<Option<crate::planar::Map>>,
+    /// What [`touching`](Self::touching) gives, once a merge has needed it.
+    touching: std::cell::OnceCell<bool>,
     /// Whether every merge moves the points of the faces' contours together first: set from the
     /// first merge in which two copies of an edge differ on (`unite_faces`).
     snap: std::cell::Cell<bool>,
@@ -687,6 +690,7 @@ impl FaceMerger {
             shapes: shapes.len(),
             lines,
             filled: std::cell::OnceCell::new(),
+            touching: std::cell::OnceCell::new(),
             snap: std::cell::Cell::new(false),
         }
     }
@@ -716,28 +720,45 @@ impl FaceMerger {
     }
 
     fn merge_with(&self, faces: &[&Region], rest: Option<(usize, &[&Region])>) -> PathData {
+        // `faces` are the map's when they come from `shape_builder`, and the arrangement's when
+        // they come from `regions`: the one they come from gives back the area they cover.
+        let size = std::cell::LazyCell::new(|| Size::of(faces));
+        let planar = || self.planar(faces, rest).map(|p| (size.off(&p), p)).filter(|m| m.0 <= size.slack);
+        let exact = self.exact(faces, rest);
         let merged = if self.divided {
-            // `faces` are the map's when they come from `shape_builder`, and the arrangement's when
-            // they come from `regions`: the one they come from gives back the area they cover.
-            let off = |p: &PathData| (crate::area(p, FillRule::NonZero) - area_of(faces)).abs();
-            let exact = self.exact(faces, rest).filter(|p| covers(p, faces));
-            match (self.planar(faces, rest), exact) {
-                (Some(map), Some(arr)) => Some(if off(&arr) < off(&map) { arr } else { map }),
-                (map, arr) => map.or(arr),
+            let exact = exact.map(|p| (size.off(&p), p)).filter(|m| m.0 <= size.slack);
+            match (planar(), exact) {
+                (Some(map), Some(arr)) => Some(if arr.0 < map.0 { arr.1 } else { map.1 }),
+                (map, arr) => map.or(arr).map(|m| m.1),
+            }
+        } else if let Some(arr) = exact {
+            // A face that outlines touching at a point part from another is a face of the map alone:
+            // the arrangement gives back both. A small one is within what refitting outlines can
+            // change, so the map has to come out much nearer.
+            let off = if self.touching() { size.off(&arr) } else { 0.0 };
+            let map = if off > 1e-4 * size.slack { planar() } else { None };
+            match map {
+                Some(map) if off > size.slack || map.0 < 0.1 * off => Some(map.1),
+                _ => (off <= size.slack).then_some(arr),
             }
         } else {
-            self.exact(faces, rest).or_else(|| self.planar(faces, rest))
+            planar().map(|map| map.1)
         };
         merged.filter(|p| !p.is_empty()).unwrap_or_else(|| merge_regions(faces))
     }
 
-    /// `faces` merged in the planar map of the shapes: each face found again by a point inside
-    /// it, and the result checked to cover what they cover.
+    /// Whether outlines of the shapes touch, so that the map can part a face of the arrangement.
+    fn touching(&self) -> bool {
+        *self.touching.get_or_init(|| self.lines.as_ref().is_some_and(|(shapes, _)| crate::planar::outlines_touch(shapes)))
+    }
+
+    /// `faces` merged in the planar map of the shapes, each found again by a point inside it. Two
+    /// points in one face of the map show in the area of the result.
     fn planar(&self, faces: &[&Region], rest: Option<(usize, &[&Region])>) -> Option<PathData> {
         let (shapes, map) = self.lines.as_ref()?;
         // The filled regions `shape_builder` gives are faces of their own map; a gap is in the full one.
         let gap = faces.iter().chain(rest.iter().flat_map(|(_, merged)| merged.iter())).any(|r| r.sources.is_empty());
-        let map = if self.divided && !gap {
+        let map = if self.arr.is_some() && !gap {
             self.filled.get_or_init(|| crate::planar::filled_map(shapes)).as_ref()?
         } else {
             map.get_or_init(|| crate::planar::map(shapes, true)).as_ref()?
@@ -748,9 +769,7 @@ impl FaceMerger {
             merged: merged.iter().filter_map(|r| crate::planar::interior_point(&r.path)).collect(),
             cover: cover(merged, shapes.len()),
         });
-        let merged = map.merge(&inside, &cover(faces, shapes.len()), rest.as_ref())?;
-        // A face not found as itself (two points in one face of the map) shows in the area.
-        covers(&merged, faces).then_some(merged)
+        map.merge(&inside, &cover(faces, shapes.len()), rest.as_ref())
     }
 
     fn exact(&self, faces: &[&Region], rest: Option<(usize, &[&Region])>) -> Option<PathData> {
@@ -829,16 +848,23 @@ struct Rest<'a> {
     corners: HashSet<(u64, u64)>,
 }
 
-/// The area `faces`, which don't overlap, cover.
-fn area_of(faces: &[&Region]) -> f64 {
-    faces.iter().map(|r| crate::area(&r.path, FillRule::NonZero)).sum()
+/// The area faces that don't overlap cover, and how far refitting their outlines can put it off.
+struct Size {
+    area: f64,
+    slack: f64,
 }
 
-/// Is the area of `merged` that of `faces`, as closely as refitting their outlines lets it be?
-fn covers(merged: &PathData, faces: &[&Region]) -> bool {
-    let want = area_of(faces);
-    let outlines: f64 = faces.iter().map(|r| r.path.to_bezpath().perimeter(1e-6)).sum();
-    (crate::area(merged, FillRule::NonZero) - want).abs() <= 1e-9 * want.max(1.0) + crate::DEFAULT_PRECISION * outlines
+impl Size {
+    fn of(faces: &[&Region]) -> Self {
+        let area: f64 = faces.iter().map(|r| crate::area(&r.path, FillRule::NonZero)).sum();
+        let outlines: f64 = faces.iter().map(|r| r.path.to_bezpath().perimeter(1e-6)).sum();
+        Self { area, slack: 1e-9 * area.max(1.0) + crate::DEFAULT_PRECISION * outlines }
+    }
+
+    /// How far the area of `merged` is from it.
+    fn off(&self, merged: &PathData) -> f64 {
+        (crate::area(merged, FillRule::NonZero) - self.area).abs()
+    }
 }
 
 /// For each of `shapes` inputs, whether it covers one of `faces`.
@@ -915,11 +941,13 @@ fn add_slivers(arr: &Arrangement, faces: &[&Region], rest: Option<&Rest>, raw: &
     }
 }
 
-/// The union of the faces whose contours are `raw`, tidied with `tidy`. The points of the
-/// contours move together first ([`snap_points`]) when two copies of an edge in `raw` differ, which
-/// sets `snap`, or when `snap` is already set. The edges two faces share go before the sweep
-/// ([`without_shared_edges`]).
+/// The union of the faces whose contours are `raw`, tidied with `tidy`. The points at one crossing
+/// are welded first, as in the faces themselves. Then the points of the contours move together
+/// ([`snap_points`]) when two copies of an edge in `raw` differ, which sets `snap`, or when `snap`
+/// is already set. The edges two faces share go before the sweep ([`without_shared_edges`]).
 fn unite_faces(raw: &BezPath, tidy: &Tidy, snap: &std::cell::Cell<bool>) -> Option<PathData> {
+    let welded = tidy.welds.as_ref().and_then(|w| w.weld_path(raw));
+    let raw = welded.as_ref().unwrap_or(raw);
     // The planar map joins the ends of copies of an edge within 16 eps too.
     let eps = eps_for([raw]).ok()?;
     let (snapped, differ) = snap_points(raw, 16.0 * eps);
@@ -929,7 +957,7 @@ fn unite_faces(raw: &BezPath, tidy: &Tidy, snap: &std::cell::Cell<bool>) -> Opti
     let contours = if snap.get() { &snapped } else { raw };
     let apart = without_shared_edges(contours, (16.0 * eps).min(DEFAULT_PRECISION));
     let merged = normalize_bez(apart.as_ref().unwrap_or(contours), FillRule::NonZero).ok()?;
-    Some(all_contours_to_path(&merged, tidy))
+    Some(swept_again_to_path(&merged, tidy))
 }
 
 /// `raw` without its pairs of pieces that run opposite ways between the same two points with their

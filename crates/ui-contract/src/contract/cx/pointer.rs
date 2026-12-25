@@ -251,7 +251,8 @@ impl Pointer for CxCore<'_> {
             return None;
         }
         // A target under the pointer in another window takes the drop of a drag that left this one.
-        let payload = drag::active::<P>(&self.ctx).filter(|_| !drag::moves_viewport(&self.ctx) && !drag::held_elsewhere(&self.ctx))?;
+        let payload = drag::active::<P>(&self.ctx)
+            .filter(|_| !drag::moves_viewport(&self.ctx) && !drag::held_elsewhere(&self.ctx) && drag::reaches_window(&self.ctx))?;
         let op = drag::current_operation(&self.ctx, craft_behavior::CopyKeys::Alt);
         let drop = target.accept(&payload, op)?;
         let reach = drag::TargetReach { window: true, under_modal: target.under_modal() };
@@ -283,10 +284,10 @@ impl CxCore<'_> {
         crate::runtime::egui::input::field_turns(&self.ctx, page_lines)
     }
 
-    /// Whether the held press that opened this component's popup is over the visible part of the component.
+    /// Whether the held press that opened the popup this component is in, dragged since, is over the component, enabled
+    /// or not, and nothing covers it there (a submenu over its parent menu's rows).
     pub fn opening_drag_over(&self) -> bool {
-        let screen = areas::layer_to_screen(&self.ctx, self.response.layer_id) * self.visible;
-        crate::contract::steps::takes_activation(self.resolved) && crate::runtime::overlay::opening_drag_inside(&self.ctx, screen)
+        crate::runtime::overlay::opening_drag(&self.ctx) && crate::runtime::pointer::hovers_under_press(&self.ctx, self.id)
     }
 
     /// The active drag payload whose type is `payload` and the pointer in this component's egui layer space.

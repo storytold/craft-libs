@@ -47,12 +47,17 @@ const EDGE: PartKey = PartKey::new("edge");
 const ICON_MENU_AT: &str = "icon_menu_at";
 /// The panel and point of a context request on an icon in the last pass, which opens its icon menu.
 const ICON_MENU_ASKED: &str = "icon_menu_asked";
+/// The panel whose flyout `overlay::end_popups` closed and which a read-only or disabled column's value still names.
+const ENDED_FLYOUT: &str = "ended_flyout";
 
 #[derive(Clone, Copy, Default)]
 struct IconMenuAt(Option<(PanelKey, Pos2)>);
 
 #[derive(Clone, Copy, Default)]
 struct IconMenuAsked(Option<(PanelKey, Pos2)>);
+
+#[derive(Clone, Copy, Default)]
+struct EndedFlyout(Option<PanelKey>);
 
 /// The rows a host adds to the top of an icon's menu, for the icon's panel.
 type IconRowsFn<'a, P> = &'a dyn Fn(&P) -> Vec<PanelRow>;
@@ -360,6 +365,7 @@ struct FlyoutPlan<P> {
     group: Group<P>,
     top_left: Pos2,
     size: Vec2,
+    least: Vec2,
     fixed: bool,
     growth: Option<f32>,
     icons_top: f32,
@@ -629,8 +635,9 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
 
     /// The flyout of the cell `at` beside `column`, inside `bounds`, on the screen side `right` of the column: its top
     /// is the top of its group's icons shifted by the group's saved offset and kept inside the bounds, its width the
-    /// group's flyout width else `expanded`, its height the group's own else what its panels ask for, and neither is
-    /// less than `least`.
+    /// group's flyout width else `expanded` or the shown panel's wider [`asked_width`], its height the group's own
+    /// else what its panels ask for, and neither is less than `least`, nor the width less than the least width of a
+    /// shown panel that asks for a flyout width.
     fn flyout_plan(
         &self,
         at: usize,
@@ -643,17 +650,22 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         let (group_at, _) = *self.flat().get(at)?;
         let icons = self.laid.as_ref()?.cells.iter().find(|(group, _, _)| *group == group_at)?.2.top();
         let group = self.flyout_group(at)?;
-        let width = group.flyout_width.filter(|width| width.is_finite() && *width > 0.0).unwrap_or(expanded).max(least.x).min(bounds.width());
+        let shown = group.active_panel().map(|panel| (self.spec)(panel));
+        // A panel that asks for a width keeps its own least width in its flyout too.
+        let own = shown.as_ref().filter(|spec| asked_width(spec).is_some()).map_or(0.0, |spec| spec.limits.min.x);
+        let least = Vec2::new(least.x.max(own).min(bounds.width()), least.y);
+        let opening = shown.as_ref().and_then(asked_width).map_or(expanded, |width| width.max(expanded));
+        let width = group.flyout_width.filter(|width| width.is_finite() && *width > 0.0).unwrap_or(opening).max(least.x).min(bounds.width());
         let fixed = group.flyout_height.is_some_and(|height| height.is_finite() && height >= 0.0);
         let height = self.flyout_height(&group, sizes).max(least.y).min(bounds.height());
         let offset = group.flyout_offset.filter(|offset| offset.is_finite()).unwrap_or(0.0);
-        let growth = group.active_panel().and_then(|panel| (self.spec)(panel).flyout_growth);
+        let growth = shown.and_then(|spec| spec.flyout_growth);
         // A limited flyout may show shorter than the height saved, so its top gives way only for the least height; the
         // layer keeps the height it takes inside the bounds.
         let room = if growth.is_some() { least.y } else { height };
         let top = (icons + offset).min(bounds.bottom() - room).max(bounds.top());
         let left = if right { column.right() } else { column.left() - width };
-        Some(FlyoutPlan { group, top_left: Pos2::new(left, top), size: Vec2::new(width, height), fixed, growth, icons_top: icons })
+        Some(FlyoutPlan { group, top_left: Pos2::new(left, top), size: Vec2::new(width, height), least, fixed, growth, icons_top: icons })
     }
 }
 
@@ -824,11 +836,28 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let toggled = handles.iter().filter(|handle| handle.changed(cx)).count() > 0;
         let open_at =
             |panel: &Option<P>| panel.as_ref().and_then(|open| flat.iter().position(|(group, panel)| self.panel(*group, *panel) == Some(open)));
-        let mut opens: Vec<bool> = handles.iter().map(|handle| handle.is_open(cx)).collect();
+        // A flyout that `overlay::end_popups` closed counts as closed, unless the user toggled it in this pass; the bound
+        // value that still names it is cleared instead of opening it again.
+        let ended: Vec<bool> = handles.iter().map(|handle| handle.ended(cx) && !handle.changed(cx)).collect();
+        let mut opens: Vec<bool> = handles.iter().zip(&ended).map(|(handle, ended)| !ended && handle.is_open(cx)).collect();
+        let bound = cx.value().cloned().flatten();
+        let bound_at = open_at(&bound);
+        let bound_key = bound.as_ref().map(PanelKey::of);
+        let kept = sub(cx.core.id, ENDED_FLYOUT);
+        let held = cx.core.memory.shown::<EndedFlyout>(kept).0;
+        let still_held = held.is_some() && held == bound_key && !bound_at.is_some_and(|at| handles[at].changed(cx));
+        let bound_ended = still_held || bound_at.is_some_and(|at| ended[at]);
+        // A read-only or disabled column refuses the clear, so its value names the ended panel in later passes too: the
+        // panel counts as ended until the column takes the clear, the value names another panel or none, or the user
+        // toggles its icon.
+        let refuses = cx.resolved.read_only || !cx.resolved.enabled;
+        cx.core.memory.shown::<EndedFlyout>(kept).0 = bound_key.filter(|_| bound_ended && refuses);
         let chosen = if began {
             Some(None)
         } else if toggled {
             Some(opens.iter().position(|open| *open).and_then(|at| flat.get(at)).and_then(|(group, panel)| self.panel(*group, *panel)).cloned())
+        } else if bound_ended {
+            Some(None)
         } else {
             None
         };
@@ -837,7 +866,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         {
             cx.set(chosen);
         }
-        let at = open_at(&cx.value().cloned().flatten());
+        let at = open_at(&cx.value().cloned().flatten()).filter(|at| !(bound_ended && bound_at == Some(*at)));
         for (index, handle) in handles.iter().enumerate() {
             let want = at == Some(index);
             if opens[index] != want {
@@ -948,14 +977,23 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             return;
         }
         let least = Vec2::new(sizes.least_pane, sizes.strip + sizes.least).min(bounds.size());
-        let expanded = sizes.expanded_width(self.column, self.spec);
+        // A panel that asks for its flyout's width does not widen the flyouts of the column's other panels: its own
+        // least width holds in its own flyout (`flyout_plan`). Its most width still caps the column's.
+        let others = |panel: &P| {
+            let mut spec = (self.spec)(panel);
+            if asked_width(&spec).is_some() {
+                spec.limits.min.x = 0.0;
+            }
+            spec
+        };
+        let expanded = sizes.expanded_width(self.column, &others);
         let plans: Vec<Option<FlyoutPlan<P>>> =
             (0..self.flat().len()).map(|at| self.flyout_plan(at, column, bounds, right, (expanded, least), &sizes)).collect();
         let Some(view) = self.view.as_mut() else { return };
         let mut dismissed = false;
         let mut resized = None;
         for (at, plan) in plans.into_iter().enumerate() {
-            let Some(FlyoutPlan { group, top_left, size, fixed, growth, icons_top }) = plan else { continue };
+            let Some(FlyoutPlan { group, top_left, size, least, fixed, growth, icons_top }) = plan else { continue };
             let flyout = Flyout::new(opens, size, auto_collapse)
                 .within(bounds)
                 .least(least)
@@ -1088,6 +1126,14 @@ impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
             DockTargets::register_in(ctx, self.dock, DockSpot::group(last.clone(), DockSide::Bottom), band, *bottom);
         }
     }
+}
+
+/// The width the panel of `spec` asks its flyout to open with: its [`PanelSpec::flyout_width`], held to the most
+/// width of its limits. The field is public, so a value that is not a positive finite number can be in it, and asks
+/// for none.
+fn asked_width(spec: &PanelSpec) -> Option<f32> {
+    let most = spec.limits.max.map_or(f32::INFINITY, |max| max.x);
+    spec.flyout_width.filter(|width| width.is_finite() && *width > 0.0).map(|width| width.min(most))
 }
 
 /// A row of a wide column split into the icon's square at the reading start, `side` wide, and the room for the name.
