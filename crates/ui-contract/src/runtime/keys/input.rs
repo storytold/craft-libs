@@ -28,6 +28,8 @@ struct Strip<'a> {
     records: bool,
     /// The focused stop reads what is typed (`FocusedRecord::typed`).
     typed: bool,
+    /// The focus is on something that takes text editing keys (`focus::typing`), a document editor included.
+    typing: bool,
     /// The focused stop's key use, if a stop has the focus.
     stop_keys: Option<KeyUse>,
     /// A press or a drag session is open: an Escape cancels it whatever the modifiers.
@@ -149,6 +151,33 @@ impl Strip<'_> {
     /// Text ownership is recorded separately, with top-row Alt-only digits limited to their matching digit off macOS.
     fn alt_shortcut(&self, input: &KeyInput) -> bool {
         input.mods.alt && (self.layout.candidates(input).iter().any(|chord| (self.bound)(chord)) || (self.hold_bound)(self.layout, input))
+    }
+
+    /// The press `event` as the Ctrl+Alt press AltGr stands for on Windows, `None` for an event that stays as it is.
+    /// The platform reports a press with AltGr held without Ctrl or Alt, which would run the bare key's command. Where
+    /// text is typed AltGr picks the layout's characters, so the press stays as reported. So does the press of a symbol
+    /// the layout types with AltGr (`[` on German) while nothing takes the Ctrl+Alt chord: it is the symbol's own key.
+    fn alt_gr_chord(&self, event: &Event, latin: &[(egui::Key, char)], right_alt: bool) -> Option<Event> {
+        if !right_alt || self.typing || self.os != Os::Windows {
+            return None;
+        }
+        let Event::Key { pressed: true, modifiers, .. } = event else { return None };
+        if modifiers.alt || modifiers.ctrl || modifiers.command {
+            return None;
+        }
+        let mut chord = event.clone();
+        if let Event::Key { modifiers, .. } = &mut chord {
+            *modifiers = egui::Modifiers { alt: true, ctrl: true, command: true, ..*modifiers };
+        }
+        let KeyEvent::Press { key, input, .. } = raw_input::key_event(&chord, self.os, latin, Mods::NONE) else { return None };
+        let typed_symbol = key.is_symbol() && input.physical.is_some_and(|physical| physical != key);
+        let taken = || {
+            self.records
+                || !matches!(self.use_of(key, &input), PressUse::Press)
+                || self.layout.candidates(&input).iter().any(|chord| (self.bound_any)(chord) || (self.app_bound)(chord))
+                || (self.hold_bound)(self.layout, &input)
+        };
+        (!typed_symbol || taken()).then_some(chord)
     }
 
     /// Whether the press `input` is the chord of an enabled command the app runs itself (`Dispatch::App`): the bar's access
@@ -866,6 +895,15 @@ fn follow_alt_buttons(alt: &mut AltTrack, event: &egui::Event, ends_touch: bool)
     }
 }
 
+/// Follows the window's focus into the Alt state: the release of an Alt held as the window loses the focus goes to
+/// another window, and an Alt held until the focus is back began elsewhere.
+fn follow_alt_focus(alt: &mut AltTrack, event: &egui::Event) {
+    if let egui::Event::WindowFocused(focused) = event {
+        alt.away = !focused;
+        alt.down &= *focused;
+    }
+}
+
 /// The input hook's key steps (H3) on `events`, the input's events with their arrival times. Reads only `RawInput`
 /// and records keyed by `input.viewport_id`. Returns whether the pass held or removed input, so the hook asks for a repaint, and
 /// the events that wait for the next frame (`Strip::ends_pass`), in order.
@@ -915,15 +953,15 @@ pub(crate) fn input_hook(
                 // An Alt hold the modal cut into is no lone Alt. Alt goes up and down here as the platform says, and up
                 // with the focus, so the first modifier change after the modal closes reads no stale hold. The last
                 // modifiers stay the dispatched ones: the shortcut stage's boundary after the modal reads them.
+                if let KeyEvent::RightAlt(down) = read {
+                    // Else a key pressed after the modal closes would still count as an AltGr chord.
+                    stage.alt.right = down;
+                }
                 if let KeyEvent::Modifiers(held) = read {
                     stage.alt.down = held.alt;
                     stage.alt.other_key = true;
-                } else if let egui::Event::WindowFocused(focused) = arrived.event {
-                    stage.alt.away = !focused;
-                    if !focused {
-                        stage.alt.down = false;
-                    }
                 }
+                follow_alt_focus(&mut stage.alt, &arrived.event);
             }
         });
         sampler::note_window_pick(ctx, viewport, events, hole.as_ref());
@@ -959,6 +997,7 @@ pub(crate) fn input_hook(
     let lists_edits = |keys: &KeyUse| EditCommands::ALL.iter().any(|command| command.edit().is_some_and(|edit| keys.edits.contains(edit)));
     let edit_chords = if keys.as_ref().or(canvas.as_ref()).is_some_and(lists_edits) { commands::edit_chords(ctx) } else { Arc::default() };
     let window_shortcuts = commands::window_shortcuts(ctx);
+    let typing = focus::typing(ctx, viewport);
     let latin = &input.latin_layout_chars;
     let requested_paste = commands::board::has_pending_paste(ctx, viewport);
     let mut requested_content = None::<commands::ClipContent>;
@@ -987,6 +1026,7 @@ pub(crate) fn input_hook(
             pages: record.pages,
             records: keys.is_some_and(|keys| matches!(keys.owner, OwnerClass::Recorder)),
             typed: record.typed,
+            typing,
             stop_keys: keys,
             press_captured,
             claims: &claims,
@@ -1045,11 +1085,12 @@ pub(crate) fn input_hook(
             .collect();
         let focus_loss = events.iter().rposition(|arrived| matches!(arrived.event, egui::Event::WindowFocused(false)));
         let focus_gained = events.iter().any(|arrived| matches!(arrived.event, egui::Event::WindowFocused(true)));
-        events.retain(|arrived| {
+        events.retain_mut(|arrived| {
             // Every event the IME engine left counts, as the engine counts them (`ime::take_placed`).
             batch.place = place;
             place += 1;
-            let mut read = raw_input::key_event(&arrived.event, os, latin, stage.alt.last.unwrap_or(Mods::NONE));
+            let alt_gr = strip.alt_gr_chord(&arrived.event, latin, stage.alt.right);
+            let mut read = raw_input::key_event(alt_gr.as_ref().unwrap_or(&arrived.event), os, latin, stage.alt.last.unwrap_or(Mods::NONE));
             if let KeyEvent::Access(request) = &mut read {
                 request.1.clone_from(&arrived.reported);
             }
@@ -1061,6 +1102,10 @@ pub(crate) fn input_hook(
             if strip.hold_later(ctx, viewport, &batch, &read, escape_after_release, &mut split) {
                 later.push(arrived.clone());
                 return false;
+            }
+            // Only now: a press held for a later frame is read again, by the focus of then.
+            if let Some(chord) = alt_gr {
+                arrived.event = chord;
             }
             if matches!(arrived.event, Event::Key { .. } | Event::PointerMoved(_) | Event::PointerGone | Event::PointerButton { .. }) {
                 batch.events.push((batch.place, arrived.event.clone()));
@@ -1139,13 +1184,7 @@ pub(crate) fn input_hook(
                 // The releases of the keys held now go to another window.
                 stage.fired_down.clear();
             }
-            if let egui::Event::WindowFocused(focused) = arrived.event {
-                // So does the release of an Alt held now, and an Alt held until the focus is back began elsewhere.
-                stage.alt.away = !focused;
-                if !focused {
-                    stage.alt.down = false;
-                }
-            }
+            follow_alt_focus(&mut stage.alt, &arrived.event);
             let arrival =
                 Arrival { at: arrived.at, ime_next, press_next, focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place), focus_gained };
             follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(batch.place));

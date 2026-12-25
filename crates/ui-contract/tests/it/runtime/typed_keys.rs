@@ -355,3 +355,51 @@ fn windows_alt_gr_preserves_last_press_while_cmd_chord_before_text_fires() {
     let cmd_then_text = vec![Event::ModifiersChanged(Modifiers::COMMAND), key_press(Key::W, Modifiers::COMMAND), text("x")];
     assert!(ran(&mut frames, &mut show, &field, cmd_then_text), "Cmd+W before same-batch text still fires");
 }
+
+/// winit on Windows reports a press with AltGr held on a layout that has it as the right Alt key and no modifiers.
+/// Outside typing it runs the command of Ctrl+Alt and never the bare key's; in a field it types and runs nothing. A
+/// symbol the layout types with AltGr stays the symbol's own key while nothing binds the Ctrl+Alt chord. Once AltGr is
+/// up, also when a modal in another window took its release, a bare key is a bare key again (storytold/photocraft#27027).
+#[trial]
+fn windows_alt_gr_without_modifiers_is_ctrl_alt_outside_typing() {
+    let event = |key, physical, pressed| Event::Key { key, physical_key: Some(physical), pressed, repeat: false, modifiers: Modifiers::NONE };
+    let alt_gr = |pressed| event(Key::AltRight, Key::AltRight, pressed);
+    let tap = |key, physical| vec![event(key, physical, true), event(key, physical, false)];
+    let with_alt_gr = |taps: Vec<Event>| [vec![alt_gr(true)], taps, vec![alt_gr(false)]].concat();
+    let ctrl_alt = |key| Chord::new(Mods { alt: true, ..Mods::CMD }, key);
+    let field = RefCell::new(Field::default());
+    let mut show = window(&field);
+    let mut opened = |chord, focus_field| {
+        let mut frames = frames_for(chord);
+        craft_ui::testing::windows::set_os(&frames.ctx, Os::Windows);
+        settle(&mut frames, &mut show, focus_field);
+        frames
+    };
+    let mut on_canvas = opened(ctrl_alt(ChordKey::Num0), false);
+    let mut bare = opened(Chord::plain(ChordKey::Num0), false);
+    let mut in_field = opened(ctrl_alt(ChordKey::Q), true);
+    let mut bracket = opened(Chord::plain(ChordKey::OpenBracket), false);
+
+    let mut show = window(&field);
+    assert!(ran(&mut on_canvas, &mut show, &field, with_alt_gr(tap(Key::Num0, Key::Num0))), "AltGr+0 runs Ctrl+Alt+0");
+    assert!(ran(&mut on_canvas, &mut show, &field, with_alt_gr(tap(Key::CloseCurlyBracket, Key::Num0))), "also where it types a brace");
+    assert!(!ran(&mut on_canvas, &mut show, &field, tap(Key::Num0, Key::Num0)), "a bare 0 is no Ctrl+Alt+0");
+
+    assert!(!ran(&mut bare, &mut show, &field, with_alt_gr(tap(Key::Num0, Key::Num0))), "AltGr+0 runs no bare 0");
+    assert!(ran(&mut bare, &mut show, &field, tap(Key::Num0, Key::Num0)), "a bare 0 after AltGr is up runs");
+    let dialog = ViewportId::from_hash_of("alt_gr_dialog");
+    ran(&mut bare, &mut show, &field, vec![alt_gr(true)]);
+    bare.frame_in_viewport(dialog, Vec::new(), |_| {});
+    bare.app_modal(Some(dialog));
+    bare.idle(1, &mut show);
+    ran(&mut bare, &mut show, &field, vec![alt_gr(false)]);
+    bare.app_modal(None);
+    bare.idle(2, &mut show);
+    assert!(ran(&mut bare, &mut show, &field, tap(Key::Num0, Key::Num0)), "a bare 0 runs after the modal took AltGr's release");
+
+    let at = vec![event(Key::Q, Key::Q, true), text("@"), event(Key::Q, Key::Q, false)];
+    assert!(!ran(&mut in_field, &mut show, &field, with_alt_gr(at)), "AltGr+Q in a field runs no Ctrl+Alt+Q");
+    assert_eq!(field.borrow().typed, ["@"], "the field types it");
+
+    assert!(ran(&mut bracket, &mut show, &field, with_alt_gr(tap(Key::OpenBracket, Key::Num8))), "`[` typed with AltGr is the `[` key");
+}
