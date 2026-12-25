@@ -1,0 +1,210 @@
+//! Linux global menu (`com.canonical.dbusmenu`) protocol model, stable ids, host authorization,
+//! and hosted-state transitions.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use craft_menu::linux::{EventOutcome, HostChange, MenuCore, MenuValue, REGISTRAR_NAME, UnauthorizedSender};
+use craft_menu::{Backend, CommandRef, Dispatch, Event, Item, LayoutOptions, Menu, MenuBar, MenuRole, NativeMenu, Node, Target, desktop_layout};
+use craft_ui::testing::trial;
+
+use crate::sample::chord;
+
+fn sample_linux_bar() -> MenuBar {
+    let save = Item::new("file.save", "Save_As").shortcut(chord("Cmd+S"));
+    let grid = Item::new("view.grid", "Show Grid").check(true);
+    let mixed = Item::new("view.guides", "Guides").mixed();
+    let mode = Item::new("view.mode.outline", "Outline").radio(true);
+    let disabled = Item::new("edit.redo", "Redo").enabled(false);
+
+    let scripts = Node::submenu(
+        "Scripts",
+        vec![
+            Node::Item(Item::new(CommandRef::with_params("script.run", serde_json::json!({"path": "B.js"})), "B.js")),
+            Node::Item(Item::new(CommandRef::with_params("script.run", serde_json::json!({"path": "C.js"})), "C.js")),
+        ],
+    );
+
+    let file = Menu::new("File", vec![Node::heading("Document"), Node::Item(save), Node::Separator, scripts]).role(MenuRole::File);
+    let view = Menu::new("View", vec![Node::Item(grid), Node::Item(mixed), Node::Item(mode), Node::Item(disabled)]).role(MenuRole::View);
+
+    desktop_layout(&MenuBar::new(vec![file, view]), Target::Linux, &LayoutOptions::new("Sample")).bar
+}
+
+#[trial]
+fn dbusmenu_layout_and_properties() {
+    let bar = sample_linux_bar();
+    let mut core = MenuCore::new(&bar, false);
+    core.host_mut().set_service_owner("org.kde.plasmashell", Some(":1.42"));
+
+    let (change, revision, root) = core.get_layout(Some(":1.42"), 0, -1, &[]);
+    assert_eq!(change, HostChange::Confirmed);
+    assert_eq!(revision, 1);
+    assert_eq!(root.id, 0);
+    assert_eq!(root.properties.get("children-display"), Some(&MenuValue::Str("submenu".to_owned())));
+    assert!(!root.children.is_empty());
+
+    // Escaped underscores, shortcuts, toggle states, headings, separators.
+    let save_id = core.snapshot().item_id(&CommandRef::new("file.save")).expect("save item id");
+    assert_eq!(core.get_property(save_id, "label"), Some(MenuValue::Str("Save__As".to_owned())));
+    assert_eq!(core.get_property(save_id, "enabled"), Some(MenuValue::Bool(true)));
+    assert_eq!(core.get_property(save_id, "shortcut"), Some(MenuValue::Shortcut(vec![vec!["Control".to_owned(), "S".to_owned()]])));
+    // Spec defaults on unset known properties, None on unknown properties or unknown ids.
+    assert_eq!(core.get_property(save_id, "type"), Some(MenuValue::Str("standard".to_owned())));
+    assert_eq!(core.get_property(0, "label"), Some(MenuValue::Str(String::new())));
+    assert_eq!(core.get_property(save_id, "not-a-real-property"), None);
+    assert_eq!(core.get_property(999_999, "label"), None);
+
+    let grid_id = core.snapshot().item_id(&CommandRef::new("view.grid")).expect("grid item id");
+    assert_eq!(core.get_property(grid_id, "toggle-type"), Some(MenuValue::Str("checkmark".to_owned())));
+    assert_eq!(core.get_property(grid_id, "toggle-state"), Some(MenuValue::I32(1)));
+
+    let mixed_id = core.snapshot().item_id(&CommandRef::new("view.guides")).expect("mixed item id");
+    assert_eq!(core.get_property(mixed_id, "toggle-type"), Some(MenuValue::Str("checkmark".to_owned())));
+    assert_eq!(core.get_property(mixed_id, "toggle-state"), Some(MenuValue::I32(-1)));
+
+    let radio_id = core.snapshot().item_id(&CommandRef::new("view.mode.outline")).expect("radio item id");
+    assert_eq!(core.get_property(radio_id, "toggle-type"), Some(MenuValue::Str("radio".to_owned())));
+    assert_eq!(core.get_property(radio_id, "toggle-state"), Some(MenuValue::I32(1)));
+
+    // GetGroupProperties with empty ids returns every snapshot node; explicit ids filters to them.
+    let (_, all_props) = core.get_group_properties(Some(":1.42"), &[], &["label".to_owned()]);
+    assert!(all_props.len() > 4);
+    assert_eq!(all_props[0].0, 0);
+    let (_, explicit_props) = core.get_group_properties(Some(":1.42"), &[save_id, 999_999], &["label".to_owned()]);
+    assert_eq!(explicit_props.len(), 1);
+    assert_eq!(explicit_props[0].0, save_id);
+}
+
+#[trial]
+fn dbusmenu_ids_stay_stable_and_stale_id_clicks_are_rejected() {
+    let cmd_a = CommandRef::with_params("script.run", serde_json::json!({"path": "A.js"}));
+    let cmd_b = CommandRef::with_params("script.run", serde_json::json!({"path": "B.js"}));
+    let cmd_c = CommandRef::with_params("script.run", serde_json::json!({"path": "C.js"}));
+
+    let bar_v1 = sample_linux_bar();
+    let mut core = MenuCore::new(&bar_v1, false);
+    core.host_mut().set_service_owner(REGISTRAR_NAME, Some(":1.13"));
+    core.get_layout(Some(":1.13"), 0, -1, &[]);
+
+    let id_b_v1 = core.snapshot().item_id(&cmd_b).expect("B.js in v1");
+    let id_c_v1 = core.snapshot().item_id(&cmd_c).expect("C.js in v1");
+
+    // Rebuilding the exact same bar does not bump revision or change ids.
+    assert_eq!(core.sync(&bar_v1), None);
+    assert_eq!(core.snapshot().item_id(&cmd_b), Some(id_b_v1));
+
+    // Insert A.js before B.js and remove C.js.
+    let mut bar_v2 = bar_v1.clone();
+    for menu in &mut bar_v2.menus {
+        for node in &mut menu.children {
+            if let Node::Submenu { label, children, .. } = node
+                && label == "Scripts"
+            {
+                *children = vec![Node::Item(Item::new(cmd_a.clone(), "A.js")), Node::Item(Item::new(cmd_b.clone(), "B.js"))];
+            }
+        }
+    }
+    assert_eq!(core.sync(&bar_v2), Some(2));
+
+    let id_a_v2 = core.snapshot().item_id(&cmd_a).expect("A.js in v2");
+    let id_b_v2 = core.snapshot().item_id(&cmd_b).expect("B.js in v2");
+    assert_eq!(id_b_v2, id_b_v1, "surviving item keeps its id when a sibling is inserted before it");
+    assert_ne!(id_a_v2, id_b_v1, "new item never takes a surviving item's id");
+    assert_ne!(id_a_v2, id_c_v1, "new item never reuses a removed item's id");
+
+    // Clicking the stale id of removed C.js runs nothing.
+    assert_eq!(core.handle_event(Some(":1.13"), id_c_v1, "clicked"), EventOutcome::NotFound);
+    assert!(core.drain().is_empty());
+
+    // Clicking B.js's original id still runs B.js, not A.js.
+    assert_eq!(core.handle_event(Some(":1.13"), id_b_v1, "clicked"), EventOutcome::Accepted { queued: true });
+    assert_eq!(core.drain(), vec![Event::Click(cmd_b)]);
+}
+
+#[trial]
+fn dbusmenu_refuses_unknown_and_non_host_senders() {
+    let bar = sample_linux_bar();
+    let mut core = MenuCore::new(&bar, false);
+    let save_id = core.snapshot().item_id(&CommandRef::new("file.save")).expect("save item id");
+
+    // Before any desktop host is confirmed, every caller (and missing sender) is refused.
+    assert!(!core.is_hosted());
+    assert_eq!(core.handle_event(None, save_id, "clicked"), EventOutcome::Refused);
+    assert_eq!(core.handle_event(Some(":1.99"), save_id, "clicked"), EventOutcome::Refused);
+    assert_eq!(core.handle_event_group(Some(":1.99"), &[(save_id, "clicked")]), Err(UnauthorizedSender));
+    assert!(core.drain().is_empty());
+
+    // An unknown peer calling GetLayout does not confirm hosting and cannot run commands.
+    let (change, _, _) = core.get_layout(Some(":1.99"), 0, -1, &[]);
+    assert_eq!(change, HostChange::Unchanged);
+    assert!(!core.is_hosted());
+    assert_eq!(core.handle_event(Some(":1.99"), save_id, "clicked"), EventOutcome::Refused);
+
+    // Once a recognized desktop menu host reads the layout, only that host is accepted.
+    core.host_mut().set_service_owner(REGISTRAR_NAME, Some(":1.13"));
+    let (change, _, _) = core.get_layout(Some(":1.13"), 0, -1, &[]);
+    assert_eq!(change, HostChange::Confirmed);
+    assert!(core.is_hosted());
+
+    assert_eq!(core.handle_event(Some(":1.99"), save_id, "clicked"), EventOutcome::Refused);
+    assert_eq!(core.handle_event_group(Some(":1.99"), &[(save_id, "clicked")]), Err(UnauthorizedSender));
+    assert!(core.drain().is_empty());
+
+    assert_eq!(core.handle_event(Some(":1.13"), save_id, "clicked"), EventOutcome::Accepted { queued: true });
+    assert_eq!(core.drain(), vec![Event::Click(CommandRef::new("file.save"))]);
+
+    // After the host leaves the bus, even its old unique name is refused again.
+    assert_eq!(core.host_mut().peer_disconnected(":1.13"), HostChange::Lost);
+    assert!(!core.is_hosted());
+    assert_eq!(core.handle_event(Some(":1.13"), save_id, "clicked"), EventOutcome::Refused);
+    assert!(core.drain().is_empty());
+}
+
+#[trial]
+fn x11_registrar_departure_and_replacement_restores_in_window_bar() {
+    let bar = sample_linux_bar();
+    let mut core = MenuCore::new(&bar, true);
+    core.host_mut().set_service_owner(REGISTRAR_NAME, Some(":1.20"));
+    core.host_mut().set_service_owner("org.kde.plasmashell", Some(":1.21"));
+
+    // RegisterWindow alone does not hide the in-window bar until the panel actually reads the menu.
+    assert!(!core.is_hosted());
+    assert_eq!(core.get_layout(Some(":1.21"), 0, -1, &[]).0, HostChange::Confirmed);
+    assert!(core.is_hosted());
+
+    // If the registrar leaves the bus, hosted drops to false so the in-window bar returns.
+    let gone = core.host_mut().set_service_owner(REGISTRAR_NAME, None);
+    assert_eq!(gone.host_change, HostChange::Lost);
+    assert!(!gone.reregister_x11);
+    assert!(!core.is_hosted());
+
+    // When a new registrar appears, X11 re-registration is requested while remaining unhosted until read.
+    let replaced = core.host_mut().set_service_owner(REGISTRAR_NAME, Some(":1.30"));
+    assert!(replaced.reregister_x11);
+    assert!(!core.is_hosted());
+}
+
+struct HostedBackend(Rc<Cell<bool>>);
+
+impl Backend for HostedBackend {
+    fn sync(&mut self, _: &MenuBar) {}
+    fn drain(&mut self) -> Vec<Event> {
+        Vec::new()
+    }
+    fn hosted(&self) -> bool {
+        self.0.get()
+    }
+    fn attach(&mut self, _: Dispatch) {}
+}
+
+#[trial]
+fn native_menu_is_hosted_tracks_backend_host_lifecycle() {
+    let hosted = Rc::new(Cell::new(false));
+    let menu = NativeMenu::new(Box::new(HostedBackend(hosted.clone())));
+    assert!(!menu.is_hosted(), "in-window bar stays visible before a host confirms");
+    hosted.set(true);
+    assert!(menu.is_hosted(), "in-window bar hides once a host confirms");
+    hosted.set(false);
+    assert!(!menu.is_hosted(), "in-window bar returns when the host leaves");
+}

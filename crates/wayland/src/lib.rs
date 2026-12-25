@@ -1,6 +1,6 @@
 //! The Wayland calls that need `unsafe`, behind a safe API: unmapping a window while it and its connection stay open
-//! ([`unmap_window`]), reading pen tablet events on the window's own connection ([`spawn_tablet`]), and reading Caps Lock
-//! on it ([`LockKeys`]). Linux only; the crate is empty elsewhere.
+//! ([`unmap_window`]), attaching a global menu bar address ([`AppMenu`]), reading pen tablet events on the window's own
+//! connection ([`spawn_tablet`]), and reading Caps Lock on it ([`LockKeys`]). Linux only; the crate is empty elsewhere.
 //!
 //! This is one of the crates that may allow `unsafe`; the design-lint rule `contract/unsafe-allow` names it. Every
 //! block says why it is sound.
@@ -8,10 +8,12 @@
 #![cfg(target_os = "linux")]
 #![allow(unsafe_code)]
 
+mod appmenu;
 pub mod clipboard;
 mod lock_keys;
 mod tablet;
 
+pub use appmenu::AppMenu;
 pub use lock_keys::LockKeys;
 pub use tablet::{Capability, Cursor, CursorImage, Tablet, TabletEvent, ToolType, compositor_offers_tablet, spawn_tablet, surface_id};
 /// The cursor shapes of `cursor_shape_v1`, for [`Cursor::Shape`].
