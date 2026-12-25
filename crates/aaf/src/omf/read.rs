@@ -32,6 +32,9 @@ struct R<'a, 'b> {
     /// Visits and queued references left for source-clip searches over the whole document:
     /// distinct roots over one shared graph would otherwise each search it in full.
     search_budget: usize,
+    /// Bytes of decoded PCM the sources may still keep. Each track or master key that reaches one
+    /// media mob gets its own copy, so a small file could otherwise ask for many copies of a large one.
+    pcm_budget: usize,
 }
 
 /// Components one document may expand into timeline items; a small file can reference the same
@@ -67,6 +70,7 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         budget,
         clip_search: HashMap::new(),
         search_budget: MAX_DOCUMENT_SEARCH_WORK,
+        pcm_budget: MAX_ESSENCE_BYTES,
     };
     let mob_list = r.refs(head, "OMFI:HEAD:Mobs");
     let mob_list = if mob_list.is_empty() {
@@ -114,6 +118,9 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
 
 /// Start of the warning for an embedded audio payload that cannot be read; the reason follows.
 const ESSENCE_WARNING: &str = "embedded OMF audio cannot be imported";
+/// Reported when the PCM the sources keep would exceed [`MAX_ESSENCE_BYTES`].
+const PCM_BUDGET_WARNING: &str =
+    "embedded OMF audio cannot be imported (its sources would keep more decoded audio than the import allows); the source is treated as external";
 
 /// The embedded audio of the media data objects `md`, by mob id. One payload may hold up to `limit` bytes,
 /// and all payloads together may too: objects can share one file range, so a small file would otherwise
@@ -565,7 +572,13 @@ impl R<'_, '_> {
                     nested: None,
                 };
                 if let Some(d) = self.media.get(&id) {
-                    if let Some((pcm, ch, sr, b)) = craft_audio::essence_pcm::parse_wav(d).or_else(|| craft_audio::essence_pcm::parse_aiff(d)) {
+                    // The PCM is never larger than the payload, so a payload that fits what is left is
+                    // decoded without going over it; a larger one is not copied at all.
+                    if d.len() > self.pcm_budget {
+                        self.report.warn_limited(Some(16), PCM_BUDGET_WARNING);
+                    } else if let Some((pcm, ch, sr, b)) = craft_audio::essence_pcm::parse_wav(d).or_else(|| craft_audio::essence_pcm::parse_aiff(d))
+                    {
+                        self.pcm_budget = self.pcm_budget.saturating_sub(pcm.len());
                         s.embedded = Some(pcm);
                         s.file_channels = ch as u32;
                         s.channels = if s.channel.is_some() { 1 } else { ch as u32 };
@@ -623,6 +636,7 @@ mod tests {
             budget: 0,
             clip_search: HashMap::new(),
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
+            pcm_budget: MAX_ESSENCE_BYTES,
         };
         r.first_clip_within(root, max_visits, max_pending, &mut 0)
     }
@@ -719,6 +733,55 @@ mod tests {
         assert!(report.mentions(ESSENCE_WARNING));
     }
 
+    /// Two master keys over one sound mob of two tracks, each source keeping its own PCM: the second
+    /// key is refused once the PCM kept would go past the budget, and the first keeps its audio.
+    #[test]
+    fn embedded_pcm_kept_by_the_sources_stops_at_its_budget() {
+        let mut w = Writer::new();
+        let smob = obj(&mut w, b"SMOB");
+        let desc = obj(&mut w, b"WAVD");
+        w.set(smob, "OMFI:SMOB:MediaDescription", "omfi:ObjRef", &desc.to_be_bytes());
+        let slots: Vec<u32> = (1..=2u32)
+            .map(|track| {
+                let (slot, trkd, fill) = (obj(&mut w, b"MSLT"), obj(&mut w, b"TRKD"), obj(&mut w, b"FILL"));
+                w.set(trkd, "OMFI:TRKD:TrackID", "omfi:UInt32", &track.to_be_bytes());
+                w.set(slot, "OMFI:MSLT:TrackDesc", "omfi:ObjRef", &trkd.to_be_bytes());
+                w.set(slot, "OMFI:MSLT:Segment", "omfi:ObjRef", &fill.to_be_bytes());
+                slot
+            })
+            .collect();
+        list(&mut w, smob, "OMFI:MOBJ:Slots", &slots);
+        let bytes = w.finish();
+        let id = [9u8; 12];
+        // (PCM bytes, budget beyond the payload's size) → whether each key keeps its audio
+        let kept = |pcm_len: usize, extra: isize| {
+            let wav = craft_audio::essence_pcm::wav_file(&vec![5u8; pcm_len], 2, 48_000, 16);
+            let budget = wav.len().checked_add_signed(extra).expect("a budget");
+            let ((kept, left), report) = with_reader(&bytes, 0, MAX_DOCUMENT_SEARCH_WORK, |r| {
+                r.mobs.insert(id, smob);
+                r.media.insert(id, wav);
+                r.pcm_budget = budget;
+                let kept: Vec<bool> = ["a", "b"]
+                    .into_iter()
+                    .zip(1..=2)
+                    .map(|(key, track)| {
+                        let (i, _) = r.resolve(id, track, Tick::ZERO, Some(key.into()), 0).expect("a source");
+                        r.doc.sources[i].embedded.as_ref().is_some_and(|p| p.len() == pcm_len)
+                    })
+                    .collect();
+                (kept, r.pcm_budget)
+            });
+            assert_eq!(report.mentions(PCM_BUDGET_WARNING), kept.contains(&false), "{kept:?}");
+            assert!(left <= budget);
+            kept
+        };
+        assert_eq!(kept(100, 100), [true, true], "both copies fit exactly");
+        assert_eq!(kept(100, 99), [true, false], "one byte short for the second copy");
+        assert_eq!(kept(100, 0), [true, false]);
+        assert_eq!(kept(100, -1), [false, false], "a payload over the budget is not decoded");
+        assert_eq!(kept(0, 0), [true, true], "empty PCM spends nothing");
+    }
+
     #[test]
     fn skipped_slots_spend_the_budget() {
         let mut w = Writer::new();
@@ -753,6 +816,7 @@ mod tests {
             budget: 0,
             clip_search: HashMap::new(),
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
+            pcm_budget: MAX_ESSENCE_BYTES,
         };
         let first = r.first_clip(s).ok();
         assert!(matches!(first, Some(Some(_))));
@@ -798,6 +862,7 @@ mod tests {
             budget,
             clip_search: HashMap::new(),
             search_budget,
+            pcm_budget: MAX_ESSENCE_BYTES,
         };
         let out = f(&mut r);
         (out, report)
