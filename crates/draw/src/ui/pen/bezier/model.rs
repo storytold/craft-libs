@@ -127,8 +127,8 @@ pub struct EditPath {
     /// The layer colour its outline, anchors and handles are drawn in (DesignCraft, VectorCraft);
     /// the overlay's line colour without one.
     pub color: Option<Srgba>,
-    /// Whether the path takes copies of its subpaths: Direct Selection's ⌥ drag on a segment drags a copy of the
-    /// subpath ([`PathEdit::DuplicateSubpath`]) instead of the subpath itself. The host turns it off for a path
+    /// Whether the path takes copies of its subpaths: Direct Selection's ⌥ drag on a segment or an anchor drags a copy
+    /// of the subpath ([`PathEdit::DuplicateSubpath`]) instead of the subpath itself. The host turns it off for a path
     /// whose subpaths are not copied that way (PhotoCraft: the pen draft and Type Paths, where the drag moves the
     /// subpath).
     pub copies: bool,
@@ -509,8 +509,8 @@ pub enum PathEdit {
         /// The toggled anchor.
         knot: KnotRef,
     },
-    /// An ⌥ drag on a segment, or on an anchor under Add Anchor: a copy of subpath `subpath` goes last in the path and
-    /// moves, with its handles, by `by`; the source stays. The reference application names the step "Drag Path" for a
+    /// An ⌥ drag on a segment, or on an anchor under Direct Selection and Add Anchor: a copy of subpath `subpath`
+    /// goes last in the path and moves, with its handles, by `by`; the source stays. The reference application names the step "Drag Path" for a
     /// segment and "Duplicate Paths" for an anchor (`grabbed`).
     #[non_exhaustive]
     DuplicateSubpath {

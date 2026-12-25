@@ -580,6 +580,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
   fits along an axis until the other bar takes its lane gets a bar there too.
 
+### craft-draw: Direct Selection's ⌥ drag from an anchor copies its subpath
+
+- Under `BezierTool::Direct` a drag from an anchor with only ⌥ held moves a copy of the anchor's subpath
+  (`PathEdit::DuplicateSubpath` with `grabbed`), as one from a segment does. It moved the subpath itself, and still does
+  on a path that takes no copies. The copy snaps as an anchor drag does.
+
 ### craft-draw: Add Anchor's ⌥ drag from an anchor copies its subpath
 
 - Under `BezierTool::AddAnchor` a drag from an anchor with only ⌥ held moves a copy of the anchor's subpath, as one from

@@ -1635,7 +1635,7 @@ fn after_a_delete_the_following_anchor_is_selected_and_its_subpath_shown() {
     assert_eq!(PathSelection::after_delete(&path, KnotRef::new(1, 0), 2), sel(2, &[]));
 }
 
-// Direct Selection's ⌥ drag on a segment drags a copy of its subpath (#13756): the copy goes last, moved by the drag,
+// Direct Selection's ⌥ drag on a segment or an anchor drags a copy of its subpath (#13756): the copy goes last, moved by the drag,
 // the source stays, and the copy ends selected, its anchors shown beside those already shown. ⇧ during the drag takes
 // the anchor ⇧ rule. A ⌥ click selects the subpath and edits nothing; on a path that takes no copies the drag moves
 // the subpath.
@@ -1661,6 +1661,20 @@ fn an_alt_drag_on_a_segment_drags_a_copy_of_its_subpath() {
         assert!(moved && subpaths[2].closed, "{:?}", subpaths[2]);
         assert_eq!(st.selection, sel(2, &[(2, 0), (2, 1), (2, 2), (2, 3)]).shown(Some(vec![1, 0, 2])));
         assert_eq!((st.seen.first(), st.seen.last()), (Some(&Seen::Begin), Some(&Seen::Commit)), "{:?}", st.seen);
+    }
+
+    // From an anchor too, also one selected before (PhotoCraft #33524).
+    let mut h = harness(vec![path_b()]);
+    h.update(|st| st.selection = sel(2, &[(0, 0)]));
+    let on = h.screen(square().knots[0].anchor);
+    h.fixture.hold(egui::Modifiers::ALT);
+    h.drag(on, vec2(0.0, 80.0));
+    h.fixture.hold(egui::Modifiers::NONE);
+    {
+        let st = h.state.borrow();
+        assert!(matches!(st.changes.last(), Some(PathEdit::DuplicateSubpath { path: 2, subpath: 0, grabbed: Some(_), .. })), "{:?}", st.changes);
+        assert_eq!((st.paths[0].subpaths.len(), &st.paths[0].subpaths[0]), (3, &square()), "the source stays");
+        assert_eq!(st.selection, sel(2, &[(2, 0), (2, 1), (2, 2), (2, 3)]), "the copy is selected");
     }
 
     // ⇧ once the drag is under way: a 5:12 move stays on the horizontal.

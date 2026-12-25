@@ -74,9 +74,9 @@ fn anchor_snap_kinds() -> SnapKinds {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum BezierTool {
-    /// Direct Selection: select and move anchors, turn handles, bend segments, marquee. ⌥ on a segment selects its
-    /// subpath, and a drag moves a copy of it ([`PathEdit::DuplicateSubpath`]; the subpath itself with ⌘, Ctrl or ⇧
-    /// held too, or on a path that takes no copies, [`EditPath::copies`]). The ⌘⌥ of the path tools is
+    /// Direct Selection: select and move anchors, turn handles, bend segments, marquee. ⌥ on a segment or an anchor
+    /// selects its subpath, and a drag moves a copy of it ([`PathEdit::DuplicateSubpath`]; the subpath itself with ⌘,
+    /// Ctrl or ⇧ held too, or on a path that takes no copies, [`EditPath::copies`]). The ⌘⌥ of the path tools is
     /// [`BezierTool::DirectConvert`].
     #[default]
     Direct,
@@ -291,8 +291,8 @@ enum Target {
         /// A translated handle stays put until the pointer or its constraints change.
         translated_mods: Option<Mods>,
     },
-    /// An ⌥ drag on a segment, or on the anchor `grabbed` under Add Anchor: a copy of `subpath` dragged from `from`, the
-    /// grabbed point.
+    /// An ⌥ drag on a segment, or on the anchor `grabbed` under Direct and Add Anchor: a copy of `subpath` dragged
+    /// from `from`, the grabbed point.
     Duplicate { path: u64, subpath: usize, from: Point, grabbed: Option<KnotRef> },
     /// ⌥ with Delete Anchor on an anchor: a click picks the anchor's whole subpath, a drag does nothing.
     /// Reported on the click's release, so a drag selects nothing.
@@ -1093,23 +1093,19 @@ impl<'a> BezierOverlay<'a> {
                 if !selected || mods.alt || mods.shift {
                     self.report.select = Some(self.selecting(path, anchors.clone(), None));
                 }
-                Target::Anchors { path, anchors, from }
+                // Direct Selection's ⌥ drag from an anchor copies its subpath as one from a segment does (PhotoCraft #33524).
+                if mods.alt && self.copies(mods, paths, path) {
+                    Target::Duplicate { path, subpath: knot.subpath, from, grabbed: Some(knot) }
+                } else {
+                    Target::Anchors { path, anchors, from }
+                }
             }
             (_, BezierHit::Segment { path, segment, t }) => {
                 let from = Self::segment_point(paths, path, segment, t);
                 if mods.alt || self.tool == BezierTool::DirectConvert {
                     let anchors = Self::subpath_anchors(paths, path, segment.subpath);
                     self.report.select = Some(self.selecting(path, anchors.clone(), None));
-                    // pc: crates/ui-egui/src/tools/direct_select.rs `alt_duplicates` (#13211): Photoshop was not
-                    // measured with ⌘, Ctrl or ⇧ held too; those move the subpath. Under DirectConvert the ⌘ is the
-                    // one that made the pointer Direct Selection, and Photoshop's shortcut tables have ⌘⌥ drags of the
-                    // Pen, Path Selection and Direct Selection on a path copy it.
-                    let copies = matches!(self.tool, BezierTool::Direct | BezierTool::AddAnchor | BezierTool::DirectConvert)
-                        && (!mods.cmd || self.tool == BezierTool::DirectConvert)
-                        && !mods.ctrl
-                        && !mods.shift
-                        && Self::path(paths, path).is_some_and(|p| p.copies);
-                    if copies {
+                    if self.copies(mods, paths, path) {
                         Target::Duplicate { path, subpath: segment.subpath, from, grabbed: None }
                     } else {
                         Target::Anchors { path, anchors, from }
@@ -1133,6 +1129,19 @@ impl<'a> BezierOverlay<'a> {
             (_, BezierHit::Handle { .. }) => Target::Nothing,
             (_, BezierHit::Fill { .. }) => Target::Nothing,
         }
+    }
+
+    /// Whether an ⌥ drag from a part of `path` moves a copy of the part's subpath instead of the subpath itself.
+    fn copies(&self, mods: Mods, paths: &[EditPath], path: u64) -> bool {
+        // pc: crates/ui-egui/src/tools/direct_select.rs `alt_duplicates` (#13211): the reference application was not
+        // measured with ⌘, Ctrl or ⇧ held too; those move the subpath. Under DirectConvert the ⌘ is the one that made
+        // the pointer Direct Selection, and the reference application's shortcut tables have ⌘⌥ drags of the Pen, Path
+        // Selection and Direct Selection on a path copy it.
+        matches!(self.tool, BezierTool::Direct | BezierTool::AddAnchor | BezierTool::DirectConvert)
+            && (!mods.cmd || self.tool == BezierTool::DirectConvert)
+            && !mods.ctrl
+            && !mods.shift
+            && Self::path(paths, path).is_some_and(|p| p.copies)
     }
 
     fn marquee_target(&self, paths: &[EditPath], view: &ObjectView, origin: Pos2, reach: f32) -> Target {
@@ -1193,7 +1202,10 @@ impl<'a> BezierOverlay<'a> {
                 PathEdit::PullAnchor { path, segment, t, by, out, in_ctrl }
             }
             &Target::Duplicate { path, subpath, from, grabbed } => {
-                PathEdit::DuplicateSubpath { path, subpath, by: snapped(from + locked(delta)) - from, grabbed }
+                // A copy grabbed by an anchor snaps as that anchor's own drag does.
+                let to = from + locked(delta);
+                let to = if grabbed.is_some() { anchor_snapped(to) } else { snapped(to) };
+                PathEdit::DuplicateSubpath { path, subpath, by: to - from, grabbed }
             }
             Target::Nothing | Target::Toggle { .. } | Target::Pick { .. } | Target::Marquee => return None,
         })
