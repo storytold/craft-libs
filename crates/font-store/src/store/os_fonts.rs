@@ -526,9 +526,9 @@ impl Ledger {
                     Some(sha) if sha == f.sha256 => {}
                     Some(sha) if f.replacing.as_ref() == Some(&sha) => f.sha256 = sha,
                     found if f.withdrawing && (found.is_some() || std::fs::symlink_metadata(&f.path).is_ok_and(|m| !m.is_file())) => {
-                        // Something else took the place of a copy that a withdrawal left aside, so the
-                        // withdrawal goes through.
-                        return if f.left_aside() { f.keeps_left_aside() } else { folder.unregister(f).is_err() };
+                        // Something else took the place of the copy, so the withdrawal goes through. It
+                        // unregistered the copy, so a font registered there is another program's.
+                        return f.left_aside() && f.keeps_left_aside();
                     }
                     // A copy that a withdrawal left, but that can't go back or be read yet: the next
                     // change tries again.

@@ -1025,22 +1025,32 @@ fn a_copy_left_aside_goes_when_the_same_file_takes_its_place() {
     assert!(copy.is_file() && !aside.exists());
 }
 
-/// A crash left the copy aside, unregistered, and another program registered its own font at the
-/// copy's path.
+/// A withdrawal unregistered the copy, then left it aside or deleted it, and another program
+/// registered its own font at the copy's path.
 #[test]
 fn a_withdrawal_that_goes_through_keeps_another_programs_registration() {
-    let f = Fixture::like_windows();
-    let copy = withdrawal_stopped(&f);
-    let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
-    std::fs::rename(&copy, &aside).unwrap();
-    std::fs::write(&copy, b"another program's").unwrap();
-    // The registration of the copy stands in for the other program's: the name and path are the same.
-    let others = registered(std::slice::from_ref(&copy));
-    assert_eq!(stand_in::fonts(), others);
+    for copy_left in [true, false] {
+        // Another thread has no font values from the case before.
+        std::thread::scope(|s| {
+            let run = s.spawn(|| {
+                let f = Fixture::like_windows();
+                let copy = withdrawal_stopped(&f);
+                let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+                if copy_left {
+                    std::fs::rename(&copy, &aside).unwrap();
+                }
+                std::fs::write(&copy, b"another program's").unwrap();
+                // The copy's registration stands in for the other program's, with the same name and path.
+                let others = registered(std::slice::from_ref(&copy));
+                assert_eq!(stand_in::fonts(), others);
 
-    f.install(&[&font("My Sans", "Regular", 600)]);
-    assert!(!f.store.is_available(SOURCE, "My Sans") && !aside.exists());
-    assert_eq!(stand_in::fonts(), others);
+                f.install(&[&font("My Sans", "Regular", 600)]);
+                assert!(!f.store.is_available(SOURCE, "My Sans") && !aside.exists(), "copy left: {copy_left}");
+                assert_eq!(stand_in::fonts(), others, "copy left: {copy_left}");
+            });
+            run.join().unwrap();
+        });
+    }
 }
 
 /// The copy can't be read at one change and goes back at the next: the family's reference to a
