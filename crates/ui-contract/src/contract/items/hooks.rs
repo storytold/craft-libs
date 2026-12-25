@@ -124,6 +124,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // what the collection shows.
         self.in_view = shares_view(comp.items(), env);
         self.overflow = overflow;
+        self.along_row = comp.scrolls_along_row();
         self.selection = match comp.selection() {
             Some(bind) => match bind.get() {
                 Some(Mixed::Same(held)) => held,
@@ -200,7 +201,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             Some(distance) => Scrolled { y: end.end.unwrap_or(0.0) - distance, ..scrolled },
             None => scrolled,
         });
-        let read = read_scroll(stage, id, bound, (self.scrolls, self.in_view), self.own_wheel);
+        let read = read_scroll(stage, id, bound, (self.scrolls, self.in_view), self.own_wheel, self.along_row);
         (self.offset, self.offset_x, self.anchor) = (read.offset.y, read.offset.x, read.anchor);
         (self.offset_at_read, self.offset_x_at_read, self.anchor_at_read) = (read.at_read.y, read.at_read.x, read.anchor);
         // A bound distance from the end follows the end at 0; otherwise the end is followed until the user leaves it.
@@ -257,7 +258,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let mut size = size;
         if lane != self.measured_bar {
             size.y = (size.y - self.measured_bar).max(0.0) + lane;
-            if matches!(sizing, Sizing::Content | Sizing::FillWidth) {
+            if matches!(sizing, Sizing::Content | Sizing::FillWidth) && !self.along_row {
                 size.y = self.whole_rows(size.y, Self::inner_room(comp, tokens, self.room).y, self.header.height + lane);
             }
         }
@@ -270,6 +271,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 crate::layout::body::fill_size(ui, place, id, Axis::Y, size.y, self.room.y, true, weight)
             }
             (true, Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) | Sizing::RoleWidthAtMost(_)) => size.y.min(self.room.y),
+            // One row that scrolls sideways has no rows to scroll down to: it is as high as the row and its bar.
+            (true, Sizing::Content | Sizing::FillWidth) if self.along_row => size.y,
             (true, Sizing::Content | Sizing::FillWidth) => size.y.min(self.room.y),
             (false, _) => size.y,
         };
@@ -350,6 +353,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             scrolls: self.scrolls && !self.in_view,
             notch: self.notch,
             overflow: self.overflow,
+            along_row: self.along_row,
             content: self.content,
             offset: ScrollPos { x: self.offset_x, y: along },
             rows,
@@ -1336,6 +1340,8 @@ struct RowsWheel {
     scrolls: bool,
     notch: craft_behavior::WheelNotch,
     overflow: Axis,
+    /// The collection is one row it scrolls along (`Collection::scrolls_along_row`).
+    along_row: bool,
     content: Vec2,
     offset: ScrollPos,
     /// The rows' rect, below the header row.
@@ -1362,6 +1368,8 @@ fn register_wheel(core: &CxCore<'_>, sense: Sense, rows: &RowsWheel) {
         let (vertical, horizontal) = (rows.overflow == Axis::Y, rows.content.x > view.width());
         let max = Vec2::new((rows.content.x - view.width()).max(0.0), rows.max_y as f32);
         let offset = Vec2::new(rows.offset.x as f32, rows.offset.y as f32);
+        // One row takes the vertical wheel along it (`read_scroll`): its room is the room along x.
+        let (max, offset) = if rows.along_row { (Vec2::splat(max.x), Vec2::splat(offset.x)) } else { (max, offset) };
         wheel::register(
             &core.ctx,
             WheelTaker::new(core.id, core.rect)
@@ -1711,8 +1719,16 @@ struct ReadScroll {
 /// takes the wheel itself (`own_wheel`). `(scrolls, in_view)` say whether the rows scroll and whether the collection
 /// sits in a view's body (a canvas's node graph), where the view pans what it shows and the body it paints at its own
 /// origin (wires, captions) could not follow an offset. A collection whose rows do not scroll, or that sits in a view's
-/// body, stays at the origin; the wheel share is still taken while the rows scroll.
-fn read_scroll(stage: &mut MemoryStage, id: Id, bound: Option<Scrolled>, (scrolls, in_view): (bool, bool), own_wheel: bool) -> ReadScroll {
+/// body, stays at the origin; the wheel share is still taken while the rows scroll. One row that the
+/// collection scrolls along (`along_row`) takes the share along y sideways too: the wheel moves along the row.
+fn read_scroll(
+    stage: &mut MemoryStage,
+    id: Id,
+    bound: Option<Scrolled>,
+    (scrolls, in_view): (bool, bool),
+    own_wheel: bool,
+    along_row: bool,
+) -> ReadScroll {
     let scrolled = match bound {
         Some(bound) => bound,
         None => stage.session::<Scrolled>(sub(id, "scroll")).clone(),
@@ -1733,7 +1749,11 @@ fn read_scroll(stage: &mut MemoryStage, id: Id, bound: Option<Scrolled>, (scroll
         wheel::take(&ctx, id)
     };
     if let Some(share) = taken {
-        read.offset.y -= f64::from(share.scroll.y);
+        if along_row {
+            read.offset.x -= f64::from(share.scroll.y);
+        } else {
+            read.offset.y -= f64::from(share.scroll.y);
+        }
         read.offset.x -= f64::from(share.scroll.x);
         if share.zoom != 1.0
             && let Some(about) = share.at
@@ -1913,7 +1933,9 @@ const SIDEWAYS_OVERFLOW_TOLERANCE: f64 = 0.5;
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     fn scrollbar_lane(&self, width: f32, tokens: &UiTokens, env: crate::runtime::env::EnvView<'_>) -> f32 {
         let overflows = self.max_offset_x(width) > SIDEWAYS_OVERFLOW_TOLERANCE;
-        if self.scrolls && self.header.has_columns() && overflows { bar_look(tokens, env, true).thickness } else { 0.0 }
+        // Columns that run past the view, or one row that does: the sideways scroll is the collection's.
+        let sideways = self.header.has_columns() || self.along_row;
+        if self.scrolls && sideways && overflows { bar_look(tokens, env, true).thickness } else { 0.0 }
     }
 
     /// Step 5 in both runs: what the rows take in the room `measuring` gives. The auto rows in view are measured
@@ -2073,6 +2095,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) | Sizing::RoleWidthAtMost(_) => {
                 Vec2::new(wide, if self.from_content.1 || self.capped { height.min(room.y) } else { 0.0 })
             }
+            Sizing::Content | Sizing::FillWidth if self.along_row => Vec2::new(wide, height),
             Sizing::Content | Sizing::FillWidth => Vec2::new(wide, self.whole_rows(height, room.y, fixed)),
         }
     }

@@ -3478,3 +3478,26 @@ fn the_shrunk_width_of_fitting_tabs_keeps_the_last_tab_whole_where_none_is_shown
     }
     assert_eq!(lay(last), (3, false), "every tab shows in the width measured");
 }
+
+/// A strip of tabs in a room shorter than its tabs stays inside the room, whatever its kind and however many tabs fit.
+#[trial]
+fn a_tab_strip_stays_inside_a_room_shorter_than_its_tabs() {
+    const LOW: f32 = 10.0;
+    for kind in [TabKind::Document, TabKind::Text, TabKind::Panel] {
+        for width in [60.0, 320.0] {
+            let strip = Rc::new(Cell::new(Rect::NOTHING));
+            let shown = strip.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let keys: Vec<usize> = (0..6).collect();
+                let source = keyed(&keys, |key: &usize| *key);
+                let out =
+                    TabStrip::new("Strip").kind(kind).shown(3).show_items(ui, &source, &mut |key, _| Tab::new(format!("A long tab name {key}")));
+                shown.set(out.response.response.rect);
+            });
+            fixture.room(egui::vec2(width, 300.0)).settle();
+            assert!(strip.get().height() > LOW, "the tabs are higher than the short room ({kind:?}, {width} wide): {:?}", strip.get());
+            fixture.room(egui::vec2(width, LOW)).settle();
+            assert!(strip.get().height() <= LOW, "the strip stays in the short room ({kind:?}, {width} wide): {:?}", strip.get());
+        }
+    }
+}

@@ -746,6 +746,15 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         false
     }
 
+    /// Whether the collection is one row that it scrolls along itself: the vertical wheel moves along x, a bar shows
+    /// under a row longer than the view, a revealed item scrolls into view along x, and a collection sized by its
+    /// content is as high as its row and bar in any room, since it has no rows to scroll down to. For a collection
+    /// whose rows overflow along x (`CollectionProps::overflow`) with nothing else to keep them in its width; a strip
+    /// of tabs puts the tabs that do not fit in a menu. False by default.
+    fn scrolls_along_row(&self) -> bool {
+        false
+    }
+
     /// A one-shot request to move the lead to an item, taken before the pass's keys act on the lead. It does not scroll
     /// and reports no lead move. A disabled item or a section header is not taken. The bound keyboard lead, when the
     /// collection has one, takes precedence.
