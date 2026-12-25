@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-ui-panels, craft-ui-patterns: Shift+Tab in full screen shows every docked panel
+
+- In body-only mode Shift+Tab shows the start dock and the panels beside the canvas too, not the end dock alone
+  (`ShellCx::dock_visible`). A host that keeps its toolbar in the start dock hides it there with `HidePanels::Except`,
+  read from `ShellCx::dock_flipped`.
+- In body-only mode the groups beside a canvas (a row under it) lie over it between the docks, as the docks do, and the
+  canvas keeps the whole body. Before, they took room from it and ran on under the docks.
+- `SplitArea::without_dividers` and `FrameRules::groups_over` let a host show such groups, and then their dividers, after
+  the canvas.
+
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high

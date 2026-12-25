@@ -16,8 +16,8 @@ use crate::docking::{
     ColumnArrow, ColumnBar, DividerKind, DockColumn, DockCommandNames, DockCommandWords, DockCommands, DockConfig, DockDropTarget, DockDropped,
     DockEvent, DockGroup, DockPanels, DockRoot, DockScene, DockSizes, DockSource, DockSpot, DockTargets, DockTo, DockWords, DragUnit, FloatSpace,
     FloatingGroup, FlyoutResize, GroupAt, GroupDrag, GroupGrip, HidePanels, IconicColumn, IconicMode, IconicSizes, PanelDrag, PanelKey, PanelSpec,
-    PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, Titles, WindowColumn, actions, dock_states, fit_widths, frame, move_actions,
-    stacked_height,
+    PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, SplitAreaOutput, Titles, WindowColumn, actions, dock_states, fit_widths,
+    frame, move_actions, stacked_height,
 };
 use crate::layout_components::{Row, Stack};
 use crate::menu::{GroupItem, MenuWords, PanelMenu, PanelRow};
@@ -507,9 +507,9 @@ struct Report<P> {
     split: EditEvents<Layout<P>>,
     /// Whether a memoized column ran this pass rather than replaying ([`column_view`]).
     column_ran: bool,
-    /// The docks that lie over the canvas in body-only mode, each with its frame: the tree lays them out and the area
-    /// shows them after the views shown apart from the tree, so they show over the canvas.
-    over: Vec<OverDock>,
+    /// The docks and groups that lie over the canvas in body-only mode, each with its frame: the tree lays them out and
+    /// the area shows them after the views shown apart from the tree, so they show over the canvas.
+    over: Vec<Over>,
 }
 
 /// A group the area showed: its shown panel, its rect and, where it is a `DockGroup` (not a host's view), its id.
@@ -574,33 +574,34 @@ impl<P: Clone> Shift for Placed<P> {
     }
 }
 
-/// A dock that lies over the canvas in body-only mode: its window edge and the frame the tree laid it out at.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct OverDock {
-    edge: DockEdge,
+/// A dock or group that lies over the canvas in body-only mode: its node's path in the tree and the frame the tree laid
+/// it out at.
+#[derive(Clone, Debug, PartialEq)]
+struct Over {
+    path: Vec<bool>,
     rect: Rect,
 }
 
-impl Shift for OverDock {
+impl Shift for Over {
     fn shifted(&self, by: &egui::RecordShift) -> Self {
-        OverDock { rect: self.rect.shifted(by), ..*self }
+        Over { rect: self.rect.shifted(by), ..self.clone() }
     }
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
-        OverDock { rect: self.rect.snapped(&to.rect, within), ..*self }
+        Over { rect: self.rect.snapped(&to.rect, within), ..self.clone() }
     }
 }
 
 /// What a column or the docked tree drew in its run that the area reports in every pass it shows: the gesture
 /// sources, the groups, the placed dock columns, the groups whose host view shows apart from the tree, and the docks
-/// laid out over the canvas in body-only mode. A view's replay returns its run's, moved with the record.
+/// and groups laid out over the canvas in body-only mode. A view's replay returns its run's, moved with the record.
 #[derive(Clone, Debug, PartialEq)]
 struct Drawn<P> {
     sources: Vec<DockSource<P>>,
     shown: Vec<ShownGroup<P>>,
     placed: Vec<Placed<P>>,
     apart: Vec<ApartGroup<P>>,
-    over: Vec<OverDock>,
+    over: Vec<Over>,
 }
 
 impl<P: Clone> Shift for Drawn<P> {
@@ -1662,26 +1663,35 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         reveal_bounds: edge_reveal_bounds,
         frames: frames.finish(),
     };
+    let (split_label, split_frames) = (tree.label.clone(), tree.frames);
     pass.tree(ui, tree);
     // The host views shown apart from the tree, at the rects the tree reserved (its run's, or its replay's moved with
     // the record): each runs on its own, and what it reads of the pointer is no fact of the tree's record.
     for group in std::mem::take(&mut pass.report.apart) {
         pass.group_apart(ui, body, &group);
     }
-    // The docks that lie over the canvas show after it, so they paint over it and take the pointer there.
-    for OverDock { edge, rect } in std::mem::take(&mut pass.report.over) {
-        let Some(path) = layout.dock_path(edge) else { continue };
-        let Some(Node::Dock { columns, .. }) = layout.root.as_ref().and_then(|root| node_at(root, &path)) else { continue };
+    // The docks and groups that lie over the canvas show after it, so they paint over it and take the pointer there.
+    for Over { path, rect } in std::mem::take(&mut pass.report.over) {
+        let Some(node) = layout.root.as_ref().and_then(|root| node_at(root, &path)) else { continue };
+        // Each holds its rect against the canvas beneath: a press on its empty body is its own.
+        let Node::Dock { side, columns, .. } = node else {
+            crate::runtime::pointer::hold_ground(ui, id.with(("over group", &path)), rect);
+            pass.leaf(ui, body, node, rect);
+            continue;
+        };
+        let edge = *side;
         let (natural, cards) = docks.dock(edge);
         let flow = Flow::new(body.rect, rtl);
-        // The dock holds its rect against the canvas beneath: a press on its empty body is the dock's.
         crate::runtime::pointer::hold_ground(ui, id.with(("over dock", edge)), rect);
         let within = body.rect;
         pass.dock(ui, body, &DockPlan { edge, columns, rect, within, flow, open: open.clone(), natural, cards });
     }
-    // A group of those docks whose host view shows apart from the tree shows after its dock, over the canvas too.
+    // A group of those whose host view shows apart from the tree shows after its dock, over the canvas too.
     for group in std::mem::take(&mut pass.report.apart) {
         pass.group_apart(ui, body, &group);
+    }
+    if shell.as_ref().is_some_and(|shell| shell.body_mode() == BodyMode::Only) {
+        pass.over_dividers(ui, body.rect, split_label, split_frames);
     }
     let split = std::mem::take(&mut pass.report.split);
     let mut edit = split.map(|edited| {
@@ -2856,97 +2866,138 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         };
         let rules =
             FrameRules::new(&limits).dock_width(&dock_width).dock_claim_width(&dock_claim).stripless(&stripless).dock_gap(scene.sizes.dock_gap);
-        // In body-only mode revealed docks lie over the canvas, which keeps its place.
+        // In body-only mode the revealed docks and the groups between them lie over the canvas, which keeps its place.
         let body_only = at.shell.as_ref().is_some_and(|shell| shell.body_mode() == BodyMode::Only);
         let rules = if body_only { rules.docks_over() } else { rules };
         // The frames' revision holds the rules, so the frames follow the window into and out of body-only mode.
         let mut revision = MemoKey::new();
         at.frames.key(&mut revision);
         body_only.key(&mut revision);
+        // The dividers of groups that lie over the canvas show after those groups (`Pass::over_dividers`).
+        let bare = scene.layout.root.as_ref().is_some_and(|root| rules.groups_over(root));
         // The split dividers carry the host's keys and hints, which the area asks for each divider.
         let host = self.panels;
         let source_key = |kind: &SourceKind<P>| host.borrow().source_key(kind);
         let source_hint = |kind: &SourceKind<P>| host.borrow().source_hint(kind);
         let area = SplitArea::new(at.label.clone(), Bind::given(scene.layout.clone()), rules, revision.finish())
             .source_key(&source_key)
-            .source_hint(&source_hint)
-            .show(ui, |ui, split| {
-                DockTargets::<P>::register_room(&ctx, scene.dock, split.rect);
-                // The leaves of this run only: a measuring run of the area lays them out too, and registers nothing.
-                let mut leaves: Vec<(Vec<bool>, Rect)> = Vec::new();
-                for (anchor, rect) in split.group_frames::<P>() {
-                    let Some(place) = scene.layout.place(&anchor) else { continue };
-                    let Some(node) = scene.layout.node_of(&place) else { continue };
-                    if let PanelPlace::Node(path) = &place {
-                        leaves.push((path.clone(), rect));
-                    }
-                    self.leaf(ui, split, node, rect);
-                }
-                let flow = Flow::new(split.rect, scene.rtl);
-                let mut covered = Vec::new();
-                // In body-only mode a revealed dock starts below the revealed bars that cover the body, not under them.
-                let room = at.shell.as_ref().filter(|_| body_only).map(ShellCx::reveal_room);
-                for (edge, rect) in split.dock_frames() {
-                    // A dock the covering bars leave no room for does not show.
-                    let Some(rect) = room.map_or(Some(rect), |room| below_cover(rect, room)) else { continue };
-                    let Some(path) = scene.layout.dock_path(edge) else { continue };
-                    let Some(Node::Dock { columns, .. }) = scene.layout.root.as_ref().and_then(|root| node_at(root, &path)) else { continue };
-                    let revealing = dock_claim(edge).is_some();
-                    let start = edge == DockEdge::Start;
-                    let within = if revealing {
-                        at.reveal_bounds[usize::from(!start)].filter(|room| room.is_positive()).unwrap_or(split.rect)
-                    } else {
-                        split.rect
-                    };
-                    let rect = if revealing { Rect::from_x_y_ranges(rect.x_range(), within.y_range()).intersect(within) } else { rect };
-                    // A revealed dock the host's bounds leave no room for does not show, not even outside its layer.
-                    if revealing && !rect.is_positive() {
-                        continue;
-                    }
+            .source_hint(&source_hint);
+        let area = if bare { area.without_dividers() } else { area };
+        let area = area.show(ui, |ui, split| {
+            DockTargets::<P>::register_room(&ctx, scene.dock, split.rect);
+            // The leaves of this run only: a measuring run of the area lays them out too, and registers nothing.
+            let mut leaves: Vec<(Vec<bool>, Rect)> = Vec::new();
+            // In body-only mode what is revealed starts below the revealed bars that cover the body, not under them.
+            let room = at.shell.as_ref().filter(|_| body_only).map(ShellCx::reveal_room);
+            let groups = split.group_frames::<P>();
+            let canvas = groups.iter().find(|(anchor, _)| body_only && stripless(anchor)).map(|(_, rect)| *rect);
+            for (anchor, rect) in groups {
+                let Some(place) = scene.layout.place(&anchor) else { continue };
+                let Some(node) = scene.layout.node_of(&place) else { continue };
+                if let PanelPlace::Node(path) = &place {
                     leaves.push((path.clone(), rect));
-                    if let Some(shell) = at.shell.as_ref().filter(|shell| shell.revealed()) {
-                        shell.reveal_rect(&ctx, if start { RevealEdge::Start } else { RevealEdge::End }, rect);
-                    }
-                    if body_only {
-                        // The area shows it once, from the pass's real run; a measuring run lays it out only.
-                        if crate::runtime::measure::effect(ui.ctx(), "dock::over_report") {
-                            self.report.over.push(OverDock { edge, rect });
+                    // A group over the canvas shows after it, as a dock over the canvas does.
+                    if !stripless(&anchor) && canvas.is_some_and(|canvas| canvas.contains_rect(rect)) {
+                        if let Some(rect) = room.map_or(Some(rect), |room| below_cover(rect, room))
+                            && crate::runtime::measure::effect(ui.ctx(), "dock::over_report")
+                        {
+                            self.report.over.push(Over { path: path.clone(), rect });
                         }
                         continue;
                     }
-                    let (natural, cards) = at.geometry.dock(edge);
-                    let plan = DockPlan { edge, columns, rect, within, flow, open: at.open.clone(), natural, cards };
-                    if revealing {
-                        // The revealed dock's spots go to a registry of their own, so a release over it cannot land on
-                        // a canvas group it covers.
-                        let layer = revealed_dock_registry(scene.dock, edge);
-                        DockTargets::<P>::register_room(&ctx, layer, split.rect);
-                        covered.push(rect);
-                        self.revealing_dock = true;
-                        let area_dock = std::mem::replace(&mut self.dock, layer);
-                        RevealedDock::new(rect).id_salt(("edge dock", scene.dock, edge)).show(ui, |ui, body| {
-                            self.take_revealed_drop(ui, edge, rect, at.shell.as_ref());
-                            self.dock(ui, body, &plan);
-                        });
-                        self.dock = area_dock;
-                        self.revealing_dock = false;
-                    } else {
-                        self.dock(ui, split, &plan);
+                }
+                self.leaf(ui, split, node, rect);
+            }
+            let flow = Flow::new(split.rect, scene.rtl);
+            let mut covered = Vec::new();
+            for (edge, rect) in split.dock_frames() {
+                // A dock the covering bars leave no room for does not show.
+                let Some(rect) = room.map_or(Some(rect), |room| below_cover(rect, room)) else { continue };
+                let Some(path) = scene.layout.dock_path(edge) else { continue };
+                let Some(Node::Dock { columns, .. }) = scene.layout.root.as_ref().and_then(|root| node_at(root, &path)) else { continue };
+                let revealing = dock_claim(edge).is_some();
+                let start = edge == DockEdge::Start;
+                let within = if revealing {
+                    at.reveal_bounds[usize::from(!start)].filter(|room| room.is_positive()).unwrap_or(split.rect)
+                } else {
+                    split.rect
+                };
+                let rect = if revealing { Rect::from_x_y_ranges(rect.x_range(), within.y_range()).intersect(within) } else { rect };
+                // A revealed dock the host's bounds leave no room for does not show, not even outside its layer.
+                if revealing && !rect.is_positive() {
+                    continue;
+                }
+                leaves.push((path.clone(), rect));
+                if let Some(shell) = at.shell.as_ref().filter(|shell| shell.revealed()) {
+                    shell.reveal_rect(&ctx, if start { RevealEdge::Start } else { RevealEdge::End }, rect);
+                }
+                if body_only {
+                    // The area shows it once, from the pass's real run; a measuring run lays it out only.
+                    if crate::runtime::measure::effect(ui.ctx(), "dock::over_report") {
+                        self.report.over.push(Over { path: path.clone(), rect });
                     }
+                    continue;
                 }
-                register_bands(scene, &ctx, at.room, &leaves);
-                // The area's spots under a revealed dock take no drop: the layer above them takes it, or nothing does.
-                for rect in covered {
-                    DockTargets::<P>::register(&ctx, scene.dock, DockSpot::Blocked, rect);
+                let (natural, cards) = at.geometry.dock(edge);
+                let plan = DockPlan { edge, columns, rect, within, flow, open: at.open.clone(), natural, cards };
+                if revealing {
+                    // The revealed dock's spots go to a registry of their own, so a release over it cannot land on
+                    // a canvas group it covers.
+                    let layer = revealed_dock_registry(scene.dock, edge);
+                    DockTargets::<P>::register_room(&ctx, layer, split.rect);
+                    covered.push(rect);
+                    self.revealing_dock = true;
+                    let area_dock = std::mem::replace(&mut self.dock, layer);
+                    RevealedDock::new(rect).id_salt(("edge dock", scene.dock, edge)).show(ui, |ui, body| {
+                        self.take_revealed_drop(ui, edge, rect, at.shell.as_ref());
+                        self.dock(ui, body, &plan);
+                    });
+                    self.dock = area_dock;
+                    self.revealing_dock = false;
+                } else {
+                    self.dock(ui, split, &plan);
                 }
-            });
-        let splits = area
-            .output
-            .dividers
-            .iter()
-            .map(|(path, rect, node)| DockSource::new(SourceKind::Divider(DividerKind::Split(path.clone())), *rect, *node));
+            }
+            register_bands(scene, &ctx, at.room, &leaves);
+            // The area's spots under a revealed dock take no drop: the layer above them takes it, or nothing does.
+            for rect in covered {
+                DockTargets::<P>::register(&ctx, scene.dock, DockSpot::Blocked, rect);
+            }
+        });
+        self.report_dividers(area.output);
+    }
+
+    /// The dividers of the groups that lie over the canvas in body-only mode, shown after those groups in `rect`, the
+    /// tree's: the tree itself shows none there, where the groups would cover them.
+    fn over_dividers(&mut self, ui: &mut Ui, rect: Rect, label: Label, frames: u128) {
+        let scene = self.scene;
+        let limits = |panel: &P| scene.spec(panel).limits;
+        let dock_width = |columns: &[Column<P>]| scene.natural(columns).iter().map(|(width, _)| *width).sum::<f32>();
+        let stripless = |panel: &P| scene.spec(panel).canvas;
+        let rules = FrameRules::new(&limits).dock_width(&dock_width).stripless(&stripless).dock_gap(scene.sizes.dock_gap).docks_over();
+        if !scene.layout.root.as_ref().is_some_and(|root| rules.groups_over(root)) {
+            return;
+        }
+        let host = self.panels;
+        let source_key = |kind: &SourceKind<P>| host.borrow().source_key(kind);
+        let source_hint = |kind: &SourceKind<P>| host.borrow().source_hint(kind);
+        // A room of its own over the tree, so the two areas do not share the body's.
+        let area = ui
+            .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                in_room(ui, rect, |ui| {
+                    let area = SplitArea::new(label, Bind::given(scene.layout.clone()), rules, frames);
+                    area.source_key(&source_key).source_hint(&source_hint).show_at(ui, rect, |_, _| {})
+                })
+            })
+            .inner;
+        self.report_dividers(area.output);
+    }
+
+    /// Reports the dividers a split area showed and what the pointer or the keys did to them.
+    fn report_dividers(&mut self, area: SplitAreaOutput<P>) {
+        let splits = area.dividers.into_iter().map(|(path, rect, node)| DockSource::new(SourceKind::Divider(DividerKind::Split(path)), rect, node));
         self.report.sources.extend(splits);
-        self.report.split = area.output.edit.events;
+        self.report.split = area.edit.events;
     }
 
     /// The root's target cannot see through the revealed layer, so take its spots on that layer.
@@ -3092,7 +3143,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 Some(())
             }
             Node::Dock { side, columns, .. } => {
-                // In body-only mode the tree only records the dock's frame (`OverDock`); `show_area` draws its columns.
+                // In body-only mode the tree only records the dock's frame (`Over`); `show_area` draws its columns.
                 if body_only {
                     return Some(());
                 }
