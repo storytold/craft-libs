@@ -8,7 +8,7 @@ pub(crate) mod stories;
 
 pub use self::dialogs::{ShellDialogsCx, WindowDialogs};
 use super::canvas_shell::slots as keys;
-use super::options_place::{FloatingBar, FloatingBarGrip, FloatingOptionsBar, OptionsBarDrag, OptionsBarPlace, PlaceTarget};
+use super::options_place::{FloatingBar, FloatingBarGrip, FloatingBarOwner, FloatingOptionsBar, OptionsBarDrag, OptionsBarPlace, PlaceTarget};
 use super::regions::{Claim, SlotSize, layout, layout_with_cover};
 use super::reveal::{Aim, Reveal, Tracking, clear_strips};
 use super::screen_mode::{FollowBy, ScreenMode, ScreenModeCommands, ScreenModeFollow, ScreenModeSet};
@@ -84,6 +84,8 @@ struct SlotPlace {
     /// The floating options bar's top-left corner: the bar is a movable layer over the body, bounded by `room`.
     floating: Option<egui::Pos2>,
     fixed_float: Option<(Rect, f32)>,
+    /// The owner of the shell's options drop zone, which a grip in the floating bar records in its drag.
+    owner: egui::Id,
     label: Option<Label>,
     /// The region the popups opened in a top or bottom slot stay inside: for a bottom slot, above the bottom slots
     /// outside it, so a status bar's menu opens right above its control; for a top slot, above every bottom slot, so
@@ -116,7 +118,7 @@ fn slot_view<S>(view: &mut SlotView<'_, '_, S>, ui: &mut Ui) -> (Rect, bool) {
 /// Shows one slot at `place`: its chrome pane with `add` in it, or the floating options bar's layer. Returns the pane's
 /// or the layer's rect, and whether it came from a real run (a sizing pass's run is not what shows).
 fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &mut S) -> (Rect, bool) {
-    let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, fixed_float, label, popups } = place.clone();
+    let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, fixed_float, owner, label, popups } = place.clone();
     if let Some((rect, strip_width)) = fixed_float {
         let overlay = Overlay::floating().modeless().placed(rect).body_scroll(false);
         let layer = FloatingBar::new(overlay, label, BodyLayout::TopRow).id_salt(("slot", key)).show(ui, |ui, bcx| {
@@ -127,6 +129,7 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
                 ui,
                 |overrides| {
                     overrides.values.set(strip);
+                    overrides.values.set(FloatingBarOwner(Some(owner)));
                 },
                 |ui| add(ui, bcx, app),
             );
@@ -135,7 +138,15 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     }
     if let Some(corner) = floating {
         let overlay = Overlay::floating().modeless().bounds(room).placed_at(corner).body_scroll(false);
-        let layer = FloatingBar::new(overlay, label, BodyLayout::stack()).id_salt(("slot", key)).show(ui, |ui, bcx| add(ui, bcx, app));
+        let layer = FloatingBar::new(overlay, label, BodyLayout::stack()).id_salt(("slot", key)).show(ui, |ui, bcx| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(FloatingBarOwner(Some(owner)));
+                },
+                |ui| add(ui, bcx, app),
+            );
+        });
         return (layer.output.response.rect, !ui.is_sizing_pass());
     }
     // A slot sized by its content is as large as its content from its outer edge, in the room it can grow into; any
@@ -698,9 +709,10 @@ pub struct AppShell<'a, S> {
     /// drop anywhere else floats it.
     #[prop(name = "options_bottom_dock")]
     bottom_dock: bool,
-    /// How many points in from an edge a drop still docks the options bar; a thin line along the edge marks it. The top
-    /// edge counts from where the body starts once the bar floats. Unset or zero, the band is as high as the bar and the
-    /// mark is the area the docked bar takes.
+    /// How many points in from an edge a drop still docks the options bar; a thin line along the edge marks it. An edge
+    /// counts from where the body reaches once the bar floats: the top from where the body starts, the bottom from the
+    /// window's edge, not from the top of a bar docked there. Unset or zero, the band is as high as the bar and the mark
+    /// is the area the docked bar takes.
     #[prop(name = "options_dock_band")]
     dock_band: u16,
     floating_options: Option<[u16; 3]>,
@@ -1247,6 +1259,7 @@ impl<'a, S> AppShell<'a, S> {
                             mirrored: placed.title && mirror_title,
                             floating: corner,
                             fixed_float,
+                            owner: ui.scope_id().with("options_place"),
                             label: placed.slot.name().cloned().or_else(|| placed.named.map(|name| name(&words))),
                             popups: slot_popups(key),
                         };
@@ -1317,19 +1330,27 @@ impl<'a, S> AppShell<'a, S> {
                     let floating = floating_options.map(|geometry| (geometry, region));
                     let others: Vec<Claim> = claims.iter().copied().filter(|claim| claim.key != keys::OPTIONS).collect();
                     let freed = regions.body.top() - layout(window_rect, &others, rtl).body.top();
+                    let freed_bottom = layout(window_rect, &others, rtl).body.bottom() - regions.body.bottom();
                     let dock_band = (dock_band > 0).then(|| f32::from(dock_band));
                     // A floating bar lies over the body, so where the pointer is over the dragged bar its layer takes the drop.
+                    // Only this shell's own floating bar counts: any other grip, a drag from another shell's bar or an app's
+                    // own toolbar, keeps the zone on the shell's layer, where the layer under the pointer decides.
+                    let owner = ui.scope_id().with("options_place");
                     let layer = crate::runtime::drag::dragging::<OptionsBarDrag>(&ctx)
-                        .filter(|(drag, at)| crate::contract::overlay::layer_above_background_at(&ctx, *at) == Some(drag.layer))
+                        .filter(|(drag, at)| {
+                            held.floating
+                                && drag.owner == Some(owner)
+                                && crate::contract::overlay::layer_above_background_at(&ctx, *at) == Some(drag.layer)
+                        })
                         .map_or_else(|| ui.layer_id(), |(drag, _)| drag.layer);
                     let to_zone = if layer == ui.layer_id() {
                         egui::emath::TSTransform::IDENTITY
                     } else {
                         ctx.layer_transform_from_global(layer).unwrap_or_default() * ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default()
                     };
-                    let target = PlaceTarget { body: regions.body, bar, held, freed, bottom_dock, dock_band, floating, to_zone };
-                    let zone = DropZone::new(layer, to_zone * floating.map_or(regions.body, |(_, window)| window));
-                    landed = zone_target::<OptionsBarDrag, _>(ui, ui.scope_id().with("options_place"), zone, &target);
+                    let target = PlaceTarget { body: regions.body, bar, held, freed, freed_bottom, bottom_dock, dock_band, floating, to_zone };
+                    let zone = DropZone::new(layer, to_zone * floating.map_or_else(|| target.zone(), |(_, window)| window));
+                    landed = zone_target::<OptionsBarDrag, _>(ui, owner, zone, &target);
                 }
                 show_slots(ui, true, app);
                 if let Some(dialogs) = WindowDialogs::existing(ui.ctx(), &window) {

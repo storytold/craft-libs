@@ -3,17 +3,21 @@
 
 use craft_i18n::Direction;
 use craft_ui::bars::{Bar, BarKind};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{
+    Bind, ContainerProps, DropOperation, DropTarget, DropZone, Mount, Overlay, Props as _, Show as _, ShowContainer as _, Sizing,
+};
 use craft_ui::display::Text;
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::runtime::env::{RootEnv, WindowKey};
 use craft_ui::runtime::frame::{ChromeToggle, request_chrome_toggle};
-use craft_ui::shell::{AppShell, BarGrip, OptionsBarPlace, ScreenMode};
+use craft_ui::shell::{AppShell, BarGrip, OptionsBarDrag, OptionsBarPlace, ScreenMode};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
+use craft_ui_test_kit::body::Slab;
 use egui::emath::TSTransform;
 use egui::{Event, Key, Modifiers, Pos2, Rect, ViewportId, pos2, vec2};
+use std::cell::Cell;
 
 /// What one frame of the shell showed.
 struct Seen {
@@ -254,6 +258,128 @@ fn a_dock_band_docks_at_the_edge_only_and_marks_it_with_a_line() {
             assert_eq!(window.place.at == Some(at), docks, "a drop that floats the bar moves it, one that docks it keeps the corner");
         }
     }
+}
+
+/// Drags the grip to 4, 13 and 30 points in from `edge` (`sign` points into the window) and checks that a thin band docks
+/// only the first: a line shows along the edge while a release docks, and a floating drop moves the bar off the edge.
+fn drops_from_the_edge(window: &mut Window, edge: f32, sign: f32, bottom: bool, at: [f32; 2], label: &str) {
+    for (inside, docks) in [(4.0, true), (13.0, false), (30.0, false)] {
+        window.place = OptionsBarPlace::new(bottom, false, Some(at));
+        let to = pos2(320.0, edge + sign * inside);
+        window.hold(to);
+        window.pass(Vec::new());
+        let line = match drag::mark(&window.frames.ctx) {
+            Some(DropMark::Line { from, to, .. }) => Some((from, to)),
+            _ => None,
+        };
+        assert_eq!(line.is_some(), docks, "{label}, {inside} in from the edge: a line shows while a release docks");
+        if let Some((from, to)) = line {
+            assert!(from.y == to.y && (from.y - edge).abs() < 0.5, "{label}: the line lies along the edge {edge}: {from:?} to {to:?}");
+        }
+        window.drop_at(to);
+        assert_eq!(window.place.floating, !docks, "{label}, dropped {inside} in from the edge");
+    }
+}
+
+/// A bar docked at the bottom has its band at the window's edge, not at the top of the docked bar, so a drop at the real
+/// bottom edge docks it and one just inside the band floats it, as the band at the top does.
+#[trial]
+fn a_dock_band_at_the_bottom_edge_counts_from_the_window_edge_while_the_bar_is_docked_there() {
+    for fixed_float in [true, false] {
+        let mut window = Window { fixed_float, bottom_dock: true, dock_band: 12, ..Window::new() };
+        window.frames.window(vec2(640.0, 400.0));
+        window.place = OptionsBarPlace::new(true, false, Some([80.0, 120.0]));
+        let docked = window.settle();
+        let bar = docked.options.expect("the bar starts in the bottom slot");
+        assert!(bar.top() >= docked.body.bottom() - 0.5, "docked at the bottom, the bar is below the body");
+        assert!(bar.height() > 13.0, "the bar is taller than the drops tried");
+        let label = format!("fixed floating {fixed_float}, docked at the bottom");
+        drops_from_the_edge(&mut window, bar.bottom(), -1.0, true, [80.0, 120.0], &label);
+
+        // Once the bar floats, the body reaches the same edge and the band is in the same place.
+        window.place = OptionsBarPlace::new(true, true, Some([80.0, 120.0]));
+        let edge = window.settle().body.bottom();
+        assert!((edge - bar.bottom()).abs() < 0.5, "the body reaches the window's edge once the bar floats");
+        drops_from_the_edge(&mut window, edge, -1.0, true, [80.0, 120.0], &format!("fixed floating {fixed_float}, floating at the bottom"));
+    }
+}
+
+/// Without a fixed floating bar the drop zone is the body: with a thin band it also reaches the slot of a docked bar, so
+/// the band at the slot's outer edge docks the bar and a drop below that band in the slot floats it.
+#[trial]
+fn a_dock_band_reaches_into_the_slot_of_the_docked_bar_when_the_bar_is_not_fixed() {
+    let mut window = Window { bottom_dock: false, dock_band: 12, ..Window::new() };
+    window.frames.window(vec2(640.0, 400.0));
+    let docked = window.settle();
+    let bar = docked.options.expect("the bar starts in the top slot");
+    assert!(bar.height() > 13.0, "the bar is taller than the drops tried");
+    drops_from_the_edge(&mut window, bar.top(), 1.0, false, [80.0, 120.0], "docked at the top, not fixed");
+}
+
+/// A target of an app's own that takes every drop of an options bar drag.
+struct TakesBarDrops;
+
+impl DropTarget<OptionsBarDrag> for TakesBarDrops {
+    type Drop = ();
+
+    fn accept(&self, _: &OptionsBarDrag, _: Pos2, _: DropOperation) -> Option<()> {
+        Some(())
+    }
+
+    fn mark(&self, _: &()) -> DropMark {
+        DropMark::Into(Rect::ZERO)
+    }
+}
+
+/// An app's own grip on a toolbar in a floating panel, released over that panel, drops on the app's own target there, not
+/// on the shell's zone, though the shell has an options bar slot.
+#[trial]
+fn an_apps_own_grip_in_a_floating_panel_drops_on_the_apps_own_target() {
+    let taken = Cell::new(0);
+    let (grip, text) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+    let mut place = OptionsBarPlace::default();
+    let mut frames = Frames::new();
+    let mut pass = |events: Vec<Event>| {
+        frames.frame(events, |ui| {
+            AppShell::new(WindowKey::main())
+                .options_place(Bind::bound(&mut place))
+                .options_bar(
+                    true,
+                    |_| None,
+                    |ui, _, _: &mut ()| {
+                        Text::new("Options").show(ui);
+                    },
+                )
+                .body(|ui, _, _| {
+                    let overlay = Overlay::floating().placed_at(pos2(200.0, 150.0));
+                    let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+                    Slab::new(props).id_salt("panel").show(ui, |ui, _| {
+                        grip.set(BarGrip::new().show(ui).rect);
+                        text.set(Text::new("A toolbar of the app with its own drop target").show(ui).rect);
+                        let zone = DropZone::new(ui.layer_id(), Rect::from_min_size(Pos2::ZERO, vec2(2000.0, 2000.0)));
+                        if drag::zone_target(ui, ui.scope_id().with("host"), zone, &TakesBarDrops).is_some() {
+                            taken.set(taken.get() + 1);
+                        }
+                    });
+                })
+                .show(ui, &mut ());
+        });
+    };
+    for _ in 0..3 {
+        pass(Vec::new());
+    }
+    let from = grip.get().center();
+    let to = text.get().center();
+    pass(vec![moved(from)]);
+    pass(vec![press(from)]);
+    pass(vec![moved(from + vec2(0.0, 12.0))]);
+    pass(vec![moved(to)]);
+    pass(vec![release(to)]);
+    for _ in 0..3 {
+        pass(Vec::new());
+    }
+    assert!(taken.get() > 0, "the app's own target takes the drop on the panel's layer");
+    assert_eq!(place, OptionsBarPlace::default(), "the shell's place stays as it is");
 }
 
 /// storytold/photocraft#32017
