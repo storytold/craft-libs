@@ -165,7 +165,12 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults) -> Result<Vec<u8>, Erro
 /// [`export`] with a rasterizer: an SVG picture is written the way PowerPoint writes one, a PNG
 /// fallback in `a:blip/@r:embed` and the vector in `asvg:svgBlip`.
 pub fn export_with(p: &Presentation, defaults: &dyn Defaults, raster: write::Raster<'_>) -> Result<Vec<u8>, Error> {
-    write::export_with(p, defaults, write::CT_PRES, CommentExport::default(), Some(raster))
+    export_with_comments(p, defaults, CommentExport::default(), raster)
+}
+
+/// [`export_with`] with an explicit choice of comment parts.
+pub fn export_with_comments(p: &Presentation, defaults: &dyn Defaults, comments: CommentExport, raster: write::Raster<'_>) -> Result<Vec<u8>, Error> {
+    write::export_with(p, defaults, write::CT_PRES, comments, Some(raster))
 }
 
 /// Writes a package for `ext`: `potx` (template) and `ppsx` (slide show) differ from `pptx` only in
@@ -176,7 +181,18 @@ pub fn export_as(p: &Presentation, defaults: &dyn Defaults, ext: &str) -> Result
 
 /// [`export_as`], with a rasterizer for SVG pictures as [`export_with`].
 pub fn export_as_with(p: &Presentation, defaults: &dyn Defaults, ext: &str, raster: write::Raster<'_>) -> Result<Vec<u8>, Error> {
-    write::export_with(p, defaults, content_type_for(ext), CommentExport::default(), Some(raster))
+    export_as_with_comments_and_raster(p, defaults, ext, CommentExport::default(), raster)
+}
+
+/// [`export_as_with`] with an explicit choice of comment parts.
+pub fn export_as_with_comments_and_raster(
+    p: &Presentation,
+    defaults: &dyn Defaults,
+    ext: &str,
+    comments: CommentExport,
+    raster: write::Raster<'_>,
+) -> Result<Vec<u8>, Error> {
+    write::export_with(p, defaults, content_type_for(ext), comments, Some(raster))
 }
 
 /// Writes a package as in [`export_as`], with an explicit choice of comment format.

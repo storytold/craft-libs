@@ -136,7 +136,10 @@ fn a_fill_names_its_own_vector_over_the_one_the_media_implies() {
     }
     let bytes = craft_pptx::export_with(&p, &Plain, &|_m| Some(PNG.to_vec())).expect("export");
     let rels = part(&bytes, RELS);
-    let (_, svg_blip) = blip_rels(&part(&bytes, SLIDE));
+    let (embed, svg_blip) = blip_rels(&part(&bytes, SLIDE));
+    let primary = target(&rels, &embed);
+    let primary_part = format!("ppt/{}", primary.trim_start_matches("../"));
+    assert_eq!(bytes_of(&bytes, &primary_part), SVG, "the primary SVG stays in r:embed");
     let vector = target(&rels, svg_blip.as_deref().expect("the vector extension"));
     let part_name = format!("ppt/{}", vector.trim_start_matches("../"));
     assert_eq!(bytes_of(&bytes, &part_name), OTHER, "the fill's own vector, not the media's");
