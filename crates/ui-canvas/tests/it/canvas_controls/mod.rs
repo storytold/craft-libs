@@ -21,9 +21,12 @@ pub(crate) mod marquee;
 
 pub(crate) mod outline;
 
+pub(crate) mod large_brush_tip_limit;
 pub(crate) mod precise_painting_crosshair;
 
 pub(crate) mod smart_guide_label;
+
+pub(crate) mod smart_guide_line_on_edge;
 
 pub(crate) mod source_marker;
 

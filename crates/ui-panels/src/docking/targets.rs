@@ -89,6 +89,11 @@ pub struct DockSizes {
     pub dense_rail_first: f32,
     /// [`rail_step`](Self::rail_step) with the buttons of a dense rail ([`RailDensity::Dense`]).
     pub dense_rail_step: f32,
+    /// The side of the button in [`rail_first`](Self::rail_first) and [`rail_step`](Self::rail_step), which a scaled rail
+    /// ([`RailDensity::scaled`]) enlarges.
+    pub rail_button: f32,
+    /// [`rail_button`](Self::rail_button) of a dense rail ([`RailDensity::Dense`]).
+    pub dense_rail_button: f32,
     /// The inset of a docked column shown as a card ([`column_cards`](Self::column_cards)) on its top and bottom, and
     /// on its outer side at the dock's window edge: `space.gap.stack`.
     pub card: f32,
@@ -147,9 +152,10 @@ impl DockSizes {
         let size = &cx.tokens.size;
         let rail = |density: RailDensity| {
             let button = density.button(cx.tokens);
-            (button + 2.0 * cx.tokens.space.pad.control, button + cx.tokens.space.gap.tight)
+            (button, button + 2.0 * cx.tokens.space.pad.control, button + cx.tokens.space.gap.tight)
         };
-        let ((rail_first, rail_step), (dense_rail_first, dense_rail_step)) = (rail(RailDensity::Regular), rail(RailDensity::Dense));
+        let (rail_button, rail_first, rail_step) = rail(RailDensity::Regular);
+        let (dense_rail_button, dense_rail_first, dense_rail_step) = rail(RailDensity::Dense);
         DockSizes {
             zone_depth: size.rail.width,
             edge_band: size.control.md,
@@ -179,6 +185,8 @@ impl DockSizes {
             rail_step,
             dense_rail_first,
             dense_rail_step,
+            rail_button,
+            dense_rail_button,
             card: cx.tokens.space.gap.stack,
             card_gutter: cx.tokens.space.gap.tight,
             column_cards: ColumnCards::None,
@@ -193,7 +201,7 @@ impl DockSizes {
     }
 
     /// The height above a floating window's body with or without the rule under its title row: a grip title row
-    /// (`FloatingGroup::grip`) draws no rule and keeps no band for one.
+    /// (`FloatingGroup::grip`) and a compact one (`FloatingGroup::compact`) draw no rule and keep no band for one.
     pub fn window_chrome_ruled(&self, in_app: bool, ruled: bool) -> f32 {
         let rule = if ruled { self.title_rule.points(self.pixels_per_point) } else { 0.0 };
         self.title_row + rule + if in_app { self.top_band } else { 0.0 }
@@ -397,6 +405,14 @@ pub enum DockSpot<P> {
         /// The column's side.
         side: DockSide,
     },
+    /// The boundary between the canvas and the row of panels under it: a new row between them, as wide as the canvas.
+    #[non_exhaustive]
+    Row {
+        /// The canvas panel above the boundary.
+        canvas: P,
+        /// A panel of the row below it.
+        below: P,
+    },
     /// A new dock along the docked area's start or end edge.
     NewDock(DockSide),
     /// A rect that takes no drop and hides the spots registered before it, such as a canvas that takes none.
@@ -424,7 +440,12 @@ impl<P> DockSpot<P> {
         DockSpot::Column { anchor, side }
     }
 
-    /// Which spot wins where rects overlap: the outer bands, then seams and columns, then a tab strip, then the
+    /// The boundary between `canvas` and the row of `below` under it.
+    pub const fn row(canvas: P, below: P) -> Self {
+        DockSpot::Row { canvas, below }
+    }
+
+    /// Which spot wins where rects overlap: the outer bands, then seams, rows and columns, then a tab strip, then the
     /// sides of a group, then its middle. Over a tab strip a band takes the drop only near its line
     /// ([`DockTargets::register_band`]), so the strip keeps the rest of its height.
     const fn priority(&self) -> u8 {
@@ -433,7 +454,7 @@ impl<P> DockSpot<P> {
             DockSpot::Group { side: DockSide::Center, .. } => 1,
             DockSpot::Group { .. } => 2,
             DockSpot::Tab { .. } => 3,
-            DockSpot::Seam { .. } | DockSpot::Column { .. } => 4,
+            DockSpot::Seam { .. } | DockSpot::Row { .. } | DockSpot::Column { .. } => 4,
             DockSpot::Edge(_) | DockSpot::NewDock(_) => 5,
         }
     }
@@ -444,7 +465,7 @@ impl<P> DockSpot<P> {
     /// `rect` is the rect the spot applies to: the group's rect for [`DockSpot::Group`]; the rect it registered with
     /// (`DockTargets::register_in`, else its hit rect) for the others. A group's middle marks the group as the region
     /// the panels join; a side of it marks a line along that edge of the group (mirrored under `rtl`). A tab insertion
-    /// marks a line across the hit rect's start edge. A band (edge, seam, column, new dock) marks a line along its
+    /// marks a line across the hit rect's start edge. A band (edge, seam, row, column, new dock) marks a line along its
     /// middle.
     pub fn mark(&self, rect: Rect, rtl: bool) -> Option<DropMark> {
         let (start, end) = if rtl { (rect.right(), rect.left()) } else { (rect.left(), rect.right()) };
@@ -460,7 +481,7 @@ impl<P> DockSpot<P> {
                 _ => DropMark::region(rect),
             }),
             DockSpot::Tab { .. } => self.tab_line(rect, rtl).map(|[from, to]| DropMark::line(from, to)),
-            DockSpot::Edge(_) | DockSpot::Seam { .. } | DockSpot::Column { .. } | DockSpot::NewDock(_) => {
+            DockSpot::Edge(_) | DockSpot::Seam { .. } | DockSpot::Row { .. } | DockSpot::Column { .. } | DockSpot::NewDock(_) => {
                 let centre = rect.center();
                 Some(if rect.width() <= rect.height() { across(centre.x) } else { along(centre.y) })
             }

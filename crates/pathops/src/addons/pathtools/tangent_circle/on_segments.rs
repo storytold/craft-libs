@@ -53,14 +53,18 @@ fn scale(first: &CubicBez, second: &[CubicBez]) -> Option<f64> {
     (d.is_finite() && d > 0.0).then_some(d)
 }
 
-/// The nearest point to `q` on `segs` and its distance.
-fn nearest(q: Point, segs: &[CubicBez]) -> Option<(f64, Point)> {
+/// The distance, segment and parameter of the nearest point to `q` on `segs`.
+fn nearest(q: Point, segs: &[CubicBez]) -> Option<(f64, &CubicBez, f64)> {
     segs.iter()
         .map(|c| {
             let n = c.nearest(q, 1e-9);
-            (n.distance_sq.sqrt(), c.eval(n.t))
+            (n.distance_sq.sqrt(), c, n.t)
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+fn nearest_distance(q: Point, segs: &[CubicBez]) -> Option<f64> {
+    nearest(q, segs).map(|(d, _, _)| d)
 }
 
 /// The unit normal of `c` at `t` (its tangent turned a quarter turn). Where the derivative is 0 (a
@@ -189,7 +193,7 @@ fn smallest(mut lo: f64, mut hi: f64, g: impl Fn(f64) -> Option<f64>) -> Option<
 /// for a root where the distance only jumps past the radius, as it does where the first segment
 /// turns back on itself and its normal flips.
 fn touching(center: Point, r: f64, second: &[CubicBez], scale: f64) -> Option<Point> {
-    nearest(center, second).filter(|(d, _)| (d - r).abs() <= 1e-6 * r + ROUNDING * scale).map(|(_, p)| p)
+    nearest(center, second).filter(|(d, _, _)| (d - r).abs() <= 1e-6 * r + ROUNDING * scale).map(|(_, c, t)| c.eval(t))
 }
 
 /// `found` without circles that cross `first`, that touch the two at one point, or that repeat an
@@ -199,7 +203,7 @@ fn keep(found: Vec<SegmentCircle>, first: &CubicBez) -> Vec<SegmentCircle> {
     let mut out: Vec<SegmentCircle> = vec![];
     for c in found {
         let r = c.circle.radius;
-        let crosses = nearest(c.circle.center, std::slice::from_ref(first)).is_none_or(|(d, _)| d < r * (1.0 - 1e-6));
+        let crosses = nearest_distance(c.circle.center, std::slice::from_ref(first)).is_none_or(|d| d < r * (1.0 - 1e-6));
         let one_point = (c.first - c.second).hypot() <= SAME * r;
         // The roots come in order along their parameter, so a repeat follows its first. Circles of
         // one large radius at places tried close together along `first` are not repeats.
@@ -226,7 +230,7 @@ pub fn circles_through(first: CubicBez, t: f64, second: &[CubicBez]) -> Vec<Segm
     // On the second segments (a corner the two share), up to rounding in units of the first
     // segment's size: no circle.
     let on = ROUNDING * own;
-    let Some((gap, _)) = nearest(p, second).filter(|(d, _)| *d > on) else { return vec![] };
+    let Some(gap) = nearest_distance(p, second).filter(|d| *d > on) else { return vec![] };
     // Radii spaced evenly in their logarithm, from half the gap from the point to the second
     // segments (no smaller circle through the point reaches them) to far past the segments.
     let (lo, hi) = (0.5 * gap * (1.0 - 1e-9), MAX_RADIUS * scale.max(gap));
@@ -234,7 +238,7 @@ pub fn circles_through(first: CubicBez, t: f64, second: &[CubicBez]) -> Vec<Segm
     let mut found = vec![];
     for side in [1.0, -1.0] {
         let center = |r: f64| p + n * (side * r);
-        for r in roots(&samples, |r| nearest(center(r), second).map(|(d, _)| d - r), CONTACT * gap) {
+        for r in roots(&samples, |r| nearest_distance(center(r), second).map(|d| d - r), CONTACT * gap) {
             if let Some(touch) = touching(center(r), r, second, own) {
                 found.push(SegmentCircle { circle: Circle { center: center(r), radius: r }, first: p, second: touch });
             }
@@ -261,7 +265,7 @@ pub fn circles_of_radius(first: CubicBez, second: &[CubicBez], radius: f64) -> V
         let mut ts: Vec<f64> = second
             .iter()
             .flat_map(|seg| {
-                let dist = |t: f64| center(t).and_then(|c| nearest(c, std::slice::from_ref(seg))).map(|(d, _)| d - radius);
+                let dist = |t: f64| center(t).and_then(|c| nearest_distance(c, std::slice::from_ref(seg))).map(|d| d - radius);
                 roots(&samples, dist, CONTACT * radius)
             })
             .collect();

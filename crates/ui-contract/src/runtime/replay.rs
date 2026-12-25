@@ -199,8 +199,8 @@ pub(crate) struct Facts {
     pub(crate) clips_whole_scroll_members: bool,
     /// The run mapped a whole scroll member from a different layer into its viewport.
     reads_cross_layer_map: bool,
-    /// Geometry types read through the inherited environment.
-    pub(crate) app_values: Vec<TypeId>,
+    /// The types of the values keyed when read that the run read.
+    pub(crate) app_values: crate::runtime::layout_memory::AppValueReads,
     /// The command scope instances that registered in the run (`commands::register_instance`): a command queued for one
     /// is taken only by a run, so a replay waits until the queue holds none.
     pub(crate) instances: Vec<egui::Id>,
@@ -214,6 +214,8 @@ pub(crate) struct Facts {
     pub(crate) sensors: IdSet,
     /// The screen rects the run's content follows the pointer in (`pointer::follows_pointer`).
     pub(crate) follows: Vec<Rect>,
+    /// The groups of the standalone toggles the run held: a drag that sweeps one of them runs it.
+    pub(crate) sweep_groups: IdSet,
     /// The rects inside the run, in its layer's space, that show content the run left to a run after it (`hole`): a dock's
     /// host view shown apart from its tree. The run painted nothing and placed nothing there, so a press held, or a tap,
     /// that lies in one is not the run's (`lazy::settled`). Each goes on to as many records open around the run as also
@@ -318,6 +320,36 @@ pub(crate) fn open_in_pass(ctx: &Context) {
     push(ctx, Open { kept: false, ..Open::empty(ctx) });
 }
 
+/// Runs `f`, a measuring run of content that a later run of the pass shows outside the records open now
+/// (`contract::LiveRoom`), so that they note nothing of it: what that content reads runs the later run, not the views
+/// the records are of.
+pub(crate) fn unnoted<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
+    if !recording(ctx) {
+        return f();
+    }
+    /// Takes the records opened since off the stack and their notes out of the journal, by a panic too: a view that
+    /// catches a panic of the content closes its own record.
+    struct Restore<'a> {
+        ctx: &'a Context,
+        open: usize,
+        records: usize,
+        journal: usize,
+    }
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            OPEN.with(|open| open.set(self.open));
+            pass_state::with::<Recorder, _>(self.ctx, |recorder| {
+                recorder.open.truncate(self.records);
+                recorder.journal.truncate(self.journal);
+            });
+        }
+    }
+    let (records, journal) = pass_state::with::<Recorder, _>(ctx, |recorder| (recorder.open.len(), recorder.journal.len()));
+    let _restore = Restore { ctx, open: OPEN.with(std::cell::Cell::get), records, journal };
+    open_in_pass(ctx);
+    f()
+}
+
 fn push(ctx: &Context, open: Open) {
     pass_state::with::<Recorder, _>(ctx, |recorder| recorder.open.push(Open { from: recorder.journal.len(), ..open }));
     OPEN.with(|open| open.set(open.get() + 1));
@@ -366,12 +398,13 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
             }
             outer.facts.clips_whole_scroll_members |= open.facts.clips_whole_scroll_members;
             outer.facts.reads_cross_layer_map |= open.facts.reads_cross_layer_map;
-            outer.facts.read_app_values(open.facts.app_values.iter().copied());
+            outer.facts.read_app_values(&open.facts.app_values);
             outer.facts.instances.extend(open.facts.instances.iter().copied());
             outer.facts.overlays.extend(open.facts.overlays.iter().copied());
             outer.facts.layers.extend(open.facts.layers.iter().copied());
             outer.facts.sensors.extend(open.facts.sensors.iter().copied());
             outer.facts.follows.extend(open.facts.follows.iter().copied());
+            outer.facts.sweep_groups.extend(open.facts.sweep_groups.iter().copied());
             // A hole is the outer record's too while that record also closes before the content shown in it runs.
             outer.facts.holes.extend(open.facts.holes.iter().filter_map(Hole::outward_one));
             outer.facts.takers.extend(open.facts.takers.iter().copied());
@@ -490,12 +523,8 @@ impl Record {
 }
 
 impl Facts {
-    fn read_app_values(&mut self, reads: impl IntoIterator<Item = TypeId>) {
-        for ty in reads {
-            if !self.app_values.contains(&ty) {
-                self.app_values.push(ty);
-            }
-        }
+    fn read_app_values(&mut self, reads: &[TypeId]) {
+        crate::runtime::layout_memory::extend_app_value_reads(&mut self.app_values, reads);
     }
 
     /// Whether the run these facts are of still holds at `now`, after the values `edited` changed in the frame: nothing
@@ -566,9 +595,10 @@ pub(crate) fn replay(ctx: &Context, record: &Record, shift: &RecordShift) {
         }
         facts.clips_whole_scroll_members |= record.facts.clips_whole_scroll_members;
         facts.reads_cross_layer_map |= record.facts.reads_cross_layer_map;
-        facts.read_app_values(record.facts.app_values.iter().copied());
+        facts.read_app_values(&record.facts.app_values);
         facts.wake = min_wake(facts.wake, record.facts.wake);
         facts.opens_bar |= record.facts.opens_bar;
+        facts.sweep_groups.extend(record.facts.sweep_groups.iter().copied());
         // The replayed record's holes reach the record around the replay as a close of its run would have passed them.
         facts.holes.extend(record.facts.holes.iter().filter_map(Hole::outward_one).map(|hole| Hole { rect: shift.rect(hole.rect), ..hole }));
     });
@@ -618,7 +648,9 @@ where
 /// run inside it (a body measuring its content) runs only in a pass that measures, and what it hands forward lives in
 /// that body's kept transcript, so a replay in a pass that measures nothing adds only what the real run added.
 fn journaling(ctx: &Context) -> bool {
-    recording(ctx) && !crate::runtime::measure::active(ctx) && !pass_state::with::<Recorder, _>(ctx, |recorder| recorder.replaying)
+    any_open()
+        && pass_state::with::<Recorder, _>(ctx, |recorder| !recorder.open.is_empty() && !recorder.replaying)
+        && !crate::runtime::measure::active(ctx)
 }
 
 /// `journal` for a registration that a second equal one adds nothing to: the innermost open record keeps it once, so
@@ -643,7 +675,10 @@ where
 /// Where the journal of the running pass ends now, when a record is open: the mark [`withdraw`] takes the entries made
 /// since from.
 pub(crate) fn mark(ctx: &Context) -> Option<usize> {
-    recording(ctx).then(|| pass_state::with::<Recorder, _>(ctx, |recorder| recorder.journal.len()))
+    if !any_open() {
+        return None;
+    }
+    pass_state::with::<Recorder, _>(ctx, |recorder| recorder.open.last().map(|_| recorder.journal.len()))
 }
 
 /// Takes back the entries of the call `again` (as [`journal`] takes it, with arguments of type `A`) that the open
@@ -673,6 +708,13 @@ pub(crate) fn note_read(ctx: &Context, key: BindKey) {
             }
         });
     }
+}
+
+/// Notes that the running code showed a standalone toggle that takes the sweeps of `group`.
+pub(crate) fn note_sweep_group(ctx: &Context, group: egui::Id) {
+    with_open(ctx, |facts| {
+        facts.sweep_groups.insert(group);
+    });
 }
 
 /// Notes that the running code read the framework input `input`.
@@ -735,7 +777,7 @@ pub(crate) fn note_app_values(ctx: &Context, reads: &[TypeId]) {
     if reads.is_empty() {
         return;
     }
-    with_open(ctx, |facts| facts.read_app_values(reads.iter().copied()));
+    with_open(ctx, |facts| facts.read_app_values(reads));
     if frame::running(ctx).is_some() && (crate::runtime::layout_memory::handing_app_values() || crate::runtime::measure::active(ctx)) {
         crate::runtime::layout_memory::note_app_values(ctx, reads);
     }

@@ -59,7 +59,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - id: select
-        uses: storytold/craft-common-actions/actions/select-platforms@0bef64f155fcea81edbd9542381777358bfbdcf4
+        uses: storytold/craft-common-actions/actions/select-platforms@499a258815b97a710bbb4c87179d9779c01a7345
         with:
           os: '["ubuntu-latest","windows-latest","macos-latest"]'
           select-os: '["windows-latest","macos-latest"]'
@@ -151,11 +151,15 @@ jobs:
         CRAFT_TEST_FILTER=${{ needs.platforms.result == 'success' && needs.platforms.outputs.filter || 'all()' }}
         CRAFT_IMAGE_CODECS=${{ needs.platforms.result == 'success' && needs.platforms.outputs.codecs || 'true' }}
       setup-command: &setup bash scripts/ci-test-inputs.sh
-      # The PhotoCraft corpora, keyed on the script that pins them: a hit skips the PhotoCraft
-      # checkout and its xtask build (1:51 on Windows).
-      cache-paths: &cache-paths .test-inputs/photocraft/corpus
+      # The PhotoCraft corpora and the PDF test fonts, keyed on the files that pin them: a hit skips
+      # the PhotoCraft checkout, its xtask build (1:51 on Windows) and the font downloads.
+      cache-paths: &cache-paths |
+        .test-inputs/photocraft/corpus
+        .test-inputs/pdf-test-fonts
       cache-key: &cache-key photocraft-corpus
-      cache-key-files: &cache-key-files scripts/ci-test-inputs.sh
+      cache-key-files: &cache-key-files |
+        scripts/ci-test-inputs.sh
+        crates/pdf/tests/fonts.json
       # A `lint (<os>)` leg beside each `gate (<os>)` leg, so clippy is off the tests' critical path.
       # The Linux leg also fails when a file's wall-clock bounds in test code outnumber its entry in
       # design/time-bounds.toml (crates/design-lint/README.md, "Time bounds in tests").
@@ -163,6 +167,7 @@ jobs:
         if [ "$RUNNER_OS" = Linux ]; then
           python3 scripts/test-workspace-concurrency.py
           python3 scripts/test-workspace-tests.py
+          python3 scripts/test-ci-deny-warnings.py
           cargo run --locked -q -p craft-design-lint -- time-bounds
         fi
         # One rustfmt call gets every source root of the workspace, which is longer than
@@ -171,8 +176,10 @@ jobs:
         if [ "$RUNNER_OS" != Windows ]; then
           cargo fmt --check
         fi
-        cargo clippy --workspace --all-targets --locked -- -D warnings
-        cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        # ci-deny-warnings.py fails on cargo's own warnings too, such as an unused dependency, which
+        # `-D warnings` does not reach.
+        python scripts/ci-deny-warnings.py cargo clippy --workspace --all-targets --locked -- -D warnings
+        python scripts/ci-deny-warnings.py cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       # A selection that reaches a replay-audit crate builds once in a `build` job, which writes one
       # nextest archive per shard and then runs the doctests; shard legs run them in parallel: two
       # hash partitions of every selected test outside the replay audit's crates, those crates (run
@@ -221,6 +228,25 @@ jobs:
       cache-key-files: *cache-key-files
       lint-command: *lint
       command: *command
+
+  # The one test that adds a font to the user's own font folder, font registry key and session, so it
+  # is ignored everywhere but here. Its own job, so a pull request that reaches craft-font-store
+  # runs it without the Windows leg above. It also runs when `platforms` did not succeed.
+  font-install:
+    name: Windows font install
+    needs: platforms
+    if: ${{ !cancelled() && (needs.platforms.result != 'success' || needs.platforms.outputs.tests == 'all' || contains(needs.platforms.outputs.filter, 'package(=craft-font-store)')) }}
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      cache-name: font-install
+      os: '["windows-latest"]'
+      targets: ""
+      tools: *tools
+      craft-fonts-ref: ""
+      require-craft-fonts: false
+      timeout-minutes: 30
+      env: CRAFT_FONT_STORE_REAL_INSTALL=1
+      command: cargo nextest run -p craft-font-store --lib --locked --profile ci --run-ignored only -E 'test(/^store::own::tests::windows::/)'
 
   # Each main run's Linux leg saves a rolling cache entry of its own (`cache-workspace-crates`), and
   # every run restores only the newest. This deletes the older ones as soon as the Linux leg is
@@ -277,7 +303,7 @@ jobs:
       require-craft-fonts: false
       timeout-minutes: 15
       dev-debug: ""
-      command: cargo check --workspace --lib --all-features --locked
+      command: python scripts/ci-deny-warnings.py --allow lints-cargo cargo check --workspace --lib --all-features --locked
 
   wasm:
     name: UI and settings WASM
@@ -290,4 +316,4 @@ jobs:
       craft-fonts-ref: ""
       require-craft-fonts: false
       timeout-minutes: 15
-      command: cargo check -p craft-ui -p craft-settings --all-features --locked --target wasm32-unknown-unknown
+      command: python scripts/ci-deny-warnings.py cargo check -p craft-ui -p craft-settings --all-features --locked --target wasm32-unknown-unknown

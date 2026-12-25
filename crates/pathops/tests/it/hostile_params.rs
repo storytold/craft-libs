@@ -85,13 +85,15 @@ fn split_into_grid_refuses_absurd_counts() {
     assert_eq!(split_into_grid(r, 500, 500, (0.0, 0.0)).len(), MAX_GRID_CELLS);
 }
 
-/// Handles far enough out made kurbo size a buffer past what any machine has.
+/// Handles far enough out made kurbo size a buffer past what any machine has. A point found for such
+/// a shape is a place in it.
 #[test]
 fn interior_point_of_a_far_out_shape_does_not_panic() {
     use craft_geom::{Affine, Rect, shapes};
     let mut path = shapes::ellipse(Rect::new(0.0, 0.0, 10.0, 10.0));
     path.transform(Affine::scale(1e154));
-    let _ = interior_point(&path);
+    let bounds = path.bounds().unwrap();
+    assert!(interior_point(&path).is_none_or(|p| bounds.contains(p)));
 }
 
 /// A cubic whose control points lie near the largest float has finite bounds, but points on it

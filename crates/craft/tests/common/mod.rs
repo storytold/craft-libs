@@ -47,8 +47,9 @@ impl Member {
     }
 }
 
-pub fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+/// The workspace's `crates` folder.
+pub fn crates_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates")
 }
 
 pub fn read_toml(path: &Path) -> toml::Table {
@@ -58,7 +59,7 @@ pub fn read_toml(path: &Path) -> toml::Table {
 
 /// Every facade member except the facade itself, sorted by directory name.
 pub fn members() -> Vec<Member> {
-    let crates = workspace_root().join("crates");
+    let crates = crates_dir();
     let mut dirs: Vec<String> = std::fs::read_dir(&crates)
         .unwrap()
         .map(|e| e.unwrap())

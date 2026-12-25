@@ -11,7 +11,7 @@ use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures_util::{FutureExt, StreamExt, stream::BoxStream};
 use std::{
     collections::{HashSet, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -77,19 +77,25 @@ fn unusable() -> MachineError {
     MachineError::Transport("Bluetooth LE state is unusable".into())
 }
 
-static CENTRAL: Mutex<Option<Arc<Central>>> = Mutex::new(None);
+static CENTRAL: OnceLock<Arc<Central>> = OnceLock::new();
+static INITIALIZING: Mutex<()> = Mutex::new(());
 
 /// The shared central, made on first use. A failure (Bluetooth not allowed yet, no
 /// adapter) is not kept, so the next call tries again.
 fn central() -> Result<Arc<Central>, MachineError> {
     super::ensure_blocking_context()?;
-    let mut slot = CENTRAL.try_lock().map_err(|err| match err {
+    if let Some(central) = CENTRAL.get() {
+        return Ok(Arc::clone(central));
+    }
+    let lock = INITIALIZING.try_lock();
+    // The previous caller may have published the central without releasing the lock yet.
+    if let Some(central) = CENTRAL.get() {
+        return Ok(Arc::clone(central));
+    }
+    let _initializing = lock.map_err(|err| match err {
         std::sync::TryLockError::WouldBlock => MachineError::Transport("Bluetooth initialization is in progress. Try again shortly.".into()),
         std::sync::TryLockError::Poisoned(_) => unusable(),
     })?;
-    if let Some(central) = slot.as_ref() {
-        return Ok(Arc::clone(central));
-    }
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().map_err(|e| error("runtime", e))?;
     let adapter = runtime.block_on(async {
         // CoreBluetooth may wait for the first state event before returning an adapter.
@@ -102,8 +108,7 @@ fn central() -> Result<Arc<Central>, MachineError> {
             .ok_or_else(|| MachineError::Transport("No Bluetooth adapter found".into()))
     })?;
     let central = Arc::new(Central { runtime, adapter, scan: Mutex::new(()), open: Mutex::new(HashSet::new()) });
-    *slot = Some(Arc::clone(&central));
-    Ok(central)
+    Ok(Arc::clone(CENTRAL.get_or_init(|| central)))
 }
 
 /// Wait for the adapter to be powered on.
@@ -338,14 +343,14 @@ impl Transport for BleTransport {
                     return Err(MachineError::Transport("Bluetooth LE notification stream closed".into()));
                 }
                 Err(_) => {
-                    self.reply.received(0);
+                    self.reply.received(0)?;
                     return Ok(0);
                 }
             }
         }
         let n = buf.len().min(self.pending.len());
         if !buf.is_empty() {
-            self.reply.received(n);
+            self.reply.received(n)?;
         }
         for byte in buf.iter_mut().take(n) {
             if let Some(value) = self.pending.pop_front() {

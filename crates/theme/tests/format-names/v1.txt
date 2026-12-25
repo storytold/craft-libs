@@ -108,8 +108,11 @@ token caption.close_text
 token data.blue
 token data.cyan
 token data.green
+token data.key_black
+token data.key_white
 token data.luma
 token data.magenta
+token data.playhead
 token data.red
 token data.scope
 token data.series.0

@@ -8,6 +8,10 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+# The `color_token_table_dump` test compares this file with the token list.
+[package.metadata.craft]
+reads = ["docs/color-tokens.md"]
+
 [dependencies]
 base64 = "0.23"
 bitflags = { workspace = true }

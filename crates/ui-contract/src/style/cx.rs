@@ -34,6 +34,8 @@ pub enum GlyphRole {
     /// A command strip of tool icons (align and distribute) or a panel footer's actions: `size.icon.md`, in the
     /// variant's ink.
     Tool,
+    /// A primary toolbar command in a normal control square, with the larger glyph in the variant's ink.
+    LargeTool,
     /// A tool rail: `size.icon.lg`, resting in `text.muted` and in the variant's ink under the pointer.
     ToolRail,
     /// A list row's trailing icon button: the control glyph, resting in `text.faint` and in the variant's ink under the pointer.
@@ -53,7 +55,15 @@ pub enum GlyphRole {
     /// resting in `text.faint` and in the variant's ink under the pointer, on a button of a header's quick action's
     /// square (`size.icon.md` with `space.pad.control` round it).
     Transport,
+    /// The same size as [`Self::Transport`], with normal text contrast at rest for primary playback controls.
+    PrimaryTransport,
 }
+
+/// The opacity of the host's ink in the hover fill of a ghost button on a fill of its host (`StyleCx::on_fill`), as a
+/// side menu's rows tint under the pointer.
+const ON_FILL_HOVER_ALPHA: u8 = 26;
+/// The opacity of the host's ink in that button's pressed fill.
+const ON_FILL_PRESSED_ALPHA: u8 = 46;
 
 /// What `fn style` gets. Tokens are read here and nowhere else.
 #[derive(Clone, Copy)]
@@ -83,6 +93,8 @@ pub struct StyleCx<'a> {
     host: Option<&'a Stateful<StyleColor>>,
     /// The muted text colour of the host part, when the host has one.
     host_muted: Option<&'a Stateful<StyleColor>>,
+    /// Whether this component is a face on a fill of its host that `host` reads on (`PaintUi::face_on_fill`).
+    on_fill: bool,
     /// The line height per point of text of the interface face, as the scope's frame began.
     line_ratio: f32,
     ctx: &'a Context,
@@ -192,6 +204,7 @@ impl<'a> StyleCx<'a> {
             glyphs: GlyphRole::Control,
             host: None,
             host_muted: None,
+            on_fill: false,
             line_ratio,
             ctx,
             values,
@@ -230,6 +243,14 @@ impl<'a> StyleCx<'a> {
         Self::with_root_scoped(ctx, &crate::runtime::env::ThemeScope::new(), f)
     }
 
+    /// Runs `f` with the style context `scope` makes inside the scope `ui` is in: for code that works out the size of a
+    /// container with a `ThemeScope` of its own before it shows it.
+    pub fn with_scoped<R>(ui: &egui::Ui, scope: &crate::runtime::env::ThemeScope, f: impl FnOnce(&StyleCx<'_>) -> R) -> R {
+        let ctx = ui.ctx();
+        let env = crate::runtime::env::Env::of(ui).derive(|scoped| scope.apply(ctx, scoped));
+        f(&StyleCx::of_env(ctx, &env))
+    }
+
     /// Runs `f` with the root style at the tokens `scope` resolves, for code that has a context and no `Ui`.
     pub fn with_root_scoped<R>(ctx: &Context, scope: &crate::runtime::env::ThemeScope, f: impl FnOnce(&StyleCx<'_>) -> R) -> R {
         let env = crate::runtime::env::Env::of_root(ctx).derive_local(|scoped| scope.apply(ctx, scoped));
@@ -257,6 +278,12 @@ impl<'a> StyleCx<'a> {
     /// The same context scoped to the component `id`, whose keyed presences `exiting` reads under `policy`.
     pub(crate) fn owned_by(&self, id: Id, policy: MotionPolicy) -> StyleCx<'a> {
         StyleCx { owner: Some((id, policy)), ..*self }
+    }
+
+    /// The same context in the direction of `env`. The key of `env` is folded in, so a style cached for one direction
+    /// does not serve the other.
+    pub(crate) fn directed_by(&self, env: &crate::runtime::env::Env) -> StyleCx<'a> {
+        StyleCx { direction: env.direction, key: self.key.with_env(env.key), ..*self }
     }
 
     /// The keyed presences of `name` in the motion memory of the component this context is scoped to, for the keys
@@ -287,6 +314,20 @@ impl<'a> StyleCx<'a> {
     pub(crate) fn hosted(&self, ink: &'a Stateful<StyleColor>, muted: Option<&'a Stateful<StyleColor>>) -> StyleCx<'a> {
         let key = muted.map_or(self.key.folded(ink_hash(ink)), |muted| self.key.folded(ink_hash(ink)).folded(ink_hash(muted)));
         StyleCx { host: Some(ink), host_muted: muted, key, ..*self }
+    }
+
+    /// The same context for a face on a fill of its host, `ink` being the ink the host pairs with that fill
+    /// (`PaintUi::face_on_fill`). The key tells it from a face `hosted` in the same ink.
+    pub(crate) fn hosted_on_fill(&self, ink: &'a Stateful<StyleColor>) -> StyleCx<'a> {
+        let hosted = self.hosted(ink, Some(ink));
+        StyleCx { on_fill: true, key: hosted.key.folded(1), ..hosted }
+    }
+
+    /// Whether this component is shown as a face on a fill of its host, such as a button on a selected row
+    /// (`PaintUi::face_on_fill`). The neutral ghost look and `quiet_ink` read in the host's ink there; a style that sets
+    /// a panel ink of its own leaves it out.
+    pub fn on_fill(&self) -> bool {
+        self.on_fill
     }
 
     /// An app value set by a scope. Its hash is part of the style cache key.
@@ -364,7 +405,11 @@ impl<'a> StyleCx<'a> {
 
     /// The ink of a glyph that acts on a click without a face of its own (a disclosure, a list row's toggle cell):
     /// `text.muted` at rest, `text.normal` under the pointer and while pressed, `text.disabled` when disabled, on or off.
+    /// On a fill of its host ([`on_fill`](Self::on_fill)) it is the host's ink.
     pub fn quiet_ink(&self) -> Stateful<StyleColor> {
+        if let Some(ink) = self.host.filter(|_| self.on_fill) {
+            return ink.clone();
+        }
         let text = &self.tokens.color.text;
         let (muted, normal, off) = (self.color(text.muted), self.color(text.normal), self.color(text.disabled));
         Stateful::new(muted).off(States::new(muted, normal, normal, off))
@@ -544,6 +589,33 @@ impl<'a> StyleCx<'a> {
         edge
     }
 
+    /// The surface of a part a component paints itself (a knob, a fader's cap) while disabled, from its enabled `style`.
+    /// At standard contrast it is [`SurfaceStyle::disabled`](super::SurfaceStyle::disabled) with a line edge in `edge`. At
+    /// high contrast the part is hollow: the disabled fill in a hairline of the disabled ink, whatever its fill and edge
+    /// are while enabled.
+    pub fn disabled_surface(&self, style: &super::SurfaceStyle, edge: Rgba) -> super::SurfaceStyle {
+        let colors = &self.tokens.color;
+        let fill = self.color(colors.state.disabled_fill).egui();
+        if self.contrast() == Contrast::Standard {
+            return style.disabled(fill, self.color(edge).egui());
+        }
+        let line = egui::Stroke::new(self.tokens.stroke.thin, self.color(colors.text.disabled).egui());
+        super::SurfaceStyle { fill, edge: super::SurfaceEdge::Border(line), shadow: None, ..*style }
+    }
+
+    /// The ink of a disabled label on `fill` over the panel: `text.disabled`, moved at high contrast where it does not
+    /// read there, such as on a selection's fill.
+    pub fn disabled_ink_on(&self, fill: Rgba) -> StyleColor {
+        let colors = &self.tokens.color;
+        self.color(match self.contrast() {
+            Contrast::High => {
+                let ground = craft_theme::over(fill, colors.surface.panel);
+                craft_theme::ensure_contrast(colors.text.disabled, ground, craft_theme::non_text_contrast_min(Contrast::High))
+            }
+            Contrast::Standard => colors.text.disabled,
+        })
+    }
+
     /// The look of a text well: the well surface with an edge that takes the focus colour while the well holds
     /// focus, in any modality, and the quieter divider colour while it is disabled. The edge replaces the surface's
     /// flat stroke; a bevelled well keeps its bevel and draws an edge only while it holds focus. A component that carries no value, so
@@ -678,7 +750,10 @@ impl<'a> StyleCx<'a> {
         reset_mark_look(self.tokens)
     }
 
-    /// The look of the instance's variant as style parts.
+    /// The look of the instance's variant as style parts. On a fill of its host ([`on_fill`](Self::on_fill)) the
+    /// neutral ghost look takes the host's ink, and its hover and pressed fills are translucent tints of that ink, so the
+    /// host's fill shows through them. At high contrast every filled variant takes the disabled fill and ink while
+    /// disabled, whatever its tone.
     pub fn variant_look(&self) -> VariantParts {
         let mut look: VariantLook = self.variant.resolve(self.tokens);
         if let craft_theme::Variant::Look { emphasis: craft_theme::variant::Emphasis::Solid | craft_theme::variant::Emphasis::Primary, .. } =
@@ -691,6 +766,14 @@ impl<'a> StyleCx<'a> {
             look.text.disabled = neutral.text.disabled;
             look.muted.disabled = neutral.muted.disabled;
         }
+        // A dimmed tone is taken for an enabled one at high contrast: a filled variant loses its fill while disabled,
+        // and its label reads in the disabled ink on the disabled fill.
+        if self.contrast() == Contrast::High && look.fill.disabled.a() > 0 {
+            let colors = &self.tokens.color;
+            look.fill.disabled = colors.state.disabled_fill;
+            look.text.disabled = colors.text.disabled;
+            look.muted.disabled = colors.text.disabled;
+        }
         let states = |s: States<Rgba>| {
             let c = |c: Rgba| self.color(c);
             Stateful::new(c(s.rest)).off(States::new(c(s.rest), c(s.hover), c(s.pressed), c(s.disabled)))
@@ -702,13 +785,21 @@ impl<'a> StyleCx<'a> {
             RadiusStep::Full => craft_theme::Radius::Full.px(),
             _ => radius.control,
         };
-        VariantParts {
+        let mut parts = VariantParts {
             fill: states(look.fill),
             text: states(look.text),
             muted: states(look.muted),
             edge: look.edge.map(states),
             radius: UiTokens::corner(px),
+        };
+        if let Some(ink) = self.host.filter(|_| self.on_fill && self.variant == Variant::GHOST) {
+            let tint = |alpha: u8| self.color(Rgba::from(ink.off.rest.egui()).with_alpha(alpha));
+            let clear = self.color(Rgba::TRANSPARENT);
+            parts.fill = Stateful::new(clear).off(States::new(clear, tint(ON_FILL_HOVER_ALPHA), tint(ON_FILL_PRESSED_ALPHA), clear));
+            parts.text = ink.clone();
+            parts.muted = ink.clone();
         }
+        parts
     }
 
     /// The token group `G` for this token set: derived from the tokens with the theme's values under `G::PATH` laid

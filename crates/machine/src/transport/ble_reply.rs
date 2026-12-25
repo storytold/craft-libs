@@ -1,10 +1,18 @@
 //! A silent BLE read leaves the current command outstanding. Registration and status
 //! may keep reading it, but a different command must never inherit its late reply.
-use crate::{ESC_STATUS, MachineError};
+use crate::{ESC_STATUS, ESC_TOOL_SETUP, MachineError, silhouette};
+
+#[derive(Default)]
+enum Query {
+    Status,
+    OneShot,
+    #[default]
+    Other,
+}
 
 #[derive(Default)]
 pub(super) struct Reply {
-    status: bool,
+    query: Query,
     waiting: bool,
 }
 
@@ -13,16 +21,26 @@ impl Reply {
         if self.waiting {
             return Err(MachineError::Transport("Bluetooth LE cutter reply still pending. Reconnect before sending another command.".into()));
         }
-        self.status = data == ESC_STATUS.as_bytes();
+        self.query = if data == ESC_STATUS.as_bytes() {
+            Query::Status
+        } else if data == silhouette::VERSION_QUERY || data == ESC_TOOL_SETUP.as_bytes() {
+            Query::OneShot
+        } else {
+            Query::Other
+        };
         Ok(())
     }
 
-    pub(super) fn received(&mut self, n: usize) {
+    pub(super) fn received(&mut self, n: usize) -> Result<(), MachineError> {
         self.waiting = n == 0;
+        if self.waiting && matches!(self.query, Query::OneShot) {
+            return Err(MachineError::Transport("Bluetooth LE cutter query timed out. Check the cutter and reconnect.".into()));
+        }
+        Ok(())
     }
 
     pub(super) fn status_pending(&self) -> bool {
-        self.status && self.waiting
+        matches!(self.query, Query::Status) && self.waiting
     }
 }
 
@@ -49,7 +67,7 @@ mod tests {
         }
         fn read(&mut self, buf: &mut [u8]) -> Result<usize, MachineError> {
             let n = self.link.read(buf)?;
-            self.reply.received(n);
+            self.reply.received(n)?;
             Ok(n)
         }
     }
@@ -63,6 +81,14 @@ mod tests {
         assert_eq!(t.link.written, ESC_STATUS.as_bytes());
         assert_eq!(query_status(&mut t).unwrap(), DeviceStatus::Ready);
         assert_eq!(t.link.written.len(), 2 * ESC_STATUS.len());
+    }
+
+    #[test]
+    fn silent_ble_probe_and_tool_query_report_transport_errors() {
+        let mut probe = Delayed::default();
+        assert!(matches!(crate::DeviceRegistry::builtin().probe(&mut probe), Err(MachineError::Transport(_))));
+        assert!(query_status(&mut probe).is_err());
+        assert!(matches!(crate::query_tools(&mut Delayed::default()), Err(MachineError::Transport(_))));
     }
 
     #[test]

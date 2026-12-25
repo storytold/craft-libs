@@ -9,6 +9,27 @@
 mod vertical_forms;
 
 #[cfg(feature = "interpret")]
+#[test]
+fn stitching_functions_use_the_declared_bounds_for_encoding() {
+    use craft_pdf::interpret::Function;
+    use craft_pdf::syntax::object::{FromBytes, Object};
+
+    let object = Object::from_bytes(
+        b"<< /FunctionType 3 /Domain [0 1] /Bounds [0.75] /Encode [1 0 1 0]
+            /Functions [
+                << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>
+                << /FunctionType 2 /Domain [0 1] /C0 [0.25] /C1 [1] /N 1 >>
+            ] /Range [0.125 1] >>",
+    )
+    .unwrap();
+    let function = Function::new(&object).unwrap();
+    for (input, expected) in [(0., 1.), (0.375, 0.5), (0.75, 1.), (0.875, 0.625), (1., 0.25)] {
+        let output = function.eval([input].into_iter().collect()).unwrap();
+        assert_eq!(output.as_slice(), &[expected], "input {input}");
+    }
+}
+
+#[cfg(feature = "interpret")]
 mod device {
     use craft_pdf::interpret::{
         BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
@@ -424,12 +445,12 @@ mod image_limits {
     use craft_pdf::syntax::DecodeLimits;
     use kurbo::{Affine, BezPath, Rect};
 
-    /// The RGB samples and alpha of a raster image.
+    /// The samples and alpha of a raster image.
     type Pixels = (Vec<u8>, Option<Vec<u8>>);
 
-    /// The pixels of each raster image drawn (`None`: it did not decode).
+    /// The RGB and grayscale output of each raster image (`None`: that layout was not returned).
     #[derive(Default)]
-    struct Images(Vec<Option<Pixels>>);
+    struct Images(Vec<Option<Pixels>>, Vec<Option<Pixels>>);
 
     impl Images {
         /// The RGB samples of each image, without alpha.
@@ -447,17 +468,18 @@ mod image_limits {
         fn draw_glyph(&mut self, _: &Glyph<'_>, _: Affine, _: Affine, _: &Paint<'_>, _: &GlyphDrawMode) {}
         fn draw_image(&mut self, image: Image<'_, '_>, _: Affine) {
             let mut rgb = None;
+            let mut gray = None;
             if let Image::Raster(r) = image {
                 r.with_rgba(
-                    |img, alpha| {
-                        if let ImageData::Rgb(d) = img {
-                            rgb = Some((d.data, alpha.map(|a| a.data)));
-                        }
+                    |img, alpha| match img {
+                        ImageData::Rgb(d) => rgb = Some((d.data, alpha.map(|a| a.data))),
+                        ImageData::Luma(d) => gray = Some((d.data, alpha.map(|a| a.data))),
                     },
                     None,
                 );
             }
             self.0.push(rgb);
+            self.1.push(gray);
         }
         fn pop_clip_path(&mut self) {}
         fn pop_transparency_group(&mut self) {}
@@ -474,7 +496,11 @@ mod image_limits {
 
     /// [`draw`], with `extra` in the image's dictionary instead of [`RGB`].
     fn draw_with(limits: DecodeLimits, extra: &str) -> Images {
-        let run: Vec<u8> = [23].into_iter().chain(0..24).chain([128]).collect();
+        draw_samples(limits, extra, &(0..24).collect::<Vec<_>>())
+    }
+
+    fn draw_samples(limits: DecodeLimits, extra: &str, samples: &[u8]) -> Images {
+        let run: Vec<u8> = [u8::try_from(samples.len() - 1).unwrap()].into_iter().chain(samples.iter().copied()).chain([128]).collect();
         let hex: String = run.iter().map(|b| format!("{b:02X}")).collect();
         let content = "q 4 0 0 2 0 0 cm /Im0 Do Q";
         let bytes = format!(
@@ -518,6 +544,31 @@ mod image_limits {
         let images =
             draw_with(DecodeLimits::default().with_max_decoded_image(0), "/ColorSpace /DeviceGray /BitsPerComponent 1 /Decode [1 0] /Mask [0 0]");
         assert_eq!(images.0, [Some((vec![255; 24], Some(vec![0; 8])))]);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn packed_gray_rows_decode_to_one_sample_per_pixel() {
+        let dict = "/ColorSpace /DeviceGray /BitsPerComponent 1";
+        // A four-pixel row occupies a byte. The low four padding bits differ between rows.
+        let packed = [0xAF, 0x51];
+        let gray = vec![255, 0, 255, 0, 0, 255, 0, 255];
+        let image = draw_samples(DecodeLimits::default(), dict, &packed);
+        assert_eq!(image.0, [None]);
+        assert_eq!(image.1, [Some((gray.clone(), None))]);
+        let inverted = draw_samples(DecodeLimits::default(), &format!("{dict} /Decode [1 0]"), &packed);
+        assert_eq!(inverted.1, [Some((gray.iter().map(|v| 255 - v).collect(), None))]);
+
+        let uncommon = draw_samples(DecodeLimits::default(), &format!("{dict} /Decode [0.25 0.75]"), &packed);
+        let levels: Vec<u8> = gray.iter().flat_map(|v| [if *v == 0 { 64 } else { 191 }; 3]).collect();
+        assert_eq!(uncommon.0, [Some((levels, None))]);
+
+        let masked = draw_samples(DecodeLimits::default(), &format!("{dict} /Mask [0 0]"), &packed);
+        let rgb: Vec<u8> = gray.iter().flat_map(|v| [*v; 3]).collect();
+        assert_eq!(masked.0, [Some((rgb, Some(gray)))]);
+        let truncated = draw_samples(DecodeLimits::default(), dict, &packed[..1]);
+        let padded: Vec<u8> = [255, 0, 255, 0, 0, 0, 0, 0].into_iter().flat_map(|v| [v; 3]).collect();
+        assert_eq!(truncated.0, [Some((padded, None))]);
     }
 
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
