@@ -27,6 +27,7 @@ use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, Units};
 use craft_ui::runtime::focus::{self, FocusOrigin, FocusTarget};
+use craft_ui::runtime::keys;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::table::Table;
@@ -41,9 +42,8 @@ pub(crate) mod stories;
 const OK: usize = 0;
 /// Cancel's place among the bare dialog's buttons ([`TabStopsDialog::bare`]).
 const CANCEL: usize = 1;
-/// The bare dialog's width, and the room above its Cancel and OK.
+/// The bare dialog's width.
 const BARE_WIDTH: f32 = 420.0;
-const BARE_GAP: f32 = 12.0;
 
 const POSITION: ColumnKey = ColumnKey::new("position");
 const ALIGNMENT: ColumnKey = ColumnKey::new("alignment");
@@ -437,7 +437,7 @@ impl TabStopsDialog {
             if let Some(reason) = refusal {
                 Notice::new(Tone::Bad, reason).layout(NoticeLayout::Inline).show(ui);
             }
-            ui.add_space(BARE_GAP);
+            ui.add_space(Env::of(ui).tokens.space.gap.section);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 // Right to left: OK at the end, Cancel before it.
                 let [ok, cancel] = labels;
@@ -451,7 +451,8 @@ impl TabStopsDialog {
                 }
             });
         });
-        let keys = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        // Enter as a footer's default button takes it, and the Escape no component took.
+        let keys = (keys::take_submit(ui.ctx()), keys::with_window_intents(ui.ctx(), false, |window| window.take(keys::Intent::Cancel)));
         picked.or(match keys {
             _ if self.field_holds_keys(ui.ctx()) => None,
             (_, true) => Some(CANCEL),

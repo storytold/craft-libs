@@ -35,6 +35,7 @@ use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
+use craft_ui::runtime::keys;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton, GroupBox};
 use craft_ui::style::{ComponentStyle, Corners, StyleColor, StyleCx, SurfaceKind, TypeRole};
@@ -982,7 +983,8 @@ impl ParagraphDialog {
                 }
             });
         });
-        let keys = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        // Enter as a footer's default button takes it, and the Escape no component took.
+        let keys = (keys::take_submit(ui.ctx()), keys::with_window_intents(ui.ctx(), false, |window| window.take(keys::Intent::Cancel)));
         picked.or(match keys {
             // An Enter or Escape a field on the Tabs page holds is the field's, not the dialog's.
             _ if self.tabs_on_screen().is_some_and(|tabs| tabs.field_holds_keys(ui.ctx())) => None,

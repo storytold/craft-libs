@@ -787,29 +787,17 @@ impl DialogHost {
             })
             .collect();
         if windows.iter().any(|&(_, _, modeless)| !modeless) {
-            let screen = ctx.content_rect();
-            let viewport = ctx.viewport_id();
-            let backdrop = egui::Area::new(egui::Id::unique(("craft_windowed_modal", viewport)))
-                .order(egui::Order::Foreground)
-                .fixed_pos(screen.min)
-                .show(ctx, |ui| ui.allocate_rect(screen, egui::Sense::CLICK | egui::Sense::DRAG))
-                .inner;
             // The panel is a separate window, so it covers no caption area of this one, but the
             // backdrop does: a drag started on a caption move area still moves the window, as
             // behind an in-window modal.
-            // The press is read first: the caption regions take the context's lock, which `input` holds.
-            let press = ctx.input(|i| i.pointer.press_origin());
-            let on_caption = press.is_some_and(|p| {
+            let on_caption = crate::runtime::overlay::block_behind_window(ctx).is_some_and(|p| {
                 crate::runtime::windows::WindowHost::of(ctx)
-                    .caption_regions(viewport)
+                    .caption_regions(ctx.viewport_id())
                     .is_some_and(|regions| regions.moves.iter().any(|moves| moves.contains(p)))
             });
-            if backdrop.drag_started() && on_caption {
+            if on_caption {
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
-            ctx.move_to_top(backdrop.layer_id);
-            ctx.memory_mut(|m| m.set_modal_layer(backdrop.layer_id));
-            crate::runtime::overlay::record_windowed_backdrop(ctx, backdrop.layer_id);
         }
         for (id, serial, _) in windows {
             let Some(at) = self.position_by_id(id) else { continue };
@@ -821,10 +809,10 @@ impl DialogHost {
             // takes the document window's, or two documents' panels would share one OS window.
             let viewport = egui::ViewportId::from_hash_of(("craft_windowed_dialog", ctx.viewport_id(), id));
             let title = self.open[at].window_title();
-            let size = ctx.data(|m| m.get_temp::<egui::Vec2>(viewport.0)).unwrap_or(egui::vec2(460.0, 480.0));
+            let size = crate::runtime::memory::with_session(ctx, viewport.0, |kept: &mut Option<egui::Vec2>| *kept).unwrap_or(FIRST_SIZE);
             let parent = ctx.input(|i| i.viewport().outer_rect);
-            let at_pos = ctx.data_mut(|m| {
-                *m.get_temp_mut_or_insert_with(viewport.0.with("at"), || parent.map(|r| egui::pos2(r.right() - size.x - 40.0, r.top() + 90.0)))
+            let at_pos = crate::runtime::memory::with_session(ctx, viewport.0.with("at"), |kept: &mut Option<Option<egui::Pos2>>| {
+                *kept.get_or_insert_with(|| parent.map(|r| egui::pos2(r.right() - size.x - 40.0, r.top() + 90.0)))
             });
             let mut builder =
                 egui::ViewportBuilder::default().with_inner_size(size).with_resizable(false).with_minimize_button(false).with_maximize_button(false);
@@ -880,7 +868,7 @@ impl DialogHost {
             });
             let Some((result, child, want)) = taken else { continue };
             if want != size {
-                ctx.data_mut(|m| m.insert_temp(viewport.0, want));
+                crate::runtime::memory::with_session(ctx, viewport.0, |kept: &mut Option<egui::Vec2>| *kept = Some(want));
                 ctx.request_repaint();
             }
             // As in `run`: a dialog that finished or whose window closed would close its child with it, so its request
@@ -1410,10 +1398,11 @@ impl DialogHost {
 /// The margin between a windowed dialog's window and its content.
 const WINDOW_MARGIN: i8 = 16;
 
+/// The size a windowed dialog's window opens at, until its dialog has drawn in it.
+const FIRST_SIZE: egui::Vec2 = egui::Vec2::new(460.0, 480.0);
+
 /// A windowed dialog that finished or whose window closed opens fresh next time: its place and size are dropped.
 fn forget_window(ctx: &egui::Context, viewport: egui::ViewportId) {
-    ctx.data_mut(|m| {
-        m.remove::<Option<egui::Pos2>>(viewport.0.with("at"));
-        m.remove::<egui::Vec2>(viewport.0);
-    });
+    crate::runtime::memory::with_session(ctx, viewport.0.with("at"), |kept: &mut Option<Option<egui::Pos2>>| *kept = None);
+    crate::runtime::memory::with_session(ctx, viewport.0, |kept: &mut Option<egui::Vec2>| *kept = None);
 }
