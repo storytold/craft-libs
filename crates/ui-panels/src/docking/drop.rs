@@ -563,12 +563,21 @@ pub fn released_in_place<P: Clone + Eq + Hash + Send + 'static>(
 /// Whether `spot` is a side edge the dock column of `unit` stands at already: the model takes the drop and it changes
 /// nothing, so a release there leaves the unit where it is.
 fn in_place<P: Clone + Eq + Hash>(layout: &Layout<P>, spot: &DockSpot<P>, unit: &DragUnit<P>, permissions: &dyn Fn(&P) -> Permissions) -> bool {
-    matches!(spot, DockSpot::Edge(DockSide::Start | DockSide::End))
-        && matches!(layout.place(unit.lead()), Some(PanelPlace::Dock { .. }))
-        && spot_action(layout, spot, unit, permissions).is_some_and(|action| {
-            let mut after = layout.clone();
-            after.apply_with_permissions(action, permissions).is_ok() && after.same_arrangement(layout)
-        })
+    let DockSpot::Edge(side @ (DockSide::Start | DockSide::End)) = spot else {
+        return false;
+    };
+    if !matches!(layout.place(unit.lead()), Some(PanelPlace::Dock { .. })) || !permissions(unit.lead()).movable {
+        return false;
+    }
+    // The action an edge drop makes, as `spot_action` makes it for [`DockSpot::Edge`].
+    let moved = moving_panels(layout, unit);
+    let protected = |panel: &P| permissions(panel).is_protected();
+    let skip = |panel: &P| moved.contains(panel);
+    layout.edge_anchor(layout.edge_narrows(*side, &protected), &protected, &skip).is_some_and(|anchor| {
+        let action = beside(unit, anchor, DockPlacement::Edge(*side));
+        let mut after = layout.clone();
+        after.apply_with_permissions(action, permissions).is_ok() && after.same_arrangement(layout)
+    })
 }
 
 /// Whether `spot` lies on a group that `unit` moves panels out of: a release there that docks nowhere leaves the unit
