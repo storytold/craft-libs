@@ -48,7 +48,9 @@ use lenient::{Lenient, Scalar, Shaped, lenient, parse_versioned, too_new};
 use serde::de::DeserializeOwned;
 
 #[cfg(feature = "pcraft-pixels")]
-pub use pcraft_pixels::{LayerMask, LayerPixels, Samples, pcraft_icc_profile, pcraft_layer_rgba};
+pub use pcraft_pixels::{
+    LayerMask, LayerPixels, Samples, pcraft_icc_profile, pcraft_icc_profile_with_cancel, pcraft_layer_rgba, pcraft_layer_rgba_with_cancel,
+};
 
 /// The app that wrote a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -435,8 +437,19 @@ fn read_outline(bytes: &[u8], budget: &mut Budget) -> Result<Outline, Error> {
 /// # }
 /// ```
 pub fn pcraft_document<D: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<D, Error> {
-    match sniff(bytes).ok_or(Error::Unrecognized)? {
-        Kind::PhotoCraft => pcraft::head(bytes, &mut Budget::new(limits)),
+    read_pcraft_document(bytes, &mut Budget::new(limits))
+}
+
+/// [`pcraft_document`] with cooperative cancellation, as [`info_with_cancel`].
+/// Checkpoints cover format detection, ZIP reads, and manifest validation and parsing.
+/// A caller's custom deserializer can run between checkpoints until it reads more input or returns.
+pub fn pcraft_document_with_cancel<D: DeserializeOwned>(bytes: &[u8], limits: &Limits, cancelled: &dyn Fn() -> bool) -> Result<D, Error> {
+    cancel::run(cancelled, |control| read_pcraft_document(bytes, &mut Budget::controlled(limits, control)))
+}
+
+fn read_pcraft_document<D: DeserializeOwned>(bytes: &[u8], budget: &mut Budget) -> Result<D, Error> {
+    match read_kind(bytes, budget)? {
+        Kind::PhotoCraft => pcraft::head(bytes, budget),
         kind => Err(Error::Unsupported(format!("document metadata is read from .pcraft bundles, not .{}", kind.extension()))),
     }
 }

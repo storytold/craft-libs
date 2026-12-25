@@ -271,13 +271,13 @@ impl Limits {
         Limits { min, max: overlay.size_limits.max.unwrap_or(Vec2::INFINITY).max(min), bounds: overlay.bounds }
     }
 
-    /// A remembered fitting float can be shown below its minimum when the room is too small.
+    /// A remembered fitting layer can be shown below its minimum when the room is too small.
     /// Only lower the floor on axes where resting placement has actually fitted the clamped saved size.
     fn for_layer(mut self, overlay: &crate::contract::Overlay, placement: &Placement, shown: Rect) -> Limits {
         if fits_saved_size(overlay)
             && overlay.placed.is_none()
             && overlay.placed_at.is_none()
-            && placement.pos.is_some()
+            && (placement.pos.is_some() || matches!(&overlay.place, Place::Anchored { .. }))
             && let Some(size) = placement.size
         {
             let clamped = overlay.size_limits.clamp(Vec2::from(size));
@@ -314,7 +314,7 @@ impl Limits {
 }
 
 fn fits_saved_size(overlay: &crate::contract::Overlay) -> bool {
-    overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_))
+    overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_) | Place::Anchored { .. })
 }
 
 /// The edge or corner the grip with direction (`dx`, `dy`) of `GRIPS` sits on.
@@ -471,7 +471,7 @@ impl BodyHooks<'_> {
         let overlay = &*overlay;
         let limits = Limits::new(overlay, window_min(props, style_min));
         let rect = core.rect;
-        let rtl = core.env.direction().is_rtl();
+        let rtl = core.env.text_direction().is_rtl();
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
         // Read through the stage, which holds the slot from here on.
@@ -622,7 +622,7 @@ impl BodyHooks<'_> {
         };
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
-        // An opted-in fitting float, and a grip drag on a layer that keeps where it was left in this opening, start from
+        // An opted-in fitting layer, and a grip drag on a layer that keeps where it was left in this opening, start from
         // the host's displayed size; a move still leaves the remembered size unchanged below.
         let fit_saved_size = fits_saved_size(overlay);
         let shown = if fit_saved_size || (grip.is_some() && keeps_drop(overlay)) {
@@ -997,7 +997,7 @@ impl BodyHooks<'_> {
             // areas cover its ends and top edge, and a cursor set over them fights the OS's.
             let moved = os.or(moves_window.then(|| pass::current_viewport(&ctx)));
             let os_bar = moved.is_some_and(|viewport| windows::shell_of(&ctx, viewport).window.chrome == WindowChrome::Inset);
-            let band_name = props.move_name.as_ref().map(|name| at.env.resolve(name).as_str().to_owned());
+            let band_name = props.move_name.as_deref().map(|name| at.env.resolve(name).as_str().to_owned());
             let hand = at.env.get::<crate::contract::MoveBandCursor>() == crate::contract::MoveBandCursor::Hand;
             let mut part = pcx.part(MOVE_BAND, band).sense(craft_behavior::Sense::DRAG).pointer_only(reason);
             if !os_bar && hand {
@@ -1040,7 +1040,7 @@ impl BodyHooks<'_> {
             Pinned::of(overlay, &ctx, at.id, at.env.text_direction().is_rtl(), super::placement::dropped_side(&ctx, at.id))
         });
         let caller_sizes = overlay_of(props).is_some_and(|overlay| overlay.resize.by_caller);
-        let grip_name = props.resize_name.as_ref().map(|name| at.env.resolve(name).as_str().to_owned());
+        let grip_name = props.resize_name.as_deref().map(|name| at.env.resolve(name).as_str().to_owned());
         for (index, (dx, dy, cursor)) in GRIPS.into_iter().enumerate() {
             // With `corners_only` the edge grips step aside, so only the corners between the edges resize.
             let edge_grip = dx == 0 || dy == 0;
@@ -1103,6 +1103,29 @@ impl BodyHooks<'_> {
         let this_pass = viewports::pass_number(ctx);
         let allowed = viewports::movable_record(ctx).is_some_and(|(pass, movable)| pass == this_pass && movable);
         viewports::write_movable(ctx, allowed || takes_press);
+    }
+}
+
+/// How far each line of a corner grip's mark crosses the corner, in points along both edges.
+const CORNER_MARK: [f32; 3] = [3.0, 6.0, 9.0];
+
+/// Paints the mark of each corner grip `move_parts` declared, where the overlay asks for it (`Resize::corner_marks`):
+/// diagonal lines across the corner, `space.gap.tight` inside the frame, in `text.muted`, which the theme keeps
+/// readable on a surface (`line.grip` is quieter than the 3:1 a control needs).
+pub(super) fn paint_corner_marks(ui: &egui::Ui, props: &ContainerProps, env: &crate::runtime::env::Env, core: &CxCore<'_>) {
+    if !overlay_of(props).is_some_and(|overlay| overlay.resize.corner_marks) {
+        return;
+    }
+    let tokens = &env.tokens;
+    let stroke = egui::Stroke::new(tokens.stroke.thin, crate::style::rgba_color(tokens.color.text.muted));
+    for (index, (dx, dy, _)) in GRIPS.into_iter().enumerate().filter(|(_, (dx, dy, _))| *dx != 0 && *dy != 0) {
+        let Some(grip) = core.results.get(&(GRIP, Some(index as u64))) else { continue };
+        let inward = -Vec2::new(f32::from(dx), f32::from(dy));
+        // The grip's own outer corner is the frame's.
+        let corner = grip.rect.center() - inward * grip.rect.size() / 2.0 + inward * tokens.tokens().space.gap.tight;
+        for reach in CORNER_MARK {
+            ui.painter().line_segment([corner + Vec2::new(inward.x * reach, 0.0), corner + Vec2::new(0.0, inward.y * reach)], stroke);
+        }
     }
 }
 

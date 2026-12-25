@@ -87,9 +87,9 @@ pub(super) enum RowPick {
     Host(String),
 }
 
-/// Shows the context menu of `row`, hanging from `opener`, and returns what ran. The menu lists the commands the row's
-/// kind has; Fill Path and Stroke Path are greyed while `can_fill` is false. The host's entries, when it gives any,
-/// follow the panel's and are greyed as the host set them.
+/// Shows the context menu of `row`, hanging from `opener`, and returns what ran and whether the menu closed this pass.
+/// The menu lists the commands the row's kind has; Fill Path and Stroke Path are greyed while `can_fill` is false. The
+/// host's entries, when it gives any, follow the panel's and are greyed as the host set them.
 pub(super) fn show_row_menu<K>(
     ui: &mut Ui,
     opener: &Response,
@@ -97,7 +97,7 @@ pub(super) fn show_row_menu<K>(
     can_fill: bool,
     host: Option<&RowMenu<'_, K>>,
     words: &PathsWords,
-) -> Option<RowPick> {
+) -> (Option<RowPick>, bool) {
     let kind = row.kind;
     let shown = Menu::context(words.row_menu.clone(), opener).show(ui, |ui, _| {
         use craft_ui::contract::Show as _;
@@ -114,5 +114,6 @@ pub(super) fn show_row_menu<K>(
         }
         ran
     });
-    shown.inner.flatten()
+    let closed = shown.output.closed.is_some();
+    (shown.inner.flatten(), closed)
 }

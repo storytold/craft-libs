@@ -13,6 +13,7 @@ pub(crate) mod rows;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps, wheel_step};
@@ -20,10 +21,11 @@ use craft_behavior::{CancelReason, Codec, EditEvent, IconId, Mixed, NotAValue, P
 use craft_behavior::{HitLevel, HitPriority, NavMove, Preview, WheelPhase};
 use craft_font_catalog::Catalog;
 use craft_host::Section;
+use craft_theme::Srgba;
 use craft_ui::buttons::{ControlPlace, IconButton};
 use craft_ui::contract::{
     Bind, Common, Component, Cx, Edit as _, EditResponse, Focus as _, InBar, Input, MeasureCx, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Pointer as _, Props as _, Remember as _, Role, Styled as _, WordSetCx as _, step_stop,
+    Pointer as _, Props as _, Remember as _, Role, SaveKey, Styled as _, WordSetCx as _, step_stop,
 };
 use craft_ui::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use craft_ui::fonts::FontRef;
@@ -506,7 +508,9 @@ impl FontProperties {
 }
 
 /// A family set the host gives (VectorCraft: Document, Recently Added), one filter toggle each. An `ordered` set that
-/// is on lists in its own order. A disabled set's toggle is off and dimmed, with its hint as the reason.
+/// is on lists in its own order. A disabled set's toggle is off and dimmed, with its hint as the reason. The sets of a
+/// [`menu`](FamilySet::menu) share one dropdown in place of toggles, for hosts with many of them (the collections and
+/// tags of a font library).
 pub struct FamilySet<'a> {
     key: &'a str,
     label: Label,
@@ -514,12 +518,36 @@ pub struct FamilySet<'a> {
     families: &'a [String],
     ordered: bool,
     enabled: bool,
+    menu: Option<Label>,
+    section: Option<Label>,
+    series: Option<u8>,
 }
 
 impl<'a> FamilySet<'a> {
     /// The set `key` named `label` over `families`.
     pub fn new(key: &'a str, label: impl Into<Label>, families: &'a [String]) -> Self {
-        FamilySet { key, label: label.into(), hint: None, families, ordered: false, enabled: true }
+        FamilySet { key, label: label.into(), hint: None, families, ordered: false, enabled: true, menu: None, section: None, series: None }
+    }
+
+    /// Lists the set in the dropdown named `menu`, with the other sets given the same name, instead of as a toggle of
+    /// its own. One set of a dropdown filters at a time, the first one on in the host's order; its first entry, Any, turns them
+    /// all off. Both filter layouts show it.
+    pub fn menu(mut self, menu: impl Into<Label>) -> Self {
+        self.menu = Some(menu.into());
+        self
+    }
+
+    /// The heading the set is listed under in its [`menu`](FamilySet::menu). Consecutive sets of one section share it.
+    pub fn section(mut self, section: impl Into<Label>) -> Self {
+        self.section = Some(section.into());
+        self
+    }
+
+    /// Marks the set in its [`menu`](FamilySet::menu) with a swatch of the theme's categorical color `index`. An index
+    /// past the last color starts over at the first.
+    pub fn series(mut self, index: u8) -> Self {
+        self.series = Some(index);
+        self
     }
 
     /// The reason shown while the set is disabled.
@@ -540,9 +568,19 @@ impl<'a> FamilySet<'a> {
         self
     }
 
-    /// The family's place in the set. A host may give canonical lowercase names, so case does not matter.
-    fn position(&self, family: &str) -> Option<usize> {
-        self.families.iter().position(|f| f.eq_ignore_ascii_case(family))
+    /// The name of its menu. Menus are the same when their names read the same, however each label holds its text.
+    fn menu_name(&self) -> Option<&str> {
+        self.menu.as_ref().map(Label::as_str)
+    }
+
+    /// The set's families in ASCII lowercase, each with its first place in the set. A host may give canonical lowercase
+    /// names, so case does not matter: look a family up by its lowercase name.
+    fn places(&self) -> HashMap<String, usize> {
+        let mut places = HashMap::with_capacity(self.families.len());
+        for (at, family) in self.families.iter().enumerate() {
+            places.entry(family.to_ascii_lowercase()).or_insert(at);
+        }
+        places
     }
 }
 
@@ -987,6 +1025,8 @@ struct Typing {
     /// family row the pointer last hovered or the keys last reached, which Show Similar Fonts takes as its reference.
     /// A host or action row leaves it on the earlier family.
     highlight: Option<String>,
+    /// What moved the highlight in the style search whose rows have this stamp; another query or filter starts over.
+    search_lead: (u64, SearchLead),
     /// The pointer was over the open list's rows in the last pass.
     over_rows: bool,
     hide_classes: bool,
@@ -995,10 +1035,12 @@ struct Typing {
     classes_room: Option<egui::Vec2>,
     /// How wide the class column and the list were together in the last pass: the toolbar's summary line is cut there.
     rows_width: Option<f32>,
+    /// The fixed menu controls and a usable minimum list height measured on the last shown pass.
+    popup_floor: Option<egui::Vec2>,
     /// The `Chips` layout's Appearance chip is on, so the property dropdowns show.
     properties_open: bool,
-    expanded: Vec<String>,
-    rested: Vec<String>,
+    expanded: Arc<Vec<String>>,
+    rested: HashSet<String>,
     focused: bool,
     /// The closed field's arrow and wheel input that waits to replay in a later pass, at most [`MAX_QUEUED_INPUTS`]. While
     /// the filtered order waits on font reads, it holds the input of every pass until the reads finish.
@@ -1014,6 +1056,18 @@ struct Typing {
     loading: bool,
     /// The face whose unavailable preview the open list's banner announced last, so it is announced once.
     unavailable: Option<String>,
+}
+
+/// What last moved the highlight of a style search off the first result, where every search starts.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SearchLead {
+    /// Nothing yet: the first Down selects the first result, and Enter on a family's whole name commits that name.
+    #[default]
+    First,
+    /// The pointer or a Page key: the next arrow goes on from the row it reached, and Enter works as from the first.
+    Moved,
+    /// An arrow key: Enter picks exactly the highlighted row. It stays so when the pointer or a Page key moves on.
+    Arrows,
 }
 
 /// How many passes of closed-field input [`Typing::steps`] holds. A human cannot enter more before the next pass replays
@@ -1175,7 +1229,8 @@ pub struct FontPicker<'a> {
     /// Families the host can fetch but that are not installed, listed with the served mark.
     #[prop]
     served: &'a [String],
-    /// The host's family sets; their toggles follow Favorites.
+    /// The host's family sets. In the `Chips` layout their toggles follow Favorites; the `Toolbar` layout has none for
+    /// them. The dropdowns of the sets with a [`FamilySet::menu`] show in both layouts.
     #[prop]
     sets: &'a [FamilySet<'a>],
     /// The scripts the script row offers (with All Scripts first); empty: no script row.
@@ -1240,6 +1295,10 @@ pub struct FontPicker<'a> {
     /// width.
     #[style_key]
     width_chars: Option<u16>,
+    /// Lets the user resize the dropdown at its free corners and remembers its size under a host-owned key.
+    /// Give related picker fields the same key to share their menu size, or distinct keys for independent sizes.
+    #[prop(name = "remember_popup_size", must_use)]
+    popup_size: Option<SaveKey>,
 }
 
 /// How many times a closed [`FontPicker`] built its stop list on `ctx`, for regression trials.
@@ -1296,6 +1355,7 @@ impl<'a> FontPicker<'a> {
             host_picked: None,
             compact: false,
             width_chars: None,
+            popup_size: None,
         }
         .label(label)
         .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
@@ -1617,6 +1677,10 @@ pub struct FontPickerStyle {
     pub(crate) kept_line: f32,
     /// The gap between the menu's stacked rows: `space.gap.row`.
     pub(crate) row_gap: f32,
+    /// Padding surrounding a remembered dropdown's content.
+    pub(crate) popup_pad: f32,
+    /// The categorical colors (`data.series.*`) a [`FamilySet::series`] swatch shows.
+    pub(crate) series: [Srgba; 8],
 }
 
 /// The sample of a family row at one preview size: how high its band is, and how high the row holding it is.
@@ -1705,6 +1769,8 @@ impl Component for FontPicker<'_> {
             star_column,
             kept_line: control.height,
             row_gap: cx.tokens.space.gap.row,
+            popup_pad: cx.tokens.space.pad.control,
+            series: cx.tokens.color.data.series.map(Srgba::from),
         }
     }
 
@@ -1863,7 +1929,9 @@ impl Component for FontPicker<'_> {
         rows::end_preview(self, cx);
         let typing = cx.memory::<Typing>();
         typing.highlight = None;
-        typing.expanded.clear();
+        if !typing.expanded.is_empty() {
+            typing.expanded = Arc::default();
+        }
         typing.rested.clear();
         typing.unavailable = None;
         // Collect stepping input before building the sorted stop list: idle frames carry neither arrow moves nor
@@ -1881,7 +1949,7 @@ impl Component for FontPicker<'_> {
             if wheel.phase == WheelPhase::End {
                 None
             } else if let StepResult::Set(along) =
-                wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, wheel, cx.env.direction().is_rtl())
+                wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, wheel, cx.flow.is_rtl())
                 && along != 0.0
             {
                 Some((wheel.phase, along))
@@ -1984,7 +2052,7 @@ impl Component for FontPicker<'_> {
         let family = cx.value().cloned().unwrap_or_default();
         let missing = self.missing_face(&family).is_some();
         let trailing = Self::trailing(name.clone(), missing, cx.env.get());
-        let placed = place(cx.content_rect, &cx.style.field, &[], &trailing, cx.env.direction().is_rtl());
+        let placed = place(cx.content_rect, &cx.style.field, &[], &trailing, cx.flow.is_rtl());
         if let (true, Some(at)) = (missing, placed.trailing.first()) {
             let color = cx.resolve(&cx.style.warning);
             ui.draw().icon(*at, &IconSpec::svg(IconId::new(WARNING_ICON)).color(color));
