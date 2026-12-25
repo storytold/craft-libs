@@ -511,17 +511,20 @@ fn sort_dedup(v: &mut Vec<String>) {
 }
 
 /// The language of a BCP 47 tag with the script it is written in, without the region: a font can tag its typographic
-/// and legacy names with different regions of one language (`de-DE`, `de-AT`). Chinese has a script also where the tag
-/// names none, from its region: `zh-CN` is `hans`, `zh-HK` is `hant`. Another language has one where its region writes
-/// another script than the language's usual one (`sr-ME` is `latn`). The regions are those of `craft_i18n::scripts` and
-/// `craft_i18n::han`, which the font picker reads the interface language with.
-pub(crate) fn written_language(tag: &str) -> (String, Option<String>) {
+/// and legacy names with different regions of one language (`de-DE`, `de-AT`). A tag without a script has the one its
+/// region writes (`sr-ME` is `latn`, `zh-HK` is `hant`), else the language's usual one, so `sr-RS` is the same as
+/// `sr-Cyrl-RS`. The scripts are those of `craft_i18n::scripts` and `craft_i18n::han`, which the font picker reads the
+/// interface language with.
+pub(crate) fn written_language(tag: &str) -> (String, String) {
     let mut subtags = tag.split(['-', '_']).map(str::to_ascii_lowercase);
     let language = subtags.next().unwrap_or_default();
     // An extension or a private use (`zh-x-hant`) starts with a one-letter subtag and names no script or region.
     let rest: Vec<String> = subtags.take_while(|s| s.len() != 1).collect();
-    let script = rest.iter().find(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic())).cloned();
-    if script.is_some() {
+    let script = rest.iter().find(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic()));
+    // `Hani` names Chinese characters without saying which forms, so the region still decides.
+    let forms_open = |script: &str| script == "hani" && matches!(language.as_str(), "zh" | "yue" | "wuu");
+    if let Some(script) = script.filter(|s| !forms_open(s)) {
+        let script = script.clone();
         return (language, script);
     }
     let region = rest.iter().find(|s| s.len() == 2).map_or("", String::as_str);
@@ -538,10 +541,49 @@ pub(crate) fn written_language(tag: &str) -> (String, Option<String>) {
         ("ky", "tr") | ("sr", "me" | "ro" | "tr") => "latn",
         ("sd", "in") => "deva",
         ("zh", "au" | "bn" | "gb" | "gf" | "hk" | "id" | "mo" | "pa" | "pf" | "ph" | "sr" | "th" | "tw" | "us" | "vn") => "hant",
-        ("zh", _) | ("yue", "cn") => "hans",
-        _ => return (language, None),
+        ("yue", "cn") => "hans",
+        _ => usual_script(&language),
     };
-    (language, Some(script.to_owned()))
+    (language, script.to_owned())
+}
+
+/// The script subtag a language is usually written in; Latin for a language not in the table.
+fn usual_script(language: &str) -> &'static str {
+    match language {
+        "ja" => "jpan",
+        "ko" => "kore",
+        "zh" | "wuu" => "hans",
+        "yue" => "hant",
+        "be" | "bg" | "ba" | "ce" | "cv" | "kk" | "ky" | "mk" | "mn" | "ru" | "sah" | "sr" | "tg" | "tt" | "uk" => "cyrl",
+        "el" => "grek",
+        "ar" | "ckb" | "fa" | "ks" | "ps" | "sd" | "ug" | "ur" => "arab",
+        "he" | "yi" => "hebr",
+        "syr" => "syrc",
+        "dv" => "thaa",
+        "ka" => "geor",
+        "hy" => "armn",
+        "hi" | "mr" | "ne" | "sa" | "kok" | "mai" | "bho" => "deva",
+        "bn" | "as" | "mni" => "beng",
+        "pa" => "guru",
+        "gu" => "gujr",
+        "or" => "orya",
+        "ta" => "taml",
+        "te" => "telu",
+        "kn" => "knda",
+        "ml" => "mlym",
+        "si" => "sinh",
+        "th" => "thai",
+        "lo" => "laoo",
+        "km" => "khmr",
+        "my" => "mymr",
+        "am" | "ti" => "ethi",
+        "bo" | "dz" => "tibt",
+        // Scripts `craft_i18n::Script` has no name for: `iu-Latn-CA` is another script than `iu`.
+        "iu" => "cans",
+        "ii" => "yiii",
+        "chr" => "cher",
+        _ => "latn",
+    }
 }
 
 /// The names of `family` in other languages: the typographic records, then the legacy ones of the languages those leave

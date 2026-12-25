@@ -878,12 +878,16 @@ pub(crate) fn named_face(family: &str, style: &str, postscript: &str, weight: u1
     translated_face(family, style, postscript, weight, panose, &[])
 }
 
-/// [`named_face`] with its family name in other languages too, each after its Windows language ID.
+/// The language ID of the first language tag in a face's own list, which [`translated_face`] writes as `zh-Latn-TW`: no
+/// Windows language ID is Chinese in Latin letters.
+const ZH_LATN_TW: u16 = 0x8000;
+
+/// [`named_face`] with its family name in other languages too, each after its Windows language ID or [`ZH_LATN_TW`].
 fn translated_face(family: &str, style: &str, postscript: &str, weight: u16, panose: [u8; 10], translations: &[(u16, &str)]) -> Vec<u8> {
     use write_fonts::FontBuilder;
     use write_fonts::tables::head::Head;
     use write_fonts::tables::maxp::Maxp;
-    use write_fonts::tables::name::{Name, NameRecord};
+    use write_fonts::tables::name::{LangTagRecord, Name, NameRecord};
     use write_fonts::tables::os2::Os2;
     use write_fonts::types::{NameId, Tag};
 
@@ -895,8 +899,12 @@ fn translated_face(family: &str, style: &str, postscript: &str, weight: u16, pan
     ];
     records.extend(translations.iter().map(|&(language, name)| NameRecord::new(3, 1, language, NameId::new(1), name.to_owned().into())));
     records.sort_by_key(|r| (r.platform_id, r.encoding_id, r.language_id, r.name_id));
+    let mut name = Name::new(records);
+    if translations.iter().any(|&(language, _)| language == ZH_LATN_TW) {
+        name.lang_tag_record = Some(vec![LangTagRecord::new("zh-Latn-TW".to_owned().into())]);
+    }
     let mut builder = FontBuilder::new();
-    builder.add_table(&Name::new(records)).expect("name");
+    builder.add_table(&name).expect("name");
     builder.add_table(&Os2 { us_weight_class: weight, us_width_class: 5, panose_10: panose, ..Default::default() }).expect("OS/2");
     builder.add_table(&Maxp::new(1)).expect("maxp");
     builder.add_table(&Head { units_per_em: 1000, ..Default::default() }).expect("head");
@@ -940,6 +948,10 @@ fn a_family_shows_its_name_in_the_script_of_the_interface() {
     assert_eq!(shown_in(&english_in_hong_kong, "zh-Hant"), "測試宋體", "a name of its own before the repeated English one");
     assert_eq!(shown_in(&face(&[(CN, "测试宋体")]), "zh-Hant"), "测试宋体", "the only Chinese name");
     assert_eq!(shown_in(&face(&[(TW, "Test Song"), (CN, "测试宋体")]), "zh-Hant"), "Test Song", "its name in Traditional Chinese is the English one");
+
+    let latin_in_taiwan = face(&[(CN, "测试宋体"), (ZH_LATN_TW, "Test Song")]);
+    assert_eq!(shown_in(&latin_in_taiwan, "zh-Latn-TW"), "Test Song", "Chinese in Latin letters before Chinese characters");
+    assert_eq!(shown_in(&latin_in_taiwan, "zh-CN"), "测试宋体");
 
     let serbian = face(&[(0x241A, "Test Pesma"), (0x281A, "Тест Песма")]);
     assert_eq!(shown_in(&serbian, "sr"), "Тест Песма");

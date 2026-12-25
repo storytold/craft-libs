@@ -2173,21 +2173,27 @@ fn a_legacy_family_name_in_another_script_is_listed() {
     assert_eq!(listed(("zh-US", "測試黑體"), ("zh-TW", "測試黑體 Light")), ["測試黑體"], "Traditional Chinese in two regions");
     assert_eq!(listed(("ms-MY", "Ujian"), ("ms-BN", "Ujian Light")), ["Ujian"], "Latin Malay in two regions");
     assert_eq!(listed(("kk-KZ", "Сынақ"), ("kk", "Сынақ Light")), ["Сынақ"], "a region with the usual script");
+    assert_eq!(listed(("sr-Cyrl-RS", "Тест"), ("sr-RS", "Тест Light")), ["Тест"], "the usual script, named by the typographic tag");
+    assert_eq!(listed(("sr", "Тест"), ("sr-Cyrl-CS", "Тест Light")), ["Тест"], "the usual script, named by the legacy tag");
+    assert_eq!(listed(("zh-Hani-CN", "测试黑体"), ("zh-Hani-TW", "測試黑體")), ["测试黑体", "測試黑體"], "Han without its forms");
+    assert_eq!(listed(("zh-Hani-TW", "測試黑體"), ("zh-Hant", "測試黑體 Light")), ["測試黑體"], "Han in a Traditional region");
+    assert_eq!(listed(("iu", "ᐆᒃᑑᑎ"), ("iu-Latn-CA", "Uuktuuti")), ["ᐆᒃᑑᑎ", "Uuktuuti"], "Inuktitut in syllabics and in Latin letters");
 }
 
-/// The script the catalog reads from a language's region is the one craft-i18n gives it, which the font picker reads the
-/// interface language with, and a region it reads none from writes the language's usual script.
+/// The script the catalog reads from a language tag without one is the one craft-i18n gives the tag, which the font
+/// picker reads the interface language with: from the region, or the language's usual script.
 #[test]
-fn regions_name_the_script_craft_i18n_gives_them() {
+fn languages_and_regions_have_the_script_craft_i18n_gives_them() {
     use craft_i18n::{Han, han, scripts};
+    let pairs = || ('a'..='z').flat_map(|a| ('a'..='z').map(move |b| format!("{a}{b}")));
+    let by_region = ["az", "de", "ha", "kk", "ku", "ky", "ms", "pa", "sd", "sr", "tg", "ug", "uz", "wuu", "yue", "zh"];
+    let regions = by_region.iter().flat_map(|language| pairs().map(move |region| format!("{language}-{region}")));
+    let three_letters = ["bho", "ckb", "kok", "mai", "mni", "sah", "syr", "wuu", "yue"].map(str::to_owned);
     let read = |tag: &str| (scripts(tag), han(tag) == Some(Han::Simplified));
-    for language in ["az", "de", "ha", "kk", "ku", "ky", "ms", "pa", "sd", "sr", "tg", "ug", "uz", "yue", "zh"] {
-        for region in ('a'..='z').flat_map(|a| ('a'..='z').map(move |b| format!("{a}{b}"))) {
-            let tag = format!("{language}-{region}");
-            let (_, script) = crate::scan::written_language(&tag);
-            let written = script.map_or_else(|| language.to_owned(), |script| format!("{language}-{script}"));
-            assert_eq!(read(&tag), read(&written), "{tag} is read as {written}");
-        }
+    for tag in pairs().chain(three_letters).chain(regions) {
+        let (language, script) = crate::scan::written_language(&tag);
+        let written = format!("{language}-{script}");
+        assert_eq!(read(&tag), read(&written), "{tag} is read as {written}");
     }
 }
 

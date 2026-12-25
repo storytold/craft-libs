@@ -703,13 +703,18 @@ fn language_distance(tag: &str, wanted: &str) -> Option<u8> {
     if tag.len() == wanted.len() && subtags(tag).zip(subtags(wanted)).all(|(a, b)| a.eq_ignore_ascii_case(b)) {
         return Some(0);
     }
+    // `han` gives Latin Chinese (`zh-Latn`) forms too, so the scripts are compared first.
+    let wanted_scripts = craft_i18n::scripts(wanted);
+    if !craft_i18n::scripts(tag).iter().any(|script| wanted_scripts.contains(script)) {
+        return Some(OTHER_SCRIPT);
+    }
     Some(match (craft_i18n::han(tag), craft_i18n::han(wanted)) {
-        (Some(a), Some(b)) if a == b => 1,
-        (Some(Han::Simplified), Some(_)) | (Some(_), Some(Han::Simplified)) => OTHER_SCRIPT,
-        (Some(_), Some(_)) if tag.eq_ignore_ascii_case("zh-Hant") => 1,
-        (Some(_), Some(_)) => 2,
-        _ if craft_i18n::scripts(tag) == craft_i18n::scripts(wanted) => 1,
-        _ => OTHER_SCRIPT,
+        (Some(a), Some(b)) if a != b => match (a, b) {
+            (Han::Simplified, _) | (_, Han::Simplified) => OTHER_SCRIPT,
+            _ if tag.eq_ignore_ascii_case("zh-Hant") => 1,
+            _ => 2,
+        },
+        _ => 1,
     })
 }
 
