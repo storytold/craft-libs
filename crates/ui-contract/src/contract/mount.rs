@@ -17,7 +17,7 @@ use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{self, ViewportOpen, WindowSpec};
 use craft_behavior::ScopeKind;
 use craft_behavior::overlay::MinWidth;
-use egui::{Id, Pos2, Rect, Ui, Vec2};
+use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
 
 /// The host a mount chose, and whether it shows the container fading out.
 pub(super) struct Mounted {
@@ -156,6 +156,16 @@ pub(super) fn pane_grip_id(id: Id) -> Id {
     sub(id, "pane_grip")
 }
 
+/// The extent an edge pane with no rect of its own shows at along its edge. A grip gesture's extent wins while it runs.
+/// Else a fixed extent, else the pane's own memory, seeded from the size the pane first took and kept until the user
+/// resizes it: the body's size does not carry it, since a filling body takes what the pane gives. `None` for a pane no
+/// pass showed yet, which takes its extent from its content.
+pub(super) fn pane_extent(ctx: &Context, id: Id, pane: &ShellPane) -> Option<f32> {
+    let along_x = matches!(pane.edge, PaneEdge::Start | PaneEdge::End);
+    let grip = MemoryStage::peek::<PaneGrip>(ctx, pane_grip_id(id)).extent;
+    grip.or(pane.extent).or_else(|| layout_memory::read(ctx, pane_extent_id(id)).map(|size| if along_x { size.x } else { size.y }))
+}
+
 impl Host for PaneHost {
     fn run(&mut self, id: Id, parent: &mut Ui, env: &Env, pass: &mut HostPass<'_>) {
         // A pane the caller laid out shows in its rect and leaves the room of its siblings alone; one as large as its
@@ -184,20 +194,18 @@ impl Host for PaneHost {
             return;
         }
         let rtl = env.direction.is_rtl();
-        let (edge, along_x) = match self.0.edge {
-            PaneEdge::Start => (if rtl { Edge::Right } else { Edge::Left }, true),
-            PaneEdge::End => (if rtl { Edge::Left } else { Edge::Right }, true),
-            PaneEdge::Top => (Edge::Top, false),
-            PaneEdge::Bottom => (Edge::Bottom, false),
-            _ => (Edge::Center, false),
+        let edge = match self.0.edge {
+            PaneEdge::Start if rtl => Edge::Right,
+            PaneEdge::Start => Edge::Left,
+            PaneEdge::End if rtl => Edge::Left,
+            PaneEdge::End => Edge::Right,
+            PaneEdge::Top => Edge::Top,
+            PaneEdge::Bottom => Edge::Bottom,
+            _ => Edge::Center,
         };
         let ctx = parent.ctx().clone();
-        // A grip gesture's extent wins while it runs. Else a fixed extent, else the pane's own memory, seeded from the
-        // size the pane first took and kept until the user resizes it: the body's size does not carry it, since a
-        // filling body takes what the pane gives.
         let extent = pane_extent_id(id);
-        let grip = MemoryStage::peek::<PaneGrip>(&ctx, pane_grip_id(id)).extent;
-        let last = grip.or(self.0.extent).or_else(|| layout_memory::read(&ctx, extent).map(|size| if along_x { size.x } else { size.y }));
+        let last = pane_extent(&ctx, id, &self.0);
         // A measuring run lays the pane out in a room that can differ from the real run's: its egui panel takes an id
         // of its own, so egui sees the real panel once per pass and keeps the state the real run gave it.
         let panel = sub(id, ("pane", self.0.name));

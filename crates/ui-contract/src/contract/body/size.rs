@@ -605,6 +605,19 @@ impl<'b> BodyHooks<'b> {
             _ => match (&props.mount, at) {
                 (Mount::Pane(ShellPane { at: Some(rect), content_extent: true, .. }), _) => rect.size(),
                 (_, ShowAt::Rect(rect)) => rect.size(),
+                // An edge pane with no rect of its own runs in the slot its host gives it (`PaneHost`): its extent
+                // along its edge, out of the room of the flow and never more than it. A run that has no slot yet, as
+                // the measuring run in the flow the pane is shown from, takes the room of that slot, so content that
+                // wraps to the pane's width (a wrapping row, a paragraph, a field of several lines) measures the lines
+                // the pane shows it on and a scrolling body scrolls to its end.
+                (Mount::Pane(pane), ShowAt::Flow) if pane.at.is_none() && pane.edge != PaneEdge::Center => {
+                    let room = crate::layout::flow_room(ui, env);
+                    match crate::contract::mount::pane_extent(ui.ctx(), id, pane) {
+                        Some(extent) if matches!(pane.edge, PaneEdge::Start | PaneEdge::End) => Vec2::new(extent.min(room.x), room.y),
+                        Some(extent) => Vec2::new(room.x, extent.min(room.y)),
+                        None => room,
+                    }
+                }
                 (_, ShowAt::Flow) => {
                     let room = crate::layout::flow_room(ui, env);
                     // A row that shrinks its children to fit gives a body among them a width: it measures and shows
