@@ -2510,6 +2510,7 @@ pub(crate) mod hit_trials {
                     assert_eq!(hit(x, y), None, "{x},{y} on a line");
                 }
                 // Where the band starts the edge has it.
+                // design: allow[test/literal-size](screen-space probe point just outside the line for the hit test, not a size)
                 assert_eq!(hit(200.0, 99.5), Some(BoxPart::Edge(0)));
             });
             seen.set(true);
