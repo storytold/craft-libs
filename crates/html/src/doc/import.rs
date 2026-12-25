@@ -1,4 +1,4 @@
-use super::builder::{Builder, ImageLoader, note_mark, parse_sheet};
+use super::builder::{Builder, ImageLoader, block_kind, note_mark, parse_sheet};
 use super::lexer::{Lexer, Tok};
 use super::math_ruby::{read_math, read_ruby};
 use super::{Document, Flow, Inline, model};
@@ -73,7 +73,8 @@ pub(super) fn parse_in(s: &str, images: ImageLoader, page: bool) -> Flow {
                     && let Some((id, endnote)) = note_mark(&attrs)
                 {
                     // The element holds the note's number as Word showed it; the note numbers
-                    // itself. A mark that never ends is read as the link it also is.
+                    // itself. A mark that never ends, or not before its paragraph does, is read
+                    // as the link it also is: skipping to an end further on would drop text.
                     let from = lx.pos();
                     let mut ended = false;
                     for _ in 0..NOTE_MARK_TOKENS {
@@ -82,7 +83,8 @@ pub(super) fn parse_in(s: &str, images: ImageLoader, page: bool) -> Flow {
                                 ended = true;
                                 break;
                             }
-                            Some(Tok::Start { name, .. }) if name == "a" => break,
+                            Some(Tok::Start { name, .. }) if name == "a" || block_kind(&name).is_some() => break,
+                            Some(Tok::End(n)) if block_kind(&n).is_some() => break,
                             None => break,
                             _ => {}
                         }

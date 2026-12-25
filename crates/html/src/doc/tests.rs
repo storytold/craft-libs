@@ -391,6 +391,21 @@ fn a_word_note_without_its_other_half_keeps_what_it_has() {
     // A mark that never ends is still the text and link it was.
     let f = parse("<p>Alpha<a style='mso-footnote-id:ftn1' href=\"#_ftn1\">[1] and the rest</p>");
     assert_eq!(texts(&f), ["NormalNone:Alpha[1] and the rest"]);
+    // So is one whose end comes only after its paragraph's: what lies between is not its number.
+    let f = parse("<p>Alpha<a style='mso-footnote-id:ftn1' href=\"#_ftn1\">[1]</p><p>Bravo</p><p>Charlie</a></p>");
+    assert_eq!(texts(&f), ["NormalNone:Alpha[1]", "NormalNone:Bravo", "NormalNone:Charlie"]);
+    assert!(notes_of(paras(&f)[0]).is_empty());
+}
+
+#[test]
+fn a_word_note_mark_takes_its_last_id() {
+    // A repeated declaration is decided by the last one, as everywhere in a style.
+    let f = parse(
+        "<p>Alpha<a style='mso-footnote-id:old;mso-footnote-id:ftn1' href=\"#_ftn1\">[1]</a></p>\
+         <div style='mso-element:footnote-list'><div style='mso-element:footnote' id=ftn1><p>The note</p></div></div>",
+    );
+    assert_eq!(texts(&f), ["NormalNone:Alpha"]);
+    assert_eq!(notes_of(paras(&f)[0]), [(false, String::new(), "The note".to_string())]);
 }
 
 #[test]
