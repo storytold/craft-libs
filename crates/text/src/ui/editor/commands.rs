@@ -95,6 +95,18 @@ pub enum TextEditorCommand {
     /// Loosen the tracking or kerning in large steps.
     #[command(label = "Loosen Tracking More", default = "Cmd+Alt+Right")]
     TrackingMoreFar,
+    /// Set the tracking to 0. On macOS Cmd+Shift+Q belongs to the system (Log Out), so Control joins it there.
+    #[command(label = "Reset Tracking", default = "Cmd+Shift+Q", default(mac = "Cmd+Ctrl+Shift+Q"))]
+    ResetTracking,
+    /// Set the horizontal scale to 100 %.
+    #[command(label = "Reset Horizontal Scale", default = "Cmd+Shift+X")]
+    ResetHorizontalScale,
+    /// Set the vertical scale to 100 %.
+    #[command(label = "Reset Vertical Scale", default = "Cmd+Alt+Shift+X")]
+    ResetVerticalScale,
+    /// Set the leading to automatic.
+    #[command(label = "Auto Leading", default = "Cmd+Alt+Shift+A")]
+    ResetLeading,
     /// End the session without its edits, whatever `esc_commits` says; nothing while an IME composition is open.
     #[command(label = "Cancel Text", default = "Cmd+.")]
     Cancel,
@@ -134,6 +146,10 @@ impl TextEditorCommand {
             C::TrackingMore => tracking(TRACKING_STEP),
             C::TrackingLessFar => tracking(-TRACKING_STEP * FAR),
             C::TrackingMoreFar => tracking(TRACKING_STEP * FAR),
+            C::ResetTracking => StyleKey::Reset(super::CharReset::Tracking),
+            C::ResetHorizontalScale => StyleKey::Reset(super::CharReset::HorizontalScale),
+            C::ResetVerticalScale => StyleKey::Reset(super::CharReset::VerticalScale),
+            C::ResetLeading => StyleKey::Reset(super::CharReset::Leading),
         })
     }
 

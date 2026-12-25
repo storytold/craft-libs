@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
+
+- An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
+  level stood two steps in, and a narrow list took part of the step from the deeper levels. In a narrow list the name
+  is now cut before the indent narrows.
+- `TreeLeaves::NoDisclosure` gives a `List` of nested rows that never open or close the same layout.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
@@ -119,6 +126,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   registered with `AppIcons::with_fills` is left out of the pointer painted in the window, as it is of the cursor image.
 - An icon with no plain white, whose unclassed parts are all white, or with a pale `accent` part looks the same as before.
 
+### craft-ui-contract: Tab hides and shows the panels after a flyout closes or the panels come back
+
+- With `RootEnv::tab_toggles_chrome`, a control that a press had focused still leaves Tab to the panels after a flyout,
+  a menu or the menu bar gave it the focus back. Tab went on to the next control of the panel. A control the keyboard
+  reached still passes the focus on.
+- A floating window that the shell hid and shows again takes no focus: with the panels, after a screen mode that shows
+  the document only, and after a page closes. It took the focus from the document canvas. A window the app opens with a
+  key still takes it, also when the same key shows the panels.
+- A floating window that the shell hides after a press focused a control in it gives the focus back to the canvas or to
+  nothing, no longer to another control the focus was on before. Closing the window still gives that control the focus.
+
 ### craft-ui-contract: a window's focus is known on Wayland
 
 - A footer button with `FooterButton::armed_after` can be clicked on Wayland, and wherever else the platform tells no
@@ -196,6 +214,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `overlay::Placement` also holds the `size` the overlay was given and the `anchor` it hangs from, which reaches out to
   the avoided rect when the overlay stands off it.
 
+### craft-artcraft-ui: the Generate Image panel
+
+- `GeneratePanel` makes a picture from a description. It shows the account and its credits, the form with the model, the
+  shape and the size, the price above Generate, the picture under way or just finished, and the recent pictures with
+  what can be done with each. The app gives it a `GenerateView` and one `Draft`, and gets a `GenerateAction` back.
+- Generate has the price in its name. It is disabled, and says why, while the price is not known, while another picture
+  is being made, and while it is not known whether ArtCraft started the last one. It takes no press for half a second
+  after a press or a new price, so that a double click makes one picture.
+- `SendDialog` asks before a description is sent. `StopWaitingDialog`, `NewTryDialog` and `QuitDialog` ask before the
+  person gives something up. `PermissionRow` shows the permission to send and turns it off.
+- `AccountNotices` also shows the notices about the connection and the credits: not enough, used and low.
+  `AccountNotices::still_out_of_reach` announces the connection notice again after a try that failed.
+  `SignOutDialog::not_private` adds that a new picture may still be visible to other people.
+- `WebPage::AboutCredits` is a new page to open. An app that shows the panel needs its address.
+
+### craft-ui-widgets: a text hosted in a notice keeps all its lines
+
+- An inline or card `Notice` measures the components of `Notice::content` at the width they are shown across. A hosted
+  text that wraps there used to lose every line after the first.
+- A `Text` that is measured for a room of a given size wraps at the width of the room.
+
 ### craft-artcraft-ui: the ArtCraft account screens
 
 - New crate, `craft::artcraft_ui` behind the feature `artcraft-ui`. `SignInDialog` shows the code to compare with the
@@ -259,11 +298,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the inset of `WindowHost::frame` by the zoom itself no longer does.
 - `MacInset::at_zoom` converts an inset.
 
+### craft-ui-widgets, craft-review: faint translucent and tinted buttons have an edge at high contrast
+
+- At high contrast a button with a translucent fill is judged by the color that fill makes on the panel. A look without
+  an edge of its own whose color there is too faint gets the edge an opaque fill already had.
+- `Button::tint` with a color that is too faint on the panel stays inside the button's edge, and so does the pointer's
+  overlay over it. The tint used to cover that edge. A tint that stands out fills the whole button as before.
+- The flat Reply of a note pop-up (`NoteReplyLook::Flat`) keeps the note's hue in its edge, moved in lightness until the
+  edge shows on the note's tint.
+
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
   contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
   a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
+
+### craft-ui-contract, craft-ui-panels, craft-ui-patterns: Shift+Tab in full screen shows every docked panel
+
+- In body-only mode Shift+Tab shows the start dock and the panels beside the canvas too, not the end dock alone
+  (`ShellCx::dock_visible`). A host that keeps its toolbar in the start dock hides it there with `HidePanels::Except`,
+  read from `ShellCx::dock_flipped`.
+- In body-only mode the groups beside a canvas (a row under it) lie over it between the docks, as the docks do, and the
+  canvas keeps the whole body. Before, they took room from it and ran on under the docks.
+- `SplitArea::without_dividers` and `FrameRules::groups_over` let a host show such groups, and then their dividers, after
+  the canvas.
 
 ### craft-ui-shell: an options bar dragged out of the top band
 
@@ -467,12 +525,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A context menu the app opens through its binding hangs at the pointer only over the visible part of its opener, else
   from the opener.
 
+### craft-ui-contract: a shortcut on an arrow with Cmd, Ctrl or Alt runs with the document canvas focused
+
+- An arrow with Cmd, Ctrl or Alt that the keymap binds to an enabled command runs it while the document canvas has the
+  focus, as it does with nothing focused. Before, the focused canvas took every arrow as a nudge. An unbound arrow, a
+  plain one and one with Shift alone nudge as before, and a text editor keeps its caret keys.
+
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 
 - `RootEnv::scale_over_window` (`ScaleChoice::OverWindow`) sets the interface scale over the window's own scale, with
   the desktop's text size where an X11 window under GNOME or Cinnamon carries it. An app that was drawn at the window's
   scale can install a `SystemReader`, for reduced motion and the caret's blink, and keep its size.
 - `RootEnv::scale` is unchanged: it takes that text size out, so a set 100% is 100% of the display.
+
+### craft-layers, craft-ui-widgets: the empty part of a layer row can show a tooltip
+
+- `LayerTree::row_tip` gives the tooltip over the empty part of a layer's row, right of its name. It shows below
+  the row; the name, the thumbnails and the indicators keep their own. The default is none, so no panel changes until
+  its app gives one.
+- `ListRow::room_tip` is the same for any list row: a tooltip over the room between the label's end and the trailing
+  items, or before the detail on a heading row.
 
 ### craft-ui-contract: a tooltip no longer flashes as the pointer goes from one part of a control to the next
 
@@ -556,6 +628,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   more under the pointer. At rest it used to be nearly the track's colour in most themes. A canvas bar with document
   chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
   `Thin` see no change.
+
+### craft-ui-widgets, craft-ui-panels, craft-ui-patterns: a search can point at where a result lives
+
+- `CommandPalette` reports the command of the row under the pointer in `PaletteOutput::hovered`, a disabled one too.
+- `TargetNote` is a short text beside a part of the window that a `TargetMark` rings. It takes no presses and no focus.
+- A `ToolRail` slot tells `commands::shown` where its tools are: its button shows one tool and holds the ones behind it
+  (`Shown::holder`). The command palette's callout now rings the slot of a tool, too.
+- `commands::shown_all` lists every control that shows or holds a command, not only the first.
 
 ### craft-font-instructions: older Chinese and Japanese fonts are drawn with their strokes in place
 
@@ -1596,6 +1676,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
   pickers' "Mixed". A mixed select now reads that word as its accessible value instead of an empty one.
+
+### craft-text: the styles panels can select several styles for Delete alone
+
+- `TextStylesPanel::pick_several` makes Ctrl or Cmd-click, and Ctrl+Space at the keyboard, add or remove a row without
+  applying it. While several rows are selected, Delete is the only command on a style that is enabled, in the footer, the
+  panel menu and the row menu. Shift selects no range and rows do not drag, unlike `highlighting`. Off by default. It
+  does nothing while `highlighting` is on, which keeps its ranges and row drags, nor with a `Bind::kept` or `Bind::given`
+  selection, which cannot hold the toggled rows. A check on the selection binding that refuses a pick keeps the rows
+  that were selected, and a right-click holding Cmd on an unselected style picks it alone for its menu. A command that
+  reaches the panel in a pass that changes the selection is decided on the selection that pass leaves.
 
 ### craft-text
 
