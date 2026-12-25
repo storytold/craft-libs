@@ -909,18 +909,23 @@ fn a_package_over_4_gib_opens_from_its_index() {
     let tail = file.len - (64 << 10) - 22;
     let reads = Rc::clone(&file.reads);
     let beyond_tail = || reads.borrow().iter().filter(|r| r.start < tail).cloned().collect::<Vec<_>>();
+    let video = video_start..video_start + video_len;
+    let in_video = || reads.borrow().iter().filter(|r| r.start < video.end && video.start < r.end).cloned().collect::<Vec<_>>();
 
     let mut own_handle = file.clone();
     let mut pkg = SeekablePackage::open(file, &LIMITS, INDEX).unwrap();
     assert_eq!(beyond_tail(), [], "opening read only the end of the file");
     let read: u64 = reads.borrow().iter().map(|r| r.end - r.start).sum();
     assert!(read < video_len / 1000, "opening read {read} bytes");
+    // That window holds the video's last bytes; from here on no read touches the video.
+    reads.borrow_mut().clear();
 
     assert_eq!(pkg.read("ppt/slides/slide1.xml"), Ok(Some(SLIDE.to_vec())), "a part past 4 GiB, its checksum verified");
     let rels = pkg.rels("ppt/slides/slide1.xml").unwrap();
     let target = rels.target("rId1").unwrap().to_string();
+    assert_eq!(in_video(), [], "the slide and its relationships were read without the video");
     assert_eq!(pkg.read(&target), Err(Error::PartTooLarge { part: target.clone(), limit: LIMITS.max_part }));
-    assert_eq!(beyond_tail(), [], "the video was refused from its declared size");
+    assert_eq!(in_video(), [], "the video was refused from its declared size");
 
     let range = pkg.stored_range(&target).unwrap().expect("a stored part");
     assert_eq!((range.start, range.len), (video_start, video_len));
