@@ -23,7 +23,7 @@ use crate::ui::shape::VectorMode;
 
 pub use dialog::{CreateShapeDialog, CreateShapeOptions, CreatedShape};
 pub use tool::ShapeDragTool;
-pub use words::{CreateShapeWords, ShapeDragWords};
+pub use words::{CreateCustomShapeWords, CreateShapeWords, ShapeDragWords};
 
 /// The Shape tools. Photoshop's Rectangle draws a rounded rectangle when the corner radius is over
 /// 0; VectorCraft (Illustrator) has its own Rounded Rectangle and Star.

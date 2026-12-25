@@ -48,3 +48,12 @@ craft_ui::words! {
         bad_size: template "createShape.badSize" = "{field} must be between 1 and {max} pixels";
     }
 }
+
+craft_ui::words! {
+    /// Labels used only by hosts that open the Custom Shape dialog.
+    pub struct CreateCustomShapeWords {
+        custom: "createShape.custom" = "Create Custom Shape";
+        preserve_proportions: "createShape.preserveProportions" = "Preserve Proportions";
+        bad_custom_size: template "createShape.badCustomSize" = "{field} must be between 0 and 3000 pixels";
+    }
+}
