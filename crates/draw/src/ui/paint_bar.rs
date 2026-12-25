@@ -9,8 +9,8 @@ use craft_theme::Srgba;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::choice::{Checkbox, Swatch, SwatchFill, SwatchImage};
 use craft_ui::contract::{
-    Bind, BodyCx, Entry, FieldLayout, Gap, LabelKind, PopupKind, Props as _, Remember as _, Show as _, ShowContainer as _, SideLabel, Trigger,
-    clicked,
+    Bind, BodyCx, Entry, FieldLayout, Gap, GlyphLabel, LabelKind, PopupKind, Props as _, Remember as _, Show as _, ShowContainer as _, SideLabel,
+    Trigger, clicked,
 };
 use craft_ui::display::Divider;
 use craft_ui::form::Field;
@@ -18,8 +18,8 @@ use craft_ui::layout_components::Row;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
-use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
+use craft_ui::style::TextInk;
 use craft_ui::text::{NumberField, PopupSliderEscape, RangeAlert};
 use egui::{Response, Ui};
 
@@ -32,7 +32,7 @@ pub use words::PaintBarWords;
 /// The icon of the toggles that let pen pressure control the opacity or the size.
 const PRESSURE: &str = "target";
 
-/// The degrees the Brush's and Pencil's Angle field holds.
+/// The degrees the Angle field holds.
 const ANGLE_RANGE: RangeInclusive<f64> = -180.0..=180.0;
 
 /// The painting tools the bar serves.
@@ -71,7 +71,7 @@ pub struct PaintValues<M> {
     pub erase_to_history: bool,
     /// The pencil erases where it starts on the foreground colour.
     pub auto_erase: bool,
-    /// The brush tip's angle in degrees, -180 to 180; the Brush's and Pencil's bars show it.
+    /// The brush tip's angle in degrees, -180 to 180; every bar shows it.
     pub angle: f64,
     /// The Mixer Brush's values.
     pub mixer: MixerValues,
@@ -101,6 +101,9 @@ impl<M> PaintValues<M> {
 #[derive(Clone, Copy, Debug, PartialEq, craft_ui::contract::MemoProps)]
 #[non_exhaustive]
 pub struct Smoothing {
+    /// Smoothing is on. While it is off the Smoothing field is greyed: it shows the amount and takes no input. The
+    /// options keep following the amount alone.
+    pub enabled: bool,
     /// The amount, 0 to 1.
     pub amount: f64,
     /// Pulled string mode.
@@ -114,9 +117,9 @@ pub struct Smoothing {
 }
 
 impl Default for Smoothing {
-    /// No smoothing, every option off.
+    /// Smoothing on at no amount, every option off.
     fn default() -> Self {
-        Smoothing { amount: 0.0, pulled_string: false, catch_up: false, catch_up_on_end: false, adjust_for_zoom: false }
+        Smoothing { enabled: true, amount: 0.0, pulled_string: false, catch_up: false, catch_up_on_end: false, adjust_for_zoom: false }
     }
 }
 
@@ -210,8 +213,9 @@ pub const MIXER_COMBINATIONS: [Option<(f64, f64, f64)>; 13] = [
 /// The index of the first combination of each group (Dry, Moist, Wet, Very Wet); a separator goes above each.
 pub const MIXER_GROUP_STARTS: [usize; 4] = [1, 4, 7, 10];
 
-/// The percents a field of the bar holds, whether it takes input, and whether it takes only digits, `-` and `%` as
-/// typed.
+/// The percents a field of the bar holds, whether it takes input, whether it takes only digits, `-`, `%` and the
+/// locale's decimal separator as typed, the tooltip over the control, and whether a disabled field shows an empty field instead of its value, which
+/// the Mixer Brush's Mix does while Wet is 0.
 struct Percents {
     range: RangeInclusive<f64>,
     enabled: bool,
@@ -220,23 +224,59 @@ struct Percents {
     whole: bool,
     /// The field's document key, which a host names to move the keyboard into it.
     key: Option<DocKey>,
+    /// The tooltip over the control; `None` where the control has none.
+    tip: Option<Label>,
+    /// Show an empty field while the field is disabled, and keep the value it holds.
+    blank_when_disabled: bool,
+    /// Empty text that commits is reported out of range; the value stays either way.
+    alert_emptied: bool,
 }
 
 impl Percents {
     /// 0 to 100 %.
     fn any(enabled: bool) -> Self {
-        Percents { range: 0.0..=100.0, enabled, pointer_caret: false, leading_plus_absolute: false, whole: false, key: None }
+        Percents {
+            range: 0.0..=100.0,
+            enabled,
+            pointer_caret: false,
+            leading_plus_absolute: false,
+            whole: false,
+            key: None,
+            tip: None,
+            blank_when_disabled: false,
+            alert_emptied: false,
+        }
     }
 
     /// 1 to 100 %, for Opacity and Flow: a stroke at 0 % paints nothing, so a typed 0 is out of range like 150, and
     /// the range alert names 1 %.
     fn from_one(enabled: bool, pointer_caret: bool) -> Self {
-        Percents { range: 1.0..=100.0, enabled, pointer_caret, leading_plus_absolute: false, whole: false, key: None }
+        Percents { range: 1.0..=100.0, ..Percents::any(enabled) }.pointer_caret(pointer_caret)
     }
 
-    /// The same percents, taking only digits, `-` and `%` as typed when `whole` is set.
+    /// The same percents, with the caret a pointer press makes kept when `on` is set.
+    fn pointer_caret(self, on: bool) -> Self {
+        Percents { pointer_caret: on, ..self }
+    }
+
+    /// The same percents, taking only digits, `-`, `%` and the locale's decimal separator as typed when `whole` is set.
     fn whole_typing(self, whole: bool) -> Self {
         Percents { whole, ..self }
+    }
+
+    /// The same percents, with `tip` as the control's tooltip.
+    fn tip(self, tip: &Label) -> Self {
+        Percents { tip: Some(tip.clone()), ..self }
+    }
+
+    /// The same percents, showing an empty field while disabled.
+    fn blank_when_disabled(self) -> Self {
+        Percents { blank_when_disabled: true, ..self }
+    }
+
+    /// The same percents, reporting empty text that commits as out of range when `on` is set.
+    fn alert_emptied(self, on: bool) -> Self {
+        Percents { alert_emptied: on, ..self }
     }
 }
 
@@ -245,7 +285,7 @@ impl Percents {
 enum AngleEntry {
     /// The Pencil's: a fraction is rounded to whole degrees.
     Rounded,
-    /// The Brush's: a fraction is cut to whole degrees as it is typed and reported as an invalid entry when it is
+    /// The other tools': a fraction is cut to whole degrees as it is typed and reported as an invalid entry when it is
     /// entered, as text that is no number is; empty text is reported out of range. Both keep the last valid angle.
     Checked,
 }
@@ -276,9 +316,12 @@ struct SmoothingOpen(bool);
 
 /// The bar's members for one painting tool, after the preset picker that carries the size and the hardness: a rule,
 /// Mode, Opacity and the pressure-for-opacity toggle, Flow and the build-up toggle (not the Pencil), Smoothing and its
-/// options, the Brush's and Pencil's Angle, the Pencil's rule and Auto Erase, Erase to History for the Eraser, a rule
-/// and the pressure-for-size toggle. Opacity and Flow hold 1 to 100 %, Smoothing 0 to 100 %, Angle whole degrees from
-/// -180 to 180. The Mixer Brush shows its load, combinations and mix values instead.
+/// options, the Angle (closed and empty for the Block eraser), the Pencil's rule and Auto Erase, Erase to History for
+/// the Eraser, a rule and the pressure-for-size toggle. Opacity and Flow hold 1 to 100 %, Smoothing 0 to 100 %, Angle
+/// whole degrees from -180 to 180. The Mixer Brush shows its load, combinations and mix values instead: its Load and
+/// Flow fields keep 1 to 100 %, its Mix field closes and shows empty while Wet is 0, and its five controls carry
+/// tooltips; after Flow it has the build-up toggle, Smoothing and its options and the Angle, and the pressure-for-size
+/// toggle at its end.
 #[must_use = "show the bar with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 #[pattern(probe(PaintBar<'static, u32>))]
@@ -287,8 +330,13 @@ pub struct PaintBar<'a, M: Value> {
     values: &'a mut PaintValues<M>,
     eraser_mode: Option<&'a mut EraserMode>,
     modes: &'a [Entry<M>],
+    /// The percent fields step and scrub as an options bar's ([`bar_fields`](Self::bar_fields)).
+    bar_fields: bool,
+    /// The percent fields step as an options bar's ([`bar_steps`](Self::bar_steps)).
+    bar_steps: bool,
     opacity_leading_plus_absolute: bool,
     erase_to_history_enabled: bool,
+    erase_to_history_keeps_check: bool,
     whole_percent_typing: bool,
     opacity_key: Option<DocKey>,
 }
@@ -306,15 +354,16 @@ pub struct PaintBarOutput<M> {
     pub mixer_load: bool,
     /// Clean Brush was chosen from the load swatch's menu.
     pub mixer_clean: bool,
-    /// A value was typed out of range, the last one this pass.
+    /// A value was typed out of range, the last one this pass. The Brush's Flow or Smoothing emptied and committed is
+    /// reported here too: the field keeps its value, and `typed` and `kept` are both that value.
     pub out_of_range: Option<RangeAlert>,
     /// A keystroke left a percent field's text outside its range in the pass it was typed, before any commit; the
     /// last one this pass. `Some` here means `values` holds the range's end the field wrote, not what was typed, so
     /// a host that applies only in-range keystrokes as they are typed leaves its own value where the last in-range
     /// keystroke left it. The pass that commits reports [`Self::out_of_range`] instead.
     pub live_out_of_range: Option<RangeAlert>,
-    /// Text the Brush's Angle does not take was entered (a fraction, or no number): the field shows the last valid
-    /// angle again. The alert describes the field's range, as `out_of_range` does.
+    /// Text the Angle does not take was entered (a fraction, or no number; the Pencil's takes a fraction): the field
+    /// shows the last valid angle again. The alert describes the field's range, as `out_of_range` does.
     pub invalid_entry: Option<RangeAlert>,
 }
 
@@ -328,8 +377,11 @@ impl<'a, M: Value> PaintBar<'a, M> {
             modes: &[],
             opacity_leading_plus_absolute: false,
             erase_to_history_enabled: true,
+            erase_to_history_keeps_check: false,
             whole_percent_typing: false,
             opacity_key: None,
+            bar_fields: false,
+            bar_steps: false,
         }
     }
 
@@ -352,15 +404,39 @@ impl<'a, M: Value> PaintBar<'a, M> {
         self
     }
 
+    /// Shows the host's stored Erase to History flag while the option is disabled, a greyed check mark, instead of
+    /// unchecked (photocraft#17692). Clicks still change nothing.
+    pub fn erase_to_history_keeps_check(mut self, keep: bool) -> Self {
+        self.erase_to_history_keeps_check = keep;
+        self
+    }
+
     /// The blend modes the Mode list offers.
     pub fn modes(mut self, modes: &'a [Entry<M>]) -> Self {
         self.modes = modes;
         self
     }
 
-    /// Whether Opacity and Flow take only digits, `-` and `%` as typed, so a letter or a decimal separator never
-    /// reaches them ("a7b" types as 7, "5.5" as 55). Off by default; Smoothing and the Mixer Brush's fields always
-    /// take any text.
+    /// The percent fields (Opacity, Flow, Smoothing and the Mixer Brush's) step and scrub as an options bar's do:
+    /// `NumberField::bar_steps` (Up and Down add a step to the value as it is, Shift ten, Alt no fine step, no Ctrl or
+    /// Page key steps) and `NumberField::label_scrub_only` (a drag on the field selects its text; the label scrubs).
+    /// Off by default.
+    pub fn bar_fields(mut self) -> Self {
+        self.bar_fields = true;
+        self.bar_steps = true;
+        self
+    }
+
+    /// The percent fields' arrow keys step as an options bar's do (`NumberField::bar_steps`), and a drag on a field's
+    /// body still scrubs it: the keys of [`bar_fields`](Self::bar_fields) without its label-only scrub. Off by default.
+    pub fn bar_steps(mut self) -> Self {
+        self.bar_steps = true;
+        self
+    }
+
+    /// Whether Opacity and Flow take only digits, `-`, `%` and the locale's decimal separator as typed, so a letter or
+    /// the other separator never reaches them: "a7b" types as 7, and with a decimal comma "5.5" as 55 while "5,5" rounds
+    /// to 6. Off by default; Smoothing and the Mixer Brush's fields always take any text.
     pub fn whole_percent_typing(mut self, on: bool) -> Self {
         self.whole_percent_typing = on;
         self
@@ -383,14 +459,13 @@ impl<'a, M: Value> PaintBar<'a, M> {
             modes,
             opacity_leading_plus_absolute,
             erase_to_history_enabled,
+            erase_to_history_keeps_check,
             whole_percent_typing,
             opacity_key,
+            bar_fields,
+            bar_steps,
         } = self;
         let words = Env::of(ui).words::<PaintBarWords>();
-        let eraser = if tool == PaintTool::Eraser { eraser_mode.as_deref().copied().unwrap_or_default() } else { EraserMode::Brush };
-        // The Block eraser has no brush engine behind it; the Pencil eraser has no soft edge and no flow.
-        let sized = eraser != EraserMode::Block;
-        let soft = eraser == EraserMode::Brush;
         let mut pass = Pass {
             values,
             edits: EditEvents::new(),
@@ -400,6 +475,8 @@ impl<'a, M: Value> PaintBar<'a, M> {
             invalid_entry: None,
             load: false,
             clean: false,
+            bar_fields,
+            bar_steps,
         };
         let shown = Row::new().gap(Gap::Item).show(ui, |ui, cx| {
             if tool == PaintTool::MixerBrush {
@@ -407,11 +484,35 @@ impl<'a, M: Value> PaintBar<'a, M> {
                 pass.check(ui, &words.load_after_stroke, true, None, pass.values.mixer.load_after_stroke, |v, x| v.mixer.load_after_stroke = x);
                 pass.check(ui, &words.clean_after_stroke, true, None, pass.values.mixer.clean_after_stroke, |v, x| v.mixer.clean_after_stroke = x);
                 pass.combination(ui, &words);
-                pass.percent(ui, "mixer-wet", &words.wet, Percents::any(true), pass.values.mixer.wet, |v, x| v.mixer.wet = x);
-                pass.percent(ui, "mixer-load", &words.load, Percents::any(true), pass.values.mixer.load, |v, x| v.mixer.load = x);
-                pass.percent(ui, "mixer-mix", &words.mix, Percents::any(true), pass.values.mixer.mix, |v, x| v.mixer.mix = x);
-                pass.percent(ui, "mixer-flow", &words.flow, Percents::any(true), pass.values.mixer.flow, |v, x| v.mixer.flow = x);
-                pass.check(ui, &words.sample_all_layers, true, None, pass.values.mixer.sample_all_layers, |v, x| v.mixer.sample_all_layers = x);
+                // Measured on the reference application: Wet and Mix keep 0 as their lowest value while Load and Flow
+                // refuse anything below 1 %, and Mix is greyed out with an empty field while Wet is 0. The lowest Load
+                // a combination offers is 5 %, so a pick stays inside these ranges.
+                let wet = Percents::any(true).tip(&words.wet_tip);
+                pass.percent(ui, "mixer-wet", &words.wet, wet, pass.values.mixer.wet, |v, x| v.mixer.wet = x);
+                let load = Percents::from_one(true, false).tip(&words.load_tip);
+                pass.percent(ui, "mixer-load", &words.load, load, pass.values.mixer.load, |v, x| v.mixer.load = x);
+                // Mix takes input only while Wet is above 0, and shows an empty field then; the read comes after the
+                // Wet field, so a gesture that lifts Wet opens Mix in the same pass.
+                let mix_open = pass.values.mixer.wet > 0.0;
+                let mix = Percents::any(mix_open).tip(&words.mix_tip).blank_when_disabled();
+                pass.percent(ui, "mixer-mix", &words.mix, mix, pass.values.mixer.mix, |v, x| v.mixer.mix = x);
+                let flow = Percents::from_one(true, false).tip(&words.mixer_flow_tip);
+                pass.percent(ui, "mixer-flow", &words.flow, flow, pass.values.mixer.flow, |v, x| v.mixer.flow = x);
+                // Measured on the reference application: Airbrush, Smoothing with its options gear and the tip's Angle
+                // follow Flow, and Pressure for Size closes the bar after Sample All Layers. They edit the Mixer Brush's
+                // own brush, as on the Brush's bar, and carry the Mixer Brush bar's tooltips; the Angle reads typed text
+                // as the Brush's does (a fraction keeps its whole part, text that is no number keeps the angle).
+                pass.tipped_toggle(ui, "sparkles", &words.build_up, &words.build_up_tip, pass.values.build_up, |v, x| v.build_up = x);
+                let smoothing = Percents::any(pass.values.smoothing.enabled).tip(&words.smoothing_tip);
+                pass.percent(ui, "smoothing", &words.smoothing, smoothing, pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
+                pass.smoothing_options(ui, cx, &words, Some(&words.smoothing_options_tip));
+                pass.angle(ui, &words, AngleEntry::Checked, true);
+                pass.check(ui, &words.sample_all_layers, true, Some(&words.sample_all_layers_tip), pass.values.mixer.sample_all_layers, |v, x| {
+                    v.mixer.sample_all_layers = x
+                });
+                pass.tipped_toggle(ui, PRESSURE, &words.pressure_size, &words.pressure_size_tip, pass.values.pressure_size, |v, x| {
+                    v.pressure_size = x
+                });
                 return;
             }
             // The preset picker before the bar carries the size and the hardness.
@@ -421,6 +522,11 @@ impl<'a, M: Value> PaintBar<'a, M> {
             } else {
                 pass.mode(ui, &words.mode, modes);
             }
+            // Read after the Mode list, so the pass that picks a mode already shows its fields.
+            let eraser = if tool == PaintTool::Eraser { eraser_mode.as_deref().copied().unwrap_or_default() } else { EraserMode::Brush };
+            // The Block eraser has no brush engine behind it; the Pencil eraser has no soft edge and no flow.
+            let sized = eraser != EraserMode::Block;
+            let soft = eraser == EraserMode::Brush;
             let brush = tool == PaintTool::Brush;
             let mut opacity = Percents::from_one(sized, brush).whole_typing(whole_percent_typing);
             opacity.leading_plus_absolute = opacity_leading_plus_absolute;
@@ -428,23 +534,24 @@ impl<'a, M: Value> PaintBar<'a, M> {
             pass.percent(ui, "opacity", &words.opacity, opacity, pass.values.opacity, |v, x| v.opacity = x);
             pass.toggle(ui, PRESSURE, &words.pressure_opacity, sized, pass.values.pressure_opacity, |v, x| v.pressure_opacity = x);
             if tool != PaintTool::Pencil {
-                let flow = Percents::from_one(sized && soft, brush).whole_typing(whole_percent_typing);
+                let flow = Percents::from_one(sized && soft, brush).whole_typing(whole_percent_typing).alert_emptied(brush);
                 pass.percent(ui, "flow", &words.flow, flow, pass.values.flow, |v, x| v.flow = x);
                 pass.toggle(ui, "sparkles", &words.build_up, sized && soft, pass.values.build_up, |v, x| v.build_up = x);
             }
-            pass.percent(ui, "smoothing", &words.smoothing, Percents::any(true), pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
-            pass.smoothing_options(ui, cx, &words);
-            if tool == PaintTool::Brush {
-                pass.angle(ui, &words, AngleEntry::Checked);
-            }
+            let smoothing = Percents::any(pass.values.smoothing.enabled).alert_emptied(brush);
+            pass.percent(ui, "smoothing", &words.smoothing, smoothing, pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
+            pass.smoothing_options(ui, cx, &words, None);
+            // Measured on the reference application: the Eraser's Angle follows the gear as the Brush's does, and in Block
+            // mode it is greyed out with an empty field.
+            let entry = if tool == PaintTool::Pencil { AngleEntry::Rounded } else { AngleEntry::Checked };
+            pass.angle(ui, &words, entry, sized);
             if tool == PaintTool::Pencil {
-                pass.angle(ui, &words, AngleEntry::Rounded);
                 Divider::vertical().show(ui);
                 pass.check(ui, &words.auto_erase, true, Some(&words.auto_erase_tip), pass.values.auto_erase, |v, x| v.auto_erase = x);
             }
             if tool == PaintTool::Eraser {
                 // Availability changes presentation, not the host's saved choice.
-                let checked = erase_to_history_enabled && pass.values.erase_to_history;
+                let checked = (erase_to_history_enabled || erase_to_history_keeps_check) && pass.values.erase_to_history;
                 pass.check(ui, &words.erase_to_history, erase_to_history_enabled, None, checked, |v, x| v.erase_to_history = x);
             }
             Divider::vertical().show(ui);
@@ -473,6 +580,10 @@ struct Pass<'p, M: Value> {
     invalid_entry: Option<RangeAlert>,
     load: bool,
     clean: bool,
+    /// The percent fields scrub only by their labels, as an options bar's.
+    bar_fields: bool,
+    /// The percent fields' arrow keys step as an options bar's.
+    bar_steps: bool,
 }
 
 impl<M: Value> Pass<'_, M> {
@@ -507,23 +618,41 @@ impl<M: Value> Pass<'_, M> {
 
     /// A pen toggle over a flag: an icon button that stays pressed while on, named `caption`; a click is one `Set`.
     fn toggle(&mut self, ui: &mut Ui, icon: &'static str, caption: &Label, enabled: bool, current: bool, set: fn(&mut PaintValues<M>, bool)) {
-        let shown = ToggleButton::new(caption.clone(), Bind::given(current)).icon(IconId::new(icon)).icon_only().enabled(enabled).show(ui);
-        if let Some(next) = shown.value().copied() {
+        let button = ToggleButton::new(caption.clone(), Bind::given(current)).icon(IconId::new(icon)).icon_only().enabled(enabled);
+        self.toggled(ui, button, caption, set);
+    }
+
+    /// A pen toggle that takes input, as [`Self::toggle`], with `tip` as its tooltip.
+    fn tipped_toggle(&mut self, ui: &mut Ui, icon: &'static str, caption: &Label, tip: &Label, current: bool, set: fn(&mut PaintValues<M>, bool)) {
+        let button = ToggleButton::new(caption.clone(), Bind::given(current)).icon(IconId::new(icon)).icon_only().tooltip(tip.clone());
+        self.toggled(ui, button, caption, set);
+    }
+
+    /// Shows a pen toggle's `button`; a click is one `Set` named `caption`.
+    fn toggled(&mut self, ui: &mut Ui, button: ToggleButton<'_>, caption: &Label, set: fn(&mut PaintValues<M>, bool)) {
+        if let Some(next) = button.show(ui).value().copied() {
             self.set_with(caption, |v| set(v, next));
         }
     }
 
-    /// A percent field over a fraction 0..1, holding `percents`.
+    /// A percent field over a fraction 0..1, holding `percents`: the range its values stay in (in shown percent), whether
+    /// it takes input, its tooltip and what it shows while it is disabled.
     fn percent(&mut self, ui: &mut Ui, salt: &'static str, caption: &Label, percents: Percents, current: f64, set: fn(&mut PaintValues<M>, f64)) {
-        let Percents { range, enabled, pointer_caret, leading_plus_absolute, whole, key } = percents;
+        let Percents { range, enabled, pointer_caret, leading_plus_absolute, whole, key, tip, blank_when_disabled, alert_emptied } = percents;
+        let bar = self.bar_fields;
+        let bar_steps = self.bar_steps;
         // The body may run more than once in a pass and only the run that reads the input reports its events, so every
         // run's events and alert are collected.
         // Named because three results in one inline tuple type reads worse than an alias, and the lint gate says so:
         // the events, the commit's alert, and the live keystroke's alert.
         type Collected = (EditEvents<Option<f64>>, Option<RangeAlert>, Option<RangeAlert>);
         let collected: RefCell<Collected> = RefCell::new((EditEvents::new(), None, None));
+        // The range is in shown percent; the values themselves are fractions 0..1.
+        let (low, high) = (*range.start() / 100.0, *range.end() / 100.0);
+        // A field that shows empty when disabled keeps its stored value: only what the field paints changes.
+        let shown = if enabled || !blank_when_disabled { Some(current * 100.0) } else { None };
         let _ = Field::new(caption.clone()).side(SideLabel::new().scrub(true)).id_salt(salt).enabled(enabled).show(ui, |ui, _| {
-            let field = NumberField::new(caption.clone(), Bind::given(Some(current * 100.0)))
+            let field = NumberField::new(caption.clone(), Bind::given(shown))
                 .leading_plus_absolute(leading_plus_absolute)
                 .unit_kind(UnitKind::Percent)
                 .range(range.clone())
@@ -533,8 +662,14 @@ impl<M: Value> Pass<'_, M> {
                 .pointer_caret_on_focus(pointer_caret)
                 .whole_percent_typing(whole)
                 .scrub_by_label();
+            let field = if bar_steps { field.bar_steps() } else { field };
+            let field = if bar { field.label_scrub_only() } else { field };
             let field = match key {
                 Some(key) => field.doc_key(key),
+                None => field,
+            };
+            let field = match &tip {
+                Some(tip) => field.tooltip(tip.clone()),
                 None => field,
             };
             let field = field.show(ui);
@@ -542,8 +677,9 @@ impl<M: Value> Pass<'_, M> {
             for event in field.edit.events.clone() {
                 sink.0.push(event);
             }
-            if field.out_of_range.is_some() {
-                sink.1 = field.out_of_range;
+            let alert = field.out_of_range.or(field.emptied.filter(|_| alert_emptied));
+            if alert.is_some() {
+                sink.1 = alert;
             }
             if field.live_out_of_range.is_some() {
                 sink.2 = field.live_out_of_range;
@@ -558,27 +694,28 @@ impl<M: Value> Pass<'_, M> {
         }
         self.emit(events, move |v, shown: Option<f64>| {
             if let Some(percent) = shown {
-                set(v, (percent / 100.0).clamp(0.0, 1.0));
+                set(v, (percent / 100.0).clamp(low, high));
             }
         });
     }
 
     /// The brush tip's Angle: whole degrees in [`ANGLE_RANGE`] behind an angle icon, the caption its accessible name.
-    /// `entry` says how it reads typed text.
-    fn angle(&mut self, ui: &mut Ui, words: &PaintBarWords, entry: AngleEntry) {
-        let current = self.values.angle;
+    /// `entry` says how it reads typed text; while not `enabled` it shows empty and the values keep their angle.
+    fn angle(&mut self, ui: &mut Ui, words: &PaintBarWords, entry: AngleEntry, enabled: bool) {
+        let shown = enabled.then_some(self.values.angle);
         let checked = entry == AngleEntry::Checked;
         // The body may run more than once in a pass and only the run that reads the input reports its events, so every
         // run's events and alerts are collected.
         let collected: RefCell<AngleCollected> = RefCell::new(AngleCollected::default());
-        let side = SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside);
-        let _ = Field::new(words.angle.clone()).side(side).id_salt("angle").show(ui, |ui, _| {
-            let field = NumberField::new(words.angle.clone(), Bind::given(Some(current)))
+        let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::icon(IconId::new("rotate_cw")))).layout(FieldLayout::Inside).scrub(true);
+        let _ = Field::new(words.angle.clone()).side(side).id_salt("angle").enabled(enabled).show(ui, |ui, _| {
+            let field = NumberField::new(words.angle.clone(), Bind::given(shown))
                 .unit_kind(UnitKind::Degrees)
                 .range(ANGLE_RANGE)
                 .commit_decimals(0)
                 .whole_only(checked)
                 .tooltip(words.angle_tip.clone())
+                .handle_ink(TextInk::Normal)
                 .scrub_by_label();
             let field = if checked { field.truncate_typed().cancel_rejected_submit() } else { field }.show(ui);
             let mut sink = collected.borrow_mut();
@@ -671,20 +808,26 @@ impl<M: Value> Pass<'_, M> {
         }
     }
 
-    /// The gear and its popover of the four smoothing options, enabled while the amount shows above 0 %.
-    fn smoothing_options(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, words: &PaintBarWords) {
+    /// The gear and its popover of the four smoothing options, enabled while the amount shows above 0 %. Pulled String
+    /// Mode never catches up, so it disables the two catch-up options, which keep their values; `tip` is the gear's
+    /// tooltip where it has one.
+    fn smoothing_options(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, words: &PaintBarWords, tip: Option<&Label>) {
         let mut open = cx.memory::<SmoothingOpen>().0;
-        let gear =
-            IconButton::new(IconId::new("settings")).label(words.smoothing_options.clone()).popup(PopupKind::Dialog).expanded(open).show(ui).response;
+        let mut gear = IconButton::new(IconId::new("settings")).label(words.smoothing_options.clone()).popup(PopupKind::Dialog).expanded(open);
+        if let Some(tip) = tip {
+            gear = gear.tooltip(tip.clone());
+        }
+        let gear = gear.show(ui).response;
         if clicked(&gear) {
             open = !open;
         }
         let active = (self.values.smoothing.amount * 100.0).round() > 0.0;
         let _ = Popover::new(words.smoothing_options.clone(), Bind::bound(&mut open)).opened_by(&gear).show(ui, |ui, _| {
             let current = self.values.smoothing;
+            let catches_up = active && !current.pulled_string;
             self.check(ui, &words.pulled_string, active, None, current.pulled_string, |v, x| v.smoothing.pulled_string = x);
-            self.check(ui, &words.catch_up, active, None, current.catch_up, |v, x| v.smoothing.catch_up = x);
-            self.check(ui, &words.catch_up_on_end, active, None, current.catch_up_on_end, |v, x| v.smoothing.catch_up_on_end = x);
+            self.check(ui, &words.catch_up, catches_up, None, current.catch_up, |v, x| v.smoothing.catch_up = x);
+            self.check(ui, &words.catch_up_on_end, catches_up, None, current.catch_up_on_end, |v, x| v.smoothing.catch_up_on_end = x);
             self.check(ui, &words.adjust_for_zoom, active, None, current.adjust_for_zoom, |v, x| v.smoothing.adjust_for_zoom = x);
         });
         cx.memory::<SmoothingOpen>().0 = open;

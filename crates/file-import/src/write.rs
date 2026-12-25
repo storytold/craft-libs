@@ -150,10 +150,25 @@ pub fn write_vector(extension: &str, scene: &OutputScene) -> Result<Vec<u8>, Err
 
 /// Encode an RGBA image using the writer selected by its extension.
 pub fn write_raster(extension: &str, width: u32, height: u32, rgba: &[u8], jpeg_quality: u8) -> Result<Vec<u8>, Error> {
+    write_raster_with_dpi(extension, width, height, rgba, jpeg_quality, None)
+}
+
+/// Encode an RGBA image using the writer selected by its extension, embedding physical
+/// resolution (`dpi`) in PNG `pHYs` or JPEG JFIF/EXIF metadata when supplied.
+pub fn write_raster_with_dpi(
+    extension: &str,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    jpeg_quality: u8,
+    dpi: Option<(f32, f32)>,
+) -> Result<Vec<u8>, Error> {
     let pixels = craft_raster_codecs::common::Pixels::from_raw(width, height, rgba.to_vec()).ok_or(Error::InvalidGeometry)?;
     match writer_format_for_extension(extension).ok_or_else(|| Error::Write(format!("no writer for .{extension}")))? {
-        WriteFormat::Png => craft_raster_codecs::common::encode_png(&pixels).map_err(|error| Error::Write(error.to_string())),
-        WriteFormat::Jpeg => craft_raster_codecs::common::encode_jpeg(&pixels, jpeg_quality).map_err(|error| Error::Write(error.to_string())),
+        WriteFormat::Png => craft_raster_codecs::common::encode_png_with_dpi(&pixels, dpi).map_err(|error| Error::Write(error.to_string())),
+        WriteFormat::Jpeg => {
+            craft_raster_codecs::common::encode_jpeg_with_dpi(&pixels, jpeg_quality, dpi).map_err(|error| Error::Write(error.to_string()))
+        }
         _ => Err(Error::Write("vector output requires paths".into())),
     }
 }
@@ -385,7 +400,8 @@ fn write_pdf_pages_with_rule(pages: &[PdfPage], fill_rule: craft_pdf::write::bac
 fn write_dxf(scene: &OutputScene) -> Result<String, Error> {
     validate_scene(scene)?;
     let mut drawing = craft_dxf::model::write::Drawing::default();
-    drawing.format = craft_dxf::model::write::Format::R14;
+    // R2000 is the first version that writes the millimetre unit header.
+    drawing.format = craft_dxf::model::write::Format::R2000;
     drawing.insunits = 4;
     drawing.metric = true;
     drawing.extents = [0.0, 0.0, scene.width_mm, scene.height_mm];
@@ -429,10 +445,11 @@ fn write_dxf(scene: &OutputScene) -> Result<String, Error> {
             }
             let mut vertices = Vec::with_capacity(points.len());
             for point in points {
-                if !(point.x.is_finite() && point.y.is_finite()) {
+                let y = scene.height_mm - point.y;
+                if !(point.x.is_finite() && y.is_finite()) {
                     return Err(Error::InvalidGeometry);
                 }
-                vertices.push(craft_dxf::model::LwVertex { x: point.x, y: scene.height_mm - point.y, ..Default::default() });
+                vertices.push(craft_dxf::model::LwVertex { x: point.x, y, ..Default::default() });
             }
             drawing.entities.push(craft_dxf::model::Entity {
                 common: craft_dxf::model::Common {
@@ -561,6 +578,26 @@ mod fill_tests {
     }
 
     #[test]
+    fn dxf_records_millimetres_in_the_header() {
+        let dxf = write_dxf(&scene(None)).unwrap();
+        let tags = craft_dxf::parse_ascii(&dxf).unwrap();
+        let drawing = craft_dxf::model::Document::read(&tags);
+        assert_eq!(drawing.header.insunits(), 4);
+    }
+
+    #[test]
+    fn dxf_rejects_overflow_after_y_reflection() {
+        let mut sheet = scene(None);
+        sheet.height_mm = f64::MAX;
+        sheet.view_box[3] = f64::MAX;
+        let mut path = BezPath::new();
+        path.move_to((0.0, -f64::MAX));
+        path.line_to((1.0, 0.0));
+        sheet.paths[0].path = path;
+        assert!(matches!(write_dxf(&sheet), Err(Error::InvalidGeometry)));
+    }
+
+    #[test]
     fn a_filled_path_is_filled_in_svg_and_pdf() {
         let svg = write_svg(&scene(Some([0x12, 0x34, 0x56]))).unwrap();
         assert!(svg.contains("fill=\"#123456\""), "{svg}");
@@ -647,5 +684,21 @@ mod image_tests {
             assert!(!bad.is_valid());
             assert!(write_pdf_pages(&[page(vec![bad])]).is_err());
         }
+    }
+
+    #[test]
+    fn write_raster_with_dpi_roundtrips_png_and_jpeg_density() {
+        let rgba = vec![128u8; 709 * 473 * 4];
+        for (ext, name) in [("png", "board.png"), ("jpg", "board.jpg")] {
+            let bytes = write_raster_with_dpi(ext, 709, 473, &rgba, 90, Some((300.0, 300.0))).unwrap();
+            let crate::Imported::Raster(img) = crate::import(name, &bytes, crate::Limits::default()).unwrap() else {
+                panic!("expected raster import for {ext}");
+            };
+            assert_eq!((img.width, img.height), (709, 473), "{ext}");
+            let (xdpi, ydpi) = img.dpi.unwrap_or_else(|| panic!("{ext} dropped DPI metadata"));
+            assert!((xdpi - 300.0).abs() < 0.5 && (ydpi - 300.0).abs() < 0.5, "{ext} dpi={:?}", img.dpi);
+        }
+        assert!(write_raster_with_dpi("png", 4, 4, &[0u8; 64], 90, Some((0.0, 300.0))).is_err());
+        assert!(write_raster_with_dpi("jpg", 4, 4, &[0u8; 64], 90, Some((f32::NAN, 300.0))).is_err());
     }
 }

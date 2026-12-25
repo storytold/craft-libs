@@ -2,7 +2,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use craft_proof::{IssueKind, Options, ProofLang, check_text_with, is_correct_in_with, suggest_in};
+use craft_proof::{hyphen::installed_run_breaks, packs};
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[path = "../../src/fr/test_dict.rs"]
 mod fixture;
@@ -121,4 +124,51 @@ fn check_overrides(folder: PathBuf, fr: ProofLang, ca: ProofLang, strict: Option
     craft_proof::set_dictionaries_folder(Some(folder));
     assert!(is_correct_in_with("école", ca, &strict), "removed regional override falls back to fr pack");
     assert!(craft_proof::pack_dictionary_file(ca).unwrap().ends_with("fr/spelling.dic"));
+}
+
+struct TempPackRoot(PathBuf);
+
+impl Drop for TempPackRoot {
+    fn drop(&mut self) {
+        packs::set_packs_dir(None);
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn installed_run_breaks_preserves_offsets_and_distinguishes_fallback() {
+    let _lock = crate::packs_lock();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let path = std::env::temp_dir().join(format!("craft-proof-installed-run-{}-{now}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let root = TempPackRoot(path);
+    let lang = ProofLang::from_tag(Some("fr-FR"));
+    packs::set_packs_dir(Some(root.0.clone()));
+    assert_eq!(installed_run_breaks("automobile", lang), None);
+    let fr = root.0.join("fr");
+    fs::create_dir(&fr).unwrap();
+    fs::write(fr.join("pack.toml"), "locale = \"fr\"\nlicence = \"CC0-1.0\"\n").unwrap();
+    packs::set_packs_dir(Some(root.0.clone()));
+    assert_eq!(installed_run_breaks("automobile", lang), None);
+    fs::write(fr.join("hyphenation.pat"), [0xff, 0xfe, 0xff]).unwrap();
+    packs::set_packs_dir(Some(root.0.clone()));
+    assert_eq!(installed_run_breaks("automobile", lang), None);
+    assert!(!packs::load_errors().is_empty());
+    fs::write(fr.join("hyphenation.pat"), "\\patterns{\na1u ma1ison\n}\n\\hyphenation{\nau-to-mo-bi-le\néco-no-mie\nbleu\n}\n").unwrap();
+    packs::set_packs_dir(Some(root.0.clone()));
+    assert_eq!(installed_run_breaks("automobile", lang), Some(vec![2, 4, 6, 8]));
+    assert_eq!(installed_run_breaks("maison", lang), Some(vec![2]));
+    assert_eq!(installed_run_breaks("Économie", lang), Some(vec![3, 5]));
+    assert_eq!(installed_run_breaks("E\u{301}conomie", lang), Some(vec![4, 6]));
+    assert_eq!(installed_run_breaks("bleu", lang), Some(vec![]));
+    for rejected in ["", "l'automobile", "(automobile)", "автомобиль"] {
+        assert_eq!(installed_run_breaks(rejected, lang), None);
+    }
+    let it = root.0.join("it");
+    fs::create_dir(&it).unwrap();
+    fs::write(it.join("pack.toml"), "locale = \"it\"\nlicence = \"CC0-1.0\"\n").unwrap();
+    fs::write(it.join("hyphenation.pat"), "ita1liano\n").unwrap();
+    packs::set_packs_dir(Some(root.0.clone()));
+    let italian = ProofLang::from_tag(Some("it-IT"));
+    assert_eq!(installed_run_breaks("italiano", italian), Some(vec![3]));
 }

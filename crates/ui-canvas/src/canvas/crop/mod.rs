@@ -109,14 +109,16 @@ struct Report {
     scrolls_at: Option<Pos2>,
     straighten_ended: bool,
     context: Option<(Pos2, Mods)>,
+    reveal: bool,
 }
 
 /// What a pass leaves for the next and for paint.
 #[derive(Clone, Default)]
 struct Live {
     drag: Option<Drag>,
-    /// The modifiers when the primary button went down, before crossing the drag threshold.
-    primary_down: Option<(f64, Mods)>,
+    /// The primary press while it is down and not dragging: its time, the modifiers when the button went down, and
+    /// whether the overlay was hidden then.
+    primary_down: Option<(f64, Mods, bool)>,
 }
 
 /// The crop frame of a document, edited by dragging it as Photoshop's Classic crop does (or moving and turning the image
@@ -186,7 +188,8 @@ pub struct CropOverlay<'a> {
     /// frame as it was at the press instead of moving or shrinking it inside the bounds.
     #[prop(flag)]
     fills_uncovered: bool,
-    /// Nothing is painted and a press anywhere on the canvas draws a new frame.
+    /// Nothing is painted, a drag anywhere on the canvas draws a new frame and a click that began while the frame was
+    /// hidden is reported as [`CropOverlayOutput::reveal`].
     #[prop(flag)]
     hidden: bool,
     /// What a press outside the frame does: turns it, applies the crop, or draws a new frame.
@@ -337,6 +340,15 @@ impl<'a> CropOverlay<'a> {
         self.default_frame || self.hidden
     }
 
+    /// The frame paint and access show: a draw with no extent on screen shows that frame, which is nothing, as its
+    /// release cancels; the value still holds the last sized frame, as such a frame is never proposed.
+    fn drawn(&self, cx: &Cx<'_, Self>, drag: Option<&Drag>, view: &CanvasView) -> CropBox {
+        match drag {
+            Some(drag) if unsized_draw(drag, view) => drag.last,
+            _ => self.shown(cx.value(), view),
+        }
+    }
+
     /// The frame to show: the value, or the whole document while the value is mixed.
     fn shown(&self, value: Option<&CropBox>, view: &CanvasView) -> CropBox {
         value.copied().unwrap_or_else(|| CropBox::upright(self.limit().unwrap_or_else(|| view.visible())))
@@ -369,6 +381,11 @@ fn space_of(env: &crate::runtime::env::EnvView<'_>, rect: Rect) -> CanvasSpace {
 /// The corners of `frame` on screen, clockwise from the top left of the upright frame.
 fn screen_corners(view: &CanvasView, frame: &CropBox) -> [Pos2; 4] {
     frame.corners().map(|p| view.to_screen(p))
+}
+
+/// Whether `drag` draws a frame with no extent on screen.
+fn unsized_draw(drag: &Drag, view: &CanvasView) -> bool {
+    matches!(drag.kind, Kind::Draw { .. }) && degenerate(&screen_corners(view, &drag.last))
 }
 
 fn degenerate(q: &[Pos2; 4]) -> bool {
@@ -500,7 +517,7 @@ impl CropOverlay<'_> {
             }
             return;
         }
-        if drag.last.is_finite() && drag.last.size_ok(self.min_side) {
+        if drag.last.is_finite() && drag.last.size_ok(self.min_side) && !unsized_draw(&drag, &space.view) {
             if let Some(view) = gesture::centred(&drag, self.auto_center, &space.view, &drag.last) {
                 self.report.view = Some(view);
             }
@@ -617,6 +634,9 @@ pub struct CropOverlayOutput {
     /// Where a secondary press on the overlay was released and the modifiers held then, for the host's context menu.
     /// The overlay's parts take the secondary press, so the canvas behind never sees it.
     pub context: Option<(Pos2, Mods)>,
+    /// A primary click on the hidden overlay ([`CropOverlay::hidden`]), pressed and released while it was hidden: the
+    /// host shows the frame again. The click itself edits nothing.
+    pub reveal: bool,
 }
 
 impl Outcome for CropOverlayOutput {
@@ -681,9 +701,10 @@ impl Component for CropOverlay<'_> {
                 .pointer_only("the options bar's angle field sets the straightened angle");
         }
         if self.hidden {
-            // No frame to grab: the whole canvas is the default frame's inside, where a press draws a new frame.
+            // No frame to grab: the whole canvas is the default frame's inside, where a drag draws a new frame and a click
+            // brings the default one back.
             cx.part(FRAME.at(BoxPart::Inside.index()), HitShape::Rect(rect))
-                .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
+                .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK)
                 .priority(HitPriority::BODY)
                 .cursor(self.draw_cursor(&space))
                 .pointer_only("the options bar's size fields set the frame while it is hidden");
@@ -793,13 +814,13 @@ impl Component for CropOverlay<'_> {
             let mods = press.mods;
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
-                    live.primary_down = Some((start.time, mods));
+                    live.primary_down = Some((start.time, mods, self.hidden));
                     if grab == Grab::Part(BoxPart::Inside) && press.double_pressed() && !self.draws() {
                         self.report.apply = Some(CropApply::DoubleClick);
                     }
                 }
                 PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
-                    let press_mods = live.primary_down.take().filter(|(time, _)| *time == start.time).map_or(mods, |(_, held)| held);
+                    let press_mods = live.primary_down.take().filter(|(time, ..)| *time == start.time).map_or(mods, |(_, held, _)| held);
                     if let Some(mut drag) = self.begin(cx, &space, &frame, grab, start.origin, mods) {
                         if let Kind::Draw { anchor, cur, .. } = &mut drag.kind {
                             (*anchor, drag.draw_start_lines) = self.rules(&cx.env).snap_draw_start(*anchor, press_mods);
@@ -818,9 +839,8 @@ impl Component for CropOverlay<'_> {
                 // The press phases reach only the pass that has the frame's input, so a second pass of the frame
                 // reports no Straighten end and finishes no drag a second time.
                 PressPhase::Release { start, click, .. } => {
-                    if start.button == PointerButton::Primary {
-                        live.primary_down = None;
-                    }
+                    let pressed_hidden = start.button == PointerButton::Primary
+                        && live.primary_down.take().is_some_and(|(time, _, hidden)| hidden && time == start.time);
                     if let Some(at) = context_click(&press) {
                         self.report.context = Some((at, press.mods));
                     }
@@ -828,6 +848,9 @@ impl Component for CropOverlay<'_> {
                     if click && grab == Grab::Outside && self.outside == CropOutside::Apply && start.button == PointerButton::Primary {
                         self.report.apply = Some(CropApply::Away);
                     }
+                    // The press must have found the frame hidden too: the release of one that began on the shown frame,
+                    // which the host then hid under the held button, must not bring it back.
+                    self.report.reveal |= click && pressed_hidden && self.hidden && grab == Grab::Part(BoxPart::Inside);
                     if !click && let Some(drag) = live.drag.take() {
                         self.finish(cx, &space, drag);
                     }
@@ -876,18 +899,18 @@ impl Component for CropOverlay<'_> {
             space.view = view;
         }
         let live = cx.recall::<Live>();
-        let frame = self.shown(cx.value(), &space.view);
+        let drag = live.drag.as_ref();
+        let frame = self.drawn(cx, drag, &space.view);
         let picked =
             cx.focus_visible().then(|| cx.active_part()).flatten().filter(|part| part.key == FRAME).and_then(|part| part.index).and_then(frame_part);
         let refused = matches!(cx.validity(), crate::contract::Validity::Refuse(_) | crate::contract::Validity::Error(_));
-        let drag = live.drag.as_ref();
         let started = self.started(drag);
         paint::paint(ui, cx, &paint::Scene { space: &space, frame, drag, picked, refused, started, overlay: self });
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let space = space_of(&cx.env, cx.rect);
-        let frame = self.shown(cx.value(), &space.view);
+        let frame = self.drawn(cx, cx.recall::<Live>().drag.as_ref(), &space.view);
         let words = cx.words::<CanvasWords>();
         let units = cx.env.units();
         let (x, _) = space.rulers().across(Axis::Y);
@@ -916,8 +939,22 @@ impl Component for CropOverlay<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> CropOverlayOutput {
         let picked = cx.active_part().filter(|part| part.key == FRAME).and_then(|part| part.index).and_then(frame_part);
-        let Report { apply, discard, straightened, view, snapped, hovered, dragging, nudged, turning, sizing, scrolls_at, straighten_ended, context } =
-            self.report;
+        let Report {
+            apply,
+            discard,
+            straightened,
+            view,
+            snapped,
+            hovered,
+            dragging,
+            nudged,
+            turning,
+            sizing,
+            scrolls_at,
+            straighten_ended,
+            context,
+            reveal,
+        } = self.report;
         CropOverlayOutput {
             edit: cx.edit_response(),
             apply,
@@ -934,6 +971,7 @@ impl Component for CropOverlay<'_> {
             scrolls_at,
             straighten_ended,
             context,
+            reveal,
         }
     }
 }

@@ -34,10 +34,11 @@
 //! Every scan is decoded into a whole-image buffer of quantized coefficients (Annex F for the
 //! sequential scans, Annex G for the progressive ones; the arithmetic decoder of Annex D with the
 //! conditioning of `DAC`), then dequantized, inverse transformed in floating point (A.3.3),
-//! upsampled and color converted. [`decode`] reads a sequential Huffman-coded 8-bit frame whose
-//! one scan holds every component a band of rows at a time instead ([`Bands`]), without those
-//! buffers, wherever that gives the same result. 12-bit images come out as 16-bit samples (scaled, not
-//! truncated). Restart intervals, 1, 3 and 4 components and any sampling factors are supported.
+//! upsampled and color converted. [`decode`] and [`decode_reduced`] read a sequential
+//! Huffman-coded 8-bit frame whose one scan holds every component a band of rows at a time
+//! instead ([`Bands`]), without those buffers, wherever that gives the same result. 12-bit images
+//! come out as 16-bit samples (scaled, not truncated). Restart intervals, 1, 3 and 4 components
+//! and any sampling factors are supported.
 //! Metadata (ICC profiles, EXIF, XMP, Photoshop resources, resolution) is left to the caller,
 //! which also reads the APP14 `Adobe` segment and passes its transform byte to [`decode`].
 //!
@@ -58,7 +59,8 @@ pub enum Error {
     /// A valid JPEG process or feature this decoder does not implement.
     #[error("{0}")]
     Unsupported(String),
-    /// Decoding would exceed the caller's [`Limits`].
+    /// Decoding would exceed the caller's [`Limits`], or the system has no memory for the
+    /// picture's buffers: the message of the second starts with "cannot allocate".
     #[error("limit exceeded: {0}")]
     LimitExceeded(String),
 }
@@ -195,8 +197,9 @@ pub struct FrameKind {
 }
 
 /// The first frame marker (SOFn) and its sample precision, found by walking the marker
-/// segments that precede it. `None` when the stream doesn't start with SOI or reaches a scan,
-/// EOI or the end of the data first. Reads only the headers, so it is cheap enough to route
+/// segments that precede it. Bytes between two segments that belong to neither are passed over, as
+/// [`decode`] does. `None` when the stream doesn't start with SOI or reaches a scan, EOI or the
+/// end of the data first. Reads only the headers, so it is cheap enough to route
 /// every JPEG an app opens.
 pub fn frame(b: &[u8]) -> Option<FrameKind> {
     let (marker, seg) = frame_segment(b)?;
@@ -212,10 +215,42 @@ pub fn frame(b: &[u8]) -> Option<FrameKind> {
 /// shortcut: remove this check (and its callers' early return) once `Cargo.lock` has zune-jpeg
 /// 0.5.16 or later.
 pub fn finer_than_first(bytes: &[u8]) -> bool {
-    let Some((marker, seg)) = frame_segment(bytes) else { return false };
-    if !matches!(marker, 0xC2 | 0xC6 | 0xCA | 0xCE) {
-        return false;
+    [0, 1].into_iter().filter_map(|extra| zune_frame_segment(bytes, extra)).any(|(marker, seg)| marker == 0xC2 && later_is_finer(seg))
+}
+
+/// The first frame's marker and segment, from its length on, as zune-jpeg finds them: any byte but
+/// 0x00 and 0xFF after a 0xFF is a marker, and a length follows each one, the restart markers
+/// included. Only SOF0 to SOF2 are frames to it, and it skips the others as unknown segments. It
+/// reads `extra` bytes past an APP0 that holds four: one in 0.5.15, none in later releases.
+fn zune_frame_segment(b: &[u8], extra: usize) -> Option<(u8, &[u8])> {
+    if b.get(..2) != Some(&[0xFF, 0xD8]) {
+        return None;
     }
+    let (mut i, mut last) = (2, 0);
+    loop {
+        let m = *b.get(i)?;
+        i += 1;
+        let after = std::mem::replace(&mut last, m);
+        if after != 0xFF || matches!(m, 0x00 | 0xFF) {
+            continue;
+        }
+        if m == 0xDA {
+            return None;
+        }
+        if matches!(m, 0xC0..=0xC2) {
+            return Some((m, b.get(i..)?));
+        }
+        let len = usize::from(u16::from_be_bytes([*b.get(i)?, *b.get(i + 1)?]));
+        if len < 2 {
+            return None;
+        }
+        i += if (m, len) == (0xE0, 6) { len + extra } else { len };
+    }
+}
+
+/// Whether the frame header `seg`, from its length on, samples a component after the first more
+/// finely, across or down.
+fn later_is_finer(seg: &[u8]) -> bool {
     // Length (2), precision (1), height (2), width (2), components (1), then id, sampling and
     // table for each component.
     let n = usize::from(seg.get(7).copied().unwrap_or(0));
@@ -231,12 +266,13 @@ fn frame_segment(b: &[u8]) -> Option<(u8, &[u8])> {
     let mut i = 2;
     loop {
         if *b.get(i)? != 0xFF {
-            return None;
+            i += 1;
+            continue;
         }
         let m = *b.get(i + 1)?;
         match m {
             0xFF => i += 1,
-            0x01 | 0xD0..=0xD8 => i += 2,
+            0x00 | 0x01 | 0xD0..=0xD8 => i += 2,
             0xD9 | 0xDA => return None,
             _ => {
                 let len = usize::from(u16::from_be_bytes([*b.get(i + 2)?, *b.get(i + 3)?]));
@@ -281,6 +317,7 @@ pub struct Decoded {
     pub damaged: bool,
 }
 
+mod alloc;
 mod arith;
 mod bands;
 mod huffman;
@@ -347,10 +384,25 @@ pub fn reduced_estimate(bytes: &[u8], limits: &Limits, shrink: u8) -> Result<(u3
 
 /// Decode a JPEG stream at `1 / 2^shrink` of its size (each side rounded up), for `shrink` in
 /// `1..=MAX_SHRINK` (1/2, 1/4, or 1/8) using reduced-size IDCTs on the 8×8 DCT blocks.
+///
+/// The frames [`decode`] reads in bands are reduced a band at a time too, without the
+/// coefficients of the whole image; the others are decoded into them first. `limits` are checked
+/// against the frame at its full size either way, as [`decode`] checks them: a frame it refuses
+/// against `limits` is refused here too, however small the reduction.
 pub fn decode_reduced(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>, shrink: u8) -> Result<Decoded, Error> {
     if shrink == 0 || shrink > MAX_SHRINK {
         return Err(err("shrink must be 1..=3"));
     }
+    match bands::decode_whole(bytes, limits, adobe_transform, shrink) {
+        Some(d) => Ok(d),
+        None => decode_reduced_whole_image(bytes, limits, adobe_transform, shrink),
+    }
+}
+
+/// [`decode_reduced`] through whole-image buffers: every scan into the coefficients of every
+/// block, then each block reduced. Every frame type goes this way; the common one is reduced
+/// through [`Bands`] instead when that gives the same result.
+fn decode_reduced_whole_image(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>, shrink: u8) -> Result<Decoded, Error> {
     let (frame, tables, damaged) = decode_coefficients(bytes, limits)?;
     let (width, height, components, samples) = render_scaled(frame, &tables, adobe_transform, shrink)?;
     Ok(Decoded { width, height, components, samples, damaged })
@@ -365,7 +417,7 @@ pub fn decode_reduced(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>
 /// Damaged entropy-coded data after at least one decoded MCU returns `Ok` with
 /// [`Decoded::damaged`] set; a stream that yields no image data returns an error.
 pub fn decode(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>) -> Result<Decoded, Error> {
-    match bands::decode_whole(bytes, limits, adobe_transform) {
+    match bands::decode_whole(bytes, limits, adobe_transform, 0) {
         Some(d) => Ok(d),
         None => decode_whole_image(bytes, limits, adobe_transform),
     }
@@ -386,7 +438,7 @@ mod tests;
 
 /// Baseline JPEG encoder (8-bit, Huffman-coded sequential DCT).
 mod encode;
-pub use encode::{ChromaSubsampling, EncodeError, encode_baseline, encode_baseline_low_memory};
+pub use encode::{ChromaSubsampling, EncodeError, encode_baseline, encode_baseline_low_memory, optimize_baseline_scan};
 
 mod app14;
 pub use app14::adobe_transform;

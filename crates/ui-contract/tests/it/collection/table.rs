@@ -593,3 +593,151 @@ fn a_resize_drag_reports_settled_once_at_release() {
     assert_eq!(events.borrow().iter().filter(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { settled: true, .. }))).count(), 1);
     assert_eq!(width.get(), original, "cancel restores the original width");
 }
+
+/// The bottom thumb scrolls both the rows and the sortable header, even with no vertical overflow.
+#[trial]
+fn sideways_bar_moves_the_header_with_the_rows() {
+    for count in [4, 100] {
+        let (rows, source) = (Rows::default(), Count(count));
+        let events = RefCell::new(Vec::new());
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let specs = ["a", "b", "c", "d", "e", "f"]
+                    .into_iter()
+                    .map(|name| ColumnSpec::new(ColumnKey::new(name), name, ColumnWidth::Fixed(COL)).sortable())
+                    .collect();
+                let out = Table::new(CollectionProps::new().columns(specs)).id_salt("wide").show_items(ui, &source, &mut |key, cx| {
+                    rows.note(*key, cx.rect);
+                    Row::new()
+                });
+                events.borrow_mut().extend(out.events);
+            });
+        };
+        frames.idle(3, &mut show);
+        let before = rows.row(0);
+        let thumb = ORIGIN + Vec2::new(45., VIEW.y - 3.);
+        pointer::drag(&mut frames, thumb, Vec2::new(VIEW.x * 0.6, 0.), &mut show);
+        frames.idle(3, &mut show);
+        let after = rows.row(0);
+        assert!(after.left() < before.left() - COL, "drag should reveal later columns: {before:?} -> {after:?}");
+        assert!((after.top() - before.top()).abs() < SAME);
+        let hit = Pos2::new(after.left() + 5.5 * COL, rows.header_y());
+        frames.frame(vec![pointer::moved(hit)], &mut show);
+        frames.frame(vec![pointer::press(hit)], &mut show);
+        frames.frame(vec![pointer::release(hit)], &mut show);
+        assert_eq!(sorts(&events.borrow()), [ColumnKey::new("f")]);
+    }
+}
+
+#[trial]
+fn sideways_bar_adds_room_under_capped_rows_and_owns_the_track_at_a_grip() {
+    use craft_ui::contract::{LeastWidth, Sizing};
+    let wide = Vec2::new(900., VIEW.y);
+    for (count, room, sizing) in [
+        (4, VIEW, Sizing::FillWidth),
+        (100, VIEW, Sizing::FillWidth),
+        (4, wide, Sizing::RoleWidth(LeastWidth::Points(400))),
+        (100, wide, Sizing::RoleWidthAtMost(LeastWidth::Points(400))),
+    ] {
+        let rows = Rows::default();
+        let mut frames = Frames::new();
+        let bottom = std::cell::Cell::new(0.);
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, room), |ui| {
+                let columns = vec![
+                    ColumnSpec::new(ColumnKey::new("left"), "", ColumnWidth::Fixed(3. * COL)).resizable(),
+                    ColumnSpec::new(ColumnKey::new("right"), "", ColumnWidth::Fixed(5. * COL)),
+                ];
+                let mut table = Table::new(CollectionProps::new().columns(columns).header(false).max_rows(4));
+                table.props = ContainerProps::new().sizing(sizing);
+                let out = table.show_items(ui, &Count(count), &mut |key, cx| {
+                    rows.note(*key, cx.rect);
+                    Row::new()
+                });
+                bottom.set(out.response.rect.max.y);
+                assert!(!out.events.iter().any(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { .. }))));
+            });
+        };
+        frames.idle(3, &mut show);
+        let low = rows.row(3).bottom();
+        assert!(bottom.get() > low + SAME, "the lane fits below four whole rows");
+        let at = Pos2::new(ORIGIN.x + 3. * COL - 1., (low + bottom.get()) / 2.);
+        let before = rows.row(0).left();
+        frames.frame(vec![pointer::moved(at)], &mut show);
+        frames.frame(vec![pointer::press(at)], &mut show);
+        frames.frame(vec![pointer::release(at)], &mut show);
+        frames.idle(3, &mut show);
+        assert!(rows.row(0).left() < before - SAME, "the track pages even below the divider");
+    }
+}
+
+/// `Fill` columns that exactly fit the table never show a bar with nothing to scroll, at any whole-point width.
+#[trial]
+fn sideways_bar_stays_away_when_fill_columns_fit() {
+    use craft_ui::contract::Sizing;
+    for fills in [3, 6] {
+        let mut heights = Vec::new();
+        for width in 420..480 {
+            let rows = Rows::default();
+            let mut frames = Frames::new();
+            let bottom = std::cell::Cell::new(0.);
+            frames.idle(4, |ui| {
+                in_region(ui, Rect::from_min_size(ORIGIN, Vec2::new(width as f32, VIEW.y)), |ui| {
+                    let mut columns = vec![ColumnSpec::new(ColumnKey::new("fixed"), "", ColumnWidth::Fixed(72.))];
+                    columns.extend((0..fills).map(|n| ColumnSpec::new(ColumnKey::index(n), "", ColumnWidth::fill(1.))));
+                    let mut table = Table::new(CollectionProps::new().columns(columns).header(false).max_rows(4));
+                    table.props = ContainerProps::new().sizing(Sizing::FillWidth);
+                    let out = table.show_items(ui, &Count(4), &mut |key, cx| {
+                        rows.note(*key, cx.rect);
+                        Row::new()
+                    });
+                    bottom.set(out.response.rect.max.y);
+                });
+            });
+            heights.push((width, bottom.get() - rows.row(3).bottom()));
+        }
+        let first = heights[0].1;
+        for (width, below) in heights {
+            assert!((below - first).abs() < SAME, "{fills} fill columns at {width} points leave {below} below the rows, not {first}");
+        }
+    }
+}
+
+#[trial]
+fn sideways_bar_keeps_four_rows_when_a_sibling_takes_half_the_width() {
+    use craft_ui::contract::{LeastWidth, ShowContainer as _, Sizing};
+    use craft_ui::layout::BodyLayout;
+    use craft_ui_test_kit::contract::Panel;
+    for first in [true, false] {
+        let rows = Rows::default();
+        let mut frames = Frames::new();
+        let bounds = std::cell::Cell::new(Rect::NOTHING);
+        frames.idle(5, |ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, Vec2::new(900., VIEW.y)), |ui| {
+                Panel::new().layout(BodyLayout::row()).sizing(Sizing::Fill).show(ui, |ui, _| {
+                    if first {
+                        Panel::new().sizing(Sizing::Fill).id_salt("other").show(ui, |_, _| {});
+                    }
+                    let columns = vec![
+                        ColumnSpec::new(ColumnKey::new("left"), "", ColumnWidth::Fixed(300.)),
+                        ColumnSpec::new(ColumnKey::new("right"), "", ColumnWidth::Fixed(400.)),
+                    ];
+                    let mut table = Table::new(CollectionProps::new().columns(columns).header(false).max_rows(4));
+                    table.props = ContainerProps::new().sizing(Sizing::RoleWidthAtMost(LeastWidth::Points(1000)));
+                    let out = table.show_items(ui, &Count(4), &mut |key, cx| {
+                        rows.note(*key, cx.rect);
+                        Row::new()
+                    });
+                    bounds.set(out.response.rect);
+                    if !first {
+                        Panel::new().sizing(Sizing::Fill).id_salt("other").show(ui, |_, _| {});
+                    }
+                });
+            });
+        });
+        let table = bounds.get();
+        assert!(table.width() > 300. && table.width() < 700., "shared width {table:?}");
+        assert!(table.bottom() > rows.row(3).bottom() + SAME, "no lane below the fourth row in {table:?}");
+    }
+}

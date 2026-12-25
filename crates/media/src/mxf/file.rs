@@ -1349,8 +1349,9 @@ impl MxfFile {
     pub fn op_atom_track_by_package(&self, uid: &[u8; 32], kind: TrackKind) -> Option<&EssenceTrack> {
         let [track] = self.tracks.as_slice() else { return None };
         let mono = kind != TrackKind::Sound || track.sound.as_ref().is_some_and(|s| s.channels_declared && s.channels == 1);
-        (self.operational_pattern == OperationalPattern::Atom && track.kind == kind && track.file_package_uid.as_ref() == Some(uid) && mono)
-            .then_some(track)
+        let stored = track.file_package_uid?;
+        let matches = stored == *uid || super::Umid(*uid).legacy_alternate() == Some(super::Umid(stored));
+        (self.operational_pattern == OperationalPattern::Atom && track.kind == kind && matches && mono).then_some(track)
     }
 
     /// The first track of a kind.

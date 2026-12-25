@@ -222,21 +222,109 @@ pub(crate) fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     device_with(|l| l)
 }
 
-/// A device with the adapter's limits as `limits` changes them.
-pub(crate) fn device_with(limits: impl FnOnce(wgpu::Limits) -> wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
-        eprintln!("no graphics adapter: the GPU half of this test is skipped");
-        return None;
-    };
-    let desc = wgpu::DeviceDescriptor { required_limits: limits(adapter.limits()), ..Default::default() };
-    match pollster::block_on(adapter.request_device(&desc)) {
-        Ok(d) => Some(d),
-        Err(e) => {
-            eprintln!("the graphics adapter did not open ({e}): the GPU half of this test is skipped");
-            None
+/// The backends `WGPU_BACKEND` names, from its value as `std::env::var` reads it, or `None` when it
+/// is not set. A value that is not Unicode, or that has a name wgpu does not know in its comma
+/// list, is an error, so a typo does not skip the GPU half of a test.
+fn selected_backends(var: Result<String, std::env::VarError>) -> Result<Option<wgpu::Backends>, String> {
+    match var {
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(v)) => Err(format!("WGPU_BACKEND is not Unicode: {v:?}")),
+        Ok(s) => match s.split(',').find(|name| wgpu::Backends::from_comma_list(name).is_empty()) {
+            Some(name) => Err(format!("WGPU_BACKEND names {name:?}, which is no backend wgpu knows: {s:?}")),
+            None => Ok(Some(wgpu::Backends::from_comma_list(&s))),
+        },
+    }
+}
+
+/// The one wgpu instance of the test process for the selected backends other than OpenGL, made on
+/// the first call. An instance per test loads and unloads every installed Vulkan driver, and on
+/// Linux with Ubuntu's `mesa-vulkan-drivers` installed, instances made that way on parallel test
+/// threads can crash the test binary with SIGSEGV while a lavapipe device is in use.
+///
+/// OpenGL is not in it: devices from one instance's OpenGL adapter share its EGL context, and
+/// tests on parallel threads then fail with `BadAccess` when they make that context current.
+/// [`device_with`] opens an OpenGL adapter from an instance of its own instead.
+#[cfg(not(target_arch = "wasm32"))]
+fn instance() -> wgpu::Instance {
+    static SHARED: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
+    SHARED
+        .get_or_init(|| {
+            let backends = selection().unwrap_or(wgpu::Backends::all()).difference(wgpu::Backends::GL);
+            wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() })
+        })
+        .clone()
+}
+
+/// On wasm32 a WebGPU instance is neither `Send` nor `Sync`, so it cannot be a shared `static`, and
+/// each call makes its own.
+#[cfg(target_arch = "wasm32")]
+fn instance() -> wgpu::Instance {
+    let backends = selection().unwrap_or(wgpu::Backends::all()).difference(wgpu::Backends::GL);
+    wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() })
+}
+
+/// [`selected_backends`] for this process's `WGPU_BACKEND`. A value it refuses fails the test.
+fn selection() -> Option<wgpu::Backends> {
+    match selected_backends(std::env::var("WGPU_BACKEND")) {
+        Ok(b) => b,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn device_tests_share_one_wgpu_instance() {
+    let first = instance();
+    let again = std::thread::spawn(instance).join().unwrap();
+    assert_eq!(first, again, "a call from another thread must return the same instance");
+    assert_eq!(first, instance(), "a later call must return the same instance");
+}
+
+#[test]
+fn a_backend_selection_that_names_no_backend_is_an_error() {
+    assert_eq!(selected_backends(Err(std::env::VarError::NotPresent)), Ok(None));
+    assert_eq!(selected_backends(Ok("vulkan".into())), Ok(Some(wgpu::Backends::VULKAN)));
+    assert_eq!(selected_backends(Ok("vulkan,gl".into())), Ok(Some(wgpu::Backends::VULKAN | wgpu::Backends::GL)));
+    assert_eq!(selected_backends(Ok("vulcan".into())), Err("WGPU_BACKEND names \"vulcan\", which is no backend wgpu knows: \"vulcan\"".into()));
+    assert_eq!(selected_backends(Ok("vulcan,gl".into())), Err("WGPU_BACKEND names \"vulcan\", which is no backend wgpu knows: \"vulcan,gl\"".into()));
+    assert_eq!(selected_backends(Ok(String::new())), Err("WGPU_BACKEND names \"\", which is no backend wgpu knows: \"\"".into()));
+    let not_unicode = std::env::VarError::NotUnicode(std::ffi::OsString::new());
+    assert!(selected_backends(Err(not_unicode)).is_err_and(|e| e.starts_with("WGPU_BACKEND is not Unicode")));
+}
+
+/// A device with the adapter's limits as `limits` changes them, from the shared instance or else
+/// from an OpenGL instance. In each instance the adapter wgpu prefers is tried first, then every
+/// other adapter. When `WGPU_BACKEND` is set, a backend it selects must open a device, and a test
+/// fails instead of skipping its GPU half when none does.
+pub(crate) fn device_with(limits: impl Fn(wgpu::Limits) -> wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
+    let env = selection();
+    let selected = env.unwrap_or(wgpu::Backends::all());
+    let gl =
+        || wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::GL, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+    let attempts: [(bool, &dyn Fn() -> wgpu::Instance); 2] =
+        [(!selected.difference(wgpu::Backends::GL).is_empty(), &instance), (selected.contains(wgpu::Backends::GL), &gl)];
+    let mut failures = Vec::new();
+    for (_, make) in attempts.into_iter().filter(|(wanted, _)| *wanted) {
+        let instance = make();
+        // The adapter wgpu prefers first, then every adapter of the instance when it does not open.
+        let preferred = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok();
+        let rest = std::iter::once_with(|| pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))).flatten();
+        let mut any = false;
+        for adapter in preferred.into_iter().chain(rest) {
+            any = true;
+            let desc = wgpu::DeviceDescriptor { required_limits: limits(adapter.limits()), ..Default::default() };
+            match pollster::block_on(adapter.request_device(&desc)) {
+                Ok(d) => return Some(d),
+                Err(e) => failures.push(format!("the graphics adapter {} did not open ({e})", adapter.get_info().name)),
+            }
+        }
+        if !any {
+            failures.push("no graphics adapter".to_owned());
         }
     }
+    assert!(env.is_none(), "WGPU_BACKEND selects {selected:?}, and no device opened: {failures:?}");
+    eprintln!("{}: the GPU half of this test is skipped", failures.join(", "));
+    None
 }
 
 /// `src` (its pixels, width and height) converted on the GPU to `out` (width and height).

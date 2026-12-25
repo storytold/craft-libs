@@ -128,3 +128,32 @@ fn the_pointer_and_the_focus_bring_the_widget_back() {
     fixture.type_text("x");
     assert!(value.borrow().contains('x'), "typing after the click reached the value: {:?}", value.borrow());
 }
+
+/// With `WindowsTextCursor::Painted`, a field under the pointer in a native Windows window asks for the painted I-beam
+/// and leaves the system text cursor off; with the default it asks for the system text cursor, as before.
+#[trial]
+fn a_field_shows_the_painted_i_beam_on_windows_when_the_app_asks() {
+    use craft_behavior::{Cursor, CursorIcon as SystemIcon, PaintedCursor};
+    use craft_host::target::Os;
+    use craft_ui::runtime::cursor::{self, WindowsTextCursor};
+    let hovered = |choice: WindowsTextCursor| {
+        let value = Rc::new(RefCell::new(String::from(VALUE)));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut text = held.borrow_mut();
+            Field { common: Common::new(), value: Bind::bound(&mut *text), end_aligned: false }.id_salt("windows-field").show(ui);
+        });
+        fixture.os(Os::Windows).root_value(choice);
+        fixture.ctx().disable_accesskit();
+        fixture.settle();
+        let at = painted(&fixture, VALUE).0.center();
+        fixture.frame(vec![pointer::moved(at)]);
+        (cursor::current(fixture.ctx()), fixture.cursor_icon())
+    };
+    let (chosen, icon) = hovered(WindowsTextCursor::Painted);
+    assert_eq!(chosen, Some(Cursor::Painted(PaintedCursor::IBeam)), "the field asks for the painted I-beam");
+    assert_ne!(icon, CursorIcon::Text, "the system text cursor is not shown under the painted beam");
+    let (chosen, icon) = hovered(WindowsTextCursor::default());
+    assert_eq!(chosen, Some(Cursor::System(SystemIcon::Text)), "by default the field asks for the system text cursor");
+    assert_eq!(icon, CursorIcon::Text, "by default the system text cursor shows");
+}

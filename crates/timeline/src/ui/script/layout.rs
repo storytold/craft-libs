@@ -546,13 +546,17 @@ impl ScriptGeometry {
 
     /// The rows the body shows.
     pub(super) fn visible_rows(&self) -> Range<usize> {
+        self.visible_rows_moved(0.0)
+    }
+
+    /// The rows in the body when they are drawn `dy` below their places, as a held drag shows a take's.
+    pub(super) fn visible_rows_moved(&self, dy: f32) -> Range<usize> {
         let tops = &self.measured.tops;
         if tops.len() < 2 {
             return 0..0;
         }
-        let first = first_row_at(tops, self.row_scroll);
-        let last = first_row_at(tops, self.row_scroll + self.body.height());
-        first..last + 1
+        let top = self.row_scroll - dy;
+        first_row_at(tops, top)..first_row_at(tops, top + self.body.height()) + 1
     }
 
     /// The row boundary nearest the content y `y`: the row whose top lies nearest it.

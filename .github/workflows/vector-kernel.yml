@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['crates/geom/**', 'crates/pathops/**', 'crates/trace/**', 'crates/testkit/**', 'vendor/linesweeper/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vector-kernel.yml']
+    paths: ['crates/geom/**', 'crates/pathops/**', 'crates/trace/**', 'crates/testkit/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vector-kernel.yml']
   pull_request:
-    paths: ['crates/geom/**', 'crates/pathops/**', 'crates/trace/**', 'crates/testkit/**', 'vendor/linesweeper/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vector-kernel.yml']
+    paths: ['crates/geom/**', 'crates/pathops/**', 'crates/trace/**', 'crates/testkit/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vector-kernel.yml']
 
 permissions:
   contents: read

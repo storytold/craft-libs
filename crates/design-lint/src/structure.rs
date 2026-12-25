@@ -117,6 +117,7 @@ pub fn exempt_sites(config: &crate::Config) -> Vec<Site> {
 
 const USAGE: &str = "usage: craft-design-lint structure [--root <dir>] [--config <design-lint.toml>]
   runs the layer-map, import, exception, crate-graph, features and clone checks of the repository at <dir> (default .);
+  counts exemptions in <dir>/design-lint.toml when it exists;
   with --config it also runs the egui-ban and API rules over the config's paths (relative to <dir>)";
 
 /// The `structure` command: arguments after the command name.
@@ -138,7 +139,14 @@ pub fn run_structure(args: &[String]) -> Result<ExitCode, Error> {
     let meta = Metadata::run(&root)?;
     let findings = match config {
         Some(path) => crate::check_workspace(&root, &crate::Config::load(&path)?, &meta)?,
-        None => check_structure(&root, &meta, &[])?,
+        None => {
+            let sites = match crate::Config::load(&root.join("design-lint.toml")) {
+                Ok(config) => exempt_sites(&config),
+                Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(error) => return Err(error),
+            };
+            check_structure(&root, &meta, &sites)?
+        }
     };
     for f in &findings {
         println!("{f}");
