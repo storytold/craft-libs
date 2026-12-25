@@ -143,6 +143,27 @@ fn closing_one_of_two_dialogs_that_share_an_id_leaves_the_other_open() {
     }
 }
 
+/// Two dialogs of different types share an id, and the one that shows is opened again while a modal is open: the new
+/// one shows, on top, and the other waits until it closes.
+#[trial]
+fn a_reopened_dialog_shows_before_another_that_shares_its_id() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Probe::<1>::new("shared"));
+    host.open(Probe::<2>::new("shared"));
+    host.open(Probe::<3>::new("modal"));
+    run(&mut host, &mut frames);
+    host.open(Probe::<1>::new("shared"));
+    run(&mut host, &mut frames);
+    let reopened = host.get::<Probe<1>>().unwrap();
+    assert!(reopened.shows > 0 && reopened.top, "the reopened dialog shows, on top");
+    assert_eq!(host.get::<Probe<2>>().unwrap().shows, 0, "the other one waits");
+    assert!(host.confirm_by_id(&frames.ctx, id));
+    assert_eq!(host.take::<Probe<1>>(), Some(DialogResult::Ok(1)), "the id reaches the reopened dialog");
+    run(&mut host, &mut frames);
+    assert!(host.get::<Probe<2>>().unwrap().shows > 0, "then the other one shows");
+}
+
 /// Two dialogs of different types share an id and each reports its own parent. Canceling the parent closes its child
 /// and leaves the other dialog open in either opening order, including when the child replaces a dialog of its type.
 #[trial]
