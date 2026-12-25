@@ -117,12 +117,13 @@ impl AffixDict {
             let on_stem = has(f, r.flag);
             let circ = self.cont_holds(r, self.circumfix);
             let needs = self.cont_holds(r, self.need_affix);
-            if on_stem && !circ {
+            // A form that is no word is built only for a second prefix to go before it.
+            if on_stem && !circ && (!needs || takes_prefix) {
                 let form = self.prefixed(r, stem);
-                out.extend(form.clone().filter(|_| !needs).and_then(non_empty));
-                if let Some(form) = form.as_ref().filter(|_| takes_prefix) {
+                if takes_prefix && let Some(form) = &form {
                     self.add_outer_prefixes(&Prefixed { form, cont: r.cont, suffixed: false }, &mut out, &mut work, limit);
                 }
+                out.extend(form.filter(|_| !needs).and_then(non_empty));
             }
             if r.cross {
                 // Every suffix form looked at counts against the work budget, matching or not.
@@ -133,14 +134,15 @@ impl AffixDict {
                     }
                     // The prefix's flag comes from the stem or the suffix's continuation classes;
                     // circumfix alike; not both in need of another affix (a second prefix is one).
-                    if !(on_stem || has(self.set(*s_cont), r.flag)) || *s_circ != circ {
+                    let needs = needs && *s_needs;
+                    if !(on_stem || has(self.set(*s_cont), r.flag)) || *s_circ != circ || (needs && !takes_prefix) {
                         continue;
                     }
                     let form = self.prefixed(r, s);
-                    out.extend(form.clone().filter(|_| !(needs && *s_needs)).and_then(non_empty));
-                    if let Some(form) = form.as_ref().filter(|_| takes_prefix) {
+                    if takes_prefix && let Some(form) = &form {
                         self.add_outer_prefixes(&Prefixed { form, cont: r.cont, suffixed: true }, &mut out, &mut work, limit);
                     }
+                    out.extend(form.filter(|_| !needs).and_then(non_empty));
                 }
             }
             if out.len() >= MAX_FORMS {
@@ -155,7 +157,8 @@ impl AffixDict {
     fn add_outer_prefixes(&self, inner: &Prefixed<'_>, out: &mut Vec<String>, work: &mut usize, limit: usize) {
         for r in &self.prefixes {
             *work += 1;
-            if out.len() >= MAX_FORMS || *work > limit {
+            // One place is kept for `inner` itself.
+            if out.len() + 1 >= MAX_FORMS || *work > limit {
                 return;
             }
             if has(self.set(inner.cont), r.flag) && (r.cross || !inner.suffixed) && !self.cont_holds(r, self.only_in_compound) {
