@@ -438,8 +438,8 @@ struct GridProps<'a, T: PlainData> {
     sent: Outbox<'a, RailEvent<T>>,
 }
 
-/// The host's tool tips, keyed by which tools have a tip, how they follow the tooltip preference, and the host's
-/// revision of their content.
+/// The host's tool tips, keyed by which tools have a tip, how they follow the tooltip preference, how long they wait,
+/// and the host's revision of their content.
 #[derive(MemoProps)]
 struct HostTips<'a, T> {
     #[memo_props(
@@ -450,6 +450,7 @@ struct HostTips<'a, T> {
     /// Whether each tool of the slots, in order, has a tip.
     has: Vec<bool>,
     independent_of_plain_tooltips: bool,
+    delay: Option<f64>,
     revision: u64,
 }
 
@@ -460,7 +461,7 @@ impl<'a, T> HostTips<'a, T> {
         T: 's,
     {
         let has = slots.into_iter().flat_map(|slot| &slot.tools).map(|tool| tips.has(&tool.id)).collect();
-        HostTips { tips, has, independent_of_plain_tooltips: tips.independent_of_plain_tooltips(), revision: tips.revision() }
+        HostTips { tips, has, independent_of_plain_tooltips: tips.independent_of_plain_tooltips(), delay: tips.delay(), revision: tips.revision() }
     }
 }
 

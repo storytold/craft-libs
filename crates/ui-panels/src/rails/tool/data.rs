@@ -104,6 +104,12 @@ pub trait ToolTips<T> {
         false
     }
 
+    /// Seconds the pointer rests on a tool before its tip shows, in place of the delay every tooltip has. `None` keeps
+    /// that delay. A tip that follows another one still shows at once.
+    fn delay(&self) -> Option<f64> {
+        None
+    }
+
     /// A number the host changes when a tip's body changes while the tip may show without the pointer over the rail.
     /// `0` unless the host sets one.
     fn revision(&self) -> u64 {
@@ -114,8 +120,20 @@ pub trait ToolTips<T> {
 /// Shows a toolbar control with the host's rich tip for `tool`, or with its normal tooltip.
 pub(crate) fn show_tooltip<T, C: Show>(control: C, ui: &mut Ui, tips: Option<&dyn ToolTips<T>>, tool: &T) -> C::Output {
     let Some(tips) = tips.filter(|tips| tips.has(tool)) else { return control.show(ui) };
-    let control =
-        if tips.independent_of_plain_tooltips() { control.tooltip(TooltipSpec::new(Label::Empty).independent_rich_content()) } else { control };
+    let (independent, delay) = (tips.independent_of_plain_tooltips(), tips.delay());
+    // The rich tip takes the place of the text, so a spec that only says how it shows has none.
+    let control = if independent || delay.is_some() {
+        let mut spec = TooltipSpec::new(Label::Empty);
+        if independent {
+            spec = spec.independent_rich_content();
+        }
+        if let Some(delay) = delay {
+            spec = spec.delay(delay);
+        }
+        control.tooltip(spec)
+    } else {
+        control
+    };
     control.show_with_tip(ui, |ui| tips.show(tool, ui))
 }
 
