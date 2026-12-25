@@ -50,6 +50,15 @@ The scan reads each file's table directory and its `name`, `OS/2` and `fvar` tab
 
 Each face (`FaceInfo`) has its family and style, legacy family and style, family names in other languages, full name, PostScript name, weight, width, italic, a named instance's axis settings, `fsType`, the OS/2 code page bits, its file and index, and its source. Each named instance of a variable font is a face of its own.
 
+### Between launches
+
+`Catalog::set_saved_list_dir(Some(dir))`, called before the first scan, keeps a list of the scanned fonts in `dir`, so the first scan of the next launch reads only new and changed font files. Without it, every launch reads every font file.
+
+- Each launch still lists the font folders. A file's faces come from the list while the file has the same size, modification time, change time where the file system keeps one (on Windows with the `system` feature), and file number (creation time on Windows). Removed files leave the list. A file that gave no faces, or that changed during the scan or within 3 seconds before it, is read again at the next launch.
+- A list that is damaged, larger than 64 MiB or from another build of the app is not used, and the scan reads every file. So the first launch after an update reads every font file once. Confined folders are checked as they are for a file the scan reads.
+- The list holds font paths, which can include the user's name. Name a folder of the app's own data on this computer; a portable copy names its own data folder. On Unix only the user can read the file, and a list that others can read is made private again at the next launch. A drive that keeps no permissions can't protect it. On Windows it has the folder's permissions.
+- The list is replaced in one step after a scan that found a change, once lookups no longer wait for that scan. Several copies of one app can share a folder. Apps with different font folders each need their own.
+
 ## Lookup
 
 - `families()` and `styles(family)`.

@@ -21,6 +21,7 @@ The engine is `linesweeper` (a robust sweep line that works directly on cubic BÃ
 - pieces that lie on one input cubic are rebuilt exactly as a single sub-curve of that cubic;
 - other smooth joints (for example, in stroker output) are refitted by least squares within `DEFAULT_PRECISION` (0.01 pt);
 - collinear line pieces are merged;
+- where the sweep cuts two crossing paths at points up to a sixteenth of the precision apart, the points become one anchor, in the same place in every contour through it;
 - the inputs' own anchors are always kept;
 - slivers narrower than the precision are dropped.
 

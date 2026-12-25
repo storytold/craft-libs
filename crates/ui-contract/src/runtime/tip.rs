@@ -23,6 +23,8 @@ pub struct TooltipSpec {
     pub at: TooltipAt,
     /// When it appears.
     pub when: TooltipWhen,
+    /// Seconds the pointer or the keyboard rests on the subject before it appears, in place of the common delay.
+    pub(crate) delay: Option<f64>,
     /// Whether rich content can show when the window's plain tooltips are disabled.
     pub(crate) independent_rich_content: bool,
 }
@@ -50,7 +52,14 @@ pub enum TooltipWhen {
 impl TooltipSpec {
     /// A tooltip of `text` under the control, after the hover delay.
     pub fn new(text: impl Into<Label>) -> Self {
-        TooltipSpec { text: text.into(), disabled_text: None, at: TooltipAt::Control, when: TooltipWhen::Hover, independent_rich_content: false }
+        TooltipSpec {
+            text: text.into(),
+            disabled_text: None,
+            at: TooltipAt::Control,
+            when: TooltipWhen::Hover,
+            delay: None,
+            independent_rich_content: false,
+        }
     }
 
     /// The text shown while the control is disabled.
@@ -68,6 +77,14 @@ impl TooltipSpec {
     /// When it appears.
     pub const fn when(mut self, when: TooltipWhen) -> Self {
         self.when = when;
+        self
+    }
+
+    /// Waits `seconds` in place of the common delay (`contract::tooltip::DELAY`). A tooltip that follows another one at
+    /// once still does, and one that appears [`Now`](TooltipWhen::Now) waits for nothing. A value that is not
+    /// between nothing and an hour keeps the common delay.
+    pub fn delay(mut self, seconds: f64) -> Self {
+        self.delay = (0.0..=3600.0).contains(&seconds).then_some(seconds);
         self
     }
 

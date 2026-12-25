@@ -34,7 +34,7 @@ mod map;
 mod shape_builder;
 
 pub use adjacency::{Adjacency, MapEdge, MapFace, MapOutline, adjacency};
-pub(crate) use graph::pin_ends;
+pub(crate) use graph::{find, pin_ends};
 #[cfg(test)]
 use index::{Crossings, RectIndex, reference_budget, segment_footprint, work_done};
 pub use live_paint::{
