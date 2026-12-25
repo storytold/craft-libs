@@ -17,7 +17,7 @@ use super::{
     limits::{MAX_PANELS, valid_height},
     node::Node,
     policy::{DockError, Permissions},
-    rows::{ReopenedRow, RowHeights, RowNote, same_rooms},
+    rows::{ReopenedRow, RowHeights, RowNote, same_rooms, same_roots},
 };
 
 /// A saved arrangement of panels: the [`Layout`] and the closed panels' former places.
@@ -155,7 +155,8 @@ impl<P> Workspace<P> {
     /// between two rows and each panel's group, with the least and the most height the group is drawn at. Closing a row
     /// below the canvas then gives its height to the canvas, and reopening it takes that height back; not while several
     /// areas draw clones of this workspace, each at heights of its own. Not an edit: the revision stays, and the clones
-    /// of this workspace share the note until one gets another arrangement.
+    /// of this workspace share the note until one gets another arrangement. An edit that leaves every split as it was
+    /// keeps the note of several areas, so the first to draw again is not taken for the only one.
     #[doc(hidden)]
     pub fn note_row_heights(&self, by: u64, area: f32, gap: f32, groups: Vec<(P, f32, [f32; 2])>)
     where
@@ -254,7 +255,7 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         proposed.validate()?;
         let Workspace { layout, hidden, floated, .. } = proposed;
         (self.layout, self.hidden, self.floated) = (layout, hidden, floated);
-        self.rows = RowNote::new(self.rows.get().map(|heights| heights.renamed(from, &to)));
+        self.rows = self.rows.renamed(from, &to);
         self.touch();
         Ok(())
     }
@@ -318,6 +319,7 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         let canvas = |panel: &P| permissions(panel).is_protected();
         let mut proposed = self.clone();
         let mut heights = self.rows.get();
+        let contested = self.rows.contested();
         let mut all_closed = Vec::new();
         // The group of each panel as it closes, in closing order.
         let mut closing_groups = Vec::new();
@@ -358,6 +360,7 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
                     proposed.layout.apply_with_permissions(action, policy)?;
                 }
             }
+            proposed.ungrow_changed(&before, reopened);
             let rows = reopened_at.unwrap_or_default();
             if let Some(heights) = &mut heights {
                 let (mut moved, mut settled) = (settles, false);
@@ -420,9 +423,14 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         all_closed.retain(|p| !visible.contains(p) && seen.insert(p.clone()));
         proposed.record_closed_together(&all_closed, &closing_groups);
         proposed.validate()?;
+        // Several dock areas that drew this workspace still show it when the edit left the splits as they were, so the
+        // first of them to draw again is no sole author of the heights.
+        let kept = contested && same_roots(self.layout.root.as_ref(), proposed.layout.root.as_ref());
         let Workspace { layout, hidden, floated, .. } = proposed;
         (self.layout, self.hidden, self.floated) = (layout, hidden, floated);
-        self.rows = RowNote::new(heights);
+        if !kept {
+            self.rows = RowNote::new(heights);
+        }
         self.touch();
         Ok(all_closed)
     }
@@ -518,6 +526,23 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
             }
         }
         None
+    }
+
+    /// Takes out of the [`grown`](Location::grown) rows of the closed panels' records the panels whose group is no longer
+    /// the one that took the room, as the action that turned `before` into the current layout left it: a tab that moved
+    /// to another group, or a group that lost or gained a tab, so a row that never got the room is not resized when the
+    /// closed row returns. A group that closed whole keeps its entries, and so does a panel that `reopened` by its record.
+    fn ungrow_changed(&mut self, before: &Layout<P>, reopened: bool) {
+        let layout = &self.layout;
+        let group = |layout: &Layout<P>, panel: &P| layout.members(panel, Unit::Group).ok();
+        for (_, location) in &mut self.hidden {
+            location.grown.retain(|(panel, _)| match (group(before, panel), group(layout, panel)) {
+                (Some(was), Some(is)) => was.len() == is.len() && was.iter().all(|member| is.contains(member)),
+                (Some(was), None) => was.iter().all(|member| !layout.contains(member)),
+                (None, Some(_)) => reopened,
+                (None, None) => true,
+            });
+        }
     }
 
     /// The hidden `panel` and the hidden panels closed with it, in group order: those its record's
@@ -644,9 +669,13 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         let before = self.clone();
         self.reconcile_parts(registered, permissions, default);
         if *self != before {
-            // The clones this workspace came from keep the heights of their own arrangement.
-            self.rows =
-                RowNote::new(self.rows.get().map(|heights| self.layout.root.as_ref().map_or_else(|| heights.clone(), |root| heights.redrawn(root))));
+            // The clones this workspace came from keep the heights of their own arrangement. Dock areas that drew
+            // several of them stay several while the splits are as they were.
+            if !(before.rows.contested() && same_roots(before.layout.root.as_ref(), self.layout.root.as_ref())) {
+                self.rows = RowNote::new(
+                    self.rows.get().map(|heights| self.layout.root.as_ref().map_or_else(|| heights.clone(), |root| heights.redrawn(root))),
+                );
+            }
             self.touch();
         }
     }

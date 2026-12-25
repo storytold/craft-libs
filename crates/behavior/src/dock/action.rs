@@ -106,7 +106,9 @@ pub struct Location<P> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_height: Option<f32>,
     /// The rows below the canvas that took part of the closed row's room, as Close Group gives it, each with the share of
-    /// its new height it had before. They go back to that share when the row comes back.
+    /// its new height it had before. They go back to that share when the row comes back. A row's entry goes when a tab
+    /// of its group moves to another group, or the group gains or loses a tab, so no row that never got the room gives
+    /// it up.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grown: Vec<(P, f32)>,
 }

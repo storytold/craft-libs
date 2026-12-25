@@ -1479,3 +1479,67 @@ fn heights_drawn_for_a_reconciled_clone_do_not_replace_the_originals() {
     workspace.set_visible(3, true, None, false, row_permissions).unwrap();
     assert_heights(&workspace, &[(1, 440.0), (2, 160.0), (3, 196.0)], "reopened");
 }
+
+/// A tab of a row that grew into a closed row's room moves to another row: the closed row's return resizes neither row,
+/// since the row it moved to never got the room.
+#[test]
+fn a_tab_moved_to_another_row_is_not_resized_when_the_closed_row_returns() {
+    let row = |panels: &[u32]| tabs(panels, 0);
+    let lower = Node::split(Axis::Y, SplitSize::Ratio(0.5), row(&[3]), row(&[5, 6]));
+    let rows = Node::split(Axis::Y, SplitSize::Ratio(0.3), row(&[2]), lower);
+    let root = Node::split(Axis::Y, SplitSize::Ratio(0.4), row(&[1]), rows);
+    let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+    let limits = |panel: u32| [if panel == 1 { 120.0 } else { 60.0 }, f32::INFINITY];
+    let mut groups: Vec<_> = drawn_heights(&workspace).into_iter().map(|(panel, height)| (panel, height, limits(panel))).collect();
+    groups.push((6, drawn_height(&workspace, 5), limits(6)));
+    workspace.note_row_heights(0, ROW_AREA, ROW_GAP, groups);
+    workspace.apply(Action::close_group(3), false, row_permissions).unwrap();
+    assert_eq!(grown_of(&workspace, 3), [5, 6]);
+    let tab = Action::move_panel(6, Target::at(2, DockPlacement::Tab { before: None }));
+    workspace.apply(tab, false, row_permissions).unwrap();
+    assert_eq!(grown_of(&workspace, 3), Vec::<u32>::new(), "neither tab's row is the one that grew");
+    let upper = drawn_height(&workspace, 2);
+    workspace.set_visible(3, true, None, false, row_permissions).unwrap();
+    assert!((drawn_height(&workspace, 2) - upper).abs() < 0.01, "the row the tab moved to keeps {upper}, is {}", drawn_height(&workspace, 2));
+}
+
+/// Two dock areas drew a workspace; an edit that leaves its splits as they were, whichever way, does not make the first
+/// area to draw again the only one: a close after it leaves the canvas's split alone.
+#[test]
+fn an_edit_that_leaves_the_splits_keeps_the_heights_of_two_areas_apart() {
+    type Edit = fn(&mut Workspace<u32>);
+    let edits: [(&str, Edit); 3] = [
+        ("activate", |workspace| {
+            workspace.set_visible(2, true, None, false, row_permissions).unwrap();
+        }),
+        ("rename", |workspace| workspace.rename(&3, 99).unwrap()),
+        ("reconcile", |workspace| {
+            let hidden = vec![(9, craft_behavior::dock::Location::new(None, DockPlacement::Tab { before: None }))];
+            let default = Workspace::from_parts(workspace.layout().clone(), hidden, Vec::new());
+            workspace.reconcile(|_| true, row_permissions, &default);
+            assert_eq!(workspace.hidden().len(), 1);
+        }),
+    ];
+    for (name, edit) in edits {
+        let (_, root) = row_nestings(tabs(&[2], 0), tabs(&[3], 0)).into_iter().next_back().unwrap();
+        let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+        note(&workspace);
+        workspace.clone().note_row_heights(
+            1,
+            404.0,
+            ROW_GAP,
+            vec![(1, 218.0, [120.0, f32::INFINITY]), (2, 60.0, [60.0, f32::INFINITY]), (3, 118.0, [60.0, f32::INFINITY])],
+        );
+        edit(&mut workspace);
+        // The first area draws again, the other has not yet.
+        let third = if name == "rename" { 99 } else { 3 };
+        workspace.note_row_heights(
+            0,
+            ROW_AREA,
+            ROW_GAP,
+            vec![(1, 440.0, [120.0, f32::INFINITY]), (2, 160.0, [60.0, f32::INFINITY]), (third, 196.0, [60.0, f32::INFINITY])],
+        );
+        workspace.apply(Action::close(2), false, row_permissions).unwrap();
+        assert_heights(&workspace, &[(1, 440.0), (third, 360.0)], name);
+    }
+}

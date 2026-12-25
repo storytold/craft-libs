@@ -45,6 +45,23 @@ impl<P: Clone> RowNote<P> {
             _ => None,
         }
     }
+
+    /// Whether several dock areas drew the workspace. An edit that leaves every split as it was keeps that: the areas
+    /// still show it, and one of them drawing first is no sole author.
+    pub(super) fn contested(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).len() > 1
+    }
+}
+
+impl<P: Clone + PartialEq> RowNote<P> {
+    /// The note with the panel `from` named `to`: the heights of every area, each still with its area.
+    pub(super) fn renamed(&self, from: &P, to: &P) -> Self {
+        let noted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match &noted[..] {
+            [(_, heights)] => Self::new(Some(heights.clone().renamed(from, to))),
+            all => Self(Arc::new(Mutex::new(all.iter().map(|(by, heights)| (*by, heights.clone().renamed(from, to))).collect()))),
+        }
+    }
 }
 
 /// The heights of a docked tree as drawn, in points.
@@ -118,6 +135,15 @@ pub(super) fn same_rooms<P: PartialEq>(a: &Node<P>, b: &Node<P>) -> bool {
         }
         (Node::Split { .. }, _) | (_, Node::Split { .. }) => false,
         _ => tree_panels(a) == tree_panels(b),
+    }
+}
+
+/// Whether two docked trees give the same groups the same shares ([`same_rooms`]), or neither has a tree.
+pub(super) fn same_roots<P: PartialEq>(a: Option<&Node<P>>, b: Option<&Node<P>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => same_rooms(a, b),
+        (None, None) => true,
+        _ => false,
     }
 }
 
