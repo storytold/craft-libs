@@ -79,13 +79,13 @@ const BIDI_THEME_FALLBACK_FONT: &str = "Times New Roman";
 /// The script a language tag is written in, as a theme's `a:font script` names it (ISO 15924, and
 /// Office's own `Uigh` for Uyghur and `Viet` for Vietnamese): an explicit script subtag
 /// (`ku-Arab`), else the language's usual script. Languages not listed are taken as Latin.
-pub(crate) fn lang_script(tag: &str) -> &'static str {
+pub fn lang_script(tag: &str) -> &'static str {
     const SCRIPTS: &[&str] = &[
         "Arab", "Armn", "Beng", "Cans", "Cher", "Cyrl", "Deva", "Ethi", "Geor", "Grek", "Gujr", "Guru", "Hang", "Hans", "Hant", "Hebr", "Jpan",
         "Khmr", "Knda", "Laoo", "Latn", "Mlym", "Mong", "Mymr", "Orya", "Sinh", "Syrc", "Taml", "Telu", "Tfng", "Thaa", "Thai", "Tibt", "Uigh",
         "Viet", "Yiii",
     ];
-    let mut parts = tag.split(['-', '_']).filter(|p| !p.is_empty());
+    let mut parts = tag.trim().split(['-', '_']).filter(|p| !p.is_empty());
     let lang = parts.next().unwrap_or_default().to_ascii_lowercase();
     let rest: Vec<&str> = parts.take(8).collect();
     if let Some(s) = rest.iter().find_map(|p| SCRIPTS.iter().find(|s| s.eq_ignore_ascii_case(p))) {
@@ -248,6 +248,25 @@ impl PropCtx {
             return Some(c);
         }
         shd_fill(e)
+    }
+
+    /// Paragraph shading has a presence state in addition to its fixed color. In Word,
+    /// paragraph nil is ignored (MS-OI29500 §2.1.553); invalid input is not automatic shading.
+    fn paragraph_shading(&self, e: &El) -> Option<(Option<Rgb>, bool)> {
+        // A colour the base reader applies (theme fill first, then a fixed fill; `nil` gives none)
+        // stays applied whatever the pattern spelling.
+        if let Some(color) = self.shd_fill(e) {
+            return Some((Some(color), false));
+        }
+        // Automatic only for a `clear` pattern whose fill is absent or `auto` and that names no
+        // theme: a failed theme lookup or an invalid fill must not turn into automatic shading.
+        // The valid none sentinel instead leaves the plain fill in charge.
+        let theme_named = e.attr("w:themeFill").is_some_and(|theme| theme != "none");
+        let fill = e.attr("w:fill").map(str::trim);
+        if e.attr("w:val") == Some("clear") && !theme_named && matches!(fill, None | Some("auto")) {
+            return Some((None, true));
+        }
+        None
     }
 
     /// The character properties `e` (a `w:rPr`) sets: direct formatting, plus the fonts, size,
@@ -420,7 +439,12 @@ impl PropCtx {
                     }
                 }
                 "w:pBdr" => p.borders = Some(self.borders(k)),
-                "w:shd" => p.shading = self.shd_fill(k),
+                "w:shd" => {
+                    if let Some((color, automatic)) = self.paragraph_shading(k) {
+                        p.shading = color;
+                        p.shading_auto = automatic;
+                    }
+                }
                 "w:tabs" => {
                     let tabs: Vec<TabStop> = k.children("w:tab").take(64).filter_map(tab_stop).collect();
                     p.tabs = Some(tabs);

@@ -609,5 +609,18 @@ mod tests {
         block[0] = [255, 0, 255, 255];
         let out = decode_colour(&encode_bc1(&block, 1), true);
         assert_eq!(out[0], [255, 0, 255, 255]);
+
+        for inside in [0, 1, 0x0011, 0x7777, u16::MAX] {
+            let mut changed = block;
+            for (t, texel) in changed.iter_mut().enumerate() {
+                if inside >> t & 1 == 0 {
+                    // BC2 stores alpha for all texels, so vary only RGB.
+                    *texel = [17, 193, 61, texel[3]];
+                }
+            }
+            assert_eq!(encode_bc1(&block, inside), encode_bc1(&changed, inside), "BC1 mask {inside:#06x}");
+            assert_eq!(encode_bc2(&block, inside), encode_bc2(&changed, inside), "BC2 mask {inside:#06x}");
+            assert_eq!(encode_bc3(&block, inside), encode_bc3(&changed, inside), "BC3 mask {inside:#06x}");
+        }
     }
 }

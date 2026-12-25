@@ -5,6 +5,7 @@
 use super::*;
 
 mod hostile;
+mod opus_av1_mpeg4;
 
 fn ts_bytes(prefix: u8, v: i64) -> [u8; 5] {
     let v = v & ((1 << 33) - 1);
@@ -249,8 +250,148 @@ fn program_stream_units_round_trip() {
     assert_eq!(u0.len(), 1792);
 }
 
+/// An MPEG-1 system stream laid out as ffmpeg's VCD writer (`-f vcd`) lays it out: a system header
+/// in a pack of its own for each stream, padding, and 20 zero bytes after the last packet of some
+/// packs. The zeros are not a packet: the scan resynchronises past them, and `read_unit` must skip
+/// them as well, or a picture or an audio frame whose packets lie on both sides of them reads short
+/// (storytold/filmcraft#5699).
+#[test]
+fn program_stream_unit_reads_across_bytes_between_packets() {
+    // an ISO/IEC 11172-1 packet: a PTS, or no timestamp (0x0F)
+    let packet = |id: u8, pts: Option<i64>, payload: &[u8]| {
+        let mut v = vec![0, 0, 1, id, 0, 0];
+        match pts {
+            Some(p) => v.extend(ts_bytes(2, p)),
+            None => v.push(0x0F),
+        }
+        v.extend_from_slice(payload);
+        let len = (v.len() - 6) as u16;
+        v[4..6].copy_from_slice(&len.to_be_bytes());
+        v
+    };
+    let pack = [0u8, 0, 1, 0xBA, 0x21, 0, 1, 0, 1, 0x80, 0, 1];
+    let system_header = |id: u8| vec![0, 0, 1, 0xBB, 0, 9, 0x80, 0, 1, 0x04, 0xE1, 0xFF, id, 0xE0, 0x2E];
+    let padding = [&[0u8, 0, 1, 0xBE, 0, 100][..], &[0xFF; 100]].concat();
+    let zeros = [0u8; 20];
+    let frames = [mpeg2_frame(1, 0, false, 4000), mpeg2_frame(2, 1, false, 1500)];
+    let video = frames.concat();
+    let audio = [mp2_frame(0), mp2_frame(1)].concat();
+    let data = [
+        [&pack[..], &system_header(0xE0), &padding].concat(),
+        [&pack[..], &packet(0xE0, Some(3600), &video[..1800])].concat(),
+        [&pack[..], &system_header(0xC0), &padding, &zeros].concat(),
+        [&pack[..], &packet(0xC0, Some(3600), &audio[..800]), &zeros].concat(),
+        [&pack[..], &packet(0xE0, None, &video[1800..3600])].concat(),
+        [&pack[..], &packet(0xC0, None, &audio[800..]), &zeros].concat(),
+        [&pack[..], &packet(0xE0, Some(7200), &video[3600..])].concat(),
+    ]
+    .concat();
+    let f = open(&data).unwrap();
+    assert_eq!(f.format, Format::Ps { mpeg1: true });
+    assert!(f.warnings.iter().any(|w| w.starts_with("resynchronised")), "the zeros are not packets: {:?}", f.warnings);
+    let v = f.find(Kind::Video, |_| true).unwrap();
+    assert_eq!(f.streams[v].units.len(), frames.len());
+    for (i, frame) in frames.iter().enumerate() {
+        assert_eq!(&f.read_unit(&data, v, i).unwrap(), frame, "picture {i}");
+    }
+    let a = f.find(Kind::Audio, |_| true).unwrap();
+    for (i, u) in f.streams[a].units.iter().enumerate() {
+        assert_eq!(f.read_unit(&data, a, i).unwrap(), mp2_frame(i as u8), "audio frame {i} ({} bytes)", u.size);
+    }
+    assert!(!f.streams[a].units.is_empty());
+}
+
 fn a_count(ps: &[u8]) -> usize {
     ps.windows(4).filter(|w| *w == [0, 0, 1, 0xBD]).count()
+}
+
+/// Original synthetic program, using the existing pack, PES, video and audio fixture builders.
+fn program_end_seed() -> Vec<u8> {
+    let mut data = ps_pack().to_vec();
+    data.extend(pes(0xE0, Some(90_000), Some(86_400), &mpeg2_frame(1, 0, false, 20), true));
+    data.extend(pes(0xC0, Some(90_000), None, &mp2_frame(1), true));
+    data.extend(pes(0xBD, Some(90_000), None, &[0xA0, 1, 0, 4, 0, 0x01, 0x81, 1, 2, 3, 4, 5, 6, 7, 8], true));
+    data
+}
+
+fn same_program_metadata(a: &File, b: &File) {
+    assert_eq!(a.format, b.format);
+    assert_eq!(a.program, b.program);
+    assert_eq!(a.pcr_range, b.pcr_range);
+    assert_eq!(a.streams.len(), b.streams.len());
+    for (a, b) in a.streams.iter().zip(&b.streams) {
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.stream_type, b.stream_type);
+        assert_eq!(a.codec, b.codec);
+        assert_eq!(a.language, b.language);
+        assert_eq!(a.units, b.units);
+        assert_eq!(a.lpcm, b.lpcm);
+        assert_eq!(a.opus, b.opus);
+        assert_eq!(a.av1c, b.av1c);
+        assert_eq!(a.pes_packets, b.pes_packets);
+        assert_eq!(a.skipped_bytes, b.skipped_bytes);
+    }
+}
+
+#[test]
+fn program_end_at_exact_eof_does_not_resynchronise_or_change_media() {
+    let seed = program_end_seed();
+    let base = open(&seed).unwrap();
+    assert!(base.warnings.is_empty());
+    assert!(base.streams.iter().all(|s| !s.units.is_empty() && s.units[0].pts.is_some()));
+    assert!(base.streams.iter().any(|s| s.lpcm.is_some()));
+    let mut ended = seed.clone();
+    ended.extend([0, 0, 1, 0xB9]);
+    let f = open(&ended).unwrap();
+    assert!(f.warnings.is_empty(), "{:?}", f.warnings);
+    same_program_metadata(&f, &base);
+    for (s, st) in base.streams.iter().enumerate() {
+        for i in 0..st.units.len() {
+            assert_eq!(f.read_unit(&ended, s, i).unwrap(), base.read_unit(&seed, s, i).unwrap());
+        }
+    }
+}
+
+#[test]
+fn program_end_keeps_the_existing_concatenated_packet_policy() {
+    let mut data = program_end_seed();
+    data.extend([0, 0, 1, 0xB9]);
+    data.extend(ps_pack());
+    data.extend(pes(0xC0, Some(180_000), None, &mp2_frame(2), true));
+    let f = open(&data).unwrap();
+    assert!(f.warnings.is_empty(), "{:?}", f.warnings);
+    let a = f.find(Kind::Audio, |c| *c == Codec::MpegAudio).unwrap();
+    assert_eq!(f.streams[a].units.len(), 2);
+    assert_eq!(f.streams[a].units[1].pts, Some(180_000));
+    assert_eq!(f.read_unit(&data, a, 1).unwrap(), mp2_frame(2));
+}
+
+#[test]
+fn program_end_fix_preserves_truncated_headers_and_garbage_recovery() {
+    let seed = program_end_seed();
+    let base = open(&seed).unwrap();
+    let mut tails = vec![vec![0xAA; 4]];
+    tails.extend((4..ps_pack().len()).map(|n| ps_pack()[..n].to_vec()));
+    for id in [0xBB, 0xBC, 0xBD, 0xC0, 0xE0] {
+        tails.push(vec![0, 0, 1, id]);
+        tails.push(vec![0, 0, 1, id, 0]);
+    }
+    for tail in tails {
+        let mut data = seed.clone();
+        data.extend(&tail);
+        let f = open(&data).unwrap();
+        assert_eq!(f.warnings, ["resynchronised 1 time(s)"], "tail {tail:?}");
+        same_program_metadata(&f, &base);
+    }
+    // Existing policy: fewer than four trailing bytes are ignored; a length-delimited PES
+    // cut inside its body stops the scan without a resync warning.
+    for tail in [vec![0, 0, 1], vec![0, 0, 1, 0xE0, 0, 20, 0x80]] {
+        let mut data = seed.clone();
+        data.extend(tail);
+        let f = open(&data).unwrap();
+        assert!(f.warnings.is_empty());
+        same_program_metadata(&f, &base);
+    }
 }
 
 #[test]
@@ -1035,6 +1176,8 @@ fn oversized_unit_is_refused_without_reserving_it() {
             language: None,
             units: vec![Unit { pts: None, dts: None, key: true, disposable: false, size: u32::MAX, pos: 0, offset: 0, picture: None }],
             lpcm: None,
+            opus: None,
+            av1c: None,
             pes_packets: 0,
             skipped_bytes: 0,
         }],

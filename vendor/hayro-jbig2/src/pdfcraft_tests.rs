@@ -496,6 +496,49 @@ fn jbig2_classes_of_no_symbols_decode_no_bitmap() {
     assert_eq!(finished.recv_timeout(std::time::Duration::from_secs(120)), Ok(true));
 }
 
+/// New symbols count towards the page's bound as they are decoded, whatever the dictionary
+/// exports: a row takes a word at least, so symbols of one column held hundreds of MiB within the
+/// bound on a dictionary's pixels, and exporting none of them they were never counted at all.
+#[test]
+fn jbig2_new_symbols_count_towards_a_pages_bound() {
+    let stream = |height: u32| {
+        let mut stream = black_jbig2_page();
+        jbig2_segment(&mut stream, 1, 0, &[], &narrow_jbig2_dictionary(65534, height));
+        stream
+    };
+    assert!(jbig2_image_draws(&stream(100)), "65,534 symbols of 100 rows fit");
+    assert!(!jbig2_image_draws(&stream(300)), "of 300 rows they don't");
+}
+
+/// New symbols are held to what the page has left, headers included, not to the whole bound. These
+/// four regions leave it 512 words, and the dictionary after them exports nothing, so only that
+/// check can refuse it.
+#[test]
+fn jbig2_new_symbols_are_held_to_what_a_page_has_left() {
+    // The words a stored white region of `width` x `height` takes (`PageState::store_region`).
+    let stored = |width: u32, height: u32| {
+        u64::from(width.div_ceil(crate::bitmap::WORD_BITS)) * u64::from(height) + crate::bitmap::BITMAP_WORDS as u64 + crate::ENTRY_WORDS
+    };
+    let left = 512;
+    let room = crate::MAX_RETAINED_WORDS - 2 * stored(16384, 16384) - left;
+    // A region 16,384 wide takes 512 words a row, and one 32 wide a word a row, for the rest.
+    let wide = u32::try_from((room - stored(16384, 0) - stored(32, 0) - 1) / 512).unwrap();
+    let narrow = u32::try_from(room - stored(16384, wide) - stored(32, 0)).unwrap();
+    let stream = |dictionary: &[u8]| {
+        let mut stream = black_jbig2_page();
+        jbig2_segment(&mut stream, 1, 36, &[], &jbig2_white_region(16384, 16384));
+        jbig2_segment(&mut stream, 2, 36, &[], &jbig2_white_region(16384, 16384));
+        jbig2_segment(&mut stream, 3, 36, &[], &jbig2_white_region(16384, wide));
+        jbig2_segment(&mut stream, 4, 36, &[], &jbig2_white_region(32, narrow));
+        jbig2_segment(&mut stream, 5, 0, &[], dictionary);
+        stream
+    };
+    assert!(jbig2_image_draws(&stream(&narrow_jbig2_dictionary(1, 100))), "100 rows fit");
+    assert!(!jbig2_image_draws(&stream(&narrow_jbig2_dictionary(1, 1000))), "1,000 rows don't");
+    assert!(jbig2_image_draws(&stream(&zero_width_jbig2_dictionary(10, false))), "10 headers fit");
+    assert!(!jbig2_image_draws(&stream(&zero_width_jbig2_dictionary(100, false))), "100 headers don't");
+}
+
 /// Each item a JBIG2 stream decodes costs its work, and the stream may ask for 2^30: four of the
 /// largest pages, some 6 s to 17 s. Each bitmap is bounded on its own, but nothing bounded how many
 /// there were, so 1,140 bytes of generic regions took over 40 s, and a 795-byte PDF's one halftone
@@ -744,7 +787,8 @@ fn jbig2_symbol_dictionaries_that_never_advance_terminate() {
             }
             let _ = tx.send(());
         });
-        rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap_or_else(|_| panic!("{what}: a JBIG2 symbol dictionary must not stall the decoder"));
+        rx.recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("{what}: a JBIG2 symbol dictionary must not stall the decoder"));
     }
 }
 
