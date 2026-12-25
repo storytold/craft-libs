@@ -16,10 +16,10 @@ pub use units::{ColumnSize, InchSpelling, LengthUnits, PointSize, SignSpacing, U
 
 use crate::runtime::commands::CommandChain;
 use crate::runtime::egui::memory::{self, FastMap};
-use crate::runtime::egui::{pass, repaint, scale, stack, style};
+use crate::runtime::egui::{areas, pass, repaint, scale, stack, style};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::windows;
-use crate::style::{EnvKey, GlyphRole, Ink, SurfaceKind, UiTokens};
+use crate::style::{AppIconArt, EnvKey, GlyphRole, Ink, SurfaceKind, UiTokens};
 use craft_behavior::MotionMode;
 use craft_host::target::{Os, ShellInfo};
 use craft_host::{Host, Jobs};
@@ -28,7 +28,8 @@ pub use craft_i18n::{AgeStyle, Count, Counted, WordRows, WordSet, WordTemplate, 
 use craft_i18n::{CalendarDate, DateFormat, Format};
 use craft_theme::ControlSize;
 pub use craft_ui_macros::EnvValue;
-use egui::{Context, Id, Ui, ViewportId};
+use egui::emath::TSTransform;
+use egui::{Context, Id, Rect, Ui, ViewportId};
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -46,9 +47,9 @@ mod values;
 mod view;
 
 pub use app_values::{AppValues, EnvValue, StyleValue};
-pub use craft_platform::appearance::SystemReader;
+pub use craft_platform::appearance::{CaretBlink, SystemReader};
 use host_words::{host_dates, host_format, host_words};
-pub use overrides::{Overrides, ThemeScope, WheelScope, WordsOverride, in_room, with_env};
+pub use overrides::{Overrides, ThemeScope, WheelScope, WordsOverride, in_room, with_env, with_values};
 pub use root::{ResolvedRoot, RootEnv};
 pub use scrub::ScrubDrags;
 pub use system::{SystemState, system_appearance, system_text_scale};
@@ -56,7 +57,10 @@ pub(crate) use tokens::TokenInputs;
 #[cfg(feature = "testing")]
 pub(crate) use tokens::root_token_resolves;
 use tokens::tokens_for;
-pub use values::{AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, MotionPolicy, PaneEdge, PopupRegion, RowPressed, Scale, WheelSpeed};
+pub use values::{
+    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, InDialogButtonRow, MotionPolicy, PaneEdge, PopupRegion, PressKeepsFocus, RowPressed,
+    Scale, ScaleChoice, WheelSpeed,
+};
 pub use view::EnvView;
 
 /// The inherited context of a `Ui`: one `Arc` clone per read.
@@ -78,6 +82,35 @@ impl Deref for Env {
 pub(crate) struct FooterSlotOf {
     pub owner: Id,
     pub size: egui::Vec2,
+}
+
+/// The panel a scope sits in, as the scope's layer sees it (`Scoped::panel`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EnclosingPanel {
+    /// The scope's layer.
+    pub layer: areas::Layer,
+    /// The panel's placed rect, in the scope's layer space.
+    pub rect: Rect,
+    /// How long a point of the panel's own layer is in the scope's layer.
+    pub point: f32,
+    /// How long a point of the scope's layer is on the screen.
+    pub scale: f32,
+    /// Whether any of the panel lay inside its clip when it was placed: a panel a scroll moved out of view does not.
+    pub shown: bool,
+}
+
+impl EnclosingPanel {
+    /// The panel placed at `rect` in `layer`, which is shown on the screen through `to_screen`.
+    pub(crate) fn placed((layer, rect): (areas::Layer, Rect), to_screen: TSTransform) -> EnclosingPanel {
+        EnclosingPanel { layer, rect, point: 1.0, scale: to_screen.scaling, shown: true }
+    }
+
+    /// The panel as a transformed body in its scope sees it: the scope's layer is shown through `outer`, and the body's
+    /// own layer `layer` through `body`.
+    pub(crate) fn seen_from(self, layer: areas::Layer, outer: TSTransform, body: TSTransform) -> EnclosingPanel {
+        let into = body.inverse();
+        EnclosingPanel { layer, rect: into * (outer * self.rect), point: self.point * outer.scaling * into.scaling, scale: body.scaling, ..self }
+    }
 }
 
 /// Which control shown in the body of a beside label fills the width the label leaves (`Scoped::cell_fills`).
@@ -142,9 +175,9 @@ pub(crate) struct Flow {
     cell: Option<(u32, bool)>,
     /// Top relative to the view's room, and height, of the settled grid row its Fill child takes.
     grid_row: Option<(u32, u32)>,
-    /// The bits of the centre and height of the row line a memoized view's children take their slots on
-    /// (`Flow::on_line`), so a moved line runs the view.
-    line: Option<(u32, u32)>,
+    /// The bits of the centre and height, and whether the row line a memoized view's children take their slots on
+    /// (`Flow::on_line`) is settled. A moved or newly settled line runs the view.
+    line: Option<(u32, u32, bool)>,
     /// The bits of the height of the wrapping row's line the view's direct children take (`Scoped::view_line`), so a
     /// line of another height runs the view.
     wrap_line: Option<u32>,
@@ -209,10 +242,10 @@ impl Flow {
         Flow { share: share.map(f32::to_bits), ..self }
     }
 
-    /// These facts for a view whose children take their slots on the row line `line` (`centre`, `height`).
-    pub(crate) fn on_line(self, line: Option<(Option<f32>, Option<f32>)>) -> Flow {
+    /// These facts for a view whose children take their slots on the row line `line`.
+    pub(crate) fn on_line(self, line: Option<RowLine>) -> Flow {
         let bits = |value: Option<f32>| value.map_or(u32::MAX, f32::to_bits);
-        Flow { line: line.map(|(centre, height)| (bits(centre), bits(height))), ..self }
+        Flow { line: line.map(|line| (bits(line.centre), bits(line.height), line.settled)), ..self }
     }
 }
 
@@ -240,6 +273,10 @@ pub struct Scoped {
     /// The surface the scope's content sits on: the innermost container surface that paints a fill, set by that
     /// container for its body. The window's background at the root and where a layer starts.
     pub(crate) surface: SurfaceKind,
+    /// The nearest enclosing container whose surface is a panel, for `Anchor::Panel` and `Overlay::fill_panel`. Not part
+    /// of `key`: it moves whenever a panel resizes, and only a layer that opens reads it. That layer notes the read
+    /// (`AppValues::enclosing_panel`), so a memoized view that shows it runs again when the panel changes.
+    pub(crate) panel: Option<EnclosingPanel>,
     /// The key of everything above that the style cache depends on.
     #[doc(hidden)]
     pub key: EnvKey,
@@ -323,6 +360,11 @@ pub struct Scoped {
     pub(crate) view_line: Option<ViewLine>,
     /// The memoized view whose direct children are allocated in this room.
     pub(crate) memo_child_owner: Option<Id>,
+    /// The group whose toggles one drag sweeps, when it is not the layout a toggle stands in: that of the enclosing
+    /// container with `ContainerProps::toggle_sweep`, or for what a labeled row shows, the group the row itself stands in.
+    /// A container with a header, a collection's row and a popup, dialog or window opened inside start without one.
+    /// Part of `memo_scope_key`: a memoized view keeps the groups of its toggles (`replay::Facts::sweep_groups`).
+    pub(crate) sweep_group: Option<Id>,
     /// A rule precedes the start of the body this scope opens: its container draws one under its header, or draws
     /// nothing of its own and itself follows one. The body's layout opens its flow start with it.
     pub(crate) after_rule: bool,
@@ -351,6 +393,10 @@ pub struct Scoped {
     /// The shrink step of the unwrapped `Row` or `Stack` body that encloses the scope, as its direct children in flow
     /// take part in it.
     pub(crate) shrink: Option<Shrink>,
+    /// The shrinking `Row` body whose counting sweep (`Shrink::Count`) runs the container whose body the scope is, as
+    /// one of that row's units: a `Row` body here hands that row its ranked units (`layout::run_shrinking`). Each
+    /// container sets it for its body, `None` outside such a sweep; the row's own sweeps clear it for its children.
+    pub(crate) shrink_unit_of: Option<Id>,
     /// The sweep of the content-sized `Stack` column that encloses the scope, as its direct children in flow see it:
     /// a held fill-width child reports the width it measured at, and after the column's second sweep measures and
     /// shows at the width the column settled on (`ColumnSweep`).
@@ -466,6 +512,8 @@ pub struct Inherited {
     /// The container instances above that receive scoped commands.
     pub(crate) commands: CommandChain,
     pub(crate) host: Option<Arc<Host>>,
+    /// The app's shipped icon, built once from the host's (`Host::app_icon`).
+    pub(crate) shipped_app_icon: Option<Arc<AppIconArt>>,
     #[doc(hidden)]
     pub values: AppValues,
     /// The context's pass-state identity. Its parked state keeps this env, so the env must not own the context.
@@ -583,7 +631,7 @@ pub struct ItemFacts {
     /// Each column's alignment and whether its figures are tabular, from its `ColumnSpec`: a row places its cells'
     /// text by them.
     #[doc(hidden)]
-    pub aligns: Vec<(craft_behavior::ColumnKey, ColumnAlign, bool)>,
+    pub aligns: Vec<(craft_behavior::ColumnKey, ColumnAlign, bool, crate::primitives::Wrap)>,
     /// Where the collection holds a press on the row (`RowState::pressed`).
     #[doc(hidden)]
     pub pressed: Option<RowPressed>,
@@ -617,6 +665,13 @@ impl Scoped {
     /// take the document key role (`KeyRole::document`).
     pub(crate) fn in_view_body(&self) -> bool {
         self.scroll_owner.is_some_and(|owner| owner.view)
+    }
+
+    /// Whether a scroll owner encloses the scope and the scope's room is unbounded along y, or the innermost scroll
+    /// owner shows the scope through a view of its own. An uncapped collection here leaves its rows' scroll
+    /// to that owner.
+    pub fn in_vertical_scroll(&self) -> bool {
+        (self.scroll_owner.is_some() && self.unbounded.1) || self.in_view_body()
     }
 
     /// The height, icon side, padding, gap and field widths of a control of `size`, with the line ratio of this scope.
@@ -660,6 +715,7 @@ impl Scoped {
         self.cell_fills = CellFill::Own;
         self.least = false;
         self.bracket = None;
+        self.sweep_group = None;
         self.measure = None;
         self.arena = None;
         self.roving = None;
@@ -681,8 +737,12 @@ impl Scoped {
         self.item_facts = None;
         self.ink = Ink::default();
         self.surface = SurfaceKind::Background;
+        // A panel rect is in its layer's space: a layer's content sees only its own panels.
+        self.panel = None;
         self.footer_slot = None;
         self.inherited_mut().values.set(InBar(false));
+        self.inherited_mut().values.set(InDialogButtonRow(false));
+        self.inherited_mut().values.set(PressKeepsFocus(false));
         self.inherited_mut().values.set(windows::OnMoveBand(false));
     }
 
@@ -718,6 +778,7 @@ impl Scoped {
         self.fill_view = None;
         self.content_fill_view = None;
         self.shrink = None;
+        self.shrink_unit_of = None;
         self.column = None;
         self.offered = None;
         self.shown_least = None;
@@ -743,6 +804,7 @@ impl Scoped {
             || self.fill_view.is_some()
             || self.content_fill_view.is_some()
             || self.shrink.is_some()
+            || self.shrink_unit_of.is_some()
             || self.column.is_some()
             || self.offered.is_some()
             || self.shown_least.is_some()
@@ -846,7 +908,7 @@ impl Scoped {
 
     /// The key of everything a memoized view shown in this scope inherits beyond `key` and `flow` (the style inputs and
     /// the flow facts, which its place compares): the scope's state (enabled, read-only, size, glyphs, ink, surface,
-    /// wheel and a bar's area, directions), the containers around it (arena, roving group, view scale, collection item and row, inside
+    /// wheel and a bar's area, directions, the OS), the containers around it (arena, roving group, view scale, collection item and row, inside
     /// label, footer slot, line length, scroll owner), the command chain, motion, the host's formats and date, and every
     /// eagerly keyed app value. Computed and counted once per scope. The flag says whether the key follows every
     /// input it holds (`MemoKey::follows`).
@@ -859,7 +921,11 @@ impl Scoped {
             // the wheel only over what shows now.
             key.feed_hash(&self.wheel_area.map(|area| [area.min.x, area.min.y, area.max.x, area.max.y].map(f32::to_bits)));
             key.feed_hash(&(self.direction, self.text_direction, self.ids_stable));
+            // The OS, which `EnvView::os` reads without subscribing to `Input::Shell`: a measuring replay has no place to
+            // compare `EnvKey`, so a size measured for another OS must not match.
+            key.feed_hash(&self.os);
             key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
+            key.feed_hash(&self.sweep_group);
             // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
             key.feed_hash(&self.view_scale.to_bits());
             self.footer_slot.map(|slot| (slot.owner, slot.size)).key(&mut key);
@@ -888,17 +954,32 @@ impl Scoped {
         })
     }
 
-    /// A key for caches that follow the whole scope, including inherited geometry.
+    /// A key for caches that follow the whole scope, including the values keyed when read. What is kept under it stands
+    /// for a run that could read any of them, so the memoized view around reads them all. A scope with an input the key
+    /// cannot follow keeps nothing: what runs there notes its own reads.
     pub(crate) fn scope_key(&self, ctx: &Context) -> (u128, bool) {
-        let (scope, follows) = self.memo_scope_key(ctx);
-        crate::runtime::replay::note_app_values(ctx, &AppValues::read_types());
-        if !self.values.has_read_keys() {
-            return (scope, follows);
+        let (mut scope, mut follows) = self.memo_scope_key(ctx);
+        if self.values.has_read_keys() {
+            let mut key = crate::contract::MemoKey::of_view(ctx);
+            key.write(&scope.to_le_bytes());
+            self.values.read_key(&mut key, None);
+            (scope, follows) = (key.finish(), follows && key.follows());
         }
-        let mut key = crate::contract::MemoKey::of_view(ctx);
-        key.write(&scope.to_le_bytes());
-        self.values.read_key(&mut key, None);
-        (key.finish(), follows && key.follows())
+        if follows {
+            crate::runtime::replay::note_app_values(ctx, &[AppValues::whole_scope()]);
+        }
+        (scope, follows)
+    }
+
+    /// Feeds the geometry a memoized view's kept runs read, by the types in `reads`: the values keyed when read, and the
+    /// panel around the view where a layer in it is placed from its panel ([`AppValues::enclosing_panel`]).
+    pub(crate) fn geometry_key(&self, key: &mut crate::contract::MemoKey, reads: &[std::any::TypeId]) {
+        self.values.read_key(key, Some(reads));
+        if reads.contains(&AppValues::enclosing_panel()) {
+            key.feed_hash(&self.panel.map(|EnclosingPanel { layer, rect, point, scale, shown }| {
+                (layer, shown, [rect.min.x, rect.min.y, rect.max.x, rect.max.y, point, scale].map(f32::to_bits))
+            }));
+        }
     }
 
     /// The flow facts of the enclosing body a memoized view shown in this scope is laid out by (`Flow`), without where
@@ -1008,17 +1089,20 @@ impl Env {
         let app = host.as_ref().and_then(|host| craft_theme::AppId::parse(host.app().id).ok());
         let inputs = TokenInputs::of(root, resolved, app);
         let tokens = tokens_for(ctx, &inputs);
-        let motion = MotionPolicy::new(motion_mode(ctx, resolved.motion), tokens.tokens().motion);
+        let mut motion = MotionPolicy::new(motion_mode(ctx, resolved.motion), tokens.tokens().motion);
+        motion.caret = system::caret_blink(ctx);
         let os = windows::os_of(ctx);
         let scale = Scale(pixels_per_point);
         let line_ratio = crate::fonts::stack_facts(ctx).line_ratio;
         let shell = Arc::new(windows::shell_of(ctx, pass::current_viewport(ctx)));
         let active = shell.window.active;
         let keyboard = Arc::new(crate::runtime::keys::layout_of(ctx));
-        // The window facts, the safe rect and the layout are tracked inputs: a view that read them runs when they change.
+        // The window facts, the safe rect, the layout and the caret blink are tracked inputs: a view that read them runs
+        // when they change.
         let safe = crate::runtime::egui::areas::safe_rect_raw(ctx);
         crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Shell, ((*shell).clone(), safe));
         crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Keyboard, (*keyboard).clone());
+        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Caret, motion.caret);
         let words = host_words(ctx, host.as_ref());
         let key = EnvKey::new(tokens.key(), root.direction, scale, os, active, root.values.style_hash())
             .with_line(line_ratio)
@@ -1046,6 +1130,7 @@ impl Env {
                     cursor_follows_zoom: root.cursor_follows_zoom,
                     tooltips: root.tooltips,
                     canvas_pattern: root.canvas_pattern,
+                    shipped_app_icon: shipped_app_icon(ctx, host.as_ref()),
                     host,
                     values: root.values.clone(),
                     owner: crate::runtime::pass_state::context_owner(ctx),
@@ -1056,6 +1141,7 @@ impl Env {
                 view_version: None,
                 ink: Ink::default(),
                 surface: SurfaceKind::Background,
+                panel: None,
                 size: ControlSize::Md,
                 glyphs: GlyphRole::Control,
                 enabled: true,
@@ -1083,6 +1169,7 @@ impl Env {
                 view_cell: None,
                 view_line: None,
                 memo_child_owner: None,
+                sweep_group: None,
                 after_rule: false,
                 column_row: false,
                 bracket: None,
@@ -1092,6 +1179,7 @@ impl Env {
                 fill_view: None,
                 content_fill_view: None,
                 shrink: None,
+                shrink_unit_of: None,
                 column: None,
                 least: false,
                 offered: None,
@@ -1353,4 +1441,22 @@ struct InstalledJobs(Option<Arc<dyn Jobs>>);
 /// `craft_host::default_jobs()`.
 pub(crate) fn install_jobs(ctx: &Context, jobs: Option<Arc<dyn Jobs>>) {
     memory::with::<InstalledJobs, _>(ctx, |installed| installed.0 = jobs);
+}
+
+/// The icon `host` ships, built once per icon: the context keeps the last one with the host's source, compared by
+/// address, so a frame with the same host builds nothing.
+fn shipped_app_icon(ctx: &Context, host: Option<&Arc<Host>>) -> Option<Arc<AppIconArt>> {
+    #[derive(Default)]
+    struct Shipped(Option<(craft_host::AppIconSource, Option<Arc<AppIconArt>>)>);
+    let source = *host?.app_icon()?;
+    memory::Service::<Shipped>::run(ctx, |held| {
+        if let Some((kept, art)) = &held.0
+            && kept.same(&source)
+        {
+            return art.clone();
+        }
+        let art = AppIconArt::of_source(&source).map(Arc::new);
+        held.0 = Some((source, art.clone()));
+        art
+    })
 }

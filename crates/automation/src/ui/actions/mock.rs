@@ -1,6 +1,6 @@
 //! `FakeActionsHost` and sample lists for stories and tests.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -9,7 +9,7 @@ use crate::actions::{Action, ActionList, ActionStep, ActionsFile};
 
 /// The app's side for stories and tests: step labels by command id (a command without one shows as
 /// `command_prefix` and the id), the recording and its pending steps, the playing flag,
-/// shortcuts by action name and whether Delete is locked while recording.
+/// shortcuts by action name, whether Delete is locked while recording and the steps without a dialog.
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct FakeActionsHost {
@@ -27,6 +27,8 @@ pub struct FakeActionsHost {
     pub shortcuts: BTreeMap<String, ShortcutChoice>,
     /// Delete is off while recording, steps included.
     pub locks_delete_while_recording: bool,
+    /// The steps without a dialog, as (action, step).
+    pub without_dialog: BTreeSet<(usize, usize)>,
 }
 
 impl FakeActionsHost {
@@ -39,6 +41,10 @@ impl FakeActionsHost {
 impl ActionsHost for FakeActionsHost {
     fn step_label(&self, step: &ActionStep) -> String {
         self.step_labels.get(&step.command).cloned().unwrap_or_else(|| format!("{}{}", self.command_prefix, step.command))
+    }
+
+    fn has_dialog(&self, action: usize, step: usize) -> bool {
+        !self.without_dialog.contains(&(action, step))
     }
 
     fn shortcut(&self, action: &Action) -> Option<ShortcutChoice> {

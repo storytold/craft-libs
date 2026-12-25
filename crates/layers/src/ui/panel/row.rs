@@ -3,8 +3,10 @@
 
 use craft_behavior::{ColumnKey, Cursor, CursorBadge, CursorIcon, IconId, PaintedCursor};
 use craft_keymap::Mods;
+use craft_theme::variant::Tone;
 use craft_theme::{LabelColor, Rgba, Srgba};
 use craft_ui::contract::Props as _;
+use craft_ui::controls::disclosure::DisclosureGlyph;
 use craft_ui::display::Icon;
 use craft_ui::list::{
     ListRow, RowDragSpot, RowInk, ThumbAspect, ThumbSize, ThumbTarget, ThumbTargetLook, ToggleCell, ToggleFace, ToggleState, TrailingFace,
@@ -22,7 +24,7 @@ use super::context::{PanelContext, ThumbHost};
 use super::drag::LayersDrag;
 use super::{LayerRowLook, LayersPanelWords};
 use crate::ui::thumbs::{LayerThumb, ThumbContents};
-use crate::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree, LayerView, MaskInfo, SubRowGroup, ThumbBadge};
+use crate::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree, LayerView, MaskInfo, SubRowGroup, ThumbBadge, sub_row_of};
 
 /// The eye column.
 pub(super) const EYE: ColumnKey = ColumnKey::new("eye");
@@ -39,6 +41,8 @@ pub(super) const FX_PART: u16 = 1;
 pub(super) const OPTIONS_PART: u16 = 2;
 /// The trailing `fx` badge: a drag handle that carries the layer's effects.
 pub(crate) const FX_BADGE: u16 = 3;
+/// A removable sub-row's trailing remove part.
+pub(super) const REMOVE_PART: u16 = 4;
 
 /// The cross over a disabled mask is a fixed data colour, like the label colours.
 const DISABLED_MASK: LabelColor = LabelColor::Red;
@@ -106,6 +110,7 @@ pub(super) fn build_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, key: &Lay
         LayerRowKey::Layer(id) => layer_row(cx, id),
         LayerRowKey::Effects(id, index) => sub_row(cx, id, SubRowGroup::Effects, *index),
         LayerRowKey::Filters(id, index) => sub_row(cx, id, SubRowGroup::SmartFilters, *index),
+        LayerRowKey::MaskEffects(id, index) => sub_row(cx, id, SubRowGroup::MaskEffects, *index),
         LayerRowKey::Mask(id, _) => ListRow::new(cx.tree.info(id).name).layer(true),
     }
 }
@@ -127,6 +132,12 @@ fn kind_icon(kind: LayerKind) -> Option<IconId> {
         LayerKind::Spine => "spline",
         LayerKind::Pixel => return None,
     }))
+}
+
+/// Whether the row of a layer showing `info` has the effects disclosure: the layer has Smart Filters, or effects while
+/// the panel shows their parts (`effects_parts`).
+pub(super) fn has_effects_disclosure(info: &LayerInfo, effects_parts: bool) -> bool {
+    info.has_smart_filters || (info.has_effects && effects_parts)
 }
 
 /// The row's description for assistive technology: its kind, its flags and its target.
@@ -186,6 +197,8 @@ fn sub_row_description(words: &LayersPanelWords, group: SubRowGroup, layer_name:
     let pattern = match group {
         SubRowGroup::Effects => &words.effect_of,
         SubRowGroup::SmartFilters => &words.smart_filter_of,
+        // A mask's effect is an effect of the layer it masks.
+        SubRowGroup::MaskEffects => &words.effect_of,
     };
     craft_i18n::fmt(pattern.as_str(), &[("layer", layer_name)])
 }
@@ -268,6 +281,37 @@ fn paint_thumb_badge(painter: &ContentPainterCx<'_>, rect: Rect, mark: ThumbBadg
     }
 }
 
+const DISCLOSURE_OPEN: DisclosureGlyph = DisclosureGlyph::new(1.0);
+const DISCLOSURE_CLOSED: DisclosureGlyph = DisclosureGlyph::new(0.0);
+
+/// The disclosure badge of a thumbnail that opens a sub-row group ([`LayerInfo::stack_thumbs`]): the framework's
+/// disclosure glyph, pointing down while the group is `open`, in the badge box.
+fn paint_stack_badge(painter: &ContentPainterCx<'_>, rect: Rect, open: bool) {
+    let (area, _) = badge_box(painter, rect);
+    let side = painter.style_cx().tokens.size.icon.glyph_sm.min(area.width());
+    let glyph = Rect::from_center_size(area.center(), vec2(side, side));
+    let arrow = if open { &DISCLOSURE_OPEN } else { &DISCLOSURE_CLOSED };
+    painter.icon(glyph, &IconSpec::glyph(arrow).ink(SurfaceKind::Well.ink()));
+}
+
+/// The empty mask slot: a sunken well with the add glyph, standing for the layer mask a click adds.
+fn paint_mask_slot(painter: &ContentPainterCx<'_>, rect: Rect) {
+    let rect = rect.round_to_pixels(painter.pixels_per_point());
+    painter.surface(rect, SurfaceKind::Sunken, Corners::None);
+    let side = painter.style_cx().tokens.size.icon.glyph_sm.min(rect.width().min(rect.height()));
+    let at = Rect::from_center_size(rect.center(), vec2(side, side));
+    painter.icon(at, &IconSpec::svg(IconId::new("plus")).ink(SurfaceKind::Sunken.ink()));
+}
+
+/// The size of a sub-row's picture: one step below the layer rows' `size`, none at size None.
+fn sub_row_thumb(size: ThumbSize) -> Option<ThumbSize> {
+    match size {
+        ThumbSize::None => None,
+        ThumbSize::Large => Some(ThumbSize::Medium),
+        _ => Some(ThumbSize::Small),
+    }
+}
+
 /// A missing font's badge in the badge box `area`: an upright triangle in the theme's warning colour (at least 3:1 on
 /// the well) with an exclamation mark, a bar over a dot, in the ink that reads on it.
 /// Provenance: our own drawing, made here from a polygon and filled rects; it traces no icon set or other product's
@@ -346,7 +390,8 @@ fn paint_mask_marks(painter: &ContentPainterCx<'_>, rect: Rect, mask: &MaskInfo,
 }
 
 /// `row` with the layer's eye cell, its icon by the layer's view and filled with its label colour unless the row shows
-/// a colour bar (`bar`), then its lock cell when the panel shows the lock column.
+/// a colour bar (`bar`) and in the warning tone while the layer is soloed, then its lock cell when the panel shows the
+/// lock column.
 fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, row: ListRow<'r>, bar: bool) -> ListRow<'r> {
     let words = cx.words;
     let on = match info.view {
@@ -359,6 +404,9 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
     let mut eye = ToggleCell::new(EYE, face, ToggleState::of(info.visible), named(&words.visibility, &info.name)).outlined_off();
     if !bar && let Some(color) = info.label {
         eye = eye.fill(DataColor::new(paint_color(color.fill())));
+    }
+    if info.soloed {
+        eye = eye.on_tone(Tone::Warn);
     }
     let mut row = row.toggle(eye);
     if cx.lock_column {
@@ -403,10 +451,14 @@ fn with_extra<'r>(row: ListRow<'r>, aspect: Option<ThumbAspect>, paint: impl FnO
 
 /// The row's lock indicator, the outermost trailing item. Lock All shows a filled lock, a partial lock set (the
 /// Background's) an outlined one (photocraft#20351), both in the row's full ink (photocraft#12662); an inherited lock
-/// alone shows a dimmed one.
+/// alone shows a dimmed one. The app's [`LayerInfo::lock_hint`] follows the indicator's "Unlock {row}" in its name and
+/// tooltip.
 fn lock_indicator<'r>(row: ListRow<'r>, words: &LayersPanelWords, info: &LayerInfo) -> ListRow<'r> {
     if info.locks.any() {
-        let name = named(&words.unlock, &info.name);
+        let name = match info.lock_hint.as_deref().filter(|hint| !hint.is_empty()) {
+            Some(hint) => Label::from(craft_i18n::fmt(words.unlock_hint.as_str(), &[("row", info.name.as_str()), ("hint", hint)])),
+            None => named(&words.unlock, &info.name),
+        };
         let icon = IconId::new(if info.locks.all { "lock_filled" } else { "lock" });
         let part = TrailingPart::new(LOCK_PART);
         row.trailing_part(part, TrailingFace::Icon(IconSpec::svg(icon)), name).part_on(part, true)
@@ -416,6 +468,28 @@ fn lock_indicator<'r>(row: ListRow<'r>, words: &LayersPanelWords, info: &LayerIn
     } else {
         row
     }
+}
+
+/// The row's marks: clipped, hovered and styled text, its detail, a soloed outline, a colour bar's stripe and corner
+/// mark, and a dimmed ink.
+fn with_marks<'r>(mut row: ListRow<'r>, info: &LayerInfo, hovered: bool, bar: bool, active: bool) -> ListRow<'r> {
+    row = row.clipped(info.clipped).highlight(hovered).italic(info.italic).underline(info.underline);
+    if let Some(detail) = info.detail.clone() {
+        row = row.detail(detail);
+    }
+    if info.soloed {
+        row = row.outline(Tone::Warn);
+    }
+    if bar {
+        if let Some(color) = info.color {
+            row = row.stripe(color, if info.kind == LayerKind::Layer { StrokeWidth::Heavy } else { StrokeWidth::Thick });
+        }
+        row = row.corner_mark(active);
+    }
+    if info.dimmed {
+        row = row.ink(RowInk::Dimmed);
+    }
+    row
 }
 
 fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListRow<'r> {
@@ -434,16 +508,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     if !spine {
         row = with_toggles(cx, &info, row, bar);
     }
-    row = row.clipped(info.clipped).highlight(cx.tree.hovered().as_ref() == Some(id)).italic(info.italic).underline(info.underline);
-    if bar {
-        if let Some(color) = info.color {
-            row = row.stripe(color, if info.kind == LayerKind::Layer { StrokeWidth::Heavy } else { StrokeWidth::Thick });
-        }
-        row = row.corner_mark(active);
-    }
-    if info.dimmed {
-        row = row.ink(RowInk::Dimmed);
-    }
+    row = with_marks(row, &info, cx.tree.hovered().as_ref() == Some(id), bar, active);
     // An artboard without masks heads its layers: a strong row drawn as at thumbnail size None, never taller than a
     // layer row. With a mask it keeps its thumbnail, which the mask's target and clicks go back to.
     let compact = info.kind == LayerKind::Artboard && info.masks.is_empty();
@@ -459,12 +524,19 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     row = fitted(row, fit, contents);
     if tiled && !glyph_only {
         let host = cx.thumbs;
-        let (layer, kind, badge) = (id.clone(), info.kind, info.thumb_badge);
-        let frame = kind == LayerKind::Frame;
+        let frame = info.kind == LayerKind::Frame;
+        let first = if frame { LayerPart::FrameShape } else { LayerPart::Pixels };
+        // The disclosure badge of a thumbnail that opens a sub-row group: `Some(open)` on a thumbnail the host names.
+        let stack_badge =
+            |part: LayerPart| info.stack_thumbs.iter().find(|(shown, _)| *shown == part).map(|(_, group)| cx.tree.sub_rows_open(id, *group));
+        let (layer, kind, badge, stack) = (id.clone(), info.kind, info.thumb_badge, stack_badge(first));
         row = row.thumb_inked(size, move |painter, rect, ink| {
             let painted = paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &layer_picture());
             if frame {
                 paint_frame_cell(painter, rect, painted);
+                if let Some(open) = stack {
+                    paint_stack_badge(painter, rect, open);
+                }
                 return true;
             }
             if !painted {
@@ -473,14 +545,18 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
             if let Some(mark) = badge {
                 paint_thumb_badge(painter, rect, mark);
             }
+            if let Some(open) = stack {
+                paint_stack_badge(painter, rect, open);
+            }
             // A group's folder glyph stands on the row with no frame round its tile; a group's picture has the row's
             // frame on the slot edge like every other picture. A group's mask thumbnails keep theirs either way.
             painted || kind != LayerKind::Group
         });
-        let first = if frame { LayerPart::FrameShape } else { LayerPart::Pixels };
+        let first_name = if frame { &words.frame_thumb } else { &words.content_thumb };
+        row = row.thumb_name(ThumbTarget::First, first_name.clone(), None).thumb_button(ThumbTarget::First, stack);
         row = with_load_cursor(row, cx.held, ThumbTarget::First, first, &info);
         if frame {
-            let layer = id.clone();
+            let (layer, stack) = (id.clone(), stack_badge(LayerPart::FrameContent));
             let aspect = fit.and_then(|_| cx.tree.thumb_aspect(&LayerThumb::frame_content(id.clone(), contents)));
             row = with_extra(row, aspect, move |painter, rect| {
                 if !paint_picture(host, &LayerThumb::frame_content(layer, contents), painter, rect, &layer_picture()) {
@@ -489,23 +565,44 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
                 if let Some(mark) = badge {
                     paint_thumb_badge(painter, rect, mark);
                 }
+                if let Some(open) = stack {
+                    paint_stack_badge(painter, rect, open);
+                }
             });
+            row = row.thumb_name(ThumbTarget::Extra(0), words.content_thumb.clone(), None).thumb_button(ThumbTarget::Extra(0), stack);
             row = with_load_cursor(row, cx.held, ThumbTarget::Extra(0), LayerPart::FrameContent, &info);
         }
-        let masks_from = usize::from(frame);
+        let masks_from = info.masks_from();
         for (at, mask) in info.masks.iter().enumerate() {
             let (layer, mask, badges, part) = (id.clone(), *mask, cx.options.show_layer_mask_badges, mask.part);
+            let stack = stack_badge(part);
             let aspect = fit.and_then(|_| cx.tree.thumb_aspect(&LayerThumb::of_part(id.clone(), part, contents)));
             row = with_extra(row, aspect, move |painter, rect| {
                 paint_picture(host, &LayerThumb::of_part(layer, part, contents), painter, rect, &PicturePaint::default().checker(false));
                 paint_mask_marks(painter, rect, &mask, badges);
+                if let Some(open) = stack {
+                    paint_stack_badge(painter, rect, open);
+                }
             });
-            let word = if part == LayerPart::VectorMask { &words.vector_mask } else { &words.layer_mask };
-            let pattern = if mask.linked { &words.unlink_mask } else { &words.link_mask };
-            row = row.thumb_link(mask.linked, craft_i18n::fmt(pattern.as_str(), &[("mask", word.as_str()), ("layer", info.name.as_str())]));
+            if mask.has_link {
+                let word = if part == LayerPart::VectorMask { &words.vector_mask } else { &words.layer_mask };
+                let pattern = if mask.linked { &words.unlink_mask } else { &words.link_mask };
+                row = row.thumb_link(mask.linked, craft_i18n::fmt(pattern.as_str(), &[("mask", word.as_str()), ("layer", info.name.as_str())]));
+            }
             let target = ThumbTarget::Extra(masks_from + at);
+            let state = if mask.enabled { &words.mask_on } else { &words.mask_off };
+            row = row.thumb_name(target, words.mask_thumb.clone(), Some(state.clone())).thumb_button(target, stack);
+            if mask.in_view {
+                row = row.thumb_outline(target, Tone::Warn);
+            }
             row = row.part_drag(RowDragSpot::Thumb(target), LayersDrag::new(cx.list, cx.document, vec![LayerRowKey::Mask(id.clone(), part)]));
             row = with_load_cursor(row, cx.held, target, part, &info);
+        }
+        // The empty slot after the masks adds a layer mask: no link before it, no drag and no load cursor, and a click
+        // on it opens the row menu at the mask (body/map.rs, `LayerInfo::is_mask_slot`).
+        if info.shows_mask_slot() {
+            let target = ThumbTarget::Extra(masks_from + info.masks.len());
+            row = row.extra_thumb(paint_mask_slot).thumb_name(target, words.add_mask.clone(), None).thumb_button(target, None);
         }
         if active && !bar {
             match cx.selection.target {
@@ -528,8 +625,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     // The first trailing item is the outermost: the lock closes the row, the effects disclosure sits inside it, and the
     // blend label is the first to drop out when the panel is narrow.
     row = lock_indicator(row, words, &info);
-    if info.has_effects || info.has_smart_filters {
-        let open = cx.tree.effects_open(id);
+    if has_effects_disclosure(&info, cx.effects_parts) {
+        let open = cx.tree.sub_rows_open(id, SubRowGroup::Effects);
         let pattern = if open { &words.collapse_effects } else { &words.expand_effects };
         let name = craft_i18n::fmt(pattern.as_str(), &[("layer", info.name.as_str())]);
         row = row.trailing_part(TrailingPart::new(FX_PART), TrailingFace::disclosure(open), name);
@@ -537,7 +634,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     if info.has_smart_filters {
         row = row.trailing_icon(IconSpec::svg(IconId::new("smart_filters")), words.smart_filters.clone());
     }
-    if info.has_effects {
+    if info.has_effects && cx.effects_parts {
         // The badge drags every effect of the layer (Photoshop); a click on it is a click on the row.
         let badge = TrailingPart::new(FX_BADGE);
         row = row.trailing_part(badge, TrailingFace::Icon(IconSpec::svg(IconId::new("fx"))), words.has_effects.clone());
@@ -558,22 +655,20 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     if let Some(warning) = info.warning.clone() {
         row = row.trailing_icon(IconSpec::svg(IconId::new("warning")), warning);
     }
+    let description = row_description(words, &info, active.then_some(cx.selection.target));
     if let Some(cell) = cx.trailing {
-        row = cell.add(row, id, &info);
+        row = cell.add(row, &LayerRowKey::Layer(id.clone()), &info, cx.trailing_fit);
     }
-    row.description(row_description(words, &info, active.then_some(cx.selection.target)))
+    row.description(description)
 }
 
 fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: SubRowGroup, index: Option<usize>) -> ListRow<'r> {
-    let rows = cx.tree.sub_rows(id, group);
-    let sub = rows.and_then(|rows| match index {
-        None => Some(rows.header),
-        Some(at) => rows.items.into_iter().nth(at),
-    });
-    let Some(sub) = sub else { return ListRow::new("").layer(true) };
+    let key = LayerRowKey::of_sub_row(id.clone(), group, index);
+    // A header-less group has no header row; the display order lists none, so a stale key builds an empty row.
+    let Some(sub) = sub_row_of(cx.tree, &key) else { return ListRow::new("").layer(true) };
     let words = cx.words;
-    let layer_name = cx.tree.info(id).name;
-    let mut row = ListRow::new(sub.label.clone()).layer(true).description(sub_row_description(words, group, &layer_name));
+    let info = cx.tree.info(id);
+    let mut row = ListRow::new(sub.label.clone()).layer(true).description(sub_row_description(words, group, &info.name));
     if !sub.on {
         row = row.ink(RowInk::Dimmed);
     }
@@ -582,6 +677,7 @@ fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: Sub
     }
     let size = cx.options.thumbnail_size;
     let header_mask = group == SubRowGroup::SmartFilters && index.is_none() && sub.mask && size != ThumbSize::None;
+    let picture = index.filter(|_| sub.picture).zip(sub_row_thumb(size));
     if header_mask {
         let (host, layer) = (cx.thumbs, id.clone());
         row = fitted(row, cx.tree.thumb_aspect(&LayerThumb::filter_mask(id.clone())), ThumbContents::EntireDocument);
@@ -591,13 +687,29 @@ fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: Sub
         if cx.selection.active.as_ref() == Some(id) && cx.selection.target == LayerPart::FilterMask {
             row = row.thumb_target(ThumbTarget::First);
         }
-        row = with_load_cursor(row, cx.held, ThumbTarget::First, LayerPart::FilterMask, &cx.tree.info(id));
-    } else if let Some(icon) = sub.icon {
+        row = with_load_cursor(row, cx.held, ThumbTarget::First, LayerPart::FilterMask, &info);
+    } else if let Some((at, thumb)) = picture {
+        // The item's picture, one size step below the layer rows'; its icon stands in until the picture is ready.
+        let (host, layer, glyph) = (cx.thumbs, id.clone(), sub.icon.clone());
+        row = row.thumb_inked(thumb, move |painter, rect, ink| {
+            if !paint_picture(host, &LayerThumb::sub_row(layer, group, at), painter, rect, &PicturePaint::default()) {
+                paint_kind_tile(painter, rect, LayerKind::Pixel, glyph, ink);
+            }
+            true
+        });
+    } else if let Some(icon) = sub.icon.clone() {
         row = row.icon(IconSpec::svg(icon));
     }
     if sub.options {
         let face = TrailingFace::Icon(IconSpec::svg(IconId::new("adjustments")));
         row = row.trailing_part(TrailingPart::new(OPTIONS_PART), face, named(&words.blending_options, &sub.label));
+    }
+    if sub.removable {
+        let face = TrailingFace::Icon(IconSpec::svg(IconId::new("close")));
+        row = row.trailing_part(TrailingPart::new(REMOVE_PART), face, named(&words.remove_row, &sub.label));
+    }
+    if let Some(cell) = cx.trailing {
+        row = cell.add(row, &key, &info, cx.trailing_fit);
     }
     row
 }

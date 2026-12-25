@@ -10,6 +10,7 @@ use super::{Component, Edit as _, EscapeEdit, Focus as _, Overlays as _, ValueOf
 use crate::primitives::text_adapter::{self as adapter, End, TextState};
 use crate::primitives::{TextKey, TextOptions, TextOutcome, TextRun, Wrap};
 use crate::runtime::access::text::{self as text_access, AccessSource, Splice};
+use crate::runtime::env::ScrubDrags;
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::frame::{PerViewport, Stamped, Stored};
 use crate::runtime::keys;
@@ -17,8 +18,8 @@ use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::Animate as _;
 use crate::runtime::text_budget::utf16_insert;
 use craft_behavior::{
-    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey, PartRef, Typed,
-    TypingRun,
+    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey, PartRef, PressPhase,
+    Typed, TypingRun,
 };
 use craft_keymap::Mods;
 use egui::{Rect, Ui};
@@ -73,10 +74,26 @@ fn state_id(id: egui::Id) -> egui::Id {
     sub(id, "text_state")
 }
 
+/// Sets what an Escape puts back in a text part that restores the value it took the focus with
+/// (`TextOptions::restore_on_escape`) around a scrub that focuses it. While the scrub is `running` that is nothing of
+/// the part's own, so the Escape cancels the scrub; once it ended, the value the part shows in the next pass.
+pub(super) fn scrub_sets_escape_value(core: &mut CxCore<'_>, running: bool) {
+    core.memory.shown::<TextMemory>(state_id(core.id)).text.at_focus = running.then_some(None);
+}
+
 #[cfg(feature = "testing")]
 pub(crate) fn access_history_sources(ctx: &egui::Context, id: egui::Id) -> usize {
     let state = MemoryStage::open_peek(ctx, id).recall::<TextMemory>(state_id(id)).text;
     state.access_edits.as_ref().map_or(0, |saved| saved.sources.len())
+}
+
+/// Has the text part of the component `id`, which keeps the focus, place its caret at the start of its next pass as it
+/// does when focus arrives: with `select_on_focus` its text is selected again. The component has run in this pass.
+/// The request does nothing when the focus is gone in that pass, a screen reader makes a selection in it, or a
+/// composition is under way.
+pub(crate) fn arrive_again(ctx: &egui::Context, id: egui::Id) {
+    crate::runtime::memory::edit_shown::<TextMemory>(ctx, state_id(id), |memory| memory.text.arrive_again = true);
+    crate::runtime::egui::repaint::request(ctx);
 }
 
 /// The selection the text part of the component `id` held when its edit menu took the focus, while the menu is open.
@@ -196,6 +213,7 @@ pub(crate) struct TextPart {
     pub shown: String,
     pub options: TextOptions,
     arrow_only_step_separator: bool,
+    escape_leaves: bool,
     caret: Caret,
     filter: Box<dyn Fn(char) -> bool>,
     filter_draft: Box<dyn Fn(&str) -> String>,
@@ -258,6 +276,8 @@ struct Resolved<V> {
 #[derive(Clone, Copy)]
 struct RunEnd {
     submitted: bool,
+    /// The submitting Enter ended an edit: it committed the typed value of an open run.
+    ended_edit: bool,
     /// The modifiers of the submitting Enter; none unless `submitted`.
     submit_mods: Mods,
     escaped: bool,
@@ -310,6 +330,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         }
         let draft_text = run.draft.clone().unwrap_or_default();
         let (mut submitted, mut escaped, mut rejected, mut submit_rejected) = (false, false, false, false);
+        let mut ended_edit = false;
         let mut committed_note = None;
         let submit_mods = std::mem::take(&mut state.submit_mods);
         // The adapter says whether this pass's Escape restores (not in a dialog that Escape closes); a part that took
@@ -382,6 +403,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     state.normalised = Some(typing.codec().normalise(&draft_text, &committed));
                     events.push(TextEvent::Commit(committed));
                     submitted = end == End::Submit;
+                    ended_edit = submitted;
                 }
                 (Ended::Rejected, _) if cancel_rejected && end == End::Submit => {
                     typing.cancel(&mut run);
@@ -420,7 +442,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         outcome.committed = committed_note;
         outcome.rejected = submit_rejected;
         let submit_mods = if submitted { submit_mods } else { Mods::NONE };
-        Resolved { events, outcome, end: RunEnd { submitted, submit_mods, escaped, rejected, rewritten, refused } }
+        Resolved { events, outcome, end: RunEnd { submitted, ended_edit, submit_mods, escaped, rejected, rewritten, refused } }
     })
 }
 
@@ -434,6 +456,15 @@ impl<C: Component> PartsCx<'_, C> {
         let part = part.into();
         debug_assert!(self.text.selections.iter().all(|decl| decl.part != part), "selection part {part:?} declared twice");
         self.text.selections.push(SelectDecl { part, text: run.full_text(), multiline: run.wrap == Wrap::Wrap });
+    }
+
+    /// Sets whether an Escape in the already registered text part leaves its key focus.
+    /// Call after `text` with the same key. The text adapter retains its normal cancellation, dialog,
+    /// disabled/read-only, open-list and IME rules; Enter and Tab are unchanged. Off by default.
+    pub fn text_escape_leaves<V>(&mut self, key: TextKey<V>, on: bool) {
+        if let Some(decl) = self.text.decl.as_mut().filter(|decl| decl.part.key == key.0) {
+            decl.part.escape_leaves = on;
+        }
     }
 
     /// Registers the component's one text part (`INPUT = Input::Text`).
@@ -479,6 +510,7 @@ impl<C: Component> PartsCx<'_, C> {
                 shown,
                 options: declared,
                 arrow_only_step_separator,
+                escape_leaves: false,
                 filter: Box::new(move |c| filters.filter(c)),
                 filter_draft: Box::new(move |text| drafts.filter_draft(text)),
                 takes_key: Box::new(move |c| keys.takes_key(c)),
@@ -673,6 +705,10 @@ fn end_composition(ctx: &egui::Context, state: &mut TextState, widget: egui::Id,
     let _ = crate::runtime::ime::take_leaving(ctx, widget);
     let dropped = state.preedit.take();
     if let Some(preedit) = &dropped {
+        let mut text = state.draft.clone().unwrap_or_else(|| decl.shown.clone());
+        if adapter::drop_replaced(ctx, preedit, &mut text, widget) {
+            state.draft = Some(text);
+        }
         let start = preedit.at.min(state.draft.as_deref().unwrap_or(&decl.shown).chars().count());
         changes.push(Splice { start, removed: preedit.text.chars().count(), inserted: 0 });
     }
@@ -769,6 +805,15 @@ struct AdapterSettings {
     underline: f32,
 }
 
+/// What the text step's pass starts from besides the part and its state.
+#[derive(Clone, Copy)]
+struct PassStart<'s> {
+    /// A press elsewhere or another focus loss asks the run to commit now (`TextStep::commit_now`).
+    commit_now: bool,
+    /// The sources of the component's scrub: a drag that starts on one applies a draft first (`commit_before_step`).
+    scrub: Option<&'s super::steps::ScrubSources<'s>>,
+}
+
 struct PreparedText {
     widget: egui::Id,
     out: adapter::AdapterOut,
@@ -786,7 +831,15 @@ struct PreparedText {
 }
 
 /// Run the text adapter and adjust focus before the component's typed resolver handles its value.
-fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut TextState, settings: AdapterSettings, commit_now: bool) -> PreparedText {
+fn prepare(
+    core: &mut CxCore<'_>,
+    ui: &mut Ui,
+    decl: &TextPart,
+    state: &mut TextState,
+    settings: AdapterSettings,
+    start: PassStart<'_>,
+) -> PreparedText {
+    let PassStart { commit_now, scrub } = start;
     let (ctx, id) = (core.ctx.clone(), core.id);
     let AdapterSettings { keys, rtl, ink, underline } = settings;
     let widget = adapter::text_id(id, decl.key);
@@ -798,16 +851,35 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     let caret_visible = !focused || core.blink(state.caret_moved);
     let enabled = core.resolved.enabled && decl.options.enabled;
     let focusable = super::steps::takes_focus(core.resolved) && decl.options.enabled;
-    // A component that senses a drag on its root scrubs its value by it: the field takes the pointer only once it is
-    // in edit, a press that begins in edit stays the text's (a drag selects), and a click that enters it selects as
-    // focus does (`decl.caret`).
-    let scrubs = core.root_sense.contains(craft_behavior::Sense::DRAG) && !super::steps::scrub_press_blocked(core, core.press);
+    // A component that senses a drag on its root takes the press that enters the field: that press arms the wheel, and
+    // Escape cancels it. The field takes the pointer only once it is in edit, a press that begins in edit stays the
+    // text's (a drag selects), and a click that enters it selects as focus does (`decl.caret`).
+    let takes_press = core.root_sense.contains(craft_behavior::Sense::DRAG) && !super::steps::scrub_press_blocked(core, core.press);
+    // The drag of that press scrubs the value only when the host permits body scrubs; otherwise it selects text.
+    let scrubs = takes_press && core.env.get::<ScrubDrags>() == ScrubDrags::FieldAndLabel;
     let mut in_edit_before = false;
-    if scrubs {
+    let mut drag_select = None;
+    if takes_press {
         let before = core.memory.shown::<InEditBeforePress>(sub(id, "in_edit_before_press"));
+        // A split field declares text only in edit. Its stored flag can outlive the text on blur.
+        // A press that brought the text back is a fresh press, even when the field itself never left.
+        if before.0 && core.press.phase.button_down() && !crate::runtime::egui::focus::had_focus(&ctx, widget) {
+            before.0 = false;
+        }
+        if !before.0 && !scrubs {
+            drag_select = match core.press.phase {
+                PressPhase::Down { start, .. } | PressPhase::Held { start, .. } => Some((start, None)),
+                PressPhase::DragStart { start, pos, .. }
+                | PressPhase::Drag { start, pos, .. }
+                | PressPhase::Release { start, pos, click: false, .. } => Some((start, Some(pos))),
+                _ => None,
+            }
+            .filter(|(start, _)| start.button == craft_behavior::PointerButton::Primary)
+            .map(|(start, to)| (start.origin, to));
+        }
         if core.press.phase.is_drag() {
             // The root press focused the field; a press that travelled is a scrub, so the field is given back.
-            if !before.0 {
+            if !before.0 && scrubs {
                 crate::runtime::egui::focus::surrender(&ctx, widget);
                 focused = false;
             }
@@ -816,8 +888,14 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         }
         in_edit_before = before.0;
     }
-    let pointer = !scrubs || in_edit_before || (focused && !core.press.phase.is_drag());
+    let pointer = !takes_press || in_edit_before || (focused && !(scrubs && core.press.phase.is_drag()));
     core.text_takes_pointer = pointer;
+    let over_text = || crate::runtime::pointer::frame_raw(&ctx).pos.is_some_and(|at| decl.rect.contains(at));
+    if takes_press && !scrubs && !pointer && enabled && core.response.hovered() && over_text() {
+        // A drag here selects text, so the pointer shows what it shows over a field in edit.
+        let cursor = crate::runtime::cursor::text_field_cursor(&crate::runtime::env::Env::of(ui));
+        crate::runtime::cursor::request(&ctx, cursor, craft_behavior::CursorPriority::Hover);
+    }
     let read_only = core.resolved.read_only || !enabled;
     // The tokens of the place the field is shown in, read only for an ink of its own or a disabled field.
     let place = (decl.options.ink.is_some() || !enabled).then(|| crate::runtime::env::Env::of(ui));
@@ -876,12 +954,30 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     let step_press = core
         .results
         .iter()
-        .any(|(&(key, _), result)| decl.options.step_parts.contains(&key) && matches!(result.press.phase, craft_behavior::PressPhase::Down { .. }));
+        .any(|(&(key, _), result)| decl.options.step_parts.contains(&key) && matches!(result.press.phase, craft_behavior::PressPhase::Down { .. }))
+        // A scrub that starts in this pass steps from the applied value, so a draft applies first (`commit_before_step`).
+        || super::steps::scrub_drag_started(scrub, core);
     let caret_at =
-        (scrubs && arrived_before && !access_selected && !select_all).then(|| clicked_caret(&ctx, decl, frame.pos, core.visible)).flatten();
+        (takes_press && arrived_before && !access_selected && !select_all).then(|| clicked_caret(&ctx, decl, frame.pos, core.visible)).flatten();
     let by_pointer = by_pointer || caret_at.is_some();
-    if arrived_before && !access_selected {
+    // The press that may select keeps the line unscrolled, so the characters stay under the pointer.
+    let may_drag = drag_select.is_some() && !select_all;
+    if arrived_before && !access_selected && !(may_drag && arrive_under_press(&ctx, widget, decl, state)) {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
+    }
+    // Asked for by the host that goes on with the field (`arrive_again`), before this pass's typing and press apply. A
+    // selection a screen reader made in this pass is kept, as for an arriving focus, and a composition that began before
+    // the pass goes on where it began.
+    let again = std::mem::take(&mut state.arrive_again) && focused && !arrived_before;
+    if again && !access_selected && state.preedit.is_none() {
+        arrive(&ctx, widget, decl, state, false, select_all);
+    }
+    // The component's click ends here (`takes_press`): the text typed in the pass of its release replaces the selection.
+    if state.select_on_click && focused && takes_press && core.press.phase.is_click() {
+        let text = state.draft.as_deref().unwrap_or(current);
+        let len = if decl.options.select_name_on_focus { name_len(text) } else { text.chars().count() };
+        adapter::select(&ctx, widget, 0, len);
+        state.select_on_click = false;
     }
     let inline_underline = decl.options.inline && scrubs && !focused && (core.response.hovered() || core.press.phase.is_drag());
     let mut out = adapter::run(
@@ -895,6 +991,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             shown: &decl.shown,
             options: &decl.options,
             arrow_only_step_separator: decl.arrow_only_step_separator,
+            escape_leaves: decl.escape_leaves,
             filter_draft: &*decl.filter_draft,
             takes_key: &*decl.takes_key,
             keys,
@@ -908,6 +1005,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             keeps_selection: held || returns_here,
             press,
             caret_at,
+            drag_select,
             step_press,
             ink,
             intents: &mut core.intents,
@@ -987,11 +1085,18 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         crate::runtime::egui::repaint::request(&ctx);
     }
     // A select asked for in the pass that brings focus (`Cx::select_all_text`) is kept, as `select_on_focus` keeps it.
-    if out.focused && !left_for_part && !was_focused && !back_from_menu && !arrived_before {
+    if out.focused
+        && !left_for_part
+        && !was_focused
+        && !back_from_menu
+        && !arrived_before
+        && !(may_drag && arrive_under_press(&ctx, widget, decl, state))
+    {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
     }
     if state.select_on_click {
-        if out.clicked && out.focused {
+        // The component's click (`takes_press`) selects here when the focus arrived in this pass, after the typing above.
+        if (out.clicked || (takes_press && core.press.phase.is_click())) && out.focused {
             select_all_after_pointer(&ctx, state, widget, current, &mut out, decl.options.select_name_on_focus);
             state.select_on_click = false;
         } else if !out.focused || frame.buttons.is_empty() {
@@ -1058,6 +1163,20 @@ fn focus_by_press(ctx: &egui::Context) -> bool {
         .is_some_and(|origin| origin == crate::runtime::focus::FocusOrigin::Press)
 }
 
+/// Arrives on a part whose press went to its component and may still select by a drag (`AdapterIn::drag_select`), where
+/// the part selects its whole text on focus: the line stays at its start, as it showed before the press, and the release
+/// of a plain click selects the text (`TextState::select_on_click`). Returns whether it did.
+fn arrive_under_press(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut TextState) -> bool {
+    let options = &decl.options;
+    let selects_all = options.select_on_focus || matches!(decl.caret, Caret::All);
+    let applies = selects_all && options.caret.is_none() && !options.pointer_caret_on_focus && focus_by_press(ctx);
+    if applies {
+        adapter::select(ctx, widget, 0, 0);
+        state.select_on_click = true;
+    }
+    applies
+}
+
 /// Places the caret of the text part's widget `widget` as focus arrives on the part: where the codec puts it, or over
 /// the whole text for `select_on_focus`, or when a select was asked for (`select_all`). `select_on_focus` is for focus
 /// by key or request: focus a pointer press brings (`by_pointer`) keeps the caret or range the pointer makes, and a
@@ -1112,6 +1231,7 @@ pub(crate) fn run<C: Component>(
     keys: crate::runtime::focus::KeyUse,
     rtl: bool,
     (ink, underline): (egui::Color32, f32),
+    scrub: Option<crate::contract::Scrub<ValueOf<C>>>,
 ) {
     let Some(decl) = step.decl.as_mut() else { return };
     let Some(resolve) = decl.resolve.take() else { return };
@@ -1132,7 +1252,9 @@ pub(crate) fn run<C: Component>(
         state.access_start = state.access_edits.clone();
     }
     let settings = AdapterSettings { keys, rtl, ink, underline };
-    let mut pass = begin_pass(cx.core, ui, part, memory, state, settings, step.commit_now);
+    let scrub = scrub.as_ref().map(super::steps::ScrubSources::of);
+    let start = PassStart { commit_now: step.commit_now, scrub: scrub.as_ref() };
+    let mut pass = begin_pass(cx.core, ui, part, memory, state, settings, start);
     if part.options.complete.is_some() {
         drive_completions(cx, &mut pass.state);
     }
@@ -1168,6 +1290,7 @@ pub(crate) fn run<C: Component>(
         submit_mods: resolved.end.submit_mods,
         left_by_tab: done.left_by_tab,
         tab: done.tab,
+        up_down: done.up_down,
         caret: done.caret,
         text_lost_focus: done.text_lost_focus,
         line_break: done.line_break,
@@ -1261,9 +1384,9 @@ fn begin_pass(
     memory: TextMemory,
     mut state: TextState,
     settings: AdapterSettings,
-    commit_now: bool,
+    start: PassStart<'_>,
 ) -> TextPass {
-    let text = prepare(core, ui, part, &mut state, settings, commit_now);
+    let text = prepare(core, ui, part, &mut state, settings, start);
     if text.window_blur && state.end == Some(End::Blur) {
         state.end = None;
     }
@@ -1290,6 +1413,7 @@ struct AfterResolve {
     clicked: bool,
     left_by_tab: Option<bool>,
     tab: Option<bool>,
+    up_down: Option<bool>,
     caret: Option<usize>,
     text_lost_focus: bool,
     /// A line break a host's line part left to its host this pass (`RecordedText::line_break`).
@@ -1344,6 +1468,10 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
     if let Some(baseline) = out.baseline {
         core.paint.borrow_mut().baseline.get_or_insert(baseline);
     }
+    // A cut line's whole text is the field's tooltip; a masked one's never leaves the field.
+    if out.layout.elided && !part.options.mask {
+        core.paint.borrow_mut().elided.get_or_insert_with(|| out.layout.full().to_owned());
+    }
     // The edit menu holds the part's editing focus while it is open: its draft is the one a close must commit.
     if state.draft.is_some() && (out.focused || menu_open) {
         crate::runtime::focus::note_draft(&ctx, id);
@@ -1381,6 +1509,7 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
         clicked,
         left_by_tab,
         tab: out.tab,
+        up_down: out.up_down,
         caret,
         text_lost_focus,
         line_break: out.line_break,
@@ -1391,7 +1520,8 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
 fn end_pass(core: &mut CxCore<'_>, part: &TextPart, keys: KeyUse, read_only: bool, end: RunEnd) {
     core.submitted |= end.submitted;
     // A read-only multi-line part makes no line break, so its Enter goes on to the default button.
-    if keys.submits && !(read_only && part.options.multiline()) {
+    let takes = keys.submits || (part.options.submits_edit && end.ended_edit);
+    if takes && !(read_only && part.options.multiline()) {
         core.intents.take(craft_behavior::Intent::Submit);
     }
     core.escaped |= end.escaped;

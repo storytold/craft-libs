@@ -1,14 +1,21 @@
 //! `SplitViews`: the panes of the arrangements in reading order, the divider lists that do not fit, the dividers'
 //! bounds and spans as the pointer drags them, and the document tabs dropped on the views.
 
-use craft_behavior::PartKey;
-use craft_ui::canvas::{PanePress, SplitAt, SplitLayout, SplitViews, TabDrop, TabDropTarget};
+use craft_behavior::dock::{DocumentGroup, DocumentWindows};
+use craft_behavior::kurbo::{Point, Size};
+use craft_behavior::{CancelReason, CanvasView, EditEvent, GesturePhase, PartKey, PointerButton};
+use craft_keymap::Mods;
+use craft_ui::canvas::{
+    Canvas, CanvasTool, PanePress, SplitAt, SplitLayout, SplitViews, TabDrop, TabDropTarget, ToolAction, ToolContext, ToolHost, ToolPath,
+    ToolPointer, tool_pass,
+};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::primitives::Draw;
 use craft_ui::runtime::env::Direction;
 use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
-use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
+use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, pointer, trial};
 use egui::{Pos2, Rect, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The area the geometry rows lay out in, in points.
@@ -51,6 +58,154 @@ fn clicking_a_control_in_an_inactive_pane_activates_both() {
     let seen = seen.borrow();
     assert_eq!(seen.0, [1], "the inactive pane becomes active");
     assert_eq!(seen.1, 1, "the same click operates the control");
+}
+
+/// A tool that counts the presses it takes, of every button: one that takes the secondary button (a 3D view's
+/// right-drag orbit) would act on a secondary press the divider let through.
+struct Counter(Rc<Cell<usize>>);
+
+impl CanvasTool for Counter {
+    fn takes(&self, _: PointerButton, _: Mods) -> bool {
+        true
+    }
+
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        self.0.set(self.0.get() + 1);
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the counter's form")
+    }
+}
+
+/// L-160d: the divider between two pane canvases, one with a view (its body on a layer of its own) and one without,
+/// takes a press on either side of the line between them: its drag moves the divider and no canvas tool takes it.
+/// L-164c: a secondary press on it, clicked or dragged, stays with it too, as it does on the nav column.
+#[trial]
+fn a_divider_between_pane_canvases_takes_the_press_over_both() {
+    let presses = Rc::new(Cell::new(0));
+    let seen = Rc::new(RefCell::new((SplitAt::default(), None::<egui::Id>)));
+    let (counted, held) = (Rc::clone(&presses), Rc::clone(&seen));
+    let mut at = SplitAt::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let views = SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at)).count(2).pane_press(PanePress::Interact).show_panes(
+            ui,
+            |ui, _, pane| {
+                let canvas = Canvas::new(if pane.index == 0 { "Scene" } else { "Flat" }).document(Size::new(600.0, 400.0));
+                let canvas = if pane.index == 1 { canvas.view(CanvasView::new(pane.rect, Point::new(300.0, 200.0), 1.0)) } else { canvas };
+                let _ = canvas.show_at(ui, pane.rect, |ui, body| {
+                    if let Some(pass) = tool_pass(&body.env) {
+                        let _ = ToolHost::new().run(ui, &pass, &mut Counter(Rc::clone(&counted)));
+                    }
+                });
+            },
+        );
+        *held.borrow_mut() = (at.clone(), Some(views.output.edit.response.id));
+    });
+    fixture.room(ROOM).settle();
+    let id = seen.borrow().1.unwrap_or_else(|| panic!("the split views were shown"));
+    for side in [-1.0, 1.0] {
+        let divider = fixture.part(id, DIVIDER.at(0)).unwrap_or_else(|| panic!("the divider is shown")).rect;
+        let before = seen.borrow().0.clone();
+        fixture.drag_at(divider.center() + Vec2::new(side, 0.0), Vec2::new(40.0, 0.0)).settle();
+        assert_ne!(seen.borrow().0, before, "a drag {side} pt off the divider's middle moves it");
+    }
+    assert_eq!(presses.get(), 0, "neither canvas's tool took a press on the divider");
+
+    // The tool counts a secondary press beside the divider, so its silence below means something.
+    let divider = fixture.part(id, DIVIDER.at(0)).unwrap_or_else(|| panic!("the divider is shown")).rect;
+    let beside = divider.center() + Vec2::new(divider.width() + 40.0, 0.0);
+    fixture.frame(vec![pointer::moved(beside)]).frame(vec![pointer::secondary(beside, true)]).frame(vec![pointer::secondary(beside, false)]).settle();
+    let reached = presses.get();
+    assert!(reached > 0, "a secondary press beside the divider reaches the canvas's tool");
+    let before = seen.borrow().0.clone();
+    for side in [-1.0, 1.0] {
+        let at = divider.center() + Vec2::new(side, 0.0);
+        let to = at + Vec2::new(40.0, 0.0);
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]).settle();
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::moved(to)]);
+        fixture.frame(vec![pointer::secondary(to, false)]).settle();
+    }
+    assert_eq!(presses.get(), reached, "no secondary press on the divider reached a canvas's tool");
+    assert_eq!(seen.borrow().0, before, "a secondary drag across the divider moves nothing");
+}
+
+/// Guards the no-edge option losing its meaning: two panes with `ActiveMark::None` paint less than the same panes with
+/// the default edge, which outlines the active pane.
+#[trial]
+fn views_without_an_active_mark_paint_no_edge() {
+    use craft_ui::canvas::ActiveMark;
+    let painted = |mark: ActiveMark| {
+        let mut at = SplitAt::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ =
+                SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at)).active(1).active_mark(mark).show_panes(ui, |_, _, _| {});
+        });
+        fixture.room(ROOM).settle();
+        fixture.frame_shapes().len()
+    };
+    assert!(painted(ActiveMark::None) < painted(ActiveMark::Edge), "the default edge is a shape the no-edge views leave out");
+}
+
+/// While the active view shows outside the panes (a floating document window), no pane has the active edge and a press
+/// on any pane, the first one included, activates it.
+#[trial]
+fn an_active_view_elsewhere_leaves_every_pane_to_activate() {
+    let shown = |elsewhere: bool| {
+        let pressed = Rc::new(RefCell::new(Vec::new()));
+        let held = pressed.clone();
+        let rects = Rc::new(RefCell::new(Vec::new()));
+        let laid = rects.clone();
+        let mut at = SplitAt::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let views = SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at)).active_elsewhere(elsewhere);
+            let views = views.show_panes(ui, |_, _, pane| pane.rect);
+            held.borrow_mut().extend(views.output.activated);
+            *laid.borrow_mut() = views.inner.unwrap_or_default();
+        });
+        fixture.room(ROOM).settle();
+        let shapes = fixture.frame_shapes().len();
+        let panes = rects.borrow().clone();
+        for pane in panes {
+            fixture.click_at(pane.center()).settle();
+        }
+        // The press and its release may each report the pane.
+        let mut pressed = pressed.take();
+        pressed.dedup();
+        (shapes, pressed)
+    };
+    let (inside, elsewhere) = (shown(false), shown(true));
+    assert_eq!(inside.1, [1], "a press on the active pane reports nothing");
+    assert_eq!(elsewhere.1, [0, 1], "every pane activates");
+    assert!(elsewhere.0 < inside.0, "no pane has the active edge");
+}
+
+/// The Tab stop of a pane that is not active acts from the keyboard as from a press.
+#[trial]
+fn enter_and_space_activate_a_focused_pane() {
+    use egui::{Key, Modifiers};
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let held = activated.clone();
+    let mut at = SplitAt::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let views = SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at)).active_elsewhere(true);
+        held.borrow_mut().extend(views.show_panes(ui, |_, _, _| {}).output.activated);
+    });
+    fixture.room(ROOM).settle();
+    for key in [Key::Enter, Key::Space] {
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.key(key, Modifiers::NONE).settle();
+    }
+    assert_eq!(*activated.borrow(), [0, 1], "Enter activates the first pane and Space the second");
 }
 
 fn near(a: f32, b: f32) -> bool {
@@ -387,4 +542,160 @@ fn grid_and_stacked_splits_lay_out_and_drag_their_dividers() {
     let (tall_after, top_after) = (rect_of(&fixture, PANE, 0), rect_of(&fixture, PANE, 1));
     assert!(top_after.height() > top.height() + 1.0, "dragging the row line down grows the top cell: {top:?} to {top_after:?}");
     assert!(near(tall_after.height(), tall.height()), "the tall pane keeps its height: {tall:?} to {tall_after:?}");
+}
+
+/// The document windows of `arrangement` with one document in each of `count` panes, numbered as the panes are.
+fn arranged(arrangement: SplitLayout, count: usize) -> DocumentWindows<usize> {
+    let mut windows = DocumentWindows::default();
+    windows.docked = (0..count).map(|document| DocumentGroup::new(document as u64, vec![document])).collect();
+    windows.arrangement = Some(arrangement);
+    windows
+}
+
+fn close(at: &mut SplitAt, windows: &mut DocumentWindows<usize>, document: usize) {
+    windows.docked.iter_mut().for_each(|group| group.documents.retain(|held| *held != document));
+    at.close_empty_panes(windows);
+}
+
+/// Each document left with the rect of its pane.
+fn shown(at: &SplitAt, windows: &DocumentWindows<usize>) -> Vec<(usize, Rect)> {
+    let panes = at.window_panes(windows, FULL, false).unwrap_or_else(|| vec![FULL]);
+    assert_eq!(panes.len(), windows.docked.len(), "a pane per group");
+    windows.docked.iter().map(|group| group.documents[0]).zip(panes).collect()
+}
+
+fn pane_of(shown: &[(usize, Rect)], document: usize) -> Rect {
+    shown.iter().find(|(held, _)| *held == document).unwrap_or_else(|| panic!("{document} is shown")).1
+}
+
+/// storytold/photocraft#28409: the panes left after a close fill the area, in every arrangement and whichever closes.
+#[trial]
+fn the_panes_left_after_a_close_fill_the_area() {
+    let layouts = [
+        (SplitLayout::ThreeUpVertical, 3),
+        (SplitLayout::ThreeUpHorizontal, 3),
+        (SplitLayout::ThreeUpStacked, 3),
+        (SplitLayout::FourUp, 4),
+        // Fewer documents than cells.
+        (SplitLayout::FourUp, 3),
+        (SplitLayout::SixUp, 6),
+        (SplitLayout::Tile, 5),
+        (SplitLayout::Tile, 6),
+        (SplitLayout::TileAllVertically, 4),
+        (SplitLayout::TileAllHorizontally, 4),
+    ];
+    for (layout, count) in layouts {
+        for first in 0..count {
+            let (mut at, mut windows) = (SplitAt::default(), arranged(layout, count));
+            assert_eq!(shown(&at, &windows).len(), count, "{layout:?}: a pane per document before a close");
+            // One pane after the other, from `first` on, until a single one is left.
+            for step in 0..count - 1 {
+                close(&mut at, &mut windows, (first + step) % count);
+                let shown = shown(&at, &windows);
+                let panes: Vec<Rect> = shown.iter().map(|(_, pane)| *pane).collect();
+                in_column_order_without_overlap(&panes, "after a close");
+                let covered: f32 = panes.iter().map(|pane| pane.area()).sum();
+                assert!((covered - FULL.area()).abs() <= FULL.area() * 1e-3, "{layout:?} from {first}, step {step}: {shown:?}");
+            }
+        }
+    }
+}
+
+/// A restored 6-up can hold more groups than it has cells: once a pane closes, the group without a cell has a pane too.
+#[trial]
+fn a_group_without_a_cell_gets_a_pane_when_one_closes() {
+    let (mut at, mut windows) = (SplitAt::default(), arranged(SplitLayout::SixUp, 7));
+    close(&mut at, &mut windows, 1);
+    let shown = shown(&at, &windows);
+    let panes: Vec<Rect> = shown.iter().map(|(_, pane)| *pane).collect();
+    in_column_order_without_overlap(&panes, "after a close");
+    assert!(near(pane_of(&shown, 0).left(), pane_of(&shown, 3).left()), "the first column stays together: {shown:?}");
+    assert!(near(pane_of(&shown, 2).left(), pane_of(&shown, 5).left()), "the last column stays together: {shown:?}");
+}
+
+#[trial]
+fn a_closed_pane_gives_its_room_to_its_column_and_an_empty_column_to_the_others() {
+    // 4-up with moved dividers, the top left pane closed: the one below takes the column, the right one stays.
+    let (mut at, mut windows) = (SplitAt::new(0.3, 0.4), arranged(SplitLayout::FourUp, 4));
+    let before = shown(&at, &windows);
+    close(&mut at, &mut windows, 0);
+    let after = shown(&at, &windows);
+    assert!(near(pane_of(&after, 2).height(), FULL.height()) && near(pane_of(&after, 2).width(), pane_of(&before, 2).width()), "{after:?}");
+    for right in [1, 3] {
+        let (was, is) = (pane_of(&before, right), pane_of(&after, right));
+        assert!(near(was.left(), is.left()) && near(was.top(), is.top()) && near(was.bottom(), is.bottom()), "{right}: {was:?} to {is:?}");
+    }
+    // Three even columns: the two left are even again.
+    let (mut at, mut windows) = (SplitAt::default(), arranged(SplitLayout::ThreeUpVertical, 3));
+    close(&mut at, &mut windows, 1);
+    let panes = shown(&at, &windows);
+    assert!(near(panes[0].1.width(), panes[1].1.width()), "{panes:?}");
+}
+
+fn uneven_columns(ui: &mut egui::Ui, data: &mut StoryData) -> StoryOutput {
+    let (at, at_at) = data.value_at("split", SplitAt::default());
+    SplitViews::new("Views", SplitLayout::SixUp, at_at.bind(at)).count(5).columns(vec![2, 1, 2]).show(ui, |_, _| ()).output.into()
+}
+
+/// 6-up without its middle column's top pane: the row lines belong to their columns, so none crosses the pane that
+/// fills the middle one, and a drag moves only the column it is in.
+#[trial]
+fn each_column_has_row_dividers_of_its_own() {
+    let mut fixture = Fixture::story(&Story::new("uneven columns", uneven_columns));
+    fixture.room(ROOM).settle();
+    let middle = rect_of(&fixture, PANE, 2);
+    let rows = [2, 3].map(|line| rect_of(&fixture, DIVIDER, line));
+    assert!(rows.iter().all(|row| row.intersect(middle).width() <= TOLERANCE), "no row line crosses {middle:?}: {rows:?}");
+    let (left, right) = (rect_of(&fixture, PANE, 0), rect_of(&fixture, PANE, 3));
+    drag_divider(&mut fixture, 3, Vec2::new(0.0, 40.0));
+    assert!(near(rect_of(&fixture, PANE, 0).height(), left.height()), "the first column keeps its rows");
+    assert!(rect_of(&fixture, PANE, 3).height() > right.height() + 1.0, "the last column's row line moved");
+}
+
+/// A close that takes away the divider under a drag ends the drag's gesture, though the bound lines did not change.
+#[trial]
+fn a_drag_whose_divider_closes_away_is_cancelled() {
+    let columns = Rc::new(Cell::new(3));
+    let phases = Rc::new(RefCell::new(Vec::new()));
+    let body = Rc::new(Cell::new(Rect::NOTHING));
+    let (shown, seen, laid) = (columns.clone(), phases.clone(), body.clone());
+    let mut at = SplitAt::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let views = SplitViews::new("Views", SplitLayout::ThreeUpVertical, Bind::bound(&mut at))
+            .count(shown.get())
+            .columns(vec![1; shown.get()])
+            .show(ui, |_, _| ());
+        seen.borrow_mut().extend(views.output.edit.events.iter().filter_map(EditEvent::phase));
+        laid.set(views.output.edit.response.rect);
+    });
+    fixture.room(ROOM).settle();
+    // The second of the two column lines of three even columns.
+    let body = body.get();
+    let from = Pos2::new(body.left() + body.width() * 2.0 / 3.0, body.center().y);
+    let to = from + Vec2::new(40.0, 0.0);
+    fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]).frame(vec![pointer::moved(to)]).idle(2);
+    let ends = |phases: &[GesturePhase]| -> Vec<GesturePhase> {
+        phases.iter().copied().filter(|phase| matches!(phase, GesturePhase::Commit | GesturePhase::Cancel)).collect()
+    };
+    assert!(phases.borrow().contains(&GesturePhase::Begin), "the drag runs: {:?}", phases.borrow());
+    assert_eq!(ends(&phases.borrow()), [], "a held drag stays open");
+    columns.set(2);
+    fixture.idle(2).frame(vec![pointer::release(to)]).settle();
+    assert_eq!(ends(&phases.borrow()), [GesturePhase::Cancel]);
+}
+
+fn overflowing_columns(ui: &mut egui::Ui, data: &mut StoryData) -> StoryOutput {
+    let (at, at_at) = data.value_at("split", SplitAt::default());
+    SplitViews::new("Views", SplitLayout::FourUp, at_at.bind(at)).count(4).columns(vec![usize::MAX, 5]).show(ui, |_, _| ()).output.into()
+}
+
+/// Column counts whose total overflows are not column counts: the named arrangement keeps its own cells.
+#[trial]
+fn column_counts_that_overflow_leave_the_arrangement_its_own_cells() {
+    let mut fixture = Fixture::story(&Story::new("overflowing columns", overflowing_columns));
+    fixture.room(ROOM).settle();
+    let panes: Vec<Rect> = (0..4).map(|pane| rect_of(&fixture, PANE, pane)).collect();
+    assert!(near(panes[0].width(), panes[1].width()) && near(panes[0].height(), panes[2].height()), "4-up's own cells: {panes:?}");
+    let id = fixture.root_id().expect("the split views were shown");
+    assert!(fixture.part(id, PANE.at(4)).is_none(), "no pane beyond the four");
 }

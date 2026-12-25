@@ -8,9 +8,9 @@
 #[cfg(feature = "font-picker")]
 use craft_font_manager::Catalog;
 #[cfg(feature = "font-picker")]
-use craft_font_manager::axes::{AxesButton, AxisSliders};
+use craft_font_manager::axes::{AxesButton, AxisSliders, OpticalSize};
 #[cfg(feature = "font-picker")]
-use craft_font_manager::picker::{FamilySet, FilterLayout, FontFilters, FontPickerSettings, FontScript, HostFontGroup};
+use craft_font_manager::picker::{FamilySet, FilterLayout, FontFilters, FontPickerSettings, FontScript, HostFontGroup, SampleText};
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,6 +28,8 @@ use craft_ui::patterns::form_dialogs::HostRequests;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::MixedMark;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
+#[cfg(feature = "font-picker")]
+use craft_ui::runtime::memory::SaveKey;
 use craft_ui::text::{NamedOr, NumberField, NumberName, NumberPick, NumberValue as _, RangeAlert};
 use egui::{AsIdSalt, IdSalt, Response, Ui};
 
@@ -563,6 +565,10 @@ pub struct FontPickerSource<'a> {
     pub filters: Option<Bind<'a, FontFilters>>,
     /// The text the previews show; the family's name when `None`.
     pub preview_text: Option<&'a str>,
+    /// The selectable sample texts offered by the host.
+    pub sample_texts: &'a [SampleText<'a>],
+    /// Enables resizing and remembers the dropdown size under the host's key when set.
+    pub popup_size: Option<SaveKey>,
     /// The families the app serves.
     pub served: &'a [String],
     /// The host's family sets.
@@ -571,6 +577,8 @@ pub struct FontPickerSource<'a> {
     pub scripts: &'a [FontScript],
     /// The layout of the list's filter area.
     pub filter_layout: FilterLayout,
+    /// Whether the picker offers its Appearance property filters; they show only when `filters` is set.
+    pub properties: bool,
     /// The host's font rows, listed above the catalogue families.
     pub host: &'a [HostFontGroup<'a>],
     /// The key of the host row shown as the field's value.
@@ -579,6 +587,9 @@ pub struct FontPickerSource<'a> {
     pub search_styles: bool,
     /// Whether the emoji families get their own section after the recents (the picker's `emoji_section`).
     pub emoji_section: bool,
+    /// Escape leaves this focused Library family field, including when dismissing its popup.
+    /// Off by default; hosts opt in only for fields that should return shortcuts to the canvas.
+    pub escape_leaves: bool,
 }
 
 #[cfg(feature = "font-picker")]
@@ -590,15 +601,26 @@ impl<'a> FontPickerSource<'a> {
             settings: None,
             filters: None,
             preview_text: None,
+            sample_texts: &[],
+            popup_size: None,
             served: &[],
             sets: &[],
             scripts: &[],
             filter_layout: FilterLayout::default(),
+            properties: false,
             host: &[],
             current_host: None,
             search_styles: false,
             emoji_section: false,
+            escape_leaves: false,
         }
+    }
+
+    /// Gives up the focused Library family field's key focus on Escape, with or without its popup.
+    /// Tab traversal, Enter, normal picks and clients that do not opt in are unchanged.
+    pub fn escape_leaves(mut self, on: bool) -> Self {
+        self.escape_leaves = on;
+        self
     }
 
     /// The app's stars and recents.
@@ -631,6 +653,18 @@ impl<'a> FontPickerSource<'a> {
         self
     }
 
+    /// The host's selectable sample texts, forwarded to the family field's picker.
+    pub fn sample_texts(mut self, texts: &'a [SampleText<'a>]) -> Self {
+        self.sample_texts = texts;
+        self
+    }
+
+    /// Share the remembered popup size with other family fields that use the same key.
+    pub fn remember_popup_size(mut self, key: SaveKey) -> Self {
+        self.popup_size = Some(key);
+        self
+    }
+
     /// The families the app serves.
     pub fn served(mut self, served: &'a [String]) -> Self {
         self.served = served;
@@ -652,6 +686,13 @@ impl<'a> FontPickerSource<'a> {
     /// The layout of the picker's filter area.
     pub fn filter_layout(mut self, layout: FilterLayout) -> Self {
         self.filter_layout = layout;
+        self
+    }
+
+    /// Offer the picker's Appearance dropdowns for weight, width, height, contrast, case and figures.
+    /// The dropdowns show only when `filters` is also set; without filters, the picker hides its filter area.
+    pub fn properties(mut self, properties: bool) -> Self {
+        self.properties = properties;
         self
     }
 
@@ -1126,9 +1167,18 @@ pub struct CharacterControls<'a> {
     #[cfg(feature = "font-picker")]
     #[prop]
     axes_layout: AxesLayout,
+    /// Whether the `opsz` axis of `axes` has a slider, in either layout. Default [`OpticalSize::FontSize`], no slider:
+    /// a host whose text layout does not set the optical size from the font size passes [`OpticalSize::Slider`]. A
+    /// hidden `opsz` axis, or one with an empty or non-finite range, has none either way.
+    #[cfg(feature = "font-picker")]
+    #[prop]
+    axes_optical_size: OpticalSize,
     /// The row groups shown.
     #[prop]
     rows: CharacterRows,
+    /// Opt into reversible pointer hover previews from the size presets and separate Style dropdown.
+    #[prop]
+    preview_font_choices: bool,
     /// Lays the size and kerning menus out in groups (PhotoCraft's measured reference): the size menu starts with a
     /// disabled Other row and a separator before the sizes, and the kerning menu lists Metrics, Optical, then the
     /// negative values, 0 and the positive values, each group set off by a separator. The leading and tracking menus
@@ -1142,9 +1192,6 @@ pub struct CharacterControls<'a> {
     /// does not say, and every row stays enabled.
     #[prop]
     editing_text: Option<bool>,
-    /// Opt into reversible pointer hover previews from the size presets and separate Style dropdown.
-    #[prop]
-    preview_font_choices: bool,
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
@@ -1190,10 +1237,12 @@ impl<'a> CharacterControls<'a> {
             axes: None,
             #[cfg(feature = "font-picker")]
             axes_layout: AxesLayout::default(),
+            #[cfg(feature = "font-picker")]
+            axes_optical_size: OpticalSize::default(),
             rows: CharacterRows::default(),
+            preview_font_choices: false,
             grouped_menus: false,
             editing_text: None,
-            preview_font_choices: false,
             anti_alias_methods: &TextAntiAlias::BAR,
             opentype_rows: &[],
             color_placeholder: None,
@@ -1208,6 +1257,10 @@ impl<'a> CharacterControls<'a> {
     /// and so do the number fields of the variable-font axes, as sliders or behind their button.
     /// When the key changes, a value typed into one of them and not yet committed is discarded, even where the new
     /// text has the same value, and the field keeps its focus.
+    ///
+    /// A host that reuses the controls across selections must set it. Without a key the controls cannot tell that
+    /// the selection moved to another text of the same value, so a size typed and not yet committed under a decimal
+    /// comma (where the size field keeps typed sizes until Enter or a focus change) would apply to the new text.
     pub fn edit_target(mut self, key: impl AsIdSalt) -> Self {
         self.edit_target = Some(IdSalt::new(key));
         self
@@ -1225,6 +1278,8 @@ impl<'a> CharacterControls<'a> {
         let mixed_mark = self.mixed_mark;
         #[cfg(feature = "font-picker")]
         let axes_layout = self.axes_layout;
+        #[cfg(feature = "font-picker")]
+        let optical_size = self.axes_optical_size;
         #[cfg(feature = "font-picker")]
         let mut picker = self.picker;
         #[cfg(feature = "font-picker")]
@@ -1360,6 +1415,7 @@ impl<'a> CharacterControls<'a> {
                         let mut sliders = AxisSliders::new(words.axes.clone(), axes.axes, Bind::given(held))
                             .instances(axes.instances)
                             .italic(axes.italic)
+                            .optical_size(optical_size)
                             .mixed(&values.mixed_axes);
                         if let Some(weight) = axes.weight {
                             sliders = sliders.weight(weight);
@@ -1373,6 +1429,7 @@ impl<'a> CharacterControls<'a> {
                         let mut button = AxesButton::new(words.variable_font.clone(), axes.axes, Bind::given(held))
                             .instances(axes.instances)
                             .italic(axes.italic)
+                            .optical_size(optical_size)
                             .mixed(&values.mixed_axes);
                         if let Some(weight) = axes.weight {
                             button = button.weight(weight);

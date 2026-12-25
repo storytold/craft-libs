@@ -12,7 +12,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-const FILTER_TYPE: &str = "Filter type";
+/// The type select, named after the type its face shows: Kind before the pick, Smart Object after it.
+const FILTER_TYPE: &str = "Kind filter type";
+const PICKED_FILTER_TYPE: &str = "Smart Object filter type";
 const SMART_OBJECT: &str = "Smart Object";
 
 /// How close the Light theme's edge comes to its measured blue, in levels per channel.
@@ -79,7 +81,7 @@ fn a_mouse_pick_shows_the_focus_edge_from_the_measured_blue_at_three_to_one() {
 
         let colors = Env::of_root(fixture.ctx()).tokens.color;
         let focus = colors.line.focus;
-        let field = fixture.by_label(FILTER_TYPE).expect("the filter-type dropdown after the pick").rect;
+        let field = fixture.by_label(PICKED_FILTER_TYPE).expect("the filter-type dropdown after the pick").rect;
         let mut painted = Vec::new();
         outlines(&fixture.frame_shapes(), field, &mut painted);
         assert!(painted.contains(&focus), "{name}: the dropdown's edge after the pick is line.focus {focus:?}; painted {painted:?}");

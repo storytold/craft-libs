@@ -16,11 +16,12 @@ use super::title_bar::PageBand;
 use super::words::ShellWords;
 use crate::contract::overlay::{PopupRegion, Resize};
 use crate::contract::{
-    Bind, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragBand, DropZone, HeaderRegion, MemoView, Mount, NoValue, Outcome,
-    Overlay, PaneEdge, Props as _, Remember as _, Role, ShellPane, ShowContainer as _, Sizing,
+    Bind, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragBand, DropZone, HeaderRegion, MemoView, Mount, NoValue, OsFile,
+    OsFiles, Outcome, Overlay, PaneEdge, Pointer as _, Props as _, Remember as _, Role, ShellPane, ShowContainer as _, Sizing,
 };
 use crate::layout_components::Stack;
 use crate::notices::ToastStack;
+use crate::popover::WholeWindow;
 use crate::runtime::commands::{CommandAccess as _, CommandScope, CommandSet as _};
 use crate::runtime::drag::zone_target;
 use crate::runtime::egui::pass;
@@ -88,6 +89,8 @@ struct SlotPlace {
     /// outside it, so a status bar's menu opens right above its control; for a top slot, above every bottom slot, so
     /// a title bar's menu drops over the slots below it. `None` keeps the body's region.
     popups: Option<Rect>,
+    /// The shell lies over the desktop, where a bar keeps no room for frame buttons.
+    over_desktop: bool,
 }
 
 /// A versioned slot as a memoized view: its pane and its content replay while the host's version holds and no input
@@ -115,7 +118,7 @@ fn slot_view<S>(view: &mut SlotView<'_, '_, S>, ui: &mut Ui) -> (Rect, bool) {
 /// Shows one slot at `place`: its chrome pane with `add` in it, or the floating options bar's layer. Returns the pane's
 /// or the layer's rect, and whether it came from a real run (a sizing pass's run is not what shows).
 fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &mut S) -> (Rect, bool) {
-    let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, fixed_float, label, popups } = place.clone();
+    let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, fixed_float, label, popups, over_desktop: _ } = place.clone();
     if let Some((rect, strip_width)) = fixed_float {
         let overlay = Overlay::floating().modeless().placed(rect).body_scroll(false);
         let layer = FloatingBar::new(overlay, label, BodyLayout::TopRow).id_salt(("slot", key)).show(ui, |ui, bcx| {
@@ -240,6 +243,8 @@ pub struct ShellRegionStyle {
 pub struct ShellRegionOutput {
     /// The region's response; its rect is the region's place in the window.
     pub response: Response,
+    /// The OS files dropped on the window this pass that no other target took; empty unless the region takes them.
+    pub dropped_files: Vec<OsFile>,
 }
 
 impl Outcome for ShellRegionOutput {
@@ -271,31 +276,51 @@ pub struct ShellRegion {
     /// Whether the region senses a press on its own surface, where no child or part takes it (`Sense::SURFACE`).
     #[prop(flag)]
     senses_surface: bool,
+    /// Whether the region takes the OS files dropped on its window that no other target took
+    /// ([`AppShellOutput::dropped_files`]).
+    window_files: bool,
+    /// The files taken this pass: `update` writes them, `finish` reports them. A region is built anew every pass, so
+    /// nothing outlives it.
+    dropped: Vec<OsFile>,
 }
 
 impl ShellRegion {
+    /// A region with `props` and nothing else set.
+    fn with_props(props: ContainerProps) -> Self {
+        ShellRegion {
+            common: Common::new(),
+            props,
+            shell: None,
+            popups: None,
+            mode_set: None,
+            senses_surface: false,
+            window_files: false,
+            dropped: Vec::new(),
+        }
+    }
+
     /// The whole content of the window: its edges resize the window where the app draws the frame. It paints the
     /// background surface under everything the shell places, so a gap between parts (a dock's gutter, the room beside
-    /// the document tabs) shows the background, never the platform's clear colour.
+    /// the document tabs) shows the background, never the platform's clear colour. An [`AppShell`] whose window lies
+    /// over the desktop ([`WindowHost::set_root_over_desktop`]) leaves it out.
     pub fn window() -> Self {
-        let props =
-            ContainerProps::new().mount(Mount::window(Resize::GRIPS)).surface(SurfaceKind::Background).command_scope(ScreenModeCommands::SCOPE);
-        ShellRegion { common: Common::new(), props, shell: None, popups: None, mode_set: None, senses_surface: false }
+        Self::with_props(
+            ContainerProps::new().mount(Mount::window(Resize::GRIPS)).surface(SurfaceKind::Background).command_scope(ScreenModeCommands::SCOPE),
+        )
     }
 
     /// The content of a shell shown inside a region of another window: it fills its room, answers the screen-mode
     /// commands of its own scope and never frames or resizes the OS window.
     pub fn embedded() -> Self {
-        let props =
-            ContainerProps::new().sizing(crate::contract::Sizing::Fill).surface(SurfaceKind::Background).command_scope(ScreenModeCommands::SCOPE);
-        ShellRegion { common: Common::new(), props, shell: None, popups: None, mode_set: None, senses_surface: false }
+        Self::with_props(
+            ContainerProps::new().sizing(crate::contract::Sizing::Fill).surface(SurfaceKind::Background).command_scope(ScreenModeCommands::SCOPE),
+        )
     }
 
     /// An inline region that fills its room and sets `shell` for everything inside it.
     pub fn scope(shell: ShellCx) -> Self {
         let props = ContainerProps::new().sizing(crate::contract::Sizing::Fill).command_scope(crate::runtime::commands::CommandScope::APP);
-        let popups = Some(PopupRegion::new(None));
-        ShellRegion { common: Common::new(), props, shell: Some(shell), popups, mode_set: None, senses_surface: false }
+        ShellRegion { shell: Some(shell), popups: Some(PopupRegion::new(None)), ..Self::with_props(props) }
     }
 
     /// The region's popups, and the popups opened from them, stay inside `rect`.
@@ -304,13 +329,18 @@ impl ShellRegion {
         self
     }
 
+    /// The region takes the OS files dropped on its window that no other target takes.
+    fn takes_window_files(mut self) -> Self {
+        self.window_files = true;
+        self
+    }
+
     /// A pane of the window; it fills the room its edge gives it. A top or bottom pane lays its content along its edge
     /// on one line at the middle of its height, so a bar in it fills that height and centres its members there; a
     /// start, end or centre pane stacks its content.
     pub fn pane(pane: ShellPane) -> Self {
         let layout = if matches!(pane.edge, PaneEdge::Top | PaneEdge::Bottom) { BodyLayout::row() } else { BodyLayout::stack() };
-        let props = ContainerProps::new().mount(Mount::Pane(pane)).focus(FocusPolicy::PANE).layout(layout);
-        ShellRegion { common: Common::new(), props, shell: None, popups: None, mode_set: None, senses_surface: false }
+        Self::with_props(ContainerProps::new().mount(Mount::Pane(pane)).focus(FocusPolicy::PANE).layout(layout))
     }
 
     /// A bar or rail pane at an edge of the window: it paints the chrome surface over the whole pane and a divider
@@ -351,8 +381,21 @@ impl Component for ShellRegion {
         }
     }
 
+    /// Takes the files dropped on the window that no other target took: a window target lies below every target over a
+    /// component, which takes the drop wherever it accepts, and a positional one waits for the pointer, so the target at
+    /// the drop's position takes the files first. No veil shows.
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if !self.window_files {
+            return;
+        }
+        let target = WholeWindow::new(cx.rect).positional().unmarked();
+        if let Some(dropped) = cx.window_drop_target::<OsFiles, _>(&target) {
+            self.dropped = dropped.files;
+        }
+    }
+
     fn finish(self, cx: Cx<'_, Self>) -> ShellRegionOutput {
-        ShellRegionOutput { response: cx.response.clone() }
+        ShellRegionOutput { response: cx.response.clone(), dropped_files: self.dropped }
     }
 }
 
@@ -486,7 +529,8 @@ pub enum PageKind {
     Window,
     /// Keeps the title slot above the page and skips the page band.
     BelowTitle,
-    /// Holds the window in full screen while the page shows.
+    /// Holds the window in full screen while the page shows. A presentation that replaces another without a pass
+    /// between them continues its hold, so one the OS or the app took out of full screen stays out of it.
     Presentation,
 }
 
@@ -508,6 +552,9 @@ pub struct AppShellOutput {
     /// Whether the drop-down slot ([`Slot::drops`]) shows after this pass. A host that binds `dropped` with
     /// `Bind::given` writes it back, so a press in the body or a mode change that cleared it holds.
     pub dropped: bool,
+    /// The OS files dropped on the window this pass that no other drop target took: the shell registers one whole-window
+    /// positional drop target below every other target. Empty on a pass with no drop.
+    pub dropped_files: Vec<crate::contract::OsFile>,
 }
 
 /// What a window hides, as the last pass of its shell left it.
@@ -753,12 +800,26 @@ impl<'a, S> AppShell<'a, S> {
     /// The options bar, a top slot keyed `"options"` that reveals in body-only mode and hides when the user hides the
     /// editor's chrome in standard screen mode.
     pub fn options_bar(
-        mut self,
+        self,
         visible: bool,
         version: impl Fn(&S) -> Option<u64> + 'a,
         add: impl FnMut(&mut Ui, &mut BodyCx<'_>, &mut S) + 'a,
     ) -> Self {
-        let slot = Slot::new(keys::OPTIONS).visible(visible).reveal();
+        self.options_slot(Slot::new(keys::OPTIONS).visible(visible).reveal(), version, add)
+    }
+
+    /// The options bar as [`options_bar`](Self::options_bar), as tall as its content ([`SlotSize::Content`]): a bar of
+    /// several rows.
+    pub fn options_bar_by_content(
+        self,
+        visible: bool,
+        version: impl Fn(&S) -> Option<u64> + 'a,
+        add: impl FnMut(&mut Ui, &mut BodyCx<'_>, &mut S) + 'a,
+    ) -> Self {
+        self.options_slot(Slot::new(keys::OPTIONS).visible(visible).reveal().size(SlotSize::Content), version, add)
+    }
+
+    fn options_slot(mut self, slot: Slot, version: impl Fn(&S) -> Option<u64> + 'a, add: impl FnMut(&mut Ui, &mut BodyCx<'_>, &mut S) + 'a) -> Self {
         self.slots.push(Placed {
             slot,
             edge: PaneEdge::Top,
@@ -935,6 +996,15 @@ impl<'a, S> AppShell<'a, S> {
         slots.sort_by_key(Placed::rank);
 
         let mut root = if embedded { ShellRegion::embedded() } else { ShellRegion::window() }.id_salt(window.as_str()).label(words.window.clone());
+        // The window's own shell takes the files nothing in the window took; an embedded one leaves them to its window's.
+        if !embedded {
+            root = root.takes_window_files();
+        }
+        let over_desktop = !embedded && WindowHost::of(ui.ctx()).over_desktop();
+        // A page takes the whole window, so it keeps the window's background under it.
+        if over_desktop && page.is_none() {
+            root.props.surface = None;
+        }
         if let Some(room) = content_room {
             root.props = root.props.room_height(room);
             root = root.sizing(Sizing::FillWidth);
@@ -1176,6 +1246,7 @@ impl<'a, S> AppShell<'a, S> {
                                 rect_of(key)
                             },
                             by_content,
+                            over_desktop,
                             mirrored: placed.title && mirror_title,
                             floating: corner,
                             fixed_float,
@@ -1232,7 +1303,8 @@ impl<'a, S> AppShell<'a, S> {
                     center.props = center.props.fixed_extent();
                 }
                 let surround = if only && !host_only { Some(SurfaceKind::Scrim) } else { mode.surround() };
-                if let Some(surface) = surround {
+                // Over the desktop nothing stands behind the body, whatever the mode is.
+                if let Some(surface) = surround.filter(|_| !over_desktop) {
                     center = center.surface(surface);
                 }
                 let shown = center.show(ui, |ui, bcx| {
@@ -1305,6 +1377,7 @@ impl<'a, S> AppShell<'a, S> {
             None => root.show(ui, shell_body),
         };
         let response = shown.output.response;
+        let dropped_files = shown.output.dropped_files;
         match shown.inner {
             Some(parts) => AppShellOutput {
                 response,
@@ -1313,6 +1386,7 @@ impl<'a, S> AppShell<'a, S> {
                 panels_hidden: parts.panels_hidden,
                 screen_mode: parts.mode,
                 dropped: parts.dropped,
+                dropped_files,
             },
             None => AppShellOutput {
                 response,
@@ -1321,6 +1395,7 @@ impl<'a, S> AppShell<'a, S> {
                 panels_hidden: false,
                 screen_mode: ScreenMode::default(),
                 dropped: false,
+                dropped_files,
             },
         }
     }

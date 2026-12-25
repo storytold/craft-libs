@@ -131,14 +131,15 @@ impl<'a> Zip<'a> {
     /// Every entry by name, the first of each name as [`Zip::find`] gives it, built in one walk of
     /// the central directory.
     #[cfg(feature = "pcraft-pixels")]
-    pub(crate) fn index(&self) -> HashMap<&'a [u8], &Entry> {
+    pub(crate) fn index(&self, control: Option<&crate::cancel::Control<'_>>) -> Result<HashMap<&'a [u8], &Entry>, Error> {
         let mut index = HashMap::with_capacity(self.entries.len());
         for e in &self.entries {
+            crate::cancel::check(control)?;
             if let Some(name) = self.bytes.get(e.name.clone()) {
                 index.entry(name).or_insert(e);
             }
         }
-        index
+        Ok(index)
     }
 
     /// The entry's bytes, decompressed and CRC-checked; their size is checked against `max` and

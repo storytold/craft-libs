@@ -44,6 +44,8 @@ craft_ui::words! {
         new_style: "layerStyle.newStyle" = "New Style…";
         make_default: "layerStyle.makeDefault" = "Make Default";
         reset_to_default: "layerStyle.resetToDefault" = "Reset to Default";
+        /// The Pattern Overlay page's button beside the pattern that sets its origin offset to (0, 0).
+        snap_to_origin: "layerStyle.snapToOrigin" = "Snap to Origin";
         /// The button right of Gradient Overlay's Angle that puts a gradient dragged on the image back in the centre.
         reset_alignment: "layerStyle.resetAlignment" = "Reset Alignment";
         /// The colour picker's title for an effect colour.
@@ -155,8 +157,9 @@ impl LayerStyleWords {
     /// The label of a built-in field key (`"distance"` → "Distance"); `None` for a key the
     /// built-in tables don't have, so the page shows the spec's own label. Bevel & Emboss's
     /// `contour` check is "Contour", its `contourName` row has no label, `contourRange` is
-    /// "Range". The group headings `structure`, `elements`, `quality` and `gradient` are
-    /// "Structure", "Elements", "Quality" and "Gradient".
+    /// "Range". The heading rows `structure`, `elements`, `quality` and `gradient` are
+    /// "Structure", "Elements", "Quality" and "Gradient"; a `Group` row's title comes from
+    /// [`Self::group`].
     pub fn field(&self, key: &str) -> Option<&Label> {
         let label = match key {
             "blend" => &self.blend_mode,
@@ -200,6 +203,19 @@ impl LayerStyleWords {
             "elements" => &self.elements,
             "quality" => &self.quality,
             "gradient" => &self.group_gradient,
+            _ => return None,
+        };
+        Some(label)
+    }
+
+    /// The title of a built-in group key (`"structure"` → "Structure"); `None` for another key,
+    /// so the page shows the group row's own label. Only `Group` rows look this up, so a field
+    /// that happens to use one of these keys keeps its own label.
+    pub fn group(&self, key: &str) -> Option<&Label> {
+        let label = match key {
+            "structure" => &self.structure,
+            "elements" => &self.elements,
+            "quality" => &self.quality,
             _ => return None,
         };
         Some(label)

@@ -33,6 +33,15 @@ pub fn contrast_ratio(a: Rgba, b: Rgba) -> f64 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
+/// White or black, whichever contrasts more with every colour of `bgs` (the better of the two worst ratios), white
+/// on a tie: the text a theme derives on a solid fill, and the ink on a colour the user or the data chose.
+pub fn extreme_ink(bgs: impl IntoIterator<Item = Rgba>) -> Rgba {
+    let (white, black) = bgs
+        .into_iter()
+        .fold((f64::INFINITY, f64::INFINITY), |(w, b), bg| (w.min(contrast_ratio(Rgba::WHITE, bg)), b.min(contrast_ratio(Rgba::BLACK, bg))));
+    if white >= black { Rgba::WHITE } else { Rgba::BLACK }
+}
+
 /// Returns `fg` unchanged if it already has at least `min` contrast on `bg`. Otherwise moves its
 /// OKLCH lightness away from `bg`, keeping hue and chroma (re-gamut-mapped), and returns the
 /// closest colour that passes. If neither direction can reach `min`, returns the extreme
