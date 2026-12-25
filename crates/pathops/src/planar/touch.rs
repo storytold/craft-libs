@@ -174,7 +174,7 @@ impl Search<'_> {
         }
         let from = self.out.len();
         if long_b {
-            self.corners((i, a), (j, b), long_a)?;
+            self.corners((i, a), (j, b), true)?;
         }
         if long_a {
             self.corners((j, b), (i, a), !long_b)?;
@@ -276,7 +276,8 @@ impl Search<'_> {
 
     /// Keeps the place where `a` and `b` run side by side when they are within reach there and
     /// bend apart within their length, so that it is a single point. Where they bend apart more
-    /// slowly, the ends of one lie beside the other.
+    /// slowly, it is left out if an end of the shorter one lies within reach of the other, as
+    /// [`corners`](Self::corners) gives that end.
     fn settle(&mut self, (i, a, s): (usize, PathSeg, f64), (j, b, t): (usize, PathSeg, f64)) {
         let (p, q) = (a.eval(s), b.eval(t));
         let gap = q - p;
@@ -285,11 +286,14 @@ impl Search<'_> {
         let across = if gap.dot(across) < 0.0 { -across } else { across };
         // How fast `b` bends away from `a` towards its own side.
         let bend = ddb.dot(across) / db.hypot2() - dda.dot(across) / da.hypot2();
-        let run = (2.0 * self.far / bend.abs()).sqrt();
-        if run.is_nan() || run > extent(&a).min(extent(&b)) {
+        let apart = if bend > 0.0 { gap.hypot() } else { -gap.hypot() };
+        // How far along the curves get another `room` apart.
+        let run = |room: f64| (2.0 * room / bend.abs()).sqrt();
+        let size = extent(&a).min(extent(&b));
+        // An end of the shorter one is at most half its length away, 0.71 times the extent.
+        if bend.is_nan() || run(self.far) > size && run(self.far - apart.max(0.0)) >= 0.75 * size {
             return;
         }
-        let apart = if bend > 0.0 { gap.hypot() } else { -gap.hypot() };
         let (min, max) = self.reach.smooth;
         // Halves of a piece can give the place that the whole piece gave.
         let mut pair = self.out.iter().rev().take_while(|c| (c.at[0].0, c.at[1].0) == (i, j));

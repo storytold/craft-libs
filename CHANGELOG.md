@@ -12,6 +12,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Gap detection finds bridges and merges on overlapping art where it reported `TooManyPieces`, such as a ring of 12
   circles with two more about its center at 3, 6 and 12 pt. It no longer measures pairs of curves that can't hold a
   bridge. The work limit is unchanged.
+- `FaceMerger` merges the faces beside a thin overlap into one outline when other outlines of the art touch.
 
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 

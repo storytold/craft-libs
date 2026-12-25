@@ -723,10 +723,14 @@ impl FaceMerger {
         // `faces` are the map's when they come from `shape_builder`, and the arrangement's when
         // they come from `regions`: the one they come from gives back the area they cover.
         let size = std::cell::LazyCell::new(|| Size::of(faces));
-        let planar = || self.planar(faces, rest).map(|p| (size.off(&p), p)).filter(|m| m.0 <= size.slack);
         let exact = self.exact(faces, rest);
+        // The slivers between the faces go in with them, which `size` leaves out.
+        let slivers = exact.as_ref().map_or(0.0, |e| e.1);
+        let off = |p: &PathData| size.off(p, 0.0).min(size.off(p, slivers));
+        let planar = || self.planar(faces, rest).map(|p| (off(&p), p)).filter(|m| m.0 <= size.slack);
+        let exact = exact.map(|e| e.0);
         let merged = if self.divided {
-            let exact = exact.map(|p| (size.off(&p), p)).filter(|m| m.0 <= size.slack);
+            let exact = exact.map(|p| (off(&p), p)).filter(|m| m.0 <= size.slack);
             match (planar(), exact) {
                 (Some(map), Some(arr)) => Some(if arr.0 < map.0 { arr.1 } else { map.1 }),
                 (map, arr) => map.or(arr).map(|m| m.1),
@@ -735,7 +739,7 @@ impl FaceMerger {
             // A face that outlines touching at a point part from another is a face of the map alone:
             // the arrangement gives back both. A small one is within what refitting outlines can
             // change, so the map has to come out much nearer.
-            let off = if self.touching() { size.off(&arr) } else { 0.0 };
+            let off = if self.touching() { off(&arr) } else { 0.0 };
             let map = if off > 1e-4 * size.slack { planar() } else { None };
             match map {
                 Some(map) if off > size.slack || map.0 < 0.1 * off => Some(map.1),
@@ -772,7 +776,9 @@ impl FaceMerger {
         map.merge(&inside, &cover(faces, shapes.len()), rest.as_ref())
     }
 
-    fn exact(&self, faces: &[&Region], rest: Option<(usize, &[&Region])>) -> Option<PathData> {
+    /// `faces` merged in the arrangement, and the area of the slivers merged with them
+    /// ([`add_slivers`]).
+    fn exact(&self, faces: &[&Region], rest: Option<(usize, &[&Region])>) -> Option<(PathData, f64)> {
         // A gap no shape covers is no face of the arrangement: it merges in the planar map.
         if faces.iter().any(|r| r.sources.is_empty()) {
             return None;
@@ -788,8 +794,8 @@ impl FaceMerger {
                 .unwrap_or_default();
             Rest { shape, merged, corners }
         });
-        add_slivers(arr, faces, rest.as_ref(), &mut raw);
-        unite_faces(&raw, &arr.tidy, &self.snap)
+        let slivers = add_slivers(arr, faces, rest.as_ref(), &mut raw);
+        unite_faces(&raw, &arr.tidy, &self.snap).map(|p| (p, slivers))
     }
 
     /// The contours of the faces of `arr` that are `faces`, each found by its coverage and a point
@@ -861,9 +867,9 @@ impl Size {
         Self { area, slack: 1e-9 * area.max(1.0) + crate::DEFAULT_PRECISION * outlines }
     }
 
-    /// How far the area of `merged` is from it.
-    fn off(&self, merged: &PathData) -> f64 {
-        (crate::area(merged, FillRule::NonZero) - self.area).abs()
+    /// How far the area of `merged` is from it and `more` together.
+    fn off(&self, merged: &PathData, more: f64) -> f64 {
+        (crate::area(merged, FillRule::NonZero) - self.area - more).abs()
     }
 }
 
@@ -888,8 +894,10 @@ pub(crate) fn cover(faces: &[&Region], shapes: usize) -> Vec<bool> {
 /// sliver goes in only when that input covers it, and not when it has an edge along one of those
 /// faces and only shapes that cover them cover it, as it goes to their merge.
 ///
+/// Returns the area of the added slivers that share an edge with one of `faces`.
+///
 /// [`is_sliver`]: crate::boolean::is_sliver
-fn add_slivers(arr: &Arrangement, faces: &[&Region], rest: Option<&Rest>, raw: &mut BezPath) {
+fn add_slivers(arr: &Arrangement, faces: &[&Region], rest: Option<&Rest>, raw: &mut BezPath) -> f64 {
     let top = &arr.top;
     let shapes = arr.rules.len();
     let cover = cover(faces, shapes);
@@ -936,9 +944,15 @@ fn add_slivers(arr: &Arrangement, faces: &[&Region], rest: Option<&Rest>, raw: &
             out.push(face);
         }
     });
+    let corners: HashSet<(u64, u64)> = raw.elements().iter().filter_map(|el| el.end_point()).map(vertex_key).collect();
+    let mut area = 0.0;
     for face in found.iter().flatten() {
+        if face.segments().any(|s| [s.start(), s.end()].into_iter().all(|p| corners.contains(&vertex_key(p)))) {
+            area += face.area().abs();
+        }
         raw.extend(face.iter());
     }
+    area
 }
 
 /// The union of the faces whose contours are `raw`, tidied with `tidy`. The points at one crossing
