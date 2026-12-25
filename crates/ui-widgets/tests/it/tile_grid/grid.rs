@@ -1077,3 +1077,95 @@ fn an_insert_gap_at_rest_is_muted() {
     let hovered = strokes(&fixture.frame_shapes());
     assert!(hovered.iter().any(|color| !rest.contains(color)), "the gap under the pointer is drawn in another colour: {rest:?} / {hovered:?}");
 }
+
+/// A grid of one row keeps every card on one line and scrolls along it: it builds the cards near its view only, the
+/// wheel, End and Home move along the row, a revealed tile scrolls into view, and a bar under the row shows where the
+/// view is.
+#[craft_ui::testing::trial]
+fn a_grid_of_one_row_scrolls_sideways_and_builds_only_the_cards_in_view() {
+    let reveal = Rc::new(Cell::new(None));
+    let requested = reveal.clone();
+    let built = Rc::new(RefCell::new(Vec::<(usize, Rect)>::new()));
+    let held = built.clone();
+    let view = Rc::new(Cell::new(Rect::NOTHING));
+    let shown = view.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..1000).collect();
+        let source = keyed(&keys, |key| *key);
+        let grid = TileGrid::new("Strip").one_row(true);
+        let grid = if let Some(key) = requested.get() { grid.reveal(key) } else { grid };
+        held.borrow_mut().clear();
+        let out = grid.show_items(ui, &source, &mut |key, icx| {
+            held.borrow_mut().push((*key, icx.rect));
+            Tile::new(format!("Tile {key}"))
+        });
+        shown.set(out.response.response.rect);
+    });
+    fixture.room(Vec2::new(600.0, 300.0)).settle();
+    // The tiles whole inside the grid's view, in order, and how many tiles the pass built.
+    let seen = || {
+        let mut inside: Vec<(usize, Rect)> = built.borrow().iter().copied().filter(|(_, rect)| view.get().expand(1.0).contains_rect(*rect)).collect();
+        inside.sort_by_key(|(key, _)| *key);
+        inside.dedup_by_key(|(key, _)| *key);
+        inside
+    };
+    let count = || built.borrow().iter().map(|(key, _)| *key).collect::<std::collections::HashSet<_>>().len();
+
+    let first = seen();
+    assert_eq!(first.first().map(|(key, _)| *key), Some(0), "the row starts at the first tile");
+    assert!(
+        first.len() >= 2 && first.windows(2).all(|pair| pair[1].1.top() == pair[0].1.top() && pair[1].1.left() >= pair[0].1.right()),
+        "one line: {first:?}"
+    );
+    assert!(count() < 30, "the grid builds the cards near its view, not all thousand: {}", count());
+    // The bar under the row: a track as wide as the view along its bottom edge.
+    let track = |shape: &egui::Shape| match shape {
+        egui::Shape::Rect(rect) => (rect.rect.width() - view.get().width()).abs() < 1.0 && (rect.rect.bottom() - view.get().bottom()).abs() < 1.0,
+        _ => false,
+    };
+    assert!(fixture.frame_shapes().iter().any(track), "a scroll bar's track lies under the row");
+    assert!(first.iter().all(|(_, rect)| rect.bottom() <= view.get().bottom()), "and the cards stand above it");
+
+    // The wheel moves along the row.
+    fixture.frame(vec![pointer::moved(view.get().center())]);
+    fixture.frame(vec![pointer::wheel_lines(-6.0)]).idle(3);
+    let wheeled = seen();
+    let from = wheeled.first().map(|(key, _)| *key).expect("tiles show after the wheel");
+    assert!(from > 0, "the wheel scrolled the row sideways");
+    assert_eq!(wheeled[0].1.top(), first[0].1.top(), "and not down");
+
+    // End and Home go to the row's ends and bring their tiles in.
+    fixture.click_at(wheeled[0].1.center()).idle(2);
+    fixture.key(Key::End, Modifiers::NONE).idle(3);
+    assert_eq!(seen().last().map(|(key, _)| *key), Some(999), "End brings the last tile into view");
+    assert!(count() < 30, "still few cards: {}", count());
+    fixture.key(Key::Home, Modifiers::NONE).idle(3);
+    assert_eq!(seen().first().map(|(key, _)| *key), Some(0), "Home brings the first tile back");
+
+    // A revealed tile scrolls into view along the row.
+    reveal.set(Some(500));
+    fixture.settle();
+    reveal.set(None);
+    assert!(seen().iter().any(|(key, _)| *key == 500), "the revealed tile is in view: {:?}", seen().iter().map(|(key, _)| *key).collect::<Vec<_>>());
+}
+
+/// A grid of one row is as high as its row and the bar under it, in a room shorter than that too: it has no rows to
+/// scroll down to.
+#[craft_ui::testing::trial]
+fn a_grid_of_one_row_keeps_its_height_in_a_room_too_short_for_it() {
+    use craft_ui::contract::Sizing;
+    let view = Rc::new(Cell::new(Rect::NOTHING));
+    let shown = view.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..1000).collect();
+        let source = keyed(&keys, |key| *key);
+        let grid = TileGrid::new("Strip").sizing(Sizing::FillWidth).one_row(true);
+        let out = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        shown.set(out.response.response.rect);
+    });
+    fixture.room(Vec2::new(600.0, 300.0)).settle();
+    let high = view.get().height();
+    assert!(high > 40.0 && high < 300.0, "in a tall room the grid is as high as its row and bar: {high}");
+    fixture.room(Vec2::new(600.0, 40.0)).settle();
+    assert_eq!(view.get().height(), high, "and in a room shorter than the row");
+}

@@ -6,9 +6,7 @@ use std::sync::Arc;
 use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Selection};
 use craft_theme::variant::Tone;
 use craft_ui::contract::Pattern;
-use craft_ui::contract::{
-    ActivateOn, Bind, CollectionEvent, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
-};
+use craft_ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::display::Divider;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{ThumbAspect, ThumbSize};
@@ -213,6 +211,10 @@ pub struct RawFilmstrip<'a> {
 #[derive(Clone, Copy, Default)]
 struct MenuOpen(bool);
 
+/// The raw the row under the preview last brought into view; `None` while the strip is a column.
+#[derive(Clone, Copy, Default)]
+struct InView(Option<usize>);
+
 impl<'a> RawFilmstrip<'a> {
     /// The filmstrip over `items` with `current` picked.
     pub fn new(items: &'a [RawFilmItem], current: Bind<'a, usize>) -> Self {
@@ -268,7 +270,8 @@ impl<'a> RawFilmstrip<'a> {
         let mut rated = None;
         let horizontal = orientation == StripOrientation::Horizontal;
         let stack = Stack::new().label(words.filmstrip.clone());
-        let stack = if horizontal { stack.scroll(Scroll::horizontal()) } else { stack };
+        // A row takes the width it is given: its grid shows the tiles that fit and scrolls the rest.
+        let stack = if horizontal { stack.fill_width() } else { stack };
         let shown = stack.show(ui, |ui, cx| {
             let mut bind = current.reborrow();
             let at = bind.read(cx).and_then(|held| held.same().copied()).unwrap_or(0);
@@ -283,7 +286,6 @@ impl<'a> RawFilmstrip<'a> {
             };
             let mut picked = None;
             let mut menu = cx.memory::<MenuOpen>().0;
-            let columns = if horizontal { order.len().max(1) } else { 1 };
             // A Shift- or Cmd/Ctrl-click changes the selection only: the raw shown stays. The keys count as held at the
             // press, so one let go before the button still adds the tile rather than showing it.
             let held = craft_ui::runtime::pointer::mods(ui.ctx());
@@ -311,20 +313,36 @@ impl<'a> RawFilmstrip<'a> {
                 set_run_value::<Option<Selection<usize>>>(&ctx, &RIGHT_KEY, None);
             }
             let kept = run_value::<Option<Selection<usize>>>(&ctx, &RIGHT_KEY);
+            // Under the preview the raw shown comes into the row's view when it is another than in the last pass: the
+            // strip opens on it or turns, the caller shows another, a pick in Grid View. A raw the row was scrolled away
+            // from by the wheel or its bar stays away.
+            let seen = cx.memory::<InView>().0;
+            let reveal = (horizontal && seen != Some(at) && order.contains(&at)).then_some(at);
+            if reveal.is_some() || !horizontal {
+                cx.memory::<InView>().0 = reveal;
+            }
             let grid = TileGrid::<usize>::new(words.filmstrip.clone())
                 .thumb_size(ThumbSize::Large)
-                .card_columns(columns)
-                // One column, however wide the bar under it makes the strip; a row takes its width from its tiles.
-                .column_rule(if horizontal { ColumnRule::Zoom } else { ColumnRule::Exactly(1) })
-                .sizing(Sizing::Content)
+                .card_columns(1)
+                // One column, however wide the bar under it makes the strip.
+                .column_rule(ColumnRule::Exactly(1))
+                // Under the preview, one row as wide as the strip, however many raws: the grid scrolls along it.
+                .one_row(horizontal)
+                .sizing(if horizontal { Sizing::FillWidth } else { Sizing::Content })
                 .caption(if show_names { CaptionPlace::Below } else { CaptionPlace::None })
                 .select(if multi { SelectMode::Multi } else { SelectMode::Single })
                 .picks_beside_current(multi)
                 .current(Some(at))
                 .activate(ActivateOn::Click)
-                .natural_height(true)
-                .selection(Bind::bound(&mut *selection))
-                .show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, show_marks));
+                // The row scrolls its own tiles and lays out and builds only the ones in view: a tile for every raw of
+                // a long row in a scrolling container measures more than a component may, and shows nothing.
+                .natural_height(!horizontal)
+                .selection(Bind::bound(&mut *selection));
+            let grid = match reveal {
+                Some(at) => grid.reveal(at),
+                None => grid,
+            };
+            let grid = grid.show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, show_marks));
             let modified = multi && (held.shift || held.cmd || pressed_modified);
             for event in grid.response.events {
                 match event {
