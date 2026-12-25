@@ -1109,11 +1109,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     if !later.is_empty() {
         PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hold_ahead(later));
     }
-    // The next requested paste asks once nothing older than its read waits for a later frame.
-    if !holds_input(ctx, viewport) {
-        let arriving = input.time.unwrap_or_else(|| ctx.input_for(viewport, |state| state.time + f64::from(input.predicted_dt)));
-        commands::board::start_waiting_paste(ctx, viewport, arriving);
-    }
+    // The next requested paste asks now that this frame's input, held-back events included, has not cancelled it.
+    let arriving = input.time.unwrap_or_else(|| ctx.input_for(viewport, |state| state.time + f64::from(input.predicted_dt)));
+    commands::board::start_waiting_paste(ctx, viewport, arriving);
     // H3b: a press outside the top menu family closes the menu; a primary one goes no further than its dismissal.
     // Keep provenance on the remaining events until egui receives them.
     let absorbed = overlay::absorb_presses(ctx, viewport, &mut events);

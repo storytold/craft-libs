@@ -2465,8 +2465,8 @@ pub(crate) fn supersede_pending_pastes<'a>(ctx: &Context, viewport: ViewportId, 
     }
 }
 
-/// Sends the read of the next request in line in `viewport`, once no input waits for a later frame. `now` as in
-/// [`has_pending_paste`].
+/// Sends the read of the next request in line in `viewport`, once the frame's input has been judged and delivered. `now`
+/// as in [`has_pending_paste`].
 pub(crate) fn start_waiting_paste(ctx: &Context, viewport: ViewportId, now: f64) {
     let send = with(ctx, |board| board.pending_pastes.get_mut(&viewport).is_some_and(|pending| pending.start(now)));
     if send {
@@ -2474,8 +2474,8 @@ pub(crate) fn start_waiting_paste(ctx: &Context, viewport: ViewportId, now: f64)
     }
 }
 
-/// Hands the paste that arrived in `viewport` to the command that waits for it. The next in line asks once the frame's
-/// input is done with (`start_waiting_paste`).
+/// Hands the paste that arrived in `viewport` to the command that waits for it. The next in line asks at the end of the
+/// input hook (`start_waiting_paste`).
 pub(crate) fn deliver_requested_paste(ctx: &Context, viewport: ViewportId, content: super::ClipContent) {
     let pass_nr = pass::pass_nr(ctx, viewport);
     let routed = with(ctx, |board| {
