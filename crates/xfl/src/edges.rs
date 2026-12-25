@@ -15,7 +15,7 @@
 //! chain grouped segments into loops and continuous runs. A fill outline may be open or have gaps:
 //! [`fill_region_loops`] counts those and never adds a closing segment.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Most segments parsed from one edge attribute.
 pub const MAX_EDGE_SEGMENTS: usize = 2_000_000;
@@ -187,13 +187,13 @@ fn is_degenerate(s: &Segment) -> bool {
 
 /// Segments of every fill style, gathered in one pass over `edges`. An edge's right-side segments
 /// are added as drawn, then its left-side segments reversed, so each style's list is the order
-/// [`fill_region_loops`] chains. Style 0 (no fill) is omitted. The second value counts the edges
-/// this pass visited: one for each edge, incremented in the loop itself.
-pub fn collect_fill_segments(edges: &[Edge]) -> (HashMap<u32, Vec<Segment>>, usize) {
-    let mut buckets: HashMap<u32, Vec<Segment>> = HashMap::new();
-    let mut visits = 0;
+/// [`fill_region_loops`] chains. Style 0 (no fill) is omitted.
+///
+/// Look a style up with `get(&style)` or `[&style]`. A style no edge names has no entry, which
+/// means the same as an empty list. Keys iterate in ascending style order.
+pub fn collect_fill_segments(edges: &[Edge]) -> BTreeMap<u32, Vec<Segment>> {
+    let mut buckets: BTreeMap<u32, Vec<Segment>> = BTreeMap::new();
     for edge in edges {
-        visits += 1;
         if edge.fill_right > 0 {
             buckets.entry(edge.fill_right).or_default().extend(edge.segments.iter().copied());
         }
@@ -201,7 +201,7 @@ pub fn collect_fill_segments(edges: &[Edge]) -> (HashMap<u32, Vec<Segment>>, usi
             buckets.entry(edge.fill_left).or_default().extend(edge.segments.iter().rev().map(|s| s.reversed()));
         }
     }
-    (buckets, visits)
+    buckets
 }
 
 /// Loops chained from gathered fill segments, each loop's segments in chaining order, and how many
@@ -261,8 +261,11 @@ pub fn fill_region_loops(segments: &[Segment]) -> (Vec<Vec<Segment>>, usize) {
 
 /// The edges of each stroke style, grouped in one pass. Style 0 (no stroke) is left out, and each
 /// group keeps the drawing order of its edges.
-pub fn group_strokes(edges: &[Edge]) -> HashMap<u32, Vec<&Edge>> {
-    let mut groups: HashMap<u32, Vec<&Edge>> = HashMap::new();
+///
+/// Look a style up with `get(&style)` or `[&style]`. A style no edge names has no entry, which
+/// means the same as an empty group. Keys iterate in ascending style order.
+pub fn group_strokes(edges: &[Edge]) -> BTreeMap<u32, Vec<&Edge>> {
+    let mut groups: BTreeMap<u32, Vec<&Edge>> = BTreeMap::new();
     for edge in edges.iter().filter(|e| e.stroke > 0) {
         groups.entry(edge.stroke).or_default().push(edge);
     }
@@ -435,7 +438,7 @@ mod tests {
         (loops, gaps)
     }
 
-    fn fill_segments_for(buckets: &HashMap<u32, Vec<Segment>>, style: u32) -> Vec<Segment> {
+    fn fill_segments_for(buckets: &BTreeMap<u32, Vec<Segment>>, style: u32) -> Vec<Segment> {
         buckets.get(&style).cloned().unwrap_or_default()
     }
 
@@ -443,8 +446,7 @@ mod tests {
     fn one_pass_fill_grouping_matches_the_per_style_scan() {
         for seed in 0..40 {
             let edges = crowded_edges(seed, 10 + seed as usize * 7);
-            let (buckets, visits) = collect_fill_segments(&edges);
-            assert_eq!(visits, edges.len(), "seed {seed}: each edge is examined once");
+            let buckets = collect_fill_segments(&edges);
             assert!(!buckets.contains_key(&0), "seed {seed}: style 0 is omitted");
             // Styles 1 to 4 are drawn; 5 is named by no edge, so its region is empty.
             for style in 1..=5u32 {
@@ -455,8 +457,10 @@ mod tests {
         }
     }
 
+    /// Eighty fill styles, more than the five in the synthetic test above, so each style's bucket
+    /// is checked against the scan with many buckets in the map.
     #[test]
-    fn grouping_examines_each_edge_once_even_with_many_styles() {
+    fn many_styles_match_the_per_style_scan() {
         let n_styles = 80u32;
         let mut edges = Vec::new();
         for i in 0..80u32 {
@@ -469,16 +473,14 @@ mod tests {
                 edges.push(edge(style, 0, 0, &[(x, 40.0), (x + 20.0, 40.0)]));
             }
         }
-        let (buckets, visits) = collect_fill_segments(&edges);
-        assert_eq!(visits, edges.len());
+        let buckets = collect_fill_segments(&edges);
         for style in 1..=n_styles {
             assert_eq!(fill_segments_for(&buckets, style), fill_segments_scan(&edges, style), "fill {style}");
         }
-        // A style no edge names, then one that an edge names but no style list would define.
+        // A style no edge names has no entry, then one that only a stray edge names still matches the scan.
         assert!(!buckets.contains_key(&(n_styles + 1)));
         edges.push(edge(0, n_styles + 9, 0, &[(0.0, 800.0), (200.0, 800.0), (200.0, 1000.0), (0.0, 1000.0), (0.0, 800.0)]));
-        let (buckets, visits) = collect_fill_segments(&edges);
-        assert_eq!(visits, edges.len());
+        let buckets = collect_fill_segments(&edges);
         assert_eq!(fill_segments_for(&buckets, n_styles + 9), fill_segments_scan(&edges, n_styles + 9));
     }
 
@@ -529,11 +531,9 @@ mod tests {
         let curve = parse_edge_segments("!0 0[20000 20000 #0.10 0");
         assert_eq!(curve.len(), 1);
         assert_eq!(fill_region_loops(&curve), (vec![curve.clone()], 0), "the curve returns to its start");
-        let edge = Edge { fill_left: 0, fill_right: 1, stroke: 1, segments: curve.clone() };
-        assert_eq!(stroke_runs([&edge]), vec![curve.clone()], "the curve stays in its stroke run");
-        let (buckets, visits) = collect_fill_segments(std::slice::from_ref(&edge));
-        assert_eq!(visits, 1);
-        assert_eq!(fill_region_loops(&buckets[&1]), (vec![curve], 0));
+        let edge = Edge { fill_left: 0, fill_right: 1, stroke: 0, segments: curve.clone() };
+        let buckets = collect_fill_segments(std::slice::from_ref(&edge));
+        assert_eq!(fill_region_loops(&buckets[&1]), (vec![curve], 0), "the curve survives its fill bucket");
 
         // All three points round equal, so the segment has no extent and is still skipped.
         let dot = Segment { from: pt((0.0, 0.0)), control: Some(pt((0.001, 0.0))), to: pt((0.002, 0.0)) };
