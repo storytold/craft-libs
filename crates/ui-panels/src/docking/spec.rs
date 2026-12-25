@@ -124,8 +124,16 @@ impl DockGrid {
     pub fn resolved(mut self, sizes: &DockSizes) -> Self {
         self.widths = match self.widths {
             GridWidths::Content { .. } => self.widths,
-            GridWidths::Rail(RailDensity::Regular) => GridWidths::Content { first: sizes.rail_first, step: sizes.rail_step },
-            GridWidths::Rail(RailDensity::Dense) => GridWidths::Content { first: sizes.dense_rail_first, step: sizes.dense_rail_step },
+            GridWidths::Rail(density) => {
+                let (button, first, step) = if density.is_dense() {
+                    (sizes.dense_rail_button, sizes.dense_rail_first, sizes.dense_rail_step)
+                } else {
+                    (sizes.rail_button, sizes.rail_first, sizes.rail_step)
+                };
+                // Only the button in each cell is scaled: the padding and the gaps keep their size.
+                let grown = density.scale(button) - button;
+                GridWidths::Content { first: first + grown, step: step + grown }
+            }
         };
         self
     }
@@ -268,6 +276,13 @@ pub struct PanelSpec {
     /// (a Color panel's ramp): a taller height the user gave the group, or one saved, shows at that limit while the
     /// panel is the one its group shows. `None` has no limit: a list uses any height.
     pub flyout_growth: Option<f32>,
+    /// The least width the panel's flyout opens with, in points, for a body that needs more than its column of icons
+    /// asks for when expanded. It applies while the panel is the one the flyout shows and until the user sizes the
+    /// group's flyout, and is held to the most width of the panel's [`limits`](Self::limits). The flyout of a panel that
+    /// asks is also at least the least width of those limits, both when it opens and after the user sizes it: when that
+    /// least width is wider, it wins over the ask. `None`, like a width that is not a positive finite number, asks for
+    /// none: the flyout opens with the column's expanded width, and the user can size it down to the dock's least width.
+    pub flyout_width: Option<f32>,
     /// The size the panel floats at: its width and the most height it takes. `None`: the size of the group it floats
     /// out of, else `FloatSpace`'s default size.
     pub float_size: Option<Vec2>,
@@ -351,6 +366,7 @@ impl PanelSpec {
             heights: None,
             flyout_height: FlyoutHeight::Docked,
             flyout_growth: None,
+            flyout_width: None,
             float_size: None,
             float_fits_content: false,
             allow_native: true,
@@ -503,6 +519,15 @@ impl PanelSpec {
     #[must_use]
     pub fn flyout_growth(mut self, growth: f32) -> Self {
         self.flyout_growth = (growth.is_finite() && growth >= 0.0).then_some(growth);
+        self
+    }
+
+    /// The least width the panel's flyout opens with, in points, until the user sizes it, held to the most width of the
+    /// panel's [`limits`](Self::limits); their least width wins when it is wider. A width that is not a positive finite
+    /// number asks for none.
+    #[must_use]
+    pub fn flyout_width(mut self, width: f32) -> Self {
+        self.flyout_width = (width.is_finite() && width > 0.0).then_some(width);
         self
     }
 

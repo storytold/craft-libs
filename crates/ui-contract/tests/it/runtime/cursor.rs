@@ -167,6 +167,7 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
         PaintedCursor::arrow(true),
         PaintedCursor::BlackArrow,
         PaintedCursor::badged_arrow(CursorBadge::Target),
+        PaintedCursor::hollow_arrow_badged(CursorBadge::Add),
         PaintedCursor::path_text(true, false),
         PaintedCursor::pointer_tool(PointerGlyph::Crosshair, IconId::new("crop")),
         PaintedCursor::pointer_tool(PointerGlyph::Arrow, IconId::new("paint_bucket")),
@@ -192,6 +193,31 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
     }
     let hidden = painted(&mut frames, PaintedCursor::Hidden);
     assert!(hidden.image.is_none() && hidden.shapes == 0 && hidden.icon == egui::CursorIcon::None);
+}
+
+/// The crosshair leaves room between its arms, so its badge sits closer to the hotspot than the arrow's, clear of both
+/// arms, and every selection badge takes the same place.
+#[trial]
+fn a_badge_sits_closer_to_the_crosshair_than_to_the_arrow_and_clear_of_its_arms() {
+    for scale in [1.0, 1.5, 2.0] {
+        let mut frames = frames(linux(), scale);
+        let mut bounds = |base, badge| {
+            frames.frame(vec![moved(AT)], |ui| {
+                cursor::request(ui.ctx(), Cursor::Painted(PaintedCursor::badged(base, badge)), CursorPriority::Tool);
+            });
+            let mut paint = frames.take_paint().expect("the frames record their paint");
+            paint.textures_delta.clear();
+            let marks = paint.shapes.iter().map(|s| s.shape.visual_bounding_rect()).filter(|r| r.is_positive());
+            marks.reduce(Rect::union).expect("the badge is painted").translate(-AT.to_vec2())
+        };
+        let plus = bounds(CursorIcon::Crosshair, CursorBadge::Add);
+        for badge in [CursorBadge::Add, CursorBadge::Subtract, CursorBadge::Intersect] {
+            let (cross, arrow) = (bounds(CursorIcon::Crosshair, badge), bounds(CursorIcon::Default, badge));
+            assert!(cross.center().x < arrow.center().x && cross.center().y < arrow.center().y, "{scale} {badge:?}: {cross:?} {arrow:?}");
+            assert!(cross.min.x > 1.0 && cross.min.y > 1.0, "{scale} {badge:?}: {cross:?} is clear of the arms through the hotspot");
+            assert!(cross.center().distance(plus.center()) < 0.1, "{scale} {badge:?}: {cross:?} sits where the plus does");
+        }
+    }
 }
 
 /// Selecting an anchor fills its square without filling the Direct Selection arrow.
@@ -458,6 +484,38 @@ fn a_pen_pointer_puts_the_nib_of_every_icon_set_on_the_hotspot() {
     }
 }
 
+/// A sampler pointer puts the centre of every icon set's target on the hotspot, whatever corner the tool names: the
+/// colour comes from under the target's centre, not from a pipette's tip (photocraft#22807).
+#[trial]
+fn a_sampler_pointer_puts_the_centre_of_every_icon_sets_target_on_the_hotspot() {
+    // The pipette's corner, as the eyedropper names it.
+    let corner = Vec2::new(2.0, 22.0);
+    for pack in ["lucide", "phosphor", "carbon", "tabler"] {
+        for scale in [1.0, 2.0] {
+            let mut frames = frames(linux(), scale);
+            frames.root(RootEnv::new().library_theme(pack_theme(pack)).mode(ModeChoice::Dark));
+            let image = painted(&mut frames, PaintedCursor::tool(IconId::new("sampler"), corner, None)).image.unwrap();
+            let (mut min, mut max) = ([i32::MAX; 2], [i32::MIN; 2]);
+            for y in 0..i32::from(image.size[1]) {
+                for x in 0..i32::from(image.size[0]) {
+                    if pixel(&image, x, y)[3] > 0 {
+                        (min, max) = ([min[0].min(x), min[1].min(y)], [max[0].max(x), max[1].max(y)]);
+                    }
+                }
+            }
+            let centre = [f64::from(min[0] + max[0]) / 2.0, f64::from(min[1] + max[1]) / 2.0];
+            let [hx, hy] = image.hotspot.map(f64::from);
+            // Within a device pixel and a half, for the halo and the odd-sized image.
+            let reach = 1.5 * f64::from(scale);
+            assert!(
+                (hx - centre[0]).abs() <= reach && (hy - centre[1]).abs() <= reach,
+                "{pack} at {scale}: hotspot {:?} is not the drawing's centre {centre:?}",
+                image.hotspot
+            );
+        }
+    }
+}
+
 /// A painted pointer is drawn in `overlay.cursor`: a theme that pins it gets a tool's icon and the pointer's own marks
 /// in the pin, with no pixel in `overlay.stroke`, and a theme that does not gets them in `overlay.stroke`, which the
 /// cursor colour follows.
@@ -578,6 +636,67 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
     }
 }
 
+/// A page of text as an app's icon: white behind one black line.
+const PAGE: &str = concat!("zz_i24963_", "page_pointer");
+const PAGE_ICONS: craft_ui::primitives::AppIcons = craft_ui::primitives::AppIcons::new(
+    "i24963-page-pointer",
+    None,
+    &[(
+        PAGE,
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<path d=\"M4 4H20V20H4Z\" fill=\"#fff\"/><path d=\"M6 10H18V14H6Z\" fill=\"#000\"/></svg>",
+    )],
+);
+
+/// The white part of a tool's icon is drawn in the color of the halo round the icon and the rest in the mark color, in
+/// both pointers that show an icon, in every look and at both sizes: a page of text is not a solid box.
+#[trial]
+fn the_white_part_of_a_tool_icon_takes_the_halos_color() {
+    use craft_ui::primitives::DrawingCursorLook::{Monochrome, Themed};
+    craft_ui::primitives::register_app_icons(&PAGE_ICONS);
+    let page = || IconId::new(PAGE);
+    // The middle of the page's bottom margin and the middle of its line, in the icon's box.
+    let (margin, line) = (Vec2::new(12.0, 17.0), Vec2::new(12.0, 12.0));
+    // The hotspot is the icon point, so the pixel there is the part named.
+    let at = |point: Vec2| PaintedCursor::tool(page(), point, None);
+    for size in [cursor::ToolCursorSize::Standard, cursor::ToolCursorSize::Compact] {
+        for scale in [1.0, 2.0] {
+            for (look, dark_mark) in [(Monochrome, true), (Themed, false)] {
+                let mut frames = frames(linux(), scale);
+                let mut root = RootEnv::new().library_theme(tinted_theme(false)).mode(ModeChoice::Dark);
+                root.values.set(look);
+                root.values.set(size);
+                frames.root(root);
+                let mut under_hotspot = |cursor: PaintedCursor| {
+                    let image = painted(&mut frames, cursor).image.unwrap();
+                    let [x, y] = image.hotspot.map(i32::from);
+                    pixel(&image, x, y)
+                };
+                let (paper, mark) = (under_hotspot(at(margin)), under_hotspot(at(line)));
+                assert!(paper[3] > 200 && mark[3] > 200, "{look:?} {scale}: both parts are drawn: {paper:?}, {mark:?}");
+                assert_eq!(mark[0] < paper[0], dark_mark, "{look:?} {scale}: the line stands out from the page: {paper:?}, {mark:?}");
+                assert!(mark[0].abs_diff(paper[0]) > 100, "{look:?} {scale}: the line stands out from the page: {paper:?}, {mark:?}");
+            }
+        }
+    }
+
+    // Beside an arrow the monochrome icon is white on black: its page is black.
+    let mut frames = frames(linux(), 2.0);
+    let mut root = RootEnv::new().library_theme(tinted_theme(false)).mode(ModeChoice::Dark);
+    root.values.set(Monochrome);
+    frames.root(root);
+    let count = |image: &CustomCursorImage, white: bool| {
+        image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 200 && if white { p[0] > 225 } else { p[0] < 30 }).count()
+    };
+    let mut colors = |icon: IconId| {
+        let image = painted(&mut frames, PaintedCursor::pointer_tool(PointerGlyph::Arrow, icon)).image.unwrap();
+        [count(&image, true), count(&image, false)]
+    };
+    let ([arrow_white, arrow_black], [white, black]) = (colors(IconId::new("no_such_icon")), colors(page()));
+    assert!(white > arrow_white, "the line is white");
+    assert!(black - arrow_black > white - arrow_white, "the page round it is black, not white");
+}
+
 /// Under the monochrome look the I-beam, type and path-text pointers are black on a white halo, never the theme's
 /// cursor color, and each beam has its baseline tick across the stem below the pointer and none above it.
 #[trial]
@@ -659,6 +778,40 @@ fn the_badged_arrow_and_its_mark_are_black_edged_in_white_in_every_theme() {
                 assert!(dark > 0 && white > dark, "{light} {look:?} {size:?}: {dark} black and {white} white pixels in the mark");
             }
         }
+    }
+}
+
+/// The badged hollow arrow is the hollow arrow, tip on the same hotspot, with a mark in the arrow's own colours beside
+/// it: a light core in a dark edge under a light cursor colour (photocraft#27213).
+#[trial]
+fn the_badged_hollow_arrow_keeps_the_arrow_and_adds_its_mark() {
+    use craft_ui::runtime::cursor::ToolCursorSize;
+    for size in [ToolCursorSize::Standard, ToolCursorSize::Compact] {
+        let mut frames = frames(linux(), 2.0);
+        let mut root = RootEnv::new().library_theme(tinted_theme(true)).mode(ModeChoice::Dark);
+        root.values.set(size);
+        frames.root(root);
+        frames.frame(Vec::new(), |_| {});
+        let arrow = painted(&mut frames, PaintedCursor::arrow(true)).image.unwrap();
+        let badged = painted(&mut frames, PaintedCursor::hollow_arrow_badged(CursorBadge::Add)).image.unwrap();
+        let ([ax, ay], [bx, by]) = (arrow.hotspot.map(i32::from), badged.hotspot.map(i32::from));
+        let (mut light, mut dark) = (0, 0);
+        for y in 0..i32::from(badged.size[1]) {
+            for x in 0..i32::from(badged.size[0]) {
+                let p = pixel(&badged, x, y);
+                let (px, py) = (x - bx + ax, y - by + ay);
+                let inside = (0..i32::from(arrow.size[0])).contains(&px) && (0..i32::from(arrow.size[1])).contains(&py);
+                let plain = if inside { pixel(&arrow, px, py) } else { [0; 4] };
+                if plain[3] == 255 {
+                    assert_eq!(p, plain, "{size:?}: the mark covers the arrow at ({x}, {y})");
+                } else if plain[3] == 0 && p[3] > 0 {
+                    assert!(x > bx && y > by, "{size:?}: the mark is at the lower right, not at ({x}, {y})");
+                    light += usize::from(p[3] > 200 && p[0] > 200);
+                    dark += usize::from(p[0] < 60);
+                }
+            }
+        }
+        assert!(light > 0 && dark > 0, "{size:?}: {light} light and {dark} dark pixels in the mark");
     }
 }
 
@@ -937,10 +1090,10 @@ fn the_move_resize_and_not_allowed_pointers_center_on_the_hotspot_and_run_along_
     }
 }
 
-/// The hand closes into a fist while the primary or the middle button is down, and the grabbing hand is the fist with
-/// no button down.
+/// The hand stays open while the primary button is down and closes into a fist while the middle button is, and the
+/// grabbing hand is the fist whatever button is down (photocraft#27168).
 #[trial]
-fn the_hand_closes_for_the_primary_or_middle_button_and_the_grabbing_hand_is_always_closed() {
+fn the_hand_closes_for_the_middle_button_only_and_the_grabbing_hand_is_always_closed() {
     use craft_ui::testing::pointer::{middle, press, release};
     let mut frames = frames(linux(), 1.0);
     let mut with = |events: Vec<egui::Event>, cursor: PaintedCursor| {
@@ -955,8 +1108,9 @@ fn the_hand_closes_for_the_primary_or_middle_button_and_the_grabbing_hand_is_alw
     assert!(open != fist, "the grabbing hand is closed with no button down");
     assert!(with(vec![middle(AT, true)], PaintedCursor::Hand) == fist, "the hand closes while the middle button is down");
     assert!(with(vec![middle(AT, false)], PaintedCursor::Hand) == open, "and opens when it comes up");
-    assert!(with(vec![press(AT)], PaintedCursor::Hand) == fist, "the hand closes while the primary button is down");
-    assert!(with(vec![release(AT)], PaintedCursor::Hand) == open, "and opens when it comes up");
+    assert!(with(vec![press(AT)], PaintedCursor::Hand) == open, "the hand stays open while the primary button is down");
+    assert!(with(vec![moved(AT)], PaintedCursor::Grabbing) == fist, "the grabbing hand is closed during a primary drag");
+    assert!(with(vec![release(AT)], PaintedCursor::Hand) == open, "and the hand is open after the release");
     assert!(with(vec![moved(AT)], PaintedCursor::Grabbing) == fist, "the grabbing hand stays closed");
 }
 
@@ -1052,6 +1206,81 @@ fn a_small_tip_cut_by_its_region_paints_only_its_ring_there() {
     let small = shapes(PaintedCursor::small_tip(vec![ring], 1.0));
     assert!(outline > 0, "the ring paints on the region");
     assert_eq!(small, outline, "the small tip paints its ring and nothing more on the region");
+}
+
+/// With `BrushTipMarks::WithRing` a tip the window cannot take whole gives it no marks: ring and centre cross are painted
+/// in one frame and the system pointer is hidden. A tip that fits stays one window image.
+#[trial]
+fn the_marks_of_a_tip_the_window_cannot_take_are_painted_with_its_ring() {
+    use craft_ui::runtime::cursor::BrushTipMarks;
+    let tip = |radius: f32| PaintedCursor::circle(radius).marked(true, None);
+    let mut frames = frames(linux(), 1.0);
+    let mut root = RootEnv::new();
+    root.values.set(BrushTipMarks::WithRing);
+    frames.root(root);
+    let fits = painted(&mut frames, tip(20.0));
+    assert!(fits.image.is_some() && fits.shapes == 0, "a tip that fits is one image");
+
+    let bare = painted(&mut frames, PaintedCursor::circle(300.0));
+    let large = painted(&mut frames, tip(300.0));
+    assert!(large.image.is_none() && large.icon == egui::CursorIcon::None, "the window shows no part of a tip too large for an image");
+    assert!(bare.shapes > 0 && large.shapes > bare.shapes, "the centre cross is painted with the ring");
+
+    // The region's edge runs under the ring.
+    let edge = Rect::from_min_max(Pos2::new(AT.x - 10.0, AT.y - 200.0), Pos2::new(AT.x + 200.0, AT.y + 200.0));
+    let mut cut = |cursor: PaintedCursor| {
+        frames.frame_in_viewport(ViewportId::ROOT, vec![moved(AT)], |ui| {
+            let region = cursor::CursorRegion::new(egui::LayerId::background(), edge);
+            cursor::request_within(ui.ctx(), Cursor::Painted(cursor.clone()), CursorPriority::Tool, region);
+        });
+        let mut paint = frames.take_paint().expect("the frames record their paint");
+        paint.textures_delta.clear();
+        assert!(frames.cursor_image().is_none(), "{cursor:?}: the window takes no marks");
+        assert_eq!(frames.cursor_icon(), egui::CursorIcon::None, "{cursor:?}: the painted tip is the only pointer");
+        let ring = |clipped: &&egui::epaint::ClippedShape| matches!(&clipped.shape, egui::Shape::Circle(circle) if circle.radius > 10.0);
+        let rings: Vec<Rect> = paint.shapes.iter().filter(ring).map(|clipped| clipped.clip_rect).collect();
+        assert!(!rings.is_empty() && rings.iter().all(|clip| edge.contains_rect(*clip)), "{cursor:?}: the ring is cut at the region: {rings:?}");
+        paint.shapes.iter().any(|clipped| {
+            let bounds = clipped.shape.visual_bounding_rect();
+            bounds.is_positive() && bounds.width() < 10.0 && bounds.contains(AT)
+        })
+    };
+    assert!(cut(tip(20.0)), "the centre cross is painted at the pointer in the ring's frame");
+    assert!(!cut(PaintedCursor::circle(20.0)), "a tip without a centre mark gets none at the region's edge");
+
+    // A drag that has left the region: its clip would hide the marks, so the window has them.
+    let left = Rect::from_min_max(Pos2::new(AT.x + 10.0, AT.y - 200.0), Pos2::new(AT.x + 200.0, AT.y + 200.0));
+    frames.frame_in_viewport(ViewportId::ROOT, vec![moved(AT)], |ui| {
+        let region = cursor::CursorRegion::new(egui::LayerId::background(), left);
+        cursor::request_within(ui.ctx(), Cursor::Painted(tip(20.0)), CursorPriority::Tool, region);
+    });
+    frames.take_paint().expect("the frames record their paint").textures_delta.clear();
+    let marks = frames.cursor_image().expect("the pointer still shows its centre mark");
+    assert!(marks.size[0] < 20, "the marks without their ring: {:?}", marks.size);
+}
+
+/// A black-on-white brush ring is a black core in an opaque white halo in every theme and drawing cursor look, its centre
+/// mark included.
+#[trial]
+fn a_black_on_white_brush_ring_keeps_its_opaque_halo_in_every_look() {
+    use craft_ui::primitives::DrawingCursorLook;
+    for look in [DrawingCursorLook::Themed, DrawingCursorLook::Monochrome] {
+        let mut frames = frames(linux(), 1.0);
+        let mut root = RootEnv::new().library_theme(tinted_theme(false)).mode(ModeChoice::Dark);
+        root.values.set(look);
+        frames.root(root);
+        let image = painted(&mut frames, PaintedCursor::circle(20.0).marked(true, None).toned(RingTone::BlackOnWhite)).image.unwrap();
+        let hot = image.hotspot.map(i32::from);
+        for (x, y) in [(hot[0] + 20, hot[1]), (hot[0] + 2, hot[1])] {
+            let p = pixel(&image, x, y);
+            assert!(p[3] > 200 && p[..3].iter().all(|c| *c <= 96), "{look:?}: core at ({x}, {y}) is {p:?}");
+        }
+        // A pixel either side of the ring's line.
+        for x in [hot[0] + 19, hot[0] + 21] {
+            let p = pixel(&image, x, hot[1]);
+            assert!(p[3] > 128 && p[..3].iter().all(|c| *c >= 200), "{look:?}: halo at {x} is {p:?}");
+        }
+    }
 }
 
 /// Frames on `shell` on a display of `native` device pixels per point, at an interface zoom of `zoom`, with painted
