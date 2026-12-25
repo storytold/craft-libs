@@ -935,7 +935,10 @@ impl<'a> ImageXObject<'a> {
     fn has_mask(&self) -> bool {
         let dict = self.stream.dict();
 
-        dict.contains_key(SMASK_IN_DATA) || dict.contains_key(SMASK) || dict.contains_key(MASK)
+        // Craft patch (SMaskInData 0): 0 says to ignore the opacity in the data, so it is no mask
+        // (ISO 32000-1 Table 89).
+        let soft_mask_in_data = dict.get::<u8>(SMASK_IN_DATA).is_some_and(|v| v != 0);
+        soft_mask_in_data || dict.contains_key(SMASK) || dict.contains_key(MASK)
     }
 }
 

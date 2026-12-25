@@ -12,6 +12,7 @@ mod font_tables;
 mod hard_edges;
 mod image_default_spaces;
 mod interpretation;
+mod jpx_soft_mask;
 mod knockout;
 mod knockout_backdrop;
 mod plates;
