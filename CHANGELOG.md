@@ -30,6 +30,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   document has more room before the app runs out of stack. Apps change nothing. `RUST_MIN_STACK` no longer sets the size of these
   threads.
 
+### craft-svg: the checks before parsing read a damaged document type once
+
+- `guard::prescan` measures a file's document type once, so a damaged file does not make it read the same text again
+  and again. `guard::prescan` also ends a comment, and `guard::too_wide` a processing instruction, where XML readers do.
+
 ### craft-pathops: an inset with Bevel joins keeps the shape
 
 - `offset_path` and `try_offset_path` no longer drop a whole island of an inset when its middle lies in the space a
