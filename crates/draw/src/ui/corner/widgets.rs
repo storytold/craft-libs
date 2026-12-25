@@ -121,9 +121,12 @@ impl<'a> CornerWidgets<'a> {
     pub const INSET: f32 = 10.0;
 
     /// The corner of `targets` whose widget a press at the screen point `at` takes, with `reach` how far from a widget's
-    /// centre a press still takes it (`ToolCx::reach`). It follows [`hide_above`](Self::hide_above) and
+    /// centre a press still takes it (`ToolCx::reach`): none outside the canvas. It follows [`hide_above`](Self::hide_above) and
     /// [`object_transform`](Self::object_transform), and answers for a shown set too, without taking input.
     pub fn hit_corner(&self, targets: &[CornerTarget], view: &CanvasView, at: Pos2, reach: f32) -> Option<CornerRef> {
+        if !view.rect.contains(at) {
+            return None;
+        }
         let widgets = geometry::widgets(targets, &ObjectView::new(*view, self.object), Self::INSET, MIN_SIDE, self.hide_above);
         let shapes: Vec<Shape<()>> = widgets
             .iter()
