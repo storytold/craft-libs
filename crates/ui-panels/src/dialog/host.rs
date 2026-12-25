@@ -809,7 +809,7 @@ impl DialogHost {
             // takes the document window's, or two documents' panels would share one OS window.
             let viewport = egui::ViewportId::from_hash_of(("craft_windowed_dialog", ctx.viewport_id(), id));
             let title = self.open[at].window_title();
-            let size = ctx.data(|m| m.get_temp::<egui::Vec2>(viewport.0)).unwrap_or(egui::vec2(460.0, 480.0));
+            let size = ctx.data(|m| m.get_temp::<egui::Vec2>(viewport.0)).unwrap_or(FIRST_SIZE);
             let parent = ctx.input(|i| i.viewport().outer_rect);
             let at_pos = ctx.data_mut(|m| {
                 *m.get_temp_mut_or_insert_with(viewport.0.with("at"), || parent.map(|r| egui::pos2(r.right() - size.x - 40.0, r.top() + 90.0)))
@@ -1393,6 +1393,9 @@ impl DialogHost {
 
 /// The margin between a windowed dialog's window and its content.
 const WINDOW_MARGIN: i8 = 16;
+
+/// The size a windowed dialog's window opens at, until its dialog has drawn in it.
+const FIRST_SIZE: egui::Vec2 = egui::Vec2::new(460.0, 480.0);
 
 /// A windowed dialog that finished or whose window closed opens fresh next time: its place and size are dropped.
 fn forget_window(ctx: &egui::Context, viewport: egui::ViewportId) {
