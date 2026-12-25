@@ -859,6 +859,32 @@ fn content_in_view_stays_when_an_estimate_above_it_resolves() {
     assert_eq!(next, idle, "an idle frame after it runs no extra pass");
 }
 
+/// Wheel steps that leave the offset between two pixels move the content by whole pixels, up to a pixel more or less
+/// than the step: the anchor's child is where the content moved it, so the frame runs no second pass. Guards that the
+/// anchor rule compares the places of the content, not the offset, with the places of the children.
+#[trial]
+fn a_wheel_step_to_an_offset_between_pixels_runs_no_extra_pass() {
+    const CHILDREN: usize = 40;
+    let column = LazyColumn::new(CHILDREN);
+    let mut show = |ui: &mut Ui| column.show(ui, |_| HUNDRED, |_| HUNDRED);
+    let mut frames = Frames::new();
+    frames.pixels_per_point(1.0);
+    frames.idle(3, &mut show);
+    let end = |column: &LazyColumn| column.rects().get(&0).expect("the first child is in view").max.y;
+    let rest = end(&column);
+    // The first step brings a child into view that never ran, so its frame may run a second pass for that child.
+    wheel_at(&mut frames, column.view.get().center(), -10.4, &mut show);
+    frames.idle(2, &mut show);
+    let idle = frames.frame(vec![], &mut show);
+    // The offset after each step and where the content is then: a step of 1.1 from 10.4 moves the content 2 points.
+    for (step, offset, placed) in [(1.1, 11.5, 12.0), (-1.1, 10.4, 10.0), (1.1, 11.5, 12.0)] {
+        let passes = frames.frame(vec![pointer::wheel(-step)], &mut show);
+        assert_eq!(passes, idle, "the step of {step} to the offset {offset} runs no extra pass");
+        let moved = rest - end(&column);
+        assert!((moved - placed).abs() < 0.01, "at the offset {offset} the content is {placed} points up: {moved}");
+    }
+}
+
 /// A reveal of a child far below the view that never ran glides the body to it: the frames between show children
 /// between the start and the child at the top, each frame runs only the children in view, and the child ends at the
 /// view's start. Guards `Lazy::reveal`: a skipped child placed by its estimate is a target, and the glide follows

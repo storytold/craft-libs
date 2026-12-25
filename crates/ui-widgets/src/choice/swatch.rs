@@ -5,18 +5,22 @@
 use super::radio::RadioKind;
 use super::words::ChoiceWords;
 use crate::contract::{
-    Access, Activation, Bind, BindMut, Common, Component, Cx, DisabledLook, DragPreview, Edit as _, GroupHandle, MeasureCx, Meta as _, Outcome,
-    PaintUi, Pointer as _, Props as _, Role, Sizing, Styled as _, WordSetCx as _,
+    Access, Activation, Bind, BindMut, Common, Component, Cx, DisabledLook, DragPreview, Edit as _, GroupHandle, MeasureCx, Meta as _, Name, Outcome,
+    PaintUi, Pointer as _, Props as _, Role, Styled as _, WordSetCx as _,
 };
 use crate::primitives::textures::UNTINTED;
 use crate::primitives::{
-    Checker, ContentPainterCx, DataWidth, Draw, FacePaint, IconSpec, MixedMark, PaintShape, StrokeWidth, TextureCache, WellFill,
+    Checker, ContentPainterCx, DataWidth, Draw, FacePaint, HAlign, IconSpec, MixedMark, PaintShape, StrokeColor, StrokeWidth, TextRun, TextureCache,
+    WellFill, glyph,
 };
 use crate::runtime::focus::FocusShape;
 use crate::runtime::requests::ColorRequest;
-use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, RuleWidth, State, StateMix, StateSet, StyleColor, StyleCx, UiTokens, resolve_style};
+use crate::style::{
+    ComponentStyle, Corners, DataColor, Flags, FocusLook, Ink, RuleWidth, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceKind, TypeRole,
+    UiTokens, resolve_style,
+};
 use craft_behavior::{EditEvents, IconId, Metrics, Mixed, PointerButton, PressPhase, Sense, Value};
-use craft_theme::{Hsb, Rgba, Srgba, Stateful, States, over};
+use craft_theme::{Hsb, Opacity, Rgba, Srgba, Stateful, States, over};
 use egui::emath::GuiRounding as _;
 use egui::{Color32, ColorImage, CornerRadius, Mesh, Pos2, Rect, Response, Shape, Vec2, pos2};
 use std::any::Any;
@@ -28,12 +32,22 @@ pub(crate) mod stories;
 /// Opacity of the black or white ring that stands out from a well's colour.
 const INNER_EDGE_ALPHA: u8 = 0x80;
 
+/// The share of a caption's contrast on the surface behind a ring that it keeps on a band drawn in the same ink.
+const KEPT_CONTRAST: f64 = 0.8;
+
 /// The points a hue wheel takes along each edge of its well's outline: enough that the colours between them blend
 /// into a smooth wheel at any well size.
 const SPECTRUM_STEPS: usize = 18;
 
 /// The clear colour: an empty well shows only the checkerboard behind it.
 const CLEAR: Srgba = Srgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+
+craft_ui::words! {
+    struct SwatchKindWords {
+        global: "choice.swatchGlobal" = "Global";
+        spot: "choice.swatchSpot" = "Spot";
+    }
+}
 
 /// How square colour wells meet their background. Round and hexagonal swatches retain their own shape.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -79,11 +93,16 @@ pub struct SwatchMetrics {
 }
 
 impl SwatchMetrics {
+    /// The corners of a well under the theme: `shape.radius.sm`.
+    pub fn themed_radius(tokens: &UiTokens) -> CornerRadius {
+        UiTokens::corner(tokens.shape.radius.sm)
+    }
+
     /// The metrics at the control size of `cx`.
     pub fn of(cx: &StyleCx<'_>) -> SwatchMetrics {
         let tokens = cx.tokens;
         let radius = match cx.env::<SwatchCorners>() {
-            SwatchCorners::Themed => UiTokens::corner(tokens.shape.radius.sm),
+            SwatchCorners::Themed => SwatchMetrics::themed_radius(tokens),
             SwatchCorners::Square => CornerRadius::ZERO,
         };
         let side = cx.control().height;
@@ -121,11 +140,25 @@ pub struct SwatchStyle {
     /// The side of an icon cell's glyph: `size.icon.sm`, cut to the well.
     glyph: f32,
     /// The checkerboard behind a translucent colour: the colours of its corners and its other cells.
-    checker: [Rgba; 2],
+    checker: [StyleColor; 2],
     /// The mixed well's colour, which `inner_edge` contrasts with.
-    mixed_rgba: Rgba,
+    mixed: StyleColor,
+    /// The ink of a mixed ring's mark and of a ring's caption, which stand on the surface behind the well: the ink that
+    /// reads on it.
+    ring_mark: StyleColor,
+    /// The least contrast a caption needs against what it lies on.
+    text_contrast: f64,
     /// The size of a [`SwatchShape::Bar`] well: `size.stroke.heavy` wide, `size.icon.md` high.
     bar: Vec2,
+    /// The colour of the channel bar along the well's bottom ([`Swatch::bar`]): the channel's `tokens.color.data`
+    /// colour; `None` without a bar.
+    channel_bar_color: Option<DataColor>,
+    /// The height of the channel bar: `stroke.heavy`.
+    channel_bar_height: f32,
+    /// How far the channel bar keeps from the well's sides and bottom, and the caption from its top: `space.pad.chip`.
+    channel_bar_inset: f32,
+    /// The least a square well leaves at each side of its caption, the width of its outline: `stroke.thin`.
+    caption_clear: f32,
     /// The side of a dot's round well (`size.icon.sm`), centred in its cell; zero for every other swatch.
     dot: f32,
 }
@@ -134,15 +167,53 @@ impl SwatchStyle {
     /// A ring of black or white at partial alpha that stands out from `color`, or from the mixed well for `None`: for
     /// a composition that paints a well apart from its colours.
     pub fn inner_edge(&self, color: Option<Srgba>) -> DataColor {
-        let color = color.map_or(self.mixed_rgba, Srgba::to_rgba);
-        let shown = self.checker.map(|behind| over(color, behind));
-        let ring = |base: Rgba| base.with_alpha(INNER_EDGE_ALPHA);
-        let least = |base: Rgba| shown.iter().map(|&s| craft_theme::contrast_ratio(over(ring(base), s), s)).fold(f64::INFINITY, f64::min);
-        let (black, white) = (Srgba::BLACK.to_rgba(), Srgba::WHITE.to_rgba());
-        let base = if least(black) >= least(white) { black } else { white };
-        let [r, g, b, a] = ring(base).0;
+        let [r, g, b, a] = self.contrast_base(&[color], INNER_EDGE_ALPHA).with_alpha(INNER_EDGE_ALPHA).0;
         DataColor::new(Color32::from_rgba_unmultiplied(r, g, b, a))
     }
+
+    /// The opaque black or white that stands out most from every one of `colors` (the mixed well for `None`), over
+    /// either checker colour: the ink of a caption and of the inverted mark.
+    fn contrast_ink(&self, colors: &[Option<Srgba>]) -> DataColor {
+        let [r, g, b, _] = self.contrast_base(colors, u8::MAX).0;
+        DataColor::new(Color32::from_rgb(r, g, b))
+    }
+
+    /// Whether `ring_mark` reads on `color` (the mixed well for `None`), over either checker color, as well as on the
+    /// `ground` that shows in a ring's open middle: at the contrast text needs, or at [`KEPT_CONTRAST`] of its contrast
+    /// on a `ground` where that is less, such as a scrim over a light surface.
+    fn mark_reads_on(&self, color: Option<Srgba>, ground: Rgba) -> bool {
+        let contrast = |on: Rgba| craft_theme::contrast_ratio(rgba(self.ring_mark), on);
+        let least = self.over_checker(color).map(contrast).into_iter().fold(f64::INFINITY, f64::min);
+        least >= self.text_contrast.min(contrast(ground) * KEPT_CONTRAST)
+    }
+
+    /// `run` in `ink`, or in `ring_mark` for `None`.
+    fn inked<'a>(&self, run: TextRun<'a>, ink: Option<DataColor>) -> TextRun<'a> {
+        match ink {
+            Some(ink) => run.data_color(ink),
+            None => run.color(self.ring_mark),
+        }
+    }
+
+    /// `color` (the mixed well for `None`) over each of the checker's two colors.
+    fn over_checker(&self, color: Option<Srgba>) -> [Rgba; 2] {
+        let color = color.map_or(rgba(self.mixed), Srgba::to_rgba);
+        self.checker.map(|behind| over(color, rgba(behind)))
+    }
+
+    /// Black or white, whichever at `alpha` has the greater least contrast against `colors` shown over the checker.
+    fn contrast_base(&self, colors: &[Option<Srgba>], alpha: u8) -> Rgba {
+        let shown: Vec<Rgba> = colors.iter().flat_map(|color| self.over_checker(*color)).collect();
+        let ink = |base: Rgba| base.with_alpha(alpha);
+        let least = |base: Rgba| shown.iter().map(|&s| craft_theme::contrast_ratio(over(ink(base), s), s)).fold(f64::INFINITY, f64::min);
+        let (black, white) = (Srgba::BLACK.to_rgba(), Srgba::WHITE.to_rgba());
+        if least(black) >= least(white) { black } else { white }
+    }
+}
+
+/// The channels of a style's colour, to measure its contrast.
+fn rgba(color: StyleColor) -> Rgba {
+    Rgba(color.egui().to_srgba_unmultiplied())
 }
 
 /// The shape of a swatch's well.
@@ -178,6 +249,9 @@ pub enum SwatchFill {
     Empty,
     /// No colour: the sunken well with the "no colour" diagonal, read as "None" (an annotation with no fill).
     None,
+    /// No colour of its own: the plain raised surface, with no checkerboard, as a constant channel that holds no
+    /// picture shows. A hexagon shows the plain sunken well.
+    Neutral,
 }
 
 impl SwatchFill {
@@ -314,9 +388,13 @@ impl<E> crate::contract::ItemOutput<E> for SwatchOutput {
 /// option. `toggled` makes it a toggle chip, a toggle button: the filled well with the accent ring when on, the
 /// colour as a ring when off. The accent ring is `selected`, a checked radio or an on chip. `marks` draws the cell
 /// marks (`CellMarks`): a thin edge in the text colour just inside the outline for a cell that stands out from its row,
-/// such as the harmony colour among its variations, and the locked, web-safe, transparent and source marks. `stroke` shows the colour as a ring and
-/// `face` replaces the fill with a host painter; both are drawn on a square or round well. `shape` makes the well
-/// round, or a hexagon, a cell of a honeycomb.
+/// such as the harmony colour among its variations, and the locked, web-safe, transparent, source, global, spot and
+/// inverted marks. Global, spot and inverted wells have accessible descriptions. `stroke` shows the colour as a ring
+/// and `face` replaces the fill with a host painter; both are drawn on a square or round well. `drawn` draws a well of
+/// one color in another color without changing what it reports. `shape` makes the well round, or a hexagon, a cell of a
+/// honeycomb. `caption` writes a short text at the top of the well and `bar` draws a channel's colour along its
+/// bottom: an export's channel wells. A lone square well widens to hold a caption wider than it, as at the large text
+/// size, and a ring to hold it in its open middle.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(
     content_painter,
@@ -343,16 +421,27 @@ pub struct Swatch<T: Value + 'static = ()> {
     #[prop(flag)]
     dot: bool,
     /// Paints these marks on the well: the edge mark, a locked corner square, a web-safe centre diamond, the
-    /// transparent checker half and the source-colour corner triangle, each from tokens.
+    /// transparent checker half, the source-colour corner triangle and the inverted corner triangle, each from tokens.
     #[prop]
     marks: CellMarks,
-    /// The well shows its colour as a ring: a band of the colour round the edge, open in the middle.
+    /// The well shows its colour as a ring: a band of the colour round the edge, open in the middle. A `Mixed` colour is
+    /// a ring of the neutral mixed well with its mark in the middle, or its caption in place of the mark.
     #[style_key]
     #[prop(flag)]
     stroke: bool,
     /// The face the well shows over its checker instead of the colour; ring, mark and mixed look unchanged.
     #[prop]
     face: Option<FacePaint>,
+    /// A short caption centred over the well (above its channel [`bar`](Swatch::bar)) in the caption text role, inked
+    /// by the swatch's contrast pick (a channel's letter, an option's name), or in the open middle of a ring in the ink
+    /// of the surface behind it; the accessible name starts with it.
+    #[prop(into)]
+    caption: Option<crate::runtime::env::Label>,
+    /// The color a well of one color draws in place of its own, for a host that previews how the color comes out (its
+    /// nearest printable one). A custom [`FacePaint`] takes precedence. The accessible value, color request, and host
+    /// data keep the well's own color.
+    #[prop]
+    drawn: Option<Srgba>,
     /// The shape of the well.
     #[prop]
     shape: SwatchShape,
@@ -364,6 +453,11 @@ pub struct Swatch<T: Value + 'static = ()> {
     picker: Option<String>,
     /// The glyph an icon cell paints over its empty well, in place of a colour.
     icon: Option<IconId>,
+    /// A bar along the well's bottom in the theme's colour of this channel, so a well of one channel names it apart
+    /// from its colour. It is not the [`SwatchShape::Bar`] well.
+    #[style_key]
+    #[prop]
+    bar: Option<crate::style::DataChannel>,
     /// A toggle chip's shown state, a given `bool` as a `ToggleButton`'s is: on is the filled well with the checked
     /// look, off the stroke ring.
     toggle: Option<Bind<'static, bool>>,
@@ -391,10 +485,13 @@ impl Swatch<()> {
             marks: CellMarks::default(),
             stroke: false,
             face: None,
+            caption: None,
+            drawn: None,
             shape: SwatchShape::default(),
             mixed_mark: MixedMark::default(),
             picker: None,
             icon: None,
+            bar: None,
             toggle: None,
             drag: None,
             checked: false,
@@ -437,10 +534,13 @@ impl<T: Value + 'static> Swatch<T> {
             marks: self.marks,
             stroke: self.stroke,
             face: self.face,
+            caption: self.caption,
+            drawn: self.drawn,
             shape: self.shape,
             mixed_mark: self.mixed_mark,
             picker: self.picker,
             icon: self.icon,
+            bar: self.bar,
             toggle: self.toggle,
             drag: self.drag,
             checked: false,
@@ -473,9 +573,34 @@ pub struct CellMarks {
     pub transparent: bool,
     /// The source-colour corner triangle.
     pub source: Option<Srgba>,
+    /// A corner triangle at the top end corner in the contrasting ink.
+    pub inverted: bool,
+    /// A contrasting triangle for a global colour, at the bottom end corner, or at the bottom start corner beside a
+    /// source-colour mark.
+    pub global: bool,
+    /// A global corner with a contrasting dot inside for a spot colour.
+    pub spot: bool,
 }
 
 impl CellMarks {
+    /// Sets the global colour mark.
+    #[must_use]
+    pub fn global(self, on: bool) -> Self {
+        Self { global: on, ..self }
+    }
+
+    /// Sets the spot colour mark, including its corner triangle.
+    #[must_use]
+    pub fn spot(self, on: bool) -> Self {
+        Self { spot: on, ..self }
+    }
+
+    /// Sets the inverted mark.
+    #[must_use]
+    pub fn inverted(self, on: bool) -> Self {
+        Self { inverted: on, ..self }
+    }
+
     /// Sets the edge mark.
     #[must_use]
     pub fn edge(self, on: bool) -> Self {
@@ -574,8 +699,104 @@ fn offset_corners(radius: CornerRadius, amount: f32) -> CornerRadius {
 /// Paints `color` as a ring in `well` ([`RingWell`]): a band of the colour round the edge, open in the middle, each side
 /// with the edge and the inner edge (`SwatchStyle::inner_edge`) that stand out from the colour, in `state`.
 pub fn paint_ring(draw: &Draw<'_>, well: Rect, color: Srgba, style: &SwatchStyle, state: &StateSet, radius: CornerRadius) {
+    paint_band(draw, &RingWell::new(draw, well), DataColor::new(Color32::from(color)), radius);
+    paint_ring_edges(draw, well, Some(color), style, state, radius);
+}
+
+/// Paints a mixed value as a ring in `well` ([`RingWell`]), so a mixed stroke well is told apart from a mixed filled
+/// one: a band of the mixed well's neutral fill with a ring's outlines in `state`, open in the middle, and `mark` centered
+/// in the opening at the well's size of it, or smaller where the opening has less room. The mark is in the ink of the
+/// surface the well sits on, which shows through the opening; [`MixedMark::QuestionOnWhite`] shows its white in the band.
+/// A well so small that its band covers the middle shows the mark over the whole well.
+pub fn paint_mixed_ring(draw: &Draw<'_>, well: Rect, mark: MixedMark, style: &SwatchStyle, state: &StateSet, radius: CornerRadius) {
+    paint_mixed_ring_with(draw, well, &RingMark { mark, room: None, parts: &[(Rect::EVERYTHING, None)] }, style, state, radius);
+}
+
+/// [`paint_mixed_ring`] with `mark` centered in `room`, the part of `well` that nothing painted later covers, and still
+/// inside the open middle. A `room` that meets no part of the opening leaves the mark out.
+pub fn paint_mixed_ring_in(draw: &Draw<'_>, well: Rect, mark: MixedMark, room: Rect, style: &SwatchStyle, state: &StateSet, radius: CornerRadius) {
+    paint_mixed_ring_with(draw, well, &RingMark { mark, room: Some(room), parts: &[(Rect::EVERYTHING, None)] }, style, state, radius);
+}
+
+/// The mark of a mixed ring and how it is painted.
+struct RingMark<'a> {
+    mark: MixedMark,
+    /// The part of the well that holds the mark: the whole of it for `None`.
+    room: Option<Rect>,
+    /// The part of the mark in each rect is in the ink beside it, `ring_mark` for `None`. No parts leave the mark out of
+    /// the open middle, where a caption goes.
+    parts: &'a [(Rect, Option<DataColor>)],
+}
+
+/// Paints [`paint_mixed_ring`] with its mark as `marked` gives it.
+fn paint_mixed_ring_with(draw: &Draw<'_>, well: Rect, marked: &RingMark<'_>, style: &SwatchStyle, state: &StateSet, radius: CornerRadius) {
+    let RingMark { mark, room, parts } = *marked;
     let ring = RingWell::new(draw, well);
-    let fill = DataColor::new(Color32::from(color));
+    let white = (mark == MixedMark::QuestionOnWhite).then_some(Srgba::WHITE);
+    if let Some(hole) = ring.hole {
+        let band = white.map_or(StrokeColor::from(style.mixed), |white| DataColor::new(Color32::from(white)).into());
+        paint_band(draw, &ring, band, radius);
+        // In a component that paints its own disabled look, the mark dims as its data does.
+        let share = if state.is_disabled() { Opacity::DISABLED } else { 1.0 };
+        let room = room.map_or(hole, |room| hole.intersect(room));
+        for (part, ink) in parts {
+            draw.clipped(*part, |draw| {
+                draw.faded(share, |draw| paint_mark_in(draw, &ring, room, mark, *ink, style));
+            });
+        }
+    } else if let Some(room) = room {
+        draw.mixed_well_in(ring.well, radius, mark, room);
+    } else {
+        draw.swatch_well(ring.well, radius, mark.fill());
+    }
+    paint_ring_edges(draw, well, white, style, state, radius);
+}
+
+/// The open middle `hole` of a ring as rects from its top to its bottom, each as wide as the opening is there: a `pixel`
+/// high along its corners, rounded by `corner` points or by half its shorter side when that is less, and one for its
+/// straight sides.
+fn opening_rows(hole: Rect, corner: f32, pixel: f32) -> Vec<Rect> {
+    let radius = corner.min(hole.width().min(hole.height()) / 2.0);
+    if radius <= 0.0 {
+        return vec![hole];
+    }
+    let straight = hole.height() / 2.0 - radius;
+    let mut rows: Vec<Rect> = Vec::new();
+    let mut top = hole.min.y;
+    while top < hole.max.y - 0.5 * pixel {
+        let off = ((top + pixel / 2.0 - hole.center().y).abs() - straight).clamp(0.0, radius);
+        let inset = radius - (radius * radius - off * off).max(0.0).sqrt();
+        let row = Rect::from_min_max(pos2(hole.min.x + inset, top), pos2(hole.max.x - inset, top + pixel));
+        match rows.last_mut() {
+            Some(last) if last.x_range() == row.x_range() => last.max.y = row.max.y,
+            _ => rows.push(row),
+        }
+        top += pixel;
+    }
+    rows
+}
+
+/// Paints the mark of a mixed value in `ink`, `ring_mark` for `None`, centered in `room`, the open middle of `ring` or a
+/// part of it, and inside it. A `room` with no area shows no mark.
+fn paint_mark_in(draw: &Draw<'_>, ring: &RingWell, room: Rect, mark: MixedMark, ink: Option<DataColor>, style: &SwatchStyle) {
+    if !room.is_positive() {
+        return;
+    }
+    if mark == MixedMark::Dash {
+        // `glyph::dash` is half as long as its rect is wide: the length it has in the whole well, or the room's width
+        // less an outline's width at each end where there is room for it.
+        let length = (room.width() - 2.0 * ring.line).max(ring.line).min(room.width());
+        let bounds = Rect::from_center_size(room.center(), Vec2::new(ring.well.width().min(2.0 * length), room.height()));
+        let width = draw.width(StrokeWidth::Medium).min(room.height());
+        draw.stroke(&glyph::dash(bounds), DataWidth::points(width), ink.map_or(StrokeColor::from(style.ring_mark), StrokeColor::from));
+        return;
+    }
+    draw.mark_within(&style.inked(TextRun::new("?").role(TypeRole::Caption), ink), room);
+}
+
+/// Paints the band of `ring`, whose well has corners `radius`, in `fill`, and nothing in the open middle.
+fn paint_band(draw: &Draw<'_>, ring: &RingWell, fill: impl Into<StrokeColor>, radius: CornerRadius) {
+    let fill = fill.into();
     let pixel = draw.width(StrokeWidth::Hairline);
     let (mut rect, mut corners, mut remaining) = (ring.well, radius, ring.band);
     // Inside strokes widen nonzero corners smaller than their width. Each stroke ends at the tightest remaining
@@ -593,7 +814,6 @@ pub fn paint_ring(draw: &Draw<'_>, well: Rect, color: Srgba, style: &SwatchStyle
         rect = rect.shrink(width);
         corners = offset_corners(corners, -width);
     }
-    paint_ring_edges(draw, well, Some(color), style, state, radius);
 }
 
 /// Paints the outlines of a ring well: on each side of the band (round the well and round its open middle), the edge
@@ -635,7 +855,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
         let metrics = SwatchMetrics::of(cx);
         let clear = cx.color(Rgba::TRANSPARENT);
         let rest = cx.color(colors.line.control_edge);
-        let accent = cx.color(colors.accent.solid);
+        let accent = cx.color(colors.accent.indicator);
         SwatchStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
@@ -659,9 +879,15 @@ impl<T: Value + 'static> Component for Swatch<T> {
             mark: cx.color(colors.text.normal),
             mark_size: cx.tokens.size.icon.sm,
             glyph: cx.tokens.size.icon.sm,
-            checker: [colors.overlay.checker_light, colors.overlay.checker_dark],
-            mixed_rgba: colors.surface.sunken,
+            checker: [cx.color(colors.overlay.checker_light), cx.color(colors.overlay.checker_dark)],
+            mixed: cx.color(colors.surface.sunken),
+            ring_mark: cx.ink(cx.surface_ink),
+            text_contrast: craft_theme::text_contrast_min(cx.contrast()),
             bar: Vec2::new(cx.tokens.stroke.heavy, cx.tokens.size.icon.md),
+            channel_bar_color: key.bar.map(|channel| DataColor::new(crate::style::rgba_color(channel.token(&colors.data)))),
+            channel_bar_height: cx.tokens.stroke.heavy,
+            channel_bar_inset: cx.tokens.space.pad.chip,
+            caption_clear: cx.tokens.stroke.thin,
             dot: if key.dot { cx.tokens.size.icon.sm } else { 0.0 },
         }
     }
@@ -671,14 +897,22 @@ impl<T: Value + 'static> Component for Swatch<T> {
             return cx.style.bar;
         }
         let side = cx.style.side;
-        // Only a lone square well widens; a round or hexagon well and a dot's cell keep their shape.
-        let least = if self.shape == SwatchShape::Square && !self.dot { cx.style.width } else { side };
-        let width = if cx.resolved.sizing() == Some(Sizing::FillWidth) {
-            cx.room.filter(|room| room.is_finite()).map_or(least, |room| room.max(least))
-        } else {
-            least
-        };
-        Vec2::new(width, side)
+        // Only a lone square well widens; a round or hexagon well, a table's cell and a dot's cell keep their shape. A
+        // well that fills its width (`Sizing::FillWidth`) measures this size too: the size step widens it where the
+        // body around gives it the width, and a body sizing from its content (a popover's) keeps it at this size.
+        if self.shape != SwatchShape::Square || self.cell || self.dot {
+            return Vec2::splat(side);
+        }
+        // Text grows with the text size and a control height does not, so a long caption widens its well. In a ring it
+        // keeps clear of the band as well, and a toggle chip, a ring when off, keeps one size on and off.
+        let ring = self.stroke || self.toggle.is_some();
+        let clear = cx.style.caption_clear + if ring { RING_SHARE * side } else { 0.0 };
+        let caption = self
+            .caption
+            .as_ref()
+            .filter(|caption| !caption.as_str().is_empty())
+            .map_or(0.0, |caption| cx.layout(&TextRun::new(caption.as_str()).role(TypeRole::SectionCaption)).size().x + 2.0 * clear);
+        Vec2::new(cx.style.width.max(caption), side)
     }
 
     fn sense(&self) -> Sense {
@@ -732,6 +966,35 @@ impl<T: Value + 'static> Component for Swatch<T> {
         } else if self.cell || self.icon.is_some() {
             access.role(Role::LIST_BOX_OPTION);
         }
+        // The name starts with the caption the well shows; the label follows when it says more.
+        if let Some(caption) = &self.caption {
+            let caption = cx.env.resolve(caption).as_str().to_owned();
+            // A caption that is the label already names the well through it.
+            if !caption.is_empty() && caption != cx.resolved.label {
+                let label = cx.resolved.label;
+                access.name(if label.is_empty() { Name::Text(caption) } else { Name::Joined(vec![caption, label.to_owned()]) });
+            }
+        }
+        if self.marks.global || self.marks.spot || self.marks.inverted {
+            let kinds = cx.words::<SwatchKindWords>();
+            let words = cx.words::<ChoiceWords>();
+            let mut described = Vec::new();
+            if self.marks.spot {
+                described.push(kinds.spot.as_str());
+            } else if self.marks.global {
+                described.push(kinds.global.as_str());
+            }
+            if self.marks.inverted {
+                described.push(words.inverted.as_str());
+            }
+            let marks = described.join(", ");
+            // This description replaces the host's own on the node, so it starts with the host's words.
+            let host = cx.resolved.description.map(str::trim_end).filter(|host| !host.is_empty());
+            access.description(match host {
+                Some(host) => format!("{}. {marks}", host.strip_suffix('.').unwrap_or(host)),
+                None => marks,
+            });
+        }
         if self.icon.is_some() {
             return;
         }
@@ -754,18 +1017,30 @@ impl<T: Value + 'static> Component for Swatch<T> {
             SwatchFill::None => {
                 access.value(cx.words::<ChoiceWords>().swatch_none.as_str());
             }
-            SwatchFill::Spectrum | SwatchFill::Image(_) => {}
+            SwatchFill::Spectrum | SwatchFill::Image(_) | SwatchFill::Neutral => {}
         }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let caption = self.caption.as_ref().map(|caption| cx.env.resolve(caption));
+        let drawn = match self.fill {
+            SwatchFill::Color(Mixed::Same(_)) if self.face.is_none() => self.drawn.map(|color| SwatchFill::Color(Mixed::Same(color))),
+            _ => None,
+        };
+        // An off toggle chip shows its colour as the ring.
+        let stroke = self.stroke || cx.value() == Some(&false);
+        let ground = |scx: &StyleCx<'_>| {
+            let fill = Rgba::from(scx.surface(cx.env.surface()).fill);
+            // What a scrim holds sits on the surface below it, which the scrim darkens.
+            if scx.surface_ink == Ink::OnDark { over(scx.tokens.color.surface.scrim, fill) } else { fill }
+        };
         let face = Face {
+            caption: caption.as_ref().map(|caption| caption.as_str()),
             style: cx.style,
             state: cx.state(),
-            fill: &self.fill,
+            fill: drawn.as_ref().unwrap_or(&self.fill),
             face: self.face.as_ref(),
-            // An off toggle chip shows its colour as the ring.
-            stroke: self.stroke || cx.value() == Some(&false),
+            stroke: stroke.then(|| ui.with_style(cx.resolved.variant, ground)),
             marks: self.marks,
             glyph: self.icon.as_ref(),
             shape: if self.dot { SwatchShape::Round } else { self.shape },
@@ -796,15 +1071,18 @@ impl<T: Value + 'static> Component for Swatch<T> {
 }
 
 /// What the one swatch face painter paints: the well in `shape` (the empty sunken well under the `glyph` of an icon
-/// cell, the host's face over a checkerboard, a ring of the colour, or `fill`), then the outline, the cell marks and
-/// the selection ring, in `state`. A split well's before half is at the start edge, the transparent mark's checker half
-/// and the corner marks follow the flow, mirrored when `rtl`.
+/// cell, the host's face over a checkerboard, a ring of the colour, or `fill`), the channel bar and the `caption`, then
+/// the outline, the cell marks and the selection ring, in `state`. A split well's before half is at the start edge, the
+/// transparent mark's checker half and the corner marks follow the flow, mirrored when `rtl`. The `caption` is centred
+/// in the well above the channel bar, in the caption role set in capitals.
 struct Face<'a> {
     style: &'a SwatchStyle,
     state: &'a StateSet,
     fill: &'a SwatchFill,
     face: Option<&'a FacePaint>,
-    stroke: bool,
+    caption: Option<&'a str>,
+    /// For a stroke's well, the colour behind it, which a ring's open middle and translucent band show.
+    stroke: Option<Rgba>,
     marks: CellMarks,
     glyph: Option<&'a IconId>,
     shape: SwatchShape,
@@ -818,10 +1096,7 @@ impl Face<'_> {
         // A dot's well is its small round centre; its selection ring goes round the cell, clear of the dot.
         let well = if style.dot > 0.0 { Rect::from_center_size(cell.center(), Vec2::splat(style.dot)) } else { cell };
         let edge = self.outline(well);
-        let ring = match self.fill {
-            SwatchFill::Color(Mixed::Same(color)) if self.stroke && self.face.is_none() && self.glyph.is_none() => Some(*color),
-            _ => None,
-        };
+        let ring = self.ring();
         if let Some(glyph) = self.glyph {
             self.well(painter, well, WellFill::Empty);
             painter.with_draw(|draw| {
@@ -839,49 +1114,252 @@ impl Face<'_> {
             }
         }
         if self.marks.transparent {
-            let half = if self.rtl {
-                Rect::from_min_max(well.min, pos2(well.center().x, well.max.y))
-            } else {
-                Rect::from_min_max(pos2(well.center().x, well.min.y), well.max)
-            };
-            painter.checker_with(&Checker::new(), half, CornerRadius::ZERO);
+            let half = self.halves(well)[1].intersect(well);
+            match self.shape {
+                SwatchShape::Square | SwatchShape::Bar => painter.checker_with(&Checker::new(), half, CornerRadius::ZERO),
+                SwatchShape::Round | SwatchShape::Hexagon => painter.clipped(half, |painter| self.color_well(painter, well, Some(CLEAR))),
+            }
         }
         painter.with_draw(|draw| {
             match ring {
                 // The ring's outline sits outside its well, so the well is taken in by one line to keep the outline in the rect.
                 Some(color) => {
                     let inner = RingWell::inside(draw, well).well;
-                    paint_ring(draw, inner, color, style, self.state, self.radius(inner));
+                    match color {
+                        Mixed::Same(color) => paint_ring(draw, inner, *color, style, self.state, self.radius(inner)),
+                        Mixed::Mixed => {
+                            let captioned = self.caption.is_some_and(|caption| !caption.is_empty());
+                            let parts = match self.stroke {
+                                Some(ground) if !captioned => self.parts(well, self.middle_inks(ground)),
+                                _ => Vec::new(),
+                            };
+                            let marked = RingMark { mark: self.mixed_mark, room: None, parts: &parts };
+                            paint_mixed_ring_with(draw, inner, &marked, style, self.state, self.radius(inner));
+                        }
+                    }
                 }
                 None => draw.stroke(&edge, StrokeWidth::Thin, self.state.resolve(&style.edge)),
             }
+            // After the ring, whose band and mark would cover the channel bar and the caption.
+            self.paint_channel(draw, well, ring.map(|_| RingWell::inside(draw, well)));
             self.paint_marks(draw, well);
             let ring = if style.dot > 0.0 { self.outline(cell.shrink(draw.width(StrokeWidth::Thick) / 2.0)) } else { edge };
             draw.stroke(&ring, StrokeWidth::Thick, self.state.resolve(&style.ring));
         });
     }
 
-    /// The cell marks that `Draw` paints, with the corner marks at the start-top and end-bottom corners of the flow.
+    /// The value the face shows as a ring; `None` for a well drawn another way.
+    fn ring(&self) -> Option<&Mixed<Srgba>> {
+        match self.fill {
+            // A ring is drawn on a square or round well: a mixed hexagon stays the filled mixed well.
+            SwatchFill::Color(Mixed::Mixed) if self.shape == SwatchShape::Hexagon => None,
+            SwatchFill::Color(color) if self.stroke.is_some() && self.face.is_none() && self.glyph.is_none() => Some(color),
+            _ => None,
+        }
+    }
+
+    /// Everything on the start side of the middle of `well` and everything on its end side, where the transparent mark
+    /// shows the checker.
+    fn halves(&self, well: Rect) -> [Rect; 2] {
+        let middle = well.center().x;
+        let (left, right) = (Rect::EVERYTHING.with_max_x(middle), Rect::EVERYTHING.with_min_x(middle));
+        if self.rtl { [right, left] } else { [left, right] }
+    }
+
+    /// The [`halves`](Self::halves) of `well`, each with its ink of `inks`; one part where both inks are the same.
+    fn parts<I: Copy + PartialEq>(&self, well: Rect, inks: [I; 2]) -> Vec<(Rect, I)> {
+        if inks[0] == inks[1] { vec![(Rect::EVERYTHING, inks[0])] } else { self.halves(well).into_iter().zip(inks).collect() }
+    }
+
+    /// The inks that stand out from `colors`, those of the start and the end half of the well: one for both, or with the
+    /// transparent mark, whose checker can be far from the color beside it, one for each half.
+    fn inks_on(&self, colors: [Option<Srgba>; 2]) -> [DataColor; 2] {
+        if self.marks.transparent { colors.map(|color| self.style.contrast_ink(&[color])) } else { [self.style.contrast_ink(&colors); 2] }
+    }
+
+    /// The inks of what lies in the start and the end half of a ring's open middle, `ring_mark` for `None`. `ground`
+    /// shows there, and the checker in the transparent mark's half.
+    fn middle_inks(&self, ground: Rgba) -> [Option<DataColor>; 2] {
+        let style = self.style;
+        let checker = self.marks.transparent && !style.mark_reads_on(Some(CLEAR), ground);
+        [None, checker.then(|| style.contrast_ink(&[Some(CLEAR)]))]
+    }
+
+    /// The colours a caption stands on: those the well shows ([`shown_colors`](Self::shown_colors)), and the clear
+    /// well's checker for an empty one.
+    fn caption_colors(&self) -> [Option<Srgba>; 2] {
+        match self.fill {
+            SwatchFill::Empty => [Some(CLEAR); 2],
+            _ => self.shown_colors(),
+        }
+    }
+
+    /// The rect in `well` whose corners the corner marks sit at: the well itself, or for a round or hexagon well the
+    /// rect inscribed in its outline, as the corners of the well's own rect lie outside the shape.
+    fn mark_room(&self, well: Rect) -> Rect {
+        match self.shape {
+            SwatchShape::Square | SwatchShape::Bar => well,
+            SwatchShape::Round => well.shrink(well.width().min(well.height()) / 2.0 * (1.0 - std::f32::consts::FRAC_1_SQRT_2)),
+            // Two thirds of the hexagon's rect: its corners lie on the slanted edges.
+            SwatchShape::Hexagon => Rect::from_center_size(well.center(), well.size() * (2.0 / 3.0)),
+        }
+    }
+
+    /// The cell marks that `Draw` paints, with the corner marks at the start-top, end-top and end-bottom corners of the
+    /// flow. A global or spot mark moves to the start-bottom corner where the source triangle has the end-bottom one.
     fn paint_marks(&self, draw: &Draw<'_>, well: Rect) {
-        let (marks, rtl, side, style) = (&self.marks, self.rtl, self.style.mark_size, self.style);
+        let (marks, rtl, style) = (&self.marks, self.rtl, self.style);
+        let room = self.mark_room(well);
+        let short = room.width().min(room.height());
+        let kind = marks.global || marks.spot;
+        let inks = self.inks_on(self.shown_colors());
+        let every_corner = kind && marks.source.is_some();
+        // A mark of at most half the room leaves the marks at the other corners clear.
+        let side = match self.shape {
+            SwatchShape::Square | SwatchShape::Bar if !every_corner => style.mark_size.min(short),
+            _ => style.mark_size.min(short / 2.0),
+        };
         if marks.edge {
             let inside = self.outline(well.shrink(draw.width(StrokeWidth::Thin)));
             draw.stroke(&inside, StrokeWidth::Thin, style.mark);
         }
         if marks.locked {
-            let x = if rtl { well.max.x - side } else { well.min.x };
-            let square = Rect::from_min_size(pos2(x, well.min.y), Vec2::splat(side));
+            let x = if rtl { room.max.x - side } else { room.min.x };
+            let square = Rect::from_min_size(pos2(x, room.min.y), Vec2::splat(side));
             draw.fill(&PaintShape::Rect(square, CornerRadius::ZERO), style.mark);
         }
         if marks.web_safe {
-            let (c, h) = (well.center(), side / 2.0);
+            let (c, h) = (well.center(), style.mark_size.min(well.width()).min(well.height()) / 2.0);
             let diamond = vec![pos2(c.x, c.y - h), pos2(c.x + h, c.y), pos2(c.x, c.y + h), pos2(c.x - h, c.y)];
             draw.stroke(&PaintShape::Polygon(diamond), StrokeWidth::Thin, style.mark);
         }
         if let Some(color) = marks.source {
-            let (x, step) = if rtl { (well.min.x, side) } else { (well.max.x, -side) };
-            let triangle = vec![pos2(x, well.max.y), pos2(x + step, well.max.y), pos2(x, well.max.y - side)];
+            let (x, step) = if rtl { (room.min.x, side) } else { (room.max.x, -side) };
+            let triangle = vec![pos2(x, room.max.y), pos2(x + step, room.max.y), pos2(x, room.max.y - side)];
             draw.data_fill(&PaintShape::Polygon(triangle), DataColor::new(Color32::from(color)));
+        }
+        if kind {
+            // Keep the mark inside the outline and scale it to small cells as well as palette wells.
+            let inner = well.shrink(draw.width(StrokeWidth::Thin));
+            let side = side.min(inner.width().min(inner.height()) * 0.3);
+            let inner = self.mark_room(inner);
+            if side > 0.0 {
+                let at_left = rtl != marks.source.is_some();
+                let (x, step) = if at_left { (inner.min.x, side) } else { (inner.max.x, -side) };
+                let y = inner.max.y;
+                let triangle = vec![pos2(x, y), pos2(x + step, y), pos2(x, y - side)];
+                // It lies in the end half, or beside a source triangle in the start half.
+                let ink = inks[usize::from(marks.source.is_none())];
+                draw.data_fill(&PaintShape::Polygon(triangle), ink);
+                if marks.spot {
+                    let center = pos2(x + step * 0.3, y - side * 0.3);
+                    let dot = style.contrast_ink(&[Some(Srgba::from(ink.0))]);
+                    draw.data_fill(&PaintShape::Circle(center, side * 0.2), dot);
+                }
+            }
+        }
+        if marks.inverted {
+            // The end-top corner: the one the locked square (start-top) and the source triangle (end-bottom) leave free.
+            let (x, step) = if rtl { (room.min.x, side) } else { (room.max.x, -side) };
+            let triangle = vec![pos2(x, room.min.y), pos2(x + step, room.min.y), pos2(x, room.min.y + side)];
+            let triangle = PaintShape::Polygon(triangle);
+            // In a small square well it reaches past the middle.
+            for (part, ink) in self.parts(well, inks) {
+                draw.clipped(part, |draw| draw.data_fill(&triangle, ink));
+            }
+        }
+    }
+
+    /// The colors the start and the end half of the well show under its caption and marks: both halves of a split well,
+    /// the color of a color well, and the mixed well for any other fill, with the transparent mark's checker over the
+    /// end half. A ring's band lies on the surface behind the well, or on that checker, and is white with
+    /// [`MixedMark::QuestionOnWhite`].
+    fn shown_colors(&self) -> [Option<Srgba>; 2] {
+        let ground = self.stroke.filter(|_| self.ring().is_some());
+        let [start, end] = match (self.fill, ground) {
+            (SwatchFill::Color(Mixed::Same(color)), Some(ground)) => {
+                let band = Some(over(color.to_rgba(), ground).into());
+                [band, if self.marks.transparent { Some(*color) } else { band }]
+            }
+            (SwatchFill::Color(Mixed::Mixed), Some(_)) if self.mixed_mark == MixedMark::QuestionOnWhite => [Some(Srgba::WHITE); 2],
+            (SwatchFill::Color(color), _) => [color.same().copied(); 2],
+            (SwatchFill::Split(before, after), _) => [Some(*before), Some(*after)],
+            _ => [None; 2],
+        };
+        [start, if self.marks.transparent && ground.is_none() { Some(CLEAR) } else { end }]
+    }
+
+    /// The channel bar along the well's bottom, in the channel's data colour, and the caption centred in the well
+    /// above it, in the ink that stands out from the well. In a `ring` the caption is centred in the open middle, in the
+    /// ink that reads on the surface behind the well, and what crosses a band that ink does not read on is in the ink that
+    /// stands out from the band. What lies in the transparent mark's half takes the ink that reads on its checker.
+    fn paint_channel(&self, draw: &Draw<'_>, well: Rect, ring: Option<RingWell>) {
+        let style = self.style;
+        let inset = style.channel_bar_inset;
+        let mut room = well;
+        if let Some(color) = style.channel_bar_color {
+            let bottom = well.max.y - inset;
+            let bar = Rect::from_min_max(pos2(well.min.x + inset, bottom - style.channel_bar_height), pos2(well.max.x - inset, bottom));
+            if bar.is_positive() {
+                draw.data_fill(&PaintShape::Rect(bar, CornerRadius::ZERO), color);
+                room.max.y = bar.min.y;
+            }
+        }
+        if let Some(caption) = self.caption.filter(|caption| !caption.is_empty()) {
+            let run = TextRun::new(caption).role(TypeRole::SectionCaption).align(HAlign::Center).elide();
+            // The channel bar lies on the band, and in a small well over the foot of the open middle as well.
+            let open = ring.and_then(|ring| {
+                let (hole, ground) = (ring.hole?, self.stroke?);
+                let middle = hole.with_max_y(hole.max.y.min(room.max.y));
+                middle.is_positive().then_some((ring, hole, middle, ground))
+            });
+            let Some((ring, hole, middle, ground)) = open else {
+                for (part, ink) in self.parts(well, self.inks_on(self.caption_colors())) {
+                    draw.clipped(part, |draw| {
+                        draw.text(room, &run.clone().data_color(ink));
+                    });
+                }
+                return;
+            };
+            room = Rect::from_center_size(middle.center(), well.size());
+            let layout = draw.layout(&run, room.width());
+            // Where `Draw::text` puts it: a line higher than its room starts at the room's top.
+            let spare = (room.size() - layout.size()).max(Vec2::ZERO);
+            let letters = layout.galley.mesh_bounds.translate((room.min + spare / 2.0).to_vec2());
+            let corner = f32::from(ring.hole_corners(self.radius(ring.well)).nw);
+            let rows = opening_rows(hole, corner, draw.width(StrokeWidth::Hairline));
+            // Text starts on a whole pixel, which can take it half a point off `letters` to any side.
+            let inner = letters.shrink(0.5);
+            let across = |row: &Rect| !row.y_range().intersects(inner.y_range()) || (row.min.x <= inner.min.x && inner.max.x <= row.max.x);
+            let fits = hole.min.y <= inner.min.y && inner.max.y <= hole.max.y && rows.iter().all(across);
+            let part = |rect: Rect, ink: Option<DataColor>| {
+                // The left half holds nothing of what lies right of a row, nor the right half of what lies left of it.
+                if rect.is_positive() {
+                    draw.clipped(rect, |draw| {
+                        draw.text(room, &style.inked(run.clone(), ink));
+                    });
+                }
+            };
+            // On a band the surface shows through, or one near the surface's color, the ink of the middle reads as well.
+            let on_middle = self.middle_inks(ground);
+            let on_band = self.shown_colors().map(|band| (!style.mark_reads_on(band, ground)).then(|| style.contrast_ink(&[band])));
+            if fits || on_middle == on_band {
+                for (half, ink) in self.parts(well, on_middle) {
+                    part(half, ink);
+                }
+                return;
+            }
+            let inks = [(on_middle[0], on_band[0]), (on_middle[1], on_band[1])];
+            for (half, (on_middle, on_band)) in self.parts(well, inks) {
+                part(half.with_max_y(hole.min.y), on_band);
+                part(half.with_min_y(hole.max.y), on_band);
+                for row in rows.iter().filter(|row| row.y_range().intersects(letters.y_range().expand(0.5))) {
+                    let line = Rect::from_x_y_ranges(half.x_range(), row.y_range());
+                    part(line.with_max_x(row.min.x), on_band);
+                    part(row.intersect(half), on_middle);
+                    part(line.with_min_x(row.max.x), on_band);
+                }
+            }
         }
     }
 
@@ -907,6 +1385,12 @@ impl Face<'_> {
             SwatchFill::Color(color) => self.color_well(painter, well, color.same().copied()),
             SwatchFill::Empty => self.color_well(painter, well, Some(CLEAR)),
             SwatchFill::None => self.well(painter, well, WellFill::None),
+            SwatchFill::Neutral => match self.shape {
+                SwatchShape::Hexagon => self.well(painter, well, WellFill::Empty),
+                SwatchShape::Square | SwatchShape::Round | SwatchShape::Bar => {
+                    painter.with_draw(|draw| draw.surface(well, SurfaceKind::Raised, Corners::All));
+                }
+            },
             SwatchFill::Split(before, after) => {
                 self.color_well(painter, well, Some(*before));
                 let middle = well.center().x;
@@ -1077,7 +1561,8 @@ impl SwatchFace {
             state: &state,
             fill: &fill,
             face: None,
-            stroke: false,
+            caption: None,
+            stroke: None,
             marks: CellMarks::default(),
             glyph: None,
             shape: SwatchShape::Square,

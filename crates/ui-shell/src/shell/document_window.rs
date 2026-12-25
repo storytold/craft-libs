@@ -178,14 +178,14 @@ impl<'a> DocumentWindow<'a> {
     }
 
     /// Stands the window at `level` among the windows, in place of an ordinary window's. With
-    /// [`WindowLevel::Palette`] a document window stays above the app's main window while the app is active, as a
-    /// floating document does in the references, drops below a blocking dialog in another window, and hides while the
-    /// main window is minimized.
+    /// [`WindowLevel::Palette`] a document window stays above the app's main window, as a floating document does in the
+    /// references: also under a blocking dialog of the main window, which shows above both, and while another app is
+    /// active, whose windows it does not cover. It hides while the main window is minimized.
     #[must_use]
     pub fn level(mut self, level: WindowLevel) -> Self {
         self.props = match std::mem::take(&mut self.props.mount) {
             Mount::Viewport { fallback, spec } => {
-                let spec = spec.unwrap_or_else(WindowSpec::document).level(level);
+                let spec = spec.unwrap_or_else(WindowSpec::document).level(level).owned(level == WindowLevel::Palette);
                 self.props.mount(Mount::Viewport { fallback, spec: Some(spec) })
             }
             other => self.props.mount(other),
@@ -275,7 +275,7 @@ impl Component for DocumentWindow<'_> {
             }
         }
         let facts = viewport.and_then(|viewport| host.facts(viewport));
-        let focused = facts.is_some_and(|facts| facts.focused);
+        let focused = viewport.is_some_and(|viewport| host.focused(viewport));
         let placed = self.placed.and_then(|rect| {
             let Some(facts) = facts else { return Some(rect) };
             if facts.state != WindowState::Normal {

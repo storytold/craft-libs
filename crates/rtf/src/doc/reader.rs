@@ -7,6 +7,12 @@ use super::styles::{StyleDef, drop_style_formatting, style_fmt};
 use super::{Arc, Cell, FBlock, FTable, Fmt, HashMap, HashSet, Inline, Kind, Meta, Para, Rgb, model};
 use crate::date::{dttm_to_iso, iso_date};
 
+pub(super) struct BookmarkCapture {
+    depth: usize,
+    end: bool,
+    pub(super) name: String,
+}
+
 #[derive(Default)]
 pub(super) struct Reader {
     pub(super) st: St,
@@ -73,7 +79,9 @@ pub(super) struct Reader {
     pub(super) pict_nat: (i32, i32),
     /// The mapping mode `N` of `\wmetafileN`.
     pub(super) pict_mm: i32,
-    pub(super) bkmk: Option<(usize, String)>,
+    pub(super) bkmk: Option<BookmarkCapture>,
+    /// Starts in the current story, keyed by name, and whether their first end was kept.
+    bookmark_starts: HashMap<String, bool>,
     /// Authors of tracked changes (`\revtbl`), and the entry being read.
     rev_authors: Vec<String>,
     pub(super) rev_name: String,
@@ -140,6 +148,7 @@ impl Reader {
         std::mem::swap(&mut o.body, &mut self.body);
         std::mem::swap(&mut o.para, &mut self.para);
         std::mem::swap(&mut o.para_has, &mut self.para_has);
+        std::mem::swap(&mut o.bookmark_starts, &mut self.bookmark_starts);
         std::mem::swap(&mut o.table, &mut self.table);
         std::mem::swap(&mut o.row, &mut self.row);
         std::mem::swap(&mut o.cell, &mut self.cell);
@@ -178,6 +187,7 @@ impl Reader {
     /// The header or footer group closed: keep what it held and go back to the body.
     pub(super) fn end_header_footer(&mut self) {
         let Some((_, which, body)) = self.hf.take() else { return };
+        self.attach_trailing_bookmark_ends();
         if self.para_has || !self.para.inlines.is_empty() {
             self.end_para(false);
         }
@@ -211,6 +221,7 @@ impl Reader {
     /// The footnote or comment group closed: keep its text and leave a marker in the body.
     pub(super) fn end_sub(&mut self) {
         let Some(sub) = self.sub.take() else { return };
+        self.attach_trailing_bookmark_ends();
         if self.para_has || !self.para.inlines.is_empty() {
             self.end_para(false);
         }
@@ -429,20 +440,71 @@ impl Reader {
             self.pict_depth = None;
             self.finish_pict();
         }
-        if let Some((d, _)) = &self.bkmk
-            && self.depth() < *d
-            && let Some((_, name)) = self.bkmk.take()
-        {
-            let name = name.trim().to_string();
-            if !name.is_empty() {
-                self.para.inlines.push(Inline::Anchor(name));
-                self.para_has = true;
-            }
+        let depth = self.depth();
+        if let Some(bookmark) = self.bkmk.take_if(|b| depth < b.depth) {
+            self.finish_bookmark(bookmark);
         }
         self.st = prev;
         self.after_shape_group();
         if self.hf.as_ref().is_some_and(|(d, _, _)| self.depth() < *d) {
             self.end_header_footer();
+        }
+    }
+
+    pub(super) fn capture_bookmark(&mut self, end: bool) {
+        self.bkmk = Some(BookmarkCapture { depth: self.depth(), end, name: String::new() });
+    }
+
+    fn finish_bookmark(&mut self, bookmark: BookmarkCapture) {
+        let name = bookmark.name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let inline = if bookmark.end {
+            // An unmatched or duplicate end would otherwise create a paragraph of its own.
+            let Some(ended) = self.bookmark_starts.get_mut(name) else { return };
+            if std::mem::replace(ended, true) {
+                return;
+            }
+            Inline::AnchorEnd(name.to_string())
+        } else {
+            self.bookmark_starts.entry(name.to_string()).or_insert(false);
+            Inline::Anchor(name.to_string())
+        };
+        self.para.inlines.push(inline);
+        self.para_has = true;
+    }
+
+    /// The last paragraph read into the current story, in the open cell, row or table or else the body.
+    fn last_para_mut(&mut self) -> Option<&mut Para> {
+        let blocks = if !self.cell.is_empty() {
+            &mut self.cell
+        } else if let Some(c) = self.row.last_mut() {
+            &mut c.blocks
+        } else if let Some(c) = self.table.last_mut().and_then(|r| r.last_mut()) {
+            &mut c.blocks
+        } else {
+            &mut self.body
+        };
+        match blocks.last_mut() {
+            Some(FBlock::Para(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// When the pending paragraph holds only bookmark ends, and the story is about to close, move
+    /// them to the end of its last paragraph so that they don't make a paragraph (or cell) of their own.
+    pub(super) fn attach_trailing_bookmark_ends(&mut self) {
+        if self.para.inlines.is_empty() || !self.para.inlines.iter().all(|i| matches!(i, Inline::AnchorEnd(_))) {
+            return;
+        }
+        let ends = std::mem::take(&mut self.para.inlines);
+        match self.last_para_mut() {
+            Some(p) => {
+                p.inlines.extend(ends);
+                self.para_has = false;
+            }
+            None => self.para.inlines = ends,
         }
     }
 
@@ -475,7 +537,8 @@ impl Reader {
         let read = std::mem::take(&mut self.para);
         let props = self.para_props(&self.st);
         let mut p = Para { inlines: read.inlines, mark_ins: read.mark_ins, mark_del: read.mark_del, ..props };
-        if p.kind == Kind::Normal && p.inlines.is_empty() && self.rule_pending {
+        // Bookmark ends show nothing: an empty paragraph that only closes bookmarks is still a rule.
+        if p.kind == Kind::Normal && p.inlines.iter().all(|i| matches!(i, Inline::AnchorEnd(_))) && self.rule_pending {
             p.kind = Kind::Rule;
         }
         self.rule_pending = false;
@@ -513,6 +576,7 @@ impl Reader {
     }
 
     pub(super) fn end_row(&mut self) {
+        self.attach_trailing_bookmark_ends();
         if self.para_has {
             self.end_cell();
         }
@@ -543,6 +607,23 @@ impl Reader {
                 && let Some(prev) = out.last_mut()
             {
                 prev.colspan = (prev.colspan + 1).min(63);
+                // The dropped cell's bookmark ends move to the end of the cell it joins.
+                let ends: Vec<Inline> = c
+                    .blocks
+                    .iter_mut()
+                    .filter_map(|b| if let FBlock::Para(p) = b { Some(p) } else { None })
+                    .flat_map(|p| {
+                        let (ends, rest) = std::mem::take(&mut p.inlines).into_iter().partition(|i| matches!(i, Inline::AnchorEnd(_)));
+                        p.inlines = rest;
+                        ends
+                    })
+                    .collect::<Vec<_>>();
+                if !ends.is_empty() {
+                    match prev.blocks.last_mut() {
+                        Some(FBlock::Para(p)) => p.inlines.extend(ends),
+                        _ => prev.blocks.push(FBlock::Para(Para { inlines: ends, ..Default::default() })),
+                    }
+                }
                 continue;
             }
             out.push(c);

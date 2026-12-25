@@ -252,9 +252,218 @@ impl FontProvider for Installed {
     }
 }
 
-/// Whether the face's character map has `c`.
+/// An [`OutlinePen`](skrifa::outline::OutlinePen) that counts drawable segments and tracks the
+/// bounding box of non-collapsed segments, ignoring zero-length collapsed lines and curves whose
+/// control points and endpoint all coincide with the current point.
+#[derive(Default)]
+struct ContourCount {
+    segments: usize,
+    start: Option<(f32, f32)>,
+    current: Option<(f32, f32)>,
+    bounds: Option<(f32, f32, f32, f32)>,
+    /// The first point of the contour in progress, and the first point after it that differs.
+    origin: Option<(f32, f32)>,
+    direction: Option<(f32, f32)>,
+    /// Whether some contour has points off one line (a contour that retraces a line has no area; a
+    /// self-intersecting one still fills its lobes, whatever its signed area).
+    spread: bool,
+}
+
+impl ContourCount {
+    fn include(&mut self, x: f32, y: f32) {
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        match (self.origin, self.direction) {
+            (None, _) => self.origin = Some((x, y)),
+            (Some(o), None) => {
+                if o != (x, y) {
+                    self.direction = Some((x - o.0, y - o.1));
+                }
+            }
+            (Some(o), Some(d)) => {
+                if f64::from(d.0) * f64::from(y - o.1) != f64::from(d.1) * f64::from(x - o.0) {
+                    self.spread = true;
+                }
+            }
+        }
+        self.bounds = Some(match self.bounds {
+            Some((min_x, min_y, max_x, max_y)) => (min_x.min(x), min_y.min(y), max_x.max(x), max_y.max(y)),
+            None => (x, y, x, y),
+        });
+    }
+
+    fn has_drawable_bounds(&self) -> bool {
+        self.segments > 0 && self.spread && self.bounds.is_some_and(|(min_x, min_y, max_x, max_y)| max_x > min_x && max_y > min_y)
+    }
+}
+
+impl skrifa::outline::OutlinePen for ContourCount {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.origin = None;
+        self.direction = None;
+        self.start = Some((x, y));
+        self.current = Some((x, y));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        if self.current != Some((x, y)) {
+            if let Some((cx, cy)) = self.current {
+                self.include(cx, cy);
+            }
+            self.include(x, y);
+            self.segments = self.segments.saturating_add(1);
+        }
+        self.current = Some((x, y));
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        if self.current != Some((cx0, cy0)) || self.current != Some((x, y)) {
+            if let Some((cx, cy)) = self.current {
+                self.include(cx, cy);
+            }
+            self.include(cx0, cy0);
+            self.include(x, y);
+            self.segments = self.segments.saturating_add(1);
+        }
+        self.current = Some((x, y));
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        if self.current != Some((cx0, cy0)) || self.current != Some((cx1, cy1)) || self.current != Some((x, y)) {
+            if let Some((cx, cy)) = self.current {
+                self.include(cx, cy);
+            }
+            self.include(cx0, cy0);
+            self.include(cx1, cy1);
+            self.include(x, y);
+            self.segments = self.segments.saturating_add(1);
+        }
+        self.current = Some((x, y));
+    }
+
+    fn close(&mut self) {
+        self.current = self.start;
+    }
+}
+
+/// Effective variation location for `data` when `tweak.coords` overrides any axis.
+fn variation_location(font: &skrifa::FontRef<'_>, data: &FontData) -> Option<skrifa::instance::Location> {
+    let coords = data.tweak.coords.as_ref();
+    (!coords.is_empty()).then(|| font.axes().location(coords))
+}
+
+/// Effective variation location for `font` when `set_weight(..., weight)` is applied.
+fn weight_location(font: &skrifa::FontRef<'_>, weight: u16) -> Option<skrifa::instance::Location> {
+    let wght = skrifa::Tag::new(b"wght");
+    let axis = font.axes().iter().find(|axis| axis.tag() == wght)?;
+    let (min, max) = (axis.min_value(), axis.max_value());
+    let value = if min <= max { f32::from(weight).clamp(min, max) } else { f32::from(weight) };
+    (value != axis.default_value()).then(|| font.axes().location([(wght, value)]))
+}
+
+/// Whether `font` draws a non-degenerate outline (nonzero width and height) for `glyph_id` at `location`.
+fn has_outline_contour(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId, location: skrifa::instance::LocationRef<'_>) -> bool {
+    let Some(outline) = font.outline_glyphs().get(glyph_id) else { return false };
+    let mut pen = ContourCount::default();
+    let settings = skrifa::outline::DrawSettings::unhinted(skrifa::instance::Size::unscaled(), location);
+    outline.draw(settings, &mut pen).is_ok() && pen.has_drawable_bounds()
+}
+
+#[cfg(feature = "color_fonts")]
+struct DrawableColorPainter<'a> {
+    font: &'a skrifa::FontRef<'a>,
+    location: skrifa::instance::LocationRef<'a>,
+    clips: Vec<bool>,
+    drew: bool,
+}
+
+#[cfg(feature = "color_fonts")]
+impl skrifa::color::ColorPainter for DrawableColorPainter<'_> {
+    fn push_transform(&mut self, _transform: skrifa::color::Transform) {}
+
+    fn pop_transform(&mut self) {}
+
+    fn push_clip_glyph(&mut self, glyph_id: skrifa::GlyphId) {
+        self.clips.push(has_outline_contour(self.font, glyph_id, self.location));
+    }
+
+    fn push_clip_box(&mut self, clip_box: skrifa::raw::types::BoundingBox<f32>) {
+        self.clips.push(clip_box.x_max > clip_box.x_min && clip_box.y_max > clip_box.y_min);
+    }
+
+    fn pop_clip(&mut self) {
+        self.clips.pop();
+    }
+
+    fn fill(&mut self, brush: skrifa::color::Brush<'_>) {
+        let visible = match brush {
+            skrifa::color::Brush::Solid { alpha, .. } => alpha > 0.0,
+            skrifa::color::Brush::LinearGradient { color_stops, .. }
+            | skrifa::color::Brush::RadialGradient { color_stops, .. }
+            | skrifa::color::Brush::SweepGradient { color_stops, .. } => color_stops.iter().any(|stop| stop.alpha > 0.0),
+        };
+        if visible && self.clips.iter().all(|&non_empty| non_empty) {
+            self.drew = true;
+        }
+    }
+
+    fn push_layer(&mut self, _composite_mode: skrifa::color::CompositeMode) {}
+}
+
+/// Whether `font` stores a readable, non-empty `COLR` glyph for `glyph_id`.
+#[cfg(feature = "color_fonts")]
+fn has_color_glyph(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId, location: skrifa::instance::LocationRef<'_>) -> bool {
+    let Some(glyph) = font.color_glyphs().get(glyph_id) else { return false };
+    let mut painter = DrawableColorPainter { font, location, clips: Vec::new(), drew: false };
+    glyph.paint(location, &mut painter).is_ok() && painter.drew
+}
+
+/// Whether `font` stores a non-empty bitmap strike glyph for `glyph_id`.
+#[cfg(feature = "color_fonts")]
+fn has_bitmap_glyph(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId) -> bool {
+    font.bitmap_strikes().glyph_for_size(skrifa::instance::Size::unscaled(), glyph_id).is_some_and(|bitmap| bitmap.width > 0 && bitmap.height > 0)
+}
+
+/// Maps `c` to a non-`.notdef` glyph ID in `font`.
+fn mapped_glyph_id(font: &skrifa::FontRef<'_>, c: char) -> Option<skrifa::GlyphId> {
+    font.charmap().map(c).filter(|&id| id != skrifa::GlyphId::NOTDEF)
+}
+
+/// Whether `font` maps `c` to a non-`.notdef` glyph that the active renderer draws at `location`
+/// (a drawable outline, or when `color_fonts` is enabled a `COLR` or bitmap glyph, or any
+/// mapped glyph for whitespace or invisible format characters).
+fn font_is_drawable_at(font: &skrifa::FontRef<'_>, c: char, location: skrifa::instance::LocationRef<'_>) -> bool {
+    let Some(id) = mapped_glyph_id(font, c) else { return false };
+    let drawn = !draws(c) || has_outline_contour(font, id, location);
+    #[cfg(feature = "color_fonts")]
+    let drawn = drawn || has_color_glyph(font, id, location) || has_bitmap_glyph(font, id);
+    drawn
+}
+
+/// Whether `font` maps `c` to a non-`.notdef` glyph that the active renderer draws when
+/// registered at `weight` (via [`set_weight`]): a drawable outline, or when `color_fonts` is
+/// enabled a `COLR` or bitmap glyph, or any mapped glyph for whitespace or invisible format
+/// characters.
+pub(crate) fn font_is_drawable_at_weight(font: &skrifa::FontRef<'_>, c: char, weight: u16) -> bool {
+    if !draws(c) {
+        return mapped_glyph_id(font, c).is_some();
+    }
+    let location = weight_location(font, weight);
+    let location = location.as_ref().map_or_else(skrifa::instance::LocationRef::default, Into::into);
+    font_is_drawable_at(font, c, location)
+}
+
+/// Whether the face maps `c` to a non-`.notdef` glyph that the active renderer draws at the
+/// face's effective variation location.
 pub(crate) fn has_char(data: &FontData, c: char) -> bool {
-    skrifa::FontRef::from_index(data.bytes(), data.index).is_ok_and(|font| font.charmap().map(c).is_some())
+    let Ok(font) = skrifa::FontRef::from_index(data.bytes(), data.index) else { return false };
+    if !draws(c) {
+        return mapped_glyph_id(&font, c).is_some();
+    }
+    let location = variation_location(&font, data);
+    let location = location.as_ref().map_or_else(skrifa::instance::LocationRef::default, Into::into);
+    font_is_drawable_at(&font, c, location)
 }
 
 /// Whether `c` shows a glyph: not whitespace, a control, a format character or another invisible

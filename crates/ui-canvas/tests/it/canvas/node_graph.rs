@@ -223,6 +223,16 @@ fn the_first_press_over_a_graph_in_a_canvas_reaches_it() {
     assert!(hosted.clicked.get() > 0, "the first press over a port reaches its node");
 }
 
+/// The canvas gives its body a space in the real run alone, so a graph that waits for it is in no measuring run of the
+/// body. Once settled, that asks for no second pass: not in the next frame, nor in any after it.
+#[trial]
+fn a_settled_graph_in_a_canvas_runs_one_pass_a_frame() {
+    let Hosted { mut fixture, .. } = graph_in_canvas();
+    let passes: Vec<usize> = (0..6).map(|_| fixture.idle(1).passes()).collect();
+    assert!(fixture.by_label("A out").is_some(), "the canvas shows the graph");
+    assert_eq!(passes, [1; 6], "each settled frame runs one pass");
+}
+
 /// The scheme of the unbounded canvas's env: 50 % to 200 %.
 const GRAPH_SCHEME: ZoomScheme = ZoomScheme::new(&[0.5, 1.0, 2.0], ZoomFloor::Fixed(0.5), 2.0);
 

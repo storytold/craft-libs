@@ -10,7 +10,7 @@ gets the case as a project of its own, cut from the combined file (`tests/it/com
 
 Project settings have one value per project, so the settings cases share the files `settings-*`
 (each file holds the changes of all its cases). The generator and how to run it:
-[`tools/README.md`](tools/README.md). Every file has an `.attribution` sidecar in the corpus.
+[EffectCraft's fixture tools guide](https://github.com/storytold/effectcraft/blob/main/crates/aep/tests/fixtures/tools/README.md). Every file has an `.attribution` sidecar in the corpus.
 
 | case | file | composition | change |
 |---|---|---|---|
