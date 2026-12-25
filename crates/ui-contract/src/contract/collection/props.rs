@@ -288,6 +288,20 @@ impl RowHeight {
     }
 }
 
+/// What Tab and Shift+Tab in an open rename do at an item (`Collection::rename_tab`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RenameTab {
+    /// They pass the item.
+    Skip,
+    /// They select the item and open its rename field.
+    Rename,
+    /// They select the item and open no field: the walk ends there. Shift+Tab with no item to stop at above goes to the
+    /// last such item (a layer stack's Background). Where the selection is a pick beside the current item
+    /// ([`CollectionProps::picks_beside_current`]), they move the current item and leave the picks as they are.
+    Select,
+}
+
 /// What a collection reads from the app: plain data. A new builder's name is added to the forwarder list in
 /// `crates/ui-macros/src/props.rs`, so the components that embed these props forward it.
 #[derive(Clone, Debug)]
@@ -428,7 +442,8 @@ pub struct CollectionProps {
     pub current: Option<Arc<dyn Any + Send + Sync>>,
     /// The selection is a pick kept beside the current item (Acrobat's Pages panel): a plain click on an item moves
     /// the lead there and empties the selection, and Cmd/Ctrl- and Shift-clicks pick without moving the lead, counting
-    /// the current item as picked while nothing is. Off, a plain click selects the item it lands on.
+    /// the current item as picked while nothing is. Tab in a rename (`Collection::rename_tab`) moves the lead without
+    /// emptying the picks. Off, a plain click selects the item it lands on.
     pub picks_beside_current: bool,
     /// A click with modifiers on a part that picks its item (a row's thumbnail) picks as a click on the item's own area
     /// does: Cmd/Ctrl toggles, Shift extends. For items whose thumbnail has no command of its own. Off (the default),
