@@ -126,9 +126,10 @@ const BUNDLED_SOURCES: &[u8] = include_bytes!("../index/sources.json");
 
 /// The gzipped indexes compiled in, by their path in `sources.json`.
 #[cfg(feature = "bundled-index")]
-const BUNDLED: [(&str, &[u8]); 2] = [
+const BUNDLED: [(&str, &[u8]); 3] = [
     ("indexes/google-fonts.json.gz", include_bytes!("../index/indexes/google-fonts.json.gz")),
     ("indexes/noto.json.gz", include_bytes!("../index/indexes/noto.json.gz")),
+    ("indexes/artcraft-fonts.json.gz", include_bytes!("../index/indexes/artcraft-fonts.json.gz")),
 ];
 
 #[cfg(feature = "bundled-index")]

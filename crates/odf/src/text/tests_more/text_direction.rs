@@ -1,9 +1,9 @@
 //! Turned text (ODF 1.3 §20.404 `style:writing-mode`, and LibreOffice's own
 //! `loext:writing-mode="bt-lr"` for text running upwards): a table cell's and a text box's text
-//! turned down (`tb-rl`) or up opens as WordCraft's cell text direction and text box direction,
-//! and is written back the same way.
+//! turned down (`tb-rl`, or `tb-lr` with its lines stacking from left to right) or up opens as
+//! WordCraft's cell text direction and text box direction, and is written back the same way.
 
-use crate::text::tests::{NS_T, content_of, package};
+use crate::text::tests::{NS_T, content_of, export_model, package};
 use crate::text::{export, import};
 use craft_wordmodel::Document;
 use craft_wordmodel::para::{InlineObject, ShapeKind};
@@ -43,41 +43,53 @@ fn turned_cells_open_and_save_turned() {
         cell_style("A", r#"style:writing-mode="lr-tb""#),
         cell_style("B", r#"style:writing-mode="tb-rl""#),
         cell_style("C", r#"loext:writing-mode="bt-lr""#),
+        cell_style("E", r#"style:writing-mode="tb-lr""#),
     ]
     .concat();
     let cell = |s: &str| format!(r#"<table:table-cell table:style-name="{s}"><text:p>{s}</text:p></table:table-cell>"#);
     let body = format!(
-        r#"<table:table><table:table-row>{}{}{}<table:table-cell><text:p>D</text:p></table:table-cell></table:table-row></table:table>"#,
+        r#"<table:table><table:table-row>{}{}{}<table:table-cell><text:p>D</text:p></table:table-cell>{}</table:table-row></table:table>"#,
         cell("A"),
         cell("B"),
-        cell("C")
+        cell("C"),
+        cell("E")
     );
     let d = open(&styles, &body);
-    let want = [TextDirection::Horizontal, TextDirection::Down, TextDirection::Up, TextDirection::Horizontal];
+    let want = [TextDirection::Horizontal, TextDirection::Down, TextDirection::Up, TextDirection::Horizontal, TextDirection::DownLeftToRight];
     assert_eq!(cell_directions(&d), want);
-    let saved = export(&d).unwrap();
-    let c = content_of(&saved);
-    assert!(c.contains(r#"style:writing-mode="tb-rl""#) && c.contains(r#"loext:writing-mode="bt-lr""#), "{c}");
-    assert_eq!(cell_directions(&import(&saved).unwrap()), want);
+    // As read (retained markup) and from the model alone (the writer's own mappings).
+    for saved in [export(&d).unwrap(), export_model(&d).unwrap()] {
+        let c = content_of(&saved);
+        assert!(
+            c.contains(r#"style:writing-mode="tb-rl""#) && c.contains(r#"loext:writing-mode="bt-lr""#) && c.contains(r#"style:writing-mode="tb-lr""#),
+            "{c}"
+        );
+        assert_eq!(cell_directions(&import(&saved).unwrap()), want);
+    }
 }
 
 #[test]
 fn turned_text_boxes_open_and_save_turned() {
     let frame_style =
         |n: &str, a: &str| format!(r#"<style:style style:name="{n}" style:family="graphic"><style:graphic-properties {a}/></style:style>"#);
-    let styles =
-        [frame_style("down", r#"style:writing-mode="tb-rl""#), frame_style("up", r#"loext:writing-mode="bt-lr""#), frame_style("across", "")]
-            .concat();
+    let styles = [
+        frame_style("down", r#"style:writing-mode="tb-rl""#),
+        frame_style("up", r#"loext:writing-mode="bt-lr""#),
+        frame_style("across", ""),
+        frame_style("rightwards", r#"style:writing-mode="tb-lr""#),
+    ]
+    .concat();
     let frame = |s: &str| {
         format!(
             r#"<draw:frame draw:style-name="{s}" text:anchor-type="as-char" svg:width="1in" svg:height="2in"><draw:text-box><text:p>{s}</text:p></draw:text-box></draw:frame>"#
         )
     };
-    let d = open(&styles, &format!("<text:p>{}{}{}</text:p>", frame("down"), frame("up"), frame("across")));
-    let want = [TextVert::Vert, TextVert::Vert270, TextVert::Horz];
+    let d = open(&styles, &format!("<text:p>{}{}{}{}</text:p>", frame("down"), frame("up"), frame("across"), frame("rightwards")));
+    let want = [TextVert::Vert, TextVert::Vert270, TextVert::Horz, TextVert::VertLeftToRight];
     assert_eq!(box_directions(&d), want);
-    let saved = export(&d).unwrap();
-    assert_eq!(box_directions(&import(&saved).unwrap()), want);
+    for saved in [export(&d).unwrap(), export_model(&d).unwrap()] {
+        assert_eq!(box_directions(&import(&saved).unwrap()), want);
+    }
 }
 
 #[test]

@@ -191,8 +191,8 @@ fn size_of(r: Rect) -> Result<(usize, usize)> {
 
 impl PsdFile {
     /// The merged (flattened) image. Alpha is the first extra channel when
-    /// [`PsdFile::merged_has_alpha`]; an RGB composite is stored matted against white and has
-    /// the matte removed, as [`PsdFile::composite_rgba8`] does.
+    /// [`PsdFile::merged_has_alpha`]; an RGB, grayscale or CMYK composite is stored matted
+    /// against white and has the matte removed, as [`PsdFile::composite_rgba8`] does.
     pub fn composite_f32(&self) -> Result<FloatImage> {
         self.composite_f32_within(DECODE_BUDGET)
     }
@@ -238,12 +238,18 @@ impl PsdFile {
                 }
             });
         }
-        let unmatte = alpha && h.color_mode == ColorMode::Rgb;
+        // The samples are as stored (CMYK inverted, so white is no ink): the matte comes off them
+        // the same way in every mode, the CMYK black plate included.
+        let unmatte = alpha && matches!(h.color_mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk);
+        let straight = |c: f32, a: f32| ((c - 1.0 + a) / a).clamp(0.0, 1.0);
         for (i, p) in data.iter_mut().enumerate() {
             let a = p[3];
             if unmatte && a > 0.0 && a < 1.0 {
-                for c in p.iter_mut().take(3) {
-                    *c = ((*c + a - 1.0) / a).clamp(0.0, 1.0);
+                for c in p.iter_mut().take(cc.min(3)) {
+                    *c = straight(*c, a);
+                }
+                if let Some(k) = black.get_mut(i) {
+                    *k = straight(*k, a);
                 }
             }
             let [r, g, b] = to_rgb.rgb([p[0], p[1], p[2], black.get(i).copied().unwrap_or(0.0)]);
@@ -781,7 +787,8 @@ mod tests {
     #[test]
     fn a_mesh_that_makes_every_triangle_cover_the_output_is_refused() {
         // A 48×48 custom mesh whose patch corners scatter over the four corners of the
-        // content, so most of the 4608 triangles span the whole 2048² output.
+        // content, so most of the 4608 triangles span the whole output (the work budget grows with
+        // the output's pixels, so the size only sets how much is filled before it runs out).
         let (cols, rows) = (48usize, 48usize);
         let stride = cols * 3 + 1;
         let mut mesh = vec![[0.0, 0.0]; stride * (rows * 3 + 1)];
@@ -794,9 +801,9 @@ mod tests {
             }
         }
         let warp = crate::smart::Warp { style: "warpCustom".into(), bounds: [0.0, 0.0, 16.0, 16.0], cols, rows, mesh, ..Default::default() };
-        let s = so([[0.0, 0.0], [2048.0, 0.0], [2048.0, 2048.0], [0.0, 2048.0]], Some(warp));
+        let s = so([[0.0, 0.0], [512.0, 0.0], [512.0, 512.0], [0.0, 512.0]], Some(warp));
         let content = FloatImage { width: 16, height: 16, data: vec![[1.0, 0.0, 0.0, 1.0]; 256] };
-        assert!(s.render_placed(&content, 1.0, Some((2048, 2048))).is_none());
+        assert!(s.render_placed(&content, 1.0, Some((512, 512))).is_none());
     }
 
     #[test]

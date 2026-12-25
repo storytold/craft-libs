@@ -3,11 +3,12 @@
 
 use std::io::Read;
 
+use craft_offcrypto::rc4::{Rc4, md5};
 use sha1::{Digest, Sha1};
 
 use super::{Piece, body_texts, cfb_file, text_doc};
 use crate::DocbinError;
-use crate::crypt::{F_ENCRYPTED, F_OBFUSCATED, Rc4, md5, xor_array, xor_verifier};
+use crate::crypt::{F_ENCRYPTED, F_OBFUSCATED, xor_array, xor_verifier};
 use crate::{is_encrypted, read, read_with_password};
 
 const TEXT: &str = "Secret \u{20ac} plans";
@@ -54,7 +55,7 @@ fn sha1(parts: &[&[u8]]) -> Vec<u8> {
 fn rc4_stream(data: &mut [u8], skip: usize, key: &dyn Fn(u32) -> Vec<u8>) {
     for (n, chunk) in data.chunks_mut(512).enumerate() {
         let orig = chunk.to_vec();
-        Rc4::new(&key(n as u32)).apply(chunk);
+        Rc4::new(&key(n as u32)).expect("a key").apply(chunk);
         let keep = skip.saturating_sub(n * 512).min(chunk.len());
         chunk[..keep].copy_from_slice(&orig[..keep]);
     }
@@ -92,7 +93,7 @@ fn rc4_header(pw: &str) -> (Vec<u8>, Box<dyn Fn(u32) -> Vec<u8>>) {
     let key: Box<dyn Fn(u32) -> Vec<u8>> = Box::new(move |b| md5(&[trunc.as_slice(), &b.to_le_bytes()].concat()).to_vec());
     let verifier = *b"0123456789abcdef";
     let mut enc = [verifier.to_vec(), md5(&verifier).to_vec()].concat();
-    Rc4::new(&key(0)).apply(&mut enc);
+    Rc4::new(&key(0)).expect("a key").apply(&mut enc);
     ([&[1, 0, 1, 0][..], &salt, &enc].concat(), key)
 }
 
@@ -109,7 +110,7 @@ fn capi_header(pw: &str, bits: u32, hflags: u32) -> (Vec<u8>, Box<dyn Fn(u32) ->
     });
     let verifier = *b"fedcba9876543210";
     let mut enc = [verifier.to_vec(), sha1(&[&verifier])].concat();
-    Rc4::new(&key(0)).apply(&mut enc);
+    Rc4::new(&key(0)).expect("a key").apply(&mut enc);
     let mut body = Vec::new();
     for x in [hflags, 0, 0x6801, 0x8004, bits, 1, 0, 0] {
         body.extend_from_slice(&x.to_le_bytes());
