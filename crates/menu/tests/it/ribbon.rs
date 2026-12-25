@@ -1036,6 +1036,7 @@ fn settled_ribbon_replays_inside_a_memo_view() {
         let _ = MemoView::new("ribbon", MemoRibbon, show_memo_ribbon).show(ui);
     });
     fixture.room(vec2(600.0, 300.0));
+    fixture.motion(MotionMode::Full);
     fixture.settle();
     fixture.idle(2);
 
@@ -1043,6 +1044,17 @@ fn settled_ribbon_replays_inside_a_memo_view() {
     let runs: Vec<MemoRun> =
         last_frame_memo_runs(&ctx).into_iter().filter(|(name, _, _)| name.contains("MemoRibbon")).map(|(_, _, run)| run).collect();
     assert_eq!(runs, vec![MemoRun::Replayed], "an idle settled ribbon should replay inside its MemoView: {runs:?}");
+
+    let group = fixture.by_role(Role::GROUP)[0].rect;
+    fixture.frame(vec![Event::PointerMoved(group.center())]);
+    let hover_runs: Vec<MemoRun> =
+        last_frame_memo_runs(&ctx).into_iter().filter(|(name, _, _)| name.contains("MemoRibbon")).map(|(_, _, run)| run).collect();
+    assert_eq!(hover_runs, vec![MemoRun::Ran], "hovering a group inside a settled memo view must rerun it: {hover_runs:?}");
+
+    fixture.idle(1);
+    let motion_runs: Vec<MemoRun> =
+        last_frame_memo_runs(&ctx).into_iter().filter(|(name, _, _)| name.contains("MemoRibbon")).map(|(_, _, run)| run).collect();
+    assert_eq!(motion_runs, vec![MemoRun::Ran], "the memo view must run again while the glow animates: {motion_runs:?}");
 }
 
 /// Props for the memoized ribbon context-menu replay test.
