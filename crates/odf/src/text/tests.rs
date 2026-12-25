@@ -78,7 +78,7 @@ pub(super) fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 /// `bytes` (a package) with the size its central directory declares for `name` set to `size`.
-fn declare_size(mut bytes: Vec<u8>, name: &str, size: u32) -> Vec<u8> {
+pub(super) fn declare_size(mut bytes: Vec<u8>, name: &str, size: u32) -> Vec<u8> {
     let at = (0..bytes.len())
         .find(|&i| bytes[i..].starts_with(b"PK\x01\x02") && bytes.get(i + 46..).is_some_and(|r| r.starts_with(name.as_bytes())))
         .unwrap();

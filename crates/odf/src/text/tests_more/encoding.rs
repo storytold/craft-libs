@@ -1,7 +1,7 @@
 //! XML files in UTF-16, which every XML reader has to read (XML 1.0 §4.3.3): a document holds
 //! what its UTF-8 copy does (wordcraft#7266).
 
-use crate::text::tests::{NS_T, entry, paras, zip_of};
+use crate::text::tests::{NS_T, declare_size, entry, paras, zip_of};
 use crate::text::{decrypt, export, export_flat, import, import_flat, parse};
 
 /// `xml`, declared as UTF-8, as UTF-16 with a byte-order mark.
@@ -171,6 +171,14 @@ fn a_utf16_manifest_past_the_file_limit_as_utf8_is_refused() {
     for limit in [stored, decoded - 1] {
         assert!(matches!(decrypt_to(limit), Err(crate::text::CryptError::Unsupported(_))));
     }
+}
+
+#[test]
+fn content_past_the_file_limit_is_refused_and_not_opened_empty() {
+    // A flat document in UTF-16 can reach the limit once it is a package in UTF-8.
+    let past = u32::try_from(crate::Limits::DEFAULT.max_entry + 1).unwrap();
+    let e = import(&declare_size(package_with(|xml| xml.as_bytes().to_vec()), "content.xml", past)).unwrap_err();
+    assert!(e.contains("content.xml") && e.contains("larger than"), "{e}");
 }
 
 #[test]
