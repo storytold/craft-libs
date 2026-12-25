@@ -621,7 +621,9 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             let mut browser = before.browser.clone();
             let measuring = ui.is_sizing_pass() || craft_ui::runtime::measure::active(ui.ctx());
             // A request made while this picker was open; the opening pass reveals the current preset itself.
-            let reveal = before.reveal.clone().filter(|_| cx.memory::<WasOpen>().0);
+            // A picker the host closed since then opens no groups and keeps the request.
+            let closed = opened_at.as_mut().is_some_and(|(_, open)| !matches!(open.reborrow().read(cx), Some(Mixed::Same(true))));
+            let reveal = before.reveal.clone().filter(|_| !closed && cx.memory::<WasOpen>().0);
             if let Some(key) = &reveal {
                 browser.open_around(source.rows(ui.ctx(), &env).as_slice(), key, DefaultOpen::All);
             }

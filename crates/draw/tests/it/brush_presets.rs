@@ -836,15 +836,37 @@ fn grouped_rows(_: &(), env: &Env) -> Vec<PresetRow<u32>> {
 struct ViewProps<'a> {
     current: Option<u32>,
     state: &'a mut Tracked<BrushPickerState<u32>>,
+    open: bool,
 }
 
 fn picker_view(props: &mut ViewProps<'_>, ui: &mut egui::Ui) {
     let rows = PresetSource::new((), PresetFns::new(grouped_rows));
     let values = BrushPickerValues::new(12.0, Some(1.0));
-    let mut open = true;
     let _ = BrushPresetPicker::new("Brush Preset picker", Bind::bound(&mut props.current), &rows, bind_tracked!(props.state), values)
-        .open_at(POINT, Bind::bound(&mut open))
+        .open_at(POINT, Bind::bound(&mut props.open))
         .show(ui);
+}
+
+/// The app's side of [`picker_view`].
+struct Viewed {
+    current: Option<u32>,
+    state: Tracked<BrushPickerState<u32>>,
+    open: bool,
+}
+
+/// [`picker_view`] in a memoized view, open, with preset 1 current and the second group closed.
+fn view_rig() -> (Fixture, Rc<RefCell<Viewed>>) {
+    let mut state = BrushPickerState::new();
+    state.browser.toggled.insert(101);
+    let host = Rc::new(RefCell::new(Viewed { current: Some(1), state: Tracked::new(state), open: true }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let Viewed { current, state, open } = &mut *shown.borrow_mut();
+        let _ = MemoView::new("picker", ViewProps { current: *current, state, open: *open }, picker_view).show(ui);
+    });
+    fixture.room(Vec2::new(640.0, 720.0));
+    fixture.settle();
+    (fixture, host)
 }
 
 /// The app asks the open picker for a preset in a closed group below the visible rows (storytold/photocraft#28239): its
@@ -852,21 +874,12 @@ fn picker_view(props: &mut ViewProps<'_>, ui: &mut egui::Ui) {
 /// in a measuring run first, which leaves the request to the real run.
 #[trial]
 fn an_open_picker_scrolls_to_the_preset_the_app_asks_for_once() {
-    let mut state = BrushPickerState::new();
-    state.browser.toggled.insert(101);
-    let host = Rc::new(RefCell::new((Some(1), Tracked::new(state))));
-    let shown = Rc::clone(&host);
-    let mut fixture = Fixture::new(move |ui| {
-        let (current, state) = &mut *shown.borrow_mut();
-        let _ = MemoView::new("picker", ViewProps { current: *current, state }, picker_view).show(ui);
-    });
-    fixture.room(Vec2::new(640.0, 720.0));
-    fixture.settle();
+    let (mut fixture, host) = view_rig();
     let newest = format!("Brush {NEWEST}, 45 px");
     assert!(fixture.by_label(&newest).is_none(), "its group is closed");
 
-    host.borrow_mut().0 = Some(NEWEST);
-    host.borrow_mut().1.reveal(NEWEST);
+    host.borrow_mut().current = Some(NEWEST);
+    host.borrow_mut().state.reveal(NEWEST);
     fixture.idle(5);
     let popup = popover(&fixture);
     let tile = fixture.by_label(&newest).expect("the preset shows").rect;
@@ -883,6 +896,16 @@ fn an_open_picker_scrolls_to_the_preset_the_app_asks_for_once() {
     fixture.idle(30);
     let after = fixture.by_label(&newest).map(|target| target.rect);
     assert!(after.is_none_or(|after| after.min.y > tile.min.y), "the list scrolled away and stays there: {after:?}");
+}
+
+/// The app closes the picker and asks it for a preset before the next pass: the closed picker opens no group.
+#[trial]
+fn a_picker_the_app_closed_opens_no_group_for_a_request() {
+    let (mut fixture, host) = view_rig();
+    host.borrow_mut().open = false;
+    host.borrow_mut().state.reveal(NEWEST);
+    fixture.idle(3);
+    assert!(host.borrow().state.browser.toggled.contains(&101), "the second group stays closed");
 }
 
 /// A picker over two presets with no current preset and the recent row holding Soft Round then Hard Round, opened
