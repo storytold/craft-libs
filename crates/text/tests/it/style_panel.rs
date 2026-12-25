@@ -536,21 +536,24 @@ fn a_kept_selection_picks_one_row() {
     assert!(matches!(ran[..], [TextStyleAction::Delete(_)]), "{ran:?}");
 }
 
-/// The keyboard picks several rows too: Cmd+arrow moves without picking, Ctrl+Space adds the row.
+/// The keyboard picks several rows too: Cmd+arrow moves without picking, Ctrl+Space adds the row. On macOS those are two
+/// keys, so Command is up before Control+Space.
 #[trial]
 fn picking_several_works_from_the_keyboard() {
-    let (mut fixture, state) = picking_panel();
-    click_row(&mut fixture, &state, "Strong", Modifiers::NONE);
-    assert_eq!(picked(&state), [2]);
-    fixture.hold(Modifiers::COMMAND).idle(2);
-    fixture.key(Key::ArrowDown, Modifiers::COMMAND).idle(2);
-    assert_eq!(picked(&state), [2], "the arrow picked nothing");
-    fixture.chord(craft_behavior::keys::COLLECTION_TOGGLE_CHORD).idle(2);
-    fixture.hold(Modifiers::NONE).idle(2);
-    assert_eq!(picked(&state), [2, 3]);
-    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![], "and applied nothing");
-    fixture.key(Key::Delete, Modifiers::NONE).idle(4);
-    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::DeleteHighlighted]);
+    use craft_host::target::Os;
+    for os in [Os::Mac, Os::Windows, Os::Linux] {
+        let (mut fixture, state) = picking_panel();
+        fixture.os(os).idle(2);
+        click_row(&mut fixture, &state, "Strong", Modifiers::NONE);
+        assert_eq!(picked(&state), [2], "{os:?}");
+        fixture.key(Key::ArrowDown, Modifiers::COMMAND).idle(2);
+        assert_eq!(picked(&state), [2], "the arrow picked nothing, {os:?}");
+        fixture.chord(craft_behavior::keys::COLLECTION_TOGGLE_CHORD).idle(2);
+        assert_eq!(picked(&state), [2, 3], "{os:?}");
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![], "and applied nothing, {os:?}");
+        fixture.key(Key::Delete, Modifiers::NONE).idle(4);
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::DeleteHighlighted], "{os:?}");
+    }
 }
 
 /// While several rows are selected, Delete is the only footer button and row menu entry on a style that is enabled.
