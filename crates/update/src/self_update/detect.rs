@@ -559,7 +559,7 @@ pub(super) fn detect(app: &App, exe: &Path) -> Option<Install> {
     None
 }
 
-/// What `exe`'s MSI update does (update in place, or move a per-user copy to everyone), or why it
+/// What `exe`'s MSI update does (update in place, in the install context it has), or why it
 /// stops. Asked while the app still runs (so it can show the error) and again by the helper.
 #[cfg(windows)]
 pub(super) fn msi_step(app: &App, exe: &Path) -> Result<crate::msi_migrate::Step, String> {
