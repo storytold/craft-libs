@@ -47,16 +47,16 @@ under the same clip share one `Arc<ClipPath>`). An item shows inside its region 
 clip paths. A clip that is everything outside a path is that path inside a rectangle around the whole
 drawing, under the even-odd rule.
 
-`Picture::skipped_records` counts records of a type the reader does not play, so a caller can say
-that part of a file was not read. The other fields report what the reader left out or drew
-differently:
+`Picture::skipped_records` counts records of a type the reader does not play, and region paints and
+gradients whose data it cannot read or that are past a limit, so a caller can say that part of a file
+was not read. The other fields report what the reader left out or drew differently:
 
 | Field | Reports |
 |---|---|
 | `truncated` | The reader returned partial artwork after a limit stopped the parse or discarded an operation from a full path bracket. Truncation in a nested metafile also sets this flag. |
 | `dropped_images` | Images that were not read: bitmaps past a size, item, byte or decode limit or not decodable, EMF+ metafile images that do not parse or are nested too deep, and pattern or texture brushes whose bitmap was not read, a pen's brush included (counted when the brush or pen is created). An image with no pixels, or drawn from a source rectangle that selects none, is not counted. |
 | `ignored_clips` | Clip changes not applied as the file asks: a region of more rectangles than the limit or that cannot be read, and a combination whose outlines could not be merged (too many path operations, no work budget left, or the `clip-ops` feature is off). The clip then stays as it was, except that an EMF+ union becomes the rectangle around both areas. A change that cannot alter the clip is not counted. |
-| `unplayed_raster_ops` | Raster operations that invert what is below, which a picture does not hold, such as `DSTINVERT`, or `PATINVERT` with a brush that is not black (the bits an operation takes from the source and the brush are drawn, and the inverted ones are read over white), and operations that read the brush when none is selected (the bitmap, if the operation reads it, is drawn as a plain copy). In a QuickDraw picture, drawings whose transfer mode is unknown or whose result can differ from QuickDraw's (see [QuickDraw pictures](#quickdraw-pictures)). |
+| `unplayed_raster_ops` | Raster operations that invert what is below, which a picture does not hold, such as `DSTINVERT`, a region inversion, or `PATINVERT` with a brush that is not black (the bits an operation takes from the source and the brush are drawn, and the inverted ones are read over white), and operations that read the brush when none is selected (the bitmap, if the operation reads it, is drawn as a plain copy). In a QuickDraw picture, drawings whose transfer mode is unknown or whose result can differ from QuickDraw's (see [QuickDraw pictures](#quickdraw-pictures)). |
 
 An EMF+ metafile image adds its own counts, `skipped_records` included, once, the first time it is
 drawn. A metafile image that the byte limit refuses is counted in `dropped_images`, and its own
@@ -82,12 +82,12 @@ decoder is where the size, pixel and work limits have to be enforced.
 | Headers | Placeable header, memory and disk metafile headers. |
 | Mapping | `SETMAPMODE`, `SETWINDOWORG`, `SETWINDOWEXT`, `SETVIEWPORTORG`, `SETVIEWPORTEXT`, `OFFSETWINDOWORG`, `OFFSETVIEWPORTORG`, `SCALEWINDOWEXT`, `SCALEVIEWPORTEXT`, all map modes (text, metric, isotropic, anisotropic). A placeable file is played into its box the way Office plays it. |
 | State | `SAVEDC`, `RESTOREDC`, `SETPOLYFILLMODE`, `SETROP2`, `SETBKMODE`, `SETBKCOLOR`, `SETTEXTCOLOR`, `SETTEXTALIGN`. |
-| Objects | `CREATEPENINDIRECT` (style, cap and join bits), `CREATEBRUSHINDIRECT` (solid, null, hatched), `DIBCREATEPATTERNBRUSH`, `CREATEFONTINDIRECT`, `SELECTOBJECT`, `DELETEOBJECT`, stock objects, `CREATEREGION`. `CREATEPALETTE` and `CREATEPATTERNBRUSH` take their handle slot. |
-| Drawing | `MOVETO`, `LINETO`, `POLYLINE`, `POLYGON`, `POLYPOLYGON`, `RECTANGLE`, `ROUNDRECT`, `ELLIPSE`, `ARC`, `PIE`, `CHORD`, `PATBLT`. |
+| Objects | `CREATEPENINDIRECT` (style, cap and join bits), `CREATEBRUSHINDIRECT` (solid, null, hatched), `DIBCREATEPATTERNBRUSH`, `CREATEPATTERNBRUSH` (bitmaps of 1, 24 and 32 bits a pixel), `CREATEFONTINDIRECT`, `SELECTOBJECT`, `DELETEOBJECT`, stock objects, `CREATEREGION`. `CREATEPALETTE` takes its handle slot. |
+| Drawing | `MOVETO`, `LINETO`, `POLYLINE`, `POLYGON`, `POLYPOLYGON`, `RECTANGLE`, `ROUNDRECT`, `ELLIPSE`, `ARC`, `PIE`, `CHORD`, `PATBLT`, `FILLREGION`, `FRAMEREGION`, `PAINTREGION`; `INVERTREGION` is counted in `unplayed_raster_ops`. |
 | Bitmaps | `STRETCHDIB`, `DIBSTRETCHBLT`, `DIBBITBLT` (with or without a source). |
 | Text | `EXTTEXTOUT` (rectangle, opaque, clipped, dx), `TEXTOUT`, decoded in the selected font's character set: code pages 1250 to 1258 and 874, Shift_JIS, UHC, GBK and Big5 (a double-byte character takes the advances of both its bytes), and the symbol character set (also the Symbol font under `DEFAULT_CHARSET`), whose codes stay in the private-use area at U+F000. Face names are read in the font's code page. Johab pairs are blanks. |
 | Clipping | `INTERSECTCLIPRECT`, `EXCLUDECLIPRECT`, `SELECTCLIPREGION`, `OFFSETCLIPRGN`. |
-| Not read | Flood fills, `SETPIXEL`, region paints (`FILLREGION`, `FRAMEREGION`, `PAINTREGION`, `INVERTREGION`), the device-dependent `BITBLT`, `STRETCHBLT` and `SETDIBTODEV`. They are counted in `skipped_records`. |
+| Not read | Flood fills, `SETPIXEL`, the device-dependent `BITBLT`, `STRETCHBLT` and `SETDIBTODEV`. They are counted in `skipped_records`. |
 
 ### EMF (MS-EMF)
 
@@ -97,13 +97,14 @@ decoder is where the size, pixel and work limits have to be enforced.
 | Mapping | `SETMAPMODE`, window and viewport origin and extent, `SCALEVIEWPORTEXTEX`, `SCALEWINDOWEXTEX`, `SETWORLDTRANSFORM`, `MODIFYWORLDTRANSFORM`. |
 | State | `SAVEDC`, `RESTOREDC`, `SETPOLYFILLMODE`, `SETROP2`, `SETBKMODE`, `SETBKCOLOR`, `SETTEXTCOLOR`, `SETTEXTALIGN`, `SETMITERLIMIT`, `SETARCDIRECTION`. |
 | Objects | `CREATEPEN`, `EXTCREATEPEN` (cosmetic and geometric, cap, join, user-style dashes), `CREATEBRUSHINDIRECT`, `CREATEMONOBRUSH`, `CREATEDIBPATTERNBRUSHPT`, `EXTCREATEFONTINDIRECTW`, `SELECTOBJECT`, `DELETEOBJECT`, stock objects. |
-| Drawing | `MOVETOEX`, `LINETO`, `POLYLINE(16)`, `POLYLINETO(16)`, `POLYGON(16)`, `POLYBEZIER(16)`, `POLYBEZIERTO(16)`, `POLYPOLYLINE(16)`, `POLYPOLYGON(16)`, `RECTANGLE`, `ROUNDRECT`, `ELLIPSE`, `ARC`, `CHORD`, `PIE`. |
+| Drawing | `MOVETOEX`, `LINETO`, `POLYLINE(16)`, `POLYLINETO(16)`, `POLYGON(16)`, `POLYBEZIER(16)`, `POLYBEZIERTO(16)`, `POLYPOLYLINE(16)`, `POLYPOLYGON(16)`, `RECTANGLE`, `ROUNDRECT`, `ELLIPSE`, `ARC`, `CHORD`, `PIE`, `FILLRGN`, `FRAMERGN`, `PAINTRGN`; `INVERTRGN` is counted in `unplayed_raster_ops`. |
+| Gradients | `GRADIENTFILL`, rectangles and triangles, as an `Item::Pattern` with a sampled tile (a shape of one color is an `Item::Path`). The alpha of its colors is not used. |
 | Paths | `BEGINPATH`, `ENDPATH`, `CLOSEFIGURE`, `FILLPATH`, `STROKEPATH`, `STROKEANDFILLPATH`, `ABORTPATH`, `SELECTCLIPPATH` (all five modes). |
 | Bitmaps | `BITBLT`, `STRETCHBLT`, `STRETCHDIBITS`, `SETDIBITSTODEVICE`, `ALPHABLEND` (constant and per-pixel alpha), `TRANSPARENTBLT`, `MASKBLT` and `PLGBLT` (the mask repeats when it is smaller than the drawing). |
 | Raster operations | All 256, in WMF too. The source, the brush and the operation's truth table give each pixel; pixels that keep what is below are transparent. A pattern brush is read once for each source pixel. Source-less operations fill with the brush, black or white. `SRCAND`, `SRCPAINT` and `SRCINVERT` are drawn as they look over white. |
 | Text | `EXTTEXTOUTA`, `EXTTEXTOUTW`, `SMALLTEXTOUT`; 8-bit strings are decoded as WMF text is; glyph-index strings are left out. |
 | Clipping | `INTERSECTCLIPRECT`, `EXCLUDECLIPRECT`, `EXTSELECTCLIPRGN` (all five modes), `SELECTCLIPPATH`, `OFFSETCLIPRGN`, `SETMETARGN`. |
-| Not read | `ANGLEARC`, `ARCTO`, `POLYDRAW(16)`, `SETPIXELV`, flood fills, region paints, `GRADIENTFILL`, `POLYTEXTOUT`, `WIDENPATH`, `SETLAYOUT`. Unknown types are counted in `skipped_records`. |
+| Not read | `ANGLEARC`, `ARCTO`, `POLYDRAW(16)`, `SETPIXELV`, flood fills, `POLYTEXTOUT`, `WIDENPATH`, `SETLAYOUT`. Unknown types are counted in `skipped_records`. |
 
 ### EMF+ (MS-EMFPLUS)
 
@@ -273,11 +274,12 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 | Object table slots | 4,096 | The object is not stored. |
 | `SAVEDC` depth | 1,024 | The parse stops. |
 | Clip paths nested in one clip (the device context's clip, its metaregion and the EMF+ clip each have their own) | 32 | They are merged into one. When they cannot be, the clip stays as it was and the change is counted in `ignored_clips`. |
-| Rectangles in one region record | 4,096 | The region is not read, and counted in `ignored_clips`. |
+| Rectangles in one region record | 4,096 | The region is not read. It is counted in `ignored_clips` when a clip uses it and in `skipped_records` when a record paints it. |
+| Strokes of one region frame, in each direction | 32,768 | The frame is counted in `skipped_records`. |
 | Rectangles in the clip region an item carries (PICT: rectangles in any region) | 64 | The region is a clip path instead (PICT: further rectangles are dropped, which can only hide drawing). |
 | Path operations merged in one clip combination | 4,096 | The clip change is counted in `ignored_clips`. |
 | Thinnest part kept when clip outlines are merged | 2.5e-6 of the longer side of the shapes together, or an eighth of a unit when that is less (2^-23 of the farthest coordinate past 1,048,576, up to half a unit; at least 2.5e-10 of that side) | A thinner part is left out of the merged clip. |
-| Work in one file: pixels of brush tiles, gradients, masks and raster operations, points and path segments read for clips, what each draw of a stored EMF+ path or image copies (a nested picture's points and pixels included), and cutting items to an EMF+ clip polygon | 2^28 steps | The parse stops; a clip change is counted in `ignored_clips`. |
+| Work in one file: pixels of brush tiles, gradients, masks and raster operations, rectangles of regions, points and path segments read for clips, what each draw of a stored EMF+ path or image copies (a nested picture's points and pixels included), and cutting items to an EMF+ clip polygon | 2^28 steps | The parse stops; a clip change is counted in `ignored_clips`. |
 | Pen style entries | 16 | Further entries are dropped. |
 | Pixels in one bitmap, with a GIF's first frame when it is wider or taller than the image | 40,000,000 | The bitmap is left out. |
 | Pixels of a `MASKBLT` that only fills with the brush | 4,000,000 | The mask is drawn coarser. |
@@ -288,6 +290,7 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 | TIFF with JPEG or fax compression, 64-bit offsets, more than 8 samples a pixel, tiles with samples that are neither color nor alpha, a tile side over 32,768, strips or tiles of more bytes than the file, or one of the fields that give these twice | none | The image is left out before it is decoded. |
 | Pixels of all images and pixel patterns in one QuickDraw picture | 40,000,000 | Further images are left out before they are decoded. A QuickTime image that fails to decode takes nothing from this limit. |
 | Pattern tile side | 256 | The brush is not made. |
+| Cells of a `GRADIENTFILL` shape, across and down | 128 | The colors between cells come from smoothing the tile. A diagonal triangle thinner than a cell does not keep the colors across it apart. |
 | Characters in one string | 16,384 (EMF+: 32,768) | The string is cut. |
 | EMF+ objects, save stack | 64, 64 | Ignored. |
 | EMF+ points in one record; region nodes | 100,000 | The list is cut; the region is not made. |

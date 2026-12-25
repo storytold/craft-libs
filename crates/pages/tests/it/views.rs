@@ -964,6 +964,7 @@ fn most_held_scrolling(reach: Option<f32>) -> (usize, usize) {
     fixture.room(vec2(900.0, 600.0));
     fixture.settle();
     let mut last = f64::NAN;
+    #[expect(clippy::while_float, reason = "the offset stops at the end of the pages")]
     while state.borrow().offset.1 != last {
         last = state.borrow().offset.1;
         state.borrow_mut().offset.1 += 400.0;
