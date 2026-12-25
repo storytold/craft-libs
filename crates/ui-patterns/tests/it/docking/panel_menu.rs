@@ -6,7 +6,7 @@ use craft_behavior::Mixed;
 use craft_behavior::PartKey;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, PanelState, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, ShowContainer as _, Tracked};
-use craft_ui::docking::{DockConfig, DockPanels, HidePanels, PanelKey, PanelSpec, PanelSpecs, WindowMenuRows};
+use craft_ui::docking::{DockConfig, DockPanels, HidePanels, PanelDocument, PanelKey, PanelSpec, PanelSpecs, WindowMenuRows};
 use craft_ui::menu::{Menu, PanelRow};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
@@ -309,6 +309,117 @@ fn tab_reaches_the_tabs_then_the_drag_band_then_the_panel_menu_button() {
         parts.push(fixture.focused_stop().and_then(|(_, part)| part).map(|part| part.key));
     }
     assert_eq!(parts, vec![Some(PartKey::new("grip")), Some(PartKey::new("panel_menu"))], "Tab order after the tabs");
+}
+
+/// The header parts Tab reaches, in order, in a dock of one lone panel 400 points wide with `config`.
+fn lone_group_parts(config: DockConfig) -> Vec<Option<PartKey>> {
+    lone_parts_of(Specs, config)
+}
+
+/// [`lone_group_parts`] of a panel `specs` describes.
+fn lone_parts_of<S: PanelSpecs<usize> + 'static>(specs: S, config: DockConfig) -> Vec<Option<PartKey>> {
+    narrow_parts_of(specs, Layout::new(Some(Node::tabs(vec![0], 0)), Vec::new()), None, config)
+}
+
+/// The header parts Tab reaches, in order, in a dock 400 points wide of `layout`, which shows only the panels of `keep`.
+fn narrow_parts_of<S: PanelSpecs<usize> + 'static>(
+    specs: S,
+    layout: Layout<usize>,
+    keep: Option<Tracked<BTreeSet<PanelKey>>>,
+    config: DockConfig,
+) -> Vec<Option<PartKey>> {
+    let mut workspace = Arc::new(Workspace::new(layout));
+    let specs = Tracked::new(specs);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = Panels;
+        let area = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut host, config.clone());
+        area.hide(keep.as_ref().map_or(HidePanels::None, HidePanels::Except)).show(ui);
+    });
+    fixture.room(Vec2::new(400.0, 600.0)).settle();
+    let mut parts = Vec::new();
+    for _ in 0..8 {
+        fixture.key(Key::Tab, Modifiers::NONE).idle(1);
+        parts.push(fixture.focused_stop().and_then(|(_, part)| part).map(|part| part.key));
+    }
+    parts
+}
+
+/// A lone group narrower than `DockConfig::tab_only_narrower_than` drops its drag band and menu button, since its tab
+/// drags it and opens its menu; a titled header has no tab to open the menu, so it keeps the button.
+#[trial]
+fn a_titled_header_keeps_its_menu_button_under_tab_only() {
+    let (grip, menu) = (Some(PartKey::new("grip")), Some(PartKey::new("panel_menu")));
+    let narrow = DockConfig::default().tab_only_narrower_than(1000);
+    let tab_only = lone_group_parts(narrow.clone());
+    assert!(!tab_only.contains(&grip) && !tab_only.contains(&menu), "the tab alone: {tab_only:?}");
+    let titled = lone_group_parts(narrow.titled_headers(true));
+    assert!(titled.contains(&menu), "the titled header keeps the menu button: {titled:?}");
+}
+
+/// With a tab menu of its own, a tab opens only that menu, so a narrow lone group keeps the button of the whole one.
+#[trial]
+fn a_tab_menu_keeps_the_panel_menu_button_under_tab_only() {
+    let parts = lone_group_parts(DockConfig::default().tab_only_narrower_than(1000).tab_context_menu(true));
+    assert!(parts.contains(&Some(PartKey::new("panel_menu"))), "the menu button stays: {parts:?}");
+}
+
+/// Panels named by number, each with an open document: a lone panel shows two tabs, its own and the document's.
+#[derive(PlainData)]
+struct WithDocuments;
+
+impl PanelSpecs<usize> for WithDocuments {
+    fn spec(&self, panel: &usize) -> PanelSpec {
+        PanelSpec::new(format!("Panel {panel}")).documents(vec![PanelDocument::new(1, "Doc 1").shown(true)])
+    }
+}
+
+/// Panels named by number that show no tab while alone in their group.
+#[derive(PlainData)]
+struct HidesLoneTab;
+
+impl PanelSpecs<usize> for HidesLoneTab {
+    fn spec(&self, panel: &usize) -> PanelSpec {
+        PanelSpec::new(format!("Panel {panel}")).hide_lone_tab(true)
+    }
+}
+
+/// A lone panel with a document shows two tabs, so a narrow group keeps its drag band and menu button.
+#[trial]
+fn a_lone_panel_with_documents_keeps_its_drag_band_and_menu_button_under_tab_only() {
+    let parts = lone_parts_of(WithDocuments, DockConfig::default().tab_only_narrower_than(1000));
+    let (grip, menu) = (Some(PartKey::new("grip")), Some(PartKey::new("panel_menu")));
+    assert!(parts.contains(&grip) && parts.contains(&menu), "two tabs keep both: {parts:?}");
+}
+
+/// A panel that hides its lone tab has no tab to stand for the header, so a narrow group keeps its band and button.
+#[trial]
+fn a_panel_that_hides_its_lone_tab_keeps_its_drag_band_and_menu_button_under_tab_only() {
+    let parts = lone_parts_of(HidesLoneTab, DockConfig::default().tab_only_narrower_than(1000));
+    let (grip, menu) = (Some(PartKey::new("grip")), Some(PartKey::new("panel_menu")));
+    assert!(parts.contains(&grip) && parts.contains(&menu), "no tab keeps both: {parts:?}");
+}
+
+/// A panel left alone by the ones its host hides still shares its group with them, so a narrow group keeps its drag
+/// band and menu button, which act on the whole group.
+#[trial]
+fn a_panel_alone_beside_hidden_ones_keeps_its_drag_band_and_menu_button_under_tab_only() {
+    let layout = Layout::new(Some(Node::tabs(vec![0, 1], 0)), Vec::new());
+    let keep = Tracked::new(BTreeSet::from([PanelKey::of(&0_usize)]));
+    let parts = narrow_parts_of(Specs, layout, Some(keep), DockConfig::default().tab_only_narrower_than(1000));
+    let (grip, menu) = (Some(PartKey::new("grip")), Some(PartKey::new("panel_menu")));
+    assert!(parts.contains(&grip) && parts.contains(&menu), "the hidden panel keeps both: {parts:?}");
+}
+
+/// A minimized group shows no body to give room to: a narrow one keeps its band, whose double press expands it.
+#[trial]
+fn a_minimized_group_keeps_its_drag_band_and_menu_button_under_tab_only() {
+    let mut group = Group::new(vec![0], 0);
+    group.minimized = true;
+    let dock = Node::dock(DockEdge::End, vec![Column::new(vec![group]).with_width(200.0)]);
+    let layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![1], 0), dock)), Vec::new());
+    let parts = narrow_parts_of(Specs, layout, None, DockConfig::default().tab_only_narrower_than(1000));
+    let (grip, menu) = (Some(PartKey::new("grip")), Some(PartKey::new("panel_menu")));
+    assert!(parts.contains(&grip) && parts.contains(&menu), "the minimized group keeps both: {parts:?}");
 }
 
 /// A panel in a column collapsed to icons shows in its flyout: its Window menu row opens the flyout, is checked while

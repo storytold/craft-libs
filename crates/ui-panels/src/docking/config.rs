@@ -123,6 +123,10 @@ pub struct DockConfig {
     pub centered_titled_headers: bool,
     /// The wheel over a tab strip shows the next or previous panel, one per wheel notch.
     pub wheel_selects_tabs: bool,
+    /// A docked group with one tab and narrower than this many points gives its whole header to the tab: no drag band (the tab
+    /// drags the group) and no panel menu button (a context request on the tab opens the menu). A minimized group keeps
+    /// them, and so does a group with panels the host hides. Zero, the default: every group keeps its band.
+    pub tab_only_narrower_than: u16,
     /// The look of the groups' panel tabs: the shown tab on the panel surface ([`PanelTabLook::Plain`]), on a
     /// filled rounded pill ([`PanelTabLook::Pill`]), on that pill with an upper-case caption label
     /// ([`PanelTabLook::PillCaption`]), a square filled block on a canvas strip ([`PanelTabLook::Block`]), or an
@@ -218,6 +222,7 @@ impl Default for DockConfig {
             titled_headers: false,
             centered_titled_headers: false,
             wheel_selects_tabs: false,
+            tab_only_narrower_than: 0,
             tab_look: PanelTabLook::Plain,
             native_windows: true,
             group_order_items: false,
@@ -458,6 +463,13 @@ impl DockConfig {
     #[must_use]
     pub fn flyout_float_button(mut self, on: bool) -> Self {
         self.flyout_float_button = on;
+        self
+    }
+
+    /// See [`DockConfig::tab_only_narrower_than`].
+    #[must_use]
+    pub fn tab_only_narrower_than(mut self, width: u16) -> Self {
+        self.tab_only_narrower_than = width;
         self
     }
 

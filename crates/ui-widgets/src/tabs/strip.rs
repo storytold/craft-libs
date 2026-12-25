@@ -927,6 +927,9 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     /// A stable viewport identifier for browsing overflowing document tabs without selecting them.
     #[prop]
     wheel_browse: Option<egui::Id>,
+    /// The tabs are tight: one control pad on each side of their labels (`Tab::compact`).
+    #[prop(flag)]
+    compact_tabs: bool,
     /// Which tabs may be dragged.
     #[prop(func = "Fn(&K) -> bool")]
     can_drag: Option<RowTest<'a, K>>,
@@ -1012,6 +1015,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             tear_off: false,
             wheel_selects: false,
             wheel_browse: None,
+            compact_tabs: false,
             can_drag: None,
             can_close: None,
             roles: None,
@@ -1822,7 +1826,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
     /// Every tab takes the strip's kind, panel look and size.
     fn dress<'r>(&self, tab: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {
         let tab = tab.kind(self.kind).panel_look(self.panel_look).spacing(self.spacing).width(self.width);
+        let tab = if self.compact_tabs { tab.compact() } else { tab };
         if self.large { tab.large() } else { tab }
+    }
+
+    /// The compact tabs, which `dress` gives every tab: a flag set at run time measures the tabs again.
+    fn dress_inputs(&self) -> u64 {
+        u64::from(self.compact_tabs)
     }
 
     fn can_drag(&self, key: &K) -> bool {

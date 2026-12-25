@@ -2,7 +2,7 @@
 //! member of the strip's run.
 
 use craft_behavior::{SelectionChange, keyed};
-use craft_ui::contract::{CollectionEvent, Props as _, Role, ShowCollection as _};
+use craft_ui::contract::{CollectionEvent, Props as _, Role, ShowCollection as _, Sizing};
 use craft_ui::runtime::egui::access::AccessTree;
 use craft_ui::tabs::{DocumentTabLook, Tab, TabKind, TabRole, TabStrip};
 use craft_ui::testing::focus::AccessActionKind;
@@ -1669,6 +1669,27 @@ fn a_very_long_document_name_is_cut_to_a_compact_tab() {
     let short = fixture.by_label("Short").expect("the next tab").rect;
     assert!(tab.width() < 320.0, "the long name is cut short, got {}", tab.width());
     assert!(short.left() >= tab.right(), "the next tab follows it");
+}
+
+/// `TabStrip::compact_tabs` set at run time on a strip as wide as its tabs, whose rows stamp holds: the kept measure of
+/// the tabs has their whole padding, so the strip measures them again.
+#[trial]
+fn compact_tabs_set_at_run_time_measure_the_tabs_again() {
+    let compact = Rc::new(Cell::new(false));
+    let held = compact.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let strip = TabStrip::new("Panels").kind(TabKind::Panel).shown(0).sizing(Sizing::Content).rows_stamp(1);
+        let strip = if held.get() { strip.compact_tabs() } else { strip };
+        let _ = strip.show_items(ui, &source, &mut |_, _| Tab::new("Layers"));
+    });
+    fixture.idle(6);
+    let whole = fixture.by_label("Layers").expect("the tab").rect.width();
+    compact.set(true);
+    fixture.idle(6);
+    let narrow = fixture.by_label("Layers").expect("the tab").rect.width();
+    assert!(narrow < whole - 1.0, "the tab gives up its padding once the flag is set: {narrow} against {whole}");
 }
 
 const PANELS: [&str; 6] = ["Layers", "Channels", "Properties", "Adjustments", "History", "Navigator"];

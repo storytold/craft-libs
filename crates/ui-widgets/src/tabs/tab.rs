@@ -132,8 +132,6 @@ fn label_roles(key: &TabStyleKey, strong: bool, title_width: super::TabTitleWidt
     (role, idle_role)
 }
 
-/// The padding on each side of a tab's contents: a ribbon tab's, an even text tab's segment pad, none for another
-/// text tab, and the control pad twice over for the others.
 /// The height of a tab of `key`, its label in `role`; `face_side` is an icon tab's face, a tool button's square.
 fn tab_height(cx: &StyleCx<'_>, key: &TabStyleKey, role: TypeRole, face_side: f32) -> f32 {
     let tokens = cx.tokens;
@@ -160,13 +158,17 @@ fn tab_height(cx: &StyleCx<'_>, key: &TabStyleKey, role: TypeRole, face_side: f3
     }
 }
 
-fn side_pad(tokens: &UiTokens, ribbon: bool, even: bool, text_only: bool) -> f32 {
-    if ribbon {
+/// The padding on each side of a tab's contents: a ribbon tab's, an even text tab's segment pad, none for another
+/// text tab, and the control pad twice over for the others, once for a compact one.
+fn side_pad(tokens: &UiTokens, key: &TabStyleKey, even: bool) -> f32 {
+    if key.kind == TabKind::Ribbon {
         ribbon_pad(tokens)
     } else if even {
         tokens.space.pad.segment
-    } else if text_only {
+    } else if key.kind.text_only() {
         0.0
+    } else if key.compact {
+        tokens.space.pad.control
     } else {
         2.0 * tokens.space.pad.control
     }
@@ -348,6 +350,10 @@ pub struct Tab<'a> {
     #[style_key]
     #[prop(flag)]
     large: bool,
+    /// A tight tab: one control pad on each side of the label instead of two, for a lone tab in a narrow header.
+    #[style_key]
+    #[prop(flag)]
+    compact: bool,
     /// The look of a panel tab ([`TabKind::Panel`]); the other kinds have their own.
     #[style_key]
     #[prop]
@@ -419,6 +425,7 @@ impl<'a> Tab<'a> {
             role: TabRole::default(),
             text_role: None,
             large: false,
+            compact: false,
             panel_look: PanelTabLook::Plain,
             shows: TabShows::Title,
             spacing: super::TabSpacing::Standard,
@@ -666,7 +673,7 @@ impl Component for Tab<'_> {
         let shared_width = text_only && !ribbon && matches!(key.width, super::TabWidth::Even | super::TabWidth::Fill);
         let centred = shared_width || icon_tab;
         // An icon tab's face fills its height and stands in the middle of its pitch, so it takes no side padding.
-        let pad_x = if icon_tab { 0.0 } else { side_pad(tokens, ribbon, shared_width, text_only) };
+        let pad_x = if icon_tab { 0.0 } else { side_pad(tokens, &key, shared_width) };
         let panel = colors.surface.panel;
         let hover = c(colors.state.hover);
         // FilmCraft's panel and document tabs: bare labels, the shown one underlined.
