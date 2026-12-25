@@ -1505,8 +1505,8 @@ fn table_cell_vertical_alignment_is_read_from_the_tc80s() {
     let va = |r: usize, c: usize| tbl.rows[r].cells[c].props.valign;
     assert_eq!(va(0, 1), Some(VAlign::Center));
     assert_eq!(va(1, 1), Some(VAlign::Bottom));
-    assert!(matches!(va(0, 0), None | Some(VAlign::Top)), "left cell stays top: {:?}", va(0, 0));
-    assert!(matches!(va(1, 0), None | Some(VAlign::Top)), "left cell stays top: {:?}", va(1, 0));
+    assert_eq!(va(0, 0), None, "a TC80 of 0 sets no alignment");
+    assert_eq!(va(1, 0), None, "a TC80 of 0 sets no alignment");
 }
 
 #[test]
