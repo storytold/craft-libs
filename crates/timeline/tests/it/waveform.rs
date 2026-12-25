@@ -111,14 +111,16 @@ fn a_scrub_along_the_strip_names_whole_frames() {
 }
 
 /// A drag past the end of the strip stops on the last whole frame of an axis that ends between two frames, and at the
-/// scrub limits when the host gives them, and follows the pointer back: a monitor's playhead stops on its last frame.
+/// scrub limits when the host gives them, and follows the pointer back: a monitor's playhead stops on its last frame, and
+/// the host that holds it there does not end the drag.
 #[trial]
 fn a_scrub_past_the_end_of_the_strip_stays_where_the_playhead_can_stand() {
     let rate = FrameRate::FPS_30;
     // ten seconds and 0.9 of a frame: the nearest frame to the end is past it
     let end = Tick::from_seconds_f64(10.0) + Tick(rate.tick_of(1).0 / 10 * 9);
     let limit = Tick::from_seconds_f64(8.0);
-    for (limits, stop) in [(None, rate.snap(end)), (Some((Tick::ZERO, limit)), limit)] {
+    // the last time each host lets its playhead stand on: the axis's end, or the monitor's last frame
+    for (limits, last, stop) in [(None, end, rate.snap(end)), (Some((Tick::ZERO, limit)), limit, limit)] {
         let value = Rc::new(Cell::new(Tick::ZERO));
         let current = value.clone();
         let mut view = TimeView::new(Tick::ZERO, 40.0);
@@ -133,12 +135,16 @@ fn a_scrub_past_the_end_of_the_strip_stays_where_the_playhead_can_stand() {
                 };
                 strip.show(ui);
             });
-            current.set(playhead);
+            current.set(playhead.min(last));
         });
         fixture.room(vec2(600.0, 120.0)).settle();
         let rect = fixture.by_label("Waveform").expect("waveform").rect;
         fixture.drag_hold_at(rect.center(), vec2(rect.width(), 0.0));
         assert_eq!(value.get(), stop, "{limits:?}");
+        // still held: back to a quarter of the strip
+        fixture.frame(vec![egui::Event::PointerMoved(pos2(rect.left() + rect.width() / 4.0, rect.center().y))]);
+        fixture.settle();
+        assert!(value.get() < stop, "{limits:?}: the playhead follows the pointer back, not stuck at {:?}", value.get());
     }
 }
 

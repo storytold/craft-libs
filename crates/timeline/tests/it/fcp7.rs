@@ -739,12 +739,12 @@ fn tag_text<'a>(block: &'a str, name: &str) -> &'a str {
     block[at..].split('<').next().unwrap().trim()
 }
 
-/// Two cuts less than half a frame apart (possible with audio edited between
-/// frames) left a sliver whose start and end round to the same frame. It was written as a clip item
-/// with start = end, and the import then dropped it without a word. The writer now leaves it out and
-/// names it in the report, and every link still points at the right clip item.
+/// A clip whose two edges round to the same frame (possible with audio edited between frames) was
+/// written as a clip item with start = end. The export did not say so, and the import skipped the item,
+/// so the clip was lost. The writer now leaves it out and names it in its report, and every link still
+/// points at the right clip item.
 #[trial]
-fn a_clip_shorter_than_half_a_frame_is_left_out_and_named() {
+fn a_clip_whose_edges_round_to_one_frame_is_left_out_and_named() {
     let r = FrameRate::FPS_24;
     let mut p = Project::new("P");
     let s = sequence(&mut p, "Cut", r, false);
@@ -789,10 +789,10 @@ fn a_clip_shorter_than_half_a_frame_is_left_out_and_named() {
     assert_eq!(links(&imp.project, si), vec![vec![(0, 0, 0), (1, 0, 0)], vec![(0, 0, 1), (1, 0, 1)]], "{xml}");
 }
 
-/// A nested sequence's clip shorter than half a frame stays in the file: the nested sequence is written inside it, so the
+/// A nested sequence's clip whose edges round to the same frame stays in the file: the nested sequence is written inside it, so the
 /// sequence and its clips still reach the importer, and the report names the clip.
 #[trial]
-fn a_nested_sequence_clip_shorter_than_half_a_frame_keeps_its_sequence_in_the_file() {
+fn a_nested_sequence_clip_whose_edges_round_to_one_frame_keeps_its_sequence_in_the_file() {
     let r = FrameRate::FPS_24;
     let mut p = Project::new("P");
     let a = media(&mut p, "/m/a.mov", true, true, r);

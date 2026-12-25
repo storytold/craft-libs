@@ -8,9 +8,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - The waveform strip and a ruler scrub that snaps to a time propose whole frames. `scrub_limits` on `TimelineRuler`
   (its scrub and keys) and on `WaveformStrip` keeps what they propose inside the host's span.
-- `TimelineModel::edit_grid` gives the grid a track's clip drags and Razor cuts land on; fades stay on frames.
+- `TimelineModel::edit_grid` gives the grid a track's clip drags and Razor cuts land on; a fade's end goes to a frame of
+  the view, unless a snap target near it wins.
 - Final Cut Pro 7 XML export keeps the speed of clips with edges between frames, stays inside the file, and names the
-  clips too short for a frame that it leaves out.
+  clips it leaves out because their two edges round to the same frame.
 
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 

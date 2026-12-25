@@ -1182,9 +1182,10 @@ impl Exp<'_, '_> {
         self.written_seqs.insert(id);
     }
 
-    /// The clips of `seq` whose two edges round to the same frame: written, they would be clip items with no length, which an importer drops without a word. They are left out,
-    /// and the report names each one. A nested sequence's clip stays: the sequence is written inside its first clip item, and
-    /// the importer still reads the sequence and its edits from there, though it drops the clip item itself.
+    /// The clips of `seq` whose two edges round to the same frame: written, they would be clip items with no length, which the
+    /// importer skips, so the clip is lost. They are left out, and the export report names each one. A nested sequence's clip
+    /// stays: the sequence is written inside its first clip item, and the importer still reads the sequence and its edits from
+    /// there, though it skips the clip item itself.
     fn frameless_clips(&mut self, seq: &Sequence) -> HashSet<ClipId> {
         let rate = seq.settings.frame_rate;
         let mut left_out = HashSet::new();

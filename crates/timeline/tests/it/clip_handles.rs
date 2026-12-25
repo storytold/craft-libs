@@ -288,16 +288,20 @@ fn a_fade_left_off_the_snap_targets_ends_where_it_is_dropped() {
     assert!(committed(FadeSnap::Frames) > on_target, "left off the targets, the fade's end stays past the target: dropped there");
 }
 
-/// A lane edited on a grid of its own still ends a fade on a frame of the view.
+/// A lane edited on a grid of its own still ends a fade on a frame of the view, not on that grid. A snap target between
+/// two frames near the end still wins under `FadeSnap::Targets`, and not under `FadeSnap::Frames`.
 #[trial]
-fn a_fade_on_a_lane_with_an_edit_grid_ends_on_a_frame() {
+fn a_fade_on_a_lane_with_an_edit_grid_ends_on_a_frame_unless_a_snap_target_wins() {
     let faded = ClipInfo { handles: Some(ClipHandles::new(0.5, seconds(1.0), seconds(1.0))), ..clip(1, "Audio", 1.0, 5.0) };
-    for fade_snap in [FadeSnap::Targets, FadeSnap::Frames] {
-        let (mut fixture, seen) = reaching_lane(vec![faded.clone()], None, false, TimelineTool::Selection, (None, fade_snap));
+    // 42 points at 80 a second put the fade's end at 2.525 s, between two frames at 24 fps and about a point from this
+    // target, which lies between two frames too.
+    let between = seconds(2.51);
+    assert_ne!(FrameRate::FPS_24.snap(between), between, "premise: the target is between two frames");
+    for (target, fade_snap) in [(None, FadeSnap::Targets), (Some(between), FadeSnap::Targets), (Some(between), FadeSnap::Frames)] {
+        let (mut fixture, seen) = reaching_lane(vec![faded.clone()], target, false, TimelineTool::Selection, (None, fade_snap));
         seen.borrow_mut().grid = Some(FrameRate::new(48_000, 1));
         fixture.settle();
         let fade_in = keyed(&fixture, "timeline.clip.1.fadeIn").expect("the fade-in handle is shown");
-        // 42 points at 80 a second is between two frames at 24 fps.
         fixture.drag_at(fade_in.center(), vec2(42.0, 0.0));
         let events = std::mem::take(&mut seen.borrow_mut().handles);
         let length = events.iter().find_map(|(_, event)| match event {
@@ -305,7 +309,10 @@ fn a_fade_on_a_lane_with_an_edit_grid_ends_on_a_frame() {
             _ => None,
         });
         let end = faded.range.start + length.unwrap_or_else(|| panic!("a drag of the fade commits a length: {events:?}"));
-        assert_eq!(FrameRate::FPS_24.snap(end), end, "{fade_snap:?}: the fade ends between two frames");
+        match target.filter(|_| fade_snap == FadeSnap::Targets) {
+            Some(target) => assert_eq!(end, target, "the fade's end is on the snap target"),
+            None => assert_eq!(FrameRate::FPS_24.snap(end), end, "{fade_snap:?}: the fade ends between two frames"),
+        }
     }
 }
 
