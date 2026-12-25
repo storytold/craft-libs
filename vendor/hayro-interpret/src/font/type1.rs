@@ -217,6 +217,12 @@ impl Type1Font {
         let font = FontFacts {
             has_to_unicode: self.2.is_some(),
             names: Some(&names),
+            // A CFF program's charstrings; a Type 1 program or a stand-in gives none, as a CID
+            // font's does.
+            program_glyphs: match &self.1 {
+                Kind::Cff(c) => Some(c.font.num_glyphs()),
+                Kind::Standard(_) | Kind::Type1(_) => None,
+            },
             ..self.4.facts(self.font_kind())
         };
         let glyph = GlyphFacts {

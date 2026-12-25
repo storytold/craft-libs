@@ -531,6 +531,7 @@ fn a_truetype_fonts_facts_give_its_program_and_code_glyphs() {
     let a = &seen[0].facts;
     assert_eq!(a.kind, FontKind::TrueType);
     assert_eq!(a.program_glyphs_in_program, Some(5));
+    assert_eq!(a.program_glyphs, Some(5), "an embedded TrueType program gives its `maxp` count");
     assert!(!a.has_encoding);
     let code_glyph = a.code_glyph.as_ref().unwrap();
     assert_eq!(code_glyph[0].0, GlyphId::new(3));
@@ -597,6 +598,32 @@ fn an_identity_cid_truetype_fonts_facts_give_text_and_widths_by_glyph_id() {
         (seen[1].facts.gid, seen[1].facts.id),
         (GlyphId::new(2), Some(2))
     );
+}
+
+/// A simple font over a bare CFF program (`FontFile3 /Type1C`): the facts give its number of
+/// charstrings, as for a CID-keyed one.
+#[test]
+fn a_simple_cff_fonts_facts_give_its_glyph_count() {
+    let program: &[u8] = include_bytes!("../../assets/FoxitFixed.pfb");
+    let count = crate::font::blob::CffFontBlob::new(std::sync::Arc::new(program.to_vec()))
+        .expect("the stand-in is a CFF program")
+        .num_glyphs();
+    let pdf = document(
+        "/F1 5 0 R",
+        "BT /F1 10 Tf (A) Tj ET",
+        &[
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Synthetic /FirstChar 65 /LastChar 65                /Widths [600] /FontDescriptor 6 0 R >>"
+                .to_vec(),
+            b"<< /Type /FontDescriptor /Flags 4 /FontFile3 7 0 R >>".to_vec(),
+            stream(program, "/Subtype /Type1C"),
+        ],
+    );
+    let seen = glyphs(&pdf);
+    assert_eq!(seen.len(), 1);
+    let a = &seen[0].facts;
+    assert_eq!(a.kind, FontKind::Cff);
+    assert!(count > 0);
+    assert_eq!(a.program_glyphs, Some(count));
 }
 
 /// A Type 0 font over a CID-keyed CFF program: the facts give its charset's CIDs, in glyph
