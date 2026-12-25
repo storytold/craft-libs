@@ -1360,8 +1360,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and a bitmap object share is decoded once and counts toward the limit of the one read first; when that limit refuses
   it, the other can still read it.
 - One read may decode up to `tile_bytes` more than before. Fills whose pictures together take more than `tile_bytes`
-  lose the later ones, also when the drawing holds no bitmap objects. A caller that does not draw tiles sets it to 0;
-  its tile fills then read as no fill, with `Warning::TooDeep`.
+  lose the later ones, also when the drawing holds no bitmap objects. A caller that does not draw tiles sets it to 0:
+  no picture is then decoded for a tile fill alone, and such a fill reads as no fill, with `Warning::TooDeep`. A fill
+  whose picture a bitmap object has read first still shows it.
 - Breaking: `Limits` gains a public field. A struct literal adds `tile_bytes` or ends with `..Limits::default()`.
 
 ### craft-pathops: gap bridges between closed contours that touch elsewhere
