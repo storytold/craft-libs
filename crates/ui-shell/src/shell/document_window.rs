@@ -275,7 +275,7 @@ impl Component for DocumentWindow<'_> {
             }
         }
         let facts = viewport.and_then(|viewport| host.facts(viewport));
-        let focused = facts.is_some_and(|facts| facts.focused);
+        let focused = viewport.is_some_and(|viewport| host.focused(viewport));
         let placed = self.placed.and_then(|rect| {
             let Some(facts) = facts else { return Some(rect) };
             if facts.state != WindowState::Normal {
