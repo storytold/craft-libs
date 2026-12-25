@@ -55,6 +55,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `guard::prescan` measures a file's document type once, so a damaged file does not make it read the same text again
   and again. `guard::prescan` also ends a comment, and `guard::too_wide` a processing instruction, where XML readers do.
 
+### craft-svg: the entity limits read entity names as XML readers do
+
+- `guard::entities_expand_past` and `guard::entity_holds_markup` end an entity's name where XML readers end it, so an
+  entity counts under the name that the file's references use. There is no API change.
+
 ### craft-pathops: an inset with Bevel joins keeps the shape
 
 - `offset_path` and `try_offset_path` no longer drop a whole island of an inset when its middle lies in the space a
