@@ -413,6 +413,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Link::muted_sentence` sets the words around a link in the muted ink. `Link::keep_together` keeps the words of a link
   in a sentence on one line where the line can hold them.
 
+### craft-ui-panels: a tool rail counts the buttons in its footer, and can hold them in one row
+
+- `ToolRail::footer_cells(n)` counts `n` buttons of the host's footer as cells of the rail, so a toolbar of commands
+  takes more than one column when its panel is widened. Count them in the panel's `DockGrid::rail` as well. The default
+  is none, and the rail lays out as before.
+- With `ToolRail::footer_in_row` the footer follows the rail's buttons in the same row where the width holds all of
+  them. `RailFooter::in_row` tells the footer that it stands there. A narrower rail, or one that shows a caption, keeps
+  the footer under its buttons (vectorcraft#15057).
+- craft-ui-contract: a control of a footer that stands in a scrolling body (`FooterPlace::Body`) is scrolled into view
+  when it takes the focus.
+- craft-ui-contract: a `Row` in a `Row` measured in a width without a bound no longer takes a NaN width, and a footer
+  that stands in the body is as wide as its content right to left too.
+
 ### craft-ui-panels: `FooterButton::focus_without_enter` is public
 
 - An app's own dialog can give a footer button the first focus while Enter answers nothing.
