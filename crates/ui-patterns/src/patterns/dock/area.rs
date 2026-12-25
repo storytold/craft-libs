@@ -1645,11 +1645,18 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let revealed = hide::reveal_edges(shell.as_ref(), config.overlay_edge_reveals);
     let body_only = shell.as_ref().is_some_and(|shell| shell.body_mode() == BodyMode::Only);
     // A dock over the canvas shows apart from the tree, which holds the presses in a dock beside it: the docks move once
-    // no press runs, so a click or a drag that is under way in one ends there.
+    // no press runs, so a click or a drag that is under way in one ends there. A held press asks for no repaint; the
+    // pass that ends it does.
     let docks_over = match memory.docks_over {
         Some(last) if last != config.docks_over_canvas && crate::runtime::pointer::press_running(ctx) => {
-            // Through the framework, so a memoized host view runs again in the pass that finishes the switch.
-            crate::runtime::frame::request_repaint(ctx);
+            // Only the pass that ends the press asks for another: the release of a held button, or no button held any
+            // more while a capture outlives it. A pass of a held press needs none, since the release is an input of its
+            // own and runs a pass. Through the framework, so a memoized host view runs again in the pass that
+            // finishes the switch.
+            let state = crate::runtime::pointer::press_state(ctx);
+            if state.release.is_some() || state.buttons.is_empty() {
+                crate::runtime::frame::request_repaint(ctx);
+            }
             last
         }
         _ => config.docks_over_canvas,
