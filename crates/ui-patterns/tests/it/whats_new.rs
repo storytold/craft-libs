@@ -188,6 +188,9 @@ fn the_labelled_button_counts_unread_entries_in_words() {
     fixture.room(vec2(400.0, 100.0)).idle(2);
     assert!(fixture.by_label("What's New…").is_some());
     assert!(fixture.by_label("1 new feature").is_some());
+    set_dot_enabled(fixture.ctx(), false);
+    assert!(!marked(&mut fixture, &whats_new), "the setting turns the dot off");
+    assert!(fixture.by_label("1 new feature").is_some(), "the count does not follow the dot's setting");
     whats_new.mark_seen(fixture.ctx());
     fixture.idle(2);
     assert!(fixture.by_label("What's New…").is_some(), "the button stays once everything is seen");

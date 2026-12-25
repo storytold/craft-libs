@@ -298,14 +298,14 @@ impl WhatsNew {
             return state;
         }
         match self.told(ctx) {
-            Some(unread) => state.marked(true).hint(unread),
-            None => state,
+            Some(unread) if dot_enabled(ctx) => state.marked(true).hint(unread),
+            _ => state,
         }
     }
 
-    /// The number of unread entries in words, `None` while there are none or [`dot_enabled`] is off.
+    /// The number of unread entries in words, `None` while there are none.
     fn told(&self, ctx: &Context) -> Option<String> {
-        let unread = if dot_enabled(ctx) { self.unread(ctx) as u64 } else { 0 };
+        let unread = self.unread(ctx) as u64;
         (unread > 0).then(|| {
             let env = Env::of_root(ctx);
             env.words::<WhatsNewWords>().unread.text(unread, &env.format().integer(unread))
@@ -320,7 +320,8 @@ impl WhatsNew {
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 pub struct WhatsNewButton<'a> {
     whats_new: &'a WhatsNew,
-    /// Shows the command's label, and the number of unread entries beside it, in place of the icon with its dot.
+    /// Shows the command's label, and the number of unread entries beside it, in place of the icon with its dot. The
+    /// number shows whether or not [`dot_enabled`] is on.
     #[prop(flag)]
     labelled: bool,
 }
