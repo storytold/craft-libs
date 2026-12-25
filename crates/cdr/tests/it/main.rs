@@ -10,6 +10,5 @@ mod cmx_write;
 mod fountain;
 mod provenance;
 mod read;
-mod text_tagged;
 mod tiles;
 mod write;

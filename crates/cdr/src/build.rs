@@ -54,7 +54,7 @@ const ARG_PAGE_SIZE: u32 = 19130;
 /// Where a bitmap object's image id lies in its argument 30: after four coordinates and 32 bytes
 /// (R79).
 const BITMAP_ID_AT: usize = 48;
-/// From version 9 (R102), the bitmap's outline point count follows its id and 20 bytes.
+/// From version 9 (R100), the bitmap's outline point count follows its id and 20 bytes.
 const BITMAP_PATH_AT: usize = BITMAP_ID_AT + 4 + 20;
 
 /// The colors of a 1-bit bitmap that nothing colors (R79).
@@ -288,7 +288,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
     };
     // Text is read from version 7 (R81), whose `font` records name its fonts (R85); they are read
     // when the first text object is.
-    if text::reads(version) {
+    if (text::FIRST..text::AFTER).contains(&version) {
         cx.font_chunks = std::mem::take(&mut found.fonts);
     }
     // The `spnd` id is a u16 in files of 16-bit fields (R46).
@@ -946,7 +946,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         if self.p.inline_styles {
             return self.inline_object(&loda, outer, flags);
         }
-        let is_text = matches!(loda.kind, text::ARTISTIC | text::PARAGRAPH) && text::reads(ix.version());
+        let is_text = matches!(loda.kind, text::ARTISTIC | text::PARAGRAPH) && (text::FIRST..text::AFTER).contains(&ix.version());
         let geometry = if is_text { None } else { Some(self.geometry(&loda)?) };
         let (opacity, blend, opacity_mask) = self.see_through(&loda, !is_text && !matches!(loda.kind, BITMAP));
         let nonzero = self.nonzero(&loda);
@@ -1116,7 +1116,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// An object's opacity and blend mode. A uniform transparency from version 7 applies (R47); a
     /// graded transparency from versions 13 to 15 is read only when the caller opted into fountains
     /// and `allow_mask` is set; its referenced grayscale fountain becomes an [`OpacityMask`]
-    /// (R105). A lens, a transparency made of another kind of fill (R69), and one of an earlier
+    /// (R103). A lens, a transparency made of another kind of fill (R69), and one of an earlier
     /// version, is not applied: the object shows opaque.
     fn see_through(&mut self, loda: &Loda, allow_mask: bool) -> (f32, Blend, Option<Arc<OpacityMask>>) {
         let Some(b) = loda.arg(ARG_LENS) else { return (1.0, Blend::Normal, None) };
@@ -1262,7 +1262,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 BLACK_AND_WHITE
             }
         });
-        Some(Object::Image(Box::new(Image { raster, matrix, clip, fill, outline, mono, opacity, blend, flags })))
+        Some(Object::Image(Box::new(Image { raster, matrix, clip, clip_transform: None, fill, outline, mono, opacity, blend, flags })))
     }
 
     /// The bitmap of image `id`, decoded once however many objects show it; the fault, with a
@@ -1413,24 +1413,14 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 return None;
             }
         };
-        if t.tagged.is_some() && t.point != frame.is_none() {
-            push(self.warn, Warning::Damaged);
-            return None;
-        }
         if !self.budget.take_text(t.taken) {
             push(self.warn, Warning::TooDeep);
             return None;
         }
-        if t.damaged {
-            push(self.warn, Warning::Damaged);
-        }
-        if t.on_path || t.approximated {
+        if t.on_path {
             push(self.warn, Warning::UnsupportedObjects);
         }
-        let paragraphs = match &t.tagged {
-            Some(paras) => paras.iter().map(|p| self.tagged_paragraph(p, fill, outline)).collect(),
-            None => t.paras.iter().map(|p| self.paragraph(p, fill, outline)).collect(),
-        };
+        let paragraphs = t.paras.iter().map(|p| self.paragraph(p, fill, outline)).collect();
         Some(Object::Text(Box::new(Text { frame, paragraphs, ..placed })))
     }
 
@@ -1513,51 +1503,6 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let mut r = Rd::at(b, 4);
         let (w, h) = (records::coord(&mut r, &self.p)?, records::coord(&mut r, &self.p)?);
         (w > 0.0 && h > 0.0).then_some((w, h))
-    }
-
-    /// A tagged paragraph's looks include its default and the overrides (R101), so there is no
-    /// legacy style table lookup. Keep the object paint where the text does not name a fill.
-    fn tagged_paragraph(&mut self, p: &text::TaggedParagraph, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> Paragraph {
-        let looks: Vec<_> = p
-            .looks
-            .iter()
-            .map(|s| Look {
-                font: s.font.clone(),
-                size: s.size,
-                weight: s.weight,
-                italic: s.italic,
-                fill: s.fill.clone().unwrap_or_else(|| fill.cloned().or_else(|| outline.is_none().then_some(Color::Cmyk([0.0, 0.0, 0.0, 1.0])))),
-                outline: outline.cloned(),
-            })
-            .collect();
-        let mut runs = Vec::new();
-        let mut units = Vec::new();
-        let mut source = None;
-        let mut previous = None;
-        for &(at, unit) in &p.chars {
-            let low_of_pair = matches!(unit, text::Unit::Wide(0xdc00..=0xdfff)) && units.last().is_some_and(|u| (0xd800..=0xdbff).contains(u));
-            if previous != Some(at) && !low_of_pair {
-                flush(&mut runs, &mut source, &mut units, previous.and_then(|i| looks.get(i)), self.budget, self.warn);
-                previous = Some(at);
-            }
-            self.append_text_unit(&mut units, unit, p.looks.get(at).map_or(0, |look| look.charset));
-        }
-        flush(&mut runs, &mut source, &mut units, previous.and_then(|i| looks.get(i)), self.budget, self.warn);
-        Paragraph { align: p.align, runs }
-    }
-
-    /// A character in its style's character set (R83, R85, R100).
-    fn append_text_unit(&mut self, units: &mut Vec<u16>, unit: text::Unit, charset: u16) {
-        match unit {
-            text::Unit::Byte(b'\r') | text::Unit::Wide(0x0d) => units.push(u16::from(b'\n')),
-            text::Unit::Byte(b) => {
-                if b >= 0x80 && text::multibyte(charset) {
-                    push(self.warn, Warning::UnsupportedObjects);
-                }
-                units.extend(text::byte_char(charset, b).encode_utf16(&mut [0; 2]).iter());
-            }
-            text::Unit::Wide(u) => units.push(u),
-        }
     }
 
     /// A paragraph's runs: each character takes the look its paragraph's style gives (R84) with
@@ -1653,7 +1598,16 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 }
                 last = Some(at);
             }
-            self.append_text_unit(&mut units, unit, charset);
+            match unit {
+                text::Unit::Byte(b'\r') | text::Unit::Wide(0x0d) => units.push(u16::from(b'\n')),
+                text::Unit::Byte(b) => {
+                    if b >= 0x80 && text::multibyte(charset) {
+                        push(self.warn, Warning::UnsupportedObjects);
+                    }
+                    units.extend(text::byte_char(charset, b).encode_utf16(&mut [0; 2]).iter());
+                }
+                text::Unit::Wide(u) => units.push(u),
+            }
         }
         let look = last.and_then(|l| looks.get(&l)).map(|l| &l.0);
         flush(&mut runs, &mut source, &mut units, look, self.budget, self.warn);
@@ -1992,7 +1946,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     }
 }
 
-/// An object's linear ramp endpoints (R103); the consumer checks them against its shape.
+/// An object's linear ramp endpoints (R101); the consumer checks them against its shape.
 fn linear_ends(bytes: &[u8], p: &Profile) -> Option<[Pt; 2]> {
     if p.short || bytes.len() != 24 {
         return None;
@@ -2007,7 +1961,7 @@ fn linear_ends(bytes: &[u8], p: &Profile) -> Option<[Pt; 2]> {
     (a != b).then_some([a, b])
 }
 
-/// The bitmap's object-local outline, separate from the rectangle that places its pixels (R102).
+/// The bitmap's object-local outline, separate from the rectangle that places its pixels (R100).
 /// A missing outline or a redundant full-box contour needs no clip.
 fn bitmap_clip(
     coords: &[u8],

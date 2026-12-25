@@ -1,4 +1,4 @@
-//! Fountain paint in tagged `fild` records (R98, R99, R104, R106). Placement on the object's geometry
+//! Fountain paint in tagged `fild` records (R98, R99, R102, R104). Placement on the object's geometry
 //! belongs to the caller; this decoder keeps the file's stop direction, opacity, midpoint and edge offset.
 
 use crate::Warning;
@@ -11,11 +11,11 @@ use crate::records;
 const HEADER_SIZE: usize = 42;
 const STOP_SIZE: usize = 45;
 /// A stop of the legacy version-13 layout: a 17-byte colour property list, five zero bytes and
-/// its u16 position in percent (R106).
+/// its u16 position in percent (R104).
 const LEGACY_STOP_SIZE: usize = 24;
 const MAX_STOPS: usize = 256;
 const PLACEMENT_TAG: u32 = 1700;
-/// Center and axes, plus the flags and reserved bytes before the stop attributes (R104).
+/// Center and axes, plus the flags and reserved bytes before the stop attributes (R102).
 const PLACEMENT_HEADER_SIZE: usize = 80;
 const STOP_ATTRIBUTES_SIZE: usize = 5;
 /// The original two-stop placement block (R99).
@@ -44,12 +44,12 @@ pub(crate) fn read(body: &[u8], tail: Rd<'_>, p: &Profile, budget: &mut Budget, 
         return Err(Warning::TooDeep);
     }
     // In addition to direct mode 0, the sampled custom ramps with three or more specified
-    // stops use mode 3. The hue sweeps and two-stop mode-3 ramps have not been verified (R104).
+    // stops use mode 3. The hue sweeps and two-stop mode-3 ramps have not been verified (R102).
     if mode != 0 && !(mode == 3 && count > 2) {
         return Err(Warning::UnsupportedFills);
     }
     // The tested version-15 layout has 45-byte stops (R98). A version-13 drawing has the same
-    // 42-byte header and count with 24-byte stops followed by eight zero bytes (R106); that is the
+    // 42-byte header and count with 24-byte stops followed by eight zero bytes (R104); that is the
     // Shading Issue sample's graded-transparency fill. Its stop layout is only read when the
     // body has exactly that size.
     let stop_size = if body.len() == HEADER_SIZE + count * STOP_SIZE || body.len() == HEADER_SIZE + count * STOP_SIZE + 8 {
@@ -62,7 +62,7 @@ pub(crate) fn read(body: &[u8], tail: Rd<'_>, p: &Profile, budget: &mut Budget, 
     let mut entries = Rd::at(body, HEADER_SIZE);
     let entries = entries.bytes(count * stop_size).ok_or(Warning::Damaged)?;
     // A version-15 sample's grayscale mask fill pads the inner 1300 body with eight zero bytes
-    // after the stops (R105), while its placement tail is in the outer record. Accept only that
+    // after the stops (R103), while its placement tail is in the outer record. Accept only that
     // zero padding; any other trailing bytes remain damage.
     let trailing = body.get(HEADER_SIZE + count * stop_size..).ok_or(Warning::Damaged)?;
     if trailing.len() > 8 || trailing.iter().any(|b| *b != 0) {
@@ -94,7 +94,7 @@ pub(crate) fn read(body: &[u8], tail: Rd<'_>, p: &Profile, budget: &mut Budget, 
 }
 
 /// A legacy version-13 stop: a colour property list (R11) with its 12-byte colour, five zero
-/// bytes and its u16 position in percent (R106).
+/// bytes and its u16 position in percent (R104).
 fn legacy_stop(entry: &[u8], p: &Profile, warnings: &mut Vec<Warning>) -> Option<FountainStop> {
     let offset = Rd::new(entry.get(22..24)?).u16().filter(|&n| n <= 100)?;
     let color = records::property_color(entry.get(..22)?, p, warnings)?;
@@ -131,7 +131,7 @@ struct Placement<'a> {
     attributes: Option<&'a [[u8; STOP_ATTRIBUTES_SIZE]]>,
 }
 
-/// Optional exact center offsets, placement and stop attributes (R99, R103, R104). Known records
+/// Optional exact center offsets, placement and stop attributes (R99, R101, R102). Known records
 /// may end in one empty tag.
 fn placement(mut tail: Rd<'_>, kind: FountainKind, count: usize) -> Result<Option<Placement<'_>>, Warning> {
     if empty_tail(tail) {

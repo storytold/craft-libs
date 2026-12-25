@@ -68,13 +68,18 @@ impl Linked {
                 }
             }
         }
+        let clip_points = objects_clip_points(objects);
+        if !budget.take_measured(clip_points) {
+            push(warn, Warning::TooDeep);
+            return;
+        }
         let mut stack: Vec<&mut Object> = objects.iter_mut().collect();
         while let Some(o) = stack.pop() {
             let matrix = match o {
                 Object::Shape(s) => &mut s.matrix,
                 Object::Image(i) => {
-                    if let Some(clip) = &mut i.clip {
-                        place_path(&self.matrix, clip);
+                    if i.clip.is_some() {
+                        i.clip_transform = Some(self.matrix.after(&i.clip_transform.unwrap_or(Matrix::IDENTITY)));
                     }
                     &mut i.matrix
                 }
@@ -98,6 +103,9 @@ impl Linked {
                 g.angle = (b * cos + d * sin).atan2(a * cos + c * sin).to_degrees();
             }
         }
+        if self.around == Matrix::IDENTITY {
+            settle_clips(objects);
+        }
     }
 }
 
@@ -111,6 +119,52 @@ fn place_path(m: &Matrix, path: &mut Path) {
                 Segment::Line(p) => Segment::Line(m.apply(p)),
                 Segment::Cubic(a, b, c) => Segment::Cubic(m.apply(a), m.apply(b), m.apply(c)),
             };
+        }
+    }
+}
+
+/// The points that placing the clip paths in `objects` walks: a subpath start, one point for a
+/// line and three for a cubic curve, in groups and clipped objects too.
+fn objects_clip_points(objects: &[Object]) -> usize {
+    let mut total: usize = 0;
+    let mut stack: Vec<&Object> = objects.iter().collect();
+    while let Some(o) = stack.pop() {
+        match o {
+            Object::Image(i) => {
+                if let Some(clip) = &i.clip {
+                    for sub in &clip.subpaths {
+                        let count = sub.segments.iter().fold(1usize, |n, seg| {
+                            n.saturating_add(match seg {
+                                Segment::Line(_) => 1,
+                                Segment::Cubic(..) => 3,
+                            })
+                        });
+                        total = total.saturating_add(count);
+                    }
+                }
+            }
+            Object::Group { objects, .. } => stack.extend(objects),
+            Object::Clip { objects, .. } => stack.extend(objects),
+            _ => {}
+        }
+    }
+    total
+}
+
+/// Applies the linked-group matrices accumulated for crop paths once the outermost linked group
+/// has placed its objects, so the crop follows its bitmap without intermediate overflow.
+fn settle_clips(objects: &mut [Object]) {
+    let mut stack: Vec<&mut Object> = objects.iter_mut().collect();
+    while let Some(o) = stack.pop() {
+        match o {
+            Object::Image(i) => {
+                if let (Some(clip), Some(matrix)) = (i.clip.as_mut(), i.clip_transform.take()) {
+                    place_path(&matrix, clip);
+                }
+            }
+            Object::Group { objects, .. } => stack.extend(objects),
+            Object::Clip { objects, .. } => stack.extend(objects),
+            _ => {}
         }
     }
 }
@@ -409,9 +463,7 @@ mod tests {
         assert_eq!((s.matrix, warn), (by(10.0), vec![Warning::TooDeep]));
     }
 
-    /// A linked group places the bitmap's crop path with the bitmap: both get its matrix once.
-    #[test]
-    fn a_linked_group_places_a_bitmap_crop_with_its_bitmap() {
+    fn cropped_image() -> Object {
         let clip = Path {
             subpaths: vec![SubPath {
                 start: Pt { x: 1.0, y: 2.0 },
@@ -422,25 +474,70 @@ mod tests {
                 closed: true,
             }],
         };
-        let mut objects = vec![Object::Image(Box::new(Image {
+        Object::Image(Box::new(Image {
             raster: std::sync::Arc::new(Raster { width: 1, height: 1, pixels: Pixels::Gray(vec![0]), alpha: None }),
             matrix: Matrix::IDENTITY,
             clip: Some(clip),
+            clip_transform: None,
             fill: None,
             outline: None,
             mono: None,
             opacity: 1.0,
             blend: Blend::Normal,
             flags: Flags::default(),
-        }))];
+        }))
+    }
+
+    /// A linked group places the bitmap's crop path with the bitmap: both get its matrix once.
+    #[test]
+    fn a_linked_group_places_a_bitmap_crop_with_its_bitmap() {
+        let mut objects = vec![cropped_image()];
         let linked = Linked { matrix: by(10.0), bounds: None, nearer: 0.01, around: Matrix::IDENTITY, dropped: 0 };
         linked.place(&mut objects, &mut [], true, &mut Budget::new(Limits::default()), &mut Vec::new());
         let [Object::Image(image)] = objects.as_slice() else { panic!("{objects:?}") };
         assert_eq!(image.matrix, by(10.0));
+        assert!(image.clip_transform.is_none());
         let s = &image.clip.as_ref().expect("bitmap crop").subpaths[0];
         assert_eq!(s.start, Pt { x: 11.0, y: 2.0 });
         let [Segment::Line(line), Segment::Cubic(a, b, c)] = s.segments.as_slice() else { panic!("{:?}", s.segments) };
         assert_eq!(*line, Pt { x: 13.0, y: 2.0 });
         assert_eq!((*a, *b, *c), (Pt { x: 13.0, y: 3.0 }, Pt { x: 12.0, y: 3.0 }, Pt { x: 11.0, y: 2.0 }));
+    }
+
+    /// The crop points a linked group will walk count toward the same measured budget as its
+    /// objects; refusing the charge leaves the bitmap and the crop where they were.
+    #[test]
+    fn a_linked_group_charges_the_crop_points_to_the_measured_budget() {
+        let mut objects = vec![cropped_image()];
+        let linked = Linked { matrix: by(10.0), bounds: None, nearer: 0.01, around: Matrix::IDENTITY, dropped: 0 };
+        let mut budget = Budget::new(Limits { coordinates: 5, ..Limits::default() });
+        let mut warn = Vec::new();
+        linked.place(&mut objects, &mut [], true, &mut budget, &mut warn);
+        assert_eq!(warn, vec![Warning::TooDeep]);
+        let [Object::Image(image)] = objects.as_slice() else { panic!("{objects:?}") };
+        assert_eq!(image.matrix, Matrix::IDENTITY);
+        assert_eq!(image.clip.as_ref().unwrap().subpaths[0].start, Pt { x: 1.0, y: 2.0 });
+    }
+
+    /// Two linked groups whose scales overflow a crop point if applied one by one compose first,
+    /// so the point placed by the outer group is the one their combined scale gives.
+    #[test]
+    fn nested_linked_scales_are_composed_before_the_crop_is_placed() {
+        let scale = |x: f64| Matrix([x, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        let mut objects = vec![cropped_image()];
+        let inner = Linked { matrix: scale(1e308), bounds: None, nearer: 0.01, around: scale(1e-308), dropped: 0 };
+        inner.place(&mut objects, &mut [], true, &mut Budget::new(Limits::default()), &mut Vec::new());
+        let outer = Linked { matrix: scale(1e-308), bounds: None, nearer: 0.01, around: Matrix::IDENTITY, dropped: 0 };
+        let mut warn = Vec::new();
+        outer.place(&mut objects, &mut [], true, &mut Budget::new(Limits::default()), &mut warn);
+        assert!(warn.is_empty(), "{warn:?}");
+        let [Object::Image(image)] = objects.as_slice() else { panic!("{objects:?}") };
+        assert!(image.clip_transform.is_none());
+        let s = &image.clip.as_ref().expect("bitmap crop").subpaths[0];
+        assert!(s.start.x.is_finite() && s.start.y.is_finite(), "{:?}", s.start);
+        assert!((s.start.x - 1.0).abs() < 1e-9 && (s.start.y - 2.0).abs() < 1e-9, "{:?}", s.start);
+        let [Segment::Line(line), Segment::Cubic(a, b, c)] = s.segments.as_slice() else { panic!("{:?}", s.segments) };
+        assert!(line.x.is_finite() && (line.x - 3.0).abs() < 1e-9, "{line:?}");
+        assert!(a.x.is_finite() && b.x.is_finite() && c.x.is_finite());
     }
 }

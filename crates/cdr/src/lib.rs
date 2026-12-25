@@ -3,10 +3,10 @@
 //! packages of versions 14 on with their data streams, then pages, layers, guidelines, groups,
 //! curves, rectangles, ellipses, arcs and polygons with uniform fills and outlines, pattern and
 //! texture fills, arrowheads and bitmaps from version 6 with their transparency masks, and the
-//! artistic and paragraph text of versions 7 to 17 (the supported tagged styles in versions 16 and
-//! 17). It also reads `.cmx` exchange files with 32-bit coordinates ([`read_cmx`]): their pages,
-//! layers, groups and curves with uniform fills and outlines. [`preview()`] gives the picture a
-//! `.cdr` file keeps of its drawing, without reading the drawing.
+//! artistic and paragraph text of versions 7 to 15. It also reads `.cmx` exchange files with 32-bit
+//! coordinates ([`read_cmx`]): their pages, layers, groups and curves with uniform fills and
+//! outlines. [`preview()`] gives the picture a `.cdr` file keeps of its drawing, without reading the
+//! drawing.
 //!
 //! Every record layout the reader relies on is listed in `PROVENANCE.md` with its public source
 //! and status; code cites the row ids (R1 ...). Reading is bounded by [`Limits`], never recurses and does not

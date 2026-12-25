@@ -276,7 +276,7 @@ pub(crate) fn untinted(rgb: [f32; 3], tint: f32) -> [f32; 3] {
 pub(crate) enum Fill {
     None,
     Uniform(Color),
-    /// A fountain fill read from a record of type 2 (R98, R106).
+    /// A fountain fill read from a record of type 2 (R98, R104).
     Fountain(Arc<FountainFill>),
     /// A two-color pattern, a color bitmap or a texture, repeated as tiles (R89).
     Tiles(TileFill),
@@ -564,7 +564,7 @@ pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<
     Some(OutlineRecord { id, outline: Some(Outline { width, color, cap, join, dashes, behind_fill, scale_with }), heads })
 }
 
-/// The transparency an argument 8000 holds (R47, R105).
+/// The transparency an argument 8000 holds (R47, R103).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Transparency {
     pub(crate) opacity: f32,
@@ -572,15 +572,15 @@ pub(crate) struct Transparency {
     /// The id of the fill it is made of (R69).
     pub(crate) fill: u32,
     /// A graded object transparency's opaque-to-transparent endpoints in the object's own space
-    /// (R105); `None` for a uniform transparency.
+    /// (R103); `None` for a uniform transparency.
     pub(crate) mask_ends: Option<[Pt; 2]>,
 }
 
-/// The transparency of argument 8000 (R47, R105). From version 13 the argument holds records of a
+/// The transparency of argument 8000 (R47, R103). From version 13 the argument holds records of a
 /// u32 version, a u32 length and a body, and the body of version 1300 is the transparency's; before,
 /// the whole argument is. VectorCraft reads the stored f64 as the transparency in percent, 0
 /// opaque and 100 clear. Versions 13 to 15 also store a linear grayscale mask in the same body
-/// when byte 29 is 1 and the type at 37 is 1 (R105): the endpoints at bytes 41 and 49 are the mask's
+/// when byte 29 is 1 and the type at 37 is 1 (R103): the endpoints at bytes 41 and 49 are the mask's
 /// opaque end first, in the object's own space, with 0 and 100 at bytes 61 and 69. `None` for any
 /// other argument, such as a lens, for a version whose layout no source gives, and for a value out
 /// of range or a merge mode without a VectorCraft blend mode.

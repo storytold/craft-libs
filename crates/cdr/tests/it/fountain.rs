@@ -1,4 +1,4 @@
-//! Synthetic fountain records (R98, R99, R104), read through complete CDR containers.
+//! Synthetic fountain records (R98, R99, R102), read through complete CDR containers.
 
 use std::sync::Arc;
 
@@ -170,7 +170,7 @@ fn bad_or_unsupported_fountains_leave_the_shape_and_explain_why() {
     }
 }
 
-/// The tagged placement followed by opacity rows in the file's order (R104).
+/// The tagged placement followed by opacity rows in the file's order (R102).
 fn placement_with_opacity(values: &[u8]) -> Vec<u8> {
     let mut data: Vec<u8> = [0.0f64, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].into_iter().flat_map(f64::to_le_bytes).collect();
     data.extend(1u32.to_le_bytes());
@@ -240,16 +240,16 @@ fn legacy_consumers_and_writers_are_not_silently_promised_a_gradient() {
     assert!(write_cmx(&d, Limits::default()).unwrap().left_out);
 }
 
-/// A v15 grayscale fountain fill record (R98, R105): white at the opaque start, black at the clear end.
+/// A v15 grayscale fountain fill record (R98, R103): white at the opaque start, black at the clear end.
 fn mask_fill(id: u32) -> Vec<u8> {
     let stops = [(0, synth::color(9, [255, 0, 0, 0])), (100, synth::color(9, [0, 0, 0, 0]))];
-    // Corel's v15 sample pads the inner 1300 body with eight zero bytes after its stops (R105).
+    // Corel's v15 sample pads the inner 1300 body with eight zero bytes after its stops (R103).
     let mut body = fountain_body(1, &stops);
     body.extend([0; 8]);
     record(id, &body, &[])
 }
 
-/// A v15 argument 8000 with a linear graded transparency (R105): opaque end first, forward amounts,
+/// A v15 argument 8000 with a linear graded transparency (R103): opaque end first, forward amounts,
 /// merge mode, and the grayscale fill id.
 fn graded_mask(v: V, fill: u32, ends: [(f64, f64); 2], merge: u8) -> (u32, Vec<u8>) {
     let mut body = vec![0u8; 117];
@@ -268,7 +268,7 @@ fn graded_mask(v: V, fill: u32, ends: [(f64, f64); 2], merge: u8) -> (u32, Vec<u
     (8000, tagged(1300, &body))
 }
 
-/// The legacy version-13 fountain record (R106): the same 42-byte header as R98 but 24-byte stops
+/// The legacy version-13 fountain record (R104): the same 42-byte header as R98 but 24-byte stops
 /// (a colour property list, five zero bytes, a u16 offset), then eight zero bytes.
 fn fountain_body13(kind: u8, colors: &[(u16, [u8; 12])]) -> Vec<u8> {
     let mut body = vec![0; 42];
@@ -291,7 +291,7 @@ fn fountain_body13(kind: u8, colors: &[(u16, [u8; 12])]) -> Vec<u8> {
 }
 
 /// A version-13 tagged fild: an outer 1300 record whose body is the u16 type 2, a nested 1300
-/// fountain body and eight zero bytes (R106).
+/// fountain body and eight zero bytes (R104).
 fn record13(id: u32, body: &[u8]) -> Vec<u8> {
     let mut outer = 2u16.to_le_bytes().to_vec();
     outer.extend(tagged(1300, body));

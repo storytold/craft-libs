@@ -178,7 +178,7 @@ pub struct FountainStop {
     /// Position from 0 to 1 in the file's direction: along a linear fill, or edge to center for a radial fill.
     pub offset: f64,
     pub color: Color,
-    /// Opacity from 0 (clear) to 1 (opaque). Stops without opacity data are opaque (R104).
+    /// Opacity from 0 (clear) to 1 (opaque). Stops without opacity data are opaque (R102).
     pub opacity: f32,
 }
 
@@ -194,7 +194,7 @@ pub struct FountainFill {
     /// Width and height multipliers along the fill's axes.
     pub scale: [f64; 2],
     /// For a tagged linear fountain, the run axis and the direction of its bands, as the two
-    /// columns of a matrix in units of the object's width and height (R103).
+    /// columns of a matrix in units of the object's width and height (R101).
     pub linear_frame: Option<Matrix>,
     /// The stored midpoint in percent, not applied to the stop positions.
     pub midpoint: u8,
@@ -204,7 +204,7 @@ pub struct FountainFill {
     pub stops: Box<[FountainStop]>,
 }
 
-/// A graded object transparency: a grayscale fountain mask in the object's own space (R105).
+/// A graded object transparency: a grayscale fountain mask in the object's own space (R103).
 /// The mask's luminance sets the object's opacity; it is not the alpha of a fill's stops.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpacityMask {
@@ -224,9 +224,9 @@ pub struct Shape {
     /// The fountain paint in place of a uniform fill, from an opt-in CDR read. Shapes sharing a
     /// fill record share its stops.
     pub fountain: Option<Arc<FountainFill>>,
-    /// The first and last colors' points in the object's own space, when its linear fill records them (R103).
+    /// The first and last colors' points in the object's own space, when its linear fill records them (R101).
     pub linear_fountain_ends: Option<[Pt; 2]>,
-    /// A graded object transparency from an opt-in CDR read (R105), separate from `fountain`.
+    /// A graded object transparency from an opt-in CDR read (R103), separate from `fountain`.
     pub opacity_mask: Option<Arc<OpacityMask>>,
     /// A two-color pattern, a color bitmap or a texture that fills the shape.
     pub tiles: Option<Tiles>,
@@ -377,9 +377,13 @@ pub struct Image {
     /// Places the bitmap: pixel space, with (0, 0) at the top left corner of the first pixel and
     /// (`width`, `height`) at the bottom right corner of the last, to the drawing.
     pub matrix: Matrix,
-    /// The bitmap object's closed outline in page coordinates, from its own geometry record (R102).
+    /// The bitmap object's closed outline in page coordinates, from its own geometry record (R100).
     /// Its pixel data and matrix stay unchanged outside this outline.
     pub clip: Option<Path>,
+    /// The composed matrix of linked groups whose placement of `clip` is still pending. Applied
+    /// to `clip` once at the outermost linked group, so a large intermediate scale cannot
+    /// overflow a point that a later group would bring back into range.
+    pub(crate) clip_transform: Option<Matrix>,
     /// The fill and outline the object carries, read as a shape's are. They are not drawn around
     /// the bitmap; on a 1-bit bitmap they give [`Image::mono`].
     pub fill: Option<Color>,
@@ -459,7 +463,7 @@ pub struct Page {
 /// What was left out or changed while reading. Each kind is listed once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Warning {
-    /// Text before version 7 or from version 18, bitmaps before version 6 or in color models not
+    /// Text before version 7 or from version 16, bitmaps before version 6 or in color models not
     /// read, blends and the other linked groups that hold no objects, splines and other objects not
     /// read yet; text set along a path, which is read as straight text; and characters turned or
     /// shifted by their style, which are read in place.
@@ -509,7 +513,7 @@ pub enum Warning {
 /// chunk or object limits. The too-deep warning is listed for them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LeftOut {
-    /// Text objects the reader leaves out: those before version 7 or from version 18, and those
+    /// Text objects the reader leaves out: those before version 7 or from version 16, and those
     /// without a `txsm` chunk, with a damaged one, or past the text limits.
     pub text: usize,
     /// Bitmap objects the reader leaves out: those before version 6, and those whose bitmap is
