@@ -973,8 +973,9 @@ impl<'a> TransformBox<'a> {
     /// - A corner that scales with linked proportions snaps where the proportions put it, not where the pointer is: it
     ///   goes along its diagonal onto the nearer line in reach and reports only the lines it then lies on.
     /// - A drag from inside snaps the bounds of the moved box (its edges and centre).
-    /// - The reference point snaps to the nine points of the box at the press (corners, edge midpoints, centre) and
-    ///   to nothing else, with or without the canvas's snap, the Control key held or not.
+    /// - A drag of the reference point keeps the press's offset from it. It snaps the point, not the pointer, to the
+    ///   nine points of the box at the press (corners, edge midpoints, centre) and to nothing else, with or without the
+    ///   canvas's snap, the Control key held or not.
     /// - In [`TransformMode::Distort`] only the corners snap, and to guides only. The outside (rotating) never snaps.
     /// - The canvas's suspend key (Control by default) suspends the snapping unless the drag reads it
     ///   ([`reads_suspend_key`](Self::reads_suspend_key)). The snap reads the keys as held; the drag acts on them as
@@ -996,9 +997,12 @@ impl<'a> TransformBox<'a> {
         };
         let (to, mut lines) = match (grip.part, snap, grabbed) {
             _ if linked.is_some() => (pointer, Vec::new()),
-            (BoxPart::Pivot, _, Some(grabbed)) if !distort_mode => {
-                let off = grip.from - grabbed;
-                (box_point_pull(&grip.start, pointer - off, space.view.doc_len(SNAP_PX as f32)) + off, Vec::new())
+            // The reference point's drag places the point itself, so the press's offset comes off the pointer and is
+            // not added back: a pulled point stands on its place.
+            (BoxPart::Pivot, _, Some(grabbed)) => {
+                let at = pointer - (grip.from - grabbed);
+                let reach = space.view.doc_len(SNAP_PX as f32);
+                (if distort_mode { at } else { box_point_pull(&grip.start, at, reach) }, Vec::new())
             }
             (BoxPart::Corner(_), Some(snap), Some(grabbed)) | (BoxPart::Edge(_), Some(snap), Some(grabbed))
                 if !distort_mode || matches!(grip.part, BoxPart::Corner(_)) =>
@@ -2747,7 +2751,7 @@ fn band_rings(screen: &BoxState, style: &TransformBoxStyle) -> [Vec<Pos2>; 4] {
 }
 
 /// `state` with its corners on whole units, when it is an upright rectangle of at least one unit each way;
-/// otherwise as it is. The reference point stays where it is.
+/// otherwise as it is. A reference point on one of the box's nine points stays on it; any other stays where it is.
 fn on_pixel_grid(state: BoxState) -> BoxState {
     let q = state.quad;
     let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
@@ -2756,7 +2760,11 @@ fn on_pixel_grid(state: BoxState) -> BoxState {
     let ok = rounded.iter().all(|p| p.x.is_finite() && p.y.is_finite())
         && (rounded[1].x - rounded[0].x).abs() >= 1.0
         && (rounded[3].y - rounded[0].y).abs() >= 1.0;
-    if upright && ok { BoxState::new(rounded, state.pivot) } else { state }
+    if !(upright && ok) {
+        return state;
+    }
+    let snapped = BoxState::new(rounded, state.pivot);
+    state.anchor_of_pivot().map_or(snapped, |anchor| BoxState::new(rounded, snapped.point_at(anchor)))
 }
 
 /// `v` rounded to `places` decimals, with no negative zero (a hair below zero never reads "-0").
