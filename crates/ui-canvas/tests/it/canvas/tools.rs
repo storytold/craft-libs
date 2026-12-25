@@ -483,7 +483,13 @@ fn a_hand_pan_reports_its_document_distance_and_its_scroll_all_choice() {
         rig.fixture.hold(Modifiers::NONE);
         let to = c + egui::vec2(120.0, 0.0);
         rig.drag_to(c, to, 8, FRAME);
+        let held = rig.view().center;
         rig.release(to, FRAME);
+        if expected {
+            // The release frame itself does not glide on either: the view stays where the drag left it.
+            let moved = rig.view().center - held;
+            assert!(moved.hypot() < 1e-9, "a scroll-all release moves nothing (shift {shift}, option {option}): {moved:?}");
+        }
         let dragged = rig.pans.borrow().len();
         assert!(dragged > 0, "a drag reports its pans (shift {shift}, option {option})");
         for _ in 0..10 {
