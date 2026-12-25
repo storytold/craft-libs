@@ -71,7 +71,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the row; the name, the thumbnails and the indicators keep their own. The default is none, so no panel changes until
   its app gives one.
 - `ListRow::room_tip` is the same for any list row: a tooltip over the room between the label's end and the trailing
-  items.
+  items, or before the detail on a heading row.
 
 ### craft-ui-contract: a tooltip no longer flashes as the pointer goes from one part of a control to the next
 

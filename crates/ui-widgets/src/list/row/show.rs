@@ -17,7 +17,7 @@ use crate::controls::disclosure::Disclosure;
 use crate::display::Progress;
 use crate::list::toggle::{ToggleCell, ToggleFace, ToggleState};
 use crate::list::words::ListWords;
-use crate::primitives::{DocRun, DocText, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
+use crate::primitives::{DocRun, DocText, HAlign, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::{Label, WordTemplate};
 use crate::style::{DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens};
@@ -886,25 +886,55 @@ impl ListRow<'_> {
         focusable
     }
 
-    /// Declares the part of `room_tip`: the label's band past its text and its detail, over the row's height. It senses
-    /// nothing, so a press there stays the row's. None while the row is renamed or its label is a component.
+    /// Declares the part of `room_tip`: what the label's band leaves past the row's text, on the side its paragraph
+    /// runs to, over the row's height. It senses nothing, so a press there stays the row's, and its hit area is that
+    /// room alone. None while the row is renamed or its label is a component, or with a progress line, which crosses
+    /// the whole band.
     fn room_tip_part(&self, placed: &Placed, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let Some(tip) = self.room_tip.as_ref().filter(|_| !self.renaming && self.label_field.is_none() && !self.label_has_field()) else {
+        let taken = self.renaming || self.label_field.is_some() || self.label_has_field() || self.progress.is_some();
+        let Some(tip) = self.room_tip.as_ref().filter(|_| !taken) else {
             return;
         };
-        let width = |run: &TextRun<'_>| cx.layout_at(run, f32::INFINITY).size().x;
-        let label = width(&self.label_run(cx.resolved.label).role(cx.style.text.role));
-        let detail = self.detail.as_ref().map_or(0.0, |detail| width(&self.detail_run(detail).role(cx.style.detail.role)));
-        let gap = cx.style.sizes.gap;
-        let text = if self.detail_line() || detail <= 0.0 { label.max(detail) } else { label + gap + detail };
-        let from = text + gap;
-        let room = placed.label.width() - from;
-        if room <= 0.0 {
+        let sizes = &cx.style.sizes;
+        let gap = sizes.gap;
+        let width = |run: &TextRun<'_>, room: f32| cx.layout_at(run, room).size().x;
+        let detail = self.detail.as_ref().map(|detail| width(&self.detail_run(detail).role(cx.style.detail.role), f32::INFINITY));
+        // A heading's detail sits at the end of the label's line and leaves the title the rest of it.
+        let beside = detail.filter(|_| self.heading).map_or(0.0, |detail| detail.min(placed.label.width()) + gap);
+        let title = (placed.label.width() - beside).max(0.0);
+        let x = if cx.flow.is_rtl() { placed.label.right() - title } else { placed.label.left() };
+        // How far the name reaches from where its line starts: a document label may be centred or end-aligned.
+        let label = match (self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER), &self.document) {
+            (Some(run), Some(rows)) => {
+                let runs = [run];
+                let shown = DocText::new(&runs).layout(cx.ui.ctx(), cx.tokens, cx.env.text_direction()).size().x.min(title);
+                let before = match rows.align {
+                    HAlign::Start => 0.0,
+                    HAlign::Center => 0.5,
+                    HAlign::End => 1.0,
+                };
+                shown + (title - shown) * before
+            }
+            _ => width(&self.label_run(cx.resolved.label).role(cx.style.text.role), f32::INFINITY),
+        };
+        let line = match detail.filter(|_| !self.heading) {
+            Some(detail) if self.detail_line() => label.max(detail),
+            Some(detail) if detail > 0.0 => label + gap + detail,
+            _ => label,
+        };
+        // The wrapped lines and the components under the text.
+        let wrapped =
+            self.lines.as_ref().map_or(0.0, |lines| width(&lines.run().role(cx.style.detail.role).wrap(self.lines_wrap()), placed.label.width()));
+        let under = wrapped.max(self.below_width(sizes));
+        let (from, to) = if cx.env.text_direction().is_rtl() {
+            (x, (x + title - line).min(placed.label.right() - under) - gap)
+        } else {
+            ((x + line).max(placed.label.left() + under) + gap, x + title)
+        };
+        if to <= from {
             return;
         }
-        let x = if cx.flow.is_rtl() { placed.label.left() } else { placed.label.left() + from };
-        let free = Rect::from_x_y_ranges(x..=x + room, rect.y_range());
-        cx.part(ROOM_TIP, free).tooltip(tip.clone());
+        cx.part(ROOM_TIP, Rect::from_x_y_ranges(from..=to, rect.y_range())).exact_hit().tooltip(tip.clone());
     }
 
     /// The access nodes of the toggle cells and of the toggles in them, `selected` as the row is.

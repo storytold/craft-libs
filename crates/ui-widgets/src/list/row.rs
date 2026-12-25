@@ -609,7 +609,9 @@ pub struct ListRow<'a> {
     /// The tooltips over text cells (`cell_tip`), one per column.
     pub(super) tips: Vec<(ColumnKey, Label)>,
     /// A tooltip over the empty room between the end of the label and the trailing items, shown below the row. The
-    /// label keeps its own, its whole text while it is cut; a row whose label leaves no room shows no tooltip here.
+    /// room starts past the label, a detail beside or under it and the lines below; on a heading it ends before the
+    /// detail. The label keeps its own, its whole text while it is cut; a row whose text leaves no room, and a row
+    /// with a progress line, shows no tooltip here.
     #[prop(into)]
     pub(super) room_tip: Option<Label>,
     /// An icon before the label. A thumbnail takes its place.
