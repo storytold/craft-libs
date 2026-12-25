@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-machine: `tcp://HOST:PORT` names a network cutter
+
+- `TransportSpec::parse` takes `tcp://HOST:PORT` as well as `tcp:HOST:PORT`. Before, the slashes stayed in the
+  address and opening it failed.
+- An address with an empty host, a port that is not a number from 1 to 65535, or another scheme in it is refused when
+  it is parsed.
+
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 
 - Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just
