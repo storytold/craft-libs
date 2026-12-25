@@ -507,6 +507,8 @@ impl TemplatePacket {
     /// A new value takes the place of the one it replaces, so it is read in its stead.
     /// If this leaves the preferred subject without a selected field, another subject is preferred on the next read,
     /// and a field left unchanged can then be read from that subject's value.
+    /// A replaced field is checked against that read: when it would be read from another subject's older value,
+    /// the call fails and nothing is written.
     /// The replacement must be a complete packet with at most one subject and only selected fields.
     /// The fields are those the supplied predicate selects.
     pub fn replace_selected(self, replacement: &str, editable: impl Fn(&str, &str) -> bool) -> Result<String> {
@@ -520,10 +522,17 @@ impl TemplatePacket {
             return Err(error("replacement contains a property outside the selected fields"));
         }
         let mut expanded = 0usize;
-        let mut pending = Vec::new();
+        // The new values in replacement order, and for each field the places in it, so a field is looked up once.
+        let mut pending: Vec<Option<Property>> = Vec::new();
+        let mut by_field: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+        // The subject each replaced field is written to.
+        let mut written = FieldSubjects::new();
         for mut property in replacements {
             retarget_field(&mut property, &fields, &subject, &mut expanded)?;
-            pending.push(property);
+            let field = (property.key.1.clone(), property.key.2.clone());
+            written.entry(field.clone()).or_insert_with(|| property.key.0.clone());
+            by_field.entry(field).or_default().push(pending.len());
+            pending.push(Some(property));
         }
         let mut kept = Vec::with_capacity(properties.len() + pending.len());
         for property in properties {
@@ -541,14 +550,20 @@ impl TemplatePacket {
                 continue;
             }
             // The new values stand where the old ones did, ahead of the other subjects' values.
-            let (new, rest): (Vec<_>, Vec<_>) = pending.into_iter().partition(|new| new.key.1 == field.0 && new.key.2 == field.1);
-            kept.extend(new);
-            pending = rest;
+            for index in by_field.remove(&field).unwrap_or_default() {
+                kept.extend(pending[index].take());
+            }
         }
         // A field no subject held goes to the preferred subject.
-        kept.extend(pending);
+        kept.extend(pending.into_iter().flatten());
         if !subject.is_empty() {
             kept.sort_by_key(|property| property.key.0 != subject);
+        }
+        // Clearing fields can make another subject the preferred one. A replaced field must still be read
+        // from the subject that now holds its new value, or the caller would read the value it replaced.
+        let (_, after) = locate(&kept, &base_subjects, &editable);
+        if written.iter().any(|(field, about)| after.get(field) != Some(about)) {
+            return Err(error("the replacement would not be read back: a replaced field would be read from another subject's value"));
         }
         let output = packet(kept, base_subjects)?;
         validate_template(&output, editable)?;
@@ -646,8 +661,10 @@ fn descriptions_as_written(replacement: &str, subject: &str, changed: &[(&str, &
     let wanted = |(uri, local): &(String, String)| changed.contains(&(uri.as_str(), local.as_str()));
     let mut output = String::new();
     let mut stack: Vec<Open> = Vec::new();
-    // The description being read: its start tag, its name, whether the tag holds a changed field, and the changed elements.
-    let mut open: Option<(String, String, bool, String)> = None;
+    // The description being read: its name, its changed attributes, and the changed elements. Its start tag is built
+    // only when it is written, so a description that is dropped does not copy or serialize the subject.
+    type Attrs = Vec<(String, String)>;
+    let mut open: Option<(String, Attrs, String)> = None;
     let mut events = craft_xml::Options::default().strict().events(replacement.as_bytes());
     while let Some(event) = events.next().map_err(|why| error(why.to_string()))? {
         let span = events.span();
@@ -657,22 +674,9 @@ fn descriptions_as_written(replacement: &str, subject: &str, changed: &[(&str, &
                 let (namespaces, name, level) = enter(&element, stack.last())?;
                 let mut cut = None;
                 if matches!(level, Level::Description(_)) {
-                    let mut description = El::new(&element.name).with_attr("xmlns:rdf", RDF).with_attr("rdf:about", subject);
-                    let mut has_attrs = false;
-                    for (name, value) in &element.attrs {
-                        if property_attr(name, &namespaces).is_some_and(|key| wanted(&key)) {
-                            description.set_attr(name, value);
-                            has_attrs = true;
-                        }
-                    }
-                    // The contents are read where they are inserted, so they bring the bindings they were written in.
-                    bind_namespaces(&mut description, &namespaces);
-                    if !description.has_attr("xmlns") && !destination_default.is_empty() {
-                        description.set_attr("xmlns", "");
-                    }
-                    let tag = description.to_xml();
-                    let head = format!("{}>", tag.strip_suffix("/>").ok_or_else(|| error("invalid replacement description"))?.trim_end());
-                    open = Some((head, element.name, has_attrs, String::new()));
+                    let attrs =
+                        element.attrs.iter().filter(|(name, _)| property_attr(name, &namespaces).is_some_and(|key| wanted(&key))).cloned().collect();
+                    open = Some((element.name, attrs, String::new()));
                 } else if let Some(Open { level: Level::Description(_), .. }) = stack.last()
                     && wanted(&name)
                 {
@@ -683,9 +687,20 @@ fn descriptions_as_written(replacement: &str, subject: &str, changed: &[(&str, &
             craft_xml::Event::End { .. } => {
                 let closed = stack.pop().ok_or_else(|| error("invalid XML nesting"))?;
                 if matches!(closed.level, Level::Description(_)) {
-                    if let Some((head, name, has_attrs, body)) = open.take()
-                        && (has_attrs || !body.is_empty())
+                    if let Some((name, attrs, body)) = open.take()
+                        && (!attrs.is_empty() || !body.is_empty())
                     {
+                        let mut description = El::new(&name).with_attr("xmlns:rdf", RDF).with_attr("rdf:about", subject);
+                        for (name, value) in &attrs {
+                            description.set_attr(name, value);
+                        }
+                        // The contents are read where they are inserted, so they bring the bindings they were written in.
+                        bind_namespaces(&mut description, &closed.namespaces);
+                        if !description.has_attr("xmlns") && !destination_default.is_empty() {
+                            description.set_attr("xmlns", "");
+                        }
+                        let tag = description.to_xml();
+                        let head = format!("{}>", tag.strip_suffix("/>").ok_or_else(|| error("invalid replacement description"))?.trim_end());
                         let closing = format!("</{name}>");
                         room(&[used, output.len(), head.len(), body.len(), closing.len()])?;
                         output.push_str(&head);
@@ -693,10 +708,10 @@ fn descriptions_as_written(replacement: &str, subject: &str, changed: &[(&str, &
                         output.push_str(&closing);
                     }
                 } else if let Some(start) = closed.cut
-                    && let Some((head, _, _, body)) = open.as_mut()
+                    && let Some((_, _, body)) = open.as_mut()
                 {
                     let text = replacement.get(start..span.end).ok_or_else(|| error("invalid XML span"))?;
-                    room(&[used, output.len(), head.len(), body.len(), text.len()])?;
+                    room(&[used, output.len(), body.len(), text.len()])?;
                     body.push_str(text);
                 }
             }
@@ -1132,6 +1147,22 @@ mod tests {
         let template = rdf("<rdf:Description><b:author>New</b:author></rdf:Description>");
         let merged = merge_template(&base, &template, TemplateMode::ReplaceMatching, two_fields)?;
         assert!(read(&merged)?.contains("New") && merged.contains("Hidden"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_replacement_that_would_not_be_read_back_is_refused() -> Result<()> {
+        let three = |uri: &str, local: &str| uri == "urn:example:basic" && matches!(local, "title" | "subtitle" | "author");
+        let base = rdf(
+            r#"<rdf:Description rdf:about="a"><b:title>Title</b:title></rdf:Description><rdf:Description rdf:about="b"><b:subtitle>Sub</b:subtitle></rdf:Description><rdf:Description rdf:about="c"><b:author>First</b:author></rdf:Description><rdf:Description rdf:about="b"><b:author>Later</b:author></rdf:Description>"#,
+        );
+        // Clearing the title makes "b" the preferred subject, where the old author would win over the one written to "c".
+        let cleared = rdf("<rdf:Description><b:subtitle>Sub</b:subtitle><b:author>New</b:author></rdf:Description>");
+        assert!(TemplatePacket::parse(&base, three)?.replace_selected(&cleared, three).is_err());
+        // Keeping the title keeps the preferred subject, so the new author is read.
+        let kept = rdf("<rdf:Description><b:title>Title</b:title><b:subtitle>Sub</b:subtitle><b:author>New</b:author></rdf:Description>");
+        let output = TemplatePacket::parse(&base, three)?.replace_selected(&kept, three)?;
+        assert!(TemplatePacket::parse(&output, three)?.selected_xml(true, three)?.contains("New"));
         Ok(())
     }
 
