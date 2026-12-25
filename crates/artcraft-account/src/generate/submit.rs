@@ -162,15 +162,19 @@ fn before_sending(error: Error, unknown: impl FnOnce(Error) -> NotSent) -> NotSe
 
 /// Looks for an earlier picture that has to be settled first. The caller holds the sending lock, so a
 /// record that says "sending" is never a request on its way. Another window may hold that job's own
-/// lock for a moment, and that is no reason to go on.
+/// lock for a moment, and that is no reason to go on. A file that the system does not give now can hold
+/// an open question, so nothing is sent. A damaged one holds up nothing, since nobody could answer it.
 fn nothing_is_open(disk: &Disk) -> Result<(), NotSent> {
     disk.write_newer();
-    let listed = disk.records().map_err(NotSent::Record)?;
+    let listed = disk.every_record().map_err(NotSent::Record)?;
     let records = || listed.kept.iter().map(|kept| &kept.record);
     if let Some(open) = records().find(|record| record.stage == Stage::Sending) {
         return Err(NotSent::Unanswered(open.id.clone()));
     }
-    if records().any(Record::holds_up_the_next) { Err(NotSent::Busy) } else { Ok(()) }
+    if records().any(Record::holds_up_the_next) {
+        return Err(NotSent::Busy);
+    }
+    listed.not_read.map_or(Ok(()), |error| Err(NotSent::Record(error)))
 }
 
 /// Puts the record on the disk before anything is sent.

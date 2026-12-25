@@ -14,8 +14,9 @@
 //!
 //! - One [`Approval`] sends at most one paid request. When it is not known whether ArtCraft acted on it,
 //!   the result is [`Submitted::Unsure`]. Nothing here sends it again, and no other picture can start
-//!   until the person has answered. A record that cannot be read asks no question and holds up nothing,
-//!   since nobody could answer it. [`JobList::unreadable`] counts it.
+//!   until the person has answered. A damaged record, or one of a later version, asks no question and
+//!   holds up nothing, since nobody could answer it. A record whose file the system does not give now
+//!   stops the next picture with [`NotSent::Record`]. [`JobList::unreadable`] counts both.
 //! - The record of a request is on the disk before the request goes out. When it cannot be written,
 //!   nothing is sent. A crash at any later moment leads to the job or to the question.
 //! - A changed price, account or setting, an older press and a saved permission that ended or was taken
@@ -25,8 +26,9 @@
 //! - No call sends anything while the log records whole addresses (`ureq::util` at trace level) or raw
 //!   bytes (`ureq_proto::util`). An app's logger must always drop both targets.
 //!
-//! Every call blocks unless it says that it uses no network, so an app runs them away from its interface
-//! thread.
+//! An app runs these calls away from its interface thread. Those that use no network read or write
+//! files, and a change can wait a few seconds for the disk or for another window. The exceptions are
+//! [`Quote::credits`], [`Quote::settings`] and [`crate::ArtCraftAccount::generator`].
 mod candidates;
 mod disk;
 mod follow;
