@@ -14,7 +14,7 @@
 //! See also DNG 1.7 ch. 7 for the representation of sensor defects.
 use crate::{
     BlackLevel, Camera, Cfa, ColorData, LevelSource, LevelSources, Limits, Mode, Opcode, OpcodeLists, Orientation, RawData, RawError, RawFormat,
-    RawImage, Rect, Result,
+    RawImage, RawNotices, Rect, Result,
 };
 use craft_tiff::{ParseOptions, Tiff};
 use rayon::prelude::*;
@@ -371,16 +371,25 @@ fn defects(dir: &Directory<'_>, width: usize, height: usize, phase: u32) -> Opti
 // 0x226 when it preserves neutrals: it gives closer normalized RGB to
 // the embedded Credo chart previews. Older files carry only 0x106.
 // Assume linear sRGB primaries and use the D50-adapted RGB to XYZ transform.
-fn color(dir: &Directory<'_>) -> ColorData {
+//
+// A matrix whose rows each sum to 1 keeps any balanced neutral neutral, so
+// it says nothing about which light the multipliers in 0x107 balance for.
+// Inverting it alone as the XYZ to camera matrix treats unbalanced camera
+// values as balanced, and the as-shot white then lands off the Planckian
+// locus by however far the multipliers are from 1. The camera matrix is
+// therefore stated for the camera's own values at the as-shot balance:
+// the as-shot white is D50, and the returned flag records that it was
+// assumed rather than measured.
+fn color(dir: &Directory<'_>, wb: Option<[f32; 3]>) -> (ColorData, bool) {
     [0x226, 0x106]
         .into_iter()
         .filter_map(|tag| dir.floats::<9>(tag))
         .filter(|m| m.as_chunks::<3>().0.iter().all(|r| (0.95..1.05).contains(&r.iter().sum::<f32>())))
-        .find_map(calibrated_color)
-        .unwrap_or_default()
+        .find_map(|m| calibrated_color(m, wb.unwrap_or([1.; 3])))
+        .map_or_else(|| (ColorData::default(), false), |c| (c, true))
 }
 
-fn calibrated_color(m: [f32; 9]) -> Option<ColorData> {
+fn calibrated_color(m: [f32; 9], wb: [f32; 3]) -> Option<ColorData> {
     let mut color = ColorData::default();
     let mut rgb = [[0.; 3]; 3];
     for (r, row) in rgb.iter_mut().enumerate() {
@@ -403,7 +412,12 @@ fn calibrated_color(m: [f32; 9]) -> Option<ColorData> {
     if det.abs() > 1e-6 && rgb.iter().flatten().all(|x| x.abs() < 8.) {
         color.illuminant[0] = 23;
         color.forward_matrix[0] = Some(forward);
-        color.color_matrix[0] = Some(adj.map(|row| row.map(|v| v / det)));
+        // Balanced = multipliers x camera, so camera = balanced / multipliers.
+        let mut cm = adj.map(|row| row.map(|v| v / det));
+        for (row, k) in cm.iter_mut().zip(wb) {
+            *row = row.map(|v| v / f64::from(k));
+        }
+        color.color_matrix[0] = Some(cm);
         Some(color)
     } else {
         None
@@ -465,6 +479,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     let mut samples = pixels(&dir, width, height, format, mode)?;
     correct(&dir, width, height, &mut samples, black as u16, (x, y))?;
     let wb_multipliers = dir.floats::<3>(0x107).filter(|v| v.iter().all(|x| (0.01..100.).contains(x))).map(|v| v.map(|x| x / v[1]));
+    let (color, assumed_white) = color(&dir, wb_multipliers);
     // RGGB starts at the active origin, including on sensors with odd margins.
     let phase = ((y % 2) * 2 + x % 2) as u32;
     let cfa = Cfa::bayer_static("RGGB").shifted(x % 2, y % 2);
@@ -483,7 +498,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         active_area: Rect::new(x, y, w, h),
         crop: Rect::new(0, 0, w, h),
         orientation,
-        color: color(&dir),
+        color,
         wb_multipliers,
         linearized: false,
         linearization_table: None,
@@ -493,7 +508,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         cinema: Default::default(),
         lens_metadata: Default::default(),
         level_sources: LevelSources { black: source, white: LevelSource::Fallback },
-        notices: Default::default(),
+        notices: RawNotices { assumed_white, ..Default::default() },
     };
     image.validate_for(mode)?;
     Ok(image)
@@ -582,6 +597,43 @@ mod tests {
         assert_eq!(crate::decode(&b).unwrap().color.forward_matrix, expected);
     }
 
+    // A back report: 0x226 and 0x106 with no red-blue terms and rows summing
+    // to 1, and tungsten multipliers. The white the camera matrix gives for
+    // the file's own multipliers was far off the locus (5211 K, tint +279).
+    #[test]
+    fn balanced_matrix_places_the_as_shot_white_at_its_reference_white() {
+        let mut b = file(0, &[0; 16]);
+        let floats = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+        b[360..396].copy_from_slice(&floats(&[1.28, -0.28, 0., -0.05, 1.18, -0.13, 0., -0.25, 1.25]));
+        b[396..408].copy_from_slice(&floats(&[1.8205, 1., 2.5653]));
+        b[28 + 17 * 16..28 + 18 * 16].copy_from_slice(&[0x226u32, 4, 36, 400].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>());
+        b[408..444].copy_from_slice(&floats(&[1.95, -0.95, 0., -0.25, 1.75, -0.5, 0., -0.95, 1.95]));
+        let image = crate::decode(&b).unwrap();
+        let wb = image.wb_multipliers.unwrap();
+        let cm = image.color.color_matrix[0].unwrap();
+        let fm = image.color.forward_matrix[0].unwrap();
+        // XYZ of the camera's neutral (1 / multipliers) through the inverse of the camera matrix.
+        let [[a, b, c], [d, e, f], [g, h, i]] = cm;
+        let adj = [
+            [e * i - f * h, c * h - b * i, b * f - c * e],
+            [f * g - d * i, a * i - c * g, c * d - a * f],
+            [d * h - e * g, b * g - a * h, a * e - b * d],
+        ];
+        let det = a * adj[0][0] + b * adj[1][0] + c * adj[2][0];
+        let neutral = wb.map(|k| 1. / f64::from(k));
+        let white = adj.map(|row| (0..3).map(|k| row[k] * neutral[k]).sum::<f64>() / det);
+        let reference = fm.map(|row| row.iter().sum::<f64>());
+        let xy = |v: [f64; 3]| [v[0] / v.iter().sum::<f64>(), v[1] / v.iter().sum::<f64>()];
+        let (got, want) = (xy(white), xy(reference));
+        assert!((got[0] - want[0]).abs() < 1e-6 && (got[1] - want[1]).abs() < 1e-6, "{got:?} vs {want:?}");
+        assert!(image.notices.assumed_white);
+        // Without a matrix that keeps neutrals, none is stated and nothing is assumed.
+        let mut b = file(0, &[0; 16]);
+        b[360..396].copy_from_slice(&floats(&[2., 0., 0., 0., 1., 0., 0., 0., 1.]));
+        let image = crate::decode(&b).unwrap();
+        assert!(image.color.color_matrix[0].is_none() && !image.notices.assumed_white);
+    }
+
     #[test]
     fn rawc_geometry_split_black_and_calibration_survive_probe() {
         let b = file(0, &[2000u16.to_le_bytes(); 8].concat());
@@ -594,9 +646,11 @@ mod tests {
         assert_eq!(image.wb_multipliers, Some([2., 1., 1.5]));
         let f = image.color.forward_matrix[0].unwrap();
         let m = image.color.color_matrix[0].unwrap();
-        for (r, row) in f.iter().enumerate() {
-            for (c, _) in m.iter().enumerate() {
-                let product = (0..3).map(|i| row[i] * m[i][c]).sum::<f64>();
+        // The camera matrix undoes the forward matrix and then the multipliers.
+        let wb = image.wb_multipliers.unwrap();
+        for (r, (row, k)) in m.iter().zip(wb).enumerate() {
+            for (c, _) in f.iter().enumerate() {
+                let product = row.iter().zip(&f).map(|(v, fr)| v * fr[c]).sum::<f64>() * f64::from(k);
                 assert!((product - f64::from(r == c)).abs() < 1e-6);
             }
         }

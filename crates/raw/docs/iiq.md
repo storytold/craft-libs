@@ -28,7 +28,17 @@ All 47 files have an RGGB mosaic at the active origin. Multipliers in
 0x107 are normalized to green. Matrices in 0x226 and 0x106 act on
 balanced RGB. On 7535 and 7536 the first row of 0x226 sums to about
 0.85, so 0x106 is used instead. The assumed output primaries and the
-D50 transform approximate a colour model. Correlation with the embedded
+D50 transform approximate a colour model.
+
+A matrix whose rows sum to 1 keeps every balanced neutral neutral, so
+it cannot tell which light the 0x107 multipliers balance for. Treating
+its inverse as the XYZ to camera matrix put the as-shot white off the
+Planckian locus whenever the multipliers were far from 1: 7362 K with
+tint +260 for 4435, and 5211 K with tint +279 for a reported IQ250
+with the same 0x226 and 0x106 under tungsten. The camera matrix is
+therefore stated for unbalanced camera values at the as-shot balance.
+The as-shot white is D50, and `RawNotices::assumed_white` records that
+it was assumed. The rendering at the as-shot balance is unchanged. Correlation with the embedded
 preview tests colour phase and channel order, not absolute colorimetry.
 
 ## Split CCD response

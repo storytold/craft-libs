@@ -1058,6 +1058,10 @@ pub struct RawNotices {
     pub gain_table_omitted: bool,
     /// The CFA layout was selected by a decoder fallback instead of usable source metadata.
     pub assumed_cfa: bool,
+    /// The file's colour matrix acts on white-balanced values, so it cannot place the as-shot white on a
+    /// colour-temperature scale. The colour matrix states the as-shot balance as a D50 neutral: a white balance
+    /// read from it is relative to that assumption, not a measured temperature.
+    pub assumed_white: bool,
 }
 
 /// A decoded raw image.
@@ -1287,7 +1291,7 @@ mod raw_notices_tests {
         let notices = RawNotices::deserialize(one).unwrap();
         let copied = notices;
         assert_eq!(notices, copied);
-        assert_eq!(notices, RawNotices { assumed_cfa: true, default_crop_adjusted: false, gain_table_omitted: false });
+        assert_eq!(notices, RawNotices { assumed_cfa: true, default_crop_adjusted: false, gain_table_omitted: false, assumed_white: false });
         assert!(!std::mem::needs_drop::<RawNotices>(), "decoder notices own no allocated strings");
     }
 }
