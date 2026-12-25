@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-kiwi, craft-fig: a deeply nested prototype expression does not cost the file
+
+- Messages decode to 87 levels of nesting (`MAX_DECODE_DEPTH`), up from 64. `MAX_DEPTH` stays 64 and now limits only
+  encoding.
+- `Schema::decode_message_skipping` leaves out the innermost enclosing value of a definition the caller names when
+  something in it is nested deeper, and counts what it left out. `craft_fig::decode_message` does so for prototype
+  actions. The other entry points still refuse such a message.
+
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 
 - Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just

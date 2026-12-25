@@ -11,12 +11,22 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-/// Deepest struct/message nesting decoded and encoded.
+/// Deepest struct/message nesting encoded: what is written stays readable by every released reader.
 pub const MAX_DEPTH: usize = 64;
+/// Deepest struct/message nesting decoded. Design files nest past [`MAX_DEPTH`] (87 in one a design
+/// app saved): an operator in a variable expression takes three levels, a conditional action two.
+/// Raise it with care. FigCraft saves what it imports as JSON, whose reader stops at 128 levels,
+/// and an expression 87 levels deep takes up to 126 of them, by where the layer is kept: one that
+/// takes more saves but does not open again. Reading recurses too, and has to fit wasm32's 1 MiB
+/// stack.
+pub const MAX_DECODE_DEPTH: usize = 87;
 /// Most values [`Schema::decode_message`] decodes from one message (every scalar, array element
 /// and field counts). A caller that knows how large its input is passes its own budget to
 /// [`Schema::decode_message_within`].
 pub const DEFAULT_MAX_VALUES: usize = 20_000_000;
+/// Most values open at once while a skip reads past one: they are on a list, not on the stack, so
+/// this bounds memory (tens of MB).
+const MAX_SKIP_DEPTH: usize = 1 << 20;
 /// Most definitions in a schema, and fields in one definition.
 pub const MAX_DEFS: usize = 10_000;
 pub const MAX_FIELDS: usize = 10_000;
@@ -175,6 +185,16 @@ impl<'s> Kv<'s> {
             _ => None,
         }
     }
+}
+
+/// What [`Schema::decode_message_skipping`] read.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Decoded<'s> {
+    pub value: Kv<'s>,
+    /// How many values were left out for being nested too deeply; an empty [`Kv::Object`] stands
+    /// in for each.
+    pub skipped: usize,
 }
 
 /// A bounds-checked reader over kiwi bytes.
@@ -337,8 +357,21 @@ impl Schema {
 
     /// [`Self::decode_message`] within `budget` values.
     pub fn decode_message_within<'s>(&'s self, root: usize, data: &[u8], budget: usize) -> Result<Kv<'s>, KiwiError> {
-        let mut d = Decoder { schema: self, r: Reader { data, pos: 0 }, budget, ids: vec![None; self.defs.len()] };
-        d.def(root, 0)
+        self.decoder(data, budget, &[]).def(root, 0)
+    }
+
+    /// [`Self::decode_message_within`], but nesting past [`MAX_DECODE_DEPTH`] costs only the
+    /// innermost enclosing value of a definition in `skippable`: an empty [`Kv::Object`] stands in
+    /// for all of it, never for a part, so list lengths and struct fields keep their places.
+    /// Nesting too deep outside all of them is still an error.
+    pub fn decode_message_skipping<'s>(&'s self, root: usize, data: &[u8], budget: usize, skippable: &[usize]) -> Result<Decoded<'s>, KiwiError> {
+        let mut d = self.decoder(data, budget, skippable);
+        let value = d.def(root, 0)?;
+        if d.too_deep { err("message: nested too deeply") } else { Ok(Decoded { value, skipped: d.skipped }) }
+    }
+
+    fn decoder<'s, 'b>(&'s self, data: &'b [u8], budget: usize, skippable: &'b [usize]) -> Decoder<'s, 'b> {
+        Decoder { schema: self, r: Reader { data, pos: 0 }, budget, ids: vec![None; self.defs.len()], skippable, skipped: 0, too_deep: false }
     }
 }
 
@@ -350,6 +383,20 @@ struct Decoder<'s, 'b> {
     /// values), built the first time the definition is decoded: a message can carry many tags
     /// against a wide definition, and a scan per tag would multiply the two.
     ids: Vec<Option<HashMap<u32, usize>>>,
+    /// Definitions whose values may be left out when something in them is nested too deeply.
+    skippable: &'b [usize],
+    skipped: usize,
+    /// Something was skipped, and the value to leave out for it is still being read.
+    too_deep: bool,
+}
+
+/// What [`Decoder::skip`] is inside of.
+enum Open<'s> {
+    /// Values still to read.
+    Values(Type, usize),
+    /// A struct's fields still to read.
+    Struct(&'s [Field]),
+    Message(usize),
 }
 
 impl<'s> Decoder<'s, '_> {
@@ -371,8 +418,108 @@ impl<'s> Decoder<'s, '_> {
         fields.get(*ids.get(&id)?)
     }
 
+    /// [`Self::def`], leaving out what is nested too deeply where the caller allows it.
+    fn nested(&mut self, i: usize, depth: usize) -> Result<Kv<'s>, KiwiError> {
+        if self.skippable.is_empty() {
+            return self.def(i, depth);
+        }
+        let (outer, skipped) = (std::mem::take(&mut self.too_deep), self.skipped);
+        let mut value = Kv::Object(Vec::new());
+        if depth > MAX_DECODE_DEPTH {
+            self.skip(i)?;
+            self.too_deep = true;
+        } else {
+            value = self.def(i, depth)?;
+        }
+        if self.too_deep && self.skippable.contains(&i) {
+            // Skips inside this value go with it.
+            (value, self.skipped, self.too_deep) = (Kv::Object(Vec::new()), skipped.saturating_add(1), false);
+        }
+        self.too_deep |= outer;
+        Ok(value)
+    }
+
+    /// Read past a value of definition `i` without recursing, for the budget decoding it takes.
+    fn skip(&mut self, i: usize) -> Result<(), KiwiError> {
+        let schema = self.schema;
+        let mut open = vec![Open::Values(Type::Def(i), 1)];
+        while let Some(top) = open.last_mut() {
+            let field = match top {
+                Open::Values(_, 0) => None,
+                Open::Values(ty, left) => {
+                    *left -= 1;
+                    let ty = *ty;
+                    let inner = match ty {
+                        Type::Def(i) => schema.defs.get(i).and_then(|d| match d.kind {
+                            Kind::Enum => None,
+                            Kind::Struct => Some(Open::Struct(&d.fields)),
+                            Kind::Message => Some(Open::Message(i)),
+                        }),
+                        _ => None,
+                    };
+                    match inner {
+                        Some(_) if open.len() >= MAX_SKIP_DEPTH => return err("message: nested too deeply"),
+                        Some(inner) => {
+                            self.spend(1)?;
+                            open.push(inner);
+                        }
+                        // A scalar or an enum.
+                        None => drop(self.value(ty, 0)?),
+                    }
+                    continue;
+                }
+                Open::Struct(fields) => fields.split_first().map(|(f, rest)| {
+                    *fields = rest;
+                    f
+                }),
+                Open::Message(i) => {
+                    let i = *i;
+                    match self.r.var_uint()? {
+                        0 => None,
+                        id => Some(self.message_field(i, id)?),
+                    }
+                }
+            };
+            let Some(f) = field else {
+                open.pop();
+                continue;
+            };
+            let ty = f.ty.ok_or_else(|| KiwiError("message: untyped field".into()))?;
+            let n = if f.array { self.array_len()? } else { 1 };
+            if f.array && ty == Type::Byte {
+                self.r.take(n)?;
+                continue;
+            }
+            if f.array || !matches!(ty, Type::Def(_)) {
+                self.spend(n)?;
+            }
+            open.push(Open::Values(ty, n));
+        }
+        Ok(())
+    }
+
+    /// The field a message of definition `i` tags with `id`.
+    fn message_field(&mut self, i: usize, id: u32) -> Result<&'s Field, KiwiError> {
+        self.field_by_id(i, id).ok_or_else(|| {
+            let name = self.schema.defs.get(i).map_or("", |d| d.name.as_str());
+            KiwiError(format!("message: {name} has no field {id}"))
+        })
+    }
+
+    /// An array's length, with the field itself spent.
+    fn array_len(&mut self) -> Result<usize, KiwiError> {
+        let n = self.r.var_uint()? as usize;
+        // Every element takes at least one byte.
+        if n > self.r.left() {
+            return err("message: array longer than the data");
+        }
+        // The field itself counts, so empty arrays can't pile up for free.
+        self.spend(1)?;
+        Ok(n)
+    }
+
     fn def(&mut self, i: usize, depth: usize) -> Result<Kv<'s>, KiwiError> {
-        if depth > MAX_DEPTH {
+        if depth > MAX_DECODE_DEPTH {
             return err("message: nested too deeply");
         }
         self.spend(1)?;
@@ -399,7 +546,7 @@ impl<'s> Decoder<'s, '_> {
                         out.shrink_to_fit();
                         return Ok(Kv::Object(out));
                     }
-                    let f = self.field_by_id(i, id).ok_or_else(|| KiwiError(format!("message: {} has no field {id}", d.name)))?;
+                    let f = self.message_field(i, id)?;
                     out.push((f.name.as_str(), self.field(f, depth)?));
                 }
             }
@@ -415,13 +562,7 @@ impl<'s> Decoder<'s, '_> {
             }
             return self.value(ty, depth);
         }
-        let n = self.r.var_uint()? as usize;
-        // Every element takes at least one byte.
-        if n > self.r.left() {
-            return err("message: array longer than the data");
-        }
-        // The field itself counts, so empty arrays can't pile up for free.
-        self.spend(1)?;
+        let n = self.array_len()?;
         if ty == Type::Byte {
             return Ok(Kv::Bytes(self.r.take(n)?.to_vec()));
         }
@@ -443,7 +584,7 @@ impl<'s> Decoder<'s, '_> {
             Type::Str => Kv::Str(self.r.string()?),
             Type::Int64 => Kv::Int(self.r.var_int64()?),
             Type::Uint64 => Kv::Uint(self.r.var_uint64()?),
-            Type::Def(i) => self.def(i, depth + 1)?,
+            Type::Def(i) => self.nested(i, depth + 1)?,
         })
     }
 }

@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 
-use craft_kiwi::Schema;
+use craft_kiwi::{Decoded, Def, Kind, KiwiError, Schema};
 
 use crate::{Error, corrupt};
 
@@ -53,6 +53,16 @@ pub fn decode_canvas(canvas: &[u8]) -> Result<(Schema, Vec<u8>), Error> {
     };
     let schema = Schema::decode(&inflate(schema, MAX_SCHEMA)?).map_err(|e| corrupt(e.to_string()))?;
     Ok((schema, inflate(message, MAX_CHUNK)?))
+}
+
+/// Decode a `.fig` message of definition `root` within `budget` values. A prototype action holding
+/// something nested too deeply to read (a long expression) is left out as a whole and counted;
+/// see [`Schema::decode_message_skipping`].
+pub fn decode_message<'s>(schema: &'s Schema, root: usize, message: &[u8], budget: usize) -> Result<Decoded<'s>, KiwiError> {
+    // Actions are told by the field that holds the expression.
+    let action = |d: &Def| d.kind == Kind::Message && d.fields.iter().any(|f| f.name == "targetVariableData");
+    let actions: Vec<usize> = schema.defs.iter().enumerate().filter(|(_, d)| action(d)).map(|(i, _)| i).collect();
+    schema.decode_message_skipping(root, message, budget, &actions)
 }
 
 /// The length-prefixed chunks after the 12-byte header (at most [`MAX_CHUNKS`]), still compressed.

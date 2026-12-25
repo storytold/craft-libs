@@ -53,11 +53,15 @@ Input is hostile. Every read is bounds-checked and nothing panics.
 
 | Limit | Value |
 |---|---|
-| Nesting of structs and messages (`MAX_DEPTH`) | 64 |
+| Nesting of structs and messages, encoded (`MAX_DEPTH`) | 64 |
+| Nesting of structs and messages, decoded (`MAX_DECODE_DEPTH`) | 87 |
 | Definitions in a schema (`MAX_DEFS`) | 10 000 |
 | Fields in one definition (`MAX_FIELDS`) | 10 000 |
 | Fields in a schema (`MAX_SCHEMA_FIELDS`) | 200 000 |
 | Values in one message (`DEFAULT_MAX_VALUES`; `decode_message_within` takes another budget) | 20 000 000 |
+
+A message nested deeper is refused. `decode_message_skipping` instead leaves out the innermost
+enclosing value of a definition the caller names, whole, and counts it.
 
 A value is every scalar, array element, array field and nested definition. An array count larger
 than the bytes left is refused before anything is allocated, a `u32` varint that overflows is

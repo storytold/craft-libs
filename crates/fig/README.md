@@ -40,7 +40,8 @@ let archive = craft_fig::Archive::open(&bytes)?;             // a zip or a bare 
 let packed = archive.canvas.len();
 let (schema, message) = craft_fig::decode_canvas(&archive.canvas)?;
 let root = schema.find("Message").ok_or("no Message definition")?;
-let msg = schema.decode_message_within(root, &message, craft_fig::value_budget(packed))?;
+// `skipped` counts prototype actions left out for being nested too deeply: tell the user.
+let craft_fig::kiwi::Decoded { value: msg, skipped, .. } = craft_fig::decode_message(&schema, root, &message, craft_fig::value_budget(packed))?;
 let embedded = craft_fig::embedded_copies(&msg, craft_fig::Limits::default().max_image);
 let image = archive.image("0a1b…").or_else(|| embedded.get("0a1b…").map(|b| b.to_vec()));
 let network = craft_fig::network::decode(blob_bytes);        // Option<Network>
