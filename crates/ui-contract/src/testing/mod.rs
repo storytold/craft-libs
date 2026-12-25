@@ -7,6 +7,8 @@
 //! crate-private services the trials check.
 
 pub mod access;
+#[cfg(feature = "suite")]
+pub(crate) mod app_icon_trials;
 pub mod bypass;
 pub mod contract;
 pub mod dump;
@@ -55,7 +57,7 @@ pub use crate::fonts::document::set_budget as document_face_budget;
 #[cfg(feature = "testing")]
 pub use crate::primitives::pointer_art::raster_builds;
 #[cfg(feature = "testing")]
-pub use crate::primitives::sensing::known_part_lookups;
+pub use crate::primitives::sensing::{known_member_lookups, known_part_lookups};
 pub use crate::runtime::audit::{in_run as in_audit_run, set as audit_replays};
 #[cfg(feature = "testing")]
 pub use crate::runtime::egui::repaint::{HeldWakes as HeldJobWakes, hold_wakes as hold_job_wakes};
@@ -69,9 +71,9 @@ pub use crate::runtime::layout_memory::forget_kept as forget_measurements;
 pub use crate::runtime::layout_memory::kept_leaves as kept_measurement_leaves;
 pub use crate::runtime::measure::{
     MemoRun, active as is_measuring, body_runs as measuring_runs, contributions as measured_contributions, last_frame_derived_builds,
-    last_frame_memo_runs, last_pass_access_builds, last_pass_body_runs as last_pass_measuring_runs, last_pass_command_reads,
-    last_pass_derived_builds, last_pass_measure_asks, last_pass_memo_key_bytes, last_pass_memo_runs, last_pass_part_reads, last_pass_runs,
-    last_pass_text_edit_runs, last_pass_text_layouts, last_pass_tip_texts, least_runs as shrink_least_runs, row_builds, row_measures,
+    last_frame_memo_runs, last_frame_memo_runs_by_pass, last_pass_access_builds, last_pass_body_runs as last_pass_measuring_runs,
+    last_pass_command_reads, last_pass_derived_builds, last_pass_measure_asks, last_pass_memo_key_bytes, last_pass_memo_runs, last_pass_part_reads,
+    last_pass_runs, last_pass_text_edit_runs, last_pass_text_layouts, last_pass_tip_texts, least_runs as shrink_least_runs, row_builds, row_measures,
     run as measuring_run, take_effects, widest_runs,
 };
 #[cfg(feature = "testing")]

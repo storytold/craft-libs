@@ -7,7 +7,7 @@
 use craft_behavior::{EditEvent, SelectionChange};
 use craft_keymap::Mods;
 use craft_theme::LabelColor;
-use craft_ui::contract::{DropPayload, OpenChange};
+use craft_ui::contract::{DropPayload, OpenChange, PlainData};
 
 use super::footer::{LayersFooterAction, LayersFooterButton};
 use crate::ui::filter::LayerFilter;
@@ -56,7 +56,9 @@ pub enum LayersEvent<K> {
     /// view change: no undo step.
     Open(OpenChange<K>),
     /// A layer's effects and Smart Filter rows asked to open or close: the `fx` disclosure, or the
-    /// effects commands on the lead; `all` (Alt) for every layer.
+    /// effects commands on the lead; `all` (Alt) for every layer. A stack thumbnail's badge
+    /// ([`LayerInfo::stack_thumbs`](crate::ui::tree::LayerInfo::stack_thumbs)) sends none: its activation arrives as
+    /// the thumbnail's click, and the host opens or closes that thumbnail's group.
     #[non_exhaustive]
     FxOpen {
         /// The layer.
@@ -66,12 +68,12 @@ pub enum LayersEvent<K> {
         /// Every layer takes the state.
         all: bool,
     },
-    /// A rename committed: never empty after trimming, never the unchanged name.
+    /// A rename committed: never empty, never the unchanged name. A name of only spaces is reported.
     #[non_exhaustive]
     Rename {
-        /// The layer.
-        layer: K,
-        /// The new name, trimmed.
+        /// The renamed row: a layer or a renamable sub-row.
+        row: LayerRowKey<K>,
+        /// The new name as typed, with its outer spaces.
         text: String,
     },
     /// A double click or Enter where it isn't a rename: the app opens Layer Style, a fill's or
@@ -212,9 +214,10 @@ impl<K> LayersEvent<K> {
         Self::Activate { row, on }
     }
 
-    /// A committed rename of `layer` to `text`, which the panel gives trimmed, not empty and not the unchanged name.
-    pub fn rename(layer: K, text: impl Into<String>) -> Self {
-        Self::Rename { layer, text: text.into() }
+    /// A committed rename of `row` to `text`, which the panel gives as typed, with its outer spaces (a name of only
+    /// spaces included), never empty and not the unchanged name.
+    pub fn rename(row: LayerRowKey<K>, text: impl Into<String>) -> Self {
+        Self::Rename { row, text: text.into() }
     }
 
     /// A layer's effects and Smart Filter rows asked to open or close.
@@ -337,7 +340,7 @@ pub enum ActivateOn {
 }
 
 /// Where a dropped layer lands relative to its target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PlainData)]
 #[non_exhaustive]
 pub enum LayerPosition {
     /// Above the target.
@@ -371,7 +374,7 @@ pub enum LayerDrop<Id> {
 pub struct LayerMove<Id> {
     /// The layers, in display order.
     pub layers: Vec<Id>,
-    /// The layer they land by.
+    /// The layer they land by: never one of `layers` in a move, but one of them in a copy of every layer the list shows.
     pub target: Id,
     /// Before, after or inside the target.
     pub position: LayerPosition,

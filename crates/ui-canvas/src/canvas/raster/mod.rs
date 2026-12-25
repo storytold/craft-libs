@@ -32,7 +32,7 @@ use crate::primitives::{
 };
 use crate::runtime::env::Label;
 use crate::runtime::memory::Remember as _;
-use crate::style::{ComponentStyle, StyleCx};
+use crate::style::{ComponentStyle, RuleLook, RuleWidth, StyleCx};
 use craft_behavior::geometry::quad::Homography;
 use craft_behavior::kurbo::{Point as Point64, Rect as Rect64};
 use craft_behavior::{CanvasView, Metrics, PixelSize};
@@ -321,7 +321,7 @@ impl Outcome for RasterDisplayOutput {
 ///   document space (a size-changing preview centred off the document's origin, a plane in perspective): the
 ///   checkerboard and the edge then lie on the mapped area, for a source and a painted picture alike.
 /// - **Edge.** [`outlined`](Self::outlined) draws the divider rule just outside the picture's area, so an image
-///   reads apart from the surface around it.
+///   reads apart from the surface around it; [`outline_color`](Self::outline_color) gives it a colour of the app's.
 /// - **Turned views.** A rotated or mirrored view draws each texture as one quad on the view's mapped corners.
 /// - **Sampling.** A full-resolution texture is sharp at whole-number device zooms and from 2× up, and filtered
 ///   between 1× and 2× off a whole number, the GPU canvas's rule, so a mirrored view an app draws here looks as its
@@ -342,6 +342,9 @@ pub struct RasterDisplay<'a> {
     /// The divider rule just outside the document's edge.
     #[prop(flag)]
     outlined: bool,
+    /// The colour of the [`outlined`](Self::outlined) edge in every theme: the divider rule's when none.
+    #[prop]
+    outline_color: Option<Color32>,
     /// How far the picture reaches past the document's edge.
     #[prop]
     extent: Extent,
@@ -443,6 +446,7 @@ impl<'a> RasterDisplay<'a> {
             picture,
             checkerboard: None,
             outlined: false,
+            outline_color: None,
             extent: Extent::Document,
             region_fill: None,
             under_controls: false,
@@ -802,12 +806,12 @@ impl Component for RasterDisplay<'_> {
             (Picture::Source(_), Some(textures), Some(mapping), _) => {
                 let (texture, factor) = textures.base;
                 for offset in shown.tiles.offsets() {
-                    painter.painter.add(mapped_mesh(&shifted(shown.view, offset), texture, factor, shown.size, mapping));
+                    painter.painter.extend(mapped_mesh(&shifted(shown.view, offset), texture, factor, shown.size, mapping));
                 }
             }
             (Picture::Provided { frame: Some(texture), .. }, _, Some(mapping), _) => {
                 for offset in shown.tiles.offsets() {
-                    painter.painter.add(mapped_mesh_uv(&shifted(shown.view, offset), *texture, 1.0, 1.0, mapping));
+                    painter.painter.extend(mapped_mesh_uv(&shifted(shown.view, offset), *texture, 1.0, 1.0, mapping));
                 }
             }
             (Picture::Source(_), Some(textures), None, Some(area)) => {
@@ -876,7 +880,7 @@ impl Component for RasterDisplay<'_> {
         if self.outlined
             && let Some(corners) = corners
         {
-            painter.with_draw(|draw| edge(draw, corners));
+            painter.with_draw(|draw| edge(draw, corners, self.outline_color));
         }
         if let (Some(first), Some(space)) = (first, space) {
             let ctx = painter.painter.ctx().clone();
@@ -911,12 +915,13 @@ fn sharp(factor: u32, view: &CanvasView, pixels_per_point: f32) -> bool {
 }
 
 /// The divider rule just outside `corners`, a convex quad on screen: each side moved out by half the rule's width and
-/// run on by half a width at each end, so the corners close.
-fn edge(draw: &Draw<'_>, corners: [Pos2; 4]) {
+/// run on by half a width at each end, so the corners close. `color` takes the place of the rule's own.
+fn edge(draw: &Draw<'_>, corners: [Pos2; 4], color: Option<Color32>) {
     if !corners.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
         return;
     }
-    let half = draw.rule_width(RuleKind::Divider) / 2.0;
+    let width = draw.rule_width(RuleKind::Divider);
+    let half = width / 2.0;
     let centre = (corners.iter().fold(Vec2::ZERO, |sum, p| sum + p.to_vec2()) / 4.0).to_pos2();
     for (at, &from) in corners.iter().enumerate() {
         let to = corners[(at + 1) % corners.len()];
@@ -926,7 +931,11 @@ fn edge(draw: &Draw<'_>, corners: [Pos2; 4]) {
         }
         let normal = along.rot90();
         let out = if normal.dot(from.lerp(to, 0.5) - centre) < 0.0 { -normal } else { normal };
-        draw.rule(RuleKind::Divider, from + (out - along) * half, to + (out + along) * half);
+        let (from, to) = (from + (out - along) * half, to + (out + along) * half);
+        match color {
+            Some(color) => draw.rule_with(&RuleLook { color, width: RuleWidth::Points(width) }, from, to),
+            None => draw.rule(RuleKind::Divider, from, to),
+        }
     }
 }
 
@@ -1134,15 +1143,16 @@ fn wrapped_detail_footprints(texture: CachedTexture, plan: DetailPlan, size: Pix
 }
 
 /// `texture`, which holds the whole document at one texel per `factor` pixels, as a mesh of `mapping.cells` squared
-/// cells through the mapping's frame. A cell whose centre lies outside the frame's unit square is left out.
-fn mapped_mesh(view: &CanvasView, texture: CachedTexture, factor: u32, size: PixelSize, mapping: &Mapping) -> Shape {
+/// cells through the mapping's frame. A cell whose centre lies outside the frame's unit square is left out; with every
+/// cell out (a placed picture dragged off its frame) there is no mesh, since the renderer refuses one without triangles.
+fn mapped_mesh(view: &CanvasView, texture: CachedTexture, factor: u32, size: PixelSize, mapping: &Mapping) -> Option<Shape> {
     let (texels_x, texels_y) = (texture.size.width as f32 * factor as f32, texture.size.height as f32 * factor as f32);
     let (u, v) = (size.width as f32 / texels_x, size.height as f32 / texels_y);
     mapped_mesh_uv(view, texture.id, u, v, mapping)
 }
 
 /// [`mapped_mesh`] of a texture whose document part spans `u` by `v` of its texture coordinates.
-fn mapped_mesh_uv(view: &CanvasView, texture: egui::TextureId, u: f32, v: f32, mapping: &Mapping) -> Shape {
+fn mapped_mesh_uv(view: &CanvasView, texture: egui::TextureId, u: f32, v: f32, mapping: &Mapping) -> Option<Shape> {
     let n = mapping.cells;
     let placed = mapping.placed;
     let at = |s: f64, t: f64| {
@@ -1170,5 +1180,5 @@ fn mapped_mesh_uv(view: &CanvasView, texture: egui::TextureId, u: f32, v: f32, m
             mesh.add_triangle(a, a + row + 1, a + row);
         }
     }
-    Shape::mesh(mesh)
+    (!mesh.indices.is_empty()).then(|| Shape::mesh(mesh))
 }

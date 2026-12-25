@@ -95,6 +95,25 @@ fn button(rig: &Rig) -> craft_ui::testing::Target {
     rig.fixture.by_role(Role::BUTTON).into_iter().next().expect("the flyout button shows")
 }
 
+/// Opting in to double-clicks must not give a single tool the drag gesture of a group.
+#[trial]
+fn a_first_drag_off_an_opted_in_one_tool_slot_keeps_the_flyout_closed() {
+    use craft_ui::contract::Tracked;
+    use craft_ui::rails::{LastUsed, ToolRail, ToolSlot};
+    let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[CUT]))]);
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ToolRail::new("Tools", &slots, &CUT, &last).double_click_flyouts().show_rail(ui, |_, _| {});
+    });
+    fixture.room(Vec2::new(500.0, 600.0)).settle();
+    let slot = fixture.by_label("Cut").expect("the one-tool slot");
+    let away = Vec2::new(slot.rect.width() * 1.5, 0.0);
+    fixture.drag_hold_at(slot.center(), away).idle(2);
+    assert!(fixture.by_role(Role::MENU).is_empty(), "the first drag cannot open the single row");
+    fixture.release_at(slot.center() + away).idle(2);
+    assert!(fixture.by_role(Role::MENU).is_empty());
+}
+
 /// A double-click opens a slot's flyout only when the rail opts in, also when its first click selected the tool, and a
 /// one-tool slot shows a one-row flyout; a single click opens nothing.
 #[trial]
@@ -761,11 +780,13 @@ const GRAB: Vec2 = Vec2::new(30.0, 8.0);
 /// The size the window floats at.
 const FLOAT: Vec2 = Vec2::new(140.0, 90.0);
 
-/// What the host of a torn-off group keeps: the window's rect, and the placement changes it reported.
+/// What the host of a torn-off group keeps: the window's rect, the placement changes it reported, and the frames the
+/// button reported a tear-off in.
 #[derive(Default)]
 struct Floated {
     rect: Cell<Option<Rect>>,
     changes: RefCell<Vec<PlacementChange>>,
+    torn: RefCell<Vec<u64>>,
 }
 
 /// A button over the three tools with its tear-off bar, whose host floats a torn-off group in a window of the dock
@@ -777,6 +798,7 @@ fn floating_rig() -> (Fixture, Rc<Floated>) {
         let all = tools(&[UNDO, REDO, CUT]);
         let out = FlyoutButton::new(&all, &UNDO).tear_off().show(ui);
         if let Some(pointer) = out.torn_off {
+            host.torn.borrow_mut().push(ui.ctx().cumulative_frame_nr());
             host.rect.set(Some(Rect::from_min_size(pointer - GRAB, FLOAT)));
             // The second pass of the frame has no input of its own: the press is the window's already.
             if ui.ctx().current_pass_index() == 0 {
@@ -800,7 +822,9 @@ fn floating_rig() -> (Fixture, Rc<Floated>) {
 
 /// The window a group torn off by a drag of the bar floats in follows the press still held from its first pass,
 /// keeping the pointer at the grab point, reports the move and runs the dock drag that docks it until the release
-/// commits the move. A group torn off by a click, with no press held, floats where it was put and does not move.
+/// commits the move. The bar's press ends once: the release it hears when the window takes the press over is no click,
+/// so nothing tears off again, also when the flyout opens again. A group torn off by a click, with no press held, floats
+/// where it was put and does not move.
 #[trial]
 fn a_window_floated_from_a_torn_off_group_follows_the_held_press_and_docks_on_release() {
     let (mut fixture, floated) = floating_rig();
@@ -822,6 +846,12 @@ fn a_window_floated_from_a_torn_off_group_follows_the_held_press_and_docks_on_re
     let last = floated.changes.borrow().last().copied().expect("the window reported its move");
     assert!(last.kind == PlacementKind::Move && last.phase == GesturePhase::Commit, "the release commits the move: {last:?}");
     assert!(drag::active::<GroupDrag<&'static str>>(fixture.ctx()).is_none(), "the release ends the dock drag");
+    // The flyout shown again runs the bar's arena, which reports any release it still owes the bar.
+    open_by_context(&mut fixture, at);
+    fixture.idle(2);
+    let mut torn = floated.torn.borrow().clone();
+    torn.dedup();
+    assert_eq!(torn.len(), 1, "the drag tears the group off in one frame, and the end of the bar's press tears nothing more off: {torn:?}");
 
     let (mut fixture, floated) = floating_rig();
     let at = first_button(&fixture).center();
@@ -832,6 +862,29 @@ fn a_window_floated_from_a_torn_off_group_follows_the_held_press_and_docks_on_re
     fixture.frame(vec![moved(target.center() + Vec2::new(60.0, 40.0))]).idle(2);
     assert!(floated.changes.borrow().is_empty(), "with no press held the window reports no move");
     assert_eq!(floated.rect.get(), Some(put), "with no press held the window stays where it was put");
+}
+
+/// Guards a greyed current tool showing as chosen: the slot of the current tool is pressed while the tool's command is
+/// enabled and not while it is disabled.
+#[trial]
+fn a_rail_does_not_mark_a_disabled_current_tool() {
+    use craft_ui::contract::Tracked;
+    use craft_ui::rails::{LastUsed, ToolRail, ToolSlot};
+    use craft_ui::runtime::commands::CommandState;
+    let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[CUT]))]);
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ToolRail::new("Tools", &slots, &CUT, &last).show_rail(ui, |_, _| {});
+    });
+    fixture.room(Vec2::new(300.0, 600.0)).settle();
+    let pressed = |fixture: &Fixture| {
+        let slot = fixture.by_role(Role::BUTTON).into_iter().next().expect("the slot's button");
+        fixture.tree().toggled_of(slot.node) == Some(Mixed::Same(true))
+    };
+    fixture.command_state(EditCommands::Cut, CommandState::new().enabled(true)).settle();
+    assert!(pressed(&fixture), "the usable current tool's slot is pressed");
+    fixture.command_state(EditCommands::Cut, CommandState::new().enabled(false)).settle();
+    assert!(!pressed(&fixture), "a disabled current tool's slot is not");
 }
 
 /// Opening a flyout on the second press must not turn that click into a hold activation.
@@ -872,6 +925,22 @@ fn a_deferred_second_click_release_activates_once_without_becoming_a_hold() {
         assert_eq!(rig.selected.borrow().len(), if command.is_some() { 0 } else { 2 });
         rig.fixture.idle(3);
         assert_eq!(fired(&rig), 0, "no repeated activation after the owed release");
+    }
+}
+
+/// An owed release seen while a newer press holds the button belongs to the ended press, not to that newer one.
+#[trial]
+fn a_deferred_second_click_release_is_not_a_hold_when_a_newer_press_is_down() {
+    for command in [None, Some(EditCommands::Paste)] {
+        let mut rig = build_double(false, command, true);
+        let target = button(&rig);
+        rig.fixture.click(&target).idle(2);
+        assert_eq!(fired(&rig), 1);
+        let at = target.center();
+        rig.fixture.frame(vec![press(at), craft_ui::testing::pointer::release(at)]);
+        rig.fixture.advance(HELD).frame(vec![press(at)]);
+        assert_eq!(fired(&rig), 1, "the owed click activates once although a newer press is down");
+        assert_eq!(rig.selected.borrow().len(), if command.is_some() { 0 } else { 2 });
     }
 }
 

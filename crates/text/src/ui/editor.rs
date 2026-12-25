@@ -285,6 +285,10 @@ impl FacesCx for HostCx<'_> {
         self.faces.face(key, &mut || job.take().map(|job| Box::new(job()) as Load))
     }
 
+    fn retry_failed_document_face(&self, key: &str) {
+        self.faces.retry_failed(key);
+    }
+
     fn document_face_bytes(&self, key: &str) -> Option<FaceBytes> {
         self.faces.bytes(key)
     }
@@ -296,6 +300,7 @@ type Load = Box<dyn FnOnce() -> Option<FaceBytes> + Send>;
 /// [`FacesCx`] behind a reference: the editor's context, whose type names the editor's lifetimes.
 trait Faces {
     fn face(&self, key: &str, job: &mut dyn FnMut() -> Option<Load>) -> FaceState;
+    fn retry_failed(&self, key: &str);
     fn bytes(&self, key: &str) -> Option<FaceBytes>;
 }
 
@@ -305,6 +310,10 @@ impl<T: FacesCx> Faces for T {
             let load = job();
             move || load.and_then(|load| load())
         })
+    }
+
+    fn retry_failed(&self, key: &str) {
+        self.retry_failed_document_face(key);
     }
 
     fn bytes(&self, key: &str) -> Option<FaceBytes> {
@@ -396,6 +405,12 @@ pub trait TextEditorHost {
     /// is a line move.
     fn caret_stop(&mut self, _offset: usize, _stop: CaretStop, _forward: bool) -> Option<usize> {
         None
+    }
+
+    /// The next stop for a paragraph key, with `extend` set when the move extends the selection.
+    /// By default, this uses the host's existing paragraph caret rule. `None` falls back to a line move.
+    fn paragraph_caret_stop(&mut self, offset: usize, forward: bool, _extend: bool) -> Option<usize> {
+        self.caret_stop(offset, CaretStop::Paragraph, forward)
     }
 
     /// Delete by word (Ctrl+Backspace and Ctrl+Delete, Alt on the Mac) with the app's own rules, and return the
@@ -569,10 +584,9 @@ impl Outcome for TextEditorOutput {
 /// the text's screen bounds while the session is open and drops it when the session ends.
 ///
 /// What the user sees and does:
-/// - A caret drawn as two strokes (light under dark), so it shows on any image. It blinks in Photoshop's rhythm for
-///   as long as the session runs, also while another control holds the keys, solid while dragging and restarting at
-///   each edit or move. Marked text is underlined, the converted segment
-///   thicker.
+/// - A caret drawn as two strokes (light under dark), so it shows on any image. It blinks at the system's rate even
+///   while another control holds the keys and restarts at each edit or move. It stays steady while dragging or when
+///   the system or reduced motion calls for a steady caret. Marked text is underlined, with a thicker converted segment.
 /// - Clicks: one places the caret, Shift-click extends; quick clicks in one spot select more: two a word, three the
 ///   laid-out line, four the paragraph, five all text with [`ClickRuns::Lines`]. [`ClickRuns::Paragraphs`] skips
 ///   the line: three selects the paragraph and four all text. Each run starts over at the caret. Dragging extends
@@ -796,6 +810,7 @@ fn apply_steps(
                 // runtime::ime::Engine::deliver pairs ImeCommit with Text; an empty Text cancels an open composition.
                 ending = edits.session.preedit.clone();
             }
+            EditorInput::EndComposition => edits.end_composition(),
             EditorInput::Text(text) => edits.done.changed |= edits.insert_typed(&text),
             EditorInput::Newline { keypad: true, .. } if keypad_enter_commits && mode == EditorMode::Canvas => {
                 edits.command(TextEditorCommand::Commit, &mut character_panel);
@@ -883,7 +898,7 @@ impl Component for TextEditor<'_> {
             }),
             caret: cx.color(overlay.caret),
             halo: cx.color(overlay.halo),
-            underline: cx.color(cx.tokens.color.accent.solid),
+            underline: cx.color(cx.tokens.color.accent.indicator),
         }
     }
 
@@ -1153,4 +1168,42 @@ const EDITOR: craft_behavior::PartKey = craft_behavior::PartKey::new("editor");
 fn byte_range_to_chars(text: &str, bytes: Range<usize>) -> Range<usize> {
     let chars = |at: usize| text[..at.min(text.len())].chars().count();
     chars(bytes.start)..chars(bytes.end)
+}
+
+#[cfg(test)]
+pub(crate) mod face_tests {
+    use super::{FaceBytes, FaceState, FacesCx, HostCx};
+    use craft_ui::testing::trial;
+    use std::cell::Cell;
+
+    #[trial]
+    fn a_host_retry_reaches_the_editors_face_registry() {
+        struct Registry(Cell<bool>);
+
+        impl FacesCx for Registry {
+            fn document_face<L>(&self, _key: &str, _job: impl FnOnce() -> L) -> FaceState
+            where
+                L: FnOnce() -> Option<FaceBytes> + Send + 'static,
+            {
+                if self.0.get() { FaceState::Unavailable } else { FaceState::Loading }
+            }
+
+            fn retry_failed_document_face(&self, key: &str) {
+                if key == "restored" {
+                    self.0.set(false);
+                }
+            }
+
+            fn document_face_bytes(&self, _key: &str) -> Option<FaceBytes> {
+                None
+            }
+        }
+
+        let registry = Registry(Cell::new(true));
+        let host = HostCx { faces: &registry };
+        let ask = || host.document_face("restored", || || None);
+        assert!(matches!(ask(), FaceState::Unavailable));
+        host.retry_failed_document_face("restored");
+        assert!(matches!(ask(), FaceState::Loading));
+    }
 }

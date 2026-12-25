@@ -257,6 +257,17 @@ impl Fixture {
         self
     }
 
+    /// Every following frame takes its input from `app`, as an app's driver gives it (`embed::before_input`): `app`
+    /// gets what the runtime accumulated since the last frame and returns the frame's input, in place of the root
+    /// values, commands and host the fixture's own setters hold.
+    pub fn app_input(
+        &mut self,
+        app: impl FnMut(&egui::Context, crate::runtime::frame::FrameOutput) -> crate::runtime::frame::FrameInput + 'static,
+    ) -> &mut Self {
+        self.frames.app_input(app);
+        self
+    }
+
     /// The root values of every following frame, whole: the env an app's settings restore.
     pub fn root(&mut self, root: RootEnv) -> &mut Self {
         self.set_root(|held| *held = root)
@@ -398,6 +409,18 @@ impl Fixture {
     /// (`WindowChrome::Integrated`), as the app's shell does.
     pub fn chrome(&mut self, chrome: craft_host::target::WindowChrome) -> &mut Self {
         crate::runtime::windows::set_chrome(&self.frames.ctx, chrome);
+        self
+    }
+
+    /// Files named `names` are dragged over the window from the OS until they drop or leave ([`Frames::hover_files`]).
+    pub fn hover_files(&mut self, names: &[&str]) -> &mut Self {
+        self.frames.hover_files(names);
+        self
+    }
+
+    /// The hovering files drop in the next frame as `name` with its `bytes` at hand ([`Frames::drop_with_bytes`]).
+    pub fn drop_with_bytes(&mut self, name: &str, bytes: &[u8]) -> &mut Self {
+        self.frames.drop_with_bytes(name, bytes);
         self
     }
 

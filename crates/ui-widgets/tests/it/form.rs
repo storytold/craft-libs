@@ -288,6 +288,25 @@ fn an_inline_slider_fields_tooltip_describes_both_its_parts() {
     }
 }
 
+/// An inline slider field with no label of its own, in a `Field` that shows the row's label, gives that label to both
+/// its parts: each is read on its own, so an unnamed slider or number field would be read as nothing.
+#[trial]
+fn an_unlabelled_inline_slider_field_names_its_parts_by_the_enclosing_field() {
+    let mut fixture = Fixture::new(|ui| {
+        let mut offset = 0.25;
+        Field::new("Offset U").show(ui, |ui, _| SliderField::new("", Bind::bound(&mut offset), 0.0..=1.0).layout(SliderFieldLayout::Inline).show(ui));
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    for role in [Role::SLIDER, Role::SPIN_BUTTON] {
+        let names: Vec<Option<&str>> = tree.with_role(role).into_iter().map(|key| tree.name_of(key)).collect();
+        assert!(
+            !names.is_empty() && names.iter().all(|name| name.is_some_and(|name| name.starts_with("Offset U"))),
+            "the {role:?} of an inline slider field inside the \"Offset U\" field is named {names:?}"
+        );
+    }
+}
+
 /// A disabled slider field's reason is carried by the part read first, which stays the one Tab stop of the field: the
 /// slider on the inline line, the number field when stacked.
 #[trial]
@@ -821,4 +840,31 @@ fn a_slider_drag_with_an_unchanged_edit_target_continues() {
     let events = rig.events.borrow();
     assert!(!events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "nothing cancels: {events:?}");
     assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1, "one commit: {events:?}");
+}
+
+/// Guards a child row losing its inset: in an inspector group a level-1 field's label starts past its parent's
+/// while both controls keep the group's one column, and a level-1 check box row moves its box in past its parent's.
+#[trial]
+fn a_child_field_steps_in_and_keeps_the_control_column() {
+    use craft_ui::choice::Checkbox;
+    use craft_ui::contract::{FieldLayout, LabelScheme};
+    use craft_ui::form::FieldGroup;
+    let mut fixture = Fixture::new(|ui| {
+        let (mut parent, mut child, mut on, mut sub) = (Some(1.0), Some(2.0), true, false);
+        FieldGroup::new("Culling").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            Field::new("Parent").show(ui, |ui, _| NumberField::new("Parent", Bind::bound(&mut parent)).show(ui));
+            Field::new("Child").level(1).show(ui, |ui, _| NumberField::new("Child", Bind::bound(&mut child)).show(ui));
+            Field::new("Parent box").layout(FieldLayout::After).show(ui, |ui, _| Checkbox::new(Bind::bound(&mut on)).show(ui));
+            Field::new("Child box").layout(FieldLayout::After).level(1).show(ui, |ui, _| Checkbox::new(Bind::bound(&mut sub)).show(ui));
+        });
+    });
+    fixture.room(egui::vec2(400.0, 300.0)).settle();
+    let text = |name: &str| fixture.texts().iter().find(|run| run.text == name).map(|run| run.rect).unwrap_or_else(|| panic!("{name}"));
+    assert!(text("Child").left() > text("Parent").left() + 0.5, "the child's label steps in");
+    let fields: Vec<_> = fixture.by_role(Role::SPIN_BUTTON).into_iter().map(|field| field.rect.left()).collect();
+    assert_eq!(fields.len(), 2, "both number fields");
+    assert!((fields[0] - fields[1]).abs() < 0.5, "both controls start in one column: {fields:?}");
+    let boxes: Vec<_> = fixture.by_role(Role::CHECK_BOX).into_iter().map(|check| check.rect.left()).collect();
+    assert_eq!(boxes.len(), 2, "both check boxes");
+    assert!(boxes[1] > boxes[0] + 0.5, "the child's check box steps in with its label: {boxes:?}");
 }

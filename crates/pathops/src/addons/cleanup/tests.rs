@@ -17,6 +17,15 @@ fn points(sp: &SubPath) -> Vec<(f64, f64)> {
 }
 
 #[test]
+fn neighbor_cells_keep_sorted_unique_order_at_grid_limits() {
+    use super::around;
+    assert_eq!(around((0, 0)).collect::<Vec<_>>(), [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0), (1, 1)]);
+    let (lo, hi) = (i64::MIN, i64::MAX);
+    assert_eq!(around((lo, hi)).collect::<Vec<_>>(), [(lo, hi - 1), (lo, hi), (lo + 1, hi - 1), (lo + 1, hi)]);
+    assert_eq!(around((hi, lo)).collect::<Vec<_>>(), [(hi - 1, lo), (hi - 1, lo + 1), (hi, lo), (hi, lo + 1)]);
+}
+
+#[test]
 fn collinear_anchors_go_and_corners_stay() {
     let mut sp = line(&[(0.0, 0.0), (5.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 5.0)], true);
     assert_eq!(remove_collinear_anchors(&mut sp, 0.005), 2);

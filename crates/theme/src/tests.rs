@@ -45,7 +45,7 @@ fn an_accent_over_a_theme_takes_its_fill_and_fails_no_pair_the_theme_passes() {
                         let accented = resolve(&theme.with_accent(seed), appearance, app);
                         let new: Vec<_> = failing(&accented).difference(&own).copied().collect();
                         assert!(new.is_empty(), "{} {app:?} {mode:?} {contrast:?} with accent {seed:?} fails {new:?}", theme.id.as_str());
-                        accented.tokens.color(ColorToken::AccentSolid)
+                        accented.tokens.color(ColorToken::AccentIndicator)
                     })
                     .collect();
                 assert!(fills[0] != fills[1], "{} {app:?} {mode:?} {contrast:?}: the fill follows the accent: {fills:?}", theme.id.as_str());
@@ -133,10 +133,10 @@ fn materialcraft_hover_and_pressed_accents_follow_its_teal() {
             let appearance =
                 Appearance { mode, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
             let tokens = resolve(theme, appearance, Some(app)).tokens;
-            for token in [ColorToken::AccentHover, ColorToken::AccentPressed] {
+            for token in [ColorToken::AccentIndicatorHover, ColorToken::AccentIndicatorPressed] {
                 let [r, g, b, _] = tokens.color(token).0;
                 assert!(b > r && g > r, "{id} {mode:?} {token:?} is teal, not the orange seed: {r},{g},{b}");
-                let ratio = contrast_ratio(tokens.color(ColorToken::TextOnAccent), tokens.color(token));
+                let ratio = contrast_ratio(tokens.color(ColorToken::TextOnAccentIndicator), tokens.color(token));
                 assert!(ratio >= 4.5, "{id} {mode:?} text on {token:?}: {ratio:.2}");
             }
         }
@@ -183,12 +183,12 @@ fn filmcraft_studio_dark_info_tone_follows_its_blue_accent() {
     let appearance =
         Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
     let (own, plain) = (resolve(theme, appearance, Some(app)).tokens, resolve(theme, appearance, None).tokens);
-    for token in [ColorToken::StatusInfoFg, ColorToken::StatusInfoOnNeutral, ColorToken::StatusInfoSolid, ColorToken::StatusInfoSolidPressed] {
+    for token in [ColorToken::StatusInfoText, ColorToken::StatusInfoOnNeutral, ColorToken::StatusInfoSolid, ColorToken::StatusInfoSolidPressed] {
         let [r, g, b, _] = own.color(token).0;
         assert!(b > g && g > r, "{token:?} is blue, not the lavender seed: {r},{g},{b}");
         assert_ne!(own.color(token), plain.color(token), "{token:?} differs from the theme's own info");
     }
-    assert!(contrast_ratio(own.color(ColorToken::StatusInfoFg), own.color(ColorToken::SurfacePanel)) >= 4.5);
+    assert!(contrast_ratio(own.color(ColorToken::StatusInfoText), own.color(ColorToken::SurfacePanel)) >= 4.5);
     for solid in [ColorToken::StatusInfoSolid, ColorToken::StatusInfoSolidHover, ColorToken::StatusInfoSolidPressed] {
         assert!(contrast_ratio(own.color(ColorToken::TextOnStatus), own.color(solid)) >= 4.5, "text on {solid:?}");
     }
