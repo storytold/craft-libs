@@ -509,8 +509,8 @@ pub enum PathEdit {
         /// The toggled anchor.
         knot: KnotRef,
     },
-    /// An ⌥ drag on a segment, or on an anchor under Add Anchor: a copy of subpath `subpath` goes last in the path and
-    /// moves, with its handles, by `by`; the source stays. The reference application names the step "Drag Path" for a
+    /// An ⌥ drag on a segment, or on an anchor under Add Anchor or Delete Anchor: a copy of subpath `subpath` goes last
+    /// in the path and moves, with its handles, by `by`; the source stays. The reference application names the step "Drag Path" for a
     /// segment and "Duplicate Paths" for an anchor (`grabbed`).
     #[non_exhaustive]
     DuplicateSubpath {

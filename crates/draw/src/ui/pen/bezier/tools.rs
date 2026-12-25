@@ -122,7 +122,7 @@ impl BezierTool {
     }
 
     /// Whether a click with ⌥ on an anchor picks its whole subpath: Delete Anchor with ⌥, where the swapped Add
-    /// Anchor has nothing to do on an anchor.
+    /// Anchor has nothing to do on an anchor. A drag from it moves a copy of the subpath.
     pub(super) fn picks_subpath(self, mods: Mods) -> bool {
         self == BezierTool::DeleteAnchor && mods.alt
     }

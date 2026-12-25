@@ -1495,10 +1495,10 @@ fn a_delete_anchor_drag_on_a_segment_bends_it() {
     assert!(st.deletes.is_empty(), "{:?}", st.deletes);
 }
 
-// ⌥ with Delete Anchor on an anchor: a click picks the anchor's whole subpath and edits nothing; a drag selects
-// nothing.
+// ⌥ with Delete Anchor on an anchor: a click picks the anchor's whole subpath and edits nothing; a drag
+// moves a copy of it, which ends up selected, the source staying (PhotoCraft #33470); with ⇧ held too a drag does nothing.
 #[trial]
-fn alt_under_delete_anchor_picks_the_subpath_on_a_click_and_nothing_on_a_drag() {
+fn alt_under_delete_anchor_picks_the_subpath_on_a_click_and_copies_it_on_a_drag() {
     let mut h = two_paths();
     h.update(|st| st.tool = BezierTool::DeleteAnchor);
     let anchor = h.screen(p(160.0, 60.0));
@@ -1512,10 +1512,22 @@ fn alt_under_delete_anchor_picks_the_subpath_on_a_click_and_nothing_on_a_drag() 
     }
 
     h.update(|st| st.selection = PathSelection::default());
+    h.fixture.hold(egui::Modifiers { alt: true, shift: true, ..egui::Modifiers::NONE });
     h.drag(anchor, vec2(FAR, FAR));
+    {
+        let st = h.state.borrow();
+        assert_eq!(st.selection, PathSelection::default());
+        assert!(st.deletes.is_empty() && st.changes.is_empty() && st.seen.is_empty());
+    }
+
+    h.fixture.hold(egui::Modifiers::ALT);
+    h.drag(anchor, vec2(0.0, 50.0));
     let st = h.state.borrow();
-    assert_eq!(st.selection, PathSelection::default());
-    assert!(st.deletes.is_empty() && st.changes.is_empty() && st.seen.is_empty());
+    assert!(matches!(st.changes.last(), Some(PathEdit::DuplicateSubpath { path: 1, subpath: 0, grabbed: Some(_), .. })), "{:?}", st.changes);
+    let subs = &st.paths[0].subpaths;
+    assert_eq!((subs.len(), &subs[0]), (2, &path_a().subpaths[0]), "the source stays");
+    assert_eq!(st.selection, sel(1, &[(1, 0), (1, 1), (1, 2), (1, 3)]), "the copy is selected");
+    assert!(st.deletes.is_empty(), "{:?}", st.deletes);
 }
 
 #[trial]
