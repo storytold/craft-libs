@@ -1368,17 +1368,37 @@ pub fn levelled_unit(ui: &mut Ui, key: Id, levels: usize, mut show: impl FnMut(&
 /// and runs nothing. A line no measuring run has met yet fits. `show` must be free of side effects in a measuring run,
 /// as every body is.
 pub fn fits_one_line(ui: &mut Ui, key: Id, mut show: impl FnMut(&mut Ui)) -> bool {
+    fits_line(ui, sub(key, "one_line"), false, &mut show)
+}
+
+/// Whether `show`'s content fits the width of the room `ui` offers with every control that can narrow at its least
+/// width: a `Row` that narrows its controls to stay on one line, and wraps where they do not fit even at their least.
+/// `key` names the line and stays the same in every pass.
+///
+/// The answer is found and kept as [`fits_one_line`]'s is, and `show` must be free of side effects in the same way. A
+/// line that does not fit beside its label tells the label its least width, so the label goes above it before the line
+/// wraps. Where a row asks for the least width of what holds the line, the line does not fit: it wraps, and is as
+/// narrow as its widest control.
+pub fn fits_one_line_narrowed(ui: &mut Ui, key: Id, mut show: impl FnMut(&mut Ui)) -> bool {
+    fits_line(ui, sub(key, "one_line_narrowed"), true, &mut show)
+}
+
+/// `fits_one_line` under the record key `key`, with every leaf at its least width when `least` is set.
+fn fits_line(ui: &mut Ui, key: Id, least: bool, show: &mut dyn FnMut(&mut Ui)) -> bool {
     let ctx = ui.ctx().clone();
-    let key = sub(key, "one_line");
     if !measure::active(&ctx) {
         return layout_memory::measured(&ctx, key).is_none_or(|found| found.took.x > 0.0);
     }
     let room = ui.available_width();
     let env = Env::of(ui);
+    if least && env.least {
+        return false;
+    }
     let rtl = env.direction.is_rtl();
     let no_room = env.derive_local(|scoped| {
         scoped.start_room();
         scoped.unbounded.0 = true;
+        scoped.least |= least;
         scoped.row_line = None;
     });
     let width = ui.max_rect().width();
@@ -1386,6 +1406,13 @@ pub fn fits_one_line(ui: &mut Ui, key: Id, mut show: impl FnMut(&mut Ui)) -> boo
         crate::runtime::egui::sizing::run_sized(ui, width, child::column_layout(rtl), |ui| Env::run_in(ui, no_room.clone(), |ui| show(ui)))
     });
     let fits = !room.is_finite() || took.x <= room + ONE_LINE_SLACK;
+    // The unwrapped row shown for a line that fits reports its own least to the label (`measure_shrinking`).
+    if least
+        && !fits
+        && let Some(container) = scope::label_awaiting_min(&ctx)
+    {
+        scope::record_row_min(&ctx, container, took.x);
+    }
     found(&ctx, true, key, Vec2::new(room, 0.0), Vec2::new(if fits { 1.0 } else { 0.0 }, 0.0));
     fits
 }
@@ -3149,10 +3176,12 @@ fn run_grid<R>(
         });
         (least, true)
     });
-    // A fixed column is as wide as the app made it, whatever its cells take.
+    // A fixed column is as wide as the app made it, whatever its cells take, and a column that gives way goes down to
+    // the app's least for it.
     let least: Vec<f32> = (columns.iter().enumerate())
         .map(|(i, kind)| match kind {
             ColumnWidth::Fixed(width) => *width,
+            kind if kind.gives_way() => kind.least(),
             _ => least.get(i).copied().unwrap_or(0.0),
         })
         .collect();

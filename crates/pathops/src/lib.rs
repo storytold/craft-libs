@@ -20,6 +20,7 @@ mod scanline;
 mod sweep_axis;
 mod thickness;
 mod trap;
+mod weld;
 
 pub use boolean::{
     BoolOp, DEFAULT_PRECISION, area, boolean, boolean_n, normalize, try_area, try_boolean, try_boolean_checked, try_boolean_n, try_normalize,
