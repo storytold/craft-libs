@@ -2381,6 +2381,40 @@ Breaking (migrate as shown):
   callback, so `DeviceHealth::device_status` still reports the loss. Apps that patch egui set `rev` to that full
   revision.
 
+### craft-text: the style options editor as a page of a dialog
+
+- `TextStyleOptions::page` shows the editor as one named page of a dialog: no title row, since the dialog has the title
+  and the close button, the page's name as a heading over the rows, and the Enter that ends an edit stays in its field,
+  so only the next one presses the dialog's OK. A row's check has a narrow column and the field takes the rest. The
+  dialog picks the rows of each page. Without it nothing changes.
+- `TextField::enter_ends_edit` gives a text field the same Enter; number fields have it as `NumberEnter::EndsEdit`.
+- Under both, an Enter on typed text the field refuses stays in the field too. It used to go on to the dialog's OK, which
+  could close the dialog with the value from before the edit.
+
+### craft-text: the style options editor can set kerning, case, position and Roman alignment
+
+- `StyleAttribute` has `Kerning`, `Case`, `Position` and `UprightRoman`. They are not in `StyleAttribute::CHARACTER`: an
+  app that stores them lists them in its rows. A Kerning row right before Tracking shares its line, and a line stands
+  above Case. The kerning menu has only Metrics and Optical.
+- `CharacterValues::upright_roman` and `CharacterChange::UprightRoman` carry the Roman alignment: `true` stands the
+  letters upright in vertical type.
+
+### craft-text: the style options editor can set the scales and the language
+
+- `StyleAttribute` has `VerticalScale`, `HorizontalScale` and `Language`, which an app lists in its rows as it does
+  Kerning. They have no include check: a scale the style does not define is a blank field, and the Language list reads
+  "Multiple". Typing or picking sets the attribute. Emptying a scale reports `StyleOptionsChange::Include` with `on`
+  false.
+- The scales take whole numbers from 0 to 1000 %. Vertical scale, Horizontal scale and Baseline shift share one line when
+  they follow each other, and a line stands above Language.
+- `TextStyleOptions::languages` gives the list its `(tag, name)` pairs. Without them there is no Language row.
+
+### craft-text: the style options editor can switch OpenType features
+
+- `StyleAttribute::OpenType` is a row of ten checkboxes in two columns, from Standard Ligatures to Fractions, which an app
+  lists in its rows. They have no include check: a box is ticked while its tag is in `CharacterValues::opentype`, and a
+  click reports `CharacterChange::OpenType`.
+
 ### Windows tool windows
 
 - Tool windows without a taskbar entry ask for the Windows tool-window style, using the tool-window hints that

@@ -269,15 +269,16 @@ impl Lengths<'_> {
         self.row_keyed(ui, spec, None)
     }
 
-    /// The kerning field: a number or the name of a presets row (Metrics, Optical). The field fills its grid cell.
+    /// The kerning field: a number or the name of a presets row (Metrics, Optical). The field fills its grid cell. With
+    /// `whole` a typed number commits as the whole number the field shows.
     pub(super) fn kerning(
         &self,
         ui: &mut Ui,
-        label: Label,
-        side: SideLabel,
+        (label, side): (Label, SideLabel),
         value: Option<NamedOr<KerningName>>,
         presets: &[Entry<NumberPick>],
         key: Option<DocKey>,
+        whole: bool,
     ) -> EditEvents<NamedOr<KerningName>> {
         let units = self.units;
         let shown = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -287,6 +288,7 @@ impl Lengths<'_> {
                 .scrub_by_label()
                 .sizing(Sizing::FillWidth);
             let field = self.targeted(field.codec(NumberCodec::new(units.reader(None), 0)));
+            let field = if whole { field.commit_decimals(0) } else { field };
             match key {
                 Some(key) => field.doc_key(key),
                 None => field,
@@ -294,6 +296,28 @@ impl Lengths<'_> {
             .show(ui)
             .edit
             .events
+        });
+        shown.inner.unwrap_or_default()
+    }
+
+    /// A percentage field that is blank while `value` is `None` and reports `None` once it is emptied. A typed number
+    /// commits as the whole number the field shows. The field fills its grid cell.
+    pub(super) fn blank_percent(
+        &self,
+        ui: &mut Ui,
+        (label, side): (Label, SideLabel),
+        value: Option<f32>,
+        range: RangeInclusive<f64>,
+    ) -> EditEvents<Option<f64>> {
+        let shown = Field::new(label.clone()).side(side).show(ui, |ui, _| {
+            let field = NumberField::new(label.clone(), Bind::given(Mixed::Same(value.map(f64::from))))
+                .range(range.clone())
+                .unit_kind(UnitKind::Percent)
+                .step(UnitKind::Percent.step())
+                .commit_decimals(0)
+                .scrub_by_label()
+                .sizing(Sizing::FillWidth);
+            self.targeted(field).show(ui).edit.events
         });
         shown.inner.unwrap_or_default()
     }
