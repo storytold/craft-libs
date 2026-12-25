@@ -107,6 +107,13 @@ fn local(number: &str) -> String {
     number.replace('.', &mark.to_string())
 }
 
+/// `number` with the decimal mark of [`english_host`]'s format, which the fields of [`harness`] read whatever the
+/// system's mark is.
+fn host_local(number: &str) -> String {
+    let (mark, _) = craft_i18n::Format::from_tag("en").separators();
+    number.replace('.', &mark.to_string())
+}
+
 /// Pages the options bar to its end, so its last members are in view where a click reaches them.
 fn page_to_end(fixture: &mut Fixture) {
     let bar = fixture.by_label("Options").expect("the options bar");
@@ -855,7 +862,7 @@ fn the_eraser_has_an_angle_field_before_erase_to_history() {
     assert!(order.is_sorted(), "the gear, the Angle, Erase to History, then Pressure for Size: {order:?}");
 
     for mode in [EraserMode::Brush, EraserMode::Pencil] {
-        for (typed, kept, alerts, invalid) in [("400".to_owned(), 180.0, 1, 0), ("-45".to_owned(), -45.0, 0, 0), (local("45.5"), 45.0, 0, 1)] {
+        for (typed, kept, alerts, invalid) in [("400".to_owned(), 180.0, 1, 0), ("-45".to_owned(), -45.0, 0, 0), (host_local("45.5"), 45.0, 0, 1)] {
             let (mut fixture, host) = harness(PaintTool::Eraser, mode, |v| v.angle = 30.0);
             page_to_end(&mut fixture);
             type_into(&mut fixture, "Angle", &typed);
@@ -1430,7 +1437,7 @@ fn the_mixer_bars_smoothing_and_angle_keep_their_measured_ranges() {
 
     // (typed, kept, range alerts, invalid-entry alerts)
     let cases: [(String, f64, usize, usize); 4] =
-        [("400".into(), 180.0, 1, 0), ("-200".into(), -180.0, 1, 0), (local("45.5"), 45.0, 0, 1), ("abc".into(), 12.0, 0, 1)];
+        [("400".into(), 180.0, 1, 0), ("-200".into(), -180.0, 1, 0), (host_local("45.5"), 45.0, 0, 1), ("abc".into(), 12.0, 0, 1)];
     for (typed, kept, alerts, invalid) in cases {
         let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| v.angle = 12.0);
         page_to_end(&mut fixture);
