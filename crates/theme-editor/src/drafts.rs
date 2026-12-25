@@ -28,6 +28,7 @@ mod backend;
 pub mod testing;
 use backend::{Backend, SettingsBox};
 use craft_platform::autosave::{Autosave, AutosaveDoc};
+use craft_platform::logs::crash;
 use craft_settings::SettingsFiles;
 use std::path::PathBuf;
 
@@ -148,6 +149,45 @@ struct Written {
     doc: u64,
     revision: u64,
     result: Result<(), String>,
+}
+
+/// Why a write failed whose job ended without a result.
+const NOT_FINISHED: &str = "the background write did not finish";
+/// Why a write failed that panicked.
+const PANICKED: &str = "the background write stopped unexpectedly";
+
+/// Reports how a write job went. Dropped without a result (the host could not start the job, or the job panicked
+/// outside the write), it reports the write as failed, so the timer writes the draft again; a job that a discard or a
+/// flush replaced reports nothing, as when it runs.
+struct WriteReport {
+    lane: Arc<Lane>,
+    /// The lane's generation as the job was started.
+    started: u64,
+    doc: u64,
+    revision: u64,
+    /// None once the result is sent.
+    sent: Option<Sender<Written>>,
+}
+
+impl WriteReport {
+    /// Whether a discard or a flush has replaced the write since it was started.
+    fn is_replaced(&self) -> bool {
+        self.lane.generation.load(Ordering::SeqCst) != self.started
+    }
+
+    fn send(&mut self, result: Result<(), String>) {
+        if let Some(sent) = self.sent.take() {
+            let _ = sent.send(Written { doc: self.doc, revision: self.revision, result });
+        }
+    }
+}
+
+impl Drop for WriteReport {
+    fn drop(&mut self) {
+        if !self.is_replaced() {
+            self.send(Err(NOT_FINISHED.to_owned()));
+        }
+    }
 }
 
 /// The drafts of a run: the record store, the autosave timer and the document id of each theme.
@@ -282,7 +322,8 @@ impl Drafts {
     }
 
     /// Writes the drafts the timer says are due, on `jobs`, and discards the records of drafts that turned clean.
-    /// Returns when the next write is due, for the host's `tick`.
+    /// A write that fails, also because its job could not start or panicked, is noted by the tick that reads it, and its
+    /// draft is written again at the next interval. Returns when the next write is due, for the host's `tick`.
     pub fn tick(&mut self, now: Instant, sessions: &Sessions, jobs: &dyn Jobs) -> Option<Instant> {
         self.collect();
         let editable: Vec<&ThemeSession> = sessions.iter().filter(|session| !session.is_read_only()).collect();
@@ -312,21 +353,24 @@ impl Drafts {
                 }
             };
             let (name, key) = (session.id().as_str().to_owned(), record_key(session));
-            let (store, sent) = (Arc::clone(&self.store), self.sent.clone());
+            let store = Arc::clone(&self.store);
             let lane = self.lane(doc);
             let started = lane.generation.load(Ordering::SeqCst);
+            let mut report = WriteReport { lane: Arc::clone(&lane), started, doc, revision, sent: Some(self.sent.clone()) };
             self.started.insert(doc, revision);
             jobs.spawn(
                 "theme-draft",
                 Box::new(move || {
                     let held = lane.hold(&store, doc);
-                    if lane.generation.load(Ordering::SeqCst) != started {
+                    if report.is_replaced() {
                         lane.let_go(held, &store, doc);
                         return;
                     }
-                    let result = store.write(doc, &name, &key, revision, &bytes);
+                    // A panic is a failed write, and is not kept for the app's error window, which would open again with
+                    // each retry.
+                    let result = crash::catch(|| store.write(doc, &name, &key, revision, &bytes)).unwrap_or_else(|_| Err(PANICKED.to_owned()));
                     // Sent before letting go, so a flush that waited for this write reads it.
-                    let _ = sent.send(Written { doc, revision, result });
+                    report.send(result);
                     lane.let_go(held, &store, doc);
                 }),
             );

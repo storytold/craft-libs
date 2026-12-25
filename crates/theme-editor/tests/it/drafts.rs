@@ -1,7 +1,7 @@
 //! Draft records: written on the timer, read back by the next run with the source, stamp, base and draft they held.
 
 use crate::fixtures::library_session;
-use craft_host::{ManualJobs, NoPickFiles};
+use craft_host::{Jobs, ManualJobs, NoPickFiles};
 use craft_settings::{DiskFiles, SettingsFiles};
 use craft_theme::edit::{Edit, PinSlot};
 use craft_theme::{ColorToken, Mode, Rgba};
@@ -298,10 +298,11 @@ fn write_on_the_timer(drafts: &mut Drafts, sessions: &Sessions) -> usize {
     ran
 }
 
-/// The disk, whose writes fail while `failing` is set.
+/// The disk, whose writes fail while `failing` is set, and whose next write panics once `panics` is set.
 #[derive(Default)]
 struct FailingFiles {
     failing: AtomicBool,
+    panics: AtomicBool,
 }
 
 impl SettingsFiles for FailingFiles {
@@ -310,6 +311,7 @@ impl SettingsFiles for FailingFiles {
     }
 
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {
+        assert!(!self.panics.swap(false, Ordering::SeqCst), "the write panics");
         if self.failing.load(Ordering::SeqCst) {
             return Err(io::Error::other("the storage is full"));
         }
@@ -554,6 +556,84 @@ fn a_draft_whose_flush_failed_is_written_at_the_next_interval() {
     let restored = Drafts::in_settings(dir.path(), Arc::new(DiskFiles)).unwrap().restore(&NoPickFiles::default());
     assert_eq!(restored.len(), 1, "the draft has a record");
     assert_eq!(***restored[0].draft(), edited, "the draft");
+}
+
+/// A host that drops every job unrun, as when a thread can't start.
+struct RefusingJobs;
+
+impl Jobs for RefusingJobs {
+    fn spawn(&self, _name: &str, _job: Box<dyn FnOnce() + Send>) {}
+}
+
+/// A draft whose write job the host could not start is noted, wakes the host for the next interval and is written then.
+#[trial]
+fn a_draft_whose_write_could_not_start_is_written_at_the_next_interval() {
+    let (probe, _events) = Probe::new();
+    let mut drafts = Drafts::probed(Arc::clone(&probe));
+    let mut sessions = Sessions::default();
+    sessions.open(library_session()).edit(panel(70)).unwrap();
+    let start = Instant::now();
+    drafts.tick(start, &sessions, &RefusingJobs);
+    let next = drafts.tick(start + INTERVAL, &sessions, &RefusingJobs);
+    assert_eq!(next, Some(start + INTERVAL * 2), "the host wakes to write the draft");
+    assert_eq!(drafts.take_note().as_deref(), Some("Autosave failed: the background write did not finish"));
+    assert_eq!(probe.records(), Vec::new(), "nothing is written yet");
+    let jobs = ManualJobs::new();
+    drafts.tick(start + INTERVAL * 2, &sessions, &jobs);
+    assert_eq!(jobs.run_all(), 1, "the draft is written again");
+    assert_eq!(probe.records().len(), 1, "the draft has a record");
+    assert_eq!(drafts.tick(start + INTERVAL * 3, &sessions, &jobs), None, "nothing is left to write");
+    assert_eq!(drafts.take_note(), None, "the second write succeeded");
+}
+
+/// A draft whose write panics is noted and written at the next interval.
+#[trial]
+fn a_draft_whose_write_panics_is_written_at_the_next_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = Arc::new(FailingFiles::default());
+    let mut drafts = Drafts::in_settings(dir.path(), Arc::clone(&files) as Arc<dyn SettingsFiles>).unwrap();
+    let mut sessions = Sessions::default();
+    sessions.open(library_session()).edit(panel(70)).unwrap();
+    let jobs = ManualJobs::new();
+    let start = Instant::now();
+    drafts.tick(start, &sessions, &jobs);
+    drafts.tick(start + INTERVAL, &sessions, &jobs);
+    files.panics.store(true, Ordering::SeqCst);
+    assert_eq!(jobs.run_all(), 1, "the panic does not leave the job");
+    assert!(!files.panics.load(Ordering::SeqCst), "the write panicked");
+    let next = drafts.tick(start + INTERVAL, &sessions, &jobs);
+    assert_eq!(next, Some(start + INTERVAL * 2), "the host wakes to write the draft");
+    assert_eq!(drafts.take_note().as_deref(), Some("Autosave failed: the background write stopped unexpectedly"));
+    drafts.tick(start + INTERVAL * 2, &sessions, &jobs);
+    assert_eq!(jobs.run_all(), 1, "the draft is written again");
+    let restored = Drafts::in_settings(dir.path(), Arc::new(DiskFiles)).unwrap().restore(&NoPickFiles::default());
+    assert_eq!(restored.len(), 1, "the draft has a record");
+}
+
+/// A queued write job that a flush replaced, and that is dropped unrun, reports nothing: the draft's later write job is
+/// still the one that is running, so no second one is started beside it.
+#[trial]
+fn a_replaced_write_that_is_dropped_leaves_the_later_write_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = Arc::new(FailingFiles::default());
+    let mut drafts = Drafts::in_settings(dir.path(), Arc::clone(&files) as Arc<dyn SettingsFiles>).unwrap();
+    let mut sessions = Sessions::default();
+    sessions.open(library_session()).edit(panel(70)).unwrap();
+    let (replaced, later) = (ManualJobs::new(), ManualJobs::new());
+    let start = Instant::now();
+    drafts.tick(start, &sessions, &replaced);
+    drafts.tick(start + INTERVAL, &sessions, &replaced);
+    assert_eq!(replaced.waiting(), 1, "the dirty draft's write is queued");
+    files.failing.store(true, Ordering::SeqCst);
+    drafts.flush(&sessions);
+    assert!(drafts.take_note().is_some(), "the flush's write failed");
+    files.failing.store(false, Ordering::SeqCst);
+    drafts.tick(start + INTERVAL * 2, &sessions, &later);
+    assert_eq!(later.waiting(), 1, "the draft's later write is queued");
+    drop(replaced);
+    drafts.tick(start + INTERVAL * 3, &sessions, &later);
+    assert_eq!(drafts.take_note(), None, "the replaced write is not a failure");
+    assert_eq!(later.waiting(), 1, "no second write is started");
 }
 
 /// A library theme and a theme file of the same id keep separate records in the settings store, and the next run
