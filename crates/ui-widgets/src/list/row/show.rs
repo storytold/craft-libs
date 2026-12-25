@@ -2,11 +2,11 @@
 
 use super::ListRowStyleKey;
 use super::output::{RowEvent, RowOutput};
-use super::paint::draw_clip_arrow;
+use super::paint::{draw_clip_arrow, part_face};
 use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
-use super::style::{FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
-use super::thumb::{RowThumb, target_at};
-use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key};
+use super::style::{FillKey, ListRowStyle, RowForm, disabled_ink_on, fill_ink_of, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
+use super::thumb::{RowThumb, ThumbTarget, target_at};
+use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key, progress_key};
 use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
 use crate::buttons::ControlPlace;
 use crate::contract::{
@@ -17,7 +17,7 @@ use crate::controls::disclosure::Disclosure;
 use crate::display::Progress;
 use crate::list::toggle::{ToggleCell, ToggleFace, ToggleState};
 use crate::list::words::ListWords;
-use crate::primitives::{DocRun, DocText, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
+use crate::primitives::{DocRun, DocText, HAlign, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::{Label, WordTemplate};
 use crate::style::{DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens};
@@ -41,6 +41,8 @@ const TRAILING_ICON: PartKey = PartKey::new("trailing-icon");
 const TRAILING_TEXT: PartKey = PartKey::new("trailing-text");
 pub(super) const THUMB: PartKey = PartKey::new("thumb");
 const LEAD: PartKey = PartKey::new("lead");
+/// The grip in the leading slot (`ListRow::grip`).
+const GRIP: PartKey = PartKey::new("grip");
 /// The leading icon's access sub-node.
 pub(super) const ICON: PartKey = PartKey::new("icon");
 const CHIP: PartKey = PartKey::new("chip");
@@ -50,6 +52,10 @@ const STATUS: PartKey = PartKey::new("status");
 pub(super) const STATUS_ACTION: PartKey = PartKey::new("status-action");
 /// The tooltip over a text cell, by its column's position.
 const CELL_TIP: PartKey = PartKey::new("cell-tip");
+/// The tooltip over the empty room after the label (`ListRow::room_tip`).
+const ROOM_TIP: PartKey = PartKey::new("room-tip");
+/// The status badge on the first thumbnail (`ListRow::thumb_status`): its tip's part and its node.
+const THUMB_STATUS: PartKey = PartKey::new("thumb-status");
 
 /// The name a pattern with `{row}` gives for the row labelled `row`.
 pub(super) fn named(pattern: &Label, row: &str) -> String {
@@ -72,7 +78,8 @@ impl Component for ListRow<'_> {
         let form = RowForm::of(key.option, key.command);
         // A card is lifted off the list as a striped row is, with the stripe's tint at rest.
         let card = key.progress_layout == ProgressLayout::Card;
-        let fill = fill_of(cx, FillKey { striped: key.striped || card, layer: key.layer, form });
+        let fill = fill_of(cx, FillKey { striped: key.striped || card, surface: key.row_surface, layer: key.layer, form });
+        let part_on_fill = disabled_ink_on(cx, &fill);
         // An option sits inset in its popup with rounded corners, and a card is rounded; every other row is square.
         let radius = if key.option || card { UiTokens::corner(tokens.shape.radius.control) } else { CornerRadius::ZERO };
         // A card paints its own fill under the gap it keeps above itself (`paint_card`); its row has no surface.
@@ -81,7 +88,7 @@ impl Component for ListRow<'_> {
         if form == RowForm::List {
             // The collection's current item is framed in the accent, as a grid's current tile is; a selected layer row
             // is outlined where its fill alone does not show.
-            let edge = Stateful::new(c(clear)).when(Flags::CURRENT, c(colors.accent.solid));
+            let edge = Stateful::new(c(clear)).when(Flags::CURRENT, c(colors.accent.indicator));
             let edge = if key.layer { edge.when(Flags::SELECTED, c(selected_outline(cx))) } else { edge };
             surface = surface.border(edge, tokens.stroke.thin);
         }
@@ -90,15 +97,33 @@ impl Component for ListRow<'_> {
             surface = surface.border(edge, tokens.stroke.thin);
         }
         let ink = |base: Rgba| row_ink_of(cx, c(base), form);
+        // A status tone reads in its status ink on the neutral surface; any other tone in its own colour.
+        let toned = |tone: Tone| {
+            let status = &colors.status;
+            match tone {
+                Tone::Good => ink(status.good.on_neutral),
+                Tone::Warn => ink(status.warn.on_neutral),
+                Tone::Bad => ink(status.bad.on_neutral),
+                Tone::Info => ink(status.info.on_neutral),
+                tone => row_ink_of(cx, cx.tone(tone), form),
+            }
+        };
+        // The label and text cells of a toned row take its tone's ink; a `Neutral` tone reads `text.normal` below.
+        let row_toned = key.ink == RowInk::Tone && key.tone != Tone::Neutral;
+        let text_ink = |base: Rgba| if row_toned { row_ink_of(cx, cx.tone(key.tone), form) } else { ink(base) };
         let base = key.ink.color(text);
-        let label = if key.ink == RowInk::Accent { colors.accent.text } else { base };
+        let label = match key.label_tone {
+            Tone::Neutral if key.ink == RowInk::Accent => ink(colors.accent.text),
+            Tone::Neutral => text_ink(base),
+            tone => toned(tone),
+        };
         // A side menu's row names its place in the large body role, as the menu's buttons do.
         let role = key.role.unwrap_or(match () {
             _ if key.strong => TypeRole::BodyStrong,
             _ if cx.env::<ControlPlace>() == ControlPlace::SideMenu && !key.sub_row => TypeRole::BodyLarge,
             _ => TypeRole::Body,
         });
-        let sizes = Sizes::of(cx, role, key.rows, key.sub_row);
+        let sizes = Sizes::of(cx, role, key.rows, key.sub_row, key.label_least);
         let muted = match key.ink {
             RowInk::Dimmed => text.faint,
             RowInk::Disabled => text.disabled,
@@ -109,7 +134,7 @@ impl Component for ListRow<'_> {
             // A separator is as high as its rule and the room around it.
             metrics: Metrics::new().min_size(Vec2::new(0.0, if key.separator { 0.0 } else { sizes.row })).gap(sizes.gap),
             focus: cx.focus_look(),
-            text: TextLook::new(role, ink(label)),
+            text: TextLook::new(role, label),
             icon: IconLook::new(
                 sizes.icon,
                 match key.tone {
@@ -125,6 +150,8 @@ impl Component for ListRow<'_> {
                 },
             ),
             part_text: Stateful::new(None).off(States::new(None, None, None, Some(cx.color(text.disabled)))),
+            part_on_fill,
+            fill_ink: fill_ink_of(cx, form),
             // A dimmed row's toggles dim with its name: the children of a hidden group read hidden all along the row.
             toggle: IconLook::new(sizes.icon, quiet_row_ink(cx, form, muted)),
             toggle_off: IconLook::new(sizes.icon, quiet_row_ink(cx, form, text.faint)),
@@ -132,18 +159,16 @@ impl Component for ListRow<'_> {
                 TypeRole::Caption,
                 match key.detail_tone {
                     Tone::Neutral => ink(text.faint),
-                    Tone::Good => ink(colors.status.good.on_neutral),
-                    Tone::Warn => ink(colors.status.warn.on_neutral),
-                    Tone::Bad => ink(colors.status.bad.on_neutral),
-                    Tone::Info => ink(colors.status.info.on_neutral),
-                    tone => row_ink_of(cx, cx.tone(tone), form),
+                    tone => toned(tone),
                 },
             ),
-            cell: TextLook::new(role, ink(base)),
+            cell: TextLook::new(role, text_ink(base)),
             cell_muted: TextLook::new(role, ink(muted)),
 
+            accent_text: c(colors.accent.text),
             toggle_box: c(colors.line.control_edge),
             toggle_box_fill: c(colors.surface.sunken),
+            lamp_mark: crate::display::lamp::lamp_mark(cx, colors.surface.sunken),
             time: c(colors.accent.text),
             thumb_frame: c(colors.line.frame),
             separator: crate::display::divider::SeparatorRule::of(cx),
@@ -226,6 +251,13 @@ impl Component for ListRow<'_> {
                 let run = TextRun::new(cell.text.as_str()).role(cx.style.cell.role).wrap(Wrap::Wrap);
                 height.max(cx.layout_at(&run, sizes.cell_room(rect.width())).size().y + sizes.cell_pad)
             });
+        // A cell holding a container and its body is as tall as the body measures, with the room a wrapped cell keeps.
+        let height = self
+            .cell_fields
+            .iter()
+            .filter(|(column, _)| self.body_cells.contains(column))
+            .filter_map(|(_, field)| field.size)
+            .fold(height, |height, size| height.max(size.ideal.y + sizes.cell_pad));
         let height = height + above;
         if cx.proposal == Proposal::Min {
             return Vec2::new(probe_min, height);
@@ -238,7 +270,12 @@ impl Component for ListRow<'_> {
             (None, Some(detail)) => label + sizes.gap + cx.layout(&self.detail_run(detail).role(cx.style.detail.role)).size().x,
             (None, None) => label,
         };
-        let label = label.max(self.below_width(sizes)).max(self.label_field.as_ref().and_then(|field| field.size).map_or(0.0, |size| size.ideal.x));
+        // A component beside the bar leaves the bar a label's least width.
+        let beside_bar = self.progress.map_or(0.0, |_| self.progress_field_width(sizes));
+        let label = label
+            .max(self.below_width(sizes))
+            .max(if beside_bar > 0.0 { beside_bar + sizes.min_label } else { 0.0 })
+            .max(self.label_field.as_ref().and_then(|field| field.size).map_or(0.0, |size| size.ideal.x));
         // A label laid out whole can be wider than any component may measure (a name of thousands of characters), and
         // a row measured past `MAX_EXTENT` shows nothing; the label is cut to the row's room anyway, so the row asks for
         // no more than that.
@@ -265,7 +302,8 @@ impl Component for ListRow<'_> {
             widths.label_text = Some(cx.layout_at(&self.label_run(cx.resolved.label).role(cx.style.text.role), f32::INFINITY).size().x);
         }
         let placed = self.place(&cx.style.sizes, &widths, rect, cx.flow.is_rtl());
-        self.record_cell_bounds(&placed);
+        let badge = self.badge_slot(&placed, &cx.style.sizes, cx.flow.is_rtl());
+        self.record_cell_bounds(&placed, cx.style.sizes.icon, badge);
         self.toggle_parts(&placed, cx);
         for (at, position, _) in &placed.texts {
             if self.cell_selects(*at) {
@@ -283,7 +321,9 @@ impl Component for ListRow<'_> {
                 let run = text.run().role(cx.style.detail.role).wrap(self.lines_wrap());
                 sizes.gap + cx.layout_at(&run, self.text_block(placed.label, sizes, 0.0).0.width()).size().y
             });
-            cx.part(PROGRESS, self.progress_band(placed.label, sizes, wrapped + self.below_height(sizes)));
+            let lines = wrapped + self.below_height(sizes);
+            cx.part(PROGRESS, self.progress_band(placed.label, sizes, lines, cx.flow.is_rtl()));
+            self.progress_field_at = self.progress_field_rect(placed.label, sizes, lines, cx.flow.is_rtl());
         }
         // Clamped lines that the clamp cuts show whole in a tooltip of their own, which a cut label's tooltip on the
         // row does not hide.
@@ -306,7 +346,17 @@ impl Component for ListRow<'_> {
                 cx.part(CELL_TIP.at(*position as u64), Rect::from_x_y_ranges(cell.x_range(), rect.y_range())).tooltip(tip.clone());
             }
         }
-        let mut focusable = false;
+        self.room_tip_part(&placed, rect, cx);
+        // The thumbnails come first among the focusable parts, as they come first on the row.
+        let mut focusable = self.thumb_parts(&placed, cx);
+        // Declared after the thumbnails, so its tip shows over the first one's corner; it senses nothing, so a press
+        // there stays the thumbnail's.
+        if let (Some(status), Some(badge)) = (&self.thumb_status, badge) {
+            let part = cx.part(THUMB_STATUS, badge).pointer_only("A status badge is described in the row's access tree; the keys act on the row");
+            if let Some(tip) = &status.tip {
+                let _ = part.tooltip(tip.clone());
+            }
+        }
         let role = cx.style.cell.role;
         for (at, position, cell) in &placed.statuses {
             let cell = Rect::from_x_y_ranges(cell.x_range(), rect.y_range());
@@ -338,53 +388,9 @@ impl Component for ListRow<'_> {
                 focusable = true;
             }
         }
-        let side = cx.style.sizes.icon;
-        for (at, (trailing, slot)) in self.trailing.iter().zip(&placed.items).enumerate() {
-            let Some(slot) = slot else { continue };
-            let shape = Rect::from_center_size(slot.center(), Vec2::splat(side));
-            match &trailing.item {
-                TrailingItem::Text { name: None, .. } | TrailingItem::Hosted(_) => {}
-                TrailingItem::Text { name: Some(name), .. } => {
-                    cx.part(TRAILING_TEXT.at(at as u64), *slot).tooltip(name.clone());
-                }
-                TrailingItem::Icon { name, .. } => {
-                    cx.part(TRAILING_ICON.at(at as u64), shape).tooltip(name.clone());
-                }
-                TrailingItem::Part { part, face, name, enabled, .. } => {
-                    // A text face takes its whole slot; the other faces the icon square in it.
-                    let shape = if matches!(face, TrailingFace::Strong(_)) { *slot } else { shape };
-                    let key = part.part();
-                    if self.drag_at(RowDragSpot::Trailing(*part)).is_some() {
-                        cx.part(key, shape)
-                            .sense(Sense::CLICK | Sense::DRAG | Sense::PICKS_ITEM)
-                            .pointer_only("A drag handle is a pointer target; a click on it is a click on the row")
-                            .tooltip(name.clone());
-                    } else if *enabled {
-                        let name = self.part_name(*part, name, &cx.words::<ListWords>(), cx.resolved.label);
-                        cx.part(key, shape).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(name);
-                        focusable = true;
-                    } else {
-                        cx.part(key, shape).tooltip(name.clone());
-                    }
-                }
-            }
-        }
+        focusable |= self.trailing_parts(&placed, cx);
         if focusable {
             cx.roving(Roving::new(NavShape::Flat));
-        }
-        let thumbs = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb));
-        for (at, thumb) in thumbs.enumerate() {
-            let target = target_at(at);
-            let part = cx.part(target.part(), thumb).pointer_only("A thumbnail is a pointer target; the keys act on the row");
-            let pick = Sense::CLICK | Sense::PICKS_ITEM;
-            let part = if self.drag_at(RowDragSpot::Thumb(target)).is_some() {
-                part.sense(pick | Sense::DRAG)
-            } else {
-                part.sense(pick | Sense::PASSES_DRAG).drag_to_root()
-            };
-            if let Some((_, cursor)) = self.cursors.iter().find(|(held, _)| *held == target) {
-                part.cursor(cursor.clone());
-            }
         }
         self.declare_lead_part(&placed, rect, cx);
         if let Some(slot) = placed.icon.filter(|_| self.shows_icon(&cx.style.sizes)) {
@@ -393,6 +399,15 @@ impl Component for ListRow<'_> {
         }
         if let (Some(slot), Some((_, name))) = (placed.chip, &self.label_chip) {
             cx.part(CHIP, slot).tooltip(name.clone());
+        }
+        if let (true, Some(slot)) = (self.grip, placed.icon) {
+            // The click is the grip's (the row's menu); a drag passes on to the list, whose own press moves the row.
+            let rect = Rect::from_x_y_ranges(slot.x_range(), rect.y_range());
+            cx.part(GRIP, rect)
+                .sense(Sense::CLICK | Sense::PASSES_DRAG)
+                .drag_to_root()
+                .cursor(craft_behavior::CursorIcon::Grab)
+                .pointer_only("The grip is a pointer target; the menu key opens the row's menu");
         }
     }
 
@@ -430,6 +445,23 @@ impl Component for ListRow<'_> {
         }
         for at in 0..=self.extras.len() {
             let target = target_at(at);
+            // An AccessKit Expand or Collapse on a thumbnail that opens something is its click: the router hands it over
+            // only when it changes the state.
+            if self.thumb_button_of(target).is_some_and(|expanded| expanded.is_some()) {
+                let part = target.part();
+                let by_access = cx
+                    .intents()
+                    .take_access_where(|request| {
+                        request.target == Some(part)
+                            && matches!(request.action, craft_behavior::AccessAction::Expand | craft_behavior::AccessAction::Collapse)
+                    })
+                    .is_some();
+                if by_access {
+                    let rect = cx.part_if_declared(part).map_or(Rect::NOTHING, |result| result.rect);
+                    self.event = Some(RowEvent::ThumbClicked { target, mods: Mods::NONE, clicks: 1, rect });
+                    continue;
+                }
+            }
             let Some(result) = cx.part_if_declared(target.part()) else { continue };
             let phase = result.press.phase;
             if let (PressPhase::DragStart { start, .. }, Some(payload)) = (phase, self.drag_at(RowDragSpot::Thumb(target)))
@@ -442,13 +474,16 @@ impl Component for ListRow<'_> {
                 self.event = Some(RowEvent::PartDrag(RowDragSpot::Thumb(target)));
             } else if let Some(source) = cx.part_activated(target.part()) {
                 let clicks = part_clicks(source, phase);
-                self.event = Some(RowEvent::ThumbClicked { target, mods: part_mods(cx, target.part(), source), clicks });
+                self.event = Some(RowEvent::ThumbClicked { target, mods: part_mods(cx, target.part(), source), clicks, rect: result.rect });
             }
         }
         for (at, cell) in self.statuses.iter().enumerate() {
             if cell.status.action.is_some() && cx.part_activated(STATUS_ACTION.at(at as u64)).is_some() {
                 self.event = Some(RowEvent::CellAction { column: cell.column.clone() });
             }
+        }
+        if self.grip && cx.part_activated(GRIP).is_some() {
+            self.menu = Some(cx.part(GRIP).rect);
         }
         if self.lead.is_some()
             && let Some(source) = cx.part_activated(LEAD)
@@ -533,6 +568,17 @@ impl Component for ListRow<'_> {
         if !described.is_empty() {
             access.description(described.join(", "));
         }
+        // A row of read-outs tells its cells as its value, so a reader of the row alone hears what each line says.
+        let mut cells: Vec<(usize, &str)> = self
+            .texts
+            .iter()
+            .filter_map(|text| Some((self.cells.iter().position(|(column, _)| *column == text.column)?, text.text.as_str())))
+            .collect();
+        if !cells.is_empty() && !self.caption_head {
+            cells.sort_by_key(|(position, _)| *position);
+            let joined = cells.iter().map(|(_, text)| *text).collect::<Vec<_>>().join(", ");
+            access.value(WordTemplate::new(words.cells_value.as_str()).fill(&[("row", label), ("cells", &joined)]));
+        }
         if self.depth.is_some() {
             access.role(Role::TREE_ITEM);
         } else if self.option {
@@ -569,28 +615,7 @@ impl Component for ListRow<'_> {
             node.grid.column_index = column_of(column);
             node.flags.set(Flags::SELECTED, selected);
         }
-        for (at, toggle) in self.toggles.iter().enumerate() {
-            let cell = access.node(TOGGLE_CELL.at(at as u64), Role::CELL);
-            if let Some(rect) = self.cell_rect(TOGGLE_CELL.at(at as u64)) {
-                cell.bounds(rect);
-            }
-            cell.name = Name::Text(label.to_owned());
-            cell.grid.column_index = column_of(&toggle.column);
-            cell.flags.set(Flags::SELECTED, selected);
-            // The collection reports the toggle of its own toggle column under this cell, with its state and click: the
-            // painted toggle adds no node of its own.
-            if self.toggle_columns.contains(&toggle.column) {
-                access.node(TOGGLE.at(at as u64), Role::None);
-                continue;
-            }
-            let role = if toggle.check_box { Role::CHECK_BOX } else { Role::BUTTON };
-            let node = access.node(TOGGLE.at(at as u64), role);
-            node.name = Name::Text(named(toggle.name_pattern(&words), label));
-            node.under(TOGGLE_CELL.at(at as u64));
-            if let Some(key) = &toggle.key {
-                node.full_key(key.clone());
-            }
-        }
+        self.toggle_nodes(access, &words, label, selected);
         for text in &self.texts {
             let Some(position) = self.cells.iter().position(|(column, _)| *column == text.column) else { continue };
             let node = access.node(TEXT_CELL.at(position as u64), Role::CELL);
@@ -623,7 +648,28 @@ impl Component for ListRow<'_> {
                 access.node(LINK.at(at as u64), Role::BUTTON).name = Name::Text(named(name, label));
             }
         }
-        self.trailing_nodes(access, cx, &words, label, selected);
+        // A thumbnail the row does not show has no recorded rect, so it gets no node.
+        for (target, name, description) in &self.thumb_names {
+            let Some(rect) = self.cell_rect(target.part()) else { continue };
+            let button = self.thumb_button_of(*target);
+            let node = access.node(target.part(), if button.is_some() { Role::BUTTON } else { Role::IMAGE });
+            node.bounds(rect);
+            node.name = Name::Text(named(name, label));
+            node.description = description.as_ref().or_else(|| self.thumb_tip_of(*target)).map(|text| cx.env.resolve(text).as_str().to_owned());
+            if let Some(Some(open)) = button {
+                node.expanded(open);
+            }
+            if let Some(key) = self.key_of_thumb(*target) {
+                node.full_key(key);
+            }
+        }
+        if let (Some(status), Some(rect)) = (&self.thumb_status, self.cell_rect(THUMB_STATUS)) {
+            let node = access.node(THUMB_STATUS, Role::IMAGE);
+            node.bounds(rect);
+            node.name = Name::Text(status.text.as_str().to_owned());
+            node.description = status.tip.as_ref().map(|tip| tip.as_str().to_owned());
+        }
+        self.trailing_nodes(access, cx, &words, label);
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -636,8 +682,9 @@ impl Component for ListRow<'_> {
         }
         let style = cx.style;
         let sizes = &style.sizes;
-        let rtl = cx.env.direction().is_rtl();
+        let rtl = cx.flow.is_rtl();
         let rect = cx.rect;
+        self.paint_status_tone(ui, cx);
         if self.rule_head {
             let y = rect.center().y;
             ui.draw().rule(RuleKind::Divider, Pos2::new(rect.left(), y), Pos2::new(rect.right(), y));
@@ -674,7 +721,9 @@ impl Component for ListRow<'_> {
         self.paint_toggles(ui, cx, &placed);
         let ink = cx.resolve(&style.text.color);
         self.paint_marks(&ui.draw(), cx, &placed, ink);
-        let (label_hue, icon_hue) = (self.hued(ui, cx, HueTarget::Label), self.hued(ui, cx, HueTarget::Icon));
+        let label_hue = self.hued(ui, cx, HueTarget::Label);
+        // The row's icon ink: a data hue aimed at the icon, else the style's icon ink. An inked thumbnail takes it too.
+        let icon_ink = self.hued(ui, cx, HueTarget::Icon).unwrap_or_else(|| cx.resolve(&style.icon.color));
         let document = self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER).map(|run| {
             let runs = [run];
             ui.with_style(cx.resolved.variant, |scx| DocText::new(&runs).layout(&cx.ctx, scx.tokens, cx.env.text_direction()).size().y)
@@ -684,28 +733,37 @@ impl Component for ListRow<'_> {
             && placed.disclosure.is_some()
             && !self.disclosure_by_host
         {
-            ui.face(
-                DISCLOSURE,
-                Disclosure::new(Bind::given(open)).node(false).label(self.accessible_name.clone().unwrap_or_else(|| cx.resolved.label.to_owned())),
-            );
+            let name = self.accessible_name.clone().unwrap_or_else(|| cx.resolved.label.to_owned());
+            let face = Disclosure::new(Bind::given(open)).node(false).label(name);
+            part_face(ui, DISCLOSURE.into(), face, self.on_fill_ink(cx).as_ref());
         }
         {
             let draw = ui.draw();
             if let Some(slot) = placed.marker {
                 draw_clip_arrow(&draw, slot, rtl, ink);
             }
-            if let (Some(slot), Some(true)) = (placed.check, self.check) {
-                draw.stroke(&glyph::check(Rect::from_center_size(slot.center(), Vec2::splat(sizes.icon))), StrokeWidth::Medium, ink);
+            if let (Some(slot), Some(on)) = (placed.check, self.check) {
+                let square = Rect::from_center_size(slot.center(), Vec2::splat(sizes.icon));
+                // A radio list (`ChosenOption::Radio`) marks every option, the chosen one's ring filled, as a menu's
+                // radio rows do; else the chosen option alone shows the check.
+                if cx.env.get::<super::ChosenOption>() == super::ChosenOption::Radio {
+                    if on {
+                        draw.fill(&glyph::ring(square.center(), sizes.icon), ink);
+                    }
+                    draw.stroke(&glyph::ring(square.center(), sizes.icon), StrokeWidth::Thin, ink);
+                } else if on {
+                    draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink);
+                }
             }
             if let Some(slot) = placed.icon
                 && let Some(icon) = self.icon.as_mut()
                 && show_icon
             {
-                icon.color.get_or_insert(icon_hue.unwrap_or_else(|| cx.resolve(&style.icon.color)));
+                icon.color.get_or_insert(icon_ink);
                 draw.icon(Rect::from_center_size(slot.center(), Vec2::splat(sizes.mark)), icon);
             }
         }
-        self.paint_thumbs(ui, cx, &placed, ink);
+        self.paint_thumbs(ui, cx, &placed, ink, icon_ink);
         let (text_end, label_rect, name) = if self.thumbnails_only {
             (placed.label.top(), placed.label, placed.label)
         } else {
@@ -730,10 +788,16 @@ impl Component for ListRow<'_> {
             let face = if progress.tone == Tone::Neutral { face } else { face.variant(Variant::look(Emphasis::Solid, progress.tone)) };
             ui.face(PROGRESS, face);
         }
+        if let (Some(field), Some(at)) = (&mut self.progress_field, self.progress_field_at)
+            && let Some(item) = field.item.take()
+        {
+            item.show(ui, progress_key(), at);
+        }
         self.paint_cells(ui, cx, &placed);
         self.paint_statuses(ui, cx, &placed);
         self.paint_cell_fields(ui, cx, &placed);
         self.paint_trailing(ui, cx, &placed);
+        self.paint_outlines(ui, cx, &placed);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> RowOutput {
@@ -758,9 +822,162 @@ fn part_mods(cx: &Cx<'_, ListRow<'_>>, part: PartRef, source: FireSource) -> Mod
 }
 
 impl ListRow<'_> {
+    /// The tooltip over the thumbnail `target` (`thumb_tip`).
+    fn thumb_tip_of(&self, target: ThumbTarget) -> Option<&Label> {
+        self.thumb_tips.iter().find(|(held, _)| *held == target).map(|(_, tip)| tip)
+    }
+
+    /// Declares a part per thumbnail, in the row's order; whether one of them is a focus stop.
+    fn thumb_parts(&self, placed: &Placed, cx: &mut PartsCx<'_, Self>) -> bool {
+        let mut focusable = false;
+        let thumbs = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb));
+        for (at, thumb) in thumbs.enumerate() {
+            let target = target_at(at);
+            let button = self.thumb_button_of(target).is_some();
+            let pick = Sense::CLICK | Sense::PICKS_ITEM | if button { Sense::FOCUS } else { Sense::empty() };
+            let part = cx.part(target.part(), thumb);
+            let part = if button { part.focusable() } else { part.pointer_only("A thumbnail is a pointer target; the keys act on the row") };
+            // A drag the thumbnail does not start itself passes to the collection, which drags the row.
+            let part = if self.drag_at(RowDragSpot::Thumb(target)).is_some() {
+                part.sense(pick | Sense::DRAG)
+            } else {
+                part.sense(pick | Sense::PASSES_DRAG).drag_to_root()
+            };
+            let part = match self.thumb_tip_of(target) {
+                Some(tip) => part.tooltip(tip.clone()),
+                None => part,
+            };
+            if let Some((_, cursor)) = self.cursors.iter().find(|(held, _)| *held == target) {
+                part.cursor(cursor.clone());
+            }
+            focusable |= button;
+        }
+        focusable
+    }
+
+    /// Declares the parts of the trailing items placed in their slots; whether one of them is a focus stop.
+    fn trailing_parts(&self, placed: &Placed, cx: &mut PartsCx<'_, Self>) -> bool {
+        let mut focusable = false;
+        let side = cx.style.sizes.icon;
+        for (at, (trailing, slot)) in self.trailing.iter().zip(&placed.items).enumerate() {
+            let Some(slot) = slot else { continue };
+            let shape = Rect::from_center_size(slot.center(), Vec2::splat(side));
+            match &trailing.item {
+                TrailingItem::Text { name: None, .. } | TrailingItem::Hosted(_) => {}
+                TrailingItem::Text { name: Some(name), short: Some(_), .. } if placed.short => {
+                    cx.part(TRAILING_ICON.at(at as u64), shape).tooltip(name.clone());
+                }
+                TrailingItem::Text { name: Some(name), .. } => {
+                    cx.part(TRAILING_TEXT.at(at as u64), *slot).tooltip(name.clone());
+                }
+                TrailingItem::Icon { name, .. } => {
+                    cx.part(TRAILING_ICON.at(at as u64), shape).tooltip(name.clone());
+                }
+                TrailingItem::Part { part, face, name, enabled, .. } => {
+                    // A text face takes its whole slot; the other faces the icon square in it.
+                    let shape = if matches!(face, TrailingFace::Strong(_)) { *slot } else { shape };
+                    let key = part.part();
+                    if self.drag_at(RowDragSpot::Trailing(*part)).is_some() {
+                        cx.part(key, shape)
+                            .sense(Sense::CLICK | Sense::DRAG | Sense::PICKS_ITEM)
+                            .pointer_only("A drag handle is a pointer target; a click on it is a click on the row")
+                            .tooltip(name.clone());
+                    } else if *enabled {
+                        let name = self.part_name(*part, name, &cx.words::<ListWords>(), cx.resolved.label);
+                        let on = matches!(face, TrailingFace::Toggle { on: true, .. });
+                        let flags = if on { Flags::CHECKED } else { Flags::empty() };
+                        cx.part(key, shape).flags(flags).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(name);
+                        focusable = true;
+                    } else {
+                        cx.part(key, shape).tooltip(name.clone());
+                    }
+                }
+            }
+        }
+        focusable
+    }
+
+    /// Declares the part of `room_tip`: what the label's band leaves past the row's text, on the side its paragraph
+    /// runs to, over the row's height. It senses nothing, so a press there stays the row's, and its hit area is that
+    /// room alone. None while the row is renamed or its label is a component, or with a progress line, which crosses
+    /// the whole band.
+    fn room_tip_part(&self, placed: &Placed, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let taken = self.renaming || self.label_field.is_some() || self.label_has_field() || self.progress.is_some();
+        let Some(tip) = self.room_tip.as_ref().filter(|_| !taken) else {
+            return;
+        };
+        let sizes = &cx.style.sizes;
+        let gap = sizes.gap;
+        let width = |run: &TextRun<'_>, room: f32| cx.layout_at(run, room).size().x;
+        let detail = self.detail.as_ref().map(|detail| width(&self.detail_run(detail).role(cx.style.detail.role), f32::INFINITY));
+        // A heading's detail sits at the end of the label's line and leaves the title the rest of it.
+        let beside = detail.filter(|_| self.heading).map_or(0.0, |detail| detail.min(placed.label.width()) + gap);
+        let title = (placed.label.width() - beside).max(0.0);
+        let x = if cx.flow.is_rtl() { placed.label.right() - title } else { placed.label.left() };
+        // How far the name reaches from where its line starts: a document label may be centred or end-aligned.
+        let label = match (self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER), &self.document) {
+            (Some(run), Some(rows)) => {
+                let runs = [run];
+                let shown = DocText::new(&runs).layout(cx.ui.ctx(), cx.tokens, cx.env.text_direction()).size().x.min(title);
+                let before = match rows.align {
+                    HAlign::Start => 0.0,
+                    HAlign::Center => 0.5,
+                    HAlign::End => 1.0,
+                };
+                shown + (title - shown) * before
+            }
+            _ => width(&self.label_run(cx.resolved.label).role(cx.style.text.role), f32::INFINITY),
+        };
+        let line = match detail.filter(|_| !self.heading) {
+            Some(detail) if self.detail_line() => label.max(detail),
+            Some(detail) if detail > 0.0 => label + gap + detail,
+            _ => label,
+        };
+        // The wrapped lines and the components under the text.
+        let wrapped =
+            self.lines.as_ref().map_or(0.0, |lines| width(&lines.run().role(cx.style.detail.role).wrap(self.lines_wrap()), placed.label.width()));
+        let under = wrapped.max(self.below_width(sizes));
+        let (from, to) = if cx.env.text_direction().is_rtl() {
+            (x, (x + title - line).min(placed.label.right() - under) - gap)
+        } else {
+            ((x + line).max(placed.label.left() + under) + gap, x + title)
+        };
+        if to <= from {
+            return;
+        }
+        cx.part(ROOM_TIP, Rect::from_x_y_ranges(from..=to, rect.y_range())).exact_hit().tooltip(tip.clone());
+    }
+
+    /// The access nodes of the toggle cells and of the toggles in them, `selected` as the row is.
+    fn toggle_nodes(&self, access: &mut Access, words: &ListWords, label: &str, selected: bool) {
+        let column_of = |key: &ColumnKey| self.cells.iter().position(|(column, _)| column == key);
+        for (at, toggle) in self.toggles.iter().enumerate() {
+            let cell = access.node(TOGGLE_CELL.at(at as u64), Role::CELL);
+            if let Some(rect) = self.cell_rect(TOGGLE_CELL.at(at as u64)) {
+                cell.bounds(rect);
+            }
+            cell.name = Name::Text(label.to_owned());
+            cell.grid.column_index = column_of(&toggle.column);
+            cell.flags.set(Flags::SELECTED, selected);
+            // The collection reports the toggle of its own toggle column under this cell, with its state and click: the
+            // painted toggle adds no node of its own.
+            if self.toggle_columns.contains(&toggle.column) {
+                access.node(TOGGLE.at(at as u64), Role::None);
+                continue;
+            }
+            let role = if toggle.check_box { Role::CHECK_BOX } else { Role::BUTTON };
+            let node = access.node(TOGGLE.at(at as u64), role);
+            node.name = Name::Text(named(toggle.name_pattern(words), label));
+            node.under(TOGGLE_CELL.at(at as u64));
+            if let Some(key) = &toggle.key {
+                node.full_key(key.clone());
+            }
+        }
+    }
+
     /// Paints the lead column in its slot: its lines placed as its `LeadAlign` says, or the lead picture.
     fn paint_lead(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
-        let rtl = cx.env.direction().is_rtl();
+        let rtl = cx.flow.is_rtl();
         let rect = cx.rect;
         let body = self.lead_body(rect, &cx.style.sizes);
         let gap_row = cx.style.sizes.gap_row;
@@ -784,7 +1001,7 @@ impl ListRow<'_> {
                 LeadLine::Text(text) | LeadLine::Time(text) => {
                     let draw = ui.draw();
                     let run = if time {
-                        lead_run(text, TypeRole::Mono).color(cx.style.time)
+                        lead_run(text, TypeRole::Mono).color(cx.style.accent_text)
                     } else {
                         lead_run(text, self.lead_role).color(cx.resolve(&cx.style.detail.color))
                     };
@@ -878,6 +1095,14 @@ impl ListRow<'_> {
                 }
             }
         }
+        if let Some(field) = &mut self.progress_field
+            && field.size.is_none()
+            && let Some(item) = field.item.as_mut()
+        {
+            let ideal = item.measure(cx, progress_key(), Proposal::Ideal);
+            let least = item.measure(cx, progress_key(), Proposal::Min).x;
+            field.size = Some(HostedSize { ideal, least });
+        }
         if let Some(field) = &mut self.label_field
             && field.size.is_none()
             && let Some(item) = field.item.as_mut()
@@ -933,21 +1158,39 @@ impl ListRow<'_> {
             node.full_key(key.clone());
         }
         for (at, key) in &self.thumb_keys {
-            let part = target_at(*at).part();
+            let target = target_at(*at);
+            // A named thumbnail's node carries its key (`thumb_names` in `access`).
+            if self.thumb_names.iter().any(|(named, ..)| *named == target) {
+                continue;
+            }
+            let part = target.part();
             if cx.part_if_declared(part).is_some() {
                 let node = access.node(part, Role::IMAGE);
                 node.name = Name::Text(label.to_owned());
+                node.description = self.thumb_tip_of(target).map(|tip| cx.env.resolve(tip).as_str().to_owned());
                 node.full_key(key.clone());
             }
         }
     }
 
-    /// The nodes of the trailing icons and of the trailing parts shown (a drag handle has none: it is part of the
-    /// row's description), each with the whole key the host gave its place.
-    fn trailing_nodes(&self, access: &mut Access, cx: &Cx<'_, Self>, words: &ListWords, label: &str, selected: bool) {
+    /// The whole key the host gave the thumbnail `target` (`thumb_key`).
+    fn key_of_thumb(&self, target: super::ThumbTarget) -> Option<std::sync::Arc<str>> {
+        self.thumb_keys.iter().find(|(at, _)| target_at(*at) == target).map(|(_, key)| key.clone())
+    }
+
+    /// The nodes of the trailing icons and of the trailing parts, shown or revealed (a drag handle has none: it is part
+    /// of the row's description), each with the whole key the host gave its place.
+    fn trailing_nodes(&self, access: &mut Access, cx: &Cx<'_, Self>, words: &ListWords, label: &str) {
         let trailing_key = |at: usize| self.trailing_keys.iter().find(|(held, _)| *held == at).map(|(_, key)| key.clone());
         for (at, trailing) in self.trailing.iter().enumerate() {
             match &trailing.item {
+                TrailingItem::Text { name: Some(name), short: Some(_), .. } => {
+                    if let Some(rect) = self.cell_rect(TRAILING_ICON.at(at as u64)) {
+                        let node = access.node(TRAILING_ICON.at(at as u64), Role::IMAGE);
+                        node.bounds(rect);
+                        node.name = Name::Text(name.as_str().to_owned());
+                    }
+                }
                 TrailingItem::Text { .. } | TrailingItem::Hosted(_) => {}
                 TrailingItem::Part { part, .. } if self.drag_at(RowDragSpot::Trailing(*part)).is_some() => {}
                 TrailingItem::Icon { name, .. } => {
@@ -957,17 +1200,26 @@ impl ListRow<'_> {
                         node.full_key(key);
                     }
                 }
-                TrailingItem::Part { part, revealed, .. } if !Self::part_shown(cx, part.part(), *revealed, selected, self.menu_open) => {}
                 TrailingItem::Part { part, face, name, enabled, .. } => {
+                    // A row's menu remains accessible before hover. A heading never registered
+                    // that button, so it must never offer a reader a command it cannot perform.
+                    if cx.part_if_declared(part.part()).is_none() {
+                        continue;
+                    }
                     let name = self.part_name(*part, name, words, label);
-                    let node = access.node(part.part(), Role::BUTTON);
+                    let role = if matches!(face, TrailingFace::Toggle { .. }) { Role::SWITCH } else { Role::BUTTON };
+                    let node = access.node(part.part(), role);
                     node.name = Name::Text(name.as_str().to_owned());
                     node.enabled = *enabled;
                     if let Some(key) = trailing_key(at) {
                         node.full_key(key);
                     }
-                    if let TrailingFace::Disclosure { open } = face {
-                        node.expanded(*open);
+                    match face {
+                        TrailingFace::Disclosure { open } => {
+                            node.expanded(*open);
+                        }
+                        TrailingFace::Toggle { on, .. } => node.flags.set(Flags::CHECKED, *on),
+                        _ => {}
                     }
                 }
             }
@@ -1018,13 +1270,39 @@ impl ListRow<'_> {
         Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + self.room_above(sizes)).min(rect.bottom())), rect.max)
     }
 
-    /// Keeps the placed rect of each cell node for the access step: the label cell's is the label band, which spans
-    /// the label column and the empty toggle columns beside it.
-    fn record_cell_bounds(&mut self, placed: &Placed) {
+    /// Keeps the placed rect of each node the access step bounds: the cells (the label cell's is the label band, which
+    /// spans the label column and the empty toggle columns beside it), the thumbnails and the status `badge`.
+    /// A trailing text shown as its short icon keeps the icon's square under the part key of a trailing icon.
+    fn record_cell_bounds(&mut self, placed: &Placed, icon: f32, badge: Option<Rect>) {
         let toggles = placed.toggles.iter().map(|(at, cell)| (TOGGLE_CELL.at(*at as u64), *cell));
         let texts = placed.texts.iter().map(|(_, position, cell)| (TEXT_CELL.at(*position as u64), *cell));
         let statuses = placed.statuses.iter().map(|(_, position, cell)| (STATUS.at(*position as u64), *cell));
-        self.cell_bounds = std::iter::once((LABEL_CELL.into(), placed.band)).chain(toggles).chain(texts).chain(statuses).collect();
+        let shorts = self.trailing.iter().zip(&placed.items).enumerate().filter_map(|(at, (trailing, slot))| match (&trailing.item, slot) {
+            (TrailingItem::Text { short: Some(_), .. }, Some(slot)) if placed.short => {
+                Some((TRAILING_ICON.at(at as u64), Rect::from_center_size(slot.center(), Vec2::splat(icon))))
+            }
+            _ => None,
+        });
+        let thumbs = placed
+            .first
+            .into_iter()
+            .chain(placed.extras.iter().map(|(thumb, _)| *thumb))
+            .enumerate()
+            .map(|(at, thumb)| (target_at(at).part(), thumb));
+        let badge = badge.map(|rect| (PartRef::from(THUMB_STATUS), rect));
+        self.cell_bounds = std::iter::once((LABEL_CELL.into(), placed.band))
+            .chain(toggles)
+            .chain(texts)
+            .chain(statuses)
+            .chain(shorts)
+            .chain(thumbs)
+            .chain(badge)
+            .collect();
+    }
+
+    /// Whether the thumbnail `target` acts as a button (`ListRow::thumb_button`), and the expanded state of what it opens.
+    fn thumb_button_of(&self, target: super::ThumbTarget) -> Option<Option<bool>> {
+        self.thumb_buttons.iter().find(|(held, _)| *held == target).map(|(_, expanded)| *expanded)
     }
 
     /// The placed rect of the cell node `part`, which `parts` recorded.
@@ -1053,15 +1331,16 @@ impl ListRow<'_> {
             };
             let key = self.toggle_keys.iter().find(|(column, _)| *column == toggle.column).map(|(_, chord)| *chord);
             let tip = match (&toggle.tooltip, key) {
-                (Some(tip), None) => Some(tip.clone()),
+                (Some(tip), None) => tip.clone(),
                 (tip, Some(chord)) => {
                     let base = match tip {
                         Some(tip) => cx.env.resolve(tip).as_str().to_owned(),
                         None => named(toggle.name_pattern(&cx.words::<ListWords>()), cx.resolved.label),
                     };
-                    Some(Label::from(crate::contract::tooltip::with_chord(&base, &chord, crate::runtime::windows::os_of(cx.ui.ctx()))))
+                    Label::from(crate::contract::tooltip::with_chord(&base, &chord, crate::runtime::windows::os_of(cx.ui.ctx())))
                 }
-                (None, None) => None,
+                // Without the host's words the cell says what it switches, its name (L-196: every cell is hinted).
+                (None, None) => Label::from(named(toggle.name_pattern(&cx.words::<ListWords>()), cx.resolved.label)),
             };
             let held = match &self.pressed {
                 Some(RowPressed::Cell(column)) => *column == toggle.column,
@@ -1069,10 +1348,7 @@ impl ListRow<'_> {
                 _ => false,
             };
             let part = cx.part(TOGGLE.at(*at as u64), shape).flags(flags).held(held).inactive(self.toggle_closed(toggle));
-            let _ = match tip {
-                Some(tip) => part.tooltip(tip),
-                None => part,
-            };
+            let _ = part.tooltip(tip);
         }
     }
 }

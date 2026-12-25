@@ -17,6 +17,21 @@ impl Crossings {
     pub(super) fn get(&self, slot: usize) -> u32 {
         self.0.binary_search_by_key(&slot, |(s, _)| *s).map_or(0, |i| self.0.get(i).map_or(0, |(_, c)| *c))
     }
+
+    /// Whether an edge with these crossings on one side and `other` on the other side can bound a
+    /// region that one of `shapes` (all closed) fills: the winding of a non-zero shape changes
+    /// across it, or an even-odd shape's does by an odd number.
+    pub(super) fn bounds_fill(&self, other: &Self, shapes: &[Shape]) -> bool {
+        self.0.iter().chain(&other.0).any(|&(slot, _)| {
+            let i = slot / 2;
+            let winding = |c: &Self| i64::from(c.get(2 * i)) - i64::from(c.get(2 * i + 1));
+            let change = winding(self) - winding(other);
+            match shapes.get(i).map(|s| s.rule) {
+                Some(FillRule::EvenOdd) => change % 2 != 0,
+                _ => change != 0,
+            }
+        })
+    }
 }
 
 impl std::ops::Add for Crossings {
@@ -67,8 +82,8 @@ thread_local! {
     static WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// How many items [`RectIndex::at`] has read and segments [`run_around`](super::run_around) has
-/// searched for the nearest point on a whole piece, on this thread.
+/// How many cells a [`RectIndex`] has filed items under, items its lookups have read and segments
+/// [`run_around`](super::run_around) and [`cut_out`](super::cut_out) have searched, on this thread.
 #[cfg(test)]
 pub(super) fn work_done() -> u64 {
     WORK.get()
@@ -175,25 +190,21 @@ impl<T> RectIndex<T> {
                     _ => scan = true,
                 }
             }
-            // The item's cells, counted before they are filed: past the grid's budget the item,
-            // and the ones after it, are scanned instead (the index stays bounded in memory).
+            // The item's cells, counted from the spans before any is listed: an item past the
+            // grid's budget is scanned instead (the index stays bounded in memory and in work).
             // Pieces of one segment that fall in the same cell (a degenerate grid's tiny cells)
             // count and file it once: the pieces come in order, so the repeats are consecutive.
-            let mut mine: Vec<usize> = if scan {
-                Vec::new()
-            } else {
-                spans.iter().flat_map(|(xs, ys)| ys.clone().flat_map(|y| xs.clone().map(move |x| y * cols + x))).collect()
-            };
-            mine.dedup();
-            if !scan && mine.len() > budget {
-                scan = true;
-            }
-            if scan {
+            let listed: usize = spans.iter().map(|(xs, ys)| (xs.end() - xs.start() + 1) * (ys.end() - ys.start() + 1)).sum();
+            let repeats = spans.iter().zip(spans.iter().skip(1)).filter(|((x0, y0), (x1, y1))| x0.end() == x1.start() && y0.end() == y1.start());
+            let count = listed - repeats.count();
+            if scan || count > budget {
                 rest.push(i);
                 continue;
             }
-            budget -= mine.len();
-            for c in mine {
+            budget -= count;
+            for c in spans.iter().flat_map(|(xs, ys)| ys.clone().flat_map(move |y| xs.clone().map(move |x| y * cols + x))) {
+                #[cfg(test)]
+                note_work(1);
                 if let Some(c) = cells.get_mut(c)
                     && c.last() != Some(&index)
                 {
@@ -207,23 +218,31 @@ impl<T> RectIndex<T> {
     /// The items whose rectangle, grown by `tol`, holds `p` (and, with a footprint, one of whose
     /// footprint rectangles is within `tol` of it).
     pub(super) fn at(&self, p: Point, tol: f64) -> impl Iterator<Item = &T> {
-        let mut found = self.rest.clone();
-        let rows = self.cells.len() / self.cols.max(1);
-        if let (Some(xs), Some(ys)) = (
-            cell_span(p.x - tol, p.x + tol, self.origin.x, self.cell.0, self.cols),
-            cell_span(p.y - tol, p.y + tol, self.origin.y, self.cell.1, rows),
-        ) {
-            for y in ys {
-                for x in xs.clone() {
-                    found.extend(self.cells.get(y * self.cols + x).into_iter().flatten().map(|&i| i as usize));
-                }
-            }
-        }
-        #[cfg(test)]
-        note_work(found.len());
+        let mut found: Vec<usize> = self.listed(p, tol).collect();
         found.sort_unstable();
         found.dedup();
         found.into_iter().filter_map(move |i| self.items.get(i)).filter(move |(r, _)| r.inflate(tol, tol).contains(p)).map(|(_, t)| t)
+    }
+
+    /// Is `test` true of one of the items [`Self::at`] gives? It reads no item after the first one
+    /// that passes, where `at` reads them all before it gives the first.
+    pub(super) fn any_at(&self, p: Point, tol: f64, test: impl Fn(&T) -> bool) -> bool {
+        let mut tested = std::collections::HashSet::new();
+        self.listed(p, tol).any(|i| self.items.get(i).is_some_and(|(r, item)| r.inflate(tol, tol).contains(p) && tested.insert(i) && test(item)))
+    }
+
+    /// The indices of the items filed under the cells within `tol` of `p`, then of those in no
+    /// cell. An item filed under several of the cells comes once for each.
+    fn listed(&self, p: Point, tol: f64) -> impl Iterator<Item = usize> {
+        let rows = self.cells.len() / self.cols.max(1);
+        let xs = cell_span(p.x - tol, p.x + tol, self.origin.x, self.cell.0, self.cols);
+        let ys = cell_span(p.y - tol, p.y + tol, self.origin.y, self.cell.1, rows);
+        let near = xs.zip(ys).into_iter().flat_map(|(xs, ys)| ys.flat_map(move |y| xs.clone().map(move |x| (x, y))));
+        let filed = near.filter_map(|(x, y)| self.cells.get(y * self.cols + x)).flatten().map(|&i| i as usize);
+        filed.chain(self.rest.iter().copied()).inspect(|_| {
+            #[cfg(test)]
+            note_work(1);
+        })
     }
 }
 

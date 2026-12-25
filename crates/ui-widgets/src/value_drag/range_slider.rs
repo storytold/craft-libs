@@ -608,7 +608,7 @@ impl Component for RangeSlider<'_> {
         };
         let draw = ui.draw();
         let thumbs = [(LOWER, lower, &pair.0), (UPPER, upper, &pair.1)]
-            .map(|(key, value, end)| (key, Pos2::new(along.at(scale.position(value)), along.area.center().y), end.same().is_some()));
+            .map(|(key, value, end)| (key, along.centre(scale.position(value)), end.same().is_some()));
         if !faced {
             let reach = |centre: Pos2| (centre.x - flow.start_x()).abs();
             let both = thumbs[0].2 && thumbs[1].2;

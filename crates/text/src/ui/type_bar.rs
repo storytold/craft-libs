@@ -23,7 +23,7 @@ use crate::ui::character::rows::{LengthRow, Lengths, family_field, hidden_side, 
 use crate::ui::character::{
     BAR_SIZE_RANGE, COLOR_KEY, CharacterChange, CharacterValues, CharacterWords, ParagraphChange, ParagraphValues, ParagraphWords,
 };
-use crate::ui::length::{DocUnit, fraction_decimals};
+use crate::ui::length::{DocUnit, fraction_decimals, report_decimals};
 use crate::ui::type_options::{TextAntiAlias, TextOrientation, TypeOptionWords};
 
 #[cfg(feature = "font-picker")]
@@ -83,8 +83,8 @@ pub struct TypeBarOutput {
     /// are the size field's own, in the unit the bar shows.
     pub size_out_of_range: Option<RangeAlert>,
     /// The size field took text with the other decimal mark ("12,5" where the decimal mark is the dot) and kept the
-    /// number in front of it, in the pass it committed: the host raises the invalid-entry alert (`Alert::restored`)
-    /// over the field's range, in the unit it shows.
+    /// number in front of it, in the pass it committed, or Enter over text that is no number ("abc") put the size
+    /// back: the host raises the invalid-entry alert (`Alert::restored`) over the field's range, in the unit it shows.
     pub size_invalid_entry: Option<RangeAlert>,
     /// The Warp Text button was pressed.
     pub warp: bool,
@@ -248,10 +248,12 @@ impl<'a> TypeBar<'a> {
 
             // The size glyph the Character panel's size row shows. The bar's range ends in fractions (0.01 pt), so
             // the field writes up to its own decimals, without trailing zeros ("12 pt", "0.01 pt"): what it paints
-            // stays inside its range, and the report names its ends at exactly those decimals, in the unit the field
-            // shows (PhotoCraft #12053).
+            // stays inside its range, and the report names its ends at one count of decimals that keeps both inside
+            // it, in the unit the field shows (PhotoCraft #12053). The two counts are separate: the report's can be
+            // higher (0.0833 px at 600 ppi), and must not lengthen every size the field paints.
             let side = mark(GlyphLabel::text("tT"), None, FieldLayout::Inside);
-            let decimals = fraction_decimals(&units, unit, BAR_SIZE_RANGE);
+            let decimals = fraction_decimals(&units, unit, BAR_SIZE_RANGE, character.size.map(f64::from));
+            let report = report_decimals(&units, unit, BAR_SIZE_RANGE);
             let size = LengthRow {
                 label: bar_words.size.clone(),
                 side,
@@ -261,7 +263,7 @@ impl<'a> TypeBar<'a> {
                 disabled: None,
             };
             // The size changes when its typed or stepped text commits, not on each key.
-            let (event, _, alerts) = lengths.row_with_alert(ui, size, decimals);
+            let (event, _, alerts) = lengths.row_with_alert(ui, size, decimals, report);
             size_out_of_range = alerts.out_of_range;
             size_invalid_entry = alerts.invalid_entry;
             edits.extend(number_change(event, CharacterChange::Size).into_iter().map(|event| event.map(TypeBarChange::Character)));

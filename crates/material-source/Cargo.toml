@@ -1,0 +1,23 @@
+[package]
+name = "craft-material-source"
+description = "Bounded catalog, preview and download client for ambientCG CC0 materials"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+net = ["dep:ureq"]
+
+[dependencies]
+craft-http-url = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+form_urlencoded = "1.2"
+ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"], optional = true }
