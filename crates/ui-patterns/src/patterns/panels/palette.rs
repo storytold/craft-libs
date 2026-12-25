@@ -168,10 +168,12 @@ impl crate::contract::Outcome for PaletteOutput {
 /// - Picking: the box closes, the command fires as `FireSource::Palette` (the app receives it as it receives a menu's)
 ///   and goes first in `recents`; [`CommandPalette::remember`] is the rule. The output's `picked` names it. Without a
 ///   binding the palette keeps `recents` for the session. The dialog face returns the focus to where it was before the
-///   palette opened; the in-place face leaves it where the host puts it after the popup closes; the docked face
-///   gives it up at once, before the command runs, and judges the rows and fires from the window without the search
-///   field's edits, so an edit command does not reach the search field and its enabled state is the app's. Its query stays for the
-///   next opening, bound or not.
+///   palette opened; the in-place face leaves it where the host puts it after the popup closes; the docked face,
+///   when its search field holds the focus, gives it up at once, before the command runs, and judges the rows and fires
+///   from the window without the search field's edits, so an edit command does not reach the search field and its
+///   enabled state is the app's. When another component holds the focus (a click on a result keeps it there), the
+///   docked face leaves it, and the rows and the command are judged from that component, with its edits, as a menu's
+///   are. Its query stays for the next opening, bound or not.
 #[derive(Pattern, Props)]
 pub struct CommandPalette<'a> {
     label: Label,
@@ -484,6 +486,7 @@ impl<'a> CommandPalette<'a> {
         let ctx = ui.ctx().clone();
         let words = Env::of(ui).words::<PanelWords>();
         let list_id = ui.scope_id().with("palette-rows");
+        let field_id = ui.scope_id().with("palette-field");
         let never_used = |_: &CommandRef| 0;
         let uses: &dyn Fn(&CommandRef) -> u32 = uses.unwrap_or(&never_used);
         let hint: Label = placeholder.unwrap_or_else(|| words.palette_placeholder.clone());
@@ -502,9 +505,13 @@ impl<'a> CommandPalette<'a> {
             TextField::search(words.palette_search.clone(), Bind::bound(&mut shared.query))
                 .look(look)
                 .placeholder(hint.clone())
+                .id(field_id)
                 .drives(list_id)
                 .sizing(Sizing::FillWidth)
                 .show(ui);
+            // Only the search field's own focus is the palette's to give up: a click on a result keeps the focus where
+            // it was, in another editor perhaps, which the pick must leave alone.
+            let in_field = focus::is_focused(&ctx, field_id);
             if shared.query != before.query {
                 shared.selected = None;
             }
@@ -515,6 +522,8 @@ impl<'a> CommandPalette<'a> {
                 // No rows are shown, so the last query's active result and stamp must not outlive it.
                 let session = cx.memory::<Session>();
                 *session = Session { hidden: session.hidden.wrapping_add(1), ..Session::default() };
+                // No row is left to take the bound ordinal: a later list starts at its first row.
+                shared.selected = None;
             } else {
                 let recent = recent_of(&mut recents, cx);
                 let input = RowsInput {
@@ -528,7 +537,7 @@ impl<'a> CommandPalette<'a> {
                     fallback: fallback.as_ref(),
                     recent: &recent,
                     fill: true,
-                    docked: true,
+                    docked: in_field,
                     callout: None,
                 };
                 let mut session = cx.memory::<Session>().clone();
@@ -539,10 +548,13 @@ impl<'a> CommandPalette<'a> {
                     closed = Some(CloseReason::Requested);
                 }
                 if chosen.picked.is_some() {
-                    // The field may hold the focus: an edit command must reach the window, not the search text, so the
-                    // focus goes at once and the command fires from the window without the field's edits.
-                    focus::release_keyboard_now(&ctx);
-                    run_pick(cx, &ctx, &chosen, &label, recent, &mut recents, true);
+                    // The field holds the focus: an edit command must reach the window, not the search text, so the
+                    // focus goes at once and the command fires from the window without the field's edits. With the
+                    // focus elsewhere it stays there and the command fires from that component, as a menu's does.
+                    if in_field {
+                        focus::release_keyboard_now(&ctx);
+                    }
+                    run_pick(cx, &ctx, &chosen, &label, recent, &mut recents, in_field);
                 }
             }
             match bound.as_mut() {
@@ -579,7 +591,8 @@ struct RowsInput<'a> {
     recent: &'a [CommandRef],
     /// The list fills the room its box leaves (the capped dialog) instead of the width alone (a popup that sizes to it).
     fill: bool,
-    /// The docked face: no modal layer, so the rows are judged from the window without the search field's edits.
+    /// The docked face with its search field holding the focus: no modal layer, so the rows are judged from the window
+    /// without the search field's edits. With the focus elsewhere the rows are judged as any component's.
     docked: bool,
     /// The dialog's box: the active row's control gets a callout clear of it, and the footer says what the list does
     /// not. `None` in place, where the list itself says when nothing matches.
@@ -728,8 +741,8 @@ fn conclude(
     run_pick(cx, ctx, chosen, label, recent, recents, false);
 }
 
-/// Fires the picked command, if there is one, and puts it first in `recents`. `docked`: the face has no modal layer and
-/// has given up the focus, so the command fires from the window as the docked rows show it.
+/// Fires the picked command, if there is one, and puts it first in `recents`. `docked`: the docked face's search field
+/// had the focus and has given it up, so the command fires from the window as the docked rows show it.
 fn run_pick(
     cx: &mut BodyCx<'_>,
     ctx: &egui::Context,

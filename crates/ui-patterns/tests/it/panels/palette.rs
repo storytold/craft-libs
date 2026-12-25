@@ -971,6 +971,41 @@ fn the_docked_face_sends_a_picked_edit_command_to_the_window_not_its_search_fiel
     }
 }
 
+/// A click on a docked result keeps the focus where it was. With another editor holding it, the pick leaves it there:
+/// the palette gives up only its own search field's focus. Guards against the pick surrendering whichever widget has it.
+#[trial]
+fn a_docked_pick_leaves_the_focus_with_another_editor() {
+    let open = Rc::new(Cell::new(true));
+    let note = Rc::new(RefCell::new(String::new()));
+    let (shown_open, shown_note) = (open.clone(), note.clone());
+    let entries = trial_entries();
+    let mut fixture = Fixture::new(move |ui| {
+        craft_ui::text::TextField::new("Note", Bind::bound(&mut *shown_note.borrow_mut())).show(ui);
+        let mut is_open = shown_open.get();
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let view = env.view();
+        let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
+        let _ = CommandPalette::new("Commands", &entries, &index, Bind::bound(&mut is_open)).face(PaletteFace::Docked).show(ui);
+        shown_open.set(is_open);
+    });
+    fixture.settle();
+    let fields = fixture.by_role(Role::TEXT_INPUT);
+    let (editor, search) = (fields[0].rect.center(), fields[1].rect.center());
+    fixture.click_at(search).settle();
+    fixture.type_text("Flip").settle();
+    fixture.click_at(editor).settle();
+    let editing = egui_focused(fixture.ctx());
+    assert!(editing.is_some(), "the click put the focus in the editor");
+    let _ = take_output(fixture.ctx());
+
+    let row = fixture.by_role(Role::LIST_BOX_OPTION)[0].rect.center();
+    fixture.click_at(row).settle();
+    assert!(!open.get(), "the click picked the result");
+    assert_eq!(egui_focused(fixture.ctx()), editing, "the editor kept the focus");
+    let fired = take_output(fixture.ctx()).fired;
+    assert_eq!(fired.iter().filter(|fired| fired.command == CommandRef::from(TrialCommand::Flip)).count(), 1, "it ran once: {fired:?}");
+}
+
 /// A docked palette whose suggestions name no entry lists nothing for an empty query, and an empty query forgets the
 /// row the user was on, so the same query typed again starts at its first result. Guards against the usual first-entries
 /// list under an empty query, and against Enter picking the previous query's row.
