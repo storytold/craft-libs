@@ -3,7 +3,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use craft_behavior::{GESTURE_GAP, MotionMode, PartKey, Preview};
 use craft_font_manager::craft_font_catalog::{Limits, Os, Source};
@@ -1262,6 +1263,175 @@ fn a_host_set_keeps_only_its_families_and_an_ordered_one_lists_them_in_its_order
     let disabled = [FamilySet::new("document", "Document", &members).ordered().enabled(false)];
     assert_eq!(listed(&catalog, &on, &disabled), all, "a disabled set's key filters nothing");
     assert_eq!(listed(&catalog, &on, &[]), all, "a key naming no set filters nothing");
+}
+
+/// An open library list over three families, in `layout`, keeping `filters`: a Document set with its own toggle, and
+/// `more` sets after Starred (Ubuntu), Display (Hack), Body (Inter) and the disabled Gone and Empty in the menu
+/// "Library".
+fn set_menu_rig(layout: FilterLayout, filters: &Rc<RefCell<FontFilters>>, more: usize) -> Fixture {
+    let catalog = three_faces();
+    let filters = Rc::clone(filters);
+    let (hack, inter, ubuntu) = (vec!["Hack".to_owned()], vec!["Inter".to_owned()], vec!["Ubuntu".to_owned()]);
+    let numbered: Vec<(String, String)> = (0..more).map(|at| (format!("more-{at}"), format!("Shelf {at}"))).collect();
+    let mut settings = FontPickerSettings::default();
+    let mut family = "Inter".to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let mut sets = vec![
+            FamilySet::new("document", "Document", &hack),
+            FamilySet::new("starred", "Starred", &ubuntu).menu("Library"),
+            FamilySet::new("display", "Display", &hack).menu("Library").section("Collections").series(1),
+            // A name made at run time is the same menu and section.
+            FamilySet::new("body", "Body", &inter).menu("Library".to_owned()).section("Collections".to_owned()).series(200),
+            FamilySet::new("gone", "Gone", &[]).menu("Library").section("Tags").enabled(false).hint("Nothing in it is installed"),
+            FamilySet::new("empty", "Empty", &[]).menu("Library").section("Tags").enabled(false),
+        ];
+        sets.extend(numbered.iter().map(|(key, name)| FamilySet::new(key, name.clone(), &ubuntu).menu("Library").section("Tags")));
+        let mut filters = filters.borrow_mut();
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .settings(Bind::bound(&mut settings))
+            .filters(Bind::bound(&mut filters))
+            .filter_layout(layout)
+            .sets(&sets)
+            .show(ui);
+    });
+    // Tall enough for every row under the filters, so a missing row is a filtered one.
+    fx.room(Room::Window.size() * 1.5);
+    fx.settle();
+    open(&mut fx);
+    fx
+}
+
+/// Opens the menu "Library" of a [`set_menu_rig`] and clicks its entry `entry`.
+fn pick_from_menu(fx: &mut Fixture, entry: &str) {
+    fx.click(&fx.by_label("Library").expect("the menu's dropdown")).settle();
+    fx.click(&fx.by_label(entry).unwrap_or_else(|| panic!("the menu lists {entry}"))).settle();
+}
+
+/// The families whose rows show.
+fn rows_shown(fx: &Fixture) -> Vec<&'static str> {
+    ["Hack", "Inter", "Ubuntu"].into_iter().filter(|family| fx.by_label(&format!("Favorite {family}")).is_some()).collect()
+}
+
+/// Sets with a menu share one dropdown in both filter layouts: a pick narrows the list to that set and turns the
+/// menu's other sets off, and Any turns them all off. Sets outside the menu keep their state.
+#[trial]
+fn sets_with_a_menu_are_picked_one_at_a_time_from_its_dropdown() {
+    for layout in [FilterLayout::Chips, FilterLayout::Toolbar] {
+        let filters = Rc::new(RefCell::new(FontFilters::default()));
+        let mut fx = set_menu_rig(layout, &filters, 0);
+        assert!(fx.by_label("Display").is_none(), "a set with a menu has no toggle of its own ({layout:?})");
+        assert_eq!(rows_shown(&fx), ["Hack", "Inter", "Ubuntu"]);
+
+        pick_from_menu(&mut fx, "Display");
+        assert_eq!((rows_shown(&fx), filters.borrow().sets.clone()), (vec!["Hack"], vec!["display".to_owned()]));
+        pick_from_menu(&mut fx, "Body");
+        assert_eq!((rows_shown(&fx), filters.borrow().sets.clone()), (vec!["Inter"], vec!["body".to_owned()]));
+
+        filters.borrow_mut().sets.insert(0, "document".to_owned());
+        fx.settle();
+        assert!(rows_shown(&fx).is_empty(), "sets that are on narrow together");
+        pick_from_menu(&mut fx, "Any");
+        assert_eq!((rows_shown(&fx), filters.borrow().sets.clone()), (vec!["Hack"], vec!["document".to_owned()]));
+    }
+}
+
+/// Of a menu's sets that are on, the first enabled one filters, as the dropdown shows. A pick of the entry it shows
+/// turns the others off, and Any does so for a disabled one.
+#[trial]
+fn a_menu_with_several_sets_on_filters_by_the_one_it_shows_until_a_pick() {
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let mut fx = set_menu_rig(FilterLayout::Chips, &filters, 0);
+    let keys = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+    filters.borrow_mut().sets = keys(&["gone", "body", "display", "document"]);
+    fx.settle();
+    assert_eq!(rows_shown(&fx), ["Hack"], "Display, the first in the host's order, filters");
+    pick_from_menu(&mut fx, "Display");
+    assert_eq!(filters.borrow().sets, keys(&["document", "display"]));
+
+    filters.borrow_mut().sets = keys(&["gone", "document"]);
+    fx.settle();
+    pick_from_menu(&mut fx, "Any");
+    assert_eq!(filters.borrow().sets, keys(&["document"]), "Any also turns a disabled set off");
+}
+
+/// The wheel over a menu's box previews an entry while the list is open: no set changes, and Escape brings the entry
+/// it showed back. A click in the list picks.
+#[trial]
+fn the_wheel_over_an_open_set_menu_changes_no_set_until_a_pick() {
+    let keys = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+    let on = keys(&["gone", "display", "body"]);
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let mut fx = set_menu_rig(FilterLayout::Chips, &filters, 0);
+    filters.borrow_mut().sets = on.clone();
+    fx.settle();
+    let painted = |fx: &Fixture, text: &str| fx.texts().iter().filter(|painted| painted.text == text).count();
+    fx.click(&fx.by_label("Library").expect("the menu's dropdown")).settle();
+    assert_eq!((painted(&fx, "Display"), painted(&fx, "Body")), (2, 1), "the box shows Display, and the list both");
+    fx.frame(vec![wheel_lines(-1.0)]);
+    fx.settle();
+    assert_eq!((painted(&fx, "Display"), painted(&fx, "Body")), (1, 2), "the box previews Body");
+    assert_eq!(filters.borrow().sets, on, "a preview changes no set");
+    fx.key(Key::Escape, Modifiers::NONE);
+    fx.settle();
+    assert!(painted(&fx, "Body") < 2, "Escape takes Body out of the box");
+    assert_eq!(filters.borrow().sets, on, "Escape leaves every set as it was");
+    pick_from_menu(&mut fx, "Body");
+    assert_eq!(filters.borrow().sets, keys(&["body"]));
+}
+
+/// The reason of a disabled set is no description of an enabled one.
+#[trial]
+fn an_enabled_set_in_a_menu_does_not_show_its_disabled_reason() {
+    let catalog = three_faces();
+    let hack = vec!["Hack".to_owned()];
+    let (mut settings, mut filters, mut family) = (FontPickerSettings::default(), FontFilters::default(), "Inter".to_owned());
+    filters.sets = vec!["on".to_owned()];
+    let mut fx = Fixture::new(move |ui| {
+        let sets = [
+            FamilySet::new("on", "On", &hack).menu("Library").hint("No fonts for On"),
+            FamilySet::new("off", "Off", &[]).menu("Library").enabled(false).hint("No fonts for Off"),
+        ];
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .settings(Bind::bound(&mut settings))
+            .filters(Bind::bound(&mut filters))
+            .sets(&sets)
+            .show(ui);
+    });
+    fx.room(Room::Window.size() * 1.5);
+    fx.settle();
+    open(&mut fx);
+    fx.click(&fx.by_label("Library").expect("the menu's dropdown")).settle();
+    let described = |fx: &Fixture, text: &str| fx.tree().keys().into_iter().any(|key| fx.tree().description_of(key) == Some(text));
+    assert!(described(&fx, "No fonts for Off"), "the disabled set gives its reason");
+    assert!(!described(&fx, "No fonts for On"), "the enabled one has none");
+}
+
+/// The menu groups its sets under their section headings, and a disabled set stays listed but cannot be picked.
+#[trial]
+fn a_set_menu_shows_its_sections_and_keeps_disabled_sets_from_being_picked() {
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let mut fx = set_menu_rig(FilterLayout::Chips, &filters, 0);
+    fx.click(&fx.by_label("Library").expect("the menu's dropdown")).settle();
+    let top = |text: &str| fx.texts().iter().find(|painted| painted.text == text).map(|painted| painted.rect.top());
+    let order: Vec<Option<f32>> = ["Starred", "Collections", "Display", "Body", "Tags", "Gone"].into_iter().map(top).collect();
+    assert!(order.iter().all(Option::is_some), "every entry and heading shows: {order:?}");
+    assert!(order.is_sorted(), "each section's sets follow its heading: {order:?}");
+    for disabled in ["Gone", "Empty"] {
+        fx.click(&fx.by_label(disabled).unwrap_or_else(|| panic!("the disabled set {disabled} is listed"))).settle();
+        assert!(filters.borrow().sets.is_empty(), "the disabled set {disabled} is not picked");
+    }
+}
+
+/// A menu of many sets has a search field, which finds a set by its name.
+#[trial]
+fn a_menu_of_many_sets_is_searched_by_name() {
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let mut fx = set_menu_rig(FilterLayout::Chips, &filters, 300);
+    fx.click(&fx.by_label("Library").expect("the menu's dropdown")).settle();
+    fx.type_text("Shelf 287").settle();
+    assert!(fx.by_label("Shelf 12").is_none(), "the search leaves the matches");
+    fx.click(&fx.by_label("Shelf 287").expect("the search lists the set")).settle();
+    assert_eq!((rows_shown(&fx), filters.borrow().sets.clone()), (vec!["Ubuntu"], vec!["more-287".to_owned()]));
 }
 
 #[trial]
@@ -3246,29 +3416,66 @@ fn the_toolbar_clear_button_is_the_standard_push_button_as_tall_as_the_toggles()
     }
 }
 
+/// A catalog whose first scan stops until the trial lets it finish. Its waits end with the scan, also when it fails.
+struct HeldScan {
+    catalog: Arc<Catalog>,
+    /// Gets `true` when the scan has started and `false` when it failed.
+    started: Receiver<bool>,
+    release: Sender<()>,
+    /// Disconnected when the scan's thread ends.
+    ended: Receiver<()>,
+}
+
+std::thread_local! {
+    /// The sending side of [`HeldScan::ended`], which a scan's thread drops when it ends.
+    static SCAN_THREAD: Cell<Option<Sender<()>>> = const { Cell::new(None) };
+}
+
+impl HeldScan {
+    fn new() -> HeldScan {
+        let (entered, started) = channel();
+        let failed = entered.clone();
+        let (release, released) = channel();
+        let released = Mutex::new(released);
+        let (running, ended) = channel();
+        let running = Mutex::new(Some(running));
+        let catalog = Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false).with_lister(Arc::new(move || {
+            SCAN_THREAD.set(running.lock().unwrap_or_else(PoisonError::into_inner).take());
+            let _ = entered.send(true);
+            // An error means that the trial has let the scan finish, or has failed.
+            let _ = released.lock().unwrap_or_else(PoisonError::into_inner).recv();
+            Vec::new()
+        }));
+        catalog.notify_scan_failure(move || _ = failed.send(false));
+        HeldScan { catalog: Arc::new(catalog), started, release, ended }
+    }
+
+    /// Waits until the scan that a picker started is held, and fails when no picker started one.
+    fn wait_started(&self) {
+        // The thread of a running scan holds the catalog, and only a catalog without a scan starts one here.
+        let holders = Arc::strong_count(&self.catalog);
+        self.catalog.scan_in_background();
+        assert_eq!(Arc::strong_count(&self.catalog), holders, "the picker started the scan");
+        assert_eq!(self.started.recv(), Ok(true), "the scan started");
+    }
+
+    /// Lets the scan finish, and waits for the end of its thread, which has called everything that waited for the scan.
+    fn finish(self) {
+        drop(self.release);
+        assert!(self.ended.recv().is_err(), "nothing is sent");
+    }
+}
+
 #[trial]
 fn unloaded_picker_does_not_schedule_polling_repaints() {
-    let (entered, scan_entered) = std::sync::mpsc::channel();
-    let (release, scan_released) = std::sync::mpsc::channel::<()>();
-    let scan_released = std::sync::Mutex::new(scan_released);
-    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false).with_lister(Arc::new(move || {
-        let _ = entered.send(());
-        let _ = scan_released.lock().unwrap().recv();
-        Vec::new()
-    })));
+    let scan = HeldScan::new();
+    let catalog = Arc::clone(&scan.catalog);
     let (mut fx, _seen) = rig(Arc::clone(&catalog), vec![]);
     fx.frame(vec![]);
-    scan_entered.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    scan.wait_started();
     fx.frame(vec![]);
     assert!(fx.repaint_delay().is_none(), "waiting font picker must rely on notify_when_ready instead of polling request_repaint_after");
-    let _ = release.send(());
-    drop(release);
-    for _ in 0..50 {
-        if catalog.is_ready() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    scan.finish();
     assert!(catalog.is_ready());
 }
 
@@ -3289,14 +3496,8 @@ fn memoized_picker_updates_when_catalog_scan_finishes() {
         let _ = FontPicker::new("Font family", Bind::bound(&mut family), props.catalog).show(ui);
     }
 
-    let (entered, scan_entered) = std::sync::mpsc::channel();
-    let (release, scan_released) = std::sync::mpsc::channel::<()>();
-    let scan_released = std::sync::Mutex::new(scan_released);
-    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false).with_lister(Arc::new(move || {
-        let _ = entered.send(());
-        let _ = scan_released.lock().unwrap().recv();
-        Vec::new()
-    })));
+    let scan = HeldScan::new();
+    let catalog = Arc::clone(&scan.catalog);
     catalog.add_bytes(INTER_REGULAR.to_vec(), Source::Bundled, &Limits::default()).expect("a font file");
     let catalog_id = catalog.id();
     let ready_cat = Arc::clone(&catalog);
@@ -3308,19 +3509,13 @@ fn memoized_picker_updates_when_catalog_scan_finishes() {
     });
     fx.in_room(Room::Window);
     fx.settle();
-    scan_entered.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    scan.wait_started();
     fx.frame(vec![]);
     assert!(present(&fx, &loading), "memoized picker shows Loading while catalog scans");
     assert!(fx.repaint_delay().is_none(), "memoized picker schedules no polling repaints");
 
-    let _ = release.send(());
-    drop(release);
-    for _ in 0..100 {
-        if ready_cat.is_ready() && fx.repaint_requested() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    // The picker asked for its wakeup in the frames above, so the catalog has made it once the scan has finished.
+    scan.finish();
     assert!(ready_cat.is_ready());
     assert!(fx.repaint_requested(), "ready wakeup requests a repaint to wake an idle app");
     fx.settle();

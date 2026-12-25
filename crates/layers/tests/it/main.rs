@@ -9,6 +9,8 @@ pub(crate) mod header_availability;
 pub(crate) mod inherited_lock;
 #[path = "../../src/ui/filter/kind_button_look_tests.rs"]
 mod kind_button_look_tests;
+#[path = "../../src/ui/filter/narrow_bar_tests.rs"]
+mod narrow_bar_tests;
 pub(crate) mod options;
 pub(crate) mod panel_badges;
 pub(crate) mod panel_disabled_scope;
@@ -19,6 +21,7 @@ pub(crate) mod panel_eye_menu;
 pub(crate) mod panel_filter;
 pub(crate) mod panel_filter_switch;
 pub(crate) mod panel_footer_new_layer;
+pub(crate) mod panel_footer_style;
 pub(crate) mod panel_frame_cells;
 pub(crate) mod panel_group_tile;
 pub(crate) mod panel_input;

@@ -58,6 +58,21 @@ pub enum TextStyleKind {
     Paragraph,
 }
 
+/// Where Redefine is on offer while the text at the type target overrides nothing of its style
+/// ([`TextStylesPanel::redefine_unchanged`]). With overrides it is always on offer. The menu of a row redefines that
+/// row's style, which need not be the one at the target, so this never greys it there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RedefineUnchanged {
+    /// On the footer button and in the panel menu.
+    #[default]
+    Everywhere,
+    /// In the panel menu only (and by its command); the footer button is disabled.
+    PanelMenu,
+    /// Neither on the button nor in the panel menu.
+    Nowhere,
+}
+
 /// A style in the list. Id 0 is the base style: "None" for character styles (shown dimmed, never deleted,
 /// redefined or edited) and "Basic Paragraph" for paragraph styles (editable, never deleted). With
 /// [`TextStylesPanel::base_character_style`], character style 0 is editable and never deleted as well.
@@ -190,6 +205,7 @@ struct Facts {
     base: bool,
     target: bool,
     overridden: bool,
+    redefine_unchanged: RedefineUnchanged,
     current: Option<u64>,
     /// The row the footer acts on: the lead of the selection, else the current style.
     picked: Option<u64>,
@@ -198,12 +214,19 @@ struct Facts {
 }
 
 impl Facts {
-    /// The action of a footer button or menu command, `None` when its condition doesn't hold.
+    /// The action of the footer button of `command`: the command's own, but Redefine can ask for overrides here alone.
+    fn button_action(&self, command: TextStyleCommand) -> Option<TextStyleAction> {
+        let greyed = command == TextStyleCommand::Redefine && !self.overridden && self.redefine_unchanged != RedefineUnchanged::Everywhere;
+        if greyed { None } else { self.action(command) }
+    }
+
+    /// The action of a menu command, `None` when its condition doesn't hold.
     fn action(&self, command: TextStyleCommand) -> Option<TextStyleAction> {
         let editable = self.picked.filter(|id| *id != 0 || self.base);
         let several = self.selected.len() > 1;
         match command {
             TextStyleCommand::ClearOverride => (self.target && self.overridden).then_some(TextStyleAction::ClearOverride),
+            TextStyleCommand::Redefine if !self.overridden && self.redefine_unchanged == RedefineUnchanged::Nowhere => None,
             TextStyleCommand::Redefine => self.current.filter(|id| self.target && (*id != 0 || self.base)).map(TextStyleAction::Redefine),
             TextStyleCommand::New => Some(TextStyleAction::new_style(self.target, false)),
             TextStyleCommand::Duplicate if several => Some(TextStyleAction::DuplicateHighlighted),
@@ -229,7 +252,10 @@ impl Facts {
     fn row_action(&self, row: u64, command: TextStyleCommand, applies: bool) -> Option<TextStyleAction> {
         match command {
             TextStyleCommand::ClearOverride => applies.then_some(TextStyleAction::apply(row, true)),
-            command => Facts { current: Some(row), picked: Some(row), ..self.clone() }.action(command),
+            command => {
+                let redefine_unchanged = RedefineUnchanged::Everywhere;
+                Facts { current: Some(row), picked: Some(row), redefine_unchanged, ..self.clone() }.action(command)
+            }
         }
     }
 }
@@ -273,7 +299,8 @@ const START_ACTIONS: usize = 2;
 ///   Style act as the footer's with that row as the lead; Redefine Style redefines the row's style, and Clear Override
 ///   applies it without the overrides.
 /// - Footer: Clear Override and Redefine at the start edge; Style Options, Duplicate, New and Delete at the end edge,
-///   each disabled while its condition doesn't hold. The panel menu ([`TextStylesPanel::panel_rows`]) has the same commands under the same conditions.
+///   each disabled while its condition doesn't hold. The panel menu ([`TextStylesPanel::panel_rows`]) has the same
+///   commands under the same conditions, except where [`redefine_unchanged`](Self::redefine_unchanged) tells them apart.
 /// - Padding: none of its own. The panel is a dock body, docked or floating, and the dock group insets it.
 #[must_use = "show the panel with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
@@ -298,6 +325,9 @@ pub struct TextStylesPanel<'a> {
     /// Duplicate and Redefine as paragraph style 0 does, is drawn like the other rows, and is still never deleted.
     #[prop]
     base_character_style: bool,
+    /// Where Redefine is on offer while the text overrides nothing of its style.
+    #[prop]
+    redefine_unchanged: RedefineUnchanged,
     /// The list's text with no rows, passed to the collection's `empty` prop.
     #[prop(into)]
     empty: Option<Label>,
@@ -308,8 +338,8 @@ pub struct TextStylesPanel<'a> {
 
 impl TextStylesPanel<'_> {
     /// The panel menu's rows for the docking host's `DockPanels::panel_rows`: Clear Override, Redefine Style, a
-    /// separator, New Style, Duplicate Style, Delete Style, Style Options… and Select All Unused. Each row's enabled
-    /// state is the one the panel publishes every pass from the facts its footer uses.
+    /// separator, New Style, Duplicate Style, Delete Style, Style Options… and Select All Unused. The panel publishes
+    /// each row's enabled state every pass, from the facts its footer uses.
     pub fn panel_rows() -> Vec<PanelRow> {
         let command = |command: TextStyleCommand| PanelRow::Command(command.into());
         vec![
@@ -340,6 +370,7 @@ impl<'a> TextStylesPanel<'a> {
             text_selected: true,
             highlighting: false,
             base_character_style: false,
+            redefine_unchanged: RedefineUnchanged::default(),
             empty: None,
             reveal: None,
         }
@@ -365,6 +396,7 @@ impl<'a> TextStylesPanel<'a> {
             text_selected,
             highlighting,
             base_character_style,
+            redefine_unchanged,
             empty,
             reveal,
         } = self;
@@ -392,7 +424,7 @@ impl<'a> TextStylesPanel<'a> {
                     TextStyleCommand::New => ("plus", &words.new_style),
                     _ => ("trash", &words.delete),
                 };
-                let button = FooterAction::new(IconId::new(icon), text.clone()).enabled(facts.action(command).is_some());
+                let button = FooterAction::new(IconId::new(icon), text.clone()).enabled(facts.button_action(command).is_some());
                 match command {
                     TextStyleCommand::New => button
                         .takes_drops_disabled(true)
@@ -419,7 +451,7 @@ impl<'a> TextStylesPanel<'a> {
                     action.set(dropped);
                 }
             } else if let Some(command) = bar.picked.and_then(|at| FOOTER.get(at))
-                && let Some(found) = facts.action(*command)
+                && let Some(found) = facts.button_action(*command)
             {
                 action.set(Some(match found {
                     TextStyleAction::New { from_selection, .. } => TextStyleAction::new_style(from_selection, bar.mods.alt),
@@ -437,7 +469,8 @@ impl<'a> TextStylesPanel<'a> {
                     }
                 }
                 let held = selection.reborrow().read(cx).and_then(|held| held.same().cloned()).unwrap_or_default();
-                let facts = Facts { base, target, overridden, current, picked: held.lead.or(current), selected: held.items.clone() };
+                let picked = held.lead.or(current);
+                let facts = Facts { base, target, overridden, redefine_unchanged, current, picked, selected: held.items.clone() };
                 for command in [
                     TextStyleCommand::ClearOverride,
                     TextStyleCommand::Redefine,
