@@ -53,6 +53,7 @@ Grouped by gallery level, then shape, then name.
 | `Stack` | Body | `craft_ui_widgets::layout_components` | Children one under another |
 | `StatusHost` | Body | `craft_ui_widgets::display::status_card` | The always-open layer a [`StatusCard`] shown over a body sits in ([`StatusCard::show_over`]): it mounts the card on its status overlay, unpadded, takes no input and adds nothing to the access tree |
 | `TargetMark` | Body | `craft_ui_widgets::display::target_mark` | A ring around `target` that pulses in the accent colour, still where motion is off |
+| `TargetNote` | Body | `craft_ui_widgets::display::target_note` | A box with a short text beside `target`, with a [`TargetMark`] around the target |
 
 ### Controls
 
@@ -180,7 +181,7 @@ Grouped by gallery level, then shape, then name.
 | `BarHome` | Pattern | `craft_ui_widgets::bars::lead` | The Home button at the start of an options bar: a toggle with the home icon at the standard control size, as tall as a bar's tool icons, then a rule |
 | `BarTool` | Pattern | `craft_ui_widgets::bars::lead` | The active tool's icon at the start of an options bar, after Home: the icon, the dropdown arrow that tells it has a menu, then a rule |
 | `CanvasSize` | Pattern | `craft_ui_patterns::patterns::form_dialogs::sizing::canvas` | Canvas Size: the current size, the new width and height with a unit each (no chain: the sides are independent), the Relative box, the 3 by 3 anchor and the colour that fills a larger canvas |
-| `CommandPalette` | Pattern | `craft_ui_patterns::patterns::panels::palette` | A search over the app's commands: a search field over the matching commands, in a centred modal box or in place |
+| `CommandPalette` | Pattern | `craft_ui_patterns::patterns::panels::palette` | A search over the app's commands: a search field over the matching commands, in a centred modal box, in place or docked in a panel |
 | `ConstraintFields` | Pattern | `craft_ui_widgets::bars::constraint_fields` | The Style, Width, swap and Height cells of an options `Bar` that read and write a marquee's [`Constraint`] (Photoshop's Rectangular Marquee bar, the Slice tool's) |
 | `DeleteWorkspaceDialog` | Pattern | `craft_ui_patterns::patterns::dock::workspace_dialogs` | Window › Workspace › Delete Workspace…: one of the saved workspaces |
 | `DockArea` | Pattern | `craft_ui_patterns::patterns::dock::area` | The docking pattern over a workspace |

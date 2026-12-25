@@ -1,5 +1,8 @@
 //! The ArtCraft Account page of an app's Preferences.
 
+use std::fmt::Debug;
+use std::hash::Hash;
+
 use craft_behavior::IconId;
 use craft_theme::ControlSize;
 use craft_theme::variant::{Tone, Variant};
@@ -17,7 +20,7 @@ use egui::Ui;
 use crate::account::{Account, AccountAction, Installation, SignedIn, WebPage};
 use crate::by_person;
 use crate::look::plate;
-use crate::notices::{AccountNotices, FocusIn, Kind};
+use crate::notices::{AccountNotices, FocusIn, Kind, NoticePress};
 use crate::row::{buy, check_website, credits_line, page_role};
 use crate::words::ArtCraftWords;
 
@@ -57,7 +60,7 @@ impl<'a> AccountPage<'a> {
             });
             return action.filter(|_| by_person(ui.ctx()));
         }
-        let step = notices.settle(ui, app, account);
+        let step = notices.settle(ui, app, account, None);
         let ctx = ui.ctx().clone();
         let mut credits_focused = false;
         let (_, focused) = focus_in_run(&ctx, || {
@@ -65,7 +68,7 @@ impl<'a> AccountPage<'a> {
                 match account.signed_in() {
                     Some(signed_in) => {
                         action = action.or(identity(ui, &words, signed_in));
-                        action = action.or(notices.show(ui, app, account, &step, false));
+                        action = action.or(notices.show(ui, app, account, &step, false).and_then(NoticePress::account));
                         plate(ui, step.credits, |ui| {
                             let look = (page_role(ui, signed_in), IconButtonShape::Square);
                             Row::new().fill_width().wrap(true).align(RowAlign::SpaceBetween).id_salt("balance").show(ui, |ui, _| {
@@ -76,7 +79,7 @@ impl<'a> AccountPage<'a> {
                         action = action.or(website(ui, &words, signed_in));
                     }
                     None => {
-                        action = action.or(notices.show(ui, app, account, &step, true));
+                        action = action.or(notices.show(ui, app, account, &step, true).and_then(NoticePress::account));
                         // The locked storage's message stands in place of the invitation: somebody is signed in.
                         if step.kind != Some(Kind::Locked) {
                             action = action.or(invitation(ui, &words, step.focus_lost));
@@ -160,13 +163,19 @@ fn invitation(ui: &mut Ui, words: &ArtCraftWords, take_focus: bool) -> Option<Ac
 }
 
 /// A link that opens `page` in the browser, and says so.
-fn page_link(ui: &mut Ui, words: &ArtCraftWords, label: Label, page: WebPage) -> Option<AccountAction> {
+pub(crate) fn page_link(ui: &mut Ui, words: &ArtCraftWords, label: Label, page: WebPage) -> Option<AccountAction> {
+    browser_link(ui, page, label, TypeRole::Body, &words.opens_browser).then_some(AccountAction::Open(page))
+}
+
+/// A link that opens something in the browser, with the icon and the tooltip that say so, and whether it was pressed. It
+/// keeps the focus under its `key` when the language changes the label.
+pub(crate) fn browser_link(ui: &mut Ui, key: impl Hash + Debug, label: Label, role: TypeRole, tooltip: &Label) -> bool {
     let mut pressed = false;
-    Row::new().gap(Gap::Tight).id_salt(page).show(ui, |ui, _| {
-        pressed |= clicked(&Link::new(label.clone()).tooltip(words.opens_browser.clone()).show(ui));
+    Row::new().gap(Gap::Tight).id_salt(key).show(ui, |ui, _| {
+        pressed |= clicked(&Link::new(label.clone()).role(role).tooltip(tooltip.clone()).id_salt("link").show(ui));
         Icon::new(IconSpec::svg(IconId::new("open")).ink(Ink::Muted)).size(ControlSize::Sm).show(ui);
     });
-    pressed.then_some(AccountAction::Open(page))
+    pressed
 }
 
 /// A line of supporting text.

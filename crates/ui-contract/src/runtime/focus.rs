@@ -313,7 +313,8 @@ pub(crate) struct State {
     pub(crate) last_row_sets: Vec<RowGroups>,
     pub(crate) focused: FastMap<Id, StopKey>,
     pub(crate) focus_now: Option<Id>,
-    pub(super) pending: Option<FocusTarget>,
+    /// The target the next begin hook moves the focus to, and whether it was asked for or gets the focus back.
+    pub(super) pending: Option<(FocusTarget, FocusOrigin)>,
     pub(super) docs: FastMap<DocKey, Id>,
     /// Last pass's `docs`: a focus request made between passes resolves against the components that last showed.
     pub(super) last_docs: FastMap<DocKey, Id>,
@@ -359,6 +360,17 @@ pub(crate) struct State {
     /// The stop focus last moved onto, the frame whose passes see the move, and what moved it there. It stays until focus
     /// moves again: while the stop keeps the focus, it is how the stop got it (`origin`).
     pub(super) arrived: Option<(u64, StopKey, FocusOrigin)>,
+    /// The stops a press focused last, among those the user reached at all: a press on a stop adds it, also when the
+    /// stop had the focus already, and the keyboard or a request reaching it takes it out. A stop that gets the focus
+    /// back (`FocusOrigin::Returned`, `FocusOrigin::Removal`) is left as it was, so it is still known how the user got
+    /// to it. Stops that no longer show are dropped as a press adds another.
+    pub(super) pressed: Vec<StopKey>,
+    /// The shells of the viewport that hid their floating windows, or showed them again (`true`), in the frame beside
+    /// them, by the shell's id (`note_floating_windows`). Those of earlier frames go as another is noted.
+    pub(super) floating_changed: Vec<(u64, Id, bool)>,
+    /// The floating tool windows (`Initial::KeyboardControl`) that went as a shell last hid its own, until they show
+    /// again, each after the id of that shell. Two embedded shells of one window keep theirs apart.
+    pub(super) hidden_windows: Vec<(Id, Id)>,
     /// The unconsumed arrival event of this pass, separate from the held origin and frame facts.
     pub(super) own_arrival: Option<StopKey>,
     /// How many of egui's focus candidates of the running pass (`Memory::focus_candidates`) `take_app_widgets` has
@@ -1134,8 +1146,12 @@ pub(crate) fn push_scope_from(
     let focused = egui_focus::focused(ctx);
     with(ctx, |state| {
         let parent = state.open.last().map(|(parent, _)| *parent);
+        // A floating window that comes back with the panels has no opener: nothing opened it.
+        let shows = |shell: &Id| state.floating_changed.contains(&(state.frame, *shell, true));
+        let back = state.hidden_windows.iter().any(|(shell, window)| *window == id && shows(shell));
         // A scope that takes the focus only from the keyboard has no opener the pointer left focused.
-        let focused = focused.filter(|_| policy.initial != Initial::KeyboardControl || state.visible);
+        let focused = focused.filter(|_| !back && (policy.initial != Initial::KeyboardControl || state.visible));
+        let noted = noted.filter(|_| !back);
         let opener = opener(state, id, noted, focused, entering == Some(true));
         state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering, windows: None });
         state.scope_order.push(id);
@@ -1256,7 +1272,7 @@ pub fn take_for_bar(ctx: &Context, bar: Id, target: FocusTarget) {
 #[doc(hidden)]
 pub fn give_back_bar(ctx: &Context) -> bool {
     let from_nothing = with(ctx, |state| state.bar_from_nothing.take());
-    let Some((_, (id, part))) = with(ctx, |state| state.bar_return.take()) else {
+    let Some((_, held)) = with(ctx, |state| state.bar_return.take()) else {
         let empty = with(ctx, |state| {
             // The last pass's declaration counts only while this pass has shown no canvas: a menu bar drawn above the
             // document area runs before the pass's own call, and a document that just opened is no empty area.
@@ -1267,7 +1283,7 @@ pub fn give_back_bar(ctx: &Context) -> bool {
         }
         return false;
     };
-    request(ctx, part.map_or(FocusTarget::Id(id), |part| FocusTarget::Part(id, part)));
+    return_to(ctx, held);
     true
 }
 
@@ -1355,7 +1371,7 @@ pub fn return_from_pick(ctx: &Context, picked: PickedIn) {
     let acts = with(ctx, |state| {
         state.focus_now = focused;
         match state.picked_focus(picked) {
-            Some(PickedFocus::To(rec)) => state.focus_stop(rec),
+            Some(PickedFocus::To(rec)) => state.give_back(rec),
             Some(PickedFocus::Leave(root)) => vec![Act::Surrender(root)],
             None => Vec::new(),
         }
@@ -1383,15 +1399,30 @@ pub(crate) fn register_doc(ctx: &Context, key: DocKey, id: Id) {
 /// end. The one public path to programmatic focus. `false` in a measuring
 /// run, which moves nothing: a caller that keeps a pending request keeps it until a run takes it.
 pub fn request(ctx: &Context, target: FocusTarget) -> bool {
+    request_from(ctx, target, FocusOrigin::Request)
+}
+
+/// [`request`] for a stop that gets back the focus a menu or a menu bar took from it: a stop that a press had focused is
+/// still a pressed one, so Tab hides the panels as before the menu opened (`reached_by_press`).
+pub(crate) fn return_to(ctx: &Context, (id, part): StopKey) -> bool {
+    request_from(ctx, part.map_or(FocusTarget::Id(id), |part| FocusTarget::Part(id, part)), FocusOrigin::Returned)
+}
+
+/// Moves the focus to `target`, in the running pass or at the start of the next one, as `origin` says it got there.
+/// `false` in a measuring run, which moves nothing.
+fn request_from(ctx: &Context, target: FocusTarget, origin: FocusOrigin) -> bool {
     if !crate::runtime::measure::effect(ctx, "focus::request") {
         return false;
     }
     if crate::runtime::frame::in_pass(ctx) {
-        with(ctx, |state| state.asked = true);
-        request_now(ctx, target);
+        let acts = with(ctx, |state| {
+            state.asked = true;
+            state.apply_target(target, origin)
+        });
+        apply(ctx, acts);
         return true;
     }
-    with(ctx, |state| state.pending = Some(target));
+    with(ctx, |state| state.pending = Some((target, origin)));
     crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
     true
 }
@@ -1490,7 +1521,7 @@ pub fn document_focused(ctx: &Context) -> bool {
 
 /// Applies `target` now, for an AccessKit `Focus` action, which moves focus in the pass that carries it.
 pub(crate) fn request_now(ctx: &Context, target: FocusTarget) {
-    let acts = with(ctx, |state| state.apply_target(target));
+    let acts = with(ctx, |state| state.apply_target(target, FocusOrigin::Request));
     apply(ctx, acts);
 }
 
@@ -1613,6 +1644,9 @@ pub(crate) enum FocusOrigin {
     /// The focused child of a collection row went away and handed focus back to its row: neither the keyboard nor a
     /// request chose it, so it is no arrival by key and no scroll owner reveals it.
     Removal,
+    /// A scope that closed or a menu bar gave the focus back to the stop it took it from. It counts as an arrival by
+    /// key, as a request does, but the stop stays pressed when a press had focused it (`State::pressed`).
+    Returned,
 }
 
 /// What a component reads of focus in one pass.
@@ -1654,6 +1688,35 @@ pub(crate) fn facts(ctx: &Context, id: Id) -> Facts {
 pub(crate) fn origin(ctx: &Context, rec: &StopRec) -> Option<FocusOrigin> {
     let key = rec.stop.key();
     with(ctx, |state| state.arrived.filter(|(_, arrived, _)| *arrived == key).map(|(.., origin)| origin))
+}
+
+/// Whether the user reached the focused stop `rec` by a press: the press focused it, or it had the focus already, or a
+/// flyout or a menu that closed, or a row's child that went away, gave the focus back to a stop that a press had
+/// focused. `false` once the keyboard or a request moves the focus onto it.
+pub(crate) fn reached_by_press(ctx: &Context, rec: &StopRec) -> bool {
+    origin(ctx, rec).is_some() && with(ctx, |state| state.pressed.contains(&rec.stop.key()))
+}
+
+/// The shell `shell` hides its floating windows in this frame, or shows them again (`shown`). A window that goes
+/// in the frame that hides them is hidden with them, and one of those that appears in the frame that shows them comes
+/// back, so it takes no focus. A window the shell did not hide is a new one, and takes the focus from the keyboard. A
+/// hidden window declares nothing, so one the app closed meanwhile and opens in the very frame that shows them counts as
+/// one that comes back. The shell calls it before its body runs. `false` in a measuring run, which notes nothing.
+#[doc(hidden)]
+pub fn note_floating_windows(ctx: &Context, shell: Id, shown: bool) -> bool {
+    if !crate::runtime::measure::effect(ctx, "focus::note_floating_windows") {
+        return false;
+    }
+    with(ctx, |state| {
+        let frame = state.frame;
+        state.floating_changed.retain(|(at, ..)| *at == frame);
+        state.floating_changed.push((frame, shell, shown));
+        if !shown {
+            // A window the app closed while it was hidden never came back.
+            state.hidden_windows.retain(|(by, _)| *by != shell);
+        }
+    });
+    true
 }
 
 /// `is_focused` and focus arrived by keyboard, so the ring shows.

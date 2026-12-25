@@ -198,6 +198,13 @@ pub trait LayerTree: PlainData {
         None
     }
 
+    /// The tooltip over the empty part of the row of layer `id`, right of its name (PhotoCraft: the layer's blend mode,
+    /// Opacity and Fill, a line each). `None`, the default, shows none.
+    fn row_tip(&self, id: &Self::Id) -> Option<Label> {
+        let _ = id;
+        None
+    }
+
     /// The layer under the pointer on the canvas, drawn with the list's hover look.
     fn hovered(&self) -> Option<Self::Id> {
         None

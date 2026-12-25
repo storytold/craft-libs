@@ -28,7 +28,7 @@ use crate::runtime::commands::{CommandAccess as _, CommandScope, CommandSet as _
 use crate::runtime::drag::{self, zone_target};
 use crate::runtime::egui::pass;
 use crate::runtime::env::{AppValues, BodyMode, Env, Label, RevealEdge, ShellCx, ShellEntry, ShellRegions, SlotKey, WindowKey, with_env};
-use crate::runtime::focus::FocusPolicy;
+use crate::runtime::focus::{FocusPolicy, note_floating_windows};
 use crate::runtime::frame::{note_shell, request_repaint_after, shell_root, take_chrome_toggles};
 use crate::runtime::memory::{self, sub};
 use crate::runtime::overlay::{CloseReason, OpenFilter, any_open, open_popups, request_close_when_shown};
@@ -526,6 +526,8 @@ struct ShellState {
     screen: ScreenModeFollow,
     /// The extent each slot sized by its content ([`SlotSize::Content`]) took when it last showed, by key.
     measured: Vec<(SlotKey, f32)>,
+    /// Whether the last pass showed the body's floating windows; `None` before the first one.
+    windows_show: Option<bool>,
     /// Where the options bar last showed as a floating layer sized by its content.
     floating_at: Option<Rect>,
 }
@@ -1178,6 +1180,11 @@ impl<'a, S> AppShell<'a, S> {
             }
             for edge in [RevealEdge::Top, RevealEdge::Start, RevealEdge::End] {
                 shell = shell.with_edge_reveal(edge, kept.reveal.edge(edge));
+            }
+            // A page runs in place of the body, so the body's floating windows go and come back with it too.
+            let windows_show = !paged && shell.floating_visible();
+            if kept.windows_show != Some(windows_show) && note_floating_windows(&ctx, cx.id, windows_show) {
+                kept.windows_show = Some(windows_show);
             }
             if covers_title {
                 shell = shell.with_page_band(super::title_bar::page_band_room(cx, &tokens, cx.rect, !embedded));

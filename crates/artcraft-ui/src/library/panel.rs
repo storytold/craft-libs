@@ -39,7 +39,7 @@ use super::words::LibraryWords;
 use crate::account::{Account, AccountAction, SignedIn, short};
 use crate::by_person;
 use crate::look::{busy, card, with_flat_cards};
-use crate::notices::AccountNotices;
+use crate::notices::{AccountNotices, NoticePress};
 use crate::words::ArtCraftWords;
 
 /// The width of a tile as a share of a picture card's.
@@ -120,7 +120,7 @@ impl<'a> LibraryPanel<'a> {
         let (_, focused) = match account {
             Account::SignedIn(signed_in) => {
                 if !measuring {
-                    notices.close_over(account);
+                    notices.close_over(account, None);
                     for news in state.follow(&env, &words.library, view) {
                         announce(&ctx, news, Politeness::Polite);
                     }
@@ -144,12 +144,12 @@ impl<'a> LibraryPanel<'a> {
 
 /// What the panel is for, in its middle, under the account's notice.
 fn signed_out(ui: &mut Ui, app: &str, account: &Account, notices: &mut AccountNotices, (words, presses): (&Words, &Presses), take_focus: bool) {
-    let mut step = notices.settle(ui, app, account);
+    let mut step = notices.settle(ui, app, account, None);
     step.focus_lost |= take_focus;
     let locked = matches!(account, Account::Locked(_)) && step.kind.is_some();
     panel(words).show(ui, |ui, _| {
         Stack::new().fill_width().gap(Gap::Section).id_salt("notice").show(ui, |ui, _| {
-            if let Some(action) = notices.show(ui, app, account, &step, true) {
+            if let Some(action) = notices.show(ui, app, account, &step, true).and_then(NoticePress::account) {
                 presses.note(LibraryAction::Account(action));
             }
         });
