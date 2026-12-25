@@ -41,13 +41,18 @@ const OUTSIDE: PartKey = PartKey::new("outside");
 /// box as a drag outside does.
 const KNOB: PartKey = PartKey::new("knob");
 
-/// The pointer-only part of an edge: the band along the whole side, outside it, beside the midpoint handle `BOX.at(Edge(k))` that the keyboard
-/// and the focus ring use. One part key carries one shape, so the side cannot reuse the handle's key.
+/// The pointer-only parts of an edge, beside the midpoint handle `BOX.at(Edge(k))` that the keyboard and the focus ring
+/// use. One part key carries one shape, so the side cannot reuse the handle's key. `EDGE.at(k)` is the band along the
+/// whole side, outside it. With [`TransformBox::control_handles`] on measured zones, `EDGE.at(4 + k)` is also the
+/// middle handle's half disc inside the box.
 const EDGE: PartKey = PartKey::new("edge");
 
 /// The pointer-only parts of a corner along its two sides: `CORNER_REACH.at(2 * k)` is the stretch of side `k`'s band
 /// next to corner `k`, `CORNER_REACH.at(2 * k + 1)` that of the side before it. On the band a press near a corner takes
-/// the corner, as PhotoCraft's box does, beside the corner's round handle `BOX.at(Corner(k))`.
+/// the corner, as PhotoCraft's box does, beside the corner's round handle `BOX.at(Corner(k))`. On measured zones,
+/// `CORNER_REACH.at(2 * k)` is instead the corner's quarter disc inside the box (with
+/// [`TransformBox::control_handles`]) and `CORNER_REACH.at(2 * k + 1)` its disc round the corner (with
+/// [`TransformBox::control_corners`]).
 const CORNER_REACH: PartKey = PartKey::new("cornerReach");
 
 /// The pointer-only move part at the centre of a box whose reference point is hidden.
@@ -688,6 +693,10 @@ pub struct TransformBox<'a> {
     rotate_pointer_reach: Option<BoundsReach>,
     /// Opt-in screen-space bands: inward edge, outward edge, corner square and outer rotation reach.
     control_bands: Option<[f32; 4]>,
+    /// With [`TransformBox::control_bands`], how far inside the box a corner or middle handle takes a press.
+    control_handles: Option<f32>,
+    /// With [`TransformBox::control_bands`], how far around it, outside the box too, a corner takes a press.
+    control_corners: Option<f32>,
     /// Whether a press inside moves the box. Off leaves it to the tool.
     #[prop]
     inside_moves: bool,
@@ -757,6 +766,8 @@ pub struct TransformBox<'a> {
     pivot_held: bool,
     /// Whether this pass holds a drag that began, so a live line's box shows as it scales.
     dragging: bool,
+    /// Whether a press of this pass moved the focus to a handle from one of its measured zones.
+    press_focused: bool,
     /// A tool shows the box and hands its snapped lines to the tool host, which draws them: the canvas does not.
     snapped_by_tool: bool,
     report: Report,
@@ -777,6 +788,8 @@ impl<'a> TransformBox<'a> {
             rotate_zone: RotateZone::Outside,
             rotate_pointer_reach: None,
             control_bands: None,
+            control_corners: None,
+            control_handles: None,
             inside_moves: true,
             mods: None,
             overflow: false,
@@ -796,6 +809,7 @@ impl<'a> TransformBox<'a> {
             handle_bounds: None,
             pivot_held: false,
             dragging: false,
+            press_focused: false,
             snapped_by_tool: false,
             report: Report::default(),
         }
@@ -837,17 +851,54 @@ impl<'a> TransformBox<'a> {
     /// `outside` outward, corners use a square of half-side `corner`, and rotation fills the ring
     /// from `outside` to `rotate`. Resize wins their shared boundaries. The host decides where
     /// these measured bands apply; omitted or invalid bands keep the normal box geometry.
-    /// This opt-in is for a rectangular box without a line or move-only reach, using `RotateZone::Band`.
+    /// A negative `inside` starts the edges that far outside their lines, so a press on a line is not the edge's;
+    /// [`TransformBox::control_handles`] then keeps the handles' reach inside the box.
+    /// The bands of a negative `inside` start at least 0.001 points outside the lines, which outlasts rounding.
+    /// An edge's band stands for its middle handle: the handle shows the pointer over the band, and a press there
+    /// focuses it, as a press on a corner's zones focuses the corner.
+    /// This opt-in is for a rectangular box without a line or move-only reach, using [`RotateZone::Band`], or
+    /// [`RotateZone::Outside`], where everything past `outside` rotates and `rotate` is not read, whatever it is. With
+    /// [`RotateZone::Band`], `rotate` must be finite and greater than `outside`, or the bands are ignored.
+    /// The zones stay in place while a drag skews or distorts the box; for a box that starts out so, leave them out.
     // design: allow[props/point-size](the bands are measured screen distances the host supplies, not a size the box chooses)
     pub fn control_bands(mut self, inside: f32, outside: f32, corner: f32, rotate: f32) -> Self {
-        self.control_bands =
-            ([inside, outside, corner, rotate].into_iter().all(|x| x.is_finite() && x >= 0.0) && corner <= outside && rotate > outside)
-                .then_some([inside, outside, corner, rotate]);
+        // `rotate` is checked by `uses_control_bands`, against the zone, which may be set after the bands.
+        self.control_bands = ([outside, corner].into_iter().all(|x| x.is_finite() && x >= 0.0)
+            && inside.is_finite()
+            && (inside >= 0.0 || -inside < outside)
+            && corner <= outside)
+            .then_some([inside, outside, corner, rotate]);
+        self
+    }
+
+    /// With [`TransformBox::control_bands`], lets each corner and middle handle take a press within `reach` screen
+    /// points of it on the inside of the box and on its sides' lines, however little the edges' bands reach inward.
+    /// With a negative `inside`, the strip between a line and its edge's band counts as the line. From where the bands
+    /// start, the zones outside the box stay the bands' own. An invalid reach is ignored.
+    // design: allow[props/point-size](the reach is a measured screen distance the host supplies, not a size the box chooses)
+    pub fn control_handles(mut self, reach: f32) -> Self {
+        self.control_handles = (reach.is_finite() && reach > 0.0).then_some(reach);
+        self
+    }
+
+    /// With [`TransformBox::control_bands`], lets each corner take a press within `reach` screen points of it: a disc over
+    /// the edges' bands, in place of the bands' square. Inside the box the disc stops half way along each of the corner's
+    /// sides, as [`TransformBox::control_handles`]' zones do; outside it, it is whole. The host sees to it that the box
+    /// is large enough for the discs: where a side is shorter than twice the reach the corners share the inside.
+    /// An invalid reach is ignored.
+    // design: allow[props/point-size](the reach is a measured screen distance the host supplies, not a size the box chooses)
+    pub fn control_corners(mut self, reach: f32) -> Self {
+        self.control_corners = (reach.is_finite() && reach > 0.0).then_some(reach);
         self
     }
 
     fn uses_control_bands(&self) -> bool {
-        self.control_bands.is_some() && self.rotate_zone == RotateZone::Band && self.line.is_none() && self.move_only().is_none()
+        self.control_bands.is_some_and(|[_, outside, _, rotate]| match self.rotate_zone {
+            RotateZone::Band => rotate.is_finite() && rotate > outside,
+            RotateZone::Outside => true,
+            _ => false,
+        }) && self.line.is_none()
+            && self.move_only().is_none()
     }
 
     /// A resize-only box for a text frame: free scaling with the aspect unlinked, sides of at least 4 units, no
@@ -1125,7 +1176,7 @@ impl<'a> TransformBox<'a> {
             (BoxDrag::Rotate, BoxPart::Outside) if within_reach == Some(false) => CursorIcon::Default.into(),
             (BoxDrag::Rotate, BoxPart::Outside) if !dragging && !self.rotate_zone.rotates_at(&screen.quad, pointer) => CursorIcon::Default.into(),
             (BoxDrag::Rotate, BoxPart::Outside) => {
-                if self.uses_control_bands() {
+                if self.uses_control_bands() && self.rotate_zone == RotateZone::Band {
                     return PaintedCursor::turn(band_turn_direction(&screen.quad.map(pos), pointer)).into();
                 }
                 if dragging || matches!(self.rotate_zone, RotateZone::Band | RotateZone::Border { .. }) || away <= style.rotate_reach {
@@ -1196,7 +1247,10 @@ impl<'a> TransformBox<'a> {
     }
 
     /// The parts that take a press, with the box part each stands for. Mirrors what [`parts`](Component::parts)
-    /// declares: the keyboard parts, a segment per allowed edge, the centre where declared, and the outside, the knob in
+    /// declares: the keyboard parts, per allowed edge its band `EDGE.at(k)` and the middle handle's zone inside the box
+    /// `EDGE.at(4 + k)` (declared with measured handle zones), per allowed corner the stretches `CORNER_REACH.at(2 * k)`
+    /// and `CORNER_REACH.at(2 * k + 1)` (its two band stretches, or with measured zones its quarter disc inside and its
+    /// disc), the centre where declared, and the outside, the knob in
     /// [`RotateZone::Knob`] or the rotate handle; or only the move strips; or none for a shown box.
     fn pointer_parts(&self) -> Vec<(PartRef, BoxPart)> {
         if !self.takes_input() {
@@ -1210,7 +1264,11 @@ impl<'a> TransformBox<'a> {
         if self.line.is_some() {
             return parts;
         }
-        parts.extend((0..4u8).filter(|&k| self.rules.allows(BoxPart::Edge(k))).map(|k| (EDGE.at(u64::from(k)), BoxPart::Edge(k))));
+        parts.extend(
+            (0..4u8)
+                .filter(|&k| self.rules.allows(BoxPart::Edge(k)))
+                .flat_map(|k| [0, 4].map(|zone| (EDGE.at(u64::from(k) + zone), BoxPart::Edge(k)))),
+        );
         parts.extend(
             (0..4u8)
                 .filter(|&k| self.rules.allows(BoxPart::Corner(k)))
@@ -1252,6 +1310,16 @@ impl<'a> TransformBox<'a> {
                     self.cursor(&CursorLook { space, screen: &screen, style }, part, pos, acting, false)
                 };
                 cx.cursor(cursor, CursorPriority::Part);
+            }
+            // A press and release in one pass report only the release.
+            let pressed = match press.phase {
+                PressPhase::Down { start, .. } => Some(start),
+                PressPhase::Release { start, .. } if held.is_none() => Some(start),
+                _ => None,
+            };
+            if pressed.is_some_and(|start| start.button == PointerButton::Primary) && self.presses_for_handle(reference.key) {
+                cx.focus_part(BOX.at(part.index()));
+                self.press_focused = true;
             }
             match press.phase {
                 // Past a border zone's reach the outside keeps the press and does nothing with it.
@@ -1433,7 +1501,8 @@ impl<'a> TransformBox<'a> {
         // a press (the handle a drag just ended on) is not picked, so the arrows move the whole box.
         let arrived = cx.focus_arrived_by_key().filter(|part| part.key == BOX).and_then(|part| part.index).and_then(BoxPart::from_index);
         let keyed = cx.memory::<KeyPicked>();
-        if pressing || focused.is_none() {
+        // The focus a press on a handle's zone just moved reads as a request's arrival; it is the press's.
+        if pressing || self.press_focused || focused.is_none() {
             keyed.0 = None;
         } else if arrived.is_some() {
             keyed.0 = arrived;
@@ -1513,7 +1582,7 @@ impl TransformBox<'_> {
             return;
         }
         if let Some(bands) = self.control_bands.filter(|_| self.uses_control_bands()) {
-            self.control_band_parts(&screen, style, bands, declare);
+            self.control_band_parts(&screen, within, style, bands, declare);
             return;
         }
         for part in self.handle_parts() {
@@ -1561,9 +1630,7 @@ impl TransformBox<'_> {
             // Declared also where the mode keeps the outside from rotating (Scale, Skew, Distort): a drag there changes
             // nothing, a click applies the box. Content that refuses rotating declares no outside.
             RotateZone::Outside | RotateZone::Border { .. } if self.rules.allow.rotate => {
-                for (corner, region) in outside_regions(&quad, within).into_iter().enumerate() {
-                    declare(OUTSIDE.at(corner as u64), Some(BoxPart::Outside), HitShape::Polygon(region), HitPriority::new(HitLevel::Background, 0));
-                }
+                declare_outside(&quad, within, declare);
             }
             RotateZone::Band if self.rules.allows(BoxPart::Outside) => {
                 for (corner, ring) in band_rings(&screen, style).into_iter().enumerate() {
@@ -1586,24 +1653,46 @@ impl TransformBox<'_> {
     fn control_band_parts(
         &self,
         screen: &BoxState,
+        within: Rect,
         style: &TransformBoxStyle,
         bands: [f32; 4],
         mut declare: impl FnMut(PartRef, Option<BoxPart>, HitShape, HitPriority),
     ) {
         let quad = screen.quad.map(pos);
         let [inside, outside, corner, rotate] = bands;
+        // Without a reach of its own a middle handle stays within the edge's band.
+        let handle_inside = self.control_handles.unwrap_or(inside).max(0.0);
         let handle = HitPriority::new(HitLevel::Handle, HANDLE_SUB);
         for part in self.handle_parts() {
             let shape = match part {
-                BoxPart::Inside => HitShape::Polygon(quad.to_vec()),
+                // Bands that start outside the lines leave the lines to the inside.
+                BoxPart::Inside => HitShape::Polygon(quad::outset(&quad, (-inside).max(0.0) + BAND_LINE).to_vec()),
                 BoxPart::Pivot => HitShape::circle(pos(screen.pivot), style.hit),
-                BoxPart::Corner(k) => corner_square(&quad, usize::from(k), corner),
+                // With a disc of its own the corner keeps no more of the square than the disc covers, so a press the disc
+                // leaves goes on to the tool, as one past the square does.
+                BoxPart::Corner(k) => match self.control_corners {
+                    Some(reach) => control_corner_disc(&quad, usize::from(k), corner.min(reach)),
+                    None => corner_square(&quad, usize::from(k), corner),
+                },
                 // Keep the BOX midpoint part for focus/roving navigation. Its pointer reach
                 // stays within the explicit band; EDGE still owns the rest of the side.
-                BoxPart::Edge(k) => control_edge_handle(&quad, usize::from(k), inside, outside, style.handle_reach),
+                BoxPart::Edge(k) => {
+                    let side = usize::from(k);
+                    // With a reach of its own the disc also stays between its side's ends.
+                    let half = self.control_handles.map_or(f32::INFINITY, |_| (quad[(side + 1) % 4] - quad[side]).length() / 2.0);
+                    control_edge_handle(&quad, side, handle_inside, outside, style.handle_reach.min(half))
+                }
                 _ => continue,
             };
-            let priority = if part == BoxPart::Inside { HitPriority::new(HitLevel::Body, 0) } else { handle };
+            let priority = match part {
+                BoxPart::Inside => HitPriority::new(HitLevel::Body, 0),
+                // With a reach of their own the middle handles take their presses by `control_middle_inside` and the
+                // edges' bands. This disc is only their focus shape, so it ranks under every other zone.
+                BoxPart::Edge(_) if self.control_handles.is_some() => HitPriority::new(HitLevel::Background, 0),
+                // So is a corner's focus shape where the corner has a disc of its own.
+                BoxPart::Corner(_) if self.control_corners.is_some() => HitPriority::new(HitLevel::Background, 0),
+                _ => handle,
+            };
             declare(BOX.at(part.index()), Some(part), shape, priority);
         }
         for k in (0..4u8).filter(|&k| self.rules.allows(BoxPart::Edge(k))) {
@@ -1614,11 +1703,37 @@ impl TransformBox<'_> {
                 HitPriority::new(HitLevel::Handle, EDGE_SUB),
             );
         }
+        if let Some(reach) = self.control_corners {
+            for k in (0..4u8).filter(|&k| self.rules.allows(BoxPart::Corner(k))) {
+                let disc = control_corner_disc(&quad, usize::from(k), reach);
+                declare(CORNER_REACH.at(2 * u64::from(k) + 1), Some(BoxPart::Corner(k)), disc, handle);
+            }
+        }
+        if let Some(reach) = self.control_handles {
+            // The zones start where the edges' bands do, so nothing is left between them.
+            let line = (-inside).max(0.0) + BAND_LINE;
+            for k in 0..4u8 {
+                if self.rules.allows(BoxPart::Edge(k))
+                    && let Some(shape) = control_middle_inside(&quad, usize::from(k), reach, line)
+                {
+                    declare(EDGE.at(4 + u64::from(k)), Some(BoxPart::Edge(k)), shape, handle);
+                }
+                if self.rules.allows(BoxPart::Corner(k))
+                    && let Some(shape) = control_corner_inside(&quad, usize::from(k), reach, line)
+                {
+                    declare(CORNER_REACH.at(2 * u64::from(k)), Some(BoxPart::Corner(k)), shape, handle);
+                }
+            }
+        }
         if self.declares_centre() {
             let centre = quad.iter().fold(Vec2::ZERO, |sum, corner| sum + corner.to_vec2()) / 4.0;
             declare(CENTRE.at(0), Some(BoxPart::Inside), HitShape::circle(centre.to_pos2(), style.hit), handle);
         }
-        if self.rules.allows(BoxPart::Outside) {
+        if self.rotate_zone == RotateZone::Outside {
+            if self.rules.allow.rotate {
+                declare_outside(&quad, within, declare);
+            }
+        } else if self.rules.allows(BoxPart::Outside) {
             let inner = quad::outset(&quad, outside);
             let outer = quad::outset(&quad, rotate);
             for k in 0..4 {
@@ -1652,7 +1767,7 @@ impl TransformBox<'_> {
         };
         let side = if enlarged { side * OVERFLOW_IN_HANDLES } else { side };
         let shape = self.handle_shape(at, side);
-        self.paint_handle_shape(draw, cx, shape.clone(), self.rules.allows(part).then(|| BOX.at(part.index())));
+        self.paint_handle_shape(draw, cx, shape.clone(), self.rules.allows(part).then(|| self.handle_state_part(cx, part)));
         if !enlarged {
             return;
         }
@@ -1665,6 +1780,35 @@ impl TransformBox<'_> {
                 Handle::plus(draw, &ink, at, side);
             }
         }
+    }
+
+    /// The part whose state fills handle `part`: its own `BOX` part, which takes the presses of every other box. On
+    /// measured zones pointer-only zones take presses for a handle too, some of them over its `BOX` part, so the handle
+    /// shows the state of whichever of its parts is pressed, else hovered: a middle handle its half disc inside the box
+    /// and its side's band, which resizes that side; a corner its discs.
+    fn handle_state_part(&self, cx: &Cx<'_, Self>, part: BoxPart) -> PartRef {
+        let own = BOX.at(part.index());
+        if !self.uses_control_bands() {
+            return own;
+        }
+        let parts = match part {
+            BoxPart::Edge(k) => [own, EDGE.at(4 + u64::from(k)), EDGE.at(u64::from(k))],
+            BoxPart::Corner(k) => [own, CORNER_REACH.at(2 * u64::from(k)), CORNER_REACH.at(2 * u64::from(k) + 1)],
+            _ => return own,
+        };
+        let state = |zone: &PartRef| cx.part_if_declared(*zone);
+        parts
+            .iter()
+            .find(|zone| state(zone).is_some_and(|result| result.pressed()))
+            .or_else(|| parts.iter().find(|zone| state(zone).is_some_and(|result| result.hovered)))
+            .copied()
+            .unwrap_or(own)
+    }
+
+    /// Whether a press on a pointer-only part of `key` is a press on the handle the part stands for, which takes the
+    /// focus: on measured zones, a side's parts and a corner's.
+    fn presses_for_handle(&self, key: PartKey) -> bool {
+        self.uses_control_bands() && matches!(key, EDGE | CORNER_REACH)
     }
 
     /// A live line's controls: the segment-aligned box with a square at the middle of each side (drawn only), a
@@ -1938,7 +2082,8 @@ impl Component for TransformBox<'_> {
     /// click with its drag, so a press on the box is the box's alone, not split with what lies under it (8.3); a middle
     /// press passes the box, so the canvas under it pans. A live
     /// line's controls declare its two ends only; free ends as points of their own. In [`RotateZone::Handle`] the
-    /// rotate handle ranks with the handles and is the only outside part.
+    /// rotate handle ranks with the handles and is the only outside part. On measured zones a press on a side's or a
+    /// corner's pointer-only part moves the focus to that handle.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let (Some(space), Some(state)) = (canvas_space(&cx.env), cx.value().copied()) else { return };
         if !self.takes_input() {
@@ -1964,6 +2109,9 @@ impl Component for TransformBox<'_> {
                     LINE_END => LINE_END_BY_KEY,
                     _ => ROTATE_BY_KEY,
                 };
+                // These parts have no stop of their own, so `run_pointer` moves the focus to the handle's `BOX` part.
+                // The sense makes the press one that takes focus, which also commits a text draft it leaves.
+                let builder = if self.presses_for_handle(reference.key) { builder.sense(sense | Sense::TAKE_FOCUS) } else { builder };
                 builder.pointer_only(by_key);
             }
         });
@@ -2233,6 +2381,339 @@ pub(crate) mod hit_trials {
         });
         fixture.room(egui::vec2(720.0, 540.0)).settle();
         assert!(checked.get());
+    }
+
+    #[trial]
+    fn control_handles_reach_inside_the_box_where_the_edges_do_not() {
+        let checked = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&checked);
+        let mut fixture = Fixture::new(move |ui| {
+            let start = DocRect::new(100.0, 100.0, 300.0, 220.0);
+            let within = Rect::from_min_max(Pos2::ZERO, egui::pos2(600.0, 400.0));
+            let view = CanvasView::new(within, Point::new(300.0, 200.0), 1.0);
+            // Drawn from the other corner too: a mirrored box winds the other way round.
+            for quad in [[0, 1, 2, 3], [1, 0, 3, 2]] {
+                let upright = BoxState::from_rect(start);
+                let state = BoxState::new(quad.map(|k: usize| upright.quad[k]), upright.pivot);
+                let control = TransformBox::new("Handles", Bind::given(state), start, 0.0)
+                    .rotate_zone(RotateZone::Band)
+                    .reference_point(false)
+                    .inside_moves(false)
+                    .control_bands(-0.5, 10.5, 7.5, 23.5)
+                    .control_handles(11.0);
+                let env = Env::of(ui);
+                style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                    let hit = |x: f64, y: f64| control.hit_part(&state, &view, within, view.to_screen(Point::new(x, y)), style);
+                    for (middle, inward) in
+                        [([200.0, 100.0], [0.0, 1.0]), ([300.0, 160.0], [-1.0, 0.0]), ([200.0, 220.0], [0.0, -1.0]), ([100.0, 160.0], [1.0, 0.0])]
+                    {
+                        let at = |along: f64, inside: f64| {
+                            hit(middle[0] + inward[1] * along + inward[0] * inside, middle[1] + inward[0] * along + inward[1] * inside)
+                        };
+                        let edge = |part: Option<BoxPart>| matches!(part, Some(BoxPart::Edge(_)));
+                        // Between the handles the line and the inside are the tool's; just outside, the edge's.
+                        // Past the handle's reach the inside is the tool's again.
+                        for (along, inside) in [(30.0, 0.0), (30.0, 4.0), (30.0, 10.0), (0.0, 13.0)] {
+                            assert_eq!(at(along, inside), None, "{middle:?}, {along} along, {inside} inside");
+                        }
+                        for (along, inside) in [(30.0, -1.0), (0.0, 11.0), (-8.0, 4.0), (8.0, 4.0)] {
+                            assert!(edge(at(along, inside)), "{middle:?}, {along} along, {inside} inside");
+                        }
+                        let past_the_band = at(0.0, -11.0);
+                        assert_eq!(past_the_band, Some(BoxPart::Outside), "{middle:?}, the handle reaches no further out");
+                    }
+                    for (corner, inward) in
+                        [([100.0, 100.0], [1.0, 1.0]), ([300.0, 100.0], [-1.0, 1.0]), ([300.0, 220.0], [-1.0, -1.0]), ([100.0, 220.0], [1.0, -1.0])]
+                    {
+                        let at = |x: f64, y: f64| hit(corner[0] + inward[0] * x, corner[1] + inward[1] * y);
+                        for (x, y) in [(8.0, 4.0), (4.0, 8.0), (10.0, 0.0), (0.0, 10.0)] {
+                            assert!(matches!(at(x, y), Some(BoxPart::Corner(_))), "{corner:?}, {x},{y} inside");
+                        }
+                        let past_the_handle = at(10.0, 10.0);
+                        assert_eq!(past_the_handle, None, "{corner:?}, past the handle");
+                    }
+                });
+            }
+            // On a narrow box the zones outside stay the corner's and the long side's, however far the handles reach.
+            for (width, corner, at, part) in [(20.0, 7.5, (107.0, 94.0), BoxPart::Corner(0)), (6.0, 1.0, (98.0, 105.0), BoxPart::Edge(3))] {
+                let narrow = DocRect::new(100.0, 100.0, 100.0 + width, 220.0);
+                let state = BoxState::from_rect(narrow);
+                let bands = || {
+                    TransformBox::new("Narrow", Bind::given(state), narrow, 0.0)
+                        .rotate_zone(RotateZone::Band)
+                        .reference_point(false)
+                        .inside_moves(false)
+                        .control_bands(-0.5, 10.5, corner, 23.5)
+                };
+                let env = Env::of(ui);
+                style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                    for control in [bands(), bands().control_handles(11.0)] {
+                        let at = view.to_screen(Point::new(at.0, at.1));
+                        assert_eq!(control.hit_part(&state, &view, within, at, style), Some(part), "{width} wide");
+                    }
+                });
+            }
+            // On a flat box the handles keep their reach along the side.
+            let flat = DocRect::new(100.0, 100.0, 300.0, 106.0);
+            let state = BoxState::from_rect(flat);
+            let control = TransformBox::new("Flat", Bind::given(state), flat, 0.0)
+                .rotate_zone(RotateZone::Band)
+                .reference_point(false)
+                .inside_moves(false)
+                .control_bands(-0.5, 10.5, 7.5, 23.5)
+                .control_handles(11.0);
+            let env = Env::of(ui);
+            style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                let hit = |x: f64, y: f64| control.hit_part(&state, &view, within, view.to_screen(Point::new(x, y)), style);
+                // Off both axes too: the zones are discs cut off at the box, not squeezed into it.
+                let (on_the_side, off_the_side) = (hit(210.0, 100.0), hit(210.0, 103.0));
+                assert_eq!(on_the_side, Some(BoxPart::Edge(0)));
+                assert!(matches!(off_the_side, Some(BoxPart::Edge(0 | 2))));
+                for (x, y) in [(110.0, 101.0), (110.0, 101.5)] {
+                    assert_eq!(hit(x, y), Some(BoxPart::Corner(0)), "{x},{y}");
+                }
+            });
+            seen.set(true);
+        });
+        fixture.room(egui::vec2(720.0, 540.0)).settle();
+        assert!(checked.get());
+    }
+
+    #[trial]
+    fn control_bands_leave_the_whole_outside_to_rotation_and_the_lines_to_the_inside() {
+        let checked = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&checked);
+        let mut fixture = Fixture::new(move |ui| {
+            let start = DocRect::new(100.0, 100.0, 300.0, 220.0);
+            let within = Rect::from_min_max(Pos2::ZERO, egui::pos2(600.0, 400.0));
+            let view = CanvasView::new(within, Point::new(300.0, 200.0), 1.0);
+            let upright = BoxState::from_rect(start);
+            // Upright, and turned a quarter: the lines a polygon hit leaves out change sides.
+            for turn in [0, 1] {
+                let state = BoxState::new(std::array::from_fn(|k| upright.quad[(k + turn) % 4]), upright.pivot);
+                let control = TransformBox::new("Session", Bind::given(state), start, 0.0)
+                    .reference_point(false)
+                    .control_bands(-0.5, 12.5, 7.5, 24.5)
+                    .control_handles(11.0)
+                    .control_corners(11.0);
+                let env = Env::of(ui);
+                style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                    let hit = |x: f64, y: f64| control.hit_part(&state, &view, within, view.to_screen(Point::new(x, y)), style);
+                    for (line, out) in
+                        [([150.0, 100.0], [0.0, -1.0]), ([300.0, 190.0], [1.0, 0.0]), ([250.0, 220.0], [0.0, 1.0]), ([100.0, 130.0], [-1.0, 0.0])]
+                    {
+                        let at = |by: f64| hit(line[0] + out[0] * by, line[1] + out[1] * by);
+                        for by in [-4.0, 0.0, 0.4] {
+                            assert_eq!(at(by), Some(BoxPart::Inside), "{line:?}, {by} outside");
+                        }
+                        for by in [1.0, 12.0] {
+                            assert!(matches!(at(by), Some(BoxPart::Edge(_))), "{line:?}, {by} outside");
+                        }
+                        for by in [13.0, 25.0, 60.0] {
+                            assert_eq!(at(by), Some(BoxPart::Outside), "{line:?}, {by} outside");
+                        }
+                    }
+                    // A corner is a disc: 9 along the bottom edge is still the corner's, 9 off along both axes the edge's.
+                    for (x, y) in [(291.0, 224.0), (309.0, 224.0), (307.0, 227.0)] {
+                        assert!(matches!(hit(x, y), Some(BoxPart::Corner(_))), "{x},{y}");
+                    }
+                    let past_the_disc = hit(309.0, 229.0);
+                    assert!(matches!(past_the_disc, Some(BoxPart::Edge(_))));
+                });
+            }
+            seen.set(true);
+        });
+        fixture.room(egui::vec2(720.0, 540.0)).settle();
+        assert!(checked.get());
+    }
+
+    #[trial]
+    fn a_band_that_starts_just_outside_its_line_leaves_the_line_to_the_inside() {
+        let checked = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&checked);
+        let mut fixture = Fixture::new(move |ui| {
+            let start = DocRect::new(100.0, 100.0, 300.0, 220.0);
+            let within = Rect::from_min_max(Pos2::ZERO, egui::pos2(600.0, 400.0));
+            let view = CanvasView::new(within, Point::new(300.0, 200.0), 1.0);
+            let state = BoxState::from_rect(start);
+            let env = Env::of(ui);
+            style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                for (inside, line, outside) in [-0.0005, -0.00001].into_iter().flat_map(|inside| {
+                    [
+                        (inside, Point::new(150.0, 100.0), Point::new(150.0, 99.0)),
+                        (inside, Point::new(300.0, 190.0), Point::new(301.0, 190.0)),
+                        (inside, Point::new(250.0, 220.0), Point::new(250.0, 221.0)),
+                        (inside, Point::new(100.0, 130.0), Point::new(99.0, 130.0)),
+                    ]
+                }) {
+                    let control =
+                        TransformBox::new("Session", Bind::given(state), start, 0.0).reference_point(false).control_bands(inside, 12.5, 7.5, 24.5);
+                    let hit = |at: Point| control.hit_part(&state, &view, within, view.to_screen(at), style);
+                    assert_eq!(hit(line), Some(BoxPart::Inside), "{line:?}, {inside}");
+                    assert!(matches!(hit(outside), Some(BoxPart::Edge(_))), "{outside:?}, {inside}");
+                }
+            });
+            seen.set(true);
+        });
+        fixture.room(egui::vec2(720.0, 540.0)).settle();
+        assert!(checked.get());
+    }
+
+    #[trial]
+    fn a_corners_own_reach_replaces_its_square() {
+        let checked = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&checked);
+        let mut fixture = Fixture::new(move |ui| {
+            let start = DocRect::new(100.0, 100.0, 300.0, 220.0);
+            let within = Rect::from_min_max(Pos2::ZERO, egui::pos2(600.0, 400.0));
+            let view = CanvasView::new(within, Point::new(300.0, 200.0), 1.0);
+            let state = BoxState::from_rect(start);
+            let control = TransformBox::new("Session", Bind::given(state), start, 0.0)
+                .reference_point(false)
+                .control_bands(-0.5, 12.5, 7.5, 24.5)
+                .control_corners(5.0);
+            let env = Env::of(ui);
+            style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                let hit = |x: f64, y: f64| control.hit_part(&state, &view, within, view.to_screen(Point::new(x, y)), style);
+                let (in_the_disc, in_the_square) = (hit(97.0, 97.0), hit(94.0, 94.0));
+                assert_eq!(in_the_disc, Some(BoxPart::Corner(0)));
+                assert!(matches!(in_the_square, Some(BoxPart::Edge(_))), "{in_the_square:?}");
+            });
+            // Where the inside is not the box's, a press inside the square but past the disc is the tool's.
+            let free = TransformBox::new("Free", Bind::given(state), start, 0.0)
+                .reference_point(false)
+                .inside_moves(false)
+                .control_bands(-0.5, 12.5, 7.5, 24.5)
+                .control_corners(5.0);
+            style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                let hit = |x: f64, y: f64| free.hit_part(&state, &view, within, view.to_screen(Point::new(x, y)), style);
+                let (in_the_disc, past_the_disc) = (hit(97.0, 97.0), hit(106.0, 106.0));
+                assert_eq!(in_the_disc, Some(BoxPart::Corner(0)));
+                assert_eq!(past_the_disc, None, "inside the square, past the disc");
+            });
+            seen.set(true);
+        });
+        fixture.room(egui::vec2(720.0, 540.0)).settle();
+        assert!(checked.get());
+    }
+
+    #[trial]
+    fn a_corner_disc_stops_half_way_along_the_sides_inside_the_box() {
+        // A box 20 wide, with a reach of 11: the disc of corner 0 would pass the middle of the top side.
+        let quad = [egui::pos2(100.0, 100.0), egui::pos2(120.0, 100.0), egui::pos2(120.0, 220.0), egui::pos2(100.0, 220.0)];
+        let disc = control_corner_disc(&quad, 0, 11.0);
+        for (at, inside) in [
+            (egui::pos2(105.0, 101.0), true),
+            (egui::pos2(109.5, 101.0), true),
+            (egui::pos2(110.5, 101.0), false),
+            (egui::pos2(101.0, 109.0), true),
+            (egui::pos2(95.0, 100.0), true),
+            // Outside the box the disc is whole, past the middle of the side too.
+            (egui::pos2(110.2, 98.0), true),
+            (egui::pos2(98.0, 110.2), true),
+            (egui::pos2(115.0, 95.0), false),
+        ] {
+            assert_eq!(disc.hit(at), inside, "{at:?}");
+        }
+        // A box large enough for the reach keeps the whole disc.
+        let large = [egui::pos2(100.0, 100.0), egui::pos2(300.0, 100.0), egui::pos2(300.0, 220.0), egui::pos2(100.0, 220.0)];
+        let disc = control_corner_disc(&large, 0, 11.0);
+        for at in [egui::pos2(110.0, 100.0), egui::pos2(100.0, 110.0), egui::pos2(107.0, 107.0), egui::pos2(93.0, 93.0)] {
+            assert!(disc.hit(at), "{at:?}");
+        }
+    }
+
+    #[trial]
+    fn an_outside_session_takes_its_zones_whatever_rotate_is() {
+        let checked = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&checked);
+        let mut fixture = Fixture::new(move |ui| {
+            let start = DocRect::new(100.0, 100.0, 300.0, 220.0);
+            let within = Rect::from_min_max(Pos2::ZERO, egui::pos2(600.0, 400.0));
+            let view = CanvasView::new(within, Point::new(300.0, 200.0), 1.0);
+            let state = BoxState::from_rect(start);
+            let env = Env::of(ui);
+            style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                let hit = |control: &TransformBox<'_>, y: f32| control.hit_part(&state, &view, within, egui::pos2(200.0, y), style);
+                let (near_edge, far_out) = (95.0, 60.0);
+                for rotate in [0.0, 12.5, f32::NAN] {
+                    let zone = |zone| TransformBox::new("Session", Bind::given(state), start, 0.0).reference_point(false).rotate_zone(zone);
+                    let outside = zone(RotateZone::Outside).control_bands(-0.5, 12.5, 7.5, rotate);
+                    assert!(matches!(hit(&outside, near_edge), Some(BoxPart::Edge(0))), "{rotate}: the edge's zone");
+                    assert_eq!(hit(&outside, far_out), Some(BoxPart::Outside), "{rotate}: the rest rotates");
+                    // The same bands in a band zone need a rotate band past the edges, or the box keeps the shared zones.
+                    let band = zone(RotateZone::Band).control_bands(-0.5, 12.5, 7.5, rotate);
+                    assert_eq!(hit(&band, near_edge), hit(&zone(RotateZone::Band), near_edge), "{rotate}: a band zone without a rotate band");
+                }
+                seen.set(true);
+            });
+        });
+        fixture.room(egui::vec2(720.0, 540.0)).settle();
+        assert!(checked.get());
+    }
+
+    #[trial]
+    fn a_handle_on_measured_zones_takes_the_focus_and_shows_the_pointer() {
+        let start = DocRect::new(100.0, 100.0, 300.0, 220.0);
+        let value = Rc::new(RefCell::new(BoxState::from_rect(start)));
+        let id = Rc::new(Cell::new(egui::Id::NULL));
+        let picked = Rc::new(Cell::new(None));
+        let placed = Rc::new(Cell::new(None));
+        let (shown, named, choice, seen_view) = (Rc::clone(&value), Rc::clone(&id), Rc::clone(&picked), Rc::clone(&placed));
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            let view = CanvasView::new(room, start.center(), 1.0);
+            seen_view.set(Some(view));
+            let _ = Canvas::new("Zones").view(view).show_at(ui, room, |ui, body| {
+                let mut value = shown.borrow_mut();
+                let output = TransformBox::new("Session", Bind::bound(&mut *value), start, 0.0)
+                    .reference_point(false)
+                    .control_bands(-0.5, 12.5, 7.5, 24.5)
+                    .control_handles(11.0)
+                    .control_corners(11.0)
+                    .show_at(ui, body.rect);
+                named.set(output.edit.response.id);
+                choice.set(output.picked);
+            });
+        });
+        fixture.room(egui::vec2(720.0, 540.0)).settle();
+        let view = placed.get().expect("the canvas was shown");
+        let on = |x: f64, y: f64| view.to_screen(Point::new(x, y));
+        // Inside and outside the box, on pointer-only parts that lie over or beside each handle's own part.
+        for (at, part) in [
+            (on(105.0, 104.0), BoxPart::Corner(0)),
+            (on(307.0, 100.0), BoxPart::Corner(1)),
+            (on(200.0, 104.0), BoxPart::Edge(0)),
+            (on(302.0, 160.0), BoxPart::Edge(1)),
+        ] {
+            fixture.click_at(at);
+            assert_eq!(fixture.focused_stop(), Some((id.get(), Some(BOX.at(part.index())))), "a click focuses {part:?}");
+            assert_eq!(picked.get(), None, "a press picks nothing for the arrows");
+        }
+        // A press and release in one pass.
+        let at = on(295.0, 216.0);
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::press(at), pointer::release(at)]);
+        assert_eq!(picked.get(), None, "a quick press picks nothing either");
+        fixture.settle();
+        assert_eq!(fixture.focused_stop(), Some((id.get(), Some(BOX.at(BoxPart::Corner(2).index())))));
+        assert_eq!(picked.get(), None);
+        assert_eq!(*value.borrow(), BoxState::from_rect(start), "clicks move nothing");
+
+        // Both halves of a middle handle light it, the outer one lying on its side's band.
+        let middle = on(200.0, 100.0);
+        let mut fill_at = |pointer_at: Pos2| {
+            fixture.frame(vec![pointer::moved(pointer_at)]).settle();
+            fixture.frame_shapes().into_iter().find_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.rect.width() < 20.0 && rect.rect.center().distance(middle) < 1.0 => Some(rect.fill),
+                _ => None,
+            })
+        };
+        let resting = fill_at(on(200.0, 160.0));
+        assert!(resting.is_some(), "the middle handle is drawn");
+        for at in [on(200.0, 98.0), on(200.0, 103.0)] {
+            assert_ne!(fill_at(at), resting, "hovering at {at:?}");
+        }
     }
 
     #[trial]
@@ -2565,6 +3046,13 @@ pub(super) fn border_distance(quad: &[Point; 4], p: Pos2) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+/// Declares everything outside the box `quad` up to `within` as the outside, under every other part.
+fn declare_outside(quad: &[Pos2; 4], within: Rect, mut declare: impl FnMut(PartRef, Option<BoxPart>, HitShape, HitPriority)) {
+    for (corner, region) in outside_regions(quad, within).into_iter().enumerate() {
+        declare(OUTSIDE.at(corner as u64), Some(BoxPart::Outside), HitShape::Polygon(region), HitPriority::new(HitLevel::Background, 0));
+    }
+}
+
 /// The outside of the box `quad` within `within`, split into one region per corner: region `i` lies between the rays
 /// from the box's centre through the midpoints of the two sides that meet at corner `i`. For a convex box the regions
 /// tile the outside; where a folded box makes one reach inside, the inside part ranks above it.
@@ -2666,7 +3154,9 @@ fn control_edge_band(quad: &[Pos2; 4], side: usize, inside: f32, outside: f32) -
     let outside = outside + BAND_LINE;
     let along = (b - a).normalized() * outside;
     // A short box must not let this side's inward band escape past its opposite side.
-    let inside = inside.min(control_interior(quad, side, out)) + BAND_LINE;
+    let inside = inside.min(control_interior(quad, side, out));
+    // A band that starts outside its line stays outside it, by enough to outlast the rounding of screen coordinates.
+    let inside = if inside < 0.0 { (inside + BAND_LINE).min(-BAND_LINE) } else { inside + BAND_LINE };
     HitShape::Polygon(vec![a - along - out * inside, b + along - out * inside, b + along + out * outside, a - along + out * outside])
 }
 
@@ -2682,6 +3172,67 @@ fn control_edge_handle(quad: &[Pos2; 4], side: usize, inside: f32, outside: f32,
     let (a, b) = (quad[side], quad[(side + 1) % 4]);
     let radius = outward(quad, side).map_or(0.0, |out| reach.min(inside).min(outside).min(control_interior(quad, side, out)));
     HitShape::circle(a.lerp(b, 0.5), radius)
+}
+
+/// The zone of side `side`'s middle handle inside the box: a half disc of radius `reach`, from `line` outside the side,
+/// cut off at the side's ends and at the opposite side.
+fn control_middle_inside(quad: &[Pos2; 4], side: usize, reach: f32, line: f32) -> Option<HitShape> {
+    let out = outward(quad, side)?;
+    let (a, b) = (quad[side], quad[(side + 1) % 4]);
+    let (half, depth) = ((b - a).length() / 2.0 + BAND_LINE, control_interior(quad, side, out) + BAND_LINE);
+    let (mut points, radius) = arc(reach, std::f32::consts::PI);
+    points.extend([Pos2::new(-radius, -line), Pos2::new(radius, -line)]);
+    let room = Rect::from_min_max(Pos2::new(-half, -line), Pos2::new(half, depth));
+    Some(placed(&clipped_to(&points, room), a.lerp(b, 0.5), (b - a).normalized(), -out))
+}
+
+/// The zone of corner `corner` inside the box: a quarter disc of radius `reach`, from `line` outside its two sides, cut
+/// off half way along either side; `None` where one of them has no length.
+fn control_corner_inside(quad: &[Pos2; 4], corner: usize, reach: f32, line: f32) -> Option<HitShape> {
+    let at = quad[corner];
+    let (next, prev) = (quad[(corner + 1) % 4] - at, quad[(corner + 3) % 4] - at);
+    if next.length().min(prev.length()) < 1e-3 {
+        return None;
+    }
+    let (mut points, radius) = arc(reach, std::f32::consts::FRAC_PI_2);
+    points.extend([Pos2::new(-line, radius), Pos2::new(-line, -line), Pos2::new(radius, -line)]);
+    let half = Pos2::new(next.length() / 2.0 + BAND_LINE, prev.length() / 2.0 + BAND_LINE);
+    let room = Rect::from_min_max(Pos2::new(-line, -line), half);
+    Some(placed(&clipped_to(&points, room), at, next.normalized(), prev.normalized()))
+}
+
+/// The zone of corner `corner` for [`TransformBox::control_corners`]: a disc of radius `reach` round it. Inside the box
+/// its quarter is cut off half way along either side, as `control_corner_inside` cuts its own, so a corner of a small
+/// box does not take the inside past the middle of its sides; outside the box the disc is whole. A corner with a side
+/// of no length keeps the whole disc.
+fn control_corner_disc(quad: &[Pos2; 4], corner: usize, reach: f32) -> HitShape {
+    let at = quad[corner];
+    let (next, prev) = (quad[(corner + 1) % 4] - at, quad[(corner + 3) % 4] - at);
+    if next.length().min(prev.length()) < 1e-3 {
+        return HitShape::circle(at, reach + BAND_LINE);
+    }
+    let (round, _) = arc(reach, std::f32::consts::TAU);
+    // The arc runs from the x axis (along `next`) round to the y axis (along `prev`) over the inside quarter, then on
+    // through the outside; the points of the inside quarter are pulled back to the half way marks.
+    let quarter = round.len() / 4;
+    let half = Pos2::new(next.length() / 2.0 + BAND_LINE, prev.length() / 2.0 + BAND_LINE);
+    let cut = round[..=quarter].iter().map(|point| Pos2::new(point.x.min(half.x), point.y.min(half.y)));
+    let points: Vec<Pos2> = round[quarter..].iter().copied().chain(cut).collect();
+    placed(&points, at, next.normalized(), prev.normalized())
+}
+
+/// Points round the origin from the x axis through `sweep` radians, and their radius: enough over `reach` for the
+/// straight pieces between them to lie no closer than that.
+fn arc(reach: f32, sweep: f32) -> (Vec<Pos2>, f32) {
+    const STEPS: u16 = 16;
+    let radius = reach / (sweep / f32::from(2 * STEPS)).cos() + BAND_LINE;
+    let points = (0..=STEPS).map(|step| (Vec2::angled(sweep * f32::from(step) / f32::from(STEPS)) * radius).to_pos2());
+    (points.collect(), radius)
+}
+
+/// `points` with their x along `x` and their y along `y` from `origin`.
+fn placed(points: &[Pos2], origin: Pos2, x: Vec2, y: Vec2) -> HitShape {
+    HitShape::Polygon(points.iter().map(|point| origin + x * point.x + y * point.y).collect())
 }
 
 /// Rotation faces the nearest side, or the bisector when the nearest point is a corner.
