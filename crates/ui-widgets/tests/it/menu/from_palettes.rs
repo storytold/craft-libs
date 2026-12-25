@@ -1,6 +1,7 @@
 //! The menus opened in a floating palette window: each shows in a window of its own, which takes the system's focus as
 //! it opens and gives it back as it closes.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use craft_host::target::{Backend, Caps, Os, ShellInfo};
@@ -27,6 +28,8 @@ const MAIN: Vec2 = Vec2::new(800.0, 600.0);
 struct Palette {
     windows: Windows,
     system: Arc<FakeSystem>,
+    /// Whether the Hide row is enabled.
+    hide_enabled: Cell<bool>,
 }
 
 impl Palette {
@@ -38,7 +41,7 @@ impl Palette {
         let windows = Windows::with(InstallSpec::new(shell, system.clone()));
         let place = Some(Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(200.0, 120.0)));
         windows.child_info(ViewportInfo { focused: Some(true), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
-        let palette = Palette { windows, system };
+        let palette = Palette { windows, system, hide_enabled: Cell::new(true) };
         palette.main_focused(false);
         let out = palette.run(4);
         let id = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("palette")).expect("the palette is open").0;
@@ -79,7 +82,7 @@ impl Palette {
                 Menu::new("Add menu").opened_by(&add, Trigger::Click).show(ui, |ui, _| {
                     Menu::submenu_row(ui, "Object", |ui, _| {
                         MenuItem::new("Group").show(ui);
-                        Menu::submenu_row(ui, "Hide", |ui, _| {
+                        Menu::submenu_row_enabled(ui, "Hide", self.hide_enabled.get(), |ui, _| {
                             MenuItem::new("Selection").show(ui);
                         });
                         Menu::submenu_row(ui, "Lock", |ui, _| {
@@ -206,6 +209,23 @@ fn a_press_in_another_menu_keeps_the_focus_there() {
     let closing = palette.until_closed(object, hide, vec![]);
     assert!(Palette::shows(&closing, object), "premise: the second menu stays open");
     assert!(!Palette::asks_for_focus(&closing, object), "the pressed menu keeps the focus");
+}
+
+/// The app disables the row of a submenu that has just opened, which closes the submenu. The menu's window asks for the
+/// focus back. While a modal in the main window blocks the menu, the main window asks for it instead.
+#[trial]
+fn the_modal_that_blocks_a_menu_gets_the_focus_of_its_closed_submenu() {
+    for modal in [false, true] {
+        let (palette, object) = Palette::with_object_open(Os::Windows);
+        let hide = palette.open_hide(object);
+        palette.windows.app_modal(modal.then_some(ViewportId::ROOT));
+        assert!(Palette::shows(&palette.run(2), hide), "premise: modal: {modal}: the submenu is open");
+        palette.hide_enabled.set(false);
+        let closing = palette.until_closed(object, hide, vec![]);
+        assert!(Palette::shows(&closing, object), "premise: modal: {modal}: the menu stays open");
+        assert_eq!(Palette::asks_for_focus(&closing, object), !modal, "modal: {modal}: the menu's window asks for the focus");
+        assert_eq!(Palette::asks_for_focus(&closing, ViewportId::ROOT), modal, "modal: {modal}: the modal's window asks for the focus");
+    }
 }
 
 /// Moving from the row of a submenu that has just opened to the row of another leaves the focus to the second one's

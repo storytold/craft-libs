@@ -907,7 +907,8 @@ pub(crate) fn close_popup(ctx: &Context, id: Id) {
 /// the app's open windows. The end of the frame decides it, when each window's own pass has read its focus and every
 /// popup window that opens or closes in the frame is known. The focus stays where it is when the opener closed too or is
 /// no popup window, when the user presses another window, when another popup window is taking the focus, when a window the
-/// popup was not opened from has it, or when the system reports the app inactive.
+/// popup was not opened from has it, or when the system reports the app inactive. The window of a modal that blocks the
+/// opener gets the focus in its place.
 pub(super) fn settle_owed_focus(ctx: &Context, open: &[ViewportId]) {
     let owed = shared(ctx, |shared| std::mem::take(&mut shared.focus_owed));
     if owed.is_empty() || shared(ctx, |shared| shared.system_active == Some(false)) {
@@ -936,10 +937,11 @@ pub(super) fn settle_owed_focus(ctx: &Context, open: &[ViewportId]) {
             PerViewport::<Record>::with_existing(ctx, *window, |record| record.facts.is_some_and(|facts| facts.focus_reported)).unwrap_or(false)
         };
         let elsewhere = open.iter().any(|window| !openers.contains(window) && (opening.contains(window) || has_focus(window)));
-        if elsewhere || pressed.iter().any(|window| *window != opener && open.contains(window)) {
+        let to = crate::runtime::overlay::modal_viewport_among(ctx, opener, open).unwrap_or(opener);
+        if elsewhere || pressed.iter().any(|window| ![to, opener].contains(window) && open.contains(window)) {
             continue;
         }
-        act(ctx, opener, WindowAction::Focus);
+        act(ctx, to, WindowAction::Focus);
         shared(ctx, |shared| shared.focus_handoff = Some((None, now + super::FOCUS_HANDOFF_WAIT)));
     }
 }
