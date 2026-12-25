@@ -4572,6 +4572,7 @@ name = "craft-raw"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "craft-color-transform",
  "craft-crw",
  "craft-metadata",
  "craft-testkit",

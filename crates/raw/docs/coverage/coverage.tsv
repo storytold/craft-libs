@@ -540,18 +540,18 @@ Huawei	P30 Pro Rear Wide Camera	DNG	2019	unverified	DNG decoder (uncompressed, L
 Huawei	P9 Lite	DNG	2018	unverified	DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)
 Insta360	Ace Pro 2	DNG	2025	unverified	DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)
 Insta360	GO Ultra	DNG	2025	unverified	DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)
-Kodak	DCS 14n	DCR	2003	unsupported	DCR is not imported
-Kodak	DCS 720x	DCR	2003	unsupported	DCR is not imported
-Kodak	DCS 760	DCR	2003	unsupported	DCR is not imported
-Kodak	DCS Pro 14nx	DCR	2003	unsupported	DCR is not imported
-Kodak	DCS Pro SLR/n	DCR	2003	unsupported	DCR is not imported
-Kodak	EasyShare P712	DCR	2005	unsupported	DCR is not imported
-Kodak	EasyShare P850	KDC	2005	preview	KDC is opened from its embedded JPEG only
-Kodak	EasyShare P880	KDC	2005	preview	KDC is opened from its embedded JPEG only
-Kodak	EasyShare Z1015 IS	KDC	2008	preview	KDC is opened from its embedded JPEG only
-Kodak	EasyShare Z980	KDC	2008	preview	KDC is opened from its embedded JPEG only
-Kodak	EasyShare Z981	RAW	2010	preview	RAW is opened from its embedded JPEG only
-Kodak	EasyShare Z990	RAW	2010	preview	RAW is opened from its embedded JPEG only
+Kodak	DCS 14n	DCR	2003	verified	raw.pixls.us CC0 2970 (DCR, kodak_corpus.rs)
+Kodak	DCS 720x	DCR	2003	unverified	Kodak differential CFA or packed KDC decoder
+Kodak	DCS 760	DCR	2003	verified	raw.pixls.us CC0 1347 (DCR, kodak_corpus.rs)
+Kodak	DCS Pro 14nx	DCR	2003	verified	raw.pixls.us CC0 2319 (DCR, kodak_corpus.rs)
+Kodak	DCS Pro SLR/n	DCR	2003	verified	raw.pixls.us CC0 2635 (DCR, kodak_corpus.rs)
+Kodak	EasyShare P712	DCR	2005	verified	raw.pixls.us CC0 2345 (KDC, kodak_corpus.rs)
+Kodak	EasyShare P850	KDC	2005	unverified	Kodak differential CFA or packed KDC decoder
+Kodak	EasyShare P880	KDC	2005	verified	raw.pixls.us CC0 2339 (KDC, kodak_corpus.rs)
+Kodak	EasyShare Z1015 IS	KDC	2008	unverified	Kodak differential CFA or packed KDC decoder
+Kodak	EasyShare Z980	KDC	2008	unverified	Kodak differential CFA or packed KDC decoder
+Kodak	EasyShare Z981	RAW	2010	verified	raw.pixls.us CC0 3482 (KDC, kodak_corpus.rs)
+Kodak	EasyShare Z990	RAW	2010	verified	raw.pixls.us CC0 2969 (KDC, kodak_corpus.rs)
 Konica Minolta	Alpha-5 Digital (China)	MRW	2005	unverified	MRW decoder (12-bit packed, 16-bit words)
 Konica Minolta	Alpha Sweet Digital (Japan)	MRW	2005	unverified	MRW decoder (12-bit packed, 16-bit words)
 Konica Minolta	DiMAGE 5	MRW	2003	unverified	MRW decoder (12-bit packed, 16-bit words)

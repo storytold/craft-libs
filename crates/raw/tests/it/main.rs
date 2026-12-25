@@ -8,6 +8,8 @@ mod dng;
 mod dng_lines;
 #[cfg(feature = "line-dng")]
 mod dng_metadata;
+#[cfg(feature = "kodak")]
+mod kodak_corpus;
 mod raf_corpus_manifest;
 #[cfg(feature = "dng")]
 mod robust;
