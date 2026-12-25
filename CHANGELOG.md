@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-barcode: Code 128 and QR Code symbols from text
+
+- New crate, `craft`'s `barcode` feature. `code128` gives the dark bars of an ASCII text and `qr` the dark modules of a
+  QR Code, both on a grid of modules with the quiet zone included, so an app draws them as its own shapes at any size.
+  Text a symbol cannot carry is an error that says why.
+
 ### craft-artcraft-account: making a picture from a description
 
 - The new feature `generate` (`artcraft-account-generate` in `craft`) adds `ArtCraftAccount::generator` and the module
