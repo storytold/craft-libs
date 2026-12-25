@@ -311,6 +311,38 @@ pub fn borders(w: &mut W, tag: &str, b: &Borders, inner: Option<&str>, extra: &[
     w.close(tag);
 }
 
+pub(super) fn page_borders(w: &mut W, b: &Borders, art: Option<&craft_wordmodel::section::PageBorderArt>, extra: &[(&str, &str)]) {
+    let Some(art) = art else {
+        borders(w, "w:pgBorders", b, None, extra);
+        return;
+    };
+    w.open("w:pgBorders", extra);
+    for (name, border, art) in
+        [("w:top", &b.top, &art.top), ("w:left", &b.left, &art.left), ("w:bottom", &b.bottom, &art.bottom), ("w:right", &b.right, &art.right)]
+    {
+        let Some(border) = border else { continue };
+        if let Some(art) =
+            art.as_ref().filter(|a| border.style == BorderStyle::Single && a.line == *border && crate::page_border_art::is_builtin(&a.token))
+        {
+            let space = n(round(border.space.clamp(0.0, 31.0)));
+            // An art size outside 1..=31 was not kept; the edge's line width stands in for `w:sz`.
+            let size = match art.size.filter(|size| (1..=31).contains(size)) {
+                Some(size) => n(i64::from(size)),
+                None => n(round(border.width.clamp(0.0, 12.0) * 8.0)),
+            };
+            let color = border.color.map(|color| color.hex());
+            let mut attrs = vec![("w:val", art.token.as_str()), ("w:space", space.as_str()), ("w:sz", size.as_str())];
+            if let Some(color) = color.as_deref() {
+                attrs.push(("w:color", color));
+            }
+            w.empty(name, &attrs);
+        } else {
+            border_el(w, name, border);
+        }
+    }
+    w.close("w:pgBorders");
+}
+
 /// `w:pPr` content except the paragraph mark `w:rPr` and `w:sectPr`, which the caller appends.
 /// `w:pPr` content (without the wrapper); `num_change` are the attributes of a tracked list
 /// numbering change (`w:numberingChange`, written in `w:numPr`).
