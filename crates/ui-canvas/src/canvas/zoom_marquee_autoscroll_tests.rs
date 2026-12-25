@@ -4,7 +4,8 @@
 use super::{FRAME, Rig, options, plain};
 use craft_behavior::CanvasView;
 use craft_ui::canvas::ZoomTool;
-use craft_ui::testing::{key_press, pointer, trial};
+use craft_ui::testing::input::key_press;
+use craft_ui::testing::{pointer, trial};
 use egui::{Key, Modifiers, Pos2, vec2};
 
 /// A drag from the canvas centre to past its right edge, held there for a while: the rig, the press, the point the
