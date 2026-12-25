@@ -446,8 +446,18 @@ fn tagged_body<'a>(r: &mut Rd<'a>) -> Option<&'a [u8]> {
     None
 }
 
-/// An outline record: its id and the outline (`None`: no outline) (R12, R13).
-pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<(u32, Option<Outline>)> {
+/// An outline record (R12, R13).
+#[derive(Debug, PartialEq)]
+pub(crate) struct OutlineRecord {
+    pub(crate) id: u32,
+    /// `None`: no outline.
+    pub(crate) outline: Option<Outline>,
+    /// The ids of the arrowheads at the start and the end, 0 for none.
+    pub(crate) heads: [u32; 2],
+}
+
+/// Reads an outline record.
+pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<OutlineRecord> {
     let mut r = Rd::new(b);
     let id = r.u32()?;
     // A library color named in a record of type 2, with the warnings its read gave.
@@ -501,15 +511,14 @@ pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<
     }
     // At most 65,535; the read's dash limit is applied where shapes use them.
     let dashes: Vec<f64> = (0..count.min(fits)).filter_map(|_| r.u16().map(f64::from)).collect();
-    if let Some(after) = p.marker_after_dash {
+    let heads = p.marker_after_dash.and_then(|after| {
         let mut m = Rd::at(b, first_dash + after);
-        if matches!((m.u32(), m.u32()), (Some(s), Some(e)) if s != 0 || e != 0) {
-            push(warn, Warning::Arrowheads);
-        }
-    }
+        Some([m.u32()?, m.u32()?])
+    });
+    let heads = heads.unwrap_or_default();
     // Bit 0 of the line type: no outline (R13).
     if line_type & 1 != 0 {
-        return Some((id, None));
+        return Some(OutlineRecord { id, outline: None, heads });
     }
     let cap = match cap {
         1 => Cap::Round,
@@ -528,7 +537,7 @@ pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<
     let behind_fill = line_type & 0x10 != 0;
     // Bit 5 of the line type: scaled with the shape (R50).
     let scale_with = line_type & 0x20 != 0;
-    Some((id, Some(Outline { width, color, cap, join, dashes, behind_fill, scale_with })))
+    Some(OutlineRecord { id, outline: Some(Outline { width, color, cap, join, dashes, behind_fill, scale_with }), heads })
 }
 
 /// The transparency an argument 8000 holds (R47).
@@ -655,8 +664,8 @@ fn windows_1252(c: u8) -> char {
 mod tests {
     use super::*;
 
-    /// An outline that names an arrowhead says so with a warning, in each version whose arrowhead
-    /// ids have a known place: 22 bytes after the first dash in versions 6 to 12, 20 from 13.
+    /// An outline names its arrowheads in each version whose arrowhead ids have a known place: 22
+    /// bytes after the first dash in versions 6 to 12, 20 from 13.
     #[test]
     fn arrowheads_are_named_from_version_6() {
         let pen = crate::synth::Pen { line_type: 0, width: 1.0, cap: 0, join: 0 };
@@ -678,14 +687,14 @@ mod tests {
             // The record ends with 32 bytes after its dashes, and this one has none.
             let first_dash = plain.len() - 32;
             let mut w = vec![];
-            assert!(outline(&plain, &p, &mut w).is_some_and(|(id, o)| id == 7 && o.is_some()), "{version}");
-            assert!(w.is_empty(), "{version}: {w:?}");
-            let Some(place) = place else { continue };
+            assert!(outline(&plain, &p, &mut w).is_some_and(|r| r.id == 7 && r.outline.is_some() && r.heads == [0, 0]), "{version}");
             let mut arrow = plain.clone();
-            arrow[first_dash + place..first_dash + place + 4].copy_from_slice(&9u32.to_le_bytes());
-            let mut w = vec![];
-            assert!(outline(&arrow, &p, &mut w).is_some(), "{version}");
-            assert_eq!(w, vec![Warning::Arrowheads], "{version}");
+            let at = first_dash + place.unwrap_or(22);
+            arrow[at..at + 4].copy_from_slice(&9u32.to_le_bytes());
+            arrow[at + 4..at + 8].copy_from_slice(&10u32.to_le_bytes());
+            let named = if place.is_some() { [9, 10] } else { [0, 0] };
+            assert_eq!(outline(&arrow, &p, &mut w).map(|r| r.heads), Some(named), "{version}");
+            assert!(w.is_empty(), "{version}: {w:?}");
         }
     }
 

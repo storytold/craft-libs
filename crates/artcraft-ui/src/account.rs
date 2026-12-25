@@ -41,13 +41,18 @@ impl AccountName {
 
     /// The name with its "@" for a sentence, cut when it is too long for a line of a narrow panel.
     pub(crate) fn short(&self) -> String {
-        let mut taken = 0;
-        let fits = self.0.chars().take_while(|letter| {
-            taken += room(*letter);
-            taken <= MAX_NAME
-        });
-        shown(&self.0, fits.count())
+        short(&self.0)
     }
+}
+
+/// `name`, cut with an ellipsis when it is too long for a line of a narrow panel.
+pub(crate) fn short(name: &str) -> String {
+    let mut taken = 0;
+    let fits = name.chars().take_while(|letter| {
+        taken += room(*letter);
+        taken <= MAX_NAME
+    });
+    shown(name, fits.count())
 }
 
 /// `sentence` without the period after a name that was cut: "…." reads as four dots.

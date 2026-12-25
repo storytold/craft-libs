@@ -11,7 +11,7 @@ use crate::style::{
 };
 use craft_behavior::{Flow, Insets, Metrics, Proposal};
 use craft_theme::{
-    Flags, Rgba, Stateful, States, Variant,
+    Contrast, Flags, Rgba, Stateful, States, Variant,
     variant::{Emphasis, Tone},
 };
 use egui::{Rect, Vec2, pos2};
@@ -437,7 +437,26 @@ pub(super) fn on_surface(cx: &StyleCx<'_>, off: &VariantParts, on: &VariantParts
     }
     look.fill = off.fill.clone().on(on.fill.off);
     look.border = off.edge.clone().map(|edge| edge.on(on.edge.as_ref().map_or(on.fill.off, |edge| edge.off)));
+    if cx.contrast() == Contrast::High {
+        let clear = cx.color(Rgba::TRANSPARENT);
+        look.inner = Some(Stateful::new(clear).on(States::new(clear, clear, clear, on.text.off.disabled)));
+    }
     look
+}
+
+/// The on look `on` with what it wears while disabled at high contrast: no plate of its own, and the disabled ink on the
+/// disabled fill, or the host's on a fill of its host. An on look without a plate keeps its clear fill.
+fn quiet_while_disabled(cx: &StyleCx<'_>, mut on: VariantParts) -> VariantParts {
+    if cx.contrast() != Contrast::High || on.fill.off.disabled.egui().a() == 0 {
+        return on;
+    }
+    let colors = &cx.tokens.color;
+    (on.fill.off.disabled, on.text.off.disabled) = if cx.on_fill() {
+        (cx.color(Rgba::TRANSPARENT), cx.host_ink(cx.variant_look().text).off.disabled)
+    } else {
+        (cx.color(colors.state.disabled_fill), cx.color(colors.text.disabled))
+    };
+    on
 }
 
 /// The look of a button that shows only its icon: an icon button, or a toggle button that is `icon_only`.
@@ -479,7 +498,7 @@ fn on_fill_parts(cx: &StyleCx<'_>) -> VariantParts {
 /// The on plate, edge and ink of `look`. On a fill of its host a look that shows on in the accent takes `on_fill_parts`:
 /// the accent may be that fill, and the off glyph there reads in the brighter ink.
 pub(super) fn active_parts(cx: &StyleCx<'_>, look: ActiveLook) -> VariantParts {
-    match look {
+    let parts = match look {
         ActiveLook::Accent | ActiveLook::Indicator | ActiveLook::Ink if cx.on_fill() => on_fill_parts(cx),
         ActiveLook::Accent => on_parts(cx),
         ActiveLook::Pressed => filled_parts(cx, cx.tokens.color.state.pressed, cx.tokens.color.text.normal),
@@ -489,7 +508,8 @@ pub(super) fn active_parts(cx: &StyleCx<'_>, look: ActiveLook) -> VariantParts {
         ActiveLook::Indicator => VariantParts { text: cx.accent_indicator(), ..cx.variant_look() },
         ActiveLook::Ink => glyph_parts(cx, Some(cx.tokens.color.accent.text)),
         ActiveLook::Bare => glyph_parts(cx, None),
-    }
+    };
+    quiet_while_disabled(cx, parts)
 }
 
 /// [`icon_face`] with `on` as its on look in place of the place's (a toggle lit in its meaning's tone).
@@ -533,10 +553,10 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
     }
 }
 
-/// The look of a control that is on: the soft accent variant, its fill kept in every state.
+/// The look of a control that is on: the soft accent variant, its fill kept in every state but disabled at high contrast.
 pub(super) fn on_parts(cx: &StyleCx<'_>) -> VariantParts {
     let soft = cx.with_variant(Variant::look(Emphasis::Soft, Tone::Accent)).variant_look();
-    VariantParts { fill: Stateful::new(cx.color(cx.tokens.color.accent.soft)), ..soft }
+    quiet_while_disabled(cx, VariantParts { fill: Stateful::new(cx.color(cx.tokens.color.accent.soft)), ..soft })
 }
 
 /// The on look of a switch lit in a status `tone` (`SwitchTones::Status`): the tone's solid fill and the ink the solid
@@ -545,7 +565,8 @@ pub(super) fn tone_parts(cx: &StyleCx<'_>, tone: Tone) -> VariantParts {
     let soft = on_parts(cx);
     let solid = cx.with_variant(Variant::look(Emphasis::Solid, tone)).variant_look();
     let (fill, ink) = (solid.fill.off.rest, solid.text.off.rest);
-    VariantParts { fill: Stateful::new(fill), text: Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled)), edge: None, ..soft }
+    let text = Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled));
+    quiet_while_disabled(cx, VariantParts { fill: Stateful::new(fill), text, edge: None, ..soft })
 }
 
 /// The metrics of a labelled switch lit in a status tone (`SwitchTones::Status`): a small tile, a small control high

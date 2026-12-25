@@ -192,6 +192,12 @@ struct Laid {
 /// a one-row flyout on a one-tool button, and still activates as a click on release. A modified press is never a double
 /// click.
 ///
+/// A primary press on the button while its flyout is open closes the flyout, and its release is the click it is with
+/// the flyout closed. Held past the hold deadline, the press opens the flyout again on a button that has a flyout: not
+/// on a one-tool button with no lead row, whose one-row flyout only a double-click opens, so a hold there leaves it
+/// closed. A right click counts toward the double-click: a double-click that follows one at once ends with the flyout
+/// closed.
+///
 /// With `tear_off` a bar runs down the flyout's end edge, named by `RailWords::tear_off`: a press on it dragged past
 /// the press slop, a click on it, or the release over it of the press that opened the flyout closes the flyout and
 /// reports the pointer in `torn_off`, once per press. The bar is the pointer's: the rows are the keyboard's way to the
@@ -200,7 +206,8 @@ struct Laid {
 ///
 /// With a `lead_row` the flyout starts with a row of the host's above the tools, which reports `lead_ran`, and the
 /// button has a flyout even with no tools; the lead row then stands for the button and wears the check mark. With an `idle_icon` the button shows that icon while it is not selected, named
-/// and tipped by its own label. With `context_selects` a right click also selects the shown tool.
+/// and tipped by its own label. With `context_selects` a right click or the Menu key also selects the shown tool on a button
+/// that has a flyout.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(overlay, probe(FlyoutButton<'static, u8>))]
 pub struct FlyoutButton<'a, T: Value + 'static> {
@@ -508,8 +515,13 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             };
             // A reveal of another tool than the shown one opens the flyout on its row; it selects nothing.
             let reveal = self.reveal_row.is_some_and(|at| at != shown_at);
-            // One-tool slots opt in to double-click only, never ordinary drag or reveal.
-            if (double_open || (self.has_flyout() && (away || reveal))) && !menu.is_open(cx) {
+            // A press on the slot closes the open flyout at once, so its release is a plain click; held on, the hold above
+            // opens the flyout again. A press right after a right click counts as a double-click's second, and closes too.
+            let pressed = matches!(phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary);
+            if pressed && menu.is_open(cx) {
+                menu.close(cx);
+            } else if (double_open || (self.has_flyout() && (away || reveal))) && !menu.is_open(cx) {
+                // One-tool slots opt in to double-click only, never ordinary drag or reveal.
                 menu.open(cx);
             }
             open = menu.is_open(cx);
@@ -520,7 +532,12 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let pressing = cx.press().phase.is_press();
         let activated = cx.activation().is_some();
         let held = {
+            let new_press = matches!(cx.press().phase, PressPhase::Down { .. });
             let slot = cx.memory::<Held>();
+            // A press can follow a release with no pass between them: what the last press opened is not this one's.
+            if new_press {
+                slot.0 = false;
+            }
             if pressing {
                 slot.0 |= open;
             }
@@ -571,7 +588,8 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             return;
         }
         // A right click selects the shown tool too: the request is recorded after `update`, so it is read here.
-        if self.context_selects && self.picked.is_none() && cx.context_requested() {
+        // A one-tool button has no flyout for the request to open, so the request selects nothing there.
+        if self.context_selects && self.has_flyout() && self.picked.is_none() && cx.context_requested() {
             // The shown tool's own command is what runs, not the button's click command.
             let enabled =
                 self.laid.as_ref().and_then(|laid| laid.resolved.get(laid.shown)).and_then(Option::as_deref).is_some_and(|resolved| resolved.enabled);

@@ -83,8 +83,8 @@ pub struct TypeBarOutput {
     /// are the size field's own, in the unit the bar shows.
     pub size_out_of_range: Option<RangeAlert>,
     /// The size field took text with the other decimal mark ("12,5" where the decimal mark is the dot) and kept the
-    /// number in front of it, in the pass it committed: the host raises the invalid-entry alert (`Alert::restored`)
-    /// over the field's range, in the unit it shows.
+    /// number in front of it, in the pass it committed, or Enter over text that is no number ("abc") put the size
+    /// back: the host raises the invalid-entry alert (`Alert::restored`) over the field's range, in the unit it shows.
     pub size_invalid_entry: Option<RangeAlert>,
     /// The Warp Text button was pressed.
     pub warp: bool,

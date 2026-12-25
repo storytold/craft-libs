@@ -1262,6 +1262,32 @@ mod store {
         assert!(client.service_is_down("https://fonts.example.com/a"));
     }
 
+    /// A request fails on the network after the user asked again: it started before that, so the service is not down.
+    /// Asking another service again has no part in it.
+    #[test]
+    fn a_request_from_before_a_retry_does_not_mark_the_service_down() {
+        for (retried, other) in [(false, false), (true, false), (false, true)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/v1/x", listener.local_addr().unwrap());
+            let client = Client::default();
+            let (retry, service) = (client.clone(), url.clone());
+            let server = std::thread::spawn(move || {
+                let (request, _) = listener.accept().unwrap();
+                if retried {
+                    retry.clear_service_down(&service);
+                }
+                if other {
+                    retry.clear_service_down("https://other.example.com");
+                }
+                // Closes both without an answer.
+                drop((request, listener));
+            });
+            assert!(client.get_from_service(&url, 100, &Cancel::new(), &mut |_| {}).is_err_and(|e| e.is_network()));
+            server.join().unwrap();
+            assert_eq!(client.service_is_down(&url), !retried);
+        }
+    }
+
     #[test]
     fn loopback_http_is_refused_outside_the_preview_service() {
         let server = Server::start();
