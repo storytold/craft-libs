@@ -10,6 +10,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   opened, or the system passed the focus through another window as it closed, every menu closed with it. Apps change
   nothing.
 
+### craft-xfl: fill regions and stroke groups built in one pass over the edges
+
+- `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
+  style's segments in one pass, `fill_region_loops` chains a style's segments into loops and counts the loops that do
+  not return to their start (it adds no closing segment), `group_strokes` groups the stroked edges by style, and
+  `stroke_runs` splits their segments into continuous runs. An app that scanned every edge once per style no longer
+  has to.
+- The loops and runs come out in the same order as that per-style scan, so an app that builds its paths from them
+  draws the same outlines, apart from the curve case below.
+- Deliberate difference from the app-local copies this replaces: a curve whose ends round equal to 1/100 px but whose
+  control point is away from them is kept, since it has extent. Only segments whose every point rounds equal are
+  skipped.
+
 ### craft-ui-widgets: large document tabs are only taller
 
 - `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,
@@ -22,6 +35,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   level stood two steps in, and a narrow list took part of the step from the deeper levels. In a narrow list the name
   is now cut before the indent narrows.
 - `TreeLeaves::NoDisclosure` gives a `List` of nested rows that never open or close the same layout.
+
+### craft-ui-patterns: `NamedPresetRow` keeps its icon buttons beside the picker in a narrow panel
+
+- With `NamedPresetStyle::Menu` the Manage presets button, and with `NamedPresetStyle::Icons` the Save and Delete
+  buttons, stay on the picker's line. The picker narrows and its name elides, where the buttons went to a second line.
+  They wrap only where the picker at its least width leaves them no room. Text buttons and file entries wrap as before.
+- `layout::fits_one_line_narrowed` tells whether a line fits its room with every control at its least width.
+- The name prompt of a `Menu` row opens after the Manage presets button instead of before it.
 
 ### craft-testkit: a loopback port a test can close and open again
 
