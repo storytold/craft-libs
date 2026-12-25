@@ -242,6 +242,8 @@ impl Decoder {
     }
 
     /// Parse an `avcC` record: SPS/PPS and the NAL length size used by [`Decoder::decode`].
+    /// A refused record can leave some of its parameter sets behind: [`Decoder::reset`] the decoder
+    /// before giving it another stream.
     pub fn configure_avcc(&mut self, avcc: &[u8]) -> Result<()> {
         let (nal_length_size, sets) = avcc_parameter_sets(avcc)?;
         for nal in sets {

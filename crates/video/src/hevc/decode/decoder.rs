@@ -240,6 +240,7 @@ impl Decoder {
     }
 
     /// Parse an `hvcC` record: parameter-set arrays and the NAL length size used by [`Decoder::decode`].
+    /// A refused record can leave some of its parameter sets behind: go on with a new decoder.
     pub fn configure_hvcc(&mut self, hvcc: &[u8]) -> Result<()> {
         let (nal_length_size, nals) = hvcc_nals(hvcc)?;
         for nal in nals {
