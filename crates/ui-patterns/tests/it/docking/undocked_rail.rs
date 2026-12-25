@@ -173,6 +173,18 @@ impl Bed {
         self.layout().floating.iter().find(|window| window.contains(&RAIL)).expect("the rail floats").rect
     }
 
+    /// Asserts that the action that floated the toolbar `floated` opens its window one step wide. The column's steps set
+    /// the window's width in the frames after, whatever it opened at.
+    fn assert_opened_one_step_wide(&self, floated: usize) {
+        let actions = self.actions.borrow();
+        let opened = actions.iter().find_map(|action| match action {
+            Action::Float { panel, rect, .. } if *panel == floated => Some(*rect),
+            _ => None,
+        });
+        let opened = opened.expect("the dock reports the float");
+        assert!((opened.width() - grid().width(1)).abs() <= 1.0, "the window opens ({opened:?}) one step wide");
+    }
+
     /// Asserts that the rail's window is `steps` steps wide and ends where its tools do.
     fn assert_fits(&self, steps: u16) {
         let (window, view) = (self.window(), self.view.get());
@@ -291,6 +303,7 @@ fn the_float_command_fits_a_toolbar_that_leaves_the_bottom() {
     bed.fixture.frame(vec![pointer::moved(tab)]).frame(vec![pointer::secondary(tab, true)]).frame(vec![pointer::secondary(tab, false)]).idle(2);
     let float = bed.fixture.by_label("Float").expect("the tab menu's Float row");
     bed.fixture.click(&float).settle();
+    bed.assert_opened_one_step_wide(RAIL);
     bed.assert_fits(1);
 }
 
@@ -349,6 +362,7 @@ fn a_flyouts_float_button_opens_a_toolbar_at_its_steps() {
     bed.fixture.click(&icon).settle();
     let float = bed.fixture.by_label("Float").expect("the flyout's Float button");
     bed.fixture.click(&float).settle();
+    bed.assert_opened_one_step_wide(OPTIONS);
     let layout = bed.layout();
     let window = layout.floating.iter().find(|window| window.contains(&OPTIONS)).expect("the toolbar floats");
     assert_eq!(window.column.steps, Some(1));
