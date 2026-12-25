@@ -170,6 +170,60 @@ pub(super) fn decls(css: &str) -> impl Iterator<Item = (String, &str)> {
     })
 }
 
+/// Whether CSS knows `value` (in lower case, its words one space apart) as a `display`: one keyword, or the words of
+/// the longer form in any order (css-display-3 §2). A function (`var()`) is known only once it is worked out, so it
+/// counts, as in a browser.
+fn is_display(value: &str) -> bool {
+    const ALONE: [&str; 21] = [
+        "none",
+        "contents",
+        "inline-block",
+        "inline-table",
+        "inline-flex",
+        "inline-grid",
+        "table-row-group",
+        "table-header-group",
+        "table-footer-group",
+        "table-row",
+        "table-cell",
+        "table-column-group",
+        "table-column",
+        "table-caption",
+        "ruby-base",
+        "ruby-text",
+        "ruby-base-container",
+        "ruby-text-container",
+        "initial",
+        "inherit",
+        "unset",
+    ];
+    // An outer, an inner and the list item's word, each at most once.
+    let (mut outer, mut inner, mut item) = (0, 0, 0);
+    let words = value.split(' ').all(|word| {
+        match word {
+            "block" | "inline" | "run-in" => outer += 1,
+            "flow" | "flow-root" | "table" | "flex" | "grid" | "ruby" | "math" => inner += 1,
+            "list-item" => item += 1,
+            _ => return false,
+        }
+        true
+    });
+    ALONE.contains(&value)
+        || matches!(
+            value,
+            "revert"
+                | "revert-layer"
+                | "-webkit-box"
+                | "-webkit-inline-box"
+                | "-webkit-flex"
+                | "-webkit-inline-flex"
+                | "-ms-flexbox"
+                | "-ms-inline-flexbox"
+        )
+        || value.contains("var(")
+        || (words && outer <= 1 && inner <= 1 && item <= 1)
+}
+
 /// Loads the bytes of an image an `img` names by a source other than a `data:` URI (a path
 /// relative to the HTML file). `None` when it can't be found. A picture used more than once can
 /// share one buffer.
@@ -1381,9 +1435,13 @@ impl<'r> Builder<'r> {
         }
         let css = self.css_of(name, attrs);
         let ElementStyle { mut fmt, block_background, align, preserve, page_break, page_break_after } = self.element_style(name, attrs, kind, &css);
-        let display = decls(&css).filter(|(k, _)| k == "display").last().map(|(_, v)| v.to_ascii_lowercase()).unwrap_or_default();
-        // The words of a value can stand apart by a tab or a line break too.
-        let display = display.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+        // The last value CSS knows counts, as a browser drops any other. Its words can stand apart by a tab or a line break too.
+        let display = decls(&css)
+            .filter(|(k, _)| k == "display")
+            .map(|(_, v)| v.to_ascii_lowercase().split_ascii_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|v| is_display(v))
+            .last()
+            .unwrap_or_default();
         let inline_box = display.contains("inline-") || display.starts_with("inline ") || display == "table-cell";
         // `<span style="display: block">` starts and ends a paragraph, as a `div` does. It is
         // styled above as the inline element it is: it keeps its link, highlight and shading.
