@@ -1,17 +1,23 @@
 use super::parse::column_grid;
 use super::state::{
-    CellDef, CommentData, Dest, HeaderFooter, MARK_CLOSE, MARK_OPEN, MAX_GROUPS, MAX_NOTE_BLOCKS, MAX_NOTES, MAX_REV_AUTHORS, MAX_SECTIONS, NoteData,
-    Output, PageGeom, SecFmt, St, Sub,
+    CellDef, CommentData, Dest, HeaderFooter, ListLevel, MARK_CLOSE, MARK_OPEN, MAX_GROUPS, MAX_NOTE_BLOCKS, MAX_NOTES, MAX_REV_AUTHORS,
+    MAX_SECTIONS, NoteData, Output, PageGeom, SecFmt, St, Sub,
 };
 use super::styles::{StyleDef, drop_style_formatting, style_fmt};
 use super::{Arc, Cell, FBlock, FTable, Fmt, HashMap, HashSet, Inline, Kind, Meta, Para, Rgb, model};
 use crate::date::{dttm_to_iso, iso_date};
 
+pub(super) struct BookmarkCapture {
+    depth: usize,
+    end: bool,
+    pub(super) name: String,
+}
+
 #[derive(Default)]
 pub(super) struct Reader {
     pub(super) st: St,
     stack: Vec<St>,
-    overflow: usize,
+    pub(super) overflow: usize,
     pub(super) fonts: HashMap<i32, Arc<str>>,
     pub(super) font_cur: i32,
     pub(super) font_name: String,
@@ -48,9 +54,9 @@ pub(super) struct Reader {
     pub(super) style_def_cur: StyleDef,
     pub(super) meta: Meta,
     pub(super) info_text: String,
-    // Lists: list id → ordered per level; override ls → list id.
-    pub(super) lists: HashMap<i32, Vec<bool>>,
-    pub(super) list_cur: Vec<bool>,
+    // Lists: list id → its levels; override ls → list id.
+    pub(super) lists: HashMap<i32, Vec<ListLevel>>,
+    pub(super) list_cur: Vec<ListLevel>,
     pub(super) list_cur_id: i32,
     pub(super) overrides: HashMap<i32, i32>,
     pub(super) ov_list: i32,
@@ -73,7 +79,9 @@ pub(super) struct Reader {
     pub(super) pict_nat: (i32, i32),
     /// The mapping mode `N` of `\wmetafileN`.
     pub(super) pict_mm: i32,
-    pub(super) bkmk: Option<(usize, String)>,
+    pub(super) bkmk: Option<BookmarkCapture>,
+    /// Starts in the current story, keyed by name, and whether their first end was kept.
+    bookmark_starts: HashMap<String, bool>,
     /// Authors of tracked changes (`\revtbl`), and the entry being read.
     rev_authors: Vec<String>,
     pub(super) rev_name: String,
@@ -94,10 +102,12 @@ pub(super) struct Reader {
     pub(super) defs: Vec<CellDef>,
     pub(super) def_cur: CellDef,
     pub(super) row_header: bool,
+    /// `\taprtl` (or `\rtlrow`) in the row definition: its cells run right to left.
+    pub(super) row_rtl: bool,
+    /// The table being read runs right to left (its first row does).
+    pub(super) table_rtl: bool,
     pub(super) created: Option<(u32, u32, u32, u32, u32)>,
-    pub(super) in_creatim: bool,
     pub(super) rule_pending: bool,
-    pub(super) info_depth: Option<usize>,
     // Notes and comments (only when the caller wants them).
     pub(super) marks_on: bool,
     pub(super) sub: Option<Sub>,
@@ -114,6 +124,17 @@ pub(super) struct Reader {
     pub(super) range_ends: HashSet<i32>,
     pub(super) claimed: HashSet<i32>,
     pub(super) synth: i32,
+    /// Drawing shapes and text boxes (only when the caller wants them), and the one being read.
+    pub(super) boxes_on: bool,
+    pub(super) shape: Option<Box<super::shape::ShapeSt>>,
+    /// The depth of the group the last shape closed in, when it was read (the picture of it Word
+    /// writes right after it is not a picture of its own); whether the picture being read follows
+    /// it, and whether it is marked `\defshp`.
+    pub(super) shape_read_at: Option<usize>,
+    pub(super) pict_after_shape: bool,
+    /// The depth of the open `\*\shppict` group: a picture in it stands where the group does.
+    pub(super) shppict_at: Option<usize>,
+    pub(super) pict_defshp: bool,
 }
 
 impl Reader {
@@ -123,16 +144,19 @@ impl Reader {
 
     /// Set the output aside (a header or footer starts) or put it back (it ended), returning the
     /// other one.
-    fn swap_output(&mut self, mut o: Output) -> Output {
+    pub(super) fn swap_output(&mut self, mut o: Output) -> Output {
         std::mem::swap(&mut o.body, &mut self.body);
         std::mem::swap(&mut o.para, &mut self.para);
         std::mem::swap(&mut o.para_has, &mut self.para_has);
+        std::mem::swap(&mut o.bookmark_starts, &mut self.bookmark_starts);
         std::mem::swap(&mut o.table, &mut self.table);
         std::mem::swap(&mut o.row, &mut self.row);
         std::mem::swap(&mut o.cell, &mut self.cell);
         std::mem::swap(&mut o.defs, &mut self.defs);
         std::mem::swap(&mut o.def_cur, &mut self.def_cur);
         std::mem::swap(&mut o.row_header, &mut self.row_header);
+        std::mem::swap(&mut o.row_rtl, &mut self.row_rtl);
+        std::mem::swap(&mut o.table_rtl, &mut self.table_rtl);
         std::mem::swap(&mut o.rule_pending, &mut self.rule_pending);
         std::mem::swap(&mut o.table_rights, &mut self.table_rights);
         o
@@ -163,6 +187,7 @@ impl Reader {
     /// The header or footer group closed: keep what it held and go back to the body.
     pub(super) fn end_header_footer(&mut self) {
         let Some((_, which, body)) = self.hf.take() else { return };
+        self.attach_trailing_bookmark_ends();
         if self.para_has || !self.para.inlines.is_empty() {
             self.end_para(false);
         }
@@ -177,7 +202,8 @@ impl Reader {
 
     /// A footnote, endnote or comment group starts: read it into an output of its own.
     pub(super) fn start_sub(&mut self, comment: bool) {
-        if self.overflow > 0 || self.notes.len() >= MAX_NOTES || self.comments.len() >= MAX_NOTES {
+        // A note in a text box's text is not kept (it would have no place in the body).
+        if self.overflow > 0 || self.notes.len() >= MAX_NOTES || self.comments.len() >= MAX_NOTES || self.in_shape_text() {
             self.st.dest = Dest::Skip;
             return;
         }
@@ -195,6 +221,7 @@ impl Reader {
     /// The footnote or comment group closed: keep its text and leave a marker in the body.
     pub(super) fn end_sub(&mut self) {
         let Some(sub) = self.sub.take() else { return };
+        self.attach_trailing_bookmark_ends();
         if self.para_has || !self.para.inlines.is_empty() {
             self.end_para(false);
         }
@@ -287,10 +314,12 @@ impl Reader {
         use craft_wordmodel::section::{NumFormat, SectionStart};
         let on = p != Some(0);
         let pv = p.unwrap_or(0);
-        // Inside a header or footer the word is read into a scratch copy and dropped.
+        // Shape text also uses the body reader, but its column controls are local to the box.
+        let shape_column_word = matches!(w, "colno" | "colw" | "colsr") && self.in_shape_text();
+        // Section words in a header, footer or note must not change the body's section.
         let mut scratch;
-        let sec = if self.hf.is_some() || self.sub.is_some() {
-            scratch = self.sec.clone();
+        let sec = if self.hf.is_some() || self.sub.is_some() || shape_column_word {
+            scratch = SecFmt::default();
             &mut scratch
         } else {
             &mut self.sec
@@ -314,6 +343,21 @@ impl Reader {
             "sbkodd" => sec.start = SectionStart::OddPage,
             "cols" => sec.cols = Some(pv),
             "colsx" => sec.colsx = Some(pv),
+            "colno" => sec.select_column(p),
+            "colw" => {
+                if let Some(width) = p.filter(|n| (1..=super::state::MAX_COLUMN_TWIPS).contains(n))
+                    && let Some(column) = sec.column_mut()
+                {
+                    column.width = Some(width);
+                }
+            }
+            "colsr" => {
+                if let Some(gap) = p.filter(|n| (0..=super::state::MAX_COLUMN_TWIPS).contains(n))
+                    && let Some(column) = sec.column_mut()
+                {
+                    column.gap = Some(gap);
+                }
+            }
             "linebetcol" => sec.linebetcol = on,
             "pgnrestart" => sec.pgn_restart = true,
             "pgncont" => sec.pgn_restart = false,
@@ -348,6 +392,9 @@ impl Reader {
         if self.sub.as_ref().is_some_and(|s| s.depth == self.depth()) {
             self.end_sub();
         }
+        if self.closes_shape_text() {
+            self.end_shape_text();
+        }
         self.close_field_group();
         let closing = self.st.dest;
         // Destination-level commits.
@@ -355,7 +402,7 @@ impl Reader {
             Dest::FontTbl if !self.font_name.is_empty() => self.commit_font(),
             Dest::StyleSheet if !self.style_name.is_empty() => self.commit_style(),
             Dest::RevTbl if !self.rev_name.trim().is_empty() => self.commit_author(),
-            Dest::Info(k) => {
+            Dest::Info(k) if self.stack.last().is_none_or(|parent| parent.dest != closing) => {
                 let t = std::mem::take(&mut self.info_text).trim().to_string();
                 match k {
                     1 => self.meta.title = t,
@@ -365,9 +412,10 @@ impl Reader {
                     5 => self.meta.description = t,
                     _ => {}
                 }
-                self.in_creatim = false;
             }
             Dest::Atn(k) => self.commit_atn(k),
+            Dest::ShpSv => self.commit_shape_prop(),
+            Dest::ShpInst if self.closes_shape_inst() => self.finish_shape(),
             _ => {}
         }
         let Some(mut prev) = self.stack.pop() else { return };
@@ -392,19 +440,71 @@ impl Reader {
             self.pict_depth = None;
             self.finish_pict();
         }
-        if let Some((d, _)) = &self.bkmk
-            && self.depth() < *d
-            && let Some((_, name)) = self.bkmk.take()
-        {
-            let name = name.trim().to_string();
-            if !name.is_empty() {
-                self.para.inlines.push(Inline::Anchor(name));
-                self.para_has = true;
-            }
+        let depth = self.depth();
+        if let Some(bookmark) = self.bkmk.take_if(|b| depth < b.depth) {
+            self.finish_bookmark(bookmark);
         }
         self.st = prev;
+        self.after_shape_group();
         if self.hf.as_ref().is_some_and(|(d, _, _)| self.depth() < *d) {
             self.end_header_footer();
+        }
+    }
+
+    pub(super) fn capture_bookmark(&mut self, end: bool) {
+        self.bkmk = Some(BookmarkCapture { depth: self.depth(), end, name: String::new() });
+    }
+
+    fn finish_bookmark(&mut self, bookmark: BookmarkCapture) {
+        let name = bookmark.name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let inline = if bookmark.end {
+            // An unmatched or duplicate end would otherwise create a paragraph of its own.
+            let Some(ended) = self.bookmark_starts.get_mut(name) else { return };
+            if std::mem::replace(ended, true) {
+                return;
+            }
+            Inline::AnchorEnd(name.to_string())
+        } else {
+            self.bookmark_starts.entry(name.to_string()).or_insert(false);
+            Inline::Anchor(name.to_string())
+        };
+        self.para.inlines.push(inline);
+        self.para_has = true;
+    }
+
+    /// The last paragraph read into the current story, in the open cell, row or table or else the body.
+    fn last_para_mut(&mut self) -> Option<&mut Para> {
+        let blocks = if !self.cell.is_empty() {
+            &mut self.cell
+        } else if let Some(c) = self.row.last_mut() {
+            &mut c.blocks
+        } else if let Some(c) = self.table.last_mut().and_then(|r| r.last_mut()) {
+            &mut c.blocks
+        } else {
+            &mut self.body
+        };
+        match blocks.last_mut() {
+            Some(FBlock::Para(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// When the pending paragraph holds only bookmark ends, and the story is about to close, move
+    /// them to the end of its last paragraph so that they don't make a paragraph (or cell) of their own.
+    pub(super) fn attach_trailing_bookmark_ends(&mut self) {
+        if self.para.inlines.is_empty() || !self.para.inlines.iter().all(|i| matches!(i, Inline::AnchorEnd(_))) {
+            return;
+        }
+        let ends = std::mem::take(&mut self.para.inlines);
+        match self.last_para_mut() {
+            Some(p) => {
+                p.inlines.extend(ends);
+                self.para_has = false;
+            }
+            None => self.para.inlines = ends,
         }
     }
 
@@ -437,7 +537,8 @@ impl Reader {
         let read = std::mem::take(&mut self.para);
         let props = self.para_props(&self.st);
         let mut p = Para { inlines: read.inlines, mark_ins: read.mark_ins, mark_del: read.mark_del, ..props };
-        if p.kind == Kind::Normal && p.inlines.is_empty() && self.rule_pending {
+        // Bookmark ends show nothing: an empty paragraph that only closes bookmarks is still a rule.
+        if p.kind == Kind::Normal && p.inlines.iter().all(|i| matches!(i, Inline::AnchorEnd(_))) && self.rule_pending {
             p.kind = Kind::Rule;
         }
         self.rule_pending = false;
@@ -475,6 +576,7 @@ impl Reader {
     }
 
     pub(super) fn end_row(&mut self) {
+        self.attach_trailing_bookmark_ends();
         if self.para_has {
             self.end_cell();
         }
@@ -505,12 +607,32 @@ impl Reader {
                 && let Some(prev) = out.last_mut()
             {
                 prev.colspan = (prev.colspan + 1).min(63);
+                // The dropped cell's bookmark ends move to the end of the cell it joins.
+                let ends: Vec<Inline> = c
+                    .blocks
+                    .iter_mut()
+                    .filter_map(|b| if let FBlock::Para(p) = b { Some(p) } else { None })
+                    .flat_map(|p| {
+                        let (ends, rest) = std::mem::take(&mut p.inlines).into_iter().partition(|i| matches!(i, Inline::AnchorEnd(_)));
+                        p.inlines = rest;
+                        ends
+                    })
+                    .collect::<Vec<_>>();
+                if !ends.is_empty() {
+                    match prev.blocks.last_mut() {
+                        Some(FBlock::Para(p)) => p.inlines.extend(ends),
+                        _ => prev.blocks.push(FBlock::Para(Para { inlines: ends, ..Default::default() })),
+                    }
+                }
                 continue;
             }
             out.push(c);
         }
         if !out.is_empty() && self.table.len() < craft_wordmodel::table::MAX_ROWS {
             rights.truncate(out.len());
+            if self.table.is_empty() {
+                self.table_rtl = self.row_rtl;
+            }
             self.table.push(out);
             self.table_rights.push(rights);
         }
@@ -529,7 +651,8 @@ impl Reader {
             let rights = std::mem::take(&mut self.table_rights);
             let widths = column_grid(&mut rows, &rights);
             // Word draws only the borders the cells name: no grid style, each cell its own.
-            self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra: None, kept: None, wrap: None }));
+            let extra = std::mem::take(&mut self.table_rtl).then(|| Box::new(model::TableExtra { rtl: true, ..Default::default() }));
+            self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra, kept: None, wrap: None }));
         }
     }
 }

@@ -1,0 +1,565 @@
+//! The transform box: corner, edge, turn and distort drags.
+
+use craft_behavior::Anchor9;
+use craft_behavior::geometry::{BoxPart, BoxRules, BoxState, ScaleOrigin, ScaleRule, TransformMode, drag};
+use craft_keymap::Mods;
+use kurbo::{Point, Rect, Vec2};
+
+fn p(x: f64, y: f64) -> Point {
+    Point::new(x, y)
+}
+
+/// 100 by 50 at the origin, the reference point at its centre.
+fn session() -> BoxState {
+    BoxState::from_rect(Rect::new(0.0, 0.0, 100.0, 50.0))
+}
+
+#[test]
+fn corner_drag_preserves_the_offset_of_the_press() {
+    let start = session();
+    let press = p(96.0, 47.0);
+    let rules = BoxRules::default();
+    let back = drag(&start, &start, BoxPart::Corner(2), press, press, Mods::default(), &rules);
+    assert_eq!(back, start, "returning to the press must restore the box");
+    let moved = drag(&start, &start, BoxPart::Corner(2), press, press + Vec2::new(20.0, 10.0), Mods::SHIFT, &rules);
+    assert!(near(moved.quad[2], start.quad[2] + Vec2::new(20.0, 10.0)), "the corner follows the movement, keeping the press offset");
+    assert!(near(moved.quad[0], start.quad[0]), "the opposite corner stays fixed");
+}
+
+fn dragged(from: Point, to: Point, mods: Mods, rules: &BoxRules) -> BoxState {
+    let start = session();
+    drag(&start, &start, start.part_at(from, 8.0), from, to, mods, rules)
+}
+
+fn near(a: Point, b: Point) -> bool {
+    (a - b).hypot() < 1e-6
+}
+
+fn corners_are(s: &BoxState, x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
+    let want = BoxState::from_rect(Rect::new(x0, y0, x1, y1)).quad;
+    s.quad.iter().zip(&want).all(|(a, b)| near(*a, *b))
+}
+
+fn turns(q: &[Point; 4]) -> [f64; 4] {
+    std::array::from_fn(|k| (q[(k + 1) % 4] - q[k]).cross(q[(k + 2) % 4] - q[(k + 1) % 4]))
+}
+
+#[test]
+fn proportional_corner_uses_the_larger_relative_drag_even_when_shrinking() {
+    let rules = BoxRules::default().with_scale(ScaleRule::LargerAxis);
+    let wider = dragged(p(100.0, 50.0), p(200.0, 60.0), Mods::NONE, &rules);
+    assert!(corners_are(&wider, 0.0, 0.0, 200.0, 100.0));
+    let smaller = dragged(p(100.0, 50.0), p(75.0, 50.0), Mods::NONE, &rules);
+    assert!(corners_are(&smaller, 0.0, 0.0, 75.0, 37.5));
+}
+
+#[test]
+fn a_proportional_corner_follows_the_diagonal_and_flips_past_the_anchor() {
+    let rules = BoxRules::default();
+    // (200, 60) projects on the diagonal from (0, 0) through (100, 50) at 1.84 of it.
+    let kept = dragged(p(100.0, 50.0), p(200.0, 60.0), Mods::NONE, &rules);
+    assert!(corners_are(&kept, 0.0, 0.0, 184.0, 92.0), "{:?}", kept.quad);
+    let flipped = dragged(p(100.0, 50.0), p(-100.0, -50.0), Mods::NONE, &rules);
+    assert!(corners_are(&flipped, 0.0, 0.0, -100.0, -50.0), "{:?}", flipped.quad);
+    let freed = dragged(p(100.0, 50.0), p(200.0, 60.0), Mods::SHIFT, &rules);
+    assert!(corners_are(&freed, 0.0, 0.0, 200.0, 60.0), "{:?}", freed.quad);
+    // A distorted box: the corner lands on the pointer's projection on the anchor–corner line.
+    let start = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(120.0, 80.0), p(0.0, 50.0)], p(50.0, 30.0));
+    let to = p(150.0, 120.0);
+    let got = drag(&start, &start, BoxPart::Corner(2), p(120.0, 80.0), to, Mods::NONE, &rules);
+    let d = Vec2::new(120.0, 80.0);
+    let want = Point::ORIGIN + d * (to.to_vec2().dot(d) / d.hypot2());
+    assert!(near(got.quad[2], want), "{:?} vs {want:?}", got.quad);
+    assert!(near(got.quad[0], p(0.0, 0.0)), "{:?}", got.quad);
+}
+
+/// The angle of a box turned 25.59° after an outside drag turning `by` degrees about its centre.
+fn turned(by: f64, mods: Mods) -> f64 {
+    let start = session().turned_about_pivot(25.59f64.to_radians());
+    let c = start.pivot;
+    let at = |deg: f64| c + Vec2::from_angle(deg.to_radians()) * 200.0;
+    let from = at(0.0);
+    assert_eq!(start.part_at(from, 8.0), BoxPart::Outside);
+    drag(&start, &start, BoxPart::Outside, from, at(by), mods, &BoxRules::default()).angle()
+}
+
+#[test]
+fn shift_snaps_the_turn_not_the_absolute_angle() {
+    let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} != {b}");
+    close(turned(20.0, Mods::SHIFT), 40.59);
+    close(turned(-20.0, Mods::SHIFT), 10.59);
+    close(turned(7.0, Mods::SHIFT), 25.59);
+    close(turned(8.0, Mods::SHIFT), 40.59);
+    close(turned(20.0, Mods::NONE), 45.59);
+}
+
+#[test]
+fn scale_mode_never_turns_the_box_and_cmd_still_only_scales() {
+    let (free, scale) = (BoxRules::default(), BoxRules::in_mode(TransformMode::Scale));
+    let outside = (p(150.0, 25.0), p(150.0, 80.0));
+    assert!(dragged(outside.0, outside.1, Mods::NONE, &free).angle().abs() > 0.1, "Free Transform turns the box from outside");
+    assert_eq!(dragged(outside.0, outside.1, Mods::NONE, &scale), session(), "Scale leaves the box as it was");
+    assert_eq!(scale.drag_kind(BoxPart::Outside, Mods::NONE), None, "the outside takes no drag in Scale");
+    for (from, to) in [(p(100.0, 50.0), p(130.0, 60.0)), (p(100.0, 25.0), p(100.0, 60.0))] {
+        let plain = dragged(from, to, Mods::NONE, &scale);
+        assert_ne!(dragged(from, to, Mods::CMD, &free), plain, "Free Transform distorts or skews with ⌘");
+        assert_eq!(dragged(from, to, Mods::CMD, &scale), plain, "⌘ scales in Scale as a plain drag does");
+    }
+}
+
+#[test]
+fn a_distort_corner_stops_before_the_box_folds() {
+    let rules = BoxRules::default();
+    let start = session();
+    // The top left far past the bottom right.
+    let q = drag(&start, &start, BoxPart::Corner(0), p(0.0, 0.0), p(300.0, 200.0), Mods::CMD, &rules).quad;
+    let sign = turns(&start.quad)[0].signum();
+    assert!(turns(&q).iter().all(|t| t * sign > 0.0), "still convex: {q:?}");
+    assert_eq!(q[1..], start.quad[1..], "the other corners stay put");
+    // As far as it could along the drag: up to the diagonal from (100, 0) to (0, 50).
+    assert!((q[0].x * 2.0 - q[0].y * 3.0).abs() < 1e-6, "{q:?}");
+    assert!((q[0] - p(300.0 / 7.0, 200.0 / 7.0)).hypot() < 0.5, "{q:?}");
+    // A drag that keeps the box convex is not held back.
+    let q = drag(&start, &start, BoxPart::Corner(0), p(0.0, 0.0), p(2.0, 4.0), Mods::CMD, &rules).quad;
+    assert!(near(q[0], p(2.0, 4.0)), "{q:?}");
+    // A flat box has no fold to stop at: the corner goes where it is dragged.
+    let flat = BoxState::new([p(0.0, 0.0), p(1.0, 0.0), p(2.0, 0.0), p(3.0, 0.0)], p(1.5, 0.0));
+    let q = drag(&flat, &flat, BoxPart::Corner(0), p(0.0, 0.0), p(5.0, 5.0), Mods::CMD, &rules).quad;
+    assert_eq!(q, [p(5.0, 5.0), p(1.0, 0.0), p(2.0, 0.0), p(3.0, 0.0)]);
+}
+
+/// H skew is negative where the top edge leans to the right, read in the turned box, by hand and typed alike
+/// (storytold/photocraft#27201). The numbers are the reference application's readings.
+#[test]
+fn a_top_edge_leaning_right_reads_as_a_negative_h_skew() {
+    let rect = Rect::new(100.0, 100.0, 800.0, 500.0);
+    let rules = BoxRules::in_mode(TransformMode::Skew);
+    let start = BoxState::from_rect(rect);
+    let grab = p(450.0, 100.0);
+    let leaning = drag(&start, &start, start.part_at(grab, 8.0), grab, grab + Vec2::new(100.0, 0.0), Mods::NONE, &rules);
+    assert!(near(leaning.quad[0], p(200.0, 100.0)) && near(leaning.quad[3], p(100.0, 500.0)), "{:?}", leaning.quad);
+    let read = leaning.parts(rect, 0.0);
+    assert!((read.skew_h + 14.04).abs() < 0.005, "{read:?}");
+    assert!((read.w - 1.0).abs() < 1e-9 && (read.h - 1.0).abs() < 1e-9 && read.angle.abs() < 1e-9, "only the skew changes: {read:?}");
+
+    // Turned a quarter clockwise, the side on top is the box's left one.
+    let turned = start.turned_about_pivot(std::f64::consts::FRAC_PI_2);
+    let grab = turned.quad[3].midpoint(turned.quad[0]);
+    let read = drag(&turned, &turned, turned.part_at(grab, 8.0), grab, grab + Vec2::new(80.0, 0.0), Mods::NONE, &rules).parts(rect, 0.0);
+    assert!(read.skew_h > 0.0 && read.w > 1.0 && read.h < 1.0, "{read:?}");
+
+    let mut to = start.parts(rect, 0.0);
+    to.skew_h = 20.0;
+    let typed = start.with_parts(rect, 0.0, to);
+    assert!(typed.quad[0].x < start.quad[0].x && typed.quad[3].x > start.quad[3].x, "a positive skew leans the top to the left: {:?}", typed.quad);
+    assert!((typed.parts(rect, 0.0).skew_h - 20.0).abs() < 1e-9, "reads back as typed: {:?}", typed.parts(rect, 0.0));
+}
+
+#[test]
+fn a_corners_box_keeps_a_corner_proportional_until_shift_and_stretches_an_edge_on_one_axis() {
+    let linked = BoxRules::default().with_scale(ScaleRule::Corners);
+    let unlinked = linked.with_aspect_linked(false);
+    for rules in [&linked, &unlinked] {
+        // A plain corner keeps the proportions along the diagonal, whatever the aspect link says.
+        let kept = dragged(p(100.0, 50.0), p(200.0, 60.0), Mods::NONE, rules);
+        assert!(corners_are(&kept, 0.0, 0.0, 184.0, 92.0), "{:?}", kept.quad);
+        // ⇧ frees them.
+        let freed = dragged(p(100.0, 50.0), p(200.0, 60.0), Mods::SHIFT, rules);
+        assert!(corners_are(&freed, 0.0, 0.0, 200.0, 60.0), "{:?}", freed.quad);
+        // The right edge's middle stretches only x, with ⇧ or without.
+        for mods in [Mods::NONE, Mods::SHIFT] {
+            let edge = dragged(p(100.0, 25.0), p(150.0, 40.0), mods, rules);
+            assert!(corners_are(&edge, 0.0, 0.0, 150.0, 50.0), "{mods:?}: {:?}", edge.quad);
+        }
+    }
+    // A ⌘ corner distorts as it does under the default rule: the gesture is left alone.
+    let distorted = dragged(p(100.0, 50.0), p(200.0, 60.0), Mods::CMD, &linked);
+    assert_eq!(distorted, dragged(p(100.0, 50.0), p(200.0, 60.0), Mods::CMD, &BoxRules::default()));
+    assert!(near(distorted.quad[2], p(200.0, 60.0)) && near(distorted.quad[0], p(0.0, 0.0)), "{:?}", distorted.quad);
+}
+
+#[test]
+fn a_shape_box_scales_corners_by_the_diagonal_and_edges_on_one_axis() {
+    // The reference measurement: the bounds 100,98–723,451, the bottom-right handle dragged by
+    // (−100, −60), give about 100,98–621,394.
+    let start = BoxState::from_rect(Rect::new(100.0, 98.0, 723.0, 451.0));
+    let shaped = |from: Point, to: Point, mods: Mods, rules: &BoxRules| drag(&start, &start, start.part_at(from, 8.0), from, to, mods, rules);
+    let linked = BoxRules::default().with_scale(ScaleRule::Shape);
+    let unlinked = linked.with_aspect_linked(false);
+    let s = 1.0 - 83_480.0 / 512_738.0;
+    for (mods, rules) in [(Mods::NONE, &linked), (Mods::SHIFT, &linked), (Mods::NONE, &unlinked)] {
+        let corner = shaped(p(723.0, 451.0), p(623.0, 391.0), mods, rules);
+        assert!(corners_are(&corner, 100.0, 98.0, 100.0 + 623.0 * s, 98.0 + 353.0 * s), "{mods:?}: {:?}", corner.quad);
+        assert!((corner.quad[2] - p(621.0, 394.0)).hypot() < 1.0, "{:?}", corner.quad);
+        // The right edge's middle, dragged 100 left: only x scales, about the left edge.
+        let edge = shaped(p(723.0, 274.5), p(623.0, 274.5), mods, rules);
+        assert!(corners_are(&edge, 100.0, 98.0, 623.0, 451.0), "{mods:?}: {:?}", edge.quad);
+    }
+}
+
+/// W and the angle of a distorted box come from the longer of its top and bottom, H from the longer of its left and
+/// right measured across it (storytold/photocraft#25396, measured in the reference application on a 100 by 100 box).
+#[test]
+fn a_distorted_box_reads_its_longer_sides() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let read = |quad: [(f64, f64); 4]| BoxState::new(quad.map(|(x, y)| p(x, y)), p(250.0, 100.0)).parts(rect, 0.0);
+    let cases = [
+        ([(200.0, 50.0), (300.0, 50.0), (330.0, 170.0), (200.0, 150.0)], (131.53, 114.04, 8.75)),
+        ([(200.0, 50.0), (330.0, 50.0), (300.0, 150.0), (200.0, 150.0)], (130.0, 100.0, 0.0)),
+        ([(180.0, 50.0), (320.0, 50.0), (300.0, 150.0), (200.0, 150.0)], (140.0, 100.0, 0.0)),
+        // One corner pulled inward leaves the longer sides as they were.
+        ([(220.0, 60.0), (300.0, 50.0), (300.0, 150.0), (200.0, 150.0)], (100.0, 100.0, 0.0)),
+    ];
+    for (quad, (w, h, angle)) in cases {
+        let got = read(quad);
+        assert!((got.w * 100.0 - w).abs() < 0.01 && (got.h * 100.0 - h).abs() < 0.01 && (got.angle - angle).abs() < 0.01, "{quad:?}: {got:?}");
+    }
+}
+
+/// Turning a distorted box through its fields turns the reading by the same angle and leaves the rest, also where
+/// two sides are equally long and rounding could pick the other one.
+#[test]
+fn turning_a_distorted_box_keeps_its_other_readings() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+    // The second box's left and right are equally long.
+    for quad in
+        [[p(200.0, 50.0), p(300.0, 50.0), p(330.0, 170.0), p(200.0, 150.0)], [p(180.0, 50.0), p(320.0, 50.0), p(300.0, 150.0), p(200.0, 150.0)]]
+    {
+        let start = BoxState::new(quad, p(250.0, 100.0));
+        for degrees in [10.0, 33.0, 71.5, -48.0] {
+            let mut to = start.parts(rect, 0.0);
+            to.angle += degrees;
+            let turned = start.with_parts(rect, 0.0, to);
+            let got = turned.parts(rect, 0.0);
+            assert!((got.w - to.w).abs() < 1e-9 && (got.h - to.h).abs() < 1e-9 && (got.angle - to.angle).abs() < 1e-9, "{got:?} for {to:?}");
+            assert!((0..4).all(|i| near(turned.quad[i], start.turned_about_pivot(degrees.to_radians()).quad[i])), "only a turn: {turned:?}");
+        }
+    }
+}
+
+/// A distorted box reads the same wherever it lies.
+#[test]
+fn moving_a_distorted_box_far_away_keeps_its_readings() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let start = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(130.0, 120.0), p(0.0, 100.0)], p(57.5, 55.0));
+    let (near, far) = (start.parts(rect, 0.0), start.moved(Vec2::new(1e12, 0.0)).parts(rect, 0.0));
+    assert!((near.w - far.w).abs() < 1e-3 && (near.h - far.h).abs() < 1e-3 && (near.angle - far.angle).abs() < 0.1, "{near:?} {far:?}");
+    // The left and right are equally long and lean opposite ways, so reading the other one shows in the skew.
+    let k = 1.0 + 3.0 / 16384.0;
+    let even = BoxState::new([p(0.0, 0.0), p(75.0 * k, 100.0 * k), p(-40.0 * k, 155.0 * k), p(-85.0 * k, 95.0 * k)], p(0.0, 0.0));
+    let (near, far) = (even.parts(rect, 0.0), even.moved(Vec2::new(1e12, 0.0)).parts(rect, 0.0));
+    assert!((near.skew_h - far.skew_h).abs() < 0.1, "{near:?} {far:?}");
+    assert!(BoxState::from_rect(rect).turned_about_pivot(0.3).moved(Vec2::new(3e5, -3e5)).is_parallelogram(), "a turned box stays one");
+}
+
+/// A skew typed on a distorted box reads back as typed, also when leaning the box makes its other side the longer one.
+#[test]
+fn a_skew_set_on_a_distorted_box_reads_back() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let start = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(80.0, 100.0), p(20.0, 100.0)], p(50.0, 50.0));
+    let now = start.parts(rect, 0.0);
+    for degrees in [-60.0, -30.0, 30.0, 60.0] {
+        let mut to = now;
+        to.skew_h = degrees;
+        let got = start.with_parts(rect, 0.0, to).parts(rect, 0.0);
+        assert!((got.skew_h - degrees).abs() < 1e-9, "{degrees} reads back as {got:?}");
+        assert!((got.w - now.w).abs() < 1e-9 && (got.h - now.h).abs() < 1e-9 && (got.angle - now.angle).abs() < 1e-9, "{got:?} from {now:?}");
+    }
+}
+
+/// A skew typed on a distorted box keeps W, H and the angle and reads back as typed, also where leaning the box would
+/// make another of its sides the longer one.
+#[test]
+fn a_skew_typed_on_a_distorted_box_keeps_its_other_readings() {
+    let rect = Rect::new(0.0, 0.0, 10.0, 10.0);
+    let boxes = [
+        [p(0.0, 0.0), p(10.0, 0.0), p(8.0, 8.0), p(0.0, 10.0)],
+        [p(0.0, 0.0), p(10.0, 0.0), p(12.0, 10.0), p(-2.0, 10.0)],
+        [p(0.0, 0.0), p(10.0, 2.0), p(12.0, 12.0), p(1.0, 9.0)],
+    ];
+    for quad in boxes {
+        for far in [0.0, 1e5] {
+            let start = BoxState::new(quad, p(5.0, 5.0)).moved(Vec2::new(far, far));
+            let now = start.parts(rect, 0.0);
+            for degrees in [-85.0, -63.43, -45.0, -30.0, 0.0, 30.0, 45.0, 60.0, 63.43, 85.0] {
+                let mut to = now;
+                to.skew_h = degrees;
+                let got = start.with_parts(rect, 0.0, to).parts(rect, 0.0);
+                assert!((got.skew_h - degrees).abs() < 1e-6, "{quad:?}: {degrees} reads back as {got:?}");
+                assert!(
+                    (got.w - now.w).abs() < 1e-6 && (got.h - now.h).abs() < 1e-6 && (got.angle - now.angle).abs() < 1e-6,
+                    "{quad:?}: {degrees} changes {now:?} to {got:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The box of a line from `a` to `b`: flat along its height, or along its width when `upright`.
+fn line_box(a: Point, b: Point, upright: bool, pivot: Point) -> BoxState {
+    BoxState::new(if upright { [a, a, b, b] } else { [a, b, b, a] }, pivot)
+}
+
+#[test]
+fn a_flat_box_scales_its_long_side_about_the_reference_point() {
+    // Level, upright, turned, and turned far from the origin, where rounding hides that the box is a parallelogram.
+    let lines = [
+        (p(10.0, 20.0), p(110.0, 20.0), false),
+        (p(10.0, 20.0), p(10.0, 120.0), true),
+        (p(10.0, 20.0), p(70.0, 100.0), false),
+        (p(10.0, 20.0), p(70.0, 100.0), true),
+        (p(300_010.1, -200_020.3), p(300_070.7, -199_940.9), false),
+    ];
+    for (a, b, upright) in lines {
+        for at in [0.0, 0.5, 1.0] {
+            let start = line_box(a, b, upright, a.lerp(b, at));
+            let about = |q: Point, k: f64| start.pivot + (q - start.pivot) * k;
+            for k in [0.5, 3.0, -1.0] {
+                // The flat side's own factor: left alone or linked.
+                for flat in [1.0, k] {
+                    let got = if upright { start.scaled_about_pivot(flat, k) } else { start.scaled_about_pivot(k, flat) };
+                    let want = line_box(about(a, k), about(b, k), upright, start.pivot);
+                    assert!(got.quad.iter().zip(&want.quad).all(|(g, w)| near(*g, *w)), "{start:?} by {k}, {flat}: {got:?}");
+                    assert_eq!(got.pivot, start.pivot);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_flat_box_scales_towards_a_reference_point_off_its_line_as_a_thin_box_does() {
+    let pivot = p(100.0, 60.0);
+    let flat = line_box(p(0.0, 20.0), p(100.0, 20.0), false, pivot);
+    let thin = BoxState::new([p(0.0, 20.0), p(100.0, 20.0), p(100.0, 20.001), p(0.0, 20.001)], pivot);
+    for (kx, ky) in [(0.5, 0.5), (0.5, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+        let (got, want) = (flat.scaled_about_pivot(kx, ky), thin.scaled_about_pivot(kx, ky));
+        assert!(got.quad.iter().zip(&want.quad).all(|(g, w)| (*g - *w).hypot() < 0.002), "{kx}, {ky}: {got:?} {want:?}");
+        assert_eq!(got.pivot, pivot);
+    }
+}
+
+#[test]
+fn a_box_that_is_one_point_stays_at_the_reference_point() {
+    let point = line_box(p(10.0, 20.0), p(10.0, 20.0), false, p(10.0, 20.0));
+    assert_eq!(point.scaled_about_pivot(0.5, 5e8), point);
+}
+
+#[test]
+fn a_box_distorted_onto_one_line_scales_along_it() {
+    let folded = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(60.0, 0.0), p(20.0, 0.0)], p(0.0, 0.0));
+    let got = folded.scaled_about_pivot(0.5, 0.5);
+    assert!(got.quad.iter().zip(&folded.quad).all(|(g, q)| near(*g, q.lerp(folded.pivot, 0.5))), "{got:?}");
+}
+
+#[test]
+fn a_box_folded_until_its_opposite_corners_meet_scales_along_its_line() {
+    // Its opposite sides cancel, exactly and with one corner off by rounding.
+    for (end, off) in [(p(100.0, 100.0), 0.0), (p(100.0, 100.0), 1e-14), (p(100.0, 0.0), 0.0), (p(50.0, 100.0), 0.0)] {
+        let folded = BoxState::new([p(0.0, 0.0), end, p(0.0, off), end], p(0.0, 0.0));
+        for (along, across) in [(-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (0.5, 1.0), (0.5, 0.5)] {
+            let got = folded.scaled_about_pivot(along, across);
+            let want = folded.quad.map(|q| p(q.x * along, q.y * along));
+            assert!(got.quad.iter().zip(&want).all(|(g, w)| near(*g, *w)), "{end:?}, off {off}, by {along}, {across}: {got:?}");
+            assert_eq!(got.pivot, folded.pivot);
+        }
+    }
+    // A reference point off the line: the other factor moves the line across it.
+    let level = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(0.0, 0.0), p(100.0, 0.0)], p(50.0, 50.0));
+    let flipped = level.scaled_about_pivot(1.0, -1.0);
+    assert!(flipped.quad.iter().zip(&level.quad).all(|(g, q)| near(*g, p(q.x, 100.0))), "{flipped:?}");
+}
+
+#[test]
+fn a_box_skewed_onto_a_line_scales_about_its_reference_point_whatever_its_rounding() {
+    // Rounding leaves the map of some of these lines an inverse.
+    for (width, height) in [(100.0, 200.0), (200.0, 100.0), (300.0, 300.0), (70.3, 191.7)] {
+        for degrees in [0.0f64, 33.0, 180.0] {
+            for x in [0.0, 1234.5] {
+                let rect = Rect::new(x, 0.0, x + width, height);
+                let start = BoxState::from_rect(rect).turned_about_pivot(degrees.to_radians());
+                let mut to = start.parts(rect, 0.0);
+                (to.skew_h, to.skew_v) = (45.0, 45.0);
+                let line = start.with_parts(rect, 0.0, to);
+                let got = line.scaled_about_pivot(0.5, 0.5);
+                let want = line.quad.map(|q| line.pivot + (q - line.pivot) * 0.5);
+                assert!(got.quad.iter().zip(&want).all(|(g, w)| near(*g, *w)), "{rect:?} turned by {degrees}: {line:?} gives {got:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_straight_line_reads_its_length_and_angle_against_its_start_box() {
+    for (rect, upright) in [(Rect::new(20.0, 40.0, 220.0, 40.0), false), (Rect::new(20.0, 40.0, 20.0, 240.0), true)] {
+        let start = BoxState::from_rect(rect);
+        let now = start.parts(rect, 0.0);
+        assert_eq!((now.w, now.h, now.angle), (1.0, 1.0, 0.0));
+        let mut to = now;
+        *(if upright { &mut to.h } else { &mut to.w }) = 0.25;
+        to.angle = 120.0;
+        let line = start.with_parts(rect, 0.0, to);
+        let got = line.parts(rect, 0.0);
+        assert!((got.w - to.w).abs() < 1e-9 && (got.h - to.h).abs() < 1e-9 && (got.angle - 120.0).abs() < 1e-9, "{got:?}");
+        assert_eq!(line.with_parts(rect, 0.0, got), line, "the reading set again changes nothing");
+    }
+}
+
+#[test]
+fn a_straight_line_is_mirrored_by_a_negative_length_and_not_leaned_by_a_skew() {
+    // Without a height, and with one of rounding noise, for which the box still has an inverse.
+    for height in [0.0, 1e-10] {
+        let rect = Rect::new(0.0, 0.0, 100.0, height);
+        let start = BoxState { pivot: p(0.0, 0.0), ..BoxState::from_rect(rect) };
+        let mut to = start.parts(rect, 0.0);
+        to.w = -0.5;
+        let mirrored = start.with_parts(rect, 0.0, to);
+        assert!(corners_are(&mirrored, 0.0, 0.0, -50.0, 0.0), "height {height}: {mirrored:?}");
+
+        let mut to = start.parts(rect, 0.0);
+        to.skew_v = 60.0;
+        assert_eq!(start.with_parts(rect, 0.0, to), start);
+        let read = start.parts(rect, 60.0);
+        assert_eq!((read.w, read.angle), (1.0, 0.0), "height {height}");
+    }
+}
+
+#[test]
+fn a_box_flattened_or_mirrored_while_turned_keeps_its_direction() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    // The reference point at the left middle, so the line runs from it.
+    let start = BoxState { pivot: p(0.0, 25.0), ..session() }.turned_about_pivot(30f64.to_radians());
+    let direction = |degrees: f64| Vec2::from_angle(degrees.to_radians());
+    let set = |s: &BoxState, edit: &dyn Fn(&mut craft_behavior::geometry::quad::Parts)| {
+        let mut to = s.parts(rect, 0.0);
+        edit(&mut to);
+        s.with_parts(rect, 0.0, to)
+    };
+    // Without a width the box has no top to read the angle from; its side still points where it did.
+    let upright = set(&start, &|to| to.w = 0.0);
+    assert!(near(upright.quad[3], upright.quad[0] + direction(120.0) * 50.0), "{upright:?}");
+
+    let line = set(&start, &|to| to.h = 0.0);
+    assert!(near(line.quad[1], line.pivot + direction(30.0) * 100.0), "{line:?}");
+    let mirrored = set(&line, &|to| (to.w, to.angle) = (-0.5, 40.0));
+    assert!(near(mirrored.quad[1], line.pivot - direction(40.0) * 50.0), "a flip and an angle set together: {mirrored:?}");
+}
+
+#[test]
+fn a_side_that_reads_no_length_takes_no_factor() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    // Flattened to no width with the reference point off the line, then turned: H still reads its whole length.
+    let line = line_box(p(50.0, 0.0), p(50.0, 50.0), true, p(20.0, 0.0)).turned_about_pivot(80f64.to_radians());
+    let now = line.parts(rect, 0.0);
+    assert!(now.w == 0.0 && (now.h - 1.0).abs() < 1e-9 && (now.angle - 80.0).abs() < 1e-9, "{now:?}");
+    let mut to = now;
+    to.w = 0.5;
+    assert_eq!(line.with_parts(rect, 0.0, to), line, "no width to scale up from 0");
+    let mut to = now;
+    to.h = 0.5;
+    let got = line.with_parts(rect, 0.0, to);
+    assert!(near(got.quad[3], got.quad[0] + (line.quad[3] - line.quad[0]) * 0.5), "{got:?}");
+    assert!(near(got.quad[0], line.quad[0]), "{got:?}");
+}
+
+#[test]
+fn a_leaned_box_that_loses_its_width_keeps_its_side() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    let level = BoxState { pivot: p(0.0, 0.0), ..session() };
+    let mut to = level.parts(rect, 0.0);
+    to.skew_h = 60.0;
+    let leaned = level.with_parts(rect, 0.0, to);
+    let side = leaned.quad[3] - leaned.quad[0];
+    for w in [0.0, 5e-10] {
+        let mut to = leaned.parts(rect, 0.0);
+        to.w = w;
+        let got = leaned.with_parts(rect, 0.0, to);
+        assert!((got.quad[3] - got.quad[0] - side).hypot() < 1e-6, "W set to {w}: {got:?}, the side was {side:?}");
+    }
+}
+
+#[test]
+fn a_flipped_box_that_loses_its_width_still_reads_as_flipped() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    let flipped = session().scaled_about_pivot(1.0, -1.0);
+    let mut to = flipped.parts(rect, 0.0);
+    to.w = 0.0;
+    let got = flipped.with_parts(rect, 0.0, to).parts(rect, 0.0);
+    assert!(got.w == 0.0 && (got.h + 1.0).abs() < 1e-9 && got.angle.abs() < 1e-9, "{got:?}");
+}
+
+#[test]
+fn a_box_with_three_corners_on_one_line_is_not_scaled_along_a_line() {
+    let folded = BoxState { quad: [p(0.0, 0.0), p(100.0, 0.0), p(50.0, 25.0), p(0.0, 50.0)], pivot: p(0.0, 0.0) };
+    assert_eq!(folded.scaled_about_pivot(0.5, 1.0), folded);
+}
+
+#[test]
+fn a_flip_across_a_turned_line_leaves_it_exactly_as_it_is() {
+    let level = line_box(p(20.0, 40.0), p(220.0, 40.0), false, p(120.0, 40.0));
+    for degrees in [7.0f64, 33.0, 61.0, 88.0] {
+        let line = level.turned_about_pivot(degrees.to_radians());
+        assert_eq!(line.scaled_about_pivot(1.0, -1.0), line, "turned by {degrees}");
+    }
+}
+
+#[test]
+fn a_width_set_on_a_flattened_box_scales_or_mirrors_it() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    let mut start = session();
+    start.pivot = p(0.0, 25.0);
+    let mut to = start.parts(rect, 0.0);
+    to.h = 0.0;
+    let flat = start.with_parts(rect, 0.0, to);
+    assert!(corners_are(&flat, 0.0, 25.0, 100.0, 25.0), "{flat:?}");
+    for (w, x1) in [(0.5, 50.0), (-0.5, -50.0)] {
+        let mut to = flat.parts(rect, 0.0);
+        to.w = w;
+        let got = flat.with_parts(rect, 0.0, to);
+        assert!(corners_are(&got, 0.0, 25.0, x1, 25.0), "W {w}: {got:?}");
+    }
+}
+
+#[test]
+fn a_scale_about_the_reference_point_keeps_it_still() {
+    let mut start = session();
+    start.pivot = p(25.0, 10.0);
+    // A reference point off the centre distinguishes the edge follower's anchor from the middle.
+    let dragged = |from: Point, to: Point, mods: Mods, rules: &BoxRules| drag(&start, &start, start.part_at(from, 8.0), from, to, mods, rules);
+    let rules = BoxRules::default().with_scale_origin(ScaleOrigin::Reference);
+    let corner = dragged(p(100.0, 50.0), p(150.0, 75.0), Mods::NONE, &rules);
+    assert!(near(corner.pivot, start.pivot));
+    assert!(!near(corner.quad[0], start.quad[0]));
+
+    let opposite = dragged(p(100.0, 50.0), p(150.0, 75.0), Mods { alt: true, ..Mods::NONE }, &rules);
+    assert!(near(opposite.quad[0], start.quad[0]));
+    assert!(!near(opposite.pivot, start.pivot));
+
+    let edge = dragged(p(100.0, 25.0), p(150.0, 25.0), Mods::NONE, &rules);
+    let factor = (edge.quad[1].x - start.pivot.x) / (start.quad[1].x - start.pivot.x);
+    assert!(near(edge.pivot, start.pivot));
+    assert!((edge.quad[0].y - (start.pivot.y + (start.quad[0].y - start.pivot.y) * factor)).abs() < 1e-6);
+    assert!((edge.quad[3].y - (start.pivot.y + (start.quad[3].y - start.pivot.y) * factor)).abs() < 1e-6);
+}
+
+#[test]
+fn a_reference_point_on_a_tiny_box_is_on_the_nearest_of_its_places() {
+    let tiny = BoxState::from_rect(Rect::new(200.49, 150.49, 200.51, 150.51));
+    for anchor in Anchor9::ALL {
+        assert_eq!(BoxState::new(tiny.quad, tiny.point_at(anchor)).anchor_of_pivot(), Some(anchor));
+    }
+}
+
+/// The canvas snaps a dragged reference point to the middles between the corners, the drags carry it through the box's
+/// perspective. Both are that place of the box.
+#[test]
+fn a_distorted_boxs_reference_point_is_on_a_place_between_the_corners_or_in_its_perspective() {
+    let quad = [p(20.0, 0.0), p(80.0, 0.0), p(100.0, 80.0), p(0.0, 80.0)];
+    let on = |at: Point| BoxState::new(quad, at).anchor_of_pivot();
+    let through = BoxState::new(quad, p(0.0, 0.0)).point_at(Anchor9::Centre);
+    assert!(!near(through, p(50.0, 40.0)));
+    assert_eq!(on(through), Some(Anchor9::Centre));
+    assert_eq!(on(p(50.0, 40.0)), Some(Anchor9::Centre));
+    assert_eq!(on(quad[1].midpoint(quad[2])), Some(Anchor9::Right));
+    assert_eq!(on(p(50.0, 35.0)), None);
+}

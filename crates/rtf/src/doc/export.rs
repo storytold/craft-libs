@@ -1,4 +1,4 @@
-use super::state::{MARK_CLOSE, MARK_OPEN, MAX_NOTE_BLOCKS};
+use super::state::{MARK_CLOSE, MARK_OPEN, MAX_COLUMN_TWIPS, MAX_NOTE_BLOCKS, MAX_SECTION_COLUMNS};
 use super::styles::{style_fmt, styled};
 use super::{
     Align, Arc, Block, Blocks, Document, FBlock, FTable, Fmt, HashSet, Inline, InlineObject, Kind, Meta, Para, Paragraph, RevMark, Rgb, VAlign, model,
@@ -56,7 +56,11 @@ pub(super) struct Annotation {
 
 pub(super) struct Writer {
     pub(super) marks: Vec<Mark>,
+    /// Whether the body emitted a footnote or an endnote, in that order.
+    pub(super) notes_written: [bool; 2],
     pub(super) t: Tables,
+    /// The document's styles: a run's own character style is written as the run's formatting.
+    pub(super) styles: std::sync::Arc<craft_wordmodel::styles::StyleSheet>,
     /// List definitions: per list, the ordered flag per level.
     pub(super) lists: Vec<[bool; 9]>,
     /// Authors of tracked changes (`\revtbl` entries after "Unknown"), when the text has any.
@@ -92,6 +96,53 @@ fn mark_doc(doc: &Document) -> Option<(Document, Vec<Mark>)> {
     Some((d, m.marks))
 }
 
+/// `doc`'s `bl` without the objects (pictures, drawings…) that sit in hidden runs; none when it
+/// has no such object. The flow keeps the objects of hidden text it keeps, and the writer gives
+/// an object no hidden state of its own, so a hidden picture would be written as a visible one.
+/// A run hidden by its character style counts, as it is written hidden.
+fn without_hidden_objects(doc: &Document, bl: &Blocks, depth: usize) -> Option<Blocks> {
+    let changed: Vec<Option<Arc<Block>>> = bl
+        .iter()
+        .map(|b| match &**b {
+            Block::Para(p) => {
+                let offs: Vec<usize> = p
+                    .run_ranges()
+                    .filter(|(_, props)| model::is_hidden(&doc.styles, props))
+                    .flat_map(|(r, _)| {
+                        let text = p.text.get(r.clone()).unwrap_or_default();
+                        text.char_indices().filter(|(_, c)| *c == craft_wordmodel::para::OBJ).map(|(i, _)| r.start + i).collect::<Vec<_>>()
+                    })
+                    .collect();
+                if offs.is_empty() {
+                    return None;
+                }
+                let mut q = p.clone();
+                for off in offs.into_iter().rev() {
+                    // A failed delete leaves the object in: it is written as it was.
+                    let _ = q.delete(off, off + craft_wordmodel::para::OBJ.len_utf8());
+                }
+                Some(Arc::new(Block::Para(q)))
+            }
+            Block::Table(t) if depth < 8 => {
+                let mut t = t.clone();
+                let mut any = false;
+                for c in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
+                    if let Some(blocks) = without_hidden_objects(doc, &c.blocks, depth + 1) {
+                        c.blocks = blocks;
+                        any = true;
+                    }
+                }
+                any.then(|| Arc::new(Block::Table(t)))
+            }
+            Block::Table(_) => None,
+        })
+        .collect();
+    if changed.iter().all(Option::is_none) {
+        return None;
+    }
+    Some(changed.into_iter().zip(bl.iter()).map(|(n, b)| n.unwrap_or_else(|| b.clone())).collect())
+}
+
 /// The story id standing for "inside a note or comment": no nested notes, no comment ranges.
 const IN_STORY: u32 = u32::MAX;
 
@@ -113,7 +164,15 @@ impl Marker<'_> {
             match &**b {
                 Block::Para(p) => {
                     let q = self.para(p, Some(note));
-                    out.extend(model::flow_paras(self.doc, &q).into_iter().map(FBlock::Para));
+                    // The plain flow carries no paragraph extras; widow control off is the one the
+                    // writer needs, as for the body (tracked deletions stay out of notes).
+                    let widow_off = !self.doc.styles.resolve_para(&q.props).widow_control;
+                    out.extend(model::flow_paras(self.doc, &q).into_iter().map(|mut fp| {
+                        if widow_off && fp.extra.is_none() {
+                            fp.extra = Some(Box::new(craft_wordmodel::props::ParaProps { widow_control: Some(false), ..Default::default() }));
+                        }
+                        FBlock::Para(fp)
+                    }));
                 }
                 Block::Table(t) if depth < 4 => {
                     for c in t.rows.iter().flat_map(|r| r.cells.iter()) {
@@ -146,9 +205,14 @@ impl Marker<'_> {
     /// the note being written, when `p` is part of one.
     fn para(&mut self, p: &Paragraph, note: Option<u32>) -> Paragraph {
         let mut q = p.clone();
+        // The marker is written with no formatting of its own, so a note reference in hidden text
+        // is dropped with its note, as a hidden picture is.
+        let hidden_runs: Vec<std::ops::Range<usize>> =
+            p.run_ranges().filter(|(_, props)| model::is_hidden(&self.doc.styles, props)).map(|(r, _)| r).collect();
         for off in p.object_offsets().into_iter().rev() {
             let Some(obj) = q.object_at(off).cloned() else { continue };
             let tok = match obj {
+                InlineObject::NoteRef { .. } if hidden_runs.iter().any(|r| r.contains(&off)) => Some(String::new()),
                 InlineObject::NoteRef { id, .. } if note == Some(id) => Some(String::from("S")),
                 InlineObject::NoteRef { .. } if note.is_some() => Some(String::new()),
                 InlineObject::NoteRef { id, kind, .. } => self.doc.parts.get(&id).map(|part| {
@@ -212,6 +276,19 @@ fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
     ));
     if s.columns.count > 1 {
         o.push_str(&format!("\\cols{}\\colsx{}", s.columns.count, tw(s.columns.space)));
+        let columns = &s.columns;
+        let count = columns.count as usize;
+        if count <= MAX_SECTION_COLUMNS
+            && columns.widths.len() == count
+            && columns.widths.iter().all(|&(width, gap)| {
+                let max = i64::from(MAX_COLUMN_TWIPS);
+                (1..=max).contains(&tw(width)) && gap.is_finite() && gap >= 0.0 && tw(gap) <= max
+            })
+        {
+            for (index, &(width, gap)) in columns.widths.iter().enumerate() {
+                o.push_str(&format!("\\colno{}\\colw{}\\colsr{}", index + 1, tw(width), tw(gap)));
+            }
+        }
         if s.columns.separator {
             o.push_str("\\linebetcol");
         }
@@ -234,6 +311,11 @@ fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
 }
 
 pub(super) const HEAD_SIZES: [f32; 6] = [20.0, 16.0, 14.0, 12.0, 12.0, 11.0];
+
+/// Whether `f` is hidden text (`\v`).
+fn hidden(f: &Fmt) -> bool {
+    f.extra.as_ref().and_then(|x| x.hidden).unwrap_or(false)
+}
 
 fn style_num(k: Kind) -> Option<u32> {
     match k {
@@ -290,8 +372,10 @@ impl Writer {
     fn cell_borders(&mut self, borders: Option<&craft_wordmodel::props::Borders>, borderless: bool, out: &mut String) {
         if let Some(b) = borders {
             for (side, opt) in [('t', &b.top), ('l', &b.left), ('b', &b.bottom), ('r', &b.right)] {
-                if let Some(border) = opt.filter(|x| x.is_visible()) {
-                    self.write_border("clbrdr", side, border, out);
+                // A drawn line of width 0 (a DOCX table border without `w:sz`) at the thinnest
+                // line: RTF has no border that is drawn and takes no room.
+                if let Some(border) = opt.filter(|x| x.is_drawn()) {
+                    self.write_border("clbrdr", side, border.as_drawn(), out);
                 }
             }
         } else if !borderless {
@@ -338,6 +422,9 @@ impl Writer {
 
     /// A run of text; place markers in it become notes and comment ranges.
     fn run(&mut self, t: &str, f: &Fmt, out: &mut String) {
+        // A character style of the document has no stylesheet here: its formatting is the run's.
+        let styled = model::with_char_style(&self.styles, f);
+        let f = styled.as_ref().unwrap_or(f);
         if !t.contains(MARK_OPEN) {
             return self.run_plain(t, f, out);
         }
@@ -368,6 +455,7 @@ impl Writer {
         let Some(m) = tok.parse::<usize>().ok().and_then(|i| self.marks.get_mut(i)) else { return };
         match std::mem::replace(m, Mark::Done) {
             Mark::Note { endnote, blocks } => {
+                self.notes_written[usize::from(endnote)] = true;
                 out.push_str("{\\super\\chftn}{\\footnote");
                 if endnote {
                     out.push_str("\\ftnalt");
@@ -437,6 +525,7 @@ impl Writer {
             (old.italic, cur.italic, "\\i", "\\i0"),
             (underline(old), underline(cur), "\\ul", "\\ulnone"),
             (old.strike, cur.strike, "\\strike", "\\strike0"),
+            (hidden(old), hidden(cur), "\\v", "\\v0"),
         ];
         for (o, c, on, off) in flags {
             if o != c {
@@ -494,6 +583,9 @@ impl Writer {
         }
         if f.strike {
             ctl.push_str("\\strike");
+        }
+        if hidden(f) {
+            ctl.push_str("\\v");
         }
         if f.sup {
             ctl.push_str("\\super");
@@ -600,7 +692,7 @@ impl Writer {
         out.push_str(&ctl);
         if let Some(c) = &p.fmt_change {
             // RTF 1.9.1: the paragraph formatting before the change, then who changed it and when.
-            let old = self.para_ctl(&c.old, intbl);
+            let old = self.old_para_ctl(&c.old, intbl);
             // The old list is the same list instance (only its level may differ).
             let list = match (c.old.list, &ls) {
                 (Some(li), Some((n, _))) => format!("\\ls{n}\\ilvl{}", li.level.min(8)),
@@ -610,15 +702,7 @@ impl Writer {
             let words = self.rev_words("\\prauth", "\\prdate", &c.mark);
             out.push_str(&words);
         }
-        if p.kind != Kind::Rule
-            && let Some(b) = &p.borders
-        {
-            for (side, opt) in [('t', &b.top), ('l', &b.left), ('b', &b.bottom), ('r', &b.right)] {
-                if let Some(border) = opt.filter(|x| x.is_visible()) {
-                    self.write_border("brdr", side, border, out);
-                }
-            }
-        }
+        self.paragraph_borders(p, out);
         if let (Some(li), Some((n, label))) = (p.list, &ls) {
             let lv = li.level.min(8);
             out.push_str(&format!("\\ls{n}\\ilvl{lv}\\fi-360\\li{}", 720 * (u32::from(lv) + 1)));
@@ -638,6 +722,44 @@ impl Writer {
             out.push_str(end);
         }
         out.push('\n');
+    }
+
+    /// Previous direct layout values belong inside oldpprops, after the style defaults.
+    fn old_para_ctl(&mut self, p: &Para, intbl: bool) -> String {
+        use craft_wordmodel::props::LineSpacing;
+
+        let mut out = self.para_ctl(p, intbl);
+        for (word, value) in
+            [("sb", p.spacing.before), ("sa", p.spacing.after), ("li", p.spacing.left), ("ri", p.spacing.right), ("fi", p.spacing.first)]
+        {
+            if let Some(value) = value {
+                let twips = (f64::from(value) * 20.0).round() as i32;
+                out.push_str(&format!("\\{word}{twips}"));
+            }
+        }
+        if let Some(line) = p.spacing.line {
+            let (value, multiple) = match line {
+                LineSpacing::Multiple(value) => (f64::from(value) * 240.0, 1),
+                LineSpacing::Exactly(value) => (-f64::from(value).abs().max(0.7) * 20.0, 0),
+                LineSpacing::AtLeast(value) => (f64::from(value).abs() * 20.0, 0),
+            };
+            let value = value.round() as i32;
+            out.push_str(&format!("\\sl{value}\\slmult{multiple}"));
+        }
+        self.paragraph_borders(p, &mut out);
+        out
+    }
+
+    fn paragraph_borders(&mut self, p: &Para, out: &mut String) {
+        if p.kind != Kind::Rule
+            && let Some(b) = &p.borders
+        {
+            for (side, opt) in [('t', &b.top), ('l', &b.left), ('b', &b.bottom), ('r', &b.right)] {
+                if let Some(border) = opt.filter(|x| x.is_visible()) {
+                    self.write_border("brdr", side, border, out);
+                }
+            }
+        }
     }
 
     /// The paragraph formatting control words of `p`, from `\pard\plain` (its list left out).
@@ -666,6 +788,10 @@ impl Writer {
         if p.page_break {
             out.push_str("\\pagebb");
         }
+        // Widow control is written either way: a paragraph without the words follows the
+        // document's `\widowctrl`, which the reader leaves off unless the file asks for it.
+        let widow_off = p.extra.as_ref().is_some_and(|x| x.widow_control == Some(false));
+        out.push_str(if widow_off { "\\nowidctlpar" } else { "\\widctlpar" });
         match p.kind {
             Kind::Quote => out.push_str("\\li720\\ri720\\i"),
             Kind::Code => {
@@ -772,8 +898,13 @@ impl Writer {
         } else {
             vec![total / cols as f32; cols]
         };
+        let rtl = t.extra.as_ref().is_some_and(|x| x.rtl);
         for row in &t.rows {
             out.push_str("\\trowd\\trgaph108\\trleft0");
+            // Its cells run right to left (RTF 1.9.1 `\taprtl`, `\rtlrow`).
+            if rtl {
+                out.push_str("\\rtlrow\\taprtl");
+            }
             if !row.is_empty() && row.iter().all(|c| c.header) {
                 out.push_str("\\trhdr");
             }
@@ -868,9 +999,28 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         None => (None, Vec::new()),
     };
     let doc = marked.as_ref().unwrap_or(doc);
-    let flow = model::from_doc_tracked(doc);
+    // Hidden text is written with `\v`, but an object has no hidden state in the writer: the
+    // objects of hidden runs stay out, as they did before the flow kept hidden text.
+    let shown = without_hidden_objects(doc, &doc.body, 0).map(|body| {
+        let mut d = doc.clone();
+        d.body = body;
+        d
+    });
+    let doc = shown.as_ref().unwrap_or(doc);
+    // `chars` keeps hidden text (`\v`) in the run's extra properties for the writer.
+    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, chars: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
-    let mut w = Writer { marks, t: Tables::new(base_font), lists: Vec::new(), authors: None, base: Fmt::default(), sections: Vec::new(), sect_i: 0 };
+    let mut w = Writer {
+        styles: doc.styles.clone(),
+        marks,
+        notes_written: [false; 2],
+        t: Tables::new(base_font),
+        lists: Vec::new(),
+        authors: None,
+        base: Fmt::default(),
+        sections: Vec::new(),
+        sect_i: 0,
+    };
     let mut body = String::new();
     // Every section starts with its own `\sectd`; `\sect` breaks only where there are several.
     let secs: Vec<craft_wordmodel::SectionProps> = doc.sections().into_iter().map(|(_, s)| s.clone()).collect();
@@ -885,7 +1035,7 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
 }
 
 fn export_with(m: &Meta, w: &Writer, body: &str, sec: &craft_wordmodel::SectionProps, generator: &str) -> String {
-    let mut out = String::from("{\\rtf1\\ansi\\ansicpg1252\\deff0\\deflang1033\\uc1\n{\\fonttbl");
+    let mut out = String::from("{\\rtf1\\ansi\\ansicpg1252\\deff0\\deflang1033\\uc1\\widowctrl\n{\\fonttbl");
     for (i, f) in w.t.fonts.items.iter().enumerate() {
         let fam = if model::is_mono(f) { "\\fmodern" } else { "\\fswiss" };
         out.push_str(&format!("{{\\f{i}{fam}\\fcharset0 {};}}", esc_font(f)));
@@ -942,6 +1092,10 @@ fn export_with(m: &Meta, w: &Writer, body: &str, sec: &craft_wordmodel::SectionP
     out.push_str("}\n");
     let tw = |v: f32| (v * 20.0).round() as i64;
     let landscape = if sec.landscape { "\\landscape" } else { "" };
+    // RTF 1.9.1 document properties: mixed notes require `\fet2` as well as `\ftnalt` in each endnote.
+    if w.notes_written == [true; 2] {
+        out.push_str("\\fet2");
+    }
     out.push_str(&format!(
         "\\paperw{}\\paperh{}\\margl{}\\margr{}\\margt{}\\margb{}{landscape}\\viewkind4\n",
         tw(sec.page_w),

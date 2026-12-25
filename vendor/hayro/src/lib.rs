@@ -33,7 +33,7 @@ This crate has one optional feature:
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-use crate::renderer::Renderer;
+use crate::renderer::{Edges, Renderer};
 use hayro_interpret::Device;
 use hayro_interpret::FillRule;
 use hayro_interpret::InterpreterCache;
@@ -61,10 +61,16 @@ use vello_cpu::{Level, Pixmap, RenderMode};
 
 mod renderer;
 /// PdfCraft patch: exported for its regression test.
-pub use renderer::{image_resampling_size, tiling_cell_scale, usable_cell_scale};
+pub use renderer::{image_resampling_size, tiling_cell_pixels, tiling_cell_scale, usable_cell_scale};
 /// PdfCraft patch: exported for its regression test.
 #[doc(hidden)]
 pub use renderer::set_skip_offscreen_paths;
+/// PdfCraft patch (27): exported for its regression test.
+#[doc(hidden)]
+pub use renderer::set_cmyk_band_pixels;
+/// PdfCraft patch (30): exported for its regression tests.
+#[doc(hidden)]
+pub use renderer::{OffscreenDraws, offscreen_draws};
 
 /// A cache used by the renderer.
 ///
@@ -157,6 +163,19 @@ pub struct RenderSettings {
     /// PdfCraft patch: when set, solid text and line-art paint colours are remapped while
     /// rendering; `None` renders exactly as without the patch.
     pub color_replacement: Option<ColorReplacement>,
+    /// PdfCraft patch (31): the most coverage values the rasterizer keeps for the page; paths
+    /// past it are left out, with `InterpreterWarning::ContentTruncated`. `None` keeps as many
+    /// as a strip's index reaches (2^31).
+    pub max_coverage: Option<usize>,
+    /// Craft patch (hard edges): fills, strokes, glyph outlines and clips are drawn with hard
+    /// edges, each pixel covered or not, instead of anti-aliased, so shapes that share an edge
+    /// leave no seam. Images and soft masks are drawn as before. `false` renders as without the
+    /// patch.
+    pub hard_edges: bool,
+    /// Craft patch (hard edges): device pixels per output pixel, for a caller that reduces the
+    /// render (draws at `k`× and box-averages); the thinnest-stroke floor is one output pixel.
+    /// A value that is not finite or below 1 counts as 1, the unpatched floor.
+    pub output_pixel: f32,
 }
 
 impl Default for RenderSettings {
@@ -170,6 +189,9 @@ impl Default for RenderSettings {
             x_offset: 0.0,
             y_offset: 0.0,
             color_replacement: None,
+            max_coverage: None,
+            hard_edges: false,
+            output_pixel: 1.0,
         }
     }
 }
@@ -252,7 +274,12 @@ pub fn render_into<'a>(
         cache,
         render_settings.color_replacement,
         interpreter_settings.preview,
+        Edges::new(render_settings.hard_edges, render_settings.output_pixel),
     );
+
+    if let Some(max) = render_settings.max_coverage {
+        device.ctx.set_max_coverage(max);
+    }
 
     // PdfCraft patch (18): the page renders as one transparency group (the page group). Its
     // objects composite with an initially transparent backdrop, and the group is then put on
@@ -286,6 +313,11 @@ pub fn render_into<'a>(
     }
 
     interpret_page(page, &mut state, &mut device);
+    // PdfCraft patch (31): what the rasterizer left out once its coverage was full (a page that
+    // paints the same content millions of times over) is content left out, said as such.
+    if device.ctx.coverage_full() {
+        (interpreter_settings.warning_sink)(hayro_interpret::InterpreterWarning::ContentTruncated);
+    }
 
     if !backdrop_inside {
         device.pop_transparency_group();
@@ -837,5 +869,230 @@ mod mesh_extent_tests {
         let p = render_at(fixture("/Sh0 sh", (195, 100, 205, 110)), 1.0);
         assert_eq!(px(&p, 196, 98), [255, 0, 0, 255]);
         assert_eq!(px(&p, 150, 50), [255, 255, 255, 255]);
+    }
+    // Adapted from storytold/pdfcraft#5318, approved head 8b1d5f96 (MIT OR Apache-2.0).
+    /// ISO 32000-2 §11.6.4.4: the fill and stroke opacity (`ca`, `CA`) in effect when a tiling
+    /// pattern paints apply to the whole pattern, as to a solid colour or a shading pattern. A
+    /// coloured pattern drew opaque whatever the opacity, and an uncoloured one took the fill
+    /// opacity current at `scn`, so a `gs` after it had no effect. MuPDF and Ghostscript draw every
+    /// band below at 25 %, except the uncoloured stroke, which takes its own 75 % stroke opacity
+    /// under a 25 % fill opacity (so a stroke that took `ca` would show). Poppler and PDFium don't
+    /// follow the stroke opacity for a pattern: the coloured stroke comes out opaque and the
+    /// uncoloured one at `ca`.
+    #[test]
+    fn tiling_pattern_uses_the_alpha_current_at_paint_time() {
+        let content = "q /F1 gs /Pattern cs /P0 scn 0 80 100 15 re f Q \
+                       q /Pattern cs /P0 scn /F1 gs 0 55 100 15 re f Q \
+                       q /Pattern cs /P0 scn /F1 gs 0 70 50 10 re f /F2 gs 50 70 50 10 re f Q \
+                       q /CS0 cs 1 0 0 /P1 scn /F1 gs 0 30 100 15 re f Q \
+                       q /Pattern CS /P0 SCN /S1 gs 10 w 0 12 m 100 12 l S Q \
+                       q /F1 gs /CS0 CS 1 0 0 /P1 SCN /S2 gs 6 w 0 23 m 100 23 l S Q \
+                       q /Pattern cs /P0 scn 0 0 10 5 re f Q";
+        let pdf = format!(
+            "%PDF-1.7
+    1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+    2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+    3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R
+      /Resources << /ExtGState << /S1 << /CA 0.25 >> /S2 << /CA 0.75 >> /F1 << /ca 0.25 >> /F2 << /ca 0.75 >> >> /ColorSpace << /CS0 [/Pattern /DeviceRGB] >>
+      /Pattern << /P0 5 0 R /P1 6 0 R >> >> >> endobj
+    4 0 obj << /Length {} >> stream
+    {content}
+    endstream endobj
+    5 0 obj << /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >> /Length 23 >> stream
+    1 0 0 rg 0 0 10 10 re f
+    endstream endobj
+    6 0 obj << /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >> /Length 14 >> stream
+    0 0 10 10 re f
+    endstream endobj
+    trailer << /Root 1 0 R >>
+    %%EOF",
+            content.len()
+        );
+        let p = render_at(pdf.into_bytes(), 1.0);
+        let px = |x: u16, y: u16| {
+            let c = p.sample(x, y);
+            vec![c.r, c.g, c.b, c.a]
+        };
+        // Red at 25% over white is about (255, 191, 191); opaque red would be (255, 0, 0).
+        for (what, y) in [
+            ("coloured, /ca set before scn", 13),
+            ("coloured, /ca set after scn", 38),
+            ("uncoloured, /ca set after scn", 63),
+            ("coloured stroke, /CA set after SCN", 88),
+        ] {
+            let c = px(50, y);
+            assert!(c[0] >= 250 && (185..=197).contains(&c[1]) && (185..=197).contains(&c[2]), "{what}: {c:?}");
+        }
+        // Red at 75% over white is about (255, 64, 64): the stroke opacity, not the fill's 25%.
+        let c = px(50, 77);
+        assert!(c[0] >= 250 && (55..=73).contains(&c[1]) && (55..=73).contains(&c[2]), "uncoloured stroke, /CA set after SCN: {c:?}");
+        // The same selected pattern keeps different alpha values in the cell cache.
+        for (x, expected) in [(25, 185..=197), (75, 55..=73)] {
+            let c = px(x, 25);
+            assert!(c[0] >= 250 && expected.contains(&c[1]) && expected.contains(&c[2]), "reused fill at x={x}: {c:?}");
+        }
+        // Without an opacity in force the pattern stays opaque.
+        assert_eq!(px(5, 97), vec![255, 0, 0, 255], "no opacity");
+    }
+
+    /// The same rule where a step too large for a cell pixmap draws the cell once (#3349): the cell
+    /// is rendered on its own and must take the opacity in force too, fill and stroke alike,
+    /// coloured or uncoloured.
+    #[test]
+    fn a_tiling_pattern_drawn_once_uses_the_alpha_current_at_paint_time() {
+        let render = |content: &str| {
+            let cell = "0 0 1 rg 0 0 10 10 re f";
+            let pdf = format!(
+                "%PDF-1.7
+    1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+    2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+    3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R
+      /Resources << /ExtGState << /F1 << /ca 0.25 >> /F2 << /ca 0.75 >> /S1 << /CA 0.25 >> >> /ColorSpace << /CS0 [/Pattern /DeviceRGB] >> /Pattern << /P1 5 0 R /P2 6 0 R >> >> >> endobj
+    4 0 obj << /Length {} >> stream
+    {content}
+    endstream endobj
+    5 0 obj << /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 3 /BBox [0 0 10 10] /XStep 2147480100 /YStep 2147480100 /Matrix [1 0 0 -1 10 20] /Length {} >> stream
+    {cell}
+    endstream endobj
+    6 0 obj << /Type /Pattern /PatternType 1 /PaintType 2 /TilingType 3 /BBox [0 0 10 10] /XStep 2147480100 /YStep 2147480100 /Matrix [1 0 0 -1 10 20] /Length 14 >> stream
+    0 0 10 10 re f
+    endstream endobj
+    trailer << /Root 1 0 R >>
+    %%EOF",
+                content.len(),
+                cell.len()
+            );
+            render_at(pdf.into_bytes(), 1.0)
+        };
+        let sample = |p: &Pixmap, x| {
+            let c = p.sample(x, 25);
+            [c.r, c.g, c.b, c.a]
+        };
+        // Blue at 25% over white is about (191, 191, 255); opaque blue would be (0, 0, 255).
+        for (what, content) in [
+            ("fill under /ca 0.25", "/F1 gs /Pattern cs /P1 scn 0 0 40 40 re f"),
+            ("stroke under /CA 0.25", "/Pattern CS /P1 SCN /S1 gs 20 w 0 15 m 40 15 l S"),
+            ("uncoloured fill, /ca set after scn", "/CS0 cs 0 0 1 /P2 scn /F1 gs 0 0 40 40 re f"),
+            ("uncoloured stroke, /CA set after SCN", "/CS0 CS 0 0 1 /P2 SCN /S1 gs 20 w 0 15 m 40 15 l S"),
+        ] {
+            let c = sample(&render(content), 15);
+            assert!((185..=197).contains(&c[0]) && (185..=197).contains(&c[1]) && c[2] >= 250, "{what}: {c:?}");
+        }
+        let opaque = render("/Pattern cs /P1 scn 0 0 40 40 re f");
+        assert_eq!(sample(&opaque, 15), [0, 0, 255, 255], "no opacity");
+
+        let reused = render("/Pattern cs /P1 scn /F1 gs 10 10 5 10 re f /F2 gs 15 10 5 10 re f");
+        for (x, expected) in [(12, 185..=197), (17, 55..=73)] {
+            let c = sample(&reused, x);
+            assert!(expected.contains(&c[0]) && expected.contains(&c[1]) && c[2] >= 250, "reused single cell at x={x}: {c:?}");
+        }
+    }
+
+
+}
+
+
+/// PdfCraft patch (#7936): a minified 1-bit Type 3 glyph uses bilinear (`Medium`) sampling for its
+/// final draw so thin-stroke coverage survives fractional placement, while non-1-bit Type 3
+/// glyphs keep nearest-neighbour (`Low`) sampling.
+#[cfg(test)]
+mod type3_one_bit_minification_tests {
+    use super::{InterpreterSettings, Pdf, Pixmap, RenderCache, RenderSettings, render};
+    use vello_cpu::color::palette::css::WHITE;
+
+    fn render_type3_glyph(image_obj: &str) -> Pixmap {
+        let content = "BT /F1 1 Tf 1 0 0 1 10.6 4 Tm (A) Tj ET";
+        let glyph = "10 0 d0 q 5.1 0 0 2 0 0 cm /Im0 Do Q";
+        let objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 30 10] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+            b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 6 2] /FontMatrix [1 0 0 1 0 0] \
+              /FirstChar 65 /LastChar 65 /Widths [6] /Encoding << /Differences [65 /a] >> \
+              /CharProcs << /a 6 0 R >> /Resources << /XObject << /Im0 7 0 R >> >> >>"
+                .to_vec(),
+            format!("<< /Length {} >>\nstream\n{glyph}\nendstream", glyph.len()).into_bytes(),
+            image_obj.as_bytes().to_vec(),
+        ];
+
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(o);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes(),
+        );
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objs.len() + 1
+            )
+            .as_bytes(),
+        );
+
+        let pdf = Pdf::new(out).unwrap();
+        let cache = RenderCache::new();
+        let settings = RenderSettings {
+            x_scale: 1.0,
+            y_scale: 1.0,
+            bg_color: WHITE,
+            ..RenderSettings::default()
+        };
+        render(
+            pdf.pages().get(0).expect("fixture has one page"),
+            &cache,
+            &InterpreterSettings::default(),
+            &settings,
+        )
+    }
+
+    fn px(pixmap: &Pixmap, x: u16, y: u16) -> [u8; 4] {
+        let p = pixmap.sample(x, y);
+        [p.r, p.g, p.b, p.a]
+    }
+
+    fn has_ink_in_glyph_box(pixmap: &Pixmap) -> bool {
+        (3..8).any(|y| (9..18).any(|x| px(pixmap, x, y) != [255, 255, 255, 255]))
+    }
+
+    /// A 10x1 1-bit `/ImageMask` glyph shrunk to 5.1 px (`new_width = 6`) and placed at x = 10.6
+    /// puts the area-averaged stroke pixel in `[10.6, 11.45]`, between pixel centres 10.5 and
+    /// 11.5. Nearest-neighbour sampling drops it completely; bilinear (`Medium`) sampling preserves
+    /// its coverage.
+    #[test]
+    fn one_bit_type3_glyph_keeps_thin_stroke_at_fractional_placement() {
+        let data = "7FFF>";
+        let img = format!(
+            "<< /Type /XObject /Subtype /Image /Width 10 /Height 1 /ImageMask true \
+             /BitsPerComponent 1 /Filter /ASCIIHexDecode /Length {} >>\nstream\n{data}\nendstream",
+            data.len()
+        );
+        let p = render_type3_glyph(&img);
+        assert!(has_ink_in_glyph_box(&p), "1-bit Type 3 stroke vanished at fractional placement");
+        assert_eq!(px(&p, 2, 2), [255, 255, 255, 255], "far pixel stays white");
+        assert_eq!(px(&p, 25, 5), [255, 255, 255, 255], "far pixel stays white");
+    }
+
+    /// An 8-bit `/DeviceGray` Type 3 glyph (`one_bit == false`) at the same fractional placement
+    /// keeps nearest-neighbour (`Low`) sampling rather than being promoted to `Medium`.
+    #[test]
+    fn non_one_bit_type3_glyph_keeps_nearest_sampling_at_fractional_placement() {
+        let data = "00FFFFFFFFFFFFFFFFFF>";
+        let img = format!(
+            "<< /Type /XObject /Subtype /Image /Width 10 /Height 1 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length {} >>\nstream\n{data}\nendstream",
+            data.len()
+        );
+        let p = render_type3_glyph(&img);
+        assert!(!has_ink_in_glyph_box(&p), "non-1-bit Type 3 glyph should keep Low sampling");
     }
 }

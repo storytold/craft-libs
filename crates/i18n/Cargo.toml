@@ -15,12 +15,18 @@ icu_decimal = { version = "~2.3", default-features = false, features = ["serde"]
 icu_locale_core = { version = "~2.3", default-features = false }
 icu_locale_fallback = { version = "~2.3", default-features = false, features = ["compiled_data"] }
 icu_plurals = { version = "~2.3", default-features = false, features = ["serde"] }
+# Dates: Gregorian formatting and week data on CLDR data (data/dates.postcard), same minor version.
+icu_calendar = { version = "~2.3", default-features = false }
+icu_datetime = { version = "~2.3", default-features = false, features = ["serde"] }
+icu_time = { version = "~2.3", default-features = false }
 icu_provider = { version = "~2.3", default-features = false, features = ["sync"] }
 icu_provider_adapters = { version = "~2.3", default-features = false }
-icu_provider_blob = { version = "~2.3", default-features = false }
+icu_provider_blob = { version = "~2.3", default-features = false, features = ["alloc"] }
 writeable = "0.6"
 log = "0.4"
 sys-locale = "0.3"
+# Calendar days (`CalendarDate`).
+jiff = { workspace = true }
 icu_normalizer = "~2.3"
 icu_properties = "~2.3"
 # Generated data fits one ICU4X minor version; data/generate-collation.sh names its datagen.
@@ -28,10 +34,37 @@ icu_collator = { version = "~2.3.1", default-features = false, features = ["serd
 unicode-bidi = "0.3"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-sys-locale = { version = "0.3", features = ["js"] }
+brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
 
-# The regional format (Region::system); safe registry reads, MIT OR Apache-2.0.
+# The browser's `Date`, for the local offset.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = { version = "0.3", optional = true }
+
+[build-dependencies]
+brotli = { version = "9", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
+
+# Build and run the standalone locale example in a fresh directory without a JavaScript host.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+craft-testkit = { workspace = true }
+wasmi = { version = "2", default-features = false, features = ["std", "validate", "portable-dispatch"] }
+
+# The system's UTC offset at a moment (`DateTime::from_unix` with `TimeZone::Local`): the zone of `TZ` or
+# `/etc/localtime`, read from the system's time zone files, or the one iana-time-zone finds when those can't be read.
+[target.'cfg(unix)'.dependencies]
+iana-time-zone = "0.1"
+jiff = { workspace = true, features = ["tzdb-zoneinfo"] }
+
+# Android keeps its time zone files in one.
+[target.'cfg(target_os = "android")'.dependencies]
+jiff = { workspace = true, features = ["tzdb-concatenated"] }
+
+# The regional format (Region::system) by safe registry reads, and the UTC offset by Windows' own zones, for which jiff
+# would bundle a time zone database. Both MIT OR Apache-2.0.
 [target.'cfg(windows)'.dependencies]
+time = { version = "0.3.55", default-features = false, features = ["local-offset"] }
 windows-registry = "0.6"
 
 # The current locale (Region::system); already in the apps' Cargo.lock through eframe.
@@ -41,6 +74,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 [features]
 # Locale sorting (`collate`), with ICU4X collation data for the suite's locales embedded.
 collate = ["dep:icu_collator", "icu_provider/serde", "icu_provider_blob/alloc"]
+# The page's JavaScript on wasm32-unknown-unknown: the browser's languages (sys-locale) and its
+# `Date` for the local offset (js-sys). Without this feature these services default to English
+# and UTC there. On WASI, `js` also enables sys-locale's JavaScript provider.
+js = ["dep:js-sys", "sys-locale/js"]
 
 [lints]
 workspace = true
