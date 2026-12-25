@@ -647,6 +647,24 @@ fn a_flip_of_a_distorted_box_about_its_centre_only_swaps_the_corners() {
 }
 
 #[test]
+fn a_flip_of_a_distorted_box_about_an_edge_or_corner_puts_it_on_the_other_side() {
+    for start in distorted_boxes() {
+        for (place, kx, ky) in
+            [(Anchor9::Left, -1.0, 1.0), (Anchor9::TopLeft, -0.5, 1.0), (Anchor9::Bottom, 1.0, -1.0), (Anchor9::BottomRight, -1.0, -1.0)]
+        {
+            let start = BoxState { pivot: start.point_at(place), ..start };
+            let flipped = start.scaled_about_pivot(kx, ky);
+            assert!(near(flipped.point_at(place), start.pivot), "{place:?} stays: {flipped:?}");
+            let [before, after] = [&start, &flipped].map(|s| s.point_at(Anchor9::Centre) - start.pivot);
+            let mirrored = if kx < 0.0 { before.x * after.x } else { before.y * after.y };
+            assert!(mirrored < 0.0, "{place:?}: the box is on the other side: {flipped:?}");
+            let back = flipped.scaled_about_pivot(1.0 / kx, 1.0 / ky);
+            assert!(back.quad.iter().zip(start.quad).all(|(a, b)| near(*a, b)), "{place:?}: and back again: {back:?}");
+        }
+    }
+}
+
+#[test]
 fn a_distorted_box_scaled_about_its_centre_keeps_it_there() {
     let mean = |s: &BoxState| ((s.quad[0].to_vec2() + s.quad[1].to_vec2() + s.quad[2].to_vec2() + s.quad[3].to_vec2()) / 4.0).to_point();
     for start in distorted_boxes() {

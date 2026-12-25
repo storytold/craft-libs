@@ -1243,21 +1243,24 @@ impl BoxState {
 
     /// Scaled by `kx` and `ky` along the box's own axes about the reference point. A negative
     /// factor mirrors that axis; both negative is a half turn. A distorted box scales in the document
-    /// along the mean directions of its sides, and a flip of it about its centre only swaps its corners.
+    /// along the mean directions of its sides, and a flip of it about its centre only swaps its corners;
+    /// about any other point it goes to the other side of that point.
     ///
     /// A box flat along one axis (a straight line, turned or not) takes the factor of the side that has length along
     /// the line, and that of its flat side across it: a line through the reference point stays on itself.
     pub fn scaled_about_pivot(&self, kx: f64, ky: f64) -> Self {
         let Some((h, inv)) = self.frame_maps() else { return self.scaled_flat(kx, ky) };
         if !self.is_parallelogram() {
-            let mut quad = self.quad;
-            if kx < 0.0 {
-                quad = [quad[1], quad[0], quad[3], quad[2]];
+            let (mut quad, mut kx, mut ky) = (self.quad, kx, ky);
+            if is_centre(&quad, self.pivot) {
+                if kx < 0.0 {
+                    quad = [quad[1], quad[0], quad[3], quad[2]];
+                }
+                if ky < 0.0 {
+                    quad = [quad[3], quad[2], quad[1], quad[0]];
+                }
+                (kx, ky) = (kx.abs(), ky.abs());
             }
-            if ky < 0.0 {
-                quad = [quad[3], quad[2], quad[1], quad[0]];
-            }
-            let (kx, ky) = (kx.abs(), ky.abs());
             if kx != 1.0 || ky != 1.0 {
                 let Some(scaled) = scaled_along_sides(&quad, self.pivot, kx, ky) else { return *self };
                 quad = scaled;
