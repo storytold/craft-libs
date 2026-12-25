@@ -3024,7 +3024,8 @@ fn run_grid<R>(
     let columns = &resolved[..];
     // One sweep of the cells in `ui` over `columns`, with the cursor `make` given the flow of `ui`'s layout and the
     // column groups opened at `seed`; returns what the cursor measured, and from a measuring sweep the groups' widths
-    // when they have to settle (`ColumnGroup::grid`).
+    // when they have to settle (`ColumnGroup::grid`), then how far its cells reach past where the next run places them
+    // (`GridCursor::surplus`).
     let mut sweep = |ui: &mut Ui, scoped: &Env, seed: Option<Vec<Columns>>, columns: &[ColumnWidth], make: &dyn Fn(Flow) -> GridCursor| {
         let top = ui.available_rect_before_wrap().top();
         let cursor = make(Flow::new(ui.available_rect_before_wrap(), rtl));
@@ -3045,12 +3046,14 @@ fn run_grid<R>(
             _ => None,
         };
         let short = cursor.as_ref().is_some_and(GridCursor::short);
+        // Only a measuring run sizes the grid from what its cells reach.
+        let surplus = cursor.as_ref().filter(|_| measure::active(&ctx)).map_or(0.0, GridCursor::surplus);
         let measured = cursor.map(|cursor| cursor.measured().clone()).unwrap_or_default();
         // Cells place from last pass's rows, so a measuring run's rows all start at the top: the grid reaches as far
         // down as the rows this pass measured, whichever pass it is.
         let rows = measured.rows.iter().sum::<f32>() + gap.y * measured.rows.len().saturating_sub(1) as f32;
         alloc::reach_down_to(ui, top + rows);
-        (inner, measured, short, unsettled)
+        (inner, measured, short, unsettled, surplus)
     };
     if !measure::active(&ctx) {
         let stacked = this_pass(&ctx, false, sub(id, "stacked")).is_some_and(|stacked| stacked.x > 0.0);
@@ -3073,7 +3076,8 @@ fn run_grid<R>(
             crate::contract::keeping_ids(&ctx, || {
                 let found = layout_memory::probing(&ctx, || {
                     let mut probe = laid_out_child(ui, layout);
-                    let (_, measured, _, unsettled) = sweep(&mut probe, &natural, seed, columns, &|flow| GridCursor::unbounded(flow, columns, gap));
+                    let (_, measured, _, unsettled, _) =
+                        sweep(&mut probe, &natural, seed, columns, &|flow| GridCursor::unbounded(flow, columns, gap));
                     (measured.columns, unsettled)
                 });
                 (found, true)
@@ -3119,9 +3123,9 @@ fn run_grid<R>(
                 &ctx,
                 || {
                     let mut first = laid_out_child(ui, layout);
-                    let (inner, measured, short, unsettled) =
+                    let (inner, measured, short, unsettled, surplus) =
                         sweep(&mut first, env, seed, columns, &|flow| cursor(columns, &none, flow).each_alone());
-                    (inner, measured, first.min_rect(), short, unsettled)
+                    (inner, measured, without_surplus(first.min_rect(), surplus, rtl), short, unsettled)
                 },
                 |out| !out.3 && (seeded || out.4.is_none()),
             );
@@ -3192,9 +3196,21 @@ fn run_grid<R>(
         true => (STACKED, GridMeasure::default()),
         false => (columns, GridMeasure::default().with_least(least.clone())),
     };
-    let (inner, measured, ..) = child::block(ui, None, layout, |ui| sweep(ui, env, None, columns, &|flow| cursor(columns, &last, flow))).0;
+    let mut settled = laid_out_child(ui, layout);
+    let (inner, measured, _, _, surplus) = sweep(&mut settled, env, None, columns, &|flow| cursor(columns, &last, flow));
+    ui.advance_cursor_after_rect(without_surplus(settled.min_rect(), surplus, rtl));
     record(&measured, &last.least, stacked, ui.available_rect_before_wrap().size());
     inner
+}
+
+/// `rect`, what the cells of a grid's measuring sweep took, less the `surplus` its cells reach past where the real run
+/// places them (`GridCursor::surplus`). What a cell's own content adds past its cell stays.
+fn without_surplus(mut rect: Rect, surplus: f32, rtl: bool) -> Rect {
+    match rtl {
+        true => rect.min.x += surplus,
+        false => rect.max.x -= surplus,
+    }
+    rect
 }
 
 /// The room a fixed grid of columns `widths` lays its cells out over in `ui`: the room `ui` offers, widened to the

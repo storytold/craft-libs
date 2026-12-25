@@ -93,6 +93,8 @@ pub struct GridCursor {
     cull_rows: Vec<f32>,
     /// The heights and gaps of completed rows that had no previous measurement.
     new_row_offset: f32,
+    /// How far from the start edge the farthest cell placed so far ends.
+    reached: f32,
     next: usize,
     measured: GridMeasure,
 }
@@ -161,6 +163,7 @@ impl GridCursor {
             last_rows: last.rows.clone(),
             cull_rows: Vec::new(),
             new_row_offset: 0.0,
+            reached: 0.0,
             next: 0,
             measured: GridMeasure::default(),
         }
@@ -203,11 +206,27 @@ impl GridCursor {
         (self.fills.iter().zip(measured).zip(shares)).any(|((fill, took), share)| *fill && *took > share + 0.5)
     }
 
+    /// How much farther the cells of this sweep reach than the cursor that places them from its measurements lays them
+    /// out. A sweep shares the room among the `Fill` columns before its cells widen the `Content` columns, so the cells
+    /// after those end past the room; the next cursor takes the `Content` widths off the shares. Zero without a column
+    /// that shares the room.
+    pub fn surplus(&self) -> f32 {
+        let shares = self.columns.iter().any(|kind| matches!(kind, ColumnWidth::Fill { .. }));
+        if !shares || !self.flow.rect().width().is_finite() {
+            return 0.0;
+        }
+        let last = self.measured.clone().with_least(self.least.clone());
+        let next = GridCursor::new(self.flow, &self.columns, self.gap, &last);
+        let gaps = self.gap.x * self.columns.len().saturating_sub(1) as f32;
+        (self.reached - next.widths.iter().sum::<f32>() - gaps).max(0.0)
+    }
+
     /// The cell of the next child, whose measured size is `size`.
     pub fn cell(&mut self, size: Vec2) -> Rect {
         let count = self.columns.len().max(1);
-        let place @ (column, row, _, _) = self.next_place();
+        let place @ (column, row, start, _) = self.next_place();
         let cell = self.cell_at(size, place);
+        self.reached = self.reached.max(start + cell.width());
         self.next += 1;
         self.measured.columns.resize(count, 0.0);
         if self.measured.rows.len() <= row {
@@ -484,6 +503,28 @@ mod tests {
         let placed: Vec<Rect> = [40.0, 90.0, 60.0, 30.0].iter().map(|width| next.cell(Vec2::new(*width, 10.0))).collect();
         assert!(placed[..3].iter().all(|cell| (cell.width() - placed[1].width()).abs() < 0.5), "the next pass places the even columns equal");
         assert!(placed[0].width() > 40.0, "the narrowest even cell's column widens to the others");
+    }
+
+    /// A sweep with no measurements places its cells past the room by what its content columns grew; the pass placed
+    /// from its measurements ends at the room, and has no surplus.
+    #[test]
+    fn a_sweep_reaches_past_the_room_by_the_content_columns_the_fill_columns_did_not_leave_room_for() {
+        let pair = [ColumnWidth::Content, ColumnWidth::fill(1.0)];
+        for rtl in [false, true] {
+            let place = |last: &GridMeasure| {
+                let mut cursor = GridCursor::new(flow(rtl), &pair, Vec2::new(4.0, 0.0), last);
+                cursor.cell(Vec2::new(40.0, 10.0));
+                cursor.cell(Vec2::new(72.0, 10.0));
+                cursor
+            };
+            let first = place(&GridMeasure::default());
+            assert_eq!(first.surplus(), 40.0, "the fill column took the room before the content column grew");
+            assert_eq!(place(first.measured()).surplus(), 0.0, "the next pass ends at the room");
+        }
+        let mut content = GridCursor::sized_by_content(flow(false), &pair, Vec2::ZERO, &GridMeasure::default());
+        content.cell(Vec2::new(40.0, 10.0));
+        content.cell(Vec2::new(72.0, 10.0));
+        assert_eq!(content.surplus(), 0.0, "columns sized by their cells share no room");
     }
 
     /// The widths of one row of `columns` placed by `last`, read from the cells.

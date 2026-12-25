@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-behavior: a content-sized `Grid` with a fill column keeps to its room
+
+- A `Grid` without `fill_width` that has a `Content` column and a fill column measured wider than its room by its
+  `Content` columns, and a control that fills its width after the grid ended that far past the room. The grid now
+  measures as wide as it lays its columns out. Apps change nothing.
+- `GridCursor::surplus` tells how much farther a sweep's cells reach than the next pass places them.
+
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 
 - Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just
