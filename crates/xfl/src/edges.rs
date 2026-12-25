@@ -12,7 +12,8 @@
 //!
 //! [`Edge`] holds one `<Edge>` element's fill styles, stroke style and segments. [`collect_fill_segments`]
 //! and [`group_strokes`] group edges by style in one pass, and [`fill_region_loops`] and [`stroke_runs`]
-//! chain grouped segments into closed loops and continuous runs.
+//! chain grouped segments into loops and continuous runs. A fill outline may be open or have gaps:
+//! [`fill_region_loops`] counts those and never adds a closing segment.
 
 use std::collections::HashMap;
 
@@ -177,13 +178,22 @@ fn key(p: Point) -> (i64, i64) {
     ((p.x * 100.0).round() as i64, (p.y * 100.0).round() as i64)
 }
 
+/// A segment with no extent: every point rounds to the same 1/100 px. A curve whose ends meet but
+/// whose control point is away from them has extent, so it is not degenerate.
+fn is_degenerate(s: &Segment) -> bool {
+    let from = key(s.from);
+    key(s.to) == from && s.control.is_none_or(|c| key(c) == from)
+}
+
 /// Segments of every fill style, gathered in one pass over `edges`. An edge's right-side segments
 /// are added as drawn, then its left-side segments reversed, so each style's list is the order
-/// [`fill_region_loops`] chains. Style 0 (no fill) is omitted. The second value is how many edges
-/// were examined, which is always `edges.len()`.
+/// [`fill_region_loops`] chains. Style 0 (no fill) is omitted. The second value counts the edges
+/// this pass visited: one for each edge, incremented in the loop itself.
 pub fn collect_fill_segments(edges: &[Edge]) -> (HashMap<u32, Vec<Segment>>, usize) {
     let mut buckets: HashMap<u32, Vec<Segment>> = HashMap::new();
+    let mut visits = 0;
     for edge in edges {
+        visits += 1;
         if edge.fill_right > 0 {
             buckets.entry(edge.fill_right).or_default().extend(edge.segments.iter().copied());
         }
@@ -191,12 +201,13 @@ pub fn collect_fill_segments(edges: &[Edge]) -> (HashMap<u32, Vec<Segment>>, usi
             buckets.entry(edge.fill_left).or_default().extend(edge.segments.iter().rev().map(|s| s.reversed()));
         }
     }
-    (buckets, edges.len())
+    (buckets, visits)
 }
 
-/// Closed loops chained from gathered fill segments, each loop's segments in chaining order, and
-/// how many loops don't come back to their start. A gap means part of the outline is missing there;
-/// the loop is closed straight across it. Zero-length segments carry no area and are left out.
+/// Loops chained from gathered fill segments, each loop's segments in chaining order, and how many
+/// of them do not return to their start. Such an open chain is returned as it is and counted: no
+/// closing segment is added, so a gap in the outline stays a gap. Degenerate segments (see
+/// [`is_degenerate`]) carry no extent and are left out; a curve whose ends round equal is kept.
 ///
 /// Each step takes the first unused segment that starts where the last one ended. A per-vertex
 /// cursor walks that vertex's list: a segment's used flag only ever goes from false to true, so
@@ -204,7 +215,7 @@ pub fn collect_fill_segments(edges: &[Edge]) -> (HashMap<u32, Vec<Segment>>, usi
 pub fn fill_region_loops(segments: &[Segment]) -> (Vec<Vec<Segment>>, usize) {
     let mut by_start: HashMap<(i64, i64), (Vec<usize>, usize)> = HashMap::new();
     for (i, s) in segments.iter().enumerate() {
-        if key(s.from) != key(s.to) {
+        if !is_degenerate(s) {
             by_start.entry(key(s.from)).or_default().0.push(i);
         }
     }
@@ -213,7 +224,7 @@ pub fn fill_region_loops(segments: &[Segment]) -> (Vec<Vec<Segment>>, usize) {
     let mut gaps = 0;
     for first in 0..segments.len() {
         let Some(&start) = segments.get(first) else { continue };
-        if used.get(first).copied().unwrap_or(true) || key(start.from) == key(start.to) {
+        if used.get(first).copied().unwrap_or(true) || is_degenerate(&start) {
             continue;
         }
         let mut chain = Vec::new();
@@ -387,7 +398,7 @@ mod tests {
     fn loops_scan(segments: &[Segment]) -> (Vec<Vec<Segment>>, usize) {
         let mut by_start: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
         for (i, s) in segments.iter().enumerate() {
-            if key(s.from) != key(s.to) {
+            if !is_degenerate(s) {
                 by_start.entry(key(s.from)).or_default().push(i);
             }
         }
@@ -395,7 +406,7 @@ mod tests {
         let mut loops = Vec::new();
         let mut gaps = 0;
         for first in 0..segments.len() {
-            if used[first] || key(segments[first].from) == key(segments[first].to) {
+            if used[first] || is_degenerate(&segments[first]) {
                 continue;
             }
             let start = segments[first];
@@ -506,6 +517,26 @@ mod tests {
         closed.extend(polyline(&[(10.0, 10.0), (0.0, 0.0)]));
         assert_eq!(fill_region_loops(&closed).1, 0, "a chain that returns to its start is not a gap");
         assert_eq!(fill_region_loops(&[zero]), (Vec::new(), 0), "zero-length segments alone make no loop");
+    }
+
+    /// Ends that round equal are not enough to drop a segment: the control point gives the curve
+    /// its extent. Without that, the curve below would be left out of its loop.
+    #[test]
+    fn a_curve_whose_ends_round_equal_keeps_its_extent() {
+        // The end is 0.0625 twip (0.003 px) from the start, so both ends round to 0.00; the
+        // control point is 1000 px away.
+        let curve = parse_edge_segments("!0 0[20000 20000 #0.10 0");
+        assert_eq!(curve.len(), 1);
+        assert_eq!(fill_region_loops(&curve), (vec![curve.clone()], 0), "the curve returns to its start");
+        let edge = Edge { fill_left: 0, fill_right: 1, stroke: 1, segments: curve.clone() };
+        assert_eq!(stroke_runs([&edge]), vec![curve.clone()], "the curve stays in its stroke run");
+        let (buckets, visits) = collect_fill_segments(std::slice::from_ref(&edge));
+        assert_eq!(visits, 1);
+        assert_eq!(fill_region_loops(&buckets[&1]), (vec![curve], 0));
+
+        // All three points round equal, so the segment has no extent and is still skipped.
+        let dot = Segment { from: pt((0.0, 0.0)), control: Some(pt((0.001, 0.0))), to: pt((0.002, 0.0)) };
+        assert_eq!(fill_region_loops(&[dot]), (Vec::new(), 0));
     }
 
     #[test]

@@ -7,11 +7,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
-  style's segments in one pass, `fill_region_loops` chains a style's segments into closed loops and counts the loops
-  with a gap, `group_strokes` groups the stroked edges by style, and `stroke_runs` splits their segments into
-  continuous runs. An app that scanned every edge once per style no longer has to.
+  style's segments in one pass, `fill_region_loops` chains a style's segments into loops and counts the loops that do
+  not return to their start (it adds no closing segment), `group_strokes` groups the stroked edges by style, and
+  `stroke_runs` splits their segments into continuous runs. An app that scanned every edge once per style no longer
+  has to.
 - The loops and runs come out in the same order as that per-style scan, so an app that builds its paths from them
-  draws the same outlines.
+  draws the same outlines, apart from the curve case below.
+- Deliberate difference from the app-local copies this replaces: a curve whose ends round equal to 1/100 px but whose
+  control point is away from them is kept, since it has extent. Only segments whose every point rounds equal are
+  skipped.
 
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
