@@ -697,8 +697,8 @@ fn files_of_more_material_lines_than_faces_read_in_one_pass() {
 }
 
 /// A system that refuses to start threads (a process or pid limit, seccomp) must not make a read
-/// panic: without a pool the stretches are counted and read one after another, with the same
-/// result as on a pool.
+/// panic: the refused build gives no pool, and stretches handed out without one run one after
+/// another, with the same results as on a pool. (A read without a pool takes one pass.)
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_read_without_threads_gives_the_same_scene() {
