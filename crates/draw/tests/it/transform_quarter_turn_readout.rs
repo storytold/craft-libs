@@ -15,7 +15,10 @@ struct Host {
     session: Rc<RefCell<TransformSession>>,
 }
 fn host(opt_in: bool) -> Host {
-    let mut session = TransformSession::new(FRAME);
+    host_of(FRAME, opt_in)
+}
+fn host_of(frame: Rect, opt_in: bool) -> Host {
+    let mut session = TransformSession::new(frame);
     if opt_in {
         session = session.paired_quarter_turn_readout();
     }
@@ -137,6 +140,48 @@ fn unchanged_fields_preserve_exact_quad_and_edits_use_the_displayed_scale_branch
         craft_draw::ui::transform::TransformRequest::Apply(result) => assert_eq!(result.state, after),
         other => panic!("{other:?}"),
     };
+}
+#[trial]
+fn a_straight_lines_length_typed_with_the_other_sign_clears_the_pair_hint() {
+    for (frame, label) in [(Rect::new(20.0, 40.0, 220.0, 40.0), "Width"), (Rect::new(20.0, 40.0, 20.0, 240.0), "Height")] {
+        let mut h = host_of(frame, true);
+        preset(&mut h, TransformPreset::Rotate90Clockwise);
+        preset(&mut h, TransformPreset::Rotate90Clockwise);
+        assert_eq!((value(&h, label), value(&h, "Angle")), (-100.0, 0.0), "{label} after two quarter turns");
+        type_into(&mut h, label, "100");
+        assert_eq!((value(&h, label), value(&h, "Angle")), (100.0, 0.0), "{label} typed positive");
+    }
+}
+/// A box skewed onto one line has one length, so a W or H typed with the other sign turns both readings: it reads as typed.
+#[trial]
+fn a_skewed_lines_length_typed_with_the_other_sign_clears_the_pair_hint() {
+    for label in ["Width", "Height"] {
+        let mut h = host_of(Rect::new(0.0, 0.0, 100.0, 200.0), true);
+        preset(&mut h, TransformPreset::Rotate90Clockwise);
+        preset(&mut h, TransformPreset::Rotate90Clockwise);
+        type_into(&mut h, "Horizontal skew", "45");
+        type_into(&mut h, "Vertical skew", "45");
+        assert_eq!((value(&h, label), value(&h, "Angle")), (-100.0, 0.0), "{label} after two quarter turns");
+        let line = *h.session.borrow().state();
+        type_into(&mut h, label, "50");
+        assert_eq!((value(&h, label), value(&h, "Angle")), (50.0, 0.0), "{label} typed positive");
+        let got = *h.session.borrow().state();
+        let mirrored = |i: usize| line.pivot + (line.quad[i] - line.pivot) * -0.5;
+        assert!((0..4).all(|i| got.quad[i].distance(mirrored(i)) < 1e-6), "{label}: {got:?}");
+    }
+}
+/// Against a frame of no width, a W typed with the other sign mirrors a box that got a width once: it then reads as typed.
+#[trial]
+fn a_width_the_frame_lacks_typed_with_the_other_sign_clears_the_pair_hint() {
+    let mut h = host_of(Rect::new(100.0, 100.0, 100.0, 300.0), true);
+    let (before, wide) = (*h.session.borrow().state(), BoxState::from_rect(FRAME));
+    h.session.borrow_mut().apply(TransformEdit::Box(EditEvent::set(Mixed::Same(before), wide, "Distort".into(), None)), 0.0);
+    h.fixture.settle();
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    assert_eq!(value(&h, "Width"), -100.0, "after two quarter turns");
+    type_into(&mut h, "Width", "100");
+    assert_eq!(value(&h, "Width"), 100.0, "typed positive");
 }
 #[trial]
 fn flip_vertical_keeps_its_signed_height_and_later_presets_clear_the_pair_hint() {

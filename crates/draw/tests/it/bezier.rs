@@ -258,6 +258,8 @@ struct State {
     canvas_tool: Option<PathTool>,
     /// Resolves this selected tool each pass, as an app does, retaining its cursor origin.
     resolved_from: Option<PathTool>,
+    /// Whether the host says a pen draft is open ([`BezierOverlay::drawing`]), if it does.
+    drawing: Option<bool>,
     /// The app-owned momentary navigation set, enabled by tests that exercise Space-to-Hand routing.
     momentary: Option<Momentary>,
     /// Passes in which that tool ran a gesture.
@@ -345,6 +347,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         tool_clicks: 0,
         canvas_tool: None,
         resolved_from: None,
+        drawing: None,
         momentary: None,
         tool_gestures: 0,
         contexts: Vec::new(),
@@ -402,6 +405,10 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 st.resolved_from.map_or(st.tool, |source| PathMode::resolve(source, craft_ui::runtime::pointer::mods(ui.ctx()), false, true).bezier);
             let overlay = match st.resolved_from {
                 Some(source) => overlay.cursor_tool(source),
+                None => overlay,
+            };
+            let overlay = match st.drawing {
+                Some(drawing) => overlay.drawing(drawing),
                 None => overlay,
             };
             let overlay = overlay
@@ -3258,6 +3265,48 @@ fn delete_anchor_cursor_matches_the_shown_hit_and_modifiers() {
     }
     h.update(|st| st.precise = true);
     assert_eq!(at(&mut h, empty, egui::Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::Crosshair)));
+}
+
+// The overlay covers the canvas while ⌘ makes the pens Direct Selection, so off the paths it shows the hollow arrow the
+// Pen shows without a path (storytold/photocraft#27211). Over the parts, with ⌥ too and on an open draft nothing changes.
+// A host that shows other paths taking no copies (finished Type Paths) says whether a draft is open.
+#[trial]
+fn command_with_a_pen_shows_the_hollow_arrow_off_the_paths() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    let command = egui::Modifiers::COMMAND;
+    let empty = p(320.0, 250.0);
+    let at = |h: &mut Harness, point: Point, mods: egui::Modifiers| {
+        let screen = h.screen(point);
+        h.fixture.hold(mods).frame(vec![pointer::moved(screen)]).frame(Vec::new());
+        let cursor = craft_ui::runtime::cursor::current(h.fixture.ctx());
+        h.fixture.hold(egui::Modifiers::NONE);
+        cursor
+    };
+    let hollow = Some(Cursor::Painted(PaintedCursor::arrow(true)));
+    for source in [PathTool::Pen, PathTool::Curvature] {
+        let mut h = two_paths();
+        h.update(|st| st.resolved_from = Some(source));
+        assert_eq!(at(&mut h, empty, command), hollow, "{source:?}");
+        assert_ne!(at(&mut h, empty, egui::Modifiers::NONE), hollow, "{source:?}: ⌘ released");
+        assert_ne!(at(&mut h, empty, command | egui::Modifiers::ALT), hollow, "{source:?}: ⌘⌥");
+        for part in [p(160.0, 60.0), p(110.0, 60.0)] {
+            assert_ne!(at(&mut h, part, command), hollow, "{source:?}: over {part:?}");
+        }
+        h.update(|st| st.precise = true);
+        assert_eq!(at(&mut h, empty, command), Some(Cursor::Painted(PaintedCursor::Crosshair)), "{source:?}: precise");
+        h.update(|st| {
+            st.precise = false;
+            st.paths.last_mut().expect("two paths").copies = false;
+        });
+        assert_ne!(at(&mut h, empty, command), hollow, "{source:?}: an open draft");
+        h.update(|st| st.drawing = Some(false));
+        assert_eq!(at(&mut h, empty, command), hollow, "{source:?}: a finished path that takes no copies");
+        h.update(|st| {
+            st.drawing = Some(true);
+            st.paths.last_mut().expect("two paths").copies = true;
+        });
+        assert_ne!(at(&mut h, empty, command), hollow, "{source:?}: a draft the host says is open");
+    }
 }
 
 // The app resolves modifiers before building the overlay: Command/Ctrl edits with Direct, while the selected

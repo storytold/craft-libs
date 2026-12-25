@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 use self::accept::{Accept, accept, needs_home, typed_path};
 use super::UnavailableWords;
 use crate::Answer;
+use crate::service::{Settling, ends_with_extension, suggested_type};
 
 /// At most this many entries of a folder are read, so a huge folder cannot stall the listing job.
 // ui-egui: crates/ui-egui/src/file_browser.rs:22 (`MAX_SCANNED`).
@@ -173,8 +174,8 @@ struct Seen {
 /// - Listing: folders always show; files show when they match the type picked (a folder pick shows no files). At
 ///   most 5 000 show, with a note when there were more or the folder was read only in part. The folder is listed
 ///   again when it is entered and when the window regains focus.
-/// - OK, Enter and a double click on a file accept: a folder is entered, a file is opened, a Save to a listed file
-///   asks Replace once, a typed path elsewhere is listed first and accepted there. The result is
+/// - OK, Enter and a double click on a file accept: a folder is entered, a file is opened, a Save that writes to an
+///   existing file asks Replace once, a typed path elsewhere is listed first and accepted there. The result is
 ///   `Ok(Answer::Paths(..))` for Open and Folder, `Ok(Answer::Saved { .. })` with the type picked for Save; Cancel,
 ///   Escape and the close action give `Cancel`.
 /// - Automation fields: `folder`, `name` and `selection` (names in the shown folder); `listed` (read only) says the
@@ -187,6 +188,10 @@ struct Seen {
 pub struct FileChooser {
     request: PickRequest,
     cause: Option<String>,
+    /// Whether the native dialog opened before it gave `cause`: installing one would not help then.
+    dialog_opened: bool,
+    /// How the service settles a Save answer, when it opened the chooser; `None` when the answer is used as it is.
+    settling: Option<Settling>,
     folders: FolderCache,
     /// The shown folder; `None` until the home folder is known.
     folder: Option<PathBuf>,
@@ -197,8 +202,8 @@ pub struct FileChooser {
     /// The type picked: an index into the request's filters; past them, every file.
     filter: usize,
     selection: Selection<PathBuf>,
-    /// The file whose name the selection put in the name field: its exact path stays the answer while the field
-    /// holds that name, even after a relisting leaves it out.
+    /// The file whose name the selection, or the native dialog that opened before, put in the name field: its exact
+    /// path stays the answer while the field holds that name, even when no listing has it.
     chosen: Option<Entry>,
     /// Typed text waiting on a listing (or on the home folder) before it is accepted.
     pending: Option<String>,
@@ -214,20 +219,25 @@ pub struct FileChooser {
 
 impl FileChooser {
     /// A chooser for `request`. `cause` is the text of the `Picked::Unavailable` that opened it;
-    /// `folders` is the caller's folder source.
+    /// `folders` is the caller's folder source. A Save starts on the file type whose extension its suggested name has,
+    /// as a native panel does, else on the first.
     pub fn new(request: PickRequest, cause: Option<String>, folders: FolderCache) -> Self {
         // PLAN(platform-w4): start folder resolved in pump_with
         let folder = request.directory.clone();
         let name = if request.kind == PickKind::Save { request.file_name.clone().unwrap_or_default() } else { String::new() };
         let location = folder.as_deref().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        // The name is empty except for a Save, and no type lists an empty name.
+        let filter = suggested_type(request.filters.iter().map(|filter| filter.extensions.as_slice()), &name).unwrap_or(0);
         Self {
             request,
             cause,
+            dialog_opened: false,
+            settling: None,
             folders,
             folder,
             location,
             name,
-            filter: 0,
+            filter,
             selection: Selection::default(),
             chosen: None,
             pending: None,
@@ -236,6 +246,32 @@ impl FileChooser {
             asks: 0,
             child: None,
         }
+    }
+
+    /// Starts on `file_type`, an index into the request's filters, when it names one of them.
+    pub(crate) fn file_type(mut self, file_type: Option<usize>) -> Self {
+        if let Some(at) = file_type.filter(|&at| at < self.request.filters.len()) {
+            self.filter = at;
+        }
+        self
+    }
+
+    /// Says whether the native dialog opened before it could not be used, so the cause comes without the packages to
+    /// install. The name it was given is then a file's exact name, kept as a selected file's is, leading spaces and all.
+    pub(crate) fn dialog_opened(mut self, opened: bool) -> Self {
+        self.dialog_opened = opened;
+        self.chosen = self.folder.as_deref().filter(|_| opened && !self.name.is_empty()).map(|folder| Entry {
+            path: folder.join(&self.name),
+            name: self.name.clone(),
+            folder: false,
+        });
+        self
+    }
+
+    /// How the service settles this chooser's Save answer, and where the chooser files the path it is written to.
+    pub(crate) fn settling(mut self, settling: Settling) -> Self {
+        self.settling = Some(settling);
+        self
     }
 
     /// The home folder: `None` until the roots are listed, then the Home root if there is one.
@@ -254,12 +290,20 @@ impl FileChooser {
         self.note = None;
     }
 
-    /// Whether the type selector shows: a Save with types, or an Open with a choice of them.
-    /// A Save's answer for `path`, with the file type picked when the request offers types.
-    fn saved(&self, path: PathBuf) -> Answer {
-        Answer::Saved { path, filter: (!self.request.filters.is_empty()).then_some(self.filter) }
+    /// The file type picked for a Save, when the request offers types.
+    fn picked_type(&self) -> Option<usize> {
+        (!self.request.filters.is_empty()).then_some(self.filter)
     }
 
+    /// A Save's answer for `path`, which is written to `target`; `replace` when the user answered Replace about it.
+    fn saved(&self, path: PathBuf, target: PathBuf, replace: bool) -> Answer {
+        if let Some(settling) = &self.settling {
+            settling.file(target, replace);
+        }
+        Answer::Saved { path, filter: self.picked_type() }
+    }
+
+    /// Whether the type selector shows: a Save with types, or an Open with a choice of them.
     fn offers_types(&self) -> bool {
         !self.request.filters.is_empty() && (self.request.kind == PickKind::Save || self.request.filters.len() > 1)
     }
@@ -283,6 +327,19 @@ impl FileChooser {
         if shown.is_empty() { self.chosen.iter().filter(|file| file.name == typed).cloned().collect() } else { shown }
     }
 
+    /// The path a Save answer of `path` is written to. When it is another path, the service asks about that one, and
+    /// the file at `path` is not replaced.
+    fn target(&self, path: &Path) -> PathBuf {
+        self.settling.as_ref().map_or_else(|| path.to_path_buf(), |settling| settling.settled(path, self.picked_type()))
+    }
+
+    /// Whether `folder` has a file at `path`, also one that the picked type, or the number of rows, leaves out of the
+    /// list.
+    fn has_file(&self, folder: &Path, path: &Path) -> bool {
+        let Some(Entries::Ready { entries, .. }) = self.folders.held_entries(folder, SCANNED) else { return false };
+        entries.iter().any(|entry| !entry.folder && entry.path == path)
+    }
+
     /// Accepts `typed`: the answer when the chooser finishes, else `None` (it moved, asks Replace, or says why not).
     /// Waits for the listing, and for the home folder when the text starts from it.
     fn accept_typed(&mut self, typed: String) -> Option<DialogResult<Answer>> {
@@ -298,8 +355,12 @@ impl FileChooser {
         let picked_folder = matches!(selected.as_slice(), [one] if one.folder);
         match accept(&self.request, &typed, &folder, &rows, &selected, home.flatten().as_deref()) {
             Accept::Open(paths) => return Some(DialogResult::Ok(Answer::Paths(paths))),
-            Accept::Save(path) => return Some(DialogResult::Ok(self.saved(path))),
-            Accept::Replace(path) => {
+            // A shown file is one the folder has, so both ask about it, and only when it is the file written.
+            Accept::Save(path) | Accept::Replace(path) => {
+                let target = self.target(&path);
+                if target != path || !self.has_file(&folder, &path) {
+                    return Some(DialogResult::Ok(self.saved(path, target, false)));
+                }
                 self.asks += 1;
                 let name = path.file_name().map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy()).into_owned();
                 let answer = Arc::new(Mutex::new(None));
@@ -404,7 +465,7 @@ impl FileChooser {
             PickKind::Save => (words.save_title.clone(), words.save.clone()),
             PickKind::Folder => (words.folder_title.clone(), words.choose.clone()),
         };
-        let title = self.request.title.clone().map_or_else(|| title, craft_ui::runtime::env::Label::from);
+        let title = self.request.title.clone().map_or(title, craft_ui::runtime::env::Label::from);
         let mut types: Vec<Choice<usize>> =
             self.request.filters.iter().enumerate().map(|(at, filter)| Choice::new(at, filter.name.clone())).collect();
         types.push(Choice::new(self.request.filters.len(), words.all_files.clone()));
@@ -414,12 +475,13 @@ impl FileChooser {
         let buttons = [FooterButton::new(ok, DialogRole::Accept).stays_open(true), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)];
 
         let selection_shown = self.selection.clone();
-        let FileChooser { cause, location, name, filter, note, .. } = self;
+        let FileChooser { cause, dialog_opened, location, name, filter, note, .. } = self;
         let entries = &rows;
         let shown = Dialog::new(title).resizable(true).buttons(buttons).show(ui, |ui, _| {
             let mut seen = Seen::default();
             if let Some(cause) = cause.as_deref() {
-                Text::new(unavailable.sentence(cause)).show(ui);
+                let sentence = if *dialog_opened { unavailable.sentence_for(cause, false) } else { unavailable.sentence(cause) };
+                Text::new(sentence).show(ui);
             }
             // Not a `PathField`: its Browse button picks through `host.files()`, which from inside the fallback
             // chooser would open another pick. The folder row is a text field alone, Enter navigating.
@@ -488,7 +550,7 @@ impl FileChooser {
             if let Some(choice) = given {
                 self.replacing = None;
                 if choice == PromptChoice::Proceed {
-                    return Some(DialogResult::Ok(self.saved(path)));
+                    return Some(DialogResult::Ok(self.saved(path.clone(), path, true)));
                 }
             }
             return None;
@@ -553,8 +615,8 @@ fn shows(kind: PickKind, filter: Option<&FileFilter>, entry: &Entry) -> bool {
         return false;
     }
     let Some(filter) = filter else { return true };
-    let extension = Path::new(&entry.name).extension().and_then(|e| e.to_str());
-    filter.extensions.iter().any(|wanted| wanted == "*" || extension.is_some_and(|ext| ext.eq_ignore_ascii_case(wanted)))
+    // Matched whole, as the type a Save starts on is: a `tar.gz` file is listed under `tar.gz`.
+    filter.extensions.iter().any(|wanted| wanted == "*" || ends_with_extension(&entry.name, wanted))
 }
 
 impl StackDialog for FileChooser {

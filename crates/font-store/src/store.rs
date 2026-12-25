@@ -348,6 +348,9 @@ pub struct FontStore {
     /// Runs when an app's own family is in and the store is unlocked, before its copies are made.
     #[cfg(test)]
     own_unlocked: Option<Box<dyn Fn() + Send + Sync>>,
+    /// Runs before each file of an app's own family is read, compared or prepared.
+    #[cfg(test)]
+    own_file: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl std::fmt::Debug for FontStore {
@@ -395,6 +398,8 @@ impl FontStore {
             before_write: None,
             #[cfg(test)]
             own_unlocked: None,
+            #[cfg(test)]
+            own_file: None,
         }
     }
 

@@ -11,7 +11,7 @@ use crate::runtime::overlay::{self, CloseReason};
 use crate::runtime::pass_state;
 use craft_behavior::Intent;
 use craft_behavior::{EditEvent, Mixed};
-use egui::{Context, Id, IdMap, IdSet};
+use egui::{Context, Id, IdMap, IdSet, ViewportIdMap};
 
 /// An id and a name; `Copy`, never a snapshot of the open state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +81,8 @@ pub(crate) struct Popups {
     /// The popups whose layer is a container running now (`OverlayUi::show_container`), innermost last.
     pub(super) layers: Vec<PopupLayer>,
     visits: Visits,
+    /// The popup shown last in each viewport by an opener that opens it under the pointer (`HoverOpen`).
+    pub(super) hover_shown: ViewportIdMap<Id>,
 }
 
 /// How many registry entries the bookkeeping has looked at; counted with the `testing` feature only.
@@ -432,6 +434,14 @@ impl PopupHandle {
         self.registered(cx.core);
         let began = cx.core.memory.shown::<OpenSlot>(self.id).0;
         open_now(cx.core.memory, self.id) != began
+    }
+
+    /// Whether [`end_popups`] closed the popup and its owner takes that close in this pass. A component that keeps which
+    /// of its popups is open in a value of its own clears the value here and opens nothing from it: the popup would else
+    /// open again from the value it still holds. [`bind_open`](Self::bind_open) does so itself. Valid in `update`.
+    pub fn ended<C: Component>(self, cx: &mut Cx<'_, C>) -> bool {
+        self.registered(cx.core);
+        overlay::close_ends(&cx.core.ctx, self.id)
     }
 
     /// Binds the popup's open state to `open`: call it in `update`, after the toggles and closes the component

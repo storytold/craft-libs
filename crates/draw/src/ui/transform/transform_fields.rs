@@ -24,7 +24,7 @@ use craft_ui::display::Divider;
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::menu::Menu;
-use craft_ui::pickers::{Anchor9, ReferencePoint, ReferencePointLook, Select};
+use craft_ui::pickers::{ReferencePoint, ReferencePointLook, Select};
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::text::{NumberField, link_toggle};
@@ -371,6 +371,7 @@ impl Outcome for TransformFieldsOutput {
 ///   [rulers'](Self::rulers) zero in their units and move the box with it; W and H scale it about the reference point, as a
 ///   percentage of the box before the transform or as a length ([`size_unit`](Self::size_unit)); the angle and the two
 ///   skews turn and lean it about the reference point. A flipped box reads as a negative W or H and keeps its sign.
+///   W or H of a side with no length, as a straight line has, changes nothing.
 ///   With [`relative`](Self::relative) on, X and Y are the reference point's offset instead of its position.
 ///   Limits: position ±300 000 document units, angle −180° to 180°, skew ±89°, scale as far as the box stays
 ///   within the position limit.
@@ -503,7 +504,8 @@ impl<'a> TransformFields<'a> {
         self
     }
 
-    /// The Δ toggle between X and Y: X and Y show and move the reference point's offset while it is on.
+    /// The Δ toggle between X and Y: X and Y show and move the reference point's offset while it is on. It
+    /// is disabled while the reference point is on none of the box's nine points.
     pub fn relative(mut self, on: Bind<'a, bool>) -> Self {
         self.relative = Some(on);
         self
@@ -937,10 +939,11 @@ impl Cells<'_> {
     }
 
     /// The reference point picker, taking input when `live`; a pick moves the reference point to that point of the box.
+    /// A reference point on none of the nine points picks no cell.
     fn reference(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &mut Pass, compact: bool, live: bool) {
-        let anchor = pass.open.open.state.anchor_of_pivot().unwrap_or(Anchor9::Centre);
+        let anchor = pass.open.open.state.anchor_of_pivot();
         let mut picker =
-            ReferencePoint::new(self.words.reference.clone(), Bind::given(Some(anchor))).enabled(self.enabled && live).look(self.reference_look);
+            ReferencePoint::new(self.words.reference.clone(), Bind::given(anchor)).enabled(self.enabled && live).look(self.reference_look);
         if compact {
             picker = picker.compact();
         }
@@ -988,13 +991,14 @@ impl Cells<'_> {
         }
     }
 
-    /// The Δ toggle between X and Y; shown when the host gave the `relative` binding.
-    fn relative_toggle(&mut self, ui: &mut Ui) {
+    /// The Δ toggle between X and Y; shown when the host gave the `relative` binding. Disabled, keeping its state, while
+    /// the reference point is on none of the box's nine points.
+    fn relative_toggle(&mut self, ui: &mut Ui, pass: &Pass) {
         let Some(bind) = self.relative.as_mut() else { return };
         let toggled = ToggleButton::new(self.words.relative.clone(), bind.reborrowed())
             .icon(IconId::new("triangle"))
             .icon_only()
-            .enabled(self.enabled)
+            .enabled(self.enabled && pass.open.open.state.anchor_of_pivot().is_some())
             .show(ui);
         if let Some(on) = toggled.value().copied() {
             self.out.relative = Some(on);
@@ -1166,7 +1170,7 @@ impl Cells<'_> {
         }
         if groups.position {
             self.field(ui, cx, &mut pass, TransformField::X, Form::Bar);
-            self.relative_toggle(ui);
+            self.relative_toggle(ui, &pass);
             self.field(ui, cx, &mut pass, TransformField::Y, Form::Bar);
             any.set(true);
         }
