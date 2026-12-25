@@ -1418,6 +1418,22 @@ fn a_forgotten_row_is_no_longer_named_as_grown_into_a_closed_rows_room() {
     assert_eq!(grown_of(&workspace, 2), Vec::<u32>::new());
 }
 
+/// Forgetting a row that is still shown also takes its share out of the closed row's record, and moves the revision: it
+/// keeps its height when the closed row returns.
+#[test]
+fn a_forgotten_row_that_is_shown_keeps_its_height_when_the_closed_row_returns() {
+    let (_, root) = row_nestings(tabs(&[2], 0), tabs(&[3], 0)).into_iter().next_back().unwrap();
+    let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+    note(&workspace);
+    workspace.apply(Action::close_group(2), false, row_permissions).unwrap();
+    note(&workspace);
+    let (grown, revision) = (drawn_height(&workspace, 3), workspace.revision());
+    workspace.forget_hidden(|panel| *panel == 3);
+    assert_ne!(workspace.revision(), revision);
+    workspace.set_visible(2, true, None, false, row_permissions).unwrap();
+    assert!((drawn_height(&workspace, 3) - grown).abs() < 0.5);
+}
+
 /// A reopened row with no heights drawn gives up no room, so the closed row that grew into it keeps its height.
 #[test]
 fn reopening_a_row_without_drawn_heights_leaves_the_height_of_a_closed_neighbour() {

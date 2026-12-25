@@ -189,17 +189,22 @@ impl<P> Workspace<P> {
     pub fn forget_hidden(&mut self, forget: impl Fn(&P) -> bool) {
         let before = self.hidden.len();
         self.hidden.retain(|(panel, _)| !forget(panel));
-        if self.hidden.len() != before {
-            self.drop_grown(forget);
+        // A panel still shown has no record of its own, but can be named as a row that grew.
+        let ungrown = self.drop_grown(forget);
+        if ungrown || self.hidden.len() != before {
             self.touch();
         }
     }
 
-    /// Takes the panels `gone` names out of the `grown` rows of the closed panels' records.
-    fn drop_grown(&mut self, gone: impl Fn(&P) -> bool) {
+    /// Takes the panels `gone` names out of the `grown` rows of the closed panels' records. True when a record named one.
+    fn drop_grown(&mut self, gone: impl Fn(&P) -> bool) -> bool {
+        let mut dropped = false;
         for (_, location) in &mut self.hidden {
+            let before = location.grown.len();
             location.grown.retain(|(panel, _)| !gone(panel));
+            dropped |= location.grown.len() != before;
         }
+        dropped
     }
 
     /// Moves the revision. Every method that writes the workspace calls it.
