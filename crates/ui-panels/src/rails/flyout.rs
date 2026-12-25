@@ -206,7 +206,8 @@ struct Laid {
 ///
 /// With a `lead_row` the flyout starts with a row of the host's above the tools, which reports `lead_ran`, and the
 /// button has a flyout even with no tools; the lead row then stands for the button and wears the check mark. With an `idle_icon` the button shows that icon while it is not selected, named
-/// and tipped by its own label. With `context_selects` a right click also selects the shown tool.
+/// and tipped by its own label. With `context_selects` a right click or the Menu key also selects the shown tool on a button
+/// that has a flyout.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(overlay, probe(FlyoutButton<'static, u8>))]
 pub struct FlyoutButton<'a, T: Value + 'static> {
@@ -587,7 +588,8 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             return;
         }
         // A right click selects the shown tool too: the request is recorded after `update`, so it is read here.
-        if self.context_selects && self.picked.is_none() && cx.context_requested() {
+        // A one-tool button has no flyout for the request to open, so the request selects nothing there.
+        if self.context_selects && self.has_flyout() && self.picked.is_none() && cx.context_requested() {
             // The shown tool's own command is what runs, not the button's click command.
             let enabled =
                 self.laid.as_ref().and_then(|laid| laid.resolved.get(laid.shown)).and_then(Option::as_deref).is_some_and(|resolved| resolved.enabled);

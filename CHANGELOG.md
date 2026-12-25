@@ -365,6 +365,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
   The next field on that item used to close as it opened.
 
+### craft-ui-panels, craft-ui-patterns: the tab menu of a row under the canvas
+
+- With `DockConfig::tab_context_menu`, a right click on the front tab of a group in a row under the canvas opens the
+  short tab menu, as in a dock column, without Collapse to Icons. Before, it opened the group's panel menu, which the
+  panel menu button still opens. Groups beside or above the canvas are unchanged.
+- `dock_states` disables Minimize for a tab group of the split tree, which has no minimized state. It was enabled there,
+  and the action was refused.
+
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 
 - Openers with `Trigger::Context` or `Trigger::Press`, and `Opener::context_release_at`, take a right-click on the part
@@ -625,6 +633,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   take their sizes from the area they are shown in. They took the window's, so inside an area with another density a rail
   counted the wrong number of columns and a collapsed window had the wrong height. `StyleCx::with_scoped` gives the style
   context of a scope inside the one a `Ui` is in, and `IconicSizes::of_scope` a collapsed column's sizes there.
+
+### craft-ui-panels: a right click on a tool slot selects its tool
+
+- A right click, or the Menu key, on a `ToolRail` slot with a flyout selects the tool the slot shows as well as opening
+  the flyout, as on the Extra Tools slot. A slot whose shown tool is disabled only opens it (photocraft#28433).
 
 ### craft-ui-panels, craft-ui-patterns: the Float button in icon-column flyouts is a dock setting
 
@@ -2657,6 +2670,12 @@ Breaking (migrate as shown):
 - `Snap::apply_point` and `Snap::apply_at` snap a point, or a coordinate whose extent on the other axis is known, with
   that limit. The tools' `ToolContext::snap` and `snap_to`, the ruler's zero point, the gradient, connector and object
   handles, and the slice and artboard drags use them. Targets without the limit pull as before.
+
+### craft-draw: a transform box can read out its drags in whole pixels
+
+- `BoxReadout`, set once at the app's root, picks how a `TransformBox` writes the readout beside the pointer. `Compact`
+  shows whole pixels in pixel rulers, a move as an arrow and a distance along each axis, and a turn as the angle alone.
+  The default, `Labelled`, reads as before.
 
 ## v0.1.0 — 2026-10-12
 
