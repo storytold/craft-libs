@@ -100,7 +100,10 @@ impl<P: Clone + PartialEq> RowHeights<P> {
     }
 
     /// `root` with every row above and below the canvas at its noted height and the canvas in the room they leave.
-    /// Splits without the canvas, and those with it on both sides, keep their size. `None` when a row has no note.
+    /// Splits with the canvas on both sides keep their size, and so do the splits of a side without a note. Each
+    /// vertical split with the canvas on one side gives the other side its noted height and the canvas the rest; the
+    /// vertical splits inside the side without the canvas share its room as the noted heights of their two sides do.
+    /// `None` when a row has no note.
     pub(super) fn settled(&self, root: &Node<P>, canvas: &dyn Fn(&P) -> bool) -> Option<Node<P>> {
         let mut settled = root.clone();
         self.settle(&mut settled, self.area, canvas)?;
@@ -127,7 +130,22 @@ impl<P: Clone + PartialEq> RowHeights<P> {
         let available = height - self.gap;
         let left = (available - self.extent(other)?).max(0.0);
         *size = resized(*size, if sides.0 { left } else { available - left }, available)?;
+        self.fit(other);
         self.settle(own, left, canvas)
+    }
+
+    /// Sets each vertical split of `node` to share its room as the noted heights of its two sides do, and goes on
+    /// in both children; a split whose sides have no note keeps its size.
+    fn fit(&self, node: &mut Node<P>) {
+        let Node::Split { axis, size, first, second } = node else { return };
+        if *axis == Axis::Y
+            && let (Some(top), Some(bottom)) = (self.extent(first), self.extent(second))
+            && let Some(fitted) = resized(*size, top, top + bottom)
+        {
+            *size = fitted;
+        }
+        self.fit(first);
+        self.fit(second);
     }
 }
 

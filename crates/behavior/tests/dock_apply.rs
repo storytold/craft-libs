@@ -1127,3 +1127,96 @@ fn a_closed_row_below_the_canvas_gives_its_height_to_the_canvas() {
         }
     }
 }
+
+const ROW_AREA: f32 = 804.0;
+const ROW_GAP: f32 = 4.0;
+
+/// Canvas 1 over the rows `first` and `second`, nested either way: `(canvas, first)` above `second`, and `canvas` above
+/// `(first, second)`. The inner split holds 196 for `second`, and the canvas 440.
+fn row_nestings(first: Node<u32>, second: Node<u32>) -> [(&'static str, Node<u32>); 2] {
+    let above = Node::split(Axis::Y, SplitSize::Ratio(440.0 / 600.0), tabs(&[1], 0), first.clone());
+    let nested_above = Node::split(Axis::Y, SplitSize::FixedSecond(196.0), above, second.clone());
+    let below = Node::split(Axis::Y, SplitSize::FixedSecond(196.0), first, second);
+    let nested_below = Node::split(Axis::Y, SplitSize::Ratio(440.0 / 800.0), tabs(&[1], 0), below);
+    [("above", nested_above), ("below", nested_below)]
+}
+
+fn row_permissions(panel: &u32) -> Permissions {
+    if *panel == 1 { Permissions::PROTECTED.accepts_splits(true) } else { Permissions::ALL }
+}
+
+/// The height each group of `workspace`'s docked tree is drawn at when its vertical splits have no limits.
+fn drawn_heights(workspace: &Workspace<u32>) -> Vec<(u32, f32)> {
+    fn walk(node: &Node<u32>, total: f32, out: &mut Vec<(u32, f32)>) {
+        match node {
+            Node::Split { axis: Axis::Y, size, first, second, .. } => {
+                let available = total - ROW_GAP;
+                let top = match size {
+                    SplitSize::Ratio(ratio) => available * ratio,
+                    SplitSize::FixedFirst(length) => *length,
+                    SplitSize::FixedSecond(length) => available - length,
+                };
+                walk(first, top, out);
+                walk(second, available - top, out);
+            }
+            Node::Tabs { panels, .. } => out.push((panels[0], total)),
+            other => panic!("{other:?}"),
+        }
+    }
+    let mut out = Vec::new();
+    walk(workspace.layout().root.as_ref().unwrap(), ROW_AREA, &mut out);
+    out
+}
+
+fn drawn_height(workspace: &Workspace<u32>, panel: u32) -> f32 {
+    drawn_heights(workspace).into_iter().find(|(p, _)| *p == panel).map_or(f32::NAN, |(_, height)| height)
+}
+
+/// A two-tab row below the canvas: closing both tabs one by one and reopening the first one closed brings the row
+/// back at its height, and the other row keeps its own.
+#[test]
+fn reopening_the_other_tab_of_a_closed_row_keeps_the_rows_heights() {
+    for (name, root) in row_nestings(tabs(&[2, 4], 0), tabs(&[3], 0)) {
+        let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+        workspace.note_row_heights(ROW_AREA, ROW_GAP, vec![(1, 440.0), (2, 160.0), (4, 160.0), (3, 196.0)]);
+        workspace.apply(Action::close(4), false, row_permissions).unwrap();
+        workspace.apply(Action::close(2), false, row_permissions).unwrap();
+        workspace.set_visible(4, true, None, false, row_permissions).unwrap();
+        for (panel, height) in [(1, 440.0), (4, 160.0), (3, 196.0)] {
+            assert!((drawn_height(&workspace, panel) - height).abs() < 0.01, "{name}: {panel} is {} high", drawn_height(&workspace, panel));
+        }
+    }
+}
+
+/// The rows below the canvas nest either way, and the remaining row was resized while the other was closed: reopening
+/// gives the reopened row its height and the remaining one the height it has.
+#[test]
+fn reopening_a_row_after_the_remaining_row_was_resized_keeps_both_heights() {
+    for (name, root) in row_nestings(tabs(&[2], 0), tabs(&[3], 0)) {
+        let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+        workspace.note_row_heights(ROW_AREA, ROW_GAP, vec![(1, 440.0), (2, 160.0), (3, 196.0)]);
+        workspace.apply(Action::close(2), false, row_permissions).unwrap();
+        workspace.note_row_heights(ROW_AREA, ROW_GAP, vec![(1, ROW_AREA - ROW_GAP - 300.0), (3, 300.0)]);
+        workspace.set_visible(2, true, None, false, row_permissions).unwrap();
+        for (panel, height) in [(1, ROW_AREA - 2.0 * ROW_GAP - 460.0), (2, 160.0), (3, 300.0)] {
+            assert!((drawn_height(&workspace, panel) - height).abs() < 0.01, "{name}: {panel} is {} high", drawn_height(&workspace, panel));
+        }
+    }
+}
+
+/// Closing one row with Close Group, which gives the room to its neighbour, and the other with Close Panel, which
+/// records the height it was drawn at, must not count the room twice when both reopen. The first row reopens at the
+/// place of the second, which holds for the rows below the canvas as a pair.
+#[test]
+fn reopening_a_row_closed_as_a_group_and_one_closed_as_a_panel_keeps_the_canvas_height() {
+    for (name, root) in row_nestings(tabs(&[2], 0), tabs(&[3], 0)).into_iter().filter(|(name, _)| *name == "below") {
+        let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+        workspace.note_row_heights(ROW_AREA, ROW_GAP, vec![(1, 440.0), (2, 160.0), (3, 196.0)]);
+        workspace.apply(Action::close_group(2), false, row_permissions).unwrap();
+        workspace.note_row_heights(ROW_AREA, ROW_GAP, drawn_heights(&workspace));
+        workspace.apply(Action::close(3), false, row_permissions).unwrap();
+        workspace.set_visible(2, true, None, false, row_permissions).unwrap();
+        workspace.set_visible(3, true, None, false, row_permissions).unwrap();
+        assert!((drawn_height(&workspace, 1) - 440.0).abs() < 0.01, "{name}: the canvas is {} high", drawn_height(&workspace, 1));
+    }
+}
