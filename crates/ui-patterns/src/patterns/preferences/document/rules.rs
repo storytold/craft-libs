@@ -2,7 +2,7 @@
 
 #[cfg(doc)]
 use super::{CustomSettings, setting_label};
-use crate::runtime::env::UnitKind;
+use crate::runtime::env::{UnitKind, Word};
 use std::ops::RangeInclusive;
 
 /// What the document knows about one setting beyond its type: its range or choices, its label, when it shows. A setting
@@ -39,10 +39,19 @@ pub struct SettingRule {
     pub keep_on_reset: bool,
     /// The titled group the row goes in; rows without one go in the page's first, untitled group.
     pub group: Option<String>,
+    /// The row's [`group`](Self::group) draws no box or title: its rows stand at the place of its first row among the
+    /// page's groups ([`SettingRule::untitled_group`]).
+    pub untitled: bool,
+    /// The row stands in its group's second column ([`SettingRule::second_column`]).
+    pub second_column: bool,
+    /// The width of a choice's drop-down ([`SettingRule::choice_width`]).
+    pub choice_width: Option<crate::contract::LeastWidth>,
     /// A choice whose ids are whole numbers is stored as an integer ([`SettingRule::minutes`]).
     pub(super) integer: bool,
     /// What the ids of a choice count; the row labels the options with it ([`SettingRule::minutes`]).
     pub(super) counted: Option<UnitKind>,
+    /// Further texts Search finds the row by ([`SettingRule::search_words`]).
+    pub(super) search_words: Vec<Word>,
 }
 
 /// A rule's control, where the value's type alone isn't enough.
@@ -92,8 +101,12 @@ impl SettingRule {
             restart: false,
             keep_on_reset: false,
             group: None,
+            untitled: false,
+            second_column: false,
+            choice_width: None,
             integer: false,
             counted: None,
+            search_words: Vec::new(),
         }
     }
 
@@ -101,6 +114,17 @@ impl SettingRule {
     #[must_use]
     pub fn label(mut self, english: impl Into<String>) -> Self {
         self.label = Some(english.into());
+        self
+    }
+
+    /// Further texts that find this row in Search, for example a label the setting had before. The row does not show
+    /// them, and unlike [`PageInfo::search_words`](super::PageInfo::search_words) they leave the page's other rows
+    /// filtered.
+    ///
+    /// Search matches the English text and any translation.
+    #[must_use]
+    pub fn search_words(mut self, words: impl IntoIterator<Item = Word>) -> Self {
+        self.search_words.extend(words);
         self
     }
 
@@ -136,7 +160,8 @@ impl SettingRule {
         self
     }
 
-    /// A choice among `(id, English label)` pairs; labels translate under `setting.<key>.<id>`.
+    /// A choice among `(id, English label)` pairs; labels translate under `setting.<key>.<id>`. A pair with an empty id
+    /// is a separator line between the options around it, never a value.
     #[must_use]
     pub fn choices(mut self, options: &[(&str, &str)]) -> Self {
         self.kind = Some(RuleKind::Choice(options.iter().map(|(id, label)| ((*id).to_owned(), (*label).to_owned())).collect()));
@@ -225,6 +250,34 @@ impl SettingRule {
     #[must_use]
     pub fn group(mut self, english: impl Into<String>) -> Self {
         self.group = Some(english.into());
+        self.untitled = false;
+        self
+    }
+
+    /// Puts the row in a group with no box or title, named `name` only to tell it from the page's other groups: unlike
+    /// the page's first untitled group, it stands where its first row comes among the page's groups, so rows can follow
+    /// a titled box without a box of their own.
+    #[must_use]
+    pub fn untitled_group(mut self, name: impl Into<String>) -> Self {
+        self.group = Some(name.into());
+        self.untitled = true;
+        self
+    }
+
+    /// Puts the row in its group's second column. A group with such rows shows two columns of equal width side by side
+    /// (one under the other where the room is too narrow): its other rows in order down the first, these down the
+    /// second.
+    #[must_use]
+    pub fn second_column(mut self) -> Self {
+        self.second_column = true;
+        self
+    }
+
+    /// Makes the drop-down of a choice exactly `width` wide, so the drop-downs of a page line up at a width of their
+    /// own; without it the box is as wide as its widest option asks.
+    #[must_use]
+    pub fn choice_width(mut self, width: crate::contract::LeastWidth) -> Self {
+        self.choice_width = Some(width);
         self
     }
 }

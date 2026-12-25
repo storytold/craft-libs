@@ -734,7 +734,7 @@ impl CollectionKind {
             CollectionEvent::DragStarted(_) => CollectionKind::DragStarted,
             CollectionEvent::Move(edit) => CollectionKind::Move(EditKind::of(edit)?),
             CollectionEvent::Dropped { .. } => CollectionKind::Dropped,
-            CollectionEvent::Zoom { .. } => CollectionKind::Zoom,
+            CollectionEvent::Zoom { .. } | CollectionEvent::BarZoom(_) => CollectionKind::Zoom,
             CollectionEvent::Rename(edit) => CollectionKind::Rename(EditKind::of(edit)?),
             CollectionEvent::Toggle(edit) => CollectionKind::Toggle(EditKind::of(edit)?),
             CollectionEvent::Column(_) => CollectionKind::Column,

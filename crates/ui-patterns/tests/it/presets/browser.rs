@@ -1,10 +1,10 @@
 //! `PresetBrowser::drop_zone`: a preset dragged from the browser and released over the zone reports `DropAt`.
 
 use craft_behavior::{Selection, SelectionChange, SelectionModel};
-use craft_ui::contract::{Bind, DropAt, DropPlace, DropZone, ListDrag, SelectMode};
+use craft_ui::contract::{Bind, DropAt, DropPlace, DropZone, ListDrag, OpenChange, SelectMode};
 use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::presets::{
-    PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetListStyle, PresetRow, PresetSource, PresetState, PresetView,
+    DefaultOpen, PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetListStyle, PresetRow, PresetSource, PresetState, PresetView,
 };
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::drag;
@@ -22,6 +22,33 @@ const BROWSER: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(200.0, 300.0) };
 const ZONE: Rect = Rect { min: Pos2::new(260.0, 20.0), max: Pos2::new(460.0, 280.0) };
 /// An area over the zone's lower part: a release there is not over the zone.
 const COVER: Rect = Rect { min: Pos2::new(260.0, 200.0), max: Pos2::new(460.0, 280.0) };
+
+/// An all-group disclosure has the same stored toggles as changing every group individually,
+/// including a first group that is not the first row, and leaves unrelated keys until pruning.
+#[trial]
+fn all_group_disclosure_respects_each_default() {
+    let rows = [PresetRow::item(1, "Loose", 0), PresetRow::group(10, "First", 0), PresetRow::item(2, "A", 1), PresetRow::group(20, "Second", 0)];
+    for default in [DefaultOpen::All, DefaultOpen::First, DefaultOpen::None] {
+        for open in [false, true] {
+            let mut all = PresetState::new();
+            all.toggled.extend([10, 99]);
+            let mut individual = all.clone();
+            all.apply_open(&rows, &OpenChange { key: 10, open, all: true }, default);
+            for at in [1, 3] {
+                individual.set_open(&rows, at, default, open);
+            }
+            assert_eq!(all, individual);
+            assert_eq!(all.is_open(&rows, 1, default), open);
+            assert_eq!(all.is_open(&rows, 3, default), open);
+            assert!(all.toggled.contains(&99));
+            all.retain_groups(&rows);
+            assert!(!all.toggled.contains(&99));
+        }
+    }
+    let mut empty = PresetState::new();
+    empty.retain_groups(&rows);
+    assert!(empty.toggled.is_empty());
+}
 
 /// The browser in the left column, a list of one group holding Alpha and Beta, with the zone to its right.
 fn rig() -> (Fixture, Rc<RefCell<Vec<PresetEvent<u32>>>>) {
@@ -225,6 +252,33 @@ fn the_footer_stays_in_the_room_and_a_room_height_sizes_the_browser_to_its_prese
     assert!(footer.bottom() <= 240.0, "a long library scrolls within the room height: {footer:?}");
 }
 
+/// PhotoCraft's Tool Presets panel docked short (photocraft#26190): an empty browser whose message wraps taller than the
+/// room above its footer clips the message there instead of painting it over the footer.
+#[trial]
+fn an_empty_message_taller_than_the_body_stays_above_the_footer() {
+    const ROOM: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(250.0, 56.0) };
+    const MESSAGE: &str = "No presets are defined for the current tool in this short panel.";
+    let rows = PresetSource::new((), PresetFns::new(|_, _| Vec::<PresetRow<u32>>::new()));
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(ROOM), |ui| {
+            let _ = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                .view_lock(PresetView::List)
+                .empty(MESSAGE)
+                .footer(craft_ui::patterns::presets::PresetFooterOptions::new().new_group(true))
+                .show(ui);
+        });
+    });
+    fixture.room(vec2(480.0, 320.0)).settle();
+    let footer = fixture.by_label("New Group").expect("the footer's New Group button shows").rect;
+    let message: Vec<_> = fixture.texts().iter().filter(|run| MESSAGE.contains(run.text.trim()) && !run.text.trim().is_empty()).collect();
+    assert!(!message.is_empty(), "the message is painted");
+    for run in message {
+        let shown = run.rect.intersect(run.clip);
+        assert!(shown.bottom() <= footer.top() + 0.5, "the message's painted part stays above the footer: {run:?} {footer:?}");
+    }
+}
+
 /// Where the footer of a browser sized to its presets (`room_height`) stands, over twelve presets capped at ten rows,
 /// searched for `query`, with `min_rows` set when given.
 fn kept_rig(query: &str, min_rows: Option<u16>) -> Rect {
@@ -304,12 +358,31 @@ fn click_preset(fixture: &mut Fixture, key: u32, mods: Modifiers) {
 
 /// A secondary press and release on preset `key`.
 fn secondary_click_preset(fixture: &mut Fixture, key: u32) {
+    button_click_preset(fixture, key, PointerButton::Secondary);
+}
+
+/// A press and release of `pressed_button` on preset `key`.
+fn button_click_preset(fixture: &mut Fixture, key: u32, pressed_button: PointerButton) {
     let at = fixture.by_label(&format!("Preset {key}")).expect("the preset is shown").center();
-    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    let button = |pressed| Event::PointerButton { pos: at, button: pressed_button, pressed, modifiers: Modifiers::NONE };
     fixture.frame(vec![Event::PointerMoved(at)]);
     fixture.frame(vec![button(true)]);
     fixture.frame(vec![button(false)]);
     fixture.idle(2);
+}
+
+/// A middle press on a preset is no pick: it reports no `Select`, as a primary click does, in either view.
+#[trial]
+fn a_middle_press_on_a_preset_is_no_pick() {
+    for view in [PresetView::List, PresetView::Grid] {
+        let (mut fixture, _, events) = multi_rig(view);
+        let selects = || events.borrow().iter().filter(|event| matches!(event, PresetEvent::Select { .. })).count();
+        button_click_preset(&mut fixture, 2, PointerButton::Middle);
+        assert_eq!(selects(), 0, "a middle press is no pick in {view:?}: {:?}", events.borrow());
+        fixture.advance(1.0);
+        click_preset(&mut fixture, 3, Modifiers::NONE);
+        assert!(selects() > 0, "a primary click is a pick in {view:?}");
+    }
 }
 
 #[trial]
@@ -342,8 +415,7 @@ fn multi_selection_ranges_toggles_and_reports_select_for_each_plain_pick() {
         assert_eq!((items(), selects()), (vec![1, 3], 0), "Cmd/Ctrl toggles and reports no Select in {view:?}");
 
         let before = items();
-        // The Control key on every platform: on macOS Cmd+Space is the system's.
-        fixture.key(Key::Space, Modifiers::CTRL);
+        fixture.chord(craft_behavior::keys::COLLECTION_TOGGLE_CHORD);
         fixture.idle(2);
         assert_ne!(items(), before, "Ctrl+Space toggles the lead in {view:?}");
         assert_eq!(selects(), 0, "Ctrl+Space is no pick in {view:?}");
@@ -611,12 +683,13 @@ fn a_pointer_move_beside_the_browser_replays_it() {
     }
 }
 
-/// A browser with the host's closures (row menu rows, a drop rule and a drag payload) keys its presets view by the
+/// A browser with the host's closures (a row menu body, a drop rule and a drag payload) keys its presets view by the
 /// version the host gives for them: at rest the view replays in every pass, a new version runs it once, and the frame
 /// after replays again. Without a version the view runs in every pass.
 #[trial]
 fn a_browser_with_host_closures_replays_while_their_version_holds() {
-    use craft_ui::contract::Entry;
+    use craft_ui::contract::Show as _;
+    use craft_ui::menu::MenuItem;
     use craft_ui::testing::{MemoRun, last_frame_memo_runs};
     for versioned in [true, false] {
         let rows = PresetSource::new(
@@ -630,7 +703,9 @@ fn a_browser_with_host_closures_replays_while_their_version_holds() {
             ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
                 let browser = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
                     .view_lock(PresetView::List)
-                    .row_items(|_| vec![Entry::new(String::from("options"), "Options…")])
+                    .row_body(|ui: &mut egui::Ui, _: &u32| {
+                        let _ = MenuItem::new("Options…").show(ui);
+                    })
                     .takes_drop(PresetDrop::new::<u8>(DropPlace::Onto, |_, _| true))
                     .drag_payload(|_: &ListDrag<u32>| Some(0_u8));
                 let browser = if versioned { browser.host_version(shown.get()) } else { browser };
@@ -698,34 +773,93 @@ fn a_grid_drop_in_the_left_half_of_a_tile_lands_before_it_under_a_group_header()
     }
 }
 
-/// The host's rows of a `PresetRowMenu::Host` row menu are plain menu items, and a checked one a check box: a screen
-/// reader hears no unchecked check box on a command row.
+/// Shift+F10 on a row of a `PresetRowMenu::Host` browser opens the host's body for that row's key alone; a text field
+/// in the body takes the letters typed into it, which no menu mnemonic takes, and Escape closes the menu with the
+/// focus back on the row.
 #[trial]
-fn host_row_menu_rows_are_menu_items_and_only_a_checked_row_a_check_box() {
-    use craft_ui::contract::{Entry, Role};
+fn a_host_menu_body_runs_for_the_row_it_was_asked_on_and_focus_returns_to_it() {
+    use craft_ui::contract::Show as _;
     use craft_ui::patterns::presets::PresetRowMenu;
-    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0)]));
+    use craft_ui::testing::access::focused_key;
+    use craft_ui::text::TextField;
+    let asked = Rc::new(Cell::new(None::<u32>));
+    let note = Rc::new(RefCell::new(String::new()));
+    let (seen, typed) = (asked.clone(), note.clone());
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0), PresetRow::item(2, "Beta", 0)]));
     let mut state = PresetState::<u32>::new();
     let mut fixture = Fixture::new(move |ui| {
         ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
             let _ = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
                 .view_lock(PresetView::List)
                 .row_menu(PresetRowMenu::Host)
-                .row_items(|_| vec![Entry::new(String::from("options"), "Options…"), Entry::new(String::from("lock"), "Locked").checked(true)])
+                .row_body(|ui: &mut egui::Ui, key: &u32| {
+                    seen.set(Some(*key));
+                    let mut text = typed.borrow().clone();
+                    let _ = TextField::new("Note", Bind::bound(&mut text)).show(ui);
+                    *typed.borrow_mut() = text;
+                })
                 .show(ui);
         });
     });
     fixture.room(vec2(480.0, 320.0)).settle();
-    let alpha = fixture.by_label("Alpha").expect("the preset").center();
-    let button = |pressed| Event::PointerButton { pos: alpha, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
-    fixture.frame(vec![Event::PointerMoved(alpha)]);
-    fixture.frame(vec![button(true)]);
-    fixture.frame(vec![button(false)]);
+    let beta = fixture.by_label("Beta").expect("the second preset");
+    fixture.click(&beta);
     fixture.idle(2);
-    let tree = fixture.tree();
-    let names = |role| fixture.by_role(role).iter().filter_map(|row| tree.name_of(row.node).map(str::to_owned)).collect::<Vec<_>>();
-    assert_eq!(names(Role::MENU_ITEM), ["Options…"], "a plain host row is a menu item");
-    assert_eq!(names(Role::MENU_ITEM_CHECK_BOX), ["Locked"], "a checked host row is a check box");
+    assert_eq!(asked.get(), None, "the body runs only while its menu is open");
+    fixture.key(Key::F10, Modifiers::SHIFT);
+    fixture.idle(3);
+    assert_eq!(asked.get(), Some(2), "Shift+F10 opens the body for the focused row");
+    let field = fixture.by_label("Note").expect("the body's field shows in the menu");
+    fixture.click(&field);
+    fixture.idle(2);
+    fixture.type_text("ab");
+    fixture.idle(2);
+    assert_eq!(*note.borrow(), "ab", "the body's field takes the typed letters");
+    // The first Escape is the field's: it restores the text its typing run started from.
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(*note.borrow(), "", "Escape cancels the typing run");
+    assert!(fixture.by_label("Note").is_some(), "and leaves the menu open");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert!(fixture.by_label("Note").is_none(), "Escape closes the menu");
+    let beta = fixture.by_label("Beta").expect("the second preset");
+    assert_eq!(focused_key(fixture.tree()), beta.node, "the focus returns to the row the menu was asked on");
+}
+
+/// The body after the presets is part of their scroll, in both views: it starts past the room of a long library, Tab
+/// reaches its button after the presets, and the scroll that shows the button shows the last preset above it.
+#[trial]
+fn the_after_body_scrolls_with_the_presets_and_its_stops_follow_them() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Show as _;
+    use craft_ui::testing::access::focused_key;
+    for view in [PresetView::List, PresetView::Grid] {
+        let rows = PresetSource::new((), PresetFns::new(|_, _| (1..=60).map(|key| PresetRow::item(key, format!("Preset {key}"), 0)).collect()));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let _ = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                    .view_lock(view)
+                    .after(|ui: &mut egui::Ui| {
+                        Button::new("My Presets").show(ui);
+                    })
+                    .show(ui);
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).settle();
+        let before = fixture.by_label("My Presets").map(|button| button.rect);
+        assert!(before.is_none_or(|rect| rect.top() >= BROWSER.bottom()), "{view:?}: the body starts past the room: {before:?}");
+
+        let first = fixture.by_label("Preset 1").expect("the first preset");
+        fixture.click(&first).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let button = fixture.by_label("My Presets").expect("the body's button");
+        assert_eq!(focused_key(fixture.tree()), button.node, "{view:?}: Tab goes from the presets to the body");
+        assert!(BROWSER.contains_rect(button.rect), "{view:?}: the focus scrolls the body into view: {:?}", button.rect);
+        let last = fixture.by_label("Preset 60").expect("the last preset scrolled in with the body").rect;
+        assert!(last.bottom() <= button.rect.top() + 0.5, "{view:?}: the body follows the last preset: {last:?} {:?}", button.rect);
+    }
 }
 
 /// Secondary-clicks the row labeled `label` and returns the names of the menu items of the menu it opened, or `None`
@@ -941,6 +1075,36 @@ fn the_search_field_takes_the_hosts_key() {
     assert_eq!(fixture.tree().find_key("presets.search").len(), 1, "the field is keyed with the host's key alone");
 }
 
+/// The host's rows of a `PresetRowMenu::Host` row menu are plain menu items, and a checked one a check box: a screen
+/// reader hears no unchecked check box on a command row.
+#[trial]
+fn host_row_menu_rows_are_menu_items_and_only_a_checked_row_a_check_box() {
+    use craft_ui::contract::{Entry, Role};
+    use craft_ui::patterns::presets::PresetRowMenu;
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0)]));
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+            let _ = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                .view_lock(PresetView::List)
+                .row_menu(PresetRowMenu::Host)
+                .row_items(|_| vec![Entry::new(String::from("options"), "Options…"), Entry::new(String::from("lock"), "Locked").checked(true)])
+                .show(ui);
+        });
+    });
+    fixture.room(vec2(480.0, 320.0)).settle();
+    let alpha = fixture.by_label("Alpha").expect("the preset").center();
+    let button = |pressed| Event::PointerButton { pos: alpha, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    fixture.frame(vec![Event::PointerMoved(alpha)]);
+    fixture.frame(vec![button(true)]);
+    fixture.frame(vec![button(false)]);
+    fixture.idle(2);
+    let tree = fixture.tree();
+    let names = |role| fixture.by_role(role).iter().filter_map(|row| tree.name_of(row.node).map(str::to_owned)).collect::<Vec<_>>();
+    assert_eq!(names(Role::MENU_ITEM), ["Options…"], "a plain host row is a menu item");
+    assert_eq!(names(Role::MENU_ITEM_CHECK_BOX), ["Locked"], "a checked host row is a check box");
+}
+
 /// Host tools can share the header's reading start without changing the default order or view actions.
 #[trial]
 fn host_toolbar_tools_can_lead_the_view_controls_without_changing_the_default() {
@@ -977,6 +1141,44 @@ fn host_toolbar_tools_can_lead_the_view_controls_without_changing_the_default() 
         fixture.click(&target).settle();
         assert_eq!(state.borrow().view, PresetView::Grid);
     }
+}
+
+/// With the host's tools at the start, the search field stands between them and the view buttons and gives up its width
+/// first: in a narrow dock column the tools and both view buttons stay whole, and the field still filters.
+#[trial]
+fn leading_tools_and_view_buttons_stay_in_view_beside_the_search_field() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Show as _;
+
+    let mut fields = Vec::new();
+    for width in [480.0, 220.0] {
+        let room = vec2(width, 320.0);
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0), PresetRow::item(2, "Beta", 0)]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = PresetBrowser::new("Swatches", Bind::bound(&mut state), &rows)
+                .toolbar(true)
+                .tools_at_start(true)
+                .tools(|ui: &mut egui::Ui| {
+                    Button::new("Tool").show(ui);
+                })
+                .show(ui);
+        });
+        fixture.room(room).settle();
+        let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows at {width}")).rect;
+        let (tool, field, grid, list) = (rect("Tool"), rect("Search"), rect("Grid View"), rect("List View"));
+        assert!(
+            tool.right() <= field.left() && field.right() <= grid.left() && grid.right() <= list.left(),
+            "at {width}: {tool:?} {field:?} {grid:?} {list:?}"
+        );
+        assert!(tool.left() >= 0.0 && list.right() <= width, "at {width}: {tool:?} and {list:?} are whole");
+        fields.push(field.width());
+        let target = fixture.by_label("Search").expect("the search field");
+        fixture.click(&target).type_text("Bet").settle();
+        assert!(fixture.by_label("Alpha").is_none(), "at {width}: the field filters");
+        assert!(fixture.by_label("Beta").is_some(), "at {width}: the match stays");
+    }
+    assert!(fields[1] < fields[0], "the narrow browser shortens the field: {fields:?}");
 }
 
 /// The list of `look` over one group holding Alpha and Beta, with the browser's events.
@@ -1258,4 +1460,49 @@ fn a_grid_group_the_source_may_not_rename_opens_no_field() {
     fixture.click_at(at).click_at(at).settle();
     let fields = fixture.by_role(craft_ui::contract::Role::TEXT_INPUT).len();
     assert_eq!(fields, 0, "no rename field opens");
+}
+
+/// With `row_menu_needs_row`, a secondary click below the last row opens no row menu even while a preset is selected,
+/// and the selection stays; a secondary click on the row still opens its menu. Without it the empty area opens the
+/// selected preset's menu, as before.
+#[trial]
+fn a_secondary_click_on_the_empty_area_opens_the_lead_menu_only_without_row_menu_needs_row() {
+    use craft_ui::contract::Role;
+    for needs_row in [false, true] {
+        let selection = Rc::new(RefCell::new(Selection::single(ALPHA)));
+        let held = selection.clone();
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0)]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let mut chosen = held.borrow().clone();
+                let _ = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                    .view_lock(PresetView::List)
+                    .selection(Bind::bound(&mut chosen))
+                    .row_menu_needs_row(needs_row)
+                    .show(ui);
+                *held.borrow_mut() = chosen;
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).settle();
+        let alpha = fixture.by_label("Alpha").expect("the preset").rect;
+        let below = pos2(alpha.center().x, alpha.bottom() + 60.0);
+        assert!(BROWSER.contains(below), "the point below the row is inside the browser");
+        let secondary_click = |fixture: &mut Fixture, at: Pos2| {
+            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            fixture.frame(vec![Event::PointerMoved(at)]);
+            fixture.frame(vec![button(true)]);
+            fixture.frame(vec![button(false)]);
+            fixture.idle(2);
+        };
+        secondary_click(&mut fixture, below);
+        let menu_items = |fixture: &Fixture| fixture.by_role(Role::MENU_ITEM).len();
+        assert_eq!(menu_items(&fixture) > 0, !needs_row, "the empty area opens a row menu only without row_menu_needs_row ({needs_row})");
+        assert_eq!(selection.borrow().items, [ALPHA], "the selection stays ({needs_row})");
+
+        fixture.key(Key::Escape, Modifiers::NONE);
+        fixture.idle(2);
+        secondary_click(&mut fixture, alpha.center());
+        assert!(menu_items(&fixture) > 0, "a secondary click on the row opens its menu ({needs_row})");
+    }
 }

@@ -14,10 +14,15 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 
-use super::{Check, permissions_error, read_only_error, rename_error, resolve_links, sync_file, temp_name, write_error};
+use super::{Check, NewFilePermissions, permissions_error, read_only_error, rename_error, resolve_links, sync_file, temp_name, write_error};
 
-/// See [`crate::atomic_write_checked`].
-pub(crate) fn replace_checked(path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>, check: Check<'_>) -> io::Result<()> {
+/// See [`crate::atomic_write_checked`]. `permissions` are those of a new file.
+pub(crate) fn replace_checked(
+    path: &Path,
+    permissions: NewFilePermissions,
+    fill: impl FnOnce(&mut File) -> io::Result<()>,
+    check: Check<'_>,
+) -> io::Result<()> {
     // A path written as a folder (`draft.txt/`, `draft.txt/.`) is not a file path: `file_name`
     // would drop the slash and write `draft.txt`.
     // The same for the path a link at the name leads to.
@@ -44,7 +49,8 @@ pub(crate) fn replace_checked(path: &Path, fill: impl FnOnce(&mut File) -> io::R
         rustix::fs::openat(&dir, &name, flags, Mode::empty()).map(drop).map_err(|e| read_only_error(e.into(), path))?;
     }
 
-    let (tmp, mut file) = create_stage(&dir, &name, existed).map_err(|e| write_error(e, path, &real, existed))?;
+    let private = existed || permissions == NewFilePermissions::Private;
+    let (tmp, mut file) = create_stage(&dir, &name, private).map_err(|e| write_error(e, path, &real, existed))?;
     let staged = rustix::fs::fstat(&file).ok().map(|s| (s.st_dev, s.st_ino));
     let remove_tmp = || {
         // Best effort: the temporary file is all there is to clean up. The name is removed only when it
@@ -94,12 +100,20 @@ pub(crate) fn replace_checked(path: &Path, fill: impl FnOnce(&mut File) -> io::R
         remove_tmp();
         return Err(rename_error(e.into(), path, existed));
     }
+    #[cfg(target_os = "linux")]
+    let publication = {
+        let folder = folder_now(&dir, &real);
+        let host = super::portal::host_path_at(&dir, &folder, &approved);
+        super::portal::check(path, &folder.join(&approved), host)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let publication = Ok(());
     // The stage's handles are closed before the folder flush opens the folder again.
     drop(file);
     drop(stage_handle);
     // The new bytes are in place and stay there; a failed folder flush is reported, as in the other
     // writes.
-    flushed(flush_folder(&dir), path)
+    super::portal::finish(path, publication, flush_folder(&dir))
 }
 
 /// Flush the open folder `dir`. It is opened for reading here: the folder handle may allow name
@@ -124,24 +138,14 @@ fn flush_folder(dir: &OwnedFd) -> io::Result<()> {
     }
 }
 
-/// The result of the folder flush after `path` was put in place: a folder that can't be flushed
-/// on this file system (`Unsupported`, `InvalidInput`) counts as flushed, and any other failure is
-/// reported as [`super::NotFlushed`], with the file already written.
-fn flushed(result: io::Result<()>, path: &Path) -> io::Result<()> {
-    match result {
-        Err(e) if !matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => Err(super::written_error(e, path)),
-        _ => Ok(()),
-    }
-}
-
 fn not_a_file_path(path: &Path) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", path.display()))
 }
 
-/// A new temporary file beside `name` in `dir`, owner-only when it replaces a file. A name
-/// something already has is skipped, never opened.
-fn create_stage(dir: &OwnedFd, name: &OsStr, replacing: bool) -> io::Result<(OsString, File)> {
-    let mode = if replacing { Mode::RUSR | Mode::WUSR } else { Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::WGRP | Mode::ROTH | Mode::WOTH };
+/// A new temporary file beside `name` in `dir`, owner-only when `private`. A name something
+/// already has is skipped, never opened.
+fn create_stage(dir: &OwnedFd, name: &OsStr, private: bool) -> io::Result<(OsString, File)> {
+    let mode = if private { Mode::RUSR | Mode::WUSR } else { Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::WGRP | Mode::ROTH | Mode::WOTH };
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     for _ in 0..8 {
         let tmp = OsString::from(temp_name(&name.to_string_lossy()));
@@ -366,11 +370,11 @@ mod flush_tests {
     #[test]
     fn a_failed_folder_flush_is_reported() {
         let path = Path::new("doc.txt");
-        let e = super::flushed(Err(io::Error::from_raw_os_error(5)), path).unwrap_err();
+        let e = crate::portal::finish(path, Ok(()), Err(io::Error::from_raw_os_error(5))).unwrap_err();
         assert!(crate::written_but_not_flushed(&e), "EIO is reported as not flushed: {e}");
-        assert!(super::flushed(Err(io::Error::new(io::ErrorKind::Unsupported, "no")), path).is_ok());
-        assert!(super::flushed(Err(io::Error::new(io::ErrorKind::InvalidInput, "no")), path).is_ok());
-        assert!(super::flushed(Ok(()), path).is_ok());
+        assert!(crate::portal::finish(path, Ok(()), Err(io::Error::new(io::ErrorKind::Unsupported, "no"))).is_ok());
+        assert!(crate::portal::finish(path, Ok(()), Err(io::Error::new(io::ErrorKind::InvalidInput, "no"))).is_ok());
+        assert!(crate::portal::finish(path, Ok(()), Ok(())).is_ok());
     }
 
     /// A folder that can be flushed is flushed through the open handle.

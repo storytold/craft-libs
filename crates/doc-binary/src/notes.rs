@@ -43,8 +43,8 @@ fn plc_of(table: &[u8], fc: u32, lcb: u32, data_size: usize) -> Option<Vec<u32>>
     if plc.len() < 4 {
         return None;
     }
-    // aCP has one more element than aData: n = (len - data_size) / (4 + data_size).
-    let n = (plc.len() - data_size) / (4 + data_size);
+    // aCP has one more element than aData: len = 4 * (n + 1) + data_size * n.
+    let n = (plc.len() - 4) / (4 + data_size);
     if n == 0 || n > MAX {
         return None;
     }
@@ -69,7 +69,7 @@ pub(crate) enum Mark {
 pub(crate) fn parse_bookmarks(table: &[u8], fib: &crate::fib::Fib) -> Vec<(u32, Mark)> {
     let names = fib.pair(crate::fib::pair::STTBF_BKMK).and_then(|(fc, lcb)| sttb_strings(table, fc, lcb)).unwrap_or_default();
     let starts = fib.pair(crate::fib::pair::PLCF_BKF).and_then(|(fc, lcb)| plc_of(table, fc, lcb, 4)).unwrap_or_default();
-    let ends = fib.pair(crate::fib::pair::PLCF_BKL).and_then(|(fc, lcb)| plc_of(table, fc, lcb, 2)).unwrap_or_default();
+    let ends = fib.pair(crate::fib::pair::PLCF_BKL).and_then(|(fc, lcb)| plc_of(table, fc, lcb, 0)).unwrap_or_default();
     let n = starts.len().saturating_sub(1).min(ends.len().saturating_sub(1)).min(names.len()).min(MAX);
     let mut out = Vec::with_capacity(n * 2);
     for i in 0..n {

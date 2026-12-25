@@ -20,7 +20,9 @@ pub(crate) mod stories;
 mod words;
 
 pub use panel::{BrushesPanel, BrushesPanelOutput};
-pub use picker::{BrushPick, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushPresetPickerOutput, GearRows, GearSection};
+pub use picker::{
+    BrushPick, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushPresetPickerOutput, GearRows, GearSection, RecentBrush, RecentTool,
+};
 pub use rows::{BrushRowPaint, brush_row, tip_thumb_scale};
 pub use settings::{BrushCardPart, BrushCardParts, BrushPickerSettings};
 pub use words::BrushPresetWords;

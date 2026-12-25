@@ -383,7 +383,16 @@ pub(crate) fn default_script(primary: &str) -> Option<&'static str> {
         "sr" | "ru" | "uk" | "be" | "bg" | "mk" | "kk" | "ky" | "tg" | "mn" | "tt" | "ba" | "cv" | "os" | "ce" => "cyrl",
         "bs" | "hr" | "sh" | "az" | "uz" | "tk" | "ms" | "ha" | "ro" | "sq" | "tr" | "ku" | "so" => "latn",
         "zh" => "hans",
-        "pa" => "guru",
+        "pa" | "pan" => "guru",
+        "bn" | "ben" | "as" | "asm" => "beng",
+        "gu" | "guj" => "gujr",
+        "hi" | "hin" | "mr" | "mar" | "ne" | "npi" | "sa" | "san" | "mai" | "bho" | "kok" | "gom" => "deva",
+        "ks" | "kas" => "arab",
+        "or" | "ori" | "ory" => "orya",
+        "ta" | "tam" => "taml",
+        "te" | "tel" => "telu",
+        "kn" | "kan" => "knda",
+        "ml" | "mal" => "mlym",
         _ => return None,
     })
 }
@@ -512,5 +521,20 @@ mod tests {
         for bad in ["", " ", "p", "1pl", "pl--PL", "pl PL", "pl-PL;", "polski język", "-pl", "pl-", "abcdefghi", &"a".repeat(40)] {
             assert_eq!(normalize_tag(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn indic_language_tags_have_default_scripts() {
+        for tag in
+            ["ne", "npi", "sa", "san", "mai", "bho", "kok", "gom", "ks", "kas", "mr", "mar", "bn", "as", "pa", "pan", "or", "ta", "te", "kn", "ml"]
+        {
+            assert!(effective_script(tag).is_some(), "{tag}");
+        }
+        assert_eq!(effective_script("ne-NP").as_deref(), Some("deva"));
+        assert_eq!(effective_script("kok-Latn").as_deref(), Some("latn"));
+        assert_eq!(effective_script("pa-Arab").as_deref(), Some("arab"));
+        assert_eq!(effective_script("ks").as_deref(), Some("arab"));
+        assert_eq!(effective_script("ks-Deva").as_deref(), Some("deva"));
+        assert_eq!(effective_script("pan").as_deref(), Some("guru"));
     }
 }

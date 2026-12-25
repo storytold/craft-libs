@@ -49,6 +49,43 @@ fn a_size_in_percent_is_of_the_parent_size() {
 }
 
 #[test]
+fn relative_size_uses_a_common_parent_in_the_same_family() {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles>
+        <style:default-style style:family="paragraph"><style:text-properties fo:font-size="14pt"/></style:default-style>
+        <style:style style:name="Standard" style:family="paragraph"><style:text-properties fo:font-size="20pt"/></style:style>
+        <style:style style:name="Parent" style:family="paragraph"/>
+        <style:style style:name="Relative" style:family="paragraph" style:parent-style-name="Parent">
+          <style:text-properties style:font-size-rel="-3pt"/>
+        </style:style>
+        <style:style style:name="OtherFamily" style:family="text"><style:text-properties fo:font-size="24pt"/></style:style>
+        <style:style style:name="WrongFamily" style:family="paragraph" style:parent-style-name="OtherFamily">
+          <style:text-properties style:font-size-rel="6pt"/>
+        </style:style>
+        </office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles>
+        <style:style style:name="Auto" style:family="paragraph" style:parent-style-name="Relative">
+          <style:text-properties style:font-size-rel="6pt"/>
+        </style:style>
+        </office:automatic-styles><office:body><office:text>
+          <text:p text:style-name="Relative">Uses the default under its parent</text:p>
+          <text:p text:style-name="Auto">Automatic style inherits without adjusting</text:p>
+          <text:p text:style-name="WrongFamily">Mismatched parent</text:p>
+        </office:text></office:body></office:document-content>"#
+    );
+    let doc = import(&package(&content, Some(&styles))).unwrap();
+    assert_eq!(doc.styles.get("Relative").unwrap().chr.size, Some(11.0));
+    assert_eq!(doc.styles.get("WrongFamily").unwrap().chr.size, None);
+    for block in &doc.body[..2] {
+        let para = block.as_para().unwrap();
+        let run = &para.runs.first().unwrap().props;
+        assert_eq!(doc.styles.resolve_char(para.props.style.as_deref(), run).size, 11.0);
+    }
+}
+
+#[test]
 fn heading_styles_round_trip() {
     // A new document's headings (WordCraft's look) keep it through an ODT save.
     let mut d = Document::new();

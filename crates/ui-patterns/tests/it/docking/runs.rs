@@ -523,12 +523,17 @@ fn close_in_a_settled_groups_panel_menu_closes_the_panel() {
     assert!(workspace.borrow().layout().place(&2).is_none(), "Close closed the second group's panel");
 }
 
-/// Panels without versions whose bodies note the id of the `Ui` they run in.
+/// Panels with optional versions whose bodies note the id of the `Ui` they run in.
 struct Noted {
+    version: Option<u64>,
     ids: Rc<RefCell<Vec<(usize, egui::Id)>>>,
 }
 
 impl DockPanels<usize> for Noted {
+    fn content(&self, _: &usize) -> Option<u64> {
+        self.version
+    }
+
     fn body(&mut self, panel: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
         self.ids.borrow_mut().push((*panel, ui.scope_id()));
     }
@@ -538,19 +543,52 @@ impl DockPanels<usize> for Noted {
 /// text state.
 #[trial]
 fn a_tab_moved_to_the_front_keeps_the_shown_bodys_ids() {
-    let ids: Rc<RefCell<Vec<(usize, egui::Id)>>> = Rc::default();
-    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![0, 1], 0)), Vec::new())))));
-    let (shown, mut panels, specs) = (Rc::clone(&workspace), Noted { ids: Rc::clone(&ids) }, Tracked::new(Named));
-    let mut fixture = Fixture::new(move |ui| {
-        DockArea::new("Dock", Bind::bound(&mut *shown.borrow_mut()), &specs, &mut panels, DockConfig::default()).show(ui);
-    });
-    fixture.room(Vec2::new(800.0, 600.0)).settle();
-    let body_id = |ids: &RefCell<Vec<(usize, egui::Id)>>| ids.borrow().iter().rev().find(|(panel, _)| *panel == 0).map(|(_, id)| *id);
-    let before = body_id(&ids).expect("panel 0's body ran");
-    *workspace.borrow_mut() = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![1, 0], 1)), Vec::new())));
-    ids.borrow_mut().clear();
-    fixture.frame(Vec::new());
-    assert_eq!(body_id(&ids), Some(before), "the shown body keeps its id when another tab moves to the front");
+    for version in [None, Some(0)] {
+        for docked in [false, true] {
+            for height in [200.0, 900.0] {
+                let layout = |reordered| {
+                    let panels = if reordered { vec![1, 0] } else { vec![0, 1] };
+                    let active = usize::from(reordered);
+                    let root = if docked {
+                        let mut first = Group::new(panels, active);
+                        first.height = Some(350.0);
+                        let mut second = Group::new(vec![2], 0);
+                        second.height = Some(350.0);
+                        Node::split(
+                            Axis::X,
+                            SplitSize::Ratio(0.5),
+                            Node::tabs(vec![3], 0),
+                            Node::dock(DockEdge::End, vec![Column::new(vec![first, second])]),
+                        )
+                    } else {
+                        Node::tabs(panels, active)
+                    };
+                    Layout::new(Some(root), Vec::new())
+                };
+                let ids: Rc<RefCell<Vec<(usize, egui::Id)>>> = Rc::default();
+                let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout(false)))));
+                let (shown, mut panels, specs) = (Rc::clone(&workspace), Noted { version, ids: Rc::clone(&ids) }, Tracked::new(Named));
+                let mut fixture = Fixture::new(move |ui| {
+                    DockArea::new("Dock", Bind::bound(&mut *shown.borrow_mut()), &specs, &mut panels, DockConfig::default()).show(ui);
+                });
+                audit_replays(fixture.ctx(), true);
+                fixture.room(Vec2::new(800.0, height)).settle();
+                let body_ids = |ids: &RefCell<Vec<(usize, egui::Id)>>| {
+                    let ids = ids.borrow();
+                    let panels = if docked { vec![0, 2] } else { vec![0] };
+                    panels
+                        .into_iter()
+                        .map(|panel| ids.iter().rev().find(|(p, _)| *p == panel).map(|(_, id)| *id).expect("the body ran"))
+                        .collect::<Vec<_>>()
+                };
+                let before = body_ids(&ids);
+                *workspace.borrow_mut() = Arc::new(Workspace::new(layout(true)));
+                ids.borrow_mut().clear();
+                fixture.frame(Vec::new());
+                assert_eq!(body_ids(&ids), before, "bodies keep their ids after reordering: docked {docked}, height {height}");
+            }
+        }
+    }
 }
 
 /// An idle dock reads no panel spec and builds nothing it derives: its specs, permissions and keys are kept while the
@@ -737,6 +775,84 @@ fn the_pointer_over_one_column_runs_only_that_column() {
     // The tree body the pointer left runs once too; of the columns' bodies (panels 20 to 22) only panel 20's runs.
     let columns: Vec<usize> = body_runs().into_iter().filter(|panel| *panel >= 20).collect();
     assert_eq!(columns, vec![20], "only panel 20's body ran of the columns' bodies");
+}
+
+/// Dragging a floating window by its title row shifts its column's record without running the column or its body;
+/// widening the main window replays the floating window's column and every docked column whose splitter coordinates stay
+/// put, and with AccessKit off shifts the end dock's columns too. The replay audit checks every replay against a run.
+#[trial]
+fn a_floating_move_and_a_window_resize_replay_unchanged_columns() {
+    use craft_ui::docking::{DockGrid, SourceKind};
+    use craft_ui::testing::pointer::release;
+
+    #[derive(PlainData)]
+    struct WithRail;
+
+    impl PanelSpecs<usize> for WithRail {
+        fn spec(&self, panel: &usize) -> PanelSpec {
+            let spec = PanelSpec::new(format!("Panel {panel}"));
+            if *panel == 19 { spec.grid(DockGrid::rail(4)) } else { spec }
+        }
+    }
+
+    let start = vec![Column::new(vec![Group::new(vec![19], 0)]).with_steps(1), Column::new(vec![Group::new(vec![18], 0)]).with_iconic(true)];
+    let end = vec![Column::new(vec![Group::new(vec![20], 0)]).with_width(240.0), Column::new(vec![Group::new(vec![21], 0)]).with_iconic(true)];
+    let inner = Node::split(Axis::X, SplitSize::Ratio(0.3), Node::dock(DockEdge::Start, start), Node::tabs(vec![0], 0));
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.75), inner, Node::dock(DockEdge::End, end));
+    let window = Floating::single(100, vec![22], 0, Rect::from_min_size(Pos2::new(320.0, 260.0), Vec2::new(260.0, 180.0)));
+    let specs = Tracked::new(WithRail);
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), vec![window])));
+    let mut panels = Versioned { versions: Rc::new(RefCell::new(vec![0; 32])) };
+    let grip = Rc::new(Cell::new(Rect::NOTHING));
+    let grip_seen = Rc::clone(&grip);
+    let mut fixture = Fixture::new(move |ui| {
+        let output = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default().title_bar_docks(false)).show(ui);
+        if let Some(found) = output.sources.iter().find(|source| matches!(source.kind, SourceKind::WindowGrip(22))) {
+            grip_seen.set(found.rect);
+        }
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle().idle(SETTLE);
+    let before_drag = fixture.by_label("Body 22").expect("the floating window's body").rect;
+    // Start near the right end of the title grip and drag leftwards so the press origin stays under the moving window's
+    // layer throughout the drag, isolating the window column's shifted replay from the background layer beneath.
+    let at = Pos2::new(grip.get().right() - 48.0, grip.get().center().y);
+    fixture.frame(vec![moved(at)]).idle(SETTLE);
+    body_runs();
+    audit_replays(fixture.ctx(), true);
+
+    // The first move past drag slop starts the window's drag session in `FloatingGroup::update` (after its body); the
+    // frame after it lets every `TabRow` observe the new `Input::Drag` generation once, and every move of the drag from
+    // then on replays both the docked tree and the moving window's column at its shifted rect. No move runs any body.
+    fixture.frame(vec![press(at)]).frame(vec![moved(at + Vec2::new(-16.0, 2.0))]).frame(vec![moved(at + Vec2::new(-32.0, 4.0))]);
+    assert_eq!(body_runs(), Vec::<usize>::new(), "starting the window drag ran no panel body");
+    for step in [Vec2::new(-48.0, 6.0), Vec2::new(-72.0, 8.0)] {
+        fixture.frame(vec![moved(at + step)]);
+        assert_eq!(memo_of(&fixture, "TreeView"), (0, 1), "step {step:?}: the docked tree replays: {:?}", memo_runs(&fixture));
+        assert_eq!(memo_of(&fixture, "ColumnView"), (0, 1), "step {step:?}: the dragged window's column shifts by replay: {:?}", memo_runs(&fixture));
+        assert_eq!(body_runs(), Vec::<usize>::new(), "step {step:?}: no panel body ran while dragging the floating window");
+    }
+    let after_drag = fixture.by_label("Body 22").expect("the dragged floating window's body").rect;
+    assert!(after_drag.min.x < before_drag.min.x && after_drag.min.y > before_drag.min.y, "the window moved: {before_drag:?} -> {after_drag:?}");
+    fixture.frame(vec![release(at + Vec2::new(-72.0, 8.0))]).frame(vec![egui::Event::PointerGone]).idle(SETTLE);
+    body_runs();
+
+    // AccessKit on: widening the window replays the start dock's rail and iconic column and the floating window; only
+    // the end dock's two columns run, as their inner-edge splitter nodes report new screen x-coordinates.
+    fixture.room(Vec2::new(1320.0, 600.0)).frame(Vec::new());
+    assert_eq!(memo_of(&fixture, "ColumnView"), (2, 3), "start columns and floating window replay on width resize: {:?}", memo_runs(&fixture));
+    let column_bodies: Vec<usize> = body_runs().into_iter().filter(|panel| *panel >= 18).collect();
+    assert_eq!(column_bodies, Vec::<usize>::new(), "even the end dock's body shifts by replay; no column body ran");
+
+    // AccessKit off: widening the window shifts the end dock's columns too, so every column replays.
+    fixture.ctx().disable_accesskit();
+    fixture.idle(SETTLE);
+    body_runs();
+    fixture.room(Vec2::new(1440.0, 600.0)).frame(Vec::new());
+    assert_eq!(memo_of(&fixture, "ColumnView"), (0, 5), "with AccessKit off every column replays across width resize: {:?}", memo_runs(&fixture));
+    let column_bodies: Vec<usize> = body_runs().into_iter().filter(|panel| *panel >= 18).collect();
+    assert_eq!(column_bodies, Vec::<usize>::new(), "no column body ran across width resize with AccessKit off");
+
+    audit_replays(fixture.ctx(), false);
 }
 
 /// The panel whose group is a host view in [`Canvased`].

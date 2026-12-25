@@ -571,14 +571,14 @@ fn starts_inline_image(bytes: &[u8]) -> bool {
 }
 
 /// Where inline image data starting at `begin` ends: (end of the data, position after `EI`). The
-/// data ends at whitespace (or `eod`: `>` for ASCIIHex, `~>` for ASCII85) + `EI` + (whitespace,
-/// a delimiter or the end).
+/// data ends at whitespace (or `eod`: `>` for ASCIIHex, `~>` for ASCII85, see [`ends_with_eod`]) +
+/// `EI` + (whitespace, a delimiter or the end).
 fn end_of_image(data: &[u8], begin: usize, eod: &[u8]) -> Option<(usize, usize)> {
     let mut i = begin;
     while i + 2 <= data.len() {
         if data[i] == b'E'
             && data.get(i + 1) == Some(&b'I')
-            && (i == begin || is_ws(data[i - 1]) || (!eod.is_empty() && data[begin..i].ends_with(eod)))
+            && (i == begin || is_ws(data[i - 1]) || ends_with_eod(&data[begin..i], eod))
             && data.get(i + 2).is_none_or(|b| is_ws(*b) || is_delim(*b))
         {
             let end_data = if i > begin && is_ws(data[i - 1]) { i - 1 } else { i };
@@ -587,6 +587,23 @@ fn end_of_image(data: &[u8], begin: usize, eod: &[u8]) -> Option<(usize, usize)>
         i += 1;
     }
     None
+}
+
+/// Whether `data` ends with the marker `eod`; never when `eod` is empty. The filters that have a
+/// marker ignore whitespace, so a line may end between the `~` and the `>` of `~>`.
+fn ends_with_eod(data: &[u8], eod: &[u8]) -> bool {
+    let Some((last, first)) = eod.split_last() else { return false };
+    let Some(mut rest) = data.strip_suffix(std::slice::from_ref(last)) else { return false };
+    for byte in first.iter().rev() {
+        while let Some((space, before)) = rest.split_last()
+            && is_ws(*space)
+        {
+            rest = before;
+        }
+        let Some(before) = rest.strip_suffix(std::slice::from_ref(byte)) else { return false };
+        rest = before;
+    }
+    true
 }
 
 /// Write one operator (with a trailing newline).

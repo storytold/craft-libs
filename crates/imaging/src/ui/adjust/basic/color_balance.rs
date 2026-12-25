@@ -126,6 +126,7 @@ impl std::ops::Deref for ColorBalanceOutput {
 /// - Rows "Cyan · Red", "Magenta · Green", "Yellow · Blue", −100..100, with two-colour tracks while dynamic tracks are
 ///   on. A reset zeroes only that row of the shown tone.
 /// - Preserve Luminosity is one `Set`.
+/// - With [Lab controls](Self::lab), each tone shows only a and b, and Preserve Luminosity is hidden.
 #[must_use = "show the editor with `show`"]
 #[derive(Pattern)]
 pub struct ColorBalanceEditor<'a> {
@@ -133,12 +134,13 @@ pub struct ColorBalanceEditor<'a> {
     value: Bind<'a, ColorBalance>,
     tone: Option<ColorBalanceTone>,
     context: AdjustContext,
+    lab: bool,
 }
 
 impl<'a> ColorBalanceEditor<'a> {
     /// The editor named `label` of `value`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, ColorBalance>) -> Self {
-        Self { label: label.into(), value, tone: None, context: AdjustContext::dialog(true) }
+        Self { label: label.into(), value, tone: None, context: AdjustContext::dialog(true), lab: false }
     }
 
     /// The tone shown, kept by the host.
@@ -153,9 +155,16 @@ impl<'a> ColorBalanceEditor<'a> {
         self
     }
 
+    /// Shows the a and b fields for a Lab document, without Preserve Luminosity.
+    /// The first two entries of each tone carry a and b. The editor leaves the hidden entries untouched.
+    pub fn lab(mut self, lab: bool) -> Self {
+        self.lab = lab;
+        self
+    }
+
     /// Shows the editor and returns this pass's edit of the `ColorBalance` and the tone shown.
     pub fn show(self, ui: &mut Ui) -> ColorBalanceOutput {
-        let ColorBalanceEditor { label, mut value, tone: host_tone, context } = self;
+        let ColorBalanceEditor { label, mut value, tone: host_tone, context, lab } = self;
         let words = words(ui);
         let mut out = None;
         let shown = editor_group(ui, label, context, |ui, cx| {
@@ -176,23 +185,30 @@ impl<'a> ColorBalanceEditor<'a> {
                 });
                 picked = group.output.value().copied();
             });
-            let rows = [
-                ("cyanRed", &words.cyan_red, super::super::style::balance::CYAN_RED),
-                ("magentaGreen", &words.magenta_green, super::super::style::balance::MAGENTA_GREEN),
-                ("yellowBlue", &words.yellow_blue, super::super::style::balance::YELLOW_BLUE),
+            let color_rows = [
+                ("cyanRed", words.cyan_red.clone(), Some(super::super::style::balance::CYAN_RED)),
+                ("magentaGreen", words.magenta_green.clone(), Some(super::super::style::balance::MAGENTA_GREEN)),
+                ("yellowBlue", words.yellow_blue.clone(), Some(super::super::style::balance::YELLOW_BLUE)),
             ];
+            let lab_rows = [("a", Label::from("a"), None), ("b", Label::from("b"), None)];
+            let rows = if lab { lab_rows.as_slice() } else { color_rows.as_slice() };
             let mut run = Run::start(&mut value, context, now, cx.memory::<BalanceMemory>().began);
             let shifts = now.of_tone(tone);
-            for (i, (key, name, stops)) in rows.into_iter().enumerate() {
-                let field = AdjustField::new(key, name.clone(), -100.0..=100.0, 0.0).track(super::super::AdjustTrack::Colors(stops.to_vec()));
+            for (i, (key, name, stops)) in rows.iter().enumerate() {
+                let mut field = AdjustField::new(key, name.clone(), -100.0..=100.0, 0.0);
+                if let Some(stops) = stops {
+                    field = field.track(super::super::AdjustTrack::Colors(stops.to_vec()));
+                }
                 run.slider_row(ui, cx, &field, shifts[i], move |now: &ColorBalance, x| {
                     let mut next = now.of_tone(tone);
                     next[i] = x;
                     now.with_tone(tone, next)
                 });
             }
-            let preserve = Checkbox::new(Bind::given(now.preserve_luminosity)).label(words.preserve_luminosity.clone()).show(ui);
-            run.push(cx, preserve, |now, on| ColorBalance { preserve_luminosity: *on, ..*now });
+            if !lab {
+                let preserve = Checkbox::new(Bind::given(now.preserve_luminosity)).label(words.preserve_luminosity.clone()).show(ui);
+                run.push(cx, preserve, |now, on| ColorBalance { preserve_luminosity: *on, ..*now });
+            }
             let memory = cx.memory::<BalanceMemory>();
             memory.began = run.began();
             memory.tone = Some(picked.unwrap_or(tone));

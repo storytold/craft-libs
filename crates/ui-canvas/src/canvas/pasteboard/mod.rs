@@ -6,13 +6,16 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use std::collections::BTreeSet;
+
+use super::drawn_surround::{self, Ground};
 use super::space::canvas_space;
 use crate::contract::overlay::{Dismiss, LayerRole, Outside};
 use crate::contract::{
-    Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, POPUP_PAD, PaintUi, PartsCx,
-    Pointer as _, Props as _, Rename, Role, Show as _,
+    Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _,
+    Props as _, Rename, Role, Show as _,
 };
-use crate::primitives::{Checker, CheckerArea, PaintShape, PaintSlot, Rule, StrokeColor, StrokeWidth, TextRun, paint_surround};
+use crate::primitives::{Checker, CheckerArea, PaintShape, PaintSlot, Rule, Span, StrokeColor, StrokeWidth, TextRun, paint_surround};
 use crate::runtime::env::Label;
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::memory::Remember as _;
@@ -81,7 +84,7 @@ pub enum PageBorder {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ArtboardEdge {
-    /// The active artboard's edge in `accent.solid`, the others in `line.border`, all at `stroke.thin`.
+    /// The active artboard's edge in `accent.indicator`, the others in `line.border`, all at `stroke.thin`.
     #[default]
     Accent,
     /// Colours that read against the paper rather than the chrome: the active artboard's edge black at `stroke.thin`,
@@ -114,9 +117,9 @@ pub struct PageFrame {
     pub name: Option<String>,
     /// The page's own fill under the document (an artboard's background), or `None` for none.
     pub fill: Option<PageFill>,
-    /// An artboard's edge: `Some(true)` for the active board (its name in the normal text colour), `Some(false)` for
-    /// another board (its name muted), each edged as the pasteboard's [`ArtboardEdge`] says; `None` for a plain page,
-    /// which only the border shows.
+    /// An artboard's edge: `Some(true)` for the active board (its name semibold, in the normal text colour),
+    /// `Some(false)` for another board (its name regular and muted), each edged as the pasteboard's [`ArtboardEdge`]
+    /// says; `None` for a plain page, which only the border shows.
     pub active: Option<bool>,
     /// Whether a double press on the page's name renames the page.
     pub renames: bool,
@@ -186,6 +189,13 @@ pub struct PasteboardStyle {
     /// A page name in the muted ink, and in the normal ink for the active artboard.
     name: StyleColor,
     name_active: StyleColor,
+    /// The same two inks moved to read on the surround.
+    name_on_surround: StyleColor,
+    name_active_on_surround: StyleColor,
+    /// A page name on a pasteboard colour the canvas sets, where `name_active` is too close to it: white and black.
+    name_extremes: [StyleColor; 2],
+    /// The least contrast of a page name against the pasteboard.
+    name_contrast: f64,
     /// Between a page's top edge and its name.
     name_gap: f32,
 }
@@ -245,6 +255,8 @@ pub struct Pasteboard<'a> {
     /// The size of each page's name, measured in `parts`; `None` for a page without one and for one whose page is
     /// narrower than the name's readable least.
     name_sizes: Vec<Option<Vec2>>,
+    /// The visible pasteboard pieces, shared by the hit regions and painting.
+    visible_quads: Vec<[Pos2; 4]>,
     /// The page whose name is being renamed, read from the rename's memory in `update`.
     renaming_at: Option<usize>,
     name_clicked: Option<(usize, Mods)>,
@@ -263,6 +275,7 @@ impl<'a> Pasteboard<'a> {
             uncovered: &[],
             shows_outside: false,
             name_sizes: Vec::new(),
+            visible_quads: Vec::new(),
             renaming_at: None,
             name_clicked: None,
             rename: None,
@@ -278,7 +291,7 @@ impl<'a> Pasteboard<'a> {
         if !(canvas.x1 > canvas.x0 && canvas.y1 > canvas.y0 && canvas.area().is_finite()) {
             return Vec::new();
         }
-        let boards: Vec<DocRect> =
+        let mut boards: Vec<DocRect> =
             pages.iter().map(|page| page.rect).chain(uncovered.iter().copied()).filter_map(|rect| clip(rect.abs(), canvas)).collect();
         let mut xs = vec![canvas.x0, canvas.x1];
         for board in &boards {
@@ -286,22 +299,41 @@ impl<'a> Pasteboard<'a> {
         }
         xs.sort_by(f64::total_cmp);
         xs.dedup();
+
+        // Keep the boards in vertical order once. The active set then yields the same sorted spans for each strip
+        // without visiting the boards to its left or right.
+        boards.sort_by(|a, b| a.y0.total_cmp(&b.y0));
         let mut out = Vec::new();
+        // A direct scan of a short, already sorted list or a small number of strips costs less than preparing a sweep.
+        if boards.len() <= 64 || xs.len() <= 32 {
+            for pair in xs.windows(2) {
+                let (x0, x1) = (pair[0], pair[1]);
+                let spans = boards.iter().filter(|board| board.x0 <= x0 && board.x1 >= x1);
+                append_gaps(view, canvas, x0, x1, spans, &mut out);
+            }
+            return out;
+        }
+        let mut starts: Vec<_> = (0..boards.len()).collect();
+        let mut ends = starts.clone();
+        starts.sort_unstable_by(|&a, &b| boards[a].x0.total_cmp(&boards[b].x0));
+        ends.sort_unstable_by(|&a, &b| boards[a].x1.total_cmp(&boards[b].x1));
+        let (mut start, mut end) = (0, 0);
+        let mut active = BTreeSet::new();
         for pair in xs.windows(2) {
             let (x0, x1) = (pair[0], pair[1]);
-            let mut spans: Vec<(f64, f64)> =
-                boards.iter().filter(|board| board.x0 <= x0 && board.x1 >= x1).map(|board| (board.y0, board.y1)).collect();
-            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut y = canvas.y0;
-            for (top, bottom) in spans {
-                if top > y {
-                    out.push(view.quad(DocRect::new(x0, y, x1, top)));
-                }
-                y = y.max(bottom);
+            while let Some(&index) = starts.get(start)
+                && boards[index].x0 <= x0
+            {
+                active.insert(index);
+                start += 1;
             }
-            if y < canvas.y1 {
-                out.push(view.quad(DocRect::new(x0, y, x1, canvas.y1)));
+            while let Some(&index) = ends.get(end)
+                && boards[index].x1 <= x0
+            {
+                active.remove(&index);
+                end += 1;
             }
+            append_gaps(view, canvas, x0, x1, active.iter().map(|&index| &boards[index]), &mut out);
         }
         out
     }
@@ -309,6 +341,20 @@ impl<'a> Pasteboard<'a> {
     /// The page under the document point `at`, if any; of overlapping pages the last one.
     pub fn page_at(pages: &[PageFrame], at: Point) -> Option<usize> {
         pages.iter().rposition(|page| page.rect.abs().contains(at))
+    }
+}
+
+/// The uncovered vertical spans in one strip, with the covering boards in ascending top-edge order.
+fn append_gaps<'a>(view: &CanvasView, canvas: DocRect, x0: f64, x1: f64, spans: impl Iterator<Item = &'a DocRect>, out: &mut Vec<[Pos2; 4]>) {
+    let mut y = canvas.y0;
+    for board in spans {
+        if board.y0 > y {
+            out.push(view.quad(DocRect::new(x0, y, x1, board.y0)));
+        }
+        y = y.max(board.y1);
+    }
+    if y < canvas.y1 {
+        out.push(view.quad(DocRect::new(x0, y, x1, canvas.y1)));
     }
 }
 
@@ -322,13 +368,34 @@ fn bounds(quad: &[Pos2; 4]) -> Rect {
     Rect::from_points(quad)
 }
 
-/// The run a page name is shown and measured with.
-fn name_run<'n>(name: &'n str, color: StyleColor) -> TextRun<'n> {
-    TextRun::new(name).role(TypeRole::Caption).color(color)
+/// The run a page name is shown and measured with: semibold for the active artboard, so colour is not its only mark.
+/// `craft-draw`'s `ArtboardOverlay` measures the names the same way.
+fn name_run<'n>(name: &'n str, active: Option<bool>, color: StyleColor) -> TextRun<'n> {
+    let name = Span::new(name);
+    TextRun::spans(vec![if active == Some(true) { name.strong() } else { name }]).role(TypeRole::Caption).color(color).elide()
 }
 
-fn name_color(style: &PasteboardStyle, active: Option<bool>) -> StyleColor {
-    if active == Some(true) { style.name_active } else { style.name }
+/// The ink of a page name on the pasteboard. On the theme's surround it is the style's ink for it. On a colour the canvas
+/// sets (`fill`) it is the theme's own ink; where that does not read, the other names take the active ink if it reads,
+/// and any name white or black where the active ink does not read either.
+fn name_color(style: &PasteboardStyle, active: Option<bool>, fill: Option<DataColor>) -> StyleColor {
+    let active = active == Some(true);
+    let Some(fill) = fill else { return if active { style.name_active_on_surround } else { style.name_on_surround } };
+    // A fill that lets something through is judged as it looks over the surround's colour.
+    let ground = style.surround.fill.blend(fill.0);
+    // So is a translucent ink of the theme, over that.
+    let contrast = |ink: StyleColor| craft_theme::contrast_ratio(Rgba(ground.blend(ink.egui()).to_array()), Rgba(ground.to_array()));
+    let reads = |ink: StyleColor| contrast(ink) >= style.name_contrast;
+    let ink = if active { style.name_active } else { style.name };
+    if reads(ink) {
+        ink
+    } else if !active && reads(style.name_active) {
+        // The muted ink fails alone: the active ink, so no other name is stronger than the active one.
+        style.name_active
+    } else {
+        let [one, other] = style.name_extremes;
+        if contrast(one) >= contrast(other) { one } else { other }
+    }
 }
 
 /// The page's top-left corner on screen: the origin of its checker and the anchor of its name, whatever the view's
@@ -385,6 +452,13 @@ impl Component for Pasteboard<'_> {
     fn style(cx: &StyleCx<'_>, _: PasteboardStyleKey) -> PasteboardStyle {
         let tokens = cx.tokens;
         let color = &tokens.color;
+        let (ground, least) = (color.surface.canvas, craft_theme::text_contrast_min(cx.contrast()));
+        // The active name goes all the way to white or black, so it stays stronger than the muted ones moved to the least.
+        // A translucent ink is judged, and moved, as it looks over the surround.
+        let [muted, normal] = [color.text.muted, color.text.normal].map(|ink| craft_theme::over(ink, ground));
+        let active_reads = craft_theme::contrast_ratio(normal, ground) >= least;
+        let extreme = craft_theme::extreme_ink([ground]);
+        let name_active = if active_reads { normal } else { extreme };
         let cast = cx.surface(SurfaceKind::Floating).shadow;
         let (ink, offset) =
             cast.map_or((Color32::TRANSPARENT, Vec2::ZERO), |cast| (cast.color, Vec2::new(f32::from(cast.offset[0]), f32::from(cast.offset[1]))));
@@ -395,10 +469,15 @@ impl Component for Pasteboard<'_> {
             turned_shadow: cx.color(Rgba(ink.to_srgba_unmultiplied())),
             shadow_offset: offset,
             outline: cx.color(color.line.border),
-            active_edge: cx.color(color.accent.solid),
+            active_edge: cx.color(color.accent.indicator),
             edge: tokens.stroke.thin,
             name: cx.color(color.text.muted),
             name_active: cx.color(color.text.normal),
+            name_on_surround: cx.color(craft_theme::ensure_contrast(muted, ground, least)),
+            name_active_on_surround: cx.color(name_active),
+            // White and black: the ink that reads best on the one is the other.
+            name_extremes: [cx.color(extreme), cx.color(craft_theme::extreme_ink([extreme]))],
+            name_contrast: least,
             name_gap: tokens.space.gap.inline,
         }
     }
@@ -418,7 +497,7 @@ impl Component for Pasteboard<'_> {
             .pages
             .iter()
             .map(|page| {
-                let run = name_run(page.name.as_ref()?, name_color(cx.style, page.active)).elide();
+                let run = name_run(page.name.as_ref()?, page.active, name_color(cx.style, page.active, space.pasteboard().fill()));
                 let width = bounds(&space.view.quad(page.rect)).width();
                 (width >= cx.least(&run).width).then(|| cx.layout_at(&run, width).size())
             })
@@ -430,8 +509,9 @@ impl Component for Pasteboard<'_> {
                 .priority(HitPriority::new(HitLevel::Body, 0))
                 .pointer_only("the application's artboard list selects the same page");
         }
-        let visible = Self::quads(&space.view, self.pages, self.uncovered).into_iter().filter(|quad| bounds(quad).intersects(space.view.rect));
-        for (at, quad) in visible.enumerate() {
+        self.visible_quads = Self::quads(&space.view, self.pages, self.uncovered);
+        self.visible_quads.retain(|quad| bounds(quad).intersects(space.view.rect));
+        for (at, quad) in self.visible_quads.iter().enumerate() {
             cx.part(QUAD.at(at as u64), HitShape::Polygon(quad.to_vec()))
                 .sense(Sense::empty())
                 .holds_drafts()
@@ -486,13 +566,13 @@ impl Component for Pasteboard<'_> {
         // A colour the canvas sets is a plain data fill, with no pattern, as in production.
         let fill = space.pasteboard().fill();
         let look = style.surround.shown(cx.env.canvas_pattern());
+        let painted = look.shown(fill.is_none());
         let surround = || {
-            let visible = Self::quads(&view, self.pages, self.uncovered).into_iter().filter(|quad| bounds(quad).intersects(view.rect));
             if let Some(color) = fill {
-                let pieces: Vec<_> = visible.map(|quad| quad.to_vec()).collect();
+                let pieces: Vec<_> = self.visible_quads.iter().map(|quad| quad.to_vec()).collect();
                 draw.data_fill_tiled(&pieces, color);
             } else {
-                for quad in visible {
+                for &quad in &self.visible_quads {
                     paint_surround(&edges.painter, CheckerArea::Quad(quad), &look);
                 }
             }
@@ -544,11 +624,17 @@ impl Component for Pasteboard<'_> {
                 edge(&view.quad(page.rect), style.outline.egui(), style.outline.into(), false);
             }
         }
+        let mut below = Vec::new();
         if let Some(under) = under {
             let ctx = edges.painter.ctx().clone();
             let shapes = under.take_after(&ctx);
+            // Between artboards the surround hides what lies under it.
+            if !artboards {
+                below.clone_from(&shapes);
+            }
             space.paint_picture(&ctx, shapes);
         }
+        let over = under.map(|_| PaintSlot::reserve(&edges.painter));
         if artboards {
             surround();
         }
@@ -570,9 +656,13 @@ impl Component for Pasteboard<'_> {
                 let rect = name_rect(&view, page, style.name_gap, size);
                 // The field of an open rename stands in the name's place.
                 if rect.intersects(view.rect) && self.renaming_at != Some(at) {
-                    draw.text(rect, &name_run(name, name_color(style, page.active)).elide());
+                    draw.text(rect, &name_run(name, page.active, name_color(style, page.active, fill)));
                 }
             }
+        }
+        if let (Some(over), Some(canvas)) = (over, space.canvas()) {
+            let ctx = edges.painter.ctx();
+            drawn_surround::keep_ground(ctx, canvas, Ground { quads: self.visible_quads.clone(), below, over: over.shapes_after(ctx) }, &painted);
         }
     }
 
@@ -586,7 +676,7 @@ impl Component for Pasteboard<'_> {
 
     /// The rename field over a page's name while a rename is open. The field ends the rename: Enter or a blur commits a
     /// changed, non-empty name, Escape or an unchanged name cancels. A page that went away or whose name is no longer
-    /// shown cancels it.
+    /// shown cancels it, and so does a close of the field from outside it.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         let popup = cx.popup("rename");
         let state = cx.keep::<Renaming>().clone();
@@ -598,11 +688,12 @@ impl Component for Pasteboard<'_> {
             // Typing needs room beyond a name cut to its page: the field is as wide as the page.
             Some(Rect::from_min_size(rect.min, Vec2::new(rect.width().max(bounds(&space.view.quad(page.rect)).width()), rect.height())))
         });
+        // The layer has no padding: the field fills it and lies over the name's row.
         let layer = Overlay::popover()
             .dismiss(Dismiss::new().outside(Outside::Keep))
             .focus(FocusPolicy::POPUP.initial(Initial::First))
             .role(LayerRole::InPlaceEditor)
-            .pad(POPUP_PAD);
+            .pad(Pad::None);
         let layer = match field.or(state.shown) {
             Some(rect) => layer.placed(rect),
             None => layer,
@@ -615,11 +706,13 @@ impl Component for Pasteboard<'_> {
             Some(crate::text::rename_field(Bind::bound(&mut draft), &open.name).show_at(ui, at))
         });
         let Some(open) = state.open else { return };
-        // `None`: the popup is not shown yet (it opens at the end of the pass that began the rename).
-        let Some(editor) = editor else { return };
         let cancel = |reason| EditEvent::cancel(open.gesture, reason, Some(open.before()));
         let end = match editor {
-            Some(editor) => editor
+            // Not shown yet: the popup opens at the end of the pass that began the rename.
+            None if popup.is_open(cx) => return,
+            // The host or a command closed the popup (`overlay::end_popups`, `overlay::close_popups`).
+            None => Some(cancel(CancelReason::Dismissed)),
+            Some(Some(editor)) => editor
                 .events
                 .iter()
                 .rev()
@@ -632,7 +725,7 @@ impl Component for Pasteboard<'_> {
                 .or_else(|| editor.submitted.then(|| open.end(draft.clone(), CancelReason::Unchanged)))
                 .or_else(|| ui.closing(popup).map(|_| cancel(CancelReason::Dismissed))),
             // The page or its name is gone: nothing to edit.
-            None => Some(cancel(CancelReason::Removed)),
+            Some(None) => Some(cancel(CancelReason::Removed)),
         };
         match end {
             Some(end) => {

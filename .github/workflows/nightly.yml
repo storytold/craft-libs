@@ -23,7 +23,7 @@ jobs:
       os: '["ubuntu-latest"]'
       timeout-minutes: 120
       tools: cargo-nextest@0.9.150
-      packages: mesa-vulkan-drivers libvulkan1
+      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       linux-env: WGPU_BACKEND=vulkan
       env: |
