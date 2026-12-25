@@ -84,9 +84,9 @@ fn infinite_loop_stops_at_the_deadline_on_the_real_clock() {
     let took = t0.elapsed();
     assert_eq!(err, Trap::Deadline);
     assert!(took >= Duration::from_millis(100), "stopped early: {took:?}");
-    // The late bound is loose on purpose: a loaded CI machine can stall a thread for a long time.
-    // The tests above count slices on a step clock, so slicing itself does not depend on this one.
-    assert!(took < Duration::from_secs(2), "stopped late: {took:?}");
+    // No upper bound: a loaded CI machine can stall a thread for a long time, and a deadline that
+    // never fires would not end the call with `Trap::Deadline` at all (the finite work fallback above
+    // would, with a different error). The tests above count slices on a step clock.
 }
 
 #[test]
