@@ -327,18 +327,28 @@ impl Reader {
     }
 }
 
-/// Seconds after which an unanswered `RequestPaste` has failed: its commands are dropped, and a later one asks again.
+/// Seconds after which an unanswered `RequestPaste` has failed: the request that sent it is dropped, and the next one in
+/// the queue asks for itself.
 /// Must exceed `egui-winit`'s 3 s Wayland `DELIVERY_BUDGET` (2 s transfer + decode headroom) so elapsed time alone never
 /// starts a concurrent read while the original may still succeed.
 const PASTE_RETRY_SECS: f64 = 4.0;
 
-/// Clipboard requests waiting for a platform paste event in a viewport.
+/// Clipboard requests waiting for a platform paste event in a viewport. The event does not say which request it answers,
+/// so one `RequestPaste` is out at a time and its answer goes to the first request in line. Input newer than that read
+/// ([`supersede_pending_paste`]) cancels it and every request waiting behind it.
 #[derive(Default)]
 struct PendingPastes {
     commands: VecDeque<Fired>,
     point: Option<Fired>,
-    /// When the `RequestPaste` still without an answer was sent.
-    acquisition: Option<f64>,
+    /// The `RequestPaste` still without an answer.
+    acquisition: Option<Acquisition>,
+}
+
+#[derive(Clone, Copy)]
+struct Acquisition {
+    sent_at: f64,
+    /// Whether input read from now on is newer than the request: the pass that sent it has ended.
+    out: bool,
 }
 
 impl PendingPastes {
@@ -346,12 +356,25 @@ impl PendingPastes {
         self.commands.is_empty() && self.point.is_none()
     }
 
-    /// Drops the requests of an acquisition that got no answer in time. The clipboard may have changed since, so a later
-    /// paste is no answer to them, and the user chooses again.
+    /// Drops the request whose acquisition got no answer in time. The clipboard may have changed since, so a later paste
+    /// is no answer to it, and the user chooses again.
     fn retire_failed(&mut self, now: f64) {
-        if self.acquisition.is_some_and(|sent_at| now - sent_at >= PASTE_RETRY_SECS) {
-            *self = Self::default();
+        if self.acquisition.is_some_and(|acquisition| now - acquisition.sent_at >= PASTE_RETRY_SECS) {
+            self.acquisition = None;
+            if self.commands.pop_front().is_none() {
+                self.point = None;
+            }
         }
+    }
+
+    /// Whether the first request in line has yet to ask for the clipboard: if so it is recorded as asking, and the caller
+    /// sends the `RequestPaste`.
+    fn start(&mut self, now: f64, out: bool) -> bool {
+        let start = self.acquisition.is_none() && !self.is_empty();
+        if start {
+            self.acquisition = Some(Acquisition { sent_at: now, out });
+        }
+        start
     }
 }
 
@@ -2370,16 +2393,12 @@ fn enqueue_pending_paste(ctx: &Context, fired: Fired, is_point: bool) {
     let send_now = with(ctx, |board| {
         let pending = board.pending_pastes.entry(viewport).or_default();
         pending.retire_failed(now);
-        let send_now = pending.acquisition.is_none();
-        if send_now {
-            pending.acquisition = Some(now);
-        }
         if is_point {
             pending.point = Some(fired);
         } else {
             pending.commands.push_back(fired);
         }
-        send_now
+        pending.start(now, false)
     });
     if send_now {
         crate::runtime::egui::clipboard::request_paste_in(ctx, viewport);
@@ -2387,13 +2406,51 @@ fn enqueue_pending_paste(ctx: &Context, fired: Fired, is_point: bool) {
 }
 
 /// Whether a command waits for the paste the platform delivers in `viewport`. `now` is the time of the frame whose input
-/// is read: a request that got no answer by then has failed.
+/// is read: a request that got no answer by then has failed, and the next in line asks now, so no paste already in this
+/// input is its answer.
 pub(crate) fn has_pending_paste(ctx: &Context, viewport: ViewportId, now: f64) -> bool {
-    with(ctx, |board| {
-        board.pending_pastes.get_mut(&viewport).is_some_and(|pending| {
+    let (waits, send) = with(ctx, |board| {
+        board.pending_pastes.get_mut(&viewport).map_or((false, false), |pending| {
             pending.retire_failed(now);
-            !pending.is_empty()
+            // The frame's input is newer than the choice of the request that starts here.
+            let send = pending.start(now, true);
+            (!send && !pending.is_empty(), send)
         })
+    });
+    if send {
+        crate::runtime::egui::clipboard::request_paste_in(ctx, viewport);
+    }
+    waits
+}
+
+/// Whether `event` is input after which a clipboard read still under way gets no answer: `egui-winit`'s Wayland clipboard
+/// cancels its transfers on a key or pointer press and on lost focus, without an event. Where the read is synchronous the
+/// answer is already ahead of such input.
+fn supersedes_paste(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Key { pressed: true, .. } | egui::Event::PointerButton { pressed: true, .. } | egui::Event::WindowFocused(false))
+}
+
+/// Cancels the requests in `viewport` that `event`, input newer than their read, leaves without an answer: all of them, or
+/// all but the first when `answered`, its answer having come before the event. False for other input and when no read was
+/// out.
+pub(crate) fn supersede_pending_paste(ctx: &Context, viewport: ViewportId, event: &egui::Event, answered: bool) -> bool {
+    if !supersedes_paste(event) {
+        return false;
+    }
+    with(ctx, |board| {
+        let Some(pending) = board.pending_pastes.get_mut(&viewport) else {
+            return false;
+        };
+        if !pending.acquisition.is_some_and(|acquisition| acquisition.out) {
+            return false;
+        }
+        if !answered {
+            board.pending_pastes.remove(&viewport);
+        } else if !pending.commands.is_empty() {
+            pending.commands.truncate(1);
+            pending.point = None;
+        }
+        true
     })
 }
 
@@ -2407,10 +2464,8 @@ pub(crate) fn deliver_requested_paste(ctx: &Context, viewport: ViewportId, conte
         };
         pending.acquisition = None;
         let next = pending.commands.pop_front().or_else(|| pending.point.take());
-        let send_next = !pending.is_empty() && pending.acquisition.is_none();
-        if send_next {
-            pending.acquisition = Some(now);
-        } else if pending.is_empty() {
+        let send_next = pending.start(now, false);
+        if pending.is_empty() {
             board.pending_pastes.remove(&viewport);
         }
         match next {
@@ -3272,6 +3327,18 @@ pub(crate) fn end(ctx: &Context) {
         board.before.retain(|viewport, _| live.contains(viewport));
         board.views.retain(|viewport, _| live.contains(viewport));
         board.pending_pastes.retain(|viewport, pending| live.contains(viewport) && !pending.is_empty());
+        let now = pass::now(ctx);
+        for (viewport, pending) in &mut board.pending_pastes {
+            let waiting = pending.commands.len() + usize::from(pending.point.is_some());
+            let Some(acquisition) = &mut pending.acquisition else { continue };
+            // The pass that sent the request has ended.
+            acquisition.out = true;
+            // A request behind this one asks when this one fails, without waiting for input to draw a frame.
+            let due = acquisition.sent_at + PASTE_RETRY_SECS - now;
+            if waiting > 1 && due > 0.0 {
+                repaint::request_after(ctx, *viewport, due);
+            }
+        }
         board.here.focused.retain(|(viewport, _)| live.contains(viewport));
         board.shown.retain(|viewport, table| {
             table.drop_where(|entry| match &entry.reader {

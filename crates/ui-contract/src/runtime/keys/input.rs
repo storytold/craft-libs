@@ -983,7 +983,7 @@ pub(crate) fn input_hook(
     let latin = &input.latin_layout_chars;
     // The frame's own time: the context still has the last frame's, which can be long ago in an idle window.
     let arriving = input.time.unwrap_or_else(|| ctx.input_for(viewport, |state| state.time + f64::from(input.predicted_dt)));
-    let requested_paste = commands::board::has_pending_paste(ctx, viewport, arriving);
+    let mut requested_paste = commands::board::has_pending_paste(ctx, viewport, arriving);
     let mut requested_content = None::<commands::ClipContent>;
     // S-L177: an Alt chord's text is withheld only when the press can run its command; a bound command that is
     // disabled (Word's Alt+Shift+- Collapse outside Outline) leaves the text typed (Option+Shift+- is an em dash).
@@ -1095,6 +1095,8 @@ pub(crate) fn input_hook(
             }
             // Read from the event the pass applies, so a held-back one is not read twice.
             batch.focus_lost |= matches!(arrived.event, egui::Event::WindowFocused(false));
+            // The read of a requested paste is cancelled by newer input, so a paste after it is not the command's.
+            requested_paste &= !commands::board::supersede_pending_paste(ctx, viewport, &arrived.event, requested_content.is_some());
             if requested_paste && let KeyEvent::Clip { command: EditCommand::Paste, pasted: Some(content), .. } = &read {
                 let combined = requested_content.get_or_insert_default();
                 combined.text = content.text.clone().or(combined.text.take());

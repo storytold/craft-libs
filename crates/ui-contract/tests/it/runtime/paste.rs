@@ -447,3 +447,111 @@ fn a_paste_request_without_an_answer_is_dropped() {
     let fired = take_output(&frames.ctx).fired;
     assert!(fired.iter().all(|f| f.command.id != "edit.pasteText"), "a pressed Paste is not the failed command's: {fired:?}");
 }
+
+/// A `Frames` with the two paste variants, past its first passes.
+fn paste_variants() -> Frames {
+    let defs = vec![
+        CommandDef::new(CommandRef::new("edit.pasteText"), "Keep Text Only", Scope::app()),
+        CommandDef::new(CommandRef::new("edit.pasteMerge"), "Merge Formatting", Scope::app()),
+    ];
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(AppCatalog::new(defs, 1).expect("valid catalog")));
+    frames.idle(2, &mut |_: &mut Ui| {});
+    take_output(&frames.ctx);
+    frames
+}
+
+fn ask_for_paste(frames: &Frames, id: &'static str) {
+    assert!(craft_ui::runtime::commands::request_paste(&frames.ctx, CommandRef::new(id), FireSource::Menu));
+}
+
+/// Runs a frame with `events` and one after it, and gives the paste commands that fired with their clipboard text.
+fn pasted_by(frames: &mut Frames, events: Vec<Event>) -> Vec<(String, String)> {
+    let mut show = |_: &mut Ui| {};
+    frames.frame(events, &mut show);
+    let mut fired = take_output(&frames.ctx).fired;
+    frames.idle(1, &mut show);
+    fired.extend(take_output(&frames.ctx).fired);
+    fired.iter().filter_map(|f| Some((f.command.id.to_string(), f.pasted.as_ref()?.text.as_deref()?.to_owned()))).collect()
+}
+
+fn pasted(id: &str, text: &str) -> (String, String) {
+    (id.to_owned(), text.to_owned())
+}
+
+/// A request accepted behind one that fails has not read the clipboard yet, so it is kept and asks for itself, in a
+/// frame it wakes: without one it would wait for unrelated input.
+#[trial]
+fn a_request_queued_behind_a_failed_one_asks_for_itself() {
+    let mut frames = paste_variants();
+    ask_for_paste(&frames, "edit.pasteText");
+    ask_for_paste(&frames, "edit.pasteMerge");
+    frames.idle(3, &mut |_: &mut Ui| {});
+    assert!(frames.repaint_delay().is_some_and(|wait| wait.as_secs_f64() < 4.5), "a frame is asked for: {:?}", frames.repaint_delay());
+
+    frames.advance(4.5);
+    let mut asked = false;
+    frames.idle(1, &mut |ui: &mut Ui| asked |= ui.ctx().viewport(|v| v.commands.contains(&egui::ViewportCommand::RequestPaste)));
+    assert!(asked, "the waiting request asks for itself");
+
+    ask_for_paste(&frames, "edit.pasteText");
+    assert_eq!(pasted_by(&mut frames, vec![Event::Paste("for merge".into())]), [pasted("edit.pasteMerge", "for merge")]);
+    assert_eq!(pasted_by(&mut frames, vec![Event::Paste("for text".into())]), [pasted("edit.pasteText", "for text")]);
+}
+
+/// When the frame that finds the failure already holds a paste, that paste came before the next request's read.
+#[trial]
+fn a_paste_in_the_frame_that_finds_a_failed_request_is_not_the_next_ones() {
+    let mut frames = paste_variants();
+    ask_for_paste(&frames, "edit.pasteText");
+    ask_for_paste(&frames, "edit.pasteMerge");
+    frames.idle(1, &mut |_: &mut Ui| {});
+    frames.advance(4.5);
+
+    assert_eq!(pasted_by(&mut frames, vec![Event::Paste("pressed".into())]), [pasted(EditCommands::Paste.id(), "pressed")]);
+    assert_eq!(pasted_by(&mut frames, vec![Event::Paste("for merge".into())]), [pasted("edit.pasteMerge", "for merge")]);
+}
+
+/// The Wayland backend cancels a read, without an event, on a newer key or pointer press or lost focus, well inside the
+/// time a request is given. The paste that such input leads to is not the cancelled request's, nor a waiting one's.
+#[trial]
+fn input_newer_than_a_paste_request_cancels_it_and_those_behind_it() {
+    let ctrl = key_press(Key::ControlLeft, Modifiers::COMMAND);
+    let click = Event::PointerButton { pos: egui::pos2(5.0, 5.0), button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
+    for input in [ctrl, click, Event::WindowFocused(false)] {
+        // The paste comes in a later frame than the input (an asynchronous read), or in the same one.
+        for same_frame in [false, true] {
+            let mut frames = paste_variants();
+            ask_for_paste(&frames, "edit.pasteText");
+            ask_for_paste(&frames, "edit.pasteMerge");
+            frames.idle(1, &mut |_: &mut Ui| {});
+            frames.advance(1.0);
+            let mut events = vec![input.clone()];
+            if !same_frame {
+                frames.frame(std::mem::take(&mut events), &mut |_: &mut Ui| {});
+            }
+            events.push(Event::Paste("newer".into()));
+            assert_eq!(pasted_by(&mut frames, events), [pasted(EditCommands::Paste.id(), "newer")], "{input:?}, same frame: {same_frame}");
+
+            // A request chosen after that input reads for itself.
+            ask_for_paste(&frames, "edit.pasteMerge");
+            assert_eq!(pasted_by(&mut frames, vec![Event::Paste("chosen".into())]), [pasted("edit.pasteMerge", "chosen")]);
+        }
+    }
+}
+
+/// A paste ahead of newer input in one frame answered the request, so it keeps it; the requests still waiting do not.
+#[trial]
+fn a_paste_ahead_of_newer_input_still_answers_its_request() {
+    let mut frames = paste_variants();
+    ask_for_paste(&frames, "edit.pasteText");
+    ask_for_paste(&frames, "edit.pasteMerge");
+    frames.idle(1, &mut |_: &mut Ui| {});
+
+    let events = vec![Event::Paste("answer".into()), key_press(Key::ControlLeft, Modifiers::COMMAND), Event::Paste("pressed".into())];
+    let mut got = pasted_by(&mut frames, events);
+    got.sort();
+    let mut expected = [pasted("edit.pasteText", "answer"), pasted(EditCommands::Paste.id(), "pressed")];
+    expected.sort();
+    assert_eq!(got, expected);
+}

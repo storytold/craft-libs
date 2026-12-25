@@ -876,8 +876,10 @@ pub fn fire(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -
 /// merge-formatting, or a fallback when the system clipboard cannot be opened); the next clipboard delivery in this
 /// viewport fires `command` with its [`Fired::pasted`] content and `source`. Accepted requests are delivered in queue
 /// order: each clipboard delivery fires only the first queued command and asks the platform again for the next, so a
-/// later request waits for a subsequent delivery. Returns `false` when the command cannot run in the current scope or
-/// is disabled.
+/// later request waits for a subsequent delivery. A request with no answer in four seconds is dropped, and the next one
+/// asks for itself. A key or pointer press, or lost focus, after the platform was asked drops every request still
+/// waiting for the clipboard, so a later paste is not theirs. Returns `false` when the command cannot run in the current
+/// scope or is disabled.
 pub fn request_paste(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -> bool {
     if !crate::runtime::measure::effect(ctx, "commands::request_paste") {
         return false;
