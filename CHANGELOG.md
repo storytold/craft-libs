@@ -69,6 +69,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the list's path, and wrote the selected row's options into the row the list selected. Tab Stops lost the selection,
   the positions to be cleared and a position being typed.
 
+### craft-ui-patterns: a refused `ui.dialog.set` list leaves a properties dialog as it was
+
+- When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
+  empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
