@@ -1023,13 +1023,18 @@ impl State {
         }
     }
 
-    /// The opener of a scope that went away, or plays its exit, while focus was inside it.
+    /// The stop of `closed_opener`, when this pass shows it.
     pub(super) fn restored_focus(&self, focused: Option<Id>) -> Option<StopRec> {
+        let opener = self.closed_opener(focused)?;
+        self.stops.iter().find(|rec| rec.stop.key() == opener).cloned()
+    }
+
+    /// The opener of a scope that went away, or plays its exit, while focus was inside it.
+    pub(super) fn closed_opener(&self, focused: Option<Id>) -> Option<StopKey> {
         let root = focused?;
         let key = *self.focused.get(&root).unwrap_or(&(root, None));
         let inside = self.last_stops.iter().find(|rec| rec.stop.key() == key)?;
-        let opener = self.opener_back(inside.scope, |id| self.scopes.get(&id).is_none_or(|now| now.closing))?;
-        self.stops.iter().find(|rec| rec.stop.key() == opener).cloned()
+        self.opener_back(inside.scope, |id| self.scopes.get(&id).is_none_or(|now| now.closing))
     }
 
     /// Where a pick returns focus before its command runs: the pick closes the menus the walk out of the layer it ran
@@ -1335,8 +1340,9 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
 }
 
 /// The end hook's focus moves, and the record the next input hook reads.
-/// `on_app_widget`: `focused` is an app's own widget (`State::app_widget`).
-pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, frame: u64) -> Vec<Act> {
+/// `on_app_widget`: `focused` is an app's own widget (`State::app_widget`). `app_opener`: the app's own widget to give
+/// the focus back to (`focus::app_opener`).
+pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, app_opener: Option<StopRec>, frame: u64) -> Vec<Act> {
     // The moves below belong to the next frame's passes.
     state.frame = frame + 1;
     state.hand_on_orphaned_openers();
@@ -1347,7 +1353,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
         acts.clear();
     }
     if acts.is_empty() {
-        acts = match state.restored_focus(focused) {
+        acts = match state.restored_focus(focused).or(app_opener) {
             Some(rec) => state.focus_stop(rec),
             None => state.removed_focus(focused).unwrap_or_default(),
         };

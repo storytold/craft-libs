@@ -159,10 +159,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // nothing in either layer: it is held over until its release or a fresh press. `down` already holds this pass's
     // presses, so a key pressed fresh in this pass is not held over.
     let held_over = current(ctx, |stage| {
-        let fresh = |key: Key| {
-            batch.presses.iter().any(|press| press.release == Some(key) && !press.repeat)
-                || (key == Key::Escape && batch.escapes.iter().any(|escape| !escape.repeat))
-        };
+        let fresh = |key: Key| batch.struck.contains(&key) || (key == Key::Escape && batch.escapes.iter().any(|escape| !escape.repeat));
         if modal != stage.modal_open {
             stage.held_over = stage.down.iter().map(|(key, _)| *key).collect();
         }
@@ -873,6 +870,12 @@ fn waits_for_text(ctx: &Context, shortcuts: &Shortcuts, shortcut: &Shortcut) -> 
 fn bare_tab(input: &KeyInput) -> bool {
     let Mods { cmd, ctrl, alt, .. } = input.mods;
     !(cmd || ctrl || alt) && (input.typed == Some(Key::Tab) || input.physical == Some(Key::Tab))
+}
+
+/// Holds over every key that is down (`Stage::held_over`), ahead of the next pass's input: a closed modal layer gave the
+/// focus back to a widget that reads its keys from egui.
+pub(crate) fn hold_over(ctx: &Context) {
+    current(ctx, |stage| stage.held_over = stage.down.iter().map(|(key, _)| *key).collect());
 }
 
 /// Records that the shortcut dispatcher fired a command for the press `input` in the running pass, or holds it for a

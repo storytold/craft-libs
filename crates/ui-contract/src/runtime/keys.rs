@@ -65,7 +65,8 @@ pub(crate) use intents::{
 pub use intents::{with_canvas_window_intents, with_window_intents};
 pub(crate) use nodes::{mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_keeps_focus, register_node};
 pub(crate) use route::{
-    activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
+    activated_member, begin, focus_in_modal_dialog, hold_over, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to,
+    take_shortcuts,
 };
 pub use route::{escape_mods, focus_holds, leftover_events, unclaimed_events};
 
@@ -299,6 +300,8 @@ struct Batch {
     /// Each AccessKit request, with its place among the frame's events ([`Batch::place`]).
     access: Vec<(Action, usize)>,
     escapes: Vec<EscapePress>,
+    /// The keys pressed fresh in the pass, those of the app's own egui widget too: none of them is held over.
+    struck: Vec<Key>,
     claimed: Vec<Chord>,
     /// The place among the frame's events ([`Batch::place`]) of each of `claimed`.
     claimed_places: Vec<usize>,
