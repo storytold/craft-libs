@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
+
+- An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
+  level stood two steps in, and a narrow list took part of the step from the deeper levels. In a narrow list the name
+  is now cut before the indent narrows.
+- `TreeLeaves::NoDisclosure` gives a `List` of nested rows that never open or close the same layout.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
