@@ -199,8 +199,14 @@ impl CanvasTool for ArtboardTool {
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(at) = Self::point(pointer, cx) else { return };
         let Some(mut drag) = self.drag.take() else { return };
+        // The host hands this tool every move of a press (`takes_every_move`), those inside the click slop too: the
+        // pointer that never left the press leaves the drag as it was.
+        if !drag.left && pointer.pos.distance(drag.press) <= cx.slop {
+            self.drag = Some(drag);
+            return;
+        }
+        drag.left = true;
         drag.at = at;
-        drag.left |= pointer.pos.distance(drag.press) > cx.slop;
         if let Some(rect) = Self::drawn(&drag, cx.slop, pointer.pos)
             && let Some(run) = drag.run.as_mut()
         {
@@ -243,6 +249,12 @@ impl CanvasTool for ArtboardTool {
                 }
             }
         }
+    }
+
+    /// A press on the pasteboard takes every move, so a pointer that goes past the click slop and comes back within one
+    /// frame is still no click; the host's click distance alone would miss it.
+    fn takes_every_move(&self) -> bool {
+        self.drag.is_some()
     }
 
     fn cancel(&mut self, reason: CancelReason, _cx: &mut ToolContext<'_>) {

@@ -5,7 +5,7 @@ use craft_behavior::{CancelReason, CanvasView, EditEvent};
 use craft_draw::ui::{ArtboardEvent, ArtboardTool};
 use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::primitives::Draw;
-use craft_ui::testing::{ToolFixture, trial};
+use craft_ui::testing::{ToolFixture, pointer, trial};
 use egui::Vec2;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -53,6 +53,10 @@ impl CanvasTool for Driven {
     }
 
     fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn takes_every_move(&self) -> bool {
+        self.tool.takes_every_move()
+    }
 
     fn command_form(&self) -> ToolPath {
         ToolPath::Command("the Artboard tool")
@@ -112,6 +116,16 @@ fn placing_puts_a_board_at_a_click_and_a_drag_still_draws() {
     fixture.move_to(at).release_at(at);
     let events: Vec<ArtboardEvent> = log.borrow_mut().drain(..).collect();
     assert!(!events.iter().any(|event| matches!(event, ArtboardEvent::HandOffClick { .. })), "a drag back to its start is no click: {events:?}");
+
+    // The same out-and-back inside one frame: the host would give a tool that takes only the last move the press point.
+    fixture.press_at(at);
+    fixture.fixture().frame(vec![pointer::moved(at + Vec2::new(60.0, 0.0)), pointer::moved(at)]);
+    fixture.release_at(at);
+    let events: Vec<ArtboardEvent> = log.borrow_mut().drain(..).collect();
+    assert!(
+        !events.iter().any(|event| matches!(event, ArtboardEvent::HandOffClick { .. })),
+        "a drag back to its start within a frame is no click: {events:?}"
+    );
 }
 
 /// Over the pasteboard the cursor is the crosshair with the tool's board icon, the hotspot on the crosshair's centre;
