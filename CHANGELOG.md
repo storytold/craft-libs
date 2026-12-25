@@ -243,6 +243,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   grabbed at under it. It used to stay where it was, with an outline where it would land. The band a docked bar is
   dragged out of stays empty until the release. Where a release would dock the bar, it is translucent and the dock mark
   shows. The bar lands where it shows, also over a floating panel, where a release used to leave it in its old place.
+- A bar that floats as wide as its content follows the pointer sideways out of a dock too. It used to land at the left
+  edge of the body.
+- A `BarGrip` outside the options bar's slot no longer moves the shell's options bar: its drag goes to the host's targets.
 
 ### craft-ui-shell: floating the options bar in a right-to-left window
 

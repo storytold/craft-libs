@@ -8,7 +8,7 @@ use crate::contract::{
     Name, Overlay, Pad, PaintUi, Pointer as _, Props as _, Role, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{IconSpec, PaintShape};
-use crate::runtime::env::{Label, ShellEntry};
+use crate::runtime::env::{AppValues, Label, ShellEntry};
 use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceKind};
 use craft_behavior::{CursorIcon, CursorPriority, IconId, Metrics, PressPhase, Sense};
 use craft_theme::Stateful;
@@ -124,10 +124,14 @@ impl FloatingOptionsBar {
 #[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
 pub(super) struct FloatingBarGrip(pub(super) Option<(Rect, f32)>);
 
+/// Set around what an options bar slot shows: the shell the slot belongs to. Only a grip in there moves that shell's bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
+pub(super) struct OptionsSlotOf(pub(super) Option<egui::Id>);
+
 /// Where a drag of the options bar can take it: an edge band docks the bar there, a short room docks it at the nearer
 /// half, and anywhere else it floats under the pointer. Without `bottom_dock` only the top band docks it.
 pub(super) struct PlaceTarget {
-    /// The body as it is once the bar floats: the band a bar docked at the top is dragged out of belongs to it.
+    /// The body as it is once the bar floats: the band a docked bar is dragged out of belongs to it.
     pub(super) body: Rect,
     /// The docked bar's height, which is also the height of an edge band.
     pub(super) bar: f32,
@@ -137,6 +141,9 @@ pub(super) struct PlaceTarget {
     /// The opt-in floating bar, and the part of the window it can be dropped in: it may cross a body or window edge
     /// while its drag strip stays reachable.
     pub(super) floating: Option<(FloatingOptionsBar, Rect)>,
+    /// The width the bar has as a floating layer sized by its content, once it showed as one.
+    pub(super) content_width: Option<f32>,
+    pub(super) rtl: bool,
 }
 
 impl PlaceTarget {
@@ -147,7 +154,7 @@ impl PlaceTarget {
         if !at.x.is_finite() || !at.y.is_finite() || !floating.map_or(*body, |(_, window)| window).contains(at) {
             return None;
         }
-        let shown = self.dragged(drag, at);
+        let shown = self.shown_rect(drag, at);
         let docked = |bottom: bool| {
             let y = if bottom { body.bottom() - bar } else { body.top() };
             let dock = Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), *bar));
@@ -173,15 +180,19 @@ impl PlaceTarget {
     }
 
     /// The rect of the dragged bar with the pointer at `at`: the point it was grabbed at stays under the pointer.
-    fn dragged(&self, drag: &OptionsBarDrag, at: Pos2) -> Rect {
-        let PlaceTarget { body, bar, held, floating, .. } = self;
+    fn shown_rect(&self, drag: &OptionsBarDrag, at: Pos2) -> Rect {
+        let PlaceTarget { body, bar, held, floating, content_width, rtl, .. } = self;
         let Some((geometry, window)) = floating else {
-            let corner = at - drag.grab;
+            // A docked bar is as wide as the window and floats as wide as its content, so the hold counts from the edge
+            // the grip sits at.
+            let width = content_width.filter(|_| !held.floating).unwrap_or(drag.size.x);
+            let grab_x = if *rtl { width - (drag.size.x - drag.grab.x) } else { drag.grab.x };
+            let corner = at - vec2(grab_x, drag.grab.y);
             let min = pos2(
-                corner.x.clamp(body.left(), (body.right() - drag.size.x).max(body.left())),
+                corner.x.clamp(body.left(), (body.right() - width).max(body.left())),
                 corner.y.clamp(body.top(), (body.bottom() - drag.size.y).max(body.top())),
             );
-            return Rect::from_min_size(min, drag.size);
+            return Rect::from_min_size(min, vec2(width, drag.size.y));
         };
         let grab = if held.floating {
             // The floating layer measures the drag at the scale it is mounted at.
@@ -265,7 +276,9 @@ impl Component for BarGrip {
         }
         let Some(start) = cx.press().phase.start() else { return };
         let shell = cx.env.get::<ShellEntry>().0;
-        let key = shell.as_ref().map(|shell| shell.reveals_key());
+        // A grip the host shows elsewhere, in the body say, or in a shell inside the slot, does not hold this shell's bar.
+        let slot = cx.env.get::<OptionsSlotOf>().0;
+        let key = shell.as_ref().map(|shell| shell.reveals_key()).filter(|key| slot == Some(*key));
         if let Some((bar, _)) = cx.env.get::<FloatingBarGrip>().0 {
             cx.start_drag(OptionsBarDrag { grab: start.origin - bar.min, size: bar.size(), shell: key }, DragPreview::None);
             return;
@@ -308,13 +321,15 @@ pub(super) struct FloatingBar {
     #[container]
     props: ContainerProps,
     open: Bind<'static, bool>,
+    /// The shell the bar belongs to.
+    slot_of: OptionsSlotOf,
 }
 
 impl FloatingBar {
     /// The layer `overlay` places, named `label` when the slot has a name.
-    pub(super) fn new(overlay: Overlay, label: Option<Label>, layout: BodyLayout) -> Self {
+    pub(super) fn new(overlay: Overlay, label: Option<Label>, layout: BodyLayout, slot_of: OptionsSlotOf) -> Self {
         let props = ContainerProps::new().mount(Mount::Layer(overlay)).surface(SurfaceKind::Floating).pad(Pad::None).sizing(Sizing::Content);
-        let bar = FloatingBar { common: Common::new(), props: props.layout(layout), open: Bind::given(true) };
+        let bar = FloatingBar { common: Common::new(), props: props.layout(layout), open: Bind::given(true), slot_of };
         match label {
             Some(label) => bar.label(label),
             None => bar,
@@ -331,6 +346,10 @@ impl Component for FloatingBar {
 
     fn style(_: &StyleCx<'_>, _: FloatingBarStyleKey) -> FloatingBarStyle {
         FloatingBarStyle::default()
+    }
+
+    fn content_env(&self, _: &Cx<'_, Self>, values: &mut AppValues) {
+        values.set(self.slot_of);
     }
 
     fn sense(&self) -> Sense {
