@@ -1429,7 +1429,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 };
                 let marks_on = w.target == RawTarget::OpenRaw && !items.is_empty();
                 let offers_save = !w.save_formats.is_empty();
-                let current = Cell::new(w.current);
+                // The raw shown is the same for the filmstrip and the grid through the pass: a pick in one is no news for
+                // the other until the app answers, so neither takes the raw picked for the one shown.
+                let current = w.current;
+                let picked = Cell::new(None::<usize>);
                 let selected = RefCell::new(w.selected.clone());
                 let apart = Cell::new(w.apart);
                 // The photo the bar's stars show and set.
@@ -1441,7 +1444,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 // The filmstrip and the bar under it: its tiles in the sort's order, the filter's ones only.
                 let strip = |ui: &mut Ui| {
                     let browse_now = browse.borrow().clone();
-                    let mut at = current.get();
+                    let mut at = current;
                     let mut selection = selected.borrow_mut();
                     let mut left_out = apart.get();
                     let out = RawFilmstrip::new(&items, Bind::bound(&mut at))
@@ -1453,7 +1456,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         .save_rows(offers_save)
                         .show(ui);
                     apart.set(left_out);
-                    current.set(at);
+                    if at != current {
+                        picked.set(Some(at));
+                    }
                     if let Some(found) = out.rated {
                         *rated.borrow_mut() = Some(found);
                     }
@@ -1546,11 +1551,11 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             };
                             if grid_on {
                                 let mut left_out = apart.get();
-                                let picks = grid::GridPicks { current: current.get(), selection: &mut selected.borrow_mut(), apart: &mut left_out };
+                                let picks = grid::GridPicks { current, selection: &mut selected.borrow_mut(), apart: &mut left_out };
                                 let out = grid::grid_view(ui, &items, &order, picks, &mut browse.borrow_mut());
                                 apart.set(left_out);
-                                if let Some(index) = out.picked {
-                                    current.set(index);
+                                if out.picked.is_some() {
+                                    picked.set(out.picked);
                                 }
                                 if out.rated.is_some() {
                                     *rated.borrow_mut() = out.rated;
@@ -1581,8 +1586,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 w.browse = Some(browse.into_inner());
                 w.selected = selected.into_inner();
                 w.apart = apart.get();
-                let picked = current.get();
-                if picked != w.current && picked < w.filmstrip.len() {
+                if let Some(picked) = picked.get().filter(|index| *index != current && *index < w.filmstrip.len()) {
                     actions.borrow_mut().push(Action::Show(picked));
                 }
                 if let Some(mark) = star_mark.get() {

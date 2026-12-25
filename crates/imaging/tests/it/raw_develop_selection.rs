@@ -142,6 +142,27 @@ impl Harness {
         self.fixture.hold(modifiers).click(&tile).hold(Modifiers::NONE).idle(4);
     }
 
+    /// The tiles of raw `index`: with Grid View on, the filmstrip and the grid each have one. The first is the grid's
+    /// when `in_grid`, else the filmstrip's.
+    fn tile_beside(&self, index: usize, in_grid: bool) -> Target {
+        let tree = self.fixture.tree();
+        let grid = self.fixture.by_role(Role::LIST_BOX).into_iter().find(|target| tree.name_of(target.node) == Some("Grid View")).expect("the grid");
+        let tiles = [Role::LIST_BOX_OPTION, Role::LIST_ITEM].into_iter().flat_map(|role| self.fixture.by_role(role));
+        let named = |target: &Target| tree.name_of(target.node).is_some_and(|name| name.contains(NAMES[index]));
+        let found = tiles.into_iter().find(|target| named(target) && grid.rect.contains_rect(target.rect) == in_grid);
+        found.unwrap_or_else(|| panic!("no tile {index}, in the grid: {in_grid}"))
+    }
+
+    /// Each raw's reject mark.
+    fn rejected(&self) -> Vec<bool> {
+        self.with(|hosted| hosted.workspace().items().iter().map(|item| item.rejected).collect())
+    }
+
+    /// The raws the events since the last look asked the app to show.
+    fn asked(&self) -> Vec<usize> {
+        self.events().iter().filter_map(|event| if let RawDevelopEvent::Show(index) = event { Some(*index) } else { None }).collect()
+    }
+
     /// Whether a node of the accessibility tree is named with `text` in it: the title row, an announcement.
     fn shows(&self, text: &str) -> bool {
         let tree = self.fixture.tree();
@@ -349,4 +370,57 @@ fn open_before_the_app_shows_a_picked_raw_names_the_raw_shown_too() {
     harness.fixture.click(&button).idle(4);
     let result = harness.host.borrow_mut().take::<Hosted>().and_then(DialogResult::ok).expect("Open finishes");
     assert_eq!(result.selected, vec![0, 2], "the result's settings are the shown raw's, so it is named");
+}
+
+/// With Grid View on and the strip in `orientation`, the raw picked takes a mark alone until the app shows it, and a
+/// modified click then adds to it.
+fn a_pick_beside_the_grid_is_alone_marked(orientation: &str, in_grid: bool) {
+    let case = format!("{orientation} strip, picked in the grid: {in_grid}");
+    let mut harness = Harness::new(open());
+    harness.set("browse", json!({"grid": true, "orientation": orientation})).expect("browse");
+    let tile = harness.tile_beside(2, in_grid);
+    harness.fixture.click(&tile).idle(4);
+    assert_eq!(harness.asked(), vec![2], "the click asks for the raw once: {case}");
+    assert_eq!(harness.selected(), vec![2], "and selects it alone: {case}");
+    harness.fixture.key(Key::Delete, Modifiers::ALT).idle(4);
+    assert_eq!(harness.rejected(), [false, false, true, false], "the mark is not the shown raw's: {case}");
+
+    let tile = harness.tile_beside(3, in_grid);
+    harness.fixture.hold(Modifiers::COMMAND).click(&tile).hold(Modifiers::NONE).idle(4);
+    assert_eq!(harness.selected(), vec![2, 3], "a modified click adds to the raw picked: {case}");
+    harness.show(2, RawDevelopSettings::default());
+    assert_eq!(harness.selected(), vec![2], "the raw shown is selected alone: {case}");
+}
+
+#[trial]
+fn beside_the_grid_a_pick_in_a_column_filmstrip_is_alone_marked_before_the_app_shows_it() {
+    a_pick_beside_the_grid_is_alone_marked("vertical", false);
+}
+
+#[trial]
+fn beside_the_grid_a_pick_in_a_row_filmstrip_is_alone_marked_before_the_app_shows_it() {
+    a_pick_beside_the_grid_is_alone_marked("horizontal", false);
+}
+
+#[trial]
+fn a_pick_in_the_grid_beside_either_filmstrip_is_alone_marked_before_the_app_shows_it() {
+    a_pick_beside_the_grid_is_alone_marked("vertical", true);
+    a_pick_beside_the_grid_is_alone_marked("horizontal", true);
+}
+
+#[trial]
+fn beside_the_grid_a_pick_with_the_keys_in_the_filmstrip_is_alone_marked_before_the_app_shows_it() {
+    for (orientation, next) in [("vertical", Key::ArrowDown), ("horizontal", Key::ArrowRight)] {
+        let mut harness = Harness::new(open());
+        harness.set("browse", json!({"grid": true, "orientation": orientation})).expect("browse");
+        let first = harness.tile_beside(0, false);
+        harness.fixture.click(&first).idle(30);
+        let _ = harness.events();
+        // The arrow moves the focus to the next tile, Enter picks it.
+        harness.fixture.key(next, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).idle(4);
+        assert_eq!(harness.asked(), vec![1], "{orientation}");
+        assert_eq!(harness.selected(), vec![1], "{orientation}");
+        harness.fixture.key(Key::Delete, Modifiers::ALT).idle(4);
+        assert_eq!(harness.rejected(), [false, true, false, false], "{orientation}");
+    }
 }
