@@ -65,6 +65,9 @@ pub(super) struct Writer {
     pub(super) lists: Vec<[bool; 9]>,
     /// Authors of tracked changes (`\revtbl` entries after "Unknown"), when the text has any.
     pub(super) authors: Option<Interned<String, String>>,
+    /// Non-canonical paragraph styles that carry `\contextualspace`, mapped to `\s10+` so an RTF
+    /// reader does not treat distinct source styles as `Normal` and suppress gaps between them.
+    pub(super) extra_styles: Interned<(String, Kind), String>,
     /// The character formatting the current paragraph's style gives its runs (heading bold and
     /// size, code font…): what a run's formatting without a direct value resolves to.
     pub(super) base: Fmt,
@@ -159,7 +162,7 @@ impl Marker<'_> {
     }
 
     /// The flow of a story (a note's or comment's text); tables are flattened to their paragraphs.
-    fn story(&mut self, bl: &Blocks, note: u32, depth: usize, out: &mut Vec<FBlock>) {
+    fn story(&mut self, bl: &Blocks, note: u32, depth: usize, cell: Option<(&craft_wordmodel::Table, usize, usize, usize)>, out: &mut Vec<FBlock>) {
         for b in bl.iter().take(MAX_NOTE_BLOCKS) {
             match &**b {
                 Block::Para(p) => {
@@ -167,16 +170,24 @@ impl Marker<'_> {
                     // The plain flow carries no paragraph extras; widow control off is the one the
                     // writer needs, as for the body (tracked deletions stay out of notes).
                     let widow_off = !self.doc.styles.resolve_para(&q.props).widow_control;
-                    out.extend(model::flow_paras(self.doc, &q).into_iter().map(|mut fp| {
-                        if widow_off && fp.extra.is_none() {
-                            fp.extra = Some(Box::new(craft_wordmodel::props::ParaProps { widow_control: Some(false), ..Default::default() }));
+                    let opts = model::FlowOpts { spacing: true, ..Default::default() };
+                    let paragraphs = cell.map_or_else(
+                        || model::flow_paras_with(self.doc, &q, opts),
+                        |(table, row, cell, ncols)| model::flow_paras_in_table_cell(self.doc, &q, opts, table, row, cell, ncols),
+                    );
+                    out.extend(paragraphs.into_iter().map(|mut fp| {
+                        if widow_off {
+                            fp.extra.get_or_insert_with(Default::default).widow_control = Some(false);
                         }
                         FBlock::Para(fp)
                     }));
                 }
                 Block::Table(t) if depth < 4 => {
-                    for c in t.rows.iter().flat_map(|r| r.cells.iter()) {
-                        self.story(&c.blocks, note, depth + 1, out);
+                    let ncols = model::table_ncols(t);
+                    for (ri, r) in t.rows.iter().enumerate() {
+                        for (ci, c) in r.cells.iter().enumerate() {
+                            self.story(&c.blocks, note, depth + 1, Some((t, ri, ci, ncols)), out);
+                        }
                     }
                 }
                 Block::Table(_) => {}
@@ -217,7 +228,7 @@ impl Marker<'_> {
                 InlineObject::NoteRef { .. } if note.is_some() => Some(String::new()),
                 InlineObject::NoteRef { id, kind, .. } => self.doc.parts.get(&id).map(|part| {
                     let mut blocks = Vec::new();
-                    self.story(&part.blocks, id, 0, &mut blocks);
+                    self.story(&part.blocks, id, 0, None, &mut blocks);
                     self.token(Mark::Note { endnote: kind == craft_wordmodel::para::NoteKind::Endnote, blocks })
                 }),
                 InlineObject::CommentStart { id } if note.is_none() => Some(self.token(Mark::RangeStart(id))),
@@ -244,7 +255,7 @@ impl Marker<'_> {
         let c = self.doc.comments.get(&id)?;
         let part = self.doc.parts.get(&c.part)?;
         let mut blocks = Vec::new();
-        self.story(&part.blocks, IN_STORY, 0, &mut blocks);
+        self.story(&part.blocks, IN_STORY, 0, None, &mut blocks);
         Some(Annotation { author: c.author.clone(), initials: c.initials.clone(), date: c.date.clone(), blocks })
     }
 }
@@ -726,28 +737,26 @@ impl Writer {
 
     /// Previous direct layout values belong inside oldpprops, after the style defaults.
     fn old_para_ctl(&mut self, p: &Para, intbl: bool) -> String {
-        use craft_wordmodel::props::LineSpacing;
-
         let mut out = self.para_ctl(p, intbl);
-        for (word, value) in
-            [("sb", p.spacing.before), ("sa", p.spacing.after), ("li", p.spacing.left), ("ri", p.spacing.right), ("fi", p.spacing.first)]
-        {
-            if let Some(value) = value {
-                let twips = (f64::from(value) * 20.0).round() as i32;
-                out.push_str(&format!("\\{word}{twips}"));
-            }
-        }
-        if let Some(line) = p.spacing.line {
-            let (value, multiple) = match line {
-                LineSpacing::Multiple(value) => (f64::from(value) * 240.0, 1),
-                LineSpacing::Exactly(value) => (-f64::from(value).abs().max(0.7) * 20.0, 0),
-                LineSpacing::AtLeast(value) => (f64::from(value).abs() * 20.0, 0),
-            };
-            let value = value.round() as i32;
-            out.push_str(&format!("\\sl{value}\\slmult{multiple}"));
-        }
         self.paragraph_borders(p, &mut out);
         out
+    }
+
+    /// RTF stylesheet index for `p`, assigning `\s10+` to non-canonical styles with
+    /// `\contextualspace` so distinct source styles stay distinct to RTF readers. A paragraph that turns it off
+    /// keeps its style's number: a neighbour of that style compares the styles.
+    fn para_style_num(&mut self, p: &Para) -> Option<u32> {
+        if let Some(x) = p.extra.as_deref()
+            && x.contextual_spacing.is_some()
+            && let Some(id) = x.style.as_deref()
+        {
+            let i = match self.extra_styles.get(id) {
+                Some(i) => i,
+                None => self.extra_styles.insert(id.to_string(), || (id.to_string(), p.kind)),
+            };
+            return Some(10 + i as u32);
+        }
+        style_num(p.kind)
     }
 
     fn paragraph_borders(&mut self, p: &Para, out: &mut String) {
@@ -768,7 +777,7 @@ impl Writer {
         if intbl {
             out.push_str("\\intbl");
         }
-        if let Some(s) = style_num(p.kind) {
+        if let Some(s) = self.para_style_num(p) {
             out.push_str(&format!("\\s{s}"));
         }
         if let Kind::Heading(n) = p.kind {
@@ -805,6 +814,16 @@ impl Writer {
             }
             Kind::Title => out.push_str("\\sa80\\fs56"),
             Kind::Normal => {}
+        }
+        // The paragraph's own spacing and indents (as it resolves in its document) win over the
+        // kind's: a later control word replaces an earlier one.
+        out.push_str(&spacing_words(&p.spacing, p.rtl));
+        // No space between paragraphs of one style, which the style gives (a list item, a title):
+        // without it a reader shows the space after the writer's `\sa` between them.
+        match p.extra.as_ref().and_then(|x| x.contextual_spacing) {
+            Some(true) => out.push_str("\\contextualspace"),
+            Some(false) => out.push_str("\\contextualspace0"),
+            None => {}
         }
         out
     }
@@ -963,6 +982,29 @@ impl Writer {
     }
 }
 
+/// A paragraph's spacing, line spacing and indents as RTF control words (twips).
+fn spacing_words(sp: &model::Spacing, rtl: bool) -> String {
+    use craft_wordmodel::props::LineSpacing;
+    let mut out = String::new();
+    let (left_word, right_word) = if rtl { ("lin", "rin") } else { ("li", "ri") };
+    for (word, value) in [("sb", sp.before), ("sa", sp.after), (left_word, sp.left), (right_word, sp.right), ("fi", sp.first)] {
+        if let Some(value) = value.filter(|v| v.is_finite()) {
+            let twips = (f64::from(value.clamp(-1584.0, 1584.0)) * 20.0).round() as i32;
+            out.push_str(&format!("\\{word}{twips}"));
+        }
+    }
+    if let Some(line) = sp.line {
+        let (value, multiple) = match line {
+            LineSpacing::Multiple(value) if value.is_finite() => (f64::from(value.clamp(0.0, 132.0)) * 240.0, 1),
+            LineSpacing::Exactly(value) if value.is_finite() => (-f64::from(value.abs().min(1584.0)).max(0.7) * 20.0, 0),
+            LineSpacing::AtLeast(value) if value.is_finite() => (f64::from(value.abs().min(1584.0)) * 20.0, 0),
+            _ => return out,
+        };
+        out.push_str(&format!("\\sl{}\\slmult{multiple}", value.round() as i32));
+    }
+    out
+}
+
 fn level_def(ordered: bool, l: usize) -> String {
     let indent = 720 * (l + 1);
     if ordered {
@@ -1008,7 +1050,7 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
     });
     let doc = shown.as_ref().unwrap_or(doc);
     // `chars` keeps hidden text (`\v`) in the run's extra properties for the writer.
-    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, chars: true, ..Default::default() });
+    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, chars: true, spacing: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
     let mut w = Writer {
         styles: doc.styles.clone(),
@@ -1017,6 +1059,7 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         t: Tables::new(base_font),
         lists: Vec::new(),
         authors: None,
+        extra_styles: Interned::new(),
         base: Fmt::default(),
         sections: Vec::new(),
         sect_i: 0,
@@ -1054,9 +1097,26 @@ fn export_with(m: &Meta, w: &Writer, body: &str, sec: &craft_wordmodel::SectionP
         let sz = HEAD_SIZES.get(n as usize - 1).copied().unwrap_or(12.0);
         out.push_str(&format!("{{\\s{n}\\sbasedon0\\snext0\\outlinelevel{}\\keepn\\b\\fs{} heading {n};}}", n - 1, (sz * 2.0) as i32));
     }
-    out.push_str(
-        "{\\s7\\sbasedon0\\snext0\\fs56 Title;}{\\s8\\sbasedon0\\snext0\\li720\\ri720\\i Quote;}{\\s9\\sbasedon0\\snext9\\sa0\\fs20 Code;}}\n",
-    );
+    out.push_str("{\\s7\\sbasedon0\\snext0\\fs56 Title;}{\\s8\\sbasedon0\\snext0\\li720\\ri720\\i Quote;}{\\s9\\sbasedon0\\snext9\\sa0\\fs20 Code;}");
+    for (i, (_id, kind)) in w.extra_styles.items.iter().enumerate() {
+        let s = 10 + i;
+        let based = style_num(*kind).unwrap_or(0);
+        // Synthetic names encode the paragraph kind rather than the source display name so
+        // `style_kind` on re-import preserves the kind independently of display names and `sbasedon`.
+        let name = match *kind {
+            Kind::Heading(n) => format!("heading {}", n.clamp(1, 6)),
+            Kind::Title => "Title".to_owned(),
+            Kind::Quote => "Quote".to_owned(),
+            Kind::Code => "Code".to_owned(),
+            Kind::Normal | Kind::Rule => format!("Style {s}"),
+        };
+        let outline = match *kind {
+            Kind::Heading(n) => format!("\\outlinelevel{}", n.clamp(1, 6) - 1),
+            _ => String::new(),
+        };
+        out.push_str(&format!("{{\\s{s}\\sbasedon{based}\\snext{s}{outline} {name};}}"));
+    }
+    out.push_str("}\n");
     if !w.lists.is_empty() {
         out.push_str("{\\*\\listtable");
         for (i, kinds) in w.lists.iter().enumerate() {

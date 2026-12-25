@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-flow, craft-rtf: RTF writes paragraph spacing as the paragraph resolves
+
+- `FlowOpts::spacing` makes `Para::spacing` hold what each paragraph resolves to in its document: the document
+  defaults, the table style's paragraph properties in a table cell, the style chain and the paragraph's own formatting
+  (space before and after, line spacing, left and right indents, first-line or hanging indent). A list paragraph leaves
+  its indents to the list. It is off by default, so `from_doc` and its other consumers still see only what a paragraph
+  sets itself. Adding the field is a compile break for some callers (see below).
+- `craft_rtf::doc::export` sets it and writes `\sb \sa \sl \slmult \li \ri \fi` from those values; reading the RTF
+  back gives the same spacing. The HTML clipboard fragment's line height and table cell spacing are #6229.
+- Breaking: code that builds a `FlowOpts` with a struct literal that lists every field must add `spacing` or end the
+  literal with `..Default::default()`. The ODT writer in `craft-odf` did the second. No app lists every field: only
+  WordCraft builds one, with `..Default::default()`.
+
 ### craft-artcraft-account: making a picture from a description
 
 - The new feature `generate` (`artcraft-account-generate` in `craft`) adds `ArtCraftAccount::generator` and the module
