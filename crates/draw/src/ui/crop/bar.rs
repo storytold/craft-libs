@@ -16,7 +16,7 @@ use craft_ui::display::Divider;
 use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
-use craft_ui::runtime::env::{Env, Label, Units};
+use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::text::NumberField;
 use egui::{Response, Ui};
@@ -344,7 +344,12 @@ fn ratio_field(
     let salt = if side == 0 { "ratio-width" } else { "ratio-height" };
     let mut events = EditEvents::new();
     Field::new(caption.clone()).side(SideLabel::new().kind(LabelKind::Hidden)).id_salt(salt).show(ui, |ui, _| {
-        let codec = NumberCodec::new(units.reader(None), RATIO_DECIMALS);
+        // A ratio has no unit: one typed as a length ("400 px", "10 cm") keeps its number, which is not converted.
+        let lengths = units.clone();
+        let codec = NumberCodec::new(units.reader(None), RATIO_DECIMALS).or_parse(move |text| {
+            lengths.document_reader(UnitKind::Pixels, 1.0, 72.0, 72.0).read(text, None).ok()?;
+            lengths.reader(None).read(text.trim_end_matches(|c: char| c.is_alphabetic() || c == '"'), None).ok()
+        });
         let field = NumberField::new(caption.clone(), Bind::given((current > 0.0).then_some(current)))
             .codec(codec)
             .range(RATIO_MIN..=RATIO_MAX)
