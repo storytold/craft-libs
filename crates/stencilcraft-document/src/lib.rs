@@ -10,6 +10,8 @@ pub mod metadata;
 
 use crate::geom::{GeomError, bounds_of_shape, check_finite_mm};
 pub use canvas::{Grid, Group, GroupChild, Guide, GuideAxis, Metadata, Orientation, Page, PagePreset, PageSetup, SnapSettings};
+/// The line style types of [`ShapeProduction`], shared with the stroke editor in `craft-draw`.
+pub use craft_draw::stroke::{LineCap, LineJoin, StrokeAlign};
 use kurbo::BezPath;
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +23,9 @@ pub use production::{
 };
 
 /// Native format identity and supported version, defined by the shared wire-format crate.
-pub use craft_stencilcraft_format::{FORMAT_NAME, FORMAT_VERSION, IMAGE_MEMBER_SINCE, NEWEST_FORMAT_VERSION, STRATEGY_SINCE, TURNED_IMAGE_SINCE};
+pub use craft_stencilcraft_format::{
+    FORMAT_NAME, FORMAT_VERSION, IMAGE_MEMBER_SINCE, LINE_STYLE_SINCE, NEWEST_FORMAT_VERSION, STRATEGY_SINCE, TURNED_IMAGE_SINCE,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DocError {
@@ -786,8 +790,8 @@ type Detector = fn(&Document) -> bool;
 /// rows it uses ([`Document::required_format_version`]).
 ///
 /// To add a feature: add its row, with a `*_SINCE` constant in `craft-stencilcraft-format`. A
-/// field added to `Document`, `Operation`, `OperationSettings` or `RasterImage` without a row
-/// does not compile: the detectors below take those structs apart field by field, with no `..`,
+/// field added to `Document`, `Operation`, `OperationSettings`, `RasterImage` or
+/// `ShapeProduction` without a row does not compile: the detectors below take those structs apart field by field, with no `..`,
 /// so the field has to be placed as base content or as a row. A forgotten field would otherwise
 /// be written under the base version, and a build that reads only that version would ignore it
 /// and save the shorter document over the user's file.
@@ -799,6 +803,7 @@ const FEATURES: &[(&str, u64, Detector)] = &[
         let image_ids: std::collections::BTreeSet<u64> = images.iter().map(|image| image.id).collect();
         operations.iter().any(|op| op.members.iter().any(|id| image_ids.contains(id)))
     }),
+    ("a line style", LINE_STYLE_SINCE, |doc| doc.shapes.iter().any(has_line_style)),
 ];
 
 /// The operations and images of a document, taking `Document` apart with no `..`.
@@ -856,6 +861,33 @@ fn operation_has_strategy(op: &Operation) -> bool {
         raster,
     } = settings;
     strategy.is_some() || fill.is_some() || raster.is_some()
+}
+
+/// Whether the shape, or a shape a Combine or Flatten keeps inside it, has a line style other
+/// than the default.
+fn has_line_style(shape: &Shape) -> bool {
+    let ShapeProduction {
+        line_color: _,
+        fill_color: _,
+        material: _,
+        attach: _,
+        mat: _,
+        send: _,
+        hidden_contours: _,
+        group,
+        stroke_width_mm: _,
+        line_join,
+        line_cap,
+        line_position,
+        line_dash_mm,
+        fill_pattern: _,
+        fill_gradient: _,
+    } = &shape.production;
+    *line_join != LineJoin::default()
+        || *line_cap != LineCap::default()
+        || *line_position != StrokeAlign::default()
+        || !line_dash_mm.is_empty()
+        || group.as_ref().is_some_and(|group| group.members.iter().any(has_line_style))
 }
 
 fn format_err(path: &str, e: craft_stencilcraft_format::Error) -> DocError {
@@ -1077,10 +1109,24 @@ mod tests {
     fn parity_fields_round_trip_stay_out_of_plain_files_and_are_checked() {
         let mut doc = sample();
         let plain = doc.save_json().unwrap();
-        for key in ["stroke_width_mm", "isometric", "wrap_width_mm", "underline", "original_png_base64"] {
+        for key in [
+            "stroke_width_mm",
+            "line_join",
+            "line_cap",
+            "line_position",
+            "line_dash_mm",
+            "isometric",
+            "wrap_width_mm",
+            "underline",
+            "original_png_base64",
+        ] {
             assert!(!plain.contains(key), "a plain document saves as before: {key}");
         }
         doc.shapes[0].production.stroke_width_mm = Some(0.5);
+        doc.shapes[0].production.line_join = LineJoin::Round;
+        doc.shapes[0].production.line_cap = LineCap::Square;
+        doc.shapes[0].production.line_position = StrokeAlign::Outside;
+        doc.shapes[0].production.line_dash_mm = vec![2.0, 1.0];
         doc.grid.isometric = true;
         doc.push_image(RasterImage {
             id: 0,
@@ -1104,6 +1150,14 @@ mod tests {
         assert!(bad.validate().is_err());
         bad.shapes[0].production.stroke_width_mm = Some(-1.0);
         assert!(bad.validate().is_err());
+        for dashes in [vec![-1.0, 2.0], vec![f64::NAN], vec![0.0, 0.0]] {
+            let mut bad = doc.clone();
+            bad.shapes[0].production.line_dash_mm = dashes;
+            assert!(bad.validate().is_err());
+        }
+        let mut shortest = doc.clone();
+        shortest.shapes[0].production.line_dash_mm = vec![f64::from(0.001_f32), f64::from(0.009_f32)];
+        assert!(shortest.validate().is_ok(), "the smallest total the stroke editor accepts");
         // A bad width inside a Combine's kept members is caught too.
         let mut nested = doc.clone();
         let mut member = nested.shapes[0].clone();

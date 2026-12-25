@@ -7,7 +7,7 @@
 use kurbo::{Affine, BezPath, PathEl};
 use serde::{Deserialize, Serialize};
 
-use crate::{DocError, Shape, Tip};
+use crate::{DocError, LineCap, LineJoin, Shape, StrokeAlign, Tip};
 
 /// The physical process a pass runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -485,6 +485,10 @@ fn bounds_map(old: &BezPath, new: &BezPath) -> Affine {
     Affine::translate((b.x0, b.y0)) * Affine::scale_non_uniform(sx, sy) * Affine::translate((-a.x0, -a.y0))
 }
 
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 /// Metadata of one shape. Every field is optional; operation membership lives on the document.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ShapeProduction {
@@ -515,6 +519,19 @@ pub struct ShapeProduction {
     /// and prints, and the width Outline Stroke outlines at. `None` is a hairline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke_width_mm: Option<f64>,
+    /// The shape of the line's corners. Like the other line style fields it changes how the
+    /// line looks and prints, never the cut path.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub line_join: LineJoin,
+    /// The shape at the ends of an open path and of each dash.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub line_cap: LineCap,
+    /// Where the line lies on a closed path; on an open path it is always centred.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub line_position: StrokeAlign,
+    /// Dash and gap lengths in millimetres, alternating. Empty is a solid line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub line_dash_mm: Vec<f64>,
     /// A picture repeated inside the shape instead of a plain fill (Silhouette's pattern
     /// fill). Printed and shown; the cut follows the path as always.
     #[serde(default, skip_serializing_if = "Option::is_none")]

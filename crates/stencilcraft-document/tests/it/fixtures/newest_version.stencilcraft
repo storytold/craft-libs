@@ -162,7 +162,16 @@
           }
         },
         "ClosePath"
-      ]
+      ],
+      "production": {
+        "line_cap": "round",
+        "line_dash_mm": [
+          2.0,
+          1.5
+        ],
+        "line_join": "bevel",
+        "line_position": "outside"
+      }
     },
     {
       "id": 2,
@@ -197,6 +206,6 @@
   ],
   "stencilcraft": {
     "name": "stencilcraft",
-    "version": 3
+    "version": 4
   }
 }
