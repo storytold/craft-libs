@@ -637,7 +637,8 @@ impl<W: TransformWarp> TransformSession<W> {
 
     /// Tracks a run of same-direction quarter turns for the
     /// [paired readout](Self::paired_quarter_turn_readout) after `preset` changed the draft's box from
-    /// `before`, read as `held`. A leaned or distorted box is read as after a drag.
+    /// `before`, read as `held`. A leaned or distorted box is read as after a drag; one whose skew was typed also
+    /// takes the paired readout, as a rectangle does.
     fn note_preset_readout(&mut self, preset: TransformPreset, before: &BoxState, held: Reading) {
         let direction = match preset {
             TransformPreset::Rotate90Clockwise => 1,
@@ -652,8 +653,12 @@ impl<W: TransformWarp> TransformSession<W> {
             direction
         };
         if !self.draft.state.is_square_cornered() {
-            self.draft.set_reading(self.draft.state.reading_after(before, held, self.draft.frame));
-            return;
+            let reading = self.draft.state.reading_after(before, held, self.draft.frame);
+            self.draft.set_reading(reading);
+            // Read from its corners, the box has its half turn already; a typed lean goes on to the paired check.
+            if !reading.typed {
+                return;
+            }
         }
         let parts = self.draft.state.parts(self.draft.frame, self.draft.skew_v);
         self.draft.half_turn_scales = self.paired_quarter_turn_readout

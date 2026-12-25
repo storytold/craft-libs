@@ -993,7 +993,8 @@ impl BoxState {
     ///
     /// A leaned or distorted box is read from its [corners](Self::corner_reading), whatever led to it. Two things keep
     /// what the host had: a box with square corners, whose angle shows as it was turned, and a box leaned by typed
-    /// fields that the drag only moved, scaled or turned.
+    /// fields that the drag only moved, scaled or turned. A typed lean keeps its half turn only while the box is just
+    /// moved; turned, scaled or flipped, it keeps its V skew and typed mark and reads its signs from the corners.
     pub fn reading_after(&self, before: &BoxState, held: Reading, rect: Rect) -> Reading {
         let by = self.quad[0] - before.quad[0];
         let rounding = self.rounding() + before.rounding();
@@ -1004,8 +1005,12 @@ impl BoxState {
         if self.is_square_cornered() {
             return if leaned_as_before { Reading { half_turn: false, ..held } } else { Reading::default() };
         }
-        if only_moved || (leaned_as_before && held.typed) {
+        if only_moved {
             return held;
+        }
+        if leaned_as_before && held.typed {
+            // The half turn only has meaning against the corners it was read from: a turn, scale or flip takes it.
+            return Reading { half_turn: false, ..held };
         }
         self.corner_reading(rect)
     }

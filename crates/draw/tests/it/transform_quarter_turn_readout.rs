@@ -189,3 +189,26 @@ fn grouped_quarter_turns_read_the_pair_and_undo_together_to_the_start() {
     h.fixture.settle();
     assert_eq!(readout(&h), [-100.0, -100.0, 0.0], "redo brings back the pair's readout");
 }
+#[trial]
+fn a_typed_skew_on_a_half_turn_box_reads_the_corners_after_a_flip_or_a_turn() {
+    for p in [TransformPreset::FlipHorizontal, TransformPreset::Rotate180] {
+        let mut h = host(false);
+        type_into(&mut h, "Angle", "180");
+        let mut quad = h.session.borrow().state().quad;
+        quad[0].x += 60.0;
+        quad[1].x += 60.0;
+        let state = BoxState::new(quad, h.session.borrow().state().pivot);
+        h.session.borrow_mut().apply(TransformEdit::Box(EditEvent::set(Mixed::Mixed, state, "Drag".into(), None)), 0.0);
+        h.fixture.settle();
+        assert_eq!(&readout(&h)[..2], [-100.0, -100.0], "dragged along itself");
+        type_into(&mut h, "Horizontal skew", "20");
+        assert_eq!(&readout(&h)[..2], [-100.0, -100.0], "typed skew keeps the half turn");
+        preset(&mut h, p);
+        let raw = h.session.borrow().state().parts(FRAME, h.session.borrow().skew_v());
+        for (got, want) in readout(&h).into_iter().zip([raw.w * 100.0, raw.h * 100.0, raw.angle]) {
+            assert!((got - want).abs() < 0.01, "{p:?}: {got}/{want}");
+        }
+        let [w, hgt, angle] = readout(&h);
+        assert!(angle.abs() < 0.01 && w > 0.0 && hgt.abs() == 100.0, "{p:?}: {w} {hgt} {angle}");
+    }
+}

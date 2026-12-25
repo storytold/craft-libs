@@ -256,3 +256,30 @@ fn a_lean_survives_the_warp_phase_and_two_flips() {
     assert_reads(&s, want, "after two flips");
     assert!(s.revision() > revision);
 }
+
+#[trial]
+fn two_quarter_turns_of_a_box_with_a_typed_skew_read_both_sides_negative() {
+    let paired = || TransformSession::new(FRAME).paired_quarter_turn_readout();
+    let mut s = paired();
+    type_fields(&mut s, |to| to.skew_h = 20.0);
+    let typed = s.parts();
+    assert_reads(&s, [100.0, 100.0, 0.0, typed.skew_h, 0.0], "typed");
+    for turn in [TransformPreset::Rotate90Clockwise, TransformPreset::Rotate90CounterClockwise] {
+        let mut s = paired();
+        type_fields(&mut s, |to| to.skew_h = 20.0);
+        s.apply(TransformEdit::Preset(turn), 0.0);
+        s.apply(TransformEdit::Preset(turn), 0.0);
+        let p = s.parts();
+        assert!(p.w < 0.0 && p.h < 0.0 && p.angle.abs() < 0.011, "two quarter turns: {p:?}");
+        s.apply(TransformEdit::Preset(turn), 0.0);
+        let p = s.parts();
+        assert!(p.w > 0.0 && p.h > 0.0, "a third turn: {p:?}");
+    }
+    // The grouped path reads the same.
+    let mut s = paired();
+    type_fields(&mut s, |to| to.skew_h = 20.0);
+    s.apply_grouped_preset(TransformPreset::Rotate90Clockwise);
+    s.apply_grouped_preset(TransformPreset::Rotate90Clockwise);
+    let p = s.parts();
+    assert!(p.w < 0.0 && p.h < 0.0 && p.angle.abs() < 0.011, "grouped: {p:?}");
+}
