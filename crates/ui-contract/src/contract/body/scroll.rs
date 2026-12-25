@@ -604,6 +604,12 @@ impl<'b> BodyHooks<'b> {
         at.max.y.min(self.body_end).max(at.min.y)
     }
 
+    /// The end padding right past the body, which holds an overlay bar. A footer parts the body from the padding below.
+    pub(super) fn overlay_pad(&self, props: &ContainerProps, scroll: Scroll, tokens: &UiTokens) -> Vec2 {
+        let pad = if scroll.has_overlay() { self.pads(props, tokens) } else { Vec2::ZERO };
+        if self.footed { Vec2::new(pad.x, 0.0) } else { pad }
+    }
+
     /// The tracks and spans of the bars that show in `view` and have room. The vertical bar stands at the body's end
     /// edge in the direction the regions stand in (`frame_rtl`).
     pub(super) fn scroll_geometry(&self, props: &ContainerProps, view: Rect, tokens: &UiTokens) -> Vec<(Bar, ScrollSpan)> {
@@ -616,7 +622,7 @@ impl<'b> BodyHooks<'b> {
         let seen = self.seen_view(scroll, view).size();
         // An overlay bar's outer edge is the container's: the padding past the view's end edge holds it, and a vertical
         // bar keeps clear of the end edge within that padding.
-        let mut past = if scroll.has_overlay() { self.pads(props, tokens) } else { Vec2::ZERO };
+        let mut past = self.overlay_pad(props, scroll, tokens);
         past.x -= scroll.clear.max(0.0).min(past.x);
         let mut bars = Vec::new();
         // Strips stand in for the vertical bar: an invisible track would compete for their hover.

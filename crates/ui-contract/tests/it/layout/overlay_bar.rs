@@ -150,6 +150,53 @@ fn a_horizontal_bar_stays_in_a_container_that_hugs_its_height() {
     }
 }
 
+/// The overlay bar of a padded container with a footer lies over the end of the body, not over the footer, and the wheel
+/// over the footer scrolls nothing.
+#[trial]
+fn an_overlay_bar_and_its_wheel_leave_a_footer_clear() {
+    const FOOTER: f32 = 16.0;
+    let cases = [
+        (Scroll::horizontal(), Sizing::FillWidth, 30.0),
+        (Scroll::both(), Sizing::FillWidth, 30.0),
+        (Scroll::horizontal(), Sizing::Fill, 30.0),
+        (Scroll::both(), Sizing::Fill, 400.0),
+        (Scroll::vertical(), Sizing::Fill, 400.0),
+    ];
+    for (scroll, sizing, height) in cases {
+        let id = Id::unique("padded with a footer");
+        let seen = Rc::new((RefCell::new(Seen::default()), Cell::new(Rect::NOTHING)));
+        let shown = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(200.0, 160.0)), |ui| {
+                let props = ContainerProps::new().pad(Pad::Control).footer(FooterRegion::new()).sizing(sizing).scroll(scroll.overlay());
+                let out = Slab::new(props).id(id).show(ui, |ui, _| {
+                    Probe::new(&shown.0).id_salt("content").size(Vec2::new(700.0, height)).sense(Sense::HOVER).show(ui);
+                });
+                shown.1.set(out.output.rect);
+            });
+        });
+        fixture.room(Vec2::new(300.0, 300.0)).settle();
+        let case = format!("{scroll:?}, content {height} high, {sizing:?}");
+        let (content, container) = (seen.0.borrow().rect, seen.1.get());
+        let pad = content.min.y - container.min.y;
+        let footer_top = container.max.y - pad - FOOTER;
+        assert!(pad > 0.0, "{case}: the container is padded");
+        let bar = fixture.part_rect(id, PartKey::new("body_scroll_x"));
+        assert_eq!(bar.is_some(), scroll.horizontal_on(), "{case}: a bar shows along each axis that scrolls");
+        if let Some(bar) = bar {
+            assert!((bar.max.y - footer_top).abs() < SLACK, "{case}: {bar:?} ends where the footer starts, at {footer_top}");
+        }
+        let mut wheel = |y: f32| {
+            let at = pointer::moved(Pos2::new(container.center().x, y));
+            fixture.advance(1.0).frame(vec![at]).frame(vec![sideways(-40.0)]).advance(1.0).frame(vec![pointer::wheel(-40.0)]).settle();
+            let position = scroll_position(fixture.ctx(), id);
+            (position.x, position.y)
+        };
+        assert_eq!(wheel(footer_top + 2.0), (0.0, 0.0), "{case}: the wheel over the footer");
+        assert_ne!(wheel(footer_top - 2.0), (0.0, 0.0), "{case}: the wheel over the end of the body");
+    }
+}
+
 /// The edge fades of a container that hugs its height end with its body, not over its footer.
 #[trial]
 fn the_fades_of_a_container_that_hugs_its_height_leave_its_footer_clear() {

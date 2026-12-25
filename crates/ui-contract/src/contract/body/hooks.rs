@@ -743,6 +743,7 @@ impl BodyHooks<'_> {
             let at = self.control_ahead(&props, &here, regions.body, room.x);
             self.view = Some(at);
             self.body_end = regions.parts_footer.min.y;
+            self.footed = regions.footed;
             let view = scroll.map_or(at, |scroll| self.seen_view(scroll, at));
             if let Some(scroll) = scroll {
                 self.clamp_offset(scroll, view.size());
@@ -765,8 +766,8 @@ impl BodyHooks<'_> {
                 if vertical || horizontal {
                     let reset_extent = Vec2::new(max.x as f32, max.y as f32);
                     let reset_positive = if rtl { Vec2::new(reset_extent.x, 0.0) } else { Vec2::ZERO };
-                    // An overlay bar lies in the end padding: the wheel scrolls over it too.
-                    let bar_room = if scroll.has_overlay() { pad.y } else { 0.0 };
+                    // A horizontal overlay bar lies in the end padding: the wheel scrolls over it too.
+                    let bar_room = if horizontal { self.overlay_pad(&props, scroll, tokens).y } else { 0.0 };
                     let shown = regions.body.with_max_y(self.shown_bottom(regions.body) + bar_room);
                     scroll_wheel = Some((
                         WheelTaker::new(here.id, shown)
