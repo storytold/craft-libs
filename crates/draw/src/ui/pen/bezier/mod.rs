@@ -1860,10 +1860,11 @@ impl Component for BezierOverlay<'_> {
             // Hidden or limited anchors still identify an editable target for its cursor, without taking clicks.
             // `CONTEXT_CLICK`: the part covers the canvas, so a secondary press it did not capture would reach no one.
             let sense = if scene.limited { Sense::HOVER } else { Sense::CLICK.union(Sense::CONTEXT_CLICK) };
-            cx.part(EMPTY, HitShape::Rect(rect))
-                .sense(sense)
-                .priority(HitPriority::new(HitLevel::Background, 0))
-                .pointer_only("Escape leaves the paths, as a press off them does");
+            let by_key = match self.tool {
+                BezierTool::Convert => "Escape deselects, as a click off the paths does",
+                _ => "Escape leaves the paths, as a press off them does",
+            };
+            cx.part(EMPTY, HitShape::Rect(rect)).sense(sense).priority(HitPriority::new(HitLevel::Background, 0)).pointer_only(by_key);
         }
         let arrival = self.selection.path.zip(self.selection.anchors.first().copied());
         let arrives = |item: &Item| item.kind == Kind::Anchor && item.shown && arrival == Some((item.key, item.knot));
