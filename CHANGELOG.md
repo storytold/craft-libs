@@ -28,6 +28,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Clock` has a new method `date` with a default, and `AccountConfig` has the new fields `generate_timeout` and
   `made_picture_timeout`.
 
+### craft-artcraft-ui: a panel with the person's own pictures
+
+- `LibraryPanel` lists the pictures and folders of the signed-in ArtCraft account as tiles, with Load More and a menu of
+  folders. Place, Enter or a double click on a tile asks the app to place the picture in the document.
+- It has a state for signed out, a sign-in that ended, loading, an empty list, a failed or refused reading and no
+  connection, says how many pictures could not be read and how the placing of a picture goes. A screen reader is told
+  each change once.
+- The app reads the lists, loads the small pictures that `LibraryState::take_wanted` lists, and does what each
+  `LibraryAction` asks for. The panel keeps 200 small pictures, or as many as are in view when that is more, and empties
+  its state when the account changes.
+- Its words are in the new set `LibraryWords`.
+
 ### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
 
 - When `Options::visible`, or an `Area`'s `rows`, `order` or `tree_rank`, answers differently than on the last pass, the
