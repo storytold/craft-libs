@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
+
+- An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
+  level stood two steps in, and a narrow list took part of the step from the deeper levels. In a narrow list the name
+  is now cut before the indent narrows.
+- `TreeLeaves::NoDisclosure` gives a `List` of nested rows that never open or close the same layout.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
@@ -119,6 +126,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   registered with `AppIcons::with_fills` is left out of the pointer painted in the window, as it is of the cursor image.
 - An icon with no plain white, whose unclassed parts are all white, or with a pale `accent` part looks the same as before.
 
+### craft-ui-contract: Tab hides and shows the panels after a flyout closes or the panels come back
+
+- With `RootEnv::tab_toggles_chrome`, a control that a press had focused still leaves Tab to the panels after a flyout,
+  a menu or the menu bar gave it the focus back. Tab went on to the next control of the panel. A control the keyboard
+  reached still passes the focus on.
+- A floating window that the shell hid and shows again takes no focus: with the panels, after a screen mode that shows
+  the document only, and after a page closes. It took the focus from the document canvas. A window the app opens with a
+  key still takes it, also when the same key shows the panels.
+- A floating window that the shell hides after a press focused a control in it gives the focus back to the canvas or to
+  nothing, no longer to another control the focus was on before. Closing the window still gives that control the focus.
+
 ### craft-ui-contract: a window's focus is known on Wayland
 
 - A footer button with `FooterButton::armed_after` can be clicked on Wayland, and wherever else the platform tells no
@@ -196,6 +214,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `overlay::Placement` also holds the `size` the overlay was given and the `anchor` it hangs from, which reaches out to
   the avoided rect when the overlay stands off it.
 
+### craft-artcraft-ui: the Generate Image panel
+
+- `GeneratePanel` makes a picture from a description. It shows the account and its credits, the form with the model, the
+  shape and the size, the price above Generate, the picture under way or just finished, and the recent pictures with
+  what can be done with each. The app gives it a `GenerateView` and one `Draft`, and gets a `GenerateAction` back.
+- Generate has the price in its name. It is disabled, and says why, while the price is not known, while another picture
+  is being made, and while it is not known whether ArtCraft started the last one. It takes no press for half a second
+  after a press or a new price, so that a double click makes one picture.
+- `SendDialog` asks before a description is sent. `StopWaitingDialog`, `NewTryDialog` and `QuitDialog` ask before the
+  person gives something up. `PermissionRow` shows the permission to send and turns it off.
+- `AccountNotices` also shows the notices about the connection and the credits: not enough, used and low.
+  `AccountNotices::still_out_of_reach` announces the connection notice again after a try that failed.
+  `SignOutDialog::not_private` adds that a new picture may still be visible to other people.
+- `WebPage::AboutCredits` is a new page to open. An app that shows the panel needs its address.
+
+### craft-ui-widgets: a text hosted in a notice keeps all its lines
+
+- An inline or card `Notice` measures the components of `Notice::content` at the width they are shown across. A hosted
+  text that wraps there used to lose every line after the first.
+- A `Text` that is measured for a room of a given size wraps at the width of the room.
+
 ### craft-artcraft-ui: the ArtCraft account screens
 
 - New crate, `craft::artcraft_ui` behind the feature `artcraft-ui`. `SignInDialog` shows the code to compare with the
@@ -258,6 +297,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   control or document tab of a title bar lay under them, and above it the bar left too much room. An app that divided
   the inset of `WindowHost::frame` by the zoom itself no longer does.
 - `MacInset::at_zoom` converts an inset.
+
+### craft-ui-widgets, craft-review: faint translucent and tinted buttons have an edge at high contrast
+
+- At high contrast a button with a translucent fill is judged by the color that fill makes on the panel. A look without
+  an edge of its own whose color there is too faint gets the edge an opaque fill already had.
+- `Button::tint` with a color that is too faint on the panel stays inside the button's edge, and so does the pointer's
+  overlay over it. The tint used to cover that edge. A tint that stands out fills the whole button as before.
+- The flat Reply of a note pop-up (`NoteReplyLook::Flat`) keeps the note's hue in its edge, moved in lightness until the
+  edge shows on the note's tint.
 
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
@@ -1631,6 +1679,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+- `TextStylesPanel::four_button_footer` gives a styles panel a footer of Clear Override, Redefine, New and Delete. Clear
+  Override has a circular arrow and New a square plus, and in a Character Styles panel the last three name the character
+  style. Style Options and Duplicate stay in the panel menu and the row menu. It is off by default.
 - `TextStylesPanel::layer_clicks` makes Shift-click on a row apply the style and keep the overrides, as a click does
   (with `highlighting` it still selects a range), and Alt-click do nothing, for a type target that is a whole layer.
   `alt_click_tip(false)` leaves Alt-click out of the rows' descriptions. Both keep the panel as it was unless an app

@@ -955,9 +955,11 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// The sub-row form and the divider under the row, from the collection's row state.
+    /// The sub-row form, the rename editor in the label's place and the divider under the row, from the collection's row
+    /// state.
     #[must_use]
     pub(crate) fn sub_row(mut self, row: &RowState) -> Self {
+        self.renaming |= row.renaming;
         self.sub_row = row.sub_row.is_some();
         self.sub_steps = row.sub_row.unwrap_or(0);
         self.divider_below = !row.continued && !row.last;
