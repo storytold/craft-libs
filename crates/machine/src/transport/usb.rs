@@ -59,13 +59,16 @@ pub struct UsbTransport {
 
 impl UsbTransport {
     /// Open the device at `location` (`bus-address` from `list_usb_devices`),
-    /// or the first cutter when `None`.
+    /// or, when `None`, the first device of a cutter vendor, else the first
+    /// cutter under another vendor id.
     pub fn open(at: Option<&str>) -> Result<Self, MachineError> {
         let info = nusb::list_devices()
             .wait()
             .map_err(err("list usb devices"))?
             .filter(is_cutter)
-            .find(|d| at.is_none_or(|l| location(d) == l))
+            .filter(|d| at.is_none_or(|l| location(d) == l))
+            // A device under a shared vendor id must not take the jobs of a cutter vendor's device.
+            .min_by_key(|d| !crate::registry::USB_VENDORS.contains(&d.vendor_id()))
             .ok_or_else(|| {
                 MachineError::Transport(match at {
                     Some(l) => format!("no cutter at usb {l}"),
