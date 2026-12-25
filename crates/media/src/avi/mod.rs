@@ -248,6 +248,16 @@ pub enum NalFraming {
 }
 
 impl Stream {
+    /// Whether the chunks are all the data the header declares. A header without a length (a recording's, until it is
+    /// finished) says so only of a stream without chunks.
+    fn is_whole(&self) -> bool {
+        let units = match u64::from(self.sample_size) {
+            0 => self.chunks.len() as u64,
+            size => self.chunks.iter().map(|c| u64::from(c.size)).sum::<u64>() / size,
+        };
+        units >= u64::from(self.length) && (self.length > 0 || units == 0)
+    }
+
     /// Pixel width to height from this video stream's OpenDML `vprp` header, reduced to lowest terms.
     ///
     /// Pass the source used to open the file. This reads at most 32 bytes and propagates
@@ -455,11 +465,13 @@ struct Walker<'a, S: ?Sized> {
     last: Option<u64>,
     headers: u64,
     zeros: u64,
+    /// Where the last block that could not be read ends: up to there, headers are read one by one.
+    unready: u64,
 }
 
 impl<'a, S: ByteSource + ?Sized> Walker<'a, S> {
     fn new(src: &'a S) -> Self {
-        Self { src, block: Vec::new(), block_at: 0, last: None, headers: MAX_HEADERS, zeros: MAX_ZEROS }
+        Self { src, block: Vec::new(), block_at: 0, last: None, headers: MAX_HEADERS, zeros: MAX_ZEROS, unready: 0 }
     }
 
     /// The chunk at `*at` in the list data that ends at `to`: (id, size, data offset), moving `at` to
@@ -507,12 +519,17 @@ impl<'a, S: ByteSource + ?Sized> Walker<'a, S> {
         }
         let dense = self.last.is_some_and(|last| at.saturating_sub(last) < DENSE);
         if self.in_block(at).is_none() {
-            let size = if dense { BLOCK.min(to - at) } else { 8 };
-            // a block that cannot be read whole may still start with a header that can
-            let block = match arrived(read(self.src, at, size))? {
-                None => arrived(read(self.src, at, 8))?.unwrap_or_default(),
-                Some(block) => block,
-            };
+            let ahead = dense && at >= self.unready;
+            let (src, size) = (self.src, if ahead { BLOCK.min(to - at) } else { 8 });
+            // a block that cannot be read whole, or not yet, may still start with a header that can
+            let block = read(src, at, size).or_else(|e| {
+                if !ahead {
+                    return Err(e);
+                }
+                self.unready = at + size;
+                read(src, at, 8)
+            });
+            let block = arrived(block)?.unwrap_or_default();
             (self.block, self.block_at) = (block, at);
         }
         self.last = Some(at);
@@ -558,7 +575,7 @@ pub fn open<S: ByteSource + ?Sized>(src: &S) -> Result<AviFile> {
 
 /// Open an AVI file, skipping the indexes `opts` names.
 pub fn open_with<S: ByteSource + ?Sized>(src: &S, opts: OpenOptions) -> Result<AviFile> {
-    let head = read(src, 0, 12.min(src.len())).map_err(|_| Error::NotAvi)?;
+    let head = arrived(read(src, 0, 12.min(src.len())))?.ok_or(Error::NotAvi)?;
     if !sniff(&head) {
         return Err(Error::NotAvi);
     }
@@ -605,24 +622,18 @@ pub fn open_with<S: ByteSource + ?Sized>(src: &S, opts: OpenOptions) -> Result<A
     }
     // chunk tables from the best index
     let odml = !opts.ignore_odml && streams.iter().any(|s| !s.super_index.is_empty());
-    let index = if odml && read_odml(src, &mut streams) {
-        // a recording cut off after its first RIFFs: the last one has no index yet. An index that goes on behind
-        // it (the walk ended at a long gap) is no such recording's, and frames added now would come out of order.
-        if let Some(&(_, from, to)) = movis.last()
-            && !streams.iter().flat_map(|s| &s.chunks).any(|c| c.offset >= from)
-        {
-            scan_unindexed(&mut walker, &mut streams, &[(0, from, to)])?;
-        }
+    let index = if odml && read_odml(src, &mut streams)? {
+        scan_behind_odml(&mut walker, &mut streams, &movis)?;
         IndexSource::OpenDml
     } else if let (false, Some((at, size)), Some(first)) = (opts.ignore_idx1, idx1, movis.first()) {
         clear(&mut streams);
-        read_idx1(src, &mut streams, at, size, first.0);
+        read_idx1(src, &mut streams, at, size, first.0)?;
         if streams.iter().all(|s| s.chunks.is_empty()) {
             scan_all(&mut walker, &mut streams, &movis)?
         } else {
             scan_missing(&mut walker, &mut streams, first)?;
             // idx1 only covers the first RIFF: the AVIX extensions are scanned
-            scan_unindexed(&mut walker, &mut streams, movis.get(1..).unwrap_or_default())?;
+            scan_unindexed(&mut walker, &mut streams, &|_, _| true, movis.get(1..).unwrap_or_default())?;
             IndexSource::Idx1
         }
     } else {
@@ -641,19 +652,48 @@ fn scan_missing<S: ByteSource + ?Sized>(walker: &mut Walker<'_, S>, streams: &mu
     if !missing.contains(&true) {
         return Ok(());
     }
-    scan(walker, streams, &|n| missing.get(n) == Some(&true), from, to, 0)?;
+    scan(walker, streams, &|n, _| missing.get(n) == Some(&true), from, to, 0)?;
     for (s, _) in streams.iter_mut().zip(&missing).filter(|(_, m)| **m) {
         s.keyframes_known = false;
     }
     Ok(())
 }
 
-/// Adds the frames of `movi` lists the index does not cover. The scan cannot tell which of them are key
-/// frames, so a stream that gains any no longer claims to know.
-fn scan_unindexed<S: ByteSource + ?Sized>(walker: &mut Walker<'_, S>, streams: &mut [Stream], movis: &[(u64, u64, u64)]) -> Result<()> {
+/// Adds the frames the OpenDML index does not reach: of a recording cut off after its first RIFFs or inside an index,
+/// or of a stream whose index stops early or cannot be read. A stream gets what is behind its last indexed frame in
+/// every list, or nothing: frames of the last list alone would play too early. Those it has already keep their order.
+///
+/// Where all is finished and other streams are indexed further, a stream that has all it declares just ends earlier,
+/// and one without an index of its own (neither picture nor sound) stays as it is. The lists are not read for them.
+fn scan_behind_odml<S: ByteSource + ?Sized>(walker: &mut Walker<'_, S>, streams: &mut [Stream], movis: &[(u64, u64, u64)]) -> Result<()> {
+    let Some(&(kind, ..)) = movis.last() else { return Ok(()) };
+    // the size in front of the last list: still 0, or past the end of the file
+    let size = arrived(read(walker.src, kind.saturating_sub(4), 4))?.map_or(0, |b| u64::from(le32(&b, 0)));
+    let is_cut = size == 0 || kind + size > walker.src.len();
+    let ends: Vec<Option<u64>> = streams.iter().map(|s| s.chunks.iter().map(|c| c.offset).max()).collect();
+    let end = ends.iter().max().copied().flatten();
+    let ends_early = |s: &Stream, last: Option<u64>| {
+        let next = movis.iter().map(|&(_, from, _)| from).find(|from| last < Some(*from));
+        next.is_some_and(|from| !s.is_whole() || end < Some(from))
+    };
+    let from: Vec<Option<Option<u64>>> =
+        streams.iter().zip(&ends).map(|(s, last)| (!s.super_index.is_empty() && (is_cut || ends_early(s, *last))).then_some(*last)).collect();
+    let want = |n: usize, at: u64| from.get(n).copied().flatten().is_some_and(|last| last < Some(at));
+    let lists: Vec<_> = movis.iter().copied().filter(|&(_, _, to)| (0..from.len()).any(|n| want(n, to))).collect();
+    scan_unindexed(walker, streams, &want, &lists)
+}
+
+/// Adds the frames of `movi` lists the index does not cover, of the streams (and from the offsets) `want` names. The
+/// scan cannot tell which of them are key frames, so a stream that gains any no longer claims to know.
+fn scan_unindexed<S: ByteSource + ?Sized>(
+    walker: &mut Walker<'_, S>,
+    streams: &mut [Stream],
+    want: &dyn Fn(usize, u64) -> bool,
+    movis: &[(u64, u64, u64)],
+) -> Result<()> {
     let indexed: Vec<usize> = streams.iter().map(|s| s.chunks.len()).collect();
     for &(_, from, to) in movis {
-        scan(walker, streams, &|_| true, from, to, 0)?;
+        scan(walker, streams, want, from, to, 0)?;
     }
     for (s, _) in streams.iter_mut().zip(indexed).filter(|(s, n)| s.chunks.len() > *n) {
         s.keyframes_known = false;
@@ -671,7 +711,7 @@ fn clear(streams: &mut [Stream]) {
 fn scan_all<S: ByteSource + ?Sized>(walker: &mut Walker<'_, S>, streams: &mut [Stream], movis: &[(u64, u64, u64)]) -> Result<IndexSource> {
     clear(streams);
     for &(_, from, to) in movis {
-        scan(walker, streams, &|_| true, from, to, 0)?;
+        scan(walker, streams, &|_, _| true, from, to, 0)?;
     }
     for s in streams.iter_mut() {
         s.keyframes_known = false;
@@ -823,7 +863,7 @@ fn super_index(b: &[u8]) -> Vec<u64> {
 
 /// Fill the chunk tables from the OpenDML standard indexes; false (tables cleared) when a stream
 /// that has data lacks one or none could be read.
-fn read_odml<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream]) -> bool {
+fn read_odml<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream]) -> Result<bool> {
     let entry_limit = src.len() / 8;
     let mut entries = 0u64;
     let mut index_bytes = 0u64;
@@ -837,15 +877,15 @@ fn read_odml<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream]) -> bool {
             if !seen.insert(at) {
                 continue;
             }
-            let Ok((id, size, data)) = header_at(src, at) else { continue };
+            let Some((id, size, data)) = arrived(header_at(src, at))? else { continue };
             if &id[..2] != b"ix" {
                 continue;
             }
             // Validate the fixed header before allocating the variable entry body.
             if size < 24 || index_bytes.checked_add(24).is_none_or(|n| n > MAX_ODML_INDEX_BYTES) {
-                return false;
+                return Ok(false);
             }
-            let Ok(header) = read(src, data, 24) else { continue };
+            let Some(header) = arrived(read(src, data, 24))? else { continue };
             index_bytes += 24;
             let (longs, subtype, itype) = (usize::from(le16(&header, 0)), header.get(2).copied().unwrap_or(0), header.get(3).copied().unwrap_or(0));
             // AVI_INDEX_OF_CHUNKS; 2 longs per entry, or 3 for the field index (AVI_INDEX_2FIELD)
@@ -855,12 +895,12 @@ fn read_odml<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream]) -> bool {
             let step = longs * 4;
             let n = u64::from(le32(&header, 4)).min(size.saturating_sub(24) / step as u64);
             let body = n.saturating_mul(step as u64);
-            let Some(next_bytes) = index_bytes.checked_add(body) else { return false };
-            let Some(next_entries) = entries.checked_add(n) else { return false };
+            let Some(next_bytes) = index_bytes.checked_add(body) else { return Ok(false) };
+            let Some(next_entries) = entries.checked_add(n) else { return Ok(false) };
             if next_bytes > MAX_ODML_INDEX_BYTES || next_entries > entry_limit {
-                return false;
+                return Ok(false);
             }
-            let Ok(b) = read(src, data, 24 + body) else { continue };
+            let Some(b) = arrived(read(src, data, 24 + body))? else { continue };
             index_bytes = next_bytes;
             entries = next_entries;
             let base = le64(&b, 12);
@@ -881,20 +921,20 @@ fn read_odml<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream]) -> bool {
     if !ok {
         clear(streams);
     }
-    ok
+    Ok(ok)
 }
 
 /// Fill the chunk tables from `idx1` (16-byte entries: id, flags, offset, size). Offsets are
 /// relative to the `movi` list's type id, or (some writers) absolute: the first entry decides.
-fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, size: u64, movi: u64) {
-    let Ok(b) = read(src, at, size.min(src.len() / 2)) else { return };
+fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, size: u64, movi: u64) -> Result<()> {
+    let Some(b) = arrived(read(src, at, size.min(src.len() / 2)))? else { return Ok(()) };
     let entries: Vec<&[u8]> = b.as_chunks::<16>().0.iter().map(|e| e.as_slice()).collect();
-    let id_at = |pos: u64| read(src, pos, 4).ok().map(|v| fourcc(&v, 0));
+    let id_at = |pos: u64| arrived(read(src, pos, 4)).map(|v| v.map(|v| fourcc(&v, 0)));
     let first = entries.iter().find(|e| le32(e, 4) & 1 == 0);
     let relative = match first {
         Some(e) => {
             let (id, off) = (fourcc(e, 0), u64::from(le32(e, 8)));
-            id_at(movi + off) == Some(id) || id_at(off) != Some(id)
+            id_at(movi + off)? == Some(id) || id_at(off)? != Some(id)
         }
         None => true,
     };
@@ -913,6 +953,7 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
         };
         s.chunks.push(Chunk { offset, size: len, key: flags & 0x10 != 0 || s.kind != StreamKind::Video });
     }
+    Ok(())
 }
 
 /// Append the data chunks of a `movi` list (`[at, to)`) to the tables of the streams `want`
@@ -920,7 +961,7 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
 fn scan<S: ByteSource + ?Sized>(
     walker: &mut Walker<'_, S>,
     streams: &mut [Stream],
-    want: &dyn Fn(usize) -> bool,
+    want: &dyn Fn(usize, u64) -> bool,
     mut at: u64,
     to: u64,
     depth: u32,
@@ -938,7 +979,7 @@ fn scan<S: ByteSource + ?Sized>(
         if &id[..2] == b"ix" || &id[2..] == b"pc" {
             continue;
         }
-        if let Some(s) = Stream::number(&id).filter(|&n| want(n)).and_then(|n| streams.get_mut(n)) {
+        if let Some(s) = Stream::number(&id).filter(|&n| want(n, data)).and_then(|n| streams.get_mut(n)) {
             s.chunks.push(Chunk { offset: data, size: u32::try_from(size).unwrap_or(u32::MAX), key: true });
         }
     }

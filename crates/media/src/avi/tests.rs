@@ -427,7 +427,7 @@ fn opendml_repeated_index_offsets_are_read_once() {
     for (stream, &index) in streams.iter_mut().zip(&at) {
         stream.super_index = vec![index; 100];
     }
-    assert!(read_odml(&file, &mut streams));
+    assert!(read_odml(&file, &mut streams).unwrap());
     assert_eq!(streams[0].chunks.len(), 3);
     assert_eq!(streams[1].chunks.len(), 2);
 }
@@ -471,7 +471,7 @@ fn lists_do_not_reach_past_their_container() {
     let mut streams = open(&avi(false, false, false)).unwrap().streams;
     clear(&mut streams);
     let movi = list(b"movi", &body);
-    scan(&mut Walker::new(&movi), &mut streams, &|_| true, 12, movi.len() as u64, 0).unwrap();
+    scan(&mut Walker::new(&movi), &mut streams, &|_, _| true, 12, movi.len() as u64, 0).unwrap();
     assert_eq!(streams[0].chunks.len(), 32);
 }
 
@@ -573,14 +573,14 @@ fn opendml_indexes_past_the_byte_budget_are_not_read() {
     file[ix + 12..ix + 16].copy_from_slice(&((MAX_ODML_INDEX_BYTES / 8) as u32 + 1).to_le_bytes());
     let mut streams = open(&file).unwrap().streams;
     let src = Sparse(file, 1 << 30, Default::default());
-    assert!(!read_odml(&src, &mut streams));
+    assert!(!read_odml(&src, &mut streams).unwrap());
     assert!(src.2.get() < 1024, "only headers were read, not {} bytes", src.2.get());
     assert!(streams[0].chunks.is_empty());
     // one entry fewer fits the budget in bytes (and is then read)
     let mut file = src.0;
     file[ix + 12..ix + 16].copy_from_slice(&(((MAX_ODML_INDEX_BYTES - 24) / 8) as u32).to_le_bytes());
     let src = Sparse(file, 1 << 30, Default::default());
-    read_odml(&src, &mut streams);
+    read_odml(&src, &mut streams).unwrap();
     assert!(src.2.get() >= MAX_ODML_INDEX_BYTES);
 }
 
@@ -870,6 +870,101 @@ fn frames_are_not_added_behind_an_index_that_goes_on_after_them() {
     assert!(f.streams[0].keyframes_known);
 }
 
+/// An OpenDML file with a further RIFF for each of `lists`, the chunks of its `movi`. The first chunk of each stands
+/// in the index of the sound, in place of its own chunks. The header declares `frames` frames.
+fn sound_index_goes_on(frames: u32, lists: &[Vec<u8>]) -> Vec<u8> {
+    let (_, at) = avi_odml([0, 0]);
+    let mut file = avi_odml(at).0;
+    let strh = file.windows(4).position(|w| w == b"vids").unwrap();
+    file[strh + 32..strh + 36].copy_from_slice(&frames.to_le_bytes());
+    for (i, chunks) in lists.iter().enumerate() {
+        let entry = at[1] as usize + 8 + 24 + 8 * i;
+        // behind the headers of the RIFF, the list and the chunk
+        let sound = (file.len() + 12 + 12 + 8) as u64;
+        file[entry..entry + 4].copy_from_slice(&((sound - 100) as u32).to_le_bytes());
+        let mut avix = b"AVIX".to_vec();
+        avix.extend(list(b"movi", chunks));
+        file.extend(chunk(b"RIFF", &avix));
+    }
+    file
+}
+
+/// The index of the picture stops two lists before that of the sound, or cannot be read at all: its frames are
+/// found from there on, without a gap, and the sound keeps its index.
+#[test]
+fn a_stream_whose_index_stops_early_keeps_the_frames_of_every_list_behind() {
+    let lists = [(16, 30), (8, 40)].map(|(sound, frame)| [chunk(b"01wb", &vec![8; sound]), chunk(b"00dc", &vec![7; frame])].concat());
+    let file = sound_index_goes_on(5, &lists);
+    let mut unreadable = file.clone();
+    unreadable[avi_odml([0, 0]).1[0] as usize] = b'x';
+    // the lengths in the header are those of the first RIFF, but the last list was never finished
+    let mut stale = sound_index_goes_on(3, &lists);
+    let movi = stale.windows(4).rposition(|w| w == b"movi").unwrap();
+    stale[movi - 4..movi].fill(0);
+    for (what, file) in [("stops early", file), ("unreadable", unreadable), ("stale header", stale)] {
+        let f = open(&file).unwrap();
+        assert_eq!(f.index, IndexSource::OpenDml);
+        assert_eq!(f.streams[0].chunks.iter().map(|c| c.size).collect::<Vec<_>>(), [10, 6, 7, 30, 40], "{what}");
+        assert_eq!(f.read_chunk(&file, 0, 4).unwrap(), [7; 40]);
+        assert_eq!(f.streams[1].chunks.iter().map(|c| c.size).collect::<Vec<_>>(), [16, 8], "{what}");
+        assert!(!f.streams[0].keyframes_known && f.streams[1].keyframes_known, "{what}");
+    }
+}
+
+/// A stream of text without an index stays without frames; those of the last lists alone would be at the wrong time.
+#[test]
+fn a_stream_that_never_had_an_index_gains_no_frames() {
+    let mut file = avi_odml(avi_odml([0, 0]).1).0;
+    let kind = file.windows(4).position(|w| w == b"auds").unwrap();
+    file[kind..kind + 4].copy_from_slice(b"txts");
+    let index = file.windows(4).rposition(|w| w == b"indx").unwrap();
+    file[index..index + 4].copy_from_slice(b"JUNK");
+    let mut avix = b"AVIX".to_vec();
+    avix.extend(list(b"movi", &[chunk(b"01wb", &[8; 16]), chunk(b"00dc", &[7; 30])].concat()));
+    file.extend(chunk(b"RIFF", &avix));
+    let f = open(&file).unwrap();
+    assert_eq!(f.index, IndexSource::OpenDml);
+    assert_eq!((f.streams[0].chunks.len(), f.streams[1].chunks.len()), (4, 0));
+}
+
+/// A finished file cut off anywhere keeps each frame that is whole, also when the cut is inside an index.
+#[test]
+fn a_finished_file_cut_off_anywhere_keeps_its_whole_frames_in_order() {
+    let mut out = io::Cursor::new(Vec::new());
+    let streams = vec![StreamSpec::Video(VideoSpec::new(*b"H264", 320, 240, 25, 1)), StreamSpec::Audio(AudioSpec::pcm(48_000, 2, 16))];
+    let mut w = AviWriter::new(&mut out, streams, MuxOptions { riff_limit: 16 << 10, max_riffs: 8 }).unwrap();
+    for i in 0..60 {
+        w.write_chunk(0, &[7; 1000], i % 12 == 0).unwrap();
+        w.write_chunk(1, &[8; 200], true).unwrap();
+    }
+    w.finish().unwrap();
+    let file = out.into_inner();
+    let whole = open(&file).unwrap();
+    for cut in (4000..file.len()).step_by(29) {
+        let part = file[..cut].to_vec();
+        let f = open(&part).unwrap();
+        let offsets = |f: &AviFile, s: usize| {
+            let size = [1000, 200][s];
+            f.streams[s].chunks.iter().filter(|c| c.size == size && c.offset + u64::from(size) <= cut as u64).map(|c| c.offset).collect::<Vec<_>>()
+        };
+        for s in 0..2 {
+            assert_eq!(offsets(&f, s), offsets(&whole, s), "stream {s}, cut at {cut} of {}", file.len());
+        }
+    }
+}
+
+/// A picture that ends before the sound does has all the frames it declares: the last list is not searched for more.
+#[test]
+fn a_stream_that_ends_before_the_last_list_costs_no_scan() {
+    let file = sound_index_goes_on(3, &[chunk(b"01wb", &[8; 2000]).repeat(200)]);
+    let len = file.len() as u64;
+    let src = Reserved::new(file, len, Vec::new());
+    let f = open(&src).unwrap();
+    assert_eq!((f.streams[0].chunks.len(), f.streams[0].keyframes_known), (3, true));
+    let (reads, _) = src.3.get();
+    assert!(reads < 100, "{reads} reads");
+}
+
 /// Zeros at the end of a short `rec ` list count once, not again as those of the list around it.
 #[test]
 fn zeros_behind_a_short_list_are_counted_once() {
@@ -891,7 +986,7 @@ fn zeros_behind_a_short_list_are_counted_once() {
     while let Some((id, len, from)) = walker.next(&mut child, data + size).unwrap() {
         if id == *b"LIST" && fourcc(&read(&file, from, 4).unwrap(), 0) == *b"movi" {
             walker.zeros = MAX_ZEROS;
-            scan(&mut walker, &mut streams, &|_| true, from + 4, from + len, 0).unwrap();
+            scan(&mut walker, &mut streams, &|_, _| true, from + 4, from + len, 0).unwrap();
         }
     }
     assert_eq!(streams[0].chunks.len(), count);
@@ -954,8 +1049,38 @@ impl ByteSource for Fetching<'_> {
     }
 }
 
-/// In a file without an index, whichever read finds its bytes still on their way, opening fails with
-/// that error instead of giving what came so far, and opening again gives the whole file.
+/// The bytes of `.0` except those of the frames filled with `.1`, which are still being fetched; counts the reads.
+struct NoPayload(Vec<u8>, u8, std::cell::Cell<usize>);
+
+impl ByteSource for NoPayload {
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.2.set(self.2.get() + 1);
+        self.0.as_slice().read_at(offset, buf)?;
+        if buf.windows(4).any(|w| w == [self.1; 4]) { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(()) }
+    }
+}
+
+/// The headers of a file without an index are enough to open it: a block read ahead of them that has to wait for
+/// frames does not keep it from opening, and is not asked for again at each of them.
+#[test]
+fn frames_still_on_their_way_do_not_block_the_headers() {
+    let mut riff = b"AVI ".to_vec();
+    riff.extend(list(b"hdrl", &strl(true)));
+    riff.extend(list(b"movi", &chunk(b"00dc", &[0xEE; 30]).repeat(50)));
+    let file = chunk(b"RIFF", &riff);
+    let whole = open(&file).unwrap();
+    assert_eq!(whole.streams[0].chunks.len(), 50);
+    let source = NoPayload(file, 0xEE, Default::default());
+    assert_eq!(open(&source).unwrap().streams, whole.streams);
+    assert!(source.2.get() < 50 + 30, "{} reads", source.2.get());
+}
+
+/// With any index or none, whichever read finds its bytes still on their way, opening fails with
+/// that error or reads just the header it needs, but never gives only what came so far. Opening again
+/// gives the whole file.
 #[test]
 fn a_read_that_would_block_fails_the_open_and_the_next_one_is_whole() {
     let frame = chunk(b"00dc", &[7; 30]);
@@ -966,19 +1091,29 @@ fn a_read_that_would_block_fails_the_open_and_the_next_one_is_whole() {
     let mut avix = b"AVIX".to_vec();
     avix.extend(list(b"movi", &frame));
     let finished = avi(false, false, false);
-    for (what, head, tail) in [("cut off", cut, frame), ("a second RIFF", finished, chunk(b"RIFF", &avix))] {
+    let avix = chunk(b"RIFF", &avix);
+    let odml = avi_odml(avi_odml([0, 0]).1).0;
+    for (what, head, tail) in
+        [("cut off", cut, frame), ("a second RIFF", finished, avix.clone()), ("idx1", avi(true, false, false), avix.clone()), ("OpenDML", odml, avix)]
+    {
         let gap = head.len() as u64 + (1 << 20) + 6;
         let file = Reserved::new(head, gap, tail);
         let whole = open(&file).unwrap();
         assert_eq!(whole.streams[0].chunks.len(), 4, "{what}");
         let counted = Fetching(&file, u64::MAX, Default::default());
         open(&counted).unwrap();
-        // the first read only tells whether this is an AVI
-        for n in 1..counted.2.get() {
+        let mut failed = 0;
+        for n in 0..counted.2.get() {
             let source = Fetching(&file, n, Default::default());
-            let error = open(&source).expect_err("a part of the file is not here yet");
-            assert!(matches!(&error, Error::Io(e) if e.kind() == io::ErrorKind::WouldBlock), "{what}, read {n}: {error}");
+            match open(&source) {
+                Ok(opened) => assert_eq!(opened.streams, whole.streams, "{what}, read {n}"),
+                Err(error) => {
+                    assert!(matches!(&error, Error::Io(e) if e.kind() == io::ErrorKind::WouldBlock), "{what}, read {n}: {error}");
+                    failed += 1;
+                }
+            }
             assert_eq!(open(&source).unwrap().streams, whole.streams, "{what}, read {n}");
         }
+        assert!(failed > 3, "{what}: {failed} of {}", counted.2.get());
     }
 }
