@@ -85,6 +85,8 @@ pub(crate) fn disabled_for<P: Props>(component: P, name: &Label, reason: Option<
 /// What a length row reports to its host to word as an alert.
 #[derive(Default)]
 pub(crate) struct RowAlerts {
+    /// Enter committed emptied text over a number; the row's events carry that commit without a number.
+    pub(crate) emptied: bool,
     /// A typed value committed outside the range and was clamped (the field's `out_of_range`).
     pub(crate) out_of_range: Option<RangeAlert>,
     /// Text with the other decimal mark committed the number in front of it, or Enter refused text that is no number
@@ -211,6 +213,7 @@ impl Lengths<'_> {
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, RowAlerts) {
         let Some(out) = self.row_output(ui, spec, key, decimals.paint, mode, RowLook { preview: false, auto }) else { return Default::default() };
         let alerts = RowAlerts {
+            emptied: out.edit.submitted && out.emptied.is_some(),
             out_of_range: at_decimals(out.out_of_range, decimals.report),
             invalid_entry: at_decimals(out.invalid_entry, decimals.report),
         };
