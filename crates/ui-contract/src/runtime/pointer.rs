@@ -1836,10 +1836,20 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
             stack.extend(roots.iter().map(|(root, entry)| (1, *root, entry, on_layer)));
         }
         let shown = stack.iter().any(|(_, _, entry, point)| entry.placed.iter().any(|placed| placed.clip.contains(*point)));
+        // Whether a shape with `sense` takes a press of this button, or leaves it to what lies under it.
+        let takes_button = |sense: craft_behavior::Sense| match button {
+            PointerButton::Secondary => !sense.takes_press() || sense.contains(craft_behavior::Sense::CONTEXT_CLICK),
+            PointerButton::Middle => !sense.contains(craft_behavior::Sense::PASSES_MIDDLE),
+            _ => true,
+        };
         // Native hit testing already gives a caption button precedence over a resize grip or
         // move band. For app-side hits, skip those competing parts only when an eligible live
         // caption actually lies on the hit layer. Other overlays and controls keep their paint order.
         let caption_eligible = |shape: &Shape<Id>, kind: ResolveFor| {
+            // A caption that leaves this button to what lies under it must not take that part away.
+            if kind == ResolveFor::Press && !takes_button(shape.sense) {
+                return false;
+            }
             shape.primary_modifiers.is_none_or(|required| match kind {
                 ResolveFor::Hover => required == held,
                 ResolveFor::Press => button == PointerButton::Primary && required == pressed_mods,
@@ -1959,18 +1969,14 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
             {
                 top = Some((rank, winner, root));
             }
-            let takes_button = |index: &usize| {
-                let sense = entry.shapes[*index].sense;
-                match button {
-                    PointerButton::Secondary => !sense.takes_press() || sense.contains(craft_behavior::Sense::CONTEXT_CLICK),
-                    PointerButton::Middle => !sense.contains(craft_behavior::Sense::PASSES_MIDDLE),
-                    _ => true,
-                }
-            };
             let press_kept: Vec<usize>;
             let by_button = matches!(button, PointerButton::Secondary | PointerButton::Middle);
             let pressable: &[usize] = if by_button || caption_hover != caption_press {
-                press_kept = kept.iter().copied().filter(|index| takes_button(index) && !suppressed(&entry.shapes[*index], caption_press)).collect();
+                press_kept = kept
+                    .iter()
+                    .copied()
+                    .filter(|&index| takes_button(entry.shapes[index].sense) && !suppressed(&entry.shapes[index], caption_press))
+                    .collect();
                 &press_kept
             } else {
                 &kept

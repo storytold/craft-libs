@@ -1625,20 +1625,19 @@ fn mixed_button_arrivals_keep_primary_focus_and_later_held_modifiers_separate() 
     );
 }
 
-/// A modifier-qualified caption overlapping a resize grip suppresses the grip only when its required
-/// modifiers match; an unmodified press must still reach the underlying resize grip.
-#[trial]
-fn modifier_qualified_caption_leaves_overlapping_resize_grip_to_unmodified_presses() {
+/// A caption button over a resize grip, for what a press on the place they share reaches.
+pub(crate) mod caption_over_grip {
+    use super::*;
     use craft_ui::contract::{Common, Component, Cx, MeasureCx, PartsCx, Pointer as _, Props as _, Role, Show as _};
     use craft_ui::runtime::windows::{ResizeEdge, WindowHit};
     use craft_ui_test_kit::contract::PlainStyle;
     use craft_window::Button as Caption;
-    use egui::{Response, pos2, vec2};
+    use egui::{Event, Modifiers, Response, pos2, vec2};
 
     const CLOSE: PartKey = PartKey::new("close");
     const EDGE: PartKey = PartKey::new("edge");
     const BAR: Vec2 = Vec2::new(400.0, 32.0);
-    const OUT_ID: &str = "alt_caption_hit_result";
+    const OUT_ID: &str = "caption_over_grip_result";
 
     fn close_of(bar: Rect) -> Rect {
         Rect::from_min_size(pos2(bar.max.x - 32.0, bar.min.y), vec2(32.0, bar.height()))
@@ -1649,17 +1648,20 @@ fn modifier_qualified_caption_leaves_overlapping_resize_grip_to_unmodified_press
     }
 
     #[derive(craft_ui::contract::Component)]
-    struct AltCaptionBar {
+    #[component(unregistered)]
+    struct CaptionBar {
         #[common]
         common: Common,
+        sense: Sense,
+        needs_alt: bool,
     }
 
-    impl Component for AltCaptionBar {
+    impl Component for CaptionBar {
         const ROLE: Role = Role::GROUP;
         type Style = PlainStyle;
         type Output = Response;
 
-        fn style(_: &craft_ui::style::StyleCx<'_>, _: AltCaptionBarStyleKey) -> PlainStyle {
+        fn style(_: &craft_ui::style::StyleCx<'_>, _: CaptionBarStyleKey) -> PlainStyle {
             PlainStyle::default()
         }
 
@@ -1669,11 +1671,11 @@ fn modifier_qualified_caption_leaves_overlapping_resize_grip_to_unmodified_press
 
         fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
             cx.part(EDGE, top_of(rect)).sense(Sense::DRAG).exclusive(WindowHit::Resize(ResizeEdge::Top)).pointer_only("the Size command");
-            cx.part(CLOSE, close_of(rect))
-                .sense(Sense::CLICK)
-                .primary_modifiers(craft_keymap::Mods::ALT)
-                .exclusive(WindowHit::Caption(Caption::Close))
-                .pointer_only("the Alt-Close command");
+            let close =
+                cx.part(CLOSE, close_of(rect)).sense(self.sense).exclusive(WindowHit::Caption(Caption::Close)).pointer_only("the Close command");
+            if self.needs_alt {
+                close.primary_modifiers(craft_keymap::Mods::ALT);
+            }
         }
 
         fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -1683,36 +1685,54 @@ fn modifier_qualified_caption_leaves_overlapping_resize_grip_to_unmodified_press
         }
     }
 
-    let mut frames = Frames::new();
-    let mut run = |events: Vec<egui::Event>| -> (Rect, bool, bool) {
-        let mut rect = Rect::NOTHING;
-        frames.frame(events, |ui| {
-            rect = AltCaptionBar { common: Common::new() }.id_salt("alt-caption-bar").show(ui).rect;
-        });
-        let (close_pressed, edge_pressed) = frames.ctx.data(|d| d.get_temp::<(bool, bool)>(egui::Id::unique(OUT_ID))).unwrap_or((false, false));
-        (rect, close_pressed, edge_pressed)
-    };
-    let mut bar = Rect::NOTHING;
-    for _ in 0..3 {
-        bar = run(vec![]).0;
+    /// Whether each of `presses` on the place the caption and the grip share, one after the other on one bar, is the
+    /// caption's and whether it is the grip's.
+    fn pressed(sense: Sense, needs_alt: bool, presses: &[(egui::PointerButton, Modifiers)]) -> Vec<(bool, bool)> {
+        let mut frames = Frames::new();
+        let mut run = |events: Vec<Event>| -> (Rect, (bool, bool)) {
+            let mut rect = Rect::NOTHING;
+            frames.frame(events, |ui| {
+                rect = CaptionBar { common: Common::new(), sense, needs_alt }.id_salt("caption-bar").show(ui).rect;
+            });
+            (rect, frames.ctx.data(|d| d.get_temp(egui::Id::unique(OUT_ID))).unwrap_or_default())
+        };
+        let mut bar = Rect::NOTHING;
+        for _ in 0..3 {
+            bar = run(vec![]).0;
+        }
+        let overlap = top_of(bar).intersect(close_of(bar));
+        assert!(overlap.is_positive(), "the test must exercise a real overlap: {bar:?}");
+        let pos = overlap.center();
+        presses
+            .iter()
+            .map(|&(button, modifiers)| {
+                let change = |pressed| Event::PointerButton { pos, button, pressed, modifiers };
+                run(vec![Event::ModifiersChanged(modifiers), Event::PointerMoved(pos)]);
+                let hit = run(vec![change(true)]).1;
+                run(vec![change(false), Event::ModifiersChanged(Modifiers::NONE)]);
+                run(vec![]);
+                hit
+            })
+            .collect()
     }
-    let overlap = top_of(bar).intersect(close_of(bar));
-    assert!(overlap.is_positive(), "the test must exercise a real overlap: {bar:?}");
-    let at = overlap.center();
-    let button = |pressed, modifiers| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers };
 
-    // Without Alt, the qualified caption is ineligible so the resize grip keeps the press.
-    run(vec![egui::Event::PointerMoved(at)]);
-    let (_, close_pressed, edge_pressed) = run(vec![button(true, egui::Modifiers::NONE)]);
-    assert!(!close_pressed && edge_pressed, "unmodified press must reach the resize grip: close={close_pressed}, edge={edge_pressed}");
-    run(vec![button(false, egui::Modifiers::NONE)]);
-    run(vec![]);
+    /// A modifier-qualified caption overlapping a resize grip suppresses the grip only when its required modifiers
+    /// match; an unmodified press must still reach the underlying resize grip.
+    #[trial]
+    fn modifier_qualified_caption_leaves_overlapping_resize_grip_to_unmodified_presses() {
+        let primary = egui::PointerButton::Primary;
+        let hits = pressed(Sense::CLICK, true, &[(primary, Modifiers::NONE), (primary, Modifiers::ALT)]);
+        assert_eq!(hits, [(false, true), (true, false)], "(caption, grip) without Alt, then with it");
+    }
 
-    // With Alt, the qualified caption is eligible and suppresses the overlapping resize grip.
-    run(vec![egui::Event::ModifiersChanged(egui::Modifiers::ALT), egui::Event::PointerMoved(at)]);
-    let (_, close_pressed, edge_pressed) = run(vec![button(true, egui::Modifiers::ALT)]);
-    assert!(close_pressed && !edge_pressed, "Alt press must reach the qualified caption: close={close_pressed}, edge={edge_pressed}");
-    run(vec![button(false, egui::Modifiers::ALT), egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+    /// A caption that senses `PASSES_MIDDLE` leaves a middle press to the resize grip it overlaps, and keeps the
+    /// primary press.
+    #[trial]
+    fn caption_that_passes_middle_presses_leaves_them_to_the_overlapping_resize_grip() {
+        let presses = [(egui::PointerButton::Middle, Modifiers::NONE), (egui::PointerButton::Primary, Modifiers::NONE)];
+        let hits = pressed(Sense::CLICK | Sense::PASSES_MIDDLE, false, &presses);
+        assert_eq!(hits, [(false, true), (true, false)], "(caption, grip) for a middle press, then a primary one");
+    }
 }
 
 /// A middle press goes past a part that senses `PASSES_MIDDLE`, to the shape below that drags; a primary press there
