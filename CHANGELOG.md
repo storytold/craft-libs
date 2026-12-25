@@ -9,6 +9,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just
   opened, or the system passed the focus through another window as it closed, every menu closed with it. Apps change
   nothing.
+- A submenu that closes while a native dialog (`FrameInput::external_modal`) is open, or while the main window that
+  hides its palette on Windows is minimized, leaves the focus where it is.
 
 ### craft-pathops: outlines that touch at a point close the area between them
 

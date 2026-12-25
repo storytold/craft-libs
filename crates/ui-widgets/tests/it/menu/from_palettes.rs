@@ -212,24 +212,51 @@ fn a_press_in_another_menu_keeps_the_focus_there() {
 }
 
 /// The app disables the row of a submenu that has just opened, which closes the submenu. The menu's window asks for the
-/// focus back. While a modal in the main window blocks the menu, the main window asks for it instead, unless it is
-/// minimized: the focus would restore it.
+/// focus back. While a modal in the main window blocks the menu, the main window asks for it instead. A minimized main
+/// window does not ask, because the focus would restore it, and neither does the menu of a palette it hides: macOS keeps
+/// the palettes of a minimized main window on the screen.
 #[trial]
 fn the_modal_that_blocks_a_menu_gets_the_focus_of_its_closed_submenu() {
-    for (modal, minimized) in [(false, false), (true, false), (true, true)] {
-        let (palette, object) = Palette::with_object_open(Os::Windows);
+    let (menu, main) = (true, true);
+    for (os, modal, minimized, asking) in [
+        (Os::Windows, false, false, (menu, !main)),
+        (Os::Windows, true, false, (!menu, main)),
+        (Os::Windows, false, true, (!menu, !main)),
+        (Os::Windows, true, true, (!menu, !main)),
+        (Os::Mac, false, true, (menu, !main)),
+        (Os::Mac, true, true, (!menu, !main)),
+    ] {
+        let case = format!("{os:?}, modal: {modal}, minimized: {minimized}");
+        let (palette, object) = Palette::with_object_open(os);
         let hide = palette.open_hide(object);
         palette.windows.app_modal(modal.then_some(ViewportId::ROOT));
-        assert!(Palette::shows(&palette.run(2), hide), "premise: modal: {modal}: the submenu is open");
+        assert!(Palette::shows(&palette.run(2), hide), "premise: {case}: the submenu is open");
         if minimized {
             palette.windows.root_info(ViewportInfo { focused: Some(false), minimized: Some(true), ..ViewportInfo::default() });
         }
         palette.hide_enabled.set(false);
         let closing = palette.until_closed(object, hide, vec![]);
+        assert!(Palette::shows(&closing, object), "premise: {case}: the menu stays open");
+        let asks = (Palette::asks_for_focus(&closing, object), Palette::asks_for_focus(&closing, ViewportId::ROOT));
+        assert_eq!(asks, asking, "{case}: whether the menu's window and the main window ask for the focus");
+    }
+}
+
+/// A native dialog opens as the app disables the row of a submenu that has just opened, which closes the submenu. Neither
+/// the menu's window nor the window of a modal over the menu asks for the focus: it would take the focus from the dialog.
+#[trial]
+fn a_native_dialog_keeps_the_focus_of_a_closed_submenu() {
+    for modal in [false, true] {
+        let (palette, object) = Palette::with_object_open(Os::Windows);
+        let hide = palette.open_hide(object);
+        palette.windows.app_modal(modal.then_some(ViewportId::ROOT));
+        assert!(Palette::shows(&palette.run(2), hide), "premise: modal: {modal}: the submenu is open");
+        palette.windows.external_modal(true);
+        palette.hide_enabled.set(false);
+        let closing = palette.until_closed(object, hide, vec![]);
         assert!(Palette::shows(&closing, object), "premise: modal: {modal}: the menu stays open");
-        assert_eq!(Palette::asks_for_focus(&closing, object), !modal, "modal: {modal}: the menu's window asks for the focus");
-        let asks = Palette::asks_for_focus(&closing, ViewportId::ROOT);
-        assert_eq!(asks, modal && !minimized, "modal: {modal}, minimized: {minimized}: the main window asks for the focus");
+        assert!(!Palette::asks_for_focus(&closing, object), "modal: {modal}: the menu's window leaves the focus to the dialog");
+        assert!(!Palette::asks_for_focus(&closing, ViewportId::ROOT), "modal: {modal}: the main window leaves the focus to the dialog");
     }
 }
 
