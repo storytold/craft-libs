@@ -72,7 +72,7 @@ craft_ui::words! {
         white: "sizing.white" = "White";
         black: "sizing.black" = "Black";
         gray: "sizing.gray" = "Gray";
-        other: "sizing.other" = "Other";
+        other: "sizing.other" = "Other…";
         transparent: "sizing.transparent" = "Transparent";
     }
 }
@@ -185,23 +185,26 @@ impl CanvasExtension {
         }
     }
 
-    /// The list entries for a canvas whose current extension is `current`: the five named colours, `Other` while it is
-    /// the current one, and Transparent for a document with no background (`has_background` false).
+    /// Foreground and Background, the three fixed colours, then Other, separated into those groups.
+    /// Transparent remains a command value but is never a menu entry, including while the row is disabled.
     pub fn entries(words: &SizingWords, current: &CanvasExtension, has_background: bool) -> Vec<Entry<CanvasExtension>> {
-        Self::offered(current, has_background).into_iter().map(|extension| Entry::new(extension.clone(), extension.label(words))).collect()
+        let mut entries = Vec::new();
+        for (index, extension) in Self::offered(current, has_background).into_iter().enumerate() {
+            if index == 2 || index == 5 {
+                entries.push(Entry::separator());
+            }
+            entries.push(Entry::new(extension.clone(), extension.label(words)));
+        }
+        entries
     }
 
-    /// The extensions the list offers, in its order: what [`entries`](Self::entries) shows and automation may pick.
-    fn offered(current: &CanvasExtension, has_background: bool) -> Vec<CanvasExtension> {
-        let mut list =
-            vec![CanvasExtension::Foreground, CanvasExtension::Background, CanvasExtension::White, CanvasExtension::Black, CanvasExtension::Gray];
-        if matches!(current, CanvasExtension::Other(_)) {
-            list.push(current.clone());
-        }
-        if !has_background {
-            list.push(CanvasExtension::Transparent);
-        }
-        list
+    /// The extensions the list offers, in its order. The custom entry retains its current colour.
+    fn offered(current: &CanvasExtension, _has_background: bool) -> Vec<CanvasExtension> {
+        let other = match current {
+            CanvasExtension::Other(_) => current.clone(),
+            _ => CanvasExtension::Other([0.5; 3]),
+        };
+        vec![CanvasExtension::Foreground, CanvasExtension::Background, CanvasExtension::White, CanvasExtension::Black, CanvasExtension::Gray, other]
     }
 }
 
