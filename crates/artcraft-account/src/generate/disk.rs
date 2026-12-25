@@ -51,6 +51,9 @@ pub(super) struct Disk {
     /// The sum of what the requests waited for [`Self::change_held`].
     #[cfg(test)]
     pub change_waited: Mutex<Duration>,
+    /// How many of the next requests for the change lock fail, as while another program has the lock file.
+    #[cfg(test)]
+    pub change_failed: Mutex<u32>,
 }
 
 #[derive(Default)]
@@ -147,6 +150,8 @@ impl Disk {
             change_held: Mutex::default(),
             #[cfg(test)]
             change_waited: Mutex::default(),
+            #[cfg(test)]
+            change_failed: Mutex::default(),
         };
         Arc::clone(open.entry(dir.clone()).or_insert_with(|| Arc::new(new())))
     }
@@ -215,6 +220,11 @@ impl Disk {
     pub fn lock_change(&self, time: &mut LockTime) -> Result<Held, NoLock> {
         #[cfg(test)]
         {
+            let mut left = self.change_failed.lock().unwrap();
+            if *left > 0 {
+                *left -= 1;
+                return Err(NoLock::Failed(Error::new(ErrorKind::Storage, "in use")));
+            }
             let mut held = self.change_held.lock().unwrap();
             if !held.is_empty() {
                 let (held, longest) = (held.remove(0), time.next());
@@ -398,21 +408,20 @@ impl Disk {
         // Another window may have brought a job further, so its file is waited for a little, without the
         // locks. One that is still not given is written all the same: the paid job may be known only here,
         // and that is worth more than what another window may have saved during the wait.
-        let mut time = LockTime::new();
-        let Some(mut unread) = self.write_newer_of(None, false, &mut time) else {
-            return;
-        };
-        let mut tries = 1;
-        for _ in 1..ALL_TRIES {
-            if unread.is_empty() {
-                return;
-            }
-            std::thread::sleep(LOCK_POLL);
-            match self.write_newer_of(Some(&unread), tries + 1 >= READ_TRIES, &mut time) {
-                Some(left) => (unread, tries) = (left, tries + 1),
+
+        // `None` until the lock was given once, and stands for all jobs.
+        let mut unread: Option<Vec<JobId>> = None;
+        let (mut tries, mut time) = (1, LockTime::new());
+        for all in 1..=ALL_TRIES {
+            match self.write_newer_of(unread.as_deref(), tries >= READ_TRIES, &mut time) {
+                Some(left) if left.is_empty() => return,
+                Some(left) => (unread, tries) = (Some(left), tries + 1),
                 // The window that has the lock may be changing the same file, so the reads start again. This
                 // try read nothing.
-                None => tries = 0,
+                None => tries = 1,
+            }
+            if all < ALL_TRIES {
+                std::thread::sleep(LOCK_POLL);
             }
         }
         // What is left stays in memory for the next call: nothing is written without the lock.
@@ -454,10 +463,15 @@ impl Disk {
     /// at the next start.
     pub fn delete(&self, id: &JobId) {
         // A file that stays asks a question in the other windows, so this waits for as long as it can.
-        let mut time = LockTime::new();
+        let (mut failed, mut time) = (0, LockTime::new());
         let lock = loop {
             match self.lock_change(&mut time) {
                 Err(NoLock::Held) if !time.is_spent() => {}
+                // Another program can keep the lock file from being opened for a moment.
+                Err(NoLock::Failed(_)) if failed + 1 < READ_TRIES => {
+                    failed += 1;
+                    std::thread::sleep(LOCK_POLL);
+                }
                 result => break result,
             }
         };
@@ -468,6 +482,8 @@ impl Disk {
             memory.percent.remove(id);
             return;
         }
+        // Where there can be no lock at all, a later call would get none either. The record would then ask its
+        // question at every start, and the answer could not be written.
         self.delete_now(id);
     }
 

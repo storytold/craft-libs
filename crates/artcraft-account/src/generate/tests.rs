@@ -346,6 +346,26 @@ fn a_record_is_deleted_when_there_can_be_no_lock() {
 }
 
 #[test]
+fn a_lock_file_that_cannot_be_opened_for_a_moment_is_opened_again() {
+    let desk = Desk::new(|_| {});
+    let disk = &desk.records.disk;
+    let record = disk.known(&desk.started().id).unwrap().record;
+    let file = desk.files("json").remove(0);
+    // Another window has the lock all the while, which shows only when the file can be opened.
+    *disk.change_failed.lock().unwrap() = 3;
+    *disk.change_held.lock().unwrap() = vec![FOR_LONG; 2];
+    disk.delete(&record.id);
+    assert!(file.exists(), "nothing is deleted while the other window has the lock");
+    assert!(disk.record(&record.id).unwrap().is_none(), "it counts as deleted here");
+
+    disk.keep(Record { waiting: !record.waiting, ..record.clone() });
+    *disk.change_failed.lock().unwrap() = 3;
+    disk.write_newer();
+    let kept = disk.known(&record.id).unwrap();
+    assert_eq!((kept.record.waiting, kept.unsaved), (!record.waiting, false));
+}
+
+#[test]
 fn a_file_that_the_system_does_not_give_at_first_is_read_again() {
     let mut reads = 0;
     let listed = read_again(|| {
@@ -466,8 +486,15 @@ fn a_lock_that_is_refused_between_the_tries_does_not_end_them() {
         *disk.reads_refused.lock().unwrap() = reads;
         *disk.change_held.lock().unwrap() = locks.to_vec();
     };
-    // With the last ones the lock is not free at any later try.
-    let cases = [([vec![FREE], vec![FOR_LONG; 1]], false), ([vec![FREE], vec![FOR_LONG; 3]], false), ([vec![FREE], vec![FOR_LONG; 200]], true)];
+    // Another window can have the lock at the first try too. With the last ones the lock is not free at any
+    // later try.
+    let cases = [
+        ([vec![FOR_LONG; 1], vec![FREE]], false),
+        ([vec![FOR_LONG; 3], vec![FREE]], false),
+        ([vec![FREE], vec![FOR_LONG; 1]], false),
+        ([vec![FREE], vec![FOR_LONG; 3]], false),
+        ([vec![FREE], vec![FOR_LONG; 200]], true),
+    ];
     let cases = cases.map(|(locks, unsaved)| (locks.concat(), unsaved));
     for (locks, unsaved) in &cases {
         fs::write(&file, &older).unwrap();
