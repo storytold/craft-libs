@@ -5,7 +5,7 @@
 //! job without one. A recording shows what the application asked for. It is not evidence of what
 //! a driver, a spooler or a printer did with the job.
 //!
-//! [`Recorder`](crate::record::Recorder) is a [`SpoolBackend`](crate::spool::SpoolBackend): give it to
+//! [The recorder](crate::record::Recorder) is a [spool backend](crate::spool::SpoolBackend): give it to
 //! [`Spool::with_backend`](crate::spool::Spool::with_backend) in place of the system's and the
 //! application's own print path runs unchanged up to the point a job would reach the spooler.
 //! It is the same on every platform, because it sits above the per-platform spoolers.
