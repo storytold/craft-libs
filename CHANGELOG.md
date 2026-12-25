@@ -4,13 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui: the menu bar's keys work while a text field has the keyboard
-
-- On Windows and Linux, F10 and a tap on Alt move the keyboard from a text field to the in-window menu bar, Escape gives
-  it back, and Alt with a title's letter opens that menu. They did nothing there. Fields that hold drafts (the zoom
-  field, a canvas text editor), shortcut recorders and keytips are as before, and AltGr and Alt codes still type. An app
-  whose fields use Alt themselves passes `MenuBarUi::alt_keys(false)`.
-
 ### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
 
 - When `Options::visible`, or an `Area`'s `rows`, `order` or `tree_rank`, answers differently than on the last pass, the
@@ -190,6 +183,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
   PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
+
+### craft-ui: the menu bar's keys work while a text field has the keyboard
+
+- On Windows and Linux, F10 and a tap on Alt move the keyboard from a text field to the in-window menu bar, Escape gives
+  it back, and Alt with a title's letter opens that menu. They did nothing there. Fields that hold drafts (the zoom
+  field, a canvas text editor), shortcut recorders and keytips are as before, and AltGr and Alt codes still type. An app
+  whose fields use Alt themselves passes `MenuBarUi::alt_keys(false)`.
 
 ### craft-cloud-local: a new file on a volume without hard links appears whole
 
