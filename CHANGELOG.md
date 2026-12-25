@@ -36,10 +36,37 @@ All crates share the workspace version. See [the versioning policy](docs/version
   document has more room before the app runs out of stack. Apps change nothing. `RUST_MIN_STACK` no longer sets the size of these
   threads.
 
+### craft-svg: the nesting limit measures the markup in an entity's value as XML readers do
+
+- `guard::prescan` and `guard::deeper_than` hold the elements that a file's entities build to the nesting limit. An
+  entity whose tags do not balance, which XML does not allow as an element's content, is over the limit: `preflight`
+  and `tree` refuse a file that declares one with `TooDeep`.
+- `guard::entities_expand_past` and `guard::entity_holds_markup` also count the entities a file declares as parameter
+  entities.
+
+### craft-openpgp: `pgp` 0.23.1 and `rsa` 0.10.0, whose advisories are fixed
+
+- craft-openpgp uses `pgp` 0.23.1 instead of 0.21.0, and craft-pkcs7 and craft-smime use `rsa` 0.10.0 instead of
+  0.10.0-rc.18. This removes the versions of `crypto-bigint`, `rsa` and `curve25519-dalek` that RUSTSEC-2026-0387,
+  RUSTSEC-2023-0071 (CVE-2023-49092) and RUSTSEC-2026-0620 are about.
+- `secret::read` returns `Error::Unreadable` for a file with a secret part that can't be read or that no signature
+  binds. Before, that part was left out, and the key could be reported as protected.
+- A Public key is read without a subkey that can't be read. Before, some faults in a subkey left out the whole key.
+- A version 4 Public key with a subkey of another version isn't read (RFC 9580 §10.1.3). Before, a version 6 subkey was
+  kept and others were left out.
+- A block of Public keys with a packet of partial or indeterminate length in it isn't read: the limit on the number of
+  packets didn't count what followed such a packet.
+- An app that pins a release candidate of `rsa` 0.10.0 needs to move to 0.10.0.
+
 ### craft-svg: the checks before parsing read a damaged document type once
 
 - `guard::prescan` measures a file's document type once, so a damaged file does not make it read the same text again
   and again. `guard::prescan` also ends a comment, and `guard::too_wide` a processing instruction, where XML readers do.
+
+### craft-svg: the entity limits read entity names as XML readers do
+
+- `guard::entities_expand_past` and `guard::entity_holds_markup` end an entity's name where XML readers end it, so an
+  entity counts under the name that the file's references use. There is no API change.
 
 ### craft-pathops: an inset with Bevel joins keeps the shape
 
@@ -705,6 +732,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   marked as selected. The next delete or typed character stopped the app, or in the middle of a text took the wrong
   character.
 
+### craft-font-store, craft-font-manager: font previews load again after their threads could not start
+
+- `Previews::request` gives a request back as the new `PreviewError::NotStarted` when no thread of the pool can start,
+  and the next request tries again. Before, that request and every later one stayed queued until the app was restarted.
+- In the Fonts panel, a license or NOTICE text whose background job could not start or stopped shows the error with a
+  Retry instead of no text. An update of the font sources that could not start shows the error too.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
@@ -955,6 +989,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A recent document or saved preset reads its resolution in the unit it was made in.
 - For an app with its own settings type, `DocumentSettings::set_resolution_units` hands the units to its setup; it does
   nothing by default.
+
+### craft-draw, craft-ui-contract, craft-ui-patterns: several brushes can be selected in the Brushes panel
+
+- In `BrushesPanel` a Ctrl or Cmd click adds a brush to the selection or takes it out, and a Shift click selects the
+  brushes from the last one to the one clicked. A plain click still selects one brush and loads it. Select All stays with
+  the app. Space on the focused brush still loads it, and Ctrl+Space toggles it in the selection. Escape stays with the
+  app and leaves the outline.
+- New `SpaceAction::PickLead`: Space picks the lead row alone, as a click does, also in a list or grid that selects
+  several rows, where the default toggles it. `PresetBrowser` with `view_selection` sets it, and turns off
+  `CollectionProps::escape_clears` so that Escape reaches the app.
+- With `PresetBrowser::view_selection`, the Delete keys on a selected preset, Delete in the row menu of a selected preset
+  and the footer's Delete report one `PresetEvent::Delete` for each selected preset that is shown, in display order; a
+  selected preset in a closed group is left out. The Delete keys on a preset that is not selected (one the arrow keys
+  moved to, or one a Ctrl or Cmd click took out) report that preset alone, as the row menu does. The footer still reports
+  `PresetFooterEvent::Delete` while no preset that can be deleted is selected.
+- With `view_selection`, a pick of a group's row leaves the selection. In the Brushes panel's list a click on a group's
+  title removed the loaded brush's outline.
+- In the list of a `PresetBrowser` a Ctrl, Cmd or Shift click on a preset's thumbnail selects as it does on the name.
+  `CollectionProps::thumb_modified_picks` turns this on for other lists whose thumbnails have no command of their own;
+  the default leaves a modified click to the thumbnail.
+- `PresetBrowser::select_all(false)` leaves Select All to the commands around a browser that selects several presets.
+- `PresetBrowser::rekey_selection` tells a browser with `view_selection` that rows have a new key, so the selection stays
+  on the presets the user selected when a move or a delete changes which preset of a shared name comes first.
+  `BrushesPanel::browser_id` gives the id to name.
 
 ### craft-ui-contract: measuring keeps the focus of an app's own widget
 
