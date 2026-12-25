@@ -334,11 +334,15 @@ impl Http {
     fn fetch_resuming(&self, url: &str, part: &Path, size: u64, stop: &Stop, progress: &mut dyn FnMut(Transfer)) -> Result<(), String> {
         let mut fruitless = 0u32;
         // Most bytes the part file has held: redownloading bytes an unusable answer
-        // made us discard is not progress, so it must not reset the retry budget.
-        let mut best = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+        // made us restart from is not progress, so it must not reset the retry budget.
+        let mut best = initial_best(std::fs::metadata(part).map(|m| m.len()).unwrap_or(0), size);
+        // An unusable partial answer makes the next request ask for the whole file,
+        // but the part file stays on disk until replacement bytes actually arrive:
+        // if the connection then stays down, pausing keeps the saved progress.
+        let mut restart = false;
         loop {
             stop.check()?;
-            let have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+            let have = if restart { 0 } else { std::fs::metadata(part).map(|m| m.len()).unwrap_or(0) };
             if fruitless >= MAX_FRUITLESS_ATTEMPTS {
                 log::warn!("{url}: no progress after {fruitless} attempts; pausing");
                 return Err(PAUSED.into());
@@ -360,22 +364,37 @@ impl Http {
                 std::fs::remove_file(part).map_err(|e| format!("couldn't save the download ({e})"))?;
                 continue;
             }
-            match self.attempt(url, part, have, size, stop, progress) {
+            match self.attempt(url, part, if restart { None } else { Some(have) }, size, stop, progress) {
                 Ok(()) => return Ok(()),
                 Err(AttemptError::Stopped(e)) => return Err(e),
                 Err(AttemptError::Fatal(e)) => return Err(e),
-                Err(AttemptError::Retry { error }) => {
+                Err(AttemptError::Retry { error, restart: next_restart }) => {
                     log::info!("{url}: {error}; retrying");
-                    let have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+                    restart = next_restart;
+                    // While restarting, the preserved part file is not new progress.
+                    let have = if restart { 0 } else { std::fs::metadata(part).map(|m| m.len()).unwrap_or(0) };
                     (fruitless, best) = fruitless_after(fruitless, best, have);
                 }
             }
         }
     }
 
-    /// One request: appends to `part` from byte `have`.
-    fn attempt(&self, url: &str, part: &Path, have: u64, size: u64, stop: &Stop, progress: &mut dyn FnMut(Transfer)) -> Result<(), AttemptError> {
-        let retry = |error: String| AttemptError::Retry { error };
+    /// One request: appends to `part` from byte `have`. `have` is `None` when an
+    /// earlier answer was unusable and the whole file is asked for again; the part
+    /// file still holds the saved progress and is left alone until replacement
+    /// bytes arrive.
+    fn attempt(
+        &self,
+        url: &str,
+        part: &Path,
+        have: Option<u64>,
+        size: u64,
+        stop: &Stop,
+        progress: &mut dyn FnMut(Transfer),
+    ) -> Result<(), AttemptError> {
+        let restart = have.is_none();
+        let have = have.unwrap_or(0);
+        let retry = |error: String, restart: bool| AttemptError::Retry { error, restart };
         // Binaries are already compressed; ask for the bytes exactly as published.
         let agent = if is_loopback(url) { &self.direct_download } else { &self.download };
         let mut req = agent.get(url).header("Accept-Encoding", "identity");
@@ -388,7 +407,7 @@ impl Http {
             Err(ureq::Error::RequireHttpsOnly(to)) => {
                 return Err(AttemptError::Fatal(format!("the download led to plain HTTP at {}, so it wasn't fetched", host(&to))));
             }
-            Err(e) => return Err(retry(format!("couldn't connect: {e}"))),
+            Err(e) => return Err(retry(format!("couldn't connect: {e}"), restart)),
         };
         let status = resp.status().as_u16();
         let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
@@ -396,22 +415,21 @@ impl Http {
             200 => (0, header("content-length").and_then(|v| v.parse::<u64>().ok()).filter(|n| *n > 0).unwrap_or(size)),
             206 => match header("content-range").as_deref().and_then(parse_content_range) {
                 Some((start, total)) if start == have => (start, total.unwrap_or(size)),
-                // Asking for the same range again gets the same answer: throw the part
-                // away so the next request asks for the whole file.
+                // Asking for the same range again gets the same answer: the next
+                // request asks for the whole file. The part file is not thrown away
+                // yet; it is replaced only once new bytes arrive, so a pause (asked
+                // already, or after the connection then stays down) keeps it.
                 _ => {
-                    // A pause asked while this request was in flight keeps the part
-                    // file, as Stop::pause promises; only discard it when running on.
                     stop.check().map_err(AttemptError::Stopped)?;
-                    let _ = std::fs::remove_file(part);
-                    return Err(retry("the server sent an unusable partial response".into()));
+                    return Err(retry("the server sent an unusable partial response".into(), true));
                 }
             },
             // The range is past the end: the part file is already complete (or wrong; the
             // checksum decides).
             416 if have > 0 => return Ok(()),
             404 | 410 => return Err(AttemptError::Fatal("the file is no longer on the release page".into())),
-            401 | 403 => return Err(retry(format!("the server refused the download (HTTP {status})"))),
-            s => return Err(retry(format!("HTTP {s}"))),
+            401 | 403 => return Err(retry(format!("the server refused the download (HTTP {status})"), restart)),
+            s => return Err(retry(format!("HTTP {s}"), restart)),
         };
         if size > 0 && total != size {
             return Err(AttemptError::Fatal(format!("the server offered {total} bytes, but the release lists {size}")));
@@ -426,12 +444,10 @@ impl Http {
         if appends && have > limit {
             return Err(AttemptError::Fatal(format!("the download exceeds the permitted size of {limit} bytes")));
         }
-        // Open the part file at the right place: a 200 restarts it, a 206 continues it.
-        let mut file = match (status, start) {
-            (206, s) if s == have && have > 0 => std::fs::OpenOptions::new().append(true).open(part),
-            _ => std::fs::File::create(part),
-        }
-        .map_err(|e| AttemptError::Fatal(format!("couldn't save the download ({e})")))?;
+        // The part file is opened only when the first chunk is in hand (below): a
+        // 200 restarts it and a 206 continues it, but an answer that drops before
+        // any byte arrives must not truncate the progress already saved.
+        let mut file: Option<std::fs::File> = None;
         let mut done = if status == 206 && start == have { have } else { 0 };
         // We check the length and checksum ourselves; the reader's limit is only a backstop
         // against an endless body. (ureq errors once the limit is *reached*, so leave headroom.)
@@ -444,8 +460,10 @@ impl Http {
             let n = match reader.read(&mut buf) {
                 Ok(n) => n,
                 Err(e) => {
-                    let _ = file.sync_all();
-                    return Err(retry(format!("the connection dropped: {e}")));
+                    if let Some(file) = &file {
+                        let _ = file.sync_all();
+                    }
+                    return Err(retry(format!("the connection dropped: {e}"), restart && file.is_none()));
                 }
             };
             if n == 0 {
@@ -456,16 +474,46 @@ impl Http {
                 return Err(AttemptError::Fatal(format!("the server sent more than the permitted size of {limit} bytes")));
             }
             let chunk = buf.get(..n).ok_or_else(|| AttemptError::Fatal("read past the buffer".into()))?;
-            file.write_all(chunk).map_err(|e| AttemptError::Fatal(format!("couldn't save the download ({e}). Is the disk full?")))?;
+            if file.is_none() {
+                file = Some(
+                    match (status, start) {
+                        (206, s) if s == have && have > 0 => std::fs::OpenOptions::new().append(true).open(part),
+                        _ => std::fs::File::create(part),
+                    }
+                    .map_err(|e| AttemptError::Fatal(format!("couldn't save the download ({e})")))?,
+                );
+            }
+            match file.as_mut() {
+                Some(file) => {
+                    file.write_all(chunk).map_err(|e| AttemptError::Fatal(format!("couldn't save the download ({e}). Is the disk full?")))?
+                }
+                None => return Err(AttemptError::Fatal("couldn't save the download".into())),
+            }
             done = next_done;
             progress(Transfer::Bytes { done, total });
         }
-        file.sync_all().map_err(|e| AttemptError::Fatal(format!("couldn't save the download ({e})")))?;
+        match &file {
+            Some(file) => file.sync_all().map_err(|e| AttemptError::Fatal(format!("couldn't save the download ({e})")))?,
+            // A complete empty body still replaces the part file with an empty one.
+            None if total == 0 && done == 0 => {
+                std::fs::File::create(part)
+                    .and_then(|f| f.sync_all())
+                    .map_err(|e| AttemptError::Fatal(format!("couldn't save the download ({e})")))?;
+            }
+            None => {}
+        }
         if total > 0 && done < total {
-            return Err(retry(format!("the connection closed early ({done} of {total} bytes)")));
+            return Err(retry(format!("the connection closed early ({done} of {total} bytes)"), restart && file.is_none()));
         }
         Ok(())
     }
+}
+
+/// The high-water mark a part file of `part_len` bytes starts with: an oversized
+/// part file is discarded, so none of it is valid progress and it counts as 0,
+/// not as `size` (which no progressing retry could ever pass to reset the budget).
+fn initial_best(part_len: u64, size: u64) -> u64 {
+    if size > 0 && part_len > size { 0 } else { part_len }
 }
 
 /// The retry budget after an attempt left `have` bytes in the part file, whose most
@@ -614,6 +662,9 @@ enum AttemptError {
     Fatal(String),
     Retry {
         error: String,
+        /// Ask for the whole file next time, keeping the part file until new
+        /// bytes replace it.
+        restart: bool,
     },
 }
 

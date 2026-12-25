@@ -169,7 +169,7 @@ fn a_pause_asked_before_an_unusable_partial_answer_keeps_the_part() {
     let http = Http::new(crate::TEST_AGENT).unwrap();
     let stop = Stop::default();
     stop.pause();
-    let result = http.attempt(&url, &part, 300_000, body.len() as u64, &stop, &mut |_| {});
+    let result = http.attempt(&url, &part, Some(300_000), body.len() as u64, &stop, &mut |_| {});
     assert!(matches!(result, Err(AttemptError::Stopped(ref e)) if e == PAUSED));
     assert_eq!(std::fs::read(&part).unwrap(), body[..300_000]);
 }
@@ -186,6 +186,41 @@ fn redownloading_discarded_bytes_does_not_reset_the_retry_budget() {
     }
     assert!(fruitless >= MAX_FRUITLESS_ATTEMPTS, "{fruitless}");
     assert_eq!(fruitless_after(7, 300_000, 300_001), (1, 300_001));
+    // An oversized part file is discarded, so it starts the high-water mark at
+    // 0: capped at the file size, steady progressing drops (50_000, 100_000, ...)
+    // could never pass it and would exhaust the budget despite making progress.
+    assert_eq!(initial_best(800_000, 700_000), 0);
+    assert_eq!(initial_best(300_000, 700_000), 300_000);
+    assert_eq!(initial_best(300_000, 0), 300_000);
+}
+
+#[trial]
+fn an_unusable_partial_answer_keeps_the_part_until_new_bytes_arrive() {
+    // Drop after 300_000, an unusable 206, then a whole-file answer that drops
+    // before any byte: pausing then must still hold the first 300_000 bytes,
+    // and the retry after the unusable answer must ask for the whole file.
+    // (Pausing on the third Reconnecting keeps this short; running the budget
+    // out to PAUSED would sleep through about 91 s of backoff.)
+    let (body, sha) = body();
+    let (url, ranges) = serve(body.clone(), vec![Reply::DropAfter(300_000), Reply::WrongStart, Reply::DropAfter(0)]);
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("file.bin");
+    let http = Http::new(crate::TEST_AGENT).unwrap();
+    let stop = Arc::new(Stop::default());
+    let pauser = stop.clone();
+    let mut reconnecting = 0;
+    let result = http.download(&url, &dest, body.len() as u64, &sha, &stop, &mut |t| {
+        if matches!(t, Transfer::Reconnecting { .. }) {
+            reconnecting += 1;
+            if reconnecting == 3 {
+                pauser.pause();
+            }
+        }
+    });
+    assert_eq!(result.unwrap_err(), PAUSED);
+    let part = part_path(&dest, body.len() as u64);
+    assert_eq!(std::fs::read(&part).unwrap(), body[..300_000]);
+    assert_eq!(ranges.lock().unwrap().clone(), [None, Some("300000".to_string()), None]);
 }
 
 #[trial]
