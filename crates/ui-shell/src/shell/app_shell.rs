@@ -1319,7 +1319,9 @@ impl<'a, S> AppShell<'a, S> {
                 }
                 if let Some(bar) = bar_extent.filter(|_| !bare) {
                     let floating = floating_options.map(|geometry| (geometry, region));
-                    let target = PlaceTarget { body: regions.body, bar, held, bottom_dock, floating };
+                    let others: Vec<Claim> = claims.iter().copied().filter(|claim| claim.key != keys::OPTIONS).collect();
+                    let freed = regions.body.top() - layout(window_rect, &others, rtl).body.top();
+                    let target = PlaceTarget { body: regions.body, bar, held, freed, bottom_dock, floating };
                     let zone = DropZone::new(ui.layer_id(), floating.map_or(regions.body, |(_, window)| window));
                     landed = zone_target::<OptionsBarDrag, _>(ui, ui.scope_id().with("options_place"), zone, &target);
                 }
