@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: an inset with Bevel joins keeps the shape
+
+- `offset_path` and `try_offset_path` no longer drop a whole island of an inset when its middle lies in the space a
+  bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
+  and for the space past the butt end of an open path that runs into its own loop.
+
 ### craft-barcode: Code 128 and QR Code symbols from text
 
 - New crate, `craft`'s `barcode` feature. `code128` gives the dark bars of an ASCII text and `qr` the dark modules of a
