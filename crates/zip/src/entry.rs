@@ -67,22 +67,52 @@ pub fn sanitize_path(path: &str) -> Option<&str> {
     if trimmed.is_empty() || has_traversal_component(trimmed) { None } else { Some(trimmed) }
 }
 
+/// Whether a central-directory record is a directory: its name ends in `/` or `\`, a Unix (3) or
+/// macOS (19) host stores a Unix mode of type directory, or an MS-DOS (0), NTFS (10) or VFAT (14)
+/// host sets the MS-DOS directory attribute (`0x10`). Other hosts' attribute bits are not read.
+pub(crate) fn is_directory_record(name: &[u8], host: u8, external_attributes: u32) -> bool {
+    matches!(name.last(), Some(b'/' | b'\\'))
+        || (matches!(host, 3 | 19) && (external_attributes >> 16) & 0o170000 == 0o040000)
+        || (matches!(host, 0 | 10 | 14) && external_attributes & 0x10 != 0)
+}
+
+/// [`is_directory_record`] for an entry of a parsed archive.
+pub(crate) fn zip_file_is_dir<R: std::io::Read + ?Sized>(file: &zip::read::ZipFile<'_, R>) -> bool {
+    let host = match file.system() {
+        zip::System::Dos => 0,
+        zip::System::Unix => 3,
+        zip::System::WindowsNTFS => 10,
+        zip::System::VFAT => 14,
+        zip::System::OsDarwin => 19,
+        _ => u8::MAX,
+    };
+    is_directory_record(file.name_raw(), host, file.external_attributes())
+}
+
+/// An archive of one empty stored entry named `name`, with its central record's host byte and
+/// external attributes replaced.
+#[cfg(test)]
+pub(crate) fn single_entry_with_attributes(name: &str, host: u8, external_attributes: u32) -> Vec<u8> {
+    let mut writer = crate::Writer::new();
+    writer.add(name, b"", crate::Compression::Stored).unwrap();
+    let mut bytes = writer.finish().unwrap();
+    let central = bytes.windows(4).position(|window| window == b"PK\x01\x02").unwrap();
+    bytes[central + 5] = host;
+    bytes[central + 38..central + 42].copy_from_slice(&external_attributes.to_le_bytes());
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn detects_parent_traversal() {
-        assert!(has_traversal_component(".."));
-        assert!(has_traversal_component("../"));
-        assert!(has_traversal_component("..\\"));
-        assert!(has_traversal_component("../../etc/passwd"));
-        assert!(has_traversal_component(r"..\..\windows\system32"));
-        assert!(has_traversal_component("foo/../bar"));
-        assert!(has_traversal_component(r"foo\..\bar"));
-        assert!(has_traversal_component("foo/bar/.."));
-        assert!(has_traversal_component("foo/bar/../"));
-        assert!(has_traversal_component("a/b/../../c"));
+        let paths: Vec<&str> = include_str!("../tests/fixtures/paths/parent-traversal.txt").lines().collect();
+        assert_eq!(paths.len(), 10);
+        for path in paths {
+            assert!(has_traversal_component(path), "{path}");
+        }
     }
 
     #[test]

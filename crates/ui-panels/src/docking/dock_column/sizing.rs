@@ -108,6 +108,11 @@ pub struct GroupSize {
 }
 
 impl GroupSize {
+    /// The least height while scrolling, including a finite height assigned by the user.
+    pub(super) fn floor(&self, strip: f32) -> f32 {
+        if self.minimized { strip } else { self.saved.filter(|height| height.is_finite()).map_or(self.min, |height| height.max(self.min)) }
+    }
+
     /// An open group no shorter than `min` that was never resized and asks for no heights.
     pub fn new(min: f32) -> Self {
         GroupSize { minimized: false, saved: None, min, content: None }
@@ -211,6 +216,14 @@ pub fn stacked(area: Rect, heights: &[f32]) -> Vec<Rect> {
             rect
         })
         .collect()
+}
+
+/// The height of the groups of `column` stacked at their least heights: each minimized group's strip, and each open
+/// group's minimum or the height the user gave it, whichever is taller. A scrolling body needs at least this height
+/// to hold those floors. A scrolling [`DockColumn`](super::DockColumn) uses
+/// [`saved_height_floors`](super::DockColumn::saved_height_floors) to enforce them in its sizing plan.
+pub fn stacked_height<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, sizes: &DockSizes) -> f32 {
+    group_sizes(column, spec, sizes).iter().map(|group| group.floor(sizes.strip)).sum()
 }
 
 /// The sizes of the groups of `column` for [`group_heights`]: the strip added to the tallest minimum of a group's

@@ -7,7 +7,7 @@ use craft_prproj::{
 use craft_timeline::build::gain_to_db;
 use craft_timeline::fx::Standard;
 use craft_timeline::interchange::{
-    BinEntry, Catalog as _, Generator, Interpolation, ItemKind, MarkerKind as TlMarkerKind, MediaKind, MediaRef, ParamValue, TransitionAlign,
+    BinEntry, Catalog as _, Generator, Interpolation, ItemKind, Label, MarkerKind as TlMarkerKind, MediaKind, MediaRef, ParamValue, TransitionAlign,
 };
 use craft_timeline::time::{TICKS_PER_SECOND, Tick};
 
@@ -135,6 +135,74 @@ fn panel_bins_media_and_subclips_are_filed_where_the_panel_puts_them() {
     assert_eq!(media.markers.len(), 1);
     assert!(media.info.duration >= s(9), "covers the subclip");
     assert!(report.mentions("same source"), "a second listing of the same media is reported");
+}
+
+#[test]
+fn panel_colour_labels_reach_media_subclips_and_sequences() {
+    let mut doc = document(vec![sequence("s", vec![track("video", 0, vec![clip("a", 0, 2)])])]);
+    let labelled = |name: &str, label: Option<u8>| {
+        let mut e = entry(name);
+        e.media_path = Some(format!("/media/{name}.mov"));
+        e.color_label = label;
+        e
+    };
+    let media = labelled("Take 1", Some(2));
+    let mut sub = labelled("Take 1 (part)", Some(3));
+    sub.subclip = Some(SubclipRange { start: s(1), end: s(9), hard: false });
+    let mut seq_entry = entry("Sequence s");
+    seq_entry.nested_sequence = Some("s".into());
+    seq_entry.color_label = Some(9);
+    // No label, and one past Premiere's sixteen: both keep the importer's default.
+    doc.items = vec![media, sub, seq_entry, labelled("Plain", None), labelled("Past", Some(16))];
+    let (imported, _) = run(&doc);
+    let label = |name: &str| imported.project.items.values().find(|i| i.name == name).unwrap_or_else(|| panic!("{name}")).label;
+    assert_eq!(
+        [label("Take 1"), label("Take 1 (part)"), label("Sequence s")],
+        [Label::Caribbean, Label::Lavender, Label::Blue],
+        "the panel's own colours"
+    );
+    assert_eq!(label("Past"), label("Plain"));
+    assert_ne!(label("Plain"), Label::Caribbean);
+}
+
+#[test]
+fn a_clip_keeps_its_own_colour_label_when_its_item_has_another() {
+    // Relabelling media in the panel after placing it does not relabel the clips already placed.
+    let mut placed = clip("a", 0, 2);
+    placed.color_label = Some(4);
+    let mut doc = document(vec![sequence("s", vec![track("video", 0, vec![placed])])]);
+    let mut media = entry("Take 1");
+    media.media_path = Some("/media/a.mov".into());
+    media.color_label = Some(7);
+    doc.items = vec![media];
+    let (imported, _) = run(&doc);
+    let on_track = &timeline(&imported, "Sequence s").video_tracks[0].items[0];
+    assert_eq!(on_track.label, Label::Cerulean);
+    assert_eq!(imported.project.item(on_track.item).map(|i| i.label), Some(Label::Mango));
+}
+
+#[test]
+fn a_clip_playing_a_labelled_sequence_keeps_the_default_unless_it_has_its_own_label() {
+    let mut plain = clip("plain", 0, 2);
+    plain.media_path = None;
+    plain.nested_sequence = Some("in".into());
+    let mut own = clip("own", 2, 4);
+    own.media_path = None;
+    own.nested_sequence = Some("in".into());
+    own.color_label = Some(4);
+    let inner = sequence("in", vec![track("video", 0, vec![clip("a", 0, 4)])]);
+    let outer = sequence("out", vec![track("video", 0, vec![plain, own])]);
+    let mut doc = document(vec![inner, outer]);
+    let mut listed = entry("Sequence in");
+    listed.nested_sequence = Some("in".into());
+    listed.color_label = Some(7);
+    doc.items = vec![listed];
+    let (imported, _) = run(&doc);
+    let items = &timeline(&imported, "Sequence out").video_tracks[0].items;
+    let inner_item = imported.project.items.values().find(|i| i.name == "Sequence in").unwrap();
+    assert_eq!(inner_item.label, Label::Mango, "the sequence shows its panel label");
+    assert_eq!(items[0].label, Label::Forest, "an unlabelled clip keeps the default, not the sequence's panel label");
+    assert_eq!(items[1].label, Label::Cerulean, "a clip's own label wins");
 }
 
 #[test]

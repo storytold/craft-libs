@@ -187,8 +187,12 @@ fn a_mapping_names_only_configured_floors_and_residues() {
 
 /// The setup of [`setup_with`] with one floor 1 (partition list, then classes) and one residue.
 fn books_setup(floor: &dyn Fn(&mut BitWriter), residue: &dyn Fn(&mut BitWriter)) -> Option<VorbisModes> {
-    let plain = Codebook { dims: 1, lookup: 0 };
-    VorbisModes::parse(&identification(), &setup_parts(&[false, true], plain, 0, 0, floor, residue))
+    books_setup_with(Codebook { dims: 1, lookup: 0 }, floor, residue)
+}
+
+/// [`books_setup`] with the given codebook.
+fn books_setup_with(book: Codebook, floor: &dyn Fn(&mut BitWriter), residue: &dyn Fn(&mut BitWriter)) -> Option<VorbisModes> {
+    VorbisModes::parse(&identification(), &setup_parts(&[false, true], book, 0, 0, floor, residue))
 }
 
 #[test]
@@ -203,9 +207,28 @@ fn residue_books_name_configured_codebooks() {
     let floor = |w: &mut BitWriter| {
         w.put(0, 6).put(1, 16).put(0, 5).put(0, 2).put(0, 4);
     };
-    assert!(books_setup(&floor, &residue(0, 0)).is_some());
-    assert_eq!(books_setup(&floor, &residue(1, 0)), None, "classbook 1 of one codebook");
-    assert_eq!(books_setup(&floor, &residue(0, 1)), None, "book 1 of one codebook");
+    let mapped = Codebook { dims: 1, lookup: 1 };
+    assert!(books_setup_with(mapped, &floor, &residue(0, 0)).is_some());
+    assert_eq!(books_setup_with(mapped, &floor, &residue(1, 0)), None, "classbook 1 of one codebook");
+    assert_eq!(books_setup_with(mapped, &floor, &residue(0, 1)), None, "book 1 of one codebook");
+}
+
+#[test]
+fn residue_cascade_books_need_a_value_mapping() {
+    // one classification with the first cascade bit set, naming book 0; or no cascade books
+    let cascade = |w: &mut BitWriter| {
+        w.put(0, 6).put(0, 16).put(0, 24).put(0, 24).put(0, 24).put(0, 6).put(0, 8).put(1, 3).put(0, 1).put(0, 8);
+    };
+    let classbook_only = |w: &mut BitWriter| {
+        w.put(0, 6).put(0, 16).put(0, 24).put(0, 24).put(0, 24).put(0, 6).put(0, 8).put(0, 3).put(0, 1);
+    };
+    let floor = |w: &mut BitWriter| {
+        w.put(0, 6).put(1, 16).put(0, 5).put(0, 2).put(0, 4);
+    };
+    let scalar = Codebook { dims: 1, lookup: 0 };
+    assert_eq!(books_setup_with(scalar, &floor, &cascade), None, "cascade book of lookup type 0");
+    assert!(books_setup_with(scalar, &floor, &classbook_only).is_some(), "classbook of lookup type 0");
+    assert!(books_setup_with(Codebook { dims: 1, lookup: 1 }, &floor, &cascade).is_some());
 }
 
 #[test]

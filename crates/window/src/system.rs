@@ -1,6 +1,6 @@
-//! `WindowSystem`: the OS calls the window host makes outside egui (desktop pointer, mouse button and modifier state,
-//! pointer warp, monitors). egui-free. `SystemWindows` is the running platform's, `ListingWindows` the running
-//! platform's with the monitors from a listing the app supplies, `FakeSystem` the scripted implementation for tests.
+//! `WindowSystem`: the OS calls the window host makes outside egui (desktop pointer, mouse button, modifier and key
+//! state, monitors). egui-free. `SystemWindows` is the running platform's, `ListingWindows` the running platform's
+//! with the monitors from a listing the app supplies, `FakeSystem` the scripted implementation for tests.
 
 use craft_behavior::Monitor;
 use std::sync::Mutex;
@@ -57,10 +57,25 @@ fn physical_buttons(physical: [bool; 5], swapped: bool) -> HeldButtons {
     held
 }
 
-/// OS services the multi-window driver reads. Every method runs in the UI's `set_input`, outside every egui lock.
+/// One reading of the desktop pointer.
+#[derive(Clone, Copy, Debug)]
+pub struct DesktopPointer {
+    /// The platform's desktop points, when it can convert the sampled position.
+    pub points: Option<[f32; 2]>,
+    /// Physical desktop pixels, when the platform reports them for the same reading.
+    pub pixels: Option<[f32; 2]>,
+}
+
+/// OS services the multi-window driver reads. Every method runs on the UI thread, outside every egui lock:
+/// [`window_maximized`](Self::window_maximized) in the pass that asks, the others in the UI's `set_input`.
 pub trait WindowSystem: Send + Sync {
     /// The system pointer in desktop points, or `None` where the platform does not tell (Wayland, the web).
     fn desktop_pointer(&self) -> Option<[f32; 2]>;
+
+    /// The pointer in desktop points, with the physical position when available.
+    fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
+        self.desktop_pointer().map(|points| DesktopPointer { points: Some(points), pixels: None })
+    }
 
     /// Every mouse button down now, or `None` where the platform does not tell. Read while the OS moves a window for a
     /// drag and sends the app no pointer events, and to find a release the window never received.
@@ -73,14 +88,35 @@ pub trait WindowSystem: Send + Sync {
     /// does not tell. Read while the OS moves a window for a drag and sends the app no key events.
     fn command_held(&self) -> Option<bool>;
 
-    /// Moves the system pointer to `to` in desktop points. Returns whether the platform moved it.
-    fn warp_pointer(&self, to: [f32; 2]) -> bool;
+    /// Whether the physical key `name` is down now, or `None` where the platform does not tell or has no such key.
+    /// `name` is the key's name as `egui::Key::name` gives it (`"Space"`, `"A"`, `"Left"`), for the key at that place
+    /// on a US keyboard. On macOS, a key the keypad also types (a digit, Enter, Period, Slash, Minus or Equals) is down
+    /// while either its main key or its keypad key is down, since the key stage holds a keypad press as the key it
+    /// types. Plus reads its keypad key. Read to find a key release the window never receives.
+    fn key_held(&self, name: &str) -> Option<bool> {
+        let _ = name;
+        None
+    }
+
+    /// Whether the app is the active app now, or `None` where the platform does not tell. Read so that a window focus
+    /// change the app never received (one lost while the computer slept) does not keep its palettes above other apps.
+    fn app_active(&self) -> Option<bool> {
+        None
+    }
+
+    /// Whether the app's window titled `title` is maximized now, or `None` where the platform does not tell or the title
+    /// does not name one state. Read when an action turns on the state (a double click on the title bar), because on
+    /// macOS egui reports the state the window was created with, or the last one the app set.
+    fn window_maximized(&self, title: &str) -> Option<bool> {
+        let _ = title;
+        None
+    }
 
     /// The connected monitors.
     fn monitors(&self) -> Vec<Monitor>;
 }
 
-/// A platform with none of the services: the pointer is unknown, cannot be moved, and no monitors are listed.
+/// A platform with none of the services: the pointer is unknown and no monitors are listed.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoWindows;
 
@@ -101,17 +137,14 @@ impl WindowSystem for NoWindows {
         None
     }
 
-    fn warp_pointer(&self, _: [f32; 2]) -> bool {
-        false
-    }
-
     fn monitors(&self) -> Vec<Monitor> {
         Vec::new()
     }
 }
 
-/// The running platform's services. AppKit tells the pointer, the primary button and Cmd on macOS (with the
-/// `appkit` feature); Windows tells the pointer; elsewhere none is told. It warps no pointer and lists no monitors.
+/// The running platform's services. AppKit tells the pointer, the primary button, Cmd and whether the app is active on
+/// macOS, and Core Graphics the state of a key (with the `appkit` feature); Windows tells the pointer, the mouse buttons and Ctrl; elsewhere
+/// none is told. It lists no monitors.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemWindows;
 
@@ -133,16 +166,21 @@ impl WindowSystem for SystemWindows {
         }
         #[cfg(windows)]
         {
-            // Physical pixels whatever this thread's DPI awareness.
-            let at = winsafe::GetPhysicalCursorPos().ok()?;
-            // 96 DPI is a scale of 1.
-            let scale = craft_win32::dpi_at(at)? as f32 / 96.0;
-            Some([at.x as f32 / scale, at.y as f32 / scale])
+            self.desktop_pointer_sample().and_then(|sample| sample.points)
         }
         #[cfg(not(any(all(feature = "appkit", target_os = "macos"), windows)))]
         {
             None
         }
+    }
+
+    #[cfg(windows)]
+    fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
+        // Physical pixels whatever this thread's DPI awareness.
+        let at = winsafe::GetPhysicalCursorPos().ok()?;
+        let pixels = [at.x as f32, at.y as f32];
+        let points = craft_win32::dpi_at(at).map(|dpi| pixels.map(|coordinate| coordinate / (dpi as f32 / 96.0)));
+        Some(DesktopPointer { points, pixels: Some(pixels) })
     }
 
     /// AppKit's `pressedMouseButtons` has one bit per button in the order of [`HeldButtons`]'s constants. Windows tells
@@ -186,11 +224,45 @@ impl WindowSystem for SystemWindows {
         }
     }
 
+    /// Windows tells the state of either Ctrl key through `GetAsyncKeyState`.
     fn command_held(&self) -> Option<bool> {
         #[cfg(all(feature = "appkit", target_os = "macos"))]
         {
             use objc2_app_kit::{NSEvent, NSEventModifierFlags};
             Some(NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Command))
+        }
+        #[cfg(windows)]
+        {
+            Some(winsafe::GetAsyncKeyState(winsafe::co::VK::CONTROL))
+        }
+        #[cfg(not(any(all(feature = "appkit", target_os = "macos"), windows)))]
+        {
+            None
+        }
+    }
+
+    /// Core Graphics tells the state of a key by its virtual key code in the combined session state. A key the keypad
+    /// also types (a digit, Enter, Period, Slash, Minus or Equals) is down while either of its two keys is down.
+    /// Plus reads only its keypad key.
+    fn key_held(&self, name: &str) -> Option<bool> {
+        #[cfg(all(feature = "appkit", target_os = "macos"))]
+        {
+            use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
+            combined_key_state(name, |code| CGEventSource::key_state(CGEventSourceStateID::CombinedSessionState, code))
+        }
+        #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+        {
+            let _ = name;
+            None
+        }
+    }
+
+    /// AppKit's `NSApplication.isActive`, read on the main thread.
+    fn app_active(&self) -> Option<bool> {
+        #[cfg(all(feature = "appkit", target_os = "macos"))]
+        {
+            let mtm = objc2::MainThreadMarker::new()?;
+            Some(objc2_app_kit::NSApplication::sharedApplication(mtm).isActive())
         }
         #[cfg(not(all(feature = "appkit", target_os = "macos")))]
         {
@@ -198,13 +270,142 @@ impl WindowSystem for SystemWindows {
         }
     }
 
-    fn warp_pointer(&self, _: [f32; 2]) -> bool {
-        false
+    /// AppKit's `NSWindow.isZoomed` ([`crate::mac::is_zoomed`]); `None` elsewhere, where egui reports the state itself.
+    fn window_maximized(&self, title: &str) -> Option<bool> {
+        crate::mac::is_zoomed(title)
     }
 
     fn monitors(&self) -> Vec<Monitor> {
         Vec::new()
     }
+}
+
+/// Whether either macOS key that types `name` is down, or `None` for a name with no main or keypad key.
+#[cfg(any(all(feature = "appkit", target_os = "macos"), test))]
+fn combined_key_state(name: &str, down: impl Fn(u16) -> bool) -> Option<bool> {
+    let (main, keypad) = (mac_key_code(name), mac_keypad_code(name));
+    if main.is_none() && keypad.is_none() {
+        return None;
+    }
+    Some(main.is_some_and(&down) || keypad.is_some_and(down))
+}
+
+/// The macOS virtual key code (`kVK_ANSI_Keypad*`) of the keypad key that types `name`: the key stage
+/// holds a keypad press as the key it types. Plus has no unshifted main key. `None` for a key the keypad does not type.
+#[cfg(any(all(feature = "appkit", target_os = "macos"), test))]
+fn mac_keypad_code(name: &str) -> Option<u16> {
+    Some(match name {
+        "Period" => 0x41,
+        "Plus" => 0x45,
+        "Slash" => 0x4B,
+        "Enter" => 0x4C,
+        "Minus" => 0x4E,
+        "Equals" => 0x51,
+        "0" => 0x52,
+        "1" => 0x53,
+        "2" => 0x54,
+        "3" => 0x55,
+        "4" => 0x56,
+        "5" => 0x57,
+        "6" => 0x58,
+        "7" => 0x59,
+        "8" => 0x5B,
+        "9" => 0x5C,
+        _ => return None,
+    })
+}
+
+/// The macOS virtual key code (`kVK_*` in `HIToolbox/Events.h`) of the physical key `name`, as `egui::Key::name` names
+/// the key at that place on a US keyboard, plus the ISO section key and F16 through F20. `None` for a name with no
+/// fixed main key, including Plus, which only the keypad types without Shift.
+#[cfg(any(all(feature = "appkit", target_os = "macos"), test))]
+fn mac_key_code(name: &str) -> Option<u16> {
+    Some(match name {
+        "A" => 0x00,
+        "S" => 0x01,
+        "D" => 0x02,
+        "F" => 0x03,
+        "H" => 0x04,
+        "G" => 0x05,
+        "Z" => 0x06,
+        "X" => 0x07,
+        "C" => 0x08,
+        "V" => 0x09,
+        "IntlBackslash" => 0x0A,
+        "B" => 0x0B,
+        "Q" => 0x0C,
+        "W" => 0x0D,
+        "E" => 0x0E,
+        "R" => 0x0F,
+        "Y" => 0x10,
+        "T" => 0x11,
+        "1" => 0x12,
+        "2" => 0x13,
+        "3" => 0x14,
+        "4" => 0x15,
+        "6" => 0x16,
+        "5" => 0x17,
+        "Equals" => 0x18,
+        "9" => 0x19,
+        "7" => 0x1A,
+        "Minus" => 0x1B,
+        "8" => 0x1C,
+        "0" => 0x1D,
+        "CloseBracket" => 0x1E,
+        "O" => 0x1F,
+        "U" => 0x20,
+        "OpenBracket" => 0x21,
+        "I" => 0x22,
+        "P" => 0x23,
+        "Enter" => 0x24,
+        "L" => 0x25,
+        "J" => 0x26,
+        "Quote" => 0x27,
+        "K" => 0x28,
+        "Semicolon" => 0x29,
+        "Backslash" => 0x2A,
+        "Comma" => 0x2B,
+        "Slash" => 0x2C,
+        "N" => 0x2D,
+        "M" => 0x2E,
+        "Period" => 0x2F,
+        "Tab" => 0x30,
+        "Space" => 0x31,
+        "Backtick" => 0x32,
+        "Backspace" => 0x33,
+        "Escape" => 0x35,
+        "F17" => 0x40,
+        "F18" => 0x4F,
+        "F19" => 0x50,
+        "F20" => 0x5A,
+        "F5" => 0x60,
+        "F6" => 0x61,
+        "F7" => 0x62,
+        "F3" => 0x63,
+        "F8" => 0x64,
+        "F9" => 0x65,
+        "F11" => 0x67,
+        "F13" => 0x69,
+        "F16" => 0x6A,
+        "F14" => 0x6B,
+        "F10" => 0x6D,
+        "F12" => 0x6F,
+        "F15" => 0x71,
+        "Insert" => 0x72,
+        "Home" => 0x73,
+        "PageUp" => 0x74,
+        "Delete" => 0x75,
+        "F4" => 0x76,
+        "End" => 0x77,
+        "F2" => 0x78,
+        "PageDown" => 0x79,
+        "F1" => 0x7A,
+        "Left" => 0x7B,
+        "Right" => 0x7C,
+        "Down" => 0x7D,
+        "Up" => 0x7E,
+        _ => return None,
+    })
 }
 
 /// How long [`ListingWindows`] uses one listing of the monitors. Placement asks for the monitors several times a frame;
@@ -214,8 +415,10 @@ pub const RELIST_AFTER: Duration = Duration::from_secs(1);
 
 /// The platform's services of [`SystemWindows`], with the monitors from a listing the app supplies (winit's, for an
 /// eframe app), listed again once [`RELIST_AFTER`] has passed. On Windows each monitor gets the work area the taskbar
-/// leaves free. On macOS no monitors are listed while the displays have different scales: winit gives each display's
-/// position in that display's own scale, so the pixel areas of such displays overlap or leave gaps.
+/// leaves free. On macOS (with the `appkit` feature, listed on the main thread) each monitor gets the part of its screen
+/// the menu bar and a visible Dock leave free, which a listing on another thread keeps, and no monitors are listed while the displays have different scales:
+/// winit gives each display's position in that display's own scale, so the pixel areas of such displays overlap or leave
+/// gaps. Elsewhere the monitors have no work area.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct ListingWindows {
     list: Box<dyn Fn() -> Option<Vec<Monitor>> + Send + Sync>,
@@ -263,6 +466,10 @@ impl WindowSystem for ListingWindows {
         SystemWindows.desktop_pointer()
     }
 
+    fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
+        SystemWindows.desktop_pointer_sample()
+    }
+
     fn buttons_held(&self) -> Option<HeldButtons> {
         SystemWindows.buttons_held()
     }
@@ -275,8 +482,16 @@ impl WindowSystem for ListingWindows {
         SystemWindows.command_held()
     }
 
-    fn warp_pointer(&self, to: [f32; 2]) -> bool {
-        SystemWindows.warp_pointer(to)
+    fn key_held(&self, name: &str) -> Option<bool> {
+        SystemWindows.key_held(name)
+    }
+
+    fn app_active(&self) -> Option<bool> {
+        SystemWindows.app_active()
+    }
+
+    fn window_maximized(&self, title: &str) -> Option<bool> {
+        SystemWindows.window_maximized(title)
     }
 
     /// The monitors of the last listing that succeeded, listed again once [`RELIST_AFTER`] has passed since the last
@@ -285,15 +500,15 @@ impl WindowSystem for ListingWindows {
         let now = (self.now)();
         // A poisoned lock still holds consistent plain data. The listing runs with the lock released: on macOS it waits
         // for the main thread, which may be asking for the monitors at the same time.
-        let (kept, stored, number) = {
+        let (stored, number) = {
             let mut listed = self.listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let kept = match &listed.last {
-                Some((at, monitors)) if now.saturating_duration_since(*at) < RELIST_AFTER => return monitors.clone(),
-                Some((_, monitors)) => monitors.clone(),
-                None => Vec::new(),
-            };
+            if let Some((at, monitors)) = &listed.last
+                && now.saturating_duration_since(*at) < RELIST_AFTER
+            {
+                return monitors.clone();
+            }
             listed.started += 1;
-            (kept, listed.stored, listed.started)
+            (listed.stored, listed.started)
         };
         let listing = (self.list)();
         let mut listed = self.listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -309,9 +524,10 @@ impl WindowSystem for ListingWindows {
         let monitors = match listing {
             Some(monitors) => {
                 listed.stored = number;
-                monitors
+                let kept = listed.last.as_ref().map_or(&[][..], |(_, monitors)| monitors.as_slice());
+                keep_work_areas(monitors, kept)
             }
-            None => kept,
+            None => listed.last.as_ref().map_or_else(Vec::new, |(_, monitors)| monitors.clone()),
         };
         // An overlapping attempt that started later may have recorded a later time; the last attempt's time stays.
         let at = listed.last.as_ref().map_or(now, |(at, _)| now.max(*at));
@@ -320,12 +536,85 @@ impl WindowSystem for ListingWindows {
     }
 }
 
-/// `monitors` as placement reads them on the running platform: on Windows with each one's work area, on macOS none
-/// unless every display has the same scale. `None` when a display's area no longer matches the listing.
+/// `monitors`, where one listed without a work area takes the one it has in `kept`, the listing before, when it is
+/// otherwise the same monitor: a listing off the main thread of macOS reads no work areas.
+#[cfg(not(target_arch = "wasm32"))]
+fn keep_work_areas(mut monitors: Vec<Monitor>, kept: &[Monitor]) -> Vec<Monitor> {
+    for monitor in monitors.iter_mut().filter(|monitor| monitor.work_px.is_none()) {
+        let area = |of: &Monitor| (of.pos_px, of.size_px, of.scale);
+        let before = kept.iter().find(|before| before.key == monitor.key && area(before) == area(monitor));
+        monitor.work_px = before.and_then(|before| before.work_px);
+    }
+    monitors
+}
+
+/// `monitors` as placement reads them on the running platform: on Windows with each one's work area, on macOS with the
+/// work area of each one AppKit tells ([`screens`]), and none unless every display has the same scale. `None` when a
+/// display's area no longer matches the listing (Windows).
 #[cfg(not(target_arch = "wasm32"))]
 fn for_placement(monitors: Vec<Monitor>) -> Option<Vec<Monitor>> {
-    let monitors = if cfg!(target_os = "macos") { one_scale_only(monitors) } else { monitors };
+    let monitors = if cfg!(target_os = "macos") { with_visible_frames(one_scale_only(monitors), &screens()) } else { monitors };
     for_placement_with(monitors, cfg!(windows), monitor_areas_px)
+}
+
+/// One screen as AppKit measures it: x, y, width and height in points, from the bottom-left corner of the primary
+/// screen, y up.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug)]
+struct Screen {
+    /// The whole screen.
+    frame: [f64; 4],
+    /// The part the menu bar and a visible Dock leave free.
+    visible: [f64; 4],
+}
+
+/// The screens, the primary one first, through `NSScreen`. Empty without the `appkit` feature, on other platforms and
+/// off the main thread, where AppKit is out of reach.
+#[cfg(not(target_arch = "wasm32"))]
+fn screens() -> Vec<Screen> {
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    {
+        use objc2_foundation::NSRect;
+        let Some(mtm) = objc2::MainThreadMarker::new() else { return Vec::new() };
+        let edges = |rect: NSRect| [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height];
+        objc2_app_kit::NSScreen::screens(mtm)
+            .iter()
+            .map(|screen| Screen { frame: edges(screen.frame()), visible: edges(screen.visibleFrame()) })
+            .collect()
+    }
+    #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+    {
+        Vec::new()
+    }
+}
+
+/// `monitors`, each with the visible part of the screen of `screens` (the primary one first) that covers the same
+/// pixels as its work area. A monitor that no screen matches gets no work area here. [`ListingWindows`] then keeps the
+/// work area from the previous listing if the monitor is otherwise unchanged.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_visible_frames(monitors: Vec<Monitor>, screens: &[Screen]) -> Vec<Monitor> {
+    let Some(primary) = screens.first() else { return monitors };
+    let height = primary.frame[3];
+    monitors
+        .into_iter()
+        .map(|monitor| {
+            let to_px = |rect| flipped_px(rect, height, f64::from(monitor.scale));
+            let screen = screens.iter().find(|screen| to_px(screen.frame) == Some((monitor.pos_px, monitor.size_px)));
+            match screen.and_then(|screen| to_px(screen.visible)) {
+                Some((pos, size)) => monitor.with_work_px(pos, size),
+                None => monitor,
+            }
+        })
+        .collect()
+}
+
+/// AppKit's `rect` (x, y, width and height in points, y up from the foot of the primary screen, which is
+/// `primary_height` points tall) in desktop pixels at `scale`, y down from the primary screen's top. `None` for an
+/// empty one.
+#[cfg(not(target_arch = "wasm32"))]
+fn flipped_px([x, y, width, height]: [f64; 4], primary_height: f64, scale: f64) -> Option<PixelArea> {
+    let px = |points: f64| (points * scale).round() as i32;
+    from_edges(px(x), px(primary_height - y - height), px(x + width), px(primary_height - y))
 }
 
 /// `monitors`, each with the work area `areas` gives for its corner. `areas` returns the area and the work area of the
@@ -435,15 +724,15 @@ fn one_scale_only(monitors: Vec<Monitor>) -> Vec<Monitor> {
 }
 
 /// The top-left corner and size of the pixel rectangle with these edges; `None` for an empty or inverted one.
-#[cfg(any(windows, test))]
+#[cfg(not(target_arch = "wasm32"))]
 fn from_edges(left: i32, top: i32, right: i32, bottom: i32) -> Option<([i32; 2], [u32; 2])> {
     let width = u32::try_from(right.checked_sub(left)?).ok().filter(|width| *width > 0)?;
     let height = u32::try_from(bottom.checked_sub(top)?).ok().filter(|height| *height > 0)?;
     Some(([left, top], [width, height]))
 }
 
-/// A scripted system: the pointer, the button and modifier state and the monitors are set by the test, warps are
-/// recorded.
+/// A scripted system: the pointer, the button, modifier and key state, whether the app is active, whether a window is
+/// maximized and the monitors are set by the test.
 #[derive(Debug, Default)]
 pub struct FakeSystem {
     state: Mutex<FakeState>,
@@ -451,12 +740,17 @@ pub struct FakeSystem {
 
 #[derive(Debug, Default)]
 struct FakeState {
-    pointer: Option<[f32; 2]>,
+    pointer: Option<DesktopPointer>,
     buttons: Option<HeldButtons>,
     discards: usize,
     command: Option<bool>,
+    /// The keys reported down, by name; `None` where the platform does not tell.
+    keys: Option<Vec<String>>,
+    /// Whether the app is active; `None` where the platform does not tell.
+    active: Option<bool>,
+    /// The title of a window and whether it is maximized; `None` where the platform does not tell.
+    maximized: Option<(String, bool)>,
     monitors: Vec<Monitor>,
-    warps: Vec<[f32; 2]>,
 }
 
 impl FakeSystem {
@@ -467,7 +761,12 @@ impl FakeSystem {
 
     /// Sets the desktop pointer.
     pub fn set_pointer(&self, pointer: Option<[f32; 2]>) {
-        self.with(|state| state.pointer = pointer);
+        self.with(|state| state.pointer = pointer.map(|points| DesktopPointer { points: Some(points), pixels: None }));
+    }
+
+    /// Sets the pointer's desktop points and physical pixels from the same reading.
+    pub fn set_pointer_sample(&self, pointer: DesktopPointer) {
+        self.with(|state| state.pointer = Some(pointer));
     }
 
     /// Sets the buttons the test system reports down; `None` where the platform does not tell.
@@ -485,14 +784,24 @@ impl FakeSystem {
         self.with(|state| state.command = held);
     }
 
+    /// Sets the keys the test system reports down, by their `egui::Key::name`; `None` where the platform does not tell.
+    pub fn set_keys_held(&self, held: Option<&[&str]>) {
+        self.with(|state| state.keys = held.map(|keys| keys.iter().map(|key| (*key).to_owned()).collect()));
+    }
+
+    /// Sets whether the test system reports the app active; `None` where the platform does not tell.
+    pub fn set_app_active(&self, active: Option<bool>) {
+        self.with(|state| state.active = active);
+    }
+
+    /// Sets whether the test system reports the window titled `title` maximized. It tells nothing of any other window.
+    pub fn set_window_maximized(&self, title: &str, maximized: bool) {
+        self.with(|state| state.maximized = Some((title.to_owned(), maximized)));
+    }
+
     /// Sets the monitors.
     pub fn set_monitors(&self, monitors: Vec<Monitor>) {
         self.with(|state| state.monitors = monitors);
-    }
-
-    /// The targets of every warp so far.
-    pub fn warps(&self) -> Vec<[f32; 2]> {
-        self.with(|state| state.warps.clone())
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut FakeState) -> R) -> R {
@@ -504,6 +813,10 @@ impl FakeSystem {
 
 impl WindowSystem for FakeSystem {
     fn desktop_pointer(&self) -> Option<[f32; 2]> {
+        self.desktop_pointer_sample().and_then(|sample| sample.points)
+    }
+
+    fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
         self.with(|state| state.pointer)
     }
 
@@ -520,12 +833,16 @@ impl WindowSystem for FakeSystem {
         self.with(|state| state.command)
     }
 
-    fn warp_pointer(&self, to: [f32; 2]) -> bool {
-        self.with(|state| {
-            state.warps.push(to);
-            state.pointer = Some(to);
-        });
-        true
+    fn key_held(&self, name: &str) -> Option<bool> {
+        self.with(|state| state.keys.as_ref().map(|keys| keys.iter().any(|key| key == name)))
+    }
+
+    fn app_active(&self) -> Option<bool> {
+        self.with(|state| state.active)
+    }
+
+    fn window_maximized(&self, title: &str) -> Option<bool> {
+        self.with(|state| state.maximized.as_ref().filter(|(window, _)| window == title).map(|(_, maximized)| *maximized))
     }
 
     fn monitors(&self) -> Vec<Monitor> {
@@ -535,7 +852,42 @@ impl WindowSystem for FakeSystem {
 
 #[cfg(test)]
 mod tests {
-    use super::{HeldButtons, physical_buttons};
+    use super::{HeldButtons, combined_key_state, mac_key_code, mac_keypad_code, physical_buttons};
+
+    /// A digit or Enter stays down while either its main key or its keypad key is down, and is up when both are up.
+    /// Plus reads only its keypad key, and a name with no key has no state even if the reader reports keys down.
+    #[test]
+    fn mac_key_state_combines_main_and_keypad_keys() {
+        for (name, main, keypad) in [("8", 0x1C, 0x5B), ("Enter", 0x24, 0x4C)] {
+            assert_eq!(combined_key_state(name, |code| code == main), Some(true), "the main key alone holds {name}");
+            assert_eq!(combined_key_state(name, |code| code == keypad), Some(true), "the keypad key alone holds {name}");
+            assert_eq!(combined_key_state(name, |_| false), Some(false), "both keys are up for {name}");
+        }
+        assert_eq!(combined_key_state("Plus", |code| code == 0x45), Some(true));
+        assert_eq!(combined_key_state("Plus", |_| false), Some(false));
+        assert_eq!(combined_key_state("no key", |_| true), None);
+    }
+
+    /// A key's macOS code is the one of its US place, whatever the layout types there (`kVK_ANSI_Y` and `kVK_ANSI_Z`
+    /// are the keys a German layout swaps); a name with no fixed key, such as a typed symbol, has none. A digit or
+    /// Enter also has the keypad key that types it. The ISO section key and extended function keys have fixed places,
+    /// and Plus has only a keypad key that types it without Shift.
+    #[test]
+    fn mac_key_codes_follow_us_key_places() {
+        assert_eq!(mac_key_code("Space"), Some(0x31));
+        assert_eq!(mac_key_code("Y"), Some(0x10));
+        assert_eq!(mac_key_code("Z"), Some(0x06));
+        assert_eq!(mac_key_code("Left"), Some(0x7B));
+        assert_eq!(mac_key_code("IntlBackslash"), Some(0x0A));
+        assert_eq!(mac_key_code("F16"), Some(0x6A));
+        assert_eq!(mac_key_code("F17"), Some(0x40));
+        assert_eq!(mac_key_code("F20"), Some(0x5A));
+        assert_eq!((mac_key_code("Plus"), mac_keypad_code("Plus")), (None, Some(0x45)));
+        assert_eq!(mac_key_code(""), None);
+        assert_eq!((mac_key_code("8"), mac_keypad_code("8")), (Some(0x1C), Some(0x5B)));
+        assert_eq!((mac_key_code("Enter"), mac_keypad_code("Enter")), (Some(0x24), Some(0x4C)));
+        assert_eq!(mac_keypad_code("Space"), None);
+    }
 
     #[test]
     fn physical_buttons_map_to_held_buttons_and_follow_the_swap_setting() {
@@ -555,7 +907,11 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     mod listing {
-        use super::super::{ListingWindows, RELIST_AFTER, WindowSystem, for_placement_with, from_edges, monitors_of_displays, one_scale_only};
+        use super::super::{
+            ListingWindows, RELIST_AFTER, Screen, WindowSystem, for_placement_with, from_edges, monitors_of_displays, one_scale_only,
+            with_visible_frames,
+        };
+        use craft_behavior::placement::{Defaults, Placement, place};
         use craft_behavior::{Monitor, MonitorKey};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex};
@@ -630,6 +986,31 @@ mod tests {
             assert_eq!(names(system.monitors()), ["B"]);
         }
 
+        /// A listing that reads no work areas keeps those of the same displays; a display that moved loses its own.
+        #[test]
+        fn a_listing_without_work_areas_keeps_the_ones_of_the_same_displays() {
+            let listings = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&listings);
+            let (time, now) = clock();
+            let work = ([0, 25], [1920, 1055]);
+            let system = ListingWindows::timed(
+                move || {
+                    Some(match count.fetch_add(1, Ordering::SeqCst) {
+                        0 => vec![monitor("A", [0, 0], [1920, 1080], 1.0).with_work_px(work.0, work.1)],
+                        1 => vec![monitor("A", [0, 0], [1920, 1080], 1.0), monitor("B", [1920, 0], [1920, 1080], 1.0)],
+                        _ => vec![monitor("A", [-1920, 0], [1920, 1080], 1.0)],
+                    })
+                },
+                now,
+            );
+            let works = || system.monitors().into_iter().map(|monitor| monitor.work_px).collect::<Vec<_>>();
+            assert_eq!(works(), [Some(work)]);
+            advance(&time, RELIST_AFTER);
+            assert_eq!(works(), [Some(work), None], "the added display has none to keep");
+            advance(&time, RELIST_AFTER);
+            assert_eq!(works(), [None], "the moved display's old work area is elsewhere");
+        }
+
         /// A first listing that fails lists no monitors.
         #[test]
         fn a_failed_first_listing_lists_none() {
@@ -685,6 +1066,56 @@ mod tests {
             assert_eq!(names(system.monitors()), ["B"], "the overtaken listing returns the newer monitors");
             assert_eq!(names(system.monitors()), ["B"], "and leaves them listed");
             assert_eq!(listings.load(Ordering::SeqCst), 2);
+        }
+
+        /// A newer listing without work areas keeps the ones an older listing stored while it ran.
+        #[test]
+        fn a_listing_without_work_areas_keeps_the_latest_stored_work_area() {
+            let listings = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&listings);
+            let (time, now) = clock();
+            let (go_older, older_may_end) = std::sync::mpsc::channel::<()>();
+            let (older_started, wait_older_started) = std::sync::mpsc::channel::<()>();
+            let (older_ended, wait_older_ended) = std::sync::mpsc::channel::<()>();
+            let older_may_end = Mutex::new(older_may_end);
+            let wait_older_ended = Mutex::new(wait_older_ended);
+            let before = ([0, 25], [1920, 1055]);
+            let work = ([0, 25], [1920, 1000]);
+            let system = Arc::new(ListingWindows::timed(
+                move || {
+                    let display = monitor("A", [0, 0], [1920, 1080], 1.0);
+                    Some(vec![match count.fetch_add(1, Ordering::SeqCst) {
+                        0 => display.with_work_px(before.0, before.1),
+                        1 => {
+                            older_started.send(()).unwrap();
+                            older_may_end.lock().unwrap().recv().unwrap();
+                            display.with_work_px(work.0, work.1)
+                        }
+                        _ => {
+                            go_older.send(()).unwrap();
+                            wait_older_ended.lock().unwrap().recv().unwrap();
+                            display
+                        }
+                    }])
+                },
+                now,
+            ));
+            assert_eq!(system.monitors()[0].work_px, Some(before));
+            advance(&time, RELIST_AFTER);
+            let older = {
+                let system = Arc::clone(&system);
+                std::thread::spawn(move || {
+                    let monitors = system.monitors();
+                    older_ended.send(()).unwrap();
+                    monitors
+                })
+            };
+            wait_older_started.recv().unwrap();
+            let newer = system.monitors();
+            assert_eq!(older.join().unwrap()[0].work_px, Some(work));
+            assert_eq!(newer[0].work_px, Some(work), "the newer listing keeps the work area just stored");
+            assert_eq!(system.monitors()[0].work_px, Some(work), "and leaves it listed");
+            assert_eq!(listings.load(Ordering::SeqCst), 3);
         }
 
         /// A listing that succeeds is kept even when another caller's listing failed while it ran.
@@ -836,6 +1267,64 @@ mod tests {
         fn a_corner_no_display_shows_fails_the_listing_where_displays_have_work_areas() {
             let gone = for_placement_with(vec![monitor("A", [-1920, 0], [1920, 1080], 1.0)], true, |_| None);
             assert!(gone.is_none(), "a stale rectangle is not kept");
+        }
+
+        /// A 2048 × 1152 pt primary screen with a 25 pt menu bar.
+        const PRIMARY: Screen = Screen { frame: [0.0, 0.0, 2048.0, 1152.0], visible: [0.0, 0.0, 2048.0, 1127.0] };
+
+        fn work_of(monitor: Monitor, screens: &[Screen]) -> Option<([i32; 2], [u32; 2])> {
+            with_visible_frames(vec![monitor], screens).first().and_then(|monitor| monitor.work_px)
+        }
+
+        /// A window laid out from the menu bar to the foot of the screen (a hidden Dock takes no room) reopens as tall
+        /// as it was.
+        #[test]
+        fn a_window_reaching_the_foot_of_the_visible_frame_reopens_at_its_size() {
+            let main = monitor("Main", [0, 0], [2048, 1152], 1.0);
+            let mut saved = Placement::new([2048.0, 1127.0], 1.0);
+            saved.position_px = Some([0, 25]);
+            saved.monitor = Some(main.key.clone());
+            let placed = place(Some(&saved), &with_visible_frames(vec![main], &[PRIMARY]), None, &Defaults::new([1440.0, 900.0], [800.0, 500.0]));
+            assert_eq!((placed.position_px, placed.normal.size), (saved.position_px, saved.normal.size));
+        }
+
+        /// AppKit's rectangles count up from the foot of the primary screen; the work area counts down from its top,
+        /// for a screen on any side of the primary one, and loses the side the Dock is on.
+        #[test]
+        fn visible_frames_become_work_areas_on_every_side_of_the_primary() {
+            let side = |x: f64, y: f64, visible: [f64; 4]| [PRIMARY, Screen { frame: [x, y, 1920.0, 1200.0], visible }];
+            let second = |pos| monitor("Second", pos, [1920, 1200], 1.0);
+            // On the right with its foot at the primary's, a 70 pt Dock at the foot.
+            let right = side(2048.0, 0.0, [2048.0, 70.0, 1920.0, 1105.0]);
+            assert_eq!(work_of(second([2048, -48]), &right), Some(([2048, -23], [1920, 1105])));
+            // On the left with its top at the primary's, the Dock on its left edge.
+            let left = side(-1920.0, -48.0, [-1850.0, -48.0, 1850.0, 1175.0]);
+            assert_eq!(work_of(second([-1920, 0]), &left), Some(([-1850, 25], [1850, 1175])));
+            // Above, with nothing taken.
+            let above = side(0.0, 1152.0, [0.0, 1152.0, 1920.0, 1200.0]);
+            assert_eq!(work_of(second([0, -1200]), &above), Some(([0, -1200], [1920, 1200])));
+            // Below, the Dock on its right edge.
+            let below = side(0.0, -1200.0, [0.0, -1200.0, 1850.0, 1175.0]);
+            assert_eq!(work_of(second([0, 1152]), &below), Some(([0, 1177], [1850, 1175])));
+            // The primary beside any of them keeps its own.
+            assert_eq!(work_of(monitor("Main", [0, 0], [2048, 1152], 1.0), &below), Some(([0, 25], [2048, 1127])));
+        }
+
+        #[test]
+        fn a_visible_frame_is_measured_in_the_pixels_of_a_dense_display() {
+            let screen = Screen { frame: [0.0, 0.0, 1440.0, 900.0], visible: [0.0, 80.0, 1440.0, 795.5] };
+            assert_eq!(work_of(monitor("Built-in", [0, 0], [2880, 1800], 2.0), &[screen]), Some(([0, 49], [2880, 1591])));
+        }
+
+        /// A screen that covers other pixels than the listed display, or has no visible part, gives no work area, and
+        /// the display stays listed.
+        #[test]
+        fn a_display_without_a_matching_screen_stays_listed_with_no_work_area() {
+            let monitors = vec![monitor("Main", [0, 0], [2560, 1440], 1.0)];
+            let covered = Screen { visible: [0.0; 4], frame: [0.0, 0.0, 2560.0, 1440.0] };
+            for screens in [&[][..], &[PRIMARY], &[covered]] {
+                assert_eq!(with_visible_frames(monitors.clone(), screens), monitors, "{screens:?}");
+            }
         }
 
         /// Each handle takes the name and rectangle of the display with its value; a handle whose display is no longer

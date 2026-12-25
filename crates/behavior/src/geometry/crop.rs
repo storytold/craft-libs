@@ -431,7 +431,7 @@ fn held(r: Rect, hx: i8, hy: i8, d: Vec2, hold: AspectHold) -> (Vec2, Option<f64
             let t = d.dot(v) / v.hypot2();
             if t.is_finite() { (v * t, None) } else { (d, None) }
         }
-        AspectHold::Diagonal => (d, (w > 0.0 && h > 0.0).then(|| w / h)),
+        AspectHold::Diagonal => (d, (w > 0.0 && h > 0.0).then_some(w / h)),
     }
 }
 

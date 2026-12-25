@@ -21,13 +21,16 @@ pub enum Anchor {
     Corner(Rect, Align2),
     /// The placed panel rect of the parent layer the overlay opened from.
     Parent,
+    /// The placed rect of the nearest enclosing container whose surface is a panel, else the opener's rect.
+    Panel,
 }
 
 /// Where a floating layer sits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct FloatPlace {
-    /// Where the layer's `corner` sits, in the layer's parent space; `None` centres it in the viewport.
+    /// Where the layer's `corner` sits, in the layer's parent space; `None` centers it in the viewport as it opens
+    /// (unless `top` sets its top share).
     pub pos: Option<Pos2>,
     /// The corner of the layer that sits at `pos`.
     pub corner: Align2,
@@ -43,7 +46,9 @@ impl Default for FloatPlace {
 }
 
 impl FloatPlace {
-    /// Centred in the viewport.
+    /// Centered in the viewport as it opens. While it shows, a layer whose content grows or shrinks keeps its top edge
+    /// where it opened and stays centered across; it moves up only as far as its bottom edge needs to stay inside. It
+    /// is centered again when its available region changes.
     pub const fn centred() -> Self {
         FloatPlace { pos: None, corner: Align2::LEFT_TOP, top: None }
     }
@@ -64,6 +69,11 @@ impl FloatPlace {
     /// With its `corner` at `pos`.
     pub const fn corner_at(pos: Pos2, corner: Align2) -> Self {
         FloatPlace { pos: Some(pos), corner, top: None }
+    }
+
+    /// Whether the layer is centered on both axes: it has no position and no top share.
+    pub(crate) fn is_centered(&self) -> bool {
+        self.pos.is_none() && self.top.is_none()
     }
 
     /// The top left of a layer `size` large whose `corner` sits at `pos`; `None` for a centred layer.
@@ -150,10 +160,16 @@ pub enum Place {
         /// Beside the anchor, it lines up with the anchor's other end when that fits and the aligned end does not,
         /// instead of sliding inside the bounds: a submenu of a low row opens upward.
         flips_across: bool,
-        /// Where the layer sits from the place it would take: shifts it by this much.
-        offset: egui::Vec2,
+        /// Where the caller keeps the layer from the place it would take: shifts it by this much. Set, the caller owns
+        /// where the user moves the layer: it learns of a move from `PlacementChange` reports and gives the new
+        /// offset, so the layer keeps no dropped position of its own. Unset, a movable layer stays where the user
+        /// dropped it until it closes.
+        offset: Option<egui::Vec2>,
         /// A rect the layer keeps clear of, in the layer's own space.
         clear: Option<egui::Rect>,
+        /// A rect at the anchor, in the layer's own space, the layer stands off where it would cover it, past the rect on
+        /// its side or on the other side of the anchor: the mouse pointer, for a tooltip.
+        avoid: Option<egui::Rect>,
         /// Below or above the anchor, a layer that fits on neither side keeps its size and slides over the anchor,
         /// inside its bounds, instead of being cut to the room left beside it: a task bar under a crop frame that
         /// fills the canvas.
@@ -166,23 +182,24 @@ pub enum Place {
 impl Place {
     /// An anchored place.
     pub const fn anchored(anchor: Anchor, side: Side, align: Align) -> Self {
-        Place::Anchored { anchor, side, align, flips_across: false, offset: egui::Vec2::ZERO, clear: None, covers: false }
+        Place::Anchored { anchor, side, align, flips_across: false, offset: None, clear: None, avoid: None, covers: false }
     }
 
     /// The place, beside its anchor, lining up with the anchor's other end when that fits and the aligned end does not.
     pub const fn flipping_across(self) -> Self {
         match self {
-            Place::Anchored { anchor, side, align, offset, clear, covers, .. } => {
-                Place::Anchored { anchor, side, align, flips_across: true, offset, clear, covers }
+            Place::Anchored { anchor, side, align, offset, clear, avoid, covers, .. } => {
+                Place::Anchored { anchor, side, align, flips_across: true, offset, clear, avoid, covers }
             }
             float => float,
         }
     }
 
-    /// The place shifted by `by` from where it would sit; no change off `Anchored`.
+    /// The place shifted by `by` from where it would sit, the caller keeping where the user moves the layer (a zero
+    /// `by` too): it gives the offset a move leaves it at. No change off `Anchored`.
     pub fn offset(mut self, by: egui::Vec2) -> Self {
         if let Place::Anchored { offset, .. } = &mut self {
-            *offset = by;
+            *offset = Some(by);
         }
         self
     }
@@ -200,6 +217,14 @@ impl Place {
     pub fn clear_of(mut self, rect: egui::Rect) -> Self {
         if let Place::Anchored { clear, .. } = &mut self {
             *clear = Some(rect);
+        }
+        self
+    }
+
+    /// The place standing off `rect`, at its anchor, where the layer would cover it; no change off `Anchored`.
+    pub fn avoiding(mut self, rect: egui::Rect) -> Self {
+        if let Place::Anchored { avoid, .. } = &mut self {
+            *avoid = Some(rect);
         }
         self
     }
@@ -245,17 +270,24 @@ pub struct Resize {
     /// OS window the app runs the grips' drag, reports each step, and the OS offers no resize of its own; the window
     /// takes the size the caller places. A layer resizes as any other and reports the same steps.
     pub by_caller: bool,
+    /// Only the corner grips stand, never the grips along the edges: a layer with `RIGHT` and `BOTTOM` resizes by its
+    /// bottom right corner alone. Off by default. Keyboard Size mode still moves the edges, and an OS window that the
+    /// OS resizes keeps the OS's own edges.
+    pub corners_only: bool,
+    /// Each corner grip that stands shows a mark of short diagonal lines, so the user sees where to drag. Off by
+    /// default.
+    pub corner_marks: bool,
 }
 
 impl Resize {
     /// The layer keeps its size.
-    pub const NONE: Resize = Resize { edges: ResizeEdges::NONE, by_caller: false };
+    pub const NONE: Resize = Resize { edges: ResizeEdges::NONE, by_caller: false, corners_only: false, corner_marks: false };
     /// Grips on every free edge and corner.
-    pub const GRIPS: Resize = Resize { edges: ResizeEdges::ALL, by_caller: false };
+    pub const GRIPS: Resize = Resize { edges: ResizeEdges::ALL, by_caller: false, corners_only: false, corner_marks: false };
 
     /// Grips on the given edges only.
     pub fn edges(edges: ResizeEdges) -> Resize {
-        Resize { edges, by_caller: false }
+        Resize { edges, by_caller: false, corners_only: false, corner_marks: false }
     }
 }
 

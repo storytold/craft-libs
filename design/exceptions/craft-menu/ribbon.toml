@@ -1,0 +1,17 @@
+config_version = 1
+
+[[exception]]
+name = "ribbon-row-pad-item-spacing"
+kind = "marker"
+rule = "style-mutation"
+path = "crates/menu/src/ribbon.rs"
+reason = "The pad is the look's Region value, not a theme style; the item spacing is zeroed only around the row and restored right after."
+count = 2
+
+[[exception]]
+name = "ribbon-row-pad-space"
+kind = "marker"
+rule = "contract/egui-widget"
+path = "crates/menu/src/ribbon.rs"
+reason = "The pad is the look's Region inset, not a theme spacing token, so there is no token to pass to add_space."
+count = 2

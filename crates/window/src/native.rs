@@ -79,6 +79,12 @@ pub trait Hits: Send + Sync {
     fn background(&self) -> Option<[u8; 3]> {
         None
     }
+
+    /// Whether a press activates the window. A window that does not gets the press and leaves the keyboard where it is,
+    /// as a menu's window does.
+    fn activates(&self) -> bool {
+        true
+    }
 }
 
 /// The `WM_NCHITTEST` result for `zone`, or `None` for the default hit test. Only the maximize button is the
@@ -129,12 +135,19 @@ pub(crate) fn stated_opengl() -> Option<bool> {
     }
 }
 
+/// How far, in physical pixels, a window's client origin may lie from the one the app reported.
+#[cfg(any(windows, target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+pub(crate) const ORIGIN_SLOP: u32 = 2;
+
 /// Whether a window's client origin lies within `slop` physical pixels of the one the app reported, on both axes.
 /// Any pair of `i32` points is compared without overflow, so a reported origin far off screen is simply not near.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
 pub(crate) fn near_origin(origin: [i32; 2], reported: [i32; 2], slop: u32) -> bool {
     origin[0].abs_diff(reported[0]) <= slop && origin[1].abs_diff(reported[1]) <= slop
 }
+
+pub use crate::x11::X11Window;
+pub use crate::x11_search::X11Search;
 
 /// The operating system window of an app window.
 #[derive(Clone, Debug)]

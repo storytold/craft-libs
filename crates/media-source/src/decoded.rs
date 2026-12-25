@@ -30,10 +30,11 @@ pub fn compositor_frame(frame: DecodedFrame, pts: Tick) -> Result<VideoFrame> {
 ///   light, premultiplied), tagged full range. The samples of an RGB picture tagged limited range
 ///   are expanded to full range from black at 16 and white at 235, scaled to the plane's depth.
 ///   Alpha is read as full range.
-/// - The ITU-T H.273 color tags map onto [`ColorInfo`]. A matrix, transfer or primaries code
-///   that is unspecified or has no [`ColorInfo`] value takes BT.709, except that pictures under
-///   720 lines take the BT.601 matrix and BT.601 primaries (625-line primaries at 288 and 576
-///   lines, 525-line ones otherwise).
+/// - The ITU-T H.273 color tags map onto [`ColorInfo`] as [`Matrix::nearest_from_code`],
+///   [`Transfer::from_code`] and [`Primaries::nearest_from_code`] read them, approximations
+///   included. A code they don't read takes BT.709, except that pictures under 720 lines take
+///   the BT.601 matrix and BT.601 primaries (625-line primaries at 288 and 576 lines, 525-line
+///   ones otherwise).
 /// - The sample aspect ratio becomes the pixel aspect ratio, square when the picture has none.
 ///   The field order and the draft flag are not kept.
 pub fn compositor_frame_within(frame: DecodedFrame, pts: Tick, max_bytes: usize) -> Result<VideoFrame> {
@@ -61,28 +62,15 @@ pub fn compositor_frame_within(frame: DecodedFrame, pts: Tick, max_bytes: usize)
 /// The H.273 code points as [`ColorInfo`], with the defaults [`compositor_frame_within`] names.
 fn color_info(tags: ColorTags, height: u32) -> ColorInfo {
     let sd = height < 720;
-    let matrix = Matrix::from_code(tags.matrix).unwrap_or(if sd { Matrix::Bt601 } else { Matrix::Bt709 });
+    let matrix = Matrix::nearest_from_code(tags.matrix).map(|(m, _)| m).unwrap_or(if sd { Matrix::Bt601 } else { Matrix::Bt709 });
     let transfer = Transfer::from_code(tags.transfer).unwrap_or(Transfer::Bt709);
-    let primaries = primaries_from_code(tags.primaries).unwrap_or(match height {
+    let primaries = Primaries::nearest_from_code(tags.primaries).map(|(p, _)| p).unwrap_or(match height {
         288 | 576 => Primaries::Bt601_625,
         _ if sd => Primaries::Bt601_525,
         _ => Primaries::Bt709,
     });
     let range = if tags.full_range { Range::Full } else { Range::Limited };
     ColorInfo { matrix, transfer, primaries, range }
-}
-
-/// H.273 `ColourPrimaries` (table 2): 1 BT.709, 5 BT.601 625-line, 6 and 7 the 525-line
-/// primaries of SMPTE 170M and 240M, 9 BT.2020, 12 P3 with the D65 white point.
-fn primaries_from_code(c: u8) -> Option<Primaries> {
-    match c {
-        1 => Some(Primaries::Bt709),
-        5 => Some(Primaries::Bt601_625),
-        6 | 7 => Some(Primaries::Bt601_525),
-        9 => Some(Primaries::Bt2020),
-        12 => Some(Primaries::P3D65),
-        _ => None,
-    }
 }
 
 fn decode_error(what: &str) -> MediaError {
@@ -573,6 +561,16 @@ mod tests {
         let info = color_info(ColorTags::UNSPECIFIED, 1080);
         assert_eq!((info.primaries, info.matrix), (Primaries::Bt709, Matrix::Bt709));
         assert_eq!(color_info(tags(6, 1, 6, false), 1080).primaries, Primaries::Bt601_525);
+    }
+
+    #[test]
+    fn constant_luminance_and_dci_p3_pictures_take_their_nearest_matrix_and_primaries() {
+        // Small enough that the defaults would be BT.601's, so neither value can come from them.
+        let plane = |s: u16| Plane::packed(2, 2, 10, Samples::U16(vec![s; 4])).unwrap();
+        let mut frame = DecodedFrame::new(2, 2, ColorFamily::YCbCr, Subsampling::S444, vec![plane(940), plane(512), plane(512)], None).unwrap();
+        frame.color = ColorTags { primaries: 11, transfer: 18, matrix: 10, full_range: false };
+        let out = compositor_frame(frame, Tick::ZERO).unwrap();
+        assert_eq!((out.color.matrix, out.color.primaries), (Matrix::Bt2020Ncl, Primaries::P3D65));
     }
 
     #[test]

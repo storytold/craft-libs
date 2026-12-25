@@ -90,7 +90,7 @@ impl Image {
             return Ok(out);
         }
 
-        let luma = hdr.map(|c| cicp::luma_weights(cicp::primaries_or_bt709(c.primaries)));
+        let ootf = hdr.map(|c| cicp::hlg_ootf(cicp::luma_weights(cicp::primaries_or_bt709(c.primaries))));
         let mut src = Vec::new();
         let mut dst = Vec::new();
         src.try_reserve_exact(band * channels).map_err(|e| CodecError::LimitExceeded(format!("cannot reserve a conversion band: {e}")))?;
@@ -99,10 +99,11 @@ impl Image {
             let pixels = out_band.len() / 4;
             src.clear();
             src.extend((first * channels..(first + pixels) * channels).map(|i| read_normalized(self.data(), self.sample_type(), i)));
-            if let (Some(c), Some(luma)) = (hdr, luma) {
+            if let (Some(c), Some(ootf)) = (hdr, ootf) {
                 for px in src.chunks_exact_mut(channels) {
                     let [r, g, b, ..] = *px else { continue };
-                    let lin = if c.transfer == Cicp::TRANSFER_HLG { cicp::hlg_to_linear([r, g, b], luma) } else { [r, g, b].map(cicp::pq_to_linear) };
+                    let lin =
+                        if c.transfer == Cicp::TRANSFER_HLG { cicp::hlg_to_linear_with(&ootf, [r, g, b]) } else { [r, g, b].map(cicp::pq_to_linear) };
                     px[..3].copy_from_slice(&lin);
                 }
             }

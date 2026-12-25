@@ -12,6 +12,11 @@ pub enum Initial {
     Keep,
     /// The scope's first stop.
     First,
+    /// A layer's first control, as `Control`, unless a pointer press or click on the part that toggles it opened it:
+    /// then focus stays where it is, so the user works on where they pointed from with the layer beside it (a collapsed
+    /// column's flyout with `Flyout::pointer_keeps_focus`). The keyboard, an accessibility action and the app opening it
+    /// move focus in.
+    FirstUnlessPointed,
     /// The scope's first editable text or number field (read-only text is passed over), else its default stop, else the
     /// first stop of its body, else nothing: a dialog's default. A footer's or a header's buttons are not taken by the
     /// last rule. A dialog's scope with this rule opens with nothing focused instead where the root says so
@@ -20,6 +25,16 @@ pub enum Initial {
     /// The scope's first editable text or number field, by `FirstField`'s rules, whatever the root's
     /// [`DialogFocus`]: a dialog that opens to be typed in (a rename) asks for it.
     Field,
+    /// The first Tab entry of the scope's body that is not a text or number field, else nothing: a flyout that opens
+    /// on a panel focuses its first control, so the app's shortcuts keep working, and a button in the header of the
+    /// group it shows does not take the focus.
+    Control,
+    /// `Control` when the scope appears while a stop has the keyboard (its focus ring shows), else focus stays: a
+    /// floating tool window the app opens from a keyed control takes the focus, and one opened by the pointer, or
+    /// restored with nothing focused, or hidden by the shell and shown again, leaves it. Only a stop that had the
+    /// keyboard is the scope's opener, which a restoring scope gives the focus back to. One the shell hides after a press
+    /// in it gives the focus back only to the document canvas or a control on it.
+    KeyboardControl,
     /// The stop registered as the default.
     Default,
     /// The stop registered under this name.
@@ -79,6 +94,13 @@ pub struct FocusPolicy {
     /// draft as on leaving it, and the dialog then closes. Off (the default), one Escape cancels the typing with the
     /// dialog. A window that applies its rows as they change (a live Preferences window) keeps what was typed.
     pub escape_keeps_typing: bool,
+    /// In a dialog whose Escape closes it, Escape in a focused text field first leaves the field: it takes the
+    /// Escape, reverts any typing and gives up the focus, and the dialog stays open; the next Escape, with no stop
+    /// focused, closes the dialog. Off (the default), the field keeps the focus and an Escape it does not take for its
+    /// typing closes the dialog. A field the dialog's opening focused leaves on Escape too, so such a dialog opens on a
+    /// stop that is not a field (`Initial::First`) when one Escape should close it. For a tool window whose fields the
+    /// user leaves by Escape before closing it.
+    pub escape_leaves_fields: bool,
     /// The dialog holds its rows' values until OK (a form's draft, as a hosted form does): one Escape cancels the
     /// typing with the dialog, modeless or modal. Off, only a modal dialog does, since a modeless window's edits are
     /// the app's: its field takes the first Escape back and the next one closes the window.
@@ -98,6 +120,7 @@ impl FocusPolicy {
         list_enter: true,
         list: None,
         escape_keeps_typing: false,
+        escape_leaves_fields: false,
         holds_edits: false,
     };
     /// A pane: an F6 stop.
@@ -114,6 +137,7 @@ impl FocusPolicy {
         list_enter: true,
         list: None,
         escape_keeps_typing: false,
+        escape_leaves_fields: false,
         holds_edits: false,
     };
     /// A popup: focus moves in, Escape closes and focus returns to the opener.
@@ -128,6 +152,7 @@ impl FocusPolicy {
         list_enter: true,
         list: None,
         escape_keeps_typing: false,
+        escape_leaves_fields: false,
         holds_edits: false,
     };
     /// A menu: like a popup.
@@ -178,6 +203,12 @@ impl FocusPolicy {
         self
     }
 
+    /// Whether Escape in this dialog's text fields leaves the field first ([`FocusPolicy::escape_leaves_fields`]).
+    pub const fn escape_leaves_fields(mut self, on: bool) -> Self {
+        self.escape_leaves_fields = on;
+        self
+    }
+
     /// Whether this dialog holds its rows' values until OK, so one Escape cancels the typing with it even when it is
     /// modeless ([`FocusPolicy::holds_edits`]).
     pub const fn holds_edits(mut self, on: bool) -> Self {
@@ -222,6 +253,10 @@ pub enum KeepKeys {
     InlineArrows,
     /// All four arrows.
     BlockArrows,
+    /// Plain Tab and all four arrows.
+    TabAndBlockArrows,
+    /// Up and Down; a surrounding roving group still takes Left and Right.
+    VerticalArrows,
 }
 
 impl KeepKeys {
@@ -230,10 +265,29 @@ impl KeepKeys {
     pub(crate) fn keeps_arrow(self, mv: craft_behavior::NavMove) -> bool {
         use craft_behavior::NavMove;
         match self {
-            KeepKeys::BlockArrows => matches!(mv, NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward),
+            KeepKeys::BlockArrows | KeepKeys::TabAndBlockArrows => {
+                matches!(mv, NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward)
+            }
+            KeepKeys::VerticalArrows => matches!(mv, NavMove::Up | NavMove::Down),
             KeepKeys::InlineArrows => matches!(mv, NavMove::Back | NavMove::Forward),
             KeepKeys::None | KeepKeys::Tab => false,
         }
+    }
+
+    /// Whether a focused component with these keys keeps plain Tab from the focus order.
+    pub(crate) fn keeps_tab(self) -> bool {
+        matches!(self, KeepKeys::Tab | KeepKeys::TabAndBlockArrows)
+    }
+
+    /// Whether a focused component with these keys keeps all four arrows.
+    pub(crate) fn keeps_block_arrows(self) -> bool {
+        matches!(self, KeepKeys::BlockArrows | KeepKeys::TabAndBlockArrows)
+    }
+
+    /// Whether a focused component with these keys keeps Up and Down: every keep of all four arrows, and
+    /// `VerticalArrows`.
+    pub(crate) fn keeps_vertical_arrows(self) -> bool {
+        self.keeps_block_arrows() || self == KeepKeys::VerticalArrows
     }
 }
 
@@ -365,8 +419,13 @@ pub struct KeyUse {
     /// first entry they begin.
     pub type_ahead: bool,
     /// The component is a text field whose draft a press on a part declared `holds_drafts`, or on a popup layer above
-    /// it, leaves unapplied; a lone Alt in the field only alerts and a window deactivation does not commit the draft.
+    /// it, leaves unapplied; a lone Alt in the field only alerts (or does nothing, with `quiet_alt`) and a window
+    /// deactivation does not commit the draft.
     pub holds_drafts: bool,
+    /// With `holds_drafts`, a lone Alt in the component does nothing where it otherwise alerts: it still does not focus
+    /// the menu bar, so the draft keeps the focus. For a canvas text editor, whose Alt is a modifier of its own keys
+    /// (Alt with the arrows kerns) and where a tap of it refuses nothing.
+    pub quiet_alt: bool,
     /// While the component types, chords with the platform's command modifier and function keys still run the app's
     /// commands whatever the app's typing rule, as under `TypingRule::CommandKeysOnly`; the text editing chords stay
     /// the component's. For a canvas tool's text editor whose app runs its commands while typing.
@@ -374,6 +433,9 @@ pub struct KeyUse {
     /// The component keeps plain Tab (`KeepKeys::Tab`) but not Shift+Tab, which moves the focus out of it as from any
     /// stop: a canvas text editor whose host has no Tab keys of its own types Tab and leaves on Shift+Tab.
     pub shift_tab_leaves: bool,
+    /// A bare Tab moves the focus off the component however it got the focus, as from a text field, in a window whose
+    /// Tab otherwise hides the panels from a control a press focused (`RootEnv::tab_toggles_chrome`).
+    pub tab_moves_on: bool,
 }
 
 /// Where a dialog with the default first focus (`Initial::FirstField`) puts the focus when it opens.
@@ -423,8 +485,10 @@ impl KeyUse {
         session: false,
         type_ahead: false,
         holds_drafts: false,
+        quiet_alt: false,
         command_keys: false,
         shift_tab_leaves: false,
+        tab_moves_on: false,
     };
     /// A divider between panes: it takes the arrows as moves of its value, but it is no document and no canvas tool, so
     /// it marks no window as showing a document and takes no nudges.
@@ -469,8 +533,10 @@ impl KeyUse {
             session: false,
             type_ahead: false,
             holds_drafts: false,
+            quiet_alt: false,
             command_keys: false,
             shift_tab_leaves: false,
+            tab_moves_on: false,
         }
     }
 
@@ -480,9 +546,21 @@ impl KeyUse {
         self
     }
 
+    /// The same use letting a bare Tab move the focus on also after a press gave it (`tab_moves_on`).
+    pub const fn with_tab_moves_on(mut self) -> Self {
+        self.tab_moves_on = true;
+        self
+    }
+
     /// The same use declaring that a press that would apply the focused draft leaves it unapplied (`holds_drafts`).
     pub const fn with_holds_drafts(mut self) -> Self {
         self.holds_drafts = true;
+        self
+    }
+
+    /// The same use letting a lone Alt do nothing where its held draft would make it alert (`quiet_alt`).
+    pub const fn with_quiet_alt(mut self) -> Self {
+        self.quiet_alt = true;
         self
     }
 
@@ -552,6 +630,12 @@ impl KeyUse {
         self
     }
 
+    /// Whether the focused component takes a plain Enter itself, as the key stage routes it: Enter activates it, or it
+    /// takes the `Submit` intent. A component that does not leaves Enter to its dialog's default button.
+    pub const fn takes_enter(&self) -> bool {
+        self.activate.enter() || self.submits
+    }
+
     /// The same use with `end` as the meaning of a bare End.
     pub const fn with_end(mut self, end: EndKey) -> Self {
         self.end = end;
@@ -585,8 +669,8 @@ impl KeyUse {
     }
 
     /// Whether the focused component keeps an arrow pressed with `mods` (`nudge_mods`). A component that takes the
-    /// arrows as nudges (a canvas) keeps every one while it has the focus; its `nudge_mods` speak for the window with
-    /// nothing focused.
+    /// arrows as nudges (a canvas) keeps every one while it has the focus, except that a document canvas leaves an arrow
+    /// with Cmd, Ctrl or Alt to an enabled command bound to it; its `nudge_mods` speak for the window with nothing focused.
     pub const fn keeps_arrow_mods(&self, mods: Mods) -> bool {
         self.nudge || self.nudge_mods.contains(mods)
     }

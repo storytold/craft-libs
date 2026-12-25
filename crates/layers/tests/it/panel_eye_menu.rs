@@ -1,5 +1,6 @@
 //! The eye's right-click menu and the row menu's colour submenu: the visibility entries before the colours
-//! (photocraft#17359), and each colour as a small square before its name on the menu's own fill (photocraft#18489).
+//! (photocraft#17359), and each colour as a small filled circle before its name on the menu's own fill (photocraft#18489,
+//! photocraft#17201).
 
 use craft_behavior::{EditEvent, Mixed};
 use craft_layers::ui::mock::FakeLayers;
@@ -50,16 +51,25 @@ fn open_eye_menu(fixture: &mut Fixture, layer: &str) {
     right_click(fixture, eye);
 }
 
-/// Every filled rectangle the next frame paints, with its fill.
-fn filled_rects(fixture: &mut Fixture) -> Vec<(Rect, Color32)> {
-    fn walk(shape: &Shape, out: &mut Vec<(Rect, Color32)>) {
+/// What the next frame fills: every filled rectangle and every filled circle (as its bounding box), with its fill.
+#[derive(Default)]
+struct Fills {
+    rects: Vec<(Rect, Color32)>,
+    circles: Vec<(Rect, Color32)>,
+}
+
+fn fills(fixture: &mut Fixture) -> Fills {
+    fn walk(shape: &Shape, out: &mut Fills) {
         match shape {
             Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
-            Shape::Rect(rect) if rect.fill != Color32::TRANSPARENT => out.push((rect.rect, rect.fill)),
+            Shape::Rect(rect) if rect.fill != Color32::TRANSPARENT => out.rects.push((rect.rect, rect.fill)),
+            Shape::Circle(circle) if circle.fill != Color32::TRANSPARENT => {
+                out.circles.push((Rect::from_center_size(circle.center, Vec2::splat(2.0 * circle.radius)), circle.fill));
+            }
             _ => {}
         }
     }
-    let mut out = Vec::new();
+    let mut out = Fills::default();
     for shape in fixture.frame_shapes() {
         walk(&shape, &mut out);
     }
@@ -164,26 +174,30 @@ fn the_eye_menu_reads_the_visibility_the_layer_has_at_the_pick() {
     assert_eq!(edits, [(Mixed::Same(false), true)], "the pick turns the now hidden layer on, from hidden");
 }
 
-/// Each colour entry paints a small square of its colour before its name and no fill across the row; a pick still
-/// colours the row.
+/// Each colour entry paints a small filled circle of its colour before its name, no square of it, and no fill across
+/// the row; a pick still colours the row.
 #[trial]
-fn the_colour_entries_show_a_square_before_the_name_on_the_menus_fill() {
+fn the_colour_entries_show_a_circle_before_the_name_on_the_menus_fill() {
     let (mut fixture, seen) = rig();
     open_eye_menu(&mut fixture, "Shown");
-    let rects = filled_rects(&mut fixture);
+    let fills = fills(&mut fixture);
     for color in LabelColor::ALL {
         let name = format!("{color:?}");
         let row = node(&fixture, &name).rect;
-        let squares: Vec<Rect> =
-            rects.iter().filter(|(rect, fill)| *fill == swatch(color) && row.expand(1.0).contains_rect(*rect)).map(|(rect, _)| *rect).collect();
-        let square = squares.first().unwrap_or_else(|| panic!("{name} shows no square of its colour"));
-        assert!(square.width() < row.height() && (square.width() - square.height()).abs() < 1.0, "{name}'s mark is a small square: {square:?}");
-        assert!(square.center().x < row.center().x, "{name}'s square stands before the name");
+        let inside = |(rect, fill): &&(Rect, Color32)| *fill == swatch(color) && row.expand(1.0).contains_rect(*rect);
+        let disc = fills.circles.iter().find(inside).map(|(rect, _)| *rect).unwrap_or_else(|| panic!("{name} shows no circle of its colour"));
+        assert!(disc.width() < row.height(), "{name}'s mark is a small circle: {disc:?}");
+        assert!(disc.center().x < row.center().x, "{name}'s circle stands before the name");
+        assert!(!fills.rects.iter().any(|fill| inside(&fill)), "{name}'s mark is round, not a square");
         assert!(
-            !rects.iter().any(|(rect, _)| row.contains_rect(*rect) && rect.width() > row.width() / 2.0),
+            !fills.rects.iter().any(|(rect, _)| row.contains_rect(*rect) && rect.width() > row.width() / 2.0),
             "{name}'s row keeps the menu's fill, nothing across it"
         );
     }
+    let no_color = node(&fixture, "No Color").rect;
+    let in_row = |(rect, _): &&(Rect, Color32)| no_color.expand(1.0).contains_rect(*rect) && rect.width() < no_color.height();
+    assert!(fills.circles.iter().any(|fill| in_row(&fill)), "No Color shows an empty circle like the colours' circles");
+    assert!(!fills.rects.iter().any(|fill| in_row(&fill)), "No Color's mark is round, not a box");
     let red = node(&fixture, "Red");
     fixture.click(&red).idle(2);
     assert!(
@@ -192,16 +206,18 @@ fn the_colour_entries_show_a_square_before_the_name_on_the_menus_fill() {
     );
 }
 
-/// The row menu's colour submenu shows the same squares and the No Color entry.
+/// The row menu's colour submenu shows the same circles and the No Color entry.
 #[trial]
-fn the_row_menus_colour_submenu_shows_the_squares_too() {
+fn the_row_menus_colour_submenu_shows_the_circles_too() {
     let (mut fixture, _) = rig();
     let row = node(&fixture, "Shown").center();
     right_click(&mut fixture, row);
     let submenu = node(&fixture, "Label Color");
     fixture.click(&submenu).idle(3);
     assert!(fixture.by_label("No Color").is_some(), "the submenu names the no-colour entry No Color");
-    let rects = filled_rects(&mut fixture);
+    let fills = fills(&mut fixture);
     let blue = node(&fixture, "Blue").rect;
-    assert!(rects.iter().any(|(rect, fill)| *fill == swatch(LabelColor::Blue) && blue.expand(1.0).contains_rect(*rect)), "Blue shows its square");
+    let in_blue = |(rect, fill): &&(Rect, Color32)| *fill == swatch(LabelColor::Blue) && blue.expand(1.0).contains_rect(*rect);
+    assert!(fills.circles.iter().any(|fill| in_blue(&fill)), "Blue shows its circle");
+    assert!(!fills.rects.iter().any(|fill| in_blue(&fill)), "Blue's mark is round, not a square");
 }

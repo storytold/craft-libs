@@ -32,6 +32,8 @@ craft_ui::words! {
         r: "info.r" = "R";
         g: "info.g" = "G";
         b: "info.b" = "B";
+        /// An Indexed Color document's palette index, under R, G and B.
+        idx: "info.idx" = "Idx";
         c: "info.c" = "C";
         m: "info.m" = "M";
         y: "info.y" = "Y";
@@ -54,6 +56,8 @@ craft_ui::words! {
         delta_x: "info.deltaX" = "ΔX";
         /// A move's vertical offset.
         delta_y: "info.deltaY" = "ΔY";
+        /// A transform's horizontal skew.
+        skew: "info.skew" = "H";
         /// The document size template.
         document: template "info.document" = "Doc: {width} x {height}";
         /// The document memory sizes template, flattened first and with layers second.
@@ -119,6 +123,22 @@ pub enum InfoMeasure {
         /// The distance moved.
         length: Label,
     },
+    /// An open transform box, shown in place of the CMYK readout.
+    #[non_exhaustive]
+    Transform {
+        /// The horizontal and vertical scale.
+        scale: [Label; 2],
+        /// The rotation angle.
+        angle: Label,
+        /// The horizontal skew.
+        skew: Label,
+    },
+    /// An angle alone, such as the turn of a crop's top edge.
+    #[non_exhaustive]
+    Angle {
+        /// The angle.
+        angle: Label,
+    },
 }
 
 impl InfoMeasure {
@@ -135,6 +155,16 @@ impl InfoMeasure {
     /// A move's offsets, angle and distance.
     pub fn move_drag(delta: [impl Into<Label>; 2], angle: impl Into<Label>, length: impl Into<Label>) -> Self {
         InfoMeasure::Move { delta: delta.map(Into::into), angle: angle.into(), length: length.into() }
+    }
+
+    /// A transform box's scale, angle and skew.
+    pub fn transform(scale: [impl Into<Label>; 2], angle: impl Into<Label>, skew: impl Into<Label>) -> Self {
+        InfoMeasure::Transform { scale: scale.map(Into::into), angle: angle.into(), skew: skew.into() }
+    }
+
+    /// An angle with no length beside it.
+    pub fn angle(angle: impl Into<Label>) -> Self {
+        InfoMeasure::Angle { angle: angle.into() }
     }
 }
 
@@ -156,6 +186,9 @@ pub struct InfoReadings<'a> {
     pub document_sizes: Option<InfoDocumentSizes>,
     /// The colour samplers' readouts with their position labels.
     pub samplers: &'a [(SamplerReadout, [Label; 2])],
+    /// The palette index under the pointer, for an Indexed Color document: `None` shows no Idx row, `Some(None)` an
+    /// Idx row with a dash (off the canvas), `Some(Some(i))` an Idx row with `i`.
+    pub index: Option<Option<u8>>,
 }
 
 impl<'a> InfoReadings<'a> {
@@ -212,6 +245,14 @@ impl<'a> InfoReadings<'a> {
         self.samplers = samplers;
         self
     }
+
+    /// Sets the palette index of an Indexed Color document: `Some` adds an Idx row under R, G and B, with a dash for
+    /// `Some(None)`; `None`, the default, leaves it out.
+    #[must_use]
+    pub fn index(mut self, index: Option<Option<u8>>) -> Self {
+        self.index = index;
+        self
+    }
 }
 
 /// The memory sizes of a flattened document and a document with layers, as formatted by the app.
@@ -229,9 +270,11 @@ impl InfoDocumentSizes {
 }
 
 /// A read-only panel of blocks, a rule between them, each block two equal halves of labelled readouts: RGB beside CMYK
-/// (in percent), the Ruler tool's measure (the angle A beside the length L, or a protractor's arms L1 and L2 stacked
-/// beside it), X/Y beside W/H, the document's dimensions or memory sizes, then a position block and a colour block per
-/// sampler; a dash for a missing value; `document: None` shows "No document" as a centred notice in place of the blocks.
+/// (in percent), with an Idx row under R/G/B when the readings carry a palette index, the Ruler tool's measure (the
+/// angle A beside the length L, or a protractor's arms L1 and L2 stacked beside it) or an angle A alone, X/Y beside W/H, the document's
+/// dimensions or memory sizes, then a position block and a colour block per sampler; a dash for a missing value. A
+/// move's offsets or a transform's scale, angle and skew take the CMYK half's place, and the RGB half keeps its names
+/// without values; `document: None` shows "No document" as a centred notice in place of the blocks.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern)]
 pub struct InfoPanel<'a> {
@@ -268,8 +311,8 @@ fn half(ui: &mut Ui, cells: &[Cell]) {
     });
 }
 
-/// The colour block during a move: RGB labels alone, and two sets of values beside their icons.
-fn move_block(ui: &mut Ui, left: &[Cell], offsets: &[Cell], measure: &[Cell]) {
+/// The colour block during a move or a transform: RGB labels alone, and two sets of values beside their icons.
+fn move_block(ui: &mut Ui, left: &[Cell], rows: [(&'static str, &[Cell]); 2]) {
     use craft_behavior::IconId;
     use craft_ui::display::Icon;
     use craft_ui::layout_components::Row;
@@ -278,7 +321,7 @@ fn move_block(ui: &mut Ui, left: &[Cell], offsets: &[Cell], measure: &[Cell]) {
     let _ = Grid::new(&HALVES).fit(GridFit::Fixed).cells(CellAlign::Top).show(ui, |ui, _| {
         half(ui, &labels);
         let _ = Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-            for (icon, cells) in [("move", offsets), ("gradient_angle", measure)] {
+            for (icon, cells) in rows {
                 let _ = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
                     Icon::new(IconId::new(icon).into()).show(ui);
                     half(ui, cells);
@@ -358,13 +401,23 @@ impl<'a> InfoPanel<'a> {
             .label(label)
             .show(ui, |ui, _| {
                 let color = readings.color;
-                let rgb = rgb_names.iter().enumerate().map(|(at, name)| (name.clone(), number(color.map(|color| color.rgb[at])))).collect();
+                let mut rgb: Vec<Cell> =
+                    rgb_names.iter().enumerate().map(|(at, name)| (name.clone(), number(color.map(|color| color.rgb[at])))).collect();
+                if let Some(index) = readings.index {
+                    rgb.push((name(&words.idx), number(index)));
+                }
                 let cmyk = cmyk_names.iter().enumerate().map(|(at, name)| (name.clone(), percent(color.map(|color| color.cmyk[at])))).collect();
                 let colors: Block = [rgb, cmyk];
                 let mut blocks = if let Some(InfoMeasure::Move { delta, angle, length }) = &readings.measure {
                     let offsets = [(name(&words.delta_x), Some(delta[0].clone())), (name(&words.delta_y), Some(delta[1].clone()))];
                     let measure = [(name(&words.angle), Some(angle.clone())), (name(&words.length), Some(length.clone()))];
-                    move_block(ui, &colors[0], &offsets, &measure);
+                    move_block(ui, &colors[0], [("move", &offsets), ("gradient_angle", &measure)]);
+                    Divider::horizontal().show(ui);
+                    Vec::new()
+                } else if let Some(InfoMeasure::Transform { scale, angle, skew }) = &readings.measure {
+                    let scale = [(name(&words.w), Some(scale[0].clone())), (name(&words.h), Some(scale[1].clone()))];
+                    let turn = [(name(&words.angle), Some(angle.clone())), (name(&words.skew), Some(skew.clone()))];
+                    move_block(ui, &colors[0], [("scale_horizontal", &scale), ("rotate_cw", &turn)]);
                     Divider::horizontal().show(ui);
                     Vec::new()
                 } else {
@@ -380,7 +433,10 @@ impl<'a> InfoPanel<'a> {
                             vec![(name(&words.length1), Some(first.clone())), (name(&words.length2), Some(second.clone()))],
                         ]);
                     }
-                    Some(InfoMeasure::Move { .. }) | None => {}
+                    Some(InfoMeasure::Angle { angle }) => {
+                        blocks.push([vec![(name(&words.angle), Some(angle.clone()))], Vec::new()]);
+                    }
+                    Some(InfoMeasure::Move { .. } | InfoMeasure::Transform { .. }) | None => {}
                 }
                 let (position, extent) = (readings.position.as_ref(), readings.extent.as_ref());
                 let axes = [(name(&words.x), name(&words.w)), (name(&words.pos_y), name(&words.h))];

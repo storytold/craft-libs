@@ -668,6 +668,52 @@ fn ordered_list_keeps_start_number() {
     assert_eq!(export(&import("5. a\n6. b")).trim_end(), "5. a\n6. b");
 }
 
+#[test]
+fn nested_ordered_start_survives_two_markdown_exports() {
+    for quote in ["", "> "] {
+        let blank = quote.trim_end();
+        let source = format!("{quote}4. Parent A\n{blank}\n{quote}   8. Child start\n{quote}   9. Child next\n{quote}5. Parent B\n");
+        let first = export(&import(&source));
+        let second = export(&import(&first));
+        let boundary = format!("{quote}4. Parent A\n{blank}\n{quote}    8. Child start\n{quote}    9. Child next\n{quote}5. Parent B");
+        for md in [&first, &second] {
+            assert_eq!(md.trim_end(), boundary);
+            let rows: Vec<_> = parse(md)
+                .blocks
+                .iter()
+                .map(|block| {
+                    let FBlock::Para(p) = block else { panic!("expected a list paragraph") };
+                    let list = p.list.expect("each row remains a list item");
+                    (list.ordered, list.level, list.start, p.text())
+                })
+                .collect();
+            assert_eq!(
+                rows,
+                [
+                    (true, 0, 4, "Parent A".to_string()),
+                    (true, 1, 8, "Child start".to_string()),
+                    (true, 1, 8, "Child next".to_string()),
+                    (true, 0, 4, "Parent B".to_string()),
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn ordered_list_separator_preserves_compact_lists_and_hard_breaks() {
+    for want in [
+        "4. Parent A\n    1. Child start\n    2. Child next\n5. Parent B",
+        "4.\n    8. Child start\n    9. Child next\n5. Parent B",
+        "4. Top start\n5. Top next",
+        "4. Parent A\\\n   next line\n\n    8. Child start\n    9. Child next\n5. Parent B",
+    ] {
+        let first = export(&import(want));
+        assert_eq!(first.trim_end(), want);
+        assert_eq!(export(&import(&first)).trim_end(), want);
+    }
+}
+
 /// A list inside a block quote stays in the quote: its items were imported as quoted list
 /// paragraphs but written back without `>`, so the list moved out of the quote.
 #[test]
@@ -931,4 +977,29 @@ fn a_quoted_items_further_paragraph_keeps_the_list() {
     assert!(md.contains("> 2. Two") && !md.contains("> 1. Two"), "{md}");
     let html = craft_html::doc::export(&d);
     assert_eq!(html.matches("<ol").count(), 1, "one list: {html}");
+}
+
+/// Each unclosed `<!--` searched the rest of its paragraph for `-->` (wordcraft#5417):
+/// quadratic on a paragraph of openers, also after a comment that did close.
+#[test]
+fn a_paragraph_of_unclosed_comment_openers_parses_in_linear_time() {
+    let text_of = |out: Vec<Inline>| out.into_iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t) } else { None }).collect::<String>();
+    for before in ["", "a <!-- b --> c "] {
+        let work_for = |n: usize| {
+            let openers = "<!--".repeat(n);
+            let (out, work) = with_work(|| inl(&format!("{before}{openers}")));
+            assert_eq!(text_of(out), format!("{}{openers}", before.replace("<!-- b -->", "")), "unclosed openers stay text");
+            work
+        };
+        // Eight times the openers is about eight to eleven times the work (the tag scan's window
+        // is cut short near the end); a search of the rest of the text per opener makes it 40.
+        let (small, large) = (work_for(2_000), work_for(16_000));
+        assert!(large <= 16 * small, "{small} then {large} bytes read for 8x the openers, after {before:?}");
+    }
+    // A comment that closes still goes, before or after an unclosed opener, and the shortest
+    // forms read as before.
+    assert_eq!(text_of(inl("a <!-- b --> c <!-- d")), "a  c <!-- d");
+    assert_eq!(text_of(inl("a <!-- b <!-- c --> d")), "a  d");
+    assert_eq!(text_of(inl("a <!-->b--> c")), "a  c");
+    assert_eq!(text_of(inl("a <!---> c")), "a <!---> c");
 }

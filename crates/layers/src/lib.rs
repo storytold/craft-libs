@@ -30,7 +30,8 @@ pub mod testing {
     }
 
     /// The rect of the `fx` badge of the layer row whose node is `row`, as the row recorded it last pass: the badge
-    /// is a drag handle, named in the row's description; `None` when the layer has no effects.
+    /// is a drag handle, named in the row's description; `None` when the layer has no effects or the panel leaves
+    /// their parts out.
     pub fn fx_badge_rect(ctx: &Context, row: NodeId) -> Option<Rect> {
         part_rect_of_node(ctx, row, TrailingPart::new(crate::ui::panel::FX_BADGE).part())
     }
@@ -39,5 +40,11 @@ pub mod testing {
     /// `None` when the row is no group.
     pub fn disclosure_rect(ctx: &Context, row: NodeId) -> Option<Rect> {
         part_rect_of_node(ctx, row, ListRow::disclosure_part())
+    }
+
+    /// The rect of the kind glyph of the layer row whose node is `row`, as the row recorded it last pass; `None` when
+    /// the row shows thumbnails instead.
+    pub fn icon_rect(ctx: &Context, row: NodeId) -> Option<Rect> {
+        part_rect_of_node(ctx, row, ListRow::icon_part())
     }
 }
