@@ -50,6 +50,10 @@ struct Cluster {
 /// An edge's ends, and the way it runs away from each ([`heading`]).
 type Headed = ([Point; 2], [Vec2; 2]);
 
+/// The points the sweep left apart at one spot, and the ends of the edges that leave it, each with
+/// its heading.
+type Spot = (Vec<Point>, Vec<(Point, Vec2)>);
+
 /// Which way the path `segs` runs from its start: to where it is `reach` away. The sweep can put a
 /// short level piece between a point and the curve that leaves it, so the tangent does not tell.
 fn heading(segs: impl IntoIterator<Item = CubicBez>, reach: f64) -> Vec2 {
@@ -246,7 +250,7 @@ impl Welds {
             }
         }
         let root: Vec<usize> = (0..points.len()).map(|i| find(&mut parent, i)).collect();
-        let mut spots: HashMap<usize, (Vec<Point>, Vec<(Point, Vec2)>)> = HashMap::new();
+        let mut spots: HashMap<usize, Spot> = HashMap::new();
         for (&p, &r) in points.iter().zip(&root) {
             spots.entry(r).or_default().0.push(p);
         }
