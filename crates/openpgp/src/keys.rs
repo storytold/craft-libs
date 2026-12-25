@@ -26,7 +26,7 @@ const MAX_SUBKEYS: usize = 32;
 const MAX_USER_ID: usize = 4 * 1024;
 /// How many signature checks reading one key may cost (third-party certifications are never
 /// checked, so a real key needs a handful). Room for two copies of the largest key kept, merged:
-/// two self-signatures for each User ID, and two with a back-signature each for each subkey.
+/// two self-signatures for each User ID, and four with a back-signature each for each subkey.
 const MAX_CHECKS: usize = 512;
 
 #[cfg(not(test))]
@@ -342,8 +342,10 @@ impl PublicKey {
     /// nothing certifies it, it is too large, its version is before 4, or a budget ran out
     /// before all of it was checked. What is kept of it is what checked and is used: for the
     /// key, each User ID and each subkey, its newest self-signature and its strongest
-    /// revocation; nothing that anybody but the key's owner could have added. A User ID or subkey
-    /// that is there more than once is kept once, with what the signatures on all its copies say.
+    /// revocation; nothing that anybody but the key's owner could have added. A subkey whose newest
+    /// self-signature lacks its signature back to the primary key also keeps another one that has
+    /// it. A User ID or subkey that is there more than once is kept once, with what the signatures
+    /// on all its copies say.
     pub(crate) fn checked(key: SignedPublicKey, total: &mut Budget) -> Option<PublicKey> {
         if !matches!(key.primary_key.version(), KeyVersion::V4 | KeyVersion::V6)
             || key.details.users.len() > MAX_USERS
@@ -443,7 +445,6 @@ impl PublicKey {
         let mut subkeys = Vec::new();
         let known = key.public_subkeys.iter().filter(|s| matches!(s.key.version(), KeyVersion::V4 | KeyVersion::V6));
         for (fingerprint, sub, signatures) in each_once(known, |s| Fingerprint::of(&s.key.fingerprint()), |s| &s.signatures) {
-            // The newest ones, more than one when they are of the same second.
             let mut bindings: Vec<&Signature> = Vec::new();
             let mut sub_revocation: Option<&Signature> = None;
             for sig in signatures {
@@ -453,40 +454,41 @@ impl PublicKey {
                 let checks = |budget: &mut Budget, total: &mut Budget| spend(budget, total) && sig.verify_subkey_binding(primary, &sub.key).is_ok();
                 match sig.typ() {
                     Some(SignatureType::SubkeyRevocation) if checks(&mut revocations, total) => sub_revocation = stronger(sub_revocation, sig),
-                    Some(SignatureType::SubkeyBinding) if checks(&mut local, total) => {
-                        let newest = bindings.first().map_or(0, |b| created(b));
-                        if created(sig) > newest {
-                            bindings.clear();
-                        }
-                        if created(sig) >= newest {
-                            bindings.push(sig);
-                        }
-                    }
+                    Some(SignatureType::SubkeyBinding) if checks(&mut local, total) => bindings.push(sig),
                     _ => {}
                 }
             }
-            // A subkey that signs must sign back that it belongs to this key (§5.2.1): else
-            // anybody's key could claim somebody else's subkey. That signature may be where anybody
-            // can take it away from a copy, so of the newest bindings one that has it is used: the
-            // one that ends first, whatever order they come in, and of equal ones the first, so
-            // that a copy never pushes out what the ring holds.
+            // The newest binding says when the subkey ends and whether it signs. Of those of one
+            // second it is the one that ends first, whatever order they come in, and of equal ones
+            // the first, so that a copy never pushes out what the ring holds.
             let sub_created = sub.key.created_at().as_secs();
             let until = |binding: &Signature| earlier(expiry(sub_created, binding), signature_until(binding));
-            bindings.sort_by_key(|binding| until(binding).unwrap_or(u64::MAX));
-            let backed = bindings.iter().copied().find(|binding| {
-                flags(binding).is_some_and(|f| f.sign())
-                    && binding
-                        .embedded_signature()
-                        .is_some_and(|back| usable(back) && spend(&mut local, total) && back.verify_primary_key_binding(&sub.key, primary).is_ok())
-            });
-            let Some(binding) = backed.or(bindings.first().copied()) else {
+            let signs = |binding: &Signature| flags(binding).is_some_and(|f| f.sign());
+            let rank = |binding: &Signature| (std::cmp::Reverse(created(binding)), until(binding).unwrap_or(u64::MAX), !signs(binding));
+            bindings.sort_by_cached_key(|binding| rank(binding));
+            let Some(latest) = bindings.first().copied() else {
                 // Its revocation is kept: it counts for a copy of the key that binds the subkey.
                 subkeys.extend(sub_revocation.map(|sig| SignedPublicSubKey::new(sub.key.clone(), vec![sig.clone()])));
                 continue;
             };
+            // A subkey that signs must sign back that it belongs to this key (§5.2.1): else
+            // anybody's key could claim somebody else's subkey. That signature names the two keys
+            // and nothing of the binding it is in, and it may be where anybody can take it away
+            // from a copy, so any binding may bring it. One that isn't as good as the newest is
+            // kept for it alone, also when the newest doesn't let the subkey sign: a later one may.
+            let backed = bindings.iter().copied().find(|binding| {
+                binding
+                    .embedded_signature()
+                    .is_some_and(|back| usable(back) && spend(&mut local, total) && back.verify_primary_key_binding(&sub.key, primary).is_ok())
+            });
+            let (binding, other) = match backed {
+                Some(backed) if rank(backed) == rank(latest) => (backed, None),
+                backed => (latest, backed),
+            };
             let place = subkeys.len();
-            subkeys.push(SignedPublicSubKey::new(sub.key.clone(), std::iter::once(binding).chain(sub_revocation).cloned().collect()));
-            if !flags(binding).is_some_and(|f| f.sign()) {
+            let kept = std::iter::once(binding).chain(other).chain(sub_revocation).cloned().collect();
+            subkeys.push(SignedPublicSubKey::new(sub.key.clone(), kept));
+            if !signs(binding) {
                 continue;
             }
             signing.push(Signing {

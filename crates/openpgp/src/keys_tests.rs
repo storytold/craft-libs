@@ -472,6 +472,65 @@ fn a_copy_of_a_subkey_without_its_back_signature_never_stops_it() {
     }
 }
 
+/// The newest binding of a subkey says when it ends and whether it signs, also when it lacks the
+/// subkey's signature back to the primary key and another binding brings that: an older one, or one
+/// of the same second that ends later.
+#[test]
+fn the_newest_binding_holds_with_the_back_signature_of_another() {
+    let alice = secret(ALICE, Make { subkey: true, ..Make::default() });
+    let t = made(&alice);
+    let key = SignedPublicKey::from(alice.clone());
+    let sub = &key.public_subkeys[0];
+    let binding = |at: u32, sign: bool, expiry: Option<ExpirationDuration>, back: bool| {
+        let mut flags = pgp::packet::KeyFlags::default();
+        flags.set_sign(sign);
+        let mut extra = vec![SubpacketData::KeyFlags(flags)];
+        extra.extend(expiry.map(SubpacketData::KeyExpirationTime));
+        extra.extend(back.then(|| SubpacketData::EmbeddedSignature(Box::new(sub.signatures[0].embedded_signature().unwrap().clone()))));
+        config(&alice.primary_key, SignatureType::SubkeyBinding, at, extra)
+            .sign_subkey_binding(&alice.primary_key, &key.primary_key, &Password::empty(), &sub.key)
+            .unwrap()
+    };
+    let ring = |sigs: Vec<pgp::packet::Signature>| {
+        ring_of(&SignedPublicKey { public_subkeys: vec![SignedPublicSubKey::new(sub.key.clone(), sigs)], ..key.clone() })
+    };
+    let at = |after: u32, keys: &KeyRing| outcome(&signed_at(&alice, t + after), ALICE, keys);
+    let expired = |outcome: Outcome| matches!(outcome, Outcome::CantCheck { why: CantCheck::KeyExpired, .. });
+    let not_signing = |outcome: Outcome| matches!(outcome, Outcome::CantCheck { why: CantCheck::NotASigningKey, .. });
+    let backed = binding(t, true, None, true);
+    // Each way round: both in one key, then one after the other in the ring, then what is kept
+    // read back and offered both again.
+    let both_ways = |newer: pgp::packet::Signature, holds: &dyn Fn(&KeyRing) -> bool| {
+        for [first, second] in [[&backed, &newer], [&newer, &backed]] {
+            assert!(holds(&ring(vec![first.clone(), second.clone()])), "one key");
+            let mut keys = ring(vec![first.clone()]);
+            offer(&mut keys, &ring(vec![second.clone()]).keys()[0].to_bytes());
+            assert!(holds(&keys), "in the ring");
+            let mut kept: KeyRing = PublicKey::parse(&keys.keys()[0].to_bytes()).unwrap().into_iter().collect();
+            assert!(holds(&kept), "read back");
+            for sig in [first, second] {
+                assert!(!kept.insert(ring(vec![sig.clone()]).keys()[0].clone()), "nothing new in the copy");
+            }
+        }
+    };
+    // A newer one without the signature back, which alone doesn't let the subkey sign.
+    let bare = binding(t + 5, true, None, false);
+    assert!(not_signing(at(10, &ring(vec![bare.clone()]))));
+    both_ways(bare, &|keys| matches!(at(10, keys), Outcome::Verified(_)));
+    // One that ends sooner, newer or of the same second: its end counts.
+    for made_at in [t + 5, t] {
+        let short = binding(made_at, true, Some(seconds(50)), false);
+        both_ways(short, &|keys| matches!(at(10, keys), Outcome::Verified(_)) && expired(at(100, keys)));
+    }
+    // One that no longer lets the subkey sign: an older one doesn't bring that back.
+    let no_longer = binding(t + 5, false, None, false);
+    both_ways(no_longer.clone(), &|keys| !matches!(at(10, keys), Outcome::Verified(_)));
+    // One after it that lets the subkey sign again still finds the signature back in the ring.
+    let mut keys = ring(vec![backed.clone(), no_longer]);
+    offer(&mut keys, &ring(vec![binding(t + 8, true, None, false)]).keys()[0].to_bytes());
+    assert!(matches!(at(10, &keys), Outcome::Verified(_)), "signs again");
+}
+
 /// Of two signatures of the same second that bind a subkey, the one that ends first holds,
 /// whatever order they come in: in one copy of the subkey, in two, and one after the other in the
 /// ring.

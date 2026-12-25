@@ -160,14 +160,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A User ID or subkey that a key holds more than once is kept once, with the newest self-signature and the revocation
   found on its copies. Before, the copies took up the room for User IDs and subkeys, and `KeyRing::insert` could leave
   out a new subkey of the owner.
-- A signing subkey keeps working when a copy of it lacks its signature back to the primary key. Before,
-  `KeyRing::insert` could take such a copy's binding for the newest one, and the subkey's signatures no longer counted.
+- A signing subkey keeps working when its newest binding signature lacks the subkey's signature back to the primary key
+  and another of its binding signatures has it. The newest one still says when the subkey ends and whether it signs.
+  Before, `KeyRing::insert` could take a copy's binding for the newest one, and the subkey's signatures no longer
+  counted.
 - Of a subkey's binding signatures made in the same second, the one that ends first counts, whatever order they come in.
   Before, it was the last one, and a copy of the key could change it.
 - A signing subkey whose signature back to the primary key uses MD5 no longer signs for the key.
 - `PublicKey::parse`, `parse_autocrypt` and `keys_in_message` leave out a key with a malformed revocation after a User ID
-  or a subkey, as they did for one after the primary key. One after a user attribute or a subkey that can't be read is
-  still passed over.
+  or a subkey, as they did for one after the primary key. One of version 2 or 3 is passed over, malformed or not, and so
+  is one after a user attribute or a subkey that can't be read.
 - A key is read, and told as revoked, when a revocation of the whole key checks and another one is malformed. A
   malformed signature after the primary key that is no revocation is passed over. Before, both left out the key.
 - Each key of a binary block is read by itself. Before, a key could be left out because the one after it can't be read.
