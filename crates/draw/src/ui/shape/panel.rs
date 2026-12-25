@@ -208,6 +208,8 @@ pub(super) struct BarCellOutput {
     pub out_of_range: Option<RangeAlert>,
     /// Text that could not be read, from a cell with [`NumberCell::invalid_entries`].
     pub invalid_entry: Option<RangeAlert>,
+    /// Emptied text committed over a number; the events keep the number.
+    pub emptied: Option<RangeAlert>,
     /// The unit picked from the menu, or named by the typed text when the menu lists it, when it is not the shown one.
     pub unit: Option<UnitKind>,
 }
@@ -417,7 +419,7 @@ impl NumberCell {
         let Some(menu) = menu else {
             let out = self.field().scrub_by_label().show(ui);
             let events = out.edit.events.map(|value| value.unwrap_or(kept));
-            return BarCellOutput { events, out_of_range: out.out_of_range, invalid_entry: out.invalid_entry, unit: None };
+            return BarCellOutput { events, out_of_range: out.out_of_range, invalid_entry: out.invalid_entry, emptied: out.emptied, unit: None };
         };
         let shown = self.shown_unit();
         let out = self.field().scrub_by_label().own_context_menu().show(ui);
@@ -426,7 +428,7 @@ impl NumberCell {
         let entries: Vec<Entry<UnitKind>> = menu.iter().map(|entry| entry.clone().checked(entry.value() == Some(&shown))).collect();
         let picked = Menu::context(self.caption.clone(), &out.edit.response).values().pick(ui, &entries).picked.filter(listed);
         let events = out.edit.events.map(|value| value.unwrap_or(kept));
-        BarCellOutput { events, out_of_range: out.out_of_range, invalid_entry: out.invalid_entry, unit: picked.or(typed) }
+        BarCellOutput { events, out_of_range: out.out_of_range, invalid_entry: out.invalid_entry, emptied: out.emptied, unit: picked.or(typed) }
     }
 
     /// The field in a row under its caption, which scrubs it: the edit of the field and its range alert.

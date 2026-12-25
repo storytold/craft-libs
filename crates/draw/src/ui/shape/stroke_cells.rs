@@ -180,7 +180,7 @@ impl<'a> StrokeCells<'a> {
         let shown = unit;
         let menu = unit.map(|_| length_menu(&units));
         let hidden = SideLabel::new().kind(LabelKind::Hidden);
-        let BarCellOutput { events: width, out_of_range, invalid_entry, unit } = Field::new(cell.caption.clone())
+        let BarCellOutput { events: width, out_of_range, invalid_entry, emptied, unit } = Field::new(cell.caption.clone())
             .id_salt(cell.key)
             .side(hidden)
             .sizing(Sizing::Content)
@@ -193,7 +193,7 @@ impl<'a> StrokeCells<'a> {
         if let Some(open) = stroke_open.as_mut() {
             style_button(ui, &words, appearance, open, corners, &mut events);
         }
-        StrokeCellsOutput { events, out_of_range, invalid_entry, unit }
+        StrokeCellsOutput { events, out_of_range, invalid_entry, emptied, unit }
     }
 }
 
@@ -209,6 +209,9 @@ pub struct StrokeCellsOutput {
     /// With [`invalid_entries`](StrokeCells::invalid_entries): text the width field could not read was committed this
     /// pass. The app answers with its invalid-entry alert.
     pub invalid_entry: Option<RangeAlert>,
+    /// The width field was emptied and committed this pass; the width stays. The app may answer with its range alert, as
+    /// the Shape bar does.
+    pub emptied: Option<RangeAlert>,
     /// The unit picked from the width's units menu, or named by the typed text, with
     /// [`length_unit`](StrokeCells::length_unit): the host shows the width in it from then on.
     pub unit: Option<UnitKind>,
