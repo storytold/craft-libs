@@ -22,6 +22,7 @@
 pub mod dmpl;
 pub mod gpgl;
 pub mod hpgl;
+pub mod summa_menu;
 
 use gpgl::silhouette::{Mat, su};
 

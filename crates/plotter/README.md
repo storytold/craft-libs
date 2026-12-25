@@ -12,6 +12,10 @@ for wasm: opening a port, writing to it and waiting for the device stay with the
 | GP-GL, plain | `gpgl` | `!<speed>` when set, `M<down>,<right>` / `D<down>,<right>` at 0.1 mm steps, park `M<below>,0`. Each command ends with ETX. |
 | GP-GL, Silhouette dialect | `gpgl::silhouette` | Setup preamble per generation (legacy, Cameo 3, Cameo 4 line), registration marks, `M`/`D` at 0.05 mm units, park `M<below>,0` `SO0`. Each command ends with ETX. Status, firmware-version and tool-setup queries and their reply parsers. |
 
+[`summa_menu`](src/summa_menu.rs) is not a job language: it builds the bytes that read and change
+a Summa cutter's settings (`MENU`, `SET`) and parses the `MENU` reply into each setting's name,
+numeric range or choices, and current value. It has not been tried on a cutter.
+
 G-code is not here: it is [`craft-gcode`](../gcode/src/lib.rs).
 
 ## Use
@@ -67,7 +71,8 @@ outside 0 to 2 mm (`MAX_OVERCUT_MM`), with an acceleration outside 1 to 10 (`MAX
 coordinate, offset or setting is not finite. The HP-GL encoder also refuses a blade offset outside
 0 to 2 mm when it sends one (`hpgl::MAX_BLADE_OFFSET_MM`), a feed or band length outside 0 to
 10,000 mm (`hpgl::MAX_FEED_MM`), more than 256 bands (`hpgl::MAX_BANDS`), and more than 2,000,000
-points made at band edges. These bounds are the crate's own. A device reply is read
+points made at band edges. These bounds are the crate's own. A Summa menu reply is read up to
+16 KiB (`summa_menu::MAX_MENU_REPLY_LEN`). A Silhouette reply is read
 only up to 256 bytes (`gpgl::silhouette::MAX_REPLY_LEN`) and reports at most 8 tool holders
 (`MAX_TOOL_HOLDERS`). Coordinates past the integer range saturate. Nothing panics.
 
@@ -101,6 +106,10 @@ They were not verified on hardware by this crate's authors.
 - DMPL: [Summa Cutters Programmer's Guide](https://support.summa.eu/helpdesk/attachments/43536422444),
   section 2.1, documents language selection, coordinate resolution, absolute addressing, vector
   commands, and deselect. Hardware coverage is experimental: test on scrap.
+- Summa settings (`summa_menu`): the same guide, section 3 (pages 15-16 and 23-24): the command
+  interpreter, `SET`, `MENU` and `END`. The entry sequence follows the guide's samples, whose order
+  its prose reverses. No reply to `SET` is documented. That `CONFIGUSER` switches user
+  configurations is inferred from the sample menu. Nothing was tried on a cutter.
 
 Those drivers were read as specifications only: for the facts of what a device accepts, not for
 code. No GPL code was ported or adapted; the Rust here was written from the facts, and the crate
