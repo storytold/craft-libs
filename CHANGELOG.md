@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: scrubs stay on whole frames, a track can have an edit grid of its own
+
+- The waveform strip and a ruler scrub that snaps to a time propose whole frames. `scrub_limits` on `TimelineRuler`
+  (its scrub and keys) and on `WaveformStrip` keeps what they propose inside the host's span.
+- `TimelineModel::edit_grid` gives the grid a track's clip drags and Razor cuts land on; fades stay on frames.
+- Final Cut Pro 7 XML export keeps the speed of clips with edges between frames, stays inside the file, and names the
+  clips too short for a frame that it leaves out.
+
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
