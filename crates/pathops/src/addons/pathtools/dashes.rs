@@ -146,6 +146,7 @@ fn spans(len: f64, DashSpec { dash, gap, fit }: DashSpec, whole_loop: bool, room
     }
     let mut out = vec![];
     let (mut at, mut on) = (0.0, true);
+    #[expect(clippy::while_float, reason = "the number of pieces is checked against `room` above")]
     while at < end {
         let step = if on { dash } else { gap };
         if step > 0.0 {

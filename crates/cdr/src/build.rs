@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::arrows::{HeadChunk, Heads};
+use crate::arrows::{HeadChunk, Heads, has_ends};
 use crate::bitmap::{self, Fault};
 use crate::bytes::Rd;
 use crate::geometry;
@@ -1000,7 +1000,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// by. In a linked group (`linked`) the tiles have no place yet: [`tiles::settle`] gives them
     /// one.
     fn tiles(&mut self, t: TileFill, geometry: &Geometry, matrix: &Matrix, linked: bool) -> Option<Tiles> {
-        // Sized before its picture is decoded, which takes from the read's bitmap limits.
+        // Sized before its picture is decoded, which takes from the read's tile bytes.
         let first = if linked {
             // A flat shape shows no tiles wherever linked groups place it. One past what an f64
             // holds, or flat only by rounding, may be brought back.
@@ -1021,7 +1021,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                     push(self.warn, Warning::UnsupportedFills);
                     return None;
                 }
-                let raster = self.bitmap(id, self.p.bmp_head?, Warning::UnsupportedFills).ok()?;
+                let raster = self.bitmap(id, self.p.bmp_head?, Budget::take_tile, Warning::UnsupportedFills).ok()?;
                 let mono = matches!(raster.pixels, Pixels::Mono(_)).then_some(BLACK_AND_WHITE);
                 (raster, mono)
             }
@@ -1045,7 +1045,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         let read = match self.pattern_chunks.get(&id) {
             None => Err(Fault::Damaged),
-            Some(b) => bitmap::read_pattern(b, |bytes| self.budget.take_bitmap(bytes)).map(Arc::new),
+            Some(b) => bitmap::read_pattern(b, |bytes| self.budget.take_tile(bytes)).map(Arc::new),
         };
         if let Err(fault) = read {
             self.fault(fault, Warning::UnsupportedFills);
@@ -1190,7 +1190,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             push(self.warn, Warning::Damaged);
             return None;
         };
-        let raster = match self.bitmap(id, head, Warning::UnsupportedObjects) {
+        let raster = match self.bitmap(id, head, Budget::take_bitmap, Warning::UnsupportedObjects) {
             Ok(raster) => raster,
             Err(_) => return None,
         };
@@ -1216,8 +1216,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
 
     /// The bitmap of image `id`, decoded once however many objects show it; the fault, with a
     /// warning, when it can't be read: `unsupported` for a bitmap of a model not read. A bitmap
-    /// that isn't there is damage.
-    fn bitmap(&mut self, id: u32, head: usize, unsupported: Warning) -> Result<Arc<Raster>, Fault> {
+    /// that isn't there is damage. `take` takes the bytes of an object's bitmap or of a fill's
+    /// picture: one refused to a fill may still fit an object, and the other way around.
+    fn bitmap(&mut self, id: u32, head: usize, take: fn(&mut Budget, usize) -> bool, unsupported: Warning) -> Result<Arc<Raster>, Fault> {
         if let Some(read) = self.bitmaps.get(&id).cloned() {
             // An object and a fill that name one bitmap each give their own warning.
             if let Err(fault) = read {
@@ -1227,7 +1228,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         let read = match self.bitmap_chunk(id) {
             None => Err(Fault::Damaged),
-            Some(b) => bitmap::read(b, head, |bytes| self.budget.take_bitmap(bytes)).map(|read| {
+            Some(b) => bitmap::read(b, head, |bytes| take(self.budget, bytes)).map(|read| {
                 if read.damaged {
                     push(self.warn, Warning::Damaged);
                 }
@@ -1237,7 +1238,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
         if let Err(fault) = read {
             self.fault(fault, unsupported);
         }
-        self.bitmaps.insert(id, read.clone());
+        if !matches!(read, Err(Fault::Limit)) {
+            self.bitmaps.insert(id, read.clone());
+        }
         read
     }
 
@@ -1696,15 +1699,20 @@ impl<'a, 'b> Ctx<'a, 'b> {
             read.flatten()
         });
         // Past the dashes a read takes, the outline is solid.
-        let outline = outline.map(|mut o| {
+        let outline = outline.map(|(mut o, heads)| {
             if !o.dashes.is_empty() && !self.budget.take_dashes(o.dashes.len()) {
                 o.dashes = Vec::new();
                 push(self.warn, Warning::TooDeep);
             }
-            o
+            (o, heads)
         });
+        let arrowheads = match &outline {
+            Some((_, heads)) if has_ends(&geometry) => self.both_heads(*heads),
+            _ => Arrowheads::default(),
+        };
         let nonzero = self.nonzero(loda);
-        let shape = Shape { nonzero, flags, ..Shape::new(geometry, outer.after(&own), fill, outline) };
+        let outline = outline.map(|(o, _)| o);
+        let shape = Shape { arrowheads, nonzero, flags, ..Shape::new(geometry, outer.after(&own), fill, outline) };
         Some(Object::Shape(Box::new(shape)))
     }
 
@@ -1828,7 +1836,12 @@ impl<'a, 'b> Ctx<'a, 'b> {
 
     /// The arrowheads that outline record `id`, read by now, names.
     fn arrowheads(&mut self, id: u32) -> Arrowheads {
-        let Some(&[start, end]) = self.heads.named.get(&id) else { return Arrowheads::default() };
+        let named = self.heads.named.get(&id).copied().unwrap_or_default();
+        self.both_heads(named)
+    }
+
+    /// The arrowheads of the ids `start` and `end`.
+    fn both_heads(&mut self, [start, end]: [u32; 2]) -> Arrowheads {
         Arrowheads { start: self.head(start), end: self.head(end) }
     }
 
@@ -1843,7 +1856,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         while !self.heads.chunks.contains_key(&id) {
             let Some(c) = self.heads.list.next() else { break };
-            if let Some((k, head)) = HeadChunk::new(&c.id, self.ix.data(c)) {
+            if let Some((k, head)) = HeadChunk::new(&c.id, self.ix.data(c), &self.p) {
                 self.heads.chunks.entry(k).or_insert(head);
             }
         }
@@ -1970,11 +1983,6 @@ std::thread_local! {
     static DASHES_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static OUTLINES_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static TEXTS_PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Whether a shape has the ends of an open subpath, where arrowheads go.
-fn has_ends(g: &Geometry) -> bool {
-    matches!(g, Geometry::Path(p) if p.subpaths.iter().any(|s| !s.closed))
 }
 
 /// Copies an outline, including its dashes only when the budget allows them.

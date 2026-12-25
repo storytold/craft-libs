@@ -2042,6 +2042,7 @@ dependencies = [
  "craft-y4m",
  "craft-zip",
  "egui",
+ "syn 2.0.119",
  "toml",
 ]
 
@@ -2164,6 +2165,7 @@ dependencies = [
  "craft-atomic",
  "craft-image-codecs",
  "craft-suite-account",
+ "craft-testkit",
  "getrandom 0.3.4",
  "jiff",
  "log",
@@ -4524,6 +4526,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "craft-publish",
+ "craft-testkit",
  "getrandom 0.3.4",
  "serde",
  "serde_json",
@@ -13956,8 +13959,6 @@ dependencies = [
 [[package]]
 name = "usvg"
 version = "0.48.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "977d0a4abdef933f424a99fe09f95576e089b90aebc6f016a3bc813762493e91"
 dependencies = [
  "base64 0.23.1",
  "data-url",
