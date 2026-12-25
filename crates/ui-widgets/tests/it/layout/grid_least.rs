@@ -63,6 +63,21 @@ fn a_column_that_takes_its_room_leaves_the_next_column_its_least() {
     }
 }
 
+/// A fill column that gives way takes less than its content asks for, so the grid stays on one row where the same grid
+/// with a plain fill column stacks its cells.
+#[trial]
+fn a_giving_way_column_does_not_stack_the_grid() {
+    const PLAIN: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::Content];
+    const GIVING: &[ColumnWidth] = &[ColumnWidth::fill(1.0).giving_way(), ColumnWidth::Content];
+    const UNBREAKABLE: &str = "Incomprehensibilities";
+    let room = word_width() * 1.5;
+    let (wide, word, _) = cells(PLAIN, room, UNBREAKABLE);
+    assert!(word.top() >= wide.bottom() - SNAP, "the two leasts do not fit the room: {wide:?} {word:?}");
+    let (wide, word, _) = cells(GIVING, room, UNBREAKABLE);
+    assert!(word.top() < wide.bottom() && word.left() > wide.left(), "the cells are on one row: {wide:?} {word:?}");
+    assert!(word.right() <= room + SNAP, "the other column keeps its place in the room: {word:?}");
+}
+
 #[trial]
 fn a_fill_column_with_a_least_keeps_it_where_its_share_is_less() {
     const SIDEBAR: f32 = 200.0;
