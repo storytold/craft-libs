@@ -201,6 +201,7 @@ fn the_job_origin_places_the_cut_in_every_language() {
     // Feed-first languages: the cut moves down, and the park stays below its lowest point.
     assert_eq!(lines(gpgl::encode(&j)), "M25,0 D25,100 D125,100 D125,0 D25,0 M125,0");
     assert!(lines(silhouette::encode(&Setup::default(), &j)).ends_with(" M50,0 D50,200 D250,200 D250,0 D50,0 M250,0 SO0"));
+    assert_eq!(lines(dmpl::summa::encode(&j)), ";: ECN A U100,0 D100,400 500,400 500,0 100,0 U e");
 }
 
 #[test]

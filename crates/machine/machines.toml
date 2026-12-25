@@ -7,7 +7,8 @@
 # Fields:
 #   id, name, vendor        identity (id is the CLI/MCP handle)
 #   protocol                silhouette-legacy | silhouette-cameo3 | silhouette-cameo4 |
-#                           gpgl | hpgl | dmpl | gcode | export-only | unsupported
+#                           gpgl | hpgl | dmpl | summa-dmpl | gcode | export-only |
+#                           unsupported
 #   support                 supported | experimental | export-only | unsupported
 #   usb = "vvvv:pppp"       USB vendor:product id
 #   firmware                substring of the firmware (`FG`) reply identifying it
@@ -649,3 +650,125 @@ tool_holders = 2
 tools = ["drag-blade", "pen", "score", "foil"]
 bluetooth = true
 notes = "Proprietary protocol: not implemented. Export SVG and upload to Design Space."
+
+# ------------------------------------------------------------------- Summa
+# S Class 2 ("S2") with drag knife (D) or tangential knife (T), from Summa's
+# public documents; no row has been tried on hardware.
+#   S Class 2 user's manual rev 6a, sections 6.1 and 6.2 (media width, cutting
+#   width in normal mode, knife pressure, USB and Ethernet):
+#   https://download.airmark.com/user-manuals/scl2_en.pdf
+#   Summa Cutters programmer's guide rev 0122/1: sections 2 (DM/PL, 50 m of
+#   media), 7.1 (Ethernet port 9100) and 9.4 (maximum pressure by model):
+#   https://support.summa.eu/helpdesk/attachments/43536422444
+
+[[machine]]
+id = "summa-s2-d75"
+name = "Summa S2 D75"
+vendor = "Summa"
+protocol = "summa-dmpl"
+support = "experimental"
+cut_width_mm = 742.0
+cut_length_mm = 50000.0
+media_width_mm = 840.0
+roll_feed = true
+tools = ["drag-blade", "pen"]
+max_force_gf = 400
+notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
+
+[[machine]]
+id = "summa-s2-d120"
+name = "Summa S2 D120"
+vendor = "Summa"
+protocol = "summa-dmpl"
+support = "experimental"
+cut_width_mm = 1200.0
+cut_length_mm = 50000.0
+media_width_mm = 1300.0
+roll_feed = true
+tools = ["drag-blade", "pen"]
+max_force_gf = 400
+notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
+
+[[machine]]
+id = "summa-s2-d140"
+name = "Summa S2 D140"
+vendor = "Summa"
+protocol = "summa-dmpl"
+support = "experimental"
+cut_width_mm = 1350.0
+cut_length_mm = 50000.0
+media_width_mm = 1450.0
+roll_feed = true
+tools = ["drag-blade", "pen"]
+max_force_gf = 400
+notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
+
+[[machine]]
+id = "summa-s2-d160"
+name = "Summa S2 D160"
+vendor = "Summa"
+protocol = "summa-dmpl"
+support = "experimental"
+cut_width_mm = 1580.0
+cut_length_mm = 50000.0
+media_width_mm = 1680.0
+roll_feed = true
+tools = ["drag-blade", "pen"]
+max_force_gf = 400
+notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
+
+[[machine]]
+id = "summa-s2-t75"
+name = "Summa S2 T75"
+vendor = "Summa"
+protocol = "summa-dmpl"
+support = "experimental"
+cut_width_mm = 742.0
+cut_length_mm = 50000.0
+media_width_mm = 840.0
+roll_feed = true
+tools = ["drag-blade", "pen"]
+max_force_gf = 600
+notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
+
+[[machine]]
+id = "summa-s2-t120"
+name = "Summa S2 T120"
+vendor = "Summa"
+protocol = "summa-dmpl"
+support = "experimental"
+cut_width_mm = 1200.0
+cut_length_mm = 50000.0
+media_width_mm = 1300.0
+roll_feed = true
+tools = ["drag-blade", "pen"]
+max_force_gf = 600
+notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
+
+[[machine]]
+id = "summa-s2-t140"
+name = "Summa S2 T140"
+vendor = "Summa"
+protocol = "summa-dmpl"
+support = "experimental"
+cut_width_mm = 1350.0
+cut_length_mm = 50000.0
+media_width_mm = 1450.0
+roll_feed = true
+tools = ["drag-blade", "pen"]
+max_force_gf = 600
+notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
+
+[[machine]]
+id = "summa-s2-t160"
+name = "Summa S2 T160"
+vendor = "Summa"
+protocol = "summa-dmpl"
+support = "experimental"
+cut_width_mm = 1580.0
+cut_length_mm = 50000.0
+media_width_mm = 1680.0
+roll_feed = true
+tools = ["drag-blade", "pen"]
+max_force_gf = 600
+notes = "Experimental: not tried on hardware. Jobs select no tool: the knife or pen on the machine is used; set tool, force and speed on the panel. The width limit is the normal-mode cutting width. Ethernet uses TCP port 9100; no USB id is set for these models."
