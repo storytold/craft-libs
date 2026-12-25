@@ -13,6 +13,7 @@ pub(crate) mod checkbox_sweep;
 pub(crate) mod commands;
 pub(crate) mod contract;
 pub(crate) mod disabled_fade;
+pub(crate) mod disabled_high_contrast;
 pub(crate) mod disabled_response;
 pub(crate) mod disabled_solid;
 pub(crate) mod field_text_centred;

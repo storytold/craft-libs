@@ -3,6 +3,7 @@
 
 pub(crate) mod drawer;
 pub(crate) mod extras;
+pub(crate) mod flyout_click_closes;
 pub(crate) mod flyout_hold_threshold;
 pub(crate) mod flyout_marks;
 pub(crate) mod hover_open;

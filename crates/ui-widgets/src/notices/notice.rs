@@ -367,10 +367,17 @@ pub struct Notice<'a> {
     /// arrow keys are left to the surrounding scope.
     #[prop(flag)]
     footer_actions: bool,
-    /// A card's actions are plain push buttons, alike, not links: a decision offers its choices side by side. Other
-    /// layouts ignore it.
+    /// The actions of a card or an inline notice are plain push buttons, alike, not links: a decision offers its choices
+    /// side by side. Where an inline notice has room for them at its reading end, with the text on one line or at least
+    /// half as wide as the notice, they and the icon stand in the middle of the title and message together; else they
+    /// stand under the text. Other layouts ignore it.
     #[prop(flag)]
     button_actions: bool,
+    /// The title reads in the normal ink; the icon, and a card's edge, still carry the tone. For a message that is no
+    /// alarm: being offline, a question.
+    #[style_key]
+    #[prop(flag)]
+    plain_title: bool,
     /// How a centred notice's actions stand; other layouts ignore it.
     #[prop]
     centred_actions: CentredActions,
@@ -471,6 +478,7 @@ impl<'a> Notice<'a> {
             dismiss: false,
             footer_actions: false,
             button_actions: false,
+            plain_title: false,
             centred_actions: CentredActions::Row,
             announce: None,
             actions: Vec::new(),
@@ -596,13 +604,14 @@ impl<'a> Notice<'a> {
         self.title.is_some() && self.layout != NoticeLayout::Line
     }
 
-    /// The face of a centred or bar notice's action `at`: the first is the primary button. A card's button actions
-    /// (`button_actions`) are plain push buttons, alike, as a decision offers its choices side by side, but for one
-    /// that asks to be the primary button. A plain button asks for no variant, so it takes the app's push button look
-    /// (`PushButtonLook`) as the app's other buttons do.
+    /// The face of a centred or bar notice's action `at`: the first is the primary button. A card's or an inline
+    /// notice's button actions (`button_actions`) are plain push buttons, alike, as a decision offers its choices side
+    /// by side, but for one that asks to be the primary button. A plain button asks for no variant, so it takes the
+    /// app's push button look (`PushButtonLook`) as the app's other buttons do.
     fn button(&self, at: usize, label: Label, field: bool) -> Button<'static> {
         let action = self.actions.get(at);
-        let primary = action.is_some_and(|action| action.primary) || (at == 0 && self.layout != NoticeLayout::Card);
+        let alike = matches!(self.layout, NoticeLayout::Card | NoticeLayout::Inline);
+        let primary = action.is_some_and(|action| action.primary) || (at == 0 && !alike);
         let mut button = Button::new(label);
         if action.is_some_and(|action| action.loading) {
             // The spinner takes the icon's place.
@@ -612,11 +621,11 @@ impl<'a> Notice<'a> {
         if primary { button.variant(Variant::PRIMARY) } else { button }
     }
 
-    /// The actions are links (an inline notice, a line, a toast, a card without `button_actions`), not buttons.
+    /// The actions are links (a line, a toast, an inline notice or a card without `button_actions`), not buttons.
     fn links(&self) -> bool {
         match self.layout {
-            NoticeLayout::Inline | NoticeLayout::Line | NoticeLayout::Toast => true,
-            NoticeLayout::Card => !self.button_actions,
+            NoticeLayout::Line | NoticeLayout::Toast => true,
+            NoticeLayout::Inline | NoticeLayout::Card => !self.button_actions,
             NoticeLayout::Bar | NoticeLayout::Centred => false,
         }
     }
@@ -655,9 +664,20 @@ impl<'a> Notice<'a> {
         let dismiss_width = dismiss.map_or(0.0, |size| size.x + gap);
         let actions_width = actions.iter().map(|size| size.x).sum::<f32>() + gap * actions.len().saturating_sub(1) as f32;
         let remaining = width - icon_width - dismiss_width - actions_width - gap;
+        // Beside an inline notice's buttons the text keeps its one line, or at least half the width; else the buttons go
+        // under it.
+        let least_text = if self.layout == NoticeLayout::Inline && !self.links() && width.is_finite() {
+            let line = |text: &str, role: TypeRole| cx.layout_at(&self.run(text, role), f32::INFINITY).size().x;
+            let detail = if self.titled() { cx.style.detail.role } else { cx.style.message.role };
+            let title = texts.title.as_deref().map_or(0.0, |title| line(title, self.title_look(cx.style).role));
+            // The natural width is a sum that holds this line exactly, but for the rounding of the sum.
+            (title.max(line(texts.message, detail)) - 0.01).min(actions_width.max(width / 2.0))
+        } else {
+            actions_width
+        };
         let inline_actions = matches!(self.layout, NoticeLayout::Inline | NoticeLayout::Line | NoticeLayout::Bar)
             && !actions.is_empty()
-            && (!width.is_finite() || remaining >= actions_width);
+            && (!width.is_finite() || remaining >= least_text);
         let action_width = if inline_actions { actions_width + gap } else { 0.0 };
         let column = if width.is_finite() { (width - icon_width - dismiss_width - action_width).max(0.0) } else { f32::INFINITY };
         let run = |text: &str, role: TypeRole| cx.layout_at(&self.run(text, role), column).size();
@@ -706,11 +726,14 @@ impl<'a> Notice<'a> {
         // The dismiss button reaches into the padding above and below, so it makes the line no taller where that holds it.
         let padding = cx.style.metrics.padding;
         let dismiss_line = dismiss.map_or(0.0, |size| size.y - 2.0 * padding.top.min(padding.bottom));
-        let line = icon.unwrap_or(0.0).max(dismiss_line).max(first).max(action_line);
-        let text_offset = (line - first) / 2.0;
-        // The head includes the complete wrapped message; details and stacked actions follow it.
         let title_gap = if title.is_some() && message.y > 0.0 { cx.style.title_gap } else { 0.0 };
-        let head = (text_offset + title.map_or(0.0, |size| size.y) + title_gap + message.y).max(line);
+        let text_height = title.map_or(0.0, |size| size.y) + title_gap + message.y;
+        // Beside buttons the whole text stands on that line, not its first line alone.
+        let centred = if inline_actions && self.layout == NoticeLayout::Inline && !self.links() { text_height } else { first };
+        let line = icon.unwrap_or(0.0).max(dismiss_line).max(centred).max(action_line);
+        let text_offset = (line - centred) / 2.0;
+        // The head includes the complete wrapped message; details and stacked actions follow it.
+        let head = (text_offset + text_height).max(line);
         let with_actions = head
             + lines_height
             + leaves_height
@@ -918,6 +941,12 @@ impl Component for Notice<'_> {
                 Insets::horizontal(control.pad_x),
                 cx.tokens.space.gap.stack,
             ),
+        };
+        // A bar and a toast write their titles in their own ink already.
+        let title = if key.plain_title && matches!(key.layout, NoticeLayout::Inline | NoticeLayout::Card) {
+            TextLook::new(title.role, stateful(normal))
+        } else {
+            title
         };
         let lead = if key.layout == NoticeLayout::Centred { cx.tokens.space.gap.section } else { 0.0 };
         // The muted and faint inks are tuned for the ordinary surfaces: a bar or a toast paints everything in its own ink.

@@ -150,7 +150,7 @@ fn down_moves_into_a_flyout_the_pointer_opened() {
 }
 
 #[trial]
-fn down_stays_with_a_text_field_the_app_drew() {
+fn down_and_escape_stay_with_a_text_field_the_app_drew() {
     let typed = Rc::new(RefCell::new(String::from("text")));
     let (slots, last) = (Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO, REDO]))]), Tracked::new(LastUsed::default()));
     let text = Rc::clone(&typed);
@@ -168,6 +168,8 @@ fn down_stays_with_a_text_field_the_app_drew() {
     assert_eq!(fixture.by_role(Role::MENU).len(), 1);
     fixture.key(Key::ArrowDown, Modifiers::NONE).idle(2);
     assert_eq!(fixture.focused(), focused, "Down is the field's");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert_eq!(fixture.by_role(Role::MENU).len(), 1, "Escape is the field's too");
 }
 
 #[trial]
@@ -189,6 +191,19 @@ fn a_press_beside_a_hover_flyout_reaches_what_it_lands_on() {
     fixture.frame(vec![moved(ASIDE)]).frame(vec![press(ASIDE)]).frame(vec![release(ASIDE)]).idle(2);
     assert!(fixture.by_role(Role::MENU).is_empty(), "the press closes it");
     assert_eq!(hits.get(), 1, "and is a press beside it all the same");
+}
+
+#[trial]
+fn a_slot_whose_tools_are_all_disabled_opens_no_flyout_under_the_pointer() {
+    use craft_ui::runtime::commands::{CommandState, EditCommands};
+    let mut rig = rig(true);
+    let [group, single] = [0, 1].map(|at| rig.button(at).center());
+    for command in [EditCommands::Undo, EditCommands::Redo] {
+        rig.fixture.command_state(command, CommandState::new().enabled(false));
+    }
+    rig.fixture.settle();
+    assert!(rig.to(group).wait(1.0).rows().is_empty(), "no tool of the slot can run: no flyout");
+    assert_eq!(rig.to(single).rows(), ["Cut"], "a slot with an enabled tool still opens");
 }
 
 #[trial]

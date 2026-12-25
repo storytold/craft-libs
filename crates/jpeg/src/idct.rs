@@ -179,15 +179,15 @@ pub(super) type UpsampleStep = (usize, usize, f32);
 
 /// For each output coordinate: the two neighboring component samples and the weight of the
 /// second (centered linear interpolation of a subsampled component).
-pub(super) fn upsample_map(out: usize, samples: usize, factor: usize, fmax: usize) -> Vec<UpsampleStep> {
+pub(super) fn upsample_map(out: usize, samples: usize, factor: usize, fmax: usize) -> Result<Vec<UpsampleStep>, Error> {
     let last = samples.saturating_sub(1);
-    (0..out)
-        .map(|x| {
-            let s = ((x as f32 + 0.5) * factor as f32 / fmax as f32 - 0.5).max(0.0);
-            let x0 = (s.floor() as usize).min(last);
-            ((x0), (x0 + 1).min(last), (s - x0 as f32).clamp(0.0, 1.0))
-        })
-        .collect()
+    let mut map = zeroed(out)?;
+    for (x, step) in map.iter_mut().enumerate() {
+        let s = ((x as f32 + 0.5) * factor as f32 / fmax as f32 - 0.5).max(0.0);
+        let x0 = (s.floor() as usize).min(last);
+        *step = (x0, (x0 + 1).min(last), (s - x0 as f32).clamp(0.0, 1.0));
+    }
+    Ok(map)
 }
 
 /// Whether a frame's components, with identifiers `ids`, hold YCbCr (or YCCK) to convert, as
@@ -322,11 +322,11 @@ pub(super) struct Across {
 
 impl Across {
     /// For a component with the map `xs` (none when it is not subsampled across) and an output
-    /// `w` columns wide.
-    pub(super) fn new(xs: Option<&[UpsampleStep]>, w: usize) -> Self {
+    /// `w` columns wide. `zeros` makes its two rows, of the length it is given.
+    pub(super) fn new<E>(xs: Option<&[UpsampleStep]>, w: usize, zeros: impl Fn(usize) -> Result<Vec<f32>, E>) -> Result<Self, E> {
         let w = if xs.is_some() { w } else { 0 };
         let half = xs.and_then(half_map);
-        Across { slots: [(usize::MAX, vec![0.0; w]), (usize::MAX, vec![0.0; w])], half }
+        Ok(Across { slots: [(usize::MAX, zeros(w)?), (usize::MAX, zeros(w)?)], half })
     }
 
     /// Forget the rows held (their source rows are decoded again).
@@ -378,10 +378,10 @@ impl Plane {
         (cw, ch): (usize, usize),
         (h, v): (usize, usize),
         (hmax, vmax): (usize, usize),
-    ) -> Self {
-        let xs = (h != hmax).then(|| upsample_map(w, cw, h, hmax));
-        let ys = (v != vmax).then(|| upsample_map(ht, ch, v, vmax));
-        Plane { data, stride, xs, ys }
+    ) -> Result<Self, Error> {
+        let xs = (h != hmax).then(|| upsample_map(w, cw, h, hmax)).transpose()?;
+        let ys = (v != vmax).then(|| upsample_map(ht, ch, v, vmax)).transpose()?;
+        Ok(Plane { data, stride, xs, ys })
     }
 
     fn row(&self, r: usize) -> &[f32] {
@@ -398,9 +398,9 @@ struct RowSource<'a> {
 }
 
 impl<'a> RowSource<'a> {
-    fn new(plane: &'a Plane, w: usize) -> Self {
+    fn new(plane: &'a Plane, w: usize) -> Result<Self, Error> {
         let line = if plane.ys.is_some() { w } else { 0 };
-        RowSource { plane, line: vec![0.0; line], across: Across::new(plane.xs.as_deref(), w) }
+        Ok(RowSource { plane, line: zeroed(line)?, across: Across::new(plane.xs.as_deref(), w, zeroed)? })
     }
 
     /// Output row `y`, `w` samples.
@@ -439,7 +439,7 @@ fn output_rows<'a>(sources: &'a mut [RowSource<'_>], y: usize, w: usize) -> [&'a
 fn emit(planes: &[Plane], (w, h): (usize, usize), ycc: bool, max: f32) -> Result<Samples, Error> {
     let nc = planes.len();
     let row_len = (w * nc).max(1);
-    let mut sources: Vec<RowSource<'_>> = planes.iter().map(|p| RowSource::new(p, w)).collect();
+    let mut sources = planes.iter().map(|p| RowSource::new(p, w)).collect::<Result<Vec<_>, Error>>()?;
     if max > 255.0 {
         let mut wide = zeroed(w * h * nc)?;
         let mut px = [0f32; 4];
@@ -477,7 +477,7 @@ pub(super) fn render(frame: Frame, tables: &Tables, adobe_transform: Option<u8>)
         let q = comp.quant.or_else(|| tables.quant.get(comp.tq).copied().flatten());
         let q = q.ok_or_else(|| err("component uses an undefined quantization table"))?;
         let plane = reconstruct(comp, &q, &idct, max)?;
-        planes.push(Plane::new(plane, comp.bw * 8, (w, h), (comp.cw, comp.ch), (comp.h, comp.v), (frame.hmax, frame.vmax)));
+        planes.push(Plane::new(plane, comp.bw * 8, (w, h), (comp.cw, comp.ch), (comp.h, comp.v), (frame.hmax, frame.vmax))?);
     }
     let ycc = is_ycc(frame.comps.iter().map(|c| c.id), adobe_transform);
     Ok((planes.len() as u8, emit(&planes, (w, h), ycc, max)?))
@@ -495,7 +495,7 @@ pub(super) fn render_scaled(frame: Frame, tables: &Tables, adobe_transform: Opti
         let q = q.ok_or_else(|| err("component uses an undefined quantization table"))?;
         let plane = reconstruct_scaled(comp, &q, &basis, max, n)?;
         let (cw, ch) = (comp.cw.div_ceil(1 << shrink), comp.ch.div_ceil(1 << shrink));
-        planes.push(Plane::new(plane, comp.bw * n, (w, h), (cw, ch), (comp.h, comp.v), (frame.hmax, frame.vmax)));
+        planes.push(Plane::new(plane, comp.bw * n, (w, h), (cw, ch), (comp.h, comp.v), (frame.hmax, frame.vmax))?);
     }
     let ycc = is_ycc(frame.comps.iter().map(|c| c.id), adobe_transform);
     let samples = emit(&planes, (w, h), ycc, max)?;
