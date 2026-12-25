@@ -391,7 +391,7 @@ fn settled_search(_: &mut (), ui: &mut egui::Ui) {
 /// The list keys still reach the list after the memoized view around the field and the list settled and only replays.
 #[trial]
 fn a_field_that_drives_a_list_hands_it_its_keys_from_a_settled_view() {
-    let mut fixture = craft_ui::testing::Fixture::new(|ui| craft_ui::contract::MemoView::new("search", (), settled_search).show(ui));
+    let mut fixture = craft_ui::testing::Fixture::new(|ui| _ = craft_ui::contract::MemoView::new("search", (), settled_search).show(ui));
     fixture.settle();
     let field = fixture.by_role(Role::TEXT_INPUT).pop().expect("the search field shows");
     fixture.click(&field);
