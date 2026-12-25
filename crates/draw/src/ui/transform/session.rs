@@ -316,8 +316,10 @@ impl<W: TransformWarp> TransformSession<W> {
     }
 
     /// Read a half turn produced by two same-direction quarter-turn presets as both scales
-    /// negative at zero degrees. This is for rectangles, which otherwise keep the normal geometric decomposition; a leaned
-    /// or distorted box reads its corners with or without it ([`BoxState::corner_reading`]).
+    /// negative at zero degrees. This is for rectangles, which otherwise keep the normal geometric decomposition.
+    /// A leaned or distorted box reads its corners with or without it ([`BoxState::corner_reading`]),
+    /// except one that keeps a typed skew: that box is read as typed and the pair of quarter turns
+    /// reads as for a rectangle.
     /// The hint follows session undo/redo; document geometry and commit results are unchanged.
     pub fn paired_quarter_turn_readout(mut self) -> Self {
         self.paired_quarter_turn_readout = true;
@@ -637,7 +639,8 @@ impl<W: TransformWarp> TransformSession<W> {
 
     /// Tracks a run of same-direction quarter turns for the
     /// [paired readout](Self::paired_quarter_turn_readout) after `preset` changed the draft's box from
-    /// `before`, read as `held`. A leaned or distorted box is read as after a drag.
+    /// `before`, read as `held`. A leaned or distorted box is read as after a drag; one that keeps a
+    /// typed reading then goes on to the pair check like a rectangle.
     fn note_preset_readout(&mut self, preset: TransformPreset, before: &BoxState, held: Reading) {
         let direction = match preset {
             TransformPreset::Rotate90Clockwise => 1,
