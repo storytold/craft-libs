@@ -350,9 +350,17 @@ impl Keymap {
     pub fn with_reserved(mut self, chords: Vec<Chord>) -> Keymap {
         self.reserved = chords;
         let mut defaults = std::mem::take(&mut self.defaults);
-        defaults.iter_mut().for_each(|list| list.retain(|(trigger, _)| !self.reserves(trigger)));
+        let mut dropped = false;
+        for list in &mut defaults {
+            let bound = list.len();
+            list.retain(|(trigger, _)| !self.reserves(trigger));
+            dropped |= list.len() != bound;
+        }
         self.defaults = defaults;
-        self.reload();
+        // Without overrides the bindings are the defaults: they and their index are current when none was dropped.
+        if dropped || !self.overrides.is_empty() {
+            self.reload();
+        }
         self
     }
 
@@ -362,10 +370,15 @@ impl Keymap {
         self
     }
 
-    /// Replaces the user's overrides and rebuilds the bindings.
+    /// Replaces the user's overrides and rebuilds the bindings. Overrides equal to the held ones (the same entries)
+    /// leave the bindings as they are, so an app may hand its overrides on every frame; their load notes are still
+    /// the new ones.
     pub fn set_overrides(&mut self, overrides: Overrides) {
+        let same = overrides == self.overrides;
         self.overrides = overrides;
-        self.reload();
+        if !same {
+            self.reload();
+        }
     }
 
     /// The user's overrides.

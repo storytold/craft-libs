@@ -11,10 +11,10 @@ use crate::patterns::presets::PresetState;
 use crate::runtime::requests::{HostAnswer, PathFilter, PathRequest};
 use crate::sections::{DialogRole, FooterButton};
 
-use crate::contract::{Bind, Gap, Held, NoValue, Outcome, Props as _, Scroll, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Gap, Held, NoValue, Outcome, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 
 use crate::display::Text;
-use crate::layout_components::{Grid, Stack};
+use crate::layout_components::{Row, Stack};
 use crate::style::TypeRole;
 
 use crate::runtime::env::{Env, Label};
@@ -23,7 +23,7 @@ use crate::runtime::memory::{Remember as _, SaveKey, with_shown};
 
 use crate::runtime::motion::Animate;
 use crate::runtime::overlay::CloseReason;
-use craft_behavior::{ColumnWidth, PixelSize, Selection};
+use craft_behavior::{PixelSize, Selection};
 use craft_keymap::{Chord, Key, Mods};
 
 use craft_theme::{Rgba, variant::Tone};
@@ -104,9 +104,6 @@ const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 760.0);
 /// The least size the user can resize the dialog to, in points: two panes beside the settings column.
 const LEAST_SIZE: egui::Vec2 = egui::vec2(720.0, 520.0);
 
-/// Give the image comparison most of the room while honoring the export controls' minimum widths.
-const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(3.0), ColumnWidth::fill(2.0)];
-
 craft_ui::words! {
     /// The words of Save for Web, beside the common OK and Cancel.
     pub struct SaveForWebWords {
@@ -170,6 +167,7 @@ craft_ui::words! {
         anti_alias_art: "saveForWeb.antiAliasArt" = "Art Optimized";
         anti_alias_type: "saveForWeb.antiAliasType" = "Type Optimized";
         clip_to_artboard: "saveForWeb.clipToArtboard" = "Clip to Artboard";
+        include_artboard_fill: "saveForWeb.includeArtboardFill" = "Include Artboard Fill";
         artboard: "saveForWeb.artboard" = "Artboard";
         output: "saveForWeb.output" = "Output";
         output_images: "saveForWeb.outputImages" = "Images";
@@ -492,6 +490,8 @@ pub struct SaveForWebOutput {
     pub preset_events: Vec<WebPresetEvent>,
     /// Preview in Browser was pressed in this pass.
     pub browser_preview: bool,
+    /// Output Settings… was pressed in this pass.
+    pub output_settings: bool,
     /// The Optimize rows opened in this pass: the host answers the opening size.
     pub optimize_open: bool,
     /// The search the Optimize rows filed in this pass.
@@ -624,6 +624,10 @@ pub struct SaveForWebDialog<'a> {
     /// Shows Save Color Table… and Load Color Table… in the table menu; each files a [`ColorTableEvent`].
     #[prop(flag)]
     table_files: bool,
+    /// Shows Output Settings… after the output rows; pressing it reports [`SaveForWebOutput::output_settings`], and the
+    /// host opens its own settings.
+    #[prop(flag)]
+    output_settings: bool,
     /// Whether the zoom row has Preview in Browser.
     #[prop]
     browser_preview: BrowserPreview,
@@ -667,6 +671,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks: None,
             optimize: false,
             table_files: false,
+            output_settings: false,
             browser_preview: BrowserPreview::default(),
             optimize_start: None,
             optimize_answer: None,
@@ -703,6 +708,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks,
             optimize,
             table_files,
+            output_settings,
             browser_preview,
             optimize_start,
             optimize_answer,
@@ -812,7 +818,8 @@ impl<'a> SaveForWebDialog<'a> {
             let mut slice_click = None;
             let mut adopted_variant = false;
             let failed = failed_of(&pictures, live.selected);
-            Grid::new(&COLUMNS).fill().gap(Gap::Section).show(ui, |ui, _| {
+            // The settings column is as wide as its rows, so none is cut at its edge; the panes take the rest.
+            Row::new().fill().gap(Gap::Section).show(ui, |ui, _| {
                 let mut variant_click = None;
                 Stack::new().fill().gap(Gap::Stack).id_salt("preview").show(ui, |ui, _| {
                     let reads = panes::Panes {
@@ -876,7 +883,7 @@ impl<'a> SaveForWebDialog<'a> {
                         adopted_variant = true;
                     }
                 }
-                Stack::new().fill().scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
+                Stack::new().sizing(Sizing::FillHeight).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
                     let kit = options::Kit {
                         words: &words,
                         sizing: &sizing,
@@ -890,6 +897,7 @@ impl<'a> SaveForWebDialog<'a> {
                         document: &document,
                         optimize,
                         table_files,
+                        output_settings,
                         has_slices: !slices.is_empty(),
                     };
                     options::show(ui, &kit, options, &mut live, &mut asked)
@@ -999,6 +1007,7 @@ impl<'a> SaveForWebDialog<'a> {
             table: reported.table,
             preset_events: reported.presets,
             browser_preview: browser_pressed,
+            output_settings: reported.output_settings,
             optimize_open: reported.optimize_open,
             optimize_request: reported.optimize_request,
             optimize_state: live.optimize.open.then(|| (live.optimize.desired_k(), live.optimize.start, live.optimize.scope)),

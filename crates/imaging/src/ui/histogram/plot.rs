@@ -19,6 +19,9 @@ use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use craft_ui::style::{ComponentStyle, FocusLook, IconLook, StyleColor, StyleCx, TextLook};
 use egui::{Color32, Pos2, Rect, Response, Vec2};
 
+/// The alpha (0..=255) of the band over a histogram's selected range, on `accent.indicator`: 35 %.
+const SELECTION_ALPHA: u8 = 0x59;
+
 /// The plot of the whole histogram.
 pub(super) const PLOT: PartKey = PartKey::new("plot");
 /// The start edge of the selection.
@@ -92,9 +95,9 @@ pub struct HistogramStyle {
     inks: HistogramInks,
     /// The plot's well and edge.
     frame: PlotFrame,
-    /// The selected range's band: `data.selection`.
+    /// The selected range's band: `accent.indicator` at [`SELECTION_ALPHA`].
     selection: Color32,
-    /// The transfer line: `accent.solid`.
+    /// The transfer line: `accent.indicator`.
     transfer: Color32,
     /// The colour of the quarter guides' labels: `text.muted`.
     guide_label: StyleColor,
@@ -388,7 +391,7 @@ impl Component for Histogram<'_> {
         let tall = cx.control().height * key.height.controls() + label_row;
         let inks = HistogramInks::new(cx);
         let marker = if key.ribbons { sum(&inks.ribbons(), 0b111) } else { super::data::color32(colors.text.normal) };
-        let accent = super::data::color32(colors.data.selection);
+        let accent = super::data::color32(colors.accent.indicator.with_alpha(SELECTION_ALPHA));
         let warn = cx.tone(craft_theme::variant::Tone::Warn);
         HistogramStyle {
             // The width's floor is `measure`'s (`picture_width`), which a narrow room may take below the plot width.
@@ -399,7 +402,7 @@ impl Component for Histogram<'_> {
             frame: PlotFrame::new(cx),
             inks,
             selection: accent,
-            transfer: super::data::color32(colors.accent.solid),
+            transfer: super::data::color32(colors.accent.indicator),
             guide_label: cx.color(colors.text.muted),
             label_row,
             scrim: super::data::color32(colors.surface.scrim),

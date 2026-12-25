@@ -333,6 +333,59 @@ fn the_table_menu_has_no_table_files_unless_the_host_offers_them() {
     assert!(fixture.by_label("Load Color Table…").is_none());
 }
 
+/// Whether Output Settings… was pressed since the last call.
+fn output_settings_pressed(host: &Rc<RefCell<DialogHost>>) -> bool {
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().map(HostedSaveForWeb::take_output_settings).expect("the dialog is open")
+}
+
+/// With `output_settings`, a click on Output Settings… and the automation field each report one press, and the dialog
+/// stays open with its settings as they were.
+#[trial]
+fn output_settings_reports_each_press_once_for_a_host_that_offers_it() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).output_settings());
+    let before = current(&host);
+    assert!(!output_settings_pressed(&host), "nothing is pressed at opening");
+
+    let button = fixture.by_label("Output Settings…").expect("the button");
+    fixture.click(&button).settle();
+    assert!(output_settings_pressed(&host), "the click is reported");
+    assert!(!output_settings_pressed(&host), "the press is reported once");
+
+    let set = |value: bool| {
+        let fields = [("outputSettingsOpen".to_owned(), value.into())];
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_fields(fixture.ctx(), &fields)
+    };
+    set(true).expect("automation presses the button");
+    set(false).expect_err("the field takes no press back");
+    assert!(output_settings_pressed(&host), "the refused field keeps the press the host has not taken");
+    assert_eq!(current(&host), before, "the settings are unchanged");
+}
+
+/// A refused batch of fields leaves the settings, the view, the table edits and the Output Settings press as they were.
+#[trial]
+fn a_refused_batch_of_fields_changes_nothing() {
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).output_settings());
+    let shown = || host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(|web| web.json_fields()).expect("the dialog's fields");
+    let before = (current(&host), shown());
+    let fields = serde_json::json!({ "colors": 4, "view": "original", "path": "a.gif", "choice": "done", "outputSettingsOpen": true });
+    let mut fields: Vec<(String, serde_json::Value)> = fields.as_object().expect("an object").clone().into_iter().collect();
+    fields.push(("quality".to_owned(), "bad".into()));
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_fields(fixture.ctx(), &fields).expect_err("a bad quality");
+    assert_eq!((current(&host), shown()), before);
+    assert_eq!(table_events(&host), [], "the refused color count restores no table");
+    assert!(!output_settings_pressed(&host));
+}
+
+/// A host that does not offer `output_settings` has no Output Settings… button and no automation field for it.
+#[trial]
+fn output_settings_is_absent_unless_the_host_offers_it() {
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    assert!(fixture.by_label("Output Settings…").is_none());
+    let set = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "outputSettingsOpen", true.into());
+    assert!(set.is_err());
+    assert!(!output_settings_pressed(&host));
+}
+
 /// A missing or failed encode supplies no table to save or replace, even for a host that offers file actions.
 #[trial]
 fn table_file_actions_are_absent_without_a_usable_palette() {
@@ -498,6 +551,58 @@ fn the_transparency_dither_rows_follow_the_format_and_the_method() {
     assert_eq!((object.remove("transparencyDither"), object.remove("transparencyDitherAmount")), (Some("none".into()), Some(100.into())));
     let read: SaveForWebOptions = serde_json::from_value(saved).expect("older settings read");
     assert_eq!((read.transparency_dither, read.transparency_dither_amount), (Dither::None, 100), "older settings take the defaults");
+}
+
+#[trial]
+fn the_opted_in_vector_dialog_picks_artboard_fill_and_dither_from_the_preset() {
+    use craft_ui::patterns::form_dialogs::WebDocument;
+    let mut start = gif(8);
+    start.clip_to_artboard = true;
+    let mut preset_options = start.clone();
+    preset_options.transparency_dither = Dither::Diffusion;
+    preset_options.transparency_dither_amount = 42;
+    let preset = WebPreset::new("Filled artboard", preset_options);
+    let web = HostedSaveForWeb::new("design.svg", IMAGE, texture())
+        .document(WebDocument::vector_with_artboard_fill(vec!["Artboard 1".into()]))
+        .options(start)
+        .presets(vec![preset.clone()]);
+    let (host, mut fixture) = open(web);
+    let fill = fixture.by_label("Include Artboard Fill").expect("the opted-in fill checkbox");
+    assert!(current(&host).include_artboard_fill);
+    fixture.click(&fill).settle();
+    assert!(!current(&host).include_artboard_fill);
+    let clip = fixture.by_label("Clip to Artboard").expect("the clip checkbox");
+    fixture.click(&clip).settle();
+    let fill = fixture.by_label("Include Artboard Fill").expect("the fill checkbox stays displayed");
+    assert!(fixture.tree().is_disabled_key(fill.node));
+    assert!(!current(&host).include_artboard_fill, "unclipping preserves the setting");
+    let clip = fixture.by_label("Clip to Artboard").expect("the clip checkbox");
+    fixture.click(&clip).settle();
+    let fill = fixture.by_label("Include Artboard Fill").expect("the fill checkbox");
+    assert!(!fixture.tree().is_disabled_key(fill.node));
+
+    let picker = fixture.by_label("Preset").expect("the preset list");
+    fixture.click(&picker).settle();
+    let entry = fixture.by_label("Filled artboard").expect("the preset entry");
+    fixture.click(&entry).settle();
+    let selected = current(&host);
+    assert!(preset.is_set_in(&selected));
+    assert!(selected.include_artboard_fill);
+    assert_eq!((selected.transparency_dither, selected.transparency_dither_amount), (Dither::Diffusion, 42));
+}
+
+#[trial]
+fn artboard_fill_is_opt_in_and_older_settings_include_the_fill() {
+    use craft_ui::patterns::form_dialogs::WebDocument;
+    let (_, fixture) = open(HostedSaveForWeb::new("design.svg", IMAGE, texture()).document(WebDocument::vector(vec!["Artboard 1".into()])));
+    assert!(fixture.by_label("Include Artboard Fill").is_none());
+    let (_, fixture) = open(HostedSaveForWeb::new("photo.psd", IMAGE, texture()));
+    assert!(fixture.by_label("Include Artboard Fill").is_none());
+
+    let mut saved = serde_json::to_value(SaveForWebOptions::default()).expect("options serialize");
+    assert_eq!(saved.as_object_mut().expect("settings").remove("includeArtboardFill"), Some(true.into()));
+    let read: SaveForWebOptions = serde_json::from_value(saved).expect("older settings read");
+    assert!(read.include_artboard_fill);
 }
 
 #[trial]
@@ -997,13 +1102,16 @@ fn choosing_a_four_up_variant_applies_its_settings_and_keeps_the_slices() {
         fixture.advance(1.0).click_at(point).advance(1.0).settle();
     };
     let quality = current(&host).quality;
+    // On macOS a Control-click is a secondary click, which picks no slice, so the user slice stays selected.
+    let mac = craft_ui::runtime::windows::os_of(fixture.ctx()) == craft_host::target::Os::Mac;
     for mods in [Modifiers::CTRL, Modifiers::COMMAND, Modifiers::ALT] {
         click_variant(&mut fixture, 50.0);
         render(&mut fixture);
         fixture.hold(mods);
         click_variant(&mut fixture, 150.0);
         fixture.hold(Modifiers::NONE);
-        assert_eq!(current(&host).slices, WebSlices::Selected(vec![2]), "a modified click selects the generated slice");
+        let picked = if mac && mods == Modifiers::CTRL { 1 } else { 2 };
+        assert_eq!(current(&host).slices, WebSlices::Selected(vec![picked]), "a modified click ({mods:?}) selects the generated slice");
         assert_eq!(current(&host).quality, quality, "a modified click preserves the encode settings");
         render(&mut fixture);
     }
@@ -1152,7 +1260,7 @@ fn four_up_with_accent() -> (Fixture, Rc<RefCell<egui::Color32>>) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
-        *seen.borrow_mut() = egui::Color32::from(Srgba::from(Env::of(ui).tokens.color.accent.solid));
+        *seen.borrow_mut() = egui::Color32::from(Srgba::from(Env::of(ui).tokens.color.accent.indicator));
         shown.borrow_mut().run(ui);
     });
     fixture.room(Vec2::new(1400.0, 1000.0));
@@ -1230,18 +1338,32 @@ fn the_selected_four_up_pane_has_the_accent_outline() {
     assert!(!accent_outlined(&mut fixture, accent, original), "Original is never outlined");
 }
 
-/// At ordinary desktop widths, the four-up comparison gets a clear majority of the space, with room for insets.
+/// The settings column is as wide as its rows and the four-up comparison takes the rest: at least half of the dialog
+/// at its opening size. Every settings row ends inside the dialog, and New… stays on the Preset picker's line.
 #[trial]
-fn four_up_gives_the_comparison_most_of_the_dialog_width() {
-    let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(128)));
+fn four_up_gives_the_comparison_the_width_the_settings_leave() {
+    let (_, mut fixture) = open(
+        HostedSaveForWeb::new("poster.psd", IMAGE, texture())
+            .options(gif(128))
+            .presets(vec![WebPreset::new("JPEG Medium", SaveForWebOptions::default())]),
+    );
     let four_up = fixture.by_label("4-Up").expect("the 4-Up tab");
     fixture.click(&four_up).idle(4);
     let panes = pane_rects(&fixture);
     assert_eq!(panes.len(), 4);
     let comparison = panes.into_iter().reduce(|a, b| a.union(b)).expect("the four previews");
     let dialog = dialog_rect(&fixture);
-    let minimum_width = dialog.width() * 0.55;
-    assert!(comparison.width() > minimum_width, "the four-up comparison at {comparison:?} has a clear majority of {dialog:?}");
+    assert!(comparison.width() >= dialog.width() * 0.5, "the four-up comparison at {comparison:?} takes at least half of {dialog:?}");
+    let preset = fixture.by_label("Preset").expect("the Preset picker").rect;
+    let new = fixture.by_label("New…").expect("the New… button").rect;
+    assert!(new.left() >= preset.right() && preset.y_range().contains(new.center().y), "New… {new:?} follows the picker {preset:?} on its line");
+    for label in ["New…", "Width", "Unit", "Resample method"] {
+        let row = fixture.by_label(label).expect("a settings row").rect;
+        assert!(
+            row.left() > comparison.right() && row.right() <= dialog.right(),
+            "{label} at {row:?} lies between the comparison and the dialog's edge"
+        );
+    }
     let format = fixture.by_label("Format").expect("the Format control").rect;
     assert!(format.left() > comparison.right() && format.right() < dialog.right(), "the Format control stays beside the comparison: {format:?}");
 }

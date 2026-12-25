@@ -20,7 +20,7 @@ pub enum FileFormat {
     Alac,
     Caf,
     /// Audio read from an MXF file. Hosts set it themselves: `of` never returns it. A session
-    /// holding one declares format version 3.
+    /// holding one declares format version 3 or later.
     Mxf,
     /// Anything else that decodes: Matroska, WebM, raw AC-3.
     Other,

@@ -395,7 +395,7 @@ impl Writer {
         match p.align {
             Some(Align::Center) => props.push_str(" fo:text-align=\"center\""),
             Some(Align::Right) => props.push_str(" fo:text-align=\"end\""),
-            Some(Align::Justify | Align::Distribute | Align::ThaiDistribute) => props.push_str(" fo:text-align=\"justify\""),
+            Some(Align::Justify | Align::Distribute) => props.push_str(" fo:text-align=\"justify\""),
             Some(Align::Left) => props.push_str(" fo:text-align=\"start\""),
             None => {}
         }
@@ -430,6 +430,8 @@ impl Writer {
         }
         if let Some(bg) = p.extra.as_ref().and_then(|x| x.shading) {
             props.push_str(&format!(" fo:background-color=\"#{}\"", bg.hex().to_ascii_lowercase()));
+        } else if p.extra.as_ref().is_some_and(|x| x.shading_auto) {
+            props.push_str(" fo:background-color=\"transparent\"");
         }
         if let Some(c) = p.extra.as_ref().and_then(|x| x.contextual_spacing) {
             props.push_str(&format!(" style:contextual-spacing=\"{c}\""));

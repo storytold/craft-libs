@@ -14,7 +14,7 @@ pub enum ChannelColor {
     /// A colour channel's data token: `data.luma` for the composite, CMYK Black and Lab Lightness (`text.muted` in a
     /// histogram), `data.magenta` also for Lab a, `data.yellow` also for Lab b.
     Channel(DataChannel),
-    /// `accent.solid`: the one curve of a value that is no colour channel (a node parameter's curve).
+    /// `accent.indicator`: the one curve of a value that is no colour channel (a node parameter's curve).
     Accent,
 }
 
@@ -62,7 +62,7 @@ impl ChannelColor {
     fn token(self, cx: &StyleCx<'_>) -> Rgba {
         match self {
             ChannelColor::Channel(channel) => channel.token(&cx.tokens.color.data),
-            ChannelColor::Accent => cx.tokens.color.accent.solid,
+            ChannelColor::Accent => cx.tokens.color.accent.indicator,
         }
     }
 

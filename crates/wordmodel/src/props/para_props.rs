@@ -11,8 +11,6 @@ pub enum Align {
     Right,
     Justify,
     Distribute,
-    /// Thai-specific distributed paragraph alignment (`w:jc` value `thaiDistribute`).
-    ThaiDistribute,
 }
 
 impl Align {
@@ -455,6 +453,9 @@ pub struct ParaProps {
     pub style: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub align: Option<Align>,
+    /// Exact Thai distribution with a legacy `Align::Distribute` projection.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub thai_distributed: bool,
     /// Kashida length for a justified paragraph. `None` inherits; `Some(Kashida::None)` is
     /// ordinary justification (`both` / `justify`) and cancels an inherited length.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -518,8 +519,12 @@ pub struct ParaProps {
     /// Tab stops (replaces the inherited list; `TabAlign::Clear` stops remove inherited ones).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tabs: Option<Vec<TabStop>>,
+    /// A fixed paragraph fill. `None` inherits unless `shading_auto` is set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shading: Option<Rgb>,
+    /// Explicit automatic/no fixed fill, replacing an inherited color. A fixed `shading` wins.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shading_auto: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub borders: Option<Borders>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -590,6 +595,22 @@ pub struct ParaProps {
 }
 
 impl ParaProps {
+    /// Whether the direct alignment is the distinct Thai Distributed mode.
+    pub fn is_thai_distributed(&self) -> bool {
+        self.thai_distributed && self.align == Some(Align::Distribute)
+    }
+
+    /// Set the exact Thai mode while retaining ordinary Distributed for legacy readers.
+    pub fn set_thai_distributed(&mut self) {
+        self.align = Some(Align::Distribute);
+        self.thai_distributed = true;
+    }
+
+    /// Direct alignment for formats with no Thai Distributed mode.
+    pub fn portable_align(&self) -> Option<Align> {
+        if self.is_thai_distributed() { Some(Align::Justify) } else { self.align }
+    }
+
     pub fn overlay(&mut self, patch: &ParaProps) {
         self.overlay_layout(patch);
         self.overlay_pagination(patch);
@@ -597,8 +618,20 @@ impl ParaProps {
     }
 
     fn overlay_layout(&mut self, patch: &ParaProps) {
+        // Alignment and its discriminator inherit as one property. A direct ordinary
+        // Distributed override must reset a Thai Distributed style.
+        if patch.align.is_some() {
+            self.thai_distributed = patch.is_thai_distributed();
+        }
         overlay_fields!(self, patch; style, align, kashida, indent_left, indent_right, indent_first, indent_left_chars, indent_right_chars, indent_first_chars,
-            space_before, space_after, space_before_auto, space_after_auto, line_spacing, contextual_spacing, mirror_indents, adjust_right_indent, tabs, shading, borders);
+            space_before, space_after, space_before_auto, space_after_auto, line_spacing, contextual_spacing, mirror_indents, adjust_right_indent, tabs, borders);
+        if let Some(color) = patch.shading {
+            self.shading = Some(color);
+            self.shading_auto = false;
+        } else if patch.shading_auto {
+            self.shading = None;
+            self.shading_auto = true;
+        }
     }
 
     fn overlay_pagination(&mut self, patch: &ParaProps) {
@@ -629,5 +662,49 @@ impl ParaProps {
     /// Just the formatting: without the tracked changes.
     pub fn formatting(&self) -> ParaProps {
         ParaProps { num_change: None, fmt_change: None, ..self.clone() }
+    }
+}
+
+#[cfg(test)]
+mod thai_alignment_tests {
+    use super::*;
+
+    #[test]
+    fn thai_distributed_legacy_projection_and_json_round_trip() {
+        #[derive(Deserialize)]
+        struct LegacyAlignment {
+            align: Align,
+        }
+
+        // This exhaustiveness check guards the contract of existing downstream matches.
+        fn legacy_alignment_name(align: Align) -> &'static str {
+            match align {
+                Align::Left => "left",
+                Align::Center => "center",
+                Align::Right => "right",
+                Align::Justify => "justify",
+                Align::Distribute => "distribute",
+            }
+        }
+        let mut para = ParaProps::default();
+        para.set_thai_distributed();
+        let bytes = serde_json::to_vec(&para).unwrap();
+        let legacy: LegacyAlignment = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(legacy_alignment_name(legacy.align), "distribute");
+        assert_eq!(serde_json::from_slice::<ParaProps>(&bytes).unwrap(), para);
+        assert_eq!(para.portable_align(), Some(Align::Justify));
+    }
+
+    #[test]
+    fn thai_distributed_inheritance_respects_explicit_ordinary_distributed() {
+        let mut style = ParaProps::default();
+        style.set_thai_distributed();
+        let inherited = style.clone().overlaid(&ParaProps::default());
+        assert!(inherited.is_thai_distributed());
+
+        let ordinary = ParaProps { align: Some(Align::Distribute), ..Default::default() };
+        let overridden = style.overlaid(&ordinary);
+        assert_eq!(overridden.align, ordinary.align);
+        assert!(!overridden.is_thai_distributed());
     }
 }

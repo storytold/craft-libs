@@ -486,6 +486,7 @@ impl Reader<'_> {
         lv.text = l.child_val("w:lvlText").map(|t| t.chars().take(64).collect()).unwrap_or_default();
         if let Some(j) = l.child_val("w:lvlJc") {
             lv.align = props::align(j);
+            lv.thai_distributed = j == "thaiDistribute";
         }
         if let Some(ind) = l.child("w:pPr").and_then(|p| p.child("w:ind")) {
             if let Some(v) = tw_i16(ind, "w:left").or_else(|| tw_i16(ind, "w:start")) {

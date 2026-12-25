@@ -475,6 +475,31 @@ impl CubicBez {
         let b = 3.0 * (p2.y - 2.0 * p1.y + start.y);
         let c = 3.0 * (p1.y - start.y);
         let d = start.y - y;
+        // Normalizing a near-quadratic cubic by its tiny leading coefficient loses
+        // precision in its finite roots. In this case invert the monotonic curve directly.
+        if a != 0.0 && a.abs() <= f64::EPSILON.sqrt() * b.abs().max(c.abs()) {
+            if y == start.y {
+                return 0.0;
+            }
+            if y == end.y {
+                return 1.0;
+            }
+            let increasing = end.y > start.y;
+            let mut low = 0.0;
+            let mut high = 1.0;
+            loop {
+                let mid = 0.5 * (low + high);
+                let height = self.eval(mid).y;
+                if mid == low || mid == high || height == y {
+                    return mid;
+                }
+                if (height < y) == increasing {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+        }
         for t in solve_cubic(d, c, b, a) {
             if (0.0..=1.0).contains(&t) {
                 return t;
@@ -835,6 +860,16 @@ mod tests {
         ParamCurveExtrema, ParamCurveNearest, Point, QuadBez, QuadSpline,
         cubics_to_quadratic_splines,
     };
+
+    #[test]
+    fn near_quadratic_cubic_y_crossing_is_stable() {
+        let curve = CubicBez::new((0.0, 0.0), (1.0, 1.0), (2.0, 3.0), (3.0, 6.000000000000001));
+        for expected in [1.0 / 101.0, 1e-20] {
+            let y = curve.eval(expected).y;
+            let t = curve.solve_monotonic_for_y(y);
+            assert!((t - expected).abs() < expected * 1e-10, "expected {expected}, got {t}");
+        }
+    }
 
     #[test]
     fn cubicbez_deriv() {

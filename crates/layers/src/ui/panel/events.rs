@@ -7,7 +7,7 @@
 use craft_behavior::{EditEvent, SelectionChange};
 use craft_keymap::Mods;
 use craft_theme::LabelColor;
-use craft_ui::contract::{DropPayload, OpenChange};
+use craft_ui::contract::{DropPayload, OpenChange, PlainData};
 
 use super::footer::{LayersFooterAction, LayersFooterButton};
 use crate::ui::filter::LayerFilter;
@@ -68,12 +68,12 @@ pub enum LayersEvent<K> {
         /// Every layer takes the state.
         all: bool,
     },
-    /// A rename committed: never empty after trimming, never the unchanged name.
+    /// A rename committed: never empty, never the unchanged name. A name of only spaces is reported.
     #[non_exhaustive]
     Rename {
         /// The renamed row: a layer or a renamable sub-row.
         row: LayerRowKey<K>,
-        /// The new name, trimmed.
+        /// The new name as typed, with its outer spaces.
         text: String,
     },
     /// A double click or Enter where it isn't a rename: the app opens Layer Style, a fill's or
@@ -214,7 +214,8 @@ impl<K> LayersEvent<K> {
         Self::Activate { row, on }
     }
 
-    /// A committed rename of `row` to `text`, which the panel gives trimmed, not empty and not the unchanged name.
+    /// A committed rename of `row` to `text`, which the panel gives as typed, with its outer spaces (a name of only
+    /// spaces included), never empty and not the unchanged name.
     pub fn rename(row: LayerRowKey<K>, text: impl Into<String>) -> Self {
         Self::Rename { row, text: text.into() }
     }
@@ -303,8 +304,9 @@ pub struct LayerToggle<Id> {
     /// Which column.
     pub column: LayerColumn,
     /// The new state of every row. The events of one sweep are `Update`s of one gesture, which arrive as the pointer
-    /// crosses more rows, closed by a `Commit` on release; a plain press is a `Set`. Escape during the sweep reports
-    /// the rows it crossed as a `Cancel` of that gesture that carries the state they had before.
+    /// crosses more rows, closed by a `Commit` on release; a plain press is a `Set`, and so is a column's key, with every
+    /// row it flipped. Escape during the sweep reports the rows it crossed as a `Cancel` of that gesture that carries
+    /// the state they had before.
     pub edit: EditEvent<bool>,
 }
 
@@ -339,7 +341,7 @@ pub enum ActivateOn {
 }
 
 /// Where a dropped layer lands relative to its target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PlainData)]
 #[non_exhaustive]
 pub enum LayerPosition {
     /// Above the target.
@@ -373,7 +375,7 @@ pub enum LayerDrop<Id> {
 pub struct LayerMove<Id> {
     /// The layers, in display order.
     pub layers: Vec<Id>,
-    /// The layer they land by.
+    /// The layer they land by: never one of `layers` in a move, but one of them in a copy of every layer the list shows.
     pub target: Id,
     /// Before, after or inside the target.
     pub position: LayerPosition,

@@ -6,6 +6,7 @@ use super::units::Units;
 use super::values::{MotionPolicy, Scale};
 use super::{Held, ItemFacts, Scoped};
 use crate::runtime::commands::CommandChain;
+use crate::style::AppIconArt;
 use craft_host::Host;
 use craft_host::target::{Os, Runtime, ShellInfo};
 use craft_i18n::{AgeStyle, Counted, Direction, WordSet};
@@ -26,6 +27,11 @@ impl<'a> EnvView<'a> {
     /// inside them.
     pub fn view_scale(&self) -> f32 {
         self.scoped.view_scale
+    }
+
+    /// The roving group of the innermost body with `ContainerProps.roving` around the scope.
+    pub(crate) fn roving(&self) -> Option<egui::Id> {
+        self.scoped.roving
     }
 
     /// The footer a `FooterSlot` under this scope places, if a container offers one.
@@ -98,7 +104,8 @@ impl<'a> EnvView<'a> {
         self.scoped.surface
     }
 
-    /// The flow direction: layout order, arrow keys and roving.
+    /// The flow direction of the place the component is in: layout order, arrow keys and roving. A component that keeps
+    /// its own axis left to right (`Props::ltr_axis`) reads its own order from its `flow`.
     pub fn direction(&self) -> Direction {
         self.scoped.direction
     }
@@ -112,6 +119,11 @@ impl<'a> EnvView<'a> {
     /// set.
     pub fn mode(&self) -> Mode {
         self.scoped.token_inputs.mode
+    }
+
+    /// The contrast mode the scope's tokens were resolved in, including a system preference or a local override.
+    pub fn contrast(&self) -> craft_theme::Contrast {
+        self.scoped.token_inputs.contrast
     }
 
     /// The motion mode in effect.
@@ -162,11 +174,24 @@ impl<'a> EnvView<'a> {
         self.scoped.host.as_ref()
     }
 
+    /// The running app's icon: the entry for the host's app ([`AppInfo::id`](craft_host::AppInfo::id)) in the
+    /// app-icon set the scope's theme names, else the icon the app ships ([`Host::app_icon`]); `None` when it has
+    /// neither. What `AppIcon::app` draws and the window icon shows.
+    pub fn app_icon(&self) -> Option<Arc<AppIconArt>> {
+        let app = self.scoped.host.as_ref().map(|host| host.app().id);
+        app.and_then(|app| self.app_icon_of(app)).or_else(|| self.scoped.shipped_app_icon.clone())
+    }
+
+    /// The entry for the app `app` (its `AppInfo::id`) in the app-icon set the scope's theme names; `None` when the
+    /// theme names no loaded set or the set has no entry for `app`, and that app shows its shipped icon.
+    pub fn app_icon_of(&self, app: &str) -> Option<Arc<AppIconArt>> {
+        self.scoped.tokens.app_icons()?.get(app).cloned()
+    }
+
     /// A clone of the innermost app value, else `T::root()`.
     pub fn get<T: EnvValue>(&self) -> T {
-        let ty = std::any::TypeId::of::<T>();
-        if super::AppValues::read_types().contains(&ty) {
-            crate::runtime::replay::note_env_value(&self.scoped.owner, ty);
+        if T::KEYED_WHEN_READ {
+            crate::runtime::replay::note_env_value(&self.scoped.owner, std::any::TypeId::of::<T>());
         }
         self.scoped.values.get::<T>()
     }

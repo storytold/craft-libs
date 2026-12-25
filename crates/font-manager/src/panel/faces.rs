@@ -18,25 +18,26 @@ use egui::{Color32, Pos2, Rect};
 use crate::panel::subsets::SubsetFont;
 use crate::{Catalog, FaceInfo};
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "subset", not(target_arch = "wasm32")))]
 mod cut;
-#[cfg(target_arch = "wasm32")]
+#[cfg(not(all(feature = "subset", not(target_arch = "wasm32"))))]
 mod none;
 #[cfg(feature = "suite")]
 pub(crate) mod tests;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "subset", not(target_arch = "wasm32")))]
 use cut::Cut;
-#[cfg(target_arch = "wasm32")]
+#[cfg(not(all(feature = "subset", not(target_arch = "wasm32"))))]
 use none::Cut;
 
 /// The largest font file a face is drawn from whole, in bytes. A face of a larger file (a CJK collection can be
 /// hundreds of megabytes) is drawn from a cut of it that holds only the sample's characters.
 pub(crate) const WHOLE_FILE_MAX: u64 = 8 << 20;
 
-/// Where there are no cuts (the web), the largest font file a face is drawn from whole, in bytes; a face of a larger
-/// file is not drawn there.
-const UNCUT_FILE_MAX: u64 = 48 << 20;
+/// Where there are no cuts (the web, and builds without the `subset` feature), the largest font file a face is drawn
+/// from whole, in bytes; a face of a larger file is not drawn there, and its sample shows that its preview is
+/// unavailable.
+pub(crate) const UNCUT_FILE_MAX: u64 = 48 << 20;
 
 /// Whose catalog a face belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,13 +106,20 @@ impl Drawn {
     }
 }
 
-/// The bytes of `face` from `catalog`.
-fn load(catalog: &Catalog, face: &FaceInfo) -> Option<FaceBytes> {
-    let data = catalog.load(face).ok()?;
+/// The most bytes a face of a file is drawn whole from ([`Way::of`]): the file may have been replaced since the catalog
+/// read its size, so the load itself refuses more.
+fn whole_max(whole_file_max: u64) -> u64 {
+    if Cut::MADE { whole_file_max } else { whole_file_max.max(UNCUT_FILE_MAX) }
+}
+
+/// The bytes of `face` from `catalog`, at most `max` of them; `None`, logged, when there are more or they can't be read.
+fn load(catalog: &Catalog, face: &FaceInfo, max: u64) -> Option<FaceBytes> {
+    let data = catalog.load_within(face, max).inspect_err(|e| log::debug!("face {:?}#{}: {e}", face.path, face.index)).ok()?;
     Some(FaceBytes::new(data.bytes, data.index).coords(face.variations.iter().map(|(tag, v)| (*tag, *v))))
 }
 
 /// The most faces whose last ready cut a context remembers ([`Lasts`]): more than a window shows at once.
+#[cfg(all(feature = "subset", not(target_arch = "wasm32")))]
 const LASTS_MAX: usize = 256;
 
 /// A face's last cut that was ready, and the last text drawn from it.
@@ -125,7 +133,7 @@ struct Last {
 }
 
 /// The last ready cut of each face drawn from cuts, by the face's whole key ([`key`]), kept in the context
-/// ([`FacesCx::faces_state`]) for at most [`LASTS_MAX`] faces, those drawn from longest ago going first. A new sample
+/// ([`FacesCx::faces_state`]) for at most `LASTS_MAX` faces, those drawn from longest ago going first. A new sample
 /// whose characters that cut holds is drawn from it at once; while the cut for any other sample loads, the face draws
 /// the text it last drew from it, so typing a sample never leaves the face blank.
 #[derive(Default)]
@@ -151,7 +159,14 @@ impl Lasts {
         }
     }
 
+    /// Without the subsetter no cut is ever ready.
+    #[cfg(not(all(feature = "subset", not(target_arch = "wasm32"))))]
+    fn ready(&mut self, _: &str, _: &str, cut: &Cut, _: &str) {
+        match *cut {}
+    }
+
     /// `cut`, with the registry key `key`, is ready and draws `text` in the face `whole`.
+    #[cfg(all(feature = "subset", not(target_arch = "wasm32")))]
     fn ready(&mut self, whole: &str, key: &str, cut: &Cut, text: &str) {
         if self.faces.get(whole).is_some_and(|last| last.key == key) {
             self.drew(whole, key, text);
@@ -164,6 +179,68 @@ impl Lasts {
         {
             self.faces.remove(&oldest);
         }
+    }
+}
+
+/// The most whole-file loads a context keeps a scan marker for ([`WholeLoads`]): more than a window shows at once.
+const WHOLE_LOADS_MAX: usize = 256;
+
+/// Only outstanding or failed whole-file loads need a scan marker. Reuse the original
+/// registry key when retrying so repeated scans cannot accumulate failed registrations.
+///
+/// The registry cancels a load nobody asks for again without telling us, so a marker is kept for at most
+/// [`WHOLE_LOADS_MAX`] keys, those asked for longest ago going first. A dropped marker leaves only the newest scan any
+/// dropped marker held: a failed key asked for again without a marker retries once if a scan completed since then, so
+/// a restored file shows after one rescan, and never retries under the scan its marker was dropped in.
+#[derive(Default)]
+struct WholeLoads {
+    /// The catalog and completed scan a whole key was last asked under, and when, in `clock` ticks.
+    asked: HashMap<String, ((u64, u64), u64)>,
+    /// The newest scan of a dropped marker, for the catalog that dropped one last.
+    dropped: Option<(u64, u64)>,
+    clock: u64,
+}
+
+impl WholeLoads {
+    /// `whole`, not ready, is asked for under `scan`, and is `unavailable` or still loading. Whether a failed load may
+    /// be retried: a scan completed since the marker's. A loading key keeps the scan it was submitted under, since a
+    /// scan can finish before its failure is seen. Only making a fresh job resets that scan while loading.
+    fn asked(&mut self, whole: &str, scan: (u64, u64), unavailable: bool, submitted: bool) -> bool {
+        self.clock += 1;
+        let used = self.clock;
+        if let Some((asked, at)) = self.asked.get_mut(whole) {
+            *at = used;
+            if submitted {
+                *asked = scan;
+                return false;
+            }
+            return unavailable && std::mem::replace(asked, scan) != scan;
+        }
+        // No marker: if one was dropped, it held at most the newest dropped scan.
+        let retry = unavailable && !submitted && self.dropped.is_some_and(|dropped| dropped.0 == scan.0 && dropped.1 < scan.1);
+        self.asked.insert(whole.to_owned(), (scan, used));
+        if self.asked.len() > WHOLE_LOADS_MAX
+            && let Some(oldest) = self.asked.iter().min_by_key(|(_, (_, at))| *at).map(|(whole, _)| whole.clone())
+            && let Some((gone, _)) = self.asked.remove(&oldest)
+        {
+            self.dropped = Some(match self.dropped {
+                Some(dropped) if dropped.0 == gone.0 => dropped.max(gone),
+                _ => gone,
+            });
+        }
+        retry
+    }
+
+    /// A fresh job for `whole` was submitted under `scan` after its marker was last asked: the marker keeps that scan.
+    fn submitted(&mut self, whole: &str, scan: (u64, u64)) {
+        if let Some((asked, _)) = self.asked.get_mut(whole) {
+            *asked = scan;
+        }
+    }
+
+    /// `whole` is ready: it needs no marker.
+    fn ready(&mut self, whole: &str) {
+        self.asked.remove(whole);
     }
 }
 
@@ -208,10 +285,46 @@ fn found<'t>(
     let whole = key(owner, face);
     match Drawn::of(face, text, whole_file_max) {
         Drawn::Whole => {
-            let shown = at.document_face(&whole, || {
-                let (catalog, info) = (Arc::clone(catalog), face.clone());
-                move || load(&catalog, &info)
-            });
+            let ask = |key: &str| {
+                let mut submitted = false;
+                let shown = at.document_face(key, || {
+                    // The registry calls the factory only for a new job. Loading alone could
+                    // also mean a previous request survived, even if the catalog rescanned.
+                    submitted = true;
+                    // A face with no file of its own is drawn whole at any size ([`Drawn::of`]).
+                    let max = if face.path.is_some() { whole_max(whole_file_max) } else { u64::MAX };
+                    let (catalog, info) = (Arc::clone(catalog), face.clone());
+                    move || load(&catalog, &info, max)
+                });
+                (shown, submitted)
+            };
+            // A scan can finish between submitting a load and observing its failure.
+            let scan = face.path.as_ref().map(|_| (catalog.id(), catalog.completed_scans()));
+            let (mut shown, submitted) = ask(&whole);
+            if let Some(scan) = scan {
+                let retry = at.faces_state(|loads: &mut WholeLoads| {
+                    if matches!(shown, Shown::Ready(_)) {
+                        loads.ready(&whole);
+                        return false;
+                    }
+                    loads.asked(&whole, scan, matches!(shown, Shown::Unavailable), submitted)
+                });
+                if retry {
+                    at.retry_failed_document_face(&whole);
+                    // A scan can also complete between the first ask and this one: the new job is tracked under the
+                    // scan it was submitted after, so that scan cannot qualify its failure for another retry.
+                    let resubmitted = (catalog.id(), catalog.completed_scans());
+                    let (again, submitted) = ask(&whole);
+                    if submitted && !matches!(again, Shown::Ready(_)) {
+                        at.faces_state(|loads: &mut WholeLoads| loads.submitted(&whole, resubmitted));
+                    }
+                    shown = again;
+                }
+            }
+            // A view that shows the failure may replay: this ask retries it whenever the view runs.
+            if matches!(shown, Shown::Unavailable) {
+                at.settle_failed_document_face(&whole);
+            }
             Some(Found { key: whole, shown, text: Cow::Borrowed(text), cut: false })
         }
         Drawn::Cut(cut) => Some(found_cut(at, catalog, face, &whole, (text, &cut), ask)),
@@ -254,6 +367,10 @@ fn found_cut<'t>(at: &impl FacesCx, catalog: &Arc<Catalog>, face: &FaceInfo, who
             }
         }
         _ => {}
+    }
+    // A cut that failed stays failed, so a view that shows it may replay.
+    if matches!(shown, Shown::Unavailable) {
+        at.settle_failed_document_face(&key);
     }
     Found { key, shown, text: Cow::Borrowed(text), cut: true }
 }
@@ -362,6 +479,9 @@ const BASELINE_PROBE: &str = "x";
 /// scaled by the ratio its ink crossed by can still cross by a pixel; the next step settles it.
 const FIT_STEPS: usize = 3;
 
+/// How far a sample may run past its room and still count as fitting, in points.
+const ROUNDING: f32 = 0.5;
+
 /// A sample laid out for its band: the layout and the baseline it sits on, below the band's top.
 pub(crate) struct SampleLine {
     /// The sample at the size it is drawn at.
@@ -379,12 +499,20 @@ pub(crate) struct Sample<'a> {
     pub(crate) coords: &'a [([u8; 4], f32)],
     pub(crate) points: f32,
     pub(crate) color: DataColor,
+    /// A sample wider than its room runs on to the cut edge and fades out there ([`FADE`]), instead of ending in an
+    /// ellipsis.
+    pub(crate) fades: bool,
 }
 
 impl<'a> Sample<'a> {
     /// `text` in `font` as it is registered, at `points` in `color`.
     pub(crate) fn new(text: &'a str, font: &'a FontRef, points: f32, color: DataColor) -> Self {
-        Sample { text, font, coords: &[], points, color }
+        Sample { text, font, coords: &[], points, color, fades: false }
+    }
+
+    /// The sample fading out at the edge it is cut at when `fades`.
+    pub(crate) fn fades(self, fades: bool) -> Self {
+        Sample { fades, ..self }
     }
 
     /// The sample drawn at the coordinates `coords` of its face.
@@ -394,36 +522,52 @@ impl<'a> Sample<'a> {
 }
 
 /// `sample` for a band `band` high, laid out by `layout` (a measure's or a painter's) and cut to `room` as
-/// [`sample_text`] cuts it. Every face sits on one baseline: that of the interface face's line at `points` centred in
+/// [`sample_text`] cuts it, or whole where the sample fades ([`Sample::fades`]). Every face sits on one baseline: that of the interface face's line at `points` centred in
 /// the band, as a control's line sets its texts. The sample is laid out at `points`, or, where its ink (what the
 /// layout draws, as `Galley::mesh_bounds` holds it) would cross the band's top or bottom from that baseline, at the
-/// largest size whose ink stays inside the band.
+/// largest size whose ink stays inside the band. It is cut only where it does not fit `room` at the size it is drawn at.
 pub(crate) fn sample_line(layout: impl Fn(&DocText<'_>) -> TextLayout, sample: Sample<'_>, band: f32, room: Option<f32>) -> SampleLine {
-    let Sample { text, font, coords, points, color } = sample;
+    let Sample { text, font, coords, points, color, fades } = sample;
     let probe = [DocRun::new(BASELINE_PROBE, FontRef::proportional(), points, color)];
     let line = layout(&DocText::new(&probe));
     let baseline = (band - line.size().y) / 2.0 + line.first_baseline;
-    let at = |size: f32| {
+    let at = |size: f32, room: Option<f32>| {
         let runs = [DocRun::new(text, font.clone(), size, color).coords(coords)];
-        layout(&sample_text(&runs, room))
+        layout(&if fades { DocText::new(&runs) } else { sample_text(&runs, room) })
     };
-    let mut size = points;
-    let mut laid = at(size);
-    for _ in 0..FIT_STEPS {
+    // The factor that brings a layout's ink inside the band; 1 where it is inside.
+    let shrink = |laid: &TextLayout| {
         let ink = laid.galley.mesh_bounds;
         if !ink.is_positive() {
-            break;
+            return 1.0;
         }
         let above = laid.first_baseline - ink.top();
         let below = ink.bottom() - laid.first_baseline;
         let fit = share(baseline, above).min(share(band - baseline, below));
-        if fit >= 1.0 || fit <= 0.0 {
-            break;
+        if fit > 0.0 { fit } else { 1.0 }
+    };
+    let fitted = |room: Option<f32>| {
+        let mut size = points;
+        let mut laid = at(size, room);
+        for _ in 0..FIT_STEPS {
+            let fit = shrink(&laid);
+            if fit >= 1.0 {
+                break;
+            }
+            size *= fit;
+            laid = at(size, room);
         }
-        size *= fit;
-        laid = at(size);
+        (laid, size)
+    };
+    let (whole, least) = fitted(None);
+    // A sample measured without a room is painted in a rect of its own width, which rounding can leave a hair short.
+    if fades || room.is_none_or(|room| whole.size().x <= room + ROUNDING) {
+        return SampleLine { layout: whole, baseline };
     }
-    SampleLine { layout: laid, baseline }
+    // One that is cut is sized by the ink of the part that shows. A smaller size shows more of it, which can reach
+    // further: at the whole text's size every part stays inside.
+    let (cut, _) = fitted(room);
+    SampleLine { layout: if shrink(&cut) < 1.0 { at(least, room) } else { cut }, baseline }
 }
 
 /// The share of `ink` that `room` holds, at most all of it.
@@ -440,16 +584,47 @@ pub(crate) fn sample_ink(painter: &ContentPainterCx<'_>, rect: Rect, on_white: b
     DataColor::new(Color32::from(Srgba::BLACK))
 }
 
-/// `sample` on one line in the band `rect` ([`sample_line`]), at the reading start of `rect`, clipped to `rect`. The
-/// sample keeps its own direction whatever the interface's.
+/// The stretch at the cut edge of a sample over which it fades out, in points.
+const FADE: f32 = 28.0;
+
+/// The strips of `rect` a sample that runs past its cut edge is painted in, with the opacity of each: the whole of it up
+/// to the last [`FADE`] points (at most half of `rect`), then strips about a point wide down to nothing at the edge. The
+/// strips are whole pixels wide and end on whole pixels at `pixels` to a point, so no two of them share a pixel. The cut
+/// edge is the left one for a right-to-left sample.
+fn faded_strips(rect: Rect, rtl: bool, pixels: f32) -> Vec<(Rect, f32)> {
+    let rect = Rect::from_x_y_ranges((rect.left() * pixels).round() / pixels..=(rect.right() * pixels).round() / pixels, rect.y_range());
+    let strip = pixels.round().max(1.0) / pixels;
+    let count = (FADE.min(rect.width() / 2.0) / strip).floor().max(0.0);
+    let fade = count * strip;
+    // `near` and `far` are distances from the reading start.
+    let slice = |near: f32, far: f32| {
+        let x = if rtl { (rect.right() - far)..=(rect.right() - near) } else { (rect.left() + near)..=(rect.left() + far) };
+        Rect::from_x_y_ranges(x, rect.y_range())
+    };
+    let whole = rect.width() - fade;
+    let strips = (0..count as usize).map(|at| {
+        let near = whole + strip * at as f32;
+        (slice(near, near + strip), 1.0 - (at + 1) as f32 / (count + 1.0))
+    });
+    std::iter::once((slice(0.0, whole), 1.0)).chain(strips).collect()
+}
+
+/// `sample` on one line in the band `rect` ([`sample_line`]), at the reading start of `rect`, clipped to `rect`. A
+/// sample that fades ([`Sample::fades`]) and does not fit runs on to the cut edge and fades out there. The sample keeps
+/// its own direction whatever the interface's.
 pub(crate) fn paint_sample(painter: &ContentPainterCx<'_>, rect: Rect, sample: Sample<'_>) {
     let line = sample_line(|doc| painter.layout(doc), sample, rect.height(), Some(rect.width()));
     let size = line.layout.size();
-    let x = match base_direction(sample.text) {
-        Some(Direction::Rtl) => rect.right() - size.x,
-        _ => rect.left(),
-    };
+    let rtl = base_direction(sample.text) == Some(Direction::Rtl);
+    let x = if rtl { rect.right() - size.x } else { rect.left() };
     let at = Pos2::new(x, rect.top() + line.baseline - line.layout.first_baseline);
-    let clip = rect.intersect(painter.painter.clip_rect());
-    painter.painter.with_clip_rect(clip).galley(at, line.layout.galley, Color32::PLACEHOLDER);
+    let strips = if sample.fades && size.x > rect.width() { faded_strips(rect, rtl, painter.painter.pixels_per_point()) } else { vec![(rect, 1.0)] };
+    for (strip, share) in strips {
+        let galley = Arc::clone(&line.layout.galley);
+        painter.faded(share, |painter| {
+            painter.clipped(strip, |painter| {
+                painter.painter.galley(at, galley, Color32::PLACEHOLDER);
+            });
+        });
+    }
 }

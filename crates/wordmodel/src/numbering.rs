@@ -26,6 +26,9 @@ pub struct Level {
     /// Label template: `%1.`, `%1.%2.`, or the bullet character.
     pub text: String,
     pub align: Align,
+    /// Exact Thai list-label alignment with a legacy Distributed projection.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub thai_distributed: bool,
     /// Left indent of the text, points.
     pub indent: f32,
     /// Hanging indent (label sits this far left of `indent`), points.
@@ -57,6 +60,7 @@ impl Default for Level {
             format: NumFormat::Decimal,
             text: "%1.".into(),
             align: Align::Left,
+            thai_distributed: false,
             indent: 36.0,
             hanging: 18.0,
             suffix: LevelSuffix::Tab,

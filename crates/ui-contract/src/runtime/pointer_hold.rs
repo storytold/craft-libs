@@ -141,6 +141,12 @@ fn off_path(at: Pos2, from: Pos2, to: Pos2) -> f32 {
 struct Holds {
     asked: Option<Ask>,
     held: Option<Held>,
+    /// The latest input that moved the pointer carried raw motion (`Event::MouseMoved`): a hand moves a system pointer.
+    /// Input that moves it by absolute moves alone (injected input, the frames of a test or another headless run)
+    /// takes no hold: such a system neither locks nor moves its pointer, so a lock would drop those moves, a folded
+    /// put-back would count each one again from the press point, and a put-back would take a move back to the press
+    /// point for its arrival.
+    raw_motion: bool,
 }
 
 /// What a settle sends to the window.
@@ -153,7 +159,8 @@ struct Settled {
 impl Holds {
     /// The end of a shown pass of `viewport`: a press that asked in it takes or keeps the hold; a hold nobody asked for
     /// lets go, the pointer put back and its grab released. `pointer` is where the press began and where the pointer is.
-    /// A press whose pointer never left the press point sends no put-back: nothing moved, so nothing moves back.
+    /// A press whose pointer never left the press point sends no put-back: nothing moved, so nothing moves back. A hold
+    /// is taken only while the latest input that moved the pointer carried raw motion (`raw_motion`).
     fn settle(&mut self, viewport: ViewportId, pass_nr: u64, pointer: (Option<Pos2>, Option<Pos2>), press: (bool, Option<f64>)) -> Settled {
         let mut settled = Settled::default();
         let ask = self.asked.filter(|ask| ask.viewport == viewport && ask.pass_nr == pass_nr);
@@ -167,6 +174,9 @@ impl Holds {
             (Some(ask), None) => {
                 let (origin, latest) = pointer;
                 let Some(seen) = latest else { return settled };
+                if !self.raw_motion {
+                    return settled;
+                }
                 if ask.hold == PointerHold::Locked {
                     settled.commands.push(ViewportCommand::CursorGrab(CursorGrab::Locked));
                 }
@@ -199,8 +209,13 @@ impl Holds {
         settled
     }
 
-    /// Rewrites the events of a pass of `viewport` for the running hold; `zoom` turns raw motion into points.
+    /// Notes whether events of a pass of `viewport` that move the pointer carry raw motion, and rewrites them for the
+    /// running hold; `zoom` turns raw motion into points.
     fn rewrite(&mut self, viewport: ViewportId, zoom: f32, events: &mut Vec<Event>) {
+        let moves = |event: &Event| matches!(event, Event::PointerMoved(_) | Event::MouseMoved(_));
+        if events.iter().any(moves) {
+            self.raw_motion = events.iter().any(|event| matches!(event, Event::MouseMoved(_)));
+        }
         let Some(held) = self.held.as_mut().filter(|held| held.viewport == viewport) else { return };
         if held.let_go {
             events.insert(0, Event::PointerMoved(held.anchor));

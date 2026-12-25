@@ -322,9 +322,11 @@ fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<B
     // Its own, else its custom style's: the kind doesn't say (it stops at Heading 6, and is the
     // heading style's where the style is based on one).
     let outline_level = p.outline_level.or_else(|| style.as_ref().and_then(|_| doc.styles.resolve_para(p).outline_level));
+    let shading = doc.styles.resolve_para(p);
     let x = craft_wordmodel::props::ParaProps {
         tabs,
-        shading: doc.styles.resolve_para(p).shading,
+        shading: shading.shading,
+        shading_auto: shading.shading_auto,
         style,
         contextual_spacing: p.contextual_spacing,
         bidi: p.bidi.filter(|b| *b),
@@ -712,7 +714,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
     let mut out = Para {
         kind,
         list,
-        align: p.props.align,
+        align: p.props.portable_align(),
         // Direction can come from the paragraph's style (`w:bidi` in the style's pPr).
         rtl: doc.styles.resolve_para(&p.props).bidi,
         page_break: p.props.page_break_before.unwrap_or(false),
@@ -777,7 +779,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                     let next = Para {
                         kind,
                         list: None,
-                        align: p.props.align,
+                        align: p.props.portable_align(),
                         rtl: out.rtl,
                         page_break: true,
                         keep_next: p.props.keep_next.unwrap_or(false),
@@ -915,7 +917,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
             let old = Para {
                 kind,
                 list,
-                align: c.old.align,
+                align: c.old.portable_align(),
                 rtl,
                 page_break: c.old.page_break_before.unwrap_or(false),
                 spacing: direct_spacing(&c.old),

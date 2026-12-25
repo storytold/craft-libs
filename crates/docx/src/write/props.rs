@@ -255,7 +255,6 @@ pub fn align_val(a: Align) -> &'static str {
         Align::Right => "right",
         Align::Justify => "both",
         Align::Distribute => "distribute",
-        Align::ThaiDistribute => "thaiDistribute",
     }
 }
 
@@ -342,6 +341,8 @@ pub fn ppr_inner(w: &mut W, p: &ParaProps, framed: bool, num_change: Option<&Cha
     }
     if let Some(s) = p.shading {
         w.empty("w:shd", &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", &s.hex())]);
+    } else if p.shading_auto {
+        w.empty("w:shd", &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", "auto")]);
     }
     write_tabs(w, p);
     write_text_flow(w, p);
@@ -350,7 +351,7 @@ pub fn ppr_inner(w: &mut W, p: &ParaProps, framed: bool, num_change: Option<&Cha
     toggle(w, "w:contextualSpacing", p.contextual_spacing);
     toggle(w, "w:mirrorIndents", p.mirror_indents);
     if let Some(a) = p.align {
-        w.val("w:jc", jc_val(a, p.kashida));
+        w.val("w:jc", if p.is_thai_distributed() { "thaiDistribute" } else { jc_val(a, p.kashida) });
     }
     if let Some(direction) = p.text_direction {
         w.val("w:textDirection", direction.ooxml());
@@ -589,7 +590,7 @@ fn tblpr_inner(w: &mut W, t: &TableProps) {
         w.empty("w:tblW", &[("w:w", "0"), ("w:type", "auto")]);
     }
     if let Some(a) = t.align {
-        w.val("w:jc", align_val(if matches!(a, Align::Justify | Align::Distribute | Align::ThaiDistribute) { Align::Left } else { a }));
+        w.val("w:jc", align_val(if matches!(a, Align::Justify | Align::Distribute) { Align::Left } else { a }));
     }
     if let Some(i) = t.indent {
         w.empty("w:tblInd", &[("w:w", &twips(i)), ("w:type", "dxa")]);
@@ -668,7 +669,7 @@ fn tblprex_inner(w: &mut W, t: &TableProps) {
         w.empty("w:tblW", &[("w:w", &twips(v.max(0.0))), ("w:type", "dxa")]);
     }
     if let Some(a) = t.align {
-        w.val("w:jc", align_val(if matches!(a, Align::Justify | Align::Distribute | Align::ThaiDistribute) { Align::Left } else { a }));
+        w.val("w:jc", align_val(if matches!(a, Align::Justify | Align::Distribute) { Align::Left } else { a }));
     }
     if let Some(i) = t.indent {
         w.empty("w:tblInd", &[("w:w", &twips(i)), ("w:type", "dxa")]);

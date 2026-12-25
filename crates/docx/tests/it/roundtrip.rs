@@ -49,7 +49,7 @@ fn doc_with(blocks: Vec<Paragraph>) -> Document {
 #[test]
 fn thai_distributed_regular_distributed_and_justify_remain_distinct() {
     let mut thai = Paragraph::with_text("ภาษาไทย", CharProps::default());
-    thai.props.align = Some(Align::ThaiDistribute);
+    thai.props.set_thai_distributed();
     let mut regular = Paragraph::with_text("English", CharProps::default());
     regular.props.align = Some(Align::Distribute);
     let mut justified = Paragraph::with_text("ภาษาไทย", CharProps::default());
@@ -59,7 +59,7 @@ fn thai_distributed_regular_distributed_and_justify_remain_distinct() {
         id: "ThaiStyle".into(),
         name: "Thai Style".into(),
         kind: StyleKind::Paragraph,
-        para: ParaProps { align: Some(Align::ThaiDistribute), ..Default::default() },
+        para: ParaProps { align: Some(Align::Distribute), thai_distributed: true, ..Default::default() },
         ..Default::default()
     });
     let bytes = craft_docx::write(&doc).expect("write");
@@ -73,10 +73,12 @@ fn thai_distributed_regular_distributed_and_justify_remain_distinct() {
 
     let reopened = craft_docx::read(&bytes).expect("read");
     let paragraphs = paras(&reopened);
-    assert_eq!(paragraphs[0].props.align, Some(Align::ThaiDistribute));
+    assert!(paragraphs[0].props.is_thai_distributed());
+    assert_eq!(paragraphs[0].props.align, Some(Align::Distribute));
+    assert!(!paragraphs[1].props.is_thai_distributed());
     assert_eq!(paragraphs[1].props.align, Some(Align::Distribute));
     assert_eq!(paragraphs[2].props.align, Some(Align::Justify));
-    assert_eq!(reopened.styles.get("ThaiStyle").unwrap().para.align, Some(Align::ThaiDistribute));
+    assert!(reopened.styles.get("ThaiStyle").unwrap().para.is_thai_distributed());
 }
 
 #[test]
@@ -87,16 +89,17 @@ fn numbering_level_alignments_round_trip() {
     let numbering = Arc::make_mut(&mut doc.numbering);
     numbering.abstracts.push(AbstractNum {
         id: 1,
-        levels: [Align::Left, Align::Center, Align::Right, Align::Justify, Align::Distribute, Align::ThaiDistribute]
+        levels: [Align::Left, Align::Center, Align::Right, Align::Justify, Align::Distribute, Align::Distribute]
             .into_iter()
-            .map(|align| Level { align, ..Default::default() })
+            .enumerate()
+            .map(|(i, align)| Level { align, thai_distributed: i == 5, ..Default::default() })
             .collect(),
         ..Default::default()
     });
     numbering.nums.push(Num {
         id: 1,
         abstract_id: 1,
-        level_overrides: vec![(0, Level { align: Align::ThaiDistribute, ..Default::default() })],
+        level_overrides: vec![(0, Level { align: Align::Distribute, thai_distributed: true, ..Default::default() })],
         ..Default::default()
     });
     let bytes = craft_docx::write(&doc).expect("write");
@@ -110,9 +113,13 @@ fn numbering_level_alignments_round_trip() {
     let numbering = reopened.numbering.abstracts.iter().find(|abstract_num| abstract_num.id == 1).unwrap();
     assert_eq!(
         numbering.levels.iter().take(6).map(|level| level.align).collect::<Vec<_>>(),
-        [Align::Left, Align::Center, Align::Right, Align::Justify, Align::Distribute, Align::ThaiDistribute,]
+        [Align::Left, Align::Center, Align::Right, Align::Justify, Align::Distribute, Align::Distribute,]
     );
-    assert_eq!(reopened.numbering.nums.iter().find(|num| num.id == 1).unwrap().level_overrides[0].1.align, Align::ThaiDistribute);
+    assert!(!numbering.levels[4].thai_distributed);
+    assert!(numbering.levels[5].thai_distributed);
+    let override_level = &reopened.numbering.nums.iter().find(|num| num.id == 1).unwrap().level_overrides[0].1;
+    assert_eq!(override_level.align, Align::Distribute);
+    assert!(override_level.thai_distributed);
 }
 
 /// A paragraph built from (text, props) runs.
@@ -239,6 +246,7 @@ fn every_para_prop_round_trips() {
     let pp = ParaProps {
         style: Some("Heading1".into()),
         align: Some(Align::Justify),
+        thai_distributed: false,
         kashida: Some(Kashida::Medium),
         indent_left: Some(36.0),
         indent_right: Some(18.0),
@@ -268,6 +276,7 @@ fn every_para_prop_round_trips() {
             TabStop { pos: 250.0, align: TabAlign::Bar, leader: TabLeader::MiddleDot },
         ]),
         shading: Some(Rgb(0xDD, 0xEE, 0xFF)),
+        shading_auto: false,
         borders: Some(Borders { top: Some(b), left: Some(Border::single(0.5)), bottom: Some(b), right: None, between: Some(b), inside_v: None }),
         suppress_hyphens: Some(true),
         suppress_line_numbers: Some(true),
@@ -309,7 +318,7 @@ fn every_para_prop_round_trips() {
         ParaProps { line_spacing: Some(LineSpacing::AtLeast(14.0)), indent_first: Some(24.0), align: Some(Align::Center), ..Default::default() },
         ParaProps { line_spacing: Some(LineSpacing::Exactly(20.0)), align: Some(Align::Right), ..Default::default() },
         ParaProps { align: Some(Align::Distribute), ..Default::default() },
-        ParaProps { align: Some(Align::ThaiDistribute), ..Default::default() },
+        ParaProps { align: Some(Align::Distribute), thai_distributed: true, ..Default::default() },
         ParaProps { kinsoku: Some(true), word_wrap: Some(true), auto_space_dn: Some(false), ..Default::default() },
         ParaProps::default(),
     ];

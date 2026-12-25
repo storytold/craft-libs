@@ -278,7 +278,7 @@ pub(crate) fn colorref(c: Rgb) -> u32 {
 /// The automatic colour (`fAuto` in the high byte).
 pub(crate) const CV_AUTO: u32 = 0xFF00_0000;
 
-/// A 10-byte `Shd` ([MS-DOC] §2.9.248): automatic foreground, `fill` as background, clear
+/// A 10-byte `Shd` ([MS-DOC] §2.9.247): automatic foreground, `fill` as background, clear
 /// pattern; no fill is an all-automatic one.
 pub(crate) fn shd(fill: Option<Rgb>) -> [u8; 10] {
     let mut b = [0u8; 10];
@@ -471,11 +471,10 @@ pub(crate) fn papx(p: &ParaProps, ctx: &dyn ParaCtx) -> Grpprl {
             Align::Right => 2,
             Align::Justify => 3,
             Align::Distribute => 4,
-            Align::ThaiDistribute => 9,
         };
         // The physical-alignment operand cannot represent Thai Distributed (MS-DOC §2.6.2).
-        g.u8(P_JC80, if a == Align::ThaiDistribute { 3 } else { jc });
-        g.u8(P_JC, jc);
+        g.u8(P_JC80, if p.is_thai_distributed() { 3 } else { jc });
+        g.u8(P_JC, if p.is_thai_distributed() { 9 } else { jc });
     }
     for (v, op80, op) in
         [(p.indent_left, P_DXA_LEFT80, P_DXA_LEFT), (p.indent_right, P_DXA_RIGHT80, P_DXA_RIGHT), (p.indent_first, P_DXA_FIRST80, P_DXA_FIRST)]
@@ -530,6 +529,8 @@ pub(crate) fn papx(p: &ParaProps, ctx: &dyn ParaCtx) -> Grpprl {
     }
     if let Some(c) = p.shading {
         g.var(P_SHD, &shd(Some(c)));
+    } else if p.shading_auto {
+        g.var(P_SHD, &shd(None));
     }
     if let Some(b) = &p.borders {
         para_borders(&mut g, b);
