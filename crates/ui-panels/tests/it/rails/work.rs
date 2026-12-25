@@ -138,6 +138,30 @@ fn a_rich_rail_tip_waits_for_the_hosts_delay() {
     }
 }
 
+/// A tip that only waits longer leaves the hovered hint the text it has without a delay.
+#[trial]
+fn a_rail_tips_delay_keeps_the_hovered_hint() {
+    let hint_with = |delay: Option<f64>| {
+        let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO, REDO]))]);
+        let last = Tracked::new(LastUsed::default());
+        let hint = Rc::new(RefCell::new(None));
+        let read = Rc::clone(&hint);
+        let mut fixture = Fixture::new(move |ui| {
+            let tips = Tips { on: true, independent: false, delay };
+            ToolRail::new("Tools", &slots, &UNDO, &last).tips(&tips).show_rail(ui, |_, _| {});
+            *read.borrow_mut() = craft_ui::contract::tooltip::hovered_hint(ui.ctx());
+        });
+        fixture.settle();
+        let undo = fixture.by_label("Undo").expect("the Undo slot");
+        fixture.frame(vec![moved(undo.center())]);
+        let text = hint.borrow().as_deref().map(str::to_owned);
+        text
+    };
+    let plain = hint_with(None).expect("the hovered tool has a hint");
+    assert!(plain.contains("Undo"), "the hint names the tool: {plain:?}");
+    assert_eq!(hint_with(Some(DELAY * 2.0)), Some(plain));
+}
+
 #[trial]
 fn an_independent_rich_rail_tip_is_available_on_keyboard_focus() {
     let show_tip = Rc::new(Cell::new(true));

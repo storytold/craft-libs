@@ -121,7 +121,8 @@ pub trait ToolTips<T> {
 pub(crate) fn show_tooltip<T, C: Show>(control: C, ui: &mut Ui, tips: Option<&dyn ToolTips<T>>, tool: &T) -> C::Output {
     let Some(tips) = tips.filter(|tips| tips.has(tool)) else { return control.show(ui) };
     let (independent, delay) = (tips.independent_of_plain_tooltips(), tips.delay());
-    // The rich tip takes the place of the text, so a spec that only says how it shows has none.
+    // The rich tip takes the place of the text, so the spec has none. One that only sets the delay leaves the control's
+    // own text to the hovered hint.
     let control = if independent || delay.is_some() {
         let mut spec = TooltipSpec::new(Label::Empty);
         if independent {

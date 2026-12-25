@@ -82,10 +82,16 @@ impl TooltipSpec {
 
     /// Waits `seconds` in place of the common delay (`contract::tooltip::DELAY`). A tooltip that follows another one at
     /// once still does, and one that appears [`Now`](TooltipWhen::Now) waits for nothing. A value that is not
-    /// between nothing and an hour keeps the common delay.
+    /// between nothing and an hour keeps the common delay. A spec with a delay and no text sets the delay alone: the
+    /// component's tooltip and its hovered hint keep the text they have without a spec.
     pub fn delay(mut self, seconds: f64) -> Self {
         self.delay = (0.0..=3600.0).contains(&seconds).then_some(seconds);
         self
+    }
+
+    /// Whether the spec only says how long the tooltip waits, so the component keeps its own text.
+    pub(crate) fn only_delays(&self) -> bool {
+        self.delay.is_some() && !self.independent_rich_content && self.disabled_text.is_none() && matches!(self.text, Label::Empty)
     }
 
     /// Allows content from `show_with_tip` to appear even when the window disables tooltips.
