@@ -1,7 +1,7 @@
 //! Text AccessKit and the field's visible states: value, `SetValue`, selection, INVALID, selectable text.
 
 use craft_ui::contract::{Bind, Props as _, Show as _};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::text::TextField;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -160,7 +160,8 @@ fn a_number_field_reads_its_unit_after_its_number() {
 }
 
 /// A plainly typed field (`plain_edit`) edits the number alone, and its value still reads the unit once: at rest, where
-/// the shown text carries it, while it is edited, after a step puts a draft in, and with the unit typed by hand.
+/// the shown text carries it, with its edit menu open, while it is edited, after a step puts a draft in, and with the
+/// unit typed by hand.
 #[trial]
 fn a_plainly_typed_field_reads_its_unit_once_while_it_is_edited() {
     // a unit typed by hand, in any case, is read as typed, not twice; a typed sum and digits of another script get
@@ -194,6 +195,14 @@ fn reads_its_unit_once_while_edited(unit: &'static str, typed: &[&str]) {
     let read = |fixture: &Fixture| fixture.tree().value(field.get()).unwrap_or_default().to_owned();
     assert_eq!(read(&fixture).matches(unit).count(), 1, "at rest: {:?}", read(&fixture));
     let target = fixture.by_label("Level").expect("the field");
+    // the edit menu takes the focus, and the field shows the number alone under it
+    let at = target.center();
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.settle();
+    assert!(fixture.by_label("Select All").is_some(), "the edit menu is open");
+    assert_eq!(read(&fixture).matches(unit).count(), 1, "menu open: {:?}", read(&fixture));
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
     fixture.click(&target).settle();
     assert_eq!(read(&fixture).matches(unit).count(), 1, "edited: {:?}", read(&fixture));
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();

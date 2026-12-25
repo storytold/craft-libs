@@ -89,8 +89,9 @@ fn a_first_body_drag_selects_characters_when_body_scrubbing_is_off() {
     }
 }
 
-/// A plainly typed field (`plain_edit`) rests on "12345.0 mm" and is edited as "12345.0". Where a body drag selects
-/// text, the number starts at the same place in both, so the characters dragged over at rest are the ones replaced.
+/// A plainly typed field (`plain_edit`) rests on "12345.0 mm" and is edited as "12345.0". Left to right, where a body
+/// drag selects text, the number starts at the same place in both, so the characters dragged over at rest are the ones
+/// replaced.
 #[trial]
 fn a_first_body_drag_on_a_plainly_typed_field_selects_the_characters_under_it() {
     use craft_ui::runtime::env::ScrubDrags;
