@@ -801,8 +801,10 @@ fn a_statement_under_a_cfg_may_be_left_out() {
         "    #[cfg(windows)]\n",
         "    { took = Duration::ZERO; }\n",
         "    assert!(took < LIMIT);\n",
+        "    match () { #[cfg(windows)] () => return, #[cfg(not(windows))] () => {} }\n",
+        "    assert!(took < LIMIT);\n",
     );
-    assert_eq!(hits(&in_test(body), false), [(10, TIME_BOUND)]);
+    assert_eq!(hits(&in_test(body), false), [(10, TIME_BOUND), (12, TIME_BOUND)]);
     let returns = concat!(
         "fn t() { assert!(took() < LIMIT); }\n",
         "fn took() -> Duration {\n",
@@ -943,9 +945,46 @@ fn a_collection_of_arrays_is_not_one_of_them() {
         "    rows[0][1] = start.elapsed();\n",
         "    assert!(rows[1][0] < LIMIT);\n",
         "    assert!(rows[1][1] < LIMIT);\n",
+        "    let mut rows = grid.to_vec();\n",
+        "    if newest_first { rows = rows.into_iter().rev().collect(); }\n",
+        "    assert!(rows[0][0] < LIMIT);\n",
+        "    assert!(rows[0][1] < LIMIT);\n",
+        "    let kept: Result<Vec<_>, Error> = Ok(grid.iter().rev().collect::<Vec<_>>());\n",
+        "    let kept = kept?;\n",
+        "    assert!(kept[1][0] < LIMIT);\n",
+        "    assert!(kept[0][1] < LIMIT);\n",
     );
     let found: Vec<_> = hits(&in_test(body), false).into_iter().map(|(line, _)| line).collect();
-    assert_eq!(found, [5, 8, 10, 11, 14, 19]);
+    assert_eq!(found, [5, 8, 10, 11, 14, 19, 23, 27]);
+}
+
+#[test]
+fn an_adapter_keeps_a_reading_that_its_closure_reads() {
+    let body = concat!(
+        "    let runs: Vec<_> = (0..3).map(|_| (start.elapsed(), 3)).collect();\n",
+        "    let pick = |(took, _)| took;\n",
+        "    assert!(runs.iter().map(pick).max().unwrap() < LIMIT);\n",
+        "    assert!(times.iter().map(|_| start.elapsed()).map(Reverse).max().map(|Reverse(took)| took).unwrap() < LIMIT);\n",
+        "    assert!(runs.iter().fold(Duration::ZERO, |sum, (took, _)| sum + *took) < LIMIT);\n",
+        "    assert_eq!(runs.iter().fold(0, |sum, (_, steps)| sum + steps), 9);\n",
+        "    let (took, steps) = runs.first().context(\"no runs\")?;\n",
+        "    assert!(took < LIMIT);\n",
+        "    assert_eq!(steps, 3);\n",
+        "    let stats = runs.iter().fold((0, Duration::ZERO), |(n, sum), (took, _)| (n + 1, sum + *took));\n",
+        "    assert_eq!(stats.0, 3);\n",
+        "    let deadline = Instant::now() + WAIT;\n",
+        "    let [took, left] = [start.elapsed(), deadline - Instant::now()].map(|d| d.as_millis());\n",
+        "    assert!(took >= 50);\n",
+        "    assert!(left >= 50);\n",
+        "    let last = Cell::new(Duration::ZERO);\n",
+        "    let times = [start.elapsed()].map(|took| { store(&last, took); last.get() });\n",
+        "    assert!(times[0] < LIMIT);\n",
+        "    let steps = [WARMUP, start.elapsed()];\n",
+        "    assert_eq!(steps.get(0), Some(&WARMUP));\n",
+        "    assert_eq!(steps.get(1), Some(&WARMUP));\n",
+    );
+    let found: Vec<_> = hits(&in_test(body), false).into_iter().map(|(line, _)| line).collect();
+    assert_eq!(found, [5, 6, 7, 10, 17, 20, 23]);
 }
 
 #[test]
@@ -1004,6 +1043,9 @@ fn a_value_nested_in_itself_stays_small() {
         "    assert!(table[0] < LIMIT);\n",
     );
     assert_eq!(hits(&in_test(nested), false), [(7, TIME_BOUND)]);
+    let doubled = "    let f = || [f, f];\n".repeat(64);
+    let body = format!("    let f = || start.elapsed();\n{doubled}    let g = || start.elapsed();\n    assert!(g() < LIMIT);\n");
+    assert_eq!(hits(&in_test(&body), false), [(69, TIME_BOUND)]);
 }
 
 #[test]

@@ -135,50 +135,26 @@ const TESTS: [&str; 3] = ["is_none", "is_some", "is_zero"];
 const UNWRAPS: [&str; 5] = ["expect", "unwrap", "unwrap_or", "unwrap_or_default", "unwrap_or_else"];
 /// Methods that give any of the elements of an array.
 const ELEMENTS: [&str; 7] = ["first", "get", "get_mut", "into_iter", "iter", "iter_mut", "last"];
-/// Methods that give their receiver, or some of its elements, without a change to an element.
-const KEEPS: [&str; 42] = [
-    "as_deref",
-    "as_mut",
-    "as_ref",
-    "as_slice",
-    "borrow",
-    "by_ref",
-    "chain",
-    "clone",
-    "cloned",
-    "collect",
-    "copied",
-    "cycle",
+/// Methods that give what their closure returns for an element: `map`, or `map` and then the elements of each result.
+const MAPS: [&str; 4] = ["and_then", "filter_map", "flat_map", "map"];
+/// Methods that leave a `Result` the one that it was.
+const SAME: [&str; 10] = ["as_deref", "as_mut", "as_ref", "clone", "cloned", "copied", "inspect", "inspect_err", "map_err", "to_owned"];
+/// Methods whose closure only chooses elements or replaces a missing one.
+const CHOOSES: [&str; 14] = [
     "filter",
     "find",
-    "fuse",
-    "inspect",
-    "inspect_err",
-    "into",
-    "map_err",
     "max_by",
     "max_by_key",
     "min_by",
     "min_by_key",
-    "next",
-    "next_back",
-    "nth",
-    "ok",
-    "ok_or",
-    "ok_or_else",
-    "or",
     "or_else",
-    "peek",
-    "peekable",
-    "pop",
-    "rev",
-    "skip",
+    "partition",
+    "rfind",
     "skip_while",
-    "step_by",
-    "take",
+    "sorted_by",
+    "sorted_by_key",
+    "take_if",
     "take_while",
-    "to_owned",
-    "to_vec",
 ];
 /// The types that can hold a reading.
 const TIMES: [&str; 17] =
@@ -813,8 +789,8 @@ enum Shape {
     Tuple,
     /// The elements of an array.
     Array,
-    /// One array that stands for every element of a collection, an iterator or an `Option`. When the elements are not
-    /// arrays, the collection is the value that each of them holds.
+    /// One array or collection that stands for every element of a collection, an iterator or an `Option`. When the
+    /// elements are neither, the collection is the value that each of them holds.
     Each,
 }
 
@@ -839,24 +815,26 @@ impl Value {
 
     /// A collection each of whose elements may hold `element`.
     fn each(element: Self) -> Self {
-        if element.shape == Shape::Array { Self::aggregate(Shape::Each, vec![element]) } else { element }
+        if element.shape == Shape::Tuple { element } else { Self::aggregate(Shape::Each, vec![element]) }
     }
 
-    /// This value with at most `MAX_PARTS` values in its parts: large parts become single values, or all of it does.
+    /// This value with at most `MAX_PARTS` values inside it: large ones become single values, or all of it does.
     fn shrunk(mut self) -> Self {
         if self.size() > MAX_PARTS + 1 {
-            if self.parts.len() > MAX_PARTS {
+            if self.parts.len() >= MAX_PARTS {
                 return self.any().into();
             }
-            let limit = MAX_PARTS / self.parts.len();
-            self.change_parts(|part| if part.size() > limit { part.any().into() } else { part });
+            let limit = MAX_PARTS / (self.parts.len() + 1);
+            let small = |value: Self| if value.size() > limit { value.any().into() } else { value };
+            self.change_parts(small);
+            self.returns = self.returns.map(|returns| Box::new(small(*returns)));
         }
         self
     }
 
     /// How many values it holds, itself included.
     fn size(&self) -> usize {
-        1 + self.parts.iter().map(Self::size).sum::<usize>()
+        1 + self.parts.iter().chain(self.returns.as_deref()).map(Self::size).sum::<usize>()
     }
 
     /// Whether it holds a reading, or a callable whose result the check knows.
@@ -876,6 +854,8 @@ impl Value {
             _ if other.parts.is_empty() => self.shape,
             (Shape::Array, Shape::Tuple) => return self.union_each(other),
             (Shape::Tuple, Shape::Array) => return other.union_each(self),
+            (Shape::Array, Shape::Each) => return Self::each(self.elements()).union(other),
+            (Shape::Each, Shape::Array) => return self.union(Self::each(other.elements())),
             _ => return self.any().union(other.any()).into(),
         };
         if self.parts.is_empty() {
@@ -958,24 +938,15 @@ impl Value {
         }
     }
 
-    /// What field `index` of a tuple holds.
-    fn field(&self, index: usize) -> Self {
-        match self.parts.get(index) {
-            Some(part) if self.shape == Shape::Tuple => part.clone(),
-            _ => self.clock.into(),
-        }
+    /// What field `index` of a tuple holds. `None` when the check does not know the fields.
+    fn field(&self, index: usize) -> Option<&Self> {
+        self.parts.get(index).filter(|_| self.shape == Shape::Tuple)
     }
 
     /// What a `Result` or an `Option` holds.
     fn unwrapped(&self) -> Self {
         let value = if self.shape == Shape::Each { self.elements() } else { self.clone() };
         Self { order: Clocks::default(), ..value }
-    }
-
-    /// What a method that the check does not know returns. Where it puts the parts of a tuple is unknown.
-    fn unshaped(&self) -> Self {
-        let flat = self.shape == Shape::Array && self.parts.iter().all(|part| part.parts.is_empty());
-        Self { truth: self.truth, ..(if flat { self.any() } else { self.clock }).into() }
     }
 
     /// What `map` gives. `mapper` tells what the closure returns for an input, when the check knows it. An unknown
@@ -1400,12 +1371,14 @@ impl<'ast> Visit<'ast> for Scan<'_> {
                 }
             }),
             Expr::Closure(e) => self.closure_value(e, None),
-            Expr::MethodCall(m) if m.method == "map" && matches!(m.args.first(), Some(Expr::Closure(_))) => {
+            Expr::MethodCall(m) if MAPS.iter().any(|name| m.method == *name) && matches!(m.args.first(), Some(Expr::Closure(_))) => {
                 self.visit_expr(&m.receiver);
                 if let Some(Expr::Closure(closure)) = m.args.first()
                     && self.live
                 {
-                    self.map_value(&self.value(&m.receiver), closure)
+                    let receiver = self.value(&m.receiver);
+                    let mapped = self.map_value(&receiver, closure);
+                    if m.method == "map" { mapped } else { Value { order: receiver.order, ..Value::each(mapped.elements().elements()) } }
                 } else {
                     Value::default()
                 }
@@ -1500,14 +1473,57 @@ impl<'ast> Visit<'ast> for Scan<'_> {
 }
 
 impl Scan<'_> {
-    /// What `receiver.map(closure)` holds. The closure is read with the elements that hold a reading, and again with
-    /// the others.
+    /// What `receiver.map(closure)` holds. The closure is read once with each different element, or with all of them
+    /// when there are more than `MAX_REPEATS`.
     fn map_value(&mut self, receiver: &Value, closure: &syn::ExprClosure) -> Value {
-        let elements = if receiver.shape == Shape::Array { receiver.parts.clone() } else { vec![receiver.elements()] };
-        let (timed, untimed): (Vec<_>, Vec<_>) = elements.into_iter().partition(Value::tracked);
-        let timed = timed.into_iter().reduce(Value::union).and_then(|input| self.closure_value(closure, Some(input)).returns);
-        let untimed = untimed.into_iter().next().and_then(|input| self.closure_value(closure, Some(input)).returns);
-        receiver.mapped(|input| if input.tracked() { timed.as_deref() } else { untimed.as_deref() })
+        let mut inputs: Vec<Value> = Vec::new();
+        for element in if receiver.shape == Shape::Array { receiver.parts.clone() } else { vec![receiver.elements()] } {
+            if !inputs.contains(&element) {
+                inputs.push(element);
+            }
+        }
+        if inputs.len() > MAX_REPEATS {
+            inputs = inputs.into_iter().reduce(Value::union).into_iter().collect();
+        }
+        let results: Vec<_> = inputs.iter().map(|input| self.closure_value(closure, Some(input.clone())).returns).collect();
+        receiver.mapped(|element| results.get(inputs.iter().position(|input| input == element).unwrap_or(0)).and_then(Option::as_deref))
+    }
+
+    /// What a method gives that the check does not know. A closure that reads a time may put it anywhere in the result.
+    fn unknown_method(&self, m: &syn::ExprMethodCall) -> Value {
+        let receiver = Value { order: Clocks::default(), ..self.value(&m.receiver) };
+        let closure = m.args.iter().find_map(|arg| match arg {
+            Expr::Closure(closure) if !closure.inputs.is_empty() => Some((closure, self.value(arg).returns)),
+            _ => None,
+        });
+        let Some((closure, returns)) = closure.filter(|_| !CHOOSES.iter().any(|name| m.method == *name)) else { return receiver };
+        let element = receiver.elements();
+        // The parameters before the last one of `fold` hold what the closure returned before.
+        let elements = if m.method == "reduce" { 0 } else { closure.inputs.len() - 1 };
+        let mut names = Names::default();
+        closure.inputs.iter().skip(elements).for_each(|pat| names.timed(pat, Some(&element)));
+        if names.mentioned(|mention| mention.visit_expr(&closure.body)) {
+            receiver.any().into()
+        } else {
+            let start = m.args.first().filter(|_| closure.inputs.len() > 1).map_or_else(Value::other, |start| self.value(start));
+            Value { returns: None, ..start.union(returns.map_or_else(Value::other, |returned| *returned)) }
+        }
+    }
+
+    /// The element that `row[0].1` names in a local that holds a reading. `None` when the check does not know it.
+    fn known_element(&self, expr: &Expr) -> Option<Value> {
+        match expr {
+            Expr::Path(p) => Some(self.path_value(&p.path)).filter(Value::tracked),
+            Expr::Paren(p) => self.known_element(&p.expr),
+            Expr::Reference(r) => self.known_element(&r.expr),
+            Expr::Unary(u) if matches!(u.op, UnOp::Deref(_)) => self.known_element(&u.expr),
+            Expr::Field(f) => match &f.member {
+                Member::Unnamed(index) => self.known_element(&f.base)?.field(index.index as usize).cloned(),
+                Member::Named(_) => None,
+            },
+            Expr::Index(i) => self.known_element(&i.expr).map(|value| value.at(literal_index(&i.index))),
+            _ => None,
+        }
     }
 
     /// `input` is what a call passes, when the check knows it.
@@ -1521,12 +1537,8 @@ impl Scan<'_> {
         }
         // The parameters that may hold a reading.
         let mut names = Names::default();
-        e.inputs.iter().for_each(|pat| names.visit_pat(pat));
-        if input.is_some()
-            && let Some(scope) = self.scopes.last()
-        {
-            names.0.retain(|name| !matches!(scope.get(name), Some(None)));
-        }
+        e.inputs.iter().for_each(|pat| names.timed(pat, input.as_ref()));
+        let element = self.known_element(&e.body);
         visit::visit_expr_closure(self, e);
         let tail = if self.live { self.value(&e.body) } else { Value::default() };
         let value = std::mem::replace(&mut self.exits, exits).union(tail);
@@ -1536,8 +1548,8 @@ impl Scan<'_> {
         let untimed = matches!(&e.output, ReturnType::Type(_, ty) if !self.holds_time(ty));
         let returned = if untimed { Value::other() } else { value.returned() };
         // What a closure makes of a parameter that may hold a reading is unknown.
-        let known = returned.tracked() || names_element(&e.body) || !names.mentioned(|mention| mention.visit_expr(&e.body));
-        Value { returns: known.then(|| Box::new(returned)), ..Value::other() }
+        let known = returned.tracked() || element.is_some() || !names.mentioned(|mention| mention.visit_expr(&e.body));
+        Value { returns: known.then(|| Box::new(returned)), ..Value::other() }.shrunk()
     }
 
     fn holds_time(&self, ty: &Type) -> bool {
@@ -1704,7 +1716,7 @@ impl Scan<'_> {
         for stmt in &block.stmts {
             if self.live || matches!(stmt, syn::Stmt::Item(_)) {
                 // A build may leave out a statement under `#[cfg(..)]`.
-                let without = stmt_attrs(stmt).iter().any(|attr| attr.path().is_ident("cfg")).then(|| self.scopes.clone());
+                let without = has_cfg(stmt_attrs(stmt)).then(|| self.scopes.clone());
                 self.visit_stmt(stmt);
                 if let Some(without) = without {
                     if self.live {
@@ -1797,7 +1809,8 @@ impl Scan<'_> {
         let mut value = Value::default();
         for arm in &e.arms {
             let Some(before) = pending.take() else { break };
-            if !irrefutable(&arm.pat) {
+            // A build may leave out an arm under `#[cfg(..)]`.
+            if !irrefutable(&arm.pat) || has_cfg(&arm.attrs) {
                 pending = Some(before.clone());
             }
             self.scopes = before;
@@ -1933,7 +1946,8 @@ impl Scan<'_> {
             return self.value(&m.receiver).unwrapped();
         }
         if ELEMENTS.iter().any(|name| m.method == *name) {
-            return Value::each(self.value(&m.receiver).elements());
+            let index = if m.method == "first" { Some(0) } else { m.args.first().and_then(literal_index) };
+            return Value::each(self.value(&m.receiver).at(index));
         }
         if m.method == "flatten" {
             return Value::each(self.value(&m.receiver).elements().elements());
@@ -1970,10 +1984,10 @@ impl Scan<'_> {
             } else {
                 value.into()
             }
-        } else if KEEPS.iter().any(|name| m.method == *name) {
+        } else if SAME.iter().any(|name| m.method == *name) {
             self.value(&m.receiver)
         } else {
-            self.value(&m.receiver).unshaped()
+            self.unknown_method(m)
         }
     }
 
@@ -2022,7 +2036,7 @@ impl Scan<'_> {
                 _ => Value::each(self.value(&r.expr)),
             },
             Expr::Field(f) => match &f.member {
-                Member::Unnamed(index) => self.value(&f.base).field(index.index as usize),
+                Member::Unnamed(index) => self.value(&f.base).field(index.index as usize).cloned().unwrap_or_else(Value::other),
                 Member::Named(_) => Value::other(),
             },
             Expr::Index(i) if matches!(&*i.index, Expr::Range(_)) => Value::each(self.value(&i.expr).elements()),
@@ -2281,6 +2295,28 @@ impl<'ast> Visit<'ast> for Names {
 }
 
 impl Names {
+    /// Adds the names in `pat` that may hold a reading. `value` is what the pattern takes apart, when the check knows it.
+    fn timed(&mut self, pat: &Pat, value: Option<&Value>) {
+        let Some(value) = value else { return self.visit_pat(pat) };
+        if !value.tracked() {
+            return;
+        }
+        let (elems, slice) = match pat {
+            Pat::Type(p) => return self.timed(&p.pat, Some(value)),
+            Pat::Paren(p) => return self.timed(&p.pat, Some(value)),
+            Pat::Reference(p) => return self.timed(&p.pat, Some(value)),
+            Pat::Tuple(p) => (&p.elems, false),
+            Pat::Slice(p) => (&p.elems, true),
+            _ => return self.visit_pat(pat),
+        };
+        let rest = elems.iter().position(is_rest);
+        for (i, elem) in elems.iter().enumerate() {
+            if let Some(element) = value.element(i, elems.len(), rest, slice) {
+                self.timed(elem, Some(&element));
+            }
+        }
+    }
+
     /// Whether what `visit` visits mentions one of the names, also inside a macro.
     fn mentioned(&self, visit: impl FnOnce(&mut Mentions<'_>)) -> bool {
         let mut mentions = Mentions { names: &self.0, found: false };
@@ -2315,30 +2351,21 @@ impl Mentions<'_> {
     }
 }
 
-/// Whether a statement only passes values on: a call with no `&mut`, or a macro that checks or prints.
-fn discards(stmt: &syn::Stmt) -> bool {
-    struct Borrows(bool);
-    impl<'ast> Visit<'ast> for Borrows {
-        fn visit_expr_reference(&mut self, e: &'ast syn::ExprReference) {
-            self.0 |= e.mutability.is_some();
-            visit::visit_expr_reference(self, e);
-        }
-        fn visit_expr_return(&mut self, _: &'ast syn::ExprReturn) {
-            self.0 = true;
-        }
-        fn visit_expr_assign(&mut self, _: &'ast syn::ExprAssign) {
-            self.0 = true;
-        }
-    }
+/// Whether a statement leaves no trace of the locals in `names`: a call that gets nothing else than them and literals,
+/// or a macro that checks or prints.
+fn discards(stmt: &syn::Stmt, names: &HashSet<String>) -> bool {
     match stmt {
         syn::Stmt::Macro(mac) => mac.mac.path.segments.last().is_some_and(|name| {
             let name = name.ident.to_string();
             name.starts_with("assert") || name.starts_with("debug_assert") || matches!(name.as_str(), "print" | "println" | "eprint" | "eprintln")
         }),
-        syn::Stmt::Expr(expr @ Expr::Call(_), Some(_)) => {
-            let mut borrows = Borrows(false);
-            borrows.visit_expr(expr);
-            !borrows.0
+        syn::Stmt::Expr(Expr::Call(call), Some(_)) => {
+            matches!(&*call.func, Expr::Path(_))
+                && call.args.iter().all(|arg| {
+                    let arg = if let Expr::Reference(r) = arg { &*r.expr } else { arg };
+                    matches!(arg, Expr::Lit(_))
+                        || matches!(arg, Expr::Path(p) if p.path.get_ident().is_some_and(|name| names.contains(&name.to_string())))
+                })
         }
         _ => false,
     }
@@ -2346,7 +2373,7 @@ fn discards(stmt: &syn::Stmt) -> bool {
 
 impl<'ast> Visit<'ast> for Mentions<'_> {
     fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
-        if !discards(stmt) {
+        if !discards(stmt, self.names) {
             visit::visit_stmt(self, stmt);
         }
     }
@@ -2397,17 +2424,8 @@ fn element_expr(expr: &Expr, index: usize) -> Option<&Expr> {
     }
 }
 
-/// Whether an expression only names a local or one of its elements, such as `row[0].1`.
-fn names_element(expr: &Expr) -> bool {
-    match expr {
-        Expr::Path(_) => true,
-        Expr::Paren(p) => names_element(&p.expr),
-        Expr::Reference(r) => names_element(&r.expr),
-        Expr::Unary(u) => matches!(u.op, UnOp::Deref(_)) && names_element(&u.expr),
-        Expr::Field(f) => matches!(f.member, Member::Unnamed(_)) && names_element(&f.base),
-        Expr::Index(i) => names_element(&i.expr),
-        _ => false,
-    }
+fn has_cfg(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| attr.path().is_ident("cfg"))
 }
 
 /// The attributes of a statement that can change a local or end a path.
