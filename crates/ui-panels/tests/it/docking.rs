@@ -2,7 +2,7 @@
 //! it had, also after the float closed and reopened.
 
 use craft_behavior::Axis;
-use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
+use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
 use craft_ui::contract::{Role, ShowContainer as _, SizeLimits};
 use craft_ui::docking::tree::{FrameRules, frames};
@@ -520,6 +520,25 @@ fn steps_above_for_height_tries_only_larger_counts() {
     assert_eq!(grid.steps_above_for_height(3, 640.0, height), 4, "a fit at one column does not stop the search");
     assert_eq!(grid.steps_above_for_height(1, 250.0, height), 6, "the most columns when none fits");
     assert_eq!(grid.steps_above_for_height(6, 640.0, height), 6, "a column at its most columns keeps them");
+}
+
+/// The steps of a floated group are read off its window's width by the grid of the first panel shown, and of its first
+/// panel while none is.
+#[trial]
+fn a_floated_toolbar_group_takes_the_steps_of_its_first_shown_panels_grid() {
+    let grid = |panel: &usize| if *panel == EXPLORER { DockGrid::new(100.0, 90.0, 14) } else { DockGrid::new(40.0, 32.0, 14) };
+    let spec = |panel: &usize| PanelSpec::new("Tools").grid(grid(panel));
+    let group = vec![EXPLORER, LIBRARY];
+    let docked = Layout::new(Some(Node::tabs(group.clone(), 0)), Vec::new());
+    let steps = |width: f32, shown: &dyn Fn(&usize) -> bool| {
+        let window = Floating::single(1, group.clone(), 0, Rect::from_min_size(Pos2::ZERO, vec2(width, 300.0)));
+        sizes().missing_steps(&docked, &Layout::new(None, vec![window]), &EXPLORER, &spec, shown)
+    };
+    let given = |steps| Some(Action::set_column_steps(EXPLORER, steps));
+    let library = grid(&LIBRARY).width(2);
+    assert_eq!(steps(library, &|panel| *panel == LIBRARY), given(2), "Library's grid, where Explorer is hidden");
+    assert_eq!(steps(library, &|_| true), given(1), "no step of Explorer's grid is that wide");
+    assert_eq!(steps(grid(&EXPLORER).width(2), &|_| false), given(2), "Explorer's grid, where neither is shown");
 }
 
 /// Whether Library's tab menu offers Float and Float Tab Group.

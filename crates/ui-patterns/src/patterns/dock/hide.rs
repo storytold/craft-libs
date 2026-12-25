@@ -144,6 +144,16 @@ impl<'h> Prune<'h> {
     pub(super) fn hide(&self) -> HidePanels<'_> {
         self.keep.as_ref().map_or(self.hide, HidePanels::Except)
     }
+
+    /// Whether the area shows `panel` where its layout has it; a `protected` one always shows.
+    pub(super) fn shows<P: Hash>(&self, panel: &P, protected: &dyn Fn(&P) -> bool) -> bool {
+        match self.hide() {
+            HidePanels::All => protected(panel),
+            HidePanels::Except(keep) => protected(panel) || keep.contains(&PanelKey::of(panel)),
+            // `None`, and a way of hiding this code does not know, hide nothing.
+            _ => true,
+        }
+    }
 }
 
 /// The side of the dock `panel` sits in; `None` for a panel outside every dock.

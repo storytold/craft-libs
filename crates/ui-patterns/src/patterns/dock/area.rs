@@ -1330,7 +1330,11 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                     }
                 };
                 let proposed = std::mem::take(&mut result.actions);
-                let applied = apply_actions(body, workspace, before, (specs, &sizes), locked, (&label, id, &ctx), proposed);
+                // The panels the pass showed: a float is measured with those of its column.
+                let prune = hide::Prune::new(current.layout(), hide, body.shell().as_ref(), config.overlay_edge_reveals);
+                let protected = |panel: &P| policy(panel).is_protected();
+                let shown = |panel: &P| prune.shows(panel, &protected);
+                let applied = apply_actions(body, workspace, before, (specs, &sizes, &shown), locked, (&label, id, &ctx), proposed);
                 // Repaint when the measured window holds its proposed rect after the binding's checks and the pass's other actions.
                 if applied.installed.as_ref().is_some_and(|installed| {
                     result
@@ -1419,14 +1423,14 @@ fn moved_panel<P>(action: &Action<P>) -> Option<&P> {
 /// Applies `proposed` after this pass's geometry edits. Permissions come from `specs`, narrowed when `locked`.
 /// A refused action and its follow-ups are left out of the result. The accepted actions form one edit, which a
 /// given workspace leaves for the host to apply. The column a move makes for a toolbar gets its steps with it
-/// ([`DockSizes::missing_steps`], at `sizes`).
+/// ([`DockSizes::missing_steps`], at `sizes` and by the panels that are `shown`).
 /// New windows take ids above every id the area has shown (`AreaMemory::window_floor`). A write through a live binding
 /// acknowledges the native reports of the area `dock` only.
 fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     body: &mut BodyCx<'_>,
     mut workspace: BindMut<'_, Arc<Workspace<P>>>,
     before: Arc<Workspace<P>>,
-    (specs, sizes): (&dyn SpecSource<P>, &DockSizes),
+    (specs, sizes, shown): (&dyn SpecSource<P>, &DockSizes, &dyn Fn(&P) -> bool),
     locked: bool,
     (label, dock, ctx): (&Label, Id, &Context),
     proposed: Vec<Proposed<P>>,
@@ -1440,7 +1444,7 @@ fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         if next.apply(action.clone(), locked, permissions).is_err() {
             continue;
         }
-        let steps = moved_panel(&action).and_then(|panel| sizes.missing_steps(&held, next.layout(), panel, &|panel| specs.spec(panel)));
+        let steps = moved_panel(&action).and_then(|panel| sizes.missing_steps(&held, next.layout(), panel, &|panel| specs.spec(panel), shown));
         // A drop that moves a native window records the marked position and keeps the window's reported size.
         let placed = match &action {
             Action::MoveFloating { panel, rect, .. } if on_root => {
@@ -2380,7 +2384,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         };
         let mut after = scene.unpruned.clone();
         after.apply(float).ok()?;
-        let steps = scene.sizes.missing_steps(scene.unpruned, &after, unit.lead(), &spec)?;
+        let steps = scene.sizes.missing_steps(scene.unpruned, &after, unit.lead(), &spec, &|panel| scene.layout.contains(panel))?;
         after.apply(steps).ok()?;
         let place = after.place(unit.lead())?;
         let column = &shown_column_of(after.column(&place)?, scene.layout);

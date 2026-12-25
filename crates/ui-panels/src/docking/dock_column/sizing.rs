@@ -74,7 +74,9 @@ impl DockSizes {
     /// The action that gives steps to the toolbar column that a move of `moved`, from `before` to `after`, left
     /// without them; `moved` is the panel the move names. The column gets one step. In a floating window exactly as wide
     /// as a higher count of steps it gets that count: a dock area opens such a window for a toolbar that is too tall for
-    /// the area at one step.
+    /// the area at one step. The steps are those of the grid the window shows with, of its first panel that is `shown`:
+    /// a panel the area hides stays in the column. Where none is shown they are those of its first panel: a revealed dock
+    /// hides again as the drop that took a toolbar out of it is applied.
     ///
     /// A toolbar column is one whose panels all declare a valid [`DockGrid`]. Only a column holds steps, so a toolbar
     /// that leaves a frame of the tree (the bottom of the window), or a column it shared with a panel without a grid,
@@ -87,6 +89,7 @@ impl DockSizes {
         after: &Layout<P>,
         moved: &P,
         spec: &dyn Fn(&P) -> PanelSpec,
+        shown: &dyn Fn(&P) -> bool,
     ) -> Option<Action<P>> {
         // The toolbar column without steps that `panel` is in.
         let unstepped = |layout: &Layout<P>, panel: &P| {
@@ -102,7 +105,9 @@ impl DockSizes {
             return None;
         }
         let window = after.floating.iter().find(|window| window.contains(moved)).map(|window| window.rect.width());
-        let steps = window.zip(made.panels().find_map(|panel| self.grid(panel, spec))).and_then(|(width, grid)| {
+        let first = made.panels().find(|panel| shown(panel)).or_else(|| made.panels().next());
+        let grid = first.and_then(|panel| self.grid(panel, spec));
+        let steps = window.zip(grid).and_then(|(width, grid)| {
             let steps = grid.steps_within(width);
             ((grid.width(steps) - width).abs() <= 0.5).then_some(steps)
         });

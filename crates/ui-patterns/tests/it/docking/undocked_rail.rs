@@ -42,11 +42,13 @@ fn rows(width: f32) -> f32 {
     f32::from(TOOLS.div_ceil(grid().steps_within(width))) * ROW
 }
 
-/// The panels, with the rail's window compact (`compact`) or kept in the app window (`kept`).
+/// The panels, with the rail's window compact (`compact`) or kept in the app window (`kept`), and the second toolbar on a
+/// grid of wider columns than the rail's (`wide_options`).
 #[derive(Clone, Copy, Default, PlainData)]
 struct Specs {
     compact: bool,
     kept: bool,
+    wide_options: bool,
 }
 
 impl PanelSpecs<usize> for Specs {
@@ -57,7 +59,7 @@ impl PanelSpecs<usize> for Specs {
                 let rail = PanelSpec::new("Toolbar").grid(grid()).float_size(OWN).allow_native(!self.kept);
                 if self.compact { rail.compact_window() } else { rail }
             }
-            OPTIONS => PanelSpec::new("Options").grid(grid()),
+            OPTIONS => PanelSpec::new("Options").grid(if self.wide_options { DockGrid::new(100.0, 90.0, TOOLS) } else { grid() }),
             _ => PanelSpec::new("Plain"),
         }
     }
@@ -314,6 +316,20 @@ fn a_hidden_toolbar_changes_nothing_in_the_outline_of_its_group() {
     let view = bed.view.get();
     assert!((view.height() - rows(grid().width(1))).abs() < 0.5, "the rail ({view:?}) shows every row of one step");
     assert!((mark.bottom() - view.bottom()).abs() < 0.5, "the outline ({mark:?}) ends with the tools ({view:?})");
+}
+
+/// A rail behind a hidden toolbar of another grid, first in its group, opens at the steps the rail was measured at: the
+/// hidden toolbar's column widths decide nothing.
+#[trial]
+fn a_hidden_toolbar_of_another_grid_leaves_the_rail_its_steps() {
+    let layout = Layout::new(Some(over(vec![OPTIONS, RAIL])), Vec::new());
+    let specs = Specs { wide_options: true, ..Specs::default() };
+    let mut bed = bed_hiding(Some(OPTIONS), layout, DockConfig::default(), specs);
+    bed.fixture.room(Vec2::new(ROOM.x, rows(grid().width(1)))).settle();
+    bed.drop_rail(Pos2::new(500.0, 150.0));
+    let layout = bed.layout();
+    assert!(layout.floating.iter().any(|window| window.contains(&RAIL) && window.contains(&OPTIONS)), "the group floats whole");
+    bed.assert_fits(2);
 }
 
 /// Where the dock opens its windows as OS windows, the outline of a toolbar that keeps to the app window is as tall as

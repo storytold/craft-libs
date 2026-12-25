@@ -759,7 +759,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   sight. The outline of the drag is the size of that window, which opens under the pointer.
 - `DockArea` reports the `Action::SetColumnSteps` after the move in its actions. A toolbar column an app sets without
   steps still keeps the width it was given, also when it moves or another toolbar joins or leaves it.
-- An app that moves such a panel with its own command applies the action of `DockSizes::missing_steps` after the move.
+- An app that moves such a panel with its own command, or with a `DockDropTarget` of its own, applies the action of
+  `DockSizes::missing_steps` after the move.
 - A panel dragged out or floated by a command opens under the chrome of its own window: one that keeps to the app window
   (`PanelSpec::allow_native` off) has the band over its title row where other windows open as OS windows, and a compact
   or a grip title row has no rule. Before, such a window opened with too little or too much room for its content.

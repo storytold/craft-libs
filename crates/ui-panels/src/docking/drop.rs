@@ -127,7 +127,9 @@ impl<P: Clone> DockDrag<P> for GroupDrag<P> {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct DockDropped<P> {
-    /// The change the drop makes to the layout.
+    /// The change the drop makes to the layout. A toolbar that left a frame has no column steps after it: `DockArea`
+    /// adds them ([`DockSizes::missing_steps`](super::DockSizes::missing_steps)), and a host with a [`DockDropTarget`]
+    /// of its own applies that action after this one. A mark laid out with [`DockDropTarget::placing`] has the steps.
     pub action: Action<P>,
     /// Where the dragged unit would land.
     pub mark: DropMark,
@@ -512,7 +514,8 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         let room = DockTargets::<P>::room(self.ctx, self.dock)?;
         // The dock gives a toolbar's new column its steps with the move, so the mark is of the layout with them.
         let mut stepped = after.clone();
-        if let Some(steps) = placing.sizes.missing_steps(self.layout, after, unit.lead(), placing.spec) {
+        let shown = |panel: &P| !placing.hide.hides(panel, placing.protected);
+        if let Some(steps) = placing.sizes.missing_steps(self.layout, after, unit.lead(), placing.spec, &shown) {
             stepped.apply_with_permissions(steps, self.permissions).ok()?;
         }
         placed_rect(&stepped, &moving_panels(self.layout, unit), room, placing, self.rtl)
