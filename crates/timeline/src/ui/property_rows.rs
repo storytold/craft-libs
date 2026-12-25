@@ -610,7 +610,8 @@ impl Cursor {
 
 /// The room in points between the keyframe arrows and the reset button, over the row's usual gap.
 const NAVIGATOR_APART: f32 = 2.0;
-/// A keyframe arrow's share of a row control's width: their glyphs are small, and they read as one group.
+/// A keyframe arrow's share of a row control's width: their glyphs are small, and they read as one group. This puts
+/// their targets under 24 by 24 points with no room around them (WCAG 2.5.8), so that their centres can stand closer.
 const NAVIGATOR_NARROW: f32 = 0.75;
 /// The keyframe arrows and diamond draw a step larger than the row's other glyphs.
 const NAVIGATOR_SIZE: ControlSize = ControlSize::Md;
