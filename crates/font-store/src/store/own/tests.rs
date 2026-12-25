@@ -992,12 +992,37 @@ fn a_copy_left_aside_goes_when_a_link_takes_its_place() {
     // No copy is in place that another family with the same PostScript name would conflict with.
     f.install(&[&font("MySans", "Regular", 500)]);
     assert_eq!(f.store.make_available(SOURCE, "MySans").unwrap().len(), 1);
+    f.store.withdraw(SOURCE, "MySans").unwrap();
+    // The link leads to a system font now, which does conflict.
+    let fonts = f.root.join("system/usr/share/fonts");
+    std::fs::create_dir_all(&fonts).unwrap();
+    let elsewhere = fonts.join("System.ttf");
+    std::fs::write(&elsewhere, &bytes).unwrap();
+    std::fs::remove_file(&copy).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &copy).unwrap();
+    let refused = f.store.make_available(SOURCE, "MySans");
+    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
 
     set_mode(0o644);
     f.install(&[&font("My Sans", "Regular", 700)]);
     assert!(!f.store.is_available(SOURCE, "My Sans") && !aside.exists());
     assert!(copy.is_symlink());
     assert_eq!(std::fs::read(&elsewhere).unwrap(), bytes);
+}
+
+/// A crash left the copy aside, and another program put the same file in its place.
+#[test]
+fn a_copy_left_aside_goes_when_the_same_file_takes_its_place() {
+    let f = Fixture::new();
+    let copy = withdrawal_stopped(&f);
+    let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+    std::fs::copy(&copy, &aside).unwrap();
+
+    // A change to another family settles this one too.
+    f.install(&[&font("Other Sans", "Regular", 500)]);
+    f.store.make_available(SOURCE, "Other Sans").unwrap();
+    assert_eq!(f.store.available_files(SOURCE, "My Sans"), std::slice::from_ref(&copy));
+    assert!(copy.is_file() && !aside.exists());
 }
 
 /// A crash left the copy aside, unregistered, and another program registered its own font at the

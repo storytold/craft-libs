@@ -535,6 +535,10 @@ impl Ledger {
                     None if f.withdrawing && (f.path.is_file() || replaced.is_file()) => return true,
                     _ => return folder.unregister(f).is_err(),
                 }
+                // Another program put the same file back, so the one aside isn't needed.
+                if f.left_aside() {
+                    f.keeps_left_aside();
+                }
                 // One the OS doesn't list yet waits for the next make-available, which registers it.
                 if folder.registry.is_none() || f.registry.is_none() || folder.lists(f) {
                     f.state = State::Active;
@@ -903,7 +907,7 @@ impl FontStore {
             let ours: HashSet<FileId> = ledger
                 .families
                 .iter()
-                .flat_map(|f| f.copies().filter(|x| file_sha256(&x.path).as_ref() == Some(&x.sha256)).map(|x| &x.path))
+                .flat_map(|f| f.copies().filter(|x| !x.left_aside() && file_sha256(&x.path).as_ref() == Some(&x.sha256)).map(|x| &x.path))
                 .chain(planned.iter().map(|p| &p.path))
                 .filter_map(|p| file_id(p))
                 .collect();
