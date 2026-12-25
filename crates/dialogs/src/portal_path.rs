@@ -16,6 +16,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// Whether the resolved host path is being opened for reading or targeted by Save / Save As.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccessMode {
     /// Existing file opened for reading.
@@ -25,6 +26,7 @@ pub enum AccessMode {
 }
 
 /// Parsed components of a document portal mount path.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortalPath<'a> {
     /// The document portal ID (`<doc-id>`).
@@ -36,6 +38,10 @@ pub struct PortalPath<'a> {
 /// Resolves an opened or recent Linux document portal path to its real host path when running
 /// unsandboxed and the host path is directly accessible.
 ///
+/// On unsandboxed Linux, this may block the calling thread for up to 250 ms (the D-Bus timeout)
+/// plus filesystem I/O. Call it at Open / Save / Save As boundaries, not per entry in a UI draw
+/// loop (such as rendering Recent Files).
+///
 /// On non-Linux platforms, inside a sandbox, on lookup failure, when the host path is not
 /// directly accessible, or when the resolved host path is not valid UTF-8, returns `path`
 /// unchanged.
@@ -45,6 +51,10 @@ pub fn resolve_open_path(path: &str) -> String {
 
 /// Resolves a Save / Save As Linux document portal path to its real host path when running
 /// unsandboxed and the host destination is directly accessible.
+///
+/// On unsandboxed Linux, this may block the calling thread for up to 250 ms (the D-Bus timeout)
+/// plus filesystem I/O. Call it at Open / Save / Save As boundaries, not per entry in a UI draw
+/// loop (such as rendering Recent Files).
 ///
 /// On non-Linux platforms, inside a sandbox, on lookup failure, when the host destination is not
 /// directly accessible, or when the resolved host path is not valid UTF-8, returns `path`
@@ -56,12 +66,23 @@ pub fn resolve_save_path(path: &str) -> String {
 /// Resolves a Linux document portal path to its real host path when running unsandboxed and the
 /// host target is directly accessible for `mode`.
 ///
+/// On unsandboxed Linux, this may block the calling thread for up to 250 ms (the D-Bus timeout)
+/// plus filesystem I/O. Call it at Open / Save / Save As boundaries, not per entry in a UI draw
+/// loop (such as rendering Recent Files).
+///
 /// On non-Linux platforms, inside a sandbox, on lookup failure, or when the host target is not
 /// directly accessible, returns `path` unchanged.
 pub fn resolve_path(path: &Path, mode: AccessMode) -> PathBuf {
     #[cfg(target_os = "linux")]
     {
-        resolve_with(path, mode, in_sandbox(), lookup_host_path, |root| root.is_dir(), host_accessible)
+        resolve_with(
+            path,
+            mode,
+            in_sandbox(),
+            lookup_host_path,
+            |root| root.is_dir(),
+            |host, mode| portal_agrees(path, host) && host_accessible(host, mode),
+        )
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -85,7 +106,8 @@ fn resolve_str(path: &str, mode: AccessMode) -> String {
 
 /// Returns `resolved` only when it is valid UTF-8; otherwise keeps `original` unchanged so callers
 /// never receive a lossy `U+FFFD` path different from what `host_accessible` probed.
-pub fn lossless_or_original(original: &str, resolved: &Path) -> String {
+#[cfg(any(target_os = "linux", all(unix, test)))]
+pub(crate) fn lossless_or_original(original: &str, resolved: &Path) -> String {
     resolved.to_str().unwrap_or(original).to_string()
 }
 
@@ -153,7 +175,7 @@ pub fn parse_portal_path(path: &Path) -> Option<PortalPath<'_>> {
 }
 
 /// Whether the process is running inside a Flatpak or Snap sandbox based on the given signals.
-pub fn in_sandbox_with(flatpak_info_exists: bool, snap_env: Option<&OsStr>) -> bool {
+pub(crate) fn in_sandbox_with(flatpak_info_exists: bool, snap_env: Option<&OsStr>) -> bool {
     flatpak_info_exists || snap_env.is_some_and(|value| !value.is_empty())
 }
 
@@ -170,7 +192,8 @@ pub(crate) fn in_sandbox() -> bool {
 /// `/run/user/1000/doc/<id>/Work/report.docx` for `host_root = /mnt/Work`). That leading segment
 /// is validated against `host_root.file_name()` and stripped before joining the remainder; a
 /// mismatched leading segment returns `None`.
-pub fn combine_host_path(host_root: &Path, tail: &Path, root_is_dir: bool) -> Option<PathBuf> {
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn combine_host_path(host_root: &Path, tail: &Path, root_is_dir: bool) -> Option<PathBuf> {
     if root_is_dir {
         let dir_name = host_root.file_name()?;
         let mut parts = tail.components();
@@ -194,7 +217,8 @@ pub fn combine_host_path(host_root: &Path, tail: &Path, root_is_dir: bool) -> Op
 
 /// Testable resolution pipeline: keeps `path` when sandboxed, non-portal, unresolvable, or when
 /// the resolved host path is not directly accessible by this process.
-pub fn resolve_with<L, D, A>(path: &Path, mode: AccessMode, sandboxed: bool, lookup: L, root_is_dir: D, is_accessible: A) -> PathBuf
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn resolve_with<L, D, A>(path: &Path, mode: AccessMode, sandboxed: bool, lookup: L, root_is_dir: D, is_accessible: A) -> PathBuf
 where
     L: FnOnce(&str) -> Option<PathBuf>,
     D: FnOnce(&Path) -> bool,
@@ -225,8 +249,9 @@ fn lookup_host_path(doc_id: &str) -> Option<PathBuf> {
 
     const DBUS_TIMEOUT: Duration = Duration::from_millis(250);
     // Single deadline covering session connection setup, SASL handshake, and `Documents.Info`.
-    // Racing against `async_io::Timer` cancels and drops the zbus future on timeout without
-    // leaving a blocked worker thread behind.
+    // Racing against `async_io::Timer` bounds the caller's wait to `DBUS_TIMEOUT` and drops the
+    // future on timeout (an in-flight blocking socket connect inside zbus's blocking pool may
+    // finish in the background while the caller falls back immediately).
     block_on(or(
         async {
             let connection = zbus::connection::Builder::session().ok()?.build().await.ok()?;
@@ -251,6 +276,14 @@ fn lookup_host_path(doc_id: &str) -> Option<PathBuf> {
             None
         },
     ))
+}
+
+/// Whether `host` can be the file at `portal`: one the portal doesn't show there is another
+/// file, as when the folder was replaced by one of the same name.
+#[cfg(target_os = "linux")]
+fn portal_agrees(portal: &Path, host: &Path) -> bool {
+    let missing = |path: &Path| std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    missing(host) || !missing(portal)
 }
 
 #[cfg(target_os = "linux")]

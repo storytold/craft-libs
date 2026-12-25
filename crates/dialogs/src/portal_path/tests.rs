@@ -132,3 +132,62 @@ fn linux_host_accessible_checks_open_and_save_targets() {
     assert!(!host_accessible(&fifo, AccessMode::Open));
     assert!(!host_accessible(&fifo, AccessMode::Save));
 }
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn linux_portal_agrees_rejects_replaced_folder_and_allows_new_save() {
+    let tmp = craft_testkit::TempDir::new("craft-dialogs-portal-agrees").expect("create temp dir");
+    let dir = tmp.path();
+
+    let existing_host = dir.join("report.docx");
+    assert!(std::fs::write(&existing_host, b"other folder").is_ok());
+
+    let missing_portal = dir.join("missing_portal_entry");
+    assert!(!portal_agrees(&missing_portal, &existing_host));
+
+    // Use a valid portal-shaped path that doesn't exist on disk for resolve_with.
+    let portal = Path::new("/run/user/999999/doc/nonexistent-agrees-check/report.docx");
+    assert_eq!(
+        resolve_with(
+            portal,
+            AccessMode::Open,
+            false,
+            |_| Some(existing_host.clone()),
+            |_| false,
+            |host, mode| portal_agrees(portal, host) && host_accessible(host, mode),
+        ),
+        portal
+    );
+    assert_eq!(
+        resolve_with(
+            portal,
+            AccessMode::Save,
+            false,
+            |_| Some(existing_host.clone()),
+            |_| false,
+            |host, mode| portal_agrees(portal, host) && host_accessible(host, mode),
+        ),
+        portal
+    );
+
+    let existing_portal = dir.join("visible_portal_entry");
+    assert!(std::fs::write(&existing_portal, b"same file").is_ok());
+    assert!(portal_agrees(&existing_portal, &existing_host));
+
+    // A brand-new Save target does not exist on the host yet, so portal NotFound still resolves.
+    let new_portal = Path::new("/run/user/999999/doc/nonexistent-agrees-check/brand_new.docx");
+    let new_host = dir.join("brand_new.docx");
+    assert!(portal_agrees(new_portal, &new_host));
+    assert!(host_accessible(&new_host, AccessMode::Save));
+    assert_eq!(
+        resolve_with(
+            new_portal,
+            AccessMode::Save,
+            false,
+            |_| Some(new_host.clone()),
+            |_| false,
+            |host, mode| portal_agrees(new_portal, host) && host_accessible(host, mode),
+        ),
+        new_host
+    );
+}
