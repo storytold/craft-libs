@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: outlines that touch at a point close the area between them
+
+- `shape_builder`, `live_paint` and `adjacency` give outlines that touch without crossing, to within 1.6e-5, one anchor
+  at the contact. Three circles that touch each other now enclose a fourth region with the gap off and at every gap
+  length. The area between them is a region of its own inside another shape too, and `FaceMerger` merges it alone.
+- Gap detection finds bridges and merges on overlapping art where it reported `TooManyPieces`, such as a ring of 12
+  circles with two more about its center at 3, 6 and 12 pt. It no longer measures pairs of curves that can't hold a
+  bridge. The work limit is unchanged.
+
 ### craft-ui-widgets: large document tabs are only taller
 
 - `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,

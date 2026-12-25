@@ -2,6 +2,7 @@ use super::graph::{
     Edge, Fill, Outlines, cycle_bezpath, far_end, find, half_segs, leaving_angle, origin, pin_ends, there_and_back, twin, unshear, without_spurs,
 };
 use super::index::{Crossings, RectIndex, SHEAR, UNSHEAR, mid};
+use super::touch::join_touches;
 use super::*;
 use crate::offset::close_all;
 use crate::scanline::crossings;
@@ -93,6 +94,10 @@ fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, f
         return None;
     }
     let tidy = Tidy::keeping(precision, inputs.iter().map(|p| &p.0));
+    if join_touches(inputs.iter_mut().map(|p| &mut p.0), eps) {
+        // The new anchors can lie a rounding error off the height of others.
+        snap_horizontals(&mut inputs.iter_mut().map(|p| &mut p.0).collect::<Vec<_>>(), eps);
+    }
     let (points, edges) = sweep_graph(&inputs, eps, precision, max_edges, fills_only.then_some(shapes), capped)?;
     let nv = points.len();
 

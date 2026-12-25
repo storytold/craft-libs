@@ -137,7 +137,12 @@ pub(crate) fn fill_bezpath(p: &PathData) -> BezPath {
     bp
 }
 
-/// Sweep tolerance for a set of paths (same scaling rule as linesweeper's own `binary_op`).
+/// Sweep tolerance for coordinates of up to `m` (same scaling rule as linesweeper's own `binary_op`).
+pub(crate) fn eps_at(m: f64) -> f64 {
+    (m * f64::EPSILON * 64.0).max(1e-6)
+}
+
+/// Sweep tolerance for a set of paths ([`eps_at`] their farthest coordinate).
 pub(crate) fn eps_for<'a>(paths: impl IntoIterator<Item = &'a BezPath>) -> Result<f64, PathOpsError> {
     let mut m: f64 = 0.0;
     for p in paths {
@@ -150,7 +155,7 @@ pub(crate) fn eps_for<'a>(paths: impl IntoIterator<Item = &'a BezPath>) -> Resul
             }
         }
     }
-    let eps = (m * f64::EPSILON * 64.0).max(1e-6);
+    let eps = eps_at(m);
     // Past this the sweep tolerance is wider than a document unit: features thinner than it collapse and the call
     // would answer `Ok` with part of the art (or all of it) gone. Refuse instead, so callers keep the original.
     if eps > MAX_SWEEP_EPS {
