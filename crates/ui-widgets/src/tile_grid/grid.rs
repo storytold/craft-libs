@@ -22,7 +22,7 @@ use crate::contract::{
     ToggleColumn, section_part,
 };
 use crate::controls::disclosure::Disclosure;
-use crate::list::{DropTest, ListRow, ListRowStyle, RowTest, ThumbSize, ToggleState};
+use crate::list::{DropTest, ListRow, ListRowStyle, RowNameCheck, RowTest, ThumbSize, ToggleState};
 use crate::primitives::{IconSpec, PaintShape, RectSide, StrokeWidth};
 use crate::runtime::access::Name;
 use crate::runtime::commands::FireSource;
@@ -409,6 +409,9 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Which tiles may be renamed; a rename request on another tile does nothing.
     #[prop(func = "Fn(&K) -> bool")]
     can_rename: Option<RowTest<'a, K>>,
+    /// A refusal for the proposed name in the inline editor.
+    #[prop(func = "Fn(&K, &str) -> Option<Label>")]
+    rename_check: Option<RowNameCheck<'a, K>>,
     /// Which tiles may be dragged.
     #[prop(func = "Fn(&K) -> bool")]
     can_drag: Option<RowTest<'a, K>>,
@@ -449,7 +452,13 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The section editor placed by the collection in this pass.
     renaming_group: Option<usize>,
     events: Vec<GridEvent<K>>,
+    /// Shows `body` below the last tile and tail row inside the grid's scroll (`Collection::show_tail_body`).
+    #[prop(must_use, boxed = "FnMut(&mut Ui) + 'a")]
+    tail_body: Option<TailBody<'a>>,
 }
+
+/// The body a grid or a list shows below its tail rows.
+pub(crate) type TailBody<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
 /// How the groups of a grid or a list are set apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
@@ -566,6 +575,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             rating_keys: RatingKeys::None,
             checks: false,
             can_rename: None,
+            rename_check: None,
             can_drag: None,
             drops: Vec::new(),
             accepts: None,
@@ -580,6 +590,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             tail_clicked: Vec::new(),
             renaming_group: None,
             events: Vec::new(),
+            tail_body: None,
         }
         .label(label)
     }
@@ -928,7 +939,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
             focus: cx.focus_look(),
             pinned: cx.color(cx.tokens.color.surface.panel),
             header: ListRow::style(cx, ListRow::new(Label::default()).heading().style_key()),
-            insert: cx.color(cx.tokens.color.accent.solid),
+            insert: cx.color(cx.tokens.color.accent.indicator),
             insert_idle: cx.color(cx.tokens.color.text.muted),
             insert_width: cx.tokens.size.icon.lg,
         }
@@ -1397,10 +1408,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     }
 
     /// The width of the requested card columns, their gaps and the content inset.
-    fn ideal_width(&self, item: Option<Vec2>, line: f32, cx: &StyleCx<'_>) -> f32 {
+    fn ideal_width(&self, item: Option<Vec2>, line: crate::contract::Line, cx: &StyleCx<'_>) -> f32 {
         // Content cells take their side from their tiles: with no tiles there is no card to ask room for, and the empty
         // text decides the width.
-        if self.content_cells && line == 0.0 {
+        if self.content_cells && line.run == 0.0 {
             return 0.0;
         }
         let style = GridSizes::of(cx, self);
@@ -1445,6 +1456,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         if self.card { tile.card().card_text(self.card_text).regular_card_padding(self.regular_card_padding).card_mark(self.card_mark) } else { tile }
     }
 
+    fn rename_problem(&self, key: &K, name: &str) -> Option<Label> {
+        self.rename_check.as_ref()?.problem(key, name)
+    }
+
     fn can_rename(&self, key: &K) -> bool {
         self.can_rename.as_ref().is_none_or(|test| test.passes(key))
     }
@@ -1481,6 +1496,16 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         let on_tail = over.is_some_and(|key| self.tail.iter().any(|row| row.key == *key));
         let past_tail = self.tail_from().is_some_and(|from| !self.tail.is_empty() && insert > from);
         !on_tail && !past_tail && self.accepts.as_ref().is_none_or(|test| test.passes(drag, over, insert))
+    }
+
+    fn has_tail_body(&self) -> bool {
+        self.tail_body.is_some()
+    }
+
+    fn show_tail_body(&mut self, ui: &mut Ui) {
+        if let Some(body) = self.tail_body.as_mut() {
+            body(ui);
+        }
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {

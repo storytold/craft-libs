@@ -347,6 +347,7 @@ impl DockCommandNames {
 /// The state of each panel command for `panel`: enabled as its permissions and place allow. Float and Float Tab Group
 /// are off for a panel or group that already floats alone in its window. Collapse to Icons applies to every column,
 /// docked or floating, checked while it is iconic, and is off for a column that holds a panel that does not collapse.
+/// Minimize applies to a group of a column and to an accordion section, not to a tab group of the split tree.
 /// Maximize Frame applies to a frame of the docked layout, never to a floating one. `DockArea` publishes them in the
 /// panel's group scope.
 pub fn dock_states<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, panel: &P) -> Vec<(DockCommands, CommandState)> {
@@ -360,6 +361,8 @@ pub fn dock_states<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, panel: &P) ->
     let collapsible = column.is_some_and(|column| column.iconic || collapses(scene, column));
     let enabled = |on: bool| CommandState::new().enabled(on);
     let shown = place.is_some();
+    // Only a group of a column and an accordion section have a minimized state (`Action::SetMinimized`).
+    let minimizes = place.as_ref().is_some_and(|place| layout.group(place).is_some() || matches!(layout.node_of(place), Some(Node::Stack { .. })));
     let floating = matches!(place, Some(PanelPlace::Floating { .. }));
     let movable = allowed.movable && !layout.move_targets(panel, policy).is_empty();
     vec![
@@ -378,7 +381,7 @@ pub fn dock_states<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, panel: &P) ->
         (DockCommands::CloseGroup, enabled(shown && allowed.closable)),
         (DockCommands::StepGroupUp, enabled(layout.can_step_group(panel, true, policy))),
         (DockCommands::StepGroupDown, enabled(layout.can_step_group(panel, false, policy))),
-        (DockCommands::ToggleMinimized, enabled(shown)),
+        (DockCommands::ToggleMinimized, enabled(minimizes)),
         (DockCommands::CollapseToIcons, CommandState::new().enabled(collapsible).checked(iconic.unwrap_or(false))),
         (DockCommands::ToggleMaximize, enabled(shown && !floating)),
         (DockCommands::AutoCollapse, enabled(true)),

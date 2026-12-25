@@ -634,6 +634,33 @@ fn a_restart_without_a_trusted_marker_keeps_the_earlier_records() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// A dropped logger or log file unlocks its lock while another copy of the lock's descriptor is
+// still open, as one is in a child process that another thread is starting, so the next start in
+// this process takes the log instead of finding it in use.
+#[cfg(unix)]
+#[test]
+fn a_dropped_lock_is_released_while_a_copy_of_its_descriptor_is_open() {
+    let dir = temp_dir("lock-copy");
+    let primary = rotate(&dir, NAMES).expect("primary start");
+    let instance = dir.join(format!("photocraft-{}.log", std::process::id()));
+    let first = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(first.attach_dir(&dir).expect("attach"), instance);
+    let instance_copy = first.owner.lock().unwrap().as_ref().expect("instance lock").file.0.try_clone().expect("copy the instance lock");
+    drop(first);
+    let next = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(next.attach_dir(&dir).expect("attach while a copy of the earlier lock is open"), instance);
+    drop(next);
+
+    let owner_copy = primary.owner.as_ref().expect("owner lock").0.try_clone().expect("copy the owner lock");
+    drop(primary);
+    let again = rotate(&dir, NAMES).expect("start after the primary");
+    assert_eq!(again.path, dir.join(NAMES.file()), "the owner lock is free, so this start writes the shared log");
+    drop(again);
+    drop(instance_copy);
+    drop(owner_copy);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // The log a start has just moved aside is kept when pruning, even against archives with newer or
 // equal modification times; an older archive is removed instead.
 #[cfg(not(target_arch = "wasm32"))]

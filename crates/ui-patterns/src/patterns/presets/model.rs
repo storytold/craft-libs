@@ -8,6 +8,7 @@ pub use library::{GroupPath, PresetChange, PresetError, PresetGroup, PresetId, P
 
 use crate::list::ThumbAspect;
 use crate::primitives::{FacePaint, IconSpec};
+use crate::tile_grid::TileBadge;
 use craft_behavior::IconId;
 use std::fmt;
 use std::sync::Arc;
@@ -99,7 +100,7 @@ impl<'a, K> ThumbInfo<'a, K> {
 }
 
 /// A second band of a list row, in list view only: the brush's stroke preview.
-#[derive(Clone)]
+#[derive(Clone, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct Preview {
     /// Width over height of the band.
@@ -115,7 +116,7 @@ impl fmt::Debug for Preview {
 }
 
 /// Whether a row is a group (or a folder inside one) or a preset.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum PresetKind {
     /// A group or folder: a header row with children.
@@ -125,8 +126,8 @@ pub enum PresetKind {
 }
 
 /// One entry of the host's flat display list: a group (or folder) or a preset. `K` is one type for both, so a
-/// canvas that takes drops matches the variant it wants.
-#[derive(Clone, Debug)]
+/// canvas that takes drops matches the variant it wants. Its memo key is everything it shows or is found by.
+#[derive(Clone, Debug, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct PresetRow<K> {
     /// The key events name the row by.
@@ -156,6 +157,8 @@ pub struct PresetRow<K> {
     /// The name the browser's Find also matches, beside the label: a library item's stored name beside its shown,
     /// translated name.
     pub search_name: Option<String>,
+    /// Corner badges on a grid tile; the list shows them as glyph or text trailing marks.
+    pub badges: Vec<TileBadge>,
     /// Extra texts the browser's search matches, never shown.
     pub keywords: Vec<String>,
     /// List view: the row's state in the mark column; `None` when the row has no mark.
@@ -170,12 +173,12 @@ pub struct PresetRow<K> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum PresetRowMenu {
-    /// Rename, Move to, Delete, a divider, then the host's `row_items`. The divider and the host's rows show only when
-    /// one of those rows is an item.
+    /// Rename, Move to, Delete, a divider, then the host's `row_items` and its `row_body`. The divider and the host's
+    /// rows show only when one of those rows is an item or a `row_body` is set.
     #[default]
     Standard,
-    /// Only the host's `row_items`. A row whose host rows hold no item (none, or only separators and headings) opens
-    /// no menu.
+    /// Only the host's `row_items` and `row_body`. A row whose host rows hold no item (none, or only separators and
+    /// headings) and that has no `row_body` opens no menu.
     Host,
     /// No row menu.
     Off,
@@ -197,11 +200,19 @@ impl<K> PresetRow<K> {
             accessible_name: None,
             trailing: Vec::new(),
             search_name: None,
+            badges: Vec::new(),
             keywords: Vec::new(),
             mark: None,
             tag: None,
             automation_key: None,
         }
+    }
+
+    /// Adds a corner badge: on a grid tile, and as a glyph or text trailing mark in the list.
+    #[must_use]
+    pub fn badge(mut self, badge: TileBadge) -> Self {
+        self.badges.push(badge);
+        self
     }
 
     /// A group or folder at `depth`.
@@ -289,6 +300,31 @@ impl<K> PresetRow<K> {
     pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.automation_key = Some(key.into());
         self
+    }
+
+    /// This row under another `key`, with everything else kept: a host that shows the same preset more than once (a
+    /// recent row's entries) keys each place on its own.
+    pub fn with_key<J>(self, key: J) -> PresetRow<J> {
+        PresetRow {
+            key,
+            label: self.label,
+            depth: self.depth,
+            kind: self.kind,
+            count: self.count,
+            caption: self.caption,
+            icon: self.icon,
+            preview: self.preview,
+            dimmed: self.dimmed,
+            tooltip: self.tooltip,
+            accessible_name: self.accessible_name,
+            trailing: self.trailing,
+            search_name: self.search_name,
+            badges: self.badges,
+            keywords: self.keywords,
+            mark: self.mark,
+            tag: self.tag,
+            automation_key: self.automation_key,
+        }
     }
 
     /// Whether the row is a group or folder.

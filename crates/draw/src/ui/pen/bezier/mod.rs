@@ -315,6 +315,15 @@ struct Held {
     tool: BezierTool,
 }
 
+/// The cursors of an open press on a part, chosen at the press: the keys pressed and released during the drag do not
+/// change what it does, so they do not change its cursor either. `None` where the overlay shows none of its own.
+#[derive(Clone, Debug, Default)]
+struct PressCursor {
+    usual: Option<Cursor>,
+    /// With precise cursors on, which can change while the press runs.
+    precise: Option<Cursor>,
+}
+
 /// Where a press is in a pass: the view and snap it maps through, the press, the pointer and the modifiers held.
 #[derive(Clone, Copy)]
 struct Pointing<'a> {
@@ -585,10 +594,18 @@ pub struct BezierOverlay<'a> {
     /// The selected tool before modifier resolution, when it differs from `tool`. With Delete Anchor selected
     /// and command held, `PathMode::resolve` selects Direct for editing, or DirectConvert with ⌥ too; this retains
     /// Delete Anchor's black arrow (or the precise crosshair) over Direct's parts, and over those DirectConvert does not
-    /// convert. It changes no presses, selection or edits. Unset by default; all other source/effective-tool
-    /// combinations keep their existing cursors.
+    /// convert. With the Pen or the Curvature Pen selected and command held alone, off the paths it is Direct
+    /// Selection's hollow arrow (or the crosshair) while no pen draft is open ([`drawing`](Self::drawing)).
+    /// It changes no presses, selection or edits. Unset by default; all other source/effective-tool combinations keep
+    /// their existing cursors.
     #[prop]
     cursor_tool: Option<PathTool>,
+    /// Whether a pen draft is open: the `drawing` the host gives [`PathMode::resolve`](super::PathMode::resolve). Only
+    /// the hollow arrow of [`cursor_tool`](Self::cursor_tool) reads it. Unset by default, when any path that takes no
+    /// copies ([`EditPath::copies`] off) counts as an open draft; a host that shows other such paths (PhotoCraft's Type
+    /// Paths) sets it to get the hollow arrow while they show.
+    #[prop]
+    drawing: Option<bool>,
     /// Whose direction handles show.
     #[prop]
     handles: HandlesShown,
@@ -662,6 +679,7 @@ impl<'a> BezierOverlay<'a> {
             selection,
             tool,
             cursor_tool: None,
+            drawing: None,
             handles: HandlesShown::default(),
             anchors: AnchorsShown::default(),
             segment_mark: SegmentMark::default(),
@@ -1287,6 +1305,7 @@ impl<'a> BezierOverlay<'a> {
         let space_held = space.space_held();
         let mut hovered: Option<(u8, BezierHit, Mods)> = None;
         let mut pressed = false;
+        let mut open = false;
         for item in &scene.items {
             if !self.takes(item) {
                 continue;
@@ -1306,6 +1325,17 @@ impl<'a> BezierOverlay<'a> {
             }
             if let Some(at) = context_click(&press) {
                 self.report.context = Some((item.hit(paths, view, at), at));
+            }
+            if let Some(start) = tools::open_press(&press.phase) {
+                open = true;
+                // The press's own `Down` writes the slot afresh, so a cursor left by an earlier press (one that ended on
+                // passes that returned before this ran) is never reused; later phases only fill an empty slot.
+                if matches!(press.phase, PressPhase::Down { .. }) || cx.press_slot::<PressCursor>().is_none() {
+                    let hit = item.hit(paths, view, start.origin);
+                    let tool = tools::cursor_tool(self.tool, self.cursor_tool, Some(&hit), press.mods);
+                    let cursor = |precise| tools::hover_cursor(tool, hit, press.mods, precise, self.selection);
+                    *cx.press_slot::<PressCursor>() = Some(PressCursor { usual: cursor(false), precise: cursor(true) });
+                }
             }
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
@@ -1334,8 +1364,10 @@ impl<'a> BezierOverlay<'a> {
             && let Some(result) = cx.part_if_declared(MARQUEE)
         {
             let press = result.press;
-            if tools::cursor_tool(self.tool, self.cursor_tool, None, press.mods) == BezierTool::DeleteAnchor && cx.hover_pos(MARQUEE).is_some() {
-                cx.cursor(Cursor::Painted(cursor_of(PathTool::DeleteAnchor, press.mods, space.precise(), !paths.is_empty())), CursorPriority::Part);
+            if cx.hover_pos(MARQUEE).is_some()
+                && let Some(cursor) = tools::marquee_cursor(self.tool, self.cursor_tool, self.drawing, press.mods, space.precise(), paths)
+            {
+                cx.cursor(Cursor::Painted(cursor), CursorPriority::Part);
             }
             pressed |= press.phase.is_press();
             // The marquee part senses a drag, so it captures a secondary press too: its release is the host's menu.
@@ -1364,12 +1396,26 @@ impl<'a> BezierOverlay<'a> {
         if !pressed && cx.press_slot::<Held>().is_some() {
             *cx.press_slot::<Held>() = None;
         }
+        // After the release the cursor follows the keys again.
+        if !open && cx.press_slot::<PressCursor>().is_some() {
+            *cx.press_slot::<PressCursor>() = None;
+        }
         if let Some((_, hit, mods)) = hovered {
             self.report.hover = Some(hit);
             self.hover_mark = tools::hover_mark(self.tool, hit, mods, self.selection);
-            if let Some(cursor) =
-                tools::hover_cursor(tools::cursor_tool(self.tool, self.cursor_tool, Some(&hit), mods), hit, mods, space.precise(), self.selection)
-            {
+            let cursor = match cx.press_slot::<PressCursor>().clone() {
+                Some(kept) => {
+                    if space.precise() {
+                        kept.precise
+                    } else {
+                        kept.usual
+                    }
+                }
+                None => {
+                    tools::hover_cursor(tools::cursor_tool(self.tool, self.cursor_tool, Some(&hit), mods), hit, mods, space.precise(), self.selection)
+                }
+            };
+            if let Some(cursor) = cursor {
                 cx.cursor(cursor, CursorPriority::Part);
             }
         }

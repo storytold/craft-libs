@@ -7,10 +7,13 @@ use crate::primitives::IconSpec;
 use crate::runtime::env::{Env, EnvValue, Label};
 use crate::sections::{HeaderAction, HeaderStrength, MenuRows, Panel, PanelOutput};
 use craft_theme::variant::Tone;
-use egui::{AsIdSalt, IdSalt, Ui};
+use egui::{AsIdSalt, IdSalt, Rect, Ui};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+
+/// The closure that shows a control in the room the header's title row keeps, at the rect it is given.
+type TitleRoomFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>, Rect) + 'a>;
 
 /// How an inspector with no target shows it. An app sets it once at its root (`RootEnv::values`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
@@ -35,6 +38,8 @@ pub enum InspectorEmptyLook {
 ///   the body.
 /// - The body can hold a `SectionStack` for sections the user reorders.
 /// - Padding: none of its own. An inspector is a dock body, docked or floating, and the dock group insets it.
+/// - Title room: [`title_room`](Inspector::title_room) keeps room in the header's title row, between the kind
+///   and the actions, for one control shown beside the target's name; the name elides before the room narrows.
 /// - Title weight: a section heading's by default, as the headings of the sections under it;
 ///   [`title_strength`](Inspector::title_strength) gives another, such as `Quiet` for a muted kind line over the
 ///   sections, with no rule under it.
@@ -50,6 +55,8 @@ pub struct Inspector<'a> {
     strength: HeaderStrength,
     actions: Vec<HeaderAction>,
     menu: Option<MenuRows<'a>>,
+    title_room: f32,
+    title_control: Option<TitleRoomFn<'a>>,
     header_key: Option<std::sync::Arc<str>>,
     empty_key: Option<std::sync::Arc<str>>,
 }
@@ -68,6 +75,8 @@ impl<'a> Inspector<'a> {
             strength: HeaderStrength::Section,
             actions: Vec::new(),
             menu: None,
+            title_room: 0.0,
+            title_control: None,
             header_key: None,
             empty_key: None,
         }
@@ -151,9 +160,42 @@ impl<'a> Inspector<'a> {
         self
     }
 
+    /// Keeps room `width` points wide in the header's title row while there is a target, a gap before the actions, for
+    /// one control of the target that stands beside its name (a strip of tabs), which
+    /// [`title_control`](Inspector::title_control) shows; the name elides before the room narrows
+    /// ([`Panel::title_room`]). With no target the header keeps no room.
+    #[must_use]
+    pub fn title_room(mut self, width: f32) -> Self {
+        self.title_room = width;
+        self
+    }
+
+    /// Shows the control in the room [`title_room`](Inspector::title_room) keeps: `content` runs with the room's rect
+    /// and shows the control there with `show_at` ([`Panel::title_control`]). It does not run with no target.
+    #[must_use]
+    pub fn title_control(mut self, content: impl FnMut(&mut Ui, &mut BodyCx<'_>, Rect) + 'a) -> Self {
+        self.title_control = Some(Box::new(content));
+        self
+    }
+
     /// Shows the panel across the room offered and fills its body with `body`, or the empty notice.
     pub fn show(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> PanelOutput {
-        let Inspector { label, target, icon, name, kind, empty, empty_action, strength, actions, menu, header_key, empty_key } = self;
+        let Inspector {
+            label,
+            target,
+            icon,
+            name,
+            kind,
+            empty,
+            empty_action,
+            strength,
+            actions,
+            menu,
+            title_room,
+            title_control,
+            header_key,
+            empty_key,
+        } = self;
         let shown = target.is_some();
         let caption = !shown && Env::of(ui).get::<InspectorEmptyLook>() == InspectorEmptyLook::Caption;
         let title = if shown { name.unwrap_or(label) } else { label };
@@ -169,6 +211,10 @@ impl<'a> Inspector<'a> {
             }
             if let Some(kind) = kind {
                 panel = panel.subtitle(kind);
+            }
+            panel = panel.title_room(title_room);
+            if let Some(content) = title_control {
+                panel = panel.title_control(content);
             }
         }
         if let Some(salt) = target {

@@ -56,6 +56,31 @@ fn painted(fixture: &Fixture, text: &str) -> Rect {
     fixture.texts().iter().find(|painted| painted.text == text).unwrap_or_else(|| panic!("{text:?} is painted")).rect
 }
 
+#[trial]
+fn wrapped_selectable_text_is_clipped_to_its_scroll_body() {
+    use craft_ui::contract::{ContainerProps, Scroll, ShowContainer as _, Sizing};
+    use craft_ui_test_kit::body::Slab;
+
+    let text = (0..200).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n");
+    let shown = text.clone();
+    let view = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = view.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let props = ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical());
+        Slab::new(props).show(ui, |ui, _| {
+            if let Some(rect) = craft_ui::testing::layout::scroll_view(ui) {
+                seen.set(rect);
+            }
+            SelectableText::new("Text", shown.as_str()).multiline().show(ui);
+        });
+    });
+    fixture.settle();
+    let view = view.get();
+    let painted = fixture.texts().iter().find(|run| run.text == text).expect("selectable text painted");
+    assert!(painted.rect.height() > view.height());
+    assert!(painted.clip.bottom() <= view.bottom() + 0.5);
+}
+
 /// The text's `Response` reports a primary click where it went up, with the click's modifiers, and each click of a
 /// double click; a drag that selects and a secondary click report none.
 #[trial]

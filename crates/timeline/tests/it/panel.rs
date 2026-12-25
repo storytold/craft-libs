@@ -184,6 +184,7 @@ impl TimelineModel for Sequence {
                 source_patch: (self.source_patch == Some(*id)).then(|| SourcePatch::new(PATCHED_SOURCE, true)),
                 actions: self.actions.iter().find(|(track, _)| track == id).map(|(_, actions)| *actions).unwrap_or(&[]),
                 detail: self.detail,
+                custom: None,
             })
             .collect()
     }
@@ -1411,6 +1412,7 @@ fn track_select_picks_across_tracks_and_skips_locked_ones() {
     let on_v1 = panel.at(V1, 8.5);
     panel.fixture.drag_at(on_v1, by);
     assert_eq!(panel.committed_move(), Some(vec![ClipId(3), ClipId(6)]), "the clips from 8.5 s on, but the locked V2's, move");
+    assert_move_origin(&panel, V1);
 
     panel.clear();
     panel.fixture.hold(Modifiers::SHIFT);
@@ -1861,6 +1863,23 @@ fn a_move_let_go_as_it_starts_is_committed() {
         panel.fixture.settle();
         assert_eq!(panel.commits(), flick, "flick {flick} is committed");
     }
+}
+
+/// The release can supply the last change of speed even if no intermediate move arrived.
+#[trial]
+fn a_stretch_returned_to_its_origin_on_release_commits_no_change() {
+    let mut panel = panel();
+    panel.set(|s| s.tool = TimelineTool::RateStretch);
+    let edge = panel.at(V1, 6.0) - Vec2::new(EDGE_INSET, 0.0);
+    panel.fixture.drag_hold_at(edge, Vec2::new(-TRIM_TRAVEL, 0.0));
+    assert!(panel.clip_events().iter().any(|event| {
+        matches!(event, EditEvent::Update { value: ClipEdit::Trim { kind: TrimKind::Stretch, delta, .. }, .. } if *delta < Tick::ZERO)
+    }));
+    panel.fixture.release_at(edge);
+    assert_eq!(panel.commits(), 1);
+    assert!(panel.clip_events().iter().any(|event| {
+        matches!(event, EditEvent::Commit { after: ClipEdit::Trim { kind: TrimKind::Stretch, delta, .. }, .. } if *delta == Tick::ZERO)
+    }));
 }
 
 /// A trim goes on to its release though its preview carries the clip out of the time in view, where the host lists it no
@@ -2681,6 +2700,35 @@ fn a_drag_to_another_track_moves_the_clip_in_time_as_well() {
     assert_ne!(delta, Tick::ZERO, "premise: without Shift the pointer's time counts");
 }
 
+fn assert_move_origin(panel: &Panel, expected: TrackId) {
+    let events = panel.clip_events();
+    let updates: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Update { value: ClipEdit::Move { origin_track, .. }, .. } => Some(*origin_track),
+            _ => None,
+        })
+        .collect();
+    assert!(!updates.is_empty(), "the move has a preview");
+    assert!(updates.iter().all(|origin| *origin == Some(expected)), "{updates:?}");
+    assert!(
+        events.iter().any(|event| {
+            matches!(event, EditEvent::Commit { after: ClipEdit::Move { origin_track, .. }, .. } if *origin_track == Some(expected))
+        })
+    );
+}
+
+#[trial]
+fn a_clip_move_keeps_its_origin_track_over_a_different_track() {
+    let mut panel = panel();
+    // The origin is the pressed row, not the first selected clip or the drop row.
+    panel.set(|sequence| sequence.selection = vec![ClipId(2), ClipId(1)]);
+    let (from, to) = up_and_later(&panel);
+    panel.fixture.drag_hold_at(from, to - from);
+    panel.fixture.release_at(to);
+    assert_move_origin(&panel, V1);
+}
+
 #[trial]
 fn a_shift_drag_moves_a_clip_to_another_track_without_changing_its_time() {
     let mut panel = panel();
@@ -2739,4 +2787,12 @@ fn a_shift_click_still_adds_to_the_selection() {
     panel.fixture.click_at(on);
     panel.fixture.hold(Modifiers::NONE);
     assert_eq!(panel.selection(), vec![ClipId(1), ClipId(3)]);
+
+    // Both selected clip buttons report pressed, including the one without focus.
+    panel.fixture.settle();
+    let tree = panel.fixture.tree();
+    for id in [ClipId(1), ClipId(2), ClipId(3)] {
+        let clip = keyed_target(&panel.fixture, &format!("timeline.clip.{}", id.0));
+        assert_eq!(tree.toggled_of(clip.node), Some(craft_behavior::Mixed::Same(panel.selection().contains(&id))), "{id:?}");
+    }
 }

@@ -29,3 +29,15 @@ fn explained_resolution_is_resolve() {
         }
     });
 }
+
+#[test]
+fn the_warnings_are_the_pairs_the_explanation_reports_below_their_minimum() {
+    for theme in builtins() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let a = appearance(mode, Contrast::Standard, Size::Compact);
+            let e = explain(theme, a, None);
+            let below = e.pairs.iter().filter(|p| !p.pair.passes()).count();
+            assert_eq!(e.resolved.warnings.len(), below, "{} {mode:?}", theme.id);
+        }
+    }
+}

@@ -58,6 +58,10 @@
 //! is best effort; `temp::TempDir::close` returns the error. The Unix privacy check reads the mode
 //! bits only; it does not read POSIX or NFSv4 access control lists.
 //!
+//! On targets other than `wasm32`, `port::ReservedPort` holds a loopback TCP port number for one
+//! test, which can listen on it, stop and listen again without another test or program getting the
+//! number in between.
+//!
 //! `skip` decides what a test does when something it needs is missing (a program, a corpus,
 //! the craft-fonts faces): it prints one `SKIPPED:` line and returns, or fails the test when the
 //! variable the caller names is `1`. A value other than unset, empty or `1` fails the test as a
@@ -126,6 +130,8 @@ pub mod log;
 pub mod mcp;
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub mod oracle;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod port;
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 mod process;
 #[cfg(all(feature = "prop", not(target_arch = "wasm32")))]

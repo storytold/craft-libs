@@ -202,6 +202,11 @@ pub(crate) fn el_float(out: &mut Vec<u8>, id: u32, v: f64) {
     el(out, id, &v.to_be_bytes());
 }
 
+/// Appends one complete Matroska `Colour` element, suitable for the payload of a `Video` element.
+pub fn write_colour(out: &mut Vec<u8>, color: &Color) {
+    el(out, COLOUR, &colour(color));
+}
+
 /// The body of a `Colour` element: every field of `c` that is set.
 fn colour(c: &Color) -> Vec<u8> {
     let mut out = Vec::new();
@@ -388,7 +393,7 @@ impl<W: Write + Seek> MkvWriter<W> {
                 el_uint(&mut v, PIXEL_WIDTH, pw as u64);
                 el_uint(&mut v, PIXEL_HEIGHT, ph as u64);
                 if let Some(c) = &t.color {
-                    el(&mut v, COLOUR, &colour(c));
+                    write_colour(&mut v, c);
                 }
                 el(&mut e, VIDEO, &v);
             }

@@ -29,9 +29,11 @@ use super::{
 pub struct TransformOverlayOutput<W> {
     /// The edits in the order they happened; the app applies each with [`TransformSession::apply`].
     pub edits: Vec<TransformEdit<W>>,
-    /// Enter, a click outside or a double click inside: the app calls [`TransformSession::commit`] after the edits.
+    /// Enter, a click outside, a double click inside, or Place in the [placement menu](TransformSession::placement_menu)
+    /// (as [`ApplyBy::Menu`]): the app calls [`TransformSession::commit`] after the edits.
     pub apply: Option<ApplyBy>,
-    /// Escape with no drag running: the app calls [`TransformSession::discard`] after the edits.
+    /// Escape with no drag running, or Cancel in the [placement menu](TransformSession::placement_menu): the app calls
+    /// [`TransformSession::discard`] after the edits.
     pub discard: bool,
     /// The keyboard's picked part while the box has focus.
     pub picked: Option<BoxPart>,
@@ -54,10 +56,13 @@ pub struct TransformOverlayOutput<W> {
 ///   [`TransformOverlayOutput::apply`]; its discard (Escape with no drag) is
 ///   [`discard`](TransformOverlayOutput::discard). The app answers them with [`TransformSession::commit`] and
 ///   [`discard`](TransformSession::discard) after the edits.
-/// - A secondary click on the canvas opens the session's mode menu; a pick reports as the edit it stands for. The
-///   session's [placement menu](TransformSession::placement_menu) opens upward, its bottom-left corner at the pointer;
-///   its Place reports as [`ApplyBy::Menu`] and its Cancel as [`discard`](TransformOverlayOutput::discard).
-///   A host may limit its pointer reach with [`context_menu_reach`](Self::context_menu_reach).
+/// - A secondary click on the canvas opens the session's mode menu; a pick reports as the edit it stands for.
+///   A host may limit its pointer reach with [`context_menu_reach`](Self::context_menu_reach). A session with the
+///   [placement menu](TransformSession::placement_menu) prefers to open that menu upward instead, its bottom-left
+///   corner flush at the pointer; like any context menu it opens below when only that side holds it, and the window
+///   may shift it sideways to keep it inside ([`Menu::side`]). Its Place reports
+///   [`ApplyBy::Menu`] as [`apply`](TransformOverlayOutput::apply) and its Cancel reports
+///   [`discard`](TransformOverlayOutput::discard), which the app answers as it answers Enter and Escape.
 /// - [`TransformReach::MoveOnly`] offers only the move reach outside the frame: no handle, side, inside, outside, key
 ///   or menu, and the box is drawn only while its drag runs. [`TransformReach::Shown`] draws the box and takes
 ///   nothing: every press and key is the host's.
@@ -75,6 +80,7 @@ pub struct TransformOverlay<'a, W> {
     reach: TransformReach,
     rotate_zone: RotateZone,
     reference_point_pointer: bool,
+    inside_arrow_pointer: bool,
     context_menu_reach: Option<f32>,
     rotate_pointer_reach: Option<BoundsReach>,
     id: IdSource,
@@ -93,6 +99,7 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
             reach: TransformReach::Box,
             rotate_zone: RotateZone::Outside,
             reference_point_pointer: false,
+            inside_arrow_pointer: false,
             context_menu_reach: None,
             rotate_pointer_reach: None,
             id: IdSource::Auto,
@@ -106,6 +113,15 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
     #[must_use]
     pub fn reference_point_pointer(mut self, on: bool) -> Self {
         self.reference_point_pointer = on;
+        self
+    }
+
+    /// Free Transform's pointer inside the box: on, with no modifier held and no drag running, it is the black arrow
+    /// with its tip on the pointer, the same in every theme. Off (the default) it is the move pointer. A drag that
+    /// moves the box and a held modifier keep their pointers either way.
+    #[must_use]
+    pub fn inside_arrow_pointer(mut self, on: bool) -> Self {
+        self.inside_arrow_pointer = on;
         self
     }
 
@@ -202,6 +218,7 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
             .reach(self.reach)
             .rotate_zone(self.rotate_zone)
             .reference_point_pointer(self.reference_point_pointer)
+            .inside_arrow_pointer(self.inside_arrow_pointer)
             .own_context_menu(self.reach == TransformReach::Box)
             .snapped_by_tool()
             .id_source(self.id);
@@ -232,25 +249,31 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
             menu = menu.side(Side::Above);
         }
         if let Some(choice) = menu.pick(ui, &entries).picked {
-            match choice {
-                TransformChoice::Mode(mode) => out.edits.push(TransformEdit::Mode(mode)),
-                TransformChoice::Warp => out.edits.push(TransformEdit::WarpRequested),
-                TransformChoice::Preset(preset) => out.edits.push(TransformEdit::Preset(preset)),
-                TransformChoice::Row(i) => out.menu_row = self.menu_rows.get(i).and_then(|row| row.value().cloned()),
-                TransformChoice::Place => out.apply = Some(ApplyBy::Menu),
-                TransformChoice::Cancel => out.discard = true,
-                // The warp rows are enabled only in the Warp phase, where the overlay shows no menu: the app's warp
-                // widgets show the session's menu and handle them.
-                TransformChoice::RotateObject
-                | TransformChoice::SplitWarpHorizontally
-                | TransformChoice::SplitWarpVertically
-                | TransformChoice::SplitWarpCrosswise
-                | TransformChoice::RemoveWarpSplit
-                | TransformChoice::ConvertWarpAnchorPoint
-                | TransformChoice::ToggleGuides => {}
-            }
+            report_choice(choice, self.menu_rows, &mut out);
         }
         out
+    }
+}
+
+/// Reports a pick in the box's menu: a mode, Warp or a preset as its edit, the app's row as its value, Place as
+/// [`ApplyBy::Menu`] and Cancel as a discard.
+fn report_choice<W>(choice: TransformChoice, rows: &[Entry<String>], out: &mut TransformOverlayOutput<W>) {
+    match choice {
+        TransformChoice::Mode(mode) => out.edits.push(TransformEdit::Mode(mode)),
+        TransformChoice::Warp => out.edits.push(TransformEdit::WarpRequested),
+        TransformChoice::Preset(preset) => out.edits.push(TransformEdit::Preset(preset)),
+        TransformChoice::Row(i) => out.menu_row = rows.get(i).and_then(|row| row.value().cloned()),
+        TransformChoice::Place => out.apply = Some(ApplyBy::Menu),
+        TransformChoice::Cancel => out.discard = true,
+        // The Warp phase's rows, and the ones always disabled: the overlay shows its menu only in the Box phase,
+        // where none of them can be picked.
+        TransformChoice::RotateObject
+        | TransformChoice::SplitWarpHorizontally
+        | TransformChoice::SplitWarpVertically
+        | TransformChoice::SplitWarpCrosswise
+        | TransformChoice::RemoveWarpSplit
+        | TransformChoice::ConvertWarpAnchorPoint
+        | TransformChoice::ToggleGuides => {}
     }
 }
 
