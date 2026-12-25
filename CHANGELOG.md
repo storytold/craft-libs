@@ -17,6 +17,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Wheel::touch_center` is the middle of a touch's fingers.
 - `PageView` ignores `trackpad_rotate`: its pages do not turn.
 
+### craft-theme: text contrast counts the alpha of a translucent color
+
+- `ensure_contrast` measures a translucent color as it shows over its background. One that is too faint there
+  moves from the opaque color it shows as, just far enough; it was returned translucent and too faint. A color that reads
+  as it shows, and one that is fully transparent, are returned unchanged. A moved color no longer keeps its alpha.
+- In a theme with translucent text colors, colored ranges in text fields, data-colored labels, tinted menus and dimmed
+  graph nodes now reach the text minimum. A faint caption and the muted text after a check box fall back to the stronger
+  text color where the quieter one does not read. The built-in themes look the same.
+
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 
 - Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just

@@ -233,13 +233,7 @@ impl Component for LabelLeaf {
                 };
                 // The label stays clickable, so the muted ink must still pass text contrast on every surface a label sits on;
                 // in a theme where it would not, the label keeps the full ink.
-                let min = craft_theme::text_contrast_min(cx.contrast());
-                let legible = |ink| {
-                    [SurfaceKind::Chrome, SurfaceKind::Background, SurfaceKind::Panel, SurfaceKind::Dialog, SurfaceKind::Popup]
-                        .iter()
-                        .all(|&kind| craft_theme::contrast_ratio(ink, craft_theme::Rgba::from(cx.surface(kind).fill)) >= min)
-                };
-                let muted = cx.env::<AfterInk>() == AfterInk::Muted && legible(text.muted);
+                let muted = cx.env::<AfterInk>() == AfterInk::Muted && legible_on_surfaces(cx, text.muted);
                 let after = if muted { text.muted } else { text.normal };
                 let (role, ink) = if key.after { (TypeRole::Body, after) } else { (TypeRole::Label, caption) };
                 let neutral = cx.env::<LinkLabelInk>() == LinkLabelInk::Neutral;
@@ -549,15 +543,17 @@ pub(super) fn colon(env: &Env, side: &SideLabel, text: &Label) -> Option<String>
     Some(colon_of(&env.words::<CommonWords>()))
 }
 
-/// `text` in `ink`, or in the run's own ink without one.
 /// Whether `ink` passes text contrast on every surface a label sits on: chrome, background, panel, dialog and popup.
+/// Translucent ink is measured as it shows over each.
 fn legible_on_surfaces(cx: &StyleCx<'_>, ink: craft_theme::Rgba) -> bool {
     let min = craft_theme::text_contrast_min(cx.contrast());
-    [SurfaceKind::Chrome, SurfaceKind::Background, SurfaceKind::Panel, SurfaceKind::Dialog, SurfaceKind::Popup]
-        .iter()
-        .all(|&kind| craft_theme::contrast_ratio(ink, craft_theme::Rgba::from(cx.surface(kind).fill)) >= min)
+    [SurfaceKind::Chrome, SurfaceKind::Background, SurfaceKind::Panel, SurfaceKind::Dialog, SurfaceKind::Popup].iter().all(|&kind| {
+        let fill = craft_theme::Rgba::from(cx.surface(kind).fill);
+        craft_theme::contrast_ratio(craft_theme::over(ink, fill), fill) >= min
+    })
 }
 
+/// `text` in `ink`, or in the run's own ink without one.
 fn inked(text: &str, ink: Option<StyleColor>) -> TextRun<'_> {
     ink.map_or_else(|| TextRun::new(text), |ink| TextRun::new(text).color(ink))
 }
