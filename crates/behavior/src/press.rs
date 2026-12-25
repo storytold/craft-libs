@@ -967,6 +967,9 @@ impl<T: Copy> PressMachine<T> {
         if open.silent {
             return quiet;
         }
+        // A release held for the next pass ends the press where the button went up: a move after it is a hover, so the
+        // phase this pass still owes (a drag's start, a hand-over) is at the release.
+        let pos = open.released_at.map_or(pos, |(up, _)| up);
         if let Some(at) = &mut open.passing {
             *at = pos;
         }
@@ -1342,6 +1345,29 @@ mod tests {
         assert!(matches!(end.phase, Some(PressPhase::Release { pos, click: false, .. }) if pos == pos2(far, 0.0)), "{:?}", end.phase);
         assert!(end.dragging, "the release ends a drag");
         assert_eq!(end.activated, None, "a jump release past slop is no click");
+    }
+
+    /// A move after the release in the same pass is a hover: the `DragStart` or hand-over the release waits for is where
+    /// the button went up, not where the pointer went next (storytold/craft-libs#7580).
+    #[test]
+    fn a_move_after_the_release_does_not_move_the_owed_drag_start() {
+        let (up_at, after) = (SLOP * 2.0, SLOP * 8.0);
+        let release = pos2(up_at, 0.0);
+        let sense = Sense::CLICK | Sense::DRAG;
+        for events in [&[up(up_at), moved(after)][..], &[moved(up_at), up(up_at), moved(after)][..]] {
+            let mut machine = PressMachine::new();
+            pass(&mut machine, &[press(0.0, 1.0)], sense);
+            let start = pass(&mut machine, events, sense);
+            assert!(matches!(start.phase, Some(PressPhase::DragStart { pos, .. }) if pos == release), "{events:?}: {:?}", start.phase);
+            let end = pass(&mut machine, &[], sense);
+            assert!(matches!(end.phase, Some(PressPhase::Release { pos, .. }) if pos == release), "{events:?}: {:?}", end.phase);
+
+            let mut machine = PressMachine::new();
+            passing_pass(&mut machine, &[press(0.0, 1.0)]);
+            assert!(passing_pass(&mut machine, events).passes.is_some(), "{events:?}");
+            let handed = machine.hand_over(2, Sense::DRAG).expect("the shape below takes the drag");
+            assert!(matches!(handed.phase, Some(PressPhase::DragStart { pos, .. }) if pos == release), "{events:?}: {:?}", handed.phase);
+        }
     }
 
     /// A jump release past slop on a target that clicks and passes its drag passes the press as a move past slop does:
