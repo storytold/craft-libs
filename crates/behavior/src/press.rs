@@ -414,6 +414,10 @@ pub const MULTI_CLICK_TIME: f64 = 0.3;
 /// held longer on a part that senses a drag starts the drag where the pointer is.
 pub const MAX_CLICK_TIME: f64 = 0.8;
 
+/// The least movement, in points, that starts a drag on a part that senses one, however small the press slop the
+/// frame gives: a drag part's slop is the larger of the two.
+pub const DRAG_SLOP: f32 = 6.0;
+
 /// The longest the fingers of a multi-finger tap may stay down, in seconds.
 pub const MULTI_TAP_TIME: f64 = 0.5;
 
@@ -647,7 +651,7 @@ impl<T> Open<T> {
     /// its click. A release with no move before it (the pointer jumped) is judged where it went up, so only a release
     /// within slop clicks.
     fn reach(&mut self, at: Pos2, slop: f32) {
-        let slop = if self.sense.contains(Sense::DRAG | Sense::DESKTOP_DRAG) { slop.max(6.0) } else { slop };
+        let slop = if self.sense.contains(Sense::DRAG | Sense::DESKTOP_DRAG) { slop.max(DRAG_SLOP) } else { slop };
         if self.released_at.is_none() && !self.dragging && !self.abandoned && self.passing.is_none() && at.distance(self.start.origin) > slop {
             if self.sense.contains(Sense::DRAG) {
                 self.dragging = true;

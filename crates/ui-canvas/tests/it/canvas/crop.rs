@@ -820,6 +820,71 @@ fn a_click_reveals_only_a_frame_that_was_hidden_at_its_press() {
     }
 }
 
+// A press held past the click time starts its drag within slop: a drawn frame, and a Straighten line, that never
+// leave slop change nothing, as a quick press moving the same does. One that goes on past slop still draws.
+#[trial]
+fn a_slow_press_that_never_leaves_slop_draws_no_frame_and_straightens_nothing() {
+    let slow = |rig: &mut Rig, at: Pos2, by: Vec2| {
+        rig.press(at);
+        rig.frames.advance(1.0);
+        rig.frame(Vec::new());
+        rig.move_to(at + by);
+        rig.release(at + by);
+    };
+    // The frame hidden.
+    let mut setup = Setup::new();
+    setup.hidden = true;
+    let mut rig = Rig::new(CropBox::upright(RECT), setup);
+    let at = rig.at(200.0, 150.0);
+    slow(&mut rig, at, Vec2::new(2.0, 2.0));
+    assert_eq!(rig.rect(), RECT, "a slow tiny press on the hidden frame draws nothing");
+    assert!(!rig.events().contains(&"commit"), "and commits nothing: {:?}", rig.events());
+    // Outside the frame, drawing a new one.
+    let mut setup = Setup::new();
+    setup.outside = CropOutside::NewFrame;
+    let mut rig = Rig::new(CropBox::upright(RECT), setup);
+    let at = rig.at(20.0, 20.0);
+    slow(&mut rig, at, Vec2::new(2.0, 2.0));
+    assert_eq!(rig.rect(), RECT, "a slow tiny press outside the frame draws nothing");
+    assert!(!rig.events().contains(&"commit"), "and commits nothing: {:?}", rig.events());
+    // Straighten armed: 3 points is the shortest line it reports, and still within slop.
+    let mut setup = Setup::new();
+    setup.straighten = true;
+    let mut rig = Rig::new(CropBox::upright(RECT), setup);
+    let at = rig.at(150.0, 120.0);
+    slow(&mut rig, at, Vec2::new(3.0, 0.0));
+    assert_eq!(rig.seen.borrow().straightened, None, "a slow tiny press straightens nothing");
+    // The release jumps far with no move before it: still no frame, and no Straighten report.
+    let mut setup = Setup::new();
+    setup.hidden = true;
+    let mut rig = Rig::new(CropBox::upright(RECT), setup);
+    let at = rig.at(200.0, 150.0);
+    rig.press(at);
+    rig.frames.advance(1.0);
+    rig.frame(Vec::new());
+    rig.move_to(at + Vec2::new(2.0, 2.0));
+    rig.release(at + Vec2::new(80.0, 60.0));
+    assert_eq!(rig.rect(), RECT, "a release jump draws nothing the drag did not");
+    assert!(!rig.events().contains(&"commit"), "and commits nothing: {:?}", rig.events());
+    let mut setup = Setup::new();
+    setup.straighten = true;
+    let mut rig = Rig::new(CropBox::upright(RECT), setup);
+    let at = rig.at(150.0, 120.0);
+    rig.press(at);
+    rig.frames.advance(1.0);
+    rig.frame(Vec::new());
+    rig.move_to(at + Vec2::new(3.0, 0.0));
+    rig.release(at + Vec2::new(80.0, 0.0));
+    assert_eq!(rig.seen.borrow().straightened, None, "a release jump straightens nothing");
+    // Held, then dragged well past slop: the frame is drawn as usual.
+    let mut setup = Setup::new();
+    setup.hidden = true;
+    let mut rig = Rig::new(CropBox::upright(RECT), setup);
+    let at = rig.at(150.0, 100.0);
+    slow(&mut rig, at, Vec2::new(80.0, 60.0));
+    assert!(rig.rect().width() > 40.0 && rig.rect().height() > 40.0, "a slow press dragged past slop draws: {:?}", rig.rect());
+}
+
 #[trial]
 fn a_default_turn_keeps_the_frame_inside_the_turned_image() {
     let image = Rect::new(0.0, 0.0, 400.0, 300.0);
