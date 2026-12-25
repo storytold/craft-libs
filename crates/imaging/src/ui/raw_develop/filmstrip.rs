@@ -3,19 +3,18 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Selection};
+use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemLayout as _, ItemSource, Mixed, Selection};
 use craft_theme::variant::Tone;
 use craft_ui::contract::Pattern;
-use craft_ui::contract::{
-    ActivateOn, Bind, CollectionEvent, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
-};
+use craft_ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::display::Divider;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{ThumbAspect, ThumbSize};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::memory::Remember as _;
-use craft_ui::tile_grid::{BadgeKind, BadgeSlot, CaptionPlace, ColumnRule, GridEvent, Tile, TileBadge, TileFlag, TileGrid, TileMark};
+use craft_ui::style::{ScrollBarKind, StyleCx};
+use craft_ui::tile_grid::{BadgeKind, BadgeSlot, CaptionPlace, ColumnRule, GridEvent, GridZoom, Tile, TileBadge, TileFlag, TileGrid, TileMark};
 use egui::{Rect, Response, Ui, load::SizedTexture, pos2};
 
 use craft_ui::runtime::memory::{SaveKey, run_value, set_run_value};
@@ -207,11 +206,19 @@ pub struct RawFilmstrip<'a> {
     show_names: bool,
     show_marks: bool,
     save_rows: bool,
+    natural_height: bool,
+    reveal: Option<usize>,
+    fill: bool,
+    fit_height: bool,
 }
 
 /// The filmstrip's memory: whether the right-click menu is open.
 #[derive(Clone, Copy, Default)]
 struct MenuOpen(bool);
+
+/// The raw the row under the preview last brought into view; `None` while the strip is a column.
+#[derive(Clone, Copy, Default)]
+struct InView(Option<usize>);
 
 impl<'a> RawFilmstrip<'a> {
     /// The filmstrip over `items` with `current` picked.
@@ -225,7 +232,24 @@ impl<'a> RawFilmstrip<'a> {
             show_names: true,
             show_marks: true,
             save_rows: false,
+            natural_height: true,
+            reveal: None,
+            fill: false,
+            fit_height: false,
         }
+    }
+
+    /// Whether a column is as tall as its tiles (the default), or takes the height it is given and scrolls its tiles
+    /// inside it. A row scrolls its tiles either way.
+    pub(crate) fn natural_height(mut self, natural: bool) -> Self {
+        self.natural_height = natural;
+        self
+    }
+
+    /// Scrolls the tile key into view on this pass (the raw just shown, or the one the workspace opened on).
+    pub(crate) fn reveal(mut self, key: Option<usize>) -> Self {
+        self.reveal = key;
+        self
     }
 
     /// The raws selected beside the current one, which the tiles' modified clicks change.
@@ -259,16 +283,81 @@ impl<'a> RawFilmstrip<'a> {
         self
     }
 
+    /// A column fills its container, as beside the workspace's divider: its tiles take the width and scroll in the height.
+    pub(crate) fn fill(mut self) -> Self {
+        self.fill = true;
+        self
+    }
+
+    /// A row's tiles take the height of their container, their pictures scaled to it, as under the workspace's
+    /// divider.
+    pub(crate) fn fit_height(mut self) -> Self {
+        self.fit_height = true;
+        self
+    }
+
     /// Draws the tiles.
     pub fn show(self, ui: &mut Ui) -> RawFilmstripOutput {
-        let Self { items, mut current, mut selected, order, orientation, show_names, show_marks, save_rows } = self;
+        let Self {
+            items,
+            mut current,
+            mut selected,
+            order,
+            orientation,
+            show_names,
+            show_marks,
+            save_rows,
+            natural_height,
+            reveal,
+            fill,
+            fit_height,
+        } = self;
         let all: Vec<usize> = (0..items.len()).collect();
         let order = order.unwrap_or(&all);
         let words = Env::of(ui).words::<RawDevelopWords>();
         let mut rated = None;
         let horizontal = orientation == StripOrientation::Horizontal;
+        let caption = if show_names { CaptionPlace::Below } else { CaptionPlace::None };
+        // The tiles the strip lays out: one column down the side, one row under the preview, however many raws.
+        let tiles = |zoom: Option<f64>| {
+            let grid = TileGrid::<usize>::new(words.filmstrip.clone())
+                .thumb_size(ThumbSize::Large)
+                .card_columns(1)
+                // One column, however wide the strip's container is.
+                .column_rule(ColumnRule::Exactly(1))
+                // Under the preview, one row as wide as the strip, however many raws: the grid scrolls along it.
+                .one_row(horizontal)
+                .caption(caption);
+            match zoom {
+                Some(zoom) => grid.zoom(GridZoom::Fixed(zoom)),
+                None => grid,
+            }
+        };
+        // A row that fits its container: the pictures as high as the room leaves once a tile's caption and padding and
+        // the row's own inset are taken off, as a factor on the large thumbnail. A row longer than the strip is wide
+        // has the grid's scroll bar under it, and its pictures are as high as the room over the bar.
+        let zoom = (horizontal && fit_height)
+            .then(|| {
+                let env = Env::of(ui);
+                let whole = row_zoom(ui, caption, 0.0)?;
+                let wide = ui.available_width();
+                let row = tiles(Some(whole)).layout_in(&Order::new(items, order), egui::vec2(wide, f32::INFINITY), &env, ui.ctx());
+                if row.content_size().x <= f64::from(wide) {
+                    return Some(whole);
+                }
+                row_zoom(ui, caption, StyleCx::of_env(ui.ctx(), &env).scroll_bar_of(ScrollBarKind::Docked).thickness)
+            })
+            .flatten();
+        // A row that fits its container fills it, so its scroll bar lies along the container's bottom edge.
+        let sizing = match (horizontal, fit_height, fill) {
+            (true, true, _) => Sizing::Fill,
+            (true, false, _) => Sizing::FillWidth,
+            (false, _, true) => Sizing::Fill,
+            (false, _, false) => Sizing::Content,
+        };
         let stack = Stack::new().label(words.filmstrip.clone());
-        let stack = if horizontal { stack.scroll(Scroll::horizontal()) } else { stack };
+        // A row sized by its tiles takes the width it is given: its grid shows the tiles that fit and scrolls the rest.
+        let stack = if horizontal && !fit_height { stack.fill_width() } else { stack };
         let shown = stack.show(ui, |ui, cx| {
             let mut bind = current.reborrow();
             let at = bind.read(cx).and_then(|held| held.same().copied()).unwrap_or(0);
@@ -283,7 +372,6 @@ impl<'a> RawFilmstrip<'a> {
             };
             let mut picked = None;
             let mut menu = cx.memory::<MenuOpen>().0;
-            let columns = if horizontal { order.len().max(1) } else { 1 };
             // A Shift- or Cmd/Ctrl-click changes the selection only: the raw shown stays. The keys count as held at the
             // press, so one let go before the button still adds the tile rather than showing it.
             let held = craft_ui::runtime::pointer::mods(ui.ctx());
@@ -311,20 +399,30 @@ impl<'a> RawFilmstrip<'a> {
                 set_run_value::<Option<Selection<usize>>>(&ctx, &RIGHT_KEY, None);
             }
             let kept = run_value::<Option<Selection<usize>>>(&ctx, &RIGHT_KEY);
-            let grid = TileGrid::<usize>::new(words.filmstrip.clone())
-                .thumb_size(ThumbSize::Large)
-                .card_columns(columns)
-                // One column, however wide the bar under it makes the strip; a row takes its width from its tiles.
-                .column_rule(if horizontal { ColumnRule::Zoom } else { ColumnRule::Exactly(1) })
-                .sizing(Sizing::Content)
-                .caption(if show_names { CaptionPlace::Below } else { CaptionPlace::None })
+            // Under the preview the raw shown comes into the row's view when it is another than in the last pass: the
+            // strip opens on it or turns, the caller shows another, a pick in Grid View. A raw the row was scrolled away
+            // from by the wheel or its bar stays away.
+            let seen = cx.memory::<InView>().0;
+            let entered = (horizontal && seen != Some(at) && order.contains(&at)).then_some(at);
+            if entered.is_some() || !horizontal {
+                cx.memory::<InView>().0 = entered;
+            }
+            let reveal = reveal.or(entered);
+            let grid = tiles(zoom)
+                .sizing(sizing)
                 .select(if multi { SelectMode::Multi } else { SelectMode::Single })
                 .picks_beside_current(multi)
                 .current(Some(at))
                 .activate(ActivateOn::Click)
-                .natural_height(true)
-                .selection(Bind::bound(&mut *selection))
-                .show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, show_marks));
+                // The row scrolls its own tiles and lays out and builds only the ones in view: a tile for every raw of
+                // a long row in a scrolling container measures more than a component may, and shows nothing.
+                .natural_height(natural_height && !horizontal)
+                .selection(Bind::bound(&mut *selection));
+            let grid = match reveal {
+                Some(at) => grid.reveal(at),
+                None => grid,
+            };
+            let grid = grid.show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, show_marks));
             let modified = multi && (held.shift || held.cmd || pressed_modified);
             for event in grid.response.events {
                 match event {
@@ -371,6 +469,20 @@ impl<'a> RawFilmstrip<'a> {
     }
 }
 
+/// The least picture side of a row that fits its container, in points: a lower room is left to clip the row.
+const ROW_PICTURE_MIN: f32 = 32.0;
+
+/// The tile size factor at which a row of large thumbnails with their caption in `caption` is as high as the room of
+/// `ui` less `under`, the height of what stands under the row; `None` in a room without a height.
+fn row_zoom(ui: &Ui, caption: CaptionPlace, under: f32) -> Option<f64> {
+    let env = Env::of(ui);
+    let cx = StyleCx::of_env(ui.ctx(), &env);
+    let around = Tile::around_picture(&cx, caption, false).height() + 2.0 * cx.tokens.space.gap.inline;
+    let side = cx.tokens.size.thumb.lg;
+    let room = ui.available_height() - under;
+    (room.is_finite() && side > 0.0).then(|| f64::from((room - around).max(ROW_PICTURE_MIN) / side))
+}
+
 /// The rows of the filmstrip's right-click menu: each runs one of the workspace's commands, which act on the selected
 /// photos and show their keys.
 fn strip_menu(ui: &mut Ui, words: &RawDevelopWords, save_rows: bool) {
@@ -394,6 +506,7 @@ fn strip_menu(ui: &mut Ui, words: &RawDevelopWords, save_rows: bool) {
     MenuItem::command(RawDevelopCommands::Reject).show(ui);
     MenuItem::command(RawDevelopCommands::MarkForDeletion).show(ui);
     Divider::horizontal().show(ui);
+    MenuItem::command(RawDevelopCommands::ShowFilmstrip).show(ui);
     Menu::submenu_row(ui, words.filmstrip_orientation.clone(), |ui, _| {
         MenuItem::command(RawDevelopCommands::FilmstripHorizontal).show(ui);
         MenuItem::command(RawDevelopCommands::FilmstripVertical).show(ui);
