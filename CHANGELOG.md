@@ -50,12 +50,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
   The next field on that item used to close as it opened.
 
-### egui pin: double-clicking the first or last letter of a word selects only that word
-
-- Repinned egui at `7bf4bac3795a48b16739fef12becc868c207279d` (storytold/egui#146), matching `craft::egui_fork::REV`. In
-  every text field and selectable label, a double-click on the right half of a word's last letter, or on the left half
-  of its first letter, selects that word. Before, it selected the neighboring word too. The winit pin does not change.
-
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 
 - Openers with `Trigger::Context` or `Trigger::Press`, and `Opener::context_release_at`, take a right-click on the part
@@ -110,6 +104,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `WindowSpec::owned` applies to a document window at the palette level too.
 - A native dialog (`craft-dialogs`) blocks the other windows of its parent on Windows while it is open. Before, a click on
   a window beside it brought that window in front of the dialog.
+
+### egui pin: on Windows, a Ctrl+Alt shortcut runs on the key pressed
+
+- Repinned egui at `7f801e76b4dee66871a15b3470a99a208199701d` (storytold/egui#147, which carries storytold/egui#125),
+  matching `craft::egui_fork::REV`. With Ctrl and Alt held on Windows, a key press counts as what the key types without
+  them, not as what AltGr types on it: Ctrl+Alt+I runs on the `i` key of a Turkish Q keyboard. Text typed with AltGr
+  arrives as before. The winit pin does not change.
+
+### egui pin: double-clicking the first or last letter of a word selects only that word
+
+- Repinned egui at `7bf4bac3795a48b16739fef12becc868c207279d` (storytold/egui#146), matching `craft::egui_fork::REV`. In
+  every text field and selectable label, a double-click on the right half of a word's last letter, or on the left half
+  of its first letter, selects that word. Before, it selected the neighboring word too. The winit pin does not change.
 
 ### craft-ui-contract: floating palettes stay shown on Windows while their window shows a dialog
 
