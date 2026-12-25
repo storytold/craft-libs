@@ -1,11 +1,24 @@
 # craft-xcf
 
-Reads GIMP XCF images (`.xcf`, `.xcf.gz`). The
-[public specification](https://developer.gimp.org/core/standards/xcf/) describes
-the file layout. See [the framing and zlib implementation
-record](clean-room/tile-decoding.md) for evidence, scope and outstanding review.
+Reads GIMP XCF images, including gzip, bzip2 and XZ wrappers. The
+[XCF specification](https://developer.gimp.org/core/standards/xcf/) describes the
+image layout. [PROVENANCE.md](PROVENANCE.md) lists the wrapper references and
+dependency notices.
+
+The bzip2 wrapper uses crabz2 0.7.0, which rejects legacy randomized bzip2
+blocks. XCF files wrapped in a bzip2 stream containing those blocks cannot
+be opened by this reader.
+
+See the [framing and zlib implementation record](clean-room/tile-decoding.md)
+for tile validation evidence and scope.
 
 - `is_xcf`, `is_gzipped_xcf`, `gunzip`: recognise a file and inflate a compressed one.
+- `transport::probe` and `probe_prefix`: recognise XCF from a bounded prefix.
+  If a recognized wrapper fails during recognition, `probe` reports the error.
+  Without a hint, `probe_prefix` retains early errors alongside partial bytes
+  for callers that also recognize other formats. A valid unrelated payload
+  remains unclaimed unless the caller requests strict recognition.
+  `Source::read` completes wrapper validation and returns the decoded XCF bytes.
 - `Xcf::parse`: the header, the image properties and every layer structure, as an `Image`:
   version, canvas, base type, `Precision`, `Compression`, colormap, resolution, guides, the ICC
   profile and comment parasites, the path count, and each `Layer` with its properties as GIMP
@@ -53,3 +66,6 @@ rejects a short tile at the same boundary.
 | Copied layer and channel names and item paths | 32 MiB in all (`MAX_METADATA_BYTES`) |
 | Group nesting in `Image::tree` | 64 (`MAX_DEPTH`) |
 | A gzipped file, inflated | 1 GiB (`MAX_INFLATED`) |
+| Transport output | 1 GiB by default (`transport::Limits::max_inflated`), separate from the bzip2 decoder's block buffer |
+| Transport probe | XCF magic, version and four header words by default (`transport::Limits::probe_bytes`), provisional evidence |
+| XZ decoder memory | A 64 MiB dictionary plus decoder overhead by default (`transport::Limits::max_xz_memory_kib`) |

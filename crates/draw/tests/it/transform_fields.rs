@@ -3,7 +3,7 @@
 
 use craft_behavior::geometry::quad::BoxState;
 use craft_behavior::kurbo::{Point, Rect, Size, Vec2};
-use craft_behavior::{CancelReason, EditEvent, GESTURE_GAP, Mixed, RulerUnits, Ticks};
+use craft_behavior::{Anchor9, CancelReason, EditEvent, GESTURE_GAP, Mixed, RulerUnits, Ticks};
 use craft_draw::ui::transform::{FieldArrangement, SizeUnit, TransformField, TransformFields, TransformGroups, TransformRow, TransformSource};
 use craft_ui::canvas::{CanvasRulers, RulerText};
 use craft_ui::contract::{Bind, Entry, Role};
@@ -29,6 +29,9 @@ struct Host {
 }
 
 struct Config {
+    /// The box before the transform.
+    start: Rect,
+    linked: bool,
     bar: bool,
     size_unit: SizeUnit,
     rulers: Option<CanvasRulers>,
@@ -46,6 +49,8 @@ struct Harness {
 
 fn plain() -> Config {
     Config {
+        start: START,
+        linked: true,
         bar: false,
         size_unit: SizeUnit::default(),
         rulers: None,
@@ -60,7 +65,7 @@ fn plain() -> Config {
 fn harness_of(row: TransformRow, config: Config) -> Harness {
     let host = Rc::new(RefCell::new(Host {
         row,
-        linked: true,
+        linked: config.linked,
         enabled: true,
         relative: config.relative,
         events: Vec::new(),
@@ -71,8 +76,9 @@ fn harness_of(row: TransformRow, config: Config) -> Harness {
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
         let Host { row, linked, enabled, relative, events, sources, submitted } = &mut *host;
-        let mut fields =
-            TransformFields::new("Transform", Bind::bound(row), START, Bind::bound(linked)).size_unit(config.size_unit.clone()).enabled(*enabled);
+        let mut fields = TransformFields::new("Transform", Bind::bound(row), config.start, Bind::bound(linked))
+            .size_unit(config.size_unit.clone())
+            .enabled(*enabled);
         if config.bar {
             fields = fields.bar().groups(config.groups);
         }
@@ -162,6 +168,240 @@ fn only_an_angle_or_a_skew_marks_the_reading_as_typed() {
         h.type_into("Width", "50");
         assert!(h.row().typed, "a size after {field}");
     }
+}
+
+/// The length of a straight line typed in W (H for an upright one) scales it about the reference point, with the link
+/// on or off, also while the box is turned from its start box. A length typed for the side it lacks leaves it as it is.
+#[trial]
+fn a_length_typed_for_a_straight_line_scales_it_about_the_reference_point() {
+    let level = Rect::new(20.0, 40.0, 220.0, 40.0);
+    let upright = Rect::new(20.0, 40.0, 20.0, 240.0);
+    let px = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    for (start, typed, lacking, turn) in
+        [(level, "Width", "Height", 0.0), (upright, "Height", "Width", 0.0), (level, "Width", "Height", std::f64::consts::FRAC_PI_6)]
+    {
+        for (anchor, linked) in [
+            (Anchor9::TopLeft, true),
+            (Anchor9::Centre, true),
+            (Anchor9::BottomRight, true),
+            (Anchor9::TopLeft, false),
+            (Anchor9::BottomRight, false),
+        ] {
+            let state = BoxState::from_rect(start).turned_about_pivot(turn);
+            let state = BoxState::new(state.quad, state.point_at(anchor));
+            let config = Config { start, linked, size_unit: SizeUnit::length(px, px), ..plain() };
+            let mut h = harness_of(TransformRow::new(state, 0.0), config);
+            h.type_into(lacking, "50");
+            assert_eq!(h.row().state, state, "{lacking} has nothing to scale");
+            h.type_into(typed, "50");
+            let got = h.row().state;
+            let quarter = |q: Point| state.pivot + (q - state.pivot) * 0.25;
+            assert!(got.quad.iter().zip(&state.quad).all(|(g, q)| g.distance(quarter(*q)) < 1e-6), "{typed} {anchor:?} linked {linked}: {got:?}");
+            assert_eq!(got.pivot, state.pivot);
+            // The start box stays as it was, so the field reads the new length: typing it again changes nothing.
+            h.type_into(typed, "50");
+            let again = h.row().state;
+            assert!(again.quad.iter().zip(&got.quad).all(|(a, g)| a.distance(*g) < 1e-6), "{typed} reads the length typed: {again:?}");
+        }
+    }
+}
+
+/// The side a line lacks sets no limit on the linked one, so a line made very short grows back past its first length.
+#[trial]
+fn a_linked_line_made_very_short_grows_to_the_length_typed() {
+    let level = Rect::new(20.0, 40.0, 220.0, 40.0);
+    let short = BoxState::from_rect(level).scaled_about_pivot(1e-4, 1.0);
+    let mut h = harness_of(TransformRow::new(short, 0.0), Config { start: level, ..plain() });
+    h.type_into("Width", "200");
+    let got = h.row().state;
+    assert!((got.quad[0].distance(got.quad[1]) - 400.0).abs() < 1e-6, "{got:?}");
+}
+
+/// A straight line typed down to a length of 0 is a point, and takes the next length typed in the direction it had, with
+/// the link on or off.
+#[trial]
+fn a_straight_line_typed_to_zero_takes_the_next_length() {
+    let level = Rect::new(20.0, 40.0, 220.0, 40.0);
+    let upright = Rect::new(20.0, 40.0, 20.0, 240.0);
+    let px = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    for (start, typed, lacking) in [(level, "Width", "Height"), (upright, "Height", "Width")] {
+        for linked in [true, false] {
+            let state = BoxState::from_rect(start).turned_about_pivot(std::f64::consts::FRAC_PI_6);
+            let config = Config { start, linked, size_unit: SizeUnit::length(px, px), ..plain() };
+            let mut h = harness_of(TransformRow::new(state, 0.0), config);
+            h.type_into(typed, "0");
+            assert!(h.row().state.quad.iter().all(|q| q.distance(state.pivot) < 1e-6), "{typed} linked {linked}: {:?}", h.row());
+            h.type_into(lacking, "50");
+            assert!(h.row().state.quad.iter().all(|q| q.distance(state.pivot) < 1e-6), "{lacking} opens nothing: {:?}", h.row());
+            h.type_into(typed, "50");
+            let got = h.row().state;
+            let quarter = |q: Point| state.pivot + (q - state.pivot) * 0.25;
+            assert!(got.quad.iter().zip(&state.quad).all(|(g, q)| g.distance(quarter(*q)) < 1e-6), "{typed} linked {linked}: {got:?}");
+        }
+    }
+}
+
+/// About a reference point off the line, a 0 for the side the line lacks changes nothing, in percent and as a length. A
+/// linked 0 for its own side takes it to the reference point, as the values next to 0 do, an unlinked one to the point
+/// across from it, and the next value brings it back, also after the link was turned off.
+#[trial]
+fn a_straight_line_typed_to_zero_about_a_point_off_it_comes_back() {
+    let level = Rect::new(20.0, 40.0, 220.0, 40.0);
+    let px = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let pivot = Point::new(120.0, 100.0);
+    let state = BoxState::new(BoxState::from_rect(level).quad, pivot);
+    let near = |got: BoxState, want: &dyn Fn(Point) -> Point| got.quad.iter().zip(&state.quad).all(|(g, q)| g.distance(want(*q)) < 1e-6);
+    for (size_unit, whole) in [(SizeUnit::default(), "100"), (SizeUnit::length(px, px), "200")] {
+        for (linked, unlink) in [(true, false), (true, true), (false, false)] {
+            let case = format!("{size_unit:?}, linked {linked}, unlinked later {unlink}");
+            let mut h = harness_of(TransformRow::new(state, 0.0), Config { start: level, linked, size_unit: size_unit.clone(), ..plain() });
+            h.type_into("Height", "0");
+            assert_eq!(h.row().state, state, "{case}: the line has no H to flatten");
+            h.type_into("Width", "0");
+            let to = if linked { pivot } else { Point::new(120.0, 40.0) };
+            assert!(near(h.row().state, &|_| to), "{case}: {:?}", h.row());
+            h.type_into("Height", "50");
+            assert!(near(h.row().state, &|_| to), "{case}: H opens nothing: {:?}", h.row());
+            if unlink {
+                h.host.borrow_mut().linked = false;
+                h.fixture.idle(1);
+            }
+            h.type_into("Width", whole);
+            assert!(near(h.row().state, &|q| q), "{case}: {:?}", h.row());
+        }
+    }
+}
+
+/// A box that its skews fold onto one line has one length: W and H both scale the line, take it to 0 and bring it back,
+/// with the link on, off or turned off at 0, whichever side is the longer one and whether or not the box's map still has
+/// an inverse after rounding.
+#[trial]
+fn a_box_skewed_onto_a_line_scales_and_comes_back_from_either_field() {
+    for (width, height) in [(100.0, 200.0), (200.0, 100.0), (300.0, 300.0)] {
+        for (linked, unlink) in [(true, false), (true, true), (false, false)] {
+            for (label, back) in [("Width", "Width"), ("Width", "Height"), ("Height", "Width")] {
+                let case = format!("{width} x {height}, linked {linked}, unlinked at 0 {unlink}, {label} then {back}");
+                let start = Rect::new(0.0, 0.0, width, height);
+                let mut h = harness_of(TransformRow::new(BoxState::from_rect(start), 0.0), Config { start, linked, ..plain() });
+                h.type_into("Horizontal skew", "45");
+                h.type_into("Vertical skew", "45");
+                let line = h.row().state;
+                let scaled = |h: &Harness, by: f64| {
+                    let quad = h.row().state.quad;
+                    quad.iter().zip(&line.quad).all(|(got, was)| got.distance(line.pivot + (*was - line.pivot) * by) < 1e-6)
+                };
+                h.type_into(label, "50");
+                assert!(scaled(&h, 0.5) && close(h.number(label), 50.0), "{case}, 50: {:?}", h.row());
+                h.type_into(label, "0");
+                assert!(scaled(&h, 0.0), "{case}, 0: {:?}", h.row());
+                if unlink {
+                    h.host.borrow_mut().linked = false;
+                    h.fixture.idle(1);
+                }
+                h.type_into(back, "100");
+                assert!(scaled(&h, 1.0) && close(h.number(back), 100.0), "{case}, 100: {:?}", h.row());
+            }
+        }
+    }
+}
+
+/// A negative W or H of a box that its skews fold onto one line mirrors the line along itself, whichever side is the
+/// longer one, with the link on or off. The line then reads the length typed, turned by a half turn.
+#[trial]
+fn a_negative_length_mirrors_a_box_skewed_onto_a_line_from_either_field() {
+    for (width, height) in [(100.0, 200.0), (200.0, 100.0), (300.0, 300.0)] {
+        for (linked, label) in [(true, "Width"), (true, "Height"), (false, "Width"), (false, "Height")] {
+            let case = format!("{width} x {height}, linked {linked}, {label}");
+            let start = Rect::new(0.0, 0.0, width, height);
+            let mut h = harness_of(TransformRow::new(BoxState::from_rect(start), 0.0), Config { start, linked, ..plain() });
+            h.type_into("Horizontal skew", "45");
+            h.type_into("Vertical skew", "45");
+            let line = h.row().state;
+            h.type_into(label, "-50");
+            let got = h.row().state;
+            let mirrored = |q: Point| line.pivot + (q - line.pivot) * -0.5;
+            assert!(got.quad.iter().zip(&line.quad).all(|(g, q)| g.distance(mirrored(*q)) < 1e-6), "{case}: {got:?}");
+            assert!(close(h.number(label), 50.0) && close(h.number("Angle").abs(), 180.0), "{case}: {} at {}", h.number(label), h.number("Angle"));
+        }
+    }
+}
+
+/// About a reference point off the line, a negative length mirrors the line along itself and does not move it across to
+/// the other side of the point, as for a straight line.
+#[trial]
+fn a_box_folded_onto_a_line_is_mirrored_on_its_own_side_of_the_reference_point() {
+    let start = Rect::new(0.0, 0.0, 100.0, 200.0);
+    let quad = [Point::new(0.0, 0.0), Point::new(100.0, 100.0), Point::new(300.0, 300.0), Point::new(200.0, 200.0)];
+    for (linked, label) in [(true, "Width"), (true, "Height"), (false, "Width"), (false, "Height")] {
+        let state = BoxState::new(quad, Point::new(200.0, 0.0));
+        let mut h = harness_of(TransformRow::new(state, 45.0), Config { start, linked, ..plain() });
+        h.type_into(label, "-50");
+        // The point of the line next to the reference point is (100, 100), which comes half as near to it.
+        let want = quad.map(|q| Point::new(150.0, 50.0) + (q - Point::new(100.0, 100.0)) * -0.5);
+        let got = h.row().state;
+        assert!(got.quad.iter().zip(&want).all(|(g, w)| g.distance(*w) < 1e-6), "linked {linked}, {label}: {got:?}");
+    }
+}
+
+/// The short sides of a long thin box stand across it, upright or leaned, so with the link off H leaves its width alone.
+#[trial]
+fn a_height_typed_for_a_long_thin_box_leaves_its_width_alone() {
+    let start = Rect::new(0.0, 0.0, 100_000.0, 0.000_05);
+    for lean in [None, Some("60")] {
+        let mut h = harness_of(TransformRow::new(BoxState::from_rect(start), 0.0), Config { start, linked: false, ..plain() });
+        if let Some(degrees) = lean {
+            h.type_into("Horizontal skew", degrees);
+        }
+        h.type_into("Height", "50");
+        assert!(close(h.number("Height"), 50.0) && close(h.number("Width"), 100.0), "leaned {lean:?}: {:?}", h.row());
+        let [left, right, ..] = h.row().state.quad;
+        assert!((left.distance(right) - 100_000.0).abs() < 1e-3, "leaned {lean:?}: {:?}", h.row());
+    }
+}
+
+/// H scales a side that has a length only as the V skew reads it: the two skews lay the box's sides next to each other,
+/// a rounding error apart.
+#[trial]
+fn a_height_read_through_the_vertical_skew_takes_the_length_typed() {
+    let start = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let quad = [Point::new(0.0, 0.0), Point::new(100.0, 100.0), Point::new(200.0, 200.00000001), Point::new(100.0, 100.00000001)];
+    for linked in [false, true] {
+        let state = BoxState::new(quad, Point::ORIGIN);
+        let mut h = harness_of(TransformRow::new(state, 45.0), Config { start, linked, ..plain() });
+        assert!(close(h.number("Height"), 100.0), "linked {linked}: {}", h.number("Height"));
+        h.type_into("Height", "50");
+        let got = h.row().state.quad;
+        // The map of a box this thin moves its corners by up to 0.0002 in rounding.
+        assert!(got.iter().zip(&quad).all(|(got, was)| got.distance((was.to_vec2() * 0.5).to_point()) < 1e-3), "linked {linked}: {got:?}");
+    }
+}
+
+/// A side with no length has nothing for the linked side to follow: a scrub of a level line's H, and a length typed for
+/// a side the app gave flat, leave the line as it is.
+#[trial]
+fn a_side_with_no_length_leaves_the_linked_side_alone() {
+    let level = Rect::new(20.0, 40.0, 220.0, 40.0);
+    let px = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let line = BoxState::from_rect(level);
+    let mut h = harness_of(TransformRow::new(line, 0.0), Config { start: level, size_unit: SizeUnit::length(px, px), ..plain() });
+    h.fixture.record_paint().settle();
+    let glyph = h.fixture.texts().iter().find(|painted| painted.text == "H").map(|painted| painted.rect.center()).expect("H's caption shows");
+    for by in [40.0, -40.0] {
+        h.fixture.drag_at(glyph, egui::vec2(by, 0.0));
+        assert_eq!(h.row().state, line, "H scrubbed by {by}");
+    }
+
+    let flat = BoxState::from_rect(START).scaled_about_pivot(1.0, 0.0);
+    let mut h = harness_of(TransformRow::new(flat, 0.0), plain());
+    h.type_into("Height", "50");
+    assert_eq!(h.row().state, flat, "a linked H typed for a flat box");
+    h.type_into("Width", "0");
+    let point = h.row().state;
+    assert!(point.quad.iter().all(|q| q.distance(point.pivot) < 1e-6), "a linked W of 0: {point:?}");
+    h.type_into("Height", "50");
+    assert_eq!(h.row().state, point, "H opens nothing");
+    h.type_into("Width", "100");
+    assert!(h.row().state.quad.iter().zip(&flat.quad).all(|(got, was)| got.distance(*was) < 1e-6), "W opens the line: {:?}", h.row());
 }
 
 /// A typed percentage in X and Y is read against the document's sides, in W against the box's.
@@ -1458,6 +1698,77 @@ fn a_length_against_a_start_box_of_no_width_leaves_the_box_flat() {
     }
 }
 
+/// Against a start box of no width a percentage scales the width the box has, and one typed after 0 opens it.
+#[trial]
+fn a_percentage_against_a_start_box_of_no_width_scales_the_boxs_own_width() {
+    let start = Rect::new(0.0, 0.0, 0.0, 100.0);
+    let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), Config { start, linked: false, ..plain() });
+    for (text, width) in [("50", 100.0), ("0", 0.0), ("50", 50.0)] {
+        h.type_into("Width", text);
+        let quad = h.row().state.quad;
+        assert!(close(quad[0].distance(quad[1]), width), "{text} % gives {width}: {quad:?}");
+    }
+}
+
+/// A W set to 0 on its own stays 0 when H opens, also when W's start box has no width and its unit became a length.
+#[trial]
+fn a_width_set_to_zero_alone_stays_when_the_height_opens_in_another_unit() {
+    let row = Rc::new(RefCell::new(TransformRow::new(BoxState::from_rect(START), 0.0)));
+    let lengths = Rc::new(RefCell::new(false));
+    let (shown, unit) = (Rc::clone(&row), Rc::clone(&lengths));
+    let px = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let mut linked = false;
+    let mut fixture = Fixture::new(move |ui| {
+        let size = if *unit.borrow() { SizeUnit::length(px, px) } else { SizeUnit::default() };
+        let start = Rect::new(0.0, 0.0, 0.0, 100.0);
+        TransformFields::new("Transform", Bind::bound(&mut *shown.borrow_mut()), start, Bind::bound(&mut linked)).size_unit(size).show(ui);
+    });
+    fixture.settle();
+    for (label, text, length) in [("Width", "0", false), ("Height", "0", true), ("Height", "50", true)] {
+        *lengths.borrow_mut() = length;
+        fixture.idle(1);
+        let field = fixture.by_label(label).expect("the fields show the side");
+        fixture.click(&field);
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.type_text(text);
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.idle(3);
+    }
+    let quad = row.borrow().state.quad;
+    assert!(close(quad[0].distance(quad[1]), 0.0) && close(quad[0].distance(quad[3]), 50.0), "{quad:?}");
+}
+
+/// A W that a linked H of 0 flattened stays 0 when H opens with the link off, also when W's start box has no width and
+/// its unit became a length.
+#[trial]
+fn a_width_flattened_through_the_link_stays_when_the_height_opens_alone_in_another_unit() {
+    let row = Rc::new(RefCell::new(TransformRow::new(BoxState::from_rect(START), 0.0)));
+    // Whether W and H are lengths with the link off, or percentages with it on.
+    let lengths = Rc::new(RefCell::new(false));
+    let (shown, unit) = (Rc::clone(&row), Rc::clone(&lengths));
+    let px = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let mut fixture = Fixture::new(move |ui| {
+        let length = *unit.borrow();
+        let mut linked = !length;
+        let size = if length { SizeUnit::length(px, px) } else { SizeUnit::default() };
+        let start = Rect::new(0.0, 0.0, 0.0, 100.0);
+        TransformFields::new("Transform", Bind::bound(&mut *shown.borrow_mut()), start, Bind::bound(&mut linked)).size_unit(size).show(ui);
+    });
+    fixture.settle();
+    for (text, length, height) in [("0", false, 0.0), ("50", true, 50.0)] {
+        *lengths.borrow_mut() = length;
+        fixture.idle(1);
+        let field = fixture.by_label("Height").expect("the fields show Height");
+        fixture.click(&field);
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.type_text(text);
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.idle(3);
+        let quad = row.borrow().state.quad;
+        assert!(close(quad[0].distance(quad[1]), 0.0) && close(quad[0].distance(quad[3]), height), "H of {text}: {quad:?}");
+    }
+}
+
 /// A gesture that opens a collapsed box and is canceled leaves the box collapsed, and the next step still opens it.
 #[trial]
 fn a_canceled_gesture_on_a_collapsed_box_keeps_the_way_back() {
@@ -1673,6 +1984,48 @@ fn the_reference_point_grid_takes_input_only_while_the_check_is_on() {
     h.fixture.click(&check).settle();
     assert!(!h.session.borrow().reference_point() && !h.settings.borrow().show_reference_point, "the check turns the point off");
     assert!(h.grid_disabled(), "the grid is disabled again");
+}
+
+/// The cells of the reference point grid that are reported as picked.
+fn picked_cells(h: &Harness) -> Vec<String> {
+    use craft_ui::contract::Role;
+    let tree = h.fixture.tree();
+    let picked = |target: &Target| tree.selected_of(target.node) == Some(true) || tree.toggled_of(target.node) == Some(Mixed::Same(true));
+    let cells = h.fixture.by_role(Role::RADIO_BUTTON);
+    assert_eq!(cells.len(), 9, "the grid shows nine cells");
+    cells.iter().filter(|cell| picked(cell)).filter_map(|cell| tree.name_of(cell.node).map(str::to_owned)).collect()
+}
+
+/// A reference point placed by hand on none of the nine places picks no grid cell and disables the relative-position
+/// button, which keeps its state. A click on a cell puts the point there and enables the button again.
+#[trial]
+fn a_reference_point_placed_by_hand_picks_no_cell_and_disables_the_relative_button() {
+    const RELATIVE: &str = "Use relative positioning for reference point";
+    let mut config = plain();
+    config.bar = true;
+    config.relative = true;
+    let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config);
+    h.fixture.window(egui::vec2(2400.0, 900.0)).settle();
+    let disabled = |h: &Harness| h.fixture.tree().is_disabled_key(h.target(RELATIVE).node);
+    assert_eq!(picked_cells(&h), ["Center"]);
+    assert!(!disabled(&h));
+
+    h.host.borrow_mut().row.state.pivot = Point::new(40.0, 30.0);
+    h.fixture.idle(3);
+    assert_eq!(picked_cells(&h), [""; 0], "no cell stands for a point placed by hand");
+    assert!(disabled(&h));
+    // The box is untransformed, so the point's offset is nil while its position is not.
+    let offsets = ["X position", "Y position"].map(|label| h.number(label));
+    assert!(offsets.iter().all(|offset| offset.abs() < 1e-6), "X and Y stay relative: {offsets:?}");
+    let button = h.target(RELATIVE);
+    h.fixture.click(&button).settle();
+    assert!(h.host.borrow().relative, "a click on the disabled button changes nothing");
+
+    let centre = h.target("Center");
+    h.fixture.click(&centre).settle();
+    assert_eq!(h.row().state.pivot, START.center(), "a pick from no cell moves the point");
+    assert_eq!(picked_cells(&h), ["Center"]);
+    assert!(!disabled(&h));
 }
 
 /// The bar's Interpolation select shows each of the six methods by its name.

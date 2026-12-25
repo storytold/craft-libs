@@ -173,37 +173,6 @@ impl<T: Transport> Transport for PacketTransport<T> {
     }
 }
 
-#[cfg(test)]
-mod packet_tests {
-    use super::*;
-
-    /// Counts the writes it is given.
-    #[derive(Default)]
-    struct Writes(Vec<usize>);
-
-    impl Transport for Writes {
-        fn write(&mut self, data: &[u8]) -> Result<usize, MachineError> {
-            self.0.push(data.len());
-            Ok(data.len())
-        }
-        fn read(&mut self, _buf: &mut [u8]) -> Result<usize, MachineError> {
-            Ok(0)
-        }
-    }
-
-    #[test]
-    fn writes_go_out_in_packets() {
-        let mut t = PacketTransport::new(Writes::default(), AUTO_PACKET_BYTES);
-        assert_eq!(t.write(&[0; 2500]).unwrap(), 2500);
-        assert_eq!(t.into_inner().0, vec![1000, 1000, 500]);
-        let mut tiny = PacketTransport::new(Writes::default(), 1);
-        tiny.write(&[0; 100]).unwrap();
-        assert_eq!(tiny.into_inner().0, vec![64, 36], "clamped to the smallest packet");
-        let mut empty = PacketTransport::new(Writes::default(), 1000);
-        assert_eq!(empty.write(&[]).unwrap(), 0);
-    }
-}
-
 /// Dry-run transport: records every write exactly as it would be sent.
 /// (Queries answer nothing; callers handle empty reads.)
 #[derive(Debug, Clone, Default)]
@@ -410,4 +379,35 @@ fn open_serial(path: &str, baud: u32) -> Result<Box<dyn Transport>, MachineError
 #[cfg(not(feature = "serial"))]
 fn open_serial(_path: &str, _baud: u32) -> Result<Box<dyn Transport>, MachineError> {
     Err(MachineError::Config("serial support is not built in: rebuild with --features serial".to_string()))
+}
+
+#[cfg(test)]
+mod packet_tests {
+    use super::*;
+
+    /// Counts the writes it is given.
+    #[derive(Default)]
+    struct Writes(Vec<usize>);
+
+    impl Transport for Writes {
+        fn write(&mut self, data: &[u8]) -> Result<usize, MachineError> {
+            self.0.push(data.len());
+            Ok(data.len())
+        }
+        fn read(&mut self, _buf: &mut [u8]) -> Result<usize, MachineError> {
+            Ok(0)
+        }
+    }
+
+    #[test]
+    fn writes_go_out_in_packets() {
+        let mut t = PacketTransport::new(Writes::default(), AUTO_PACKET_BYTES);
+        assert_eq!(t.write(&[0; 2500]).unwrap(), 2500);
+        assert_eq!(t.into_inner().0, vec![1000, 1000, 500]);
+        let mut tiny = PacketTransport::new(Writes::default(), 1);
+        tiny.write(&[0; 100]).unwrap();
+        assert_eq!(tiny.into_inner().0, vec![64, 36], "clamped to the smallest packet");
+        let mut empty = PacketTransport::new(Writes::default(), 1000);
+        assert_eq!(empty.write(&[]).unwrap(), 0);
+    }
 }

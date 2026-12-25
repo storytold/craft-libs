@@ -65,7 +65,7 @@ pub enum PhotoFilterPreset {
     DeepRed,
     /// Deep Blue: (0, 34, 205).
     DeepBlue,
-    /// Deep Emerald: (0, 140, 0).
+    /// Deep Emerald: (0, 141, 0).
     DeepEmerald,
     /// Deep Yellow: (255, 213, 0).
     DeepYellow,
@@ -118,7 +118,7 @@ impl PhotoFilterPreset {
             PhotoFilterPreset::Sepia => (172, 122, 51),
             PhotoFilterPreset::DeepRed => (255, 0, 0),
             PhotoFilterPreset::DeepBlue => (0, 34, 205),
-            PhotoFilterPreset::DeepEmerald => (0, 140, 0),
+            PhotoFilterPreset::DeepEmerald => (0, 141, 0),
             PhotoFilterPreset::DeepYellow => (255, 213, 0),
             PhotoFilterPreset::Underwater => (0, 194, 177),
         };
