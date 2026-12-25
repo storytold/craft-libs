@@ -173,6 +173,20 @@ impl Snap {
         if reaches(&lines, at) {
             return (at, lines);
         }
+        // Guides found in reach of the original point stay candidates when rounding takes the point out of their
+        // tolerance; a guide that no longer reaches where the point lands lets go.
+        for dropped in [Some(Axis::Y), Some(Axis::X)] {
+            let kept: Vec<SnapLine> = lines.iter().filter(|line| Some(line.along) != dropped).copied().collect();
+            if kept.is_empty() {
+                continue;
+            }
+            let x = if dropped == Some(Axis::Y) { point.x } else { at.x };
+            let y = if dropped == Some(Axis::X) { point.y } else { at.y };
+            let candidate = Point::new(x, y);
+            if reaches(&kept, candidate) {
+                return (candidate, kept);
+            }
+        }
         let start = Point::new(self.rounded(point.x), self.rounded(point.y));
         let (at, lines) = self.targets.snap_point_of(start, tolerance, kinds);
         // A snapped coordinate can itself round off the other guide's extent: both hold where they can, else y alone

@@ -87,3 +87,27 @@ fn a_crossing_the_unrounded_drag_finds_holds_where_both_guides_reach_where_it_la
     let moved = snapped_move(Rect::new(0.0, 0.0, 4.0, 4.0), Vec2::new(10.4, 5.2), &over(&targets));
     assert_eq!(moved, Vec2::new(12.0, 7.0));
 }
+
+/// A Shift corner resize judges a limited guide where the proportions put the corner, not at each axis's rounded
+/// pointer coordinate.
+#[trial]
+fn a_shift_corner_resize_judges_a_guide_where_it_lands() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    let from = handle_point(rect, [1, 1]);
+    let land = |p: Point| handle_point(crate::geometry::artboard::resized_keep_ratio(rect, [1, 1], p - from, false), [1, 1]);
+    // Dragged to (110.4, 52.4), the corner lands at (110, 55).
+    let at = Point::new(110.4, 52.4);
+    assert_eq!(land(at), Point::new(110.0, 55.0));
+    let snapping = |extent| {
+        let mut targets = SnapTargets::new();
+        targets.add(SnapTarget::new(Axis::Y, 110.0, SnapKind::Guide).pulls_within(extent));
+        targets
+    };
+    let snap = snapping((52.2, 60.0));
+    let to = snapped_handle_to(rect, [1, 1], at, &over(&snap), land);
+    assert_eq!(to.x, 110.0, "the guide reaches the landed corner");
+    // A guide that reaches the pointer's rounded y but not the landed corner lets go.
+    let snap = snapping((51.0, 54.0));
+    let to = snapped_handle_to(rect, [1, 1], at, &over(&snap), land);
+    assert_eq!(to.x, at.x, "the guide stops short of the landed corner");
+}

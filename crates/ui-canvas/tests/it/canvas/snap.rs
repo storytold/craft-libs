@@ -244,3 +244,14 @@ fn a_point_rounded_to_whole_pixels_stays_in_the_extents_of_the_guides_that_hold_
         assert_eq!(apply(&snap, Point::new(102.0, 99.6)), landed, "a point without lines lands the same");
     }
 }
+
+/// A guide in reach of the original point is not lost when rounding the snapped point takes it out of that guide's
+/// tolerance.
+#[trial]
+fn a_guide_in_reach_of_the_original_point_survives_rounding() {
+    let snap =
+        pixel_snap([SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide).pulls_within((0.0, 103.7)), SnapTarget::new(Axis::X, 103.6, SnapKind::Guide)]);
+    let (at, lines) = snap.point(Point::new(102.0, 100.4), Mods::NONE, GestureSnap::default());
+    assert_eq!(at, Point::new(102.0, 104.0));
+    assert!(lines.iter().all(|line| line.along == Axis::X) && !lines.is_empty(), "{lines:?}");
+}

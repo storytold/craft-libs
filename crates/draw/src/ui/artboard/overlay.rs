@@ -5,7 +5,7 @@ use super::{ArtboardEvent, ArtboardItem, ArtboardRules, ArtboardToolWords, Board
 use crate::geometry::artboard::drawn_rect;
 use crate::geometry::slice::HANDLES;
 use crate::ui::add_beside::AddSide;
-use crate::ui::slice::{EdgeSnap, Run, handle_point, snapped_handle, snapped_move, whole};
+use crate::ui::slice::{EdgeSnap, Run, handle_point, snapped_handle_to, snapped_move, whole};
 use craft_behavior::geometry::{Directions, SnapKinds, SnapLine, lock_direction};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::press::MULTI_CLICK_TIME;
@@ -574,10 +574,12 @@ fn lines_up(rect: DocRect, line: &SnapLine) -> bool {
 }
 
 /// `rect` with `handle` dragged to the pointer at screen position `pos`, measured from the handle's own point.
-fn resize_to(view: &craft_behavior::CanvasView, rect: DocRect, handle: [i8; 2], pos: Pos2, mods: Mods, snap: &EdgeSnap<'_>) -> DocRect {
+pub(super) fn resize_to(view: &craft_behavior::CanvasView, rect: DocRect, handle: [i8; 2], pos: Pos2, mods: Mods, snap: &EdgeSnap<'_>) -> DocRect {
     let doc = view.to_doc(pos);
-    let to = snapped_handle(rect, handle, doc, snap);
-    resized(rect, handle, to - handle_point(rect, handle), mods)
+    let from = handle_point(rect, handle);
+    let land = |p: Point| handle_point(resized(rect, handle, p - from, mods), handle);
+    let to = snapped_handle_to(rect, handle, doc, snap, land);
+    resized(rect, handle, to - from, mods)
 }
 
 impl Component for ArtboardOverlay<'_> {
