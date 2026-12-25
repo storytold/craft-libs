@@ -617,6 +617,45 @@ fn store_round_trips_every_stored_form() {
     assert!(store::write(&Obj::new(ids::ROOT).data_prop(1, vec![0; 70_000]), craft_cfb::Version::V4).is_err());
 }
 
+/// The local key and the key of an object in the index of a set.
+type SetEntry = (u32, Vec<u8>);
+
+/// The index of each strong reference set in a file, with its name.
+fn set_indexes(bytes: &[u8]) -> Vec<(String, Vec<SetEntry>)> {
+    let cf = craft_cfb::CompoundFile::open(bytes).unwrap();
+    let u32_at = |d: &[u8], at: usize| d.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let mut sets = Vec::new();
+    for id in cf.walk() {
+        let Some(name) = cf.entry(id).and_then(|e| e.name.strip_suffix(" index")) else { continue };
+        let index = cf.read(id).unwrap();
+        // the count, the first and the last free key, the property and the size of the key; only a set has such a header
+        let (Some(count), Some(u32::MAX), Some(&size)) = (u32_at(&index, 0), u32_at(&index, 8), index.get(14)) else { continue };
+        let entry = 8 + usize::from(size);
+        if size > 0 && index.len() == 15 + count as usize * entry {
+            sets.push((name.to_string(), index[15..].chunks(entry).map(|e| (u32_at(e, 0).unwrap(), e[8..].to_vec())).collect()));
+        }
+    }
+    sets
+}
+
+#[test]
+fn the_index_of_a_set_is_in_key_order_and_its_objects_keep_theirs() {
+    let bytes = written(&rich_document(), false);
+    let sets = set_indexes(&bytes);
+    assert!(sets.iter().any(|(name, entries)| name.starts_with("Mobs") && entries.len() > 1), "{sets:?}");
+    for (name, entries) in &sets {
+        assert!(entries.is_sorted_by(|a, b| a.1 < b.1), "{name}: {entries:02x?}");
+    }
+
+    // whatever the order of the keys, the objects come back as they were added
+    let leaf = |n: u8| Obj::new([n; 16]).data_prop(0x1B01, vec![n; 16]);
+    let root = Obj::new(ids::ROOT).with(0x0002, Value::StrongSet(vec![leaf(7), leaf(3), leaf(5)], 0x1B01));
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let (_, entries) = &set_indexes(&bytes)[0];
+    assert_eq!(entries.iter().map(|(local, key)| (*local, key[0])).collect::<Vec<_>>(), [(1, 3), (2, 5), (0, 7)]);
+    assert_eq!(store::read(&bytes).unwrap(), root);
+}
+
 /// The property `p` of `o` as a list of objects, to change.
 fn objs_mut(o: &mut Obj, p: u16) -> &mut Vec<Obj> {
     match o.props.iter_mut().find(|(k, _)| *k == p).map(|(_, v)| v) {
