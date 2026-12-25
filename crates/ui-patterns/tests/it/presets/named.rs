@@ -3,17 +3,20 @@
 
 use craft_theme::Variant;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Role, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Role, ShowContainer as _, Sizing};
 use craft_ui::dialog::Dialog;
 use craft_ui::patterns::presets::{
-    BuiltInMark, NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PresetExport, PresetFileRequest, PresetFiles, PresetFns, PresetPicker,
-    PresetRow, PresetSource, PresetState,
+    BuiltInMark, NameCheck, NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetError, PresetExport, PresetFileRequest,
+    PresetFiles, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState,
 };
-use craft_ui::runtime::env::with_env;
-use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::popover::Popover;
+use craft_ui::runtime::env::{RootEnv, with_env};
+use craft_ui::sections::{DialogRole, FooterButton, Panel};
+use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers};
-use std::cell::RefCell;
+use egui::{Event, ImeEvent, Key, Modifiers, Ui};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const LINEAR: u32 = 1;
@@ -263,4 +266,256 @@ fn an_icons_row_can_stand_delete_last() {
     use craft_ui::patterns::presets::NamedPresetIconOrder;
     assert_eq!(icon_order(NamedPresetIconOrder::Standard), ["save", "delete", "import", "replace", "export", "folder"]);
     assert_eq!(icon_order(NamedPresetIconOrder::DeleteLast), ["save", "import", "replace", "export", "folder", "delete"]);
+}
+
+/// What a row stands in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Around {
+    Panel,
+    PanelInDialog,
+    Dialog,
+    Popup,
+}
+
+/// A row on the user's preset, what is around it and what it reported.
+struct Placed {
+    fixture: Fixture,
+    /// Whether the dialog or the popup is open.
+    open: Rc<Cell<bool>>,
+    /// The name the host refuses.
+    refused: Rc<Cell<Option<&'static str>>>,
+    events: Rc<RefCell<Vec<NamedPresetEvent<u32>>>>,
+}
+
+fn placed(around: Around, style: NamedPresetStyle) -> Placed {
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(LINEAR, "Linear", 0), PresetRow::item(MINE, "Mine", 0)]));
+    let mut value = Some(MINE);
+    let mut state = PresetState::<u32>::new();
+    let (open, refused, events) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(None)), Rc::new(RefCell::new(Vec::new())));
+    let (shown, refuses, seen) = (Rc::clone(&open), Rc::clone(&refused), Rc::clone(&events));
+    let mut row = move |ui: &mut Ui| {
+        let refused: Option<&'static str> = refuses.get();
+        let check = move |typed: &str| (Some(typed) == refused).then_some(PresetError::InvalidName);
+        let picker = PresetPicker::new("Contour", Bind::bound(&mut value), &rows, Bind::bound(&mut state)).field(PickerField::Name);
+        let out = NamedPresetRow::new("Contour preset", picker)
+            .style(style)
+            .suggest_name("Contour 3")
+            .check_name(NameCheck::of_host(&check))
+            .automation_key("contour")
+            .show(ui);
+        seen.borrow_mut().extend(out.events);
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = shown.get();
+        if around == Around::Panel {
+            let _ = Panel::new("Contours").show(ui, |ui, _| row(ui));
+        } else if around == Around::Popup {
+            let _ = Popover::new("Contours", Bind::bound(&mut open)).at_point(egui::Pos2::new(40.0, 40.0)).show(ui, |ui, _| row(ui));
+        } else {
+            let dialog = Dialog::new("Settings").opened(Bind::bound(&mut open)).buttons([FooterButton::new("Done", DialogRole::Accept)]);
+            let _ = dialog.show(ui, |ui, _| {
+                if around == Around::PanelInDialog {
+                    let _ = Panel::new("Contours").sizing(Sizing::Content).show(ui, |ui, _| row(ui));
+                } else {
+                    row(ui);
+                }
+            });
+        }
+        shown.set(open);
+    });
+    fixture.room(egui::Vec2::new(900.0, 700.0)).settle();
+    Placed { fixture, open, refused, events }
+}
+
+/// A row in `style` in a modal dialog, and whether the dialog is open.
+fn in_dialog(style: NamedPresetStyle) -> (Rc<Cell<bool>>, Fixture) {
+    let placed = placed(Around::Dialog, style);
+    (placed.open, placed.fixture)
+}
+
+/// Gives the focus to the control named `label`.
+fn focus(fixture: &mut Fixture, label: &str) {
+    let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+    fixture.access(AccessActionKind::Focus, &target).settle();
+}
+
+/// Text fields give up the focus on Escape, or keep it.
+fn escape_leaves_fields(fixture: &mut Fixture, leaves: bool) {
+    let mut root = RootEnv::new();
+    root.escape_leaves_fields = leaves;
+    fixture.root(root).settle();
+}
+
+/// Whether the prompt is open.
+fn prompts(fixture: &Fixture) -> bool {
+    !fixture.tree().find_key("contour.name").is_empty()
+}
+
+/// In every style, for New and for Rename: Escape closes the prompt alone and the opener has the focus back, and the next
+/// Escape closes the dialog.
+#[trial]
+fn escape_in_the_prompt_leaves_the_dialog_open_and_the_focus_on_the_opener() {
+    for style in [NamedPresetStyle::Buttons, NamedPresetStyle::Menu, NamedPresetStyle::Icons] {
+        for renames in [false, true] {
+            let (open, mut fixture) = in_dialog(style);
+            let opener = match style {
+                _ if renames => fixture.by_role(Role::COMBO_BOX).first().copied(),
+                NamedPresetStyle::Buttons => fixture.by_label("New…"),
+                NamedPresetStyle::Menu => fixture.by_label("Manage presets"),
+                _ => fixture.by_label("Save as New Preset…"),
+            };
+            fixture.access(AccessActionKind::Focus, &opener.expect("the opener")).settle();
+            let before = fixture.focused_stop();
+            assert!(before.is_some(), "{style:?}: the opener has the focus");
+            fixture.key(if renames { Key::F2 } else { Key::Enter }, Modifiers::NONE).settle();
+            if style == NamedPresetStyle::Menu && !renames {
+                let item = fixture.by_label("Save as New Preset…").expect("the menu's row");
+                fixture.click(&item).settle();
+            }
+            assert!(prompts(&fixture), "{style:?}, renames {renames}: the prompt is open");
+            assert_ne!(fixture.focused_stop(), before, "{style:?}, renames {renames}: on its field");
+            fixture.type_text("Ridge").settle();
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+            assert!(!prompts(&fixture), "{style:?}, renames {renames}: Escape closed the prompt");
+            assert!(open.get(), "{style:?}, renames {renames}: and not the dialog");
+            assert_eq!(fixture.focused_stop(), before, "{style:?}, renames {renames}: the opener has the focus back");
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+            assert!(!open.get(), "{style:?}, renames {renames}: the next Escape closes the dialog");
+        }
+    }
+}
+
+/// A popup open over the prompt and an input method composing in its field have the Escape before the prompt, and with
+/// the focus outside the prompt the Escape is the dialog's.
+#[trial]
+fn a_popup_a_composition_and_the_dialog_keep_their_escape_from_the_prompt() {
+    let (open, mut fixture) = in_dialog(NamedPresetStyle::Buttons);
+    let new = fixture.by_label("New…").expect("New…");
+    fixture.click(&new).settle();
+    let picker = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the picker");
+    fixture.click(&picker).settle();
+    assert!(fixture.by_label("Linear").is_some(), "the list is open");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Linear").is_none(), "Escape closed the list");
+    assert!(prompts(&fixture) && open.get(), "and neither the prompt nor the dialog");
+
+    let field = fixture.by_role(Role::TEXT_INPUT).first().copied().expect("the name field");
+    fixture.click(&field).settle();
+    fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "k".to_owned(), active_range_chars: None })]);
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(prompts(&fixture) && open.get(), "a composition's Escape leaves both open");
+
+    let picker = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the picker");
+    fixture.access(AccessActionKind::Focus, &picker).settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!open.get(), "an Escape on the picker closes the dialog");
+}
+
+/// Rename… run from the menu of the Menu style gives the focus back to the menu's button, not to the picker F2 is
+/// pressed on.
+#[trial]
+fn escape_after_a_rename_from_the_menu_returns_to_the_menus_button() {
+    let (open, mut fixture) = in_dialog(NamedPresetStyle::Menu);
+    focus(&mut fixture, "Manage presets");
+    let before = fixture.focused_stop();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let rename = fixture.by_label("Rename…").expect("the menu's row");
+    fixture.click(&rename).settle();
+    assert!(prompts(&fixture), "Rename… opened the prompt");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!prompts(&fixture) && open.get(), "Escape closed the prompt alone");
+    assert!(before.is_some());
+    assert_eq!(fixture.focused_stop(), before, "the menu's button has the focus back");
+}
+
+/// Escape on the prompt's field, typed in or not, and on its buttons closes the prompt alone. The opener has the focus
+/// back where a dialog or a popup surrounds the row; in a panel nothing has it, so the next keys are the window's. Both
+/// hold whether or not Escape takes the focus from text fields (`RootEnv::escape_leaves_fields`).
+#[trial]
+fn escape_gives_the_focus_back_in_a_dialog_or_a_popup_and_leaves_it_nowhere_in_a_panel() {
+    for around in [Around::Panel, Around::PanelInDialog, Around::Dialog, Around::Popup] {
+        let Placed { mut fixture, open, events, .. } = placed(around, NamedPresetStyle::Buttons);
+        for leaves in [false, true] {
+            escape_leaves_fields(&mut fixture, leaves);
+            for on in ["typed field", "untouched field", "OK", "Cancel"] {
+                let case = format!("{around:?}, leaves {leaves}, {on}");
+                focus(&mut fixture, "New…");
+                let opener = fixture.focused_stop();
+                assert!(opener.is_some(), "{case}: New… has the focus");
+                fixture.key(Key::Enter, Modifiers::NONE).settle();
+                assert!(prompts(&fixture), "{case}: the prompt is open");
+                match on {
+                    "typed field" => {
+                        fixture.type_text("Ridge").settle();
+                    }
+                    "untouched field" => {}
+                    button => focus(&mut fixture, button),
+                }
+                fixture.key(Key::Escape, Modifiers::NONE).settle();
+                assert!(!prompts(&fixture), "{case}: Escape closed the prompt");
+                assert!(open.get(), "{case}: and nothing around it");
+                assert_eq!(fixture.focused_stop(), opener.filter(|_| around != Around::Panel), "{case}: what has the focus");
+            }
+        }
+        assert!(events.borrow().is_empty(), "{around:?}: an Escape makes nothing: {:?}", events.borrow());
+    }
+}
+
+/// Enter and Escape in one frame count in the order they were pressed: an Enter that commits closes the prompt before
+/// the Escape, which is then the dialog's, and one after the Escape, or on a refused name, makes nothing.
+#[trial]
+fn enter_and_escape_in_one_frame_count_in_their_order() {
+    const ENTER_FIRST: [Key; 2] = [Key::Enter, Key::Escape];
+    const ESCAPE_FIRST: [Key; 2] = [Key::Escape, Key::Enter];
+    for (around, leaves) in [(Around::Dialog, false), (Around::Panel, false), (Around::Panel, true)] {
+        for (typed, on_ok, refused, keys, made) in [
+            (None, false, None, ENTER_FIRST, Some("Contour 3")),
+            (None, false, None, ESCAPE_FIRST, None),
+            (Some("Ridge"), false, None, ENTER_FIRST, Some("Ridge")),
+            (Some("Ridge"), false, None, ESCAPE_FIRST, None),
+            (Some("Ridge"), false, Some("Ridge"), ENTER_FIRST, None),
+            (Some("Ridge"), true, None, ENTER_FIRST, Some("Ridge")),
+            (Some("Ridge"), true, None, ESCAPE_FIRST, None),
+        ] {
+            let case = format!("{around:?}, leaves {leaves}, typed {typed:?}, on OK {on_ok}, refused {refused:?}, {keys:?}");
+            let mut row = placed(around, NamedPresetStyle::Buttons);
+            escape_leaves_fields(&mut row.fixture, leaves);
+            row.refused.set(refused);
+            focus(&mut row.fixture, "New…");
+            row.fixture.key(Key::Enter, Modifiers::NONE).settle();
+            if let Some(typed) = typed {
+                row.fixture.type_text(typed).settle();
+            }
+            if on_ok {
+                focus(&mut row.fixture, "OK");
+            }
+            assert!(prompts(&row.fixture), "{case}: the prompt is open");
+            row.fixture.frame(keys.map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+            assert_eq!(created(&row.events), made.into_iter().collect::<Vec<_>>(), "{case}: the presets made");
+            assert!(!prompts(&row.fixture), "{case}: the prompt is closed");
+            assert_eq!(row.open.get(), around == Around::Panel || made.is_none(), "{case}: whether the dialog is open");
+        }
+    }
+}
+
+/// A field that gives up the focus on Escape doesn't read what was typed in the same frame: the Enter between them makes
+/// no preset under the name from before the typing.
+#[trial]
+fn a_name_the_field_has_not_read_makes_no_preset_of_another_name() {
+    let mut row = placed(Around::Panel, NamedPresetStyle::Buttons);
+    escape_leaves_fields(&mut row.fixture, true);
+    focus(&mut row.fixture, "New…");
+    row.fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let keys = [Key::Enter, Key::Escape].map(|key| key_press(key, Modifiers::NONE));
+    row.fixture.frame(std::iter::once(Event::Text("Ridge".to_owned())).chain(keys).collect()).settle();
+    assert!(!created(&row.events).iter().any(|name| name == "Contour 3"), "{:?}", row.events.borrow());
+}
+
+/// The names of the presets the row asked to make.
+fn created(events: &RefCell<Vec<NamedPresetEvent<u32>>>) -> Vec<String> {
+    let name = |event: &NamedPresetEvent<u32>| match event {
+        NamedPresetEvent::Create { name, .. } => Some(name.clone()),
+        _ => None,
+    };
+    events.borrow().iter().filter_map(name).collect()
 }

@@ -2073,6 +2073,15 @@ pub fn running_menu(ctx: &Context) -> Option<Id> {
     menu_scope(ctx, open_scope(ctx))
 }
 
+/// Whether a dialog, modal or not, a popup or a menu surrounds the component whose body is running, with any panes and
+/// groups between them. It is false in a panel of the window, docked or floating, that none of them surrounds.
+#[doc(hidden)]
+pub fn running_in_layer(ctx: &Context) -> bool {
+    use craft_behavior::ScopeKind;
+    let from = open_scope(ctx);
+    with(ctx, |state| state.scope_around(from, |kind| matches!(kind, ScopeKind::Dialog | ScopeKind::Popup | ScopeKind::Menu)).is_some())
+}
+
 /// The innermost menu scope around the scope `from`, `from` included.
 pub(crate) fn menu_scope(ctx: &Context, from: Option<Id>) -> Option<Id> {
     with(ctx, |state| state.menu_scope(from))

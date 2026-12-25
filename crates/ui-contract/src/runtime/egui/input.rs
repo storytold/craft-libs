@@ -1812,6 +1812,21 @@ pub(crate) fn step_key_pressed(ctx: &Context) -> bool {
     ctx.input(|input| [Key::ArrowUp, Key::ArrowDown, Key::PageUp, Key::PageDown].into_iter().any(|key| input.key_pressed(key)))
 }
 
+/// Whether `event` is a press of one of `keys`, a repeat included.
+pub(crate) fn presses(event: &Event, keys: &[Key]) -> bool {
+    matches!(event, Event::Key { key, pressed: true, .. } if keys.contains(key))
+}
+
+/// Whether the first press, text or paste that reached egui this pass is a press of `key`.
+pub(crate) fn first_press_is(ctx: &Context, key: Key) -> bool {
+    ctx.input(|input| {
+        let first = input.events.iter().find(|event| {
+            matches!(event, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Cut | Event::Paste(_) | Event::PasteImage(_) | Event::Ime(_))
+        });
+        first.is_some_and(|event| presses(event, &[key]))
+    })
+}
+
 /// Removes this pass's presses of `key` with no Ctrl, Cmd or Alt held from the input events; returns whether there
 /// was one. A chord with those modifiers is a shortcut, not a line edit, and stays.
 pub(crate) fn take_line_key(ctx: &Context, key: Key) -> bool {

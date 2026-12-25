@@ -1084,10 +1084,15 @@ impl State {
     }
 
     pub(super) fn menu_scope(&self, from: Option<Id>) -> Option<Id> {
+        self.scope_around(from, |kind| kind == ScopeKind::Menu)
+    }
+
+    /// The innermost scope around the scope `from`, `from` included, whose kind passes `is`.
+    pub(super) fn scope_around(&self, from: Option<Id>, is: impl Fn(ScopeKind) -> bool) -> Option<Id> {
         let mut at = from;
         while let Some(id) = at {
             let scope = self.scopes.get(&id).or_else(|| self.last_scopes.get(&id))?;
-            if scope.policy.kind == ScopeKind::Menu {
+            if is(scope.policy.kind) {
                 return Some(id);
             }
             at = scope.parent;

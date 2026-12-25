@@ -3,7 +3,13 @@
 //!
 //! The host keeps the library and performs every event the row reports. New and Rename open the prompt: Enter or OK
 //! commits the name, Escape or Cancel closes it, and a name the host refuses shows its message under the field and
-//! keeps the prompt open.
+//! keeps the prompt open. An Escape in the prompt is the prompt's alone: a dialog around the row stays open. The keys
+//! of one pass count in the order they were pressed: an Enter before an Escape commits the name, and one after it commits
+//! nothing.
+//!
+//! An Escape that closes the prompt gives the focus back to the control that opened it where a dialog, a popup or a menu
+//! surrounds the row, at any depth; anywhere else nothing has the focus then, so in a panel the next keys are the
+//! window's (`RootEnv::escape_leaves_fields`).
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -16,7 +22,7 @@ use super::picker::PresetPicker;
 use super::words::PresetWords;
 use crate::buttons::{Button, IconButton};
 use crate::contract::{
-    Bind, FieldLayout, MemoKey, MemoProps, Outcome, Props as _, Remember as _, Show as _, ShowContainer as _, Trigger, Validity, clicked,
+    Bind, BodyCx, FieldLayout, MemoKey, MemoProps, Outcome, Props as _, Remember as _, Show as _, ShowContainer as _, Trigger, Validity, clicked,
 };
 use crate::display::Divider;
 use crate::form::Field;
@@ -24,14 +30,15 @@ use crate::layout_components::Row;
 use crate::list::RowTest;
 use crate::menu::{Menu, MenuItem};
 use crate::runtime::access::part_key;
-use crate::runtime::commands::{CommandSet as _, CommandState, Commands as _};
+use crate::runtime::commands::{CommandSet as _, CommandState, Commands as _, FireSource};
 use crate::runtime::env::{Env, Label, Message};
 use crate::runtime::focus::{self, FocusTarget};
+use crate::runtime::keys;
 use crate::runtime::words::CommonWords;
 use crate::text::TextField;
 use craft_behavior::{IconId, Value};
 use craft_theme::Variant;
-use egui::{Response, Ui};
+use egui::{Id, Key, Response, Ui};
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -243,12 +250,26 @@ struct Draft<K> {
     text: String,
     /// The prompt has just opened and asks for the focus.
     focus: bool,
+    /// The control that opened the prompt: where the focus goes when Escape closes the prompt in a dialog or a popup.
+    opener: Option<Id>,
+}
+
+/// How the name prompt closed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PromptEnd {
+    /// A name was committed, Cancel was pressed, or an Escape closed it that had already moved the focus elsewhere.
+    Closed,
+    /// Escape closed it with the focus in it.
+    Escaped,
 }
 
 /// What a command of the row asked for in this pass.
 enum Ask {
     New,
-    Rename,
+    /// By the key, on the picker, or else from a menu.
+    Rename {
+        by_key: bool,
+    },
     Delete,
     File(PresetCommands),
 }
@@ -258,7 +279,8 @@ enum Ask {
 /// - **Picker.** The host builds the `PresetPicker` and its bindings; a pick comes back as `Apply`.
 /// - **Prompt.** New opens the name field, focused, with the suggestion; Rename opens it with the current name. The host's
 ///   `check_name` refuses a name, and the message shows through the field. A name equal to the current name, ignoring
-///   case, is no clash with itself, and the same name changes nothing.
+///   case, is no clash with itself, and the same name changes nothing. Escape in the prompt closes it and nothing around
+///   it, and gives the focus back to the control that opened it.
 /// - **Built-in presets.** `built_in` presets cannot be renamed or deleted, and show "(built-in)" after their name
 ///   unless the scope's [`BuiltInMark`] is `Untagged`.
 /// - **Files.** `files` adds its Load, Replace and Save entries.
@@ -354,6 +376,8 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
             // `Icons` draws the prompt on its own line under the row; the other styles keep it inside their row.
             let below = style == NamedPresetStyle::Icons;
             let prompt = Prompt { rows, check_name: check_name.as_ref(), suggestion, words: &words, common: &common, key: &key, own_line: below };
+            // The control that has the focus back, once every control of the row has run: New… is enabled again only then.
+            let mut give_back: Option<Id> = None;
             Row::new().wrap(true).show(ui, |ui, row| {
                 let mut field: Option<Response> = None;
                 // The row's body runs more than once in a pass: each run shows its own copy of the picker.
@@ -371,8 +395,9 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
 
                 if !below
                     && let Some(draft) = naming.as_mut()
-                    && prompt.show(ui, draft, &mut events)
+                    && let Some(end) = prompt.show(ui, row, draft, &mut events)
                 {
+                    give_back = draft.opener.filter(|_| end == PromptEnd::Escaped);
                     *naming = None;
                 }
 
@@ -385,16 +410,18 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                     row.publish(command, CommandState::new().enabled(enabled));
                 }
                 let mut asked: Vec<Ask> = Vec::new();
-                match style {
+                // The control New… is run from, and the menu's button under `Menu`.
+                let runs_new = match style {
                     NamedPresetStyle::Buttons => {
                         file_buttons(ui, files, held.as_ref(), &key, false);
-                        let _ = keyed(Button::new(Label::Empty).command(NamedPresetCommands::New).keeps_name(true), key("save")).show(ui);
+                        let new = keyed(Button::new(Label::Empty).command(NamedPresetCommands::New).keeps_name(true), key("save")).show(ui);
                         if let Some(field) = &field {
                             let _ = Menu::new(words.more.clone()).opened_by(field, Trigger::Context).show(ui, |ui, _| {
                                 let _ = MenuItem::command(NamedPresetCommands::Rename).show(ui);
                                 let _ = keyed(MenuItem::command(NamedPresetCommands::Delete), key("delete")).show(ui);
                             });
                         }
+                        new.id
                     }
                     NamedPresetStyle::Icons => {
                         // Both buttons run their command, whose published state disables Delete for a built-in
@@ -402,7 +429,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                         let save = IconButton::command(IconId::new("save_to_preset"), NamedPresetCommands::New)
                             .label(words.save_as_new.clone())
                             .keeps_name(true);
-                        let _ = keyed(save, key("save")).show(ui);
+                        let save = keyed(save, key("save")).show(ui);
                         let delete_last = Env::of(ui).get::<NamedPresetIconOrder>() == NamedPresetIconOrder::DeleteLast;
                         if delete_last {
                             file_buttons(ui, files, held.as_ref(), &key, true);
@@ -417,6 +444,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                                 let _ = MenuItem::command(NamedPresetCommands::Rename).show(ui);
                             });
                         }
+                        save.id
                     }
                     NamedPresetStyle::Menu => {
                         let more = IconButton::new(IconId::new("more")).label(words.more.clone()).show(ui);
@@ -434,12 +462,13 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                                 let _ = keyed(item, file_part(command).and_then(key)).show(ui);
                             }
                         });
+                        more.id
                     }
-                }
-                while let Some((command, _)) = row.take_command::<NamedPresetCommands>() {
+                };
+                while let Some((command, fired)) = row.take_command::<NamedPresetCommands>() {
                     asked.push(match command {
                         NamedPresetCommands::New => Ask::New,
-                        NamedPresetCommands::Rename => Ask::Rename,
+                        NamedPresetCommands::Rename => Ask::Rename { by_key: fired.source == FireSource::Key },
                         NamedPresetCommands::Delete => Ask::Delete,
                     });
                 }
@@ -455,10 +484,12 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                 }
                 for ask in asked {
                     match ask {
-                        Ask::New => *naming = Some(Draft { target: None, text: suggestion.to_owned(), focus: true }),
-                        Ask::Rename => {
+                        Ask::New => *naming = Some(Draft { target: None, text: suggestion.to_owned(), focus: true, opener: Some(runs_new) }),
+                        Ask::Rename { by_key } => {
                             if let Some(row) = user {
-                                *naming = Some(Draft { target: Some(row.key.clone()), text: row.label.clone(), focus: true });
+                                let picker = field.as_ref().map(|field| field.id);
+                                let opener = if style == NamedPresetStyle::Menu && !by_key { Some(runs_new) } else { picker };
+                                *naming = Some(Draft { target: Some(row.key.clone()), text: row.label.clone(), focus: true, opener });
                             }
                         }
                         Ask::Delete => {
@@ -481,13 +512,17 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
             // is one unwrapped row across the width: the name field takes the room Save leaves, never below its least,
             // where a wrapping row would give the field the whole line and set Save under it.
             if below && naming.is_some() {
-                let _ = Row::new().fill_width().show(ui, |ui, _| {
+                let _ = Row::new().fill_width().show(ui, |ui, line| {
                     if let Some(draft) = naming.as_mut()
-                        && prompt.show(ui, draft, &mut events)
+                        && let Some(end) = prompt.show(ui, line, draft, &mut events)
                     {
+                        give_back = draft.opener.filter(|_| end == PromptEnd::Escaped);
                         *naming = None;
                     }
                 });
+            }
+            if let Some(opener) = give_back.filter(|_| focus::running_in_layer(ui.ctx())) {
+                focus::request(ui.ctx(), FocusTarget::Id(opener));
             }
         });
         NamedPresetOutput { response: shown.output, events, picker: from_picker }
@@ -560,9 +595,9 @@ struct Prompt<'p, 'c, K> {
 }
 
 impl<K: Value + Eq + Hash + crate::contract::MemoProps + 'static> Prompt<'_, '_, K> {
-    /// Shows the name field of `draft` with OK and Cancel, pushes a committed name to `events`, and tells whether the
-    /// prompt closed.
-    fn show(&self, ui: &mut Ui, draft: &mut Draft<K>, events: &mut Vec<NamedPresetEvent<K>>) -> bool {
+    /// Shows the name field of `draft` with OK and Cancel in the row of `cx`, pushes a committed name to `events`, and
+    /// tells how the prompt closed, if it did.
+    fn show(&self, ui: &mut Ui, cx: &mut BodyCx<'_>, draft: &mut Draft<K>, events: &mut Vec<NamedPresetEvent<K>>) -> Option<PromptEnd> {
         let words = self.words;
         let fallback = draft.target.is_none().then_some(self.suggestion);
         let target_label = draft.target.as_ref().and_then(|key| self.rows.iter().find(|row| row.key == *key)).map(|row| row.label.as_str());
@@ -583,6 +618,7 @@ impl<K: Value + Eq + Hash + crate::contract::MemoProps + 'static> Prompt<'_, '_,
             })
             .inner;
         let (mut submitted, mut escaped) = (false, false);
+        let field = edit.as_ref().map(|edit| edit.response.id);
         if let Some(edit) = edit {
             if draft.focus {
                 draft.focus = !focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
@@ -597,22 +633,39 @@ impl<K: Value + Eq + Hash + crate::contract::MemoProps + 'static> Prompt<'_, '_,
         // the panel's other buttons; the prompt with Cancel ends in the primary commit, as a dialog's footer does.
         let commit = Button::new(commit).id_salt("ok");
         let commit = if self.own_line { commit } else { commit.variant(Variant::PRIMARY) };
-        let ok = clicked(&keyed(commit, (self.key)("ok")).show(ui));
+        let ok = keyed(commit, (self.key)("ok")).show(ui);
         // On its own line the prompt is the field and its commit button, so both fit beside each other: Escape closes it.
-        let cancel = !self.own_line && clicked(&Button::new(self.common.cancel.clone()).id_salt("cancel").show(ui));
+        let cancel = (!self.own_line).then(|| Button::new(self.common.cancel.clone()).id_salt("cancel").show(ui));
+        // The field leaves an Escape it has no use for, and in a modal dialog every one, to the scope around it: the
+        // prompt takes it first. A popup opened from the prompt holds the focus, and so keeps its own Escape.
+        let stops = [field, Some(ok.id), cancel.as_ref().map(|cancel| cancel.id)];
+        let focused = stops.into_iter().flatten().any(|id| focus::is_focused(ui.ctx(), id));
+        // Whether one of the keys came before the Escape the prompt has in this pass; `None` when it has none.
+        let before_escape = |commits: &[Key]| keys::pressed_before_escape(ui.ctx(), commits).filter(|_| focused || escaped);
+        let entered = before_escape(&[Key::Enter]);
+        // A field that gives up the focus on Escape reports no Enter of that pass. It has not read what was typed in the
+        // pass either, so the name is known only when nothing was typed before the Enter.
+        let left_after_enter = escaped && entered == Some(true) && keys::typing_starts_with(ui.ctx(), Key::Enter);
+        let submits =
+            (submitted && entered != Some(false)) || left_after_enter || (clicked(&ok) && before_escape(&[Key::Enter, Key::Space]) != Some(false));
+        let cancelled = cancel.is_some_and(|cancel| clicked(&cancel));
         let name = effective_name(&draft.text, fallback);
-        if cancel || escaped {
-            return true;
-        }
-        if (ok || submitted) && !name.is_empty() && naming.problem(&name).is_none() {
+        if submits && !cancelled && !name.is_empty() && naming.problem(&name).is_none() {
             match draft.target.clone() {
                 None => events.push(NamedPresetEvent::Create { name }),
                 Some(key) if target_label != Some(name.as_str()) => events.push(NamedPresetEvent::Rename { key, text: name }),
                 Some(_) => {}
             }
-            return true;
+            return Some(PromptEnd::Closed);
         }
-        false
+        // A field that took the Escape and reports the pass's Enter doesn't report the Escape, which closes the prompt all the
+        // same: the Enter came after it or committed nothing.
+        if (focused && cx.take_cancel()) || escaped || (submitted && entered.is_some()) {
+            // A field that keeps its Escape has let go of the focus by now, and nothing else has taken it.
+            let lost = focused || !focus::has_any(ui.ctx());
+            return Some(if lost { PromptEnd::Escaped } else { PromptEnd::Closed });
+        }
+        cancelled.then_some(PromptEnd::Closed)
     }
 }
 

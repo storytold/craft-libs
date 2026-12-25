@@ -117,6 +117,22 @@ pub fn escape_places(ctx: &Context) -> Vec<usize> {
     current(ctx, |stage| stage.escape_places.clone())
 }
 
+/// Whether one of `keys` went down before this pass's first Escape press that is not a repeat; `None` when the pass has no
+/// such Escape.
+#[doc(hidden)]
+pub fn pressed_before_escape(ctx: &Context, keys: &[egui::Key]) -> Option<bool> {
+    current(ctx, |stage| {
+        let escape = *stage.escape_places.first()?;
+        Some(stage.events.iter().any(|(place, event)| *place < escape && crate::runtime::egui::input::presses(event, keys)))
+    })
+}
+
+/// Whether the first press or text a focused field reads in this pass is a press of `key`: nothing was typed before it.
+#[doc(hidden)]
+pub fn typing_starts_with(ctx: &Context, key: egui::Key) -> bool {
+    crate::runtime::egui::input::first_press_is(ctx, key)
+}
+
 /// A menu-bar key of an in-window bar (spec 9.7). F10 reaches the bar on every OS; Alt keys only off a Mac.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuKey {
