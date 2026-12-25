@@ -44,6 +44,8 @@ pub(super) struct Graphic {
     margins: [Option<f32>; 4],
     /// The frame's line (`fo:border`): colour and width, or `Some(None)` for none.
     line: Option<Option<(Rgb, f32)>>,
+    /// Whether it has a line at its bottom or right, which `line` leaves out when it is there alone.
+    far_line: Option<bool>,
     /// `fo:padding-left`, `-top`, `-right`, `-bottom` (or `fo:padding` for each).
     padding: [Option<f32>; 4],
     /// Its fill style (`draw:fill`: none, solid, gradient, hatch, bitmap) and colour
@@ -155,6 +157,11 @@ impl Graphic {
                 .find_map(|k| get(a, k))
                 .and_then(parse_border)
                 .map(|b| (b.style != BorderStyle::None && b.width > 0.0).then(|| (b.color.unwrap_or(Rgb::BLACK), b.width.clamp(0.0, 12.0)))),
+            far_line: ["fo:border-bottom", "fo:border-right"]
+                .iter()
+                .filter_map(|k| parse_border(get(a, k).or_else(|| get(a, "fo:border"))?))
+                .map(|b| b.style != BorderStyle::None && b.width > 0.0)
+                .reduce(|bottom, right| bottom || right),
             padding: ["left", "top", "right", "bottom"].map(|side| m(&format!("fo:padding-{side}")).or_else(|| m("fo:padding"))),
             fill: s("draw:fill"),
             fill_color: get(a, "draw:fill-color").and_then(parse_color),
@@ -211,6 +218,7 @@ impl Graphic {
             *m = m.or(p);
         }
         self.line = self.line.or(parent.line);
+        self.far_line = self.far_line.or(parent.far_line);
         fill(&mut self.fill, &parent.fill);
         self.fill_color = self.fill_color.or(parent.fill_color);
         self.opacity = self.opacity.or(parent.opacity);
@@ -410,16 +418,16 @@ pub(super) fn float_of(anchor: Option<&str>, x: Option<&str>, y: Option<&str>, g
 }
 
 /// Where a table alone in the frame `a`, placed as `f` in graphic style `g`, floats. `None` for a
-/// placement a floating table can't have: one in line or on a page of its own, turned, with text
-/// on one side only, or measured from a line, a character or a page's margin area.
+/// placement a floating table can't have: one in line or on a page of its own, turned, lined at
+/// its bottom or right, with text on one side only, or measured from a line, a character or a page's margin area.
 pub(super) fn table_float(a: &Attrs, f: &Float, g: &Graphic) -> Option<TableFloat> {
     let by_paragraph = get(a, "text:anchor-type").or(g.anchor.as_deref()).map(str::trim) == Some("paragraph");
     let text_around = f.wrap == Wrap::Square && f.wrap_text == WrapText::BothSides;
-    if !by_paragraph || !text_around || turned(f) {
+    if !by_paragraph || !text_around || turned(f) || g.far_line == Some(true) {
         return None;
     }
     let h_rel = match f.h_rel {
-        Anchor::Paragraph => Anchor::Column,
+        Anchor::Paragraph | Anchor::Column => Anchor::Column,
         rel @ (Anchor::Margin | Anchor::Page) => rel,
         _ => return None,
     };

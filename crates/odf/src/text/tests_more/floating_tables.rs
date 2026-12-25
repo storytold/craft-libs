@@ -204,7 +204,7 @@ const TABLE: &str = r#"<table:table table:style-name="T"><table:table-column tab
 fn framed(graphic: &str, attrs: &str, inner: &str) -> Vec<u8> {
     let border = if graphic.contains("fo:border") { "" } else { r#"fo:border="none""# };
     let content = format!(
-        r#"<office:document-content {NS_T} {NS_D} xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0"><office:automatic-styles><style:style style:name="T" style:family="table"><style:table-properties style:width="2in" table:align="left"/></style:style><style:style style:name="C" style:family="table-column"><style:table-column-properties style:column-width="1in"/></style:style><style:style style:name="fr1" style:family="graphic"><style:graphic-properties fo:margin-left="0.125in" fo:margin-right="0.0694in" style:wrap="parallel" style:vertical-pos="from-top" style:vertical-rel="paragraph" style:horizontal-pos="from-left" style:horizontal-rel="page" fo:padding="0in" {border} {graphic}/></style:style></office:automatic-styles><office:body><office:text><text:p>before</text:p><text:p>The <draw:frame draw:style-name="fr1" draw:name="Frame1" svg:x="2in" svg:y="0.25in" svg:width="2in" loext:may-break-between-pages="true" {attrs}>{inner}</draw:frame>anchor.</text:p><text:p>end</text:p></office:text></office:body></office:document-content>"#
+        r#"<office:document-content {NS_T} {NS_D} xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0"><office:automatic-styles><style:style style:name="T" style:family="table"><style:table-properties style:width="2in" table:align="left"/></style:style><style:style style:name="Low" style:family="table-row"><style:table-row-properties style:row-height="5pt"/></style:style><style:style style:name="Ruled" style:family="paragraph"><style:paragraph-properties fo:border-bottom="1pt solid #000000"/></style:style><style:style style:name="C" style:family="table-column"><style:table-column-properties style:column-width="1in"/></style:style><style:style style:name="fr1" style:family="graphic"><style:graphic-properties fo:margin-left="0.125in" fo:margin-right="0.0694in" style:wrap="parallel" style:vertical-pos="from-top" style:vertical-rel="paragraph" style:horizontal-pos="from-left" style:horizontal-rel="page" fo:padding="0in" {border} {graphic}/></style:style></office:automatic-styles><office:body><office:text><text:p>before</text:p><text:p>The <draw:frame draw:style-name="fr1" draw:name="Frame1" svg:x="2in" svg:y="0.25in" svg:width="2in" loext:may-break-between-pages="true" {attrs}>{inner}</draw:frame>anchor.</text:p><text:p>end</text:p></office:text></office:body></office:document-content>"#
     );
     package(&content, None)
 }
@@ -234,10 +234,16 @@ fn a_frame_with_more_than_a_table_stays_a_text_box() {
     let alone = text_box(TABLE);
     let beside = |text: &str| text_box(&format!("{TABLE}<text:p>{text}</text:p>"));
     let fixed = format!("<draw:text-box>{TABLE}</draw:text-box>");
+    let ruled = text_box(&format!(r#"{TABLE}<text:p text:style-name="Ruled"/>"#));
+    let low = alone.replace("<table:table-row>", r#"<table:table-row table:style-name="Low">"#);
     let cases = [
         ("more text", "", ANCHOR, beside("more")),
         ("two tables", "", ANCHOR, text_box(&format!("{TABLE}{TABLE}"))),
         ("a border", r##"fo:border="1pt solid #ff0000""##, ANCHOR, alone.clone()),
+        ("a border below", r##"fo:border-bottom="1pt solid #ff0000""##, ANCHOR, alone.clone()),
+        ("a border at the right", r##"fo:border-right="1pt solid #ff0000""##, ANCHOR, alone.clone()),
+        ("a line after the table", "", ANCHOR, ruled),
+        ("room below a low row", "", ANCHOR, low.replace(r#""0in""#, r#""10pt""#)),
         ("a fill", r##"draw:fill="solid" draw:fill-color="#ffff00""##, ANCHOR, alone.clone()),
         ("padding", r#"fo:padding-left="0.1in""#, ANCHOR, alone.clone()),
         ("a description", "", ANCHOR, format!("{alone}<svg:desc>Sales</svg:desc>")),
@@ -256,6 +262,15 @@ fn a_frame_with_more_than_a_table_stays_a_text_box() {
         });
         assert_eq!(boxes.filter(|p| p.blocks.iter().any(|b| b.as_table().is_some())).count(), 1, "{what}");
     }
+}
+
+/// A frame placed from its paragraph's text area, indents left out, holds a floating table too.
+#[test]
+fn a_frame_placed_from_the_paragraphs_text_area_opens_as_a_floating_table() {
+    let content = content_of(&framed("", ANCHOR, &text_box(TABLE)));
+    let content = content.replace(r#"horizontal-rel="page""#, r#"horizontal-rel="paragraph-content""#);
+    let d = import(&package(&content, None)).unwrap();
+    assert_eq!(only_float(&d).props.float.map(|f| f.h_rel), Some(Anchor::Column));
 }
 
 /// A frame in a link stays the text box it is, and a save keeps the link around it.
@@ -291,6 +306,31 @@ fn a_floating_table_loses_no_note_comment_or_text_box() {
             assert_eq!((stories(&d), stories(&kept)), (1, 1), "{story}");
         }
     }
+}
+
+/// A text box with no text of its own stays in a floating table's cell.
+#[test]
+fn a_floating_table_loses_no_empty_text_box() {
+    let boxed = r#"<draw:frame text:anchor-type="as-char" svg:width="1in"><draw:text-box fo:min-height="1in"/></draw:frame>"#;
+    let table = TABLE.replace("<text:p>b</text:p>", &format!("<text:p>b{boxed}</text:p>"));
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_D}><office:body><office:text>{table}<text:p>end</text:p></office:text></office:body></office:document-content>"#
+    );
+    let mut d = import(&package(&content, None)).unwrap();
+    let boxes = |d: &Document| {
+        let table = d.body[0].as_table().expect("a table first");
+        let objects = table.rows[0].cells[1].blocks.iter().filter_map(|b| b.as_para()).flat_map(|p| &p.objects);
+        objects.filter(|o| matches!(o, InlineObject::Shape { kind: ShapeKind::TextBox, .. })).count()
+    };
+    assert_eq!(boxes(&d), 1);
+    let Block::Table(t) = Arc::make_mut(&mut d.body[0]) else { panic!("a table first") };
+    t.props.float = Some(at(10.0, 10.0));
+    let Block::Para(p) = Arc::make_mut(&mut t.rows[0].cells[1].blocks[0]) else { panic!("a paragraph") };
+    for o in &mut p.objects {
+        let InlineObject::Shape { story, .. } = o else { panic!("a text box") };
+        *story = None;
+    }
+    assert_eq!(boxes(&import(&export_model(&d).unwrap()).unwrap()), 1);
 }
 
 /// A table narrower than its frame stands elsewhere than the frame's edge, with room beside it.

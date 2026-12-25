@@ -1,6 +1,6 @@
 //! Floating tables read: ODF has no floating table, only a frame whose text box holds the table.
 
-use super::{Attrs, Body, FBlock, FTable, get, model};
+use super::{Attrs, Body, FBlock, FTable, Kind, Para, get, model};
 use crate::text::frames::{Graphic, table_float};
 use craft_wordmodel::para::Float;
 use craft_wordmodel::props::{TableFloat, TextVert};
@@ -9,7 +9,7 @@ use craft_wordmodel::props::{TableFloat, TextVert};
 /// are written rounded.
 const SAME_WIDTH: f32 = 1.0;
 
-/// The least height a table row is taken to have, points: a line of text.
+/// The least height a table row that states none is taken to have, points: a line of text.
 const ROW_HEIGHT: f32 = 12.0;
 
 /// An open frame placed where a floating table can be.
@@ -39,11 +39,28 @@ fn is_bare(look: &model::BoxLook) -> bool {
         && look.chain.as_deref().is_none_or(|c| c.next.is_none())
 }
 
+/// Whether paragraph `p` shows nothing: no text, list mark, line or shading.
+fn is_blank(p: &Para) -> bool {
+    let shaded = p.extra.as_ref().is_some_and(|x| x.shading.is_some());
+    p.inlines.is_empty() && p.list.is_none() && p.kind != Kind::Rule && p.borders.is_none() && !p.page_break && !shaded
+}
+
+/// The least height of table `t`, points: its rows' own heights, or a line of text each.
+fn least_height_of(t: &FTable) -> f32 {
+    let heights = t.extra.as_ref().map_or(&[][..], |x| &x.heights);
+    let of_row = |row: usize| match heights.get(row).copied().flatten() {
+        Some((height, true)) => height,
+        Some((height, false)) => height.max(ROW_HEIGHT),
+        None => ROW_HEIGHT,
+    };
+    (0..t.rows.len()).map(of_row).sum()
+}
+
 /// The table `blocks` are, alone or before an empty paragraph.
 fn only_table(blocks: &mut Vec<FBlock>) -> Option<&mut FTable> {
     match blocks.as_mut_slice() {
         [FBlock::Table(t)] => Some(t),
-        [FBlock::Table(t), FBlock::Para(p)] if p.inlines.is_empty() => Some(t),
+        [FBlock::Table(t), FBlock::Para(p)] if is_blank(p) => Some(t),
         _ => None,
     }
 }
@@ -70,7 +87,7 @@ impl Body<'_> {
             return false;
         }
         let Some(table) = self.frame_box.as_mut().and_then(only_table) else { return false };
-        if least_height > table.rows.len() as f32 * ROW_HEIGHT {
+        if least_height > least_height_of(table) {
             return false;
         }
         let (columns, stated) = (table.cols().max(1), table.widths.iter().sum::<f32>());

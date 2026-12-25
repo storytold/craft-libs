@@ -4,7 +4,7 @@
 use super::{FBlock, FTable, Inline, Para, Writer, drawing, index_at, model, pt};
 use crate::text::frames;
 use crate::text::xml::{Ev, events_at};
-use craft_wordmodel::para::{Anchor, FloatAlign};
+use craft_wordmodel::para::{Anchor, FloatAlign, ShapeKind};
 
 /// The markup of a paragraph (after any drawings kept with it) with the frames `anchored` put
 /// first in it. `None` when it has no paragraph.
@@ -47,7 +47,8 @@ fn holds_stories(t: &FTable, depth: usize) -> bool {
 fn is_story(inline: &Inline, depth: usize) -> bool {
     match inline {
         Inline::Note { .. } | Inline::Comment { .. } => true,
-        Inline::Shape { blocks, .. } => !blocks.is_empty(),
+        // A text box is lost without text too, with its line and fill.
+        Inline::Shape { kind, blocks, .. } => *kind == ShapeKind::TextBox || !blocks.is_empty(),
         Inline::Group { members, .. } => depth < model::MAX_GROUP_DEPTH && members.iter().any(|m| is_story(&m.inline, depth + 1)),
         _ => false,
     }
