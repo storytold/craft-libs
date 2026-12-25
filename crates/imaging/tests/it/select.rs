@@ -1160,6 +1160,35 @@ fn pt(point: Point) -> (f64, f64) {
     (point.x, point.y)
 }
 
+// photocraft#33368: with no outline open, a plain New press inside the selection drags its outline as the Lasso's does (a
+// click is a zero move, which the app takes as Deselect); Shift (Add) starts an outline there, and an open outline takes
+// a plain press inside.
+#[trial]
+fn a_magnetic_lasso_press_inside_the_selection_drags_its_outline() {
+    let circle = Circle { log: Rc::new(Log::default()) };
+    let mut tool = rig("Magnetic Lasso", MagneticLassoTool::new(circle), Fake::selected(Rect::new(100.0, 100.0, 200.0, 200.0)));
+    focus(&mut tool);
+    click(&mut tool, (120.0, 120.0), NONE);
+    assert_eq!(tags(&tool.tool_mut().events()), ["begin", "commit 0,0"], "a click inside");
+    assert_eq!(tool.tool().phase(), SelectPhase::Idle, "no outline opened");
+
+    down(&mut tool, (120.0, 120.0), NONE);
+    drag_to(&mut tool, (170.0, 170.0), NONE);
+    assert_eq!(tool.tool().phase(), SelectPhase::Dragging(SelectionDrag::new(DragKind::Outline, [50, 50])));
+    up(&mut tool, (170.0, 170.0), NONE);
+    assert_eq!(tags(&tool.tool_mut().events()), ["begin", "update 50,50", "commit 50,50"], "a drag inside");
+
+    hold(&mut tool, Modifiers::SHIFT);
+    click(&mut tool, (120.0, 120.0), Mods::SHIFT);
+    hold(&mut tool, Modifiers::NONE);
+    let started = tool.tool().tool.borrow().outline().map(|o| (o.operation, o.anchors.len()));
+    assert_eq!(started, Some((SelectionOperation::Add, 1)), "Shift inside starts an Add outline");
+    click(&mut tool, (180.0, 120.0), NONE);
+    let anchors = tool.tool().tool.borrow().outline().map(|o| o.anchors.len());
+    assert!(anchors > Some(1), "an open outline takes a plain press inside: {anchors:?}");
+    assert!(tool.tool_mut().events().is_empty());
+}
+
 /// A hover to `point`.
 fn glide(rig: &mut Rig<MagneticLassoTool<Circle>>, point: Point, mods: Mods) {
     inject(rig, ToolInput::moved(at(pt(point))).mods(mods));
@@ -1231,6 +1260,17 @@ fn magnetic_closes_by_start_click_double_click_or_enter_and_retracts_to_the_firs
     rig.double_press_at(at(pt(on(1.5))));
     let points = committed_polygon(&rig.tool_mut().events());
     assert!(on_edge(&points), "a double click closes: {points:?}");
+
+    // A double click on the start closes with its first press; the second is no click inside the new selection.
+    let (mut rig, _) = magnetic();
+    click(&mut rig, pt(on(0.0)), NONE);
+    glide_along(&mut rig, 0.0, std::f64::consts::TAU);
+    rig.fixture().advance(1.0);
+    rig.tool_mut().probe = Fake::selected(Rect::new(0.0, 0.0, 400.0, 300.0));
+    rig.double_press_at(at(pt(on(0.0))));
+    let events = rig.tool_mut().events();
+    assert!(matches!(events.as_slice(), [SelectEvent::Commit { .. }]), "a double click on the start only closes: {events:?}");
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle);
 
     let (mut rig, _) = magnetic();
     click(&mut rig, pt(on(0.0)), NONE);
