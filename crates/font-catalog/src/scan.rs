@@ -82,7 +82,8 @@ pub struct FaceInfo {
     /// The legacy style (ID 2) that goes with [`FaceInfo::legacy_family`].
     pub legacy_style: Option<String>,
     /// The family's names in other languages (`ヒラギノ角ゴシック`), the typographic ones first. A name that two
-    /// languages share is listed for each.
+    /// languages share is listed for each, and so is a name equal to [`FaceInfo::family`] in a language other than
+    /// English.
     pub localized_families: Vec<LocalizedName>,
     /// The full name (ID 4) of the face itself; `None` for a named instance.
     pub full_name: Option<String>,
@@ -509,6 +510,51 @@ fn sort_dedup(v: &mut Vec<String>) {
     v.dedup();
 }
 
+/// The language of a BCP 47 tag with the script it is written in, without the region: a font can tag its typographic
+/// and legacy names with different regions of one language (`de-DE`, `de-AT`). Chinese has a script also where the tag
+/// names none, from its region: `zh-CN` is `hans`, `zh-HK` is `hant`.
+fn written_language(tag: &str) -> (String, Option<String>) {
+    let mut subtags = tag.split(['-', '_']).map(str::to_ascii_lowercase);
+    let language = subtags.next().unwrap_or_default();
+    let rest: Vec<String> = subtags.collect();
+    let script = rest.iter().find(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic())).cloned();
+    if script.is_some() || language != "zh" {
+        return (language, script);
+    }
+    let traditional = rest.iter().any(|s| matches!(s.as_str(), "tw" | "hk" | "mo"));
+    let script = if traditional { "hant" } else { "hans" };
+    (language, Some(script.to_owned()))
+}
+
+/// The names of `family` in other languages: the typographic records, then the legacy ones of the languages those leave
+/// out (`宋体` beside an English-only typographic `SimSun`). Without a typographic family, the legacy records. Each name
+/// once in a language; the family's own name only where it is a name in a language other than English.
+fn localized_families(family: &str, typographic: Option<&[(Option<String>, String)]>, legacy: &[(Option<String>, String)]) -> Vec<LocalizedName> {
+    let written = |language: &Option<String>| language.as_deref().map(written_language);
+    let english = |language: &Option<String>| written(language).is_some_and(|(l, _)| l == "en");
+    let (records, legacy_only) = typographic.map_or((legacy, &[][..]), |records| (records, legacy));
+    let named: HashSet<_> = records.iter().map(|(language, _)| written(language)).collect();
+    // Beside an English typographic family, the English legacy names are those of one weight (`Roboto Light`). Another
+    // language that repeats one has no name of its own for the family, so it has the family's.
+    let names_family = records.iter().any(|(language, _)| english(language));
+    let weight_names: HashSet<&str> = legacy_only.iter().filter(|(l, _)| names_family && english(l)).map(|(_, n)| n.as_str()).collect();
+    let legacy_only = legacy_only
+        .iter()
+        .filter(|(language, _)| !named.contains(&written(language)))
+        .map(|(language, n)| (language, if weight_names.contains(n.as_str()) { family } else { n.as_str() }));
+    let mut names: Vec<LocalizedName> = Vec::new();
+    for (language, name) in records.iter().map(|(language, n)| (language, n.as_str())).chain(legacy_only) {
+        if name == family && (language.is_none() || english(language)) {
+            continue;
+        }
+        let name = LocalizedName { language: language.clone(), name: name.to_owned() };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// The faces `font` (face `index` of its file) offers: the face itself, then the named instances
 /// of a variable font. Empty when it has no family name.
 pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: u32, path: Option<&Path>, source: Source) -> Vec<Face> {
@@ -522,20 +568,7 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
     // `name` read past the record cap `localized` keeps, so it decides whether a typographic family exists.
     let has_typo_family = name(font, &[StringId::TYPOGRAPHIC_FAMILY_NAME]).is_some();
     let family_records = if has_typo_family { &typo_family } else { &legacy_family };
-    // A language the typographic records leave out keeps its legacy name (`宋体` beside an English-only typographic `SimSun`).
-    let legacy_only = legacy_family.iter().filter(|(language, _)| has_typo_family && !typo_family.iter().any(|(l, _)| l == language));
-    // Beside an English typographic family, the English legacy names are those of one weight (`Roboto Light`), also in
-    // the other languages the font repeats them for: they are no names of the family there.
-    let english = |(language, _): &&(Option<String>, String)| language.as_deref().is_some_and(|l| l == "en" || l.starts_with("en-"));
-    let names_family = typo_family.iter().any(|record| english(&record));
-    let weight_names: HashSet<&str> = legacy_family.iter().filter(|r| names_family && english(r)).map(|(_, n)| n.as_str()).collect();
-    // `localized` lists a name once in a language, and the two lists share no language.
-    let localized_families: Vec<LocalizedName> = family_records
-        .iter()
-        .chain(legacy_only.filter(|(_, n)| !weight_names.contains(n.as_str())))
-        .filter(|(_, n)| *n != family)
-        .map(|(language, n)| LocalizedName { language: language.clone(), name: n.clone() })
-        .collect();
+    let localized_families = localized_families(&family, has_typo_family.then_some(typo_family.as_slice()), &legacy_family);
     let mut families: Vec<String> = std::iter::once(family.as_str()).chain(family_records.iter().map(|(_, f)| f.as_str())).map(norm).collect();
     // A legacy style names the face beside its legacy family only when the font has a
     // typographic style: every weight of `Hiragino Sans` is `Regular` in its own legacy family.

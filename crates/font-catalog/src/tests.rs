@@ -2082,10 +2082,12 @@ fn utf16(text: &str) -> Vec<u8> {
 }
 
 /// A family with the same name in two languages (`明朝` in Japanese and in Traditional Chinese) lists it for each, so an
-/// app finds the name in either language, before the legacy name of a third one.
+/// app finds the name in either language, before the legacy name of a third one. A language that repeats the English
+/// legacy name of one weight has the family's own name.
 #[test]
 fn a_family_name_two_languages_share_is_listed_for_each() {
     const JA: u16 = 0x0411;
+    const KO: u16 = 0x0412;
     const ZH_CN: u16 = 0x0804;
     const ZH_HK: u16 = 0x0C04;
     const ZH_MO: u16 = 0x1404;
@@ -2097,6 +2099,8 @@ fn a_family_name_two_languages_share_is_listed_for_each() {
         (1, 0, 0, 1, b"Test Mincho".to_vec()),
         record(0x0409, 1, "Test Mincho Light"),
         record(JA, 1, "明朝 Light"),
+        record(KO, 1, "명조 Light"),
+        // Traditional Chinese like the typographic name of Hong Kong.
         record(ZH_MO, 1, "明朝 Light"),
         // The English name of the weight, repeated for two more languages.
         record(DE, 1, "Test Mincho Light"),
@@ -2107,9 +2111,48 @@ fn a_family_name_two_languages_share_is_listed_for_each() {
         record(ZH_HK, 16, "明朝"),
         record(ZH_HK, 16, "明朝"),
     ]);
-    let faces = crate::scan::data_faces(&font, 1, None, Source::System);
-    let names: Vec<(Option<&str>, &str)> = faces[0].info.localized_families.iter().map(|l| (l.language.as_deref(), l.name.as_str())).collect();
-    assert_eq!(names, [(Some("ja-JP"), "明朝"), (Some("zh-Hans"), "明体"), (Some("zh-Hant"), "明朝"), (Some("zh-MO"), "明朝 Light")]);
+    let names =
+        [("ja-JP", "明朝"), ("zh-Hans", "明体"), ("zh-Hant", "明朝"), ("ko-KR", "명조 Light"), ("de-DE", "Test Mincho"), ("fr-FR", "Test Mincho")];
+    assert_eq!(tagged_names(&font), names.map(|(language, name)| (language.to_owned(), name.to_owned())));
+}
+
+/// The names of the one face of `font` in other languages, each after its language tag.
+fn tagged_names(font: &[u8]) -> Vec<(String, String)> {
+    let faces = crate::scan::data_faces(font, 1, None, Source::System);
+    faces[0].info.localized_families.iter().map(|l| (l.language.clone().unwrap_or_default(), l.name.clone())).collect()
+}
+
+/// A language in which the family has its English name lists that name, so an app can tell it from a language the font
+/// has no name in. The English name itself is not repeated.
+#[test]
+fn a_language_that_names_the_family_as_english_does_is_listed() {
+    let font = raw_name_font(&[
+        (3, 1, 0x0409, 1, utf16("Test Gothic")),
+        // British English, German and Simplified Chinese.
+        (3, 1, 0x0809, 1, utf16("Test Gothic")),
+        (3, 1, 0x0407, 1, utf16("Test Gothic")),
+        (3, 1, 0x0804, 1, utf16("测试黑体")),
+    ]);
+    let names = [("de-DE", "Test Gothic"), ("zh-Hans", "测试黑体")];
+    assert_eq!(tagged_names(&font), names.map(|(language, name)| (language.to_owned(), name.to_owned())));
+}
+
+/// The legacy name of one weight stays out where the typographic records name the family in the same language under
+/// another region (`de-AT` beside `de-DE`). Chinese in the other characters is another language: `zh-TW` keeps its
+/// legacy name beside a Simplified typographic one.
+#[test]
+fn a_typographic_family_name_covers_every_region_of_its_language() {
+    let font = raw_name_font(&[
+        (3, 1, 0x0409, 1, utf16("Test Gothic Light")),
+        (3, 1, 0x0C07, 1, utf16("Test Grotesk Leicht")),
+        (3, 1, 0x1004, 1, utf16("测试黑体 Light")),
+        (3, 1, 0x0404, 1, utf16("測試黑體")),
+        (3, 1, 0x0409, 16, utf16("Test Gothic")),
+        (3, 1, 0x0407, 16, utf16("Test Grotesk")),
+        (3, 1, 0x0804, 16, utf16("测试黑体")),
+    ]);
+    let names = [("de-DE", "Test Grotesk"), ("zh-Hans", "测试黑体"), ("zh-TW", "測試黑體")];
+    assert_eq!(tagged_names(&font), names.map(|(language, name)| (language.to_owned(), name.to_owned())));
 }
 
 /// A family named in a legacy Chinese, Japanese or Korean encoding (a Windows record of 16-bit codes, or a Macintosh

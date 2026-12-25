@@ -12,7 +12,7 @@ use craft_host::Wake;
 use craft_host::queue::{JobQueue, Priority, QueueOptions};
 use craft_host::target::Runtime;
 use craft_i18n::matcher::{Matcher, Rank};
-use craft_i18n::{Collator, Folder};
+use craft_i18n::{Collator, Folder, Han};
 use craft_ui::contract::Cx;
 use craft_ui::fonts::FaceBytes;
 use skrifa::MetadataProvider as _;
@@ -279,7 +279,10 @@ impl FamilyInfos {
                 faces.retain(|f| !f.is_hidden());
             }
             let Some(regular) = regular_face(&faces).cloned() else { continue };
-            let localized = faces.iter().flat_map(|f| f.localized_families.iter().cloned()).collect();
+            // Every face of the family repeats its names.
+            let mut listed = HashSet::new();
+            let names = faces.iter().flat_map(|f| &f.localized_families);
+            let localized = names.filter(|n| listed.insert((n.language.as_deref(), n.name.as_str()))).cloned().collect();
             let format = if faces.iter().any(|f| f.variable) {
                 FontFormat::Variable
             } else if regular.outlines == Outlines::TrueType {
@@ -337,7 +340,9 @@ impl FamilyInfos {
             .filter_map(|family| {
                 let info = self.families.get(family)?;
                 let shown = shown_name(info, family, listing.language, english);
-                let names = || [family.as_str(), shown.as_str()].into_iter().chain(info.localized.iter().map(|n| n.name.as_str()));
+                let own = family.as_str();
+                let localized = || info.localized.iter().map(|n| n.name.as_str()).filter(move |name| !name.eq_ignore_ascii_case(own));
+                let names = || [own, shown.as_str()].into_iter().chain(localized());
                 let family_rank = names().filter_map(|name| matcher.score(name)).map(|m| m.rank).min();
                 let rank = if let Some(styles) = &mut styles {
                     let faces = matching_styles(catalog, family, language.folder, &words, names());
@@ -665,21 +670,51 @@ pub(super) fn regular_face(faces: &[FaceInfo]) -> Option<&FaceInfo> {
     faces.iter().min_by_key(|f| (f.italic, (f.weight - 400.0).abs() as u32))
 }
 
-/// The name shown for a family: its record in the interface language, else the family name.
+/// The name shown for a family: its record nearest the interface language ([`language_distance`]), else the family name.
+/// Of the records in the interface's script, one with a name of its own goes before one that repeats the family name.
 pub(super) fn shown_name(info: &Info, family: &str, language: &str, english: bool) -> String {
-    let primary = |tag: &str| tag.split(['-', '_']).next().unwrap_or(tag).to_ascii_lowercase();
-    if english || primary(language) == "en" {
+    if english || language_distance("en", language).is_some() {
         return family.to_owned();
     }
-    let exact = |n: &&LocalizedName| n.language.as_deref().is_some_and(|l| l.replace('_', "-").eq_ignore_ascii_case(&language.replace('_', "-")));
-    let same_language = |n: &&LocalizedName| n.language.as_deref().is_some_and(|l| primary(l) == primary(language));
-    info.localized.iter().find(exact).or_else(|| info.localized.iter().find(same_language)).map_or_else(|| family.to_owned(), |n| n.name.clone())
+    let near = |n: &LocalizedName| {
+        let distance = language_distance(n.language.as_deref()?, language)?;
+        Some((distance == OTHER_SCRIPT, n.name.eq_ignore_ascii_case(family), distance))
+    };
+    let nearest = info.localized.iter().filter_map(|n| Some((near(n)?, n))).min_by_key(|(near, _)| *near);
+    let own_name = nearest.filter(|((_, repeated, _), _)| !repeated);
+    own_name.map_or_else(|| family.to_owned(), |(_, n)| n.name.clone())
 }
 
-/// Whether a family name of the face is in Japanese.
-/// Whether a family name of the face is in any of `languages` (primary subtags, case-insensitive).
+/// The [`language_distance`] of a name in the interface language but in another script: Simplified Chinese for
+/// Traditional, Cyrillic Serbian for Latin.
+const OTHER_SCRIPT: u8 = 3;
+
+/// How far a name's language tag is from the interface language `wanted`, or `None` for another language: 0 the same
+/// tag, 1 the same language in the same script, 2 Traditional Chinese with the forms of the other region (`zh-HK` for
+/// `zh-TW`), [`OTHER_SCRIPT`]. `zh-Hant` names no region and is also the tag of a font's Hong Kong record, so it is 1
+/// for every Traditional Chinese interface.
+fn language_distance(tag: &str, wanted: &str) -> Option<u8> {
+    let subtags = |tag: &str| tag.split(['-', '_']);
+    if !subtags(tag).next()?.eq_ignore_ascii_case(subtags(wanted).next()?) {
+        return None;
+    }
+    if tag.len() == wanted.len() && subtags(tag).zip(subtags(wanted)).all(|(a, b)| a.eq_ignore_ascii_case(b)) {
+        return Some(0);
+    }
+    Some(match (craft_i18n::han(tag), craft_i18n::han(wanted)) {
+        (Some(a), Some(b)) if a == b => 1,
+        (Some(Han::Simplified), Some(_)) | (Some(_), Some(Han::Simplified)) => OTHER_SCRIPT,
+        (Some(_), Some(_)) if tag.eq_ignore_ascii_case("zh-Hant") => 1,
+        (Some(_), Some(_)) => 2,
+        _ if craft_i18n::scripts(tag) == craft_i18n::scripts(wanted) => 1,
+        _ => OTHER_SCRIPT,
+    })
+}
+
+/// Whether a family name of the face is in any of `languages` (primary subtags, case-insensitive). A font can repeat
+/// its English family name for a language it has no letters of, so that name does not count.
 fn has_localized_language(face: &FaceInfo, languages: &[&str]) -> bool {
-    face.localized_families.iter().any(|n| {
+    face.localized_families.iter().filter(|n| !n.name.eq_ignore_ascii_case(&face.family)).any(|n| {
         n.language.as_deref().and_then(|l| l.split(['-', '_']).next()).is_some_and(|l| languages.iter().any(|wanted| l.eq_ignore_ascii_case(wanted)))
     })
 }
