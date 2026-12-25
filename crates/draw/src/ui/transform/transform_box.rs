@@ -2586,8 +2586,9 @@ pub(crate) mod hit_trials {
                 .control_corners(5.0);
             style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
                 let hit = |x: f64, y: f64| free.hit_part(&state, &view, within, view.to_screen(Point::new(x, y)), style);
-                assert_eq!(hit(97.0, 97.0), Some(BoxPart::Corner(0)));
-                assert_eq!(hit(106.0, 106.0), None, "inside the square, past the disc");
+                let (in_the_disc, past_the_disc) = (hit(97.0, 97.0), hit(106.0, 106.0));
+                assert_eq!(in_the_disc, Some(BoxPart::Corner(0)));
+                assert_eq!(past_the_disc, None, "inside the square, past the disc");
             });
             seen.set(true);
         });
@@ -2633,14 +2634,15 @@ pub(crate) mod hit_trials {
             let env = Env::of(ui);
             style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
                 let hit = |control: &TransformBox<'_>, y: f32| control.hit_part(&state, &view, within, egui::pos2(200.0, y), style);
+                let (near_edge, far_out) = (95.0, 60.0);
                 for rotate in [0.0, 12.5, f32::NAN] {
                     let zone = |zone| TransformBox::new("Session", Bind::given(state), start, 0.0).reference_point(false).rotate_zone(zone);
                     let outside = zone(RotateZone::Outside).control_bands(-0.5, 12.5, 7.5, rotate);
-                    assert!(matches!(hit(&outside, 95.0), Some(BoxPart::Edge(0))), "{rotate}: the edge's zone");
-                    assert_eq!(hit(&outside, 60.0), Some(BoxPart::Outside), "{rotate}: the rest rotates");
+                    assert!(matches!(hit(&outside, near_edge), Some(BoxPart::Edge(0))), "{rotate}: the edge's zone");
+                    assert_eq!(hit(&outside, far_out), Some(BoxPart::Outside), "{rotate}: the rest rotates");
                     // The same bands in a band zone need a rotate band past the edges, or the box keeps the shared zones.
                     let band = zone(RotateZone::Band).control_bands(-0.5, 12.5, 7.5, rotate);
-                    assert_eq!(hit(&band, 95.0), hit(&zone(RotateZone::Band), 95.0), "{rotate}: a band zone without a rotate band");
+                    assert_eq!(hit(&band, near_edge), hit(&zone(RotateZone::Band), near_edge), "{rotate}: a band zone without a rotate band");
                 }
                 seen.set(true);
             });
