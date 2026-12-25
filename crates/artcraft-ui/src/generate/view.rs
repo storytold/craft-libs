@@ -335,7 +335,9 @@ pub enum Work {
     Failed {
         /// Why.
         why: FailedBecause,
-        /// The credits it was charged when it started.
+        /// The credits it was charged when it started; `None` when the app does not know how many. A picture that failed
+        /// with [`FailedBecause::Rules`] or [`FailedBecause::Other`] had started, so the panel says that it was
+        /// charged either way.
         price: Option<u64>,
     },
     /// It is not known whether ArtCraft started the picture.
@@ -358,7 +360,8 @@ impl Work {
         Work::NotSaved { id, why }
     }
 
-    /// A picture that was not made because of `why`, and was charged `price` credits when it started.
+    /// A picture that was not made because of `why`, and was charged `price` credits when it started; `None` when the app
+    /// does not know how many.
     pub const fn failed(why: FailedBecause, price: Option<u64>) -> Self {
         Work::Failed { why, price }
     }

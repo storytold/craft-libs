@@ -359,7 +359,8 @@ impl<'a> GeneratePanel<'a> {
         let words = env.words::<ArtCraftWords>();
         let step = notices.settle(ui, app, account, Some(News { credit: view.credit, reach: view.reach }));
         let ask = Ask::new(&env, &words, app, account, view, draft);
-        let failed = matches!(view.work, Work::Failed { .. });
+        // While the password storage is locked, the panel shows the form and not the failure.
+        let failed = account.signed_in().is_some() && matches!(view.work, Work::Failed { .. });
         let panel_key = (ctx.viewport_id(), step.owner);
         if !measure::active(&ctx) {
             // A failure stands in place of the button, and a dialog or a menu can stand over it: the wait begins again when
@@ -369,7 +370,7 @@ impl<'a> GeneratePanel<'a> {
             let covers = usize::from(failed) + usize::from(covered_by_modal(&ctx)) + popups;
             notices.panel.offers.entry(panel_key).or_default().follow(ui, ask.offered(), covers);
         }
-        if !measure::active(&ctx) && account.name().is_some() {
+        if !measure::active(&ctx) && account.signed_in().is_some() {
             for news in notices.panel.follow(&env, &words, app, view, &ask) {
                 announce(&ctx, news, Politeness::Polite);
             }

@@ -264,6 +264,23 @@ fn generate_is_disabled_with_its_reason() {
     assert!(locked.disabled(GENERATE) && locked.described(GENERATE).contains("Unlock your computer's password storage"));
 }
 
+/// The password storage locks while a failure shows. The panel shows the form then, so Generate stays with its reason, and
+/// the failure is read when it shows.
+#[trial]
+fn a_locked_account_keeps_generate_after_a_failure() {
+    let failure = "This picture could not be made.";
+    let locked = Account::Locked(name("mira"));
+    let mut rig = PanelRig::new(locked, with(|view| view.work = Work::failed(FailedBecause::Other, Some(5))));
+    assert!(rig.disabled(GENERATE) && rig.described(GENERATE).contains("Unlock your computer's password storage"));
+    assert!(!has(&rig.fixture, failure));
+    let heard = |rig: &PanelRig| said(&rig.fixture).iter().filter(|text| text.contains(failure)).count();
+    assert_eq!(heard(&rig), 0);
+    *rig.account.borrow_mut() = known(512);
+    rig.fixture.idle(2).settle();
+    assert!(has(&rig.fixture, failure) && !has(&rig.fixture, GENERATE));
+    assert_eq!(heard(&rig), 1);
+}
+
 /// While the app sends, the button takes no press and keeps the focus.
 #[trial]
 fn sending_takes_no_second_press() {
