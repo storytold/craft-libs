@@ -409,10 +409,10 @@ pub enum ViewZoom {
     #[non_exhaustive]
     Step {
         /// The direction of the step the press made, the one the source view was asked to take: true is out, false is
-        /// in. The selected Zoom tool zooms out while Alt is held at the release, as its cursor shows; the Zoom that
-        /// Cmd or Alt lends the Hand keeps the direction those keys chose at the press. The source view may not move
-        /// that way (at its limit, or with the minimum-click toggle), so a view that steps along takes the direction
-        /// from here.
+        /// in. The selected Zoom tool takes the direction of its zoom-out mode ([`ZoomTool::out`](super::ZoomTool::out)),
+        /// which Alt held at the release flips, as its cursor shows; the Zoom that Cmd or Alt lends the Hand keeps the
+        /// direction those keys chose at the press. The source view may not move that way (at its limit, or with the
+        /// minimum-click toggle), so a view that steps along takes the direction from here.
         out: bool,
     },
     /// A scrub, reported in every pass from its start to its release: the view is the press's view scaled so far.
