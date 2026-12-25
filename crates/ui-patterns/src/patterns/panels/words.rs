@@ -17,6 +17,8 @@ craft_ui::words! {
         palette_placeholder: "commandPalette.placeholder" = "Search commands, tools and panels…";
         palette_list: "commandPalette.list" = "Commands";
         palette_empty: "commandPalette.empty" = "No matching commands";
+        palette_hidden: "commandPalette.hidden" = "Results hidden";
+        palette_cleared: "commandPalette.cleared" = "Search cleared";
         palette_count: template "commandPalette.count" = "{shown} of {n} results. Keep typing to narrow them.";
         palette_results: count "commandPalette.results" = "{n} result" | "{n} results";
         tour_back: "tour.back" = "Back";
