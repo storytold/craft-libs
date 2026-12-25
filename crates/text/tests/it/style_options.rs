@@ -11,6 +11,7 @@ use craft_text::ui::character::{
 use craft_ui::contract::Bind;
 use craft_ui::patterns::form_dialogs::FormDialog;
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::NumberEnter;
 use egui::{Key, Modifiers, Rect};
 
 use super::character_invalid_entry::region_host;
@@ -89,11 +90,24 @@ fn on_a_dialog_page_the_enter_that_ends_an_edit_stays_in_its_field() {
         fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).idle(4);
         assert_eq!(state.borrow().0, 0, "{field}: the first Enter only commits");
         let style = state.borrow().1.clone();
-        let committed = if field == "Font size" { style.size == 20.0 } else { style.name == typed };
+        let committed = match field {
+            "Style name" => style.name == typed,
+            _ => style.size == 20.0,
+        };
         assert!(committed, "{field}: the first Enter commits: {style:?}");
         fixture.key(Key::Enter, Modifiers::NONE).idle(4);
         assert_eq!(state.borrow().0, 1, "{field}: the second Enter is OK");
     }
+}
+
+#[trial]
+fn a_dialog_page_keeps_every_enter_in_a_number_field_of_an_app_that_asks_for_it() {
+    let (mut fixture, state) = dialog(true);
+    fixture.root_value(NumberEnter::Commits).idle(2);
+    let size = fixture.by_label("Font size").expect("Font size");
+    fixture.click(&size).idle(2);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(state.borrow().0, 0, "an Enter with no edit under way stays in the field too");
 }
 
 #[trial]

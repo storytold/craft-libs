@@ -3010,6 +3010,29 @@ fn a_checked_write_keeps_permissions_changed_while_it_fills() {
     assert_eq!(std::fs::read(&path).unwrap(), b"new");
 }
 
+/// A new file written with the private policy is owner-only before its first byte; one without it is made as any new file.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_checked_write_makes_a_new_file_with_the_permissions_asked_for() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, root, _) = checked_folders("anchored_new_mode");
+    let mode = |m: std::fs::Metadata| m.permissions().mode() & 0o777;
+    let ordinary = root.join("ordinary.txt");
+    std::fs::write(&ordinary, b"any").unwrap();
+    let ordinary = mode(std::fs::metadata(&ordinary).unwrap());
+    let private = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private);
+    for (name, options, expected) in [("private.txt", private, 0o600), ("default.txt", WriteOptions::default(), ordinary)] {
+        let path = root.join(name);
+        let fill = |f: &mut File| {
+            assert_eq!(mode(f.metadata()?), expected, "{name} before its first byte");
+            f.write_all(b"new")
+        };
+        options.atomic_write_checked(&path, fill, under(&root)).unwrap();
+        assert_eq!(mode(std::fs::metadata(&path).unwrap()), expected, "{name}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    }
+}
+
 /// A path written as a folder is refused, and no file is made under the name before the slash.
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
 #[test]

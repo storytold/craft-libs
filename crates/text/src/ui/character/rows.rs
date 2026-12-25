@@ -87,7 +87,8 @@ pub(crate) fn disabled_for<P: Props>(component: P, name: &Label, reason: Option<
 pub(crate) struct RowAlerts {
     /// A typed value committed outside the range and was clamped (the field's `out_of_range`).
     pub(crate) out_of_range: Option<RangeAlert>,
-    /// Text with the other decimal mark committed the number in front of it (the field's `invalid_entry`).
+    /// Text with the other decimal mark committed the number in front of it, or Enter refused text that is no number
+    /// (the field's `invalid_entry`).
     pub(crate) invalid_entry: Option<RangeAlert>,
 }
 
@@ -114,7 +115,8 @@ pub(crate) enum RowMode {
     /// apply as they move. The host decides what the entry changes.
     StrictPanel,
     /// An options bar's field: only its side label scrubs, the value changes when the text commits, and it reads the
-    /// locale's decimal mark only.
+    /// locale's decimal mark only. Enter over text that is no number puts the value back
+    /// ([`NumberField::cancel_rejected_submit`]) and is reported in [`RowAlerts::invalid_entry`].
     Bar,
 }
 
@@ -148,7 +150,8 @@ impl Lengths<'_> {
     /// field: only its side label scrubs, and a drag on the field selects its text (photocraft#16814); typing and the
     /// step keys change only its text until the text commits ([`NumberField::applies_on_commit`], photocraft#19757).
     /// It reads the locale's decimal mark only ([`NumberField::strict_decimal`]): text with the other mark commits the
-    /// number in front of it and is reported in the [`RowAlerts::invalid_entry`].
+    /// number in front of it and is reported in the [`RowAlerts::invalid_entry`]. So is Enter over text that is no
+    /// number ([`NumberField::cancel_rejected_submit`]), which keeps the value (photocraft#28396).
     pub(crate) fn row_with_alert(
         &self,
         ui: &mut Ui,
@@ -245,7 +248,7 @@ impl Lengths<'_> {
             let field = match mode {
                 RowMode::Panel => field,
                 RowMode::StrictPanel => field.strict_decimal().cancel_rejected_submit().commit_typed(true),
-                RowMode::Bar => field.label_scrub_only().applies_on_commit().strict_decimal(),
+                RowMode::Bar => field.label_scrub_only().applies_on_commit().strict_decimal().cancel_rejected_submit(),
             };
             let field = match key {
                 Some(key) => field.doc_key(key),
