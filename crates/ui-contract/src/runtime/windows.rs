@@ -146,10 +146,10 @@ pub(crate) struct Shared {
     /// The placement store's write in flight, if any ([`flush_store`]).
     #[cfg(not(target_arch = "wasm32"))]
     saving: Option<std::thread::JoinHandle<(craft_window::restore::Pending, std::io::Result<()>)>>,
-    /// The file and store generation whose write failed, so an idle app stops asking for passes to retry it until the
-    /// placement changes again ([`flush_store`]).
+    /// The write that failed, so an idle app stops asking for passes to retry it until the placement changes again
+    /// ([`flush_store`]).
     #[cfg(not(target_arch = "wasm32"))]
-    write_failed: Option<(std::path::PathBuf, u64)>,
+    write_failed: Option<craft_window::restore::Pending>,
     /// The root window's frame and its caption layout watch, from `InstallSpec::frame`.
     root_frame: Option<Frame>,
     /// Whether the root window lies over the desktop as a see-through layer ([`WindowHost::set_root_over_desktop`]).
@@ -1815,9 +1815,10 @@ fn flush_store(ctx: &Context) {
     let unsaved = {
         let store = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         store.read_only().is_none()
+            && store.path().is_some()
             && store.is_dirty()
-            // The file too: a host may put another store in this one's place, at the same count of changes.
-            && store.path().is_some_and(|path| failed.is_none_or(|(at, generation)| at != path || generation != store.generation()))
+            // The whole write is compared: a host may put another store in this one's place, at the same count of changes.
+            && failed.is_none_or(|failed| store.take_pending() != Some(failed))
     };
     if !in_flight && !unsaved {
         return;
@@ -1865,12 +1866,15 @@ fn join_write(ctx: &Context, store: &Mutex<Store>) {
     match saving.join() {
         Ok((pending, Ok(()))) => {
             shared(ctx, |shared| shared.write_failed = None);
-            store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).mark_saved(pending.generation);
+            let mut store = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Only a store that still holds what was written is told: the host may have put another in its place.
+            if store.take_pending().as_ref() == Some(&pending) {
+                store.mark_saved(pending.generation);
+            }
         }
         Ok((pending, Err(error))) => {
             // One line per failed change, not one per attempt.
-            let change = (pending.path, pending.generation);
-            if shared(ctx, |shared| shared.write_failed.replace(change.clone())) != Some(change) {
+            if shared(ctx, |shared| shared.write_failed.replace(pending.clone())) != Some(pending) {
                 log::warn!("window placement not saved: {error}");
             }
         }

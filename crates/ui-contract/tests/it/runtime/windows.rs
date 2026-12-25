@@ -371,15 +371,16 @@ fn an_unwritable_placement_file_does_not_wake_an_idle_app() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// A failed write holds back its own file only: a store for another file, put in the same place at the same count of
-/// changes, is written.
+/// A failed write holds back that write only: another store put in the same place, for the same file and at the same
+/// count of changes, is written.
 #[trial]
 fn a_failed_write_does_not_hold_back_another_store_in_its_place() {
     let dir = std::env::temp_dir().join(format!("craft-ui-placement-swap-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a scratch folder");
     let blocker = dir.join("blocker");
-    let store = Arc::new(Mutex::new(Store::at(&blocker.join("placement.json"))));
+    let file = blocker.join("placement.json");
+    let store = Arc::new(Mutex::new(Store::at(&file)));
     std::fs::write(&blocker, b"a file, not a folder").expect("a blocking file");
     let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())).placement(store.clone()));
     let idle_wake = || windows.frame(vec![], vec![], |_| {}).root_repaint;
@@ -394,16 +395,48 @@ fn a_failed_write_does_not_hold_back_another_store_in_its_place() {
     }
     until("an idle pass to ask for no further pass after the failed write", || idle_wake() == std::time::Duration::MAX);
 
-    let other = dir.join("other.json");
-    let mut replacement = Store::at(&other);
-    replacement.set(craft_window::restore::MAIN, &main_entry(&store).expect("the window's placement is recorded"));
+    std::fs::remove_file(&blocker).expect("the blocking file goes");
+    let mut replacement = Store::at(&file);
+    replacement.set("another", &Placement::new([640.0, 480.0], 1.0));
     assert_eq!(replacement.generation(), store.lock().unwrap().generation(), "the same count of changes as the failed write");
     *store.lock().unwrap() = replacement;
     until("the other store to be saved", || {
         idle_wake();
         !store.lock().unwrap().is_dirty()
     });
-    assert!(other.exists(), "the other file is written");
+    assert!(Store::at(&file).get("another").is_some(), "the other store's content is written");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A store put in place while a write is in flight is not told that write reached the disk: it is written itself.
+#[trial]
+fn a_write_in_flight_does_not_mark_another_store_saved() {
+    let dir = std::env::temp_dir().join(format!("craft-ui-placement-flight-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a scratch folder");
+    let first = dir.join("first.json");
+    let store = Arc::new(Mutex::new(Store::at(&first)));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())).placement(store.clone()));
+    let idle_wake = || windows.frame(vec![], vec![], |_| {}).root_repaint;
+    // Past the write interval with nothing to write, so the pass after a change starts its write at once.
+    for _ in 0..90 {
+        idle_wake();
+    }
+    assert!(!store.lock().unwrap().is_dirty(), "nothing is recorded yet");
+    store.lock().unwrap().set("first", &Placement::new([640.0, 480.0], 1.0));
+    idle_wake();
+    // No pass runs while the writer works, so none has learned how it ended.
+    until("the write to reach the file", || first.exists());
+    assert!(store.lock().unwrap().is_dirty(), "no pass has collected the write");
+
+    let other = dir.join("other.json");
+    let mut replacement = Store::at(&other);
+    replacement.set("another", &Placement::new([800.0, 600.0], 1.0));
+    *store.lock().unwrap() = replacement;
+    until("the other store to be written", || {
+        idle_wake();
+        other.exists()
+    });
     std::fs::remove_dir_all(&dir).ok();
 }
 
