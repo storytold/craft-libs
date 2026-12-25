@@ -589,6 +589,33 @@ impl<'a> StyleCx<'a> {
         edge
     }
 
+    /// The surface of a part a component paints itself (a knob, a fader's cap) while disabled, from its enabled `style`.
+    /// At standard contrast it is [`SurfaceStyle::disabled`](super::SurfaceStyle::disabled) with a line edge in `edge`. At
+    /// high contrast the part is hollow: the disabled fill in a hairline of the disabled ink, whatever its fill and edge
+    /// are while enabled.
+    pub fn disabled_surface(&self, style: &super::SurfaceStyle, edge: Rgba) -> super::SurfaceStyle {
+        let colors = &self.tokens.color;
+        let fill = self.color(colors.state.disabled_fill).egui();
+        if self.contrast() == Contrast::Standard {
+            return style.disabled(fill, self.color(edge).egui());
+        }
+        let line = egui::Stroke::new(self.tokens.stroke.thin, self.color(colors.text.disabled).egui());
+        super::SurfaceStyle { fill, edge: super::SurfaceEdge::Border(line), shadow: None, ..*style }
+    }
+
+    /// The ink of a disabled label on `fill` over the panel: `text.disabled`, moved at high contrast where it does not
+    /// read there, such as on a selection's fill.
+    pub fn disabled_ink_on(&self, fill: Rgba) -> StyleColor {
+        let colors = &self.tokens.color;
+        self.color(match self.contrast() {
+            Contrast::High => {
+                let ground = craft_theme::over(fill, colors.surface.panel);
+                craft_theme::ensure_contrast(colors.text.disabled, ground, craft_theme::non_text_contrast_min(Contrast::High))
+            }
+            Contrast::Standard => colors.text.disabled,
+        })
+    }
+
     /// The look of a text well: the well surface with an edge that takes the focus colour while the well holds
     /// focus, in any modality, and the quieter divider colour while it is disabled. The edge replaces the surface's
     /// flat stroke; a bevelled well keeps its bevel and draws an edge only while it holds focus. A component that carries no value, so
@@ -725,7 +752,8 @@ impl<'a> StyleCx<'a> {
 
     /// The look of the instance's variant as style parts. On a fill of its host ([`on_fill`](Self::on_fill)) the
     /// neutral ghost look takes the host's ink, and its hover and pressed fills are translucent tints of that ink, so the
-    /// host's fill shows through them.
+    /// host's fill shows through them. At high contrast every filled variant takes the disabled fill and ink while
+    /// disabled, whatever its tone.
     pub fn variant_look(&self) -> VariantParts {
         let mut look: VariantLook = self.variant.resolve(self.tokens);
         if let craft_theme::Variant::Look { emphasis: craft_theme::variant::Emphasis::Solid | craft_theme::variant::Emphasis::Primary, .. } =
@@ -737,6 +765,14 @@ impl<'a> StyleCx<'a> {
             look.fill.disabled = neutral.fill.disabled;
             look.text.disabled = neutral.text.disabled;
             look.muted.disabled = neutral.muted.disabled;
+        }
+        // A dimmed tone is taken for an enabled one at high contrast: a filled variant loses its fill while disabled,
+        // and its label reads in the disabled ink on the disabled fill.
+        if self.contrast() == Contrast::High && look.fill.disabled.a() > 0 {
+            let colors = &self.tokens.color;
+            look.fill.disabled = colors.state.disabled_fill;
+            look.text.disabled = colors.text.disabled;
+            look.muted.disabled = colors.text.disabled;
         }
         let states = |s: States<Rgba>| {
             let c = |c: Rgba| self.color(c);

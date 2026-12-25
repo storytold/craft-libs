@@ -108,6 +108,9 @@ pub(super) struct PlaceTarget {
     /// The docked bar's height, which is also the height of an edge band.
     pub(super) bar: f32,
     pub(super) held: OptionsBarPlace,
+    /// The height the body gains at its top once the bar floats: zero for a bar that floats already, is docked at the
+    /// bottom, or covers the body in a reveal.
+    pub(super) freed: f32,
     /// Whether the bottom band (and the lower half of a short room) docks the bar at the bottom.
     pub(super) bottom_dock: bool,
     /// An opt-in floating bar may cross a body or window edge while its drag strip stays reachable.
@@ -121,7 +124,7 @@ impl DropTarget<OptionsBarDrag> for PlaceTarget {
         if !at.x.is_finite() || !at.y.is_finite() {
             return None;
         }
-        let PlaceTarget { body, bar, held, bottom_dock, floating } = self;
+        let PlaceTarget { body, bar, held, freed, bottom_dock, floating } = self;
         let in_dock_area = floating.is_none() || body.contains(at);
         let docked = |bottom: bool| {
             let y = if bottom { body.bottom() - bar } else { body.top() };
@@ -150,10 +153,9 @@ impl DropTarget<OptionsBarDrag> for PlaceTarget {
             );
             Rect::from_min_size(min, drag.size)
         };
-        Some(Landing {
-            place: OptionsBarPlace::new(held.bottom && *bottom_dock, true, Some([rect.left() - body.left(), rect.top() - body.top()])),
-            rect,
-        })
+        // The corner is kept relative to the body as it is once the bar floats.
+        let top = body.top() - freed;
+        Some(Landing { place: OptionsBarPlace::new(held.bottom && *bottom_dock, true, Some([rect.left() - body.left(), rect.top() - top])), rect })
     }
 
     fn mark(&self, drop: &Landing) -> DropMark {

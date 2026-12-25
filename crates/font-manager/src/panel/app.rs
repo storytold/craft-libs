@@ -1,10 +1,11 @@
 //! The panel's model, what the host calls, and the view: the tabs and search across the top, the filters at the
-//! reading start, the family cards, the details sheet and the download consent.
+//! reading start, the family cards, the details of the selected family and the question about downloads.
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -19,13 +20,16 @@ use craft_behavior::ColumnWidth;
 use craft_host::{Host, Section, Wake};
 use craft_i18n::Folder;
 use craft_i18n::matcher::Matcher;
-use craft_ui::contract::{Animate as _, Bind, NoValue, Outcome, Props as _, ShowContainer as _};
+use craft_theme::variant::Tone;
+use craft_ui::contract::{Animate as _, Bind, Gap, NoValue, Outcome, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::dialog::Prompt;
+use craft_ui::display::Divider;
 use craft_ui::fonts::{EmbeddedFace, I18nScripts, UiFonts};
 use craft_ui::layout_components::{Grid, Stack};
+use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FireSource};
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, Label, Units, WordTemplate};
 use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::runtime::words::CommonWords;
@@ -33,8 +37,8 @@ use craft_ui::sections::{DialogRole, FooterButton};
 use egui::{Context, Response, Ui};
 
 use crate::axes::AxisValues;
-use crate::panel::browse::{FontsBrowseWords, Texts};
-use crate::panel::details::{DetailsSheet, DetailsWords, copies_left_in_place_text, system_font_issue_text};
+use crate::panel::browse::{CardKey, ConsentQuestion, FontsBrowseWords, Texts, loading_panel};
+use crate::panel::details::{Details, DetailsSheet, DetailsWords, Place, copies_left_in_place_text, system_font_issue_text};
 use crate::panel::i18n::LANGUAGES;
 use crate::panel::installs::{Clash, Installs, StoreKey};
 use crate::panel::jobs::{self, Completed, Finished, Jobs, Kind, Request, Running, SystemFontChange};
@@ -49,14 +53,31 @@ pub fn install_interface_fonts(ctx: &Context, language: &str, craft_faces: &[Emb
     UiFonts::new(&I18nScripts).languages(LANGUAGES).ui_language(language).craft_faces(craft_faces).install(ctx);
 }
 
-/// The filters column, whatever the list beside it shows; the list and toolbar take the rest.
-const PANES: [ColumnWidth; 2] = [ColumnWidth::Fixed(248.0), ColumnWidth::fill(1.0)];
-/// The panes of a panel less than [`WIDE_PANEL`] wide.
-const NARROW_PANES: [ColumnWidth; 2] = [ColumnWidth::Fixed(212.0), ColumnWidth::fill(1.0)];
+/// The width of the filter pane, with the tabs over it.
+const FILTER_PANE: ColumnWidth = ColumnWidth::Fixed(212.0);
+/// What the filters and the details leave. A long message over the list wraps in it: at its own width it would put the
+/// panes one under another.
+const LIST: ColumnWidth = ColumnWidth::fill(1.0).giving_way();
+/// The tabs over the filters, and the toolbar over the list.
+const HEAD: [ColumnWidth; 2] = [FILTER_PANE, ColumnWidth::fill(1.0)];
+/// The filters, a rule and the list.
+const FILTERS_AND_LIST: [ColumnWidth; 3] = [FILTER_PANE, ColumnWidth::Content, LIST];
+/// All of that, a rule and the details pane.
+const LIST_AND_DETAILS: [ColumnWidth; 3] = [LIST, ColumnWidth::Content, ColumnWidth::Fixed(280.0)];
+/// A panel at least this wide shows the selected family's details in a pane beside the list; a narrower one opens them
+/// in a dialog.
 const WIDE_PANEL: f32 = 860.0;
-/// A panel narrower than this, such as one in a dock, has no filters column: its Filters button shows the filters in
-/// place of the list.
+/// A panel narrower than this, such as one in a dock, has no filter pane: its Filters button opens the filters in a
+/// popover.
 const COLUMN_PANEL: f32 = 560.0;
+
+/// The sample size the settings start with. Until the user picks a size, the list shows [`COLUMN_POINTS`] in a panel
+/// without a filter pane, else [`WIDE_POINTS`].
+const DEFAULT_POINTS: f32 = 36.0;
+const COLUMN_POINTS: f32 = 30.0;
+const WIDE_POINTS: f32 = 48.0;
+/// How long the details pane shows a family before its NOTICE is read.
+const DETAIL_REST_SECONDS: f64 = 0.25;
 
 /// The most characters of the selected text the samples show.
 const SELECTED_TEXT_CHARS: usize = 200;
@@ -93,6 +114,14 @@ craft_ui::words! {
         consent_text_host: template "fontsPanel.consentTextHost" = "Craft Font Manager downloads {family} ({size}) from {host}, the server of {source}, a source you added, and checks every file before using it.";
         consent_note: "fontsPanel.consentNote" = "Downloads stay allowed until you turn them off.";
         consent_allow: "fontsPanel.consentAllow" = "Download";
+        consent_card_title: "fontsPanel.consentCardTitle" = "Allow font downloads?";
+        consent_card_text: template "fontsPanel.consentCardText" = "{family} is {size} from {source}. Your answer applies to every ArtCraft app.";
+        consent_card_text_host: template "fontsPanel.consentCardTextHost" = "{family} is {size} from {host}, the server of {source}, a source you added. Your answer applies to every ArtCraft app.";
+        consent_card_allow: "fontsPanel.consentCardAllow" = "Allow Downloads";
+        not_now: "fontsPanel.notNow" = "Not Now";
+        remove_title: template "fontsPanel.removeTitle" = "Remove {family}?";
+        remove_text: "fontsPanel.removeText" = "Craft apps stop using this font. Documents that use it show another font in its place.";
+        remove: "fontsPanel.remove" = "Remove";
         download_canceled: "fontsPanel.downloadCanceled" = "Download canceled.";
         font_installed: template "fontsPanel.fontInstalled" = "{family} is installed.";
         replace_title: template "fontsPanel.replaceTitle" = "Replace {family}?";
@@ -143,6 +172,8 @@ pub struct FontsPanelSettings {
     pub preset: Preset,
     /// Sample size in points, 12 to 120.
     pub size: f32,
+    /// The user hasn't picked a size: while `size` is the default too, the list picks one for its width.
+    pub auto_size: bool,
     /// The user closed the note that downloads are off.
     pub hide_download_note: bool,
 }
@@ -153,7 +184,7 @@ impl Section for FontsPanelSettings {
 
 impl Default for FontsPanelSettings {
     fn default() -> Self {
-        FontsPanelSettings { sample: String::new(), preset: Preset::Sentence, size: 36.0, hide_download_note: false }
+        FontsPanelSettings { sample: String::new(), preset: Preset::Sentence, size: DEFAULT_POINTS, auto_size: true, hide_download_note: false }
     }
 }
 
@@ -165,6 +196,16 @@ pub enum Tab {
     Installed,
     /// Families in the downloadable catalogue.
     Catalogue,
+}
+
+impl Tab {
+    /// Where the panel keeps what belongs to the tab, such as its selected card.
+    pub(crate) fn slot(self) -> usize {
+        match self {
+            Tab::Catalogue => 0,
+            Tab::Installed => 1,
+        }
+    }
 }
 
 /// Which catalogue families show by install state: the panel's Show filter.
@@ -222,6 +263,15 @@ impl Options {
     pub fn new(catalog: Arc<Catalog>, installer: Arc<dyn Installer>, index: Result<Index, String>) -> Self {
         Options { catalog, installer, index }
     }
+}
+
+/// The removal of a family, waiting for the user's answer.
+#[derive(Clone, Debug)]
+pub(crate) struct Removing {
+    pub(crate) family: String,
+    pub(crate) faces: Vec<FaceInfo>,
+    /// Injected input asked for it: the removal stays that request's whoever answers.
+    pub(crate) injected: bool,
 }
 
 /// A download, waiting for the user's consent.
@@ -434,6 +484,16 @@ enum RetryAction {
 pub(crate) struct Catalogue {
     pub index: Arc<Index>,
     pub search: Search,
+    /// The lowercase names that more than one family has, each from a source of its own.
+    pub shared_names: HashSet<String>,
+}
+
+impl Catalogue {
+    fn new(index: Index) -> Catalogue {
+        let mut names = HashSet::new();
+        let shared_names = index.families().iter().map(|family| family.family.to_lowercase()).filter(|name| !names.insert(name.clone())).collect();
+        Catalogue { search: Search::new(&index), index: Arc::new(index), shared_names }
+    }
 }
 
 /// The Fonts panel's state: the installed fonts and the catalogue with the search, the filters, the downloads in
@@ -455,8 +515,26 @@ pub struct FontsPanel {
     pub(crate) applied: Option<FaceInfo>,
     /// The text selected in the host's document, which the samples show in place of the user's own.
     pub(crate) selected_text: Option<String>,
-    /// A narrow panel shows the filters in place of the list.
+    /// The Filters popover of a panel without a filter pane is open.
     pub(crate) filters_open: bool,
+    /// The Sample Text popover is open.
+    pub(crate) sample_open: bool,
+    /// The host has the download and system font switches in a menu of its own, not at the end of the filters.
+    pub(crate) settings_in_menu: bool,
+    /// The panel is too narrow for a filter pane.
+    pub(crate) column: bool,
+    /// The panel shows the details beside the list.
+    pub(crate) pane: bool,
+    /// The tab whose selected family the details pane follows.
+    pane_for: Option<Tab>,
+    /// The selected card of each tab, by [`Tab::slot`].
+    pub(crate) selected: [Option<CardKey>; 2],
+    /// Whether automation selected the card of each tab.
+    pub(crate) selected_injected: [bool; 2],
+    /// Whether automation switched to the current tab.
+    tab_injected: bool,
+    /// A family whose removal the user has to confirm, with its files' faces.
+    pub(crate) removing: Option<Removing>,
     pub(crate) catalog: Arc<Catalog>,
     pub(crate) installer: Arc<dyn Installer>,
     pub(crate) catalogue: Result<Catalogue, String>,
@@ -474,9 +552,8 @@ pub struct FontsPanel {
     /// What the Sources settings show: the URL being typed, and the last problem.
     pub(crate) source_url: String,
     pub(crate) source_message: Option<(bool, String)>,
-    /// Families per category (all first) and per install state, for the other filters as set.
+    /// Families per category (all first), for the other filters as set.
     pub(crate) category_counts: [usize; 6],
-    pub(crate) show_counts: [usize; 3],
     pub(crate) installed: Vec<InstalledFamily>,
     /// The installed faces by the catalogue family they count toward.
     pub(crate) installs: Installs,
@@ -490,6 +567,8 @@ pub struct FontsPanel {
     pub(crate) detail_cancels: Vec<(egui::Id, u64)>,
     /// Whether automation opened the sheet and triggered its automatic NOTICE read.
     pub(crate) detail_injected: bool,
+    /// When the details pane first showed the open family.
+    detail_since: Option<f64>,
     /// Downloaded preview files, never installed.
     pub(crate) previews: Arc<Catalog>,
     pub(crate) previewed: HashMap<String, Vec<FaceInfo>>,
@@ -502,6 +581,12 @@ pub struct FontsPanel {
     pub(crate) jobs: Jobs,
     /// A download waiting for consent, and whether automation requested it.
     pub(crate) asking: Option<(Pending, bool)>,
+    /// The answer given on the download card in this pass.
+    pub(crate) consent_answer: Option<bool>,
+    /// The download card has just appeared: the keyboard goes to its Allow Downloads.
+    pub(crate) focus_consent: bool,
+    /// What held the keyboard focus when the download card appeared.
+    asker: Option<egui::Id>,
     /// An install waiting for the user's answer about fonts of its name already installed, and its input origin.
     pub(crate) same_name: Option<(SameName, bool)>,
     /// Install and preview problems, by source and index name.
@@ -582,7 +667,7 @@ impl FontsPanel {
     /// A panel whose settings are the Host's `fonts_panel` section, read on its first frame and written when the
     /// panel changes them; defaults kept in memory without a Host.
     pub fn new(options: Options) -> FontsPanel {
-        let catalogue = options.index.map(|index| Catalogue { search: Search::new(&index), index: Arc::new(index) });
+        let catalogue = options.index.map(Catalogue::new);
         let previews = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
         let subsets = Subsets::new(Arc::clone(&options.installer));
         FontsPanel {
@@ -596,6 +681,15 @@ impl FontsPanel {
             applied: None,
             selected_text: None,
             filters_open: false,
+            sample_open: false,
+            settings_in_menu: false,
+            column: false,
+            pane: false,
+            pane_for: None,
+            selected_injected: [false; 2],
+            tab_injected: false,
+            selected: [None, None],
+            removing: None,
             catalog: options.catalog,
             craft_apps_only: options.installer.craft_apps_only(),
             installer: options.installer,
@@ -612,7 +706,6 @@ impl FontsPanel {
             source_url: String::new(),
             source_message: None,
             category_counts: [0; 6],
-            show_counts: [0; 3],
             installed: Vec::new(),
             installs: Installs::default(),
             installed_generation: None,
@@ -622,6 +715,7 @@ impl FontsPanel {
             detail: None,
             detail_cancels: Vec::new(),
             detail_injected: false,
+            detail_since: None,
             previews,
             previewed: HashMap::new(),
             subsets,
@@ -629,6 +723,9 @@ impl FontsPanel {
             legal: LegalTexts::new(),
             jobs: Jobs::new(),
             asking: None,
+            consent_answer: None,
+            focus_consent: false,
+            asker: None,
             same_name: None,
             failed: HashMap::new(),
             failed_removals: Vec::new(),
@@ -661,8 +758,8 @@ impl FontsPanel {
         self.subsets.loading()
     }
 
-    /// Shows `index` (after the host fetched the sources, say). The details sheet closes, as family positions
-    /// change.
+    /// Shows `index` (after the host fetched the sources, say). The details close and no card is selected, as family
+    /// positions change.
     pub fn set_index(&mut self, index: Result<Index, String>) {
         if let Ok(old) = &self.catalogue {
             self.pending_language_id = self.query.language.and_then(|i| old.index.languages().get(i)).map(|language| language.id.clone());
@@ -671,10 +768,12 @@ impl FontsPanel {
             let id = self.pending_language_id.take()?;
             index.languages().iter().position(|language| language.id == id)
         });
-        self.catalogue = index.map(|index| Catalogue { search: Search::new(&index), index: Arc::new(index) });
+        self.catalogue = index.map(Catalogue::new);
         self.index_generation = self.index_generation.wrapping_add(1);
         self.results_for = None;
         self.detail = None;
+        self.selected[Tab::Catalogue.slot()] = None;
+        self.pane_for = None;
         self.asking = None;
         self.same_name = None;
         if let Ok(c) = &self.catalogue
@@ -684,8 +783,9 @@ impl FontsPanel {
         }
     }
 
-    /// Reads the indexes again without a request: after a source was added or removed.
-    pub(crate) fn reload_index(&mut self) {
+    /// Reads the indexes again without a request: after a source was added or removed, or when the list on this computer
+    /// couldn't be read. The panel's Try Again on a damaged list calls it.
+    pub fn reload_index(&mut self) {
         let index = self.installer.indexes().map_err(|e| e.0);
         self.set_index(index);
     }
@@ -778,7 +878,14 @@ impl FontsPanel {
         self.downloads_switch = show;
     }
 
-    /// Whether installed fonts have an Apply button, on their cards and on their styles in the details sheet. Off by
+    /// Whether the host has the "Allow font downloads" and "Keep fonts in Craft apps only" switches in a menu of its own,
+    /// with [`FontsCommand::AllowDownloads`] and [`FontsCommand::CraftAppsOnly`]. Off by default: they then stand at the
+    /// end of the filters.
+    pub fn settings_in_menu(&mut self, on: bool) {
+        self.settings_in_menu = on;
+    }
+
+    /// Whether installed fonts have an Apply button, on their cards and on their styles in the details. Off by
     /// default; a host with a document turns it on and applies the face [`FontsPanelOutput::apply`] reports.
     pub fn offer_apply(&mut self, offer: bool) {
         self.offers_apply = offer;
@@ -900,8 +1007,9 @@ impl FontsPanel {
         self.show
     }
 
-    /// Shows the catalogue families of `filter`. The panel's Show filter shows the choice, and the user changes it from
-    /// there.
+    /// Shows the catalogue families of `filter`. The panel's "Hide installed fonts" is on for
+    /// [`ShowFilter::NotInstalled`]; every choice but [`ShowFilter::All`] counts as a filter, which Clear Filters turns
+    /// off.
     pub fn set_show_filter(&mut self, filter: ShowFilter) {
         self.show = filter;
     }
@@ -941,10 +1049,27 @@ impl FontsPanel {
         }
     }
 
+    /// What tells the open details from another family's: the pane scrolls back to its top for each.
+    fn detail_name(&self) -> String {
+        format!("{:?}", self.detail)
+    }
+
     pub(crate) fn open_detail(&mut self, detail: Detail) {
         self.detail = Some(detail);
         self.detail_cancels.clear();
         self.detail_injected = self.injected;
+        self.detail_since = None;
+    }
+
+    /// Reads the NOTICE of the family in the details pane once the pane has shown it for [`DETAIL_REST_SECONDS`], so
+    /// that stepping through the list starts no download for the families passed. Returns how long is left.
+    fn read_notice_at_rest(&mut self, host: Option<&Arc<Host>>, now: f64) -> Option<f64> {
+        let left = DETAIL_REST_SECONDS - (now - *self.detail_since.get_or_insert(now));
+        if left > 0.0 {
+            return Some(left);
+        }
+        self.read_notice(host);
+        None
     }
 
     /// Has the user allowed downloads from Google Fonts? A suite-wide setting of the font store, off until they
@@ -970,6 +1095,11 @@ impl FontsPanel {
     /// focus and after the panel changes it itself.
     pub(crate) fn allowed(&mut self) -> bool {
         self.allowed_for(false)
+    }
+
+    /// [`FontsPanel::allowed`] as the pass read it, for what draws without changing the panel.
+    pub(crate) fn allowed_as_read(&self) -> bool {
+        self.consent[0].unwrap_or_else(|| self.downloads_allowed())
     }
 
     pub(crate) fn allowed_for(&mut self, injected: bool) -> bool {
@@ -1070,6 +1200,10 @@ impl FontsPanel {
                 {
                     self.system_font_issues.remove(&issue);
                 }
+            }
+            if matches!(result, Ok(Finished::Installed { .. } | Finished::Previewed(_))) && self.subsets.unreachable().is_some() {
+                // A download went through, so the connection is back.
+                self.subsets.forget_failures();
             }
             match result {
                 Ok(Finished::Installed { source, change }) => {
@@ -1341,28 +1475,19 @@ impl FontsPanel {
         };
         let any_category = Query { category: None, ..self.query.clone() };
         let mut by_category = [0usize; 6];
-        let mut by_state = [0usize; 3];
         for i in c.search.families(&c.index, &any_category) {
             let Some(f) = c.index.families().get(i) else { continue };
-            let in_category = self.query.category.is_none_or(|q| categories(f).any(|fc| fc == q));
-            if !from(i, &self.source) {
+            if !from(i, &self.source) || !shows(self.show, i) {
                 continue;
             }
-            if shows(self.show, i) {
-                by_category[0] += 1;
-                for fc in categories(f) {
-                    if let Some(pos) = Category::ALL.iter().position(|x| *x == fc) {
-                        by_category[pos + 1] += 1;
-                    }
+            by_category[0] += 1;
+            for fc in categories(f) {
+                if let Some(pos) = Category::ALL.iter().position(|x| *x == fc) {
+                    by_category[pos + 1] += 1;
                 }
-            }
-            if in_category {
-                by_state[0] += 1;
-                by_state[if installed(i) { 1 } else { 2 }] += 1;
             }
         }
         self.category_counts = by_category;
-        self.show_counts = by_state;
         self.results = c.search.families(&c.index, &self.query).into_iter().filter(|&i| shows(self.show, i) && from(i, &self.source)).collect();
         self.results_for = Some(key);
     }
@@ -1388,6 +1513,46 @@ impl FontsPanel {
         self.installed_shown.0.clone()
     }
 
+    /// How many families the Installed tab showed last.
+    pub(crate) fn installed_shown_len(&self) -> usize {
+        self.installed_shown.0.len()
+    }
+
+    /// The size of the list's samples: the user's, else one for the panel's width.
+    pub(crate) fn points(&self) -> f32 {
+        let settings = &self.settings;
+        if !settings.auto_size || (settings.size - DEFAULT_POINTS).abs() > f32::EPSILON {
+            settings.size
+        } else if self.column {
+            COLUMN_POINTS
+        } else {
+            WIDE_POINTS
+        }
+    }
+
+    /// Takes the panel's `width`: whether it has a filter pane and a details pane. The details pane follows the selected
+    /// card of the tab; without it, the details show in a dialog, which only opens when asked for.
+    fn arrange(&mut self, width: f32) {
+        self.column = width < COLUMN_PANEL;
+        let pane = width >= WIDE_PANEL;
+        if self.pane && !pane {
+            self.detail = None;
+            self.pane_for = None;
+        }
+        self.pane = pane;
+        if pane && self.pane_for != Some(self.tab) {
+            if self.pane_for.is_some() || self.detail.is_none() {
+                self.detail = None;
+                if let Some(detail) = self.selected_card().and_then(|key| self.detail_of(key)) {
+                    self.open_detail(detail);
+                    // The tab was switched and its card selected in earlier passes.
+                    self.detail_injected |= self.tab_injected || self.selected_injected[self.tab.slot()];
+                }
+            }
+            self.pane_for = Some(self.tab);
+        }
+    }
+
     /// The typed sample or preset for a family with `scripts` and index sample `own`.
     pub(crate) fn sample_for<'a>(&self, own: Option<&str>, scripts: impl IntoIterator<Item = &'a str>) -> String {
         if !self.settings.sample.trim().is_empty() {
@@ -1406,10 +1571,23 @@ impl FontsPanel {
     /// Runs `pending` if downloads are allowed, or asks first. An install whose family's name, or one of its PostScript
     /// names, is installed already asks about that first ([`SameName`]).
     pub(crate) fn ask(&mut self, host: Option<&Arc<Host>>, pending: Pending) {
-        let injected = self.injected;
+        // The question about downloads holds one download. The next one is asked for once it is answered.
+        if self.asking.is_none() {
+            self.ask_as(host, pending, self.injected);
+        }
+    }
+
+    /// [`FontsPanel::ask`] for a request that `injected` input made, or not. A download that waited for the consent goes
+    /// through it again: a family of the name can have been installed since. A replacement asks again when it would
+    /// remove other files than the ones the user agreed to.
+    fn ask_as(&mut self, host: Option<&Arc<Host>>, pending: Pending, injected: bool) {
         if self.refuses_download(injected, &pending) {
             return;
         }
+        let (pending, agreed) = match pending {
+            Pending::Replace(install, removals) => (*install, Some(removals)),
+            other => (other, None),
+        };
         if matches!(pending, Pending::Install(..) | Pending::InstallFile(..)) {
             let family = self.index().and_then(|index| index.families().get(pending.family()).cloned());
             if let Some(family) = family {
@@ -1428,6 +1606,11 @@ impl FontsPanel {
                                     others.iter().find(|key| self.installs.removal(key).is_some_and(|removal| self.jobs.pending_removal(&removal)));
                                 if let Some(key) = removing {
                                     SameName::Busy(pending, key.source.clone(), Kind::Remove)
+                                } else if let Some(removals) = agreed
+                                    && removals == self.removals(&others)
+                                {
+                                    self.consent(host, Pending::Replace(Box::new(pending), removals), injected);
+                                    return;
                                 } else {
                                     SameName::Replace { install: pending, others }
                                 }
@@ -1468,8 +1651,13 @@ impl FontsPanel {
             return;
         }
         let Some((SameName::Replace { install, others }, injected)) = self.same_name.take() else { return };
-        let removals = others.iter().filter_map(|key| self.installs.removal(key)).collect();
+        let removals = self.removals(&others);
         self.consent(host, Pending::Replace(Box::new(install), removals), injected || self.injected || automation_command);
+    }
+
+    /// What a replacement of the store families `others` removes.
+    fn removals(&self, others: &[StoreKey]) -> Vec<RemoveRequest> {
+        others.iter().filter_map(|key| self.installs.removal(key)).collect()
     }
 
     /// The name of the source `id` as the panel shows it.
@@ -1493,9 +1681,10 @@ impl FontsPanel {
         }
     }
 
-    /// Removes store files: a whole family, or the files of some of its styles.
-    pub(crate) fn remove(&mut self, host: Option<&Arc<Host>>, family: &str, faces: &[FaceInfo], whole: bool) {
-        if self.refuses_injected(false) || faces.iter().any(|face| self.jobs.removing(face)) {
+    /// Removes store files: a whole family, or the files of some of its styles. `injected` says whether injected input
+    /// asked for it.
+    pub(crate) fn remove(&mut self, host: Option<&Arc<Host>>, family: &str, faces: &[FaceInfo], whole: bool, injected: bool) {
+        if self.refuses_request(injected, false) || faces.iter().any(|face| self.jobs.removing(face)) {
             return;
         }
         let mut files: Vec<_> = faces.iter().filter(|f| f.source == Source::Store).filter_map(|f| f.path.clone()).collect();
@@ -1512,7 +1701,7 @@ impl FontsPanel {
         if whole {
             request.target = self.installs.owner_of_files(&request.files).cloned();
         }
-        if let Some(id) = self.start_job(host, Request::Remove(request, self.injected), None) {
+        if let Some(id) = self.start_job(host, Request::Remove(request, injected), None) {
             self.hide_removal_failures(id, faces);
         }
     }
@@ -1521,9 +1710,9 @@ impl FontsPanel {
         self.catalogue.as_ref().ok().map(|c| Arc::clone(&c.index))
     }
 
-    /// The consent prompt for `pending`: its title and message, the file's size in the user's units and, for a source
-    /// the user added, the server the file comes from.
-    fn consent_text(&self, pending: &Pending, words: &FontsPanelWords, units: &craft_ui::runtime::env::Units) -> Option<(String, String)> {
+    /// What the question about downloading `pending` says: the family, the files' size in the user's units, the source
+    /// and, for a source the user added, the server the file comes from.
+    fn download_facts(&self, pending: &Pending, units: &Units) -> Option<DownloadFacts> {
         let Ok(c) = &self.catalogue else { return None };
         let family = c.index.families().get(pending.family())?;
         let pending = pending.download();
@@ -1557,13 +1746,37 @@ impl FontsPanel {
             let url = c.index.file_urls(family, f).into_iter().next().or_else(|| f.archive.as_ref().map(|a| a.url.clone()))?;
             url_host(&url).map(str::to_owned)
         });
-        let size = units.file_size(size);
-        let args = [("family", family.family.as_str()), ("size", size.as_str()), ("source", source), ("host", host.as_deref().unwrap_or(""))];
-        let text = match &host {
-            None => words.consent_text.fill(&args),
-            Some(_) => words.consent_text_host.fill(&args),
-        };
-        Some((words.consent_title.fill(&[("source", source)]), text))
+        Some(DownloadFacts { family: family.family.clone(), size: units.file_size(size), source: source.to_owned(), host })
+    }
+
+    /// The question about downloads as the card under the list asks it, while a download waits for the answer.
+    fn consent_question(&self, words: &FontsPanelWords, units: &Units) -> Option<ConsentQuestion> {
+        let (pending, _) = self.asking.as_ref()?;
+        let text = self.download_facts(pending, units)?.fill(&words.consent_card_text, &words.consent_card_text_host);
+        Some(ConsentQuestion {
+            title: words.consent_card_title.clone(),
+            text: Label::from(text),
+            not_now: words.not_now.clone(),
+            allow: words.consent_card_allow.clone(),
+        })
+    }
+}
+
+/// What a question about a download names.
+struct DownloadFacts {
+    family: String,
+    size: String,
+    source: String,
+    /// The server, for a source the user added.
+    host: Option<String>,
+}
+
+impl DownloadFacts {
+    /// `curated` with the facts, or `added` for a source the user added.
+    fn fill(&self, curated: &WordTemplate, added: &WordTemplate) -> String {
+        let host = self.host.as_deref().unwrap_or("");
+        let template = if self.host.is_some() { added } else { curated };
+        template.fill(&[("family", &self.family), ("size", &self.size), ("source", &self.source), ("host", host)])
     }
 }
 
@@ -1591,6 +1804,15 @@ pub enum FontsCommand {
     /// While an install asks about a family of the same name: install nothing.
     #[command(label = "Keep Installed Font")]
     KeepInstalled,
+    /// While the card under the list asks about downloads: download nothing, as Escape does with the focus in the panel.
+    #[command(label = "Not Now")]
+    NotNow,
+    /// Allow downloads from the font sources, or stop allowing them. Checked while they are allowed.
+    #[command(label = "Allow Font Downloads")]
+    AllowDownloads,
+    /// Keep new fonts in Craft apps only, or copy them to the system's fonts folder too. Checked while it is on.
+    #[command(label = "Craft Apps Only")]
+    CraftAppsOnly,
 }
 
 /// What [`FontsPanelView::show`] reports.
@@ -1612,14 +1834,18 @@ impl Outcome for FontsPanelOutput {
     }
 }
 
-/// The Fonts panel over a [`FontsPanel`]: the Installed and Browse tabs with a search field across the top, the
-/// filters at the reading start, the toolbar for the sample and the list of family cards. A press or Enter on a card
-/// opens its details sheet; the download consent is a prompt. A panel less than 560 points wide stacks its parts, and
-/// its Filters button shows the filters in place of the list.
+/// The Fonts panel over a [`FontsPanel`]: the Installed and Browse tabs, a search field, the filters and the sample over
+/// a list of family cards. The panel pads its own parts and draws its rules to its edges, so a host shows it without a
+/// margin.
 ///
-/// - **Keys.** The Find command (Cmd or Ctrl+F) focuses the search field. The cards are one Tab stop: Up and Down move
-///   between them, Enter opens the focused one. Escape closes the details sheet, and answers the consent prompt with
-///   Cancel; Enter answers it with Download.
+/// - **Width.** From 560 points the filters stand in a pane at the reading start; a narrower panel opens them in a
+///   popover. From 860 points the details of the selected family stand in a pane at the reading end; a narrower panel
+///   opens them in a dialog with a double click, Enter or Show Details in the card's menu.
+/// - **Downloads.** The first download asks for permission on a card under the list, and in a prompt while the details
+///   dialog is open.
+/// - **Keys.** The Find command (Cmd or Ctrl+F) focuses the search field, and Down in it goes to the list. The cards are
+///   one Tab stop: Up and Down move between them, Right goes to a card's controls. Escape closes the details dialog.
+///   With the focus in the panel, it answers the question about downloads with Not Now.
 /// - **State.** The model is the host's [`FontsPanel`]; the view keeps nothing of its own between passes.
 #[must_use = "show the panel with `show`"]
 #[derive(craft_ui::contract::Pattern)]
@@ -1644,55 +1870,116 @@ impl<'a> FontsPanelView<'a> {
         let view = env.view();
         let words = env.words::<FontsPanelWords>();
         let browse = env.words::<FontsBrowseWords>();
-        let texts = Texts { panel: &words, browse: &browse, format: view.format() };
+        let details_words = env.words::<DetailsWords>();
+        let units = env.units();
+        let texts = Texts { panel: &words, browse: &browse, format: view.format(), units: &units };
         let host = view.host().cloned();
         panel.prepare(host.as_ref(), view.shell().window.active, ui.ctx(), &words);
+        panel.arrange(ui.available_width());
         let search = ui.scope_id().with("search");
         let folder = env.folder();
         let wake = panel.jobs.waker();
-        let width = ui.available_width();
-        let panes = if width < WIDE_PANEL { &NARROW_PANES } else { &PANES };
-        let column = width < COLUMN_PANEL;
+        let shown_detail = panel.detail.clone();
+        let shown_tab = panel.tab;
+        let mut details = if panel.pane && panel.detail.is_some() { Details::read(panel, ui, &env, Place::Pane) } else { None };
+        let mut first_stop = None;
+        // A dialog covers the list, so it is asked about over the dialog.
+        let asked = panel.asking.is_some();
+        let question = if panel.detail.is_some() && !panel.pane { None } else { panel.consent_question(&words, &units) };
+        let area = Area { texts: &texts, folder: &folder, host: host.as_ref(), search, question: question.as_ref() };
         let mut begun = false;
-        let mut shown = Stack::new().fill().label(words.panel.clone()).command_scope(FontsCommand::SCOPE).show(ui, |ui, root| {
-            if !std::mem::replace(&mut begun, true) {
-                panel.subsets.begin(root.now(), &wake);
-            }
-            while let Some((command, fired)) = root.take_command::<FontsCommand>() {
-                match command {
-                    FontsCommand::Find => {
-                        // A search shows its results, which the filters of a narrow panel cover.
-                        panel.filters_open = false;
-                        focus::request(ui.ctx(), FocusTarget::Id(search));
+        let mut now = 0.0;
+        let root = Stack::new().fill().gap(Gap::None).label(words.panel.clone()).command_scope(FontsCommand::SCOPE);
+        let ctx = ui.ctx().clone();
+        let (mut shown, stops) = focus::stops_in(&ctx, || {
+            root.show(ui, |ui, root| {
+                if !std::mem::replace(&mut begun, true) {
+                    now = root.now();
+                    panel.subsets.begin(now, &wake);
+                }
+                while let Some((command, fired)) = root.take_command::<FontsCommand>() {
+                    let automation = fired.source == FireSource::Automation;
+                    match command {
+                        FontsCommand::Find => {
+                            // A search shows its results, which the popovers cover.
+                            panel.filters_open = false;
+                            panel.sample_open = false;
+                            focus::request(ui.ctx(), FocusTarget::Id(search));
+                        }
+                        FontsCommand::ReplaceInstalled => panel.answer_same_name(host.as_ref(), automation),
+                        FontsCommand::KeepInstalled => panel.same_name = None,
+                        FontsCommand::NotNow => panel.consent_answer = Some(false),
+                        // Only the user gives or takes back these permissions.
+                        FontsCommand::AllowDownloads => {
+                            if !panel.refuses_request(panel.injected || automation, true) {
+                                let allowed = panel.allowed();
+                                let _ = panel.set_downloads_allowed(!allowed);
+                            }
+                        }
+                        FontsCommand::CraftAppsOnly => {
+                            if !panel.refuses_request(panel.injected || automation, true) {
+                                panel.set_craft_apps_only(!panel.craft_apps_only);
+                            }
+                        }
                     }
-                    FontsCommand::ReplaceInstalled => panel.answer_same_name(host.as_ref(), fired.source == FireSource::Automation),
-                    FontsCommand::KeepInstalled => panel.same_name = None,
                 }
-            }
-            let replacing = matches!(panel.same_name, Some((SameName::Replace { .. }, _)));
-            root.publish(FontsCommand::Find, CommandState::new());
-            root.publish(FontsCommand::ReplaceInstalled, CommandState::new().enabled(replacing));
-            root.publish(FontsCommand::KeepInstalled, CommandState::new().enabled(panel.same_name.is_some()));
-            if column {
-                panel.column_top_bar(ui, &browse, texts.format, search);
-                if panel.filters_open {
-                    panel.problem_notice(ui, texts.panel);
-                    panel.filters(ui, &texts);
-                    return None;
+                let replacing = matches!(panel.same_name, Some((SameName::Replace { .. }, _)));
+                root.publish(FontsCommand::Find, CommandState::new());
+                root.publish(FontsCommand::ReplaceInstalled, CommandState::new().enabled(replacing));
+                root.publish(FontsCommand::KeepInstalled, CommandState::new().enabled(panel.same_name.is_some()));
+                root.publish(FontsCommand::NotNow, CommandState::new().enabled(question.is_some()));
+                root.publish(FontsCommand::AllowDownloads, CommandState::new().checked(panel.allowed()));
+                let offered = panel.installer.available_to_all_supported();
+                root.publish(FontsCommand::CraftAppsOnly, CommandState::new().enabled(offered).checked(panel.craft_apps_only));
+                let (visible, stops) = focus::stops_in(&ctx, || {
+                    if !panel.pane {
+                        return panel.list_area(ui, &area);
+                    }
+                    let shown = Grid::new(&LIST_AND_DETAILS).fill().gap(Gap::None).show(ui, |ui, _| {
+                        let visible = panel.list_area(ui, &area);
+                        Divider::vertical().show(ui);
+                        let pane = Stack::new().fill().pad(Pad::Roomy).label(details_words.title.clone()).id_salt(("details", panel.detail_name()));
+                        let (_, stops) = focus::stops_in(&ctx, || match &mut details {
+                            Some(details) => {
+                                let pane = pane.scroll(Scroll::vertical());
+                                pane.show(ui, |ui, _| details.show(ui, &env, &mut panel.detail_axes));
+                            }
+                            None => {
+                                pane.show(ui, |ui, _| {
+                                    // Without a font list there is no family to select.
+                                    if panel.tab == Tab::Installed || panel.catalogue.is_ok() {
+                                        let hint = Notice::new(Tone::Neutral, details_words.nothing_selected.clone());
+                                        hint.layout(NoticeLayout::Centred).sizing(Sizing::Fill).show(ui);
+                                    }
+                                });
+                            }
+                        });
+                        first_stop = stops.first;
+                        visible
+                    });
+                    shown.inner.flatten()
+                });
+                // An Escape in the panel that no field and no popover took. With the focus in a prompt or in another part
+                // of the window it belongs there, and with no focus to the window, whose canvas may cancel an edit with it.
+                if question.is_some() && stops.focused && root.take_cancel() {
+                    panel.consent_answer = Some(false);
                 }
-                return panel.main(ui, &texts, &folder, host.as_ref(), true);
-            }
-            panel.top_bar(ui, &browse, texts.format, search);
-            let shown = Grid::new(panes).fill().show(ui, |ui, _| {
-                panel.filters(ui, &texts);
-                panel.main(ui, &texts, &folder, host.as_ref(), false)
-            });
-            shown.inner.flatten()
+                visible
+            })
         });
         // A measuring run has no rows on screen, and a pass that runs again may have the wrong ones.
         let rerun = craft_ui::runtime::frame::will_rerun(ui.ctx());
         let real = shown.settle(|_, visible| (!rerun).then(|| panel.request_subsets(visible.take()))).flatten().is_some();
-        if panel.detail.is_some() {
+        if let Some(mut details) = details {
+            if let Some(seconds) = panel.read_notice_at_rest(host.as_ref(), now) {
+                craft_ui::runtime::frame::request_repaint_after(ui.ctx(), seconds);
+            }
+            details.keep_focus(panel, ui.ctx(), &env, first_stop);
+            if real {
+                details.request(panel);
+            }
+            details.act(panel, host.as_ref());
+        } else if panel.detail.is_some() && !panel.pane {
             if DetailsSheet::new(panel).show(ui).closed {
                 panel.detail = None;
             }
@@ -1707,17 +1994,127 @@ impl<'a> FontsPanelView<'a> {
             craft_ui::runtime::frame::request_repaint_after(ui.ctx(), seconds);
         }
         panel.same_name_prompt(ui, &env, &words, host.as_ref());
-        panel.consent_prompt(ui, &env, &words, host.as_ref());
-        if panel.refused() != refused_before {
+        panel.remove_prompt(ui, &env, &words, host.as_ref());
+        let named = panel.same_name.is_some();
+        if let Some(allow) = panel.consent_answer.take() {
+            panel.answer_consent(host.as_ref(), allow);
+            // Not Now goes back to the button that asked; Allow Downloads turns it into the download's Cancel.
+            let back = panel.asker.take().filter(|_| !allow).unwrap_or_else(|| panel.list_id(search));
+            focus::request(ui.ctx(), FocusTarget::Id(back));
+        } else if panel.allowed()
+            && let Some((pending, injected)) = panel.asking.take()
+        {
+            // The user allowed downloads elsewhere: with the panel's switch, or in another window.
+            panel.ask_as(host.as_ref(), pending, injected);
+        }
+        if panel.detail.is_some() && !panel.pane {
+            panel.consent_prompt(ui, &env, &words, host.as_ref());
+        } else if panel.asking.is_some() && !asked {
+            // A prompt's button goes away with the prompt, so the focus goes back to the list then.
+            panel.asker = focus::focused_rec(ui.ctx()).filter(|_| stops.focused).map(|held| held.stop.id);
+            panel.focus_consent = true;
+            ui.ctx().request_repaint();
+        } else if real {
+            panel.focus_consent = false;
+        }
+        if panel.tab != shown_tab {
+            panel.tab_injected = panel.injected;
+        }
+        if panel.refused() != refused_before || panel.detail != shown_detail || panel.same_name.is_some() != named {
             ui.ctx().request_repaint();
         }
         panel.save_settings(host.as_ref());
         let apply = panel.applied.take().filter(|face| panel.applies(face));
         FontsPanelOutput { response: shown.output, apply }
     }
+
+    /// Shows the panel's place while the host still reads the font index, before it has a [`FontsPanel`] to show: the
+    /// tabs, the toolbar and the filters, which take no input yet, round placeholders for the list, beside the details'
+    /// empty pane where there is room for it.
+    pub fn show_loading(ui: &mut Ui) {
+        let width = ui.available_width();
+        let column = width < COLUMN_PANEL;
+        let points = if column { COLUMN_POINTS } else { WIDE_POINTS };
+        let list = |ui: &mut Ui| loading_panel(ui, column, [&HEAD, &FILTERS_AND_LIST], points);
+        if width < WIDE_PANEL {
+            return list(ui);
+        }
+        Grid::new(&LIST_AND_DETAILS).fill().gap(Gap::None).show(ui, |ui, _| {
+            list(ui);
+            Divider::vertical().show(ui);
+            Stack::new().fill().show(ui, |_, _| {});
+        });
+    }
+}
+
+/// What the parts of a pass share.
+struct Area<'a> {
+    texts: &'a Texts<'a>,
+    folder: &'a Folder,
+    host: Option<&'a Arc<Host>>,
+    search: egui::Id,
+    question: Option<&'a ConsentQuestion>,
 }
 
 impl FontsPanel {
+    /// The tabs, the toolbar and the list, with the filters in a pane at the reading start where there is room. Returns
+    /// the range of visible catalogue cards, if any.
+    fn list_area(&mut self, ui: &mut Ui, area: &Area<'_>) -> Option<Range<usize>> {
+        let Area { texts, folder, host, search, question } = *area;
+        if self.column {
+            self.tabs(ui, texts.browse, texts.format, true);
+            self.toolbar(ui, texts, search, true);
+            Divider::horizontal().show(ui);
+            return self.main(ui, texts, folder, host, search, question);
+        }
+        self.filters_open = false;
+        let shown = Stack::new().fill().gap(Gap::None).show(ui, |ui, _| {
+            Grid::new(&HEAD).fill_width().gap(Gap::None).show(ui, |ui, _| {
+                self.tabs(ui, texts.browse, texts.format, false);
+                self.toolbar(ui, texts, search, false);
+            });
+            Divider::horizontal().show(ui);
+            let shown = Grid::new(&FILTERS_AND_LIST).fill().gap(Gap::None).show(ui, |ui, _| {
+                self.filters(ui, texts);
+                Divider::vertical().show(ui);
+                self.main(ui, texts, folder, host, search, question)
+            });
+            shown.inner.flatten()
+        });
+        shown.inner.flatten()
+    }
+
+    /// Asks before the family in `removing` is removed.
+    fn remove_prompt(&mut self, ui: &mut Ui, env: &Env, words: &FontsPanelWords, host: Option<&Arc<Host>>) {
+        let Some(Removing { family, faces, injected }) = self.removing.clone() else { return };
+        let common = env.words::<CommonWords>();
+        let answers =
+            [FooterButton::new(words.remove.clone(), DialogRole::Destructive), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)];
+        let mut open = true;
+        let out = Prompt::new(Label::from(words.remove_title.fill(&[("family", &family)])), words.remove_text.clone())
+            .answers(answers)
+            .opened(Bind::bound(&mut open))
+            .show(ui);
+        if out.picked.is_some() || !open {
+            self.removing = None;
+        }
+        if out.picked == Some(0) {
+            self.remove(host, &family, &faces, true, injected || self.injected);
+        }
+    }
+
+    /// Takes the user's answer to the question about downloads: allows them and starts the waiting download, or drops it.
+    fn answer_consent(&mut self, host: Option<&Arc<Host>>, allow: bool) {
+        let Some((pending, injected)) = self.asking.take() else { return };
+        if allow
+            && !self.refuses_request(self.injected, true)
+            && !self.refuses_download(injected, &pending)
+            && self.set_downloads_allowed(true).is_ok()
+        {
+            self.ask_as(host, pending, injected);
+        }
+    }
+
     /// The question about a family of the same name, while an install waits for its answer: Replace or Cancel, or OK
     /// where nothing can be replaced. Its answers run [`FontsCommand::ReplaceInstalled`]'s and
     /// [`FontsCommand::KeepInstalled`]'s work.
@@ -1780,10 +2177,11 @@ impl FontsPanel {
         }
     }
 
-    /// The download consent, while a download waits for the user's answer.
+    /// The question about downloads over the details dialog, while a download waits for the user's answer.
     fn consent_prompt(&mut self, ui: &mut Ui, env: &Env, words: &FontsPanelWords, host: Option<&Arc<Host>>) {
-        let Some((pending, injected)) = self.asking.clone() else { return };
-        let Some((title, text)) = self.consent_text(&pending, words, &env.units()) else { return };
+        let Some(facts) = self.asking.as_ref().and_then(|(pending, _)| self.download_facts(pending, &env.units())) else { return };
+        let title = words.consent_title.fill(&[("source", &facts.source)]);
+        let text = facts.fill(&words.consent_text, &words.consent_text_host);
         let common = env.words::<CommonWords>();
         let answers =
             [FooterButton::new(words.consent_allow.clone(), DialogRole::Accept), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)];
@@ -1794,19 +2192,8 @@ impl FontsPanel {
             .answers(answers)
             .opened(Bind::bound(&mut open))
             .show(ui);
-        match out.picked {
-            Some(0) => {
-                self.asking = None;
-                if !self.refuses_request(self.injected, true)
-                    && !self.refuses_download(injected, &pending)
-                    && self.set_downloads_allowed(true).is_ok()
-                {
-                    self.consent(host, pending, injected);
-                }
-            }
-            Some(_) => self.asking = None,
-            None if !open => self.asking = None,
-            None => {}
+        if out.picked.is_some() || !open {
+            self.answer_consent(host, out.picked == Some(0));
         }
     }
 }

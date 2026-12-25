@@ -287,7 +287,7 @@ fn a_slot_that_replayed_a_press_elsewhere_still_takes_each_gesture() {
 
     let (mut context, selected, at) = rested();
     context.frame(vec![secondary(at, true)]).frame(vec![secondary(at, false)]).idle(3);
-    assert_eq!((selected.take(), open(&context)), (vec![], true), "a right click opens the flyout and selects nothing");
+    assert_eq!((selected.take(), open(&context)), (vec![UNDO], true), "a right click opens the flyout and selects the shown tool");
     context.click_at(BESIDE).idle(2);
     assert!(!open(&context), "a press elsewhere closes the open flyout");
 }

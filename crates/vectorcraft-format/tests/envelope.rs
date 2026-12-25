@@ -3,8 +3,8 @@
 use std::io::Write;
 
 use craft_vectorcraft_format::{
-    BLOB_MAGIC, Contents, EXTENSION, Entries, Error, File, Head, INFINITE_CANVAS_SINCE, INLINE_MAX, Image, LEGACY_EXTENSION, LIVE_STAR_SINCE,
-    MAX_ENTRY, ReadError, Tail, VERSION, is_compressed, json_part, sniff, split_tail,
+    BLOB_MAGIC, Contents, EXTENSION, Entries, Error, File, Head, INFINITE_CANVAS_SINCE, INLINE_MAX, Image, LEGACY_EXTENSION, LIVE_FIGURE_SINCE,
+    LIVE_STAR_SINCE, MAX_ENTRY, ReadError, Tail, VERSION, is_compressed, json_part, sniff, split_tail,
 };
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -184,9 +184,9 @@ fn contents_read_pdf_preference_while_skipping_the_payload() {
 
 #[test]
 fn reading_refuses_another_format_and_a_newer_version() {
-    let newer = br#"{"format":"vectorcraft","version":7,"document":0}"#;
+    let newer = br#"{"format":"vectorcraft","version":8,"document":0}"#;
     let other = br#"{"format":"other","version":1,"document":0}"#;
-    for (json, error) in [(&newer[..], Error::TooNew(7)), (other, Error::Format("other".into()))] {
+    for (json, error) in [(&newer[..], Error::TooNew(8)), (other, Error::Format("other".into()))] {
         let file = File::<IgnoredAny>::read(json);
         assert!(matches!(&file, Err(ReadError::Envelope(e)) if *e == error), "{file:?}");
         let contents = Contents::<IgnoredAny>::read(json);
@@ -198,7 +198,7 @@ fn reading_refuses_another_format_and_a_newer_version() {
         assert!(File::<IgnoredAny>::read(json.as_bytes()).is_ok() && Contents::<IgnoredAny>::read(json.as_bytes()).is_ok());
     }
     // A document that does not read is a JSON error, as before the version is looked at.
-    let bad = br#"{"format":"vectorcraft","version":7,"document":7}"#;
+    let bad = br#"{"format":"vectorcraft","version":8,"document":7}"#;
     assert!(matches!(Contents::<Doc>::read(bad), Err(ReadError::Json(_))));
     assert!(Contents::<Doc>::read(b"\"x\"").is_err_and(|e| e.to_string().contains("expected struct File")));
 }
@@ -226,6 +226,16 @@ fn a_new_file_is_written_at_the_infinite_canvas_version() {
 }
 
 #[test]
+fn a_new_file_is_written_at_the_live_figure_version() {
+    // Live hearts, arrows and gears are written only at LIVE_FIGURE_SINCE or later; a reader of
+    // version 6 refuses them.
+    let file = File::new(doc());
+    assert!(file.version >= LIVE_FIGURE_SINCE && LIVE_FIGURE_SINCE > INFINITE_CANVAS_SINCE, "{}", file.version);
+    let figure = format!(r#"{{"format":"vectorcraft","version":{LIVE_FIGURE_SINCE},"document":0}}"#);
+    assert!(File::<IgnoredAny>::read(figure.as_bytes()).is_ok() && Contents::<IgnoredAny>::read(figure.as_bytes()).is_ok());
+}
+
+#[test]
 fn an_array_holds_format_version_document_images_and_profiles_in_that_order() {
     // VectorCraft reads a top-level array by position, in this order.
     let png = r#"{"mime":"image/png","data":"iVBORw0KGgo="}"#;
@@ -244,7 +254,7 @@ fn an_array_holds_format_version_document_images_and_profiles_in_that_order() {
     let contents = Contents::<Doc>::read(full.as_bytes()).unwrap();
     assert_eq!((contents.images.len(), contents.profiles.len()), (1, 1));
     assert!(contents.images.contains_key("k") && contents.profiles.contains_key("Gray"));
-    for json in [r#"["vectorcraft",3,{},{"layers":[]},{}]"#, r#"["vectorcraft",3]"#, r#"["vectorcraft",7,{"layers":[]}]"#] {
+    for json in [r#"["vectorcraft",3,{},{"layers":[]},{}]"#, r#"["vectorcraft",3]"#, r#"["vectorcraft",8,{"layers":[]}]"#] {
         assert!(Contents::<Doc>::read(json.as_bytes()).is_err(), "{json}");
         assert!(File::<Doc>::read(json.as_bytes()).is_err(), "{json}");
     }

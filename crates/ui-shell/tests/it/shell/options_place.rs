@@ -9,11 +9,12 @@ use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::{RootEnv, WindowKey};
-use craft_ui::shell::{AppShell, BarGrip, OptionsBarPlace};
+use craft_ui::runtime::frame::{ChromeToggle, request_chrome_toggle};
+use craft_ui::shell::{AppShell, BarGrip, OptionsBarPlace, ScreenMode};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
 use egui::emath::TSTransform;
-use egui::{Event, Key, Modifiers, Pos2, Rect, pos2, vec2};
+use egui::{Event, Key, Modifiers, Pos2, Rect, ViewportId, pos2, vec2};
 
 /// What one frame of the shell showed.
 struct Seen {
@@ -28,6 +29,7 @@ struct Seen {
 struct Window {
     frames: Frames,
     place: OptionsBarPlace,
+    mode: ScreenMode,
     /// Whether the bottom band docks the bar.
     bottom_dock: bool,
     fixed_float: bool,
@@ -43,6 +45,7 @@ impl Window {
         Window {
             frames: Frames::new(),
             place: OptionsBarPlace::default(),
+            mode: ScreenMode::Standard,
             bottom_dock: true,
             fixed_float: false,
             wide_content: false,
@@ -53,7 +56,7 @@ impl Window {
     }
 
     fn pass(&mut self, events: Vec<Event>) -> Seen {
-        let Window { frames, place, bottom_dock, fixed_float, wide_content, padded_bar, leading_grip, scale } = self;
+        let Window { frames, place, mode, bottom_dock, fixed_float, wide_content, padded_bar, leading_grip, scale } = self;
         let bottom_dock = *bottom_dock;
         let mut seen = Seen { grip: Rect::NOTHING, content: Rect::NOTHING, body: Rect::NOTHING, options: None, clip: Rect::NOTHING };
         frames.frame(events, |ui| {
@@ -66,6 +69,7 @@ impl Window {
             let shell = AppShell::new(WindowKey::main());
             let shell = if *fixed_float { shell.fixed_floating_options_bar(160, 7, 18) } else { shell };
             let out = shell
+                .screen_mode(Bind::bound(&mut *mode))
                 .options_place(Bind::bound(&mut *place))
                 .options_bottom_dock(bottom_dock)
                 .options_bar(
@@ -149,12 +153,12 @@ fn dragging_the_bar_grip_docks_or_floats_the_options_bar_and_escape_leaves_it() 
     let middle = body.center();
     window.hold(middle);
     assert_eq!(window.place, OptionsBarPlace::default(), "the bar stays where it is until the release");
-    window.drop_at(middle);
+    let floating = window.drop_at(middle);
     let at = window.place.at.expect("a released floating bar has a place");
     assert!(window.place.floating && !window.place.bottom, "a release between the bands floats the bar");
     assert!(at[0].abs() < 0.5, "the bar is as wide as the body, so it stays inside at its left edge");
-    assert!((at[1] - (middle.y - grab.y - body.top())).abs() < 0.5, "the bar keeps the grab: pointer minus grab, relative to the body");
-    let floating = window.settle();
+    assert!(floating.body.top() < body.top(), "the body takes the band the bar left");
+    assert!((at[1] - (middle.y - grab.y - floating.body.top())).abs() < 0.5, "the bar keeps the grab: pointer minus grab, relative to the body");
     assert!(floating.options.is_none(), "a floating bar claims no slot");
     assert!(floating.body.height() > body.height(), "a floating bar takes no room from the body");
 
@@ -265,6 +269,28 @@ fn without_the_bottom_dock_the_lower_half_of_a_short_room_floats_the_options_bar
     window.hold(upper);
     window.drop_at(upper);
     assert!(!window.place.floating && !window.place.bottom, "a release in the upper half still docks the bar at the top");
+}
+
+/// storytold/photocraft#32017
+#[trial]
+fn fixed_float_lands_at_the_height_it_was_dropped_from_either_edge_and_from_a_reveal() {
+    for (bottom, mode) in [(false, ScreenMode::Standard), (true, ScreenMode::Standard), (false, ScreenMode::FullScreen)] {
+        let mut window = Window { fixed_float: true, mode, ..Window::new() };
+        window.frames.window(vec2(640.0, 400.0));
+        window.place = OptionsBarPlace::new(bottom, false, None);
+        window.settle();
+        if mode == ScreenMode::FullScreen {
+            request_chrome_toggle(&window.frames.ctx, ViewportId::ROOT, ChromeToggle::Panels);
+        }
+        let docked = window.settle();
+        let bar = docked.options.expect("the bar shows docked");
+        assert_eq!(bar.intersects(docked.body.shrink(1.0)), mode == ScreenMode::FullScreen, "only a revealed bar covers the body");
+        let to = docked.body.center();
+        window.hold(to);
+        let grip = window.drop_at(to).grip;
+        assert!(window.place.floating, "the bar floats");
+        assert!(grip.y_range().contains(to.y), "docked at the bottom {bottom}, {mode:?}: the grip is at {grip:?}, dropped at {to:?}");
+    }
 }
 
 #[trial]
