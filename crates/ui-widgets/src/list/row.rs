@@ -608,7 +608,9 @@ pub struct ListRow<'a> {
     pub(super) statuses: Vec<StatusCell>,
     /// The tooltips over text cells (`cell_tip`), one per column.
     pub(super) tips: Vec<(ColumnKey, Label)>,
-    /// The tooltip over the empty room after the label (`room_tip`).
+    /// A tooltip over the empty room between the end of the label and the trailing items, shown below the row. The
+    /// label keeps its own, its whole text while it is cut; a row whose label leaves no room shows no tooltip here.
+    #[prop(into)]
     pub(super) room_tip: Option<Label>,
     /// An icon before the label. A thumbnail takes its place.
     #[prop]
@@ -1012,14 +1014,6 @@ impl<'a> ListRow<'a> {
     pub fn cell_tip(mut self, column: ColumnKey, tip: impl Into<Label>) -> Self {
         self.tips.retain(|(held, _)| *held != column);
         self.tips.push((column, tip.into()));
-        self
-    }
-
-    /// A tooltip over the empty room between the end of the label and the trailing items, shown below the row. The
-    /// label keeps its own, its whole text while it is cut; a row whose label leaves no room shows no tooltip here.
-    #[must_use]
-    pub fn room_tip(mut self, tip: impl Into<Label>) -> Self {
-        self.room_tip = Some(tip.into());
         self
     }
 
