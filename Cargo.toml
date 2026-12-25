@@ -355,6 +355,7 @@ unused_workspace_dependencies = "allow"
 cognitive_complexity = "deny"
 too_many_arguments = "deny"
 wildcard_imports = "deny"
+while_float = "deny"
 dbg_macro = "warn"
 todo = "warn"
 

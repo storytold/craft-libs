@@ -2559,6 +2559,7 @@ impl<'a> ClipLane<'a> {
             if dash > 0.0 {
                 draw.faded(Opacity::SECONDARY, |draw| {
                     let mut y = body.top();
+                    #[expect(clippy::while_float, reason = "one turn for each dash of a clip's height")]
                     while y < body.bottom() {
                         let end = (y + dash).min(body.bottom());
                         draw.stroke(&PaintShape::Path(vec![pos2(centre.x, y), pos2(centre.x, end)]), StrokeWidth::Hairline, look.through_mark);
@@ -2831,6 +2832,7 @@ pub(super) fn stripes(draw: &craft_ui::primitives::Draw<'_>, body: Rect, look: &
     }
     let height = body.height();
     let mut x = body.left() - height;
+    #[expect(clippy::while_float, reason = "one turn for each stripe across a lane, a quarter of a control's height apart")]
     while x < body.right() {
         let (from, to) = (x.max(body.left()), (x + height).min(body.right()));
         if from < to {
