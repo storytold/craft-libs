@@ -336,6 +336,21 @@ const PALE_ACCENT_NAME: &str = concat!("zz_i24963_", "pale_accent");
 const PALE_ACCENT: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
 <rect x=\"4\" y=\"4\" width=\"12\" height=\"16\" fill=\"#fff\"/><rect x=\"8\" y=\"10\" width=\"12\" height=\"4\" fill=\"#000\"/>\
 <rect class=\"accent\" x=\"4\" y=\"20\" width=\"12\" height=\"2\" fill=\"#dbeafe\"/></svg>";
+/// The same with the accent part in translucent white.
+const FAINT_ACCENT_NAME: &str = concat!("zz_i24963_", "faint_accent");
+const FAINT_ACCENT: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<rect x=\"4\" y=\"4\" width=\"12\" height=\"16\" fill=\"#fff\"/><rect x=\"8\" y=\"10\" width=\"12\" height=\"4\" fill=\"#000\"/>\
+<rect class=\"accent\" x=\"4\" y=\"20\" width=\"12\" height=\"2\" fill=\"#fff\" fill-opacity=\"0.4\"/></svg>";
+/// The same with the pale accent part only in the enabled look: a pointer shows it in a pack's icon, not in an app's.
+const ENABLED_ACCENT_NAME: &str = concat!("zz_i24963_", "enabled_accent");
+const ENABLED_ACCENT: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<rect x=\"4\" y=\"4\" width=\"12\" height=\"16\" fill=\"#fff\"/><rect x=\"8\" y=\"10\" width=\"12\" height=\"4\" fill=\"#000\"/>\
+<rect class=\"accent on\" x=\"4\" y=\"20\" width=\"12\" height=\"2\" fill=\"#dbeafe\"/></svg>";
+/// The same with a round accent part in a gray a little nearer black than white, whose edge pixels are faint.
+const ROUND_ACCENT_NAME: &str = concat!("zz_i24963_", "round_accent");
+const ROUND_ACCENT: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<rect x=\"4\" y=\"4\" width=\"12\" height=\"16\" fill=\"#fff\"/><rect x=\"8\" y=\"10\" width=\"12\" height=\"4\" fill=\"#000\"/>\
+<circle class=\"accent\" cx=\"19\" cy=\"19\" r=\"3.3\" fill=\"#737373\"/></svg>";
 /// A black bar wholly under a page fixed in white.
 const COVERED_NAME: &str = concat!("zz_i24963_", "covered");
 const COVERED: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
@@ -355,6 +370,9 @@ const WHITE_PARTS_SET: AppIcons = AppIcons::new(
         (ENABLED_PAGE_NAME, ENABLED_PAGE.as_bytes()),
         (DISABLED_SLASH_NAME, DISABLED_SLASH.as_bytes()),
         (PALE_ACCENT_NAME, PALE_ACCENT.as_bytes()),
+        (FAINT_ACCENT_NAME, FAINT_ACCENT.as_bytes()),
+        (ENABLED_ACCENT_NAME, ENABLED_ACCENT.as_bytes()),
+        (ROUND_ACCENT_NAME, ROUND_ACCENT.as_bytes()),
         (COVERED_NAME, COVERED.as_bytes()),
         (GRAY_NAME, GRAY.as_bytes()),
     ],
@@ -394,7 +412,11 @@ fn the_marks_of_an_icon_leave_out_its_white_parts() {
     assert_eq!(marks_mask(GRAY_NAME).as_ref(), Some(&drawn), "a gray bar is as strong a mark as a black one");
     assert_eq!(marks_mask(FIXED_PAGE_NAME), Some(drawn), "a page fixed in white is left out as well");
 
-    for name in [WHITE_NAME, LIGHT_INK_NAME, ENABLED_PAGE_NAME, DISABLED_SLASH_NAME, PALE_ACCENT_NAME, COVERED_NAME, CATALOG_NAME] {
+    assert!(marks_mask(ENABLED_ACCENT_NAME).is_some(), "an accent part a pointer does not show changes nothing");
+    assert!(marks_mask(ROUND_ACCENT_NAME).is_some(), "the faint edge of a dark accent part is not pale");
+
+    for name in [WHITE_NAME, LIGHT_INK_NAME, ENABLED_PAGE_NAME, DISABLED_SLASH_NAME, PALE_ACCENT_NAME, FAINT_ACCENT_NAME, COVERED_NAME, CATALOG_NAME]
+    {
         let icon = icon(name);
         assert!(icon.is_some(), "{name} resolves");
         assert_eq!(icon.and_then(|icon| icon.marks()), None, "{name} is drawn whole");
@@ -414,6 +436,7 @@ fn the_marks_of_a_packs_icon_leave_out_its_white_parts() {
         icon.and_then(|icon| icon.marks()).map(|marks| marks.mask(24.0, 1.0))
     };
     assert_eq!(marks_of(LIGHT_INK), None, "a pack's white ink beside a fixed part is drawn whole");
+    assert_eq!(marks_of(ENABLED_ACCENT), None, "a pack's icon shows its enabled parts, so its pale accent keeps it whole");
     let marks = marks_of(PAGE);
     assert!(marks.is_some(), "the pack's page has white parts");
     let Some(marks) = marks else { return };

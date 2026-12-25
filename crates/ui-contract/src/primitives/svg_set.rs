@@ -229,8 +229,9 @@ impl Registry {
 struct IconRuns {
     documents: Vec<Arc<[u8]>>,
     order: Arc<[(u16, Class)]>,
-    /// The layer of the one-ink icon's marks when it has white parts beside them, found when a pointer first draws it.
-    marks: OnceLock<Option<Layer>>,
+    /// How far the one-ink icon's strongest color is from white, in 255ths, when it has white parts beside its marks;
+    /// found when a pointer first draws it.
+    marks_ink: OnceLock<Option<u8>>,
 }
 
 /// How many icons of the registered set called `name` have been split into runs, refused ones included.
@@ -251,7 +252,7 @@ fn icon_runs(svg: &[u8]) -> Result<IconRuns, String> {
     Ok(IconRuns {
         documents: documents.into_iter().map(|(_, document)| Arc::from(document.into_bytes())).collect(),
         order: Arc::from(order),
-        marks: OnceLock::new(),
+        marks_ink: OnceLock::new(),
     })
 }
 
@@ -274,7 +275,7 @@ impl IconPack {
                 svg: Arc::clone(svg),
                 directional: find(name).is_some_and(|index| DIRECTIONAL[index]),
                 parses: OnceLock::new(),
-                marks: OnceLock::new(),
+                marks_ink: OnceLock::new(),
             })
             .collect();
         let base = match &def.base {
@@ -569,18 +570,19 @@ pub(crate) fn runs_of(entry: Entry) -> Arc<[(u16, Class)]> {
 /// The [`Layer::Marks`] a pointer draws apart from the white parts of `entry`, found once for each drawing; `None` for an
 /// icon it draws whole. Catalog drawings are in one ink. `pack` is the pack a pack entry was found in.
 pub(crate) fn marks_of(entry: Entry, pack: Option<&IconPack>) -> Option<Layer> {
-    match entry {
+    let ink = match entry {
         Entry::Catalog(_) => None,
         Entry::App { set, icon } => {
             let registry = APPS.read().unwrap_or_else(PoisonError::into_inner);
             let svg = registry.sets[set].icons[icon].1;
-            *registry.runs_at(set, icon)?.marks.get_or_init(|| find_marks(svg, Layer::Silhouette.style_sheet_for(svg)))
+            *registry.runs_at(set, icon)?.marks_ink.get_or_init(|| find_marks_ink(svg, Layer::Silhouette.style_sheet_for(svg)))
         }
         Entry::Pack { icon, .. } => {
             let drawing = pack?.icons.get(icon as usize)?;
-            *drawing.marks.get_or_init(|| find_marks(drawing.svg.as_bytes(), None))
+            *drawing.marks_ink.get_or_init(|| find_marks_ink(drawing.svg.as_bytes(), None))
         }
-    }
+    };
+    ink.map(|ink| Layer::Marks { ink })
 }
 
 /// The side, in pixels, an icon is drawn at to look for its white parts: four to a unit of the usual 24-unit box, so a
@@ -588,28 +590,34 @@ pub(crate) fn marks_of(entry: Entry, pack: Option<&IconPack>) -> Option<Layer> {
 const WHITE_CHECK_PX: u32 = 96;
 /// Hides every part but the unclassed ones.
 const UNCLASSED: &str = ".accent, .accent *, .fixed, .fixed *, .on, .on *, .off, .off * { visibility: hidden }";
-/// Hides every part but the `accent` ones a one-ink icon shows.
-const ACCENTS: &str = "* { visibility: hidden } .accent, .accent * { visibility: visible } .on, .on * { visibility: hidden }";
+/// Hides every part but the `accent` ones.
+const ACCENTS: &str = "* { visibility: hidden } .accent, .accent * { visibility: visible }";
 
-/// The marks of `svg` when it shows opaque plain white and a mark (a color nearer black than white) under the style sheet
-/// `whole`, and its unclassed parts show a mark by themselves. Unclassed parts all in white are a drawing for a dark
-/// ground, whose white is its mark; a faint shadow or a part under the white does not change that. An `accent` part's
-/// color stands for the accent ink, so an icon with a pale accent has no white parts. Neither has a drawing that fails.
-fn find_marks(svg: &[u8], whole: Option<&str>) -> Option<Layer> {
+/// How far the strongest unclassed color of `svg` is from white, in 255ths, when the icon has white parts to draw apart:
+/// it shows opaque plain white and a mark (a color nearer black than white) under the style sheet `whole`, and its
+/// unclassed parts show a mark by themselves. Unclassed parts all in white are a drawing for a dark ground, whose white
+/// is its mark; a faint shadow or a part under the white does not change that. An `accent` part's color stands for the
+/// accent ink, so an icon with a pale accent has no white parts. Neither has a drawing that fails.
+fn find_marks_ink(svg: &[u8], whole: Option<&str>) -> Option<u8> {
     let drawn = |sheet| draw(svg, sheet, None, WHITE_CHECK_PX, 0.0, false).ok();
     let icon = drawn(whole)?;
     let shows_white = icon.pixels().iter().any(|p| [p.red(), p.green(), p.blue(), p.alpha()] == [u8::MAX; 4]);
     if !shows_white || !icon.pixels().iter().any(|p| without_white(*p) > u8::MAX / 2) {
         return None;
     }
-    let pale = |p: &tiny_skia::PremultipliedColorU8| p.alpha() > u8::MAX / 2 && without_white(*p) <= p.alpha() / 2;
-    if svg_may_match_class(svg, b"accent") && drawn(Some(ACCENTS))?.pixels().iter().any(pale) {
+    // A translucent accent is as pale as its color. The channels are rounded up for the color and again for the edge's
+    // coverage, which alone makes the faintest edge pixel of a dark accent look pale. `whole` comes last, so an accent the
+    // icon hides stays hidden.
+    const ROUNDING: u8 = 2;
+    let pale = |p: &tiny_skia::PremultipliedColorU8| without_white(*p).saturating_add(ROUNDING) <= p.alpha() / 2;
+    let accents = format!("{ACCENTS} {}", whole.unwrap_or_default());
+    if svg_may_match_class(svg, b"accent") && drawn(Some(&accents))?.pixels().iter().any(pale) {
         return None;
     }
     let unclassed = drawn(Some(UNCLASSED))?;
     let strongest = unclassed.pixels().iter().max_by_key(|p| without_white(**p))?;
     let mark = without_white(*strongest);
-    (mark > u8::MAX / 2).then(|| Layer::Marks { ink: share_of(mark, strongest.alpha()) })
+    (mark > u8::MAX / 2).then(|| share_of(mark, strongest.alpha()))
 }
 
 /// The alpha of `pixel` less the white in its color: all of it for black, nothing for white. tiny-skia's pixels are
