@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: a picked segment has the accent edge at high contrast
+
+- Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
+  contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
+  a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
+
 ### craft-ui-contract, craft-ui-panels, craft-ui-patterns: Shift+Tab in full screen shows every docked panel
 
 - In body-only mode Shift+Tab shows the start dock and the panels beside the canvas too, not the end dock alone
@@ -13,12 +19,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   canvas keeps the whole body. Before, they took room from it and ran on under the docks.
 - `SplitArea::without_dividers` and `FrameRules::groups_over` let a host show such groups, and then their dividers, after
   the canvas.
-
-### craft-ui-widgets: a picked segment has the accent edge at high contrast
-
-- Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
-  contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
-  a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
 
 ### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
 
