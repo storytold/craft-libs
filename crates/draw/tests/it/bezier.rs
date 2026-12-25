@@ -237,6 +237,7 @@ struct State {
     body_drag: bool,
     pressed_empty: bool,
     constrain: bool,
+    hidden_anchor_move: bool,
     rotation: f64,
     flip: bool,
     /// The canvas shows a document and keeps the view it reports, so page keys move it.
@@ -332,6 +333,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         body_drag: false,
         pressed_empty: false,
         constrain: false,
+        hidden_anchor_move: false,
         rotation: 0.0,
         flip: false,
         pans,
@@ -418,7 +420,8 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 .segment_mark(st.segment_mark)
                 .path_options(&st.options)
                 .body_drag(st.body_drag)
-                .constrain_path_dragging(st.constrain);
+                .constrain_path_dragging(st.constrain)
+                .hidden_anchor_move(st.hidden_anchor_move);
             let output = match st.anchor_reach_px {
                 Some(px) => overlay.anchor_reach_px(px),
                 None => overlay,
@@ -3602,4 +3605,77 @@ fn a_press_on_an_anchor_takes_it_over_a_shown_handle_end_within_reach() {
     h.drag(at, vec2(-FAR, 0.0));
     assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { knot, side: HandleSide::In, .. }) if knot == kr(2)), "{:?}", h.last_change());
     assert_eq!(h.state.borrow().selection, sel(1, &[(0, 1)]), "a handle drag keeps the selection");
+}
+
+/// [`two_paths`] under a Convert Point that moves hidden anchors, with the second path's anchors hidden.
+fn hidden_convert() -> Harness {
+    let mut h = two_paths();
+    h.update(|st| {
+        st.tool = BezierTool::Convert;
+        st.hidden_anchor_move = true;
+        st.selection = sel(2, &[]).shown(Some(Vec::new()));
+    });
+    h
+}
+
+// photocraft#12743: the first drag from a hidden anchor moves it in one step and draws the anchors, so the next drag
+// converts. The press chooses: Shift pressed during the drag constrains the move and does not pull handles out.
+#[trial]
+fn convert_moves_a_hidden_anchor_and_converts_it_once_it_is_drawn() {
+    let mut h = hidden_convert();
+    let at = h.screen(p(140.0, 200.0));
+    h.press_at(at);
+    h.move_to(at + vec2(60.0, 25.0));
+    h.fixture.hold(egui::Modifiers::SHIFT);
+    h.move_to(at + vec2(60.0, 5.0));
+    assert_eq!(h.state.borrow().paths[1].subpaths[0].knots[1], Knot::corner(p(200.0, 200.0)));
+    h.fixture.hold(egui::Modifiers::NONE);
+    h.move_to(at + vec2(60.0, 25.0));
+    h.release_at(at + vec2(60.0, 25.0));
+    {
+        let st = h.state.borrow();
+        assert_eq!(st.paths[1].subpaths[0].knots[1], Knot::corner(p(200.0, 225.0)));
+        assert_eq!(st.selection, sel(2, &[(0, 1)]), "every anchor of the path is drawn");
+        assert_eq!(st.seen.iter().filter(|s| **s == Seen::Commit).count(), 1);
+    }
+    let at = h.screen(p(200.0, 225.0));
+    h.drag(at, vec2(40.0, -30.0));
+    assert!(matches!(h.last_change(), Some(PathEdit::Convert { out: Some(_), .. })));
+}
+
+// A click on empty canvas hides the anchors without an edit; a click on a hidden anchor still converts it.
+#[trial]
+fn convert_hides_the_anchors_on_an_empty_click_and_a_click_on_a_hidden_one_converts() {
+    let mut h = hidden_convert();
+    h.update(|st| st.selection = sel(2, &[(0, 1)]));
+    let empty = h.screen(p(350.0, 280.0));
+    h.press_at(empty);
+    h.release_at(empty);
+    assert_eq!(h.state.borrow().selection, sel(2, &[]).shown(Some(Vec::new())));
+    assert!(h.state.borrow().changes.is_empty());
+    let at = h.screen(p(140.0, 200.0));
+    h.press_at(at);
+    h.release_at(at);
+    assert!(matches!(h.last_change(), Some(PathEdit::Convert { out: None, .. })));
+}
+
+// Without the host's opt-in, with a modifier at the press and from the end of an open subpath the drag converts.
+#[trial]
+fn other_drags_from_a_hidden_anchor_still_convert() {
+    for (enabled, path, at, mods) in [
+        (false, 2, p(140.0, 200.0), egui::Modifiers::NONE),
+        (true, 1, p(60.0, 60.0), egui::Modifiers::NONE),
+        (true, 2, p(140.0, 200.0), egui::Modifiers::ALT),
+        (true, 2, p(140.0, 200.0), egui::Modifiers::SHIFT),
+    ] {
+        let mut h = hidden_convert();
+        h.update(|st| {
+            st.hidden_anchor_move = enabled;
+            st.selection = sel(path, &[]).shown(Some(Vec::new()));
+        });
+        h.fixture.hold(mods);
+        let at = h.screen(at);
+        h.drag(at, vec2(60.0, 25.0));
+        assert!(matches!(h.last_change(), Some(PathEdit::Convert { out: Some(_), .. })), "{enabled} {path} {mods:?}");
+    }
 }
