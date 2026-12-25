@@ -193,7 +193,9 @@ impl<'a> CropInput<'a> {
 ///   ([`CropEvent::Settings`]); a drag that ends with the selection's frame untouched (Escape, a slip under the
 ///   minimum, a drag back to where it began) and a crop the app refuses put them back. Escape on the untouched frame
 ///   gives the selection up for the canvas, fitted to the stored ratio; on an edited one it goes back to the
-///   selection's frame. Classic Mode fits the frame to the stored ratio and hides it on Escape.
+///   selection's frame. A scrub of a ratio field over the untouched frame that Escape cancels
+///   ([`cancel_refit`](Self::cancel_refit)) puts the stored ratio back and leaves the frame as the selection's. Classic Mode
+///   fits the frame to the stored ratio and hides it on Escape.
 /// - Straighten: [`toggle_straighten`](Self::toggle_straighten) (the bar's button) arms one line;
 ///   Cmd (Ctrl) held is a temporary Straighten.
 /// - Box Undo and Redo: the app routes Edit > Undo and Redo to [`undo`](Self::undo) and
@@ -233,6 +235,9 @@ pub struct CropTool {
     /// back when the frame is the selection's untouched one again (the drag was cancelled or ended where it began, or the
     /// app refused the crop), dropped once an edit is committed or a crop is accepted.
     cleared: Option<(CropDocKey, CropSettings)>,
+    /// The document of the selection's untouched frame that a scrub of a ratio field began over, while the scrub runs, for
+    /// [`cancel_refit`](Self::cancel_refit).
+    scrub_from: Option<CropDocKey>,
     /// The name of a box step made by a key, from the words of the last pass.
     step: Arc<str>,
 }
@@ -489,7 +494,13 @@ impl CropTool {
         if self.dragging {
             return None;
         }
+        if !editing {
+            self.scrub_from = None;
+        }
         if self.selects(settings) {
+            if editing && self.scrub_from.is_none() {
+                self.scrub_from = Some(document.key);
+            }
             // W x H x Resolution picked over the selection's frame is chosen, though its fields are still empty.
             self.size_entered = settings.ratio == CropRatio::Size;
             if settings.ratio_value(document, units).is_none() {
@@ -514,6 +525,29 @@ impl CropTool {
         let event = self.session.set(next, false, &self.step);
         self.synced = None;
         Some(CropEvent::Frame(event))
+    }
+
+    /// Escape cancelled a scrub of a ratio field that began over the selection's untouched frame
+    /// ([`CropRatioChange::cancelled`](super::CropRatioChange::cancelled)); `settings` hold the stored ratio and size the
+    /// bar put back. The frame goes back to the selection's untouched one, not fitted to the restored ratio, and the
+    /// list shows Selection again. False, and nothing changed, when no such scrub ran (it began over another frame or
+    /// document, or made no change), and while a drag runs.
+    pub fn cancel_refit(&mut self, settings: &CropSettings, document: &CropDocument) -> bool {
+        self.session.ratio_base(false);
+        let Some(key) = self.scrub_from.take() else { return false };
+        if self.dragging || key != document.key || self.session.frame_document() != Some(key) {
+            return false;
+        }
+        self.end_nudges();
+        self.reset();
+        self.ignored = None;
+        self.size_entered = false;
+        self.cleared = None;
+        // The bar is shown before the next pass: it shows the selection's frame at once.
+        if settings.image_mode() && self.session.ensure_frame(document, false, None) {
+            self.ignored = Some((document.key, settings.clone()));
+        }
+        true
     }
 
     /// Reset: the frame returns to the default frame of the document (the selection's bounds, else the
@@ -702,6 +736,7 @@ impl CropTool {
         self.ignored = None;
         self.size_entered = false;
         self.cleared = None;
+        self.scrub_from = None;
         if self.dragging {
             self.session.finish_drag();
             self.dragging = false;

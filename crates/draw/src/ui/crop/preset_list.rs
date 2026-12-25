@@ -120,7 +120,7 @@ impl<'a> CropPresetList<'a> {
                 // The bar has already emptied the fields while Selection is chosen: a pick counts even when it leaves
                 // them so, or the stored ratio or size would come back.
                 if *settings != stored || (selection_chosen && !out.selection) {
-                    out.ratio = Some(CropRatioChange { editing: false });
+                    out.ratio = Some(CropRatioChange { editing: false, cancelled: false });
                 }
             }
         }

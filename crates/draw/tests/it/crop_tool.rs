@@ -457,7 +457,11 @@ fn bar_of(rig: &Rig) -> Fixture {
             let chosen = tool.shows_selection_entry(settings);
             let out = CropBar::new(settings, document).selection_entry(chosen).selection_chosen(chosen).show(ui);
             if let Some(change) = out.ratio {
-                tool.refit(settings, document, &units(), change.editing);
+                if change.cancelled {
+                    tool.cancel_refit(settings, document);
+                } else {
+                    tool.refit(settings, document, &units(), change.editing);
+                }
             }
         });
     });
@@ -526,6 +530,34 @@ fn the_swap_button_between_the_empty_fields_keeps_the_stored_ratio_and_size() {
         let swap = bar.by_label("Swaps height and width").expect("the swap button");
         bar.click(&swap).settle();
         assert_eq!(rig.host.borrow().settings, stored, "{ratio:?}");
+    }
+}
+
+#[trial]
+fn escape_while_scrubbing_a_ratio_field_over_the_selection_brings_the_stored_ratio_back() {
+    for ratio in [CropRatio::sides(1.0, 1.0), CropRatio::sides(16.0, 9.0)] {
+        let mut rig = selected(ratio);
+        let stored = rig.host.borrow().settings.clone();
+        let mut bar = bar_of(&rig);
+        let width = bar.by_label("Width").expect("the width field");
+        let from = width.center();
+        bar.frame(vec![pointer::moved(from)]);
+        bar.frame(vec![pointer::press(from)]);
+        for step in 1..=4 {
+            bar.frame(vec![pointer::moved(from + Vec2::new(8.0 * step as f32, 0.0))]);
+        }
+        {
+            let host = rig.host.borrow();
+            assert_ne!(host.settings.ratio_fields, stored.ratio_fields, "{ratio:?}: the scrub changed the ratio");
+            assert!(!host.tool.shows_selection_entry(&host.settings), "{ratio:?}: the scrubbed ratio shows");
+        }
+        bar.key(Key::Escape, Modifiers::NONE).settle();
+        rig.run();
+        let host = rig.host.borrow();
+        assert_eq!(host.settings, stored, "{ratio:?}: the stored ratio is back");
+        assert!(host.tool.shows_selection_entry(&host.settings), "{ratio:?}: the list shows Selection again");
+        assert_eq!(host.tool.frame(), Some(CropBox::upright(SELECTION)), "{ratio:?}: the frame is not fitted to the ratio");
+        assert!(!host.tool.session().pending(), "{ratio:?}: the selection's frame is untouched");
     }
 }
 
