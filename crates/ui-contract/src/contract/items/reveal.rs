@@ -73,7 +73,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let last = match target {
                 Revealing::Row(at) => {
                     let center = comp.center_reveal() && comp.reveal().is_some_and(|key| *key == self.source.key(at));
-                    self.aim_reveal(layout, at, view.height(), center);
+                    self.aim_reveal(layout, at, view.size(), center);
                     Some(at)
                 }
                 Revealing::Tail(top, bottom) => {
@@ -141,9 +141,20 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// Moves the offset so that row `at` shows wholly in a view `view` high, centred if requested, otherwise from the nearer edge.
-    fn aim_reveal(&mut self, layout: &C::ItemLayout, at: usize, view: f32, center: bool) {
-        let rect = layout.rect(at, ScrollPos { x: 0.0, y: self.offset });
+    /// Moves the offset so that row `at` shows wholly in a view of the size `view`, centred along y if requested,
+    /// otherwise from the nearer edge. One row that the collection scrolls along (`Collection::scrolls_along_row`)
+    /// scrolls along x to the item too, from the nearer edge; other rows keep their sideways offset.
+    fn aim_reveal(&mut self, layout: &C::ItemLayout, at: usize, view: Vec2, center: bool) {
+        let rect = layout.rect(at, ScrollPos { x: self.offset_x, y: self.offset });
+        if self.along_row {
+            if rect.min.x < 0.0 {
+                self.offset_x += f64::from(rect.min.x);
+            } else if rect.max.x > view.x {
+                self.offset_x += f64::from(rect.max.x - view.x);
+            }
+            self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x(view.x));
+        }
+        let view = view.y;
         if center && rect.height() <= view {
             self.offset += f64::from(rect.center().y - view * 0.5);
             self.follows_end = false;

@@ -659,6 +659,16 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
         self
     }
 
+    /// The cards stand in one row, however many there are, and the grid scrolls sideways along it: the row runs past
+    /// the grid's width, the wheel, a bar under the row and the arrow, Home and End keys move along it, a tile brought
+    /// into view (`reveal`, the lead) scrolls the row to it, and only the cards in view are built. For a grid of equal
+    /// cards with no groups and no tail rows; `column_rule` has no effect on it.
+    #[must_use]
+    pub fn one_row(mut self, on: bool) -> Self {
+        self.items = self.items.overflow(if on { craft_behavior::Axis::X } else { craft_behavior::Axis::Y });
+        self
+    }
+
     /// Tiles show a check box (`Tile::check`) and Space toggles the lead tile's check. A toggle of a check reports
     /// `CollectionEvent::Item` with `TilePartEvent::Check`, as a click on the check box does.
     #[must_use]
@@ -727,7 +737,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
         let aspect = self.picture_aspect(item, around);
         let tail_height = self.items.row_height.of(cx);
         let groups = self.shown_groups();
-        let rule = if self.justified { ColumnRule::Zoom } else { self.column_rule };
+        let one_row = self.scrolls_along_row();
+        let rule = if self.justified || one_row { ColumnRule::Zoom } else { self.column_rule };
         let arranged = self.justified || !self.groups.is_empty() || !self.tail.is_empty() || rule != ColumnRule::Zoom;
         let aspects = if arranged { aspects_of(source) } else { Vec::new() };
         let mut columns = None;
@@ -799,6 +810,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
                 arrangement.height += by.y;
             }
             GridLayout::arranged(arrangement, width, around)
+        } else if one_row {
+            GridLayout::row(source, spacing.inset, style.card(side, aspect, around), spacing.gap)
         } else {
             GridLayout::equal(source, width, spacing.inset, style.card(side, aspect, around), spacing.gap)
         }
@@ -1348,6 +1361,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
 
     fn reveal(&self) -> Option<&K> {
         self.reveal.as_ref()
+    }
+
+    /// One row of equal cards (`one_row`).
+    fn scrolls_along_row(&self) -> bool {
+        self.items.overflow == craft_behavior::Axis::X && !self.justified && self.groups.is_empty() && self.tail.is_empty()
     }
 
     /// A bound zoom takes the wheel's zoom share; a fixed one is the host's.

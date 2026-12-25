@@ -269,8 +269,12 @@ craft_ui::words! {
         set_rating: "rawDevelop.setRating" = "Set Rating";
         /// The submenu of the label commands.
         set_label: "rawDevelop.setLabel" = "Set Label";
+        /// The divider between a vertical filmstrip and the preview.
+        resize_filmstrip: "rawDevelop.resizeFilmstrip" = "Resize Filmstrip";
         /// The submenu of the filmstrip's orientations.
         filmstrip_orientation: "rawDevelop.filmstripOrientation" = "Filmstrip Orientation";
+        /// The button that shows or hides the filmstrip.
+        filmstrip_toggle: "rawDevelop.filmstripToggle" = "Filmstrip";
         /// The red label.
         label_select: "rawDevelop.labelSelect" = "Select";
         /// The yellow label.

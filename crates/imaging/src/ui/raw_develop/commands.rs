@@ -111,6 +111,9 @@ pub enum RawDevelopCommands {
     /// Turns the filmstrip between a column and a row.
     #[command(modal = "in_dialogs", label = "Filmstrip Orientation", default = "Cmd+Shift+F")]
     FilmstripOrientation,
+    /// Shows or hides the filmstrip.
+    #[command(modal = "in_dialogs", label = "Filmstrip", kind = "toggle")]
+    ShowFilmstrip,
     /// The tiles show the raws' names.
     #[command(modal = "in_dialogs", label = "Show Filenames", kind = "toggle")]
     ShowFilenames,
