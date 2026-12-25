@@ -471,7 +471,7 @@ fn lists_do_not_reach_past_their_container() {
     let mut streams = open(&avi(false, false, false)).unwrap().streams;
     clear(&mut streams);
     let movi = list(b"movi", &body);
-    scan(&mut Walker::new(&movi), &mut streams, &|_| true, 12, movi.len() as u64, 0);
+    scan(&mut Walker::new(&movi), &mut streams, &|_| true, 12, movi.len() as u64, 0).unwrap();
     assert_eq!(streams[0].chunks.len(), 32);
 }
 
@@ -885,5 +885,50 @@ fn adjacent_headers_share_reads() {
         let (reads, bytes) = src.3.get();
         assert!(reads < count as u64 / 100, "{zeros} zeros: {reads} reads");
         assert!(bytes < 2 * len, "{zeros} zeros: {bytes} of {len} bytes read");
+    }
+}
+
+/// The bytes of `.0`, whose read number `.1` would block (they are still being fetched); counts the reads.
+struct Fetching<'a>(&'a Reserved, u64, std::cell::Cell<u64>);
+
+impl ByteSource for Fetching<'_> {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let n = self.2.replace(self.2.get() + 1);
+        if n == self.1 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.0.read_at(offset, buf)
+    }
+}
+
+/// In a file without an index, whichever read finds its bytes still on their way, opening fails with
+/// that error instead of giving what came so far, and opening again gives the whole file.
+#[test]
+fn a_read_that_would_block_fails_the_open_and_the_next_one_is_whole() {
+    let frame = chunk(b"00dc", &[7; 30]);
+    let mut cut = avi(false, false, true);
+    for kind in [b"AVI ", b"movi", b"rec "] {
+        unfinish(&mut cut, kind);
+    }
+    let mut avix = b"AVIX".to_vec();
+    avix.extend(list(b"movi", &frame));
+    let finished = avi(false, false, false);
+    for (what, head, tail) in [("cut off", cut, frame), ("a second RIFF", finished, chunk(b"RIFF", &avix))] {
+        let gap = head.len() as u64 + (1 << 20) + 6;
+        let file = Reserved::new(head, gap, tail);
+        let whole = open(&file).unwrap();
+        assert_eq!(whole.streams[0].chunks.len(), 4, "{what}");
+        let counted = Fetching(&file, u64::MAX, Default::default());
+        open(&counted).unwrap();
+        // the first read only tells whether this is an AVI
+        for n in 1..counted.2.get() {
+            let source = Fetching(&file, n, Default::default());
+            let error = open(&source).expect_err("a part of the file is not here yet");
+            assert!(matches!(&error, Error::Io(e) if e.kind() == io::ErrorKind::WouldBlock), "{what}, read {n}: {error}");
+            assert_eq!(open(&source).unwrap().streams, whole.streams, "{what}, read {n}");
+        }
     }
 }

@@ -56,7 +56,7 @@ fn tables(file: &[u8], f: &AviFile) -> Written {
 /// The top-level chunks of a file: (id, form, size).
 fn riffs(file: &[u8]) -> Vec<([u8; 4], [u8; 4], u64)> {
     let (mut walker, mut at) = (Walker::new(file), 0);
-    std::iter::from_fn(|| walker.next(&mut at, file.len() as u64)).map(|(id, size, data)| (id, fourcc(file, data as usize), size)).collect()
+    std::iter::from_fn(|| walker.next(&mut at, file.len() as u64).unwrap()).map(|(id, size, data)| (id, fourcc(file, data as usize), size)).collect()
 }
 
 #[test]
@@ -230,4 +230,20 @@ fn bad_input_is_an_error() {
     // what was written still closes into a readable file
     let file = w.finish().unwrap().into_inner();
     assert_eq!(open(&file).unwrap().streams[0].chunks.len(), 2);
+}
+
+/// The frames of the later RIFFs come from a scan, behind an `idx1` that covers the first one only.
+#[test]
+fn a_recording_stopped_in_a_later_riff_does_not_claim_to_know_its_key_frames() {
+    let mut out = Cursor::new(Vec::new());
+    let h264 = VideoSpec::new(*b"H264", 320, 240, 25, 1);
+    let opts = MuxOptions { riff_limit: 16 << 10, max_riffs: 4 };
+    let mut w = AviWriter::new(&mut out, vec![StreamSpec::Video(h264)], opts).unwrap();
+    for i in 0..20 {
+        w.write_chunk(0, &[7; 1000], i % 12 == 0).unwrap();
+    }
+    drop(w); // the program stops here
+    let f = open(&out.into_inner()).unwrap();
+    assert_eq!((f.index, f.streams[0].chunks.len()), (IndexSource::Idx1, 20));
+    assert!(!f.streams[0].keyframes_known);
 }
