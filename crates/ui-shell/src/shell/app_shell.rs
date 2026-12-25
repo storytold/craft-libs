@@ -509,7 +509,7 @@ struct ShellState {
     /// The extent each slot sized by its content ([`SlotSize::Content`]) took when it last showed, by key.
     measured: Vec<(SlotKey, f32)>,
     /// Whether the last pass showed the body's floating windows; `None` before the first one.
-    floating: Option<bool>,
+    windows_show: Option<bool>,
 }
 
 /// What a pass of the shell leaves.
@@ -1162,9 +1162,9 @@ impl<'a, S> AppShell<'a, S> {
                 shell = shell.with_edge_reveal(edge, kept.reveal.edge(edge));
             }
             // A page runs in place of the body, so the body's floating windows go and come back with it too.
-            let floating = !paged && shell.floating_visible();
-            if kept.floating != Some(floating) && note_floating_windows(&ctx, floating) {
-                kept.floating = Some(floating);
+            let windows_show = !paged && shell.floating_visible();
+            if kept.windows_show != Some(windows_show) && note_floating_windows(&ctx, windows_show) {
+                kept.windows_show = Some(windows_show);
             }
             if covers_title {
                 shell = shell.with_page_band(super::title_bar::page_band_room(cx, &tokens, cx.rect, !embedded));
