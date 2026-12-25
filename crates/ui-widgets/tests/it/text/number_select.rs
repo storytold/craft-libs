@@ -44,31 +44,47 @@ fn a_click_on_a_select_on_focus_slider_fields_value_selects_it() {
     assert_eq!(value.get(), 36.0, "the typed value replaced the shown one");
 }
 
-/// A press that is held a few frames before it is let go (a hand, not an instant click) still selects the value, so a
-/// number typed next replaces it. A scrubbing field takes the focus while the button is down, and the release it then
-/// gets is no click of the text part, so the whole text stayed unselected and typing went after the old number
-/// ("6" then "-24" read as 6-24 = -18).
+/// A root that reserves scrubs for labels leaves a first body drag to the number's text editor.
 #[trial]
-fn a_press_held_for_a_few_frames_still_selects_the_value() {
-    for (inline, plain, hold) in [(false, false, 5), (true, false, 5), (true, true, 5)] {
-        let value = Rc::new(Cell::new(Some(6.0)));
-        let held = Rc::clone(&value);
-        let mut fixture = Fixture::new(move |ui| {
-            let mut now = held.get();
-            let field = NumberField::new("Level", Bind::bound(&mut now)).range(-96.0..=100.0).step(0.1).unit("dB").plain_edit(plain);
-            let field = if inline { field.look(craft_ui::text::FieldLook::Inline) } else { field.select_on_focus() };
-            field.show(ui);
-            held.set(now);
-        });
-        fixture.settle();
-        let field = fixture.by_label("Level").expect("the field");
-        fixture.press(&field);
-        for _ in 0..hold {
-            fixture.frame(Vec::new());
+fn a_first_body_drag_selects_characters_when_body_scrubbing_is_off() {
+    use craft_ui::runtime::env::ScrubDrags;
+    use egui::{Id, Pos2};
+
+    for policy in [ScrubDrags::LabelOnly, ScrubDrags::Off] {
+        for already_focused in [false, true] {
+            for reverse in [false, true] {
+                let value = Rc::new(Cell::new(Some(12345.0)));
+                let held = Rc::clone(&value);
+                let id = Rc::new(Cell::new(Id::NULL));
+                let shown_id = Rc::clone(&id);
+                let mut fixture = Fixture::new(move |ui| {
+                    let mut now = held.get();
+                    let out = NumberField::new("Amount", Bind::bound(&mut now)).fixed_decimals(1).show(ui);
+                    shown_id.set(out.response.id);
+                    held.set(now);
+                });
+                fixture.root_value(policy).settle();
+                let field = fixture.by_label("Amount").expect("the number field");
+                if already_focused {
+                    fixture.click(&field).settle();
+                }
+                let before = fixture.tree().value(id.get()).expect("the shown number").to_owned();
+                let run = fixture.texts().iter().find(|run| run.text == before).expect("the painted number").rect;
+                let left = Pos2::new(run.left() + run.width() * 0.2, run.center().y);
+                let right = Pos2::new(run.left() + run.width() * 0.65, run.center().y);
+                let (from, to) = if reverse { (right, left) } else { (left, right) };
+                fixture.drag_at(from, to - from).settle();
+                let (anchor, focus) = fixture.tree().text_selection(id.get()).expect("the drag leaves a text selection");
+                let start = anchor.1.min(focus.1);
+                let end = anchor.1.max(focus.1);
+                assert!(
+                    start < end && end - start < before.chars().count(),
+                    "the drag selects part of the number, focused={already_focused}, reverse={reverse}"
+                );
+                let expected: String = before.chars().take(start).chain("7".chars()).chain(before.chars().skip(end)).collect();
+                fixture.type_text("7").key(Key::Enter, Modifiers::NONE).settle();
+                assert_eq!(value.get(), Some(expected.parse::<f64>().unwrap()), "typing replaces only the dragged characters");
+            }
         }
-        fixture.release(&field).settle();
-        fixture.type_text("-24");
-        fixture.key(Key::Enter, Modifiers::NONE).settle();
-        assert_eq!(value.get(), Some(-24.0), "inline {inline}, plain_edit {plain}: \"-24\" typed after a press held {hold} frames replaces the 6");
     }
 }

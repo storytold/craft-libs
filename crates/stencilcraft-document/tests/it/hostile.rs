@@ -62,10 +62,10 @@ fn non_stencilcraft_header_is_rejected() {
 
 #[test]
 fn future_version_header_is_rejected() {
-    let json = r#"{"stencilcraft":{"name":"stencilcraft","version":3},"board":{},"kerf":{},"layers":[]}"#;
+    let json = r#"{"stencilcraft":{"name":"stencilcraft","version":4},"board":{},"kerf":{},"layers":[]}"#;
     assert!(
-        matches!(Document::load_json(json), Err(DocError::FormatVersion { found: 3, .. })),
-        "a v3 header is rejected so old builds never read v2 (D-13)"
+        matches!(Document::load_json(json), Err(DocError::FormatVersion { found: 4, .. })),
+        "a header newer than the newest supported version is rejected"
     );
 }
 

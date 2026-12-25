@@ -20,14 +20,14 @@ pub(crate) use autoscroll::{MiddleAutoscroll, paint_mark};
 pub use bar::{NavigateBar, NavigateBarOutput};
 pub use birds_eye::BirdsEyeView;
 pub use keys::PageKey;
-pub use options::{MiddleAutoscrollFeel, MiddleButton, NavigationOptions, WheelScheme};
+pub use options::{MiddleAutoscrollFeel, MiddleButton, MiddlePress, NavigationOptions, WheelScheme};
 pub use turn::{TurnAxis, wheel_turn};
 pub use wheel::{WheelAction, WheelInput, WheelNavigation};
 
 use super::{CanvasScrollbars, CanvasSpace, ViewTarget, clamped, frame_step};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size, Vec2 as DocVec};
 use craft_behavior::{CanvasView, Wheel, WheelPhase, WheelUnit};
-use egui::{Pos2, Rect, Vec2};
+use egui::{Pos2, Rangef, Rect, Vec2};
 
 /// Moves `view` by `delta` screen points (a Hand drag, a scroll): the document follows the pointer, in any rotation
 /// or mirror.
@@ -451,12 +451,67 @@ impl Autoscroll {
             axis(step.y, image.top(), image.bottom(), canvas.top(), canvas.bottom()),
         );
         let d = view.unmap_vec(step);
-        let moved = d.x.is_finite() && d.y.is_finite() && (d.x.abs() > 1e-3 || d.y.abs() > 1e-3);
-        if moved {
-            view.center += d;
+        // What is left of the step counts in screen points, so a deep zoom, where a point covers very little of the
+        // document, still scrolls.
+        if !d.x.is_finite() || !d.y.is_finite() || (step.x.abs() <= 1e-3 && step.y.abs() <= 1e-3) {
+            return None;
         }
-        moved.then_some(d)
+        let from = view.center;
+        let nearest = from + d;
+        // Far from the origin the center rounds to numbers that are points apart on screen: where the nearest one draws
+        // the image's edge inside the canvas, the first of the numbers before it that does not serves, or the center
+        // stays; the other axis still moves.
+        let xs = short_of(nearest.x, from.x);
+        let ys = short_of(nearest.y, from.y);
+        let mut rounded = xs.into_iter().flat_map(|x| ys.map(|y| Point::new(x, y)));
+        // On a turned view one document axis moves both screen axes: neither goes against the step, or moves without one,
+        // by more than the center's own spacing there.
+        let spacing = |v: f64| v.abs().next_up() - v.abs();
+        let grain = SLACK + view.map_vec(DocVec::new(spacing(from.x), spacing(from.y))).length();
+        let along = |by: f32, step: f32| by * step > 0.0 || by.abs() <= grain;
+        let center = rounded.find(|&center| {
+            let by = view.map_vec(center - from);
+            let mut next = *view;
+            next.center = center;
+            let Some(next) = document_bounds(&next, document) else { return false };
+            along(by.x, step.x)
+                && along(by.y, step.y)
+                && keeps_edges(image.x_range(), next.x_range(), canvas.x_range())
+                && keeps_edges(image.y_range(), next.y_range(), canvas.y_range())
+        })?;
+        // A step that rounds away has not moved the view.
+        if center == from {
+            return None;
+        }
+        view.center = center;
+        Some(center - from)
     }
+}
+
+/// What the rounding of screen points may take from an autoscroll step, in points.
+const SLACK: f32 = 0.1;
+
+/// `to`, the three numbers before it on the way from `from`, and `from`. The view's own offset rounds as the center does,
+/// so the drawn edge is off by up to about three of them.
+fn short_of(to: f64, from: f64) -> [f64; 5] {
+    let before = |v: f64| {
+        if v > from {
+            v.next_down()
+        } else if v < from {
+            v.next_up()
+        } else {
+            v
+        }
+    };
+    let (one, two) = (before(to), before(before(to)));
+    [to, one, two, before(two), from]
+}
+
+/// Whether an image that covered `before` along a screen axis and covers `after` still reaches each end of `canvas` that
+/// it reached. An image that fits the canvas along the axis has no edge to keep.
+fn keeps_edges(before: Rangef, after: Rangef, canvas: Rangef) -> bool {
+    before.span() <= canvas.span()
+        || ((before.min > canvas.min || after.min <= canvas.min + SLACK) && (before.max < canvas.max || after.max >= canvas.max - SLACK))
 }
 
 /// The document's bounds on screen as `view` draws it (the bounding box of the turned quad).

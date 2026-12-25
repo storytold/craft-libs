@@ -90,7 +90,7 @@ pub struct SlipMonitorStyle {
     edge: StyleColor,
     /// The ink of the clip's name.
     strong: StyleColor,
-    /// The ink of the four timecodes, which stand over the pictures: the ink text takes on a strong fill, as an
+    /// The ink of the four timecodes, which stand over the pictures: the ink text takes on an accent fill, as an
     /// over-picture button's glyph does, so it reads on any frame in every theme.
     over_picture: StyleColor,
     accent: StyleColor,
@@ -145,7 +145,7 @@ impl Component for SlipMonitor<'_> {
             bad: cx.tone(Tone::Bad),
             edge: cx.color(cx.tokens.color.text.muted),
             strong: cx.color(cx.tokens.color.text.normal),
-            over_picture: cx.color(cx.tokens.color.text.on_strong),
+            over_picture: cx.color(cx.tokens.color.text.on_picture),
             accent: cx.tone(Tone::Accent),
             line: cx.tokens.typography.get(TypeRole::Heading).line_height,
             inset: cx.tokens.space.pad.control,

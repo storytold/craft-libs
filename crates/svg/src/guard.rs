@@ -93,29 +93,94 @@ fn subset_end(b: &[u8], from: usize) -> usize {
     b.len()
 }
 
-/// Past the comment, character data or instruction that starts at `at` inside a declaration's
-/// literal ending at `end`, when it closes before `end`. `missed` holds, for each kind, the literal
-/// end at which its close was last not found, so a literal full of openers is searched once.
-fn closed_in_literal(b: &[u8], at: usize, end: usize, missed: &mut [usize; 3]) -> Option<usize> {
-    const KINDS: [(&[u8], &[u8]); 3] = [(b"<!--", b"-->"), (b"<![CDATA[", b"]]>"), (b"<?", b"?>")];
-    let rest = b.get(at..end)?;
-    let (kind, (open, close)) = KINDS.iter().enumerate().find(|(_, (open, _))| rest.starts_with(open))?;
-    let miss = missed.get_mut(kind)?;
-    if *miss == end {
+/// The value of the entity that `declaration` (`<!ENTITY` to its `>`) declares, without its quotes.
+/// None for any other declaration and for an external entity, whose quotes hold only its address.
+fn entity_value(declaration: &[u8]) -> Option<&[u8]> {
+    let rest = declaration.strip_prefix(b"<!ENTITY")?;
+    let open = rest.iter().position(|c| matches!(c, b'"' | b'\''))?;
+    let (before, literal) = rest.split_at(open);
+    // The name alone, past the `%` of a parameter entity; `SYSTEM` or `PUBLIC` follows an external one's.
+    if before.split(u8::is_ascii_whitespace).filter(|word| !word.is_empty() && *word != b"%").count() != 1 {
         return None;
     }
-    let found = rest.get(open.len()..).and_then(|r| r.windows(close.len()).position(|w| w == *close)).map(|n| at + open.len() + n + close.len());
-    if found.is_none() {
-        *miss = end;
-    }
-    found
+    let (quote, value) = literal.split_first()?;
+    value.split(|c| c == quote).next()
 }
 
-/// The internal general entities declared in `svg`: name → every value declared for it. Text that
-/// only looks like a declaration in another entity's value is kept too: the largest value counts,
-/// so it can only make the estimate larger. Comments and CDATA are skipped, so markers there are
-/// not treated as declarations. A `<!--` or `<![CDATA[` inside a declaration's quoted literal or
-/// a processing instruction starts neither, so the declarations after it are still read.
+/// How deep the elements in `value`, the value of an entity, nest; `usize::MAX` when its tags do not
+/// balance, as references to such values can nest elements deeper than any one value does. Read as
+/// XML readers read it where it is referenced: nothing in it goes on past its end, so a comment or
+/// a tag it does not close ends the count and opens no element.
+fn markup_depth(value: &[u8]) -> usize {
+    let (mut open, mut deepest, mut i) = (0usize, 0usize, 0usize);
+    while let Some(at) = value.get(i..).and_then(|rest| rest.iter().position(|c| *c == b'<')).map(|n| i + n) {
+        let rest = value.get(at..).unwrap_or_default();
+        i = if rest.starts_with(b"<!--") {
+            past(value, at + 4, b"-->")
+        } else if rest.starts_with(b"<![CDATA[") {
+            past(value, at + 9, b"]]>")
+        } else if rest.starts_with(b"<?") {
+            past(value, at + 2, b"?>")
+        } else if rest.starts_with(b"<!") {
+            // A declaration, which a parameter entity's value may hold. An entity it declares is
+            // measured too: its value is in the other kind of quote, so none is inside that one.
+            let end = declaration_end(value, at);
+            if let Some(inner) = value.get(at..end).and_then(entity_value) {
+                deepest = deepest.max(markup_depth(inner));
+            }
+            end
+        } else if !starts_name(rest.strip_prefix(b"</").or_else(|| rest.strip_prefix(b"<"))) {
+            // Every tag has a name, so this is a `<` in text, which an attribute value may refer to.
+            at + 1
+        } else if rest.starts_with(b"</") {
+            // One the value ends in is an error where the value is an element's content.
+            let Some(n) = rest.iter().position(|c| *c == b'>') else { return deepest };
+            if open == 0 {
+                return usize::MAX;
+            }
+            open -= 1;
+            at + n + 1
+        } else {
+            let Some((end, empty)) = start_tag_end(value, at) else { break };
+            deepest = deepest.max(open + 1);
+            open += usize::from(!empty);
+            end
+        };
+    }
+    if open == 0 { deepest } else { usize::MAX }
+}
+
+/// Whether `rest` starts with a character an XML name may start with (any past ASCII is taken as one).
+fn starts_name(rest: Option<&[u8]>) -> bool {
+    rest.and_then(<[u8]>::first).is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b':') || !c.is_ascii())
+}
+
+/// Past the `>` of the start tag at `at` in an entity's value, one in a quoted attribute value
+/// skipped, and whether the tag closes itself. None when the value ends first.
+fn start_tag_end(value: &[u8], at: usize) -> Option<(usize, bool)> {
+    let mut i = at + 1;
+    while let Some(&c) = value.get(i) {
+        i = match c {
+            b'"' | b'\'' => past(value, i + 1, &[c]),
+            b'>' => return Some((i + 1, value.get(i - 1) == Some(&b'/'))),
+            _ => i + 1,
+        };
+    }
+    None
+}
+
+/// Whether `c` is XML's white space, which ends a name. `char::is_whitespace` is also true of
+/// characters that a name may hold.
+fn is_xml_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n')
+}
+
+/// The internal entities declared in `svg`, general and parameter ones: name → every value
+/// declared for it. Text that only looks like a declaration in another entity's value is kept
+/// too: the largest value counts, so it can only make the estimate larger. Comments and CDATA are
+/// skipped, so markers there are not treated as declarations. A `<!--` or `<![CDATA[` inside a
+/// declaration's quoted literal or a processing instruction starts neither, so the declarations
+/// after it are still read.
 fn declared(svg: &str) -> HashMap<&str, Vec<&str>> {
     let b = svg.as_bytes();
     let mut map: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -147,19 +212,16 @@ fn declared(svg: &str) -> HashMap<&str, Vec<&str>> {
             }
         }
         if let Some(rest) = after.strip_prefix("!ENTITY") {
-            let rest = rest.trim_start();
-            // A parameter entity (`%`) isn't referenced as `&name;`.
-            if rest.starts_with('%') {
-                i = at + 1;
-                continue;
-            }
+            let rest = rest.trim_start_matches(is_xml_space);
+            // The reader finds a parameter entity (`%`) by its name for a `&name;` too.
+            let rest = rest.strip_prefix('%').map_or(rest, |name| name.trim_start_matches(is_xml_space));
             // Bound the name scan: a comment full of `<!ENTITYx` with no spaces must not
             // search the rest of the file for whitespace after every marker. Floor the
             // cut to a character boundary; never fall back to the whole suffix.
             let window = bounded_prefix(rest, MAX_NAME + 1);
-            if let Some(end) = window.find(char::is_whitespace) {
+            if let Some(end) = window.find(is_xml_space) {
                 let (name, rest) = rest.split_at(end);
-                let rest = rest.trim_start();
+                let rest = rest.trim_start_matches(is_xml_space);
                 if let Some(quote) = rest.chars().next().filter(|q| matches!(q, '"' | '\''))
                     && let Some(value) = rest.get(1..).and_then(|r| r.split_once(quote)).map(|(v, _)| v)
                 {
@@ -192,7 +254,7 @@ fn references(text: &str) -> impl Iterator<Item = &str> {
         });
         count_name_bytes(read);
         let name = rest.get(..end?)?;
-        (!name.is_empty() && name.len() <= MAX_NAME && !name.starts_with('#') && !name.contains(char::is_whitespace)).then_some(name)
+        (!name.is_empty() && name.len() <= MAX_NAME && !name.starts_with('#') && !name.contains(is_xml_space)).then_some(name)
     })
 }
 
@@ -216,6 +278,21 @@ fn count_name_bytes(count: usize) {
         let limit = NAME_BYTE_LIMIT.with(std::cell::Cell::get);
         assert!(read <= limit, "{read} bytes read for reference names, more than the {limit} allowed");
     }
+    #[cfg(not(test))]
+    let _ = count;
+}
+
+// The bytes `prescan` reads while looking for the ends of a document type and of its declarations,
+// on this thread.
+#[cfg(test)]
+std::thread_local! {
+    static DOCTYPE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn count_doctype_bytes(count: usize) {
+    #[cfg(test)]
+    DOCTYPE_BYTES.with(|read| read.set(read.get().saturating_add(count)));
     #[cfg(not(test))]
     let _ = count;
 }
@@ -268,9 +345,11 @@ pub fn entities_expand_past(svg: &str, most: usize) -> bool {
 /// what a reader builds; drawing apps declare entities for namespace names only. A caller may
 /// refuse these outright instead of counting them ([`prescan`] counts them ten times). Text that
 /// only looks like a declaration in another entity's value counts too; comments are skipped.
-/// `&#60;` is text, not markup.
+/// `&#60;` is text, not markup, and a declaration (`<!ELEMENT …>`) in a parameter entity's value
+/// becomes no element.
 pub fn entity_holds_markup(svg: &str) -> bool {
-    declared(svg).values().flatten().any(|value| value.contains('<'))
+    let declaration = |rest: &str| rest.strip_prefix('!').is_some_and(|kind| kind.starts_with(|c: char| c.is_ascii_alphabetic()));
+    declared(svg).values().flatten().any(|value| value.split('<').skip(1).any(|rest| !declaration(rest)))
 }
 
 /// The most attributes one element may have, as a limit for [`too_wide`]: real elements have a
@@ -315,7 +394,9 @@ pub fn too_wide(svg: &str, most: usize, most_work: usize) -> bool {
                 return true;
             }
             i = end;
-        } else if rest.starts_with(b"<?") || rest.starts_with(b"<!") || rest.starts_with(b"</") {
+        } else if rest.starts_with(b"<?") {
+            i = find(i + 2, b"?>");
+        } else if rest.starts_with(b"<!") || rest.starts_with(b"</") {
             i = find(i + 2, b">");
         } else {
             // A start tag: to its `>` outside quotes.
@@ -346,7 +427,8 @@ pub fn too_wide(svg: &str, most: usize, most_work: usize) -> bool {
 pub struct Prescan<'s> {
     /// Whether the elements nest deeper than the cap. The pass stops there.
     pub too_deep: bool,
-    /// Deepest element nesting observed (markup entities count ten times).
+    /// Deepest element nesting observed (markup entities count ten times, and one whose tags do
+    /// not balance makes this `usize::MAX`).
     pub depth: usize,
     /// Deepest stack of unclosed source elements, excluding self-closing leaves.
     pub open_depth: usize,
@@ -364,14 +446,14 @@ pub fn deeper_than(svg: &str, most: usize) -> bool {
 }
 
 /// The one pass, with elements allowed to nest `most` deep (the root alone is 1): tags are
-/// counted as the text has them; markup in the values of a document type's entities counts ten
-/// times (how deep entities may refer to one another), on top of the deepest element. Comments,
-/// character data and processing instructions hold no elements, and a `>` or a tag inside a
-/// quoted attribute value is not one.
+/// counted as the text has them; the deepest markup in the value of one of a document type's
+/// entities counts ten times (how deep entities may refer to one another), on top of the deepest
+/// element. Each value is measured on its own, and one whose tags do not balance has no depth of
+/// its own to count: it is deeper than any `most` but `usize::MAX`. Comments, character data and
+/// processing instructions hold no elements, and a `>` or a tag inside a quoted attribute value
+/// is not one.
 pub fn prescan(svg: &str, most: usize) -> Prescan<'_> {
     let b = svg.as_bytes();
-    let find =
-        |from: usize, what: &[u8]| b.get(from..).and_then(|rest| rest.windows(what.len()).position(|w| w == what)).map(|at| from + at + what.len());
     // The `data:` attribute values seen: each from past its opening quote to its closing quote.
     let mut data_values: Vec<(usize, usize)> = vec![];
     let is = |at: usize, what: &[u8]| b.get(at..at + what.len()).is_some_and(|v| v.eq_ignore_ascii_case(what));
@@ -421,66 +503,40 @@ pub fn prescan(svg: &str, most: usize) -> Prescan<'_> {
         }
         (b.len(), false)
     };
-    // (now, deepest) of the elements, and of the markup inside the document type.
-    let (mut elements, mut entities, mut open_depth) = ((0usize, 0usize), (0usize, 0usize), 0usize);
-    let mut doctype_end = 0;
-    // The end of the declaration the scan is in: a `<!--`, `<?` or `<![CDATA[` in its quoted
-    // literals starts nothing, and the markup there is counted.
-    let mut literal_end = 0;
-    let mut missed = [0usize; 3];
+    // (now, deepest) of the elements, and the deepest markup in one entity's value.
+    let (mut elements, mut entities, mut open_depth) = ((0usize, 0usize), 0usize, 0usize);
     let mut i = 0;
     while let Some(at) = b.get(i..).and_then(|rest| rest.iter().position(|c| *c == b'<')).map(|at| i + at) {
         let rest = b.get(at..).unwrap_or_default();
-        let depth = if at < doctype_end { &mut entities } else { &mut elements };
-        let open = at >= literal_end;
-        i = if open && rest.starts_with(b"<!--") {
-            find(at, b"-->").unwrap_or(b.len())
-        } else if open && rest.starts_with(b"<![CDATA[") {
-            find(at, b"]]>").unwrap_or(b.len())
-        } else if open && rest.starts_with(b"<?") {
-            find(at, b"?>").unwrap_or(b.len())
-        } else if let Some(end) = (!open).then(|| closed_in_literal(b, at, literal_end, &mut missed)).flatten() {
-            // A comment, character data or instruction that closes inside the literal holds no
-            // element of the entity's markup.
-            end
-        } else if open && rest.starts_with(b"<!DOCTYPE") {
-            // Up to the end of its internal subset (`[` … `]`) when it has one, otherwise its `>`.
-            let head = declaration_end(b, at);
-            literal_end = head;
-            doctype_end = if b.get(head.wrapping_sub(1)) == Some(&b'[') { subset_end(b, head) } else { head };
-            at + 2
-        } else if rest.starts_with(b"<!") {
-            // A declaration of the document type: the markup in its value is counted as it comes.
-            if open {
-                literal_end = declaration_end(b, at);
-            }
-            at + 2
+        // Each ends as XML readers end it, at the first close past its whole opening mark: the
+        // dashes of a `<!--` are no part of its `-->`.
+        i = if rest.starts_with(b"<!--") {
+            past(b, at + 4, b"-->")
+        } else if rest.starts_with(b"<![CDATA[") {
+            past(b, at + 9, b"]]>")
         } else if rest.starts_with(b"<?") {
-            // An instruction in a declaration's literal opens no element; the markup after it is
-            // counted as it comes.
-            at + 2
-        } else if rest.starts_with(b"</") {
-            depth.0 = depth.0.saturating_sub(1);
-            tag_end(at, false).0
-        } else if at < doctype_end {
-            // In an entity's value, itself in quotes: up to the tag's `>`.
-            let end = find(at, b">").unwrap_or(b.len());
-            depth.1 = depth.1.max(depth.0 + 1);
-            depth.0 += usize::from(b.get(end.wrapping_sub(2)) != Some(&b'/'));
+            past(b, at + 2, b"?>")
+        } else if rest.starts_with(b"<!") {
+            // The start of a document type, up to its first declaration, or one of its
+            // declarations: only an entity's value holds markup.
+            let end = declaration_end(b, at);
+            count_doctype_bytes(end.saturating_sub(at));
+            if let Some(value) = b.get(at..end).and_then(entity_value) {
+                entities = entities.max(markup_depth(value));
+            }
             end
+        } else if rest.starts_with(b"</") {
+            elements.0 = elements.0.saturating_sub(1);
+            tag_end(at, false).0
         } else {
             let (end, empty) = tag_end(at, true);
-            depth.1 = depth.1.max(depth.0 + 1);
-            depth.0 += usize::from(!empty);
+            elements.1 = elements.1.max(elements.0 + 1);
+            elements.0 += usize::from(!empty);
             end
         };
-        if elements.1.saturating_add(entities.1.saturating_mul(10)) > most {
-            return Prescan {
-                too_deep: true,
-                depth: elements.1.saturating_add(entities.1.saturating_mul(10)),
-                open_depth,
-                markers: Cow::Borrowed(svg),
-            };
+        let depth = elements.1.saturating_add(entities.saturating_mul(10));
+        if depth > most {
+            return Prescan { too_deep: true, depth, open_depth, markers: Cow::Borrowed(svg) };
         }
         open_depth = open_depth.max(elements.0);
     }
@@ -497,7 +553,7 @@ pub fn prescan(svg: &str, most: usize) -> Prescan<'_> {
         text.push_str(svg.get(from..).unwrap_or_default());
         Cow::Owned(text)
     };
-    Prescan { too_deep: false, depth: elements.1.saturating_add(entities.1.saturating_mul(10)), open_depth, markers }
+    Prescan { too_deep: false, depth: elements.1.saturating_add(entities.saturating_mul(10)), open_depth, markers }
 }
 
 #[cfg(test)]
@@ -659,6 +715,27 @@ mod tests {
         assert!(entities_expand_past(&long_name, MAX_ENTITY_EXPANSION));
     }
 
+    #[test]
+    fn an_entity_name_ends_where_the_xml_reader_ends_it() {
+        let file = |space: &str, name: &str, value: &str| {
+            format!("<!DOCTYPE svg [<!ENTITY{space}{name}{space}\"{value}\">]><svg><g id=\"&{name};&{name};\"/></svg>")
+        };
+        let counted = |space: &str, name: &str| {
+            let text = file(space, name, "0123456789");
+            let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+            assert!(roxmltree::Document::parse_with_options(&text, options).is_ok(), "{text:?}");
+            assert!(entities_expand_past(&text, 19) && !entities_expand_past(&text, 20), "{text:?}");
+            assert!(entity_holds_markup(&file(space, name, "<g/>")), "{text:?}");
+        };
+        for space in [" ", "\t", "\r", "\n", " \r\n\t"] {
+            counted(space, "a");
+        }
+        // A character XML allows first and later in a name, though Unicode counts it as white space.
+        for name in ["\u{1680}a", "a\u{1680}b"] {
+            counted(" ", name);
+        }
+    }
+
     fn svg(body: &str) -> String {
         format!(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10">{body}</svg>"#)
     }
@@ -695,6 +772,133 @@ mod tests {
         let bomb = format!("<!DOCTYPE svg [ <!ENTITY a \"{}&a;{}\"> ]>", "<g>".repeat(tenth), "</g>".repeat(tenth));
         assert!(too_deep(&format!("{bomb}<svg>&a;</svg>")));
         assert!(!too_deep(""));
+    }
+
+    /// Markup in an entity's value, too deep once it counts ten times.
+    fn entity_groups() -> String {
+        let tenth = DEPTH / 10 + 1;
+        format!("{}{}", "<g>".repeat(tenth), "</g>".repeat(tenth))
+    }
+
+    #[test]
+    fn a_damaged_document_type_is_searched_for_its_end_once() {
+        let text = "<!DOCTYPE svg [".repeat(500);
+        DOCTYPE_BYTES.with(|read| read.set(0));
+        assert!(!too_deep(&text));
+        let read = DOCTYPE_BYTES.with(std::cell::Cell::get);
+        assert!(read >= text.len(), "the search for the end is counted: {read}");
+        assert!(read <= 2 * text.len(), "{read} bytes read of {}", text.len());
+    }
+
+    #[test]
+    fn a_later_document_type_does_not_end_the_first() {
+        let file = |markup: &str| format!("<!DOCTYPE svg [<!DOCTYPE x><!ENTITY a \"{markup}\">]><svg>&a;</svg>");
+        assert!(too_deep(&file(&entity_groups())));
+        assert!(!too_deep(&file("<g></g>")));
+    }
+
+    /// Whether the XML reader accepts `svg`.
+    fn reads(svg: &str) -> bool {
+        let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+        roxmltree::Document::parse_with_options(svg, options).is_ok()
+    }
+
+    #[test]
+    fn a_tag_an_entity_value_does_not_close_hides_no_markup_after_it() {
+        for cut in ["<g", "<g></g"] {
+            let file = |markup: &str| format!("<!DOCTYPE svg [<!ENTITY c \"{cut}\"><!ENTITY a '{markup}'>]><svg>&a;</svg>");
+            let (deep, shallow) = (file(&entity_groups()), file("<g></g>"));
+            assert!(reads(&deep) && too_deep(&deep), "{cut}");
+            assert!(reads(&shallow) && !too_deep(&shallow), "{cut}");
+        }
+    }
+
+    #[test]
+    fn entity_values_whose_tags_do_not_balance_are_too_deep() {
+        let file = |mark: &str, opens: &str, closes: &str| {
+            let body = format!("{}{}", "&o;".repeat(DEPTH), "&c;".repeat(DEPTH));
+            format!("<!DOCTYPE svg [<!ENTITY {mark}o \"{opens}\"><!ENTITY {mark}c \"{closes}\">]><svg>{body}</svg>")
+        };
+        for mark in ["", "% "] {
+            let deep = file(mark, "<g>", "<g/></g>");
+            assert!(reads(&deep) && too_deep(&deep), "{mark}");
+            let side_by_side = file(mark, "<g></g>", "<g/>");
+            assert!(reads(&side_by_side) && !too_deep(&side_by_side), "{mark}");
+        }
+        // Either one alone, and one that ends what it does not open before it opens another.
+        for value in ["<g>", "<g/></g>", "<g/></g><g>"] {
+            let text = file("", value, "");
+            let scan = prescan(&text, DEPTH);
+            assert!(scan.too_deep && scan.depth == usize::MAX, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_less_than_sign_that_starts_no_name_is_no_tag_of_an_entity_value() {
+        let file = |value: &str| format!("<!DOCTYPE svg [<!ENTITY a \"{value}\">]><svg id=\"&a;\"/>");
+        for value in ["<->", "1 < 2 > 0", "<", "1 </ 2>", "</g"] {
+            assert!(reads(&file(value)) && !too_deep(&file(value)), "{value}");
+        }
+        assert!(too_deep(&file(&format!("< {}", entity_groups()))), "the tags after one are counted");
+        assert!(too_deep(&file("<é>")), "a name may start past ASCII");
+    }
+
+    #[test]
+    fn a_parameter_entity_a_reference_names_is_held_to_the_expansion_limit() {
+        let file = |mark: &str, value: &str| format!("<!DOCTYPE svg [<!ENTITY {mark}a \"{value}\">]><svg><g id=\"&a;&a;\"/></svg>");
+        for mark in ["", "% "] {
+            let text = file(mark, "0123456789");
+            assert!(reads(&text) && entities_expand_past(&text, 19) && !entities_expand_past(&text, 20), "{mark}");
+            assert!(entity_holds_markup(&file(mark, "<g/>")), "{mark}");
+        }
+        assert!(!entity_holds_markup(&file("% ", "<!ELEMENT g ANY>")), "a declaration is no element");
+        assert!(entity_holds_markup(&file("% ", "<!ENTITY m '<g/>'>")), "the entity it declares holds one");
+    }
+
+    #[test]
+    fn a_close_in_a_quoted_attribute_ends_no_tag_of_an_entity_value() {
+        let file = |markup: &str| format!("<!DOCTYPE svg [<!ENTITY a \"{markup}\">]><svg>&a;</svg>");
+        let tenth = DEPTH / 10 + 1;
+        let deep = file(&format!("{}{}", "<g a='/>'>".repeat(tenth), "</g>".repeat(tenth)));
+        assert!(reads(&deep) && too_deep(&deep));
+        let shallow = file(&"<g a='>'/>".repeat(DEPTH));
+        assert!(reads(&shallow) && !too_deep(&shallow));
+    }
+
+    #[test]
+    fn only_the_values_of_internal_entities_hold_markup() {
+        for declaration in ["<!ENTITY a SYSTEM '<g>'>", "<!ENTITY a PUBLIC '<g>' \"<g>\">", "<!NOTATION a SYSTEM <g>", "<!ELEMENT g <g>"] {
+            let file = format!("<!DOCTYPE svg SYSTEM '<g>' [{declaration}]><svg/>");
+            assert!(reads(&file) && !too_deep(&file), "{declaration}");
+        }
+        // A parameter entity's value may declare one, whose value counts like any other.
+        let declared = |markup: &str| format!("<!DOCTYPE svg [<!ENTITY % d \"<!ELEMENT g ANY><!ENTITY a '{markup}'>\">%d;]><svg>&a;</svg>");
+        assert!(too_deep(&declared(&entity_groups())) && too_deep(&declared("<g>")));
+        assert!(!too_deep(&declared("<g></g>")));
+        // An entity may have a keyword's name.
+        let named = format!("<!DOCTYPE svg [<!ENTITY SYSTEM '{}'>]><svg>&SYSTEM;</svg>", entity_groups());
+        assert!(reads(&named) && too_deep(&named));
+    }
+
+    #[test]
+    fn a_comment_ends_past_its_whole_opening_mark() {
+        // A document type in a comment is not the file's.
+        let file = |markup: &str| format!("<!--><!DOCTYPE x>--><!DOCTYPE svg [<!ENTITY a \"{markup}\">]><svg>&a;</svg>");
+        let (deep, shallow) = (file(&entity_groups()), file("<g></g>"));
+        assert!(reads(&deep) && too_deep(&deep));
+        assert!(reads(&shallow) && !too_deep(&shallow));
+        // An end tag in one closes nothing, and a start tag opens nothing.
+        let ends = svg(&format!("{}{}", "<g><!--></g>-->".repeat(DEPTH), "</g>".repeat(DEPTH)));
+        assert!(reads(&ends) && too_deep(&ends));
+        let starts = svg(&format!("<!-->{}-->", "<g>".repeat(DEPTH)));
+        assert!(reads(&starts) && !too_deep(&starts));
+    }
+
+    #[test]
+    fn an_instruction_hides_no_wide_element_after_it() {
+        let many = (0..=MAX_ATTRIBUTES).map(|i| format!(" a{i}=\"1\"")).collect::<String>();
+        assert!(wide(&format!("<?pi ><!-- ?><svg{many}/>")));
+        assert!(!wide(&format!("<?pi ><g{many}/> ?><svg/>")), "nor does it hold one");
     }
 
     /// Searches go over the markers, not the text: an embedded picture is left out of them, and

@@ -17,6 +17,10 @@ craft_ui::words! {
         perspective_top_right: "crop.perspectiveTopRightCorner" = "Top right corner";
         perspective_bottom_right: "crop.perspectiveBottomRightCorner" = "Bottom right corner";
         perspective_bottom_left: "crop.perspectiveBottomLeftCorner" = "Bottom left corner";
+        perspective_top_edge: "crop.perspectiveTopEdge" = "Top edge";
+        perspective_right_edge: "crop.perspectiveRightEdge" = "Right edge";
+        perspective_bottom_edge: "crop.perspectiveBottomEdge" = "Bottom edge";
+        perspective_left_edge: "crop.perspectiveLeftEdge" = "Left edge";
         perspective_crop_to: "crop.perspectiveCropTo" = "Perspective Crop To…";
     }
 }

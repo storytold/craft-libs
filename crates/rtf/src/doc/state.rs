@@ -195,6 +195,7 @@ pub(super) struct Output {
     pub(super) body: Vec<FBlock>,
     pub(super) para: Para,
     pub(super) para_has: bool,
+    pub(super) bookmark_starts: std::collections::HashMap<String, bool>,
     pub(super) table: Vec<Vec<Cell>>,
     pub(super) row: Vec<Cell>,
     pub(super) cell: Vec<FBlock>,

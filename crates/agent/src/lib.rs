@@ -1,0 +1,561 @@
+//! The in-app agent window every Craft app can show.
+//!
+//! The person's own command-line agent (Claude Code, Codex or OpenCode, signed in with their own
+//! plan) runs a turn at a time against the app's tools: the app implements [`AgentTools`] (its tool
+//! list and calls, on the UI thread, each confined to the agent folders it passes) and
+//! [`AgentContext`] (its names, instructions and approval rules). The panel owns a [`Worker`] (the
+//! agent thread); its tool calls reach the UI thread through the [`bridge`], and the program reaches
+//! them over a loopback MCP endpoint (`mcp_http`) that only it holds the token for.
+//!
+//! With `ui`, `panel` is the chat panel. On the web (`wasm32`) the crate builds and every turn
+//! answers [`UNSUPPORTED`]: a browser page starts no programs.
+//!
+//! First copied from FigCraft's in-app agent (storytold/figcraft `crates/agent`, `crates/ui-egui/src/chat.rs`).
+
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+pub mod bridge;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod cli;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mcp_http;
+#[cfg(feature = "ui")]
+pub mod panel;
+pub mod session;
+pub mod skills;
+pub mod tools;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+
+pub use craft_mcp::roots::Roots;
+pub use session::{Agent, ChatEvent, Resume, approval_detail};
+pub use skills::{Skill, SkillBook};
+pub use tools::{AgentContext, AgentTools, ReadOnly, Review, Shown, ToolResult, Wanted};
+
+/// What a turn answers where no program can be started (the web build).
+pub const UNSUPPORTED: &str = "command-line agents run only in the desktop app: a web page can't start Claude Code, Codex or OpenCode";
+
+/// Token counts a conversation used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+}
+
+/// One image travelling with a request: base64 data and its media type.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Image {
+    pub mime: String,
+    pub data: String,
+}
+
+/// Which installed command-line agent a conversation runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CliKind {
+    /// The person's own Claude Code install (`claude`), signed in with their Claude plan.
+    #[default]
+    ClaudeCode,
+    /// The person's own Codex install (`codex`), signed in with their ChatGPT plan.
+    Codex,
+    /// The person's own OpenCode install (`opencode`), with the providers it is signed in to.
+    OpenCode,
+}
+
+impl CliKind {
+    /// Every kind, in the order the panel offers them.
+    pub const ALL: [CliKind; 3] = [CliKind::ClaudeCode, CliKind::Codex, CliKind::OpenCode];
+
+    /// The program's name, as people know it (a product name, not translated).
+    pub fn label(self) -> &'static str {
+        match self {
+            CliKind::ClaudeCode => "Claude Code",
+            CliKind::Codex => "Codex",
+            CliKind::OpenCode => "OpenCode",
+        }
+    }
+
+    /// The program a turn runs.
+    pub fn program(self) -> &'static str {
+        match self {
+            CliKind::ClaudeCode => "claude",
+            CliKind::Codex => "codex",
+            CliKind::OpenCode => "opencode",
+        }
+    }
+
+    /// How to install it: on Windows when `windows`, else on macOS or Linux.
+    pub fn install_command(self, windows: bool) -> &'static str {
+        match self {
+            CliKind::ClaudeCode if windows => r#"powershell -ExecutionPolicy ByPass -c "irm https://claude.ai/install.ps1 | iex""#,
+            CliKind::ClaudeCode => "curl -fsSL https://claude.ai/install.sh | bash",
+            CliKind::Codex if windows => r#"powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex""#,
+            CliKind::Codex => "brew install codex",
+            // npm's launcher (`opencode.cmd`) is one the agent can run.
+            CliKind::OpenCode if windows => "npm install -g opencode-ai",
+            CliKind::OpenCode => "curl -fsSL https://opencode.ai/install | bash",
+        }
+    }
+
+    /// How to sign in, when it is installed but signed out.
+    pub fn login_command(self) -> &'static str {
+        match self {
+            CliKind::ClaudeCode => "claude auth login",
+            CliKind::Codex => "codex login",
+            CliKind::OpenCode => "opencode auth login",
+        }
+    }
+
+    /// Models offered before the program is asked for its own list (empty: its default only).
+    pub fn models(self) -> &'static [&'static str] {
+        match self {
+            CliKind::ClaudeCode => &["sonnet", "opus", "haiku"],
+            CliKind::Codex | CliKind::OpenCode => &[],
+        }
+    }
+}
+
+/// The program a conversation runs, and the model it asks for (empty: the program's default).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Connection {
+    pub kind: CliKind,
+    #[serde(default)]
+    pub model: String,
+}
+
+impl Connection {
+    pub fn new(kind: CliKind, model: impl Into<String>) -> Self {
+        Self { kind, model: model.into() }
+    }
+}
+
+/// How much the agent does without asking.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Permission {
+    /// Changes to the open document run at once; what the app's
+    /// [`approval`](AgentContext::approval) names waits for the person's Allow.
+    #[default]
+    Ask,
+    /// Everything runs at once, still inside the agent folders.
+    Auto,
+}
+
+/// Whether a command-line agent can be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Status {
+    /// Not found on this computer.
+    Missing,
+    /// Installed but not signed in.
+    SignedOut(PathBuf),
+    /// Installed and signed in (or the program could not tell; the first turn will).
+    Ready(PathBuf),
+    /// No program can run here (the web build).
+    Unsupported,
+}
+
+/// Whether `kind` is installed and signed in. Runs it briefly, so call it off the UI thread.
+pub fn status(kind: CliKind) -> Status {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        cli::status(kind)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = kind;
+        Status::Unsupported
+    }
+}
+
+/// The models `kind` offers: the program's own list where it gives one (OpenCode), else
+/// [`CliKind::models`]. Runs it briefly, so call it off the UI thread.
+pub fn models(kind: CliKind) -> Vec<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(listed) = cli::models(kind) {
+        return listed;
+    }
+    kind.models().iter().map(|m| (*m).to_string()).collect()
+}
+
+/// Cut a text to at most `max` bytes, keeping both ends: the start names what ran and the end holds
+/// the error or the summary.
+pub fn clip(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    // The marker counts against `max`; its number has at most as many digits as the text's length.
+    let marker = "\n…[ bytes left out]…\n".len() + text.len().to_string().len();
+    if max <= marker {
+        let mut end = max;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return text[..end].to_string();
+    }
+    let keep = (max - marker) / 2;
+    let mut start = keep;
+    while start > 0 && !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = text.len() - keep;
+    while end < text.len() && !text.is_char_boundary(end) {
+        end += 1;
+    }
+    format!("{}\n…[{} bytes left out]…\n{}", &text[..start], end - start, &text[end..])
+}
+
+/// Write `bytes` to `path` through a temporary file beside it, readable only by the person on Unix.
+/// The temporary file is always a new one: a file someone else left at that name is never written.
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("can't make the folder: {}", e.kind()))?;
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut opened = None;
+    for _ in 0..16 {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(".{name}.{}-{n}.tmp", std::process::id()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                opened = Some((tmp, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("can't write the file: {}", e.kind())),
+        }
+    }
+    let (tmp, file) = opened.ok_or_else(|| "can't write the file: no free temporary name".to_string())?;
+    // Closed before the rename.
+    let written = {
+        let mut file = file;
+        file.write_all(bytes).and_then(|()| file.flush())
+    };
+    let done = written
+        .map_err(|e| format!("can't write the file: {}", e.kind()))
+        .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| format!("can't replace the file: {}", e.kind())));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// One run of the program: a tool call belongs to the run it arrived in, and acts only while that
+/// run is the current one and its turn was not stopped. A turn's request and its look at the result
+/// are two runs sharing one Stop flag.
+pub struct Run {
+    stop: Arc<AtomicBool>,
+}
+
+impl Run {
+    /// A run of the turn whose Stop flag is `stop`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn of(stop: &Arc<AtomicBool>) -> Arc<Self> {
+        Arc::new(Self { stop: stop.clone() })
+    }
+
+    /// The stand-in between runs: nothing belongs to it.
+    pub(crate) fn ended() -> Arc<Self> {
+        Arc::new(Self { stop: Arc::new(AtomicBool::new(true)) })
+    }
+
+    /// Whether the person stopped its turn (always, for the stand-in between runs).
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+}
+
+/// The run going on now.
+pub type TurnFlag = Arc<std::sync::RwLock<Arc<Run>>>;
+
+/// What the panel tells the worker to do.
+enum Command {
+    Turn {
+        text: String,
+        context: Option<String>,
+        /// Images the person attached.
+        images: Vec<Image>,
+        /// The turn reads only, as decided when it was sent.
+        read_only: bool,
+        /// This turn's own Stop flag.
+        cancel: Arc<AtomicBool>,
+    },
+    /// Switch the program or the model; another program starts a new conversation.
+    SetConnection(Connection),
+    /// Move the conversation to another file (the next document's chat): the current one is saved
+    /// first, then the new one is read if it exists.
+    SetHistory(Option<PathBuf>),
+    Clear,
+    Shutdown,
+}
+
+/// The agent thread the panel talks to. It lives as long as the conversation does.
+pub struct Worker {
+    commands: Sender<Command>,
+    /// Events of the running (or last) turn, drained by the panel every frame.
+    pub events: Receiver<ChatEvent>,
+    /// The Stop flags of the turns sent and not yet ended (a turn drops its flag when it ends). Each
+    /// turn gets its own, so Stop reaches the running turn and those still queued behind it, and a
+    /// new turn never undoes the Stop of one still ending.
+    cancel: Mutex<Vec<std::sync::Weak<AtomicBool>>>,
+    /// 0: ask first ([`Permission::Ask`]), 1: auto.
+    pub permission: Arc<AtomicU8>,
+    /// Whether a turn that changes the document ends with a look at it.
+    pub review: Arc<AtomicBool>,
+    /// The app's read-only mode: the next turn gets the read-only tool set, and a call to anything
+    /// else is refused while it is set.
+    pub read_only: Arc<AtomicBool>,
+    /// The skills the agent can load; the panel keeps it current.
+    pub skills: SkillBook,
+    /// False once the thread ended (a panic included), so the panel can say so.
+    alive: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Clears the worker's `alive` flag however the thread ends, a panic included.
+struct Alive(Arc<AtomicBool>);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
+const STOPPED: &str = "the agent thread stopped";
+
+impl Worker {
+    /// Start an agent thread for `connection`, whose tool calls go through `remote` to the window.
+    /// `wake` asks the window for a frame (each event comes between frames).
+    pub fn spawn(connection: Connection, context: Arc<dyn AgentContext>, remote: bridge::Remote, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let (commands, inbox) = channel::<Command>();
+        let (out, events) = channel::<ChatEvent>();
+        let mut agent = Agent::new(connection, context.clone(), remote);
+        let cancel = Mutex::new(Vec::new());
+        let (permission, review, read_only, skills) = (agent.permission.clone(), agent.review.clone(), agent.read_only.clone(), agent.skills.clone());
+        let alive = Arc::new(AtomicBool::new(true));
+        // A web page starts no threads (nor programs): the worker answers every turn itself.
+        if cfg!(target_arch = "wasm32") {
+            return Self { commands, events, cancel, permission, review, read_only, skills, alive, handle: None };
+        }
+        let thread_alive = alive.clone();
+        let name = format!("{}-agent", context.app_id());
+        let spawned = std::thread::Builder::new().name(name).spawn(move || {
+            let _alive = Alive(thread_alive);
+            let mut history: Option<PathBuf> = None;
+            // Every event wakes the window: it is idle between frames and would otherwise show
+            // the answer only on the next pointer move.
+            let shared: Arc<dyn Fn(ChatEvent) + Send + Sync> = Arc::new(move |event: ChatEvent| {
+                let _ = out.send(event);
+                wake();
+            });
+            agent.sink = Some(shared.clone());
+            let sink = |event: ChatEvent| shared(event);
+            while let Ok(command) = inbox.recv() {
+                match command {
+                    Command::Turn { text, context, images, read_only, cancel } => {
+                        let stopped = agent.run_turn(&text, context, &images, read_only, &sink, &cancel).unwrap_or_else(|e| {
+                            sink(ChatEvent::Error(e));
+                            false
+                        });
+                        // The program's conversation is saved before the panel saves the transcript on
+                        // `Done`: a reopened chat never pairs this turn with an older conversation.
+                        save(&agent, history.as_deref());
+                        sink(ChatEvent::Done { stopped });
+                    }
+                    Command::Clear => {
+                        agent.clear();
+                        save(&agent, history.as_deref());
+                    }
+                    Command::SetConnection(c) => agent.set_connection(c),
+                    Command::SetHistory(path) => {
+                        save(&agent, history.as_deref());
+                        history = path;
+                        // The next conversation starts empty unless its own file holds one.
+                        agent.clear();
+                        // The program runs beside the saved chats, never in a project; without a folder
+                        // it runs in the temporary one, not in the last document's.
+                        agent.workdir = history.as_deref().and_then(Path::parent).map(|dir| dir.join("cli"));
+                        if let Some(path) = history.as_deref().filter(|p| present(p))
+                            && let Err(e) = agent.load_history(path)
+                        {
+                            log::warn!("{e}");
+                        }
+                    }
+                    Command::Shutdown => break,
+                }
+            }
+        });
+        let handle = match spawned {
+            Ok(h) => Some(h),
+            Err(e) => {
+                log::warn!("can't start the agent thread: {e}");
+                alive.store(false, Ordering::Relaxed);
+                None
+            }
+        };
+        Self { commands, events, cancel, permission, review, read_only, skills, alive, handle }
+    }
+
+    /// Send a request: `text` as the person typed it, `context` (the app's document summary) before
+    /// it, `images` attached; `read_only` holds for the whole turn. On the web it answers
+    /// [`UNSUPPORTED`].
+    pub fn send_turn(&self, text: String, context: Option<String>, images: Vec<Image>, read_only: bool) -> Result<(), String> {
+        if cfg!(target_arch = "wasm32") {
+            return Err(UNSUPPORTED.to_string());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        match self.cancel.lock() {
+            Ok(mut flags) => {
+                flags.retain(|f| f.strong_count() > 0);
+                flags.push(Arc::downgrade(&cancel));
+            }
+            Err(_) => return Err(STOPPED.to_string()),
+        }
+        self.commands.send(Command::Turn { text, context, images, read_only, cancel }).map_err(|_| STOPPED.to_string())
+    }
+
+    /// Forget the conversation (a new chat).
+    pub fn clear(&self) -> Result<(), String> {
+        self.commands.send(Command::Clear).map_err(|_| STOPPED.to_string())
+    }
+
+    pub fn set_connection(&self, connection: Connection) -> Result<(), String> {
+        self.commands.send(Command::SetConnection(connection)).map_err(|_| STOPPED.to_string())
+    }
+
+    /// Move the conversation to another file (the next document's chat).
+    pub fn set_history(&self, path: Option<PathBuf>) -> Result<(), String> {
+        self.commands.send(Command::SetHistory(path)).map_err(|_| STOPPED.to_string())
+    }
+
+    /// Ask the running turn, and those sent after it, to stop: the program is ended; the changes
+    /// it already made stay.
+    pub fn stop(&self) {
+        if let Ok(flags) = self.cancel.lock() {
+            for flag in flags.iter().filter_map(std::sync::Weak::upgrade) {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn set_permission(&self, permission: Permission) {
+        self.permission.store(u8::from(permission == Permission::Auto), Ordering::Relaxed);
+    }
+
+    pub fn set_review(&self, on: bool) {
+        self.review.store(on, Ordering::Relaxed);
+    }
+
+    /// The app's read-only mode on or off.
+    pub fn set_read_only(&self, on: bool) {
+        self.read_only.store(on, Ordering::Relaxed);
+    }
+
+    /// False once the agent thread ended (a panic included).
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop();
+        let _ = self.commands.send(Command::Shutdown);
+        // The thread may be waiting on the program; it ends after that. Dropping the handle
+        // detaches it rather than blocking the UI thread here.
+        self.handle.take();
+    }
+}
+
+fn save(agent: &Agent, path: Option<&Path>) {
+    if let Some(path) = path
+        && let Err(e) = agent.save_history(path)
+    {
+        log::warn!("{e}");
+        // The file left would resume an older conversation than the transcript shows: without it,
+        // the chat goes on in a new one.
+        if let Err(e) = std::fs::remove_file(path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("can't remove the outdated conversation: {}", e.kind());
+        }
+    }
+}
+
+/// Whether a saved conversation exists at `path`. A missing file is the normal first-chat case and
+/// stays silent; any other failure to look is logged by kind only, as the path is private.
+fn present(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => {
+            log::warn!("can't check the saved conversation: {}", e.kind());
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipping_keeps_both_ends_and_stays_on_char_boundaries() {
+        let s = format!("start{}end", "é".repeat(100));
+        let out = clip(&s, 40);
+        assert!(out.starts_with("start"));
+        assert!(out.ends_with("end"));
+        assert!(out.len() < s.len());
+        for max in [0, 3, 10, 30, 40, 41, 100] {
+            let text = "x".repeat(max + 1);
+            assert!(clip(&text, max).len() <= max, "{max}: the marker fits inside the bound");
+        }
+    }
+
+    #[test]
+    fn a_private_write_never_writes_into_a_file_left_at_a_temporary_name() {
+        let dir = std::env::temp_dir().join(format!("craft-agent-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("chat.json");
+        // Someone else's files where an earlier version put its temporary file, and beside it.
+        let planted = [dir.join("chat.json.tmp"), dir.join(format!(".chat.json.{}-0.tmp", std::process::id()))];
+        for p in &planted {
+            std::fs::write(p, "theirs").expect("write");
+        }
+        write_private(&path, b"mine").expect("written");
+        assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some("mine"));
+        for p in &planted {
+            assert_eq!(std::fs::read_to_string(p).ok().as_deref(), Some("theirs"), "{}", p.display());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_and_unreachable_paths_are_absent_and_existing_is_present() {
+        let dir = std::env::temp_dir().join(format!("craft-agent-present-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("file.txt");
+        std::fs::write(&file, b"x").expect("write");
+        assert!(present(&file));
+        assert!(!present(&dir.join("missing.json")));
+        // A parent that is a regular file fails with a non-NotFound error (the warn arm).
+        assert!(!present(&file.join("child")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -55,8 +55,8 @@ use craft_ui::bars::StatusMessage;
 use craft_ui::canvas::{HandTool, NavigationOptions, PickStep, RasterSource, ToolHost, ViewCommands, ZoomTool, tool_pick};
 use craft_ui::contract::{Bind, Job, Pending, Remember as _, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::{
-    FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView, FullWindowWorkspace,
-    RasterOverlay, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
+    DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
+    FullWindowWorkspace, RasterOverlay, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
 };
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::Checker;
@@ -74,6 +74,9 @@ use editor::{PASTE_CELLS, is_unset};
 pub use command::{VanishingCommandPaste, VanishingCommandPlane, VanishingCommandStroke, VanishingPointCommand};
 
 use crate::ui::wide_angle::PreviewDone;
+
+/// The footer's OK button, by the index the dialog reports a pick with (Cancel closes the dialog by itself).
+const PICK_OK: usize = 0;
 
 /// The paste's tint: white at the legacy alpha, so the image shows as it is, a little transparent over the picture.
 /// It is data of the paste, not a theme colour.
@@ -365,12 +368,13 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
     /// gesture with `Removed`); the canvas ([`FullWindowCanvas`]) with the source's image (the stamp preview while
     /// strokes exist), the paste as an overlay mapped through the selected plane, the planes control over it, and the
     /// editor's tool (or Hand, Zoom). The New Plane form shows while open. OK is refused while a plane is invalid and
-    /// answers the command for the session as it is after this pass's edits. A second pass in one frame reports only
-    /// the events of its own input: the first pass drains the queue of calls made outside a pass.
+    /// answers the command for the session as it is after this pass's edits; under the host's held OK (`hold_ok`) the
+    /// pass reports it as `held` and the workspace stays open until the app answers. A second pass in one frame reports
+    /// only the events of its own input: the first pass drains the queue of calls made outside a pass.
     fn show(&mut self, ui: &mut Ui, cx: WorkspaceCx<'_, Self::Source>) -> WorkspacePass<VanishingPointEvent, VanishingPointCommand> {
         // pc: crates/ui-egui/src/dialogs/vp_ui.rs:1230 `options_bar`, :1045 `keys`, :1068 `escape`;
         // distort_ui.rs:352-368 (the mode on the main canvas, replaced by the frame).
-        let WorkspaceCx { source, revision: source_revision, open, .. } = cx;
+        let WorkspaceCx { source, revision: source_revision, open, hold_ok, ok_waits, .. } = cx;
         let scene = source.scene();
         let env = Env::of(ui);
         let words = env.words::<VanishingPointWords>();
@@ -387,12 +391,15 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
             .own_window(WindowSpec::dialog().chrome(WindowChrome::Native))
             .opened(open)
             .command_scope(VanishingPointCommands::SCOPE)
-            .buttons([FooterButton::new(common.ok.clone(), DialogRole::Accept), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)])
+            .buttons([
+                FooterButton::new(common.ok.clone(), DialogRole::Accept).stays_open(hold_ok),
+                FooterButton::new(common.cancel.clone(), DialogRole::Cancel),
+            ])
             .settle_buttons(|_, buttons| {
-                // Read after this pass's edits: OK is disabled while a plane is invalid.
+                // Read after this pass's edits: OK is disabled while a plane is invalid, and while a held OK waits.
                 let blocked = this.borrow().blocked(scene);
                 for button in buttons.iter_mut().filter(|button| button.role() == DialogRole::Accept) {
-                    button.set_enabled(!blocked);
+                    button.set_enabled(!blocked && !ok_waits);
                 }
             })
             .sides(|ui, _| {
@@ -521,8 +528,17 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
             events.push(VanishingPointEvent::Settings(this.settings));
         }
         events.extend(this.editor.take_status().map(VanishingPointEvent::Refused));
-        let result = shown.output.result(|| this.command(source.paste().is_some()));
-        WorkspacePass::new(shown.output.response.clone(), events).result(result).canvas(shown_canvas.get())
+        // A held OK files the command and keeps the workspace open until the app answers; Esc and Cancel close it
+        // either way.
+        let (result, held) = if hold_ok {
+            (
+                shown.output.closed.map(|_| DialogResult::Cancel),
+                (shown.output.picked == Some(PICK_OK)).then(|| this.command(source.paste().is_some())),
+            )
+        } else {
+            (shown.output.result(|| this.command(source.paste().is_some())), None)
+        };
+        WorkspacePass::new(shown.output.response.clone(), events).held(held).result(result).canvas(shown_canvas.get())
     }
 
     fn json_fields(&self, _source: &Self::Source) -> Option<Value> {
