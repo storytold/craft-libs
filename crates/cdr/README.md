@@ -243,9 +243,10 @@ size of one package member, the number of members, the nesting depth, the chunk 
 objects, the coordinates, the outline dashes, the bytes that one bitmap decodes to, the bytes
 that all bitmap objects' bitmaps of one read decode to, masks included, the bytes that the pictures
 of its tile fills decode to, and the paragraphs, characters and character styles of text of one
-read. A bitmap's sizes are checked against its record's bytes and these limits before its pixels are
-decoded. Past a limit the reader stops with an
-error or leaves the rest out with a warning; it does not recurse and does not panic. Each record
+read. Pictures decoded for tile fills are counted apart from the bitmap objects' bitmaps, but may take
+no more bytes than `bitmap_bytes` allows those. A bitmap's sizes are checked against its record's
+bytes and these limits before its pixels are decoded. Past a limit the reader stops with an error or
+leaves the rest out with a warning; it does not recurse and does not panic. Each record
 of a version 1 or 2 file counts toward the chunk count, and the transform entries of a version 3
 object are held to the arguments one record may have. A package's
 data stream is read once however many lines of `content/dataFileList.dat` name it. A redirected
