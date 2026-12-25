@@ -60,24 +60,23 @@ pub(super) struct RowHeights<P> {
     pub(super) least: Vec<(P, f32)>,
 }
 
-/// A row below the canvas that a close takes away.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct ClosedRow {
+/// A row below the canvas that comes back with a hidden panel: its height, and the rows that grew into its room
+/// ([`Location::grown`](super::Location::grown)).
+#[derive(Clone, Debug)]
+pub(super) struct ReopenedRow<P> {
+    pub(super) panel: P,
     pub(super) height: f32,
-    /// The row stands between the canvas and nothing else: the canvas takes its room without a change to any split.
-    pub(super) last: bool,
+    pub(super) grown: Vec<(P, f32)>,
 }
 
 fn holds<P>(node: &Node<P>, test: &dyn Fn(&P) -> bool) -> bool {
     tree_panels(node).into_iter().any(test)
 }
 
-/// The group of `panel` when it is a row below the canvas, with nothing beside it, under the panel `canvas` names; and
-/// whether only the canvas shares the split it is in.
-fn row_of<'n, P: PartialEq>(root: &'n Node<P>, panel: &P, canvas: &dyn Fn(&P) -> bool) -> Option<(&'n Node<P>, bool)> {
+/// The group of `panel` when it is a row below the canvas, with nothing beside it, under the panel `canvas` names.
+fn row_of<'n, P: PartialEq>(root: &'n Node<P>, panel: &P, canvas: &dyn Fn(&P) -> bool) -> Option<&'n Node<P>> {
     let mut node = root;
     let mut below = false;
-    let mut last = false;
     while let Node::Split { axis, first, second, .. } = node {
         let lower = holds(second, &|p| p == panel);
         let (own, other) = if lower { (second, first) } else { (first, second) };
@@ -85,24 +84,15 @@ fn row_of<'n, P: PartialEq>(root: &'n Node<P>, panel: &P, canvas: &dyn Fn(&P) ->
             if *axis != Axis::Y {
                 return None;
             }
-            last = false;
         } else if !holds(own, canvas) {
             if !lower || *axis != Axis::Y || !holds(other, canvas) {
                 return None;
             }
             below = true;
-            last = !has_rows(other, canvas);
         }
         node = own;
     }
-    (below && holds(node, &|p| p == panel)).then_some((node, last))
-}
-
-/// Whether a row lies above or below the canvas in `node`, which holds it.
-fn has_rows<P>(node: &Node<P>, canvas: &dyn Fn(&P) -> bool) -> bool {
-    let Node::Split { axis, first, second, .. } = node else { return false };
-    let sides = (holds(first, canvas), holds(second, canvas));
-    (*axis == Axis::Y && sides.0 != sides.1) || (sides.0 && has_rows(first, canvas)) || (sides.1 && has_rows(second, canvas))
+    (below && holds(node, &|p| p == panel)).then_some(node)
 }
 
 /// Whether two trees give the same groups the same shares: they differ at most in the tabs shown.
@@ -121,19 +111,30 @@ impl<P: Clone + PartialEq> RowHeights<P> {
         self.groups.iter().find(|(p, _)| p == panel).map(|(_, height)| *height)
     }
 
-    /// The row below the canvas that closing the panels `closed` together takes away; `None` when they are not the whole
-    /// of one.
-    pub(super) fn closed_row(&self, root: &Node<P>, closed: &[P], canvas: &dyn Fn(&P) -> bool) -> Option<ClosedRow> {
+    /// The height of the row below the canvas that closing the panels `closed` together takes away; `None` when they are
+    /// not the whole of one.
+    pub(super) fn closed_row(&self, root: &Node<P>, closed: &[P], canvas: &dyn Fn(&P) -> bool) -> Option<f32> {
         let panel = closed.first()?;
-        let height = self.group(panel)?;
-        let (row, last) = row_of(root, panel, canvas)?;
-        tree_panels(row).into_iter().all(|p| closed.contains(p)).then_some(ClosedRow { height, last })
+        let row = row_of(root, panel, canvas)?;
+        tree_panels(row).into_iter().all(|p| closed.contains(p)).then(|| self.group(panel))?
+    }
+
+    /// The rows below the canvas that an edit from `root` to `next` made higher, each with the share of its new height it
+    /// had before.
+    pub(super) fn grown(&self, root: &Node<P>, next: &Node<P>, canvas: &dyn Fn(&P) -> bool) -> Vec<(P, f32)> {
+        // Both by their splits: the drawn heights also follow limits the new ones do not know.
+        let (old, new) = (self.redrawn(root), self.redrawn(next));
+        let share = |(panel, height): &(P, f32)| {
+            let before = old.group(panel).filter(|before| *before < *height)?;
+            row_of(next, panel, canvas).map(|_| (panel.clone(), before / *height))
+        };
+        new.groups.iter().filter_map(share).collect()
     }
 
     /// Notes `height` for the row of `panel` below the canvas, which an edit brought back into `root`. False when
     /// `panel` joined a group that `was_shown`, which has its height, or is in no such row.
     pub(super) fn reopen_row(&mut self, root: &Node<P>, panel: &P, height: f32, canvas: &dyn Fn(&P) -> bool, was_shown: impl Fn(&P) -> bool) -> bool {
-        let Some((row, _)) = row_of(root, panel, canvas) else { return false };
+        let Some(row) = row_of(root, panel, canvas) else { return false };
         let panels = tree_panels(row);
         if panels.iter().any(|p| was_shown(p)) {
             return false;
@@ -142,6 +143,18 @@ impl<P: Clone + PartialEq> RowHeights<P> {
             self.set(panel.clone(), height);
         }
         true
+    }
+
+    /// Notes the rows `grown` that `root` shows below the canvas at their shares of their heights.
+    pub(super) fn give_back(&mut self, root: &Node<P>, grown: &[(P, f32)], canvas: &dyn Fn(&P) -> bool) {
+        let drawn = self.clone();
+        for (panel, share) in grown {
+            if let (Some(row), Some(height)) = (row_of(root, panel, canvas), drawn.group(panel)) {
+                for panel in tree_panels(row) {
+                    self.set(panel.clone(), height * share);
+                }
+            }
+        }
     }
 
     fn set(&mut self, panel: P, height: f32) {
