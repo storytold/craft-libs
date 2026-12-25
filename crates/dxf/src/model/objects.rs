@@ -8,7 +8,7 @@
 
 use super::document::Record;
 use super::tables::dim_var_name;
-use super::{Color, Groups, Point, parse_handle, xdata, xdata_list};
+use super::{Color, Groups, Point, outside_app, parse_handle, xdata, xdata_list};
 use crate::Tag;
 
 /// The groups of a record's subclass `marker` and everything after it up to the next marker;
@@ -322,7 +322,7 @@ impl Scale {
 pub struct MLineElement {
     /// Group 49: the offset from the multiline's path.
     pub offset: f64,
-    /// Group 62 (ByLayer when absent).
+    /// Group 420 (true color), else group 62, else ByLayer. A group that is no number is skipped.
     pub color: Color,
     /// Group 6 (`BYLAYER` when absent), as written.
     pub linetype: String,
@@ -339,7 +339,8 @@ pub struct MLineStyle {
     /// Group 70: 1 filled, 2 joints shown, 16 start line cap, 32 start inner arcs, 64 start
     /// outer arc, 256 end line cap, 512 end inner arcs, 1024 end outer arc.
     pub flags: i64,
-    /// The 62 before the first element: the fill colour.
+    /// The fill color, from the 420 and 62 before the first element, as
+    /// [`MLineElement::color`] has them.
     pub fill: Color,
     /// Groups 51 and 52: the start and end cap angles, in degrees.
     pub start_angle: f64,
@@ -362,11 +363,19 @@ impl MLineStyle {
             end_angle: g.f_or(52, 90.0),
             elements: Vec::new(),
         };
-        for t in body {
+        for (_, t) in outside_app(body) {
             match (t.code, st.elements.last_mut()) {
                 (49, _) => st.elements.push(MLineElement { offset: t.f64(), color: Color::ByLayer, linetype: "BYLAYER".into() }),
-                (62, Some(e)) => e.color = Color::from_index(t.i64()),
-                (62, None) => st.fill = Color::from_index(t.i64()),
+                (62 | 420, e) => {
+                    let color = e.map_or(&mut st.fill, |e| &mut e.color);
+                    // A damaged value leaves the color as it is.
+                    match t.checked_i64() {
+                        Some(v) if t.code == 420 => *color = Color::from_true(v),
+                        // A true color already read for this line wins over its index.
+                        Some(v) if !matches!(color, Color::Rgb(_)) => *color = Color::from_index(v),
+                        _ => {}
+                    }
+                }
                 (6, Some(e)) => e.linetype = t.str(),
                 _ => {}
             }
