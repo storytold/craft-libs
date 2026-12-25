@@ -304,9 +304,9 @@ struct Carried {
 }
 
 impl Carried {
-    /// A press at `origin` on the anchor at `anchor`, before its handles are pulled out.
-    fn new(anchor: Point, origin: Pos2) -> Self {
-        Self { by: Vec2::ZERO, out: anchor, last: origin, translated_mods: None }
+    /// A press at `origin`, before the handles are pulled out: the out handle is still at `out`.
+    fn new(out: Point, origin: Pos2) -> Self {
+        Self { by: Vec2::ZERO, out, last: origin, translated_mods: None }
     }
 
     /// Space held: the anchor and its out handle travel with the pointer. Returns the travel since the last pass.
@@ -1089,7 +1089,7 @@ impl<'a> BezierOverlay<'a> {
                 let corner = pressed.is_some_and(|k| !k.smooth);
                 let interior = Self::path(paths, path).and_then(|p| p.subpaths.get(knot.subpath)).is_some_and(|s| Self::interior(s, knot));
                 let alt_is_convert_own = self.tool == BezierTool::Convert && mods.alt;
-                let carried = Carried::new(pressed.map_or(Point::ZERO, |k| k.anchor), start.origin);
+                let carried = Carried::new(pressed.map_or(Point::ZERO, |k| k.out_ctrl), start.origin);
                 Target::Convert { path, knot, alone: alt_is_convert_own && !mods.shift && corner && interior, carried }
             }
             (_, BezierHit::Anchor { path, knot }) => {
