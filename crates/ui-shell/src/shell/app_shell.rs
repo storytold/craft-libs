@@ -1183,7 +1183,7 @@ impl<'a, S> AppShell<'a, S> {
             }
             // A page runs in place of the body, so the body's floating windows go and come back with it too.
             let windows_show = !paged && shell.floating_visible();
-            if kept.windows_show != Some(windows_show) && note_floating_windows(&ctx, windows_show) {
+            if kept.windows_show != Some(windows_show) && note_floating_windows(&ctx, cx.id, windows_show) {
                 kept.windows_show = Some(windows_show);
             }
             if covers_title {

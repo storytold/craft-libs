@@ -365,12 +365,12 @@ pub(crate) struct State {
     /// back (`FocusOrigin::Returned`, `FocusOrigin::Removal`) is left as it was, so it is still known how the user got
     /// to it. Stops that no longer show are dropped as a press adds another.
     pub(super) pressed: Vec<StopKey>,
-    /// The latest frame in which a shell of the viewport hid its floating windows or showed them again
-    /// (`note_floating_windows`).
-    pub(super) floating_changed: Option<u64>,
-    /// The floating tool windows that went as a shell last hid its own (`Initial::KeyboardControl`), until they show
-    /// again.
-    pub(super) hidden_windows: Vec<Id>,
+    /// The shells of the viewport that hid their floating windows, or showed them again (`true`), in the frame beside
+    /// them, by the shell's id (`note_floating_windows`). Those of earlier frames go as another is noted.
+    pub(super) floating_changed: Vec<(u64, Id, bool)>,
+    /// The floating tool windows (`Initial::KeyboardControl`) that went as a shell last hid its own, until they show
+    /// again, each after the id of that shell. Two embedded shells of one window keep theirs apart.
+    pub(super) hidden_windows: Vec<(Id, Id)>,
     /// The unconsumed arrival event of this pass, separate from the held origin and frame facts.
     pub(super) own_arrival: Option<StopKey>,
     /// How many of egui's focus candidates of the running pass (`Memory::focus_candidates`) `take_app_widgets` has
@@ -1147,7 +1147,8 @@ pub(crate) fn push_scope_from(
     with(ctx, |state| {
         let parent = state.open.last().map(|(parent, _)| *parent);
         // A floating window that comes back with the panels has no opener: nothing opened it.
-        let back = state.floating_changed == Some(state.frame) && state.hidden_windows.contains(&id);
+        let shows = |shell: &Id| state.floating_changed.contains(&(state.frame, *shell, true));
+        let back = state.hidden_windows.iter().any(|(shell, window)| *window == id && shows(shell));
         // A scope that takes the focus only from the keyboard has no opener the pointer left focused.
         let focused = focused.filter(|_| !back && (policy.initial != Initial::KeyboardControl || state.visible));
         let noted = noted.filter(|_| !back);
@@ -1696,21 +1697,23 @@ pub(crate) fn reached_by_press(ctx: &Context, rec: &StopRec) -> bool {
     origin(ctx, rec).is_some() && with(ctx, |state| state.pressed.contains(&rec.stop.key()))
 }
 
-/// A shell of the running viewport hides its floating windows in this frame, or shows them again (`shown`). A window that
-/// goes in the frame that hides them is hidden with them, and one of those that appears in the frame that shows them comes
+/// The shell `shell` hides its floating windows in this frame, or shows them again (`shown`). A window that goes
+/// in the frame that hides them is hidden with them, and one of those that appears in the frame that shows them comes
 /// back, so it takes no focus. A window the shell did not hide is a new one, and takes the focus from the keyboard. A
 /// hidden window declares nothing, so one the app closed meanwhile and opens in the very frame that shows them counts as
 /// one that comes back. The shell calls it before its body runs. `false` in a measuring run, which notes nothing.
 #[doc(hidden)]
-pub fn note_floating_windows(ctx: &Context, shown: bool) -> bool {
+pub fn note_floating_windows(ctx: &Context, shell: Id, shown: bool) -> bool {
     if !crate::runtime::measure::effect(ctx, "focus::note_floating_windows") {
         return false;
     }
     with(ctx, |state| {
-        state.floating_changed = Some(state.frame);
+        let frame = state.frame;
+        state.floating_changed.retain(|(at, ..)| *at == frame);
+        state.floating_changed.push((frame, shell, shown));
         if !shown {
             // A window the app closed while it was hidden never came back.
-            state.hidden_windows.clear();
+            state.hidden_windows.retain(|(by, _)| *by != shell);
         }
     });
     true

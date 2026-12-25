@@ -367,7 +367,7 @@ impl State {
     /// window's opener for it with the pointer, so only the document canvas gets the focus back: on another control the
     /// next Tab would walk the controls and not show the panels again.
     fn hidden_after_press(&self, rec: &StopRec) -> bool {
-        self.pressed.contains(&rec.stop.key()) && self.hidden_windows.iter().any(|window| self.within(rec.scope, *window))
+        self.pressed.contains(&rec.stop.key()) && self.hidden_windows.iter().any(|(_, window)| self.within(rec.scope, *window))
     }
 
     /// Keeps `State::hidden_windows` at the end of a pass of `frame`: a floating tool window that went in the frame a
@@ -375,14 +375,17 @@ impl State {
     /// of the frame it comes back in reads it.
     fn note_hidden_windows(&mut self, frame: u64) {
         let shows = |id: &Id| self.scopes.get(id).is_some_and(|scope| !scope.closing);
-        if self.floating_changed != Some(frame) {
-            self.hidden_windows.retain(|id| !shows(id));
+        let changed = || self.floating_changed.iter().filter(|(at, ..)| *at == frame);
+        if changed().next().is_none() {
+            self.hidden_windows.retain(|(_, window)| !shows(window));
             return;
         }
-        let gone = self.last_scopes.iter().filter(|(id, scope)| scope.policy.initial == Initial::KeyboardControl && !shows(id));
-        for (id, _) in gone {
-            if !self.hidden_windows.contains(id) {
-                self.hidden_windows.push(*id);
+        for (_, shell, _) in changed().filter(|(.., shown)| !shown) {
+            for (window, scope) in &self.last_scopes {
+                let hidden = scope.policy.initial == Initial::KeyboardControl && !shows(window);
+                if hidden && !self.hidden_windows.contains(&(*shell, *window)) {
+                    self.hidden_windows.push((*shell, *window));
+                }
             }
         }
     }

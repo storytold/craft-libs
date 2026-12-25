@@ -425,6 +425,44 @@ fn floating_windows_that_come_back_as_a_page_closes_take_no_focus() {
     assert_eq!(fixture.focused_stop(), None, "the focus is on {:?}", focus_name(&fixture));
 }
 
+/// Two shells in one window keep apart which floating windows they hid: the second hiding its own does not make the
+/// first one's window a new one that takes the focus as it comes back.
+#[trial]
+fn a_floating_window_of_one_shell_comes_back_without_the_focus_after_another_shell_hid_its_own() {
+    let pages = Rc::new([Cell::new(false), Cell::new(false)]);
+    let shown = Rc::clone(&pages);
+    let mut fixture = Fixture::new(move |ui| {
+        Button::new("Stay").show(ui);
+        ui.columns(2, |columns| {
+            for (n, ui) in columns.iter_mut().enumerate() {
+                AppShell::embedded(WindowKey::new(format!("shell-{n}")))
+                    .page(shown[n].get(), CommandScope::APP, |_| None, |_, _, _: &mut ()| {})
+                    .body(|ui, cx, _| {
+                        if cx.shell().is_some_and(|shell| shell.floating_visible()) {
+                            let rect = Rect::from_min_size(Pos2::new(100.0 + 500.0 * n as f32, 200.0), Vec2::new(180.0, 140.0));
+                            FloatingGroup::new(format!("Palette {n}"), rect).show_group(ui, |ui, _| {
+                                Button::new(format!("Done {n}")).show(ui);
+                            });
+                        }
+                    })
+                    .show(ui, &mut ());
+            }
+        });
+    });
+    fixture.room(Vec2::new(1200.0, 700.0)).settle();
+    for page in pages.iter() {
+        page.set(true);
+        fixture.settle();
+    }
+    assert!(fixture.by_label("Done 0").is_none(), "the page hides the first shell's window");
+    focus(&mut fixture, "Stay");
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    pages[0].set(false);
+    fixture.settle();
+    assert!(fixture.by_label("Done 0").is_some(), "the first shell's window comes back");
+    assert_eq!(focus_name(&fixture).as_deref(), Some("Stay"));
+}
+
 /// Keys pressed after the panels came back act on no control of a panel the pointer used before they were hidden.
 #[trial]
 fn space_and_arrows_act_on_no_panel_control_after_the_panels_come_back() {
