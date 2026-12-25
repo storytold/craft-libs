@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-xfl: fill regions and stroke groups built in one pass over the edges
+
+- `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
+  style's segments in one pass, `fill_region_loops` chains a style's segments into loops and counts the loops that do
+  not return to their start (it adds no closing segment), `group_strokes` groups the stroked edges by style, and
+  `stroke_runs` splits their segments into continuous runs. An app that scanned every edge once per style no longer
+  has to.
+- The loops and runs come out in the same order as that per-style scan, so an app that builds its paths from them
+  draws the same outlines, apart from the curve case below.
+- Deliberate difference from the app-local copies this replaces: a curve whose ends round equal to 1/100 px but whose
+  control point is away from them is kept, since it has extent. Only segments whose every point rounds equal are
+  skipped.
+
 ### craft-ui-widgets: large document tabs are only taller
 
 - `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,
@@ -16,6 +29,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   level stood two steps in, and a narrow list took part of the step from the deeper levels. In a narrow list the name
   is now cut before the indent narrows.
 - `TreeLeaves::NoDisclosure` gives a `List` of nested rows that never open or close the same layout.
+
+### craft-ui-patterns: `NamedPresetRow` keeps its icon buttons beside the picker in a narrow panel
+
+- With `NamedPresetStyle::Menu` the Manage presets button, and with `NamedPresetStyle::Icons` the Save and Delete
+  buttons, stay on the picker's line. The picker narrows and its name elides, where the buttons went to a second line.
+  They wrap only where the picker at its least width leaves them no room. Text buttons and file entries wrap as before.
+- `layout::fits_one_line_narrowed` tells whether a line fits its room with every control at its least width.
+- The name prompt of a `Menu` row opens after the Manage presets button instead of before it.
 
 ### craft-testkit: a loopback port a test can close and open again
 
@@ -57,6 +78,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A block of Public keys with a packet of partial or indeterminate length in it isn't read: the limit on the number of
   packets didn't count what followed such a packet.
 - An app that pins a release candidate of `rsa` 0.10.0 needs to move to 0.10.0.
+
+### craft-svg: long styles are read in time that grows with their length
+
+- `vendor/simplecss` is a copy of simplecss 0.2.2 whose parser reads a long style sheet or `style` attribute in time
+  that grows with its length. A sheet keeps at most 4,000,000 rules and declarations, and `StyleSheet::truncated` tells
+  whether it left any out. An app gets it with
+  `simplecss = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }` in its own `[patch.crates-io]`.
+- `tree::parse` and `tree::text` give `Error::Stylesheet` for a drawing whose style sheets hold more than that, instead
+  of a result with styles missing, and for one with too many sheets to put in order. The new
+  `tree::check_text` counts a style sheet of the caller's own too, and `craft_pdf::write::svg` uses it. An embedded SVG
+  left out for this counts in `ImageUsage::svg_resource_limit_images`.
+- `paths::import` and `tree` read a style sheet of many at-rules once.
 
 ### craft-svg: the checks before parsing read a damaged document type once
 
@@ -1447,6 +1480,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   gradients an optional `transform`, and on-path text a `flip`. The meanings fixed for every 1.x version are documented
   on the types they concern.
 - `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
+
+### craft-text: a styles panel can duplicate "No character style"
+
+- `TextStylesPanel::duplicate_none` enables Duplicate for character style 0 in the footer, the panel menu and the row's
+  menu, and lets its row be dragged onto New in a panel with `highlighting`. Style Options, Delete and Redefine stay
+  disabled for that row. Off by default.
 
 ### craft-draw: the Shape bar's Weight keeps a typed unit
 

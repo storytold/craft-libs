@@ -404,6 +404,15 @@ patches to its TrueType interpreter in src/outline/glyf/hint. See
 vendor/craft-skrifa/README.craft.md and vendor/craft-skrifa/SOURCE.json for provenance and the local
 patches.
 
+simplecss
+
+simplecss 0.2.2 (https://crates.io/crates/simplecss/0.2.2, https://github.com/linebender/simplecss),
+MIT OR Apache-2.0, is stored in vendor/simplecss with its upstream license files and local patches,
+to src/lib.rs, src/selector.rs and src/stream.rs. Its source files carry "Copyright <year> the
+SimpleCSS Authors" lines (2016 and 2019), and its LICENSE-MIT reads "Copyright (c) 2018 Reizner
+Evgeniy". See vendor/simplecss/README.craft.md and vendor/simplecss/SOURCE.json for provenance and
+the local patches.
+
 Platform lifecycle source provenance
 
 The optional crates/platform services adapt the preserved local platform candidate
