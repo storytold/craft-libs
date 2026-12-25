@@ -64,7 +64,7 @@ pub use ble_central::{BleTransport, list_ble_devices};
 pub use bluetooth::BluetoothTransport;
 pub use net::TcpTransport;
 #[cfg(feature = "serial")]
-pub use serial::SerialTransport;
+pub use serial::{SerialFlow, SerialTransport};
 #[cfg(all(feature = "usb", not(any(target_arch = "wasm32", target_os = "freebsd"))))]
 pub use usb::{UsbTransport, list_usb_devices};
 

@@ -42,8 +42,6 @@ pub use job::{
 };
 pub use protocol::{DriverEvent, MachineStatus, NoHooks, Protocol, SendReport, SessionHooks, WaitFn, encode_registration, protocol_for};
 pub use registry::{BUILTIN_MACHINES_TOML, DeviceRegistry, USB_VENDORS, UsbIds};
-#[cfg(feature = "serial")]
-pub use transport::SerialTransport;
 pub use transport::{
     AUTO_PACKET_BYTES, FileTransport, MockTransport, PACKET_BYTES, PacketTransport, RecordingTransport, TcpTransport, Transport, TransportSpec,
 };
@@ -51,6 +49,8 @@ pub use transport::{
 pub use transport::{BleTransport, list_ble_devices};
 #[cfg(all(feature = "bluetooth", target_os = "linux"))]
 pub use transport::{BluetoothTransport, list_classic_devices};
+#[cfg(feature = "serial")]
+pub use transport::{SerialFlow, SerialTransport};
 #[cfg(all(feature = "usb", not(any(target_arch = "wasm32", target_os = "freebsd"))))]
 pub use transport::{UsbTransport, list_usb_devices};
 

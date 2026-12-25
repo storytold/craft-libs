@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-machine: serial flow control, and writes that wait for a busy cutter
+
+- `SerialTransport::open_with` opens a port with RTS/CTS or XON/XOFF flow control (`SerialFlow`). `open` keeps none.
+- A write now waits up to 120 s without progress instead of failing as soon as the device holds it off for 5 s.
+- DTR is raised on open, and RTS when it is not used for flow control, so Windows behaves like Linux.
+
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 
 - Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just
