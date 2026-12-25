@@ -10,9 +10,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   use the `craft_draw::stroke` types, re-exported as `LineJoin`, `LineCap` and `StrokeAlign`, so the crate now
   depends on `craft-draw` (without its `ui` feature).
 - The defaults (miter, butt, centred, solid) are not written, so a document without a line style saves as before.
-- `NEWEST_FORMAT_VERSION` is now 4, with the new `LINE_STYLE_SINCE`. Only a document with a line style other than
-  the default, on a shape or on one a Combine or Flatten keeps, is written as version 4, so an older build refuses
-  that file instead of dropping the style and saving over it.
+- `NEWEST_FORMAT_VERSION` is now 4, with the new `LINE_STYLE_SINCE`. `Document::save_json` picks version 4 only for
+  a document with a line style other than the default, on a shape or on one a Combine or Flatten keeps, so an older
+  build refuses that file instead of dropping the style and saving over it. `save_json_at(4)` still writes any
+  document as version 4.
 - Source break: a `ShapeProduction` literal without `..Default::default()` has to name the four new fields.
   StencilCraft is the only user, and both of its literals already use it.
 

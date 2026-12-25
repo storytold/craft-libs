@@ -1155,6 +1155,9 @@ mod tests {
             bad.shapes[0].production.line_dash_mm = dashes;
             assert!(bad.validate().is_err());
         }
+        let mut shortest = doc.clone();
+        shortest.shapes[0].production.line_dash_mm = vec![f64::from(0.001_f32), f64::from(0.009_f32)];
+        assert!(shortest.validate().is_ok(), "the smallest total the stroke editor accepts");
         // A bad width inside a Combine's kept members is caught too.
         let mut nested = doc.clone();
         let mut member = nested.shapes[0].clone();

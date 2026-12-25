@@ -315,10 +315,9 @@ fn check_widths(shape: &crate::Shape, depth: usize) -> Result<(), DocError> {
     // The stroke editor's limits, read as millimetres.
     let dashes = &shape.production.line_dash_mm;
     let longest = f64::from(*StrokeStyle::DASH_RANGE.end());
-    let least_total = f64::from(StrokeStyle::DASH_TOTAL_MIN);
-    if !dashes.is_empty()
-        && (dashes.len() > StrokeStyle::MAX_DASHES || dashes.iter().any(|d| !(0.0..=longest).contains(d)) || dashes.iter().sum::<f64>() < least_total)
-    {
+    // Summed as `f32`, as the stroke editor does, so a pattern it accepts is accepted here too.
+    let too_short = || dashes.iter().map(|d| *d as f32).sum::<f32>() < StrokeStyle::DASH_TOTAL_MIN;
+    if !dashes.is_empty() && (dashes.len() > StrokeStyle::MAX_DASHES || dashes.iter().any(|d| !(0.0..=longest).contains(d)) || too_short()) {
         return bad(format!(
             "shape {}: a dash pattern holds at most {} lengths of 0-{longest} mm that add up to at least 0.01 mm",
             shape.id,
