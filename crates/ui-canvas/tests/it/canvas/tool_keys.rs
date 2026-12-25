@@ -24,7 +24,7 @@ use craft_ui::runtime::commands::{self, CommandSet as _, EditCommands, FireSourc
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::{AccessActionKind, key_release};
-use craft_ui::testing::input::key_press;
+use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::{ToolFixture, pointer, trial};
 use egui::{Key, Modifiers};
 use std::cell::{Cell, RefCell};
@@ -609,4 +609,7 @@ fn a_key_pressed_with_alt_gr_on_windows_holds_the_ctrl_alt_chord() {
     assert_eq!(held(&canvas), (true, false), "AltGr+S holds Ctrl+Alt+S and not S");
     canvas.fixture().frame(vec![key_release(Key::AltRight, Modifiers::NONE)]).frame(Vec::new());
     assert_eq!(held(&canvas), (false, true), "S alone is left once AltGr is up");
+    canvas.fixture().frame(vec![key_release(Key::S, Modifiers::NONE)]).frame(vec![key_press(Key::S, Modifiers::NONE)]);
+    canvas.fixture().frame(vec![key_press(Key::AltRight, Modifiers::NONE), key_repeat(Key::S, Modifiers::NONE)]).frame(Vec::new());
+    assert_eq!(held(&canvas), (true, false), "AltGr joining an S pressed alone makes its repeats hold Ctrl+Alt+S");
 }

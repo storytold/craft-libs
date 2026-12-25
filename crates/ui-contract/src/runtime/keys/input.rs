@@ -1343,8 +1343,11 @@ pub(super) fn press_repeat_at(events: &[(usize, egui::Event)], place: usize) -> 
 fn note_down(down: &mut Vec<(Key, KeyInput)>, event: &KeyEvent) {
     match event {
         KeyEvent::Press { input, .. } => {
-            if let Some(key) = input.physical.or(input.typed).filter(|key| !down.iter().any(|(held, _)| held == key)) {
-                down.push((key, *input));
+            let Some(key) = input.physical.or(input.typed) else { return };
+            match down.iter_mut().find(|(held, _)| *held == key) {
+                // AltGr pressed while the key is down makes its repeats Ctrl+Alt presses (`Strip::alt_gr_chord`).
+                Some((_, held)) => held.mods = input.mods,
+                None => down.push((key, *input)),
             }
         }
         KeyEvent::Release { input } => down.retain(|(key, _)| Some(*key) != input.physical.or(input.typed)),
