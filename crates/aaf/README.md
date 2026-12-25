@@ -25,12 +25,13 @@ interleaved file frames before editorial processing. Keep the input stable while
 
 ## Specifications
 
-Clean-room: written from public specifications only. The AAF SDK, pyaaf2, the OMF Toolkit and
-other implementations were not consulted. Where a specification leaves a layout open (how a
-nested sequence is written, how several video tracks share a slot), what Premiere Pro does was
-read off files it exports.
-pyaaf2 was later run on files this crate writes, as a check. That showed the wrong byte-order mark on
-embedded media.
+Written from public specifications. The AAF SDK, the OMF Toolkit and other implementations were not
+consulted, with one exception: [pyaaf2](https://github.com/markreidvfx/pyaaf2) (MIT, Mark Reid) was
+run on files this crate writes, to check their tracks, clips, gain, fades, pan, markers and embedded
+audio. What it expects of the class definitions, weak references, timestamps and embedded media led
+to fixes here. We know of no code copied from it. Thanks to Mark Reid for this independent reader.
+Where a specification leaves a layout open (how a nested sequence is written, how several video
+tracks share a slot), what Premiere Pro does was read off files it exports.
 
 | Format | Document | Edition | Used for |
 |---|---|---|---|
