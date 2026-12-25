@@ -28,6 +28,15 @@ pub enum TextEditorCommand {
     /// Toggle All Caps on the selection.
     #[command(label = "All Caps", default = "Cmd+Shift+K")]
     AllCaps,
+    /// Toggle Small Caps on the selection.
+    #[command(label = "Small Caps", default = "Cmd+Shift+H")]
+    SmallCaps,
+    /// Toggle Superscript on the selection. The `=` chord is the same key where the system reports it without Shift.
+    #[command(label = "Superscript", default = "Cmd+Shift++", default = "Cmd+Shift+=")]
+    Superscript,
+    /// Toggle Subscript on the selection.
+    #[command(label = "Subscript", default = "Cmd+Alt+Shift++", default = "Cmd+Alt+Shift+=")]
+    Subscript,
     /// Toggle Underline on the selection.
     #[command(label = "Underline", default = "Cmd+Shift+U")]
     Underline,
@@ -96,6 +105,9 @@ impl TextEditorCommand {
         Some(match self {
             C::Commit | C::Cancel | C::CharacterPanel => return None,
             C::AllCaps => StyleKey::Toggle(CharToggle::AllCaps),
+            C::SmallCaps => StyleKey::Toggle(CharToggle::SmallCaps),
+            C::Superscript => StyleKey::Toggle(CharToggle::Superscript),
+            C::Subscript => StyleKey::Toggle(CharToggle::Subscript),
             C::Underline => StyleKey::Toggle(CharToggle::Underline),
             C::FauxBold => StyleKey::Toggle(CharToggle::FauxBold),
             C::FauxItalic => StyleKey::Toggle(CharToggle::FauxItalic),
