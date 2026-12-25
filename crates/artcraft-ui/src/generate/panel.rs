@@ -58,9 +58,9 @@ struct Offer {
     /// When the wait began. It begins in the frame after the one that first shows the price, because a slow frame shows
     /// nothing until it ends, and not before the person lets go of the pointer, Enter and Space.
     since: Option<f64>,
-    /// The person is pressing the pointer, Enter or Space.
-    pressing: bool,
-    /// That press began before the wait was over, so it does not count.
+    /// The person held the pointer, Enter or Space at the end of the last pass.
+    held: bool,
+    /// The press of the running pass began before the wait was over, so it does not count.
     early: bool,
 }
 
@@ -86,7 +86,8 @@ impl Offer {
         if self.since.is_none() && !held {
             request_repaint(ctx);
         }
-        let goes_on = std::mem::replace(&mut self.pressing, pressing);
+        // A press after a release is a new one, even in the very next frame.
+        let goes_on = std::mem::replace(&mut self.held, held);
         self.early = pressing && if goes_on { self.early } else { !self.waited(ctx) };
     }
 
@@ -540,7 +541,7 @@ impl Body<'_> {
 fn buy_link(ui: &mut Ui, words: &ArtCraftWords, signed_in: &SignedIn) -> Option<AccountAction> {
     let mut pressed = false;
     Stack::new().gap(Gap::Tight).id_salt("buy").show(ui, |ui, _| {
-        pressed |= browser_link(ui, words.buy.clone(), TypeRole::Label, &words.opens_browser);
+        pressed |= browser_link(ui, WebPage::BuyCredits, words.buy.clone(), TypeRole::Label, &words.opens_browser);
         let check = one_ending(&words.check_website_short.fill(&[("name", &signed_in.name.short())]));
         Text::new(check).role(TypeRole::Label).shade(Shade::Muted).show(ui);
     });

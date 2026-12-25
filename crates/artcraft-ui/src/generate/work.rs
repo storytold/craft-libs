@@ -17,7 +17,7 @@ use craft_ui::style::{Ink, TypeRole};
 use egui::{Rect, Ui, UiBuilder, Vec2, pos2};
 
 use super::view::{FailedBecause, GenerateAction, GenerateView, NotSaved, PictureId, PrivateState, Question, Thumbnail, Work};
-use crate::account::credits_text;
+use crate::account::{WebPage, credits_text};
 use crate::look::{busy, card, with_flat_cards};
 use crate::page::browser_link;
 use crate::words::ArtCraftWords;
@@ -177,7 +177,7 @@ pub(crate) fn failed(ui: &mut Ui, words: &ArtCraftWords, (why, price): (FailedBe
         if let Some(charge) = &charge {
             Notice::new(Tone::Neutral, charge.clone()).layout(NoticeLayout::Centred).icon(NoticeIcon::None).id_salt("charge").show(ui);
             Row::new().fill_width().align(RowAlign::Center).id_salt("help").show(ui, |ui, _| {
-                if browser_link(ui, words.help.clone(), TypeRole::Body, &words.opens_browser) {
+                if browser_link(ui, WebPage::Help, words.help.clone(), TypeRole::Body, &words.opens_browser) {
                     action = Some(GenerateAction::GetHelp);
                 }
             });

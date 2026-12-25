@@ -106,7 +106,7 @@ craft_ui::words! {
         remove_sign_in: "artcraft.removeSignIn" = "Remove Sign-In";
         remove_warning: "artcraft.removeWarning" = "This computer will forget your sign-in. If you think someone else has used your account, reset your ArtCraft password. That signs out every device.";
         /// When a picture of the account is not private yet: in the sign-out dialog, and in the panel afterwards.
-        left_visible: "artcraft.leftVisible" = "Other people may be able to see your new picture until you sign in here again.";
+        left_visible: "artcraft.leftVisible" = "Other people may be able to see your new picture until you sign in here again and it is made private.";
 
         /// The name of the panel that makes pictures, for its tab.
         generate_title: "artcraft.generateTitle" = "Generate Image";
@@ -255,9 +255,9 @@ craft_ui::words! {
 
         quit_title: template "artcraft.quitTitle" = "Quit {app}?";
         quit_making: template "artcraft.quitMaking" = "A picture is still being made. It will be in Recent Pictures next time. Other people may be able to see it until {app} opens again and makes it private.";
-        quit_not_private_one: template "artcraft.quitNotPrivateOne" = "A new picture is not private yet. Other people may be able to see it until {app} opens again.";
+        quit_not_private_one: template "artcraft.quitNotPrivateOne" = "A new picture is not private yet. Other people may be able to see it until {app} opens again and makes it private.";
         /// `{n}` is a number above one.
-        quit_not_private_many: template "artcraft.quitNotPrivateMany" = "{n} new pictures are not private yet. Other people may be able to see them until {app} opens again.";
+        quit_not_private_many: template "artcraft.quitNotPrivateMany" = "{n} new pictures are not private yet. Other people may be able to see them until {app} opens again and makes them private.";
         quit: "artcraft.quit" = "Quit";
 
         permission: "artcraft.permission" = "Permission to send to ArtCraft";

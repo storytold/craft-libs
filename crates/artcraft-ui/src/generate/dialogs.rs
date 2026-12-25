@@ -1,19 +1,21 @@
 //! The questions around making a picture: sending the description, stopping the wait, a new try, and quitting.
 
+use craft_behavior::EditPolicy;
 use craft_ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::runtime::focus::Initial;
+use craft_ui::runtime::focus::{FocusRequest, Initial, is_focused};
+use craft_ui::runtime::overlay::open_popups;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::TypeRole;
 use craft_ui::text::DetailText;
-use egui::Ui;
+use egui::{Rect, Ui};
 
-use crate::account::credits_text;
+use crate::account::{WebPage, credits_text};
 use crate::look::body;
 use crate::page::browser_link;
 use crate::words::ArtCraftWords;
@@ -140,20 +142,25 @@ fn ask_with(
 /// - The text has the focus. No button is the default, and Send takes no press until the dialog has stood for half a
 ///   second.
 /// - An automation client's injected press sends nothing and does not change the permission, and automation cannot
-///   confirm the dialog.
+///   confirm the dialog. Injected input closes the open list of permissions.
 #[derive(craft_ui::contract::Pattern)]
 #[pattern(dialog)]
 pub struct SendDialog {
     app: String,
     credits: u64,
     term: Term,
+    /// Which list of permissions shows. A new, closed one takes its place after automation changed the choice or did
+    /// something while the list was open: the person's Enter would pick what automation pointed at.
+    list: u32,
+    /// The new list takes the focus, because the old one had it.
+    refocus: bool,
     open: bool,
 }
 
 impl SendDialog {
     /// Asks in the app named `app` for a picture that costs `credits`.
     pub fn new(app: impl Into<String>, credits: u64) -> Self {
-        SendDialog { app: app.into(), credits, term: Term::default(), open: true }
+        SendDialog { app: app.into(), credits, term: Term::default(), list: 0, refocus: false, open: true }
     }
 
     /// Sets the permission that is chosen first, [`Term::ThisTime`] otherwise.
@@ -184,7 +191,8 @@ impl StackDialog for SendDialog {
             Entry::new(Term::UntilTurnedOff, words.term_always.clone()),
         ];
         let buttons = vec![FooterButton::new(env.words::<CommonWords>().cancel.clone(), DialogRole::Cancel).key("cancel"), go(send, "send")];
-        let term = &mut self.term;
+        let take_focus = std::mem::take(&mut self.refocus);
+        let (term, list, next_list, refocus) = (&mut self.term, self.list, &mut self.list, &mut self.refocus);
         let shown = Dialog::prompt(words.send_title.clone())
             .automation_key("artcraftSend")
             .buttons(buttons)
@@ -197,9 +205,22 @@ impl StackDialog for SendDialog {
                     Stack::new().fill_width().gap(Gap::Tight).id_salt("term").show(ui, |ui, _| {
                         Text::new(words.send_term.clone()).show(ui);
                         let mut chosen = *term;
-                        Select::new(words.send_term.clone(), Bind::bound(&mut chosen), &terms).sizing(Sizing::FillWidth).show(ui);
+                        // Looking through the list chooses nothing, and neither does scrolling over it.
+                        let value = Bind::bound(&mut chosen).policy(EditPolicy::OnCommit);
+                        let mut select = Select::new(words.send_term.clone(), value, &terms).no_wheel_picking().sizing(Sizing::FillWidth);
+                        select = select.id_salt(list);
+                        if take_focus {
+                            select = select.request_focus(FocusRequest::Take);
+                        }
+                        let out = select.show(ui);
+                        // Another popup can stay open under the dialog, such as the one of a collapsed dock.
+                        let own = |from: Rect| from.center().distance(out.response.rect.center()) < 1.0;
+                        let opened = open_popups(&ctx).iter().any(|(_, from, _)| own(*from));
                         if by_person(&ctx) {
                             *term = chosen;
+                        } else if out.value().is_some() || opened {
+                            *next_list = list.wrapping_add(1);
+                            *refocus = opened || is_focused(&ctx, out.response.id);
                         }
                     });
                 });
@@ -300,7 +321,7 @@ impl StackDialog for NewTryDialog {
         let env = Env::of(ui);
         let words = env.words::<ArtCraftWords>();
         let mut help = false;
-        let link = |ui: &mut Ui| help |= browser_link(ui, words.help.clone(), TypeRole::Body, &words.opens_browser);
+        let link = |ui: &mut Ui| help |= browser_link(ui, WebPage::Help, words.help.clone(), TypeRole::Body, &words.opens_browser);
         let buttons = vec![stay(env.words::<CommonWords>().cancel.clone()), go(words.new_try_allow.clone(), "allow")];
         let texts = [words.new_try_text.clone(), words.if_started.clone()];
         let pressed = ask_with(ui, "artcraftNewTry", words.new_try_title.clone(), &texts, link, buttons, &mut self.open);
@@ -316,7 +337,7 @@ impl StackDialog for NewTryDialog {
 }
 
 /// Quit the app?, opened when the person quits while a picture is being made or a finished one is not private yet: it
-/// says who can see the picture until the app opens again.
+/// says who can see the picture until the app opens again and makes it private.
 ///
 /// - The dialog finishes with [`DialogResult::Ok`] of the answer; Cancel, Escape and the close button answer
 ///   [`QuitRequest::Cancel`].

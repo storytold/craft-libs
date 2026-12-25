@@ -86,11 +86,13 @@ match action {
    arrives. Fill in the shape and the size that the panel cleared because the new model does not have them.
 2. On `GenerateAction::Generate` set `view.work` to `Work::Sending` and check the price again. When it is another one, set
    `Price::changed` and send nothing. When the person has not allowed sending, open a `SendDialog` first.
+   Whenever nothing is sent, because the price changed, the person canceled the `SendDialog` or the app cannot start the
+   picture, set `view.work` back to `Work::Idle`. The form comes back with the description and the settings.
    The panel reports no `Generate` for half a second after a press, after a price came or changed, and after the button
    could not be pressed or a dialog or a menu stood over the panel. A press that begins in that time does not count.
-3. Set `view.work` to `Work::making` with the picture's id in the list, then to `Work::finished`, `Work::not_saved` or `Work::failed`. When no answer
-   arrived, set `Work::Unsure`: the panel then asks the person whether ArtCraft started the picture, and Generate waits
-   for the answer.
+3. Set `view.work` to `Work::making` with the picture's id in the list, then to `Work::finished`, `Work::not_saved` or
+   `Work::failed`. When no answer arrived, set `Work::Unsure`: the panel then asks the person whether ArtCraft started the
+   picture, and Generate waits for the answer.
 4. When ArtCraft still cannot be reached after `GenerateAction::RetryConnection`, call
    `AccountNotices::still_out_of_reach()`. The notice is then announced again.
 5. On `GenerateAction::TryAgain`, put the description and the settings of that picture of the list into the `Draft`. Set

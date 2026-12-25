@@ -4,20 +4,22 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_artcraft_ui::{
-    Account, AccountAction, AccountNotices, Balance, CreditNews, CreditNewsKind, Draft, FailedBecause, GenerateAction, GeneratePanel, GenerateView,
-    ModelChoice, ModelKey, Models, NewTryDialog, NewTryRequest, NotSaved, PermissionRow, PermissionShown, PictureId, Price, PrivateState, Question,
-    QuestionRow, QuitDialog, QuitRequest, Reach, RecentPicture, RecentState, RecordTrouble, SendDialog, SendRequest, ShapeKey, SignOutDialog,
-    SignedOut, SizeKey, StopWaitingDialog, StopWaitingRequest, Term, WebPage, Work,
+    Account, AccountAction, AccountNotices, ArtCraftWords, Balance, CreditNews, CreditNewsKind, Draft, FailedBecause, GenerateAction, GeneratePanel,
+    GenerateView, ModelChoice, ModelKey, Models, NewTryDialog, NewTryRequest, NotSaved, PermissionRow, PermissionShown, PictureId, Price,
+    PrivateState, Question, QuestionRow, QuitDialog, QuitRequest, Reach, RecentPicture, RecentState, RecordTrouble, SendDialog, SendRequest,
+    ShapeKey, SignOutDialog, SignedOut, SizeKey, StopWaitingDialog, StopWaitingRequest, Term, WebPage, Work,
 };
 use craft_i18n::{CalendarDate, DateTime};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
-use craft_ui::dialog::DialogResult;
+use craft_ui::dialog::{DialogHost, DialogResult};
 use craft_ui::popover::Popover;
+use craft_ui::runtime::env::{WordRows, WordSet as _, WordsOverride, with_env};
 use craft_ui::runtime::overlay::open_popups;
+use craft_ui::runtime::windows::WindowHost;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Key, Modifiers, Pos2, vec2};
+use egui::{Key, Modifiers, Pos2, ViewportId, vec2};
 
 use crate::support::{
     APP, DialogRig, OPENER, click, find, focused, has, inject_click, key, mira, name, names, press_by_keyboard, press_by_screen_reader, said,
@@ -30,7 +32,7 @@ const BUY: &str = "Buy Credits on Website";
 const MORE: &str = "More Actions";
 const CLOSE_CREDIT: &str = "Dismiss credit notice";
 
-const VISIBLE_UNTIL_SIGN_IN: &str = "Other people may be able to see your new picture until you sign in here again.";
+const VISIBLE_UNTIL_SIGN_IN: &str = "Other people may be able to see your new picture until you sign in here again and it is made private.";
 const VISIBLE_AT_FIRST: &str = "Other people may be able to see a new picture for a short time, until Sample App makes it private.";
 const VISIBLE_FAILED: &str = "This picture could not be made private. Other people may be able to see it.";
 const VISIBLE_IF_STARTED: &str = "If ArtCraft did start it, the picture is in your ArtCraft library, and other people may be able to see it.";
@@ -346,6 +348,12 @@ fn a_held_press_does_not_agree_to_a_new_price() {
     rig.fixture.frame(vec![pointer::release(at)]).settle();
     assert_eq!(rig.asked(), []);
     assert_eq!(rig.press("Generate for 8 credits"), [GenerateAction::generate(8)]);
+    // The next one can begin in the frame after the release.
+    rig.fixture.advance(1.0).idle(1).settle();
+    rig.change(|view| view.price = Price::Known(9));
+    rig.fixture.frame(vec![pointer::moved(at), pointer::press(at)]).advance(1.0).idle(1);
+    rig.fixture.frame(vec![pointer::release(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]).settle();
+    assert_eq!(rig.asked(), [GenerateAction::generate(9)]);
 
     let enter = |pressed, repeat| egui::Event::Key { key: Key::Enter, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE };
     let mut rig = PanelRig::new(known(512), view());
@@ -1152,9 +1160,9 @@ fn who_can_see_a_picture_is_said_where_it_matters() {
     assert!(sign_out(true).contains(VISIBLE_UNTIL_SIGN_IN) && !sign_out(false).contains(VISIBLE_UNTIL_SIGN_IN));
 
     let quit = |making, not_private| names(&DialogRig::open(QuitDialog::new(APP, making, not_private)).fixture);
-    let making = "Other people may be able to see it until Sample App opens again and makes it private.";
-    let one = "A new picture is not private yet. Other people may be able to see it until Sample App opens again.";
-    let many = "3 new pictures are not private yet. Other people may be able to see them until Sample App opens again.";
+    let making = "It will be in Recent Pictures next time. Other people may be able to see it until Sample App opens again and makes it private.";
+    let one = "A new picture is not private yet. Other people may be able to see it until Sample App opens again and makes it private.";
+    let many = "3 new pictures are not private yet. Other people may be able to see them until Sample App opens again and makes them private.";
     for (state, expected) in [((true, 0), [true, false, false]), ((false, 1), [false, true, false]), ((true, 3), [true, false, true])] {
         let all = quit(state.0, state.1);
         assert_eq!([making, one, many].map(|text| all.contains(text)), expected, "{state:?}: {all}");
@@ -1241,6 +1249,117 @@ fn send_waits_and_takes_only_a_persons_press() {
     assert!(matches!(rig.answer::<SendDialog>(), Some(DialogResult::Ok(SendRequest::Send { term: Term::OneHour, .. }))));
 }
 
+/// Automation points at another permission in the list, and the person's next key does not pick it.
+#[trial]
+fn automation_leaves_no_permission_behind() {
+    const TERM: &str = "How long this permission lasts";
+    const ALWAYS: &str = "Until I turn it off";
+    let by = ["wheel", "arrow", "letter", "pointer"];
+    let point = |fixture: &mut Fixture, by: &str| {
+        let host = WindowHost::of(fixture.ctx());
+        let (root, plain) = (ViewportId::ROOT, craft_keymap::Mods::NONE);
+        match by {
+            "wheel" => host.inject_wheel(root, find(fixture, TERM).rect.center(), vec2(0.0, -1.0), egui::MouseWheelUnit::Line, plain),
+            "arrow" => host.inject_key(root, craft_keymap::Key::Down, plain, false),
+            "letter" => host.inject_text(root, "u"),
+            _ => host.inject_move(root, find(fixture, ALWAYS).rect.center(), plain, 0.0),
+        }
+        fixture.run_injected();
+    };
+    let mut changed = Vec::new();
+    for by in by {
+        for (opened, then) in [(false, None), (false, Some(Key::Enter)), (true, Some(Key::Tab)), (true, Some(Key::Enter))] {
+            if by == "pointer" && !opened {
+                continue;
+            }
+            let mut rig = DialogRig::open(SendDialog::new(APP, 1).term(Term::OneHour));
+            rig.wait();
+            let list = find(&rig.fixture, TERM);
+            rig.fixture.access(AccessActionKind::Focus, &list).settle();
+            if opened {
+                key(&mut rig.fixture, Key::Space);
+                rig.wait();
+            }
+            point(&mut rig.fixture, by);
+            rig.wait();
+            assert_eq!(focused(&rig.fixture), TERM, "{by}, opened: {opened}: the list keeps the focus");
+            if let Some(then) = then {
+                key(&mut rig.fixture, then);
+                rig.wait();
+            }
+            if has(&rig.fixture, ALWAYS) {
+                key(&mut rig.fixture, Key::Escape);
+                rig.wait();
+            }
+            press_by_screen_reader(&mut rig.fixture, "Send for 1 credit");
+            let answer = rig.answer::<SendDialog>();
+            if !matches!(answer, Some(DialogResult::Ok(SendRequest::Send { term: Term::OneHour, .. }))) {
+                changed.push((by, opened, then, answer));
+            }
+        }
+    }
+    assert!(changed.is_empty(), "how, opened, the person's key, answer: {changed:#?}");
+
+    // The person only looks at another permission, and automation closes the list.
+    let mut rig = DialogRig::open(SendDialog::new(APP, 1).term(Term::OneHour));
+    rig.wait();
+    let list = find(&rig.fixture, TERM);
+    rig.fixture.access(AccessActionKind::Focus, &list).settle();
+    key(&mut rig.fixture, Key::Space);
+    key(&mut rig.fixture, Key::ArrowDown);
+    point(&mut rig.fixture, "pointer");
+    rig.wait();
+    press_by_screen_reader(&mut rig.fixture, "Send for 1 credit");
+    assert!(matches!(rig.answer::<SendDialog>(), Some(DialogResult::Ok(SendRequest::Send { term: Term::OneHour, .. }))));
+
+    // The wheel over the closed list changes nothing, so Send always sends the permission that shows.
+    let mut rig = DialogRig::open(SendDialog::new(APP, 1).term(Term::OneHour));
+    rig.wait();
+    let (list, send) = (find(&rig.fixture, TERM).rect.center(), find(&rig.fixture, "Send for 1 credit").rect.center());
+    rig.fixture.frame(vec![pointer::moved(list)]).frame(vec![pointer::wheel_lines(-1.0)]).idle(1);
+    assert!(!names(&rig.fixture).contains("For one day"));
+    rig.fixture.frame(vec![pointer::moved(send), pointer::press(send)]).frame(vec![pointer::release(send)]).settle();
+    assert!(matches!(rig.answer::<SendDialog>(), Some(DialogResult::Ok(SendRequest::Send { term: Term::OneHour, .. }))));
+
+    // The list still takes the person's own pick.
+    let mut rig = DialogRig::open(SendDialog::new(APP, 1).term(Term::OneHour));
+    rig.wait();
+    let list = find(&rig.fixture, TERM);
+    rig.fixture.access(AccessActionKind::Focus, &list).settle();
+    point(&mut rig.fixture, "arrow");
+    rig.wait();
+    click(&mut rig.fixture, TERM);
+    rig.wait();
+    click(&mut rig.fixture, ALWAYS);
+    click(&mut rig.fixture, "Send for 1 credit");
+    assert!(matches!(rig.answer::<SendDialog>(), Some(DialogResult::Ok(SendRequest::Send { term: Term::UntilTurnedOff, .. }))));
+}
+
+/// The panel can stand in a popup that stays open under the dialog, as in a collapsed dock.
+#[trial]
+fn automation_does_not_move_the_focus_to_the_permission() {
+    let (host, popups, mut open) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(0)), true);
+    let (shown, listed) = (host.clone(), popups.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        listed.set(open_popups(ui.ctx()).len());
+        let opener = Button::new(OPENER).show(ui);
+        Popover::new("Dock", Bind::bound(&mut open)).stays_under_modal().opened_by(&opener).show(ui, |ui, _| {
+            Button::new("Inside").show(ui);
+        });
+        shown.borrow_mut().run(ui);
+    });
+    fixture.window(vec2(900.0, 700.0)).frame(vec![egui::Event::WindowFocused(true)]);
+    fixture.settle();
+    host.borrow_mut().open(SendDialog::new(APP, 1));
+    fixture.idle(3).settle().advance(1.0).idle(1).settle();
+    assert_eq!(popups.get(), 1, "the popup is still open");
+    let cancel = find(&fixture, "Cancel");
+    fixture.access(AccessActionKind::Focus, &cancel).settle();
+    WindowHost::of(fixture.ctx()).inject_move(ViewportId::ROOT, Pos2::new(5.0, 690.0), craft_keymap::Mods::NONE, 0.0);
+    fixture.run_injected().idle(2).settle();
+    assert_eq!(focused(&fixture), "Cancel");
+}
+
 /// Opens `dialog` and checks that `stay` has the focus, that `go` waits and takes no injected press, and that Escape
 /// answers. Gives the answers to Escape and to `go`.
 fn answers<D: craft_ui::dialog::StackDialog>(dialog: fn() -> D, stay: &str, go: &str) -> [Option<DialogResult<D::Result>>; 2] {
@@ -1267,6 +1386,30 @@ fn the_dialogs_that_give_up_start_on_the_safe_answer() {
     assert!(matches!(new_try, [Some(Ok(NewTryRequest::Cancel)), Some(Ok(NewTryRequest::Allow))]));
     let quit = answers(|| QuitDialog::new(APP, true, 0), "Cancel", "Quit");
     assert!(matches!(quit, [Some(Ok(QuitRequest::Cancel)), Some(Ok(QuitRequest::Quit))]));
+}
+
+#[trial]
+fn a_link_keeps_the_focus_when_the_language_changes() {
+    let (account, view) = (Account::SignedOut(SignedOut::ByChoice), view());
+    let (mut draft, mut notices, other) = (draft(), AccountNotices::new(), Rc::new(Cell::new(false)));
+    let long = other.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let word = ArtCraftWords::WORDS.iter().copied().find(|word| word.id == "artcraft.aboutCredits").expect("the word");
+        let rows = if long.get() { WordRows::new().row(word, "Zu den Credits") } else { WordRows::new() };
+        with_env(
+            ui,
+            |overrides| overrides.words = Some(WordsOverride::Overlay(rows)),
+            |ui| GeneratePanel::new(APP, &account, &view, &mut draft, &mut notices).show(ui),
+        );
+    });
+    fixture.window(vec2(640.0, 900.0)).frame(vec![egui::Event::WindowFocused(true)]);
+    fixture.settle();
+    let link = find(&fixture, "About Credits");
+    fixture.access(AccessActionKind::Focus, &link).settle();
+    assert_eq!(focused(&fixture), "About Credits");
+    other.set(true);
+    fixture.idle(3).settle();
+    assert_eq!(focused(&fixture), "Zu den Credits");
 }
 
 #[trial]

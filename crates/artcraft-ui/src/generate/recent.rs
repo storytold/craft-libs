@@ -41,7 +41,7 @@ pub(crate) fn recent(ui: &mut Ui, words: &ArtCraftWords, view: &GenerateView) ->
             let text = words.not_listed.text(count, &Env::of(ui).format().integer(count));
             Text::new(text).role(TypeRole::Label).shade(Shade::Muted).show(ui);
         }
-        if browser_link(ui, words.open_library.clone(), TypeRole::Label, &words.opens_browser) {
+        if browser_link(ui, "open library", words.open_library.clone(), TypeRole::Label, &words.opens_browser) {
             action = Some(GenerateAction::OpenLibrary);
         }
     });

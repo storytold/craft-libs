@@ -120,7 +120,7 @@ impl SignOutDialog {
     }
 
     /// Sets whether a picture is being made or is not private yet: the dialog says that other people may be able to see
-    /// it until the person signs in again.
+    /// it until the person signs in again and it is made private.
     #[must_use]
     pub const fn not_private(mut self, on: bool) -> Self {
         self.not_private = on;

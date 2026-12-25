@@ -1,5 +1,8 @@
 //! The ArtCraft Account page of an app's Preferences.
 
+use std::fmt::Debug;
+use std::hash::Hash;
+
 use craft_behavior::IconId;
 use craft_theme::ControlSize;
 use craft_theme::variant::{Tone, Variant};
@@ -161,14 +164,15 @@ fn invitation(ui: &mut Ui, words: &ArtCraftWords, take_focus: bool) -> Option<Ac
 
 /// A link that opens `page` in the browser, and says so.
 pub(crate) fn page_link(ui: &mut Ui, words: &ArtCraftWords, label: Label, page: WebPage) -> Option<AccountAction> {
-    browser_link(ui, label, TypeRole::Body, &words.opens_browser).then_some(AccountAction::Open(page))
+    browser_link(ui, page, label, TypeRole::Body, &words.opens_browser).then_some(AccountAction::Open(page))
 }
 
-/// A link that opens something in the browser, with the icon and the tooltip that say so, and whether it was pressed.
-pub(crate) fn browser_link(ui: &mut Ui, label: Label, role: TypeRole, tooltip: &Label) -> bool {
+/// A link that opens something in the browser, with the icon and the tooltip that say so, and whether it was pressed. It
+/// keeps the focus under its `key` when the language changes the label.
+pub(crate) fn browser_link(ui: &mut Ui, key: impl Hash + Debug, label: Label, role: TypeRole, tooltip: &Label) -> bool {
     let mut pressed = false;
-    Row::new().gap(Gap::Tight).id_salt(label.as_str()).show(ui, |ui, _| {
-        pressed |= clicked(&Link::new(label.clone()).role(role).tooltip(tooltip.clone()).show(ui));
+    Row::new().gap(Gap::Tight).id_salt(key).show(ui, |ui, _| {
+        pressed |= clicked(&Link::new(label.clone()).role(role).tooltip(tooltip.clone()).id_salt("link").show(ui));
         Icon::new(IconSpec::svg(IconId::new("open")).ink(Ink::Muted)).size(ControlSize::Sm).show(ui);
     });
     pressed
