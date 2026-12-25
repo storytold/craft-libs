@@ -644,6 +644,7 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     wheel_selects: bool,
     /// A stable viewport identifier for browsing overflowing document tabs without selecting them.
     #[prop]
+    /// With `wheel_selects` also set, this prop wins: the wheel browses and `wheel_selects` has no effect.
     wheel_browse: Option<egui::Id>,
     /// Which tabs may be dragged.
     #[prop(func = "Fn(&K) -> bool")]
