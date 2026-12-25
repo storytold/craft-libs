@@ -107,6 +107,26 @@ fn paths_that_cross_at_an_anchor_leave_one_anchor_there() {
     }
 }
 
+/// vectorcraft#14836: what is left of the circle and of the rectangle when the Shape Builder erases
+/// the area both cover has one anchor at each crossing, whichever map its faces come from.
+#[test]
+fn what_an_erase_leaves_of_two_paths_has_one_anchor_at_each_crossing() {
+    let circle = shapes::ellipse(Rect::new(50.0, 50.0, 150.0, 150.0));
+    let rectangle = shapes::rectangle(Rect::new(100.0, 30.0, 180.0, 170.0));
+    let stack = [Shape::new(circle.clone(), NZ, 0), Shape::new(rectangle.clone(), NZ, 1)];
+    let half = area(&circle, NZ) / 2.0;
+    for (map, faces) in [("the planar map", shape_builder(&stack, true).regions), ("the arrangement", regions(&stack))] {
+        let both: Vec<&Region> = faces.iter().filter(|r| r.sources == [0, 1]).collect();
+        assert_eq!(both.len(), 1, "{map}: {faces:?}");
+        for (shape, anchors, want) in [(0, 3, half), (1, 7, area(&rectangle, NZ) - half)] {
+            let kept: Vec<&Region> = faces.iter().filter(|r| r.sources == [shape]).collect();
+            let left = FaceMerger::new(&stack).merge_rest(shape, &kept, &both);
+            assert_eq!(left.anchor_count(), anchors, "{map}, input {shape}: {left:?}\nfrom {kept:?}");
+            assert!(close(area(&left, NZ), want, 1e-6), "{map}, input {shape}: {left:?}");
+        }
+    }
+}
+
 /// vectorcraft#14836: circles that cross anywhere leave one anchor at each crossing, in the same
 /// place in every face, so no gap opens between the faces.
 #[test]
