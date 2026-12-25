@@ -24,7 +24,8 @@ impl Generator {
     /// Before that it asks ArtCraft whose session it is, what the picture costs now and how many
     /// credits there are, and writes the record to the disk. `cancel` works until the request goes out.
     /// After that it is ignored, since only the answer says whether credits were spent. This call can
-    /// take as long as [`crate::AccountConfig::generate_timeout`].
+    /// take as long as [`crate::AccountConfig::generate_timeout`]. A price that changes while the
+    /// connection for the request is opened is not seen.
     ///
     /// # Errors
     /// [`NotSent`] says why no request went out. After an answer there is no error, also when it could
@@ -41,11 +42,11 @@ impl Generator {
             NoLock::Failed(error) => NotSent::Record(error),
         })?;
         nothing_is_open(disk)?;
-        let balance = self.still_true(&approval, cancel)?;
+        let (balance, clock_ahead) = self.still_true(&approval, cancel)?;
         let id = JobId::random().ok_or_else(|| NotSent::Record(Error::new(ErrorKind::Internal, "the system gave no random numbers")))?;
         // The questions above take time, and so does the disk.
         still_wanted(&approval, cancel)?;
-        let record = self.first_record(id, &approval, balance);
+        let record = self.first_record(id, &approval, balance, clock_ahead);
         let _job = start_record(disk, &record)?;
         if let Err(refused) = still_wanted(&approval, cancel) {
             disk.delete(&record.id);
@@ -56,8 +57,9 @@ impl Generator {
         self.note(record, answer)
     }
 
-    /// Asks again for everything the person saw, and returns the balance.
-    fn still_true(&self, approval: &Approval, cancel: &CancelToken) -> Result<u64, NotSent> {
+    /// Asks again for everything the person saw. Returns the balance, and how far ArtCraft's clock is
+    /// ahead.
+    fn still_true(&self, approval: &Approval, cancel: &CancelToken) -> Result<(u64, Option<i64>), NotSent> {
         let generator = self.clone();
         let account = cancel.run(move |_| generator.inner.signed.check()).map_err(|error| match error.kind {
             ErrorKind::Auth => NotSent::SignedOut,
@@ -68,22 +70,24 @@ impl Generator {
             return Err(NotSent::OtherAccount);
         }
         let (generator, settings) = (self.clone(), approval.quote.settings.clone());
-        let (_, price) = cancel.run(move |_| generator.inner.price(&settings)).map_err(|error| before_sending(error, NotSent::PriceUnknown))?;
+        let now = cancel.run(move |_| generator.inner.price(&settings)).map_err(|error| before_sending(error, NotSent::PriceUnknown))?;
+        let price = now.credits;
         if price != approval.quote.credits {
             return Err(NotSent::PriceChanged { was: approval.quote.credits, now: price });
         }
         let generator = self.clone();
         let read = cancel.run(move |_| generator.inner.signed.core.credits(&generator.inner.signed.session));
         let balance = read.map_err(|error| before_sending(error, NotSent::BalanceUnknown))?.total;
-        if balance < price { Err(NotSent::NotEnough { price, balance }) } else { Ok(balance) }
+        if balance < price { Err(NotSent::NotEnough { price, balance }) } else { Ok((balance, now.clock_ahead)) }
     }
 
-    fn first_record(&self, id: JobId, approval: &Approval, balance: u64) -> Record {
+    fn first_record(&self, id: JobId, approval: &Approval, balance: u64, clock_ahead: Option<i64>) -> Record {
         let quote = &approval.quote;
         Record {
             id,
             account: self.inner.records.disk.account().to_owned(),
             pressed_at: unix(self.inner.signed.core.clock.date()),
+            clock_ahead,
             settings: quote.settings.clone(),
             model_name: quote.model_name.clone(),
             description: approval.description.clone(),

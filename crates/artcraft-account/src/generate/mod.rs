@@ -80,6 +80,14 @@ struct Inner {
     runs: Mutex<HashMap<JobId, Run>>,
 }
 
+/// What a picture costs, as ArtCraft just said.
+struct Price {
+    model: Model,
+    credits: u64,
+    /// How many seconds ArtCraft's clock is ahead of this computer's, when it gave the time.
+    clock_ahead: Option<i64>,
+}
+
 impl fmt::Debug for Generator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Generator").finish_non_exhaustive()
@@ -110,7 +118,7 @@ impl Generator {
     /// request.
     pub fn quote(&self, settings: &Settings, cancel: &CancelToken) -> Result<Quote, Error> {
         let asked = settings.clone();
-        let (model, credits) = self.run(cancel, move |inner, _| inner.price(&asked))?;
+        let Price { model, credits, .. } = self.run(cancel, move |inner, _| inner.price(&asked))?;
         Ok(Quote {
             settings: settings.clone(),
             limit: model.description_limit.unwrap_or(MAX_DESCRIPTION),
@@ -143,7 +151,7 @@ impl Inner {
     }
 
     /// The model of these settings and what a picture costs now.
-    fn price(&self, settings: &Settings) -> Result<(Model, u64), Error> {
+    fn price(&self, settings: &Settings) -> Result<Price, Error> {
         let known = self.models.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let models = if known.is_empty() { self.read_models()? } else { known };
         let model = model::find(&models, settings)?.clone();
@@ -151,7 +159,7 @@ impl Inner {
         let reply = self.signed.core.http.post(COST, &Value::Object(settings.body()), None).map_err(|fail| fail.error)?;
         let unknown = || Error::new(ErrorKind::Provider, "ArtCraft gave no price");
         let credits = reply.body.get("cost_in_credits").and_then(Value::as_u64).ok_or_else(unknown)?;
-        Ok((model, credits))
+        Ok(Price { model, credits, clock_ahead: self.clock_ahead(&reply) })
     }
 
     /// Asks with the session. `path` can hold an identifier, so the log must not record addresses.

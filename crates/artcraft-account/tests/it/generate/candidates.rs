@@ -73,6 +73,23 @@ fn the_window_follows_the_clock_of_artcraft() {
 }
 
 #[test]
+fn the_window_stays_when_the_clock_is_set_after_the_press() {
+    // This computer is an hour late at the press and on time afterward.
+    let studio = Studio::new();
+    let on_time = |body: Value| Reply::JsonWith(200, vec![("Date", "Wed, 23 Dec 2026 11:00:00 GMT".to_owned())], body.to_string());
+    studio.answer(move |request| match request.path.as_str() {
+        COST => Some(on_time(json!({ "success": true, "cost_in_credits": 5 }))),
+        GENERATE => Some(Reply::Raw(Vec::new())),
+        RECENT => Some(on_time(json!({ "success": true, "jobs": [recent("a", 3601), recent("b", 1)] }))),
+        _ => None,
+    });
+    let Submitted::Unsure(job) = studio.press().unwrap() else { panic!("unsure") };
+    studio.clock.move_date(3600);
+    let found = look(&studio, &job.id).unwrap().found;
+    assert_eq!(found.iter().map(|job| job.created_at).collect::<Vec<_>>(), [START.cast_signed() + 3601]);
+}
+
+#[test]
 fn a_job_that_another_picture_has_is_no_candidate() {
     let studio = Studio::new();
     let id = studio.write(json!({}));

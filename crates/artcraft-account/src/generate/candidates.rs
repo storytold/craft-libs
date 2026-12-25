@@ -7,7 +7,7 @@ use super::{
 use crate::{
     clock::CancelToken,
     error::{Error, ErrorKind},
-    http::picture_log_is_safe,
+    http::{Reply, picture_log_is_safe},
     picture::for_one_line,
 };
 use jiff::{Timestamp, fmt::rfc2822::DateTimeParser};
@@ -103,10 +103,9 @@ impl Inner {
         picture_log_is_safe()?;
         let core = &self.signed.core;
         let reply = core.http.get_list(RECENT_JOBS, &self.signed.session).map_err(|fail| fail.error)?;
-        // How much ArtCraft's clock is ahead of this computer's.
-        let theirs = reply.date.as_deref().and_then(|date| DateTimeParser::new().parse_timestamp(date).ok());
-        let ahead = theirs.map_or(0, |theirs| theirs.as_second().saturating_sub(unix(core.clock.date())));
-        let pressed = record.pressed_at.saturating_add(ahead);
+        // This computer's clock can have been set since the press, so what the record says comes first.
+        let ahead = record.clock_ahead.or_else(|| self.clock_ahead(&reply));
+        let pressed = record.pressed_at.saturating_add(ahead.unwrap_or(0));
         let window = pressed.saturating_sub(BEFORE)..=pressed.saturating_add(AFTER);
         let taken = taken(&records);
         let jobs = reply.body.get("jobs").and_then(Value::as_array).into_iter().flatten();
@@ -116,6 +115,12 @@ impl Inner {
             .collect();
         let balance_now = core.credits(&self.signed.session).ok().map(|credits| credits.total);
         Ok(Candidates { found, balance_was: record.balance, balance_now })
+    }
+
+    /// How many seconds ArtCraft's clock is ahead of this computer's, by an answer that just came.
+    pub(super) fn clock_ahead(&self, reply: &Reply) -> Option<i64> {
+        let theirs = DateTimeParser::new().parse_timestamp(reply.date.as_deref()?).ok()?;
+        Some(theirs.as_second().saturating_sub(unix(self.signed.core.clock.date())))
     }
 }
 
