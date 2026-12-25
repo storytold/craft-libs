@@ -61,3 +61,22 @@ fn damaged_styles_keep_the_characters_and_oversized_styles_are_bounded() {
         assert!(d.warnings.contains(&Warning::TooDeep), "{:?}", d.warnings);
     }
 }
+
+#[test]
+fn nonpositive_tagged_sizes_are_damage_and_keep_the_inherited_size() {
+    let v = V(1700);
+    let a = [(0, b'A' as u16)];
+    let zero_default = BASE.replace("\"size\":\"63500\"", "\"size\":\"0\"");
+    let d = read(&drawing(v, vec![synth::tagged_text_object(v, true, &[zero_default.as_str()], &a, None)]), Limits::default()).unwrap();
+    assert!(d.warnings.contains(&Warning::Damaged), "{:?}", d.warnings);
+    assert_eq!(texts(&d)[0].paragraphs[0].runs[0].text, "A");
+    assert_eq!(texts(&d)[0].paragraphs[0].runs[0].size, None);
+
+    let zero_override = r#"{"character":{"latin":{"size":"0"}}}"#;
+    let b = [(1, b'B' as u16)];
+    let d = read(&drawing(v, vec![synth::tagged_text_object(v, true, &[BASE, zero_override], &b, None)]), Limits::default()).unwrap();
+    assert!(d.warnings.contains(&Warning::Damaged), "{:?}", d.warnings);
+    let t = texts(&d)[0];
+    assert_eq!(t.paragraphs[0].runs[0].text, "B");
+    assert!((t.paragraphs[0].runs[0].size.unwrap() - 18.0).abs() < 1e-6, "{:?}", t.paragraphs[0].runs[0].size);
+}

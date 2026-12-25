@@ -1421,6 +1421,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
             push(self.warn, Warning::TooDeep);
             return None;
         }
+        if t.damaged {
+            push(self.warn, Warning::Damaged);
+        }
         if t.on_path || t.approximated {
             push(self.warn, Warning::UnsupportedObjects);
         }

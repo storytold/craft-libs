@@ -69,20 +69,9 @@ The reader looks up an arrowhead only for a shape with an outline and an open su
 does not hold it, the shape is read without it, with the arrowheads warning. The `.cdr` writer
 refuses a drawing with arrowheads, and the `.cmx` writer leaves them out and reports it.
 
-Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
-linked groups that hold no objects (blends, drop shadows, extrusions), B-spline curves, fountain,
-vector pattern and PostScript fills, pattern and texture fills before version 6, outline
-arrowheads before version 6, lenses, transparency other than uniform transparency of version 7 and
-later, merge modes without a VectorCraft blend mode, and groups that a bitmap or a text object
-would clip are not read; the drawing's `warnings` name each kind it held.
-Its `left_out` counts the text, bitmaps, linked groups without objects and objects of other types
-left out, and the clipping containers, bitmaps and text objects that lost what they clip: a bitmap
-or text object counts there when it names a group to clip that holds objects, whether the object
-itself is read or left out. Drawings of versions after 27 are refused, and so are packages
-
 Text before version 7 and from version 18, bitmaps before version 6 and in other color models,
 linked groups that hold no objects (blends, drop shadows, extrusions), B-spline curves, vector
-pattern and PostScript fills, pattern and texture fills before version 6, outline arrowheads,
+pattern and PostScript fills, pattern and texture fills before version 6, outline arrowheads before version 6,
 lenses, transparency other than uniform transparency of version 7 and later and the linear graded
 masks of versions 13 and 15 (R105–R106), merge modes without a VectorCraft blend mode, and groups
 that a bitmap or a text object would clip are not read; the drawing's `warnings` name each kind it

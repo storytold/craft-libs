@@ -61,6 +61,8 @@ pub(crate) struct Txsm {
     pub(crate) point: bool,
     pub(crate) on_path: bool,
     pub(crate) approximated: bool,
+    /// A tagged character style gave a size that is not above 0: damage, and the size is left out.
+    pub(crate) damaged: bool,
     pub(crate) taken: usize,
     pub(crate) frames: usize,
 }
@@ -135,7 +137,16 @@ pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused>
         if let Some((paras, end)) = read
             && end == b.len()
         {
-            return Ok(Txsm { paras, tagged: None, point, on_path: walk.on_path, approximated: false, taken: left - walk.left, frames: walk.frames });
+            return Ok(Txsm {
+                paras,
+                tagged: None,
+                point,
+                on_path: walk.on_path,
+                approximated: false,
+                damaged: false,
+                taken: left - walk.left,
+                frames: walk.frames,
+            });
         }
     }
     Err(refused)

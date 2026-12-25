@@ -33,16 +33,26 @@ pub(crate) struct Look {
 pub(super) fn read(bytes: &[u8], version: u16, left: usize) -> Result<Txsm, Refused> {
     let mut r = Rd::new(bytes);
     let mut walk = Walk { on_path: false, frames: 0, left, over: false };
+    let mut damaged = false;
     let mut approximated = false;
-    let (tagged, point) = parse(&mut r, version, &mut walk, &mut approximated).filter(|_| r.left() == 0).ok_or(if walk.over {
+    let (tagged, point) = parse(&mut r, version, &mut walk, &mut approximated, &mut damaged).filter(|_| r.left() == 0).ok_or(if walk.over {
         Refused::Limit
     } else {
         Refused::Damaged
     })?;
-    Ok(Txsm { paras: Vec::new(), tagged: Some(tagged), point, on_path: walk.on_path, approximated, taken: left - walk.left, frames: walk.frames })
+    Ok(Txsm {
+        paras: Vec::new(),
+        tagged: Some(tagged),
+        point,
+        on_path: walk.on_path,
+        approximated,
+        damaged,
+        taken: left - walk.left,
+        frames: walk.frames,
+    })
 }
 
-fn parse(r: &mut Rd<'_>, version: u16, walk: &mut Walk, approximated: &mut bool) -> Option<(Vec<Paragraph>, bool)> {
+fn parse(r: &mut Rd<'_>, version: u16, walk: &mut Walk, approximated: &mut bool, damaged: &mut bool) -> Option<(Vec<Paragraph>, bool)> {
     let point = r.u32()? != 0;
     r.skip(32)?;
     let layout = r.u16()?;
@@ -77,12 +87,20 @@ fn parse(r: &mut Rd<'_>, version: u16, walk: &mut Walk, approximated: &mut bool)
     walk.take(count)?;
     let mut paras = Vec::with_capacity(count);
     for _ in 0..count {
-        paras.push(paragraph(r, version, layout, point, walk, approximated)?);
+        paras.push(paragraph(r, version, layout, point, walk, approximated, damaged)?);
     }
     Some((paras, point))
 }
 
-fn paragraph(r: &mut Rd<'_>, version: u16, layout: u16, point: bool, walk: &mut Walk, approximated: &mut bool) -> Option<Paragraph> {
+fn paragraph(
+    r: &mut Rd<'_>,
+    version: u16,
+    layout: u16,
+    point: bool,
+    walk: &mut Walk,
+    approximated: &mut bool,
+    damaged: &mut bool,
+) -> Option<Paragraph> {
     r.skip(5)?;
     if point && r.u8()? == 1 {
         r.skip(64)?;
@@ -92,8 +110,8 @@ fn paragraph(r: &mut Rd<'_>, version: u16, layout: u16, point: bool, walk: &mut 
     let base = style(r, version, walk, approximated)?;
     let align = alignment(base.pointer("/paragraph/justify").or_else(|| extra.pointer("/paragraph/justify")), approximated);
     let mut default = Look { weight: 400, ..Look::default() };
-    apply(&mut default, &extra, approximated);
-    apply(&mut default, &base, approximated);
+    apply(&mut default, &extra, approximated, damaged);
+    apply(&mut default, &base, approximated, damaged);
     let count = r.u32()? as usize;
     if count > r.left() / 6 {
         return None;
@@ -105,7 +123,7 @@ fn paragraph(r: &mut Rd<'_>, version: u16, layout: u16, point: bool, walk: &mut 
         // The seven-bit selector cannot name any override after the first 128.
         if i < 128 {
             let mut look = default.clone();
-            apply(&mut look, &style, approximated);
+            apply(&mut look, &style, approximated, damaged);
             looks.push(look);
         }
     }
@@ -185,7 +203,7 @@ fn json(data: &[u8], version: u16, walk: &mut Walk, approximated: &mut bool) -> 
     Some(val.filter(Value::is_object).unwrap_or(Value::Null))
 }
 
-fn apply(look: &mut Look, style: &Value, approximated: &mut bool) {
+fn apply(look: &mut Look, style: &Value, approximated: &mut bool, damaged: &mut bool) {
     let Some(characters) = style.get("character") else { return };
     if let Some(latin) = characters.get("latin") {
         if let Some(name) = latin.get("font").and_then(Value::as_str).filter(|name| !name.trim().is_empty()) {
@@ -198,8 +216,12 @@ fn apply(look: &mut Look, style: &Value, approximated: &mut bool) {
         if let Some(charset) = obj_num(latin, "charset").and_then(|n| u16::try_from(n).ok()) {
             look.charset = charset;
         }
-        if let Some(size) = obj_num(latin, "size").filter(|&s| s > 0) {
-            look.size = Some(f64::from(size) * 72.0 / 254_000.0);
+        if let Some(size) = obj_num(latin, "size") {
+            if size > 0 {
+                look.size = Some(f64::from(size) * 72.0 / 254_000.0);
+            } else {
+                *damaged = true;
+            }
         }
         if let Some(flags) = obj_num(latin, "weight").and_then(|n| u32::try_from(n).ok()) {
             look.weight = weight(flags).0;

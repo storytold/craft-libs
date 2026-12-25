@@ -3,7 +3,7 @@
 use crate::Warning;
 use crate::geometry::turns;
 use crate::limits::Budget;
-use crate::model::{Geometry, Guideline, Matrix, Object, Pt, Segment};
+use crate::model::{Geometry, Guideline, Matrix, Object, Path, Pt, Segment};
 use crate::riff::push;
 
 /// A linked group.
@@ -72,7 +72,12 @@ impl Linked {
         while let Some(o) = stack.pop() {
             let matrix = match o {
                 Object::Shape(s) => &mut s.matrix,
-                Object::Image(i) => &mut i.matrix,
+                Object::Image(i) => {
+                    if let Some(clip) = &mut i.clip {
+                        place_path(&self.matrix, clip);
+                    }
+                    &mut i.matrix
+                }
                 Object::Text(t) => &mut t.matrix,
                 Object::Group { objects, .. } => {
                     stack.extend(objects);
@@ -92,6 +97,20 @@ impl Linked {
                 let (sin, cos) = g.angle.to_radians().sin_cos();
                 g.angle = (b * cos + d * sin).atan2(a * cos + c * sin).to_degrees();
             }
+        }
+    }
+}
+
+/// Places the points and control points of `path` by `m`, as the linked group places the
+/// bitmap's matrix.
+fn place_path(m: &Matrix, path: &mut Path) {
+    for sub in &mut path.subpaths {
+        sub.start = m.apply(sub.start);
+        for seg in &mut sub.segments {
+            *seg = match *seg {
+                Segment::Line(p) => Segment::Line(m.apply(p)),
+                Segment::Cubic(a, b, c) => Segment::Cubic(m.apply(a), m.apply(b), m.apply(c)),
+            };
         }
     }
 }
@@ -281,7 +300,7 @@ impl Bounds {
 mod tests {
     use super::*;
     use crate::Limits;
-    use crate::model::{Flags, Paragraph, Path, Shape, SubPath, Text};
+    use crate::model::{Blend, Flags, Image, Paragraph, Path, Pixels, Raster, Shape, SubPath, Text};
 
     fn by(x: f64) -> Matrix {
         Matrix([1.0, 0.0, 0.0, 1.0, x, 0.0])
@@ -388,5 +407,40 @@ mod tests {
         }
         let [Object::Shape(s)] = objects.as_slice() else { panic!("{objects:?}") };
         assert_eq!((s.matrix, warn), (by(10.0), vec![Warning::TooDeep]));
+    }
+
+    /// A linked group places the bitmap's crop path with the bitmap: both get its matrix once.
+    #[test]
+    fn a_linked_group_places_a_bitmap_crop_with_its_bitmap() {
+        let clip = Path {
+            subpaths: vec![SubPath {
+                start: Pt { x: 1.0, y: 2.0 },
+                segments: vec![
+                    Segment::Line(Pt { x: 3.0, y: 2.0 }),
+                    Segment::Cubic(Pt { x: 3.0, y: 3.0 }, Pt { x: 2.0, y: 3.0 }, Pt { x: 1.0, y: 2.0 }),
+                ],
+                closed: true,
+            }],
+        };
+        let mut objects = vec![Object::Image(Box::new(Image {
+            raster: std::sync::Arc::new(Raster { width: 1, height: 1, pixels: Pixels::Gray(vec![0]), alpha: None }),
+            matrix: Matrix::IDENTITY,
+            clip: Some(clip),
+            fill: None,
+            outline: None,
+            mono: None,
+            opacity: 1.0,
+            blend: Blend::Normal,
+            flags: Flags::default(),
+        }))];
+        let linked = Linked { matrix: by(10.0), bounds: None, nearer: 0.01, around: Matrix::IDENTITY, dropped: 0 };
+        linked.place(&mut objects, &mut [], true, &mut Budget::new(Limits::default()), &mut Vec::new());
+        let [Object::Image(image)] = objects.as_slice() else { panic!("{objects:?}") };
+        assert_eq!(image.matrix, by(10.0));
+        let s = &image.clip.as_ref().expect("bitmap crop").subpaths[0];
+        assert_eq!(s.start, Pt { x: 11.0, y: 2.0 });
+        let [Segment::Line(line), Segment::Cubic(a, b, c)] = s.segments.as_slice() else { panic!("{:?}", s.segments) };
+        assert_eq!(*line, Pt { x: 13.0, y: 2.0 });
+        assert_eq!((*a, *b, *c), (Pt { x: 13.0, y: 3.0 }, Pt { x: 12.0, y: 3.0 }, Pt { x: 11.0, y: 2.0 }));
     }
 }

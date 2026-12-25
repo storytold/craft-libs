@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use craft_cdr::model::{Color, Image, LeftOut, Mono, Object, Pixels, Pt};
+use craft_cdr::model::{Color, Image, LeftOut, Mono, Object, Pixels, Pt, Segment};
 use craft_cdr::synth::{self, Bitmap, V, chunk};
 use craft_cdr::{Limits, Warning, read};
 use proptest::prelude::*;
@@ -582,4 +582,16 @@ fn a_bitmap_crop_outline_is_kept_as_its_clip_path() {
     assert!(s.closed);
     let near = |a: Pt, x: f64, y: f64| (a.x - x).abs() < 0.01 && (a.y - y).abs() < 0.01;
     assert!(near(s.start, 2.0, 2.0), "{:?}", s.start);
+    let ends: Vec<Pt> = s
+        .segments
+        .iter()
+        .map(|seg| match seg {
+            Segment::Line(p) => *p,
+            other => panic!("a crop outline is made of lines: {other:?}"),
+        })
+        .collect();
+    assert_eq!(ends.len(), 3);
+    for (i, (x, y)) in [(8.0, 2.0), (8.0, 8.0), (2.0, 8.0)].iter().enumerate() {
+        assert!(near(ends[i], *x, *y), "vertex {i}: {:?}", ends[i]);
+    }
 }
