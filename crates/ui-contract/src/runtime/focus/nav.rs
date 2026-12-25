@@ -922,6 +922,20 @@ impl State {
         }
     }
 
+    /// Whether the stop `from` is a member of a group of placed rows (`NavShape::PlacedRows`), itself or through a
+    /// nested group.
+    fn in_placed_rows(&self, from: StopKey) -> bool {
+        let mut at = self.find_stop(from).and_then(|rec| rec.stop.group);
+        for _ in 0..MAX_NESTING {
+            let Some(group) = at.and_then(|id| self.group(id)) else { return false };
+            if group.roving.shape == NavShape::PlacedRows {
+                return true;
+            }
+            at = group.parent;
+        }
+        false
+    }
+
     /// The members a spatial move weighs in the children `beside` names that did not run: each member of the group the
     /// child holding the moving stop registered, with its place moved by how far each such child lies from that one,
     /// that child, and the member's place among the child's stops. A nested group stands as its first stop there.
@@ -1456,10 +1470,13 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
 /// group does not take the move; the caller then routes the move to the component.
 pub(crate) fn roving_move(ctx: &Context, from: StopKey, mv: NavMove, mods: MoveMods, horizontal: bool) -> Option<()> {
     // Up and Down in a declared column can reveal a member beyond the viewport. Its hit area
-    // may be completely clipped, so navigate by the controls' layout before scrolling them in.
-    let column_move =
-        matches!(mv, NavMove::Up | NavMove::Down) && super::with(ctx, |state| state.find_stop(from).is_some_and(|rec| rec.stop.column.is_some()));
-    let bounds = crate::runtime::pointer::stop_bounds(ctx, column_move);
+    // may be completely clipped, so navigate by the controls' layout before scrolling them in. The
+    // same holds for the rows of a group of placed rows.
+    let whole = super::with(ctx, |state| {
+        let in_column = || matches!(mv, NavMove::Up | NavMove::Down) && state.find_stop(from).is_some_and(|rec| rec.stop.column.is_some());
+        in_column() || state.in_placed_rows(from)
+    });
+    let bounds = crate::runtime::pointer::stop_bounds(ctx, whole);
     let beside = crate::runtime::lazy::beside(ctx, from);
     let acts = super::with(ctx, |state| state.roving_move(from, (mv, mods, horizontal), &bounds, beside.as_ref()))?;
     super::apply(ctx, acts);

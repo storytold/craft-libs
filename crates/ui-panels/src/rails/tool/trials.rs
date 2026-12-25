@@ -577,6 +577,79 @@ fn counted_cells_that_scroll_stay_out_of_the_tools_grid() {
     assert!(focused(&scrolled, "Brush"), "Down stays at the tool");
 }
 
+/// In a two-column rail whose footer scrolls with the slots, one control to a line, Down and Up visit every control of
+/// the footer and go between it and the tools, and Left and Right step through both: in a tall room, and in one too
+/// short for the rail, where the control that takes the focus is scrolled into view.
+#[trial]
+fn the_arrows_visit_each_line_of_a_footer_that_scrolls_in_a_two_column_rail() {
+    const MODES: [&str; 3] = ["Normal", "Behind", "Inside"];
+    let grid = DockGrid::rail(LABELS.len()).resolved(&DockSizes::of(Fixture::new(|_| {}).ctx()));
+    for height in [800.0, 100.0] {
+        let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            ToolRail::new("Tools", &slots, &0, &last).footer_scrolls().show_rail(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    for mode in MODES {
+                        Button::new(mode).show(ui);
+                    }
+                });
+            });
+        });
+        fixture.room(Vec2::new(grid.width(2), height)).settle();
+        assert_eq!(columns_of(&fixture), 2, "the rail has two columns");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert!(focused(&fixture, "Move"), "Tab enters the rail at its tool");
+        let mut go = |key: Key, stops: &[&str]| {
+            for stop in stops {
+                fixture.key(key, Modifiers::NONE).settle();
+                assert!(focused(&fixture, stop), "{height} high: {key:?} goes to {stop}");
+                let (rail, at) = (rect(&fixture, "Tools"), rect(&fixture, stop));
+                assert!(at.top() >= rail.top() && at.bottom() <= rail.bottom(), "{height} high: {stop} {at:?} is in view in {rail:?}");
+            }
+        };
+        go(Key::ArrowDown, &["Pencil", "Clone Stamp", "Normal", "Behind", "Inside", "Inside"]);
+        go(Key::ArrowUp, &["Behind", "Normal", "Clone Stamp", "Pencil", "Move", "Move"]);
+        go(Key::ArrowRight, &["Brush"]);
+        go(Key::ArrowDown, &["Eraser", "Clone Stamp"]);
+        go(Key::ArrowRight, &["Normal", "Behind"]);
+        go(Key::ArrowLeft, &["Normal", "Clone Stamp", "Eraser"]);
+    }
+}
+
+/// Up from a footer that scrolled the tools out of view goes to the tool it goes to with them in view: the first of the
+/// last row, and on up its column.
+#[trial]
+fn up_from_a_scrolled_footer_keeps_the_column_of_tools_out_of_view() {
+    const MODES: [&str; 6] = ["Normal", "Behind", "Inside", "Above", "Below", "Beside"];
+    let grid = DockGrid::rail(4).resolved(&DockSizes::of(Fixture::new(|_| {}).ctx()));
+    for height in [800.0, 100.0] {
+        let slots = Tracked::new(slots().into_iter().take(4).collect::<Vec<_>>());
+        let last = Tracked::new(LastUsed::default());
+        let mut fixture = Fixture::new(move |ui| {
+            ToolRail::new("Tools", &slots, &0, &last).footer_scrolls().show_rail(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    for mode in MODES {
+                        Button::new(mode).show(ui);
+                    }
+                });
+            });
+        });
+        fixture.room(Vec2::new(grid.width(2), height)).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).key(Key::End, Modifiers::NONE).settle();
+        assert!(focused(&fixture, MODES[5]), "End goes to the end of the footer");
+        for mode in MODES.iter().rev().skip(1) {
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+            assert!(focused(&fixture, mode), "{height} high: Up goes to {mode}");
+        }
+        let hidden = rect(&fixture, "Eraser").bottom() <= rect(&fixture, "Tools").top();
+        assert_eq!(hidden, height < 800.0, "{height} high: whether the tools are out of view");
+        for tool in ["Pencil", "Move"] {
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+            assert!(focused(&fixture, tool), "{height} high: Up goes to {tool}");
+        }
+    }
+}
+
 /// In a room too short for the rail, a counted command that takes the focus out of view is scrolled into view.
 #[trial]
 fn a_counted_command_scrolls_into_view_with_the_focus() {

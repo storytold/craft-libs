@@ -426,6 +426,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - craft-ui-contract: a `Row` in a `Row` measured in a width without a bound no longer takes a NaN width, and a footer
   that stands in the body is as wide as its content right to left too.
 
+### craft-behavior, craft-ui-panels: Up and Down reach every control of a tool rail's scrolling footer
+
+- In a `ToolRail` with `footer_scrolls` and more than one column, Up and Down go to the nearest control of the row above
+  or below. They skipped controls in a footer that lays out one control to a line. Left and Right still step through
+  the tools and the footer in order. Apps change nothing.
+- The tools of a rail keep their accessibility nodes while they are all scrolled out of view above its footer.
+- `NavShape::PlacedRows` is that movement for a roving group of an app's own: controls in rows of any length and width.
+
 ### craft-ui-panels: `FooterButton::focus_without_enter` is public
 
 - An app's own dialog can give a footer button the first focus while Enter answers nothing.

@@ -117,6 +117,147 @@ fn spatial_moves_go_to_the_nearest_item_in_that_direction() {
     assert_eq!(go(&mut state, NavMove::Up), NavStep::Stay);
 }
 
+/// Items at the places given; `None` for one that is not laid out.
+struct Placed(Vec<Option<Rect>>);
+
+impl NavOutline for Placed {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn depth(&self, _: usize) -> usize {
+        0
+    }
+    fn has_children(&self, _: usize) -> bool {
+        false
+    }
+    fn open(&self, _: usize) -> bool {
+        false
+    }
+    fn is_section(&self, _: usize) -> bool {
+        false
+    }
+    fn enabled(&self, _: usize) -> bool {
+        true
+    }
+    fn rect(&self, at: usize) -> Option<Rect> {
+        self.0.get(at).copied().flatten()
+    }
+}
+
+/// An item `width` wide and 20 high at `x` and `y`.
+fn placed(x: f32, y: f32, width: f32) -> Option<Rect> {
+    Some(Rect::from_min_size(emath::pos2(x, y), emath::vec2(width, 20.0)))
+}
+
+/// Two columns of buttons (0 1, 2 3 and 4 alone) over two controls as wide as both columns (5, 6) and a row of three
+/// (7 8 9): Up and Down go a row at a time and Left and Right step through the order over the row ends.
+#[test]
+fn placed_rows_go_up_and_down_by_position_and_sideways_through_the_order() {
+    let rows = Placed(vec![
+        placed(0.0, 0.0, 20.0),
+        placed(24.0, 0.0, 20.0),
+        placed(0.0, 24.0, 20.0),
+        placed(24.0, 24.0, 20.0),
+        placed(0.0, 48.0, 20.0),
+        placed(0.0, 80.0, 44.0),
+        placed(0.0, 104.0, 44.0),
+        placed(0.0, 128.0, 12.0),
+        placed(16.0, 128.0, 12.0),
+        placed(32.0, 128.0, 12.0),
+    ]);
+    let walk = |from: usize, mv: NavMove| {
+        let mut state = NavState::at(from);
+        std::iter::from_fn(|| match step(NavShape::PlacedRows, &rows, &mut state, mv, MoveMods::PLAIN) {
+            NavStep::Moved(to) => Some(to),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(walk(0, NavMove::Down), [2, 4, 5, 6, 8], "Down visits each wide control and the middle of the last row");
+    assert_eq!(walk(1, NavMove::Down), [3, 4, 5, 6, 8], "from the second column Down reaches the shorter row too");
+    assert_eq!(walk(9, NavMove::Up), [6, 5, 4, 2, 0]);
+    assert_eq!(walk(4, NavMove::Forward), [5, 6, 7, 8, 9], "Right goes on past the ends of the rows");
+    assert_eq!(walk(5, NavMove::Back), [4, 3, 2, 1, 0]);
+
+    let mut state = NavState::at(1).page(3);
+    let page = |state: &mut NavState, mv| step(NavShape::PlacedRows, &rows, state, mv, MoveMods::PLAIN);
+    assert_eq!(page(&mut state, NavMove::PageDown), NavStep::Moved(5), "a page goes as many rows as it covers");
+    assert_eq!(page(&mut state, NavMove::PageDown), NavStep::Moved(8), "and stops at the last row");
+    assert_eq!(page(&mut state, NavMove::Start), NavStep::Moved(0));
+}
+
+/// The row under a tall control beside two short ones, and an item under both columns: the lower short one is no row
+/// below the tall one it stands beside, and of the items below, one under the lead comes before one whose middle is
+/// nearer but which stands beside it.
+#[test]
+fn placed_rows_keep_what_stands_beside_a_tall_item_out_of_the_row_below_it() {
+    let tall = Some(Rect::from_min_size(emath::pos2(0.0, 0.0), emath::vec2(20.0, 44.0)));
+    let rows = Placed(vec![tall, placed(24.0, 0.0, 20.0), placed(24.0, 24.0, 20.0), placed(-200.0, 48.0, 205.0), placed(21.0, 48.0, 20.0)]);
+    let down = |from| step(NavShape::PlacedRows, &rows, &mut NavState::at(from), NavMove::Down, MoveMods::PLAIN);
+    assert_eq!(down(0), NavStep::Moved(3), "the item under the tall one, though the middle of the next is nearer");
+    assert_eq!(down(1), NavStep::Moved(2), "the short ones are rows of their own, and the tall one is not below the first");
+}
+
+/// Three items stacked beside a tall one, between an item above them and one below: from either side the move goes to the
+/// nearest of the stack, not past it to another that also stands beside the tall item, though one of them is nearer to
+/// the middle of the lead.
+#[test]
+fn placed_rows_enter_a_stack_beside_a_tall_item_at_its_near_end() {
+    let tall = Some(Rect::from_min_size(emath::pos2(0.0, 24.0), emath::vec2(20.0, 100.0)));
+    let rows = Placed(vec![
+        placed(24.0, 0.0, 20.0),
+        tall,
+        placed(24.0, 24.0, 40.0),
+        placed(24.0, 56.0, 20.0),
+        placed(24.0, 104.0, 40.0),
+        placed(24.0, 128.0, 20.0),
+    ]);
+    let go = |from, mv| step(NavShape::PlacedRows, &rows, &mut NavState::at(from), mv, MoveMods::PLAIN);
+    assert_eq!(go(0, NavMove::Down), NavStep::Moved(2), "the top of the stack");
+    assert_eq!(go(5, NavMove::Up), NavStep::Moved(4), "the bottom of the stack");
+}
+
+/// From an item under the middle of two others Up goes to the first of them, also where a fractional scale puts the
+/// second a little nearer.
+#[test]
+fn placed_rows_take_the_first_of_two_items_about_as_near() {
+    for shift in [-0.3, 0.0, 0.3] {
+        let rows = Placed(vec![placed(0.0, 0.0, 30.0), placed(33.0, 0.0, 30.0), placed(shift, 24.0, 63.0)]);
+        let up = step(NavShape::PlacedRows, &rows, &mut NavState::at(2), NavMove::Up, MoveMods::PLAIN);
+        assert_eq!(up, NavStep::Moved(0), "shifted by {shift}");
+    }
+}
+
+/// A short item that stands low beside a tall one, at its foot, is in the row of the tall one: Down goes to it from the
+/// item over it, and from it to the row below both.
+#[test]
+fn placed_rows_reach_a_short_item_at_the_foot_of_a_tall_one() {
+    let tall = Some(Rect::from_min_size(emath::pos2(0.0, 24.0), emath::vec2(20.0, 64.0)));
+    let rows = Placed(vec![placed(0.0, 0.0, 20.0), placed(24.0, 0.0, 20.0), tall, placed(24.0, 68.0, 20.0), placed(0.0, 92.0, 44.0)]);
+    let down = |from| step(NavShape::PlacedRows, &rows, &mut NavState::at(from), NavMove::Down, MoveMods::PLAIN);
+    assert_eq!(down(0), NavStep::Moved(2));
+    assert_eq!(down(1), NavStep::Moved(3), "the item under the lead, not the tall one beside it");
+    assert_eq!(down(3), NavStep::Moved(4));
+}
+
+/// An item out of view that did not run has no place: Up and Down reach it by the order, before a placed item that comes
+/// after it and where no placed item is left, and leave it by the order.
+#[test]
+fn placed_rows_reach_an_item_with_no_place_through_the_order() {
+    let rows = Placed(vec![placed(0.0, 0.0, 20.0), placed(24.0, 0.0, 20.0), None, placed(0.0, 48.0, 44.0), None, None]);
+    let go = |from, mv| step(NavShape::PlacedRows, &rows, &mut NavState::at(from), mv, MoveMods::PLAIN);
+    assert_eq!(go(0, NavMove::Down), NavStep::Moved(2), "not past it to the placed item below");
+    assert_eq!(go(2, NavMove::Down), NavStep::Moved(3));
+    assert_eq!(go(3, NavMove::Down), NavStep::Moved(4), "with nothing placed below");
+    assert_eq!(go(5, NavMove::Down), NavStep::Stay);
+    assert_eq!(go(5, NavMove::Up), NavStep::Moved(4));
+    assert_eq!(go(3, NavMove::Up), NavStep::Moved(2), "not past it to the placed items above");
+    assert_eq!(go(1, NavMove::Up), NavStep::Stay, "nothing is above the first row");
+    let end = Placed(vec![placed(0.0, 0.0, 20.0), placed(24.0, 0.0, 20.0), None]);
+    let down = step(NavShape::PlacedRows, &end, &mut NavState::at(0), NavMove::Down, MoveMods::PLAIN);
+    assert_eq!(down, NavStep::Moved(2), "from the start of the last row too, past the item beside it");
+}
+
 #[test]
 fn snap_to_step_keeps_stops_and_range_ends() {
     assert_eq!(snap_to_step(9.5, 4.0, 0.0, 0.0..=10.0), 10.0, "the end of the range is a stop");
