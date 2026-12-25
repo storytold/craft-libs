@@ -1618,6 +1618,11 @@ impl Under {
         self.hover_top.filter(|(_, owner)| *owner == root).map(|(winner, _)| winner)
     }
 
+    /// Whether a shape of the component `id` hovers: a press winner, or the shape that hovers beside them.
+    fn hovers(&self, id: Id) -> bool {
+        [self.press.click, self.press.drag, self.hover_top].into_iter().flatten().any(|(winner, _)| winner.owner == id)
+    }
+
     /// Whether a shape of `root` lies under the point.
     pub(crate) fn contains(&self, root: Id) -> bool {
         self.over.contains(&root)
@@ -1775,12 +1780,13 @@ pub(crate) fn parts_under(ctx: &Context, root: Id) -> SmallVec<[PartRef; 4]> {
 /// container reads it for the components in its body before they run. While a press is open it holds for none: only
 /// the press's target hovers, and that target reads it from its press.
 pub fn hovers(ctx: &Context, id: Id) -> bool {
-    with_hover(ctx, pass::current_viewport(ctx), |under, captured| {
-        !captured
-            && under.is_some_and(|under| {
-                [under.press.click, under.press.drag, under.hover_top].into_iter().flatten().any(|(winner, _)| winner.owner == id)
-            })
-    })
+    with_hover(ctx, pass::current_viewport(ctx), |under, captured| !captured && under.is_some_and(|under| under.hovers(id)))
+}
+
+/// Whether a shape of the component `id` would show hover ([`hovers`]) if no press were open: a row of a menu reads it
+/// under the held press that opened the menu, whose target is the menu's opener.
+pub(crate) fn hovers_under_press(ctx: &Context, id: Id) -> bool {
+    with_hover(ctx, pass::current_viewport(ctx), |under, _| under.is_some_and(|under| under.hovers(id)))
 }
 
 /// Whether a shape of the root or member `id` lies under the running pass's hover point, on top or not.
