@@ -20,6 +20,9 @@ In a keyed dialog, scripts, tests and apps can now point at these controls, each
 - the table's add buttons: `add.<command>`, `addHold.<command>`, `addClick.<command>`;
 - the link under the table that shows the clashes: `clashes`.
 
+A keyed `ShortcutsPage` gets `searchKey`, `searchRecorder` and `add.<command>` under the page's key too, and
+`addClick.<command>` where it shows the Mouse column.
+
 Existing keys are unchanged, and nothing changes on screen.
 
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
