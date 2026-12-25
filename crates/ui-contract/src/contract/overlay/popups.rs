@@ -11,7 +11,7 @@ use crate::runtime::overlay::{self, CloseReason};
 use crate::runtime::pass_state;
 use craft_behavior::Intent;
 use craft_behavior::{EditEvent, Mixed};
-use egui::{Context, Id, IdMap, IdSet};
+use egui::{Context, Id, IdMap, IdSet, ViewportIdMap};
 
 /// An id and a name; `Copy`, never a snapshot of the open state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +81,8 @@ pub(crate) struct Popups {
     /// The popups whose layer is a container running now (`OverlayUi::show_container`), innermost last.
     pub(super) layers: Vec<PopupLayer>,
     visits: Visits,
+    /// The popup shown last in each viewport by an opener that opens it under the pointer (`HoverOpen`).
+    pub(super) hover_shown: ViewportIdMap<Id>,
 }
 
 /// How many registry entries the bookkeeping has looked at; counted with the `testing` feature only.

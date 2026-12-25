@@ -151,11 +151,20 @@ match generator.submit(approval, &cancel)? {
 - An approval works once, for 60 seconds, and for the price, the account and the settings of its quote.
 - `Submitted::Unsure` means that the answer was lost or says nothing about the credits. No other picture can start
   until the person says which job it is (`Generator::adopt`) or goes on without it (`Records::allow_new_try`).
-- A record that cannot be read stays as it is and does not hold up the next picture. `JobList::unreadable` counts
-  these, so an app can tell the person.
+- After `Records::allow_new_try` the crate does not look for that picture again and does not mark it private. When
+  ArtCraft did make it, other people may be able to see it, so tell the person before the press.
+- A damaged record stays as it is and does not hold up the next picture. A record whose file the system does not give
+  stops the next picture with `NotSent::Record`, and the error names the file. `JobList::unreadable` counts both, so an
+  app can tell the person.
+- ArtCraft can ask for a pause before the next try to mark or to download a picture. `follow` waits for it, up to an
+  hour. An app that calls `advance` itself waits as long as `pause_after` says.
+- Call nothing of this on an interface thread. The calls of `Records` use no network, but they use the disk and can
+  wait for another window.
 - `Records::forbid` takes a saved permission back. An approval with `Permission::Once` does not need one.
 - Call `Generator::unfinished` when the app starts and after signing in, and `follow` each job it lists. A picture is
   marked private before it is downloaded. When marking fails, the picture is saved and `Job::private` is `Failed`.
+  When ArtCraft asks for a long pause before the next try to mark it, the picture is saved first and `Job::private` is
+  `NotYet`. Until it is `Private`, other people may see the picture at ArtCraft. `follow` goes on with the marking.
 - One picture is made at a time, across all windows of the app. After `Records::stop_waiting` another one can start,
   and the first is still saved.
 - `download_again` and `make_private` cost no credits.
@@ -186,6 +195,15 @@ match generator.submit(approval, &cancel)? {
 `SuiteStore` keeps one ArtCraft account in [`craft-suite-account`](../suite-account): the list in the suite
 folder and the session in the operating system's keychain. An ArtCraft sign-in or sign-out leaves the account
 of every other service, such as cloud storage, as it is, and the reverse.
+
+A portable folder has its own sign-in, which its apps share. Signing in or out there leaves the installed apps
+as they are, also with the same account. There are two exceptions:
+
+- When the portable folder is a link to the installed apps' suite folder, it is the same folder, and both use one
+  sign-in.
+- A sign-in that an earlier build made and both used is one session on the server. When one of them signs out or
+  signs in again and the server ends that session, it is over for both. When the server can't be reached, the
+  session can stay open.
 
 A change reads, writes and reads back, and a failed one puts the earlier sign-in back. All of that happens
 under the lock file `artcraft-sign-in.lock` in the suite folder, which every app that uses `SuiteStore`

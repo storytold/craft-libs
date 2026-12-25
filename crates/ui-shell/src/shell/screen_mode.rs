@@ -204,6 +204,9 @@ pub(super) struct ScreenModeFollow {
     asked_out: u32,
     /// The time of the pass that sent the last of them.
     asked_out_at: f64,
+    /// The exits the window did not report in time, which `asked_out` no longer counts. A later exit may still be one of
+    /// them.
+    forgot_out: u32,
     /// The window reported an exit the shell asked for, and full screen was chosen again since: the time by which it is
     /// back in full screen, or the exit was the OS's.
     returns_by: Option<f64>,
@@ -274,14 +277,23 @@ impl ScreenModeFollow {
         }
         let now = ctx.input(|input| input.time);
         // A window still in full screen this long after the last exit was sent does not report it any more. An idle window
-        // is woken for it: the next pass may be the one that first sees the window system's own exit.
-        if in_full_screen && self.asked_out > 0 {
+        // is woken for it: the next pass may be the one that first sees the window system's own exit. A window that is out
+        // by then, and was not sent back to full screen, has none to report.
+        if self.asked_out > 0 {
             let wait = self.asked_out_at + RETURN_SECONDS - now;
-            if wait > 0.0 {
-                request_repaint_after(ctx, wait);
-            } else {
+            if wait <= 0.0 {
+                if in_full_screen || self.window_full {
+                    self.forgot_out += self.asked_out;
+                }
                 self.asked_out = 0;
+            } else if in_full_screen {
+                request_repaint_after(ctx, wait);
             }
+        }
+        // This exit may be a forgotten one, reported very late.
+        let forgotten = left && !asked && self.forgot_out > 0;
+        if forgotten {
+            self.forgot_out -= 1;
         }
         if in_full_screen || !target.is_full_screen() || !self.applied.is_full_screen() {
             self.returns_by = None;
@@ -310,13 +322,13 @@ impl ScreenModeFollow {
                 target = ScreenMode::Standard;
             }
             self.applied = ScreenMode::Standard;
-            // An overdue window may still answer the last request for full screen: it is sent out of it below.
-            self.window_full &= overdue;
+            // The window may still answer the last request for full screen: it is sent out of it below.
+            self.window_full &= overdue || forgotten;
         }
         if target.is_full_screen() != self.window_full && !over_desktop {
             self.window_full = target.is_full_screen();
             // A window that has just left by itself has no exit to report.
-            if !self.window_full && (!left || asked) {
+            if !self.window_full && (!left || asked || forgotten) {
                 self.asked_out += 1;
                 self.asked_out_at = now;
             }

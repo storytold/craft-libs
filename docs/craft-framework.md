@@ -1157,6 +1157,7 @@ The ArtCraft account screens the apps share. They take plain data and report the
 | --- | --- | --- |
 | `account` | The account, its balance, who shares the sign-in, and what the page and row report | exists |
 | `identity` | Is this you?, asked before a sign-in is saved | exists |
+| `library` | The person's own pictures and folders in a panel, one of which can be placed | exists |
 | `notices` | The account's notice: which shows, once announced, dismissed | exists |
 | `page`, `row` | The account page of Preferences; the account row of a panel | exists |
 | `sign_in` | The Sign In to ArtCraft dialog | exists |

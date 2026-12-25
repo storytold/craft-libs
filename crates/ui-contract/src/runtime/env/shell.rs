@@ -361,6 +361,12 @@ impl ShellCx {
         self
     }
 
+    /// The key this shell records its reveals under, which tells it from every other shell of the app.
+    #[doc(hidden)]
+    pub fn reveals_key(&self) -> egui::Id {
+        self.inner.reveals
+    }
+
     /// Registers `rect`, a revealed panel the body drew on this pass, as part of the revealed `edge`: the edge reveal
     /// lasts while the pointer is over it, as it does over a revealed slot. Call it in the pass that draws the panel; a
     /// memoized view that replays registers it again. A measuring run registers nothing.

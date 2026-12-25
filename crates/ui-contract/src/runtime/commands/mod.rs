@@ -62,7 +62,7 @@ use craft_behavior::edit_history::Step;
 use craft_keymap::{Chord, Overrides};
 use egui::{Context, Id, ViewportId};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -90,8 +90,9 @@ impl AppCatalog {
     /// context scope, so the app could never fire it.
     pub fn new(defs: Vec<CommandDef>, generation: u64) -> Result<Self, CommandDefError> {
         let mut index = HashMap::with_capacity(defs.len());
+        let contexts = context_scopes();
         for (at, def) in defs.iter().enumerate() {
-            if is_context_scope(&def.scope) {
+            if contexts.contains(def.scope.as_str()) {
                 return Err(CommandDefError::NotApp { command: def.command.id.clone() });
             }
             registry::index_id(&mut index, &def.command.key_text(), at)?;
@@ -152,12 +153,10 @@ impl AppCatalog {
     }
 }
 
-/// Whether `scope` is a context scope of a linked set: one its momentary commands hold or one it types in.
-fn is_context_scope(scope: &Scope) -> bool {
-    let name = scope.as_str();
-    registry::sets()
-        .iter()
-        .any(|set| set.typing.is_some_and(|typing| typing.name() == name) || (set.holds)().iter().any(|(_, held)| held.name() == name))
+/// The context scopes of the linked sets: those their momentary commands hold and those they type in.
+fn context_scopes() -> HashSet<&'static str> {
+    let sets = registry::sets();
+    sets.iter().flat_map(|set| set.typing.into_iter().chain((set.holds)().into_iter().map(|(_, held)| held))).map(|scope| scope.name()).collect()
 }
 
 /// A typed set of commands, written by `#[derive(CommandSet)]`.

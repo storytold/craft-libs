@@ -1,14 +1,15 @@
 //! `LayersPanel` eye boxes: a hidden layer's box shows an outline (photocraft#20350); an effect row's off box stays
-//! empty; a host can leave the box out (`hidden_eye_box`); and the eye's Alt rule (`EyeAlt`).
+//! empty; a host can leave the box out (`hidden_eye_box`); the app's eye key (`visibility_key`); and the eye's Alt rule (`EyeAlt`).
 
 use craft_behavior::Mixed;
+use craft_keymap::{Chord, Mods};
 use craft_layers::ui::mock::{FakeLayers, effects};
 use craft_layers::ui::panel::{EyeAlt, LayerColumn, LayersEvent, LayersPanel};
-use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerRowKey};
+use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection};
 use craft_theme::{Contrast, Mode};
 use craft_ui::contract::Tracked;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Color32, Modifiers, Rect, Shape, Vec2};
+use egui::{Color32, Key, Modifiers, Rect, Shape, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -147,6 +148,48 @@ fn without_the_box_a_hidden_layers_eye_cell_is_blank_and_still_a_control() {
     fixture.frame(vec![pointer::moved(below.center())]).frame(vec![pointer::release(below.center())]).idle(2);
     let swept = shows(&seen.borrow());
     assert!(swept.contains(&2) && swept.contains(&3), "a drag down the blank cells shows both layers: {swept:?}");
+}
+
+/// The app's eye key reports the selected layers as one event, and leaves out a spine, which has no eye cell. With the
+/// spine as the active row it still reaches the other selected layers.
+#[trial]
+fn the_visibility_key_hides_the_selected_layers_as_one_event_without_a_spine() {
+    let pressed = |lead: &str, selected: &[u32]| {
+        let mut tree = FakeLayers::default();
+        for (name, kind) in [("One", LayerKind::Pixel), ("Two", LayerKind::Pixel), ("Spine", LayerKind::Spine)] {
+            tree.add(None, LayerInfo::new(name, kind), false);
+        }
+        tree.selection = LayerSelection::new(selected.to_vec(), selected.last().copied(), LayerPart::Pixels);
+        let tree = Tracked::new(tree);
+        let seen: Rc<RefCell<Vec<LayersEvent<u32>>>> = Rc::default();
+        let sink = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let key = Chord::new(Mods::ALT, craft_keymap::Key::H);
+            sink.borrow_mut().extend(LayersPanel::new(&tree).visibility_key(key).show(ui).events);
+        });
+        fixture.room(Vec2::new(420.0, 560.0));
+        fixture.settle();
+        let row = fixture.by_label(lead).unwrap_or_else(|| panic!("no row {lead}"));
+        fixture.click(&row).idle(2);
+        seen.borrow_mut().clear();
+        fixture.key(Key::H, Modifiers::ALT).idle(2);
+        let events = seen.borrow();
+        let toggles = events.iter().filter_map(|event| match event {
+            LayersEvent::Toggle(toggle) => Some(toggle),
+            _ => None,
+        });
+        toggles
+            .map(|toggle| {
+                assert_eq!((toggle.column, toggle.edit.value()), (LayerColumn::Visibility, Some(&false)), "{toggle:?}");
+                let mut rows: Vec<u32> = toggle.rows.iter().map(|row| *row.layer()).collect();
+                rows.sort_unstable();
+                rows
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pressed("One", &[2, 3, 1]), [[1, 2]], "one event for both layers, without the spine");
+    assert_eq!(pressed("Spine", &[1, 2, 3]), [[1, 2]], "the same with the spine active");
+    assert!(pressed("Spine", &[3]).is_empty(), "a spine alone has no eye to flip");
 }
 
 /// An effect row's off box keeps today's look: nothing drawn at rest (not measured, photocraft#20350).

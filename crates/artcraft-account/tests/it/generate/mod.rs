@@ -29,7 +29,7 @@ const FILE: &str = "/needle/file.png";
 /// An identifier for a record that a test writes.
 const ID: &str = "00000000000000000000000000000001";
 
-type Answer = Box<dyn Fn(&Recorded) -> Option<Reply> + Send + Sync>;
+type Answer = Arc<dyn Fn(&Recorded) -> Option<Reply> + Send + Sync>;
 
 /// A service, a folder and a generator for the account `user_1`.
 pub struct Studio {
@@ -60,11 +60,12 @@ impl Studio {
     }
 
     fn with(change: impl FnOnce(&mut AccountConfig)) -> Self {
-        let answer: Arc<Mutex<Answer>> = Arc::new(Mutex::new(Box::new(|_| None)));
+        let answer: Arc<Mutex<Answer>> = Arc::new(Mutex::new(Arc::new(|_| None)));
         let first = Arc::clone(&answer);
         let server = Server::start(move |request| {
-            let given = first.lock().unwrap()(request);
-            given.unwrap_or_else(|| usual(request))
+            // An answer can make other requests, so the lock is free while it runs.
+            let answer = Arc::clone(&first.lock().unwrap());
+            answer(request).unwrap_or_else(|| usual(request))
         });
         let clock = Arc::new(TestClock::default());
         let mut config = AccountConfig::new(server.url.as_str());
@@ -79,7 +80,7 @@ impl Studio {
 
     /// Gives `answer` where it has one from now on, and the usual answer elsewhere.
     pub fn answer(&self, answer: impl Fn(&Recorded) -> Option<Reply> + Send + Sync + 'static) {
-        *self.answer.lock().unwrap() = Box::new(answer);
+        *self.answer.lock().unwrap() = Arc::new(answer);
     }
 
     /// Always gives `answer` for `path`, and the usual answer elsewhere.
