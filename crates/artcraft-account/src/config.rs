@@ -20,6 +20,10 @@ pub struct AccountConfig {
     pub request_timeout: Duration,
     /// How long the download of one whole picture may take in all.
     pub download_timeout: Duration,
+    /// How long the request that makes a picture may take in all. ArtCraft calls the model during it.
+    pub generate_timeout: Duration,
+    /// How long the download of a picture made here may take in all.
+    pub made_picture_timeout: Duration,
     /// The time a sign-in waits by, and the age of a session check in the library.
     pub clock: Arc<dyn Clock>,
 }
@@ -38,6 +42,8 @@ impl AccountConfig {
             connect_timeout: Duration::from_secs(10),
             request_timeout: Duration::from_secs(20),
             download_timeout: Duration::from_secs(120),
+            generate_timeout: Duration::from_secs(180),
+            made_picture_timeout: Duration::from_secs(600),
             clock: Arc::new(SystemClock::default()),
         }
     }

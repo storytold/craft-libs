@@ -1,6 +1,6 @@
 //! What every part of an account shares: the HTTP calls, the clock, and ending a session.
 use crate::{
-    account::{Account, SessionCheck},
+    account::{Account, Credits, SessionCheck},
     clock::Clock,
     error::{Error, ErrorKind},
     http::{Fail, Http},
@@ -37,6 +37,12 @@ impl Core {
             Some(true) => Account::read(&body).map(SessionCheck::SignedIn).ok_or_else(Fail::unexpected),
             None => Err(Fail::unexpected()),
         }
+    }
+
+    /// Reads the balance.
+    pub fn credits(&self, session: &Session) -> Result<Credits, Error> {
+        let read = self.http.get("/v1/credits/namespace/artcraft", session);
+        read.and_then(|reply| Credits::read(&reply.body).ok_or_else(Fail::unexpected)).map_err(|fail| fail.error)
     }
 
     /// Ends the session on the server, trying more than once.
