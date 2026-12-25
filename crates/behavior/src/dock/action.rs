@@ -99,7 +99,7 @@ pub struct Location<P> {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closed_with: Vec<P>,
     /// The height in points the panel's row below the canvas was shown at when it closed; `None` when it was not alone
-    /// in such a row, as when its group closed with Close Group. The row comes back at this height, and the canvas
+    /// in such a row, or its room went to another row, as Close Group gives it. The row comes back at this height, and the canvas
     /// gives the room. A panel that reopens at the place of another hidden panel takes that panel's height when its own
     /// has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -582,6 +582,12 @@ impl<P> DockPlacement<P> {
     /// Builds [`DockPlacement::Column`].
     pub fn column(after: bool) -> Self {
         Self::Column { after }
+    }
+
+    /// Builds [`DockPlacement::SplitSized`]: the new split takes `size`, and the enclosing split that gives the room takes
+    /// `outer`.
+    pub fn split_sized(zone: DockSide, size: SplitSize, outer: SplitSize) -> Self {
+        Self::SplitSized { zone, size, outer }
     }
 }
 

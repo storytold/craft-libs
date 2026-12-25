@@ -183,7 +183,7 @@ fn a_portal_reply_settles_only_the_unchanged_basename_it_showed_without_its_suff
         let request = SaveRequest::new(&dialog, SaveHint { picked_type: true, ..SaveHint::default() }, String::new());
         let folder = Path::new("/run/user/1000/doc/a1b2c3d4");
         let reply = portal_reply(&format!("file:///run/user/1000/doc/a1b2c3d4/{returned}"), dialog.filters.get(chosen));
-        let SaveOutcome::Saved(DialogAnswer { answer, settled_portal_path }) = request.answer(reply) else {
+        let SaveOutcome::Saved(DialogAnswer { answer, settled_portal_path, .. }) = request.answer(reply) else {
             panic!("the portal selected a known type for {suggested}");
         };
         assert_eq!(answer, Answer::Saved { path: folder.join(returned), filter: Some(chosen) }, "leave the granted path intact");
@@ -204,6 +204,7 @@ fn an_unchanged_portal_stem_does_not_imply_a_type_if_several_were_offered() {
         SaveOutcome::Saved(DialogAnswer {
             answer: Answer::Saved { path: "/scratch/drawing.svg".into(), filter: None },
             settled_portal_path: Some("/scratch/drawing.svg.png".into()),
+            given: None,
         })
     );
 
@@ -218,6 +219,7 @@ fn an_unchanged_portal_stem_does_not_imply_a_type_if_several_were_offered() {
                 SaveOutcome::Saved(DialogAnswer {
                     answer: Answer::Saved { path: Path::new("/scratch").join(returned), filter: None },
                     settled_portal_path: settled.map(PathBuf::from),
+                    given: None,
                 }),
                 "{:?}",
                 unlisted.filters
@@ -232,16 +234,28 @@ fn an_unchanged_portal_stem_does_not_imply_a_type_if_several_were_offered() {
         SaveOutcome::Saved(DialogAnswer {
             answer: Answer::Saved { path: "/scratch/drawing.svg".into(), filter: None },
             settled_portal_path: Some("/scratch/drawing.svg.png".into()),
+            given: None,
         })
     );
 
     dialog.filters[1] = Filter::new("SVG", &["svg"]);
     let several = SaveRequest::new(&dialog, hint, String::new());
-    assert_eq!(several.answer(portal_reply(raw_uri, None)), SaveOutcome::Unavailable(AMBIGUOUS.into()));
+    // The refusal has the whole suggested name when the user left it alone, else the one typed, and the type the
+    // dialog started on.
+    let ambiguous = |path: &str, started_on| SaveOutcome::Ambiguous { path: path.into(), started_on: Some(started_on) };
+    let suggested = ambiguous("/scratch/drawing.svg.png", 0);
+    assert_eq!(several.answer(portal_reply(raw_uri, None)), suggested);
+    assert_eq!(several.answer(portal_reply("file:///scratch/logo", None)), ambiguous("/scratch/logo", 0));
+
+    // A caller that keeps names as typed is shown the bare stem too.
+    let bare = FileDialog { file_name: Some("drawing.svg".into()), ..dialog.clone() };
+    let as_typed = SaveRequest::new(&bare, SaveHint::default(), String::new());
+    assert_eq!(as_typed.name.as_deref(), Some("drawing"));
+    assert_eq!(as_typed.answer(portal_reply("file:///scratch/drawing", None)), ambiguous("/scratch/drawing.svg", 1));
 
     dialog.filters[1].name = "PNG".into();
     let duplicate = SaveRequest::new(&dialog, hint, String::new());
-    assert_eq!(duplicate.answer(portal_reply(raw_uri, dialog.filters.first())), SaveOutcome::Unavailable(AMBIGUOUS.into()));
+    assert_eq!(duplicate.answer(portal_reply(raw_uri, dialog.filters.first())), suggested);
 }
 
 /// An extension with a dot in it (`tar.gz`) picks the type that lists it whole, and a name ending

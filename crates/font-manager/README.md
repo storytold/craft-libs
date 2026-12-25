@@ -22,43 +22,53 @@ The stories (`patterns/font-picker/*`, `patterns/glyphs-panel/panel`, `patterns/
 
 ## The panel
 
-The layout follows Adobe Fonts' and Google Fonts' browse pages.
-
 - **Across the top**: Browse and Installed, with their counts, and one search field.
-- **Filters** at the reading start, each under its label: category, language (searchable by its
-  English name or its own, "Japanese · 日本語"), script, source, and installed or not; each option
-  with its count.
-- **Family cards**, one per row: the name, style count, category and source on one line with the
-  card's state at its end (Install, whose menu installs for all apps or for Craft apps only, and
-  Preview, Installed, a progress bar while downloading, with Cancel when the store can stop a download,
-  Couldn't install with Retry, "Not curated" for a source the user added), and a large sample in
-  the face below. The list is virtual: only the cards on screen are laid out, and their faces load
+- **Filters**: category, language (searchable by its English name or its own, "Japanese · 日本語"),
+  script and source, each option with its count, "Hide installed fonts", and Clear Filters while a
+  filter is on. The switches for downloads and for Craft apps only follow, unless the host has them
+  in a menu of its own (`settings_in_menu`).
+- **Family cards**, one per row: a large sample in the face over the name, category and style count.
+  A sample longer than the card fades out at its cut edge. The end of the name's line has one
+  action: a download icon at rest, an Install button under the pointer or the focus, a filled one on
+  the selected card, "Installed", Cancel over a progress bar while downloading, or Retry with the
+  reason after a failure. The card's menu has the rest: Show Details, Preview, installing for all
+  apps or for Craft apps only, and Remove, which asks first. A card whose sample can't load, as when
+  the computer is offline, is a short row with the name alone.
+- **Samples**: the list is virtual, so only the cards on screen are laid out, and their faces load
   as they come into view. With a preview service set, families that aren't installed draw from
   small subsets of their face: the sample for the cards on screen, then one screen above and two
   below, then ASCII for the Latin cards on screen; typed text outside those asks for its own
-  characters once typing pauses. A card the service draws offers no Preview; one whose subset
-  failed does, and so does its details sheet. The arrow keys step through the cards and Enter
-  opens one.
-- **Sample toolbar**: a preset (a sentence in the language filtered by, else the family's own
-  sample from the index, by its `sample_script`; the alphabet; numerals), the sample text, and the
+  characters once typing pauses. A family the service draws offers no Preview; one whose subset
+  failed does.
+- **Sample text**: a preset (a sentence in the language filtered by, else the family's own sample
+  from the index, by its `sample_script`; the alphabet; numerals), text of the user's own, and the
   size.
-- **Details sheet** over the list: every style in its own face with Install or Remove for each,
-  Install all (with the same menu) and Remove all, whether the family is available to all apps
-  with the switch that changes it, the source, designer, licence, scripts and languages, and what a
-  preview downloads. With a preview service, styles not installed draw with its subsets: a static
-  file's sample, and one subset of each variable file with every axis kept, drawn at each named
-  instance and at the values of its axis sliders. The copyright and the upstream link, and
-  an Apache family's NOTICE and, on request, the licence text, read through the store.
+- **Details** of the selected family: large letters, its name and designer, Install All with the
+  size of the download, and every style in its own face with an icon that installs or removes it.
+  Then the license, scripts, source and copyright, and closed sections for the axis sliders and the
+  languages, the upstream link, and the license and NOTICE texts, read through the store. With a
+  preview service, styles not installed draw with its subsets: a static file's sample, and one
+  subset of each variable file with every axis kept, drawn at each named instance and at the values
+  of its axis sliders.
+- **The first download** asks for permission on a card under the list: Allow Downloads or Not Now.
 - **Installed**: system and font store fonts as the same cards, filtered by source. Only font
   store families can be removed; system fonts are removed with the system's own tools.
+- **States**: placeholders while the fonts load, what no search matched with Clear Filters and Clear
+  Search, a note while the computer is offline, and Try Again on a font list that can't be read.
 - **Sources** (`sources_ui`, for a host's settings page): the built-in sources, the index URLs the
   user added, marked not curated and flagged when the file at their address changed since it was
   added, adding one, and Update sources.
 
-In a panel narrower than 560 points, such as one in a dock, the parts stack: the tabs, the search field with a Filters
-button, the sample toolbar on two lines, and the list. The Filters button shows the filters in place of the list, and
-typing in the search field shows the list again. A card too narrow for its name and its buttons on one line has the
-buttons under the name.
+A panel narrower than 560 points, such as one in a dock, opens the filters in a popover under its Filters button, which
+has a dot while a filter is on. A wider one has them in a pane at the reading start. The sample text is in the toolbar
+where it fits, else in a popover. From 860 points the details stand in a pane at the reading end; a narrower panel opens
+them in a dialog with a double click, Enter or Show Details.
+
+The panel pads its own parts and draws its rules to its edges, so a host shows it without a margin of its own.
+
+The arrow keys step through the cards, Right goes to a card's controls, and Left or Escape comes back. Down in the search
+field goes to the list. A right click or the Menu key opens a card's menu; the card of an installed family has a button
+for it too.
 
 `FontsPanel` fills the `Ui` it is given and has no window, menu or interface fonts of its own; the
 craft-ui's theme gives it the colours and interface fonts. The faces it draws samples in come from
@@ -95,19 +105,22 @@ panel.ui(ui);
 | Call | Use |
 |---|---|
 | `set_look(look)` | The host's palettes (dark and light) and font families, and whether labels are set in capitals |
-| `settings()` | The panel's `FontsPanelSettings`: the sample text, preset and size, and whether the downloads note was closed. The panel reads them from the Host's `fonts_panel` section on its first frame and writes the section when they change; without a Host they stay in memory |
+| `settings()` | The panel's `FontsPanelSettings`: the sample text, preset and size, whether the panel still picks the size for its width (`auto_size`), and whether the downloads note was closed. The panel reads them from the Host's `fonts_panel` section on its first frame and writes the section when they change; without a Host they stay in memory |
 | `downloads_allowed()`, `set_downloads_allowed(on)` | The download consent, for a host's settings page. It is the font store's own setting, shared by every Craft app |
 | `use_default_filters(language)` | Starts the catalogue on sans-serif families in the host's interface language (English when the index has none for it). Called once, after building the panel |
 | `source_counts()` | Every source of the catalogue (`SourceCount`: ID, name, families, installed families), whatever the filters, for a host that lists the sources |
-| `set_source(id)`, `set_show_filter(filter)` | The Source filter (a source ID, or `None` for every source) and the Show filter (`ShowFilter::All`, `Installed`, `NotInstalled`), for a host that opens the catalogue on one source. The panel's own filters show the choice; `source()` and `show_filter()` read it |
+| `set_source(id)`, `set_show_filter(filter)` | The Source filter (a source ID, or `None` for every source) and the Show filter (`ShowFilter::All`, `Installed`, `NotInstalled`), for a host that opens the catalogue on one source. "Hide installed fonts" is on for `NotInstalled`, and Clear Filters turns either choice off; `source()` and `show_filter()` read it |
 | `with_previews(previews)` | The preview service's client (craft-font-store's `preview::Previews`), for a host that builds its own (native only) |
 | `reload_preview_settings()` | Reads the preview service and the previews setting again, after a host's settings page changed them. The panel also reads them when it first shows and when its window regains focus |
 | `loading_previews()` | Whether previews are being fetched |
 | `is_busy()` | Whether installs, removals, whole-font downloads, source fetches, or user-requested changes in system font availability are queued, running, or awaiting their next panel pass. Keep the panel while this is true so it can show the result when reopened. Subset previews and startup sharing do not count |
-| `offer_apply(true)` | For a host with a document: an Apply button on installed families' cards and installed styles in the details sheet. Faces covered by a queued or running removal are unavailable for Apply. `FontsPanelOutput::apply`, what `FontsPanelView::show` returns, has the pressed one's `FaceInfo`, which the host sets on its document. Off by default |
+| `offer_apply(true)` | For a host with a document: an Apply button on installed families' cards and installed styles in the details. Faces covered by a queued or running removal are unavailable for Apply. `FontsPanelOutput::apply`, what `FontsPanelView::show` returns, has the pressed one's `FaceInfo`, which the host sets on its document. Off by default |
 | `set_selected_text(text)` | Uses the host's selected document text for installed and whole-font previews. Subset previews use the selection when a stock subset covers it and otherwise show the typed sample or preset. Preview requests never derive codepoints from the selection. Pass `None` to restore the typed sample or preset for all faces. Line breaks show as spaces, and at most 200 characters show |
 | `allow_injected_installs(false)` | Disables font downloads, installs, removals, and source updates triggered by injected input. On by default. Injected input never adds or removes a source. Setting this to false also prevents the startup copy of shared families to the OS user font folder. Injected installs skip the OS user font folder. Stores that save sharing choices record Craft apps only for new families so they stay private after a restart, and preserve existing choices. Previews are fetched and cached according to the user's settings. License and NOTICE texts are read once the user has allowed downloads. Reading them creates no saved copy |
 | `show_downloads_switch(false)` | For a host with the switch in its own settings |
+| `settings_in_menu(true)` | For a host with a menu for the panel: the switches for downloads and for Craft apps only leave the filters, and the host's menu runs `FontsCommand::AllowDownloads` and `FontsCommand::CraftAppsOnly`, which are checked while they are on |
+| `FontsPanelView::show_loading(ui)` | The panel's place with "Loading fonts…" and placeholders, while the host still reads the index |
+| `reload_index()` | Reads the font lists again from this computer, as Try Again does on a list that couldn't be read |
 | `sources_ui(ui)` | The font sources, for a host's settings page |
 | `set_index(index)` | The indexes, after the host fetched them |
 | `install_interface_fonts(ctx, craft_faces)` | For a host without interface fonts of its own (the standalone app): craft-ui's font stack for the language of the Host installed in `ctx`, craft-fonts' faces the app embeds with craft-fonts-build, and the interface direction |
