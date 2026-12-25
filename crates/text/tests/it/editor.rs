@@ -269,10 +269,10 @@ impl TextEditorHost for Host {
 impl AltDeleteKeys for Host {
     fn alt_delete(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection> {
         self.alt_deletes.push(forward);
-        // Alt+Delete is left untaken.
-        (!forward).then(|| {
-            self.text = self.text.chars().skip(selection.caret).collect();
-            TextSelection::caret_at(0)
+        // Alt+Delete deletes one char, Alt+Backspace is left untaken.
+        forward.then(|| {
+            self.text = self.text.chars().enumerate().filter(|(at, _)| *at != selection.caret).map(|(_, char)| char).collect();
+            selection
         })
     }
 }
@@ -989,9 +989,8 @@ fn a_host_takes_tab_the_word_keys_and_rich_copy() {
 #[trial]
 fn a_host_takes_alt_backspace_and_alt_delete() {
     use craft_ui::testing::input::key_press;
-    // A read-only editor keeps its caret too.
-    for (own_keys, read_only, caret) in [(true, false, 1), (false, false, 4), (true, true, 3)] {
-        let host = Host { text: "ab cd".to_owned(), own_keys, read_only, ..Host::default() };
+    for (own_keys, read_only) in [(true, false), (false, false), (true, true)] {
+        let host = Host { text: "ab cde".to_owned(), own_keys, read_only, ..Host::default() };
         let mut editor = session_on(host, None, false, EditorMode::Canvas, false);
         editor.fixture.os(craft_host::target::Os::Linux);
         editor.focus();
@@ -1002,8 +1001,13 @@ fn a_host_takes_alt_backspace_and_alt_delete() {
         editor.fixture.frame([vec![alt], deletes.to_vec(), vec![none, key_press(Key::ArrowRight, Modifiers::NONE)]].concat()).settle();
         let taken = own_keys && !read_only;
         assert_eq!(editor.host.borrow().alt_deletes, if taken { vec![true, false] } else { vec![] });
-        assert_eq!(editor.text(), if taken { "cd" } else { "ab cd" });
-        assert_eq!(editor.selection.borrow().caret, caret, "Right moves the caret after the deletes");
+        assert_eq!(editor.text(), if taken { "ab de" } else { "ab cde" }, "the delete comes before Right");
+        assert_eq!(editor.selection.borrow().caret, if read_only { 3 } else { 4 });
+        // The caret stays where it is, so only the text's change can report this one.
+        let updates = editor.updates.get();
+        editor.fixture.frame(vec![Event::ModifiersChanged(Modifiers::ALT), key_press(Key::Delete, Modifiers::ALT)]).settle();
+        assert_eq!(editor.text(), if taken { "ab d" } else { "ab cde" });
+        assert_eq!(editor.updates.get() > updates, taken, "the delete is reported as an Update");
     }
 }
 
