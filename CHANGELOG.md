@@ -119,6 +119,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   come to more than 2^28. An XML reader goes through the declared entities at each reference, and a reference to an
   entity with an empty value added nothing to the limit. `preflight` and `tree` refuse such a file with `Entities`. A
   file that declares 250 entities may refer to them about a million times. There is no API change.
+- References to `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&apos;` add nothing to `guard::entities_expand_past` and
+  `guard::too_wide` in a file that declares these entities, as an XML reader does not use the declared values.
 
 ### craft-xml: a DTD's names end at XML's own white space
 

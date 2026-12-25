@@ -307,13 +307,13 @@ fn count_doctype_bytes(count: usize) {
     let _ = count;
 }
 
-/// What a reference to an entity comes to ([`expanded`]); all zero for one that isn't declared.
+/// What a reference to an entity comes to ([`expanded`]); all zero for one that isn't declared and
+/// for one of [`PREDEFINED`], whose declared value a reader never uses.
 #[derive(Clone, Copy, Default)]
 struct Expansion {
     /// The sum of `own` over the values it expands to.
     sum: usize,
-    /// The references a reader looks up for it: itself and those in the values. None for one of
-    /// [`PREDEFINED`].
+    /// The references a reader looks up for it: itself and those in the values.
     lookups: usize,
     /// How many levels of entities it goes through, the one it names the first.
     levels: u32,
@@ -330,6 +330,9 @@ fn expanded<'a>(
     memo: &mut HashMap<&'a str, Expansion>,
     depth: u32,
 ) -> Option<Expansion> {
+    if PREDEFINED.contains(&name) {
+        return Some(Expansion::default());
+    }
     if let Some(&known) = memo.get(name) {
         return (depth + known.levels <= MAX_NESTING).then_some(known);
     }
@@ -350,9 +353,6 @@ fn expanded<'a>(
         most.lookups = most.lookups.max(lookups);
     }
     most.levels += 1;
-    if PREDEFINED.contains(&name) {
-        most.lookups = 0;
-    }
     memo.insert(name, most);
     Some(most)
 }
@@ -827,6 +827,26 @@ mod tests {
         // One that refers to itself doesn't end the count, also with no limit on the bytes.
         let circular = format!("<!ENTITY z '&z;'>{repeated}");
         assert!(entities_expand_past(&declaring(&circular, &"&a;".repeat(most + 1)), usize::MAX));
+    }
+
+    #[test]
+    fn the_characters_xml_names_add_nothing_whatever_a_file_declares_for_them() {
+        for name in PREDEFINED {
+            let reference = format!("&{name};");
+            // One whose value names itself, referred to in the text and in another entity's value.
+            let circular = format!("<!ENTITY {name} '{reference}'><!ENTITY a '{reference}'>");
+            let text = declaring(&circular, &reference.repeat(5));
+            assert!(reads(&text), "{name}");
+            assert!(!entities_expand_past(&text, 0) && !entities_expand_past(&text, usize::MAX), "{name}");
+            let inside = declaring(&circular, "&a;");
+            assert!(reads(&inside), "{name}");
+            assert!(!entities_expand_past(&inside, reference.len()) && entities_expand_past(&inside, reference.len() - 1), "{name}");
+            // One whose value has attributes: only the four pairs of quotes in the document type count.
+            let marked = declaring(&format!("<!ENTITY {name} \"<g x='1' y='2' z='3'/>\">"), &reference.repeat(5));
+            assert!(reads(&marked) && !too_wide(&marked, 4, 4 * 4), "{name}");
+        }
+        // Any other entity that refers to itself is still refused, also with no limit on the bytes.
+        assert!(entities_expand_past(&declaring("<!ENTITY z '&z;'>", "&z;"), usize::MAX));
     }
 
     #[test]
