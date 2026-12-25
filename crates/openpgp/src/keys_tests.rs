@@ -527,10 +527,18 @@ fn the_newest_binding_holds_with_the_back_signature_of_another() {
         let short = binding(made_at, true, Some(seconds(50)), false);
         both_ways(short, &|keys| matches!(at(10, keys), Outcome::Verified(_)) && expired(at(100, keys)));
     }
-    // One that no longer lets the subkey sign: an older one doesn't bring that back, and the
-    // subkey isn't among the keys a signature is checked with.
+    // One that no longer lets the subkey sign: an older one or one of the same second doesn't bring
+    // that back, and the subkey isn't among the keys a signature is checked with.
     let no_longer = binding(t + 5, false, None, false);
-    both_ways(no_longer.clone(), &|keys| no_match(at(10, keys)));
+    let same_second = binding(t, false, None, false);
+    for newer in [&no_longer, &same_second] {
+        both_ways(newer.clone(), &|keys| no_match(at(10, keys)));
+    }
+    // Nor does one of the same second that ends sooner.
+    let short = binding(t, true, Some(seconds(50)), true);
+    for [first, second] in [[&short, &same_second], [&same_second, &short]] {
+        assert!(no_match(at(10, &ring(vec![first.clone(), second.clone()]))), "the one that doesn't sign");
+    }
     // One after it that lets the subkey sign again still finds the signature back in the ring.
     let mut keys = ring(vec![backed.clone(), no_longer]);
     offer(&mut keys, &ring(vec![binding(t + 8, true, None, false)]).keys()[0].to_bytes());

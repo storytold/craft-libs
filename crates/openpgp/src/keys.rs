@@ -459,12 +459,13 @@ impl PublicKey {
                 }
             }
             // The newest binding says when the subkey ends and whether it signs. Of those of one
-            // second it is the one that ends first, whatever order they come in, and of equal ones
-            // the first, so that a copy never pushes out what the ring holds.
+            // second it is one that doesn't let the subkey sign, then the one that ends first,
+            // whatever order they come in, and of equal ones the first, so that a copy never pushes
+            // out what the ring holds.
             let sub_created = sub.key.created_at().as_secs();
             let until = |binding: &Signature| earlier(expiry(sub_created, binding), signature_until(binding));
             let signs = |binding: &Signature| flags(binding).is_some_and(|f| f.sign());
-            let rank = |binding: &Signature| (std::cmp::Reverse(created(binding)), until(binding).unwrap_or(u64::MAX), !signs(binding));
+            let rank = |binding: &Signature| (std::cmp::Reverse(created(binding)), signs(binding), until(binding).unwrap_or(u64::MAX));
             bindings.sort_by_cached_key(|binding| rank(binding));
             let Some(latest) = bindings.first().copied() else {
                 // Its revocation is kept: it counts for a copy of the key that binds the subkey.
