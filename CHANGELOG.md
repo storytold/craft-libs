@@ -62,6 +62,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   as a no-break space. It read such a declaration as if it had an ordinary space.
 - `dtd::parse` reads no declaration, comment or parameter entity reference inside a processing instruction, and returns
   an error for a processing instruction that does not end.
+- `dtd::parse` reads a `<!--` in a quoted string as text. It took it for the start of a comment.
+- `dtd::parse` expands no parameter entity reference inside a quoted string. An entity's value is expanded where the
+  entity is referenced. A referenced value that held the string's quote ended the string early.
 
 ### craft-openpgp: `pgp` 0.23.1 and `rsa` 0.10.0, whose advisories are fixed
 

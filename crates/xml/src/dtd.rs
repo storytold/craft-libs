@@ -281,7 +281,9 @@ fn parse_model(s: &str) -> Result<Model, String> {
 /// value level 2, and so on.
 const MAX_PARAMETER_ENTITY_DEPTH: usize = 64;
 
-/// Expand `%name;` references, one level per round, until a round changes nothing.
+/// Expand `%name;` references, one level per round, until a round changes nothing. The quoted
+/// strings of declarations stay as they are: `ents` holds the entities' values as declared, and
+/// text put into a string could hold the quote that ends it.
 fn expand_parameter_entities(src: &str, ents: &[(String, String)]) -> Result<String, String> {
     let mut entities = HashMap::new();
     for (name, value) in ents {
@@ -302,19 +304,19 @@ fn expand_parameter_entities(src: &str, ents: &[(String, String)]) -> Result<Str
         let mut out = String::with_capacity(text.len());
         let mut rest = text.as_str();
         let mut changed = false;
-        // Whether `rest` starts inside a declaration, and the quote of the string it starts in: a
-        // `<?` there starts no processing instruction.
+        // Whether `rest` starts inside a declaration, where a `<?` starts no processing instruction,
+        // and the quote of the string it starts in, where `%` and `<` are text.
         let (mut declaration, mut quote) = (false, None);
         loop {
             // The next `%`, or the next comment or processing instruction and its length.
             let mut special = None;
             for (i, c) in rest.char_indices() {
                 match c {
-                    '%' => {
+                    '%' if quote.is_none() => {
                         special = Some((i, None));
                         break;
                     }
-                    '<' => {
+                    '<' if quote.is_none() => {
                         let tail = &rest[i..];
                         if !(declaration && tail.starts_with("<?"))
                             && let Some(length) = comment_or_instruction(tail)?
@@ -1147,6 +1149,37 @@ mod tests {
         .unwrap();
         assert_eq!(dtd.model("r"), Some(&Model::Empty));
         assert!(!validate(&dtd, "<r><a/></r>").is_empty());
+    }
+
+    #[test]
+    fn a_comment_does_not_start_in_a_quoted_string() {
+        for declaration in ["<!ENTITY a \"x <!-- y\">", "<!ENTITY a 'x <!-- y'>", "<!NOTATION n SYSTEM \"<!--\">"] {
+            // The reference after the string is expanded whether or not a `-->` follows it.
+            for end in ["", "<!-- end -->"] {
+                let dtd = parse(&format!("<!ENTITY % model 'EMPTY'>{declaration}<!ELEMENT r %model;>{end}")).unwrap();
+                assert_eq!(dtd.model("r"), Some(&Model::Empty), "{declaration} {end}");
+            }
+        }
+        // After the string a comment is a comment again.
+        let dtd = parse("<!ENTITY % e '--><!ELEMENT r ANY><!--'><!ENTITY a \"<!--\"><!-- %e; --><!ELEMENT r EMPTY>").unwrap();
+        assert_eq!(dtd.model("r"), Some(&Model::Empty));
+    }
+
+    #[test]
+    fn a_reference_in_a_quoted_string_is_not_expanded_there() {
+        for src in [
+            // The referenced value holds the quote of the string.
+            "<!ENTITY % c \"it's\"><!ENTITY % unused '<!-- %c; --><!ELEMENT r ANY>'><!ELEMENT r EMPTY>",
+            "<!ENTITY % c \"it's\"><!ENTITY d '%c;'><!ELEMENT r EMPTY>",
+            "<!ENTITY % c \"it's\"><!ELEMENT r EMPTY><!ATTLIST r k CDATA '%c;'>",
+            // A comment in the value names the entity.
+            "<!ENTITY % a \"<!-- replaces %a; --><!ELEMENT r EMPTY>\">%a;",
+            // The value's own reference is expanded where the entity is referenced.
+            "<!ENTITY % model 'EMPTY'><!ENTITY % d \"<!-- d --><!ELEMENT r %model;>\">%d;",
+        ] {
+            let dtd = parse(src).unwrap();
+            assert_eq!(dtd.model("r"), Some(&Model::Empty), "{src}");
+        }
     }
 
     #[test]
