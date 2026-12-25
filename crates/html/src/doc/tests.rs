@@ -2803,6 +2803,8 @@ fn space_and_tab_references_are_kept_and_literal_white_space_is_not() {
         ("<div style=\"white-space:pre-wrap\">  &#9; </div>", &["  \t "]),
         ("<pre><h1>&#9;</h1></pre>", &["\t"]),
         ("<pre><h1>a\n&#32;b&#32;</h1></pre>", &["a", " b "]),
+        ("<div>a&#32;<!----> b</div>", &["a  b"]),
+        ("<div> <!---->&#9;<!---->a<br>b<!---->&#32;<!----> <br></div>", &["\ta\nb "]),
     ];
     for (html, expected) in cases {
         // The paragraphs' text without their style and list names.
