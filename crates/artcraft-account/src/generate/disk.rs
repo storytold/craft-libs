@@ -37,6 +37,9 @@ pub(super) struct Disk {
     memory: Mutex<Memory>,
     /// Held while the permission changes.
     permission: Mutex<()>,
+    /// How many of the next reads of a record fail, as while another program has the file.
+    #[cfg(test)]
+    pub reads_refused: Mutex<u32>,
 }
 
 #[derive(Default)]
@@ -103,6 +106,8 @@ impl Disk {
             fs: fs.unwrap_or_else(|| Arc::new(RealFs)),
             memory: Mutex::default(),
             permission: Mutex::default(),
+            #[cfg(test)]
+            reads_refused: Mutex::default(),
         };
         Arc::clone(open.entry(dir.clone()).or_insert_with(|| Arc::new(new())))
     }
@@ -185,6 +190,14 @@ impl Disk {
     /// The record in its file. `None` when there is none, and an error when it cannot be read.
     fn read_file(&self, id: &JobId) -> Result<Option<Record>, Error> {
         let file = self.record_file(id);
+        #[cfg(test)]
+        {
+            let mut left = self.reads_refused.lock().unwrap();
+            if *left > 0 {
+                *left -= 1;
+                return Err(Error::new(ErrorKind::Storage, "in use"));
+            }
+        }
         let bytes = match read_up_to(&file, MAX_RECORD) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -214,9 +227,10 @@ impl Disk {
         self.current(&self.memory(), id)
     }
 
-    /// The record of a job that has to be there.
+    /// The record of a job that has to be there. Like [`Self::every_record`], it waits a little for a file
+    /// that the system does not give now, unless a newer copy is in memory.
     pub fn known(&self, id: &JobId) -> Result<Kept, Error> {
-        self.record(id)?.ok_or_else(no_such_job)
+        read_soon(|| self.record(id))?.ok_or_else(no_such_job)
     }
 
     /// Every record, newest first.
@@ -279,9 +293,19 @@ impl Disk {
     /// Reads the record again, changes it and writes it. A change that cannot be written stays in
     /// memory, and [`Self::write_newer`] writes it later. `change` can refuse, and then nothing changes.
     pub fn change(&self, id: &JobId, change: impl FnOnce(&mut Record) -> Result<(), Error>) -> Result<Kept, Error> {
-        let lock = self.lock_change();
-        let mut memory = self.memory();
-        let on_disk = self.read_file(id);
+        // While the system does not give the file, this waits a little without the locks, which hold up the
+        // other calls and windows.
+        let mut tries = 1;
+        let (lock, mut memory, on_disk) = loop {
+            let (lock, memory) = (self.lock_change(), self.memory());
+            let on_disk = self.read_file(id);
+            if lock.is_err() || tries >= READ_TRIES || !is_not_given(&on_disk) {
+                break (lock, memory, on_disk);
+            }
+            drop((lock, memory));
+            std::thread::sleep(LOCK_POLL);
+            tries += 1;
+        };
         let from = match &on_disk {
             Ok(record) => record.clone(),
             // What the file had is still known from the change before this one.
@@ -308,18 +332,43 @@ impl Disk {
 
     /// Tries again to write what is only in memory.
     pub fn write_newer(&self) {
+        // Another window may have brought a job further, so its file is waited for a little, without the
+        // locks. One that is still not given is written all the same: the paid job may be known only here.
+        let mut unread = self.write_newer_of(None, false);
+        for tries in 2..=READ_TRIES {
+            if unread.is_empty() {
+                return;
+            }
+            std::thread::sleep(LOCK_POLL);
+            unread = self.write_newer_of(Some(&unread), tries == READ_TRIES);
+        }
+    }
+
+    /// Writes what is only in memory, of all jobs or of `only` these. Returns the jobs whose file the
+    /// system does not give now. They are left out, but not when this is the `last` try.
+    fn write_newer_of(&self, only: Option<&[JobId]>, last: bool) -> Vec<JobId> {
+        let mut unread = Vec::new();
         if self.memory().newer.is_empty() {
-            return;
+            return unread;
         }
         let Ok(_lock) = self.lock_change() else {
-            return;
+            return unread;
         };
-        let mut memory = self.memory();
-        let written = |id: &JobId, newer: &Option<Newer>| match newer {
-            Some(newer) => self.write(&newer.with(self.read_file(id).ok().flatten().as_ref())).is_ok(),
-            None => self.delete_file(id),
-        };
-        memory.newer.retain(|id, newer| !written(id, newer));
+        self.memory().newer.retain(|id, newer| {
+            if only.is_some_and(|only| !only.contains(id)) {
+                return true;
+            }
+            let Some(newer) = newer else {
+                return !self.delete_file(id);
+            };
+            let on_disk = self.read_file(id);
+            if !last && is_not_given(&on_disk) {
+                unread.push(id.clone());
+                return true;
+            }
+            self.write(&newer.with(on_disk.ok().flatten().as_ref())).is_err()
+        });
+        unread
     }
 
     /// Deletes the record. One that cannot be deleted counts as deleted in this process.
@@ -461,6 +510,23 @@ pub(super) fn read_again(mut read: impl FnMut() -> Result<Listed, Error>) -> Res
         std::thread::sleep(LOCK_POLL);
     }
     read()
+}
+
+/// Reads one record until the system gives its file, up to [`READ_TRIES`] times.
+fn read_soon<T>(mut read: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
+    for _ in 1..READ_TRIES {
+        let result = read();
+        if !is_not_given(&result) {
+            return result;
+        }
+        std::thread::sleep(LOCK_POLL);
+    }
+    read()
+}
+
+/// The system did not give the file now. What it says is not known, and a later try can work.
+fn is_not_given<T>(read: &Result<T, Error>) -> bool {
+    read.as_ref().is_err_and(|error| error.kind == ErrorKind::Storage)
 }
 
 /// The text of a record's file. A record that is too large to be read again is an error.

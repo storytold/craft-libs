@@ -301,6 +301,54 @@ fn a_file_that_the_system_does_not_give_at_first_is_read_again() {
 }
 
 #[test]
+fn a_paid_picture_is_not_left_behind_when_its_record_is_not_given_for_a_moment() {
+    let desk = Desk::new(|_| {});
+    let job = desk.started();
+    let refuse = || *desk.records.disk.reads_refused.lock().unwrap() = 3;
+    refuse();
+    assert_eq!(desk.generator.unfinished().unwrap(), std::slice::from_ref(&job.id));
+    refuse();
+    desk.records.stop_waiting(&job.id).unwrap();
+    refuse();
+    let done = desk.advance(&job).job;
+    assert!(matches!(done.state, JobState::Ready { .. }), "{done:?}");
+    assert_eq!((done.waiting, done.private), (false, Privacy::Private));
+}
+
+#[test]
+fn what_another_window_wrote_is_kept_when_its_record_is_not_given_for_a_moment() {
+    let calls: [fn(&Records, &JobId); 2] = [|records, _| records.disk.write_newer(), |records, id| records.stop_waiting(id).unwrap()];
+    for (n, call) in calls.into_iter().enumerate() {
+        let desk = Desk::new(|trouble| trouble.full.store(true, Ordering::SeqCst));
+        let id = desk.started().id;
+        let disk = &desk.records.disk;
+        let theirs = Record { stage: Stage::Finished, media: Some("m_1".to_owned()), ..disk.known(&id).unwrap().record };
+        fs::write(desk.files("json").remove(0), theirs.to_json()).unwrap();
+        desk.trouble.full.store(false, Ordering::SeqCst);
+        *disk.reads_refused.lock().unwrap() = 3;
+        call(&desk.records, &id);
+        let kept = disk.known(&id).unwrap();
+        assert_eq!((kept.record.stage, kept.unsaved), (Stage::Finished, false), "{n}");
+    }
+}
+
+#[test]
+fn the_answer_to_a_paid_request_is_written_over_a_record_that_is_never_given() {
+    let desk = Desk::new(|_| {});
+    let id = desk.started().id;
+    let disk = &desk.records.disk;
+    let answered = disk.known(&id).unwrap().record;
+    let file = desk.files("json").remove(0);
+    fs::write(&file, Record { stage: Stage::Sending, job: None, ..answered.clone() }.to_json()).unwrap();
+    disk.keep(answered);
+    *disk.reads_refused.lock().unwrap() = 1000;
+    disk.write_newer();
+    *disk.reads_refused.lock().unwrap() = 0;
+    assert!(fs::read_to_string(&file).unwrap().contains("job_1"));
+    assert!(!disk.known(&id).unwrap().unsaved);
+}
+
+#[test]
 fn a_record_that_is_too_large_to_be_read_again_is_not_paid_for() {
     let desk = Desk::new(|_| {});
     let mut quote = desk.quote();

@@ -153,7 +153,7 @@ impl Generator {
     /// # Errors
     /// [`ErrorKind::Storage`] when the folder cannot be read.
     pub fn unfinished(&self) -> Result<Vec<JobId>, Error> {
-        let listed = self.inner.records.disk.records()?;
+        let listed = self.inner.records.disk.every_record()?;
         Ok(listed.kept.into_iter().filter(|kept| kept.record.has_work()).map(|kept| kept.record.id).collect())
     }
 
