@@ -5,7 +5,7 @@ use craft_draw::ui::crop::{CropBar, CropDocKey, CropDocument, CropLength, CropRa
 use craft_host::{AppInfo, Host as AppHost};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::contract::ShowContainer as _;
-use craft_ui::runtime::env::UnitKind;
+use craft_ui::runtime::env::{InchSpelling, UnitKind};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::RangeAlert;
 use egui::{Key, Modifiers};
@@ -122,12 +122,26 @@ fn a_ratio_with_the_other_decimal_mark_keeps_its_leading_number_and_reports_an_i
     }
 }
 
-/// photocraft#32966: a ratio typed as a length keeps its number unconverted, with no alert; text without a number
-/// leaves the field as it was.
+/// photocraft#32966: a ratio typed as a length keeps its number unconverted, with no alert, and relative input with a
+/// unit applies to the value the edit started from; text without a number, or a percentage, leaves the field as it was.
 #[trial]
 fn a_ratio_with_a_length_unit_keeps_its_number() {
     let (mut fixture, host) = strict_bar(CropSettings::default(), "en");
-    for (typed, kept) in [("400 px", 400.0), ("10 cm", 10.0), ("abc", 10.0)] {
+    for (typed, kept) in [("400 px", 400.0), ("10 cm", 10.0), ("abc", 10.0), ("+5 px", 15.0), ("*2 cm", 30.0), ("50%", 30.0)] {
+        type_into(&mut fixture, "Width", typed);
+        let held = host.borrow();
+        assert!((held.settings.ratio_fields[0] - kept).abs() < 1e-9, "after {typed}: {:?}", held.settings.ratio_fields);
+        assert!(held.invalid.is_empty() && held.out_of_range.is_empty(), "{typed} raises no alert");
+    }
+}
+
+/// photocraft#32966: where inches are spelled with the inch mark, a ratio typed with it keeps its number too.
+#[trial]
+fn a_ratio_with_the_inch_mark_keeps_its_number() {
+    let (mut fixture, host) = strict_bar(CropSettings::default(), "en");
+    fixture.root_value(InchSpelling::Mark);
+    fixture.settle();
+    for (typed, kept) in [("3″", 3.0), ("4 in", 4.0)] {
         type_into(&mut fixture, "Width", typed);
         let held = host.borrow();
         assert!((held.settings.ratio_fields[0] - kept).abs() < 1e-9, "after {typed}: {:?}", held.settings.ratio_fields);

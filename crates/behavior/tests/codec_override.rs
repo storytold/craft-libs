@@ -217,3 +217,14 @@ fn refuse_letters_but_units_keeps_unit_spellings_and_refuses_other_letters() {
     assert!(!plain.filter('c') && !plain.filter(' '), "plain refuse_letters keeps refusing unit letters and spaces");
     assert_ne!(units, plain);
 }
+
+/// The second reader of `or_parse_from` gets the value the reader got, so it can read relative input.
+#[test]
+fn a_second_reader_gets_the_value_relative_input_applies_to() {
+    let from = |text: &str, start: Option<f64>| (text.ends_with('!')).then(|| start.unwrap_or(-1.0));
+    let codec = NumberCodec::default().or_parse_from(from);
+    assert_eq!(codec.parse("+5!", &Some(10.0)), Ok(Some(10.0)));
+    assert_eq!(codec.parse("+5!", &None), Ok(Some(-1.0)));
+    assert_eq!(codec.clone().absolute_plus().parse("+5!", &Some(10.0)), Ok(Some(-1.0)), "a sign is not relative input");
+    assert_eq!(codec.clone().or_parse(|_| Some(1.0)).parse("+5!", &Some(10.0)), Ok(Some(1.0)), "one second reader");
+}

@@ -6,6 +6,7 @@ use super::options::{CropFill, CropRatio, CropSettings, CropUserPreset, RATIO_DE
 use super::preset_list::CropPresetList;
 use super::session::CropDocument;
 use super::size_cells::{self, SizeLimits};
+use craft_behavior::quantity::is_unit_spelling;
 use craft_behavior::{EditEvent, EditEvents, IconId, NumberCodec};
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::Checkbox;
@@ -345,9 +346,11 @@ fn ratio_field(
     Field::new(caption.clone()).side(SideLabel::new().kind(LabelKind::Hidden)).id_salt(salt).show(ui, |ui, _| {
         // A ratio has no unit: one typed as a length ("400 px", "10 cm") keeps its number, which is not converted.
         let lengths = units.clone();
-        let codec = NumberCodec::new(units.reader(None), RATIO_DECIMALS).or_parse(move |text| {
-            lengths.document_reader(UnitKind::Pixels, 1.0, 72.0, 72.0).read(text, None).ok()?;
-            lengths.reader(None).read(text.trim_end_matches(|c: char| c.is_alphabetic() || c == '"'), None).ok()
+        let codec = NumberCodec::new(units.reader(None), RATIO_DECIMALS).or_parse_from(move |text, start| {
+            lengths.document_reader(UnitKind::Pixels, 1.0, 72.0, 72.0).read(text, start).ok()?;
+            // The unit is what may spell one for the reader ("cm", "″"); a percent sign is no length, so it stays.
+            let number = text.trim_end_matches(|c: char| c != '%' && is_unit_spelling(c.encode_utf8(&mut [0; 4])));
+            lengths.reader(None).read(number, start).ok()
         });
         let field = NumberField::new(caption.clone(), Bind::given((current > 0.0).then_some(current)))
             .codec(codec)
