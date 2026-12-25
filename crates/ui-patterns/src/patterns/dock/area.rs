@@ -1156,6 +1156,8 @@ struct ColumnAt<P> {
 /// the column's id.
 #[derive(Clone)]
 struct Divided<P> {
+    /// The frame the column was last drawn in. A column that a later frame left out has no drag to end.
+    frame: u64,
     /// The column's height, which the drag does not make shorter.
     height: f32,
     /// The shown heights of the groups that were never resized (`DockColumnOutput::dividing`).
@@ -3722,7 +3724,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // groups then fit, it keeps its height in the pass of the release too, which saves the heights of `Divided`.
             let ctx = ui.ctx().clone();
             let slot = crate::runtime::memory::sub(column_id, "divided");
-            let divided = crate::runtime::memory::with_session::<Option<Divided<P>>, _>(&ctx, slot, |divided| divided.clone());
+            let frame = ctx.cumulative_frame_nr();
+            let divided = crate::runtime::memory::with_session::<Option<Divided<P>>, _>(&ctx, slot, |divided| divided.clone())
+                .filter(|divided| divided.frame.saturating_add(1) >= frame);
             let fits = !column_scrolls(least, cell.height());
             let holds = divided.as_ref().filter(|divided| {
                 let pressed = !crate::runtime::pointer::press_state(&ctx).buttons.is_empty();
@@ -3750,11 +3754,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 output
             };
             if crate::runtime::measure::effect(&ctx, "dock::divided_height") {
-                let next = output.dividing.take().filter(|_| scrolls).map(|unsized_groups| Divided { height, unsized_groups });
+                let next = output.dividing.take().filter(|_| scrolls).map(|unsized_groups| Divided { frame, height, unsized_groups });
                 // The drag ended and the groups fit. Without a scroll they share the free room with the groups that were
                 // never resized: saved, the heights of those and the divider stay where the drag showed them.
+                // The host may have put another arrangement here since: only groups of this column without a height get one.
                 if let Some(divided) = divided.filter(|_| next.is_none() && fits) {
-                    output.resized.extend(divided.unsized_groups);
+                    let unsized_here = |panel: &P| column.groups.iter().any(|group| group.height.is_none() && group.panels.contains(panel));
+                    output.resized.extend(divided.unsized_groups.into_iter().filter(|(panel, _)| unsized_here(panel)));
                 }
                 crate::runtime::memory::with_session::<Option<Divided<P>>, _>(&ctx, slot, |divided| *divided = next);
             }

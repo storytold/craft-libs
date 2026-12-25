@@ -1601,8 +1601,11 @@ impl PanelSpecs<u32> for FloorSpecs {
     }
 }
 
+/// The first panel, the rect and the clip of each group's view in the last pass.
+type ShownViews = Rc<RefCell<Vec<(u32, Rect, Rect)>>>;
+
 struct FloorViews {
-    shown: Rc<RefCell<Vec<(u32, Rect, Rect)>>>,
+    shown: ShownViews,
     apart: bool,
 }
 
@@ -1628,27 +1631,43 @@ impl DockPanels<u32> for FloorViews {
     }
 }
 
-/// A dock column of three open groups with the saved heights `saved`, whose resizes the host applies each pass, and the
-/// rect and clip of each group's view in the last pass.
-fn floor_area(saved: [Option<f32>; 3]) -> (Fixture, Rc<RefCell<Vec<(u32, Rect, Rect)>>>) {
+/// A workspace with a dock column of three open groups with the saved heights `saved`.
+fn floor_workspace(saved: [Option<f32>; 3]) -> Arc<Workspace<u32>> {
     let mut groups: Vec<_> = (10..13).map(|panel| Group::new(vec![panel], 0)).collect();
     for (group, saved) in groups.iter_mut().zip(saved) {
         group.height = saved;
     }
     let dock = Node::dock(DockEdge::End, vec![Column::new(groups)]);
     let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), dock);
-    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
-    let shown = Rc::new(RefCell::new(Vec::new()));
+    Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))
+}
+
+/// The area of [`floor_workspace`], whose resizes the host applies each pass, and the views it showed last.
+fn floor_area(saved: [Option<f32>; 3]) -> (Fixture, ShownViews) {
+    let (fixture, shown, _) = hosted_floor_area(saved);
+    (fixture, shown)
+}
+
+/// The workspace a host draws: while it is `None`, the host draws no area.
+type HostedWorkspace = Rc<RefCell<Option<Arc<Workspace<u32>>>>>;
+
+/// [`floor_area`], with the workspace the host draws.
+fn hosted_floor_area(saved: [Option<f32>; 3]) -> (Fixture, ShownViews, HostedWorkspace) {
+    let hosted = Rc::new(RefCell::new(Some(floor_workspace(saved))));
+    let host = Rc::clone(&hosted);
+    let shown = ShownViews::default();
     let mut panels = FloorViews { shown: Rc::clone(&shown), apart: false };
     let specs = Tracked::new(FloorSpecs);
     let fixture = Fixture::new(move |ui| {
         panels.shown.borrow_mut().clear();
-        let out = DockArea::new("Filling group", Bind::given(Arc::clone(&workspace)), &specs, &mut panels, DockConfig::default()).show(ui);
+        let mut hosted = host.borrow_mut();
+        let Some(workspace) = hosted.as_mut() else { return };
+        let out = DockArea::new("Filling group", Bind::given(Arc::clone(workspace)), &specs, &mut panels, DockConfig::default()).show(ui);
         for action in out.actions {
-            drop(Arc::make_mut(&mut workspace).apply(action, false, |_| Permissions::ALL));
+            drop(Arc::make_mut(workspace).apply(action, false, |_| Permissions::ALL));
         }
     });
-    (fixture, shown)
+    (fixture, shown, hosted)
 }
 
 /// The height saved for a column's last open group, left from an earlier drag or a taller window, does not make the
@@ -1771,6 +1790,32 @@ fn a_drag_up_and_back_leaves_an_unsized_group_unsized() {
     fixture.release_at(grip).settle();
     fixture.room(tall).settle();
     assert!((unsized_group() - share).abs() < 1.0, "the group still shares the room: {} for {share}", unsized_group());
+}
+
+/// A drag that ends while the host draws no area leaves nothing for the workspace drawn there next: its groups keep the
+/// heights saved for them, and a group without one shares the room.
+#[trial]
+fn a_drag_that_ends_without_the_area_changes_no_heights_of_the_next_workspace() {
+    for first in [Some(300.0), None] {
+        let next = [first, Some(400.0), None];
+        let (mut plain, shown) = floor_area(next);
+        plain.room(Vec2::new(900.0, 1000.0)).settle();
+        let heights = |shown: &ShownViews| shown.borrow().iter().map(|(_, rect, _)| rect.height()).collect::<Vec<_>>();
+        let want = heights(&shown);
+        assert_eq!(want.len(), 3, "all three groups are drawn");
+
+        let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(500.0), None]);
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        let above = shown.borrow().iter().find(|(panel, _, _)| *panel == 11).expect("the group's view runs").1;
+        let grip = Pos2::new(above.center().x, above.bottom());
+        let up = Vec2::new(0.0, -100.0);
+        fixture.drag_hold_at(grip, up).frame(Vec::new());
+        *hosted.borrow_mut() = None;
+        fixture.frame(Vec::new()).release_at(grip + up).settle();
+        *hosted.borrow_mut() = Some(floor_workspace(next));
+        fixture.room(Vec2::new(900.0, 1000.0)).settle();
+        assert_eq!(heights(&shown), want, "saved {first:?}");
+    }
 }
 
 /// The scrolling sizing path reaches host views too, including those drawn apart from the dock tree.
