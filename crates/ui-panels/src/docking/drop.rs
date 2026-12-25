@@ -526,7 +526,13 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
     /// window dragged by its icons keeps its size, and its strip lands under the pointer. A unit dragged out of a
     /// collapsed column's open flyout keeps its shown panel open with the actions in [`DockDropped::then`].
     fn float(&self, unit: &DragUnit<P>, at: Pos2, drag: &impl DockDrag<P>) -> Option<DockDropped<P>> {
-        let space = self.space?;
+        // The window's own chrome: its title row lands under the pointer, and the outline is as tall as the window.
+        // A panel the area hides does not show in the window, so it decides nothing.
+        let mut held = moving_panels(self.layout, unit);
+        if let Some(placing) = &self.placing {
+            held.retain(|panel| !placing.hide.hides(panel, placing.protected));
+        }
+        let space = &self.space?.clone().for_window_of(&held);
         let (source, strip, press) = (drag.source(), drag.strip(), drag.press());
         let follow = |after: &Layout<P>| {
             if strip.is_some() {

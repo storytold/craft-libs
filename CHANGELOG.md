@@ -760,6 +760,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DockArea` reports the `Action::SetColumnSteps` after the move in its actions. A toolbar column an app sets without
   steps still keeps the width it was given, also when it moves or another toolbar joins or leaves it.
 - An app that moves such a panel with its own command applies the action of `DockSizes::missing_steps` after the move.
+- A panel dragged out or floated by a command opens under the chrome of its own window: one that keeps to the app window
+  (`PanelSpec::allow_native` off) has the band over its title row where other windows open as OS windows, and a compact
+  or a grip title row has no rule. Before, such a window opened with too little or too much room for its content.
+  `FloatSpace::with_window_chromes` gives a space the chrome by panel, and `chrome_of` and `for_window_of` read it.
 
 ### craft-ui-panels: a button after a dock group's tabs stays whole in a narrow group
 

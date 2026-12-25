@@ -4,13 +4,16 @@
 use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, PlainData, Tracked};
-use craft_ui::docking::{DockConfig, DockGrid, DockPanels, DockSource, DragUnit, GroupAt, GroupDrag, PanelSpec, PanelSpecs, SourceKind};
+use craft_ui::docking::{
+    DockConfig, DockGrid, DockPanels, DockSource, DragUnit, GroupAt, GroupDrag, HidePanels, PanelKey, PanelSpec, PanelSpecs, SourceKind, native,
+};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Id, Pos2, Rect, Ui, UiBuilder, Vec2};
+use craft_ui_test_kit::windows::Windows;
+use egui::{Event, Id, Pos2, Rect, Ui, UiBuilder, Vec2, ViewportInfo};
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -39,21 +42,33 @@ fn rows(width: f32) -> f32 {
     f32::from(TOOLS.div_ceil(grid().steps_within(width))) * ROW
 }
 
-#[derive(PlainData)]
-struct Specs;
+/// The panels, with the rail's window compact (`compact`) or kept in the app window (`kept`).
+#[derive(Clone, Copy, Default, PlainData)]
+struct Specs {
+    compact: bool,
+    kept: bool,
+}
 
 impl PanelSpecs<usize> for Specs {
     fn spec(&self, panel: &usize) -> PanelSpec {
         match *panel {
             CANVAS => PanelSpec::new("Canvas").canvas(),
-            RAIL => PanelSpec::new("Toolbar").grid(grid()).float_size(OWN),
+            RAIL => {
+                let rail = PanelSpec::new("Toolbar").grid(grid()).float_size(OWN).allow_native(!self.kept);
+                if self.compact { rail.compact_window() } else { rail }
+            }
             OPTIONS => PanelSpec::new("Options").grid(grid()),
             _ => PanelSpec::new("Plain"),
         }
     }
 
     fn permissions(&self, panel: &usize) -> Permissions {
-        if *panel == RAIL { Permissions::ALL.collapses(false) } else { Permissions::ALL }
+        match *panel {
+            // A drop on the canvas floats.
+            CANVAS => Permissions::PROTECTED,
+            RAIL => Permissions::ALL.collapses(false),
+            _ => Permissions::ALL,
+        }
     }
 }
 
@@ -100,6 +115,17 @@ fn bed(layout: Layout<usize>) -> Bed {
 }
 
 fn bed_with(layout: Layout<usize>, config: DockConfig) -> Bed {
+    bed_of(layout, config, Specs::default())
+}
+
+fn bed_of(layout: Layout<usize>, config: DockConfig, specs: Specs) -> Bed {
+    bed_hiding(None, layout, config, specs)
+}
+
+/// The bed of a host that hides `hidden`.
+fn bed_hiding(hidden: Option<usize>, layout: Layout<usize>, config: DockConfig, specs: Specs) -> Bed {
+    let keep: BTreeSet<_> = [CANVAS, RAIL, PLAIN, OPTIONS].iter().filter(|panel| Some(**panel) != hidden).map(PanelKey::of).collect();
+    let keep = Tracked::new(keep);
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
     let actions: Rc<RefCell<Vec<Action<usize>>>> = Rc::default();
     let sources: Rc<RefCell<Vec<DockSource<usize>>>> = Rc::default();
@@ -107,11 +133,12 @@ fn bed_with(layout: Layout<usize>, config: DockConfig) -> Bed {
     let (held, taken, found, shown) = (Rc::clone(&workspace), Rc::clone(&actions), Rc::clone(&sources), Rc::clone(&view));
     let ids = Rc::default();
     let seen = Rc::clone(&ids);
-    let specs = Tracked::new(Specs);
+    let specs = Tracked::new(specs);
     let mut fixture = Fixture::new(move |ui| {
         let mut workspace = held.borrow().clone();
         let mut panels = Panels { view: Rc::clone(&shown), ids: Rc::clone(&seen) };
-        let out = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, config.clone()).show(ui);
+        let hide = if hidden.is_some() { HidePanels::Except(&keep) } else { HidePanels::None };
+        let out = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, config.clone()).hide(hide).show(ui);
         *held.borrow_mut() = workspace;
         taken.borrow_mut().extend(out.actions);
         *found.borrow_mut() = out.sources;
@@ -239,6 +266,92 @@ fn a_toolbar_taller_than_the_area_opens_at_the_steps_that_fit() {
     assert!((mark.size() - window.size()).length() <= 1.0, "the outline ({mark:?}) is as large as the window ({window:?})");
 }
 
+/// A compact window draws no rule under its title row: a toolbar whose window at one step is exactly as tall as the area
+/// opens at one step, in an outline as tall as that window.
+#[trial]
+fn a_compact_toolbar_opens_at_the_steps_its_own_window_has_room_for() {
+    let undocked = |room: Vec2| {
+        let specs = Specs { compact: true, ..Specs::default() };
+        let mut bed = bed_of(Layout::new(Some(over(vec![RAIL])), Vec::new()), DockConfig::default(), specs);
+        bed.fixture.room(room).settle();
+        let (from, to) = (bed.source(&SourceKind::GroupBar(RAIL)), Pos2::new(500.0, 150.0));
+        bed.fixture.drag_hold_at(from, to - from);
+        let Some(DropMark::Region { area: mark, .. }) = drag::mark(bed.fixture.ctx()) else { panic!("the dock takes the drop with an outline") };
+        bed.fixture.release_at(to).settle();
+        bed.assert_fits(1);
+        (mark, bed.window())
+    };
+    let (_, window) = undocked(ROOM);
+    let (mark, window) = undocked(Vec2::new(ROOM.x, window.height()));
+    assert!((mark.height() - window.height()).abs() < 0.5, "the outline ({mark:?}) is as tall as the window ({window:?})");
+}
+
+/// A toolbar the host hides in the rail's group, which asks for no compact window, decides nothing about the rail's
+/// window: the outline has the compact chrome and the rail's height, as the window does.
+#[trial]
+fn a_hidden_toolbar_changes_nothing_in_the_outline_of_its_group() {
+    let layout = Layout::new(Some(over(vec![RAIL, OPTIONS])), Vec::new());
+    let mut bed = bed_hiding(Some(OPTIONS), layout, DockConfig::default(), Specs { compact: true, ..Specs::default() });
+    let grip = bed.sources.borrow().iter().find(|source| source.kind == SourceKind::GroupBar(RAIL)).map(|source| source.rect.center());
+    let (from, to) = (grip.expect("the dock shows the rail's grip"), Pos2::new(500.0, 150.0));
+    bed.fixture.drag_hold_at(from, to - from);
+    let Some(DropMark::Region { area: mark, .. }) = drag::mark(bed.fixture.ctx()) else { panic!("the dock takes the drop with an outline") };
+    bed.fixture.release_at(to).settle();
+    let layout = bed.layout();
+    assert!(layout.floating.iter().any(|window| window.contains(&RAIL) && window.contains(&OPTIONS)), "the group floats whole");
+    let view = bed.view.get();
+    assert!((view.height() - rows(grid().width(1))).abs() < 0.5, "the rail ({view:?}) shows every row of one step");
+    assert!((mark.bottom() - view.bottom()).abs() < 0.5, "the outline ({mark:?}) ends with the tools ({view:?})");
+}
+
+/// Where the dock opens its windows as OS windows, the outline of a toolbar that keeps to the app window is as tall as
+/// that window, with the band over its title row.
+#[trial]
+fn the_outline_of_a_toolbar_kept_in_the_app_window_is_its_window() {
+    let windows = Windows::new();
+    let main = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(800.0, 600.0));
+    windows.root_info(ViewportInfo {
+        focused: Some(true),
+        inner_rect: Some(main),
+        outer_rect: Some(main),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    });
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(over(vec![RAIL])), Vec::new())));
+    let specs = Tracked::new(Specs { kept: true, ..Specs::default() });
+    let mut panels = Panels { view: Rc::new(Cell::new(Rect::NOTHING)), ids: Rc::default() };
+    let mut sources = Vec::new();
+    // One frame, and where the rail's grip shows in it.
+    let mut frame = |events: Vec<Event>| {
+        windows.frame(events, Vec::new(), |ui| {
+            assert!(native::opens_os_windows(ui.ctx(), &DockConfig::default()), "the dock opens OS windows");
+            sources = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default()).show(ui).sources;
+        });
+        sources.iter().find(|source| source.kind == SourceKind::GroupBar(RAIL)).map(|source| source.rect.center())
+    };
+    for _ in 0..3 {
+        frame(Vec::new());
+    }
+    let from = frame(Vec::new()).expect("the dock shows the rail's grip");
+    let to = Pos2::new(500.0, 150.0);
+    frame(vec![pointer::moved(from)]);
+    frame(vec![pointer::press(from)]);
+    for step in 1..=4 {
+        frame(vec![pointer::moved(from + (to - from) * (step as f32 / 4.0))]);
+    }
+    frame(Vec::new());
+    let Some(DropMark::Region { area: mark, .. }) = drag::mark(&windows.ctx) else { panic!("the dock takes the drop with an outline") };
+    frame(vec![pointer::release(to)]);
+    for _ in 0..4 {
+        frame(Vec::new());
+    }
+    let view = panels.view.get();
+    let window = workspace.layout().floating.first().expect("the toolbar floats").rect;
+    assert!((view.height() - rows(view.width())).abs() <= 0.5, "the rail ({view:?}) shows every row");
+    assert!((mark.height() - window.height()).abs() <= 1.0, "the outline ({mark:?}) is as tall as the window ({window:?})");
+    assert!((mark.bottom() - view.bottom()).abs() <= 1.0, "the outline ({mark:?}) ends with the tools ({view:?})");
+}
+
 /// The dock reports the steps after the move that needs them, so a host that applies the actions itself has them too.
 #[trial]
 fn the_steps_of_an_undocked_toolbar_are_reported_after_its_move() {
@@ -337,9 +450,22 @@ fn a_toolbar_dragged_by_its_icon_opens_at_its_steps() {
 /// The Float button of a toolbar's flyout opens its window at its steps too, not at the flyout's width.
 #[trial]
 fn a_flyouts_float_button_opens_a_toolbar_at_its_steps() {
+    float_from_a_flyout(None);
+}
+
+/// It does so where the host hides the column's other panel, which leaves the toolbar alone in the collapsed column.
+#[trial]
+fn a_flyouts_float_button_opens_a_toolbar_beside_a_hidden_panel_at_its_steps() {
+    float_from_a_flyout(Some(PLAIN));
+}
+
+/// Floats a toolbar with its flyout's button out of the collapsed column it shares with a plain panel, while the host
+/// hides `hidden`.
+#[track_caller]
+fn float_from_a_flyout(hidden: Option<usize>) {
     let groups = vec![Group::new(vec![OPTIONS], 0), Group::new(vec![PLAIN], 0)];
     let layout = Layout::new(Some(beside(Column::new(groups).with_iconic(true))), Vec::new());
-    let mut bed = bed_with(layout, DockConfig::default().flyout_float_button(true));
+    let mut bed = bed_hiding(hidden, layout, DockConfig::default().flyout_float_button(true), Specs::default());
     let icon = bed.fixture.by_label("Options").expect("the toolbar's icon");
     bed.fixture.click(&icon).settle();
     let float = bed.fixture.by_label("Float").expect("the flyout's Float button");
@@ -367,7 +493,7 @@ fn an_icon_drag_takes_no_size_from_another_dock_area() {
     let groups = vec![Group::new(vec![OPTIONS], 0), Group::new(vec![PLAIN], 0)];
     let mut first = Arc::new(Workspace::new(Layout::new(Some(beside(Column::new(groups).with_iconic(true))), Vec::new())));
     let mut second = Arc::new(Workspace::new(Layout::new(Some(over(vec![PLAIN])), Vec::new())));
-    let (specs, others) = (Tracked::new(Specs), Tracked::new(ToolbarSpecs));
+    let (specs, others) = (Tracked::new(Specs::default()), Tracked::new(ToolbarSpecs));
     let mut fixture = Fixture::new(move |ui| {
         let mut panels = Panels { view: Rc::new(Cell::new(Rect::NOTHING)), ids: Rc::default() };
         ui.scope_builder(UiBuilder::new().max_rect(halves[0]), |ui| {
@@ -395,6 +521,7 @@ fn a_toolbar_drag_keeps_the_ids_of_what_follows() {
     let from = bed.source(&SourceKind::GroupBar(RAIL));
     bed.fixture.drag_hold_at(from, Vec2::new(200.0, 150.0));
     let during = bed.ids.borrow().clone();
+    assert!(!during.is_empty(), "the plain panel shows during the drag");
     assert!(during.is_subset(&before), "the plain panel's ids stay: {before:?}, then {during:?}");
     bed.fixture.release_at(from + Vec2::new(200.0, 150.0)).settle();
     bed.assert_fits(1);

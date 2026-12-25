@@ -1913,7 +1913,8 @@ fn register_bands<P: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
 }
 
 /// Where floats land in an area whose float bounds are `bounds`: each panel at its spec's float size, else the
-/// default float size of `sizes`, under the chrome of the windows the dock opens floats in.
+/// default float size of `sizes`, under the chrome of the windows the dock opens floats in, which a window's panels
+/// decide.
 fn float_space<P: Clone + PartialEq>(
     ctx: &Context,
     bounds: Rect,
@@ -1921,8 +1922,11 @@ fn float_space<P: Clone + PartialEq>(
     config: &DockConfig,
     specs: &HashMap<P, PanelSpec>,
 ) -> FloatSpace<P> {
-    let mut space =
-        FloatSpace::new(bounds, sizes).in_os_windows(sizes, native::opens_os_windows(ctx, config)).with_side_edge_zones(config.side_edge_zones);
+    let os_windows = native::opens_os_windows(ctx, config);
+    let mut space = FloatSpace::new(bounds, sizes)
+        .in_os_windows(sizes, os_windows)
+        .with_window_chromes(sizes, config, os_windows, specs)
+        .with_side_edge_zones(config.side_edge_zones);
     for (panel, spec) in specs {
         if let Some(size) = spec.float_size {
             space = space.with_panel_size(panel.clone(), size);
@@ -2281,7 +2285,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 _ => None,
             };
             // The measure takes ids of a `Ui` of its own: what shows after the window keeps its ids.
-            let stepped = unit.and_then(|unit| ui.scope(|ui| self.stepped_out(ui, body, &unit)).inner);
+            let stepped = unit.and_then(|unit| ui.scope_builder(UiBuilder::new(), |ui| self.stepped_out(ui, body, &unit)).inner);
             let space = self.scene.space.clone().fitted(stepped);
             self.run_in(active, command, Some(size), &space);
         }
@@ -2378,13 +2382,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         after.apply(float).ok()?;
         let steps = scene.sizes.missing_steps(scene.unpruned, &after, unit.lead(), &spec)?;
         after.apply(steps).ok()?;
-        let column = after.place(unit.lead()).and_then(|place| after.column(&place))?;
+        let place = after.place(unit.lead())?;
+        let column = &shown_column_of(after.column(&place)?, scene.layout);
         let (grid, _) = scene.sizes.stepped(column, &spec)?;
         let native = native::opens_os_windows(ui.ctx(), scene.config) && column.panels().all(|panel| scene.spec(panel).allow_native);
         let steps = if native {
             1
         } else {
-            let room = scene.space.area.size() - Vec2::new(0.0, scene.sizes.window_chrome(true));
+            let room = scene.space.area.size() - Vec2::new(0.0, scene.space.chrome_of(column.panels()));
             let steps = grid.steps_for_height(room.y, |width| self.stepped_height(ui, body, column, width, true).unwrap_or(0.0));
             // A window wider than the area is cut to it, which leaves a width of no whole steps.
             steps.min(grid.steps_within(room.x))
@@ -2795,10 +2800,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
         }
         // The size `panel` floats at out of this group: the group's width, and the height the group measures at with
-        // `panel` shown in a floating window's room, so content that fills the body takes that room.
-        let fitted = |ui: &Ui, panel: &P| {
+        // `panel` shown in the room of the floating window that takes `leaves`, so content that fills the body takes
+        // that room.
+        let fitted = |ui: &Ui, panel: &P, leaves: &[P]| {
             let at = members.iter().position(|member| member == panel).unwrap_or(active);
-            let room = Vec2::new(rect.width(), scene.space.content_room());
+            let room = Vec2::new(rect.width(), scene.space.clone().for_window_of(leaves).content_room());
             let measured = make(at, false).id(output.response.id).measure_in(ui, Proposal::Size(room), |ui, body| {
                 panel_body(scene, panels, &members[at], ui, body);
             });
@@ -2807,11 +2813,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // The space a float of what leaves the group in this pass goes in.
         let space = scene.space.clone().fitted(stepped);
         let floats = output.commands.iter().any(|command| matches!(command, DockCommands::FloatPanel | DockCommands::FloatGroup));
-        let source = if floats { fitted(ui, shown) } else { rect.size() };
+        let leaves = if output.commands.contains(&DockCommands::FloatGroup) { members } else { std::slice::from_ref(shown) };
+        let source = if floats { fitted(ui, shown, leaves) } else { rect.size() };
         if output.drag_started {
             let ctx = ui.ctx().clone();
             let tab = drag::active::<PanelDrag>(&ctx).and_then(|drag| scene.panel(drag.panel).cloned());
-            let size = fitted(ui, tab.as_ref().unwrap_or(shown));
+            let size = fitted(ui, tab.as_ref().unwrap_or(shown), tab.as_ref().map_or(members, std::slice::from_ref));
             drag::amend::<PanelDrag>(&ctx, |drag| (drag.source, drag.fitted) = (Some(size), stepped));
             drag::amend::<GroupDrag<P>>(&ctx, |drag| (drag.source, drag.fitted) = (Some(size), stepped));
         }
@@ -2830,17 +2837,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let host = WindowHost::of(ui.ctx());
         let os_window = (viewport != ViewportId::ROOT).then(|| host.facts(viewport).zip(host.facts(ViewportId::ROOT))).flatten();
         let torn = torn.map(|(panel, pointer)| {
+            let alone = std::slice::from_ref(panel);
+            let space = space.clone().for_window_of(alone);
             let action = match os_window {
                 Some((own, main)) => {
                     let at = pointer + (own.inner.min - main.inner.min);
-                    let framed = |size: Vec2| size + Vec2::new(0.0, scene.space.chrome);
-                    let size = stepped.map(framed).or_else(|| scene.space.panel(panel)).unwrap_or_else(|| {
-                        let body = if look.minimized { fitted(ui, panel).y } else { rect.height() };
+                    let framed = |size: Vec2| size + Vec2::new(0.0, space.chrome);
+                    let size = stepped.map(framed).or_else(|| space.panel(panel)).unwrap_or_else(|| {
+                        let body = if look.minimized { fitted(ui, panel, alone).y } else { rect.height() };
                         framed(Vec2::new(rect.width(), body))
                     });
-                    Action::float(panel.clone(), Rect::from_min_size(at - Vec2::new(size.x * 0.5, scene.space.chrome * 0.5), size))
+                    Action::float(panel.clone(), Rect::from_min_size(at - Vec2::new(size.x * 0.5, space.chrome * 0.5), size))
                 }
-                None => float_drop(&DragUnit::Panel(panel.clone()), &space, pointer, Some(fitted(ui, panel)), None, scene.rtl).action,
+                None => float_drop(&DragUnit::Panel(panel.clone()), &space, pointer, Some(fitted(ui, panel, alone)), None, scene.rtl).action,
             };
             (panel, action)
         });
@@ -2896,7 +2905,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // collapsed column ([`AreaMemory::in_flyout`]).
         let button = (output.float && floats_out).then(|| {
             let rect = stepped.map_or(rect, |size| {
-                let (size, area) = (size + Vec2::new(0.0, scene.space.chrome), scene.space.area);
+                let (size, area) = (size + Vec2::new(0.0, scene.space.chrome_of([shown])), scene.space.area);
                 Rect::from_min_size(rect.min.min(area.max - size).max(area.min), size)
             });
             (shown, Action::float(shown.clone(), rect))
@@ -4281,6 +4290,19 @@ fn split_changes<P>(from: &Node<P>, to: &Node<P>) -> Vec<(Vec<bool>, SplitSize)>
     let mut out = Vec::new();
     walk(from, to, &mut Vec::new(), &mut out);
     out
+}
+
+/// `column` as a window shows it: without the panels `view`, the area's layout as shown, leaves out, and with the
+/// selected panel still selected when it shows.
+fn shown_column_of<P: Clone + Eq + Hash>(column: &Column<P>, view: &Layout<P>) -> Column<P> {
+    let mut shown = column.clone();
+    for group in &mut shown.groups {
+        let selected = group.active_panel().cloned();
+        group.panels.retain(|panel| view.contains(panel));
+        group.active = selected.and_then(|selected| group.panels.iter().position(|panel| *panel == selected)).unwrap_or(0);
+    }
+    shown.groups.retain(|group| !group.panels.is_empty());
+    shown
 }
 
 /// The fit that records the size an in-app floating window shows at, when the rect it opened at (`opening`) holds
