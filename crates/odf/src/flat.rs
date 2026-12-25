@@ -349,7 +349,8 @@ pub fn from_package(package: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
                 let (styles, meta, settings) = (text("styles.xml"), text("meta.xml"), text("settings.xml"));
                 flat_document(mime, &content, &styles, &meta, &settings)
             } else {
-                content.split_once("?>").map_or(content.as_str(), |(_, m)| m).trim().to_string()
+                let xml = content.trim_start_matches('\u{feff}').trim_start();
+                xml.get(crate::declaration_len(xml.as_bytes())..).unwrap_or(xml).trim().to_string()
             };
             // A plain `draw:object` around it.
             flat.push_str(before.rfind("<draw:object").and_then(|i| before.get(..i)).unwrap_or(before));

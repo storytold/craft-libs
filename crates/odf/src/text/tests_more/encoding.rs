@@ -110,18 +110,64 @@ fn an_object_in_utf16_keeps_its_media_type() {
 }
 
 #[test]
-fn an_encrypted_package_with_a_utf16_manifest_decrypts_as_its_utf8_copy() {
+fn a_formula_in_a_flat_document_loses_only_its_xml_declaration() {
+    const MATH: &str = r#"<math xmlns="http://www.w3.org/1998/Math/MathML"><?keep value?><mi>x</mi></math>"#;
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><text:p><draw:frame><draw:object xlink:href="./Object 1"/></draw:frame></text:p></office:text></office:body></office:document-content>"#
+    );
+    for math in [MATH.to_string(), format!(r#"<?xml-stylesheet href="math.css"?>{MATH}"#)] {
+        let declared = format!(r#"<?xml version="1.0" encoding="UTF-8"?>{math}"#);
+        let with_bom = [b"\xef\xbb\xbf".as_slice(), declared.as_bytes()].concat();
+        let utf8 = [math.as_bytes().to_vec(), declared.as_bytes().to_vec(), with_bom];
+        for formula in utf8.into_iter().chain([utf16(&math, true), utf16(&declared, true), utf16(&declared, false)]) {
+            let package = zip_of(&[
+                ("mimetype", b"application/vnd.oasis.opendocument.text"),
+                ("content.xml", content.as_bytes()),
+                ("Object 1/content.xml", &formula),
+            ]);
+            let flat = String::from_utf8(crate::flat::from_package(&package, &crate::Limits::DEFAULT).unwrap()).unwrap();
+            assert!(flat.contains(&format!("<draw:object>{math}</draw:object>")), "{flat}");
+        }
+    }
+}
+
+/// The document encrypted, its manifest as `encode` makes it.
+fn encrypted_with_manifest(encode: impl Fn(&str) -> Vec<u8>) -> Vec<u8> {
     let enc = crate::crypt::encrypt_with(&package_with(|xml| xml.as_bytes().to_vec()), "pässword", 1000).unwrap();
     let mut z = crate::Package::open(&enc, &crate::Limits::DEFAULT).unwrap();
     let names: Vec<String> = z.names().map(str::to_string).collect();
-    let files: Vec<(String, Vec<u8>)> = names.into_iter().map(|n| (n.clone(), z.read(&n).unwrap().unwrap())).collect();
+    let files: Vec<(String, Vec<u8>)> = names
+        .into_iter()
+        .map(|n| {
+            let data = z.read(&n).unwrap().unwrap();
+            let data = if n == "META-INF/manifest.xml" { encode(std::str::from_utf8(&data).unwrap()) } else { data };
+            (n, data)
+        })
+        .collect();
+    let entries: Vec<(&str, &[u8])> = files.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+    zip_of(&entries)
+}
+
+#[test]
+fn a_utf16_manifest_past_the_file_limit_as_utf8_is_refused() {
+    // Three bytes a character in UTF-8, two in UTF-16.
+    let manifest = |xml: &str| utf16(&xml.replace("</manifest:manifest>", &format!("<!--{}--></manifest:manifest>", "漢".repeat(40_000))), true);
+    let enc = encrypted_with_manifest(manifest);
+    let stored = crate::Package::open(&enc, &crate::Limits::DEFAULT).unwrap().declared_size("META-INF/manifest.xml").unwrap();
+    let plain = decrypt(&enc, "pässword").unwrap();
+    let decoded = crate::Package::open(&plain, &crate::Limits::DEFAULT).unwrap().declared_size("META-INF/manifest.xml").unwrap();
+    assert!(decoded > stored);
+    let decrypt_to = |max_entry: u64| crate::crypt::decrypt_with(&enc, "pässword", &crate::Limits { max_entry, ..crate::Limits::DEFAULT });
+    assert_eq!(decrypt_to(decoded), Ok(plain));
+    for limit in [stored, decoded - 1] {
+        assert!(matches!(decrypt_to(limit), Err(crate::text::CryptError::Unsupported(_))));
+    }
+}
+
+#[test]
+fn an_encrypted_package_with_a_utf16_manifest_decrypts_as_its_utf8_copy() {
     let decrypted_manifest = |encode: &dyn Fn(&str) -> Vec<u8>| {
-        let files: Vec<(&str, Vec<u8>)> = files
-            .iter()
-            .map(|(n, d)| (n.as_str(), if n == "META-INF/manifest.xml" { encode(std::str::from_utf8(d).unwrap()) } else { d.clone() }))
-            .collect();
-        let entries: Vec<(&str, &[u8])> = files.iter().map(|(n, d)| (*n, d.as_slice())).collect();
-        let plain = decrypt(&zip_of(&entries), "pässword").unwrap();
+        let plain = decrypt(&encrypted_with_manifest(encode), "pässword").unwrap();
         crate::Package::open(&plain, &crate::Limits::DEFAULT).unwrap().manifest()
     };
     let utf8 = decrypted_manifest(&|xml| xml.as_bytes().to_vec());

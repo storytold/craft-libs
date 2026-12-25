@@ -60,12 +60,17 @@ pub use package::{Limits, Package, PackageWriter};
 /// that names the old encoding, and `settings.xml` is written back as it was read.
 fn utf8_xml(bytes: Vec<u8>) -> Vec<u8> {
     let std::borrow::Cow::Owned(mut text) = craft_xml::to_utf8(&bytes) else { return bytes };
-    if text.starts_with(b"<?xml")
-        && let Some(end) = text.windows(2).position(|w| w == b"?>")
-    {
-        text.drain(..end + 2);
-    }
+    text.drain(..declaration_len(&text));
     text
+}
+
+/// The length of the XML declaration that `xml` starts with, 0 without one. An
+/// `<?xml-stylesheet ?>` is not a declaration.
+fn declaration_len(xml: &[u8]) -> usize {
+    match xml.strip_prefix(b"<?xml") {
+        Some([b' ' | b'\t' | b'\r' | b'\n', ..]) => xml.windows(2).position(|w| w == b"?>").map_or(0, |end| end + 2),
+        _ => 0,
+    }
 }
 
 /// Canonical prefixes for reading OpenDocument XML with [`craft_xml::Canonical`]: ODF 1.3's
