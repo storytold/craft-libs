@@ -419,9 +419,14 @@ pub(super) fn formats(_state: &mut State) -> Vec<String> {
 /// can't be opened, as while another app keeps it open.
 pub(super) fn lists_all() -> Option<Vec<String>> {
     let _open = open().ok()?;
-    let mut held = EnumFormats::new();
-    let names = names_of(held.by_ref().take(MAX_FORMATS));
-    held.next().is_none().then_some(names)
+    all_listed(EnumFormats::new()).map(|held| names_of(held.into_iter()))
+}
+
+/// All of `held`, or `None` when they are more than [`MAX_FORMATS`]. `held` is not asked again once it has ended: an
+/// ended `EnumFormats` starts over.
+pub(super) fn all_listed(held: impl Iterator<Item = u32>) -> Option<Vec<u32>> {
+    let listed: Vec<u32> = held.take(MAX_FORMATS + 1).collect();
+    (listed.len() <= MAX_FORMATS).then_some(listed)
 }
 
 /// The names and types of `formats`, while the clipboard is open.
