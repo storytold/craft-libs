@@ -331,8 +331,20 @@ fn designmap_schema_elements_roundtrip_expected_attributes() {
 
     let cond = ConditionValues { self_id: None, name: Some("A:B".into()), indicator_rgb: Some([10, 20, 30]), visible: true }.to_el();
     assert_eq!(cond.attr("Self"), Some("Condition/A%3aB"));
-    assert_eq!(cond.attr("IndicatorColor"), Some("10 20 30"));
+    assert_eq!(cond.attr("IndicatorColor"), None, "InDesign rejects the color as an attribute");
+    let color = cond.child("Properties").and_then(|p| p.child("IndicatorColor")).unwrap();
+    assert_eq!(color.attr("type"), Some("list"));
+    let items: Vec<String> = color.elements().map(|i| i.deep_text()).collect();
+    assert_eq!(items, ["10", "20", "30"]);
     assert_eq!(cond.attr("Visible"), Some("true"));
+    assert_eq!(ConditionValues::from_el(&cond).indicator_rgb, Some([10, 20, 30]), "round trip");
+    let legacy = El::new("Condition").with_attr("Self", "Condition/X").with_attr("Name", "X").with_attr("IndicatorColor", "1 2 3");
+    assert_eq!(ConditionValues::from_el(&legacy).indicator_rgb, Some([1, 2, 3]));
+    let mut named = El::new("Condition").with_attr("Self", "Condition/Y").with_attr("Name", "Y");
+    let mut props = El::new("Properties");
+    props.push(El::new("IndicatorColor").with_attr("type", "enumeration").with_text("Pink"));
+    named.push(props);
+    assert_eq!(ConditionValues::from_el(&named).indicator_rgb, None);
 
     let xrefs = default_xref_text_variables();
     assert_eq!(xrefs[0].attr("VariableType"), Some("XrefChapterNumberType"));
@@ -563,4 +575,35 @@ fn transparency_setting_keeps_shadows_glows_bevel_and_satin() {
     let off_el = off.to_el("u1");
     assert_eq!(off_el.child(craft_idml::Local("SatinSetting")).and_then(|s| s.attr("Applied")), Some("false"));
     assert_eq!(TransparencySetting::from_el(&off_el).satin, off.satin);
+}
+
+#[test]
+fn part_transparency_settings_keep_their_element_and_unique_stop_ids() {
+    use craft_idml::model::{BlendingGroup, GradientFeatherValues, OpacityStopValues, TransparencySetting};
+
+    let stop = |location| OpacityStopValues { location: Some(location), opacity: Some(100.0 - location) };
+    let setting = TransparencySetting {
+        blend_mode: Some("Multiply".into()),
+        opacity: Some(40.0),
+        gradient_feather: Some(GradientFeatherValues { applied: true, stops: vec![stop(0.0), stop(100.0)], ..Default::default() }),
+        ..Default::default()
+    };
+    let fill = setting.to_el_named("FillTransparencySetting", "u1");
+    assert_eq!(fill.local(), "FillTransparencySetting");
+    assert_eq!(TransparencySetting::from_el(&fill), setting);
+    let stop_ids = |el: &El| {
+        el.descendants().filter(|e| e.local() == "OpacityGradientStop").filter_map(|e| e.attr("Self").map(str::to_owned)).collect::<Vec<_>>()
+    };
+    let object_ids = stop_ids(&setting.to_el("u1"));
+    assert!(stop_ids(&fill).iter().all(|id| !object_ids.contains(id)), "a part's stops must not reuse the object's ids");
+
+    let group = BlendingGroup { isolate_blending: Some(true), knockout_group: Some(false) };
+    let mut bare = TransparencySetting::default().to_el("u2");
+    group.write(&mut bare);
+    assert_eq!(bare.elements().next().map(El::local), Some("BlendingSetting"));
+    assert_eq!(BlendingGroup::from_el(&bare), group);
+    let mut written = setting.to_el("u3");
+    group.write(&mut written);
+    assert_eq!(BlendingGroup::from_el(&written), group);
+    assert_eq!(TransparencySetting::from_el(&written), TransparencySetting::from_el(&setting.to_el("u3")), "the flags leave the other values alone");
 }

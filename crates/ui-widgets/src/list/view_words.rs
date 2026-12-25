@@ -1,5 +1,7 @@
 //! Built-in words of `FindingsList`, `EventList` and `UndoList`.
 
+use crate::runtime::env::WordTemplate;
+
 craft_ui::words! {
     /// The words of the findings summary.
     pub struct FindingsWords {
@@ -17,6 +19,7 @@ craft_ui::words! {
     /// The words of the event list: level names, row text and the count beside each level.
     pub struct EventWords {
         info: "eventLog.info" = "Info";
+        success: "eventLog.success" = "Success";
         warning: "eventLog.warning" = "Warning";
         error: "eventLog.error" = "Error";
         /// An event that happened several times in a row: `{message}`, `{count}`.
@@ -41,6 +44,18 @@ craft_ui::words! {
         error_count: count "eventLog.errorCount" = "{n} error" | "{n} errors";
         warning_count: count "eventLog.warningCount" = "{n} warning" | "{n} warnings";
         message_count: count "eventLog.messageCount" = "{n} message" | "{n} messages";
+        success_count: count "eventLog.successCount" = "{n} success" | "{n} successes";
+    }
+}
+
+impl EventWords {
+    /// What `repeated` puts before and after the message for the count written as `count`, for a line that styles
+    /// the message by itself: a translation may place the count on either side.
+    pub(super) fn repeated_around(&self, count: &str) -> (String, String) {
+        let template = self.repeated.as_str();
+        let (before, after) = template.split_once("{message}").unwrap_or(("", template));
+        let fill = |part: &str| WordTemplate::new(part).fill(&[("count", count)]);
+        (fill(before), fill(after))
     }
 }
 

@@ -398,3 +398,52 @@ fn host_rows_without_families_take_only_their_own_room() {
         assert!(menu.bottom() - last.bottom() < pitch, "{kind:?}: {menu:?} ends within a row of {last:?}");
     }
 }
+
+/// Hiding the class column gives its room to the list: the family rows widen into the room the classes took and the menu
+/// keeps its edges, also in a window too small for the whole menu. Showing the classes again puts the rows back.
+#[trial]
+fn hiding_the_class_column_gives_its_room_to_the_list() {
+    for window in [WINDOW, Vec2::new(700.0, 500.0)] {
+        let (mut fx, _filters) = Menu { window, ..Menu::new(families(12)) }.open();
+        let row = |fx: &Fixture| fx.by_label("Plain 01").expect("a family row").rect;
+        let (before, shown) = (row(&fx), menu(&fx));
+        assert!(fx.by_label("All Classes").is_some(), "in {window:?}: the class column shows");
+        let collapse = fx.by_label("Collapse Class and Tag List").expect("the class column's toggle");
+        fx.click(&collapse).settle();
+        assert!(fx.by_label("All Classes").is_none(), "in {window:?}: the class column is hidden");
+        let (hidden, kept) = (row(&fx), menu(&fx));
+        assert!(hidden.width() > before.width() + 0.5, "in {window:?}: {hidden:?} takes the class column's room past {before:?}");
+        assert!(hidden.left() < before.left(), "in {window:?}: {hidden:?} starts where the class column was, left of {before:?}");
+        let edges = (kept.left() - shown.left()).abs().max((kept.right() - shown.right()).abs());
+        assert!(edges < 0.5, "in {window:?}: {kept:?} keeps the edges of {shown:?}");
+        assert!(kept.right() - hidden.right() <= shown.right() - before.right() + 0.5, "in {window:?}: {hidden:?} reaches the right of {kept:?}");
+        assert!(fx.ctx().content_rect().contains_rect(hidden), "in {window:?}: {hidden:?} stays in the window");
+        let collapse = fx.by_label("Collapse Class and Tag List").expect("the class column's toggle");
+        fx.click(&collapse).settle();
+        let back = row(&fx);
+        assert!(same(back, before), "in {window:?}: {back:?} is back at {before:?}");
+    }
+}
+
+/// Each preview size draws its family samples taller than the size before it, Extra Large and Huge too, in rows at least
+/// as tall that hold them.
+#[trial]
+fn each_preview_size_draws_a_taller_sample_than_the_size_before_it() {
+    let faces: [&[u8]; 2] = [epaint_default_fonts::HACK_REGULAR, epaint_default_fonts::UBUNTU_LIGHT];
+    let sizes = [FontPreviewSize::Small, FontPreviewSize::Medium, FontPreviewSize::Large, FontPreviewSize::ExtraLarge, FontPreviewSize::Huge];
+    let shown: Vec<(FontPreviewSize, Rect, Rect)> = sizes
+        .into_iter()
+        .map(|preview| {
+            let of = Menu { family: "Hack", preview, scripts: &[], window: Vec2::new(1600.0, 1400.0), ..Menu::new(catalog_of(&faces)) };
+            let (fx, _) = of.open();
+            let row = fx.by_label("Hack").expect("the family's row").rect;
+            let sample = fx.by_label("Hack: Sample").expect("the family's sample").rect;
+            assert!(row.contains_rect(sample), "{preview:?}: the sample {sample:?} in its row {row:?}");
+            (preview, row, sample)
+        })
+        .collect();
+    for ((smaller, smaller_row, smaller_sample), (larger, row, sample)) in shown.iter().zip(&shown[1..]) {
+        assert!(sample.height() > smaller_sample.height(), "{larger:?}'s sample {sample:?} is taller than {smaller:?}'s {smaller_sample:?}");
+        assert!(row.height() >= smaller_row.height(), "{larger:?}'s row {row:?} is as tall as {smaller:?}'s {smaller_row:?}");
+    }
+}

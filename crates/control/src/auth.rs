@@ -381,15 +381,14 @@ fn create_new_file(path: &Path, contents: &[u8]) -> Result<()> {
     f.sync_all()
 }
 
-/// How long creating the token file may take on Windows (#6145). It runs `whoami` and PowerShell;
-/// on some computers a new process is left suspended (security software holding it), and waiting
-/// on it without a limit froze the app.
+/// How long creating the token file may take on Windows (#6145), where a folder on a network drive
+/// or security software can hold it up. Waiting on it without a limit froze the app.
 #[cfg(windows)]
 const CREATE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Windows: create `path` with the current user as owner and an access list of that user and
 /// SYSTEM only, given to Windows in the call that creates the file, with `contents` written
-/// through that handle (`craft_platform::owner_only::create_private_file`), then named `path`.
+/// through that handle, then named `path`.
 /// Another account never gets a moment in which the file has its folder's access list and could be
 /// opened. `custom_folder`: the file is in the folder the app's `CONTROL_DIR` names;
 /// [`create_within`] says what it changes when the create takes longer than [`CREATE_LIMIT`], and
@@ -399,8 +398,7 @@ fn create_for_user(path: &Path, contents: &[u8], custom_folder: bool, replace: b
     use craft_platform::owner_only;
     /// How many creates that were not waited for are still running.
     static STUCK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let private = |p: &Path, c: &[u8]| owner_only::current_user_sid().and_then(|me| owner_only::create_private_file(p, &me, c));
-    create_within(path, contents, custom_folder, replace, CREATE_LIMIT, &STUCK, private).0
+    create_within(path, contents, custom_folder, replace, CREATE_LIMIT, &STUCK, owner_only::create_private_file_for_current_user).0
 }
 
 /// What a create that wasn't waited for gives: in a folder the app's `CONTROL_DIR` names
@@ -421,12 +419,12 @@ fn not_waited_for(path: &Path, contents: &[u8], custom_folder: bool) -> Result<(
 /// (`.<name>.<process id>.<count>.tmp`), and the file takes the name `path` only once `private`
 /// has finished, so `path` never holds a file that is still being written: with `replace` by a
 /// rename that replaces a file another launch put there meanwhile, otherwise by [`place_new`],
-/// which leaves that file and fails. When `private` fails with [`ErrorKind::TimedOut`] (a tool
-/// `craft_platform::owner_only` ended after its own limit), [`not_waited_for`] gives the result.
+/// which leaves that file and fails. When `private` fails with [`ErrorKind::TimedOut`] (a network
+/// drive that gave up), [`not_waited_for`] gives the result.
 /// When the thread hasn't finished in time, [`not_waited_for`] gives the result, the thread removes its
 /// file whenever it does finish, and `stuck` counts it until then. While `stuck` counts any
-/// thread, no other thread is started and [`not_waited_for`] answers at once, so a computer that
-/// leaves new processes suspended holds at most the threads that were started together. The
+/// thread, no other thread is started and [`not_waited_for`] answers at once, so a drive that
+/// doesn't answer holds at most the threads that were started together. The
 /// thread's handle is returned for tests.
 #[cfg(any(windows, test))]
 fn create_within(
@@ -484,7 +482,7 @@ fn create_within(
         }
     };
     let placed = match made {
-        // `owner_only` ended a tool that ran out of its own time: the same as not waiting.
+        // The create ran out of time by itself: the same as not waiting.
         Err(e) if e.kind() == ErrorKind::TimedOut => not_waited_for(path, contents, custom_folder),
         made => made.and_then(|()| if replace { std::fs::rename(&staged, path) } else { place_new(&staged, path) }),
     };

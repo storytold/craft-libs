@@ -97,10 +97,40 @@ pub const CAPABILITIES: &[Capability] = &[
             craft_file_formats::Format::Gif,
             craft_file_formats::Format::Tiff,
             craft_file_formats::Format::WebP,
+            #[cfg(feature = "heif")]
+            craft_file_formats::Format::Heif,
         ],
-        extensions: &["png", "jpg", "jpeg", "jls", "bmp", "gif", "tif", "tiff", "webp"],
+        extensions: &[
+            "png",
+            "jpg",
+            "jpeg",
+            "jls",
+            "bmp",
+            "gif",
+            "tif",
+            "tiff",
+            "webp",
+            #[cfg(feature = "heif")]
+            "heic",
+            #[cfg(feature = "heif")]
+            "heif",
+            #[cfg(feature = "heif")]
+            "hif",
+        ],
         write_extensions: &["png", "jpg", "jpeg"],
-        mime_types: &["image/png", "image/jpeg", "image/jls", "image/bmp", "image/gif", "image/tiff", "image/webp"],
+        mime_types: &[
+            "image/png",
+            "image/jpeg",
+            "image/jls",
+            "image/bmp",
+            "image/gif",
+            "image/tiff",
+            "image/webp",
+            #[cfg(feature = "heif")]
+            "image/heic",
+            #[cfg(feature = "heif")]
+            "image/heif",
+        ],
         raster: true,
         vector: false,
     },
@@ -147,6 +177,8 @@ pub struct RasterImage {
     pub height: u32,
     /// Straight-alpha RGBA pixels, row-major.
     pub rgba: Vec<u8>,
+    /// Embedded physical resolution in dots per inch `(x_dpi, y_dpi)`, when present.
+    pub dpi: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -227,7 +259,18 @@ pub fn format_for(name: &str, bytes: &[u8]) -> Option<ImportFormat> {
     if stitch.is_some() && detected.is_none_or(short_signature) {
         return Some(ImportFormat::Embroidery);
     }
-    match detected? {
+    let detected = detected?;
+    route(detected, bytes).or_else(|| match detected {
+        // HEIF and AVIF brands are detected even in builds that do not route them. Such a file
+        // goes by its name instead; the raster decoder identifies the codec from the bytes.
+        F::Heif | F::Avif => route(craft_file_formats::detect(name, &[])?, bytes),
+        _ => None,
+    })
+}
+
+fn route(detected: craft_file_formats::Format, bytes: &[u8]) -> Option<ImportFormat> {
+    use craft_file_formats::Format as F;
+    match detected {
         F::Svg => Some(ImportFormat::Svg),
         F::Svgz => Some(ImportFormat::Svgz),
         F::Dxf => Some(ImportFormat::Dxf),
@@ -235,6 +278,8 @@ pub fn format_for(name: &str, bytes: &[u8]) -> Option<ImportFormat> {
         F::Illustrator if bytes.starts_with(b"%PDF-") => Some(ImportFormat::Pdf),
         F::Eps | F::PostScript | F::Illustrator => Some(ImportFormat::Eps),
         F::Png | F::Jpeg | F::JpegLs | F::Bmp | F::Gif | F::Tiff | F::WebP => Some(ImportFormat::Raster),
+        #[cfg(feature = "heif")]
+        F::Heif => Some(ImportFormat::Raster),
         _ => None,
     }
 }
@@ -464,7 +509,13 @@ pub fn render_pdf_page(bytes: &[u8], page: usize, dpi: f64, limits: Limits) -> R
         craft_pdf::raster::render(page, &craft_pdf::raster::RenderCache::new(), &craft_pdf::interpret::InterpreterSettings::default(), &options)
             .map_err(|error| Error::Decode(error.to_string()))?;
     // Opaque over the white background, so premultiplied and straight alpha agree.
-    Ok(RasterImage { format: ImportFormat::Pdf, width: raster.width, height: raster.height, rgba: raster.bytes().to_vec() })
+    Ok(RasterImage {
+        format: ImportFormat::Pdf,
+        width: raster.width,
+        height: raster.height,
+        rgba: raster.bytes().to_vec(),
+        dpi: Some((dpi as f32, dpi as f32)),
+    })
 }
 
 fn import_pdf(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<Imported, Error> {
@@ -523,7 +574,7 @@ fn import_eps(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<Impo
 }
 
 fn import_raster(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<Imported, Error> {
-    let rgba = craft_raster_codecs::common::decode_rgba(
+    let (rgba, dpi) = craft_raster_codecs::common::decode_rgba_with_dpi(
         bytes,
         craft_raster_codecs::common::DecodeLimits {
             max_file_bytes: limits.max_input_bytes,
@@ -535,7 +586,7 @@ fn import_raster(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<I
     )
     .map_err(|error| Error::Decode(error.to_string()))?;
     let (width, height) = rgba.dimensions();
-    Ok(Imported::Raster(RasterImage { format, width, height, rgba: rgba.into_raw() }))
+    Ok(Imported::Raster(RasterImage { format, width, height, rgba: rgba.into_raw(), dpi }))
 }
 
 fn path_is_finite(path: &BezPath) -> bool {
@@ -669,5 +720,61 @@ mod format_tests {
         }
         assert!(supported_formats(ImportFormat::Raster).contains(&craft_file_formats::Format::JpegLs));
         assert!(supported_extensions().contains(&"jls"));
+    }
+
+    #[test]
+    fn heif_artwork_is_advertised_and_imported_only_with_the_decoder() {
+        use craft_heif::testdata::{Prop, Spec, build};
+        let sample = |x, _| [if x < 16 { 30 } else { 210 }, 128, 128];
+        let spec = Spec { props: vec![Prop::Nclx(1, 13, 6, true)], ..Spec::new(32, 32, &sample) };
+        let bytes = build(&spec);
+        for name in ["artwork.heic", "artwork.heif", "artwork.hif", "artwork"] {
+            #[cfg(feature = "heif")]
+            {
+                assert_eq!(format_for(name, &bytes), Some(ImportFormat::Raster));
+                let Ok(Imported::Raster(raster)) = import(name, &bytes, Limits::default()) else {
+                    panic!("{name} imports as a raster image");
+                };
+                assert_eq!((raster.width, raster.height), (32, 32));
+                let (rows, remainder) = raster.rgba.as_chunks::<{ 32 * 4 }>();
+                assert!(remainder.is_empty());
+                assert_eq!(rows.len(), 32);
+                for row in rows {
+                    for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+                        let level = if x < 16 { 30 } else { 210 };
+                        assert_eq!(*pixel, [level, level, level, 255]);
+                    }
+                }
+            }
+            #[cfg(not(feature = "heif"))]
+            {
+                assert_eq!(format_for(name, &bytes), None);
+                assert!(matches!(import(name, &bytes, Limits::default()), Err(Error::Unsupported)));
+            }
+        }
+        // A picker built from the registry offers this file exactly when the reader takes it, and
+        // never offers to write one.
+        for extension in ["heic", "heif", "hif"] {
+            let imports = import(&format!("artwork.{extension}"), &bytes, Limits::default()).is_ok();
+            assert_eq!(supported_extensions().contains(&extension), imports, "{extension}");
+            assert!(!supports_write_extension(extension), "{extension}");
+        }
+        let detected = craft_file_formats::detect("artwork", &bytes);
+        assert_eq!(
+            detected.is_some_and(|format| supported_formats(ImportFormat::Raster).contains(&format)),
+            import("artwork", &bytes, Limits::default()).is_ok()
+        );
+    }
+
+    #[test]
+    fn unrouted_heif_and_avif_brands_go_by_a_raster_name() {
+        let heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
+        let avif = b"\0\0\0\x18ftypavif\0\0\0\0mif1avif";
+        for bytes in [heic, avif] {
+            for name in ["photo.jpg", "photo.png"] {
+                assert_eq!(format_for(name, bytes), Some(ImportFormat::Raster), "{name}");
+            }
+        }
+        assert_eq!(format_for("photo.avif", avif), None);
     }
 }

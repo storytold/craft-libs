@@ -57,6 +57,21 @@ fn flat_moves_skip_disabled_rows_and_stop_or_wrap_at_the_ends() {
     assert_eq!(go(NavShape::Flat, &rows, &mut none, NavMove::Up), NavStep::Moved(4), "the first backward move lands on the last row");
 }
 
+/// Seven rows flowing down columns of three: Left and Right keep the row across columns and stop where the next column
+/// is too short; Down at a column's foot goes on to the top of the next one.
+#[test]
+fn column_flow_moves_across_by_a_column_and_down_through_the_order() {
+    let rows = Rows::flat(7);
+    let shape = NavShape::column_flow(3);
+    let mut state = NavState::at(1);
+    assert_eq!(go(shape, &rows, &mut state, NavMove::Forward), NavStep::Moved(4), "Right keeps the row in the next column");
+    assert_eq!(go(shape, &rows, &mut state, NavMove::Forward), NavStep::Stay, "the last column has no second row");
+    assert_eq!(go(shape, &rows, &mut state, NavMove::Back), NavStep::Moved(1));
+    assert_eq!(go(shape, &rows, &mut state, NavMove::Back), NavStep::Stay, "the first column has none before it");
+    let mut foot = NavState::at(2);
+    assert_eq!(go(shape, &rows, &mut foot, NavMove::Down), NavStep::Moved(3), "a column's foot leads to the next column's top");
+}
+
 /// Rows of 3, 1 and 2 positions; a sheet of 3 rows by 4 columns; four items at free positions.
 struct Shapes;
 
@@ -270,4 +285,53 @@ fn the_bar_wheel_rule_counts_whole_notches_and_reads_alt_and_ctrl_by_the_field_s
     let scaled = |notches: f32, mods: Mods| set(wheel_step(&opacity, ValueAxes::Both, &notched(notches, mods), false));
     assert!(scaled(1.0, alt).is_some_and(|v| v > 50.0 && v < plain), "Alt steps fine outside a bar");
     assert_eq!(scaled(0.34, Mods::NONE), Some(plain), "a part notch counts one outside a bar");
+}
+
+/// A group head (0) over a line of three presets and a line of one, then a closed group (5): wrapped into columns.
+struct Wrapped {
+    open: [bool; 6],
+}
+
+impl NavOutline for Wrapped {
+    fn len(&self) -> usize {
+        6
+    }
+    fn depth(&self, at: usize) -> usize {
+        usize::from(!matches!(at, 0 | 5))
+    }
+    fn has_children(&self, at: usize) -> bool {
+        matches!(at, 0 | 5)
+    }
+    fn open(&self, at: usize) -> bool {
+        self.open[at]
+    }
+    fn is_section(&self, _: usize) -> bool {
+        false
+    }
+    fn enabled(&self, _: usize) -> bool {
+        true
+    }
+    fn row_len(&self, row: usize) -> Option<usize> {
+        [1, 3, 1, 1].get(row).copied()
+    }
+}
+
+/// In a grouped list wrapped into columns, Right opens a closed group and Left closes an open one, as in the tree;
+/// on a preset Left and Right step to the cell beside it and Up and Down to the line above or below.
+#[test]
+fn a_ragged_tree_opens_and_closes_its_groups_and_moves_between_cells() {
+    let rows = Wrapped { open: [true, false, false, false, false, false] };
+    let shape = NavShape::RaggedTree;
+    let at = |lead: usize, mv: NavMove| step(shape, &rows, &mut NavState::at(lead), mv, MoveMods::PLAIN);
+    assert_eq!(at(0, NavMove::Back), NavStep::Collapse(0), "Left closes an open group");
+    assert_eq!(at(5, NavMove::Forward), NavStep::Expand(5), "Right opens a closed group");
+    assert_eq!(at(2, NavMove::Forward), NavStep::Moved(3), "Right on a preset goes to the cell beside it");
+    assert_eq!(at(2, NavMove::Back), NavStep::Moved(1));
+    assert_eq!(at(2, NavMove::Down), NavStep::Moved(4), "Down goes to the line below");
+    assert_eq!(at(1, NavMove::Up), NavStep::Moved(0), "Up from the first line reaches the head");
+    assert_eq!(
+        step(NavShape::RaggedGrid, &rows, &mut NavState::at(5), NavMove::Forward, MoveMods::PLAIN),
+        NavStep::Stay,
+        "a plain ragged grid keeps its moves"
+    );
 }

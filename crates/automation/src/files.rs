@@ -12,8 +12,9 @@ use crate::protocol::Params;
 const FIELDS: [&str; 4] = ["files", "folder", "save", "cancel"];
 
 /// `None` for any method other than `ui.pick`. `ui.pick` takes exactly one of `{files: [path, ..]}`, `{folder: path}`,
-/// `{save: path}` or `{cancel: true}` and answers through `Files::answer_next` with `Picked::Paths` or `Cancelled`.
-/// Paths are taken as given; the service settles them as it would a panel's answer.
+/// `{save: path}` or `{cancel: true}` and answers through `Files::answer_next`. `files` and `folder` answer
+/// with `Picked::Paths`, `save` answers with `Picked::Saved`, and `cancel` answers with `Picked::Cancelled`.
+/// The service settles the supplied paths.
 pub fn pick_method(files: &dyn Files, method: &str, params: &Value) -> Option<Result<Value, String>> {
     (method == "ui.pick").then(|| pick(files, params))
 }
@@ -29,7 +30,10 @@ fn pick(files: &dyn Files, params: &Value) -> Result<Value, String> {
             Some(true) => Picked::Cancelled,
             _ => return Err(refused("cancel must be true")),
         },
-        one => Picked::Paths(vec![PathBuf::from(read.str_field(one).map_err(refused)?.ok_or_else(|| refused(format!("missing `{one}`")))?)]),
+        one => {
+            let path = PathBuf::from(read.str_field(one).map_err(refused)?.ok_or_else(|| refused(format!("missing `{one}`")))?);
+            if one == "save" { Picked::Saved { path, file_type: None } } else { Picked::Paths(vec![path]) }
+        }
     };
     files.answer_next(picked).map_err(|e| match e {
         FileError::Unsupported => "this window's file service takes no automated answers".to_owned(),

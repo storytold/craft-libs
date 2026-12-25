@@ -19,7 +19,9 @@ pub(crate) mod tile;
 pub use fill::{GradientFill, GradientStyle};
 pub use fill_editor::{GradientFillEditor, GradientFillEditorOutput, GradientFillWords};
 pub use gradient_line::{GradientLine, LineGradient, LinePart};
-pub use gradient_overlay::{GradientLineWords, GradientOverlay, GradientOverlayOutput, GradientOverlayStyle};
+pub use gradient_overlay::{
+    EllipticalGradientWords, GradientLineDraw, GradientLineWords, GradientOverlay, GradientOverlayOutput, GradientOverlayStyle,
+};
 pub use map::{GradientMap, GradientMapEditor, GradientMapOutput};
 pub use palette::{GradientGroup, GradientItem, GradientPalette, GradientPaletteOutput, GradientRef, RampSampler};
 pub use swatch::{GradientSwatch, GradientSwatchOutput};

@@ -72,7 +72,8 @@ pub struct Options {
     pub max_cells: u64,
     /// Merged ranges, repeats expanded, over all sheets.
     pub max_merges: u64,
-    /// Bytes of cell text, repeats expanded, over all sheets.
+    /// Bytes of the strings cells keep (text, value, formula, style and currency), repeats
+    /// expanded, over all sheets.
     pub max_text: u64,
     /// When the text would pass `max_text`, keep the cells read before that point and stop
     /// keeping cells, with [`Workbook::text_truncated`] set, instead of refusing the document.

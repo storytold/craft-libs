@@ -105,14 +105,14 @@ fn turn_deg(a: &Seg, b: &Seg) -> f64 {
 /// at a new anchor split into the refit at its point nearest there when the refit still has fewer
 /// anchors than the subpath with that one, and otherwise at the refit's anchor nearest there.
 pub fn simplify_with(path: &PathData, opts: &SimplifyOptions) -> PathData {
-    PathData::new(path.subpaths.iter().filter_map(|sp| simplify_subpath(sp, opts, None)).collect())
+    PathData::new(path.subpaths.iter().filter_map(|sp| simplify_subpath(sp, opts, 0.0, None)).collect())
 }
 
 /// Refit whole subpaths with the surviving anchors' original indices.
 pub fn simplify_with_origin(path: &PathData, opts: &SimplifyOptions) -> SimplifiedPart {
     let mut out = SimplifiedPart { path: PathData::default(), segments: BTreeSet::new(), anchors: BTreeMap::new() };
     for (si, sp) in path.subpaths.iter().enumerate() {
-        if let Some((fit, kept)) = simplify_subpath_with_origin(sp, opts) {
+        if let Some((fit, kept)) = simplify_subpath_with_origin(sp, opts, 0.0) {
             let ni = out.path.subpaths.len();
             out.anchors.extend(kept.into_iter().map(|(old, new)| ((si, old), (ni, new))));
             out.segments.extend((0..fit.segment_count()).map(|seg| (ni, seg)));
@@ -122,14 +122,14 @@ pub fn simplify_with_origin(path: &PathData, opts: &SimplifyOptions) -> Simplifi
     out
 }
 
-fn simplify_subpath_with_origin(sp: &SubPath, opts: &SimplifyOptions) -> Option<(SubPath, BTreeMap<usize, usize>)> {
+fn simplify_subpath_with_origin(sp: &SubPath, opts: &SimplifyOptions, flow: f64) -> Option<(SubPath, BTreeMap<usize, usize>)> {
     let mut kept = BTreeMap::new();
-    let fit = simplify_subpath(sp, opts, Some(&mut kept))?;
+    let fit = simplify_subpath(sp, opts, flow, Some(&mut kept))?;
     Some((fit, kept))
 }
 
-fn simplify_subpath(sp: &SubPath, opts: &SimplifyOptions, mut kept: Option<&mut BTreeMap<usize, usize>>) -> Option<SubPath> {
-    let fit = refit_subpath(sp, opts, kept.as_deref_mut())?;
+fn simplify_subpath(sp: &SubPath, opts: &SimplifyOptions, flow: f64, mut kept: Option<&mut BTreeMap<usize, usize>>) -> Option<SubPath> {
+    let fit = refit_subpath(sp, opts, flow, kept.as_deref_mut())?;
     if fit == *sp {
         if let Some(kept) = kept {
             *kept = (0..sp.anchors.len()).map(|i| (i, i)).collect();
@@ -307,6 +307,14 @@ fn keep_start(fit: SubPath, orig: &SubPath, within: Range<usize>) -> (SubPath, O
     }
 }
 
+/// Whether all the points lie on the line from the first point to the farthest one.
+fn points_in_line(mut pts: impl Iterator<Item = Point> + Clone) -> bool {
+    let Some(a) = pts.clone().next() else { return true };
+    let far = pts.clone().map(|p| p - a).map(|v| (v, v.hypot2())).max_by(|a, b| a.1.total_cmp(&b.1)).map_or(Vec2::ZERO, |(v, _)| v);
+    let tolerance = 1e-6 * far.hypot();
+    pts.all(|p| far.cross(p - a).abs() <= tolerance)
+}
+
 /// A subpath refit before the start is put back: a closed subpath whose refit is one segment,
 /// or lines that enclose no area, is refitted in two parts, cut at the point farthest from its
 /// start, or in three when two still give that. When three parts still give no area, straight lines
@@ -315,7 +323,7 @@ fn keep_start(fit: SubPath, orig: &SubPath, within: Range<usize>) -> (SubPath, O
 /// an area, it stays as it is, or with straight lines follows the lines between samples of each
 /// curved segment when the limits leave room for lines within the tolerance; one that is all in line
 /// keeps the refit.
-fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions, kept: Option<&mut BTreeMap<usize, usize>>) -> Option<SubPath> {
+fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions, flow: f64, kept: Option<&mut BTreeMap<usize, usize>>) -> Option<SubPath> {
     let track = kept.is_some();
     let mut segs = subpath_segs(sp);
     let n = segs.len();
@@ -334,15 +342,11 @@ fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions, kept: Option<&mut BTreeMa
     // A smoothed loop with no corner is fitted along one direction across its start, when no segment
     // stays as it is and the fit has one part. A nearly straight first or last curve becomes a line
     // along its chord, and `no_worse` can return the original subpath, so the start can keep a kink.
-    let across = if sp.closed && opts.smooth > 0.0 { unit(end_tangent(&segs[n - 1].c) + start_tangent(&segs[0].c)) } else { None };
+    let smoothed = opts.smooth > 0.0 || flow > 0.0;
+    let across = if sp.closed && smoothed { unit(end_tangent(&segs[n - 1].c) + start_tangent(&segs[0].c)) } else { None };
     let across = across.filter(|_| (0..n).all(|i| turn_deg(&segs[(i + n - 1) % n], &segs[i]) <= opts.corner_angle_deg));
-    let (mut result, mut origin) = simplify_run_with_origin(&segs, opts, MAX_RUN_SAMPLES, across, track);
-    let in_line = |pts: &[Point]| {
-        let Some(&a) = pts.first() else { return true };
-        let far = pts.iter().map(|&p| p - a).max_by(|u, v| u.hypot2().total_cmp(&v.hypot2())).unwrap_or_default();
-        pts.iter().all(|&p| far.cross(p - a).abs() <= 1e-6 * far.hypot())
-    };
-    let flat = |r: &[Seg]| r.len() < 2 || r.iter().all(|s| s.line) && in_line(&r.iter().map(|s| s.c.p0).collect::<Vec<_>>());
+    let (mut result, mut origin) = simplify_run_with_origin(&segs, opts, MAX_RUN_SAMPLES, across, flow, track)?;
+    let flat = |r: &[Seg]| r.len() < 2 || r.iter().all(|s| s.line) && points_in_line(r.iter().map(|s| s.c.p0));
     if sp.closed && flat(&result) {
         // Each segment in two, and the loop cut where they meet: first at the point farthest from its
         // start, then also at the point farthest from the line between those two.
@@ -364,21 +368,20 @@ fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions, kept: Option<&mut BTreeMa
         let refit = |cuts: &[usize]| {
             let (mut result, mut origin) = (Vec::new(), BTreeMap::new());
             for w in cuts.windows(2) {
-                let (part, kept) = simplify_run_with_origin(&halves[w[0]..w[1]], opts, MAX_RUN_SAMPLES / 3, None, track);
+                let (part, kept) = simplify_run_with_origin(&halves[w[0]..w[1]], opts, MAX_RUN_SAMPLES / 3, None, flow, track)?;
                 origin.extend(kept.into_iter().filter_map(|(old, new)| {
                     let old = w[0] + old;
                     (old % 2 == 0).then_some((old / 2, result.len() + new))
                 }));
                 result.extend(part);
             }
-            (result, origin)
+            Some((result, origin))
         };
-        (result, origin) = refit(&[0, j, m]);
+        (result, origin) = refit(&[0, j, m])?;
         if flat(&result) && k != j {
-            (result, origin) = refit(&[0, j.min(k), j.max(k), m]);
+            (result, origin) = refit(&[0, j.min(k), j.max(k), m])?;
         }
-        let ctrl: Vec<Point> = segs.iter().flat_map(|s| [s.c.p0, s.c.p1, s.c.p2]).collect();
-        if flat(&result) && !in_line(&ctrl) {
+        if flat(&result) && !points_in_line(segs.iter().flat_map(|s| [s.c.p0, s.c.p1, s.c.p2])) {
             // Each curved segment split in 2, 4, 8 and so on, up to 1,024 pieces and 65,536 pieces in all
             // with the line segments, until every piece is within the tolerance of the line between its
             // ends and those lines enclose an area: with straight lines they are the result, and without
@@ -443,7 +446,7 @@ fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions, kept: Option<&mut BTreeMa
         }
     }
     let s = segs_to_subpath(&result, sp.closed)?;
-    let s = if opts.straight_lines { s } else { no_worse(sp, s) };
+    let s = if opts.straight_lines || flow > 0.0 { s } else { no_worse(sp, s) };
     record_origins(sp, &s, rotation, origin, kept);
     Some(s)
 }
@@ -589,16 +592,18 @@ fn line_steps(c: &CubicBez, tol: f64) -> usize {
 /// part, is the direction the refit leaves and arrives along.
 #[cfg(test)]
 pub(crate) fn simplify_run_within(run: &[Seg], opts: &SimplifyOptions, budget: usize, ends: Option<Vec2>) -> Vec<Seg> {
-    simplify_run_with_origin(run, opts, budget, ends, false).0
+    simplify_run_with_origin(run, opts, budget, ends, 0.0, false).unwrap_or_default().0
 }
 
+/// Returns `None` if positive flow encounters nonfinite samples or grid values anywhere in the run.
 fn simplify_run_with_origin(
     run: &[Seg],
     opts: &SimplifyOptions,
     mut budget: usize,
     ends: Option<Vec2>,
+    flow: f64,
     track: bool,
-) -> (Vec<Seg>, BTreeMap<usize, usize>) {
+) -> Option<(Vec<Seg>, BTreeMap<usize, usize>)> {
     let mut origin = RunOrigins { track, ..Default::default() };
     let tol = opts.tolerance.max(1e-6);
     let mut cuts: Vec<usize> = (1..run.len()).filter(|&i| turn_deg(&run[i - 1], &run[i]) > opts.corner_angle_deg).collect();
@@ -620,7 +625,7 @@ fn simplify_run_with_origin(
             let steps = sample_steps(&s.c, tol);
             if steps <= budget.min(MAX_SEGMENT_SAMPLES) && result.len() < MAX_RUN_RESULT {
                 if part_samples + steps > MAX_FIT_SAMPLES {
-                    refit_part(&part, opts, tol, None, free(&part), &mut result, &mut origin);
+                    refit_part(&part, opts, flow, None, free(&part), &mut result, &mut origin)?;
                     part.clear();
                     part_samples = 0;
                 }
@@ -629,7 +634,7 @@ fn simplify_run_with_origin(
                 part.push((s, steps, source));
             } else {
                 part_samples = 0;
-                refit_part(&part, opts, tol, None, free(&part), &mut result, &mut origin);
+                refit_part(&part, opts, flow, None, free(&part), &mut result, &mut origin)?;
                 part.clear();
                 record_origin(&mut origin, source, result.len(), true);
                 if opts.straight_lines {
@@ -645,10 +650,10 @@ fn simplify_run_with_origin(
                 record_origin(&mut origin, source + 1, result.len(), true);
             }
         }
-        refit_part(&part, opts, tol, ends.filter(|_| part.len() == run.len()), free(&part), &mut result, &mut origin);
+        refit_part(&part, opts, flow, ends.filter(|_| part.len() == run.len()), free(&part), &mut result, &mut origin)?;
     }
     let origin = origin.resolve(run, &result);
-    (result, origin)
+    Some((result, origin))
 }
 
 /// Adds the refit of `part`, consecutive segments with no corner between them and the steps to
@@ -661,13 +666,13 @@ fn simplify_run_with_origin(
 fn refit_part(
     part: &[(&Seg, usize, usize)],
     opts: &SimplifyOptions,
-    tol: f64,
+    flow: f64,
     mut ends: Option<Vec2>,
     free: [bool; 2],
     result: &mut Vec<Seg>,
     origin: &mut RunOrigins,
-) {
-    let (Some((first, _, source_start)), Some((last, _, source_end))) = (part.first(), part.last()) else { return };
+) -> Option<()> {
+    let (Some((first, _, source_start)), Some((last, _, source_end))) = (part.first(), part.last()) else { return Some(()) };
     let mut pts = Vec::new();
     let mut sources = BTreeMap::new();
     for (k, (s, steps, source)) in part.iter().enumerate() {
@@ -678,9 +683,36 @@ fn refit_part(
     }
     let from = result.len();
     record_origin(origin, *source_start, from, true);
-    let mut tol = tol;
+    let mut tol = opts.tolerance.max(1e-6);
     let (mut t0, mut t1) = (start_tangent(&first.c), end_tangent(&last.c));
-    if opts.smooth > 0.0 {
+    if flow > 0.0 {
+        if pts.iter().any(|p| !p.is_finite()) {
+            return None;
+        }
+        if ends.is_some() {
+            pts = flow_loop(&pts, flow)?;
+            if let (Some(&next), Some(&prev)) = (pts.get(1), pts.len().checked_sub(2).and_then(|i| pts.get(i))) {
+                let tangent = next - prev;
+                if !tangent.is_finite() {
+                    return None;
+                }
+                ends = unit(tangent).or(ends);
+            }
+        } else {
+            let (smoothed, [d0, d1]) = flow_open(&pts, flow)?;
+            if free[0]
+                && let Some(d) = d0
+            {
+                t0 = d;
+            }
+            if free[1]
+                && let Some(d) = d1
+            {
+                t1 = d;
+            }
+            pts = smoothed;
+        }
+    } else if opts.smooth > 0.0 {
         let smoothed = if ends.is_some() { smooth_loop_points(&pts, opts.smooth) } else { smooth_points(&pts, opts.smooth) };
         if ends.is_some()
             && let (Some(&next), Some(&prev)) = (smoothed.get(1), smoothed.len().checked_sub(2).and_then(|i| smoothed.get(i)))
@@ -715,7 +747,7 @@ fn refit_part(
         }
         result.extend(keep.windows(2).filter_map(|w| Some(Seg::line(*pts.get(*w.first()?)?, *pts.get(*w.get(1)?)?))));
         record_origin(origin, source_end + 1, result.len(), true);
-        return;
+        return Some(());
     }
     // The fit may be `tol * 0.98` from the lines between the samples, those lines may be
     // `SAMPLE_GAP` of `tol` from the path, and the curve the test below turns into a line moves by up
@@ -742,6 +774,7 @@ fn refit_part(
         }
     }
     record_origin(origin, source_end + 1, result.len(), true);
+    Some(())
 }
 
 /// Most degrees between the line from a refitted curve's start to its end and the directions the
@@ -811,6 +844,253 @@ fn smooth_loop_points(pts: &[Point], sigma: f64) -> Vec<Point> {
         *end = start;
     }
     out
+}
+
+/// Fewest steps of the even grid [`flow_open`] and [`flow_loop`] smooth a run on.
+const FLOW_GRID_MIN: usize = 256;
+
+/// Most steps of that grid, which bounds the work of smoothing one run however densely it is
+/// sampled.
+const FLOW_GRID_MAX: usize = 1 << 16;
+
+/// Grid steps per spread of the smoothing, within [`FLOW_GRID_MIN`] and [`FLOW_GRID_MAX`].
+const FLOW_GRID_PER_SPREAD: f64 = 8.0;
+
+/// The arc length of each of `pts` from the first, and the total, when the total is finite.
+fn arc_lengths(pts: &[Point]) -> Option<(Vec<f64>, f64)> {
+    let mut s = Vec::with_capacity(pts.len());
+    let mut total = 0.0;
+    for (i, p) in pts.iter().enumerate() {
+        if let Some(prev) = i.checked_sub(1).and_then(|j| pts.get(j)) {
+            total += prev.distance(*p);
+        }
+        s.push(total);
+    }
+    total.is_finite().then_some((s, total))
+}
+
+/// The integral along the path of the values `v` (one per sample, at arc lengths `s`, straight
+/// between samples) from the start to each sample.
+fn running_integral(s: &[f64], v: &[Vec2]) -> Option<Vec<Vec2>> {
+    let mut acc = Vec2::ZERO;
+    let mut out = Vec::with_capacity(v.len());
+    for (i, &vi) in v.iter().enumerate() {
+        if let (Some(j), Some(&si)) = (i.checked_sub(1), s.get(i))
+            && let (Some(&sj), Some(&vj)) = (s.get(j), v.get(j))
+        {
+            acc += (vj + vi) * (0.5 * (si - sj));
+            if !acc.is_finite() {
+                return None;
+            }
+        }
+        out.push(acc);
+    }
+    Some(out)
+}
+
+/// The integral of `v` from the start to arc length `x`, within the run: `integral` is
+/// [`running_integral`] of `v`.
+fn integral_to(s: &[f64], v: &[Vec2], integral: &[Vec2], x: f64) -> Vec2 {
+    let n = s.len().min(v.len()).min(integral.len());
+    if n == 0 {
+        return Vec2::ZERO;
+    }
+    let j = s.partition_point(|&t| t <= x).saturating_sub(1).min(n - 1);
+    let (Some(&sj), Some(&vj), Some(&ij)) = (s.get(j), v.get(j), integral.get(j)) else { return Vec2::ZERO };
+    let dx = x - sj;
+    let slope = match (s.get(j + 1), v.get(j + 1)) {
+        (Some(&sn), Some(&vn)) if sn > sj && j + 1 < n => (vn - vj) / (sn - sj),
+        _ => Vec2::ZERO,
+    };
+    ij + vj * dx + slope * (0.5 * dx * dx)
+}
+
+/// How many grid steps a run is smoothed on for a spread of `flow` of its length.
+fn flow_steps(flow: f64) -> usize {
+    let m = (FLOW_GRID_PER_SPREAD / flow).ceil();
+    if m.is_finite() { (m as usize).clamp(FLOW_GRID_MIN, FLOW_GRID_MAX) } else { FLOW_GRID_MAX }
+}
+
+/// The weights of a Gaussian of `spread` grid steps, from step 0 out to four spreads (at least one
+/// step), which add up to 1 over both sides.
+fn gaussian_taps(spread: f64) -> Vec<f64> {
+    let reach = (4.0 * spread).ceil().max(1.0) as usize;
+    let mut g: Vec<f64> = (0..=reach)
+        .map(|t| {
+            let offset = t as f64 / spread;
+            (-0.5 * offset * offset).exp()
+        })
+        .collect();
+    let sum: f64 = g.iter().enumerate().map(|(t, w)| if t == 0 { *w } else { 2.0 * w }).sum();
+    if sum.is_finite() && sum > 0.0 {
+        g.iter_mut().for_each(|w| *w /= sum);
+    }
+    g
+}
+
+/// The samples `pts` of an open run smoothed by a Gaussian of `flow` times the run's length along
+/// it, with both ends held. The run's offset from the straight line between its ends is smoothed
+/// with that offset mirrored, its sign turned, past each end, so points near an end are smoothed as
+/// fully as any other while the ends stay where they are. The `k`-th half-wave of the offset along
+/// the run keeps `exp(-(k π flow)² / 2)` of its height: one bend that spans the whole run is `k = 1`.
+/// The smoothing runs on an even grid ([`flow_steps`]). Short runs evaluate only the grid cells
+/// needed for their samples and end directions. → (the smoothed samples, the directions the smoothed run leaves its first point and
+/// arrives at its last point along). Short or zero-length runs come back as they are, with no
+/// directions. Nonfinite results give `None`.
+fn flow_open(pts: &[Point], flow: f64) -> Option<(Vec<Point>, [Option<Vec2>; 2])> {
+    let (Some(&a), Some(&b)) = (pts.first(), pts.last()) else { return Some((Vec::new(), [None, None])) };
+    if pts.len() < 3 || !flow.is_finite() || flow <= 0.0 {
+        return Some((pts.to_vec(), [None, None]));
+    }
+    let (s, total) = arc_lengths(pts)?;
+    if total == 0.0 {
+        return Some((pts.to_vec(), [None, None]));
+    }
+    let chord = (b - a) / total;
+    let offset: Vec<Vec2> = pts.iter().zip(&s).map(|(&p, &si)| p - (a + chord * si)).collect();
+    if offset.iter().all(|v| v.hypot() <= 4.0 * f64::EPSILON * total) {
+        return Some((pts.to_vec(), [unit(chord); 2]));
+    }
+    let integral = running_integral(&s, &offset)?;
+    let m = flow_steps(flow);
+    let h = total / m as f64;
+    if h == 0.0 {
+        return None;
+    }
+    // The mean offset over each grid step, 0 at the ends.
+    let mean_at = |k: usize| {
+        if k == 0 || k == m {
+            return Vec2::ZERO;
+        }
+        let x = k as f64 * h;
+        (integral_to(&s, &offset, &integral, x + 0.5 * h) - integral_to(&s, &offset, &integral, x - 0.5 * h)) / h
+    };
+    // Each sample needs at most two cells and the end directions need at most six.
+    let needed = pts.len().saturating_mul(2).saturating_add(6);
+    let taps = gaussian_taps(flow * m as f64);
+    let means: Vec<Vec2> = if needed.saturating_mul(2 * taps.len()) >= m { (0..=m).map(mean_at).collect() } else { Vec::new() };
+    if means.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let mean = |k| means.get(k).copied().unwrap_or_else(|| mean_at(k));
+    // The offset mirrored with its sign turned past each end, repeating every two lengths.
+    let period = 2 * m as i64;
+    let mirrored = |j: i64| -> Vec2 {
+        let r = j.rem_euclid(period) as usize;
+        if r <= m { mean(r) } else { -mean(2 * m - r) }
+    };
+    let smooth_at = |k: usize| {
+        #[cfg(test)]
+        tests::count_flow_cells();
+        let k = k as i64;
+        let mut acc = mirrored(k) * taps.first().copied().unwrap_or(1.0);
+        for (t, &w) in taps.iter().enumerate().skip(1) {
+            acc += (mirrored(k - t as i64) + mirrored(k + t as i64)) * w;
+        }
+        acc
+    };
+    let smoothed: Vec<Vec2> = if needed >= m { (0..=m).map(smooth_at).collect() } else { Vec::new() };
+    if smoothed.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let at = |k| smoothed.get(k).copied().unwrap_or_else(|| smooth_at(k));
+    let mut out: Vec<Point> = s
+        .iter()
+        .map(|&si| {
+            let x = si / h;
+            let k = (x.floor().max(0.0) as usize).min(m - 1);
+            a + chord * si + at(k).lerp(at(k + 1), x - k as f64)
+        })
+        .collect();
+    if out.iter().any(|p| !p.is_finite()) {
+        return None;
+    }
+    if let Some(first) = out.first_mut() {
+        *first = a;
+    }
+    if let Some(last) = out.last_mut() {
+        *last = b;
+    }
+    let leave = chord + (at(1) * 4.0 - at(0) * 3.0 - at(2)) / (2.0 * h);
+    let arrive = chord + (at(m) * 3.0 - at(m - 1) * 4.0 + at(m - 2)) / (2.0 * h);
+    (leave.is_finite() && arrive.is_finite()).then(|| (out, [unit(leave), unit(arrive)]))
+}
+
+/// The samples `pts` of a whole closed loop (its last sample is its first) smoothed by a Gaussian
+/// of `flow` times its length all the way round, as [`flow_open`] smooths an open run. The part of
+/// the loop that goes once round its middle, the ellipse that fits it best, is kept at its size, so
+/// the loop rounds towards that ellipse instead of shrinking towards its middle. A loop of fewer
+/// than four samples or of zero length comes back as it is. Nonfinite results give `None`.
+fn flow_loop(pts: &[Point], flow: f64) -> Option<Vec<Point>> {
+    let Some(&origin) = pts.first() else { return Some(Vec::new()) };
+    if pts.len() < 4 || !flow.is_finite() || flow <= 0.0 {
+        return Some(pts.to_vec());
+    }
+    let (s, total) = arc_lengths(pts)?;
+    if total == 0.0 {
+        return Some(pts.to_vec());
+    }
+    let v: Vec<Vec2> = pts.iter().map(|&p| p - origin).collect();
+    let integral = running_integral(&s, &v)?;
+    let whole = integral.last().copied().unwrap_or(Vec2::ZERO);
+    // The integral from the start to `x`, any number of times round the loop.
+    let round = |x: f64| {
+        let turns = (x / total).floor();
+        whole * turns + integral_to(&s, &v, &integral, x - turns * total)
+    };
+    let m = flow_steps(flow);
+    let h = total / m as f64;
+    if h == 0.0 {
+        return None;
+    }
+    let mean: Vec<Vec2> = (0..m).map(|k| (round((k as f64 + 0.5) * h) - round((k as f64 - 0.5) * h)) / h).collect();
+    if mean.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let at = |j: i64| mean.get(j.rem_euclid(m as i64) as usize).copied().unwrap_or(Vec2::ZERO);
+    let taps = gaussian_taps(flow * m as f64);
+    let mut smoothed: Vec<Vec2> = (0..m as i64)
+        .map(|k| {
+            let mut acc = at(k) * taps.first().copied().unwrap_or(1.0);
+            for (t, &w) in taps.iter().enumerate().skip(1) {
+                acc += (at(k - t as i64) + at(k + t as i64)) * w;
+            }
+            acc
+        })
+        .collect();
+    // The smoothing scales the once-round part by `kept`; put back the rest of it.
+    let angle = |k: usize| std::f64::consts::TAU * k as f64 / m as f64;
+    let kept = taps.iter().enumerate().map(|(t, &w)| if t == 0 { w } else { 2.0 * w * angle(t).cos() }).sum::<f64>();
+    let (mut cos, mut sin) = (Vec2::ZERO, Vec2::ZERO);
+    for (k, &p) in mean.iter().enumerate() {
+        cos += p * angle(k).cos();
+        sin += p * angle(k).sin();
+    }
+    let scale = 2.0 / m as f64 * (1.0 - kept);
+    for (k, q) in smoothed.iter_mut().enumerate() {
+        *q += (cos * angle(k).cos() + sin * angle(k).sin()) * scale;
+    }
+    if smoothed.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let at = |k: usize| smoothed.get(k % m).copied().unwrap_or(Vec2::ZERO);
+    let mut out: Vec<Point> = s
+        .iter()
+        .map(|&si| {
+            let x = si / h;
+            let k = (x.floor().max(0.0) as usize).min(m - 1);
+            origin + at(k).lerp(at(k + 1), x - k as f64)
+        })
+        .collect();
+    if out.iter().any(|p| !p.is_finite()) {
+        return None;
+    }
+    if let Some(&start) = out.first()
+        && let Some(end) = out.last_mut()
+    {
+        *end = start;
+    }
+    Some(out)
 }
 
 /// How far [`smooth_points`] moved the samples `pts` to `smoothed` (the same number of points, in
@@ -1061,7 +1341,32 @@ pub fn refitted_key_anchor_where(
 /// starts where it did, as [`simplify_with`] starts one (`keep_start`), on the run that held its
 /// first anchor when that anchor goes.
 pub fn simplify_part(path: &PathData, segments: &BTreeSet<(usize, usize)>, opts: &SimplifyOptions) -> SimplifiedPart {
-    let opts = &SimplifyOptions { free_start: false, free_end: false, ..*opts };
+    refit_picked(path, segments, &SimplifyOptions { free_start: false, free_end: false, ..*opts }, None)
+}
+
+/// Object › Path › Smooth at slider level `level` ([`smooth_level`]) on only the `segments`
+/// (subpath, segment) of `path`, as [`simplify_part`] refits them: each run of consecutive segments
+/// among them is smoothed on its own with its two end anchors held. The refit retains the selected
+/// run's endpoint tangent constraints, so an existing smooth join can stay smooth and an existing
+/// corner can stay a corner. A subpath whose every segment is in `segments` is smoothed whole.
+/// Above level 0 a run's refit can have more segments than the run had, as in [`smooth_level`].
+/// If the tolerance is zero, the path and its valid selected segments are returned unchanged.
+pub fn smooth_part(path: &PathData, segments: &BTreeSet<(usize, usize)>, level: f64) -> SimplifiedPart {
+    let opts = smooth_slider_options(path, level);
+    if opts.tolerance <= 0.0 {
+        return SimplifiedPart {
+            path: path.clone(),
+            segments: segments.iter().copied().filter(|&(si, i)| path.subpaths.get(si).is_some_and(|sp| i < sp.segment_count())).collect(),
+            anchors: path.anchors().map(|(si, ai, _)| ((si, ai), (si, ai))).collect(),
+        };
+    }
+    refit_picked(path, segments, &opts, Some(smooth_flow(level)))
+}
+
+/// Refit selected runs with `opts` given for a whole subpath. The Smooth slider supplies its flow
+/// and keeps a fully selected subpath whose refit is empty. A partial run has no free end.
+fn refit_picked(path: &PathData, segments: &BTreeSet<(usize, usize)>, opts: &SimplifyOptions, smoothing: Option<f64>) -> SimplifiedPart {
+    let flow = smoothing.unwrap_or(0.0);
     let (mut runs, mut anchors) = (BTreeSet::new(), BTreeMap::new());
     let mut subpaths = Vec::with_capacity(path.subpaths.len());
     for (si, sp) in path.subpaths.iter().enumerate() {
@@ -1072,13 +1377,18 @@ pub fn simplify_part(path: &PathData, segments: &BTreeSet<(usize, usize)>, opts:
             anchors.extend((0..sp.anchors.len()).map(|ai| ((si, ai), (ni, ai))));
             subpaths.push(sp.clone());
         } else if !picked.contains(&false) {
-            if let Some((s, kept)) = simplify_subpath_with_origin(sp, opts) {
+            let fitted = simplify_subpath_with_origin(sp, opts, flow)
+                .or_else(|| smoothing.map(|_| (sp.clone(), (0..sp.anchors.len()).map(|i| (i, i)).collect())));
+            if let Some((mut s, kept)) = fitted {
+                if smoothing.is_some() && s != *sp {
+                    smooth_seam(&mut s, sp, opts.tolerance);
+                }
                 anchors.extend(kept.into_iter().map(|(ai, i)| ((si, ai), (ni, i))));
                 runs.extend((0..s.segment_count()).map(|i| (ni, i)));
                 subpaths.push(s);
             }
         } else {
-            let (s, segs, kept) = simplify_runs(sp, &picked, opts);
+            let (s, segs, kept) = simplify_runs(sp, &picked, &SimplifyOptions { free_start: false, free_end: false, ..*opts }, flow);
             runs.extend(segs.into_iter().map(|i| (ni, i)));
             anchors.extend(kept.into_iter().map(|(old, new)| ((si, old), (ni, new))));
             subpaths.push(s);
@@ -1089,7 +1399,7 @@ pub fn simplify_part(path: &PathData, segments: &BTreeSet<(usize, usize)>, opts:
 
 /// [`simplify_part`] for a subpath with some but not all segments `picked`: → (the subpath, the
 /// segments of its refitted runs, old → new index of each anchor kept).
-fn simplify_runs(sp: &SubPath, picked: &[bool], opts: &SimplifyOptions) -> (SubPath, Vec<usize>, Vec<(usize, usize)>) {
+fn simplify_runs(sp: &SubPath, picked: &[bool], opts: &SimplifyOptions, flow: f64) -> (SubPath, Vec<usize>, Vec<(usize, usize)>) {
     let m = sp.anchors.len();
     let n = picked.len();
     // An anchor inside a run (both its segments picked) goes; a closed subpath's walk starts at the
@@ -1115,8 +1425,9 @@ fn simplify_runs(sp: &SubPath, picked: &[bool], opts: &SimplifyOptions) -> (SubP
         let len = (k..n).take_while(|&i| picked[(start + i) % n]).count();
         let run: Vec<Seg> = (k..k + len).map(|i| (start + i) % n).map(|i| Seg { c: sp.segment(i), line: sp.segment_is_line(i) }).collect();
         let end = (start + k + len) % m;
-        let (fitted, origin) = simplify_run_with_origin(&run, opts, MAX_RUN_SAMPLES, None, true);
-        let keep_original = fitted.is_empty() || !opts.straight_lines && fitted.len() > run.len();
+        let fitted = simplify_run_with_origin(&run, opts, MAX_RUN_SAMPLES, None, flow, true);
+        let (fitted, origin) = fitted.unwrap_or_default();
+        let keep_original = fitted.is_empty() || flow == 0.0 && !opts.straight_lines && fitted.len() > run.len();
         let first = anchors.len() - 1;
         if keep_original {
             kept.extend((1..len).map(|i| (((start + k + i) % m), first + i)));
@@ -1141,9 +1452,11 @@ fn simplify_runs(sp: &SubPath, picked: &[bool], opts: &SimplifyOptions) -> (SubP
         // The run's segments, from its first anchor on: a run back to the walk's start ends with
         // the closing segment, the last index.
         let segs = first..first + if keep_original { run.len() } else { fitted.len() };
-        if sp.closed && (k + 1..k + len).any(|i| (start + i) % m == 0) {
+        if sp.closed
+            && let Some(i) = (k + 1..k + len).find(|&i| (start + i) % m == 0)
+        {
             // The run that held the old first anchor.
-            start_run = Some(segs.clone());
+            start_run = Some((segs.clone(), keep_original.then_some(first + (i - k))));
         }
         runs.extend(segs);
         let end_seg = fitted.last().filter(|_| !keep_original);
@@ -1172,15 +1485,21 @@ fn simplify_runs(sp: &SubPath, picked: &[bool], opts: &SimplifyOptions) -> (SubP
     // A closed subpath starts where it did: the walk already starts at its first anchor when that
     // stays, and otherwise the run that held it starts the path ([`keep_start`] on that run's
     // segments alone, so no other segment changes), with the runs and anchors kept renumbered.
-    let Some(within) = start_run else { return (SubPath::new(anchors, sp.closed), runs, kept) };
-    let (out, cut, first) = keep_start(SubPath::new(anchors, sp.closed), sp, within);
+    let Some((within, original_start)) = start_run else { return (SubPath::new(anchors, sp.closed), runs, kept) };
+    let (out, cut, first) = if let Some(first) = original_start {
+        // The fallback copied the old start, so its index is known even for coincident or nonfinite points.
+        anchors.rotate_left(first);
+        (SubPath::new(anchors, sp.closed), None, first)
+    } else {
+        keep_start(SubPath::new(anchors, sp.closed), sp, within)
+    };
     let len = out.anchors.len();
     if len == 0 {
         return (out, runs, kept);
     }
     let turned = |i: usize| (i + len - first) % len;
     let after_cut = |i: usize| i + usize::from(cut.is_some_and(|c| i > c));
-    let runs = runs.into_iter().flat_map(|s| if cut == Some(s) { vec![s, s + 1] } else { vec![after_cut(s)] }).map(turned).collect();
+    let runs = runs.into_iter().flat_map(|s| [Some(after_cut(s)), (cut == Some(s)).then(|| s + 1)].into_iter().flatten()).map(turned).collect();
     let mut kept: Vec<_> = kept.into_iter().map(|(old, new)| (old, turned(after_cut(new)))).collect();
     // Map the original start to the restored start when no surviving anchor owns it.
     if sp.closed
@@ -1276,15 +1595,50 @@ pub fn smooth(path: &PathData, amount: f64) -> PathData {
 /// [`smooth_level`] already scales with each path's size, so one level suits every path.
 pub const SMOOTH_AUTO_LEVEL: f64 = 50.0;
 
-/// The refit Object › Path › Smooth makes of `path` at slider level `level` ([`smooth_level`]): a
-/// corner only where the path turns back on itself, the path smoothed along its length by up to 5 %
-/// of its longer side (none at level 0) and refitted within 0.1 % (level 0) to 2.5 % (level 100) of
-/// it. A level outside 0..=100 counts as the nearer end, and one that is not a number as
-/// [`SMOOTH_AUTO_LEVEL`]; a path of no finite size gets no smoothing.
+/// A Smooth slider level as given: one outside 0..=100 counts as the nearer end, and one that is not
+/// a number as [`SMOOTH_AUTO_LEVEL`].
+fn smooth_slider_level(level: f64) -> f64 {
+    if level.is_finite() { level.clamp(0.0, 100.0) } else { SMOOTH_AUTO_LEVEL }
+}
+
+/// How the share of each run's length that Object › Path › Smooth smooths it by ([`smooth_flow`])
+/// rises steadily with the slider level: `FLOW_RISE * (exp(FLOW_RATE * level) - 1)`.
+/// VectorCraft's own values.
+const FLOW_RISE: f64 = 0.004;
+
+/// See [`FLOW_RISE`].
+const FLOW_RATE: f64 = 0.025;
+
+/// How much more the share rises over the last levels: `FLOW_TOP * (level / 100)^FLOW_TOP_POWER`. At
+/// level 100 the share is 0.18 in all: a bend that spans the whole run keeps 85 % of its height and
+/// one a quarter as long 8 %, so waves along a path give way to one arc. VectorCraft's own values.
+const FLOW_TOP: f64 = 0.135;
+
+/// See [`FLOW_TOP`].
+const FLOW_TOP_POWER: i32 = 16;
+
+/// The share of each run's length (the spread of the Gaussian, [`flow_open`]) Object › Path › Smooth
+/// smooths it by at slider level `level`: 0 at level 0, about 0.01 at level 50, 0.06 at level 90 and
+/// 0.18 at level 100 ([`FLOW_RISE`], [`FLOW_TOP`]), so jags go first and the shape of the whole path
+/// only at the top of the slider. Spreads below one cell of the finest grid count as zero.
+fn smooth_flow(level: f64) -> f64 {
+    let level = smooth_slider_level(level);
+    let flow = FLOW_RISE * (FLOW_RATE * level).exp_m1() + FLOW_TOP * (level / 100.0).powi(FLOW_TOP_POWER);
+    // Cell averaging alone can move samples when the grid cannot resolve the Gaussian.
+    if flow < 1.0 / FLOW_GRID_MAX as f64 { 0.0 } else { flow }
+}
+
+fn smooth_path_size(path: &PathData) -> f64 {
+    let size = path.bounds().map_or(0.0, |bounds| bounds.width().max(bounds.height()));
+    if size.is_finite() { size } else { 0.0 }
+}
+
+/// The point-based refit options for smoothing via [`simplify_with`] or [`simplify_part`].
+/// The tolerance ranges from 0.1 % to 2.5 % of the path's longer side and the smoothing
+/// spread ranges from 0 to 5 % of that side.
 pub fn smooth_options(path: &PathData, level: f64) -> SimplifyOptions {
-    let level = if level.is_finite() { level.clamp(0.0, 100.0) } else { SMOOTH_AUTO_LEVEL };
-    let size = path.bounds().map_or(0.0, |b| b.width().max(b.height()));
-    let size = if size.is_finite() { size } else { 0.0 };
+    let level = smooth_slider_level(level);
+    let size = smooth_path_size(path);
     SimplifyOptions {
         tolerance: size * (0.001 + 0.024 * level / 100.0),
         corner_angle_deg: SMOOTH_CORNER_DEG,
@@ -1296,14 +1650,33 @@ pub fn smooth_options(path: &PathData, level: f64) -> SimplifyOptions {
     }
 }
 
+/// The refit Object › Path › Smooth makes of `path` at slider level `level` ([`smooth_level`]): a
+/// corner only where the path turns back on itself, open ends that leave along the smoothed path,
+/// and a refit within 0.1 % (level 0) to 0.5 % (level 100) of the path's longer side of the
+/// smoothed path. A path of no finite size gets no refit.
+fn smooth_slider_options(path: &PathData, level: f64) -> SimplifyOptions {
+    let level = smooth_slider_level(level);
+    let size = smooth_path_size(path);
+    SimplifyOptions {
+        tolerance: size * (0.001 + 0.004 * level / 100.0),
+        corner_angle_deg: SMOOTH_CORNER_DEG,
+        straight_lines: false,
+        smooth: 0.0,
+        smooth_moved_only: false,
+        free_start: true,
+        free_end: true,
+    }
+}
+
 /// Object › Path › Smooth at slider level `level`, from 0 (minimum smoothing: the path stays within
-/// 0.1 % of its longer side of where it was) to 100 (maximum). The help page names only the two
-/// ends; the rest is VectorCraft's own rule ([`smooth_options`]). Each subpath is smoothed along its
-/// length, so that bumps and jags give way to one curve, then refitted with curves as Simplify
-/// does, keeping a corner only where the path turns back on itself. A refit never has more anchor
-/// points than the subpath had: a shape whose corners it can't round, such as a rectangle, stays as
-/// it is. Closed subpaths stay closed, with no kink left where they start unless rounding it would
-/// pass the tolerance, and open ones keep their end points.
+/// 0.1 % of its longer side of where it was) to 100 (maximum smoothing). The help page names only the
+/// two ends; the rest is VectorCraft's own rule (`smooth_flow`, `smooth_slider_options`). Each subpath
+/// is smoothed along its length, more the higher the level, so that jags go first, then bumps and
+/// waves. It is then refitted with curves as Simplify does, keeping a corner only where the path
+/// turns back on itself. A refit with smoothing can use more anchor points than the subpath had,
+/// so a rectangle's corners can round even at low levels. At level 0 the refit never increases
+/// the anchor count. Closed subpaths stay closed, with no kink left where they start unless
+/// rounding it would move the path more than the refit does, and open ones keep their end points.
 pub fn smooth_level(path: &PathData, level: f64) -> PathData {
     smooth_level_impl(path, level, None)
 }
@@ -1320,18 +1693,20 @@ pub fn smooth_level_with_origin(path: &PathData, level: f64) -> SimplifiedPart {
 type AnchorOrigins = BTreeMap<(usize, usize), (usize, usize)>;
 
 fn smooth_level_impl(path: &PathData, level: f64, mut anchors: Option<&mut AnchorOrigins>) -> PathData {
-    let opts = smooth_options(path, level);
+    let opts = smooth_slider_options(path, level);
+    let flow = smooth_flow(level);
     let mut subpaths = Vec::new();
     for (si, sp) in path.subpaths.iter().enumerate() {
         let mut kept = BTreeMap::new();
-        let fit = if opts.tolerance > 0.0 { simplify_subpath(sp, &opts, anchors.as_ref().map(|_| &mut kept)) } else { None };
+        let fit = if opts.tolerance > 0.0 { simplify_subpath(sp, &opts, flow, anchors.as_ref().map(|_| &mut kept)) } else { None };
+        let finish_seam = fit.is_some() || flow == 0.0;
         let mut fit = fit.unwrap_or_else(|| {
             if anchors.is_some() {
                 kept = (0..sp.anchors.len()).map(|i| (i, i)).collect();
             }
             sp.clone()
         });
-        if fit != *sp {
+        if finish_seam && fit != *sp {
             smooth_seam(&mut fit, sp, opts.tolerance);
         }
         if let Some(anchors) = anchors.as_deref_mut() {
@@ -1368,6 +1743,16 @@ fn smooth_seam(sp: &mut SubPath, original: &SubPath, tol: f64) {
     }
 }
 
+/// The seam indices are set by the fitted path. An original path with a different segment count
+/// uses those same indices only when they exist in it.
+fn seam_indices(segment_count: usize, fitted_count: usize) -> impl Iterator<Item = usize> {
+    [0, fitted_count.saturating_sub(1)].into_iter().take(fitted_count.min(2)).filter(move |&index| {
+        #[cfg(test)]
+        tests::count_seam_index();
+        index < segment_count
+    })
+}
+
 /// How far the segments on either side of the start anchor of `fit` (a refit of the closed
 /// `original` whose other segments match `before`) are from `original`, both ways: the largest
 /// distance from those segments to `original`, and from the parts of `original` that `before`'s
@@ -1378,20 +1763,27 @@ fn seam_error(original: &SubPath, before: &SubPath, fit: &SubPath, tol: f64) -> 
     if n == 0 || before.segment_count() != n || original.segment_count() == 0 {
         return f64::INFINITY;
     }
-    let is_seam = |j: usize| j == 0 || j + 1 == n;
     let dist = |q: Point, sp: &SubPath, seam: bool| {
-        (0..sp.segment_count())
-            .filter(|&j| is_seam(j) == seam)
-            .map(|j| sp.segment(j).nearest(q, 1e-9).distance_sq)
-            .fold(f64::INFINITY, f64::min)
-            .sqrt()
+        let nearest = |j| sp.segment(j).nearest(q, 1e-9).distance_sq;
+        let count = sp.segment_count();
+        let squared = if seam {
+            seam_indices(count, n).map(nearest).fold(f64::INFINITY, f64::min)
+        } else {
+            (1..count).filter(|&j| j + 1 != n).map(nearest).fold(f64::INFINITY, f64::min)
+        };
+        squared.sqrt()
     };
     let samples = |sp: &SubPath, seam_only: bool| {
         let mut pts = Vec::new();
-        for j in (0..sp.segment_count()).filter(|&j| !seam_only || is_seam(j)) {
+        let mut add = |j| {
             let c = sp.segment(j);
             let m = ((measured_arclen(&PathSeg::Cubic(c), 1e-6) / (tol.max(1e-6) * 0.5)).ceil() as usize).clamp(4, 256);
             sample(&c, m, &mut pts, true);
+        };
+        if seam_only {
+            seam_indices(sp.segment_count(), n).for_each(&mut add);
+        } else {
+            (0..sp.segment_count()).for_each(add);
         }
         pts
     };
@@ -1427,9 +1819,9 @@ pub fn remove_redundant_points(path: &PathData, tolerance: f64) -> PathData {
         // leaves. (Merging at the first joint of a dense line one at a time shifts the rest each time.)
         let total = segs.len();
         let mut merged = 0;
-        let mut done: Vec<Seg> = Vec::with_capacity(total);
+        let mut done: Vec<RedundantSegment> = Vec::with_capacity(total);
         for s in segs.drain(..) {
-            done.push(s);
+            done.push(RedundantSegment { seg: s, line_deviation: 0.0 });
             while done.len() >= 2 && total - merged > min_segs {
                 let n = done.len();
                 let Some(m) = merge_pair(&done[n - 2], &done[n - 1], tol) else { break };
@@ -1438,21 +1830,20 @@ pub fn remove_redundant_points(path: &PathData, tolerance: f64) -> PathData {
                 merged += 1;
             }
         }
-        segs = done;
         let mut changed = true;
-        while changed && segs.len() > min_segs {
+        while changed && done.len() > min_segs {
             changed = false;
-            let n = segs.len();
+            let n = done.len();
             let joints = if sp.closed { n } else { n - 1 };
             for j in 0..joints {
                 let (i0, i1) = if sp.closed { ((j + n - 1) % n, j) } else { (j, j + 1) };
-                if let Some(m) = merge_pair(&segs[i0], &segs[i1], tol) {
-                    segs[i0] = m;
-                    segs.remove(i1);
+                if let Some(m) = merge_pair(&done[i0], &done[i1], tol) {
+                    done[i0] = m;
+                    done.remove(i1);
                     if sp.closed && i1 == 0 {
                         // The merged segment now starts the loop.
-                        if let Some(last) = segs.pop() {
-                            segs.insert(0, last);
+                        if let Some(last) = done.pop() {
+                            done.insert(0, last);
                         }
                     }
                     changed = true;
@@ -1460,6 +1851,7 @@ pub fn remove_redundant_points(path: &PathData, tolerance: f64) -> PathData {
                 }
             }
         }
+        segs.extend(done.into_iter().map(|s| s.seg));
         if let Some(s) = segs_to_subpath(&segs, sp.closed) {
             out.push(s);
         }
@@ -1467,7 +1859,15 @@ pub fn remove_redundant_points(path: &PathData, tolerance: f64) -> PathData {
     PathData::new(out)
 }
 
-fn merge_pair(a: &Seg, b: &Seg, tol: f64) -> Option<Seg> {
+struct RedundantSegment {
+    seg: Seg,
+    // A bound on the displacement of the original straight segments from this chord.
+    line_deviation: f64,
+}
+
+fn merge_pair(a: &RedundantSegment, b: &RedundantSegment, tol: f64) -> Option<RedundantSegment> {
+    let prior = a.line_deviation.max(b.line_deviation);
+    let (a, b) = (&a.seg, &b.seg);
     if a.line && b.line {
         let chord = b.c.p3 - a.c.p0;
         let len = chord.hypot();
@@ -1476,7 +1876,11 @@ fn merge_pair(a: &Seg, b: &Seg, tol: f64) -> Option<Seg> {
         }
         let mid = a.c.p3 - a.c.p0;
         let along = mid.dot(chord) / len;
-        return ((mid.cross(chord) / len).abs() <= tol && along >= 0.0 && along <= len).then(|| Seg::line(a.c.p0, b.c.p3));
+        // Both old chords lie within the joint's perpendicular distance of the new
+        // chord, provided the joint projects onto it. Add the earlier displacement
+        // bound so deleting several nearby joints cannot compound the tolerance.
+        let line_deviation = prior + (mid.cross(chord) / len).abs();
+        return (line_deviation <= tol && along >= 0.0 && along <= len).then(|| RedundantSegment { seg: Seg::line(a.c.p0, b.c.p3), line_deviation });
     }
     // Only merge across (near-)smooth joints.
     if end_tangent(&a.c).dot(start_tangent(&b.c)) < 0.99 {
@@ -1486,7 +1890,7 @@ fn merge_pair(a: &Seg, b: &Seg, tol: f64) -> Option<Seg> {
     sample(&a.c, 16, &mut pts, true);
     sample(&b.c, 16, &mut pts, false);
     let (c, err, _) = fit_single(&pts, start_tangent(&a.c), end_tangent(&b.c));
-    (err <= tol).then_some(Seg { c, line: false })
+    (err <= tol).then_some(RedundantSegment { seg: Seg { c, line: false }, line_deviation: 0.0 })
 }
 
 /// Remove anchor `index` without opening the path (the Delete Anchor Point tool and Object → Path
@@ -1831,6 +2235,71 @@ fn end_point(sp: &SubPath, last: bool) -> Option<Point> {
 mod tests {
     use super::*;
 
+    thread_local! {
+        static FLOW_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static SEAM_INDICES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn count_flow_cells() {
+        FLOW_CELLS.set(FLOW_CELLS.get() + 1);
+    }
+
+    pub(super) fn count_seam_index() {
+        SEAM_INDICES.set(SEAM_INDICES.get() + 1);
+    }
+
+    #[test]
+    fn closed_path_seam_error_visits_only_candidate_seam_indices() {
+        let n = 500usize;
+        let points: Vec<_> = (0..n)
+            .map(|i| {
+                let angle = i as f64 * std::f64::consts::TAU / n as f64;
+                Point::new(100.0 * angle.cos(), 100.0 * angle.sin())
+            })
+            .collect();
+        let path = SubPath::polyline(&points, true);
+        SEAM_INDICES.set(0);
+        let error = seam_error(&path, &path, &path, 2.0);
+        assert!(error <= 2.0, "an unchanged outline stays within the seam tolerance: {error}");
+        let visits = SEAM_INDICES.get();
+        assert!(visits <= 32 * n, "seam-only searches visited {visits} indices for {n} segments");
+    }
+
+    #[test]
+    fn seam_indices_keep_the_fitted_count_when_original_count_differs() {
+        assert_eq!(seam_indices(5, 3).collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(seam_indices(2, 5).collect::<Vec<_>>(), [0]);
+        assert_eq!(seam_indices(4, 1).collect::<Vec<_>>(), [0]);
+        assert_eq!(seam_indices(0, 5).count(), 0);
+    }
+
+    #[test]
+    fn low_flow_only_visits_the_grid_cells_needed_by_a_short_open_run() {
+        let flow = smooth_flow(1.0);
+        let points = [Point::ZERO, Point::new(40.0, 1.0), Point::new(80.0, 0.0)];
+        FLOW_CELLS.set(0);
+        let (out, _) = flow_open(&points, flow).unwrap();
+        assert!(out[1].y < points[1].y, "the bend is still smoothed");
+        let visited = FLOW_CELLS.get();
+        assert!(visited <= 2 * points.len() + 6, "visited {visited} cells for {} samples", points.len());
+
+        let straight = [points[0], points[0].lerp(points[2], 0.25), points[2]];
+        FLOW_CELLS.set(0);
+        let (out, directions) = flow_open(&straight, flow).unwrap();
+        assert_eq!(out, straight);
+        assert_eq!(directions, [Some(Vec2::new(1.0, 0.0)); 2]);
+        assert_eq!(FLOW_CELLS.get(), 0);
+    }
+
+    #[test]
+    fn subcell_smooth_level_keeps_repeated_square_samples() {
+        let square = [Point::ZERO, Point::new(1.0, 0.0), Point::new(1.0, 1.0), Point::new(0.0, 1.0)];
+        // Repeating the square puts its corners just a few cells apart even on the finest grid.
+        let mut pts = square.repeat(4096);
+        pts.push(Point::ZERO);
+        assert_eq!(flow_loop(&pts, smooth_flow(1e-6)).unwrap(), flow_loop(&pts, smooth_flow(0.0)).unwrap());
+    }
+
     #[test]
     fn simplify_tracking_preserves_geometry() {
         let points =
@@ -1876,8 +2345,8 @@ mod tests {
         let part: Vec<_> = run.iter().enumerate().map(|(source, segment)| (segment, 1, source)).collect();
         let mut result = Vec::new();
         let mut origin = RunOrigins { track: true, ..Default::default() };
-        let opts = SimplifyOptions::default();
-        refit_part(&part, &opts, 1.0, None, [false; 2], &mut result, &mut origin);
+        let opts = SimplifyOptions { tolerance: 1.0, ..Default::default() };
+        refit_part(&part, &opts, 0.0, None, [false; 2], &mut result, &mut origin).unwrap();
         let old = segs_to_subpath(&run, false).unwrap();
         let new = segs_to_subpath(&result, false).unwrap();
         assert!(new.anchors.len() < old.anchors.len());
@@ -1896,13 +2365,13 @@ mod tests {
         let part: Vec<_> = run.iter().enumerate().map(|(source, segment)| (segment, 1, source)).collect();
         let mut result = Vec::new();
         let mut origin = RunOrigins { track: true, ..Default::default() };
-        let opts = SimplifyOptions::default();
-        refit_part(&part[..2], &opts, 1.0, None, [false; 2], &mut result, &mut origin);
+        let opts = SimplifyOptions { tolerance: 1.0, ..Default::default() };
+        refit_part(&part[..2], &opts, 0.0, None, [false; 2], &mut result, &mut origin).unwrap();
         let corner = result.len();
         assert_eq!(result.last().map(|s| s.c.p3), Some(points[1]));
         assert_eq!(origin.anchors.get(&2), Some(&corner));
         assert!(!origin.anchors.contains_key(&1));
-        refit_part(&part[2..], &opts, 1.0, None, [false; 2], &mut result, &mut origin);
+        refit_part(&part[2..], &opts, 0.0, None, [false; 2], &mut result, &mut origin).unwrap();
         let old = segs_to_subpath(&run, false).unwrap();
         let new = segs_to_subpath(&result, false).unwrap();
         assert_eq!(new.anchors.get(corner).map(|a| a.p), Some(points[2]));
@@ -1918,7 +2387,7 @@ mod tests {
         let old = SubPath::polyline(&points, false);
         let opts = SimplifyOptions::default();
         let mut kept = BTreeMap::new();
-        let new = refit_subpath(&old, &opts, Some(&mut kept)).unwrap();
+        let new = refit_subpath(&old, &opts, 0.0, Some(&mut kept)).unwrap();
         assert!(new.anchors.len() < old.anchors.len());
         let corner = *kept.get(&2).unwrap();
         assert_eq!(new.anchors.get(corner).map(|a| a.p), Some(points[2]));
@@ -1927,7 +2396,7 @@ mod tests {
         let mut partial = points.to_vec();
         partial.push(Point::new(10.0, 20.0));
         let partial = SubPath::polyline(&partial, false);
-        let (new, _, kept) = simplify_runs(&partial, &[true, true, true, false], &opts);
+        let (new, _, kept) = simplify_runs(&partial, &[true, true, true, false], &opts, 0.0);
         let corner = kept.iter().find_map(|&(old, new)| (old == 2).then_some(new)).unwrap();
         assert_eq!(new.anchors.get(corner).map(|a| a.p), Some(points[2]));
         assert!(!kept.iter().any(|&(old, _)| old == 1));
@@ -1946,10 +2415,10 @@ mod tests {
         assert!((1..run.len()).all(|i| turn_deg(&run[i - 1], &run[i]) > opts.corner_angle_deg));
         // The short horizontal span and the following loop each refit to no segments.
         for span in [&run[1..2], &run[2..3]] {
-            assert!(simplify_run_with_origin(span, &opts, MAX_RUN_SAMPLES, None, true).0.is_empty());
+            assert!(simplify_run_with_origin(span, &opts, MAX_RUN_SAMPLES, None, 0.0, true).unwrap().0.is_empty());
         }
         let mut kept = BTreeMap::new();
-        let new = refit_subpath(&old, &opts, Some(&mut kept)).unwrap();
+        let new = refit_subpath(&old, &opts, 0.0, Some(&mut kept)).unwrap();
         assert_eq!(new.segment_count(), 2);
         let corner = *kept.get(&3).unwrap();
         assert_eq!(new.anchors.get(corner).map(|a| a.p), Some(points[3]));
@@ -1964,7 +2433,7 @@ mod tests {
 
         let mut partial = old.clone();
         partial.anchors.push(Anchor::corner(Point::new(10.0, 20.0)));
-        let (new, _, kept) = simplify_runs(&partial, &[true, true, true, true, false], &opts);
+        let (new, _, kept) = simplify_runs(&partial, &[true, true, true, true, false], &opts, 0.0);
         let corner = kept.iter().find_map(|&(old, new)| (old == 3).then_some(new)).unwrap();
         assert_eq!(new.anchors.get(corner).map(|a| a.p), Some(points[3]));
         assert!(!kept.iter().any(|&(old, _)| old == 1 || old == 2));
@@ -1998,7 +2467,7 @@ mod tests {
         let points = [Point::ZERO, Point::ZERO, Point::new(100.0, 0.0), Point::new(100.0, 100.0), Point::new(0.0, 100.0)];
         let old = SubPath::polyline(&points, true);
         let mut kept = BTreeMap::new();
-        let new = refit_subpath(&old, &SimplifyOptions::default(), Some(&mut kept)).unwrap();
+        let new = refit_subpath(&old, &SimplifyOptions::default(), 0.0, Some(&mut kept)).unwrap();
         assert!(new.closed);
         assert_eq!(new.anchors.len() + 1, old.anchors.len());
         assert_eq!(new.anchors[0].p, points[1]);
@@ -2231,10 +2700,11 @@ mod tests {
         assert!(moves < n, "{moves} anchors moved to remove {} of {n}", n / 2);
     }
 
-    /// The samples Object › Path › Smooth at `level` smooths for `sp`, a subpath with no corner,
-    /// and the spread it smooths them with.
+    /// The samples of a subpath with no corner and the point-based smoothing spread used to check
+    /// [`smooth_points`].
     fn smooth_samples(sp: &SubPath, level: f64) -> (Vec<Point>, f64) {
-        let opts = smooth_options(&PathData::single(sp.clone()), level);
+        let path = PathData::single(sp.clone());
+        let opts = smooth_options(&path, level);
         let mut pts = Vec::new();
         for (k, s) in subpath_segs(sp).iter().enumerate() {
             sample(&s.c, sample_steps(&s.c, opts.tolerance), &mut pts, k == 0);

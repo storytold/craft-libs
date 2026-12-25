@@ -4,7 +4,7 @@ use crate::runtime::env::WheelScope;
 use crate::runtime::wheel;
 use crate::style::{Flags, StateSet};
 use craft_theme::{State, StateMix};
-use egui::{Context, Id, Rect};
+use egui::{Id, Rect, Ui};
 
 /// Registers a wheel taker for next pass's split (8.6): `sensed`, the taker the wheel bits of the component's sense
 /// make (`WheelTaker::for_sense`). A component that senses no wheel bit takes no wheel, value control or not: the wheel
@@ -23,7 +23,7 @@ use egui::{Context, Id, Rect};
 /// `Free`, and a field waits for focus and then takes the wheel only with the pointer inside `area`, the scope's. In a
 /// `WheelScope::Scroll` scope a value control takes no wheel at all.
 pub(crate) fn register_wheel(
-    ctx: &Context,
+    ui: &Ui,
     sensed: Option<craft_behavior::WheelTaker<Id>>,
     value_control: bool,
     text: bool,
@@ -39,7 +39,7 @@ pub(crate) fn register_wheel(
     let directional = value_control && scope == WheelScope::Directional;
     let zone = taker.zooms_view && !(taker.horizontal || taker.vertical || taker.zoom);
     wheel::register(
-        ctx,
+        ui.ctx(),
         taker
             .value(value_control)
             .field(field)
@@ -47,6 +47,7 @@ pub(crate) fn register_wheel(
             .gated(taker.gated || scope == WheelScope::Gated || (value_control && !free && !zone))
             .horizontal(taker.horizontal || directional)
             .directional(directional),
+        Some(ui.clip_rect()),
     );
 }
 
@@ -72,4 +73,30 @@ pub(crate) fn part_state(result: &crate::primitives::PartResult, enabled: bool, 
     };
     let on = flags.intersects(Flags::ON);
     StateSet::new(state, flags, StateMix::new(f32::from(u8::from(result.hovered)), f32::from(u8::from(pressed)), f32::from(u8::from(on))))
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod tests {
+    use crate::contract::{FooterSlot, Show};
+    use crate::runtime::{memory::unique, wheel};
+    use crate::testing::{Frames, trial};
+    use craft_behavior::WheelTaker;
+    use egui::{Rect, Ui};
+
+    #[trial]
+    fn positional_wheel_clipping_tracks_only_registered_takers() {
+        let taker = unique("wheel taker");
+        let mut frames = Frames::new();
+        for cut in [false, true, false] {
+            frames.frame(vec![], &mut |ui: &mut Ui| {
+                if cut {
+                    ui.set_clip_rect(Rect::NOTHING);
+                }
+                let slot = FooterSlot::new().show(ui).id;
+                wheel::register(ui.ctx(), WheelTaker::new(taker, ui.max_rect()).vertical(true), Some(ui.clip_rect()));
+                assert!(!wheel::position_is_hidden(ui.ctx(), slot), "a component with no wheel registration has no clipping entry");
+                assert_eq!(wheel::position_is_hidden(ui.ctx(), taker), cut);
+            });
+        }
+    }
 }

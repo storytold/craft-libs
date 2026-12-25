@@ -795,7 +795,7 @@ impl ColumnsPreviewStyle {
             separator: cx.color(colors.text.normal),
             pane: cx.tokens.size.thumb.sample.lg,
             pitch: cx.tokens.typography.get(TypeRole::Body).line_height * LINE_PITCH,
-            ring: cx.color(colors.accent.solid),
+            ring: cx.color(colors.accent.indicator),
             focus: cx.focus_look(),
         }
     }

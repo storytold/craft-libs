@@ -1,7 +1,7 @@
 //! `SelectFace`: the closed box of a dropdown picker, the text and a trailing chevron.
 
 use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Pointer as _, PopupHandle, Props as _, Role, Styled as _};
-use crate::list::{RowThumb, ThumbAspect, ThumbPaint};
+use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ThumbSize};
 use crate::primitives::{ContentPainterCx, IconSpec, Span, TextRun};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, TextLook, TypeRole};
@@ -27,7 +27,8 @@ pub struct SelectFaceStyle {
     /// The chevron.
     #[style(icon)]
     chevron: IconLook,
-    /// The height of the thumbnail: `size.thumb.sm`; its width follows the aspect.
+    /// The height of the thumbnail: `size.thumb.sm`, a chip's `size.icon.sm`, or the face's `thumb_size`; its width
+    /// follows the aspect.
     thumb: f32,
     /// The line under the thumbnail.
     #[style(text)]
@@ -51,6 +52,8 @@ pub enum FaceKind {
     /// A chip on a bar's line: a thumbnail at `size.icon.sm` over its caption and the chevron beside them, with the
     /// field's padding at the start and end only.
     Chip,
+    /// A card: a thumbnail at `size.thumb.sm`, the name over a muted elided detail, and no chevron.
+    Card,
 }
 
 /// The closed box of a picker: `text` elided to the room left of a trailing chevron. The box is as wide as the text
@@ -89,10 +92,18 @@ pub struct SelectFace<'a> {
     #[style_key]
     #[prop]
     fit: bool,
-    /// How the face is sized: a field, or a chip on a bar's line.
+    /// How the face is sized: a field, a chip on a bar's line, or a card.
     #[style_key]
     #[prop]
     kind: FaceKind,
+    /// A muted line of text under the name, elided to the room; it shows on a [`FaceKind::Card`] face only.
+    #[prop(into)]
+    detail: Option<Label>,
+    /// The thumbnail's side in place of the one `kind` gives: a field whose picture is the point of the pick (a
+    /// pattern's tile). `ThumbSize::None` keeps the kind's side.
+    #[style_key]
+    #[prop]
+    thumb_size: Option<ThumbSize>,
     /// The type role of the text and the placeholder: `TypeRole::Body` unless the host's look names another.
     #[style_key]
     #[prop]
@@ -112,6 +123,8 @@ impl<'a> SelectFace<'a> {
             name: true,
             fit: false,
             kind: FaceKind::Field,
+            detail: None,
+            thumb_size: None,
             role: TypeRole::Body,
         }
         .label(text)
@@ -141,6 +154,25 @@ impl<'a> SelectFace<'a> {
             .as_ref()
             .and(self.thumb_caption.as_ref())
             .map(|caption| TextRun::spans(vec![Span::new(caption.as_str()).tabular()]).role(look.role))
+    }
+
+    /// The detail's run, on a card that shows its name.
+    fn detail_run<'s>(&'s self, look: &TextLook) -> Option<TextRun<'s>> {
+        self.detail.as_ref().filter(|_| self.kind == FaceKind::Card && self.name).map(|detail| TextRun::new(detail.as_str()).role(look.role).elide())
+    }
+
+    /// The rects of a card's name over its detail, of sizes `name` and `detail`: each as wide as `room`, the pair
+    /// centred on its height.
+    fn stack(name: Vec2, detail: Vec2, room: Rect) -> (Rect, Rect) {
+        let top = room.center().y - (name.y + detail.y) / 2.0;
+        let name_rect = Rect::from_min_size(Pos2::new(room.left(), top), Vec2::new(room.width(), name.y));
+        let detail_rect = Rect::from_min_size(name_rect.left_bottom(), Vec2::new(room.width(), detail.y));
+        (name_rect, detail_rect)
+    }
+
+    /// The trailing adornments of the face out of `chevron`: a card has none.
+    fn trailing<'c>(&self, chevron: &'c [Adornment; 1]) -> &'c [Adornment] {
+        if self.kind == FaceKind::Card { &chevron[..0] } else { &chevron[..] }
     }
 
     fn leading_glyphs(&self) -> Vec<Adornment> {
@@ -198,7 +230,11 @@ impl Component for SelectFace<'_> {
             text: TextLook::new(key.role, cx.host_ink(ink.clone())),
             placeholder: TextLook::new(key.role, cx.host_muted_ink(Stateful::new(muted).off(States::new(muted, muted, muted, off)))),
             chevron: IconLook::new(field.glyph().side, cx.host_ink(ink)),
-            thumb: if chip { cx.tokens.size.icon.sm } else { cx.tokens.size.thumb.sm },
+            thumb: match key.thumb_size.filter(|size| *size != ThumbSize::None) {
+                Some(size) => size.pick([cx.tokens.size.thumb.sm, cx.tokens.size.thumb.md, cx.tokens.size.thumb.lg]),
+                None if chip => cx.tokens.size.icon.sm,
+                None => cx.tokens.size.thumb.sm,
+            },
             caption: TextLook::new(TypeRole::Caption, cx.host_muted_ink(Stateful::new(caption).off(States::new(caption, caption, caption, off)))),
             caption_gap: cx.tokens.space.gap.tight,
             marked: field.clone().glyph_side(cx.tokens.size.icon.md),
@@ -222,13 +258,21 @@ impl Component for SelectFace<'_> {
         } else {
             (cx.layout_at(&run, f32::INFINITY).size(), 0.0)
         };
+        // A card's detail sits under the name, elided as the name is.
+        if let Some(run) = self.detail_run(&cx.style.caption) {
+            let detail = if cx.proposal == Proposal::Min { cx.least(&run).size() } else { cx.layout_at(&run, f32::INFINITY).size() };
+            let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(text.x.max(detail.x), 0.0));
+            let (name_rect, detail_rect) = Self::stack(text, detail, room);
+            text = name_rect.union(detail_rect).size();
+        }
         let caption = self.caption_run(&cx.style.caption).map_or(Vec2::ZERO, |run| cx.layout(&run).size());
         let picture = match (&self.thumb, caption.y > 0.0) {
             (None, _) => 0.0,
             (Some(_), false) => cx.style.thumb,
             (Some(_), true) => cx.style.thumb + cx.style.caption_gap + caption.y,
         };
-        let beside = self.lead(cx.style, caption.x) + reserve(self.trailing_field(cx.style), &self.leading_glyphs(), &[self.chevron(cx.env.get())]);
+        let chevron = [self.chevron(cx.env.get())];
+        let beside = self.lead(cx.style, caption.x) + reserve(self.trailing_field(cx.style), &self.leading_glyphs(), self.trailing(&chevron));
         if self.fit && self.name {
             // A fitted box is at most a field length, padding included; a longer text elides, down to its readable
             // least.
@@ -240,7 +284,7 @@ impl Component for SelectFace<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let chevron = self.chevron(cx.env.get());
+        let chevron = [self.chevron(cx.env.get())];
         let rtl = cx.flow.is_rtl();
         let mut flow = Flow::new(cx.content_rect, rtl);
         let caption = self.caption_run(&cx.style.caption).map(|run| ui.draw().layout(&run.color(cx.resolve(&cx.style.caption.color)), f32::INFINITY));
@@ -260,16 +304,30 @@ impl Component for SelectFace<'_> {
             flow = if self.name { rest.take_start(cx.style.field.metrics().gap).1 } else { rest };
         }
         let leading = self.leading_glyphs();
-        let placed = place(flow.rect(), self.trailing_field(cx.style), &leading, std::slice::from_ref(&chevron), rtl);
+        let trailing = self.trailing(&chevron);
+        let placed = place(flow.rect(), self.trailing_field(cx.style), &leading, trailing, rtl);
         let look = if self.placeholder { &cx.style.placeholder } else { &cx.style.text };
         if let (Some(rect), Some(icon)) = (placed.leading.first(), leading.first()) {
             icon.paint(ui, *rect, cx.resolve(&cx.style.chevron.color), look.role);
         }
         if self.name {
             let run = TextRun::new(cx.resolved.label).role(look.role).elide().color(cx.resolve(&look.color));
-            ui.draw().text(placed.text, &run);
+            match self.detail_run(&cx.style.caption) {
+                Some(detail) => {
+                    let detail = detail.color(cx.resolve(&cx.style.caption.color));
+                    let width = placed.text.width();
+                    let name_size = ui.draw().layout(&run, width).size();
+                    let detail_size = ui.draw().layout(&detail, width).size();
+                    let (name_rect, detail_rect) = Self::stack(name_size, detail_size, placed.text);
+                    ui.draw().text(name_rect, &run);
+                    ui.draw().text(detail_rect, &detail);
+                }
+                None => {
+                    ui.draw().text(placed.text, &run);
+                }
+            }
         }
-        if let Some(rect) = placed.trailing.first() {
+        if let (Some(rect), Some(chevron)) = (placed.trailing.first(), trailing.first()) {
             chevron.paint(ui, *rect, cx.resolve(&cx.style.chevron.color), look.role);
         }
     }

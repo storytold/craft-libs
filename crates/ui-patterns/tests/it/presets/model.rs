@@ -55,7 +55,7 @@ fn reordering_a_group_changes_its_parent_and_keeps_its_presets() {
 
 /// The presets of a group, in order.
 fn item_ids(lib: &PresetLibrary<u32>, path: &GroupPath) -> Vec<PresetId> {
-    lib.group(path).map(|g| g.items.iter().map(|i| i.id).collect()).unwrap_or_default()
+    lib.group(path).unwrap_or_else(|| panic!("expected preset group {path:?}")).items.iter().map(|item| item.id).collect()
 }
 
 /// A key named twice moves its row once, in the place its first mention gives it; a preset inside a moved folder goes

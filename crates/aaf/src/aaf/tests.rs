@@ -1167,7 +1167,8 @@ fn preview_skips_essence_and_reads_only_the_selected_pcm_frames() {
 
     for (frames, start, count) in [(400, 9, 100), (4000, 1011, 2111)] {
         let pcm = crate::testdoc::pcm_ramp(frames, 2, 17);
-        let bytes = written(&crate::testdoc::sound_only(Some(pcm.clone())), false);
+        let mut doc = crate::testdoc::sound_only(Some(pcm.clone()));
+        let bytes = written(&doc, false);
         // The fixture writer lays each stream out contiguously.
         let at = bytes.windows(pcm.len()).position(|w| w == pcm).unwrap();
         let reads = Arc::new(Mutex::new(Vec::new()));
@@ -1196,6 +1197,17 @@ fn preview_skips_essence_and_reads_only_the_selected_pcm_frames() {
             next = range.end;
         }
         assert_eq!(next, at + end);
+
+        // The external reader must refuse embedded sound without reading even a mini stream.
+        // One frame at 120 fps fits even the 400-sample fixture.
+        doc.compositions[0].rate = FrameRate::FPS_120;
+        doc.compositions[0].tracks[0].items = vec![clip(FrameRate::FPS_120, 0, 0, 1, "take")];
+        let bytes = written(&doc, false);
+        let at = bytes.windows(pcm.len()).position(|w| w == pcm).unwrap();
+        let input = Observed { file: Cursor::new(bytes), reads: Arc::clone(&reads) };
+        let error = turnover::read_from(input, None).err().unwrap().to_string();
+        assert!(error.contains("Embedded essence unsupported"), "{error}");
+        assert!(reads.lock().unwrap().iter().all(|r| r.end <= at || r.start >= at + pcm.len()));
     }
 }
 
@@ -1339,6 +1351,60 @@ fn audio_turnover_with(items: impl Fn(usize, &str) -> Vec<CItem>, file_samples: 
 }
 
 #[test]
+fn legacy_aaf_matches_op_atom_in_either_order_without_changing_the_file_id() {
+    use craft_media::mxf::{self, OpAtomPcm, PackageIds, TrackKind, Umid};
+    let mut root = turnover_root();
+    let (original, mut disk) = turnover_audio_id(1);
+    let mut mob = original;
+    for id in [&mut mob, &mut disk] {
+        id[..13].copy_from_slice(&[6, 10, 43, 52, 1, 1, 1, 1, 1, 1, 15, 0, 19]);
+        id[24..].copy_from_slice(&[6, 14, 43, 52, 127, 127, 1, 2]);
+    }
+    for m in turnover_mobs(&mut root) {
+        if m.mob_id(pid::MOB_ID) == Some(original) {
+            m.set(pid::MOB_ID, Value::Data(mob.to_vec()));
+        }
+        if m.class == cls::MASTER_MOB {
+            for slot in objs_mut(m, pid::SLOTS) {
+                let clip = strong_mut(slot, pid::SEGMENT);
+                if clip.mob_id(pid::SOURCE_ID) == Some(original) {
+                    clip.set(pid::SOURCE_ID, Value::Data(mob.to_vec()));
+                }
+            }
+        }
+    }
+    let plan = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+    let saved = plan.sources[0].reference.file_package_umid;
+    let mut canonical = disk;
+    canonical[16..].rotate_left(8);
+    assert_eq!(saved, canonical);
+    let matches = |uid, query| {
+        let ids = PackageIds { file: Umid(uid), ..PackageIds::from_seed("legacy", "audio") };
+        let options = OpAtomPcm { sample_rate: 48000, bits: 24, channels: 1, edit_rate: None, ids, timecode: None };
+        let bytes = mxf::write_opatom_pcm(&options, &[7; 2000]).unwrap();
+        let file = mxf::open(&bytes[..]).unwrap();
+        assert_eq!(file.tracks[0].file_package_uid, Some(uid));
+        file.op_atom_track_by_package(&query, TrackKind::Sound).is_some()
+    };
+    assert!(matches(disk, saved));
+    assert!(matches(saved, disk));
+    assert!(matches(saved, saved));
+    let mut ambiguous = disk;
+    ambiguous[16..22].copy_from_slice(&disk[24..30]);
+    let mut swapped = ambiguous;
+    swapped[16..].rotate_left(8);
+    assert!(!matches(ambiguous, swapped));
+    for index in [11, 24] {
+        let mut different = disk;
+        different[index] ^= 1;
+        let mut rotated = different;
+        rotated[16..].rotate_left(8);
+        assert!(!matches(different, rotated));
+        assert!(matches(different, different));
+    }
+}
+
+#[test]
 fn renamed_opatom_audio_matches_by_file_package_and_preserves_the_aaf_slot() {
     use craft_media::mxf::{self, OpAtomPcm, OperationalPattern, PackageIds, TrackKind, Umid};
 
@@ -1386,6 +1452,35 @@ fn renamed_opatom_audio_matches_by_file_package_and_preserves_the_aaf_slot() {
     assert!(matches(&moved, first));
     assert!(!matches(&left, first));
     assert!(matches(&left, second));
+}
+
+/// FilmCraft writes linked audio with composition-rate source slots and literal relative locators.
+#[test]
+fn seekable_turnover_keeps_linked_wav_edits_from_a_picture_cut() {
+    use turnover::Ratio;
+    let rate = FrameRate::FPS_24;
+    let mut doc = Document::default();
+    doc.sources.push(source("picture", "video.mov", CKind::Picture, rate, 0, None));
+    doc.sources.push(source("dialogue", "dialogue take.wav", CKind::Sound, rate, 24, None));
+    let video = track(CKind::Picture, "V1", 1, vec![clip(rate, 0, 0, 24, "picture")]);
+    let audio = track(CKind::Sound, "A1", 1, vec![CItem::Filler(rate.tick_of(6)), clip(rate, 1, 12, 18, "take")]);
+    doc.compositions.push(composition("Cut", rate, vec![video, audio]));
+    let refs = ReferenceOptions { source_slot_rate: false, encode_relative_locator: false };
+    for small_sectors in [false, true] {
+        let opts = WriteOptions { identity: IDENTITY, small_sectors };
+        let bytes = write_with_references(&doc, &opts, &refs, &mut Report::default()).unwrap();
+        let expected = turnover::read(&bytes, None).unwrap();
+        let actual = turnover::read_from(std::io::Cursor::new(bytes), None).unwrap();
+        assert_eq!(actual.timecode, expected.timecode);
+        assert_eq!(actual.warnings, expected.warnings);
+        let [track] = actual.tracks.as_slice() else { panic!("expected one audio track") };
+        let [cut] = track.cuts.as_slice() else { panic!("expected one cut") };
+        assert_eq!((cut.start, cut.end, cut.offset), (Ratio(1, 4), Ratio(1, 1), Ratio(1, 2)));
+        let src = &actual.sources[cut.source];
+        assert_eq!(src.reference, expected.sources[expected.tracks[0].cuts[0].source].reference);
+        assert_eq!(src.locator.as_deref(), Some("dialogue take.wav"));
+        assert_eq!(src.sample_rate, 48_000);
+    }
 }
 
 #[test]
@@ -1445,6 +1540,8 @@ fn a_turnover_composition_is_selected_by_its_urn_in_any_case() {
     let start = listed.find("urn:smpte:umid:").unwrap();
     let urn = &listed[start..start + listed[start..].find('"').unwrap()];
     assert!(turnover::read(&bytes, Some(&urn.to_uppercase())).is_ok());
+    assert_eq!(turnover::read_from(std::io::Cursor::new(bytes.clone()), Some("urn:smpte:umid:none")).err().unwrap().to_string(), listed);
+    assert!(turnover::read_from(std::io::Cursor::new(bytes), Some(&urn.to_uppercase())).is_ok());
 }
 
 /// Embedded audio stays embedded when a file derives its own classes from SourceClip and EssenceData.
@@ -1546,7 +1643,9 @@ fn a_turnover_with_embedded_audio_is_refused_as_embedded_however_large() {
     if let Some(CItem::Clip(c)) = items.first_mut() {
         c.gain = None;
     }
-    let error = turnover::read(&written(&doc, false), None).err().unwrap().to_string();
+    let bytes = written(&doc, false);
+    let error = turnover::read(&bytes, None).err().unwrap().to_string();
+    assert_eq!(turnover::read_from(std::io::Cursor::new(bytes), None).err().unwrap().to_string(), error);
     assert!(error.contains("Embedded essence unsupported"), "{error}");
 }
 
@@ -1645,22 +1744,24 @@ fn the_turnover_profile_has_tighter_storage_limits_than_the_general_reader() {
         content.set(0xF000, Value::StrongVec(vec![pad; objects]));
         store::write(&root, craft_cfb::Version::V4).unwrap()
     };
-    let refused = |bytes: &[u8]| {
-        assert!(store::read(bytes).is_ok(), "the general reader accepts it");
-        turnover::read(bytes, None).err().map(|e| e.to_string()).unwrap_or_default()
+    let refused = |bytes: Vec<u8>| {
+        assert!(store::read(&bytes).is_ok(), "the general reader accepts it");
+        let error = turnover::read(&bytes, None).err().unwrap().to_string();
+        assert_eq!(turnover::read_from(std::io::Cursor::new(bytes), None).err().unwrap().to_string(), error);
+        error
     };
     // One 36 MB property stream: over the profile's 32 MiB stream limit.
-    let error = refused(&padded(1, 600));
+    let error = refused(padded(1, 600));
     assert!(error.contains("limit"), "{error}");
     // Five 27 MB streams: each under that limit, together over the profile's 128 MiB budget.
     // (the remaining budget caps the fifth read, so the stream reader reports it)
-    let error = refused(&padded(5, 450));
+    let error = refused(padded(5, 450));
     assert!(error.contains("limit"), "{error}");
     // Over 400,000 directory entries: each object is a storage and a property stream.
     let mut root = turnover_root();
     let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
     content.set(0xF000, Value::StrongVec(vec![Obj::new(cls::FILLER); 200_001]));
-    let error = refused(&store::write(&root, craft_cfb::Version::V4).unwrap());
+    let error = refused(store::write(&root, craft_cfb::Version::V4).unwrap());
     assert!(error.contains("limit"), "{error}");
 }
 
@@ -1689,4 +1790,135 @@ fn a_turnover_cut_past_its_files_declared_length_is_refused() {
     let outside = audio_turnover_with(|i, name| vec![clip(rate, i, 48, 24, name)], Some(48_000));
     let error = turnover::read(&outside, None).err().expect("a cut two seconds into a one-second file");
     assert!(error.to_string().contains("exceeds file length"), "{error}");
+}
+
+fn sound_component(class: store::Auid, length: i64) -> Obj {
+    Obj::new(class)
+        .with(pid::DATA_DEFINITION, Value::Weak(path::DATA_DEFS.to_vec(), pid::IDENTIFICATION, ddef::SOUND.to_vec()))
+        .data_prop(pid::LENGTH, length.to_le_bytes().to_vec())
+}
+fn audio_group(op: store::Auid, length: i64, inputs: Vec<Obj>) -> Obj {
+    sound_component(cls::OPERATION_GROUP, length)
+        .with(pid::OPERATION, Value::Weak(path::OPERATION_DEFS.to_vec(), pid::IDENTIFICATION, op.to_vec()))
+        .with(pid::INPUT_SEGMENTS, Value::StrongVec(inputs))
+}
+
+#[test]
+fn turnover_cuts_at_asymmetric_dissolve_and_keeps_selected_silence() {
+    use turnover::Ratio;
+    let mut root = store::read(&audio_turnover_with(|i, name| vec![clip(FrameRate::FPS_24, i, 0, 12, name)], None)).unwrap();
+    let track = turnover_track(&mut root);
+    let src = track.objs(pid::COMPONENTS)[0].clone();
+    let n = src.i64(pid::LENGTH).unwrap();
+    let transition = sound_component(cls::TRANSITION, n / 2)
+        .data_prop(pid::CUT_POINT, (n / 6).to_le_bytes().to_vec())
+        .with(pid::OPERATION_GROUP, Value::Strong(Box::new(audio_group(def::MONO_AUDIO_DISSOLVE, n / 2, vec![]))));
+    let mute = sound_component(cls::SELECTOR, n).with(pid::SELECTED, Value::Strong(Box::new(sound_component(cls::FILLER, n))));
+    let seq = sound_component(cls::SEQUENCE, 5 * n / 2)
+        .with(pid::COMPONENTS, Value::StrongVec(vec![audio_group(def::MONO_AUDIO_GAIN, n, vec![src.clone()]), transition, src, mute]));
+    *track = audio_group(def::MONO_AUDIO_PAN, 5 * n / 2, vec![seq]);
+    let result = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+    let t = &result.tracks[0];
+    assert_eq!(t.cuts.len(), 2);
+    assert_eq!(t.cuts[0].end, Ratio(1, 3));
+    assert_eq!(t.cuts[1].start, t.cuts[0].end);
+    assert_eq!(t.cuts[1].offset, Ratio(1, 12));
+    assert_eq!(t.cuts[1].end, Ratio(3, 4));
+    assert_eq!(t.duration, Ratio(5, 4));
+    for warning in ["bypassed", "hard cuts", "selected silence"] {
+        assert!(result.warnings.iter().any(|s| s.contains(warning)));
+    }
+}
+
+#[test]
+fn turnover_handles_single_clip_sequences_inside_gain_and_pan() {
+    for op in [def::MONO_AUDIO_GAIN, def::MONO_AUDIO_PAN] {
+        let mut root = turnover_root();
+        let track = turnover_track(&mut root);
+        let src = track.objs(pid::COMPONENTS)[0].clone();
+        let n = src.i64(pid::LENGTH).unwrap();
+        let seq = sound_component(cls::SEQUENCE, n).with(pid::COMPONENTS, Value::StrongVec(vec![src]));
+        objs_mut(track, pid::COMPONENTS)[0] = audio_group(op, n, vec![seq]);
+        let result = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+        assert_eq!(result.tracks[0].cuts.len(), 1);
+        assert!(result.warnings.iter().any(|s| s.contains("bypassed")));
+    }
+}
+
+#[test]
+fn turnover_preserves_silent_channel_positions() {
+    for silent in [0, 1] {
+        let mut root = turnover_root();
+        let track = turnover_track(&mut root);
+        let src = track.objs(pid::COMPONENTS)[0].clone();
+        let n = src.i64(pid::LENGTH).unwrap();
+        let mut pair = vec![src.clone(), src];
+        pair[silent].set(pid::SOURCE_ID, Value::Data(vec![0; 32]));
+        objs_mut(track, pid::COMPONENTS)[0] = audio_group(def::CHANNEL_COMBINER, n, pair);
+        let result = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+        assert_eq!(result.tracks.len(), 3);
+        assert!(result.tracks[silent].cuts.is_empty());
+        assert_eq!(result.tracks[1 - silent].cuts.len(), 1);
+        assert_eq!(result.tracks[0].duration, result.tracks[1].duration);
+        assert!(result.warnings.iter().any(|s| s.contains("no source")));
+    }
+}
+
+#[test]
+fn turnover_preserves_channel_order_and_refuses_ambiguous_inputs() {
+    let mut root = turnover_root();
+    let comp = turnover_mobs(&mut root).iter().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let pair: Vec<_> = comp
+        .objs(pid::SLOTS)
+        .iter()
+        .filter_map(|s| s.strong(pid::SEGMENT))
+        .flat_map(|s| s.objs(pid::COMPONENTS))
+        .filter(|x| x.class == cls::SOURCE_CLIP)
+        .cloned()
+        .collect();
+    let n = pair[0].i64(pid::LENGTH).unwrap();
+    let track = turnover_track(&mut root);
+    objs_mut(track, pid::COMPONENTS)[0] = audio_group(def::CHANNEL_COMBINER, n, pair);
+    let result = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+    assert_eq!(result.tracks.len(), 3);
+    for (i, t) in result.tracks[..2].iter().enumerate() {
+        assert_eq!(result.sources[t.cuts[0].source].reference.file_package_umid, turnover_audio_id(i as u8 + 1).1);
+    }
+    let comp = turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let seq = objs_mut(comp, pid::SLOTS)
+        .iter_mut()
+        .map(|s| strong_mut(s, pid::SEGMENT))
+        .find(|s| s.objs(pid::COMPONENTS).iter().any(|x| x.class == cls::OPERATION_GROUP))
+        .unwrap();
+    let op = &mut objs_mut(seq, pid::COMPONENTS)[0];
+    objs_mut(op, pid::INPUT_SEGMENTS)[1].set(pid::LENGTH, Value::Data((n + 1).to_le_bytes().to_vec()));
+    assert!(turnover_error(&root).contains("channel combination"));
+}
+
+#[test]
+fn turnover_follows_a_single_composition_source_but_rejects_extra_recordings() {
+    let mut root = turnover_root();
+    let mobs = turnover_mobs(&mut root);
+    let main = mobs.iter().find(|m| m.class == cls::COMPOSITION_MOB).unwrap().mob_id(pid::MOB_ID).unwrap();
+    let master = mobs.iter_mut().find(|m| m.class == cls::MASTER_MOB).unwrap();
+    master.class = cls::COMPOSITION_MOB;
+    let seg = strong_mut(&mut objs_mut(master, pid::SLOTS)[0], pid::SEGMENT);
+    *seg = audio_group(def::MONO_AUDIO_PAN, seg.i64(pid::LENGTH).unwrap(), vec![seg.clone()]);
+    let seq = turnover_track(&mut root);
+    let n = seq.i64(pid::LENGTH).unwrap();
+    let clip = seq.objs(pid::COMPONENTS)[0].clone();
+    let scope = sound_component(cls::SCOPE_REFERENCE, n)
+        .data_prop(pid::RELATIVE_SLOT, 1u32.to_le_bytes().to_vec())
+        .data_prop(pid::RELATIVE_SCOPE, 1u32.to_le_bytes().to_vec());
+    let insert =
+        |input| audio_group(def::MULTIBAND_EQ, n, vec![sound_component(cls::SEQUENCE, n).with(pid::COMPONENTS, Value::StrongVec(vec![input]))]);
+    let dry = seq.clone();
+    *seq = audio_group(def::TRACK_EFFECTS, n, vec![dry.clone(), insert(scope)]);
+    let read = |root: &Obj| turnover::read(&store::write(root, craft_cfb::Version::V4).unwrap(), Some(&turnover::urn(main)));
+    let result = read(&root).unwrap();
+    assert_eq!(result.sources.len(), 2);
+    let main = turnover_mobs(&mut root).iter_mut().find(|m| m.mob_id(pid::MOB_ID) == Some(main)).unwrap();
+    let seg = objs_mut(main, pid::SLOTS).iter_mut().map(|s| strong_mut(s, pid::SEGMENT)).find(|s| s.class == cls::OPERATION_GROUP).unwrap();
+    *seg = audio_group(def::TRACK_EFFECTS, n, vec![dry, insert(clip)]);
+    assert!(read(&root).err().unwrap().to_string().contains("OperationGroup"));
 }

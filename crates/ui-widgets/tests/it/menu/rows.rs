@@ -5,18 +5,125 @@ use craft_host::target::Os;
 use craft_i18n::Direction;
 use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{CommandSet, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::{CommandSet, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, TooltipSpec, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
-use craft_ui::menu::{ContextMenuShortcuts, Menu, MenuIcon, MenuIconRow, MenuIcons, MenuItem, MenuRow, MenuShortcutType, ValueMark, menu_rows};
+use craft_ui::menu::{
+    ContextMenuShortcuts, GroupItem, Menu, MenuIcon, MenuIconRow, MenuIconScale, MenuIcons, MenuItem, MenuRow, MenuShortcutType, PanelMenu, PanelRow,
+    ValueMark, menu_rows,
+};
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
-use craft_ui::runtime::env::{Scale, with_env};
+use craft_ui::runtime::env::{EnvValue, Scale, with_env};
 use craft_ui::testing::{Fixture, Room, pointer, trial};
-use egui::Rect;
-use std::cell::Cell;
+use egui::{Id, Key, Modifiers, Rect};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+
+/// A disabled row with a reason stays focusable so the keyboard can read the reason; arrows move past it rather
+/// than stalling on the row the menu still had active.
+#[trial]
+fn arrow_keys_move_past_a_focused_disabled_row_with_a_reason() {
+    let rows: Rc<RefCell<HashMap<&'static str, Id>>> = Rc::default();
+    let seen = rows.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open actions").show(ui);
+        Menu::new("Actions").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            let alpha = MenuItem::new("Alpha").show(ui);
+            let bravo = MenuItem::new("Bravo").enabled(false).tooltip(TooltipSpec::new("Unavailable now").disabled_text("Unavailable now")).show(ui);
+            let charlie = MenuItem::new("Charlie").show(ui);
+            for (label, response) in [("Alpha", alpha), ("Bravo", bravo), ("Charlie", charlie)] {
+                seen.borrow_mut().insert(label, response.response.id);
+            }
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open actions").expect("the opener");
+    fixture.click(&opener).settle();
+    let focused = |fixture: &Fixture| {
+        let (id, _) = fixture.focused_stop()?;
+        rows.borrow().iter().find(|(_, row)| **row == id).map(|(label, _)| *label)
+    };
+    let press = |fixture: &mut Fixture, key: Key| {
+        fixture.key(key, Modifiers::NONE).settle();
+        focused(fixture)
+    };
+    assert_eq!(press(&mut fixture, Key::ArrowDown), Some("Alpha"), "Down enters at the first row");
+    assert_eq!(press(&mut fixture, Key::ArrowDown), Some("Bravo"), "Down reaches the disabled row and its reason");
+    assert_eq!(press(&mut fixture, Key::ArrowDown), Some("Charlie"), "Down leaves the disabled row for the next");
+    assert_eq!(press(&mut fixture, Key::ArrowUp), Some("Bravo"), "Up returns to the disabled row");
+    assert_eq!(press(&mut fixture, Key::ArrowUp), Some("Alpha"), "and continues past it");
+}
+
+#[trial]
+fn panel_row_groups_show_one_separator_with_no_empty_edge_groups() {
+    let host = || PanelRow::Item(Entry::new(GroupItem::ClosePanel, "Host action"));
+    let dock = || PanelRow::Item(Entry::new(GroupItem::Maximize, "Dock action"));
+    let spacing = |host: Vec<PanelRow>, group: Vec<PanelRow>| {
+        let height = Rc::new(Cell::new(0.0));
+        let seen = height.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let menu = Menu::inline("Panel options").show(ui, |ui, _| PanelMenu::new(host.clone(), group.clone()).show(ui));
+            seen.set(menu.output.response.rect.height());
+        });
+        fixture.settle();
+        let first = fixture.by_label("Host action").expect("the host row").rect;
+        let second = fixture.by_label("Dock action").expect("the dock row").rect;
+        (second.top() - first.bottom(), height.get())
+    };
+    let single = spacing(vec![host()], vec![dock()]);
+    assert!(single.0 > 0.0, "the group break has a divider");
+    assert_eq!(spacing(vec![host(), PanelRow::Separator], vec![dock()]), single, "the host and dock share a divider");
+    assert_eq!(
+        spacing(
+            vec![],
+            vec![
+                PanelRow::Separator,
+                host(),
+                PanelRow::keyed("group", PanelRow::Separator),
+                PanelRow::Item(Entry::separator()),
+                dock(),
+                PanelRow::Separator,
+            ],
+        ),
+        single,
+        "precomposed dock menus keep the spacing of one group break",
+    );
+}
+
+/// A panel menu's submenu row with its enabled state off keeps its submenu arrow's popup role but is disabled and opens
+/// nothing, while an enabled sibling submenu row opens its submenu.
+#[trial]
+fn a_disabled_panel_submenu_row_keeps_its_popup_role_and_opens_nothing() {
+    let item = |label: &'static str| PanelRow::Item(Entry::new(GroupItem::ClosePanel, label));
+    let host = vec![
+        PanelRow::SubmenuEnabled("Features".into(), true, vec![item("Ligatures")]),
+        PanelRow::SubmenuEnabled("Alignment".into(), false, vec![item("Align Left")]),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Panel options").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            let _ = PanelMenu::new(host.clone(), Vec::new()).show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let alignment = fixture.by_label("Alignment").expect("the disabled submenu row");
+    let features = fixture.by_label("Features").expect("the enabled submenu row");
+    assert!(
+        matches!(fixture.tree().has_popup_of(alignment.node), Some(PopupKind::Menu)),
+        "the disabled row keeps the submenu popup role its arrow stands for"
+    );
+    assert!(fixture.tree().is_disabled_key(alignment.node), "the row whose enabled state is off is disabled");
+    assert!(!fixture.tree().is_disabled_key(features.node), "the row whose enabled state is on is enabled");
+    fixture.frame(vec![pointer::moved(features.rect.center())]).idle(1);
+    assert!(fixture.by_label("Ligatures").is_some(), "the enabled row opens its submenu");
+    fixture.frame(vec![pointer::moved(alignment.rect.center())]).idle(2);
+    fixture.click(&alignment).idle(2);
+    assert!(fixture.by_label("Align Left").is_none(), "the disabled row opens no submenu, by pointer or click");
+}
 
 /// The rect each sample was painted in, by the face's key.
 type Cells = Arc<Mutex<HashMap<u64, Rect>>>;
@@ -69,6 +176,28 @@ fn a_value_menu_shortcut_is_announced_and_selects_the_original_value() {
     let merge = fixture.by_label("Merge Down").expect("the menu stays open");
     fixture.click(&merge).settle();
     assert_eq!(picked.get(), Some(7));
+}
+
+#[trial]
+fn emphasized_separator_stays_out_of_the_menu_keyboard_order() {
+    let picked = Rc::new(Cell::new(None));
+    let seen = picked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open preset actions").show(ui);
+        let entries = [Entry::new(1, "First action"), Entry::emphasized_separator(), Entry::new(2, "Second action")];
+        if let Some(value) = Menu::new("Preset actions").opened_by(&opener, Trigger::Click).pick(ui, &entries).picked {
+            seen.set(Some(value));
+        }
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open preset actions").unwrap();
+    fixture.click(&opener).settle();
+    assert!(fixture.by_label("First action").is_some());
+    assert!(fixture.by_label("Second action").is_some());
+    fixture.key(egui::Key::Home, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::ArrowDown, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert_eq!(picked.get(), Some(2));
 }
 
 /// Where the label, the sample and the shortcut of a row with all three lie under `direction`, and, for a
@@ -285,6 +414,24 @@ fn a_command_rows_label_shows_its_ampersand_and_marks_no_letter() {
     }
 }
 
+/// A row given a name from data ("Noise & Tone") shows its `&`: an `&` before a space marks no letter and is not
+/// dropped, while `&` before a letter still marks it.
+#[trial]
+fn an_ampersand_before_a_space_shows_as_written() {
+    let mut fixture = Fixture::new(|ui| {
+        Menu::inline("m").show(ui, |ui, _| {
+            MenuItem::new("Noise & Tone").show(ui);
+            MenuItem::new("&Bass").show(ui);
+        });
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    assert!(run(&fixture, "Noise & Tone").is_some(), "the row paints its `&`: {:?}", fixture.texts());
+    assert!(fixture.by_label("Noise & Tone").is_some(), "and is named with it");
+    let bass = fixture.by_label("Bass").expect("a marker before a letter is dropped");
+    assert_eq!(fixture.tree().access_key_of(bass.node), Some('B'), "and marks its letter");
+}
+
 #[trial]
 fn a_detail_shows_as_a_second_line_under_the_label() {
     let mut fixture = Fixture::new(|ui| {
@@ -301,6 +448,28 @@ fn a_detail_shows_as_a_second_line_under_the_label() {
     let (label, detail) = (text("A4"), text("210 × 297 mm"));
     assert!(detail.min.y >= label.max.y - 0.5, "the detail lies under the label");
     assert!((detail.min.x - label.min.x).abs() < 1.0, "the detail starts where the label starts");
+}
+
+/// A detail placed after the label stands on the label's line, after the label and inside the row, and the row is no
+/// taller than a plain one: LoopCraft's Recent rows (file, then folder).
+#[trial]
+fn a_detail_after_the_label_stays_on_its_line() {
+    use craft_ui::menu::MenuDetailPlace;
+    let mut fixture = Fixture::new(|ui| {
+        Menu::inline("Recent").show(ui, |ui, _| {
+            MenuItem::new("Clear list").show(ui);
+            MenuItem::new("Drum machine.loop").detail("~/Music/Sketches").detail_place(MenuDetailPlace::After).show(ui);
+        });
+    });
+    fixture.settle();
+    let plain = fixture.by_label("Clear list").expect("the plain row").rect;
+    let row = fixture.by_label("Drum machine.loop").expect("the row with a detail").rect;
+    assert!(row.height() <= plain.height() + 0.5, "the row is one line high");
+    let text = |wanted: &str| fixture.texts().iter().find(|run| run.text == wanted).map(|run| run.rect).expect("the run is painted");
+    let (label, detail) = (text("Drum machine.loop"), text("~/Music/Sketches"));
+    assert!(detail.min.x > label.max.x, "the detail follows the label");
+    assert!(detail.center().y > label.min.y && detail.center().y < label.max.y, "on the label's line");
+    assert!(row.contains_rect(detail), "inside the row");
 }
 
 #[trial]
@@ -738,6 +907,62 @@ fn a_menu_row_stands_a_menu_row_high() {
     assert!((control - menu).abs() < 0.5, "a row follows the control height when the app sets no menu row: {control} and {menu}");
 }
 
+/// The pointer resting on a disabled row closes the submenu another row opened, as it does on an enabled row (#4136).
+#[trial]
+fn resting_on_a_disabled_row_closes_another_rows_open_submenu() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Edit").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            Menu::submenu_row(ui, "Transform", |ui, _| {
+                MenuItem::new("Rotate").show(ui);
+            });
+            MenuItem::new("Paste Special").enabled(false).show(ui);
+        });
+    });
+    fixture.os(Os::Windows).room(egui::vec2(660.0, 460.0)).motion(MotionMode::Off).settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let parent = fixture.by_label("Transform").expect("the submenu row").rect;
+    let disabled = fixture.by_label("Paste Special").expect("the disabled row").rect;
+
+    fixture.frame(vec![pointer::moved(parent.center())]);
+    fixture.settle();
+    assert!(fixture.by_label("Rotate").is_some(), "resting on the submenu row opens its submenu");
+
+    fixture.frame(vec![pointer::moved(disabled.center())]);
+    fixture.settle();
+    assert!(fixture.by_label("Rotate").is_none(), "resting on the disabled row closes the submenu");
+}
+
+#[trial]
+fn resting_on_a_disabled_submenu_row_closes_another_rows_open_submenu() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Edit").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            Menu::submenu_row(ui, "Transform", |ui, _| {
+                MenuItem::new("Rotate").show(ui);
+            });
+            Menu::submenu_row_enabled(ui, "Arrange", false, |ui, _| {
+                MenuItem::new("Bring Forward").show(ui);
+            });
+        });
+    });
+    fixture.os(Os::Windows).room(egui::vec2(660.0, 460.0)).motion(MotionMode::Off).settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let parent = fixture.by_label("Transform").expect("the submenu row").rect;
+    let disabled = fixture.by_label("Arrange").expect("the disabled submenu row").rect;
+
+    fixture.frame(vec![pointer::moved(parent.center())]);
+    fixture.settle();
+    assert!(fixture.by_label("Rotate").is_some(), "resting on the submenu row opens its submenu");
+
+    fixture.frame(vec![pointer::moved(disabled.center())]);
+    fixture.settle();
+    assert!(fixture.by_label("Rotate").is_none(), "resting on the disabled submenu row closes the other submenu");
+    assert!(fixture.by_label("Bring Forward").is_none(), "the disabled submenu row opens nothing");
+}
+
 /// The stroke inside `row` that is a flat two-point line: the mixed dash, when the row paints one. Its left edge
 /// stays in the row's mark column, before the label.
 fn dash_in(shapes: &[egui::Shape], row: Rect) -> Option<Rect> {
@@ -925,8 +1150,8 @@ fn a_label_type_menu_shortcut_and_label_share_one_text_size() {
 }
 
 /// Where the labels "New" (a row naming an icon) and "Rulers" (a checked row) of an open click menu start under the
-/// root value `icons`.
-fn label_starts(icons: MenuIcons) -> (f32, f32) {
+/// env value `icons`.
+fn label_starts<V: EnvValue + Copy>(icons: V) -> (f32, f32) {
     let mut fixture = Fixture::new(move |ui| {
         with_env(
             ui,
@@ -961,6 +1186,24 @@ fn hidden_menu_icons_drop_the_icon_column_and_keep_the_mark_column() {
     assert!((new_hidden - rulers_hidden).abs() < 0.5, "the labels still line up: {new_hidden} against {rulers_hidden}");
 }
 
+/// Larger menu icons (`MenuIconScale`) widen the lead column for the marks and the icons, so every label starts farther
+/// from the menu's edge and the labels still line up; at 100 percent the rows are the unscaled ones.
+#[trial]
+fn a_menus_icon_scale_widens_the_lead_column_and_keeps_the_labels_in_line() {
+    let (new, rulers) = label_starts(MenuIconScale::default());
+    let (new_large, rulers_large) = label_starts(MenuIconScale::new(150));
+    assert_eq!(label_starts(MenuIconScale::new(100)), (new, rulers), "100 percent is the unscaled menu");
+    assert!(new_large > new, "the larger icons push the label over: {new_large} against {new}");
+    assert!((new_large - rulers_large).abs() < 0.5, "the labels still line up: {new_large} against {rulers_large}");
+}
+
+/// A menu icon scale outside 100 to 300 percent becomes the nearer end, so a row's marks never draw at no size.
+#[trial]
+fn a_menu_icon_scale_stays_within_its_range() {
+    assert_eq!(MenuIconScale::new(0), MenuIconScale::new(100));
+    assert_eq!(MenuIconScale::new(u16::MAX), MenuIconScale::new(300));
+}
+
 /// Where the label "Cut" of an open iconless click menu starts, with a check row ("Enable") beside it or a plain one.
 fn cut_start(checkable: bool) -> f32 {
     let mut fixture = Fixture::new(move |ui| {
@@ -991,4 +1234,89 @@ fn cut_start(checkable: bool) -> f32 {
 fn a_menu_without_check_rows_reserves_no_mark_column() {
     let (plain, beside_check) = (cut_start(false), cut_start(true));
     assert!(plain < beside_check, "with no check row the label starts nearer the edge: {plain} against {beside_check}");
+}
+
+/// A greyed row with a label colour keeps its tint across the row; the pointer resting on it draws the row plain, and the
+/// tint returns when the pointer leaves (photocraft#25066).
+#[trial]
+fn a_greyed_tinted_row_keeps_its_tint_until_the_pointer_rests_on_it() {
+    let magenta = craft_theme::Rgba::rgb(0xCC, 0x33, 0xCC);
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("File").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("Revert").enabled(false).tint(magenta).show(ui);
+            MenuItem::new("Close Others").enabled(true).tint(magenta).show(ui);
+            MenuItem::new("Plain").enabled(false).show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let greyed = fixture.by_label("Revert").expect("the greyed row").rect;
+    let enabled = fixture.by_label("Close Others").expect("the enabled row").rect;
+    let plain = fixture.by_label("Plain").expect("the uncoloured greyed row").rect;
+    let away = egui::pos2(greyed.min.x - 400.0, greyed.center().y);
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(away)]);
+    let tint = fills_in(&shapes, enabled);
+    assert!(!tint.is_empty(), "the enabled coloured row shows its tint");
+    assert_eq!(fills_in(&shapes, greyed), tint, "the greyed row shows the same tint as the enabled one");
+    assert!(fills_in(&shapes, plain).is_empty(), "a greyed row with no colour stays plain");
+    fixture.frame(vec![pointer::moved(greyed.center())]);
+    fixture.settle();
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(greyed.center())]);
+    assert!(fills_in(&shapes, greyed).is_empty(), "with the pointer on it the greyed row shows neither colour nor highlight");
+    fixture.frame(vec![pointer::moved(away)]);
+    fixture.settle();
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(away)]);
+    assert_eq!(fills_in(&shapes, greyed), tint, "the tint returns when the pointer leaves");
+}
+
+/// Where the parts of an iconless menu lie under the root value `gutters`: the row "Cut", its label and its shortcut
+/// "Ctrl+X", and the arrow the submenu row "More" paints (the rightmost shape in that row other than text).
+fn gutter_parts(gutters: craft_ui::menu::MenuGutters) -> (Rect, Rect, Rect, Rect) {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(gutters);
+                overrides.values.set(MenuIcons::Hidden);
+            },
+            |ui| {
+                Menu::inline("File").show(ui, |ui, _| {
+                    MenuItem::new("Cut").shortcut("Ctrl+X").show(ui);
+                    Menu::submenu_row(ui, "More", |ui, _| {
+                        MenuItem::new("Paste").show(ui);
+                    });
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let row = fixture.by_label("Cut").expect("the row Cut shows").rect;
+    let more = fixture.by_label("More").expect("the submenu row shows").rect;
+    let (label, shortcut) = (run(&fixture, "Cut").expect("the label shows"), run(&fixture, "Ctrl+X").expect("the shortcut shows"));
+    let label_more = run(&fixture, "More").expect("the submenu label shows");
+    let arrow = fixture
+        .frame_shapes()
+        .iter()
+        .filter(|shape| !matches!(shape, egui::Shape::Text(_)))
+        .map(egui::Shape::visual_bounding_rect)
+        .filter(|bounds| bounds.is_positive() && more.contains_rect(bounds.shrink(0.5)) && bounds.min.x > label_more.max.x)
+        .max_by(|a, b| a.max.x.total_cmp(&b.max.x))
+        .expect("the submenu row paints its arrow");
+    (row, label, shortcut, arrow)
+}
+
+/// Under `craft_ui::menu::MenuGutters::Both` (PhotoCraft's) a menu keeps a slot at both ends of its rows, as a classic desktop menu
+/// does: a menu with no mark still starts its labels a slot in, its labels start as far in from one edge as its
+/// shortcuts end from the other, and a submenu row's arrow sits past the shortcuts instead of in their column.
+#[trial]
+fn both_menu_gutters_keep_even_edges_and_put_the_arrow_past_the_shortcuts() {
+    let (row, label, shortcut, arrow) = gutter_parts(craft_ui::menu::MenuGutters::Both);
+    let (start, end) = (label.left() - row.left(), row.right() - shortcut.right());
+    assert!((start - end).abs() < 1.0, "the label starts as far in as the shortcut ends: {start} against {end}");
+    assert!(arrow.left() >= shortcut.right(), "the arrow sits past the shortcuts: {arrow:?} against {shortcut:?}");
+    let (fit_row, fit_label, fit_shortcut, fit_arrow) = gutter_parts(craft_ui::menu::MenuGutters::Fit);
+    assert!(label.left() - row.left() > fit_label.left() - fit_row.left(), "a menu with no mark still keeps a start slot");
+    assert!(fit_arrow.left() < fit_shortcut.right(), "by default the arrow ends where the shortcuts end: {fit_arrow:?} against {fit_shortcut:?}");
 }

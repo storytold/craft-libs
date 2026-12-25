@@ -13,8 +13,9 @@ pub struct ToggleColumn {
     pub sweepable: bool,
     /// Turning a cell on turns every other cell of the column off (solo).
     pub exclusive: bool,
-    /// A chord that flips the column on the selected rows (or the lead's row) while the collection has focus, as one
-    /// gesture: the app's command for it where it has one (PhotoCraft's Hide Layers on the eye column).
+    /// A chord that flips the column on the selected rows (or the lead's row) while the collection has focus: the app's
+    /// command for it where it has one (PhotoCraft's Hide Layers on the eye column). Every row takes the value of the
+    /// lead's cell, or of the first selected row's open cell when the lead's is closed.
     pub key: Option<Chord>,
     /// The automation part of the column's cells: a keyed row keys each cell `<row key>.<part>`. `None` uses the
     /// column's key.
@@ -94,10 +95,14 @@ pub struct ColumnSpec {
     pub align: ColumnAlign,
     /// The cells' figures are tabular, so a column of numbers lines up.
     pub tabular: bool,
+    /// How the column's text cells are cut where they are too long.
+    pub elide: crate::primitives::Wrap,
     /// The first press on the header sorts descending: sizes, dates and ratings, where the largest comes first.
     pub first_descending: bool,
     /// The icon the column's cells show: the name of a cell that has no header text.
     pub icon: Option<craft_behavior::IconId>,
+    /// An icon shown in place of the header text when available; the header name remains exposed to accessibility and its tooltip.
+    pub header_icon: Option<craft_behavior::IconId>,
     /// The header's tooltip: the column's long name where the header text abbreviates it. Without one the header shows
     /// the header row's help.
     pub tip: Option<Label>,
@@ -147,8 +152,10 @@ impl ColumnSpec {
             kind: ColumnKind::Content,
             align: ColumnAlign::Start,
             tabular: false,
+            elide: crate::primitives::Wrap::Elide,
             first_descending: false,
             icon: None,
+            header_icon: None,
             tip: None,
             max_share: None,
             min_width: 0.0,
@@ -220,6 +227,13 @@ impl ColumnSpec {
         self
     }
 
+    /// How the column's text cells are cut where they are too long.
+    #[must_use]
+    pub fn elide(mut self, elide: crate::primitives::Wrap) -> Self {
+        self.elide = elide;
+        self
+    }
+
     /// A column of numbers: content at the end edge, tabular figures.
     #[must_use]
     pub fn numeric(mut self) -> Self {
@@ -260,6 +274,13 @@ impl ColumnSpec {
     #[must_use]
     pub fn icon(mut self, icon: craft_behavior::IconId) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// The icon shown in place of this column's header text when the icon is available.
+    #[must_use]
+    pub fn header_icon(mut self, icon: craft_behavior::IconId) -> Self {
+        self.header_icon = Some(icon);
         self
     }
 

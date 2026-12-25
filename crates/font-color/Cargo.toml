@@ -1,0 +1,17 @@
+[package]
+name = "craft-font-color"
+description = "Encode layered OpenType color glyphs and gradient palettes."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+write-fonts = "0.55"
+
+[dev-dependencies]
+ttf-parser = "0.25.1"
+
+[lints]
+workspace = true

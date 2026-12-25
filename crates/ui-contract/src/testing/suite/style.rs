@@ -195,8 +195,9 @@ const GROUNDS: [SurfaceKind; 5] = [SurfaceKind::Background, SurfaceKind::Chrome,
 /// against the ink's declared ground, else the style's surface fill, composited over each of `GROUNDS` when it is not opaque; a style without a surface
 /// fill, or a fully transparent one, is measured against each of `GROUNDS`.
 ///
-/// An ink on a ground that the pair table does not list fails the component: it must use a paired ink. A listed pair
-/// passes: its minimum is the theme's, and a pair below it is a finding about the theme, which the theme's own
+/// An ink on a ground that the pair table does not list fails the component: it must use a paired ink. On a ground
+/// the style does not choose, `text.on_picture` is a foreground too: its ground is a picture or a scrim over one,
+/// which no theme pairs, as the canvas. A listed pair passes: its minimum is the theme's, and a pair below it is a finding about the theme, which the theme's own
 /// tests report, not about the component.
 fn text_and_icons_meet_the_text_minimum(subject: &Subject) -> Result<(), String> {
     let reachable = reachable(subject);
@@ -243,11 +244,11 @@ fn measure_contrast(subject: &Subject, source: &Source, reachable: Flags) -> Res
                             let opaque_fill = fill.is_some_and(|fill| fill.a() == 255);
                             // An ink on a fill of its own must pair with that fill. On a ground the style does not choose
                             // (no fill, or a translucent one, or an ink painted on a part's own fill) the ink must
-                            // be a foreground of the table.
+                            // be a foreground of the table, or the ink over pictures.
                             let unpaired = if opaque_fill {
                                 under.iter().find(|(_, ground)| !table.lists(ink, Rgba::from(*ground)))
                             } else {
-                                (!table.has_ink(ink)).then_some(&under[0])
+                                (!table.has_ink(ink) && table.picture_ink != Some(ink)).then_some(&under[0])
                             };
                             if let Some((name, ground)) = unpaired {
                                 return Err(format!(
@@ -269,6 +270,8 @@ fn measure_contrast(subject: &Subject, source: &Source, reachable: Flags) -> Res
 struct PairTable {
     pairs: Vec<(Rgba, Rgba)>,
     colors: Vec<(String, Rgba)>,
+    /// `text.on_picture`; none for a theme outside the built-ins.
+    picture_ink: Option<Rgba>,
 }
 
 impl PairTable {
@@ -279,21 +282,24 @@ impl PairTable {
         let id = format!("craft.{name}");
         let appearance = Appearance { mode, contrast, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
         let Some(def) = builtins().iter().find(|def| def.id.as_str() == id) else {
-            return PairTable { pairs: Vec::new(), colors: Vec::new() };
+            return PairTable { pairs: Vec::new(), colors: Vec::new(), picture_ink: None };
         };
         let explained = explain(def, appearance, None);
         let colors = &explained.resolved.tokens.color;
         let pairs = explained.pairs.iter().map(|report| (colors.get(report.pair.fg), colors.get(report.pair.bg))).collect();
+        let picture_ink = Some(colors.get(ColorToken::TextOnPicture));
         let colors = ColorToken::ALL.iter().map(|&token| (token.path().to_owned(), colors.get(token))).collect();
-        PairTable { pairs, colors }
+        PairTable { pairs, colors, picture_ink }
     }
 
     fn has_ink(&self, ink: Rgba) -> bool {
         self.pairs.iter().any(|(fg, _)| *fg == ink)
     }
 
+    /// Whether the table pairs `ink` with `ground`, in either order: contrast is symmetric, and the contrast pass
+    /// (and `every_variant_pair_is_a_contrast_pair`) counts a rule of `ground` on `ink` as measuring the pair.
     fn lists(&self, ink: Rgba, ground: Rgba) -> bool {
-        self.pairs.contains(&(ink, ground))
+        self.pairs.contains(&(ink, ground)) || self.pairs.contains(&(ground, ink))
     }
 
     /// The tokens with colour `color`, for messages.

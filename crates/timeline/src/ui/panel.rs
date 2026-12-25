@@ -8,14 +8,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::clips::{ClipContent, ClipFill, ClipLane, ClipLook, ContextTarget, LineOwner, MoveStart, TimelineTool, context_menu};
-use super::drops::{DropBand, DropHover, DropPreview, TimelineDrop, register, show_bands};
+use super::drops::{DropBand, DropHover, DropPreview, TimelineDrop, TimelineDropLayer, show_bands};
 use super::markers::{MarkerEdit, MarkerSpan, MarkerStrip, RulerWithMarkers};
 use super::ruler::{RenderSpan, SplitMarks, TimelineRuler};
 use super::stack::{
     HeaderColumns, LANE, LOCK, MUTE, MovePointer, MoveTarget, NAME, OUTPUT, RowGeom, SOLO, SOURCE_PATCH, SYNC_LOCK, Side, TARGET, TrackEvent,
     TrackRow, TrackSizes, TrackStack, Tracks, resolve_move, set_event,
 };
-use super::transition::{TransitionEdit, TransitionInfo};
+use super::transition::{TransitionContent, TransitionEdit, TransitionInfo};
 use super::value_line::ValueLineEdit;
 use super::view::{MOVE_CAPTURE, Overlay, TimeAxis, TimelineLook, TimelineView, TimelineWords, WheelScroll, time_axis};
 use super::{DragEvent, LabelPalette, TimecodeField, label_palette, marked_edges, marked_range};
@@ -281,7 +281,8 @@ pub struct TimelineToolbar {
 /// [`HeaderColumns`] of every [`TrackStack`]: the colour strip, the name column and the switches some track has. The name
 /// column is as wide as the widest track name until the user drags it (the headers' whole width,
 /// [`TimelineEdit::HeaderWidth`], kept as `header_width`), and the headers are never narrower than the timecode and the toolbar over them. The lanes paint
-/// their clips' content through [`content`](Self::content).
+/// their clips' content through [`content`](Self::content), and an app may paint the transitions itself through
+/// [`transition_content`](Self::transition_content).
 ///
 /// Input: the wheel, the pinch and the keys of [`TimelineView`]; the colour strip of a header opens the label menu; the
 /// Menu key and Shift+F10 report [`TimelineEdit::ContextMenu`] for the selection's last clip, else the first targeted
@@ -300,6 +301,10 @@ pub struct Timeline<'a, M: TimelineModel> {
     /// mark ([`TimelineModel::in_out`]), one frame after Out.
     #[prop]
     snap: bool,
+    /// Whether the playhead snaps too, to the same targets. Off, it scrubs freely; Shift held snaps it either way, and
+    /// with [`snap`](Self::snap) off.
+    #[prop]
+    snap_playhead: bool,
     /// Whether Linked Selection is on, for its toggle's look; the app owns the setting.
     #[prop]
     linked_selection: bool,
@@ -318,6 +323,9 @@ pub struct Timeline<'a, M: TimelineModel> {
     /// Paints each clip's content into its body rect (waveforms, thumbnails).
     #[prop(func = "Fn(&craft_ui::primitives::ContentPainterCx<'_>, &super::clips::ClipFace, egui::Rect, &ClipInfo<'_>)")]
     content: Option<ClipContent<'a>>,
+    /// Paints each transition in place of the panel's own box.
+    #[prop(func = "Fn(&craft_ui::primitives::ContentPainterCx<'_>, &super::transition::TransitionPlace, &TransitionInfo)")]
+    transition_content: Option<TransitionContent<'a>>,
     /// What a plain wheel over the time area scrolls.
     #[prop]
     wheel_scroll: WheelScroll,
@@ -385,6 +393,14 @@ pub struct TimelineRow {
     pub lane_left: f32,
 }
 
+impl TimelineRow {
+    /// The row of `track`, a track of `kind`, laid out at `rect`, of which `visible` is inside its pane, its lane
+    /// starting at `lane_left`: what a host of a [`TimelineDropLayer`] passes for each row it shows.
+    pub fn new(track: TrackId, kind: TrackKind, rect: Rect, visible: Rect, lane_left: f32) -> Self {
+        TimelineRow { track, kind, rect, visible, lane_left }
+    }
+}
+
 impl<'a, M: TimelineModel> Timeline<'a, M> {
     /// The panel named `label` over `model`.
     pub fn new(label: impl Into<Label>, model: &'a mut M) -> Self {
@@ -393,6 +409,7 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
             model,
             tool: TimelineTool::Selection,
             snap: true,
+            snap_playhead: true,
             linked_selection: true,
             no_modifier_trims: false,
             follow: FollowMode::Page,
@@ -400,6 +417,7 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
             header_width: None,
             divider: None,
             content: None,
+            transition_content: None,
             wheel_scroll: WheelScroll::Tracks,
             toolbar_lead: None,
             render_bar: &[],
@@ -433,9 +451,9 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
     /// refuses), and a release is reported as [`TimelineEdit::Drop`] with the payload boxed. Callable once per payload
     /// type: a host that takes its own items and the OS's files (`OsFiles`) calls it twice.
     pub fn drops<P: Clone + Send + Sync + 'static>(mut self, rule: impl Fn(&DropHover<'_, P>) -> Option<DropPreview> + 'a) -> Self {
-        self.drops.push(Box::new(move |cx: &mut Cx<'_, DropLayer<'_>>, args: &DropArgs<'_>| {
-            let drop = register::<P>(cx, &rule, args.area, args.rows, &args.axis, args.targets, args.overlay)?;
-            let TimelineDrop { payload, track, new_track, at, op, mods } = drop;
+        self.drops.push(Box::new(move |ui: &mut Ui, args: &DropArgs<'_>| {
+            let layer = TimelineDropLayer::<P>::new(&rule, args.area, args.rows, args.targets, args.overlay);
+            let TimelineDrop { payload, track, new_track, at, op, mods, .. } = layer.show_at(ui, args.area).drop?;
             let payload: Arc<dyn Any + Send + Sync> = Arc::new(payload);
             Some(TimelineDrop { payload, track, new_track, at, op, mods })
         }));
@@ -446,70 +464,17 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
 /// A drop of whichever payload type a [`Timeline::drops`] rule took, its payload boxed.
 type ErasedDrop = TimelineDrop<Arc<dyn Any + Send + Sync>>;
 
-/// One [`Timeline::drops`] registration: it registers its payload type's target from the drop layer's `update`.
-type DropRule<'a> = Box<dyn Fn(&mut Cx<'_, DropLayer<'_>>, &DropArgs<'_>) -> Option<ErasedDrop> + 'a>;
+/// One [`Timeline::drops`] registration: it shows its payload type's [`TimelineDropLayer`] over the panes, after them,
+/// so the rows, the axis and the snap targets are this pass's.
+type DropRule<'a> = Box<dyn Fn(&mut Ui, &DropArgs<'_>) -> Option<ErasedDrop> + 'a>;
 
-/// What the drop rules see of the pass: the panes' rect, the shown rows, the axis, the snap targets and the overlay
-/// the bands are drawn into.
+/// What the drop rules see of the pass: the panes' rect, the shown rows, the snap targets and the overlay the bands are
+/// drawn into. The layers read the axis from the view around them.
 struct DropArgs<'d> {
     area: Rect,
     rows: &'d [TimelineRow],
-    axis: TimeAxis,
     targets: &'d SnapTargets,
     overlay: &'d Overlay,
-}
-
-/// The panes' drop target: shown over the panes after them, so the rows, the axis and the snap targets are this
-/// pass's. It has no parts and senses nothing, so every press goes to the rows beneath.
-#[derive(Component)]
-#[component(unregistered)]
-struct DropLayer<'d> {
-    #[common]
-    common: Common,
-    rules: &'d [DropRule<'d>],
-    args: DropArgs<'d>,
-    dropped: Vec<ErasedDrop>,
-}
-
-impl<'d> DropLayer<'d> {
-    fn new(rules: &'d [DropRule<'d>], args: DropArgs<'d>) -> Self {
-        DropLayer { common: Common::new(), rules, args, dropped: Vec::new() }
-    }
-}
-
-/// The drop layer has no look of its own: the view's overlay draws the bands.
-#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
-#[non_exhaustive]
-struct DropLayerStyle {
-    #[style(metrics)]
-    metrics: Metrics,
-}
-
-impl Component for DropLayer<'_> {
-    const ROLE: Role = Role::None;
-    const OVERLAYS: bool = false;
-    type Style = DropLayerStyle;
-    type Output = LayerOutput;
-
-    fn style(_: &StyleCx<'_>, _: DropLayerStyleKey) -> DropLayerStyle {
-        DropLayerStyle::default()
-    }
-
-    fn sense(&self) -> Sense {
-        Sense::empty()
-    }
-
-    fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        for rule in self.rules {
-            if let Some(drop) = rule(cx, &self.args) {
-                self.dropped.push(drop);
-            }
-        }
-    }
-
-    fn finish(self, cx: Cx<'_, Self>) -> LayerOutput {
-        LayerOutput { response: cx.response.clone(), edits: self.dropped.into_iter().map(TimelineEdit::Drop).collect() }
-    }
 }
 
 /// A pane's empty room above or below its rows.
@@ -789,9 +754,12 @@ struct Panes<'p, 'a> {
     header: &'p HeaderColumns,
     selection: &'p [ClipId],
     targets: Option<&'p SnapTargets>,
+    /// What the playhead snaps to, and whether it does so without Shift.
+    scrub_targets: (&'p SnapTargets, bool),
     tool: TimelineTool,
     no_modifier_trims: bool,
     content: Option<&'p ClipContent<'a>>,
+    transition_content: Option<&'p TransitionContent<'a>>,
     /// The clips of each of the model's tracks, by its place in the model's tracks.
     clips: &'p [Vec<ClipInfo<'p>>],
     /// The transitions of each track, by its place.
@@ -874,6 +842,10 @@ impl Panes<'_, '_> {
                 .lines(&clip_line, self.track_lines[index].clone());
             let lane = match self.content {
                 Some(content) => lane.content(content.clone()),
+                None => lane,
+            };
+            let lane = match self.transition_content {
+                Some(content) => lane.transition_content(content.clone()),
                 None => lane,
             };
             let lane = if track.kind == TrackKind::Caption { lane.fill(ClipFill::Caption).output_off(track.enabled == Some(false)) } else { lane };
@@ -970,7 +942,7 @@ impl Mapping<'_> {
                     }
                     reports.refused |= row.refused;
                     edits.extend(row.height.clone().map(|height| TimelineEdit::TrackHeight { track: *track, height, from: row.height_from }));
-                    if row.label_menu {
+                    if row.label_menu.is_some() {
                         memory.label_menu = Some(*track);
                         memory.label_open = true;
                     }
@@ -1161,6 +1133,15 @@ fn label_menu(
     (menu.inner.flatten(), menu.output.closed.is_some())
 }
 
+/// The edges of `clips` to snap to. They keep their clip, so a drag skips the edges of what it moves.
+fn clip_targets(clips: &[Vec<ClipInfo<'_>>]) -> SnapTargets {
+    let mut targets = SnapTargets::new();
+    for clip in clips.iter().flatten() {
+        targets.owned(clip.id, clip.range);
+    }
+    targets
+}
+
 impl<M: TimelineModel> Timeline<'_, M> {
     /// Shows the panel in the flow, filling the room it is given, and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> TimelineOutput {
@@ -1178,6 +1159,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             model,
             tool,
             snap,
+            snap_playhead,
             linked_selection,
             no_modifier_trims,
             follow,
@@ -1185,6 +1167,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             header_width,
             divider,
             content,
+            transition_content,
             wheel_scroll,
             toolbar_lead,
             render_bar,
@@ -1230,25 +1213,6 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let in_out = marked_range((mark_in, mark_out), format.rate, duration).filter(|_| mark_in.is_some() && mark_out.is_some());
             let work_area = model.work_area();
             let master = model.master_volume();
-            let visible = TimeRange::from_bounds(view.start, view.time_at(ui.available_width(), 0.0));
-            let clips: Vec<Vec<ClipInfo<'_>>> = tracks.iter().map(|track| model.clips(track.id, visible)).collect();
-            let transitions: Vec<Vec<TransitionInfo>> = tracks.iter().map(|track| model.transitions(track.id, visible)).collect();
-            let through_edits: Vec<Vec<ClipId>> = tracks.iter().map(|track| model.through_edits(track.id, visible)).collect();
-            let track_lines: Vec<Option<ValueLineInfo<'_>>> = tracks.iter().map(|track| model.track_line(track.id)).collect();
-            let clip_lines = index_clip_lines(clips.iter().flatten().filter_map(|clip| Some((clip.id, model.clip_line(clip.id)?))));
-            let targets = snap.then(|| {
-                let mut targets = SnapTargets::new();
-                // Clip edges keep their clip, so a drag skips the edges of what it moves.
-                for clip in clips.iter().flatten() {
-                    targets.owned(clip.id, clip.range);
-                }
-                targets.push(playhead);
-                targets.extend(markers.iter().map(|marker| marker.start));
-                targets.extend(marked_edges((mark_in, mark_out), format.rate, duration));
-                targets.ranges(work_area);
-                targets
-            });
-            let no_targets = SnapTargets::new();
             let of_side = |side: Side| -> Vec<usize> { (0..tracks.len()).filter(|&i| Side::of(tracks[i].kind) == side).collect() };
             let panes = [(Side::Caption, of_side(Side::Caption)), (Side::Upper, of_side(Side::Upper)), (Side::Lower, of_side(Side::Lower))];
             // The head block over the headers sets their least width; the headers are worked out before the view shows,
@@ -1258,24 +1222,6 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let least = head_stack(video).measure_in(ui, Proposal::Ideal, |ui, _| head_block(ui, &head)).x;
             let mut header = HeaderColumns::measure(ui, &tracks, header_width, least);
             header.switch_parts.clone_from(&switch_parts);
-            let shared = Panes {
-                words: &words,
-                header: &header,
-                selection: &selection,
-                targets: targets.as_ref(),
-                tool,
-                no_modifier_trims,
-                content: content.as_ref(),
-                clips: &clips,
-                transitions: &transitions,
-                through_edits: &through_edits,
-                edit_points: &picked_points,
-                gap,
-                in_out,
-                clip_lines: &clip_lines,
-                track_lines: &track_lines,
-                key: key.as_deref(),
-            };
             let palette = label_palette(&env.view());
             let sizes = TrackSizes::of(&env.tokens);
             let mut timecode_edit = EditEvents::new();
@@ -1298,7 +1244,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 .overlay(&overlay);
             // `<key>.tracks` names the time area, the lanes right of the headers; `<key>.zoomBar` its zoom scroll bar's
             // thumb and `<key>.zoomBar.track` the bar.
-            let area = match shared.key {
+            let area = match key.as_deref() {
                 Some(key) => {
                     let bar = part_key(key, "zoomBar");
                     area.track_key(part_key(key, "tracks")).bar_keys(bar.clone(), part_key(&bar, "track"))
@@ -1307,6 +1253,49 @@ impl<M: TimelineModel> Timeline<'_, M> {
             };
             let area = if fit { area.fitted(Bind::bound(&mut fit_on)) } else { area };
             let body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
+                // The view on screen, which a zoom eases: it still shows clips that the view the zoom goes to leaves out.
+                let view = time_axis(&Env::of(ui).view()).map_or(view, |axis| axis.view);
+                let visible = TimeRange::from_bounds(view.start, view.time_at(ui.available_width(), 0.0));
+                let clips: Vec<Vec<ClipInfo<'_>>> = tracks.iter().map(|track| model.clips(track.id, visible)).collect();
+                let transitions: Vec<Vec<TransitionInfo>> = tracks.iter().map(|track| model.transitions(track.id, visible)).collect();
+                let through_edits: Vec<Vec<ClipId>> = tracks.iter().map(|track| model.through_edits(track.id, visible)).collect();
+                let track_lines: Vec<Option<ValueLineInfo<'_>>> = tracks.iter().map(|track| model.track_line(track.id)).collect();
+                let clip_lines = index_clip_lines(clips.iter().flatten().filter_map(|clip| Some((clip.id, model.clip_line(clip.id)?))));
+                // What the playhead snaps to: every target but itself, which it would stay on.
+                let scrub_targets = {
+                    let mut targets = clip_targets(&clips);
+                    targets.extend(markers.iter().map(|marker| marker.start));
+                    targets.extend(marked_edges((mark_in, mark_out), format.rate, duration));
+                    targets.ranges(work_area);
+                    targets
+                };
+                let all_targets = {
+                    let mut targets = scrub_targets.clone();
+                    targets.push(playhead);
+                    targets
+                };
+                let targets = snap.then_some(&all_targets);
+                let no_targets = SnapTargets::new();
+                let shared = Panes {
+                    words: &words,
+                    header: &header,
+                    selection: &selection,
+                    targets,
+                    scrub_targets: (&scrub_targets, snap && snap_playhead),
+                    tool,
+                    no_modifier_trims,
+                    content: content.as_ref(),
+                    transition_content: transition_content.as_ref(),
+                    clips: &clips,
+                    transitions: &transitions,
+                    through_edits: &through_edits,
+                    edit_points: &picked_points,
+                    gap,
+                    in_out,
+                    clip_lines: &clip_lines,
+                    track_lines: &track_lines,
+                    key: key.as_deref(),
+                };
                 TopStrip::new(header.extent()).show(ui, |ui, _| {
                     head_stack(head.video).show(ui, |ui, _| {
                         (timecode_edit, timecode_error, toolbar) = head_block(ui, &head);
@@ -1330,6 +1319,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         if let Some(targets) = shared.targets {
                             ruler = ruler.snap(targets);
                         }
+                        ruler = ruler.scrub_snap(shared.scrub_targets.0, shared.scrub_targets.1);
                         if let Some(range) = work_area {
                             ruler = ruler.work_area(range);
                         }
@@ -1474,7 +1464,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
                     }
                     let look = ClipLook::of(&StyleCx::of_env(ui.ctx(), &Env::of(ui)));
-                    if let Some((event, moved)) = capture.edit(*id, &press, &axis, &look, targets.as_ref(), held.track_select.as_ref()) {
+                    if let Some((event, moved)) = capture.edit(*id, &press, &axis, &look, targets, held.track_select.as_ref()) {
                         if let Some((snapped, pointer)) = moved {
                             reports.snapped = snapped;
                             reports.drag = Some((capture.track, pointer));
@@ -1554,10 +1544,10 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         })
                     })
                     .collect();
-                if let (false, Some(area), Some(axis)) = (drops.is_empty(), panes_rect, axis) {
+                if let (false, Some(area), Some(_)) = (drops.is_empty(), panes_rect, axis) {
                     let targets = shared.targets.unwrap_or(&no_targets);
-                    let args = DropArgs { area, rows: &shown_rows, axis, targets, overlay: &overlay };
-                    edits.extend(DropLayer::new(&drops, args).show_at(ui, area).edits);
+                    let args = DropArgs { area, rows: &shown_rows, targets, overlay: &overlay };
+                    edits.extend(drops.iter().filter_map(|rule| rule(ui, &args)).map(TimelineEdit::Drop));
                 }
                 if let (false, Some(area), Some(axis), Some(pointer)) =
                     (gesture_bands.is_empty(), panes_rect, axis, pointer_state::frame(ui.ctx()).pos)
@@ -1974,8 +1964,11 @@ fn keyed<T: Props>(component: T, key: Option<&str>, child: &str) -> T {
 
 /// The block over the headers, a stack's body: the large timecode, then the toolbar. The panel measures it for the
 /// headers' least width and shows it in the top strip's head cell, so the lead members count in that width.
-/// Under [`TimelineLook::Video`], the room between the video and the audio pane reads as a `data.pane_gap` bar (black
-/// unless the theme pins it) with a divider rule along its foot, as a video editor parts its panes; other looks leave the split's own divider.
+/// Under [`TimelineLook::Video`], the room between the video and the audio pane reads as a black bar with a divider rule
+/// along its foot, as a video editor parts its panes; other looks leave the split's own divider.
+/// The bar parting a video editor's panes: black in every theme, as the picture's own bars are.
+const PANE_GAP: craft_theme::Rgba = craft_theme::Rgba::rgb(0, 0, 0);
+
 fn paint_pane_divider(ui: &Ui, frames: &[(Side, egui::Rect)]) {
     let env = Env::of(ui);
     if env.get::<TimelineLook>() != TimelineLook::Video {
@@ -1990,7 +1983,7 @@ fn paint_pane_divider(ui: &Ui, frames: &[(Side, egui::Rect)]) {
     }
     let colors = &env.tokens.color;
     let painter = ui.painter();
-    painter.rect_filled(gap, 0.0, craft_ui::style::rgba_color(colors.data.pane_gap));
+    painter.rect_filled(gap, 0.0, craft_ui::style::rgba_color(PANE_GAP));
     let edge = env.tokens.stroke.thin;
     painter.hline(gap.x_range(), gap.bottom() - edge / 2.0, egui::Stroke::new(edge, craft_ui::style::rgba_color(colors.line.divider)));
 }

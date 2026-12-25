@@ -259,6 +259,8 @@ pub struct State {
     last: HashMap<u16, [Option<f32>; 5]>,
     /// The pens an event has come from since they were listed.
     heard: HashSet<u16>,
+    /// Devices whose rotation axis has supplied a valid value in this device listing.
+    rotation_readings: HashSet<u16>,
     /// The current tool id of each pen with a shared wheel, as xf86-input-wacom reports it.
     tools: HashMap<u16, u32>,
 }
@@ -272,6 +274,7 @@ impl State {
         let unchanged = |id: &u16| devices.get(id).is_some_and(|d| self.devices.get(id) == Some(d));
         self.last.retain(|id, _| unchanged(id));
         self.heard.retain(|id| unchanged(id));
+        self.rotation_readings.retain(|id| unchanged(id));
         self.tools.retain(|id, _| unchanged(id));
         self.devices = devices;
     }
@@ -317,6 +320,33 @@ impl State {
         self.handle_raw(id, valuators)
     }
 
+    /// Map one event and keep its numeric sample and rotation evidence together.
+    pub fn handle_reading(&mut self, id: u16, valuators: impl IntoIterator<Item = (u16, f64)>) -> crate::ReadingUpdate {
+        let update = self.handle(id, valuators);
+        self.reading_update(id, update)
+    }
+
+    /// [`State::handle_raw`] with the matching rotation evidence.
+    pub fn handle_raw_reading(&mut self, id: u16, valuators: impl IntoIterator<Item = (u16, f64, f64)>) -> crate::ReadingUpdate {
+        let update = self.handle_raw(id, valuators);
+        self.reading_update(id, update)
+    }
+
+    /// [`State::handle_raw_before_tool_read`] with the matching rotation evidence.
+    pub fn handle_raw_reading_before_tool_read(&mut self, id: u16, valuators: impl IntoIterator<Item = (u16, f64, f64)>) -> crate::ReadingUpdate {
+        let update = self.handle_raw_before_tool_read(id, valuators);
+        self.reading_update(id, update)
+    }
+
+    fn reading_update(&self, id: u16, update: Update) -> crate::ReadingUpdate {
+        match update {
+            Update::Keep => crate::ReadingUpdate::Keep,
+            Update::Set(sample) => {
+                crate::ReadingUpdate::Set(sample.map(|sample| crate::Reading::new(sample, Some(self.rotation_readings.contains(&id)))))
+            }
+        }
+    }
+
     /// Whether device `id` is one of Xwayland's (its listed name starts with `xwayland-`).
     pub fn is_xwayland(&self, id: u16) -> bool {
         self.devices.get(&id).is_some_and(|d| d.name.get(..9).is_some_and(|p| p.eq_ignore_ascii_case("xwayland-")))
@@ -352,6 +382,14 @@ impl State {
         let last = self.last.entry(id).or_default();
         for (number, v, raw) in valuators {
             for axis in device.axes.iter().chain(&device.shared_wheel).filter(|a| a.number == number) {
+                if axis.kind == AxisKind::Rotation {
+                    let valid = if device.rotation_times_max { libinput_rotation(raw, axis.max).is_some() } else { v.is_finite() };
+                    if valid {
+                        self.rotation_readings.insert(id);
+                    } else {
+                        self.rotation_readings.remove(&id);
+                    }
+                }
                 let value = match axis.kind {
                     AxisKind::TiltX | AxisKind::TiltY if raw.is_finite() => Some(axis.map(raw)),
                     // An angle that does not decode reads 0, not the last angle.
@@ -796,3 +834,7 @@ mod tests {
         assert_eq!(st.first_event(11), Some("Wacom Intuos Pro M Pen stylus"));
     }
 }
+
+#[cfg(test)]
+#[path = "pen/rotation_tests.rs"]
+mod rotation_tests;

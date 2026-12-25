@@ -20,14 +20,14 @@ pub(crate) use autoscroll::{MiddleAutoscroll, paint_mark};
 pub use bar::{NavigateBar, NavigateBarOutput};
 pub use birds_eye::BirdsEyeView;
 pub use keys::PageKey;
-pub use options::{MiddleAutoscrollFeel, MiddleButton, NavigationOptions, WheelScheme};
+pub use options::{MiddleAutoscrollFeel, MiddleButton, MiddlePress, NavigationOptions, WheelScheme};
 pub use turn::{TurnAxis, wheel_turn};
 pub use wheel::{WheelAction, WheelInput, WheelNavigation};
 
-use super::frame_step;
-use craft_behavior::kurbo::{Rect as DocRect, Size, Vec2 as DocVec};
+use super::{CanvasScrollbars, CanvasSpace, ViewTarget, clamped, frame_step};
+use craft_behavior::kurbo::{Point, Rect as DocRect, Size, Vec2 as DocVec};
 use craft_behavior::{CanvasView, Wheel, WheelPhase, WheelUnit};
-use egui::{Rect, Vec2};
+use egui::{Pos2, Rangef, Rect, Vec2};
 
 /// Moves `view` by `delta` screen points (a Hand drag, a scroll): the document follows the pointer, in any rotation
 /// or mirror.
@@ -114,6 +114,11 @@ impl PanRest {
 /// Flick panning: releasing a Hand drag (the selected Hand, the Space Hand or a middle-button drag) while the pointer
 /// still moves keeps the view gliding that way, slowing to a stop. A click, a new drag or a key stops it
 /// ([`stop`](Self::stop)). The Hand tool or the app keeps one per view.
+///
+/// The glide follows the reference application's, measured with its GPU canvas (photocraft#16007): the speed halves
+/// about every 0.33 s, so the glide runs on for about the release speed times 0.48 s, and a release at 5000 points per
+/// second stops after about 1.85 s. A pointer that rests before the release glides much less: after 0.1 s of rest
+/// only a small part of the glide is left, after 0.3 s none.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FlickPan {
     /// Recent drag steps: time, pass interval, delta.
@@ -125,14 +130,24 @@ pub struct FlickPan {
 }
 
 impl FlickPan {
-    /// Pointer movement this recent (seconds) sets the release velocity.
+    /// Pointer movement this long (seconds) before the last move sets the release velocity.
     const WINDOW: f64 = 0.08;
-    /// Time constant of the exponential friction (seconds).
-    const TAU: f32 = 0.18;
+    /// A release this soon (seconds) after the last move counts as one while moving: the release comes a pass or two
+    /// after the last move.
+    const GRACE: f64 = 0.05;
+    /// Time constant (seconds) with which a rest before the release takes speed out of the flick: the reference
+    /// application kept about an eighth of the glide after a 0.1 s rest and none after 0.3 s.
+    const STILL: f64 = 0.025;
+    /// Drag steps kept for the release: the window and the longest rest that can still glide.
+    const KEEP: f64 = 0.4;
+    /// Time constant of the exponential friction (seconds): the speed halves about every 0.33 s, as in the reference
+    /// application.
+    const TAU: f32 = 0.48;
     /// A release slower than this (points per second) does not glide.
     const MIN_START: f32 = 150.0;
-    /// The glide stops below this speed.
-    const MIN_SPEED: f32 = 15.0;
+    /// The glide stops below this speed: a release at 5000 points per second stops after about 1.85 s, as in the
+    /// reference application.
+    const MIN_SPEED: f32 = 100.0;
     /// Fastest glide; a glitchy delta cannot fling the view away.
     const MAX_SPEED: f32 = 6000.0;
 
@@ -151,7 +166,7 @@ impl FlickPan {
         if delta.is_finite() {
             self.samples.push((now, dt, delta));
         }
-        self.samples.retain(|sample| now - sample.0 <= Self::WINDOW);
+        self.samples.retain(|sample| now - sample.0 <= Self::KEEP);
     }
 
     /// The drag ended at `now`. With `enabled` (Enable Flick Panning) and a release still moving, a glide starts.
@@ -165,11 +180,15 @@ impl FlickPan {
         self.velocity = (enabled && v.length() >= Self::MIN_START).then_some(v);
     }
 
-    /// Pointer velocity over the last `WINDOW` seconds before `now`.
+    /// Pointer velocity over the `WINDOW` seconds up to the last move, less what a rest from that move to `now`
+    /// takes out of it.
     fn release_velocity(&self, now: f64) -> Vec2 {
+        let Some(&(moved_at, _, _)) = self.samples.iter().rev().find(|sample| sample.2 != Vec2::ZERO) else {
+            return Vec2::ZERO;
+        };
         let (mut moved, mut seconds) = (Vec2::ZERO, 0.0f32);
         for &(at, dt, delta) in &self.samples {
-            if now - at <= Self::WINDOW {
+            if at <= moved_at && moved_at - at <= Self::WINDOW {
                 moved += delta;
                 seconds += dt;
             }
@@ -177,7 +196,8 @@ impl FlickPan {
         if seconds <= 1e-4 {
             return Vec2::ZERO;
         }
-        let v = moved / seconds;
+        let rest = (now - moved_at - Self::GRACE).max(0.0);
+        let v = moved / seconds * (-rest / Self::STILL).exp() as f32;
         if !v.is_finite() {
             return Vec2::ZERO;
         }
@@ -344,6 +364,45 @@ impl TouchpadGlide {
 pub struct Autoscroll;
 
 impl Autoscroll {
+    /// The view for one pointer event outside the image area, before the tool reads the document below it.
+    pub(crate) fn at_pointer(
+        space: CanvasSpace,
+        target: ViewTarget,
+        navigation: &NavigationOptions,
+        image_area: Rect,
+        pointer: Pos2,
+    ) -> Option<CanvasView> {
+        let mut view = if space.easing() { space.view } else { space.target() };
+        let scale = space.pixels_per_point;
+        if target.is_unbounded() || !image_area.is_positive() || !pointer.is_finite() || !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
+        let past = pointer - image_area.clamp(pointer);
+        if past == Vec2::ZERO {
+            return None;
+        }
+        let axis = |distance: f32| {
+            if distance == 0.0 { 0.0 } else { distance.signum() * (distance.abs() * scale / 2.0).clamp(1.0, 32.0) / scale }
+        };
+        let step = Vec2::new(axis(past.x), axis(past.y));
+        // The scroll bars have no pasteboard range for a turned view: stop at the image's edge, as the edge scroll does.
+        if navigation.overscroll && view.rotation.abs() >= 1e-8 {
+            return Self::scroll_in(&mut view, step, target.bounds()).map(|_| view);
+        }
+        let delta = view.unmap_vec(step);
+        if !delta.x.is_finite() || !delta.y.is_finite() {
+            return None;
+        }
+        let before = view.center;
+        view.center += delta;
+        if navigation.overscroll {
+            CanvasScrollbars::clamp_overscroll(&mut view, DocRect::from_origin_size(Point::ZERO, target.document));
+        } else {
+            view = clamped(view, Some(target), navigation);
+        }
+        (view.center != before).then_some(view)
+    }
+
     /// Slowest scroll, points per second.
     pub const MIN_SPEED: f32 = 120.0;
     /// Fastest scroll, points per second.
@@ -392,12 +451,67 @@ impl Autoscroll {
             axis(step.y, image.top(), image.bottom(), canvas.top(), canvas.bottom()),
         );
         let d = view.unmap_vec(step);
-        let moved = d.x.is_finite() && d.y.is_finite() && (d.x.abs() > 1e-3 || d.y.abs() > 1e-3);
-        if moved {
-            view.center += d;
+        // What is left of the step counts in screen points, so a deep zoom, where a point covers very little of the
+        // document, still scrolls.
+        if !d.x.is_finite() || !d.y.is_finite() || (step.x.abs() <= 1e-3 && step.y.abs() <= 1e-3) {
+            return None;
         }
-        moved.then_some(d)
+        let from = view.center;
+        let nearest = from + d;
+        // Far from the origin the center rounds to numbers that are points apart on screen: where the nearest one draws
+        // the image's edge inside the canvas, the first of the numbers before it that does not serves, or the center
+        // stays; the other axis still moves.
+        let xs = short_of(nearest.x, from.x);
+        let ys = short_of(nearest.y, from.y);
+        let mut rounded = xs.into_iter().flat_map(|x| ys.map(|y| Point::new(x, y)));
+        // On a turned view one document axis moves both screen axes: neither goes against the step, or moves without one,
+        // by more than the center's own spacing there.
+        let spacing = |v: f64| v.abs().next_up() - v.abs();
+        let grain = SLACK + view.map_vec(DocVec::new(spacing(from.x), spacing(from.y))).length();
+        let along = |by: f32, step: f32| by * step > 0.0 || by.abs() <= grain;
+        let center = rounded.find(|&center| {
+            let by = view.map_vec(center - from);
+            let mut next = *view;
+            next.center = center;
+            let Some(next) = document_bounds(&next, document) else { return false };
+            along(by.x, step.x)
+                && along(by.y, step.y)
+                && keeps_edges(image.x_range(), next.x_range(), canvas.x_range())
+                && keeps_edges(image.y_range(), next.y_range(), canvas.y_range())
+        })?;
+        // A step that rounds away has not moved the view.
+        if center == from {
+            return None;
+        }
+        view.center = center;
+        Some(center - from)
     }
+}
+
+/// What the rounding of screen points may take from an autoscroll step, in points.
+const SLACK: f32 = 0.1;
+
+/// `to`, the three numbers before it on the way from `from`, and `from`. The view's own offset rounds as the center does,
+/// so the drawn edge is off by up to about three of them.
+fn short_of(to: f64, from: f64) -> [f64; 5] {
+    let before = |v: f64| {
+        if v > from {
+            v.next_down()
+        } else if v < from {
+            v.next_up()
+        } else {
+            v
+        }
+    };
+    let (one, two) = (before(to), before(before(to)));
+    [to, one, two, before(two), from]
+}
+
+/// Whether an image that covered `before` along a screen axis and covers `after` still reaches each end of `canvas` that
+/// it reached. An image that fits the canvas along the axis has no edge to keep.
+fn keeps_edges(before: Rangef, after: Rangef, canvas: Rangef) -> bool {
+    before.span() <= canvas.span()
+        || ((before.min > canvas.min || after.min <= canvas.min + SLACK) && (before.max < canvas.max || after.max >= canvas.max - SLACK))
 }
 
 /// The document's bounds on screen as `view` draws it (the bounding box of the turned quad).

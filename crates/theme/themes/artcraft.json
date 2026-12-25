@@ -18,8 +18,8 @@
   },
   "shape": null,
   "light": {
+    "accent.indicator": "#378ef0",
     "accent.soft": "#d6d6d6",
-    "accent.solid": "#378ef0",
     "accent.text": "#1062c4",
     "caption.close_hover": "#c42b1c",
     "caption.close_text": "#ffffff",
@@ -37,11 +37,11 @@
     "text.faint": "#585858",
     "text.muted": "#404040",
     "text.normal": "#141414",
-    "text.on_accent": "#ffffff"
+    "text.on_accent_indicator": "#ffffff"
   },
   "dark": {
+    "accent.indicator": "#378ef0",
     "accent.soft": "#6e6e6e",
-    "accent.solid": "#378ef0",
     "caption.close_hover": "#c42b1c",
     "caption.close_text": "#ffffff",
     "line.border": "#424242",
@@ -59,7 +59,7 @@
     "text.faint": "#c8c8c8",
     "text.muted": "#dfdfdf",
     "text.normal": "#eeeeee",
-    "text.on_accent": "#ffffff"
+    "text.on_accent_indicator": "#ffffff"
   },
   "high_contrast": {
     "dark": {
@@ -69,11 +69,13 @@
   "apps": {
     "wordcraft": {
       "shape": {
-        "button_radius": 4
+        "radius": {
+          "button": 4
+        }
       },
       "light": {
+        "accent.indicator": "#3b5bdb",
         "accent.soft": "#dde3f8",
-        "accent.solid": "#3b5bdb",
         "accent.text": "#2b47b5",
         "line.border": "#e1e1e1",
         "line.control_edge": "#8a8a8a",
@@ -87,12 +89,11 @@
         "text.disabled": "#a8a8a8",
         "text.faint": "#5c5c5c",
         "text.muted": "#4d4d4d",
-        "text.normal": "#242424",
-        "text.on_accent": "#ffffff"
+        "text.normal": "#242424"
       },
       "dark": {
+        "accent.indicator": "#7a93f0",
         "accent.soft": "#2e3a66",
-        "accent.solid": "#7a93f0",
         "accent.text": "#9cb0f5",
         "line.border": "#3a3a3a",
         "line.control_edge": "#7a7a7a",
@@ -108,7 +109,7 @@
         "text.faint": "#bbbbbb",
         "text.muted": "#d2d2d2",
         "text.normal": "#eeeeee",
-        "text.on_accent": "#11162e"
+        "text.on_accent_indicator": "#11162e"
       },
       "high_contrast": {
         "dark": {
@@ -118,8 +119,8 @@
     },
     "pdfcraft": {
       "light": {
+        "accent.indicator": "#1b63e0",
         "accent.soft": "#e3ecfd",
-        "accent.solid": "#1b63e0",
         "accent.text": "#1755c4",
         "line.border": "#dadade",
         "line.divider": "#e8e8eb",
@@ -137,8 +138,8 @@
         "text.normal": "#222226"
       },
       "dark": {
+        "accent.indicator": "#4b8bf5",
         "accent.soft": "#243657",
-        "accent.solid": "#4b8bf5",
         "accent.text": "#8cb6fa",
         "line.border": "#3c3c43",
         "line.divider": "#333339",
@@ -154,7 +155,7 @@
         "text.faint": "#a9a9b0",
         "text.muted": "#bdbdc5",
         "text.normal": "#ececef",
-        "text.on_accent": "#19191c"
+        "text.on_accent_indicator": "#19191c"
       },
       "high_contrast": {
         "dark": {
@@ -165,7 +166,7 @@
     "deckcraft": {
       "controls": "distinct",
       "light": {
-        "accent.solid": "#d95a1a",
+        "accent.indicator": "#d95a1a",
         "accent.text": "#b54b16",
         "line.divider": "#e1e1e1",
         "state.hover": "#ebebeb",
@@ -173,11 +174,10 @@
         "state.selected": "#e6e6e6",
         "surface.canvas": "#f0f0f0",
         "surface.chrome": "#f5f5f5",
-        "surface.panel": "#ffffff",
-        "text.on_accent": "#ffffff"
+        "surface.panel": "#ffffff"
       },
       "dark": {
-        "accent.solid": "#f26b1d",
+        "accent.indicator": "#f26b1d",
         "accent.text": "#fbcdb2",
         "line.border": "#4a4a4a",
         "line.divider": "#484848",
@@ -187,20 +187,17 @@
         "surface.canvas": "#1e1e1e",
         "surface.chrome": "#262626",
         "surface.panel": "#333333",
-        "surface.raised": "#3d3d3d",
-        "text.on_accent": "#ffffff"
+        "surface.raised": "#3d3d3d"
       }
     },
     "soundcraft": {
       "light": {
-        "accent.solid": "#3e74b4",
-        "accent.text": "#3b6eab",
-        "text.on_accent": "#ffffff"
+        "accent.indicator": "#3e74b4",
+        "accent.text": "#3b6eab"
       },
       "dark": {
-        "accent.solid": "#4084c4",
-        "accent.text": "#c4d9ed",
-        "text.on_accent": "#ffffff"
+        "accent.indicator": "#4084c4",
+        "accent.text": "#c4d9ed"
       }
     },
     "photocraft": {

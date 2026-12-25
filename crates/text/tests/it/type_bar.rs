@@ -5,6 +5,10 @@
 //! #12061: the type bar's orientation toggle. The host says whether it has a text layer to convert, and a greyed
 //! toggle takes no click; a host that says nothing keeps the toggle it always had.
 //!
+//! #21480 (PhotoCraft): a host can name the mark the colour well shows while the characters in hand differ in colour;
+//! with `MixedMark::QuestionOnWhite` the mixed well is a black question mark on white and still reads "Mixed", and a
+//! single colour keeps its colour well.
+//!
 //! The type bar's font style select keeps the wheel out once it has focus; the anti-aliasing select beside it still
 //! steps on the wheel with focus.
 
@@ -15,8 +19,9 @@ use craft_behavior::{EditEvent, GESTURE_GAP, IconId};
 use craft_text::ui::character::{CharacterChange, CharacterValues, ParagraphValues};
 use craft_text::ui::type_bar::{TypeBar, TypeBarChange};
 use craft_text::ui::type_options::{TextAntiAlias, TextOrientation};
-use craft_theme::Rgba;
+use craft_theme::{Contrast, Mode, Rgba, Srgba};
 use craft_ui::contract::Role;
+use craft_ui::primitives::MixedMark;
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::testing::pointer::{moved, wheel_lines};
 use craft_ui::testing::{Fixture, trial};
@@ -221,4 +226,85 @@ fn a_vertical_target_is_greyed_by_the_same_word() {
     assert!(fixture.tree().is_disabled_key(target.node), "the vertical bar is greyed by the same word");
     fixture.click(&target).idle(4);
     assert!(orientations(&edits).is_empty(), "the greyed vertical toggle asks for nothing: {:?}", changes(&edits));
+}
+
+/// What the next frame paints in `well`: the colours of the question marks centred inside it, and whether a white fill
+/// covers its middle while staying inside it (to a point of slack). The Character panel's trials read their well with it.
+pub(crate) fn well_face(fixture: &mut Fixture, well: egui::Rect) -> (Vec<egui::Color32>, bool) {
+    let white = egui::Color32::from(Srgba::WHITE);
+    let shapes = fixture.frame_shapes();
+    let marks = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text)
+                if text.galley.text() == "?" && well.contains(egui::Rect::from_min_size(text.pos, text.galley.size()).center()) =>
+            {
+                text.galley.job.sections.first().map(|section| section.format.color)
+            }
+            _ => None,
+        })
+        .collect();
+    let on_white = shapes.iter().any(|shape| {
+        matches!(shape, egui::Shape::Rect(rect)
+            if rect.fill == white && rect.rect.contains(well.center()) && well.expand(1.0).contains_rect(rect.rect))
+    });
+    (marks, on_white)
+}
+
+/// The bar over `color` whose well shows `mark` for a mixed colour (`None`: the bar's default), collecting the colour
+/// requests the well files. In a dark theme, whose sunken well is not white, so a white face can only come from the mark.
+fn marked_bar(color: Option<Rgba>, mark: Option<MixedMark>) -> (Fixture, Rc<RefCell<Vec<ColorRequest>>>) {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let sink = asked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let character = CharacterValues { color, ..CharacterValues::default() };
+        let (paragraph, families, styles) = (ParagraphValues::default(), Vec::<String>::new(), Vec::<String>::new());
+        let bar = TypeBar::new(&character, &paragraph, &families, &styles);
+        let bar = match mark {
+            Some(mark) => bar.mixed_mark(mark),
+            None => bar,
+        };
+        if let Some(request) = bar.show(ui).requests.take_color() {
+            sink.borrow_mut().push(request);
+        }
+    });
+    fixture.theme(Mode::Dark, Contrast::Standard);
+    (fixture, asked)
+}
+
+/// A mixed colour with the host's `QuestionOnWhite` shows a black question mark on a white well, with at least 3:1,
+/// while the well still reads "Mixed" and its click still files one request with no colour. A bar that names no mark
+/// keeps the shared mixed well, which shows no question mark.
+#[trial]
+fn a_mixed_well_named_the_question_on_white_is_a_black_mark_on_white() {
+    let (mut fixture, _) = marked_bar(None, None);
+    let plain = well(&mut fixture);
+    let (marks, on_white) = well_face(&mut fixture, plain.rect);
+    assert!(marks.is_empty() && !on_white, "a bar that names no mark keeps the shared mixed well: {marks:?}");
+
+    let (mut fixture, asked) = marked_bar(None, Some(MixedMark::QuestionOnWhite));
+    let target = well(&mut fixture);
+    assert_eq!(fixture.tree().value_of(target.node), Some("Mixed"), "the marked well still reads Mixed");
+    let (marks, on_white) = well_face(&mut fixture, target.rect);
+    assert_eq!(marks, vec![egui::Color32::from(Srgba::BLACK)], "one question mark, in black, inside the well");
+    assert!(on_white, "the well under the mark is white");
+    let ratio = craft_theme::contrast_ratio(Rgba::from(marks[0]), Rgba::from(egui::Color32::from(Srgba::WHITE)));
+    assert!(ratio >= 3.0, "the mark has 3:1 on its well: {ratio}");
+    fixture.click(&target).idle(4);
+    let asked = asked.borrow();
+    assert_eq!(asked.len(), 1, "its click files one request");
+    assert_eq!(asked[0].color, None, "and the request carries no colour, as a mixed well's does");
+}
+
+/// A single colour keeps its colour well whatever mark the host names for a mixed one: it names its colour and shows no
+/// question mark and no white face.
+#[trial]
+fn a_single_colour_keeps_its_well_under_the_question_on_white() {
+    let (mut fixture, _) = marked_bar(Some(INK), Some(MixedMark::QuestionOnWhite));
+    let target = well(&mut fixture);
+    let shown = fixture.tree().value_of(target.node).unwrap_or_default().to_string();
+    assert!(shown.starts_with('#') && shown.len() == 7, "the well names its colour: {shown}");
+    let (marks, on_white) = well_face(&mut fixture, target.rect);
+    assert!(marks.is_empty(), "a single colour shows no question mark: {marks:?}");
+    assert!(!on_white, "and no white face");
 }

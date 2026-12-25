@@ -45,7 +45,8 @@ pub enum HexShorthand {
 ///
 /// Typed text reads with or without a leading `#`, in either case: three digits per channel count (`F80` is #FF8800
 /// with one digit), and with `alpha` four. A colour typed without alpha digits keeps the alpha it had when editing
-/// began. A draft applies as soon as it is a colour.
+/// began. A draft applies as soon as it is a colour. With [`notations`](Self::notations) it also reads the other common
+/// ways of writing a colour.
 ///
 /// With [`short_input`](Self::short_input) a six-digit field also reads other counts, as the reference image editor's
 /// Color Picker does: fewer digits pad on the left with zeros (`12` is `000012`), and more read as the closest value,
@@ -57,6 +58,8 @@ pub struct HexCodec {
     digits: usize,
     /// Whether the alpha digits are shown and read.
     alpha: bool,
+    /// Whether text may also be `0x` digits, `rgb(r, g, b)` or three channel values.
+    notations: bool,
     /// Whether the text starts with the `#`.
     prefix: HexPrefix,
     /// Whether the one-digit shorthand of a two-digit codec reads.
@@ -69,7 +72,15 @@ pub struct HexCodec {
 
 impl Default for HexCodec {
     fn default() -> Self {
-        HexCodec { digits: 2, alpha: false, prefix: HexPrefix::None, shorthand: HexShorthand::Read, short_input: false, lower_case: false }
+        HexCodec {
+            digits: 2,
+            alpha: false,
+            notations: false,
+            prefix: HexPrefix::None,
+            shorthand: HexShorthand::Read,
+            short_input: false,
+            lower_case: false,
+        }
     }
 }
 
@@ -106,6 +117,14 @@ impl HexCodec {
         self
     }
 
+    /// Whether typed text may also be a colour written another common way: hex digits after `0x`, `rgb(r, g, b)`, or three
+    /// channel values 0 to 255 separated by commas or spaces (`12, 34, 56`). Off by default. A colour written with channel
+    /// values keeps the alpha it had and applies on commit, as a shorthand does.
+    pub fn notations(mut self, on: bool) -> Self {
+        self.notations = on;
+        self
+    }
+
     /// Whether a six-digit field (two digits per channel, no alpha) reads any count of digits: fewer than six pad on
     /// the left with zeros, three still read as the shorthand, and more than six read as `FFFFFF`, the closest value,
     /// with the typed number noted as held. Such input applies on commit only. Off by default; other forms ignore it.
@@ -131,10 +150,27 @@ impl HexCodec {
         if self.alpha { 4 } else { 3 }
     }
 
-    /// The digits of `text`: trimmed and less one `#`.
-    fn digits_of(text: &str) -> &str {
+    /// The digits of `text`: trimmed and less one `#`, and with `notations` less one `0x`.
+    fn digits_of<'t>(&self, text: &'t str) -> &'t str {
         let text = text.trim();
-        text.strip_prefix('#').unwrap_or(text)
+        let text = text.strip_prefix('#').unwrap_or(text);
+        match self.notations {
+            true => text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")).unwrap_or(text),
+            false => text,
+        }
+    }
+
+    /// With `notations`, the channels of a colour written as `rgb(r, g, b)` or as three values 0 to 255 separated by
+    /// commas or spaces.
+    fn written(&self, text: &str) -> Option<[u8; 3]> {
+        if !self.notations {
+            return None;
+        }
+        let lower = text.trim().to_ascii_lowercase();
+        let inner = lower.strip_prefix("rgb").map_or(lower.as_str(), |rest| rest.trim().trim_start_matches('(').trim_end_matches(')'));
+        let parts: Vec<&str> = inner.split(|c: char| c == ',' || c.is_whitespace()).filter(|part| !part.is_empty()).collect();
+        let [r, g, b] = parts.as_slice() else { return None };
+        Some([r.parse().ok()?, g.parse().ok()?, b.parse().ok()?])
     }
 
     /// Whether `digits` are the shorthand of a two-digit codec: one digit a channel, each read doubled.
@@ -163,9 +199,10 @@ impl Codec for HexCodec {
     /// The colour of `text`; with short input, a number longer than six digits is held to `FFFFFF` and the note
     /// carries the number typed.
     fn parse_tagged(&self, text: &str, start: &Rgba) -> Result<(Rgba, ParseNote), NotAValue> {
-        let digits = Self::digits_of(text);
+        let digits = self.digits_of(text);
         if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(NotAValue);
+            let [.., alpha] = start.0;
+            return self.written(text).map(|[r, g, b]| (Rgba([r, g, b, alpha]), ParseNote::default())).ok_or(NotAValue);
         }
         let [.., alpha] = start.0;
         let full = 3 * self.digits;
@@ -203,10 +240,13 @@ impl Codec for HexCodec {
         }
     }
 
-    /// A shorthand's digits are the start of a full colour (`336` of `336699`): they apply on commit only. With short
-    /// input, so does every count but six.
+    /// A shorthand's digits are the start of a full colour (`336` of `336699`): they apply on commit only, as channel
+    /// values do (`12, 34, 5` of `12, 34, 56`). With short input, so does every count but six.
     fn applies_as_typed(&self, text: &str) -> bool {
-        let digits = Self::digits_of(text);
+        let digits = self.digits_of(text);
+        if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return false;
+        }
         if self.reads_short() {
             return digits.len() == 3 * self.digits;
         }
@@ -214,11 +254,12 @@ impl Codec for HexCodec {
     }
 
     fn is_blank(&self, text: &str) -> bool {
-        Self::digits_of(text).is_empty()
+        self.digits_of(text).is_empty()
     }
 
     fn filter(&self, c: char) -> bool {
-        c == '#' || c.is_ascii_hexdigit()
+        // Parse written colours intact: dropping characters can turn a triple into hex or `50%` into the byte 50.
+        self.notations || c == '#' || c.is_ascii_hexdigit()
     }
 
     fn caret_on_focus(&self, _text: &str) -> Caret {
@@ -283,6 +324,14 @@ impl<'a> TextField<'a, HexCodec> {
     #[must_use]
     pub fn alpha(mut self, on: bool) -> Self {
         self.codec = self.codec.alpha(on);
+        self
+    }
+
+    /// Whether the field also takes a colour written as `0x` digits, `rgb(r, g, b)` or three channel values; off by
+    /// default ([`HexCodec::notations`]).
+    #[must_use]
+    pub fn notations(mut self, on: bool) -> Self {
+        self.codec = self.codec.notations(on);
         self
     }
 
