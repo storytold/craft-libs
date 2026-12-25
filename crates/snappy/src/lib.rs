@@ -7,6 +7,7 @@
 //! - [`uncompressed_len`] reads the length a stream declares.
 //! - [`compress`] writes a stream: greedy matching over a hash of four bytes. The format's length
 //!   holds at most 4 GiB less one byte, so longer input is an error.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 /// Why a stream couldn't be expanded or written.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

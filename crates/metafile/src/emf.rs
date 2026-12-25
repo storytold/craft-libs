@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use crate::bytes::Bytes;
-use crate::canvas::{BS_HATCHED, BS_NULL, Brush, Canvas, LogFont, MAX_DASH_ENTRIES, Mask, Obj, PS_NULL, Pen, Rops, Xform, colorref, corners};
+use crate::canvas::{
+    BS_HATCHED, BS_NULL, Brush, Canvas, LogFont, MAX_DASH_ENTRIES, Mask, Obj, PS_NULL, Pen, Rops, STEPS_PER_RECT, Xform, colorref, corners,
+};
 use crate::combine::MAX_REGION_RECTS;
 use crate::dib::{self, Blend, Rgba};
 use crate::geom::{self, ArcKind, P};
@@ -28,6 +30,12 @@ const MAX_MASK_PIXELS: f64 = 4_000_000.0;
 /// LogPenEx pen type bits; PS_COSMETIC pens are one device pixel wide.
 const PS_TYPE_MASK: u32 = 0x000F_0000;
 const PS_COSMETIC: u32 = 0;
+/// The type of a RegionData object, the only one there is.
+const RDH_RECTANGLES: u32 = 1;
+/// The modes of EMR_GRADIENTFILL.
+const GRADIENT_FILL_RECT_H: u32 = 0;
+const GRADIENT_FILL_RECT_V: u32 = 1;
+const GRADIENT_FILL_TRIANGLE: u32 = 2;
 
 pub(crate) fn is_emf(b: Bytes) -> bool {
     b.u32(0) == Some(1) && b.u32(40) == Some(EMF_SIGNATURE)
@@ -224,9 +232,16 @@ fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
         81 => stretch_dibits(cv, r),
         114 => alphablend(cv, r),
         116 => transparentblt(cv, r),
+        71..=74 | 118 => {
+            let read = if typ == 118 { gradient_fill(cv, r) } else { paint_region(cv, r, typ) };
+            if read.is_none() {
+                cv.skip();
+            }
+            read
+        }
         t if IGNORED.contains(&t) => Some(()),
         _ => {
-            cv.skipped = cv.skipped.saturating_add(1);
+            cv.skip();
             Some(())
         }
     };
@@ -239,38 +254,102 @@ fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
 const IGNORED: &[u32] = &[1, 13, 16, 21, 23, 48, 49, 50, 51, 52, 65, 70, 98, 99, 100, 101, 104, 109, 110, 111, 112, 113, 119, 120, 121, 122];
 
 /// EMR_EXTSELECTCLIPRGN: `cbRgnData` bytes of `RGNDATA` (rectangles in logical units) and a region
-/// mode. No region data selects the default clip. A region of more than [`MAX_REGION_RECTS`]
-/// rectangles is not read: the clip stays as it was and is counted in `ignored_clips`.
+/// mode. No region data selects the default clip. With a region that is not read, or a record that ends
+/// before the mode does, the clip stays as it was and is counted in `ignored_clips`.
 fn ext_select_clip(cv: &mut Canvas, r: Bytes) -> Option<()> {
-    let cb = r.u32(8)? as usize;
-    let mode = r.u32(12)?;
+    let (Some(cb), Some(mode)) = (r.u32(8), r.u32(12)) else {
+        cv.ignore_clip();
+        return None;
+    };
     if cb == 0 {
         cv.reset_clip();
         return Some(());
     }
-    let header = 16;
-    if cb < 32 {
+    match held_rects(r, 16, cb as usize) {
+        Some(rects) => cv.select_clip_rects(&rects, mode),
+        None => cv.ignore_clip(),
+    }
+    Some(())
+}
+
+/// The rectangles of a RegionData object (MS-EMF 2.2.24) of `size` bytes at `off`: a header of 32
+/// bytes with the region's type at 4 and its rectangle count at 8, then the rectangles, of which those
+/// past `size` are left out. None when the header does not fit in `size` bytes, when the header or a
+/// rectangle runs past the record, for another type of region and for a count of more than
+/// [`MAX_REGION_RECTS`].
+fn held_rects(r: Bytes, off: usize, size: usize) -> Option<Vec<[f64; 4]>> {
+    let held = size.checked_sub(32)? / 16;
+    r.slice(off, 32)?;
+    let count = r.u32(off + 8)? as usize;
+    if r.u32(off + 4)? != RDH_RECTANGLES || count > MAX_REGION_RECTS {
+        return None;
+    }
+    (0..count.min(held)).map(|i| rect32(r, off + 32 + i * 16)).collect()
+}
+
+/// EMR_FILLRGN (71), EMR_FRAMERGN (72), EMR_INVERTRGN (73) and EMR_PAINTRGN (74): bounds, the size of
+/// the region data, for the first two a brush handle, for a frame the width of its vertical strokes
+/// and the height of its horizontal ones, then the region data. None when the region is not read.
+fn paint_region(cv: &mut Canvas, r: Bytes, typ: u32) -> Option<()> {
+    let size = r.u32(24)? as usize;
+    match typ {
+        71 => cv.fill_region(&region_data(r, 32, size)?, Some(r.u32(28)?)),
+        72 => cv.frame_region(&region_data(r, 40, size)?, r.u32(28)?, f64::from(r.i32(32)?), f64::from(r.i32(36)?)),
+        73 => cv.invert_region(&region_data(r, 28, size)?),
+        _ => cv.fill_region(&region_data(r, 28, size)?, None),
+    }
+    Some(())
+}
+
+/// The rectangles of a region that a record paints, as [`held_rects`] reads them. None also when `size`
+/// does not hold all of them.
+fn region_data(r: Bytes, off: usize, size: usize) -> Option<Vec<[f64; 4]>> {
+    let rects = held_rects(r, off, size)?;
+    (rects.len() == r.u32(off + 8)? as usize).then_some(rects)
+}
+
+/// EMR_GRADIENTFILL (MS-EMF 2.3.5.12): bounds, the number of vertexes, the number of shapes, the mode,
+/// the vertexes from 36 (x, y, then red, green, blue and an alpha that is not used, 16 bits each) and
+/// the vertexes of each shape by number. A rectangle has two, at its upper left and lower right, and
+/// changes color from left to right (mode 0) or from top to bottom (1); a triangle (2) has three. None,
+/// with nothing drawn, when the record does not hold what it counts, for a vertex it does not have and
+/// for another mode.
+fn gradient_fill(cv: &mut Canvas, r: Bytes) -> Option<()> {
+    let (vertexes, shapes, mode) = (r.u32(24)? as usize, r.u32(28)? as usize, r.u32(32)?);
+    let corners = match mode {
+        GRADIENT_FILL_RECT_H | GRADIENT_FILL_RECT_V => 2,
+        GRADIENT_FILL_TRIANGLE => 3,
+        _ => return None,
+    };
+    let points = vertexes.checked_mul(16)?;
+    let table = Bytes(r.slice(36, points)?);
+    let mesh = r.slice(points.checked_add(36)?, shapes.checked_mul(corners * 4)?)?;
+    if !mesh.as_chunks::<4>().0.iter().all(|i| (u32::from_le_bytes(*i) as usize) < vertexes) {
+        return None;
+    }
+    if !cv.work(shapes.saturating_mul(STEPS_PER_RECT)) {
         return Some(());
     }
-    // RDH_RECTANGLES is the only region type GDI writes.
-    if r.u32(header + 4)? != 1 {
-        return Some(());
-    }
-    let n = r.u32(header + 8)? as usize;
-    if n > MAX_REGION_RECTS {
-        cv.ignore_clip();
-        return Some(());
-    }
-    let end = header.checked_add(cb)?;
-    let mut rects = Vec::new();
-    for i in 0..n {
-        let o = header + 32 + i * 16;
-        if o + 16 > end {
+    let mesh = Bytes(mesh);
+    let vertex = |i: usize| {
+        let at = mesh.u32(i * 4)? as usize * 16;
+        Some((xy32(table, at)?, [table.u16(at + 8)?, table.u16(at + 10)?, table.u16(at + 12)?]))
+    };
+    for shape in 0..shapes {
+        if cv.full() {
             break;
         }
-        rects.push(rect32(r, o)?);
+        let first = shape * corners;
+        let (a, b) = (vertex(first)?, vertex(first + 1)?);
+        if mode == GRADIENT_FILL_TRIANGLE {
+            let c = vertex(first + 2)?;
+            cv.fill_gradient(&[a.0, b.0, c.0], [a, b, c]);
+            continue;
+        }
+        let ((l, t), (rr, bottom)) = (a.0, b.0);
+        let (right, below) = if mode == GRADIENT_FILL_RECT_H { (b.1, a.1) } else { (a.1, b.1) };
+        cv.fill_gradient(&[(l, t), (rr, t), (rr, bottom), (l, bottom)], [a, ((rr, t), right), ((l, bottom), below)]);
     }
-    cv.select_clip_rects(&rects, mode);
     Some(())
 }
 

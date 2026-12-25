@@ -46,8 +46,8 @@ pub use input::keyed;
 pub use input::textless_paste;
 pub use input::{HeldKeys, held, held_keys};
 pub(crate) use input::{
-    any_held, claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, queue_nav, queue_window_cycle, sent, stirred,
-    take_menu_keys, take_nav,
+    any_held, claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, presses_history, queue_nav, queue_window_cycle, sent,
+    stirred, take_menu_keys, take_nav,
 };
 pub use intents::Intents;
 #[doc(hidden)]
