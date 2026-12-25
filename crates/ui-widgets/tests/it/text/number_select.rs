@@ -88,3 +88,38 @@ fn a_first_body_drag_selects_characters_when_body_scrubbing_is_off() {
         }
     }
 }
+
+/// A plainly typed field (`plain_edit`) rests on "12345.0 mm" and is edited as "12345.0". Where a body drag selects
+/// text, the number starts at the same place in both, so the characters dragged over at rest are the ones replaced.
+#[trial]
+fn a_first_body_drag_on_a_plainly_typed_field_selects_the_characters_under_it() {
+    use craft_ui::runtime::env::ScrubDrags;
+    use craft_ui::text::FieldLook;
+    use egui::{Id, Pos2};
+
+    let value = Rc::new(Cell::new(Some(12345.0)));
+    let held = Rc::clone(&value);
+    let id = Rc::new(Cell::new(Id::NULL));
+    let shown_id = Rc::clone(&id);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let out = NumberField::new("Amount", Bind::bound(&mut now)).fixed_decimals(1).unit("mm").plain_edit(true).look(FieldLook::Inline).show(ui);
+        shown_id.set(out.response.id);
+        held.set(now);
+    });
+    fixture.root_value(ScrubDrags::Off).settle();
+    let resting = fixture.tree().value(id.get()).expect("the shown number").to_owned();
+    let run = fixture.texts().iter().find(|run| run.text == resting).expect("the painted number").rect;
+    // From the left edge of the text to about the middle of the number.
+    let from = Pos2::new(run.left() + 1.0, run.center().y);
+    let to = Pos2::new(run.left() + run.width() * 0.3, run.center().y);
+    fixture.drag_at(from, to - from).settle();
+    let (anchor, focus) = fixture.tree().text_selection(id.get()).expect("the drag leaves a text selection");
+    let (start, end) = (anchor.1.min(focus.1), anchor.1.max(focus.1));
+    let number = resting.trim_end_matches(" mm");
+    assert_eq!(start, 0, "the drag started before the first digit of {resting:?}");
+    assert!(end > 0 && end < number.chars().count(), "the drag selects part of {number:?}: {end}");
+    let expected: String = "7".chars().chain(number.chars().skip(end)).collect();
+    fixture.type_text("7").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(expected.parse::<f64>().unwrap()), "typing replaces only the dragged characters");
+}

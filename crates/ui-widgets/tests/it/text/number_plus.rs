@@ -117,6 +117,26 @@ fn a_plainly_typed_field_reads_a_unit_typed_by_hand() {
     }
 }
 
+/// A plainly typed field shows its unit at rest and starts an edit from the number alone: "+2" typed at the end of a
+/// shown "-6.0 dB" is a sum.
+#[trial]
+fn a_plainly_typed_fields_edit_starts_from_the_bare_number() {
+    let value = Rc::new(Cell::new(Some(-6.0)));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        NumberField::new("Level", Bind::bound(&mut now)).range(-96.0..=24.0).step(0.1).unit("dB").plain_edit(true).look(FieldLook::Inline).show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text.ends_with("dB")), "the resting number shows its unit");
+    let field = fixture.by_label("Level").expect("the field");
+    fixture.click(&field).settle();
+    fixture.key(Key::End, Modifiers::NONE).type_text("+2").settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(-4.0), "the shown -6 with +2 typed after it");
+}
+
 /// A step in a plainly typed field that applies on commit puts the number alone in the draft, as the edit started:
 /// "+2" typed after the stepped "-5" reads as a sum, not as text after a unit.
 #[trial]
