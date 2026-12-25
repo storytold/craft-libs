@@ -64,8 +64,8 @@ pub struct TransformOverlayOutput<W> {
 ///   [`ApplyBy::Menu`] as [`apply`](TransformOverlayOutput::apply) and its Cancel reports
 ///   [`discard`](TransformOverlayOutput::discard), which the app answers as it answers Enter and Escape.
 /// - [`TransformReach::MoveOnly`] offers only the move reach outside the frame: no handle, side, inside, outside, key
-///   or menu, and the box is drawn only while its drag runs. [`TransformReach::Shown`] draws the box and takes
-///   nothing: every press and key is the host's.
+///   or menu, and the box is drawn only while its drag runs. [`TransformReach::RotateOnly`] is the same reach, but its
+///   drag turns the box. [`TransformReach::Shown`] draws the box and takes nothing: every press and key is the host's.
 /// - Warp phase: draws nothing, senses nothing and claims nothing; the app's warp widgets own the canvas.
 /// - Keyboard, AccessKit and right-to-left are the box's. Undo and Redo are the app's Edit commands.
 #[derive(craft_ui::contract::Pattern)]

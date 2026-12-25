@@ -944,6 +944,34 @@ fn a_move_only_overlay_takes_a_press_only_in_its_reach_and_moves_the_box() {
     assert_eq!(at_press, Some(BoxPart::Inside), "a press within the reach of a corner moves the box");
 }
 
+/// A box that offers only its rotate reach (storytold/photocraft#33075): a drag from beside a side or off a corner turns
+/// it about its centre and keeps its size, the pointer there says so, and a press inside, on a handle or past the reach
+/// is not the box's.
+#[trial]
+fn a_rotate_only_reach_turns_the_box_from_beside_it() {
+    let centre = RECT.center();
+    let turned = |from: Point| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| config.reach = TransformReach::rotate_only(38.0));
+        // A quarter turn about the centre.
+        let to = Point::new(centre.x - (from.y - centre.y), centre.y + (from.x - centre.x));
+        h.drag(from, to);
+        let quad = h.state.borrow().quad;
+        quad
+    };
+    let start = BoxState::from_rect(RECT).quad;
+    for from in [Point::new(RECT.x1 + 20.0, centre.y), Point::new(centre.x, RECT.y1 + 20.0), Point::new(RECT.x1 + 15.0, RECT.y1 + 15.0)] {
+        for (now, was) in turned(from).iter().zip(start) {
+            let want = Point::new(centre.x - (was.y - centre.y), centre.y + (was.x - centre.x));
+            assert!((*now - want).hypot() < 0.5, "from {from:?}: {now:?}, a quarter turn is {want:?}");
+        }
+    }
+    for from in [Point::new(centre.x + 20.0, centre.y), Point::new(RECT.x1 - 3.0, RECT.y1 - 3.0), Point::new(RECT.x1 + 60.0, centre.y)] {
+        assert_eq!(turned(from), start, "from {from:?}: not the box's");
+    }
+    let (mut fixture, view) = overlay(TransformSession::new(RECT), TransformReach::rotate_only(38.0), true);
+    assert!(turns(&overlay_cursor(&mut fixture, &view, NEAR, egui::Modifiers::NONE)));
+}
+
 /// The snap lines of a session box drag reach the tool host through `TransformTool`, as the crop frame's do: the host
 /// reports them while a snapped corner drag runs and none once it ends.
 #[trial]

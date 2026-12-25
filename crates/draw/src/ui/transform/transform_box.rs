@@ -316,9 +316,24 @@ pub enum TransformReach {
         /// The reach outside the frame, in screen points.
         points: f32,
     },
+    /// [`MoveOnly`](Self::MoveOnly) for a frame that turns instead: a plain press within `points` screen points outside
+    /// the frame rotates the box about its reference point. PhotoCraft's paragraph text while it is typed in. It takes
+    /// no press where the content refuses rotating.
+    #[non_exhaustive]
+    RotateOnly {
+        /// The reach outside the frame, in screen points.
+        points: f32,
+    },
     /// The box paints its frame and handles but declares no part, takes no key and has no menu: every press reaches
     /// what lies under it, the tool.
     Shown,
+}
+
+impl TransformReach {
+    /// The reach that only rotates the box, within `points` screen points outside the frame.
+    pub const fn rotate_only(points: f32) -> Self {
+        TransformReach::RotateOnly { points }
+    }
 }
 
 /// What a line's two end controls are ([`LineLook::ends`]).
@@ -862,10 +877,11 @@ impl<'a> TransformBox<'a> {
         Self::new(label, state, start, 0.0).rules(rules).reference_point(false).inside_moves(false).rotate_zone(RotateZone::Band)
     }
 
-    /// The width of the move strips outside the frame when the box offers only them; `None` for the whole box.
+    /// The width of the strips outside the frame when the box offers only them, to move or to turn it; `None` for the
+    /// whole box.
     fn move_only(&self) -> Option<f32> {
         match self.reach {
-            TransformReach::MoveOnly { points } => Some(points),
+            TransformReach::MoveOnly { points } | TransformReach::RotateOnly { points } => Some(points),
             TransformReach::Box | TransformReach::Shown => None,
         }
     }
@@ -913,9 +929,14 @@ impl<'a> TransformBox<'a> {
         self.move_only().is_none() && !self.reference_point && self.inside_moves && self.rules.allows(BoxPart::Inside)
     }
 
-    /// The width of the strips outside the frame, when they are move parts.
+    /// What a press on the strips outside the frame is: the outside where they turn the box, else the inside.
+    fn ring_part(&self) -> BoxPart {
+        if matches!(self.reach, TransformReach::RotateOnly { .. }) { BoxPart::Outside } else { BoxPart::Inside }
+    }
+
+    /// The width of the strips outside the frame, when they are parts.
     fn ring_reach(&self) -> Option<f32> {
-        self.move_only().filter(|&points| points > 0.0 && self.rules.allows(BoxPart::Inside))
+        self.move_only().filter(|&points| points > 0.0 && self.rules.allows(self.ring_part()))
     }
 
     /// Whether the box declares, draws and names a rotate knob: the knob zone on a box drawn as a box, where the rules
@@ -1204,7 +1225,7 @@ impl<'a> TransformBox<'a> {
         }
         if self.move_only().is_some() {
             let parts = if self.ring_reach().is_some() { 0..8 } else { 0..0 };
-            return parts.map(|part| (MOVE_RING.at(part), BoxPart::Inside)).collect();
+            return parts.map(|part| (MOVE_RING.at(part), self.ring_part())).collect();
         }
         let mut parts: Vec<_> = self.keyboard_parts().into_iter().map(|part| (BOX.at(part.index()), part)).collect();
         if self.line.is_some() {
@@ -1507,7 +1528,7 @@ impl TransformBox<'_> {
         if self.move_only().is_some() {
             if let Some(points) = self.ring_reach() {
                 ring_shapes(&quad, points, |index, shape| {
-                    declare(MOVE_RING.at(index), Some(BoxPart::Inside), shape, HitPriority::new(HitLevel::Body, RING_SUB));
+                    declare(MOVE_RING.at(index), Some(self.ring_part()), shape, HitPriority::new(HitLevel::Body, RING_SUB));
                 });
             }
             return;
@@ -1959,6 +1980,7 @@ impl Component for TransformBox<'_> {
                 let by_key = match reference.key {
                     EDGE => EDGE_BY_KEY,
                     CORNER_REACH => CORNER_BY_KEY,
+                    MOVE_RING if part == Some(BoxPart::Outside) => ROTATE_BY_KEY,
                     CENTRE | MOVE_RING => MOVE_BY_KEY,
                     LINE_END => LINE_END_BY_KEY,
                     _ => ROTATE_BY_KEY,
