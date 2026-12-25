@@ -91,7 +91,7 @@ pub struct RawDevelopSettings {
     pub calibration_sat: [f32; 3],
     /// Point Color: up to [`craft_develop_model::MAX_POINT_COLORS`] colours picked on the picture, each with the
     /// change of the colours around it. The shared develop model's samples (OkLCh of the colour as the colour stage
-    /// sees it, in linear light on sRGB's primaries), applied by the shared [`crate::colorops::PointK`].
+    /// sees it, in linear light on sRGB's primaries), applied by [`crate::point_color::PointResponse`].
     pub point_colors: Vec<craft_develop_model::PointColor>,
 }
 

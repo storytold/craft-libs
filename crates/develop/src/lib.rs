@@ -21,6 +21,7 @@ pub mod lut;
 pub mod nrc_joint;
 #[cfg(test)]
 mod nrc_joint_reference;
+pub mod point_color;
 pub mod profiles;
 pub mod raster;
 pub mod sensor;

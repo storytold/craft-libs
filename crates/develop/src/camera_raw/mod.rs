@@ -457,19 +457,17 @@ pub(crate) fn hsl_neutral(p: &CameraRaw) -> bool {
     p.hsl_hue.iter().chain(&p.hsl_sat).chain(&p.hsl_lum).all(|v| *v == 0.0)
 }
 
-/// Color Grading at rest.
-/// Point Color's samples that change something, for the colour stage: the shared develop's [`crate::colorops::PointK`]
-/// for each, over colours decoded from `enc` into linear light on sRGB's primaries (where the samples were measured).
+/// Point Color's samples that change something, for the colour stage: a [`crate::point_color::PointResponse`] for
+/// each, over colours decoded from `enc` into linear light on sRGB's primaries (where the samples were measured).
 pub(crate) struct PointColors {
-    points: Vec<crate::colorops::PointK>,
+    points: Vec<crate::point_color::PointResponse>,
     enc: Encoding,
 }
 
 impl PointColors {
     pub(crate) fn new(p: &CameraRaw, enc: Encoding) -> Self {
-        let points =
-            p.point_colors.iter().take(craft_develop_model::MAX_POINT_COLORS).filter(|s| !s.is_neutral()).map(crate::colorops::PointK::new).collect();
-        PointColors { points, enc }
+        let samples = p.point_colors.iter().take(craft_develop_model::MAX_POINT_COLORS);
+        PointColors { points: samples.filter(|s| !s.is_neutral()).map(crate::point_color::PointResponse::new).collect(), enc }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -478,27 +476,20 @@ impl PointColors {
 
     /// The colour `c` (display-encoded) with every sample's change that reaches it.
     pub(crate) fn apply(&self, c: [f32; 3]) -> [f32; 3] {
-        let oklab = oklab_srgb();
-        let original = craft_color_transform::oklab::lab_to_lch(oklab.from_rgb(c.map(|v| self.enc.decode(v))));
-        let mut lch = original;
-        for k in &self.points {
-            lch = k.apply(lch);
+        let mut linear = c.map(|v| self.enc.decode(v));
+        let mut reached = false;
+        for p in &self.points {
+            if let Some(changed) = p.apply(linear) {
+                (linear, reached) = (changed, true);
+            }
         }
         // A colour no sample reaches stays exactly as it came: the round trip through linear light would clip a
         // channel an earlier stage (Saturation) took below zero, where a power-law encoding's decode stops at zero.
-        if lch == original {
-            return c;
-        }
-        oklab.to_rgb(craft_color_transform::oklab::lch_to_lab(lch)).map(|v| self.enc.encode(v))
+        if reached { linear.map(|v| self.enc.encode(v)) } else { c }
     }
 }
 
-/// OkLab over sRGB's primaries, where Point Color measures and changes colours.
-fn oklab_srgb() -> &'static craft_color_transform::oklab::OkLab {
-    static M: std::sync::OnceLock<craft_color_transform::oklab::OkLab> = std::sync::OnceLock::new();
-    M.get_or_init(|| craft_color_transform::oklab::OkLab::for_space(&craft_color_transform::SRGB))
-}
-
+/// Color Grading at rest.
 pub(crate) fn grade_neutral(p: &CameraRaw) -> bool {
     [&p.grade_shadows, &p.grade_midtones, &p.grade_highlights, &p.grade_global].iter().all(|w| w.sat == 0.0 && w.lum == 0.0)
 }
@@ -1062,6 +1053,7 @@ fn vignette(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     /// A colour no Point Color sample reaches comes out exactly as it went in, a channel below zero included.
     #[test]
@@ -1076,13 +1068,15 @@ mod tests {
         assert_eq!(points.apply(green), green, "a colour the sample doesn't reach keeps its negative channel");
     }
 
-    /// Point Color changes the colours near its sample through the shared PointK and leaves far ones; a sample that
+    /// Point Color changes the colours near its sample through its measured response and leaves far ones; a sample that
     /// changes nothing leaves the stage off.
     #[test]
     fn point_color_changes_the_colours_near_its_sample() {
         let enc = Encoding::of(0.0);
         let red = [0.8f32, 0.1, 0.1];
-        let [l, c, h] = craft_color_transform::oklab::lab_to_lch(oklab_srgb().from_rgb(red.map(|v| enc.decode(v))));
+        let [l, c, h] = craft_color_transform::oklab::lab_to_lch(
+            craft_color_transform::oklab::OkLab::for_space(&craft_color_transform::SRGB).from_rgb(red.map(|v| enc.decode(v))),
+        );
         let sample = craft_develop_model::PointColor {
             lum: f64::from(l),
             chroma: f64::from(c),
@@ -1108,7 +1102,6 @@ mod tests {
         let want = moved.map(|v| v.clamp(0.0, 1.0));
         assert!(px[0].iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-4), "{:?} {want:?}", px[0]);
     }
-    use super::*;
 
     /// `CameraRaw` with the named fields set (the type is `#[non_exhaustive]`, so no struct expression), or a copy of a base with them set.
     macro_rules! cr {

@@ -23,6 +23,7 @@ craft-develop = { git = "https://github.com/storytold/craft-libs", rev = "<commi
 | `local_tone` | `crates/pipeline` | DNG `ProfileGainTableMap` camera local tone mapping (`LocalTone`, `apply`). |
 | `lut` | `crates/pipeline` | 3D lookup tables and the `.cube` reader. |
 | `nrc_joint` | `crates/pipeline` | Process V6+ joint-guided linear colour noise reduction (`JointNoise`, `denoise`). |
+| `point_color` | new here | Point Color on rendered (display-referred) pixels: one sample's change of the colours around it (`PointResponse`), and how far it reaches in saturation and luminance as four values (`Band`). Built from measured levels ([photocraft#22624](https://github.com/storytold/photocraft/pull/22624)); `colorops::PointK` stays LightCraft's. |
 | `profiles` | `crates/pipeline` | Base rendering profiles (`effective`). |
 | `raster` | `crates/raster` | `Image<T>` (`Rgb32f`, `Rgba8`, `Plane`), separable blur, resampling, point sampling, morphology, and `Histogram`. |
 | `sensor` | `crates/raw` | Sensor normalization, DNG opcodes (`OpcodeList1/2/3`), Bayer (AHD/PPG/Bilinear) & X-Trans demosaicing, highlight reconstruction, DNG colour matrices (`color`), `ProfileGainTableMap` evaluation (`gaintable`), and binned preview development. |
@@ -31,9 +32,10 @@ craft-develop = { git = "https://github.com/storytold/craft-libs", rev = "<commi
 
 ## Parity with LightCraft
 
-Each module comes with a test that its output is LightCraft's at the base commit, compared with
+Each module except `point_color` comes with a test that its output is LightCraft's at the base commit, compared with
 [`craft-render-parity`](../render-parity/README.md) at `Tolerance::BASELINE`. The expected pictures in
-`tests/fixtures/` were written by LightCraft's own crate at that commit, on the scene the test builds.
+`tests/fixtures/` were written by LightCraft's own crate at that commit, on the scene the test builds. `point_color` is
+new here: its tests compare against measured levels, not LightCraft's output.
 
 Differences from LightCraft (ordinary-range output is covered by the baseline fixtures):
 
