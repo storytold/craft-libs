@@ -13,6 +13,9 @@ use super::{
 /// The most decoded `/JBIG2Globals` a document keeps for its images to share (see
 /// `Document::jbig2_globals`): two streams at [`MAX_JBIG2_GLOBALS`].
 const JBIG2_GLOBALS_HELD: usize = 2 * MAX_JBIG2_GLOBALS;
+/// Longest filter name a decoder accepts is `RunLengthDecode` (15 bytes); a longer name is not a
+/// known filter, and is not worth copying again for every stream occurrence.
+const MAX_FILTER_NAME: usize = 32;
 
 impl Document {
     pub fn bytes(&self) -> &Arc<Vec<u8>> {
@@ -403,7 +406,9 @@ impl Document {
     /// copied, so a file can't have a large object copied once for each key and filter.
     pub fn with_direct_parms<'s>(&self, s: &'s Stream) -> Cow<'s, Stream> {
         let filtered = self.with_direct_filters(s);
-        let Some(made) = self.direct_parms(&filtered) else { return filtered };
+        let filter_changed = matches!(filtered, Cow::Owned(_));
+        let made = s.dict.get(b"DecodeParms").and_then(|p| self.direct_parms_for(filtered.dict.get(b"Filter"), p, filter_changed));
+        let Some(made) = made else { return filtered };
         let mut out = filtered.into_owned();
         out.dict.set(b"DecodeParms".to_vec(), made);
         Cow::Owned(out)
@@ -415,26 +420,40 @@ impl Document {
     /// named again and again, as a page's `/Contents` may list one, doesn't have its dictionary
     /// copied each time.
     pub fn decoding_view<'s>(&self, s: &'s Stream) -> Cow<'s, Stream> {
-        if let Some(filter) = self.direct_filter(s) {
-            let mut dict = Dict::new();
-            dict.set(b"Filter".to_vec(), filter);
-            if let Some(parms) = s.dict.get(b"DecodeParms") {
-                dict.set(b"DecodeParms".to_vec(), parms.clone());
-            }
-            let base = Stream { dict, raw: s.raw.clone() };
-            let parms = self.direct_parms(&base);
-            let mut dict = base.dict;
-            if let Some(parms) = parms {
-                dict.set(b"DecodeParms".to_vec(), parms);
-            }
-            return Cow::Owned(Stream { dict, raw: s.raw.clone() });
+        self.minimal_view(s, self.direct_filter(s), false)
+    }
+
+    /// [`Document::decoding_view`] plus `Width`, `Height` and `BitsPerComponent` for image budgets:
+    /// decoding, pixel accounting and filter tests all read the same small view without copying
+    /// the stream's other dictionary entries.
+    pub(crate) fn image_budget_view<'s>(&self, s: &'s Stream) -> Cow<'s, Stream> {
+        self.minimal_view(s, self.direct_filter(s), true)
+    }
+
+    /// The small decoding dictionary for `s`, with `filter` (the result of [`direct_filter`])
+    /// already resolved: only paired `/DecodeParms` entries are built, never a copy of a whole
+    /// input parameter array.
+    fn minimal_view<'s>(&self, s: &'s Stream, filter: Option<Object>, with_size: bool) -> Cow<'s, Stream> {
+        let filter_changed = filter.is_some();
+        let filter_entry = filter.or_else(|| s.dict.get(b"Filter").cloned());
+        let made_parms = s.dict.get(b"DecodeParms").and_then(|p| self.direct_parms_for(filter_entry.as_ref(), p, filter_changed));
+        if !filter_changed && made_parms.is_none() {
+            return Cow::Borrowed(s);
         }
-        let Some(made) = self.direct_parms(s) else { return Cow::Borrowed(s) };
         let mut dict = Dict::new();
-        if let Some(f) = s.dict.get(b"Filter") {
-            dict.set(b"Filter".to_vec(), f.clone());
+        if let Some(f) = filter_entry {
+            dict.set(b"Filter".to_vec(), f);
         }
-        dict.set(b"DecodeParms".to_vec(), made);
+        if let Some(p) = made_parms {
+            dict.set(b"DecodeParms".to_vec(), p);
+        }
+        if with_size {
+            for key in [b"Width".as_slice(), b"Height", b"BitsPerComponent"] {
+                if let Some(n) = s.dict.int(key) {
+                    dict.set(key.to_vec(), Object::Int(n));
+                }
+            }
+        }
         Cow::Owned(Stream { dict, raw: s.raw.clone() })
     }
 
@@ -450,14 +469,20 @@ impl Document {
         if !indirect {
             return None;
         }
-        let resolved = self.resolve(filter);
-        match &*resolved {
-            Object::Name(name) => Some(Object::Name(name.clone())),
+        // `held` borrows a direct array rather than cloning it before the length check.
+        let held = self.held(filter);
+        match &*held {
+            Object::Name(name) if name.len() <= MAX_FILTER_NAME => Some(Object::Name(name.clone())),
+            Object::Name(_) => None,
             Object::Array(items) if items.len() <= crate::filters::MAX_CHAIN + 1 => {
                 let mut names: Vec<Vec<u8>> = Vec::with_capacity(items.len());
                 for item in items {
-                    let name = self.held(item).as_name()?.to_vec();
-                    names.push(name);
+                    let entry = self.held(item);
+                    let name = entry.as_name()?;
+                    if name.len() > MAX_FILTER_NAME {
+                        return None;
+                    }
+                    names.push(name.to_vec());
                 }
                 if names.iter().filter(|name| name.as_slice() != b"Crypt").count() > crate::filters::MAX_CHAIN {
                     return None;
@@ -468,11 +493,11 @@ impl Document {
         }
     }
 
-    /// The `/DecodeParms` [`Document::with_direct_parms`] gives `s`, or `None` when it keeps `s`.
-    fn direct_parms(&self, s: &Stream) -> Option<Object> {
-        let p = s.dict.get(b"DecodeParms")?;
+    /// The `/DecodeParms` view for `filter` and parameters `p` given by reference (borrowing
+    /// `p` instead of cloning a caller's array).
+    fn direct_parms_for(&self, filter: Option<&Object>, p: &Object, force: bool) -> Option<Object> {
         let crypt = |f: &Object| matches!(f.as_name(), Some(b"Crypt"));
-        let filters: Vec<bool> = match s.dict.get(b"Filter") {
+        let filters: Vec<bool> = match filter {
             Some(Object::Array(a)) => a.iter().map(crypt).collect(),
             Some(f) => vec![crypt(f)],
             None => Vec::new(),
@@ -505,7 +530,7 @@ impl Document {
             }
             _ => one(p, &mut changed),
         };
-        changed.then_some(made)
+        (changed || force).then_some(made)
     }
 
     /// `o`, or the object it refers to, without copying either.

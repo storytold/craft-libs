@@ -134,21 +134,21 @@ impl ImageBudget {
     /// let _ = doc.decoded_image_within(&s, 1 << 20);
     /// ```
     pub fn decode(&mut self, doc: &Document, s: &Stream, max: usize) -> Result<Vec<u8>, CosError> {
-        let direct = doc.with_direct_filters(s);
-        let decoded = doc.decoded_image_spending(&direct, max, &mut self.work);
-        self.count_refused(&direct, &decoded);
-        self.pay_size(&direct, decoded?)
+        let view = doc.image_budget_view(s);
+        let decoded = doc.decoded_image_spending(&view, max, &mut self.work);
+        self.count_refused(&view, &decoded);
+        self.pay_size(&view, decoded?)
     }
 
     /// Image `s` through its filters alone, charged to the allowance: [`Stream::decoded_within`]
     /// with `/Filter` and `/DecodeParms` given by reference read too
     /// ([`Document::with_direct_parms`]), for an image that has no fax or JBIG2 decoder to go through.
     pub fn decode_filters(&mut self, doc: &Document, s: &Stream, max: usize) -> Result<Vec<u8>, CosError> {
-        let direct = doc.with_direct_parms(s);
-        let decoded = direct.decoded_spending(max, &mut self.work);
-        self.count_refused(&direct, &decoded);
+        let view = doc.image_budget_view(s);
+        let decoded = view.decoded_spending(max, &mut self.work);
+        self.count_refused(&view, &decoded);
         let decoded = decoded?;
-        if direct.filters().iter().all(|(f, _)| f.is_decodable()) { self.pay_size(&direct, decoded) } else { Ok(decoded) }
+        if view.filters().iter().all(|(f, _)| f.is_decodable()) { self.pay_size(&view, decoded) } else { Ok(decoded) }
     }
 
     /// `data` through `chain`, any corruption being an error ([`crate::filters::decode_within`]),
@@ -1121,6 +1121,18 @@ mod tests {
             let view = doc.decoding_view(&s);
             assert!(matches!(view, std::borrow::Cow::Borrowed(_)) || view.dict.len() <= 2, "{:?}", view.dict);
         }
+        // An indirect filter with a huge direct /DecodeParms array builds only the paired entry
+        // in its decoding view, never a clone of the whole input array.
+        let dict: Dict = [
+            (b"Filter".to_vec(), Object::Array(vec![Object::Ref(flate_name)])),
+            (b"DecodeParms".to_vec(), Object::Array(vec![Object::Null; 10_000])),
+        ]
+        .into_iter()
+        .collect();
+        let s = Stream::from_raw(dict, raw.clone());
+        let view = doc.decoding_view(&s);
+        assert_eq!(view.dict.get(b"DecodeParms").and_then(Object::as_array).map(Vec::len), Some(1));
+        assert_eq!(view.decoded().unwrap(), content);
 
         let pixels = vec![0u8; 16 * 16];
         let image_raw = Stream::flate(Dict::new(), &pixels).raw.to_vec();

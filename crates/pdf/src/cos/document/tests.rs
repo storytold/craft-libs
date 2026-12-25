@@ -411,9 +411,23 @@ fn filters_given_by_reference_are_read_once_direct() {
     assert!(long.decoded().is_err());
     let bad_array = doc.add(Object::Array(vec![Object::Int(3)]));
     dict.set(b"Filter".to_vec(), Object::Ref(bad_array));
-    let bad = Stream::from_raw(dict, coded);
+    let bad = Stream::from_raw(dict.clone(), coded.clone());
     assert!(matches!(doc.with_direct_filters(&bad), Cow::Borrowed(_)));
     assert!(bad.decoded().is_err());
+
+    // A direct array (not a reference) that is over the chain limit and holds one reference is
+    // not copied before the length check; an unknown long name is not copied either.
+    let mut big_items = vec![Object::Ref(flate_name)];
+    big_items.extend(vec![Object::name("FlateDecode"); 1000]);
+    dict.set(b"Filter".to_vec(), Object::Array(big_items));
+    let direct_long = Stream::from_raw(dict.clone(), coded.clone());
+    assert!(matches!(doc.with_direct_filters(&direct_long), Cow::Borrowed(_)));
+    assert!(direct_long.decoded().is_err());
+    let long_name = doc.add(Object::name("A".repeat(100).as_str()));
+    dict.set(b"Filter".to_vec(), Object::Ref(long_name));
+    let huge_name = Stream::from_raw(dict, coded);
+    assert!(matches!(doc.with_direct_filters(&huge_name), Cow::Borrowed(_)));
+    assert!(huge_name.decoded().is_err());
 }
 
 /// A CCITT fax image reads through its /DecodeParms, given directly, in an array or by
