@@ -22,7 +22,8 @@ pub(crate) const MAX_BYTES: u64 = 1 << 20;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Account {
-    /// The handle for this account inside the suite. It is also the keychain entry's user name.
+    /// The handle for this account inside the suite. It is also the keychain entry's user name, or
+    /// the end of it in a folder that keeps its own entries ([`crate::paths::keeps_own_entries`]).
     ///
     /// A digest of `service` and `user` (see [`handle`]). Signing in again as the same person at
     /// the same deployment therefore lands on the same keychain entry. No stale entry is left
@@ -401,15 +402,7 @@ fn named(path: &Path) -> &str {
 /// as an empty account list and then overwritten outright by the next sign-in, a format this
 /// reader never actually established.
 pub fn read(path: &Path) -> Result<Accounts, Error> {
-    let bytes = match std::fs::metadata(path) {
-        Ok(meta) if meta.len() > MAX_BYTES => {
-            return Err(Error::Malformed(format!("{} is {} bytes, too large to be an account list", named(path), meta.len())));
-        }
-        Ok(_) => std::fs::read(path),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Accounts::default()),
-        Err(e) => return Err(Error::Io(format!("couldn't read {} ({e})", named(path)))),
-    };
-    let bytes = bytes.map_err(|e| Error::Io(format!("couldn't read {} ({e})", named(path))))?;
+    let Some(bytes) = read_capped(path, "an account list")? else { return Ok(Accounts::default()) };
     let parsed: Accounts = serde_json::from_slice(&bytes).map_err(|e| Error::Malformed(format!("{} didn't parse ({e})", named(path))))?;
     if parsed.format != FORMAT {
         return Err(Error::Malformed(format!(
@@ -419,6 +412,20 @@ pub fn read(path: &Path) -> Result<Accounts, Error> {
         )));
     }
     Ok(parsed)
+}
+
+/// The bytes of a file in the suite folder, or `None` when there is no file. A file past `MAX_BYTES`
+/// is refused unread, and the error says it is too large to be `what`.
+pub(crate) fn read_capped(path: &Path, what: &str) -> Result<Option<Vec<u8>>, Error> {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.len() > MAX_BYTES => {
+            return Err(Error::Malformed(format!("{} is {} bytes, too large to be {what}", named(path), meta.len())));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::Io(format!("couldn't read {} ({e})", named(path)))),
+    }
+    std::fs::read(path).map(Some).map_err(|e| Error::Io(format!("couldn't read {} ({e})", named(path))))
 }
 
 /// Writes the file through a temporary file and a rename. The rename is atomic: a reader never
@@ -462,7 +469,8 @@ pub(crate) fn encode(path: &Path, accounts: &Accounts) -> Result<Vec<u8>, Error>
     Ok(json)
 }
 
-/// The part of [`write`] that changes files: `json` is what [`encode`] returned.
+/// The part of [`write`] that changes files: `json` is what [`encode`] returned. It also writes the
+/// folder's [`crate::own_entries`] file.
 pub(crate) fn write_encoded(path: &Path, json: &[u8]) -> Result<(), Error> {
     let dir = path.parent().ok_or_else(|| Error::Io(format!("{} has no parent folder", path.display())))?;
     std::fs::create_dir_all(dir).map_err(|e| Error::Io(format!("couldn't create {} ({e})", dir.display())))?;

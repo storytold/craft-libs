@@ -48,6 +48,22 @@
 //! current account when that is at the service, and its most recently used account otherwise. Every
 //! change here keeps the rows in an order and with times that lead to the same account.
 //!
+//! ## A portable folder has its own sign-ins
+//!
+//! A portable folder ([`paths::PORTABLE_DIR`]), and a folder [`paths::ENV_VAR`] names, has its own
+//! account list and its own keychain entries. Signing in, refreshing a token or signing out there
+//! leaves the installed applications as they are, and the reverse, also for the same account. The
+//! applications of one folder share its sign-ins.
+//!
+//! Earlier builds kept one entry per account for all folders. The first time a folder uses an account
+//! that such a build signed in, the token is copied to the folder's own entry, on each computer the
+//! folder is used on. The earlier entry stays, because the installed applications may be using it.
+//! When they are not, nothing here removes it. The copy is the same session at the deployment, so
+//! ending it there ends it in both places.
+//!
+//! An earlier build and one with this rule in the same portable folder share the account list and not
+//! the tokens: once the folder has its own entries, neither gets a token the other stores.
+//!
 //! ## Concurrent mutations and partial-failure recovery
 //!
 //! Several apps run at once against one account list and one keychain (RFC-0025's "Cross-app
@@ -58,7 +74,8 @@
 //! read-modify-write. A pure read ([`Store::accounts`], [`Store::shared`],
 //! [`Store::shared_for_service`]) does not take the lock; [`accounts::write`] already replaces the
 //! file through a temporary file and a rename, so a reader never sees a half-written file, only
-//! one write older than the latest.
+//! one write older than the latest. The one read that does take it is the first of an account whose
+//! token still has to be copied to the folder's own entry.
 //!
 //! [`Store::sign_in`], [`Store::update_token`] and [`Store::discard`] change the keychain inside the
 //! same lock hold as the list change it belongs with. The keychain is changed only after the list
@@ -66,7 +83,7 @@
 //! refused for either reason leaves the earlier token in place. The keychain never takes this lock
 //! itself. A [`TokenStore`] that called back into a `Store` over the same folder would wait for the
 //! lock its own caller holds. [`Store::forget`] changes only the keychain and does not take the
-//! lock.
+//! lock, except for an account that an earlier build signed in to a folder with its own entries.
 //!
 //! Each operation's ordering is chosen so a crash, or another process winning a race, leaves a
 //! state the next reader detects and repairs rather than a silent mismatch (guarantee 1):
@@ -119,6 +136,9 @@ pub mod accounts;
 mod error;
 mod lock;
 pub mod migrate;
+mod own_entries;
+#[cfg(test)]
+mod own_entries_tests;
 pub mod paths;
 #[cfg(test)]
 mod race_hook;
@@ -135,6 +155,7 @@ use std::path::{Path, PathBuf};
 pub use accounts::{Account, Accounts};
 pub use error::Error;
 pub use migrate::Adopted;
+use own_entries::OwnEntries;
 pub use secret::Secret;
 pub use store::{KEYCHAIN_SERVICE, Keychain, Memory, TokenStore};
 
@@ -172,6 +193,9 @@ pub struct NewAccount {
 pub struct Store<S: TokenStore = Keychain> {
     /// The suite folder. `None` when this process keeps nothing.
     dir: Option<PathBuf>,
+    /// Whether the folder gets keychain entries of its own when it has none yet
+    /// ([`paths::keeps_own_entries`]).
+    starts_own_entries: bool,
     tokens: S,
     /// This store's own test-only pause point (see [`race_hook`]). One per instance, never
     /// shared across stores, so two tests racing their own stores in parallel can never answer
@@ -189,8 +213,18 @@ impl Store<Keychain> {
 
 impl<S: TokenStore> Store<S> {
     /// A store over a given folder and token store. `None` keeps nothing.
+    ///
+    /// The folder decides whether its tokens are in keychain entries of its own, so a portable folder
+    /// opened here and the same folder opened by [`Store::open`] have the same sign-ins. See
+    /// [`paths::keeps_own_entries`].
     pub fn at(dir: Option<PathBuf>, tokens: S) -> Store<S> {
+        Store::with_probe(dir, tokens, &paths::Probe::default())
+    }
+
+    /// [`Store::at`] with what [`paths::keeps_own_entries`] looks at.
+    fn with_probe(dir: Option<PathBuf>, tokens: S, probe: &paths::Probe) -> Store<S> {
         Store {
+            starts_own_entries: dir.as_deref().is_some_and(|dir| paths::keeps_own_entries(dir, probe)),
             dir,
             tokens,
             #[cfg(test)]
@@ -230,8 +264,89 @@ impl<S: TokenStore> Store<S> {
     /// Checked against isolation first, the same as every call that reaches the keychain. An
     /// isolated store answers [`Error::Isolated`] here too, before any keychain read.
     pub fn has_token(&self, id: &str) -> Result<bool, Error> {
-        let _ = self.dir.as_deref().ok_or(Error::Isolated)?;
-        self.tokens.holds_token(id).map_err(Error::Keychain)
+        let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
+        let Some(own) = self.own_entries(dir, || self.accounts())? else { return self.tokens.holds_token(id).map_err(Error::Keychain) };
+        let user = own.user(id);
+        match self.tokens.get(&user) {
+            Ok(Some(token)) => Ok(token != own_entries::cleared()),
+            Ok(None) if own.from_earlier_build(id) => self.tokens.holds_token(id).map_err(Error::Keychain),
+            Ok(None) => Ok(false),
+            // Not a token, or a refused read. This tells the two apart.
+            Err(_) => self.tokens.holds_token(&user).map_err(Error::Keychain),
+        }
+    }
+
+    /// The keychain entries of this folder's own, or `None` when it uses the ones the installed
+    /// applications share. A folder that is to get its own and has none yet answers with a new id
+    /// that is not on disk; only then is `list` read, for the accounts that are there already.
+    fn own_entries(&self, dir: &Path, list: impl FnOnce() -> Result<Accounts, Error>) -> Result<Option<OwnEntries>, Error> {
+        match OwnEntries::read(dir)? {
+            Some(own) => Ok(Some(own)),
+            None if self.starts_own_entries => Ok(Some(OwnEntries::new(dir, &list()?))),
+            None => Ok(None),
+        }
+    }
+
+    /// The token of a row on the list.
+    fn token(&self, account: &Account) -> Result<Option<Secret>, String> {
+        let dir = self.dir.as_deref().ok_or_else(|| Error::Isolated.to_string())?;
+        let own = self.own_entries(dir, || self.accounts()).map_err(|e| e.to_string())?;
+        let Some(own) = own else { return self.tokens.get(&account.id) };
+        if let Some(token) = self.tokens.get(&own.user(&account.id))? {
+            return Ok(Some(token).filter(|token| *token != own_entries::cleared()));
+        }
+        if !own.from_earlier_build(&account.id) {
+            return Ok(None);
+        }
+        // Read before the lock is taken, so that a keychain that asks the person about the entry asks
+        // with no other application waiting.
+        let token = self.tokens.get(&account.id)?;
+        match self.take_over(dir, account, token.clone()) {
+            Ok(token) => Ok(token),
+            Err(e) => {
+                // Nobody is signed out because the copy failed. The next read tries again.
+                log::warn!("a sign-in could not be copied to this folder's own keychain entry: {e}");
+                Ok(token)
+            }
+        }
+    }
+
+    /// Copies the token an earlier build stored for `account` to this folder's own entry, and answers
+    /// with the account's token. `found` is what the earlier entry held when the account was read. That
+    /// entry stays, since the installed applications may use it.
+    ///
+    /// When there was none, the folder's own entry says so. The folder then never takes a token that
+    /// the installed applications put there later.
+    fn take_over(&self, dir: &Path, account: &Account, found: Option<Secret>) -> Result<Option<Secret>, Error> {
+        let path = paths::file(dir);
+        let id = &account.id;
+        lock::with_lock(&path, || {
+            let list = accounts::read(&path)?;
+            // Signed out since the caller read the list.
+            let Some(now) = list.get(id) else { return Ok(None) };
+            let Some(mut own) = self.own_entries(dir, || Ok(list.clone()))? else { return Ok(found) };
+            let user = own.user(id);
+            // Another application of this folder was first.
+            if let Some(token) = self.tokens.get(&user).map_err(Error::Keychain)? {
+                return Ok(Some(token).filter(|token| *token != own_entries::cleared()));
+            }
+            if !own.from_earlier_build(id) {
+                return Ok(None);
+            }
+            // An earlier build has changed the token since.
+            let token = if now.generation == account.generation { found } else { self.tokens.get(id).map_err(Error::Keychain)? };
+            own.save_new(dir)?;
+            self.tokens.put(&user, token.as_ref().unwrap_or(&own_entries::cleared())).map_err(Error::Keychain)?;
+            Ok(token)
+        })
+    }
+
+    /// Stores an account's token. Called with the accounts lock held. `before` is the list as it was
+    /// read under the lock.
+    fn put_token(&self, dir: &Path, before: &Accounts, id: &str, token: &Secret) -> Result<(), Error> {
+        let Some(mut own) = self.own_entries(dir, || Ok(before.clone()))? else { return self.tokens.put(id, token).map_err(Error::Keychain) };
+        own.save_new(dir)?;
+        self.tokens.put(&own.user(id), token).map_err(Error::Keychain)
     }
 
     /// Every account on file. An isolated store has none.
@@ -280,7 +395,7 @@ impl<S: TokenStore> Store<S> {
         if let Err(why) = accounts::validate_target(&account) {
             return Shared::Unreadable { account, why };
         }
-        match self.tokens.get(&account.id) {
+        match self.token(&account) {
             Ok(Some(token)) => Shared::Session { account, token },
             // On file with no entry behind it. Somebody deleted the entry, or a sign-out got half
             // way. Either way nobody is signed in. The next sign-in tidies the row up.
@@ -330,13 +445,16 @@ impl<S: TokenStore> Store<S> {
     /// The shared part of the two sign-ins. `put` adds the row and picks what it becomes current for.
     fn record_sign_in(&self, new: &NewAccount, token: &Secret, now: i64, put: fn(&mut Accounts, Account)) -> Result<Account, Error> {
         self.usable()?;
-        let path = self.path().ok_or(Error::Isolated)?;
+        let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
+        let path = paths::file(dir);
         let service = accounts::normalise(&new.service);
         let id = accounts::handle(&service, &new.user);
         // A keychain that asks the person about this entry shows its question here, with no lock
         // held. Other applications then do not wait for the answer. An entry whose bytes are not a
-        // token passes, and the write below replaces it.
-        self.tokens.holds_token(&id).map_err(Error::Keychain)?;
+        // token passes, and the write below replaces it. A folder with its own entries never asks
+        // about the one the installed applications share.
+        let user = self.own_entries(dir, || Ok(Accounts::default()))?.map_or_else(|| id.clone(), |own| own.user(&id));
+        self.tokens.holds_token(&user).map_err(Error::Keychain)?;
 
         // Test only: holds here, right before the lock, so a test can change the list or run a
         // competing call to completion after this one has started (see `race_hook`).
@@ -344,7 +462,8 @@ impl<S: TokenStore> Store<S> {
         self.race_hook.pause();
 
         lock::with_lock(&path, || {
-            let mut list = accounts::read(&path)?;
+            let before = accounts::read(&path)?;
+            let mut list = before.clone();
             let existing = list.get(&id).cloned();
             let added = existing.as_ref().map_or(now, |a| a.added);
             // A fresh generation, continuing past whatever this handle last reached, whether that
@@ -374,7 +493,7 @@ impl<S: TokenStore> Store<S> {
             // Everything that can refuse the list has run before the keychain is touched. The token
             // an earlier sign-in stored is then replaced only when the list is about to be written.
             let json = accounts::encode(&path, &list)?;
-            self.tokens.put(&id, token).map_err(Error::Keychain)?;
+            self.put_token(dir, &before, &id, token)?;
             accounts::write_encoded(&path, &json)?;
             list.get(&id).cloned().ok_or(Error::Unknown(id))
         })
@@ -415,7 +534,8 @@ impl<S: TokenStore> Store<S> {
     /// recovery").
     pub fn update_token(&self, id: &str, expected_generation: u32, token: &Secret, now: i64) -> Result<Account, Error> {
         self.usable()?;
-        let path = self.path().ok_or(Error::Isolated)?;
+        let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
+        let path = paths::file(dir);
 
         match accounts::read(&path)?.locate(id) {
             accounts::Located::Active(account) if account.generation == expected_generation => {}
@@ -459,7 +579,8 @@ impl<S: TokenStore> Store<S> {
                     // every other mutator. sign_in and discard both take this same lock for
                     // their own keychain and list changes. Nothing can land between this put and
                     // this write.
-                    self.tokens.put(id, token).map_err(Error::Keychain)?;
+                    // The refresh changed no row's handle, so the list names the same accounts as before.
+                    self.put_token(dir, &list, id, token)?;
                     accounts::write_encoded(&path, &json)?;
                     list.get(id).cloned().ok_or_else(|| Error::Unknown(id.to_owned()))
                 }
@@ -534,13 +655,29 @@ impl<S: TokenStore> Store<S> {
     /// generation, refuse the call before the keychain is touched. The entry is never removed
     /// without the tombstone being ready to write. [`Store::forget`] still clears the entry then.
     pub fn discard(&self, id: &str) -> Result<(), Error> {
-        let path = self.path().ok_or(Error::Isolated)?;
+        let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
+        let path = paths::file(dir);
         lock::with_lock(&path, || {
             let mut list = accounts::read(&path)?;
             if let Some(account) = list.get(id).cloned() {
                 list.remove_with_tombstone(id, account.generation)?;
                 let json = accounts::encode(&path, &list)?;
-                self.tokens.remove(id).map_err(Error::Keychain)?;
+                match OwnEntries::read(dir)? {
+                    Some(mut own) => {
+                        let user = own.user(id);
+                        if own.from_earlier_build(id) {
+                            // First the note, or a sign-out cut short here would leave the earlier
+                            // token to be copied again. A keychain that refuses it leaves the account
+                            // signed in, here and on every other computer.
+                            self.tokens.put(&user, &own_entries::cleared()).map_err(Error::Keychain)?;
+                            own.signed_out(dir, id)?;
+                        }
+                        self.tokens.remove(&user).map_err(Error::Keychain)?;
+                    }
+                    // The folder has no entry of its own yet, and the others' stays.
+                    None if self.starts_own_entries => {}
+                    None => self.tokens.remove(id).map_err(Error::Keychain)?,
+                }
                 accounts::write_encoded(&path, &json)?;
             }
             Ok(())
@@ -552,9 +689,43 @@ impl<S: TokenStore> Store<S> {
     /// Checked against isolation first. `Store::at(None, _)` keeps nothing; without this check an
     /// isolated store could still reach into the keychain and delete another application's
     /// shared credential on this same machine.
+    ///
+    /// A folder with its own entries clears only its own. For an account that an earlier build signed
+    /// in, that entry then says the account has no token here. A later read would otherwise copy the
+    /// token of the entry that build used, which stays.
     pub fn forget(&self, id: &str) -> Result<(), Error> {
-        let _ = self.dir.as_deref().ok_or(Error::Isolated)?;
-        self.tokens.remove(id).map_err(Error::Keychain)
+        let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
+        let clear = |own: &OwnEntries| {
+            let user = own.user(id);
+            let cleared = if own.from_earlier_build(id) { self.tokens.put(&user, &own_entries::cleared()) } else { self.tokens.remove(&user) };
+            cleared.map_err(Error::Keychain)
+        };
+        let path = paths::file(dir);
+        if let Some(own) = OwnEntries::read(dir)? {
+            if own.from_earlier_build(id) {
+                // Another application may be copying the earlier token, and would write it over the
+                // note. The entry is still cleared when the lock cannot be taken, as on a
+                // write-protected folder.
+                match lock::with_lock(&path, || clear(&own)) {
+                    Err(Error::Io(_)) => {}
+                    done => return done,
+                }
+            }
+            return clear(&own);
+        }
+        if !self.starts_own_entries {
+            return self.tokens.remove(id).map_err(Error::Keychain);
+        }
+        // Nothing has used this folder since the update. Only an account that is on the list already
+        // has a token to give up, and that takes an id.
+        if accounts::read(&path)?.get(id).is_none() {
+            return Ok(());
+        }
+        lock::with_lock(&path, || {
+            let Some(mut own) = self.own_entries(dir, || accounts::read(&path))? else { return Ok(()) };
+            own.save_new(dir)?;
+            clear(&own)
+        })
     }
 }
 

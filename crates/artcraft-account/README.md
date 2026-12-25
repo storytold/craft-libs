@@ -187,6 +187,10 @@ match generator.submit(approval, &cancel)? {
 folder and the session in the operating system's keychain. An ArtCraft sign-in or sign-out leaves the account
 of every other service, such as cloud storage, as it is, and the reverse.
 
+A portable folder has its own sign-in, which its apps share. Signing in or out there leaves the installed apps
+as they are, also with the same account. The exception is a sign-in that an earlier build made and both used. It
+is one session on the server, and the first of them to sign out or to sign in again ends it for both.
+
 A change reads, writes and reads back, and a failed one puts the earlier sign-in back. All of that happens
 under the lock file `artcraft-sign-in.lock` in the suite folder, which every app that uses `SuiteStore`
 takes. A sign-in that another app saves at the same time is not overwritten. An app waits up to 30 seconds

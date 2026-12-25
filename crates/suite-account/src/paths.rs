@@ -108,6 +108,31 @@ pub fn resolve(probe: &Probe) -> Resolved {
     }
 }
 
+/// Whether the suite folder `dir` keeps its tokens in keychain entries of its own, apart from those
+/// of the installed applications.
+///
+/// It does when it is a portable folder ([`PORTABLE_DIR`]), whichever application found it, and when
+/// [`ENV_VAR`] names it. The platform's own suite folder does not, also when a portable folder is a
+/// link to it or the variable names it. All applications of one folder share its entries. A folder
+/// that has its own entries keeps them however it is opened later.
+pub fn keeps_own_entries(dir: &Path, probe: &Probe) -> bool {
+    let portable = dir.file_name().is_some_and(|name| name == PORTABLE_DIR);
+    let named = || (probe.env)(ENV_VAR).is_some_and(|value| !value.is_empty() && Path::new(&value) == dir);
+    let platform = || probe.platform_config_dir.as_deref().is_some_and(|base| real(&base.join(DIR)) == real(dir));
+    (portable || named()) && !platform()
+}
+
+/// The path with its links resolved, as far as its folders are there. The suite folder is made by the
+/// first sign-in, so the last part can be missing.
+fn real(path: &Path) -> PathBuf {
+    for there in path.ancestors() {
+        if let (Ok(real), Ok(missing)) = (there.canonicalize(), path.strip_prefix(there)) {
+            return if missing.as_os_str().is_empty() { real } else { real.join(missing) };
+        }
+    }
+    path.to_path_buf()
+}
+
 /// The accounts file inside a suite folder.
 pub fn file(dir: &Path) -> PathBuf {
     dir.join(FILE)
