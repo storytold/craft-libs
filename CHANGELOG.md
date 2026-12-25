@@ -50,12 +50,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
   The next field on that item used to close as it opened.
 
-### craft-draw, craft-ui-patterns: the Brushes panel can select a group
-
-- `BrushesPanel::select_groups` lets a click select a group: the panel outlines it and reports the change, and loads no
-  brush. Off by default.
-- `PresetBrowser::toggle_picked_groups` keeps the grid's one-click open and close of a group when `select_groups` is on.
-
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 
 - Openers with `Trigger::Context` or `Trigger::Press`, and `Opener::context_release_at`, take a right-click on the part
@@ -963,6 +957,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   they reach the clipboard (`ProcessWide::written_serial`), and `ProcessWide::holds_write` tells whether the
   clipboard still holds a given write, so a later write of any window, or one made on the backend directly, retires
   the shared snapshot, and `Clipboard::holds_ours` answers for the `Clipboard`'s own last write.
+
+### craft-draw, craft-ui-patterns: the Brushes panel can select a group
+
+- `BrushesPanel::select_groups` lets a click select a group: the panel outlines it and reports the change, and loads no
+  brush. Off by default.
+- `PresetBrowser::toggle_picked_groups` keeps the grid's one-click open and close of a group when `select_groups` is on.
 
 ### craft-ui-contract: a clipboard copy with the app's snapshot
 
