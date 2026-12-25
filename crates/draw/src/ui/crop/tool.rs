@@ -190,8 +190,11 @@ impl<'a> CropInput<'a> {
 ///   picked only fits the default frame: the first Enter starts that crop and the next one applies it.
 /// - Selection: with one, the default frame is its bounds, whatever ratio or size is stored; in image mode the bar then
 ///   shows Selection with empty fields. Starting that crop clears the stored ratio or size
-///   ([`CropEvent::Settings`]); a drag that ends with the selection's frame untouched (Escape, a slip under the
-///   minimum, a drag back to where it began) and a crop the app refuses put them back. Escape on the untouched frame
+///   ([`CropEvent::Settings`]). Cancelling that crop puts them back: a drag that ends with the frame untouched (Escape,
+///   a slip under the minimum, a drag back to where it began), Escape or box Undo back to that frame, a crop the app
+///   refuses and another document. Box Redo of the edit clears them again. An accepted crop, a ratio or size chosen
+///   since and leaving the tool keep them cleared. In Classic Mode they wait for the next frame made, or for image
+///   mode. Escape on the untouched frame
 ///   gives the selection up for the canvas, fitted to the stored ratio; on an edited one it goes back to the
 ///   selection's frame. A scrub of a ratio field over the untouched frame that Escape cancels
 ///   ([`cancel_refit`](Self::cancel_refit)) puts the stored ratio back and leaves the frame as the selection's. Classic Mode
@@ -231,10 +234,13 @@ pub struct CropTool {
     /// W x H x Resolution was picked over the selection's untouched frame since it was framed. The mode with empty fields
     /// counts as chosen then, though it equals the emptied form of the stored options.
     size_entered: bool,
-    /// The options an edit of the selection's untouched frame cleared, with their document, until the edit is settled: put
-    /// back when the frame is the selection's untouched one again (the drag was cancelled or ended where it began, or the
-    /// app refused the crop), dropped once an edit is committed or a crop is accepted.
-    cleared: Option<(CropDocKey, CropSettings)>,
+    /// The options an edit of the selection's untouched frame cleared, until they are put back (no crop is pending any
+    /// more), the crop is accepted, a ratio or size is chosen or the tool is left.
+    cleared: Option<CropSettings>,
+    /// [`cleared`](Self::cleared) was put back, so a [`redo`](Self::redo) of the edit clears the options again.
+    put_back: bool,
+    /// The crop was accepted before the clear it asked for was reported: that clear is not taken back.
+    clear_is_final: bool,
     /// The document of the selection's untouched frame that a scrub of a ratio field began over, while the scrub runs, for
     /// [`cancel_refit`](Self::cancel_refit).
     scrub_from: Option<CropDocKey>,
@@ -473,7 +479,11 @@ impl CropTool {
     /// Edit > Redo while the box owns Undo: as [`undo`](Self::undo), forward.
     pub fn redo(&mut self) -> bool {
         self.last_nudge = None;
-        self.session.redo()
+        // Redoing the edit of the selection's frame clears the options its Undo put back.
+        let clears = self.put_back && self.on_selection_frame();
+        let redone = self.session.redo();
+        self.clears_options |= redone && clears;
+        redone
     }
 
     /// Ends a run of arrow nudges: records them as one box step.
@@ -496,6 +506,8 @@ impl CropTool {
         }
         if !editing {
             self.scrub_from = None;
+            // The user's own choice stands, also a free one that leaves the options as the edit cleared them.
+            self.forget_cleared();
         }
         if self.selects(settings) {
             if editing && self.scrub_from.is_none() {
@@ -638,6 +650,7 @@ impl CropTool {
         }
         let frame = self.session.frame()?;
         self.end_nudges();
+        self.forget_cleared();
         self.session.show_frame();
         let event = self.session.set(frame, false, &self.step);
         self.synced = None;
@@ -653,12 +666,23 @@ impl CropTool {
         self.end_nudges();
         // As an edit on the canvas, this starts the crop of the selection's untouched frame in image mode: the stored
         // ratio or size does not count for it.
-        if self.classic_seen == Some(false) && self.session.is_default() && self.session.from_selection() && !self.session.dismissed() {
+        if self.on_selection_frame() {
             self.clears_options = true;
         }
         let event = self.session.set(frame, false, &self.step);
         self.synced = None;
         Some(CropEvent::Frame(event))
+    }
+
+    /// The frame is the selection's untouched one, shown in image mode as of the last pass.
+    fn on_selection_frame(&self) -> bool {
+        self.classic_seen == Some(false) && self.session.is_default() && self.session.from_selection() && !self.session.dismissed()
+    }
+
+    /// The options an edit of the selection's frame cleared stay as they are now.
+    fn forget_cleared(&mut self) {
+        self.cleared = None;
+        self.put_back = false;
     }
 
     /// The check mark in the bar, Enter or Image > Crop: [`CropEvent::Apply`] for a drawn frame or the
@@ -726,16 +750,23 @@ impl CropTool {
     /// overlay is not shown after the tool changes, so its press ends with the tool.
     pub fn leave(&mut self, settings: &CropSettings, document: &CropDocument, units: &Units, keeps_pending: bool) -> Option<CropEvent> {
         self.end_nudges();
-        self.clears_options = false;
         self.ignored = None;
         self.size_entered = false;
-        self.cleared = None;
         self.scrub_from = None;
         if self.dragging {
             self.session.finish_drag();
             self.dragging = false;
         }
-        match self.session.leave(keeps_pending) {
+        // An edit of this pass may still wait to clear the stored size, which its commit must not resample to.
+        let settings = &self.effective(settings);
+        let left = self.session.leave(keeps_pending);
+        // A frame that stays pending keeps what its edit cleared, or still has to clear.
+        if left != LeaveFrame::Kept {
+            self.clears_options = false;
+            self.clear_is_final = false;
+            self.forget_cleared();
+        }
+        match left {
             LeaveFrame::Kept | LeaveFrame::Nothing => None,
             LeaveFrame::Dropped => {
                 self.reset();
@@ -761,6 +792,8 @@ impl CropTool {
             return;
         }
         if accepted {
+            self.clear_is_final = self.clears_options;
+            self.forget_cleared();
             match kept {
                 Some((kept, _)) => self.session.dismiss_cropped(kept.crops_to()),
                 None => self.session.dismiss(),
@@ -825,21 +858,26 @@ impl CropToolPass<'_> {
         self.push(CropEvent::Settings(settings));
     }
 
-    /// Puts back the options an edit of the selection's frame cleared once that frame is untouched again (a cancelled or
-    /// undone drag, a refused crop); drops them once the edit is settled. Nothing while a drag runs or a crop waits for
-    /// the app's answer.
-    fn restore_cleared(&mut self, document: &CropDocument, dragging: bool) {
-        if dragging || self.tool.kept.is_some() {
+    /// Puts back the options an edit of the selection's frame cleared once no crop is pending any more (a cancelled or
+    /// undone edit, a refused crop, another document); a ratio or size entered since stays instead. Nothing while a drag
+    /// runs or a crop waits for the app's answer. In Classic Mode a default frame that is there was made without them,
+    /// so they wait for the next one or for image mode.
+    fn restore_cleared(&mut self, dragging: bool) {
+        let session = &self.tool.session;
+        if dragging || self.tool.kept.is_some() || session.pending() || (!self.image_mode() && session.frame().is_some()) {
             return;
         }
-        let Some((key, stored)) = self.tool.cleared.take() else { return };
+        let Some(stored) = self.tool.cleared.take() else { return };
         let settings = self.settings();
-        if key != document.key || !self.tool.selects(settings) {
+        let mut empty = settings.clone();
+        empty.clear();
+        if empty != *settings {
             return;
         }
-        let mut next = settings.clone();
+        let mut next = empty;
         (next.ratio, next.ratio_fields, next.size) = (stored.ratio, stored.ratio_fields, stored.size);
         if next != *settings {
+            self.tool.put_back = true;
             self.push_settings(next);
         }
     }
@@ -925,15 +963,20 @@ impl CanvasTool for CropToolPass<'_> {
             self.push(CropEvent::Discard(dropped));
         }
         let dragging = self.tool.dragging;
-        let mut settings = self.input.settings.clone();
+        let clear_is_final = std::mem::take(&mut self.tool.clear_is_final);
         if std::mem::take(&mut self.tool.clears_options) {
-            settings.clear();
-            if settings != *self.input.settings {
-                // What was cleared comes back if the edit ends with the selection's frame untouched.
-                self.tool.cleared = Some((document.key, self.input.settings.clone()));
-                self.push_settings(settings.clone());
+            let mut cleared = self.input.settings.clone();
+            cleared.clear();
+            if cleared != *self.input.settings {
+                // What was cleared comes back if the crop is cancelled.
+                self.tool.cleared = (!clear_is_final).then(|| self.input.settings.clone());
+                self.tool.put_back = false;
+                self.push_settings(cleared);
             }
         }
+        // Before the frame is made, so one made anew is fitted to what comes back.
+        self.restore_cleared(dragging);
+        let settings = self.settings().clone();
         let classic = !self.image_mode();
         let units = cx.units();
         // Only Classic Mode fits the selection's frame to the stored ratio.
@@ -942,10 +985,6 @@ impl CanvasTool for CropToolPass<'_> {
         let ratio = if selects { None } else { settings.ratio_value(document, &units) };
         if self.tool.session.ensure_frame(document, dragging, ratio) {
             self.tool.synced = None;
-        }
-        self.restore_cleared(document, dragging);
-        if let Some(restored) = &self.changed {
-            settings = restored.clone();
         }
         if !self.tool.selects(&settings) {
             self.tool.ignored = None;
