@@ -11,6 +11,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   is now cut before the indent narrows.
 - `TreeLeaves::NoDisclosure` gives a `List` of nested rows that never open or close the same layout.
 
+### craft-draw: Convert Point's handles snap to guides only
+
+- The handles `BezierTool::Convert` pulls out of an anchor, and a shown handle it drags, no longer snap to layers, the
+  document's bounds and centre or the selection. Guides and the grid still pull them (photocraft#33382).
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
