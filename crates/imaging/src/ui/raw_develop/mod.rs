@@ -494,6 +494,8 @@ pub struct RawDevelopWorkspace {
     browse: Option<RawBrowse>,
     /// The browse state as last written to the saved slot.
     browse_written: Option<RawBrowse>,
+    /// The grid's last plain click on a tile, which a second one makes a double click.
+    grid_click: Option<grid::GridClick>,
 }
 
 impl RawDevelopWorkspace {
@@ -560,6 +562,7 @@ impl RawDevelopWorkspace {
             apart: false,
             swept: false,
             menu: filmstrip::PhotoMenu::default(),
+            grid_click: None,
         }
     }
 
@@ -1613,7 +1616,13 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             if grid_on {
                                 let mut left_out = apart.get();
                                 let mut menu = photo_menu.get();
-                                let picks = grid::GridPicks { current, selection: &mut selected.borrow_mut(), apart: &mut left_out, menu: &mut menu };
+                                let picks = grid::GridPicks {
+                                    current,
+                                    selection: &mut selected.borrow_mut(),
+                                    apart: &mut left_out,
+                                    menu: &mut menu,
+                                    click: &mut w.grid_click,
+                                };
                                 let out = grid::grid_view(ui, &items, &order, picks, &mut browse.borrow_mut(), offers_save);
                                 apart.set(left_out);
                                 if out.swept {

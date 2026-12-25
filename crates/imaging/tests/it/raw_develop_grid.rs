@@ -442,3 +442,151 @@ fn a_photo_menu_closed_without_a_choice_leaves_no_tile_for_a_later_menu_command(
     fixture.idle(4);
     assert_eq!(marks_of(&host, "rejected"), [json!(true), json!(false), json!(false)], "the shown raw, not the tile right-clicked before");
 }
+
+/// The app's answer to a click on the third tile: it shows that raw, which leaves it alone selected.
+fn show_third(host: &Rc<RefCell<DialogHost>>) {
+    let settings = RawDevelopSettings::default();
+    host.borrow_mut().get_mut::<Hosted>().expect("open").workspace_mut().show_item(2, settings.clone(), settings, Some(Demosaic::Ahd));
+}
+
+/// Double-clicks the grid's c.CR3 tile, the app answering the first click's `Show` before the second.
+fn double_click_third(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture) {
+    let at = third_tile(fixture);
+    fixture.click_at(at);
+    show_third(host);
+    fixture.click_at(at).idle(4);
+}
+
+#[trial]
+fn a_double_click_on_a_grid_tile_returns_to_the_preview_and_keeps_its_group() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    set(&host, &mut fixture, "selectAll", json!(true));
+    double_click_third(&host, &mut fixture);
+    assert_eq!(fields(&host)["browse"]["grid"], json!(false));
+    assert!(!fixture.by_role(Role::CANVAS).is_empty(), "the preview is back");
+    let photos = fields(&host)["photos"].clone();
+    assert_eq!(photos[2]["shown"], json!(true));
+    for index in 0..3 {
+        assert_eq!(photos[index]["selected"], json!(true), "photo {index} is still selected");
+    }
+}
+
+#[trial]
+fn a_double_click_on_a_tile_swept_without_the_shown_raw_shows_it_with_the_tiles_swept_alone() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    // The second and third tiles are swept; the shown raw, the first, is out of the selection.
+    sweep_past_the_shown_raw(&mut fixture);
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(true), json!(true)]);
+    double_click_third(&host, &mut fixture);
+    assert_eq!(fields(&host)["browse"]["grid"], json!(false));
+    assert!(!fixture.by_role(Role::CANVAS).is_empty(), "the preview is back");
+    // The preview shows a raw of the group swept, and the raw shown before stays out of it.
+    assert_eq!(marks_of(&host, "shown"), [json!(false), json!(false), json!(true)]);
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(true), json!(true)]);
+    fixture.key(Key::Delete, Modifiers::ALT).idle(4);
+    assert_eq!(marks_of(&host, "rejected"), [json!(false), json!(true), json!(true)], "a mark is the group's, the raw in the preview among it");
+}
+
+#[trial]
+fn a_double_click_on_an_unselected_grid_tile_selects_it_alone() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    double_click_third(&host, &mut fixture);
+    assert_eq!(fields(&host)["browse"]["grid"], json!(false));
+    let photos = fields(&host)["photos"].clone();
+    assert_eq!(photos[2]["selected"], json!(true));
+    assert_eq!(photos[0]["selected"], json!(false), "the raw shown before does not stay selected");
+}
+
+#[trial]
+fn a_shift_or_ctrl_click_first_brings_no_earlier_group_back() {
+    for held in [Modifiers::COMMAND, Modifiers::SHIFT] {
+        let (host, mut fixture) = opened();
+        set(&host, &mut fixture, "browse", json!({"grid": true}));
+        set(&host, &mut fixture, "selectAll", json!(true));
+        // A plain click on the tile while all three are selected, answered: the tile is alone selected.
+        let at = third_tile(&fixture);
+        fixture.click_at(at);
+        show_third(&host);
+        fixture.idle(2);
+        // Later, a click with the key held and at once a plain one on the same tile. The plain click starts its own
+        // count, so the grid stays; the group from before the first click does not come back.
+        fixture.advance(2.0);
+        fixture.hold(held).click_at(at);
+        fixture.hold(Modifiers::NONE).click_at(at).idle(4);
+        assert_eq!(fields(&host)["browse"]["grid"], json!(true), "one plain click opens nothing: {held:?}");
+        // A plain click more makes the pair: the preview opens with the tile alone.
+        fixture.click_at(at).idle(4);
+        assert_eq!(fields(&host)["browse"]["grid"], json!(false), "the pair opened the preview: {held:?}");
+        let photos = fields(&host)["photos"].clone();
+        assert_eq!(photos[2]["selected"], json!(true));
+        for index in 0..2 {
+            assert_eq!(photos[index]["selected"], json!(false), "photo {index} of the old group stays out: {held:?}");
+        }
+    }
+}
+
+#[trial]
+fn a_press_of_another_button_between_two_clicks_on_a_tile_brings_no_earlier_group_back() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    set(&host, &mut fixture, "selectAll", json!(true));
+    // A click on the third tile while all three are selected, answered; the middle button on it; and at once a second
+    // click, inside the double-click time of the first.
+    let at = third_tile(&fixture);
+    fixture.click_at(at);
+    show_third(&host);
+    let middle = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Middle, pressed, modifiers: Modifiers::NONE };
+    fixture.frame(vec![middle(true)]).frame(vec![middle(false)]);
+    fixture.click_at(at).idle(4);
+    assert_eq!(fields(&host)["browse"]["grid"], json!(false), "the two clicks are a pair: the preview opens");
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(false), json!(true)], "the group of the first click stays out");
+}
+
+#[trial]
+fn a_click_before_closing_gives_the_next_opening_no_group() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    set(&host, &mut fixture, "selectAll", json!(true));
+    let at = third_tile(&fixture);
+    fixture.click_at(at);
+    // Closed and opened again at once on the same app memory: the same three tiles, in the same places.
+    let ctx = fixture.ctx().clone();
+    assert!(host.borrow_mut().cancel::<Hosted>(&ctx));
+    fixture.idle(2);
+    assert!(matches!(host.borrow_mut().take::<Hosted>(), Some(DialogResult::Cancel)));
+    open_three(&host);
+    fixture.idle(6);
+    assert_eq!(fields(&host)["browse"]["grid"], json!(true), "the grid view is kept across openings");
+    fixture.click_at(at).idle(4);
+    assert_eq!(fields(&host)["browse"]["grid"], json!(false), "the click counted as the second of a double click");
+    // Before the app answers: the earlier opening's group of all three has not come back.
+    assert_eq!(fields(&host)["photos"][1]["selected"], json!(false), "a photo of the earlier opening's group is not selected");
+    show_third(&host);
+    fixture.idle(4);
+    let photos = fields(&host)["photos"].clone();
+    assert_eq!(photos[2]["selected"], json!(true));
+    for index in 0..2 {
+        assert_eq!(photos[index]["selected"], json!(false), "photo {index} takes no later mark");
+    }
+}
+
+#[trial]
+fn a_double_click_answered_only_after_it_leaves_the_shown_photo_alone_selected() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    set(&host, &mut fixture, "selectAll", json!(true));
+    let at = third_tile(&fixture);
+    fixture.click_at(at).click_at(at).idle(2);
+    show_third(&host);
+    fixture.idle(4);
+    assert_eq!(fields(&host)["browse"]["grid"], json!(false));
+    let photos = fields(&host)["photos"].clone();
+    assert_eq!(photos[2]["shown"], json!(true));
+    assert_eq!(photos[2]["selected"], json!(true));
+    for index in 0..2 {
+        assert_eq!(photos[index]["selected"], json!(false), "photo {index} takes no later mark");
+    }
+}

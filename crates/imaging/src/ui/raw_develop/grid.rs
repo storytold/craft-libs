@@ -4,7 +4,8 @@
 
 use std::cmp::Ordering;
 
-use craft_behavior::{IconId, SelectionChange};
+use craft_behavior::press::MULTI_CLICK_TIME;
+use craft_behavior::{IconId, Selection, SelectionChange};
 use craft_theme::variant::Tone;
 use craft_theme::{LabelColor, Srgba};
 use craft_ui::buttons::ToggleButton;
@@ -552,14 +553,39 @@ pub(crate) struct GridPicks<'a> {
     /// The raw shown.
     pub(crate) current: usize,
     /// The selection, which is the filmstrip's.
-    pub(crate) selection: &'a mut craft_behavior::Selection<usize>,
+    pub(crate) selection: &'a mut Selection<usize>,
     /// The selection leaves the raw shown out: see [`RawFilmstrip::apart`](super::filmstrip::RawFilmstrip::apart).
     pub(crate) apart: &'a mut bool,
     /// The photo menu: see [`RawFilmstrip::menu`](super::filmstrip::RawFilmstrip::menu).
     pub(crate) menu: &'a mut PhotoMenu,
+    /// The click a double click begins with.
+    pub(crate) click: &'a mut Option<GridClick>,
 }
+
 /// The run slot of the grid's selection at a right-button press, kept until its release.
 const RIGHT_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.grid_right");
+
+/// The plain click the grid last took on a tile, for the double click it may begin. The workspace holds it, so it
+/// never outlives the opening it was made in.
+#[derive(Clone)]
+pub(crate) struct GridClick {
+    /// The tile clicked.
+    tile: usize,
+    /// The selection before that click.
+    before: Selection<usize>,
+    /// When it was clicked, in the input's seconds.
+    at: f64,
+}
+
+impl GridClick {
+    /// The group a second click on `tile` at `now` brings back, with `selected` the selection before it: the
+    /// selection from before this first click, when it held the tile, the two clicks are one pair, and the tile is
+    /// still the only one selected. An older click's group never comes back.
+    fn group(self, tile: usize, now: f64, selected: &Selection<usize>) -> Option<Selection<usize>> {
+        let pair = self.tile == tile && now - self.at <= MULTI_CLICK_TIME && selected.items == [tile];
+        (pair && self.before.contains(&tile)).then_some(self.before)
+    }
+}
 
 /// What the grid view reports.
 #[derive(Default)]
@@ -579,7 +605,8 @@ pub(crate) struct GridOutput {
 /// its tile then carries an eye badge that says so: the ring round it is the same as a selected tile's.
 /// A right-click on a tile opens the filmstrip's menu (with `save_rows` its Save Image rows) and leaves the selection
 /// as it was: on a tile inside it the menu acts on all of it, on a tile outside it the menu's marks are for that tile
-/// alone.
+/// alone. A double click shows the raw in the preview in place of the grid; a selection that already held the raw is
+/// kept.
 pub(crate) fn grid_view(
     ui: &mut Ui,
     items: &[RawFilmItem],
@@ -588,7 +615,7 @@ pub(crate) fn grid_view(
     browse: &mut RawBrowse,
     save_rows: bool,
 ) -> GridOutput {
-    let GridPicks { current, selection, apart, menu: photo_menu } = picks;
+    let GridPicks { current, selection, apart, menu: photo_menu, click } = picks;
     let words = Env::of(ui).words::<RawDevelopWords>();
     let mut out = GridOutput::default();
     let show_marks = browse.show_marks;
@@ -599,6 +626,7 @@ pub(crate) fn grid_view(
         let left_out = *apart;
         let mut menu = cx.memory::<MenuOpen>().0;
         let kept = held_for_menu(ui, &RIGHT_KEY, Some(&*selection));
+        let before = selection.clone();
         let grid = TileGrid::<usize>::new(words.grid_view.clone())
             .zoom(GridZoom::Bound(Bind::bound(&mut size), GRID_ZOOM))
             .select(SelectMode::Multi)
@@ -619,9 +647,30 @@ pub(crate) fn grid_view(
         // A Shift- or Cmd/Ctrl-click changes the selection only: the raw shown stays.
         let held = craft_ui::runtime::pointer::mods(ui.ctx());
         let modified = held.shift || held.cmd;
+        let clicks = grid.response.activation_clicks;
+        let (now, pressed, other_button) = ui.input(|input| {
+            let pointer = &input.pointer;
+            (input.time, pointer.any_pressed(), pointer.secondary_pressed() || pointer.button_pressed(egui::PointerButton::Middle))
+        });
+        // Only two plain clicks in a row make the double click that keeps a group: a press with Shift or Cmd/Ctrl, or
+        // of another button, ends the wait for the second.
+        if pressed && (modified || other_button) {
+            *click = None;
+        }
+        let mut group = None;
         for event in grid.response.events {
             match event {
-                CollectionEvent::Activate(key) if !modified => out.picked = Some(key),
+                CollectionEvent::Activate(key) if !modified => {
+                    out.picked = Some(key);
+                    let first = click.take();
+                    if clicks == 1 {
+                        *click = Some(GridClick { tile: key, before: before.clone(), at: now });
+                    } else if clicks > 1 {
+                        browse.grid = false;
+                        group = first.filter(|_| clicks == 2).and_then(|first| first.group(key, now, &before));
+                    }
+                }
+                CollectionEvent::Activate(_) => *click = None,
                 // A drag from empty space selects the tiles it sweeps and no other (the grid reports a set of tiles
                 // without modifiers only for it: a plain click clears the picks beside the shown raw). Tiles swept
                 // without the shown raw's leave it out of the selection, so a mark meant for them does not reach it.
@@ -642,12 +691,17 @@ pub(crate) fn grid_view(
         if let Some(kept) = kept {
             *selection = kept;
         }
+        // The first click of a double click selected its tile alone; opening the preview keeps the group it was part of.
+        // A tile from outside the selection stays selected alone, so no earlier photo takes the marks with it.
+        if let Some(group) = group {
+            *selection = group;
+        }
         selection.items.retain(|index| *index < items.len());
         // A raw picked is selected alone from now on: the raw still shown is out of the selection until the app shows
         // the one picked.
         match out.picked.filter(|index| *index != current && *index < items.len()) {
             Some(index) => {
-                *selection = craft_behavior::Selection::single(index);
+                *selection = Selection::single(index);
                 *apart = true;
             }
             None => keep_shown(selection, current, apart),
