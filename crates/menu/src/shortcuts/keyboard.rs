@@ -18,11 +18,12 @@ use craft_ui::contract::{
 use craft_ui::display::{Badge, Text};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun, Wrap};
-use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, TextLook, TypeRole};
+use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, SurfaceStyle, TextLook, TypeRole};
 use egui::{CornerRadius, Rect, Response, Ui, Vec2, vec2};
 
 use super::state::{DialogState, Env};
 use super::words::Say;
+use super::{CapNames, KeyboardPlace};
 
 /// The keyboard's width and height in key units: 15 for the main block, a gap, 3 for the navigation cluster; six
 /// rows and the gap under the function row.
@@ -75,6 +76,16 @@ impl Mod {
             Mod::Ctrl => "⌃",
             Mod::Alt => "⌥",
             Mod::Shift => "⇧",
+        }
+    }
+
+    /// The modifier's word in automation keys, the same on every platform.
+    fn key_word(self) -> &'static str {
+        match self {
+            Mod::Cmd => "Cmd",
+            Mod::Ctrl => "Ctrl",
+            Mod::Alt => "Alt",
+            Mod::Shift => "Shift",
         }
     }
 }
@@ -275,10 +286,12 @@ impl KeyboardState {
         let mut map: Index = HashMap::new();
         for b in keymap.catalog() {
             // The pane shows what a press of a key does; a hold does not change that, so the switch needs no new key.
-            for binding in keymap.bindings(&b.command).into_iter().filter(|x| !x.trigger.is_hold()) {
+            // A click is no key of the pane.
+            for binding in keymap.bindings(&b.command) {
+                let Some(chord) = binding.trigger.chord().filter(|_| !binding.trigger.is_hold()) else { continue };
                 let scope = binding.scope_or(&b.scope).clone();
                 let holder = Holder { command: b.command.clone(), binding };
-                map.entry(holder.binding.trigger.chord.effective(platform)).or_default().push(KeyHolder { holder, scope });
+                map.entry(chord.effective(platform)).or_default().push(KeyHolder { holder, scope });
             }
         }
         let index = Arc::new((keymap.overrides().clone(), map));
@@ -329,14 +342,16 @@ pub(crate) struct PaneStyle {
     focus: FocusLook,
     #[style(text)]
     text: TextLook,
+    /// The height of one line of the caps' text.
+    line: f32,
     /// The step one key unit is: a control's height.
     step: f32,
     radius: CornerRadius,
     /// Cap fills by class, and the ink that reads on each: free, application, panel or context, both.
     fills: [StyleColor; 4],
     inks: [StyleColor; 4],
-    /// The thin edge of every cap, so a cap whose fill is the dialog's own still reads as a key.
-    edge: StyleColor,
+    /// The raised plate of every cap, with its edge, so a cap whose fill is the dialog's own still reads as a key.
+    plate: SurfaceStyle,
     /// A modifier cap that is on.
     on_fill: StyleColor,
     on_ink: StyleColor,
@@ -349,6 +364,10 @@ struct KeyCaps {
     #[common]
     common: craft_ui::contract::Common,
     caps: Vec<CapView>,
+    /// The dialog's automation key, which the caps' keys sit under.
+    keys: Option<std::sync::Arc<str>>,
+    /// How the caps write their commands' names ([`Options::cap_names`](super::Options::cap_names)).
+    names: CapNames,
     key: Option<Key>,
     toggled: Option<Mod>,
 }
@@ -356,7 +375,7 @@ struct KeyCaps {
 impl KeyCaps {
     /// The keycaps of an empty layout, for the registry's style measurements.
     fn sample() -> Self {
-        KeyCaps { common: craft_ui::contract::Common::new(), caps: Vec::new(), key: None, toggled: None }
+        KeyCaps { common: craft_ui::contract::Common::new(), caps: Vec::new(), keys: None, names: CapNames::Elided, key: None, toggled: None }
     }
 
     fn unit(rect: Rect) -> f32 {
@@ -397,13 +416,14 @@ impl Component for KeyCaps {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             text: TextLook::new(TypeRole::Caption, craft_theme::Stateful::new(cx.ink(craft_ui::style::Ink::OnPanel))),
+            line: cx.tokens.typography.get(TypeRole::Caption).line_height,
             step: cx.control().height,
             radius: cx.surface(craft_ui::style::SurfaceKind::Raised).radius,
             // A free key is a raised cap (the neutral tone's soft fill is the sunken surface, which a dialog may share); a
             // held key is the solid fill of its tone, so the classes read at a glance.
             fills: classes.map(|c| if c == Class::Free { StyleColor(cx.surface(SurfaceKind::Raised).fill) } else { solid(c.tone()).0 }),
             inks: classes.map(|c| if c == Class::Free { cx.ink(craft_ui::style::Ink::OnPanel) } else { solid(c.tone()).1 }),
-            edge: cx.color(cx.tokens.color.line.border),
+            plate: cx.surface(SurfaceKind::Raised),
             on_fill: solid(Tone::Info).0,
             on_ink: solid(Tone::Info).1,
         }
@@ -448,10 +468,24 @@ impl Component for KeyCaps {
     }
 
     fn access(&self, access: &mut Access, _cx: &Cx<'_, Self>) {
+        let mut mods_seen: Vec<Mod> = Vec::new();
         for (at, view) in self.caps.iter().enumerate().filter(|(_, view)| Self::interactive(view)) {
+            // `<dialog>.key.<Key>` and `<dialog>.mod.<Mod>`; a modifier's second cap, on the right, adds `.right`.
+            let tail = match view.cap {
+                Cap::Key(key) => Some(format!("key.{}", key.name())),
+                Cap::Mod(m) => {
+                    let right = mods_seen.contains(&m);
+                    mods_seen.push(m);
+                    Some(format!("mod.{}{}", m.key_word(), if right { ".right" } else { "" }))
+                }
+                _ => None,
+            };
             let node = access.node(Self::part(at, view), Role::BUTTON);
             node.name = Name::Text(view.name.clone());
             node.description = Some(view.description.clone());
+            if let (Some(dialog), Some(tail)) = (&self.keys, tail) {
+                node.full_key(craft_ui::runtime::access::part_key(dialog, &tail));
+            }
         }
     }
 
@@ -470,8 +504,7 @@ impl Component for KeyCaps {
                 (style.fills[view.class as usize], style.inks[view.class as usize])
             };
             let shape = PaintShape::Rect(cell, style.radius);
-            draw.fill(&shape, fill);
-            draw.stroke(&shape, StrokeWidth::Thin, style.edge);
+            draw.surface_styled(cell, &SurfaceStyle { fill: fill.egui(), ..style.plate });
             if Self::interactive(view) && cx.part(Self::part(at, view)).hovered {
                 draw.stroke(&shape, StrokeWidth::Medium, ink);
             }
@@ -480,11 +513,27 @@ impl Component for KeyCaps {
             }
             // The names stand off the cap's edges, so a long one is cut before it touches the next key.
             let pad = (unit * 0.1).clamp(2.0, 4.0);
-            let (top, bottom) = cell.shrink2(vec2(pad, pad * 0.5)).split_top_bottom_at_fraction(0.5);
-            if let Some(title) = &view.title {
-                draw.text(top, &TextRun::new(title.as_str()).role(style.text.role).color(ink).wrap(Wrap::Elide));
+            let inner = cell.shrink2(vec2(pad, pad * 0.5));
+            match self.names {
+                CapNames::Elided => {
+                    let (top, bottom) = inner.split_top_bottom_at_fraction(0.5);
+                    if let Some(title) = &view.title {
+                        draw.text(top, &TextRun::new(title.as_str()).role(style.text.role).color(ink).wrap(Wrap::Elide));
+                    }
+                    draw.text(bottom, &TextRun::new(view.legend.as_str()).role(style.text.role).color(ink).wrap(Wrap::Elide));
+                }
+                // The legend keeps the cap's last line; the command's name wraps over the lines above it, up to three,
+                // and only a name longer than that ends in an ellipsis. A cap with no line to spare above its legend
+                // shows the legend alone; its name stays in the key's accessible name.
+                CapNames::Wrapped => {
+                    let (top, bottom) = inner.split_top_bottom_at_y((inner.bottom() - style.line).max(inner.top()));
+                    if let Some(title) = view.title.as_ref().filter(|_| top.height() >= style.line) {
+                        let lines = (2..=3_u8).rev().find(|&n| top.height() >= f32::from(n) * style.line).unwrap_or(1);
+                        draw.text(top, &TextRun::new(title.as_str()).role(style.text.role).color(ink).wrap(Wrap::Clamp(lines)));
+                    }
+                    draw.text(bottom, &TextRun::new(view.legend.as_str()).role(style.text.role).color(ink).wrap(Wrap::Elide));
+                }
             }
-            draw.text(bottom, &TextRun::new(view.legend.as_str()).role(style.text.role).color(ink).wrap(Wrap::Elide));
         }
     }
 
@@ -551,7 +600,11 @@ fn cap_legend(say: &Say, key: Key, platform: Platform) -> String {
 /// The holder's label, with its scope when that is not Application.
 fn holder_text(say: &Say, keymap: &Keymap, h: &KeyHolder) -> String {
     let label = say.label_of(keymap, &h.holder.command);
-    if h.scope.is_app() { label } else { say.words().label_scope.fill(&[("label", label.as_str()), ("scope", say.scope_name(&h.scope).as_str())]) }
+    if h.scope.is_app() {
+        label
+    } else {
+        say.words().label_scope.fill(&[("label", label.as_str()), ("scope", say.scope_name(keymap.scopes(), &h.scope).as_str())])
+    }
 }
 
 /// Every cap of the layout with its colour, legend and name for `mods`.
@@ -647,6 +700,16 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
     let mut assign = false;
     let mods = state.keyboard.mods;
     let index = state.keyboard.index(env.keymap);
+    // Over the commands, the legend reads under the keys it explains; under them, it heads the pane.
+    let legend_below = env.options.keyboard_place == KeyboardPlace::Above;
+    // The legend: each word on the solid fill its keys take.
+    let legend = |ui: &mut Ui| {
+        for (tone, word) in
+            [(Tone::Accent, &words.application), (Tone::Warn, &words.panel_or_context), (Tone::Bad, &words.both), (Tone::Info, &words.modifier_on)]
+        {
+            Badge::new(word.clone()).variant(Variant::look(Emphasis::Solid, tone)).id_salt(("shortcuts.legend", word.as_str())).show(ui);
+        }
+    };
     Stack::new().fill_width().show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
             let layout = if mac { &words.keyboard_us_macos } else { &words.keyboard_us };
@@ -658,14 +721,8 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
                     toggled = Some(m);
                 }
             }
-            // The legend: each word on the solid fill its keys take.
-            for (tone, word) in [
-                (Tone::Accent, &words.application),
-                (Tone::Warn, &words.panel_or_context),
-                (Tone::Bad, &words.both),
-                (Tone::Info, &words.modifier_on),
-            ] {
-                Badge::new(word.clone()).variant(Variant::look(Emphasis::Solid, tone)).id_salt(("shortcuts.legend", word.as_str())).show(ui);
+            if !legend_below {
+                legend(ui);
             }
         });
         // The keys take most of the width; the clicked key's shortcuts the rest, under the keys' own height.
@@ -674,6 +731,8 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
                 let caps = KeyCaps {
                     common: craft_ui::contract::Common::new(),
                     caps: cap_views(env, &state.keyboard, &index.1, mods),
+                    keys: env.key.clone(),
+                    names: env.options.cap_names,
                     key: None,
                     toggled: None,
                 };
@@ -683,6 +742,9 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
             });
             Stack::new().fill_width().show(ui, |ui, _| key_list(ui, env, state, &index.1, mods, &mut go, &mut assign));
         });
+        if legend_below {
+            Row::new().show(ui, |ui, _| legend(ui));
+        }
     });
     if let Some(m) = toggled {
         m.flip(&mut state.keyboard.mods);

@@ -4,7 +4,8 @@ use crate::Reason;
 use crate::protocol::CANCELLED;
 
 use super::{
-    App, INSTALLER, JobPhase, Path, PathBuf, Stop, cancelled, msi_command, msi_folder_argument, msi_log, process, reinstall_command_ui, turn,
+    App, INSTALLER, JobPhase, Path, PathBuf, Stop, cancelled, installed_package_damaged, msi_command, msi_folder_argument, msi_log, msi_path_reason,
+    process, reinstall_command_ui, turn,
 };
 
 fn msiexec() -> PathBuf {
@@ -25,9 +26,17 @@ fn explain(code: Option<i32>) -> Result<(), Reason> {
 /// The install/reinstall process result; cancellation is reported without a failure-log context.
 fn installed(status: std::io::Result<std::process::ExitStatus>, msi: &Path) -> Result<(), Reason> {
     let status = status.map_err(|e| Reason::new("couldn't start the Windows Installer ({e})", &[("e", &(e).to_string())]))?;
+    // The log is written beside the resolved package, as msi_command_ui passes it.
+    let log = msi_log(&msi_path_reason(msi).unwrap_or_else(|_| msi.to_path_buf()));
     explain(status.code()).map_err(|e| match status.code() {
         Some(1602) | None => e,
-        _ => e.context("{reason}. Its log is at {path}", &[("path", &msi_log(msi).display().to_string())]),
+        Some(1603) if installed_package_damaged(&log) => Reason::new(
+            "Windows' saved copy of the installed version is damaged, so the Windows Installer can't remove it to install this one. \
+             Trying again won't help: first remove the installed version's Windows Installer registration (Microsoft's \
+             Program Install and Uninstall troubleshooter can do this), then update again. The installer's log is at {path}",
+            &[("path", &log.display().to_string())],
+        ),
+        _ => e.context("{reason}. Its log is at {path}", &[("path", &log.display().to_string())]),
     })
 }
 
@@ -151,6 +160,25 @@ pub(crate) mod tests {
         let reason = installed(Err(io), msi).unwrap_err();
         assert!(reason.to_string().contains("couldn't start the Windows Installer (blocked {reason})"));
         assert!(!reason.to_string().contains("Its log"), "no process ran and no log is promised");
+    }
+
+    #[trial]
+    fn damaged_installed_package_reports_recovery_guidance_and_resolved_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let msi = directory.path().join("{reason} Ω.msi");
+        std::fs::write(&msi, b"synthetic").unwrap();
+        let resolved = msi_path_reason(&msi).unwrap();
+        let log = msi_log(&resolved);
+        std::fs::write(&log, b"Action ended: RemoveExistingProducts. Return value 3.\nError 1714. System Error 1620.").unwrap();
+        let reason = installed(Ok(std::process::ExitStatus::from_raw(1603)), &msi).unwrap_err();
+        let shown = reason.translated(|text, args| format!("translated[{}]", crate::translate::fill(text, args)));
+        assert!(shown.contains("saved copy of the installed version is damaged"), "{shown}");
+        assert!(shown.contains("Trying again won't help"), "{shown}");
+        assert!(shown.contains("Program Install and Uninstall troubleshooter"), "{shown}");
+        assert!(shown.contains(&log.display().to_string()), "{shown}");
+        assert!(shown.starts_with("translated["), "{shown}");
+        let restored: Reason = serde_json::from_value(serde_json::to_value(&reason).unwrap()).unwrap();
+        assert_eq!(restored.to_string(), reason.to_string());
     }
 
     /// Cancel while the actual shared MSI queue is occupied: the waiting work must never start.

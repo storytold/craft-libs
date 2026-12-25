@@ -2,7 +2,7 @@
 
 use super::bar_words::CropBarWords;
 use super::menus::{CropOptionsMenu, CropOverlayMenu};
-use super::options::{CropFill, CropRatio, CropSettings, CropUserPreset, RATIO_DECIMALS, RATIO_MAX, RATIO_STEP};
+use super::options::{CropFill, CropRatio, CropSettings, CropUserPreset, RATIO_DECIMALS, RATIO_MAX, RATIO_MIN, RATIO_STEP};
 use super::preset_list::CropPresetList;
 use super::session::CropDocument;
 use super::size_cells::{self, SizeLimits};
@@ -58,9 +58,13 @@ pub struct CropBarOutput {
     /// The help button was pressed this pass: the host opens a `HostedAlert` (the `fill_help_*` words of
     /// [`CropBarWords`]).
     pub help: bool,
-    /// A value typed into W x H x Resolution outside its range: the cell keeps the limit and the host raises the
-    /// range alert.
+    /// A value typed into a ratio field or Resolution outside its range, or into W or H over it: the field keeps the
+    /// nearest limit and the host raises the range alert.
     pub out_of_range: Option<craft_ui::text::RangeAlert>,
+    /// A ratio field or W or H took text with the other decimal mark ("1,5" where the decimal mark is the dot): the
+    /// field keeps the number in front of the mark and the host raises the invalid-entry alert (`Alert::restored`). So
+    /// does a length under W's or H's range, which brings back the length from before the edit.
+    pub invalid_entry: Option<craft_ui::text::RangeAlert>,
     /// Reset was pressed this pass.
     pub reset: bool,
     /// Selection was picked in the preset list: the app calls `CropTool::take_selection_frame`.
@@ -80,7 +84,7 @@ impl Outcome for CropBarOutput {
 ///
 /// - Order (Photoshop's): the preset list ([`CropPresetList`]: Selection when offered, Ratio, W x H x Resolution, the
 ///   ratio presets, the size presets, the user's presets, Front Image, a rule, New Crop Preset…, Delete Crop
-///   Preset…); the W and H ratio fields (0 to 99,999 with 3 decimals) with the swap button between them, or in
+///   Preset…); the W and H ratio fields (1 to 300,000 with 3 decimals) with the swap button between them, or in
 ///   W × H × Resolution mode the W, H and Resolution fields with the px/in or px/cm select; Clear; the labelled
 ///   Straighten toggle (pressed while armed); the frame's angle is edited on the canvas; the overlay menu ([`CropOverlayMenu`]); the gear popover
 ///   ([`CropOptionsMenu`]); the Delete Cropped Pixels check box; Fill and its select; the help button when a help
@@ -176,6 +180,7 @@ impl<'a> CropBar<'a> {
         let mut report = Report::default();
         let (mut help_pressed, mut reset_pressed) = (false, false);
         let mut out_of_range = None;
+        let mut invalid_entry = None;
         // The options are the bar's members, spaced as the bar spaces them.
         let shown = Row::new().gap(Gap::Item).show(ui, |ui, cx| {
             let list = CropPresetList::new(settings, document)
@@ -196,8 +201,18 @@ impl<'a> CropBar<'a> {
                 if cells.out_of_range.is_some() {
                     out_of_range = cells.out_of_range;
                 }
+                if cells.invalid_entry.is_some() {
+                    invalid_entry = cells.invalid_entry;
+                }
             } else {
                 ratio_fields(ui, cx, settings, &words, document, has_document, &units, &mut report);
+                // As above: a later run of the body does not drop an alert an earlier one raised.
+                if report.out_of_range.is_some() {
+                    out_of_range = report.out_of_range.take();
+                }
+                if report.invalid_entry.is_some() {
+                    invalid_entry = report.invalid_entry.take();
+                }
             }
             Divider::vertical().show(ui);
             if clicked(&Button::new(words.clear.clone()).show(ui)) {
@@ -217,12 +232,14 @@ impl<'a> CropBar<'a> {
             Checkbox::new(delete).enabled(!delete_forced).label(words.delete_pixels.clone()).show(ui);
             let deletes = settings.delete_pixels || delete_forced;
             let background = if deletes && !no_background { words.fill_background.clone() } else { words.fill_transparent.clone() };
+            let selected_fill = if settings.fill == CropFill::Background { &background } else { &words.fill_content_aware };
+            let fill_description = selected_fill.as_str().to_owned();
             let fills = [
                 Entry::new(CropFill::Background, background),
                 Entry::new(CropFill::ContentAware, words.fill_content_aware.clone()).enabled(content_aware),
             ];
             Field::new(words.fill_name.clone()).id_salt("fill").show(ui, |ui, _| {
-                let pick = Select::new(words.fill_name.clone(), Bind::given(settings.fill), &fills).show(ui);
+                let pick = Select::new(words.fill_name.clone(), Bind::given(settings.fill), &fills).description(fill_description.clone()).show(ui);
                 if let Some(fill) = pick.value().copied() {
                     settings.fill = fill;
                 }
@@ -243,6 +260,7 @@ impl<'a> CropBar<'a> {
             settings_changed: changed,
             help: help_pressed,
             out_of_range,
+            invalid_entry,
             reset: reset_pressed,
             selection: report.selection,
         }
@@ -258,6 +276,8 @@ struct Report {
     delete_preset: bool,
     pick_color: Option<ColorRequest>,
     selection: bool,
+    out_of_range: Option<craft_ui::text::RangeAlert>,
+    invalid_entry: Option<craft_ui::text::RangeAlert>,
 }
 
 /// The ratio and its fields when a scrub of a ratio field began, for Escape.
@@ -279,10 +299,11 @@ fn ratio_fields(
     let shown = settings.shown_ratio_fields(document);
     let mut changed = false;
     let mut editing = false;
-    ratio_field(ui, cx, 0, &words.width, shown, settings, units, &mut changed, &mut editing);
+    let (mut alert, mut invalid) = (None, None);
+    ratio_field(ui, cx, 0, &words.width, shown, settings, units, &mut changed, &mut editing, (&mut alert, &mut invalid));
     let original = settings.ratio == CropRatio::Original;
     let swap = IconButton::new(IconId::new("swap_horizontal")).label(words.swap.clone()).enabled(has_document || !original).show(ui);
-    ratio_field(ui, cx, 1, &words.height, shown, settings, units, &mut changed, &mut editing);
+    ratio_field(ui, cx, 1, &words.height, shown, settings, units, &mut changed, &mut editing, (&mut alert, &mut invalid));
     if clicked(&swap) {
         if original {
             settings.swap(document);
@@ -294,9 +315,17 @@ fn ratio_fields(
     if changed {
         report.ratio = Some(CropRatioChange { editing });
     }
+    if alert.is_some() {
+        report.out_of_range = alert;
+    }
+    if invalid.is_some() {
+        report.invalid_entry = invalid;
+    }
 }
 
-/// One ratio field: `shown` is both fields' numbers as drawn; an empty field is 0.
+/// One ratio field: `shown` is both fields' numbers as drawn; an empty field is 0. A typed number outside
+/// [`RATIO_MIN`]..=[`RATIO_MAX`] keeps the nearest end and is reported in the first of `alerts`; text with the other
+/// decimal mark keeps the number in front of it and is reported in the second.
 #[expect(clippy::too_many_arguments, reason = "the bar's inputs")]
 fn ratio_field(
     ui: &mut Ui,
@@ -308,7 +337,9 @@ fn ratio_field(
     units: &Units,
     changed: &mut bool,
     editing: &mut bool,
+    alerts: (&mut Option<craft_ui::text::RangeAlert>, &mut Option<craft_ui::text::RangeAlert>),
 ) {
+    let (out_of_range, invalid_entry) = alerts;
     let current = shown.get(side).copied().unwrap_or(0.0);
     let salt = if side == 0 { "ratio-width" } else { "ratio-height" };
     let mut events = EditEvents::new();
@@ -316,11 +347,18 @@ fn ratio_field(
         let codec = NumberCodec::new(units.reader(None), RATIO_DECIMALS);
         let field = NumberField::new(caption.clone(), Bind::given((current > 0.0).then_some(current)))
             .codec(codec)
-            .range(0.0..=RATIO_MAX)
+            .range(RATIO_MIN..=RATIO_MAX)
             .step(RATIO_STEP)
             .automatic(true)
+            .strict_decimal()
             .show(ui);
         events = field.edit.events.clone();
+        if field.out_of_range.is_some() {
+            *out_of_range = field.out_of_range;
+        }
+        if field.invalid_entry.is_some() {
+            *invalid_entry = field.invalid_entry;
+        }
     });
     // Returns whether the value changed the settings.
     let apply = |settings: &mut CropSettings, value: Option<f64>| {

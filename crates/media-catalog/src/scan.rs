@@ -122,7 +122,10 @@ impl RootScan<'_> {
                     if !boundaries.contains(&physical.join(&relative)) {
                         dirs.push(relative);
                     }
-                } else if kind.is_file() && !is_index_file(&physical.join(&relative), database) {
+                } else if kind.is_file()
+                    && !entry.file_name().to_str().is_some_and(|n| n.starts_with(crate::writer::STAGING_PREFIX))
+                    && !is_index_file(&physical.join(&relative), database)
+                {
                     self.visit(&path, &relative)?;
                 }
             }

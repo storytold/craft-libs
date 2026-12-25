@@ -167,7 +167,9 @@ impl Caps {
         match os {
             // AppKit moves a window smoothly; a window the app moves by its position jitters there.
             Os::Mac => base.union(Caps::NATIVE_MENU_BAR).union(Caps::SCREEN_CAPTURE).union(Caps::OS_MOVES_TRACKED),
-            Os::Windows => base.union(Caps::OS_RESIZES_UNDECORATED).union(Caps::SCREEN_CAPTURE),
+            // The system's move loop moves a window with the pointer; a window the app moves by its position moves once
+            // per frame and trails the pointer when frames are slow.
+            Os::Windows => base.union(Caps::OS_RESIZES_UNDECORATED).union(Caps::SCREEN_CAPTURE).union(Caps::OS_MOVES_TRACKED),
             // X11 captures with `GetImage`, Wayland picks through the Screenshot portal.
             Os::Linux => base.union(Caps::SCREEN_CAPTURE),
         }
@@ -385,4 +387,27 @@ impl Default for ShellInfo {
     fn default() -> Self {
         ShellInfo::current()
     }
+}
+
+/// Whether the environment requests X11 on a desktop that supports the choice.
+pub fn prefer_x11() -> bool {
+    cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))
+        && std::env::var_os("DISPLAY").is_some()
+        && std::env::var_os("CRAFT_WAYLAND").is_none()
+}
+
+/// Applies the native platform's event-loop settings for automation and the chosen backend.
+#[cfg(all(feature = "winit-adapter", not(target_arch = "wasm32")))]
+pub fn configure_event_loop<T: 'static>(builder: &mut winit::event_loop::EventLoopBuilder<T>, automated: bool, prefer_x11: bool) {
+    #[cfg(target_os = "macos")]
+    if automated {
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        builder.with_activate_ignoring_other_apps(false);
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
+    if prefer_x11 {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        builder.with_x11();
+    }
+    let _ = (builder, automated, prefer_x11);
 }

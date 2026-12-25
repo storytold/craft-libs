@@ -1,9 +1,44 @@
 //! The Mac layout, its shortcut clashes, and the keys that decide rebuild against update in place.
 
-use craft_menu::{Builtin, Document, Item, ItemKind, LayoutOptions, MenuBar, MenuRole, Node, mac, mac_layout, structure_key, window_key};
+use craft_menu::{Builtin, Document, Item, ItemKind, LayoutOptions, Menu, MenuBar, MenuRole, Node, mac, mac_layout, structure_key, window_key};
 use craft_ui::testing::trial;
 
 use crate::sample::{chord, cmd, ids, sample, titled};
+
+/// Platform filtering and translated special-menu reconstruction must preserve the opt-in.
+#[trial]
+fn disabled_child_reachability_survives_platform_layout_and_translation() {
+    use craft_menu::{ItemRole, Menu, Target, layout};
+    let build = |open| {
+        MenuBar::new(vec![Menu::new(
+            "Edit",
+            vec![
+                Node::submenu("Settings", vec![Item::new("prefs.general", "General").enabled(false).into()])
+                    .role(ItemRole::Settings)
+                    .open_with_disabled_children(open),
+            ],
+        )])
+    };
+    let translate = |text: &str| format!("Translated {text}");
+    let options = LayoutOptions::new("Sample").label(&translate);
+    for target in [Target::Mac, Target::Windows, Target::Linux, Target::Web] {
+        let base = layout(&build(false), target, &options).bar;
+        let open = layout(&build(true), target, &options).bar;
+        fn settings(nodes: &[Node]) -> Option<&Node> {
+            nodes.iter().find_map(|node| match node {
+                Node::Submenu { role: Some(ItemRole::Settings), .. } => Some(node),
+                Node::Submenu { children, .. } => settings(children),
+                _ => None,
+            })
+        }
+        let node = open.menus.iter().find_map(|menu| settings(&menu.children)).expect("translated settings submenu");
+        let Node::Submenu { label, enabled, open_with_disabled_children, children, .. } = node else { panic!("submenu") };
+        assert!(*enabled && *open_with_disabled_children, "{target:?}: {node:?}");
+        assert!(label.starts_with("Translated "));
+        assert!(matches!(children.as_slice(), [Node::Item(item)] if !item.enabled));
+        assert_ne!(structure_key(&base), structure_key(&open), "{target:?}: changed reachability invalidates the menu structure key");
+    }
+}
 
 #[trial]
 fn the_app_menu_is_laid_out_the_mac_way() {
@@ -134,4 +169,18 @@ fn keys_separate_rebuilds_from_updates_in_place() {
     assert_eq!(structure_key(&two), structure_key(&base));
     assert_ne!(window_key(&two), window_key(&base));
     assert_eq!(ids(&two.menu(MenuRole::Window).unwrap().children).last().map(String::as_str), Some("doc.1"));
+}
+
+/// The mixed mark reads as a checked item to everything that only knows checked or not, and it is structure: a native
+/// menu rebuilds when an item starts showing the dash.
+#[trial]
+fn a_mixed_check_mark_reads_as_checked_and_is_structure() {
+    assert_eq!(ItemKind::Mixed.checked(), Some(true), "a dashed item reads as checked");
+    assert_eq!(Item::new("edit.undo", "Undo").mixed().kind, ItemKind::Mixed, "the builder gives the mixed mark");
+    let bar = |it: Item| MenuBar::new(vec![Menu::new("Edit", vec![Node::Item(it)])]);
+    assert_ne!(
+        structure_key(&bar(Item::new("edit.undo", "Undo").mixed())),
+        structure_key(&bar(Item::new("edit.undo", "Undo").check(true))),
+        "the native menu rebuilds for the mixed mark"
+    );
 }

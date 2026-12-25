@@ -122,6 +122,21 @@ pub enum NavCommand {
     FocusMenuBar,
 }
 
+/// The `window` commands that move focus between an owner and its open tool windows. When the owner has no tool window
+/// open they move between its panes instead, as `NavCommand::NextPane` and `PreviousPane` do, so the key still cycles
+/// a window whose panels are all docked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::CommandSet)]
+#[command(prefix = "window")]
+#[non_exhaustive]
+pub enum ToolWindowCommand {
+    /// Focus the next tool window or return to its owner; with none open, focus the next pane.
+    #[command(label = "Next Tool Window", default = "Ctrl+F6", modal = "blocked")]
+    NextToolWindow,
+    /// Focus the previous tool window or return to its owner; with none open, focus the previous pane.
+    #[command(label = "Previous Tool Window", default = "Ctrl+Shift+F6", modal = "blocked")]
+    PreviousToolWindow,
+}
+
 /// The `window` command that quits the app (egui's own quit shortcut, which the runtime clears at install, had the same
 /// default). The runtime runs it: it asks the root window to close through the window's close path
 /// (`WindowAction::Close`), so the app's close decision (`embed::logic`) asks about unsaved work as it does for the
@@ -141,7 +156,7 @@ pub enum QuitCommand {
 /// the window shortcuts and Quit. An app's binding beats the framework's default.
 pub(crate) fn yields_default(command: &CommandRef) -> bool {
     use super::CommandSet as _;
-    WindowShortcut::of(command).is_some() || QuitCommand::from_ref(command).is_some()
+    WindowShortcut::of(command).is_some() || QuitCommand::from_ref(command).is_some() || ToolWindowCommand::from_ref(command).is_some()
 }
 
 /// A key the window owns before any component: a chrome toggle (Tab), a pane move (F6) or the menu bar's focus (F10),

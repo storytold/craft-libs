@@ -1,16 +1,16 @@
 //! Stories of the keyframe lane, the keyframe navigator and the animation toggle.
 
-use craft_behavior::Selection;
+use craft_behavior::{Selection, SelectionChange};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::testing::{Drive, StoryData, StoryOutput, stage_width, story};
 use egui::Ui;
 
-use super::{AnimationToggle, KeyframeId, KeyframeInterpolation, KeyframeLane, KeyframeMark, KeyframeNavigator};
+use super::{AnimationToggle, KeyGroup, KeyframeId, KeyframeInterpolation, KeyframeLane, KeyframeMark, KeyframeNavigator};
 use crate::rates::FrameRate;
 use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
-use crate::ui::TimelineView;
+use crate::ui::{TimelineView, view::Overlay};
 
 /// The span the lane story's view fits to the stage's width, in seconds: every key shows.
 const SHOWN_SECONDS: f64 = 12.0;
@@ -37,13 +37,14 @@ fn start_view(ui: &Ui) -> TimeView {
 
 /// Shows the lane `show` makes inside a strip timeline view over `view`, which publishes the time axis the lane reads.
 /// `show` builds the lane and shows it on every run of the view's body.
-fn in_view<R>(ui: &mut Ui, view: &mut TimeView, mut show: impl FnMut(&mut Ui) -> R) -> StoryOutput
+fn in_view<R>(ui: &mut Ui, view: &mut TimeView, overlay: &Overlay, mut show: impl FnMut(&mut Ui) -> R) -> StoryOutput
 where
     StoryOutput: From<R>,
 {
     let format = TimeFormat::timecode(FrameRate::FPS_24);
     TimelineView::new("Timeline", Bind::bound(view), format, seconds(12.0))
         .strip()
+        .overlay(overlay)
         .show(ui, |ui, _| show(ui))
         .inner
         .map(StoryOutput::from)
@@ -62,7 +63,8 @@ const PLAYHEAD: f64 = 4.0;
 /// the next key.
 #[story(KeyframeLane<'static>, covers = [Default])]
 fn linear_hold_and_bezier_keys(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let (keys, selection) = (keys(), selected());
+    let keys = keys();
+    let mut selection = data.value("selection", selected()).clone();
     let mut playhead = *data.value("playhead", seconds(PLAYHEAD));
     let (before, after, at) =
         (keys.iter().any(|k| k.time < playhead), keys.iter().any(|k| k.time > playhead), keys.iter().any(|k| k.time == playhead));
@@ -81,13 +83,39 @@ fn linear_hold_and_bezier_keys(ui: &mut Ui, data: &mut StoryData) -> StoryOutput
                     playhead = keys.iter().find(|k| k.time > playhead).map_or(playhead, |k| k.time);
                 }
             });
-            in_view(ui, &mut view, |ui| KeyframeLane::new("Keyframes", &keys, &selection).playhead(playhead).show(ui))
+            let overlay = Overlay::default();
+            in_view(ui, &mut view, &overlay, |ui| {
+                let mut group = KeyGroup::new(&selection, playhead);
+                group.lane(&keys, None);
+                overlay.panes(ui.max_rect(), ui.max_rect().left());
+                let out = KeyframeLane::new("Keyframes", &keys, &selection).group(&group).show(ui);
+                overlay.marquee(out.marquee.as_ref().filter(|_| !out.marquee_ended).map(|m| m.rect()));
+                let change = out.marquee.as_ref().and_then(|m| group.resolve(m, out.places.iter().copied())).or_else(|| out.select.clone());
+                if let Some(change) = change {
+                    let items = match change {
+                        SelectionChange::Set(items) => items,
+                        SelectionChange::Toggle(key) => {
+                            let mut items = selection.items.clone();
+                            if let Some(at) = items.iter().position(|item| *item == key) {
+                                items.remove(at);
+                            } else {
+                                items.push(key);
+                            }
+                            items
+                        }
+                        _ => Vec::new(),
+                    };
+                    selection = Selection::new(items.clone(), items.last().copied(), items.last().copied());
+                }
+                out
+            })
         })
         .inner
         .unwrap_or_default();
     *data.value("view", start) = view;
     *data.value("animated", true) = animated;
     *data.value("playhead", seconds(PLAYHEAD)) = playhead;
+    *data.value("selection", selected()) = selection;
     shown
 }
 

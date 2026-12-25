@@ -450,6 +450,22 @@ fn unbound_faces_reset_the_query_and_selected_row_on_an_ordinary_opening() {
 }
 
 #[trial]
+fn clicking_the_closed_field_opens_search_and_runs_the_typed_match() {
+    for inside_text in [false, true] {
+        let (mut fixture, open, picked, _) = faced(PaletteFace::InPlace, trial_entries(), None, None, false);
+        fixture.settle();
+        let field = fixture.by_role(Role::TEXT_INPUT).pop().expect("the closed search field").rect;
+        let at = if inside_text { field.center() } else { field.left_center() + Vec2::X };
+        fixture.click_at(at).settle();
+        assert!(open.get(), "a click at {at:?} in {field:?} opens the palette");
+        fixture.type_text("flip").settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*picked.borrow(), Some(CommandRef::from(TrialCommand::Flip)));
+        assert!(!open.get());
+    }
+}
+
+#[trial]
 fn keys_of_the_opening_pass_go_into_the_field_and_enter_is_used_up() {
     let (mut fixture, open, picked, handed) = faced(PaletteFace::InPlace, trial_entries(), None, None, false);
     fixture.settle();
@@ -857,4 +873,27 @@ fn the_dialog_face_keeps_its_top_and_field_in_place_while_the_query_changes_its_
     assert!(typed.height() < opened.height() - 1.0, "one row makes a shorter box: {typed:?} against {opened:?}");
     assert!((typed.top() - opened.top()).abs() <= 0.5, "the box's top stays put: {typed:?} against {opened:?}");
     assert!((typed_field.top() - opened_field.top()).abs() <= 0.5, "the field stays put: {typed_field:?} against {opened_field:?}");
+}
+
+/// The palette's box takes its width from its own size, `size.palette.width`: an app that shortens its dialogs'
+/// paragraph line (`size.dialog.wrap`, FilmCraft's 300) keeps its palette as wide as it was. Guards against the box
+/// reading the paragraph line, which narrowed the palette with every app that shortened its paragraphs.
+#[trial]
+fn the_palette_width_follows_its_own_size_not_the_paragraph_line() {
+    let width = |overrides: &[(&str, f32)]| {
+        let mut sizes = craft_theme::AppSizes::default();
+        for (path, value) in overrides {
+            sizes.all.insert((*path).to_owned(), craft_theme::SizeValue::Number(*value));
+        }
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = Arc::new(sizes);
+        let Rig { mut fixture, .. } = rig(vec![entry("cut", "Cut"), entry("copy", "Copy")], None, false, |_| ());
+        fixture.root(root).room(Vec2::new(1600.0, 900.0)).settle();
+        fixture.by_role(Role::DIALOG).first().expect("the palette's box shows").rect.width()
+    };
+    let standard = width(&[]);
+    let short_paragraphs = width(&[("size.dialog.wrap", 300.0)]);
+    let wider = width(&[("size.palette.width", 640.0)]);
+    assert!((short_paragraphs - standard).abs() <= 0.5, "a shorter paragraph line leaves the palette's width: {standard} then {short_paragraphs}");
+    assert!(wider > standard + 100.0, "a wider palette size widens the box: {standard} then {wider}");
 }

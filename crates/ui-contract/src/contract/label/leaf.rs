@@ -1,22 +1,25 @@
 //! The side label as a leaf component: its node, press state, reset dot and colon.
 
-use super::props::{AfterInk, CaptionInk, FieldLayout, Glyph, GlyphColon, LabelKind, LabelScheme, LinkLabelInk, LinkLabelUnderline};
-use super::step::LabelIn;
+use super::props::{AfterInk, CaptionInk, FieldLayout, Glyph, GlyphColon, LabelKind, LabelScheme, LinkLabelInk, LinkLabelUnderline, SideLabel};
 use crate::contract::InBar;
+use crate::contract::Tooltip;
 use crate::contract::{Component, Props};
 use crate::contract::{Cx, MeasureCx, PaintUi, PartsCx, Styled as _};
 use crate::primitives::{IconSpec, PaintShape, Span, StrokeWidth, TextRun, Wrap};
 use crate::runtime::access::{Access, Name};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::words::CommonWords;
-use crate::style::{ComponentStyle, ResetMarkLook, Stateful, StyleColor, StyleCx, SurfaceKind, TextLook, TypeRole};
-use craft_behavior::{Flow, Metrics, PartKey, PressState, Sense};
+use crate::style::{ComponentStyle, Hue, ResetMarkLook, Stateful, StyleColor, StyleCx, SurfaceKind, TextLook, TypeRole};
+use craft_behavior::{Flow, IconId, Metrics, PartKey, PressState, Sense};
 use craft_theme::States;
 use egui::{Rect, Response, Vec2};
 use std::cell::Cell;
 
 /// The part key of the reset dot.
 const DOT: PartKey = PartKey::new("reset");
+
+/// The part key of the info mark.
+const INFO: PartKey = PartKey::new("info");
 
 /// The style of the label leaf: no padding, and the look of the reset dot.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -39,6 +42,8 @@ pub(super) struct LabelStyle {
     /// The width (`stroke.thin`) of a one-line link's underline where the label draws it inside its rect
     /// ([`LinkLabelUnderline::Inside`]); `None` where egui draws it with the text.
     underline: Option<f32>,
+    /// A disabled link label drops its underline: at high contrast.
+    drops_underline: bool,
 }
 
 /// What the label leaf reports.
@@ -72,9 +77,13 @@ pub(super) struct LabelLeaf {
     pub(super) differs: bool,
     /// The reset value as the control words it, which the dot's tooltip names; `None` names no default.
     pub(super) default: Option<String>,
-    /// The width the dot's slot takes at the end of the label, 0 without one.
+    /// The width the dot's slot takes at the end of the label ([`reset_slot`]), 0 without one.
     slot: f32,
     pub(super) icon: Option<IconSpec<'static>>,
+    /// The colour the name and the glyph read in, in place of their tone; a disabled control keeps `text.disabled`.
+    pub(super) hue: Option<Hue>,
+    /// What the info mark at the label's start explains; `None` shows no mark. Only a named text label carries one.
+    pub(super) info: Option<Tooltip>,
     /// A glyph shown in place of the name, icon and detail.
     pub(super) glyph: Option<Glyph>,
     /// The detail, resolved in the scope's language.
@@ -90,6 +99,8 @@ pub(super) struct LabelLeaf {
     /// and wraps in its room instead of eliding.
     #[style_key]
     pub(super) after: bool,
+    /// A beside label in a bounded shared column wraps at the column's width.
+    pub(super) wrap_name: bool,
     /// The label is a link (`LabelPress::Link`): its name reads in the link look and is underlined.
     #[style_key]
     pub(super) link: bool,
@@ -101,6 +112,8 @@ pub(super) struct LabelLeaf {
     pub(super) named: bool,
     /// The words a short label stands for: its accessible name; `None` names it by the text it shows.
     pub(super) words: Option<String>,
+    /// The access key the name underlines while Alt is held (`SideLabel::access_key`).
+    pub(super) access_key: Option<(char, Option<usize>)>,
     double_click: bool,
     dot_click: bool,
     activated: bool,
@@ -111,9 +124,41 @@ impl LabelLeaf {
         TextRun::new(detail.as_str()).color(ink).wrap(Wrap::Wrap)
     }
 
+    /// The character of the name its access key underlines in this pass: only while Alt is held, never on macOS, whose
+    /// Option types characters. The given index where the character there types the letter, else the first that does.
+    fn shown_access_key(&self, cx: &Cx<'_, Self>) -> Option<usize> {
+        let (letter, at) = self.access_key?;
+        let ctx = &cx.core.ctx;
+        if !crate::runtime::pointer::mods(ctx).alt || crate::runtime::windows::os_of(ctx).is_mac() {
+            return None;
+        }
+        let types = |c: char| c.to_uppercase().eq(letter.to_uppercase());
+        let text = cx.core.resolved.label;
+        at.filter(|at| text.chars().nth(*at).is_some_and(types)).or_else(|| text.chars().position(types))
+    }
+
     /// The width the trailing content and its gap take at the end of the label.
     fn trailing_width(&self, gap: f32) -> f32 {
         if self.trailing.x > 0.0 { gap + self.trailing.x } else { 0.0 }
+    }
+
+    /// The width the info mark and the icon take before the name, each `side` wide and followed by `gap`: the mark
+    /// counts in the width the label column reads, so rows with and without one share the control's start edge.
+    fn lead_width(&self, side: f32, gap: f32) -> f32 {
+        let one = side + gap;
+        let mark = if self.info.is_some() { one } else { 0.0 };
+        let icon = if self.icon.is_some() { one } else { 0.0 };
+        mark + icon
+    }
+
+    /// Whether an icon-sized mark (the info mark or the icon) sits on the label's first line.
+    fn has_lead(&self) -> bool {
+        self.info.is_some() || self.icon.is_some()
+    }
+
+    /// The cell of the dot in `flow`, the label's rect: the slot without the `gap` that sets it off the text.
+    fn mark_cell(&self, flow: Flow, gap: f32) -> Rect {
+        flow.take_end((self.slot - gap).max(0.0)).0
     }
 
     fn sample() -> Self {
@@ -129,17 +174,21 @@ impl LabelLeaf {
             default: None,
             slot,
             icon: None,
+            hue: None,
+            info: None,
             glyph: None,
             detail: None,
             colon: None,
             baseline: Cell::new(0.0),
             first_line: Cell::new(0.0),
             after: false,
+            wrap_name: false,
             link: false,
             claimed: false,
             trailing: Vec2::ZERO,
             named: true,
             words: None,
+            access_key: None,
             double_click: false,
             dot_click: false,
             activated: false,
@@ -176,7 +225,12 @@ impl Component for LabelLeaf {
             // A caption reads as secondary; a check box's or a radio's text after it is the control's own.
             name: {
                 let text = &cx.tokens.color.text;
-                let caption = if cx.env::<CaptionInk>() == CaptionInk::Normal { text.normal } else { text.muted };
+                let caption = match cx.env::<CaptionInk>() {
+                    CaptionInk::Normal => text.normal,
+                    // The faint ink only where it still reads as text on every surface a label sits on, as `AfterInk::Muted`.
+                    CaptionInk::Faint if legible_on_surfaces(cx, text.faint) => text.faint,
+                    _ => text.muted,
+                };
                 // The label stays clickable, so the muted ink must still pass text contrast on every surface a label sits on;
                 // in a theme where it would not, the label keeps the full ink.
                 let min = craft_theme::text_contrast_min(cx.contrast());
@@ -204,6 +258,7 @@ impl Component for LabelLeaf {
                 Stateful::new(None).off(States::new(None, None, None, off))
             },
             underline: (cx.env::<LinkLabelUnderline>() == LinkLabelUnderline::Inside).then_some(cx.tokens.stroke.thin),
+            drops_underline: cx.contrast() == craft_theme::Contrast::High,
         }
     }
 
@@ -237,11 +292,11 @@ impl Component for LabelLeaf {
             _ => cx.room,
         };
         let colon = self.colon.as_deref().map_or(0.0, |colon| cx.layout(&TextRun::new(colon).role(cx.style.name.role)).size().x);
-        let icon = if self.icon.is_some() { cx.style.icon + cx.style.gap } else { 0.0 };
+        let icon = self.lead_width(cx.style.icon, cx.style.gap);
         let trailing = self.trailing_width(cx.style.gap);
         // A name wider than the room the icon, colon, content and slot leave wraps there.
         let mut name = name;
-        if self.after
+        if (self.after || self.wrap_name)
             && let Some(room) = room
         {
             let left = (room - self.slot - icon - colon - trailing).max(0.0);
@@ -251,8 +306,8 @@ impl Component for LabelLeaf {
         }
         let wrapped = name.y > line.size().y;
         let (mut width, mut height) = (name.x + colon + icon, name.y);
-        let first = line.size().y.max(if self.icon.is_some() { cx.style.icon } else { 0.0 }).max(self.trailing.y);
-        if self.icon.is_some() {
+        let first = line.size().y.max(if self.has_lead() { cx.style.icon } else { 0.0 }).max(self.trailing.y);
+        if self.has_lead() {
             height = height.max(cx.style.icon);
         }
         if let Some(detail) = &self.detail {
@@ -308,13 +363,19 @@ impl Component for LabelLeaf {
 
     fn parts(&mut self, _rect: Rect, cx: &mut PartsCx<'_, Self>) {
         if self.slot > 0.0 && self.differs {
-            let (slot, _) = cx.flow.take_end(self.slot);
+            let mark = self.mark_cell(cx.flow, cx.style.gap);
             let words = cx.env.words::<CommonWords>();
             let tip = match &self.default {
                 Some(value) => words.reset_to_value.fill(&[("value", value.as_str())]),
                 None => words.reset_to_default.as_str().to_owned(),
             };
-            cx.part(DOT, slot).sense(Sense::CLICK).state_layer().tooltip(tip).pointer_only("the Reset command");
+            cx.part(DOT, mark).sense(Sense::CLICK).state_layer().tooltip(tip).pointer_only("the Reset command");
+        }
+        if let Some(info) = self.info.clone() {
+            // A hover-only part: it shows its tooltip and senses no press, so it needs no stop of its own; the
+            // control's description carries its text to the keyboard.
+            let (mark, _) = cx.flow.take_start(cx.style.icon);
+            cx.part(INFO, mark).tooltip(info);
         }
     }
 
@@ -327,20 +388,27 @@ impl Component for LabelLeaf {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let flow = Flow::new(cx.rect, cx.core.env.direction().is_rtl());
-        let (slot, mut rest) = flow.take_end(self.slot);
+        let mark = self.mark_cell(flow, cx.style.gap);
+        let mut rest = flow.take_end(self.slot).1;
+        // A hue inks the name and the glyph in place of their tone, read against the surface the label sits on; a
+        // disabled control keeps `text.disabled`.
+        let hue = self
+            .hue
+            .filter(|_| cx.resolved.enabled)
+            .map(|hue| ui.with_style(cx.resolved.variant, |scx| scx.hue_ink(hue, craft_theme::Rgba::from(scx.surface(cx.env.surface()).fill))));
         let draw = ui.draw();
-        let ink = cx.resolve(&cx.style.glyph);
+        let ink = cx.resolve(&cx.style.glyph).or(hue);
         let icon_of = |icon: &IconSpec<'static>| IconSpec { color: ink.or(icon.color), ..icon.clone() };
         // A wrapped name starts on the first line, which the icon and the content share; a one-line label sits at the
         // row's vertical centre.
         let line = draw.layout(&TextRun::new(cx.core.resolved.label).role(cx.style.name.role), f32::INFINITY).size();
-        let wrapped = self.after && self.glyph.is_none() && {
+        let wrapped = (self.after || self.wrap_name) && self.glyph.is_none() && {
             let colon = self.colon.as_deref().map_or(0.0, |colon| draw.layout(&TextRun::new(colon).role(cx.style.name.role), f32::INFINITY).size().x);
-            let icon = if self.icon.is_some() { cx.style.icon + cx.style.gap } else { 0.0 };
+            let icon = self.lead_width(cx.style.icon, cx.style.gap);
             line.x > rest.rect().width() - self.trailing_width(cx.style.gap) - icon - colon
         };
         let line = line.y;
-        let first = line.max(if self.icon.is_some() { cx.style.icon } else { 0.0 }).max(self.trailing.y);
+        let first = line.max(if self.has_lead() { cx.style.icon } else { 0.0 }).max(self.trailing.y);
         let middle = if wrapped { cx.rect.top() + first / 2.0 } else { cx.rect.center().y };
         if self.trailing.x > 0.0 {
             rest = rest.take_end(self.trailing_width(cx.style.gap)).1;
@@ -348,7 +416,7 @@ impl Component for LabelLeaf {
         if !self.named {
             // The content is the label: the step shows it in the label's rect.
             if self.slot > 0.0 {
-                draw.reset_mark(&cx.style.reset, slot.center(), self.differs);
+                draw.reset_mark(&cx.style.reset, mark.center(), self.differs);
             }
             return;
         }
@@ -371,20 +439,29 @@ impl Component for LabelLeaf {
                 }
             }
         } else {
+            if self.info.is_some() {
+                // The mark reads in the detail's quiet ink, which a disabled control dims with the rest.
+                let (cell, after) = rest.take_start(cx.style.icon);
+                draw.icon(centred(cell, cx.style.icon), &IconSpec::svg(IconId::new("info")).color(cx.resolve(&cx.style.detail)));
+                rest = after.take_start(cx.style.gap).1;
+            }
             if let Some(icon) = &self.icon {
                 let (cell, after) = rest.take_start(cx.style.icon);
                 draw.icon(centred(cell, cx.style.icon), &icon_of(icon));
                 rest = after.take_start(cx.style.gap).1;
             }
             // A name wider than its room elides, or wraps after its control; the full text stays the accessible name.
-            let name_ink = cx.resolve(&cx.style.name.color);
+            let name_ink = hue.unwrap_or_else(|| cx.resolve(&cx.style.name.color));
             let colon = self.colon.as_deref().map(|colon| TextRun::new(colon).role(cx.style.name.role).color(name_ink));
             let colon_width = colon.as_ref().map_or(0.0, |run| draw.layout(run, f32::INFINITY).size().x);
-            let underline = cx.style.underline.filter(|_| self.link && !wrapped);
-            let named = if self.link && underline.is_none() {
+            // A disabled link is not underlined at high contrast, where its color stands only a small step from an
+            // enabled one's.
+            let underlined = self.link && (cx.core.resolved.enabled || !cx.style.drops_underline);
+            let underline = cx.style.underline.filter(|_| underlined && !wrapped);
+            let named = if underlined && underline.is_none() {
                 TextRun::spans(vec![Span::new(cx.core.resolved.label).underline()])
             } else {
-                TextRun::new(cx.core.resolved.label)
+                TextRun::mnemonic(cx.core.resolved.label, self.shown_access_key(cx))
             };
             let run = named.role(cx.style.name.role).color(name_ink);
             let run = if wrapped { run.wrap(Wrap::Wrap) } else { run.elide() };
@@ -401,7 +478,7 @@ impl Component for LabelLeaf {
             let after = match colon {
                 Some(run) => {
                     let (colon_rect, after) = after.take_start(colon_width);
-                    draw.text(centred(colon_rect, name.y), &run);
+                    draw.text(centred(colon_rect, if wrapped { line } else { name.y }), &run);
                     after
                 }
                 None => after,
@@ -421,7 +498,7 @@ impl Component for LabelLeaf {
             }
         }
         if self.slot > 0.0 {
-            draw.reset_mark(&cx.style.reset, slot.center(), self.differs);
+            draw.reset_mark(&cx.style.reset, mark.center(), self.differs);
         }
     }
 
@@ -437,15 +514,27 @@ impl Component for LabelLeaf {
     }
 }
 
+/// The width the reset dot's slot takes at the end of the label of `side`: `space.gap.inline`, which sets the dot off
+/// the text, and the dot's cell. 0 for a label that shows no dot.
+pub(super) fn reset_slot(env: &Env, side: &SideLabel, resettable: bool) -> f32 {
+    if resettable && side.reset_dot { env.tokens.space.gap.inline + env.tokens.size.handle.sm } else { 0.0 }
+}
+
+/// The width of the reset dot's own cell in a [`reset_slot`] of `slot`: the slot without its gap, 0 without a dot.
+pub(super) fn reset_cell(env: &Env, slot: f32) -> f32 {
+    (slot - env.tokens.space.gap.inline).max(0.0)
+}
+
 /// The colon a beside label draws after its shown text in a form (`LabelScheme::Form`), unless that text ends in one:
 /// a text label's, in a bar a glyph text's as well ("X:"), and under `GlyphColon::Form` a glyph caption's. An
 /// inspector's labels draw none. The label's node and the control keep the name as given.
-pub(super) fn colon(env: &Env, input: &LabelIn<'_>) -> Option<String> {
-    if input.side.layout != FieldLayout::Beside || env.values.get::<LabelScheme>() == LabelScheme::Inspector {
+pub(super) fn colon(env: &Env, side: &SideLabel, text: &Label) -> Option<String> {
+    if side.layout != FieldLayout::Beside || env.values.get::<LabelScheme>() == LabelScheme::Inspector {
         return None;
     }
-    let text = match &input.side.kind {
-        LabelKind::Text | LabelKind::Short(_) => env.view().resolve(input.side.kind.shown(input.text)),
+    let text = match &side.kind {
+        LabelKind::Text | LabelKind::Short(_) if env.values.get::<super::props::CaptionColon>() == super::props::CaptionColon::Bare => return None,
+        LabelKind::Text | LabelKind::Short(_) => env.view().resolve(side.kind.shown(text)),
         LabelKind::Glyph(glyph) if env.values.get::<InBar>().0 || (glyph.caption && env.values.get::<GlyphColon>() == GlyphColon::Form) => {
             match glyph.resolved(env.view()) {
                 Glyph::Text(text) => text,
@@ -461,6 +550,14 @@ pub(super) fn colon(env: &Env, input: &LabelIn<'_>) -> Option<String> {
 }
 
 /// `text` in `ink`, or in the run's own ink without one.
+/// Whether `ink` passes text contrast on every surface a label sits on: chrome, background, panel, dialog and popup.
+fn legible_on_surfaces(cx: &StyleCx<'_>, ink: craft_theme::Rgba) -> bool {
+    let min = craft_theme::text_contrast_min(cx.contrast());
+    [SurfaceKind::Chrome, SurfaceKind::Background, SurfaceKind::Panel, SurfaceKind::Dialog, SurfaceKind::Popup]
+        .iter()
+        .all(|&kind| craft_theme::contrast_ratio(ink, craft_theme::Rgba::from(cx.surface(kind).fill)) >= min)
+}
+
 fn inked(text: &str, ink: Option<StyleColor>) -> TextRun<'_> {
     ink.map_or_else(|| TextRun::new(text), |ink| TextRun::new(text).color(ink))
 }

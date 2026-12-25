@@ -532,6 +532,25 @@ mod tests {
     use super::*;
     use crate::Chunk;
 
+    #[test]
+    fn composition_duration_uses_its_own_denominator_with_time_base_fallback() {
+        let read = |num: u32, den: Option<u32>, timescale: u32| {
+            let mut cdta = vec![0; if den.is_some() { 52 } else { 48 }];
+            cdta[8..12].copy_from_slice(&timescale.to_be_bytes());
+            cdta[44..48].copy_from_slice(&num.to_be_bytes());
+            if let Some(den) = den {
+                cdta[48..52].copy_from_slice(&den.to_be_bytes());
+            }
+            let item = Chunk::list(*b"Item", vec![Chunk::data(*b"cdta", cdta)]);
+            let comp = Comp { item: (&item).into() };
+            (comp.duration_scale(), comp.duration_ratio())
+        };
+        let ratio = |num, den| Some(crate::Rational { num, den });
+        assert_eq!(read(720, Some(24), 23_976), (Some(24), ratio(720, 24)));
+        assert_eq!(read(720, Some(0), 23_976), (Some(23_976), ratio(720, 23_976)));
+        assert_eq!(read(720, None, 23_976), (Some(23_976), ratio(720, 23_976)));
+        assert_eq!(read(720, Some(0), 0), (None, None));
+    }
     fn key_list(count: u32, record_size: u32, ldat: &[u8]) -> Chunk<'static> {
         let mut lhd3 = vec![0u8; 52];
         lhd3[8..12].copy_from_slice(&count.to_be_bytes());

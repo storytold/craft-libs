@@ -6,17 +6,19 @@
 
 use super::zones::ZONE;
 use super::{
-    COLORS_CHANNEL, ChannelOverlay, ClipWarning, ClippingFrame, ClippingMode, ClippingOverlay, ClippingWarnings, HistogramSet, ScopeChannel,
-    ScopeFrame, ScopePanel, ScopePanelState, ScopeSettings, ScopeSource, ScopeView, ToneZone, ToneZones, VectorscopeFrame, VectorscopePlot,
-    ZoneScale, ZoneValues,
+    COLORS_CHANNEL, ChannelOverlay, ClipWarning, ClippingFrame, ClippingMode, ClippingOverlay, ClippingWarnings, HistogramSet, LevelCodes,
+    LevelFrame, LevelScale, ScopeCells, ScopeChannel, ScopeFrame, ScopePanel, ScopePanelState, ScopeSettings, ScopeSource, ScopeTarget, ScopeView,
+    ToneZone, ToneZones, VectorscopeFrame, VectorscopeGraticule, VectorscopePlot, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues,
 };
 use crate::scopes::{ChannelMask, ClippingMask, HUES, SATURATIONS, Vectorscope, hue_saturation};
 use crate::ui::histogram::ChannelColor;
 use crate::ui::mock_image::{MockImage, StoryView, story_canvas};
 use craft_behavior::Mixed;
+use craft_theme::variant::Tone;
 use craft_ui::contract::{Bind, Show as _, Validity};
 use craft_ui::primitives::Revision;
-use craft_ui::runtime::env::{Label, Message};
+use craft_ui::runtime::env::{Label, Message, with_env};
+use craft_ui::style::DataChannel;
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use egui::{Ui, vec2};
 
@@ -60,13 +62,17 @@ struct Curve {
 fn curves(mode: Mode, shift: f32) -> Vec<Curve> {
     let colours: Vec<(&'static str, &'static str, ChannelColor, f32)> = match mode {
         Mode::Rgb => {
-            vec![("red", "Red", ChannelColor::Red, 150.0), ("green", "Green", ChannelColor::Green, 110.0), ("blue", "Blue", ChannelColor::Blue, 70.0)]
+            vec![
+                ("red", "Red", ChannelColor::Channel(DataChannel::Red), 150.0),
+                ("green", "Green", ChannelColor::Channel(DataChannel::Green), 110.0),
+                ("blue", "Blue", ChannelColor::Channel(DataChannel::Blue), 70.0),
+            ]
         }
         Mode::Cmyk => vec![
-            ("cyan", "Cyan", ChannelColor::Cyan, 70.0),
-            ("magenta", "Magenta", ChannelColor::Magenta, 100.0),
-            ("yellow", "Yellow", ChannelColor::Yellow, 130.0),
-            ("black", "Black", ChannelColor::Neutral, 40.0),
+            ("cyan", "Cyan", ChannelColor::Channel(DataChannel::Cyan), 70.0),
+            ("magenta", "Magenta", ChannelColor::Channel(DataChannel::Magenta), 100.0),
+            ("yellow", "Yellow", ChannelColor::Channel(DataChannel::Yellow), 130.0),
+            ("black", "Black", ChannelColor::Channel(DataChannel::Luma), 40.0),
         ],
     };
     let mut channels: Vec<Curve> = colours
@@ -83,11 +89,11 @@ fn curves(mode: Mode, shift: f32) -> Vec<Curve> {
     let count = channels.len() as u32;
     let composite: Vec<u32> = (0..256).map(|level| channels.iter().map(|c| c.bins[level]).sum::<u32>() / count).collect();
     let (key, label) = if mode == Mode::Rgb { ("rgb", "RGB") } else { ("cmyk", "CMYK") };
-    channels.insert(0, Curve { key, label, ink: ChannelColor::Neutral, bins: composite, color_channel: false });
+    channels.insert(0, Curve { key, label, ink: ChannelColor::Channel(DataChannel::Luma), bins: composite, color_channel: false });
     channels.push(Curve {
         key: "luminosity",
         label: "Luminosity",
-        ink: ChannelColor::Neutral,
+        ink: ChannelColor::Channel(DataChannel::Luma),
         bins: hill(9, (105.0 + shift).clamp(0.0, 255.0), 46.0),
         color_channel: false,
     });
@@ -247,7 +253,7 @@ fn vectorscope_with_skin_tone(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
     let channels = scope_channels(&curves);
     let counts = Vectorscope::from_rgba(&scope_pixels());
     let (hue, saturation) = hue_saturation([0.88, 0.66, 0.54]);
-    let scope = VectorscopeFrame { counts: &counts.counts, hues: HUES, saturations: SATURATIONS, hover: Some([hue, saturation]) };
+    let scope = VectorscopeFrame::new(&counts.counts, HUES, SATURATIONS, Some([hue, saturation]));
     let frame = ScopeFrame::histogram(HistogramSet::new(&channels)).vectorscope(scope);
     ScopePanel::new(state).frame(&frame).show(ui).into()
 }
@@ -255,8 +261,112 @@ fn vectorscope_with_skin_tone(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
 #[story(VectorscopePlot<'static>, covers = [Default], drive = Drive::Never)]
 fn vectorscope_alone(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let counts = Vectorscope::from_rgba(&scope_pixels());
-    let scope = VectorscopeFrame { counts: &counts.counts, hues: HUES, saturations: SATURATIONS, hover: None };
+    let scope = VectorscopeFrame::new(&counts.counts, HUES, SATURATIONS, None);
     VectorscopePlot::new("Vectorscope", &scope).red_right(true).show(ui).into()
+}
+
+#[story(VectorscopePlot<'static>, covers = [], drive = Drive::Never)]
+fn vectorscope_targets(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let counts = Vectorscope::from_rgba(&scope_pixels());
+    let targets = [ScopeTarget::new(0.0, 0.75, "R", true), ScopeTarget::new(0.5, 0.6, "C", false)];
+    let frame = VectorscopeFrame::new(&counts.counts, HUES, SATURATIONS, None).targets(&targets);
+    VectorscopePlot::new("Vectorscope", &frame).show(ui).into()
+}
+
+/// [`VectorscopeGraticule::Degrees`], a video editor's graticule: the ticked outer ring, the half ring and the axes,
+/// hairline targets captioned out along their hues; and with no targets, plain hue letters.
+#[story(VectorscopePlot<'static>, covers = [], drive = Drive::Never, title = "Degrees graticule")]
+fn vectorscope_degrees(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let counts = Vectorscope::from_rgba(&scope_pixels());
+    let targets = [ScopeTarget::new(0.0, 0.75, "R", true), ScopeTarget::new(0.5, 0.6, "C", false)];
+    let with_targets = VectorscopeFrame::new(&counts.counts, HUES, SATURATIONS, None).targets(&targets);
+    let lettered = VectorscopeFrame::new(&counts.counts, HUES, SATURATIONS, None);
+    with_env(
+        ui,
+        |env| {
+            env.values.set(VectorscopeGraticule::Degrees);
+        },
+        |ui| {
+            ui.horizontal(|ui| {
+                VectorscopePlot::new("Vectorscope with targets", &with_targets).show(ui);
+                VectorscopePlot::new("Vectorscope", &lettered).show(ui).into()
+            })
+            .inner
+        },
+    )
+}
+
+fn video_story(ui: &mut Ui, shown: &[VideoScope], scale: LevelScale) -> StoryOutput {
+    video_story_outlined(ui, shown, scale, None)
+}
+
+fn video_story_outlined(ui: &mut Ui, shown: &[VideoScope], scale: LevelScale, outline: Option<Tone>) -> StoryOutput {
+    let counts: Vec<u32> = (0..256).map(|i| ((i * 17) % 73) as u32).collect();
+    let vectors = Vectorscope::from_rgba(&scope_pixels());
+    let vector = VectorscopeFrame::new(&vectors.counts, HUES, SATURATIONS, None);
+    let curves = curves(Mode::Rgb, 0.0);
+    let channels = scope_channels(&curves);
+    let histogram = HistogramSet::new(&channels).colors(ChannelOverlay::Light);
+    let frame = VideoScopeFrame::new(scale)
+        .levels(LevelFrame::new(&counts, 16, 16, 1, 0))
+        .parade(LevelFrame::new(&counts, 4, 16, 4, 0))
+        .histogram(&histogram)
+        .yuv(&vector)
+        .hls(&vector);
+    let scopes = VideoScopes::new("Video scopes", shown, &frame);
+    let scopes = match outline {
+        Some(tone) => scopes.outline(tone),
+        None => scopes,
+    };
+    scopes.show(ui).into()
+}
+
+/// A monitor's scopes while ganged: outlined in the accent's ink.
+#[story(VideoScopes<'static>, covers = [], drive = Drive::Never)]
+fn video_scopes_outlined(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    video_story_outlined(ui, &[VideoScope::Waveform], LevelScale::percent((0.0, 1.0), LevelCodes::Bits8), Some(Tone::Accent))
+}
+
+#[story(VideoScopes<'static>, covers = [Default], drive = Drive::Never)]
+fn video_scopes_default(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    video_story(ui, &[VideoScope::Waveform], LevelScale::percent((0.0, 1.0), LevelCodes::Bits8))
+}
+
+#[story(VideoScopes<'static>, covers = [], drive = Drive::Never)]
+fn video_scopes_many(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    video_story(
+        ui,
+        &[VideoScope::Waveform, VideoScope::Parade, VideoScope::Histogram, VideoScope::VectorscopeYuv, VideoScope::VectorscopeHls],
+        LevelScale::percent((0.0, 1.0), LevelCodes::Bits8),
+    )
+}
+
+/// The app-wide [`ScopeCells::Plot`]: each plot fills its cell, its name a caption over the plot.
+#[story(VideoScopes<'static>, covers = [], drive = Drive::Never, title = "Plots edge to edge")]
+fn video_scopes_plot_cells(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ScopeCells::Plot);
+        },
+        |ui| {
+            video_story(
+                ui,
+                &[VideoScope::Waveform, VideoScope::Parade, VideoScope::Histogram, VideoScope::VectorscopeYuv],
+                LevelScale::percent((0.0, 1.0), LevelCodes::Bits8),
+            )
+        },
+    )
+}
+
+#[story(VideoScopes<'static>, covers = [], drive = Drive::Never)]
+fn video_scopes_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    video_story(ui, &[], LevelScale::percent((0.0, 1.0), LevelCodes::None))
+}
+
+#[story(VideoScopes<'static>, covers = [], drive = Drive::Never)]
+fn video_scopes_hdr(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    video_story(ui, &[VideoScope::Waveform, VideoScope::Histogram], LevelScale::nits(1000.0))
 }
 
 const IMAGE_SIZE: [usize; 2] = [96, 64];
@@ -290,10 +400,10 @@ fn clipping_warnings_on(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let pixels = clipped_pixels(&MockImage::new([IMAGE_SIZE[0] as u32, IMAGE_SIZE[1] as u32]));
     let Some(mask) = ClippingMask::from_rgba(IMAGE_SIZE, &pixels) else { return StoryOutput::default() };
     let curves: Vec<Curve> = [
-        ("rgb", "RGB", ChannelColor::Neutral),
-        ("red", "Red", ChannelColor::Red),
-        ("green", "Green", ChannelColor::Green),
-        ("blue", "Blue", ChannelColor::Blue),
+        ("rgb", "RGB", ChannelColor::Channel(DataChannel::Luma)),
+        ("red", "Red", ChannelColor::Channel(DataChannel::Red)),
+        ("green", "Green", ChannelColor::Channel(DataChannel::Green)),
+        ("blue", "Blue", ChannelColor::Channel(DataChannel::Blue)),
     ]
     .into_iter()
     .enumerate()

@@ -62,15 +62,37 @@ fn checkbox_long_label(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Checkbox::new(data.bind("checked", true)).label(LONG_LABEL).show(ui).into()
 }
 
-/// The check boxes of an app that sets `ChoiceLook::Strong` at its root: a checked or mixed box fills with the strong
-/// accent under a white mark; an unchecked box and a disabled one look as they do by default.
-#[story(Checkbox<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Strong")]
-fn checkbox_strong(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+/// The check boxes of an app that sets `ChoiceLook::Fill` at its root: a checked or mixed box fills with the accent
+/// fill under a white mark; an unchecked box and a disabled one look as they do by default.
+#[story(Checkbox<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Fill")]
+fn checkbox_fill(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut output = StoryOutput::default();
     with_env(
         ui,
         |overrides| {
-            overrides.values.set(ChoiceLook::Strong);
+            overrides.values.set(ChoiceLook::Fill);
+        },
+        |ui| {
+            Stack::new().show(ui, |ui, _| {
+                output = Checkbox::new(data.bind("checked", true)).label("Checked").show(ui).into();
+                Checkbox::new(data.bind("unchecked", false)).label("Unchecked").show(ui);
+                Checkbox::new(data.bind_mixed("mixed", Mixed::Mixed)).label("Mixed").show(ui);
+                Checkbox::new(data.bind("disabled", true)).label("Disabled (checked)").enabled(false).show(ui);
+            })
+        },
+    );
+    output
+}
+
+/// The check boxes of an app that sets `ChoiceLook::Well` at its root: every box is the edged sunken well, checked or
+/// not, and the mark in the normal ink alone tells a checked or mixed box.
+#[story(Checkbox<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Well")]
+fn checkbox_well(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut output = StoryOutput::default();
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ChoiceLook::Well);
         },
         |ui| {
             Stack::new().show(ui, |ui, _| {

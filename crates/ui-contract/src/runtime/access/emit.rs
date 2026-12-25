@@ -1,6 +1,6 @@
 //! Step 16's fill of the nodes step 8 created, and of the sub-nodes below them (12.2).
 
-use super::{Access, GridPlace, Name, Numeric, PopupKind, Role, SetPosition, SubNode, scope};
+use super::{Access, GridPlace, Name, Numeric, PopupKind, Role, RunDirection, SetPosition, SubNode, scope};
 use crate::runtime::egui::access::{self as adapter, NodeAction, NodeRole, NodeSpec, Toggle, write_node};
 use crate::runtime::env::Label;
 use crate::runtime::inspect::{self, Finding};
@@ -15,11 +15,18 @@ pub(crate) struct Own<'a> {
     pub component: &'static str,
     pub role: NodeRole,
     pub rect: Rect,
+    /// The clip of the `Ui` the component runs in: the node's bounds are the part of `rect` inside it.
+    pub clip: Rect,
     pub label: &'a str,
+    /// `Resolved.automation_key`: reported as the node's author id.
+    pub automation_key: Option<&'a str>,
     /// The node's one control carries its label as its name: the node itself has no name.
     pub names_nothing: bool,
     pub tooltip: Option<&'a str>,
-    /// The full text of the first elided run, the name when nothing else names the node.
+    /// The tooltip of the field around a component with none of its own (`scope::field_tooltip`).
+    pub field_tooltip: Option<&'a str>,
+    /// The full text of the first elided run: the name when nothing else names the node, else, with no tooltip given,
+    /// the description, as it is the tooltip.
     pub elided: Option<&'a str>,
     pub description: Option<&'a str>,
     /// What the control's check says while it warns or refuses: the description after `Common.description`,
@@ -32,9 +39,14 @@ pub(crate) struct Own<'a> {
     /// A display component describes itself with its tooltip.
     pub display: bool,
     pub flags: Flags,
+    /// The state the node reports in words where no AccessKit state names it: "Recording" (`Live::Recording`).
+    pub state: Option<&'a str>,
     /// `Common.selected`: the component's chosen state outside a collection; for a button, else its two-state value.
     pub selected: Option<bool>,
     pub enabled: bool,
+    /// The node's control takes no input: the inner component it stands for is disabled, or the component's own
+    /// text part is declared disabled.
+    pub input_disabled: bool,
     pub read_only: bool,
     pub focusable: bool,
     pub clickable: bool,
@@ -72,9 +84,13 @@ pub struct SubDecl<'a> {
     pub component: &'static str,
     pub node: &'a SubNode,
     pub rect: Rect,
+    /// The clip the part shows under: the node's bounds are the part of its rect inside it.
+    pub clip: Rect,
     pub enabled: bool,
     pub focusable: bool,
     pub clickable: bool,
+    /// The sub-node offers the context menu action: an item of a collection, whose menu requests the collection serves.
+    pub context_menu: bool,
     /// The part is the component's active part: AccessKit focus goes to it.
     pub active: bool,
     pub face: Option<FaceFacts<'a>>,
@@ -93,6 +109,8 @@ pub struct FaceFacts<'a> {
     pub expanded: Option<bool>,
     pub value: Option<&'a str>,
     pub color: Option<craft_theme::Srgba>,
+    /// The axis along which the face's value increases.
+    pub orientation: Option<craft_behavior::Axis>,
 }
 
 /// The id of the sub-node of `part` below the component `id`.
@@ -287,28 +305,52 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     if own.names_nothing {
         name.text = None;
     }
-    let description = access
+    let described = access
         .description
         .as_deref()
         .or(own.description)
         .or(own.validity)
         .or(own.hint)
-        .or_else(|| own.tooltip.filter(|tip| own.display || name.text.as_deref() != Some(*tip)));
+        // The tooltip a sighted user sees describes the node where it is not already its name: its own, else its
+        // field's.
+        .or_else(|| own.tooltip.filter(|_| !access.untipped).filter(|tip| own.display || name.text.as_deref() != Some(*tip)))
+        .or(own.field_tooltip.filter(|tip| !own.display && name.text.as_deref() != Some(*tip)));
+    // A cut text the name and the description do not already read (a select's picked entry, cut on its face) is read
+    // in full after the description, or is the description where there is none, as the tooltip a sighted user sees
+    // shows it (`contract::tooltip`).
+    let cut = own
+        .elided
+        .map(str::trim)
+        .filter(|cut| !cut.is_empty() && ![name.text.as_deref(), described].into_iter().flatten().any(|read| read.contains(cut)));
+    let description = match (described, cut) {
+        // A description that ends its own sentence is not given a second full stop.
+        (Some(described), Some(cut)) => {
+            let described = described.trim_end();
+            let described = described.strip_suffix('.').unwrap_or(described);
+            Some(format!("{described}. {cut}"))
+        }
+        (described, cut) => described.or(cut).map(str::to_owned),
+    };
     let popup = own.popups.first();
     let expanded = expanded_of(own.flags, access.expanded.or_else(|| popup.filter(|_| !own.popups_by_part).map(|popup| popup.open)));
     let mut relations = access.relations.clone();
     relations.labelled_by.extend(name.labelled_by.iter().copied());
     relations.controls.extend(own.popups.iter().filter(|popup| popup.open).map(|popup| layer_root(popup.id)));
     let numeric = access.numeric.as_ref();
+    // `own.rect` already holds the node's own bounds (`Access::bounds`), out of the component's sublayer.
+    let rect = own.rect;
     let mut spec = NodeSpec::new(own.role);
-    spec.rect = Some(own.rect);
+    spec.author_id = own.automation_key.map(std::sync::Arc::from);
+    spec.rect = Some(rect);
+    spec.clip = own.clip;
     spec.hidden = name.hidden;
     spec.label = name.text.clone();
-    spec.description = description.map(str::to_owned);
+    spec.description = description;
     spec.placeholder = access.placeholder.clone();
     spec.value = access.value.clone();
     spec.color = access.color;
     spec.numeric = numeric.cloned();
+    spec.orientation = access.orientation;
     spec.expanded = expanded;
     spec.has_popup = access.has_popup.or_else(|| popup.map(|popup| popup.kind));
     spec.required = access.required;
@@ -330,6 +372,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     };
     write_states(&mut spec, own.flags, own.selected, own.enabled, own.read_only);
     spec.ltr_axis = own.ltr_axis;
+    spec.state = own.state.map(str::to_owned);
     spec.busy |= access.busy;
     if let Some(expanded) = expanded.filter(|_| own.enabled) {
         spec.actions.push(if expanded { NodeAction::Collapse } else { NodeAction::Expand });
@@ -337,9 +380,19 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     declare_actions(&mut spec, own.focusable, own.clickable, own.context_menu, numeric, access.variable_steps);
     declare_scroll_actions(&mut spec, (own.scrolls.0 || access.pans.0, own.scrolls.1 || access.pans.1));
     custom_actions(&mut spec, &access.custom_actions);
+    // Assistive technology passes over a generic container, so it offers no action: the parts under it carry theirs.
+    if own.role == NodeRole::GenericContainer {
+        spec.actions.clear();
+        spec.custom_actions.clear();
+    }
     write_node(ctx, own.id, &spec);
+    // The flag rides beside the node, not in it: the description merges the tip with other texts and hides whether
+    // one was there.
+    if [own.tooltip, own.hint, own.field_tooltip].iter().flatten().any(|text| !text.is_empty()) {
+        crate::runtime::egui::access::note_hinted(ctx, own.id);
+    }
     if inspect::recording(ctx) {
-        inspect::node_facts(ctx, own.id, None, own.rect, facts_of(&spec));
+        inspect::node_facts(ctx, own.id, None, rect, facts_of(&spec));
     }
     if let Some((anchor, focus)) = &access.text_selection {
         let end = |end: &crate::runtime::access::TextEnd| (sub_node_id(own.id, end.part), end.character);
@@ -359,7 +412,8 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         true,
     );
     keys::register_node(ctx, own.id, own.id, None, own.focusable, numeric.is_some());
-    keys::register_expanded(ctx, own.id, expanded, own.toggle);
+    let submenu = own.role == NodeRole::MenuItem && access.has_popup == Some(PopupKind::Menu) && own.toggle.is_none();
+    keys::register_expanded(ctx, own.id, expanded, own.toggle, submenu);
     if !own.enabled {
         keys::register_disabled(ctx, own.id);
     }
@@ -372,8 +426,8 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
             description: spec.description.clone(),
             unnamed,
             inner_stop: None,
-            focusable: own.focusable || crate::runtime::focus::has_reachable_stop(ctx, own.id),
-            disabled: !own.enabled,
+            focusable: scope::is_focusable(ctx, own.id, own.focusable),
+            disabled: !own.enabled || own.input_disabled,
             arranged: false,
             display: own.display,
         },
@@ -387,15 +441,22 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     let id = sub_node_id(decl.owner, node.part);
     let Role::Node(role) = node.role else { return };
     if let Some(run) = &node.run {
+        let rect = node.bounds.unwrap_or(decl.rect);
+        let positions = if run.from_left {
+            adapter::from_leading_edge(run.direction == RunDirection::RightToLeft, rect.width(), &run.positions, &run.widths)
+        } else {
+            run.positions.clone()
+        };
         adapter::write_run(
             ctx,
             &adapter::RunNode {
                 id,
                 parent: decl.parent,
-                rect: node.bounds.unwrap_or(decl.rect),
+                rect,
+                clip: decl.clip,
                 text: &run.text,
-                rtl: run.rtl,
-                positions: &run.positions,
+                direction: run.direction,
+                positions: &positions,
                 widths: &run.widths,
             },
         );
@@ -416,14 +477,17 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     let numeric = node.numeric.as_ref().or_else(|| decl.face.as_ref().and_then(|face| face.numeric));
     let expanded = expanded_of(flags, node.expanded.or_else(|| decl.face.as_ref().and_then(|face| face.expanded)));
     let mut spec = NodeSpec::new(role);
+    spec.author_id = node.key.clone();
     spec.rect = Some(node.bounds.unwrap_or(decl.rect));
-    spec.label = name.text.clone();
-    spec.labelled_by = name.labelled_by.clone();
+    spec.clip = decl.clip;
+    spec.label = name.text;
+    spec.labelled_by = name.labelled_by;
     spec.description = node.description.clone();
     spec.numeric = numeric.cloned();
     // The composite's declared value and colour win; else the face painted for the part gives its own.
     spec.value = node.value.clone().or_else(|| decl.face.as_ref().and_then(|face| face.value.map(str::to_owned)));
     spec.color = node.color.or_else(|| decl.face.as_ref().and_then(|face| face.color));
+    spec.orientation = node.orientation.or_else(|| decl.face.as_ref().and_then(|face| face.orientation));
     spec.expanded = expanded;
     spec.access_key = node.access_key;
     spec.shortcut = node.shortcut.clone();
@@ -437,9 +501,9 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     spec.grid = node.grid;
     spec.sort = node.sort;
     spec.sortable = node.sortable;
-    write_states(&mut spec, flags, None, decl.enabled, false);
+    write_states(&mut spec, flags, node.selected, decl.enabled, false);
     spec.ltr_axis = node.ltr_axis;
-    declare_actions(&mut spec, decl.focusable, decl.clickable, false, numeric, None);
+    declare_actions(&mut spec, decl.focusable, decl.clickable, decl.context_menu, numeric, None);
     if node.steps && numeric.is_none() && decl.enabled {
         spec.actions.extend([NodeAction::Increment, NodeAction::Decrement]);
     }
@@ -453,7 +517,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
         ctx,
         decl.component,
         &RoleRule::new(role)
-            .named(name.text.is_some() || !name.labelled_by.is_empty())
+            .named(spec.label.is_some() || !spec.labelled_by.is_empty())
             .range(numeric.map(|numeric| &numeric.range))
             .positioned(node.position.is_some())
             .leveled(spec.level.is_some())
@@ -462,7 +526,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
         false,
     );
     keys::register_node(ctx, id, decl.owner, Some(node.part), decl.focusable, numeric.is_some());
-    keys::register_expanded(ctx, id, expanded, None);
+    keys::register_expanded(ctx, id, expanded, None, false);
     if !decl.enabled {
         keys::register_disabled(ctx, id);
     }

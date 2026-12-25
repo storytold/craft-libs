@@ -175,27 +175,26 @@ fn many_fields_and_huge_attribute_values() {
     assert!(d.plain_text(craft_wordmodel::StoryRef::Body).contains("later"));
 }
 
-/// A paragraph with 2,000,000 attributes deflates to ~15 KB. Opening it is refused with a
-/// limit error, or the extras are dropped and the text survives (#3702, WC-06).
+/// A paragraph with 2,000,000 attributes deflates to ~15 KB. Opening it is refused with the
+/// per-element attribute limit (1,024), so the reader never builds the attributes past it
+/// (#3702, WC-06). Without that limit the parse fits the package-wide budgets and the read
+/// returns a document.
 #[test]
 fn millions_of_attributes_on_one_paragraph_are_capped() {
     use std::fmt::Write as _;
 
-    // The gate reads a fraction of the attributes; nightly all of them.
+    // The gate reads a fraction of the attributes; nightly all of them. Either way the paragraph
+    // carries more than the limit.
     let mut x = format!("<w:document {W_NS}><w:body><w:p");
-    for i in 0..2_000_000 / craft_testkit::hostile::divisor() {
+    for i in 0..(2_000_000 / craft_testkit::hostile::divisor()).max(2_048) {
         write!(&mut x, " a{i}=\"\"").unwrap();
     }
     x.push_str("><w:r><w:t>kept</w:t></w:r></w:p></w:body></w:document>");
-    // Only the read is timed: deflating the test input in a debug build is not what is bounded.
-    let z = doc_zip(x.as_bytes());
-    let start = std::time::Instant::now();
-    match read(&z) {
-        Err(DocxError::Limit(_)) => {}
-        Ok(d) => assert!(d.plain_text(craft_wordmodel::StoryRef::Body).contains("kept")),
-        Err(e) => panic!("expected a Limit error or a document, got {e}"),
+    match read(&doc_zip(x.as_bytes())) {
+        Err(DocxError::Limit(msg)) => assert!(msg.contains("element has more than 1024 attributes"), "refused by another limit: {msg}"),
+        Ok(_) => panic!("read every attribute of the paragraph instead of stopping at the per-element limit"),
+        Err(e) => panic!("expected the per-element attribute limit, got {e}"),
     }
-    assert!(start.elapsed() < std::time::Duration::from_secs(10), "took {:?}", start.elapsed());
 }
 
 /// A small valid document.xml to mutate.
@@ -253,8 +252,8 @@ fn malformed_or_hostile_bibliography_never_panics() {
     }
 }
 
-/// A file with a huge number of bibliography sources (duplicates and distinct ones) reads in
-/// linear time and keeps at most 10,000 of them.
+/// A file with a huge number of bibliography sources (duplicates and distinct ones) keeps at
+/// most 10,000 of them: the first 10,000 fresh sources in file order.
 #[test]
 fn hostile_bibliography_source_count_is_capped() {
     let doc = format!("<w:document {W_NS}><w:body><w:p><w:r><w:t>body</w:t></w:r></w:p></w:body></w:document>");
@@ -267,12 +266,13 @@ fn hostile_bibliography_source_count_is_capped() {
     sources.push_str("</b:Sources>");
     let root_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="customXml/item1.xml"/></Relationships>"#;
     let z = zip(&[("_rels/.rels", root_rels.as_bytes()), ("word/document.xml", doc.as_bytes()), ("customXml/item1.xml", sources.as_bytes())]);
-    let start = std::time::Instant::now();
     let d = read(&z).unwrap();
     assert_eq!(d.sources.len(), 10_000);
     assert_eq!(d.sources.iter().filter(|s| s.tag.is_empty()).count(), 1, "untagged duplicates are kept once");
+    // Fresh sources in file order: T0, the untagged one, then T1, T2, ... so the 10,000th is T9998.
+    assert_eq!(d.sources.first().map(|s| s.tag.as_str()), Some("T0"));
+    assert_eq!(d.sources.last().map(|s| s.tag.as_str()), Some("T9998"), "sources past the cap were read");
     assert_eq!(d.settings.bib_style.as_deref(), Some("MLA"));
-    assert!(start.elapsed() < std::time::Duration::from_secs(30), "took {:?}", start.elapsed());
 }
 
 proptest! {

@@ -3,13 +3,13 @@
 use super::lead::PickBy;
 use super::rows;
 use super::{ItemsHooks, Placement, Typing};
-use crate::contract::collection::{
-    CollectionEvent, CollectionProps, ContextMenuRequest, LeadSource, OpenChange, SelectMode, SpaceAction, ToggleColumn,
-};
+use crate::contract::collection::{CollectionEvent, CollectionProps, LeadSource, OpenChange, SelectMode, SpaceAction, ToggleColumn};
 use crate::contract::{Collection, Cx};
 use crate::runtime::frame;
 use crate::runtime::memory::sub;
-use craft_behavior::{ColumnKey, Granularity, Intent, ItemLayout, MoveMods, NavMove, NavState, NavStep, Outline, SelectionChange, TypeAhead, nav};
+use craft_behavior::{
+    ColumnKey, EditCommand, Granularity, Intent, ItemLayout, MoveMods, NavMove, NavState, NavStep, Outline, SelectionChange, TypeAhead, nav,
+};
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The pass's moves: lead, selection, expand and collapse.
@@ -18,7 +18,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let mode = Self::select_mode(comp);
         let cells = layout.column_count() > 0 && Self::selects_cells(comp);
         let page = self.page_rows(layout, view);
-        while !header_held && let Some((mv, mods)) = cx.core.intents.take_move() {
+        // Under `ItemKeys::Cursor` the arrows are the collection's cursor's, which its `update` took before this step:
+        // the ones it left move no lead either.
+        let cursor = comp.items().item_keys == crate::contract::collection::ItemKeys::Cursor;
+        let leads = |mv: NavMove, _: MoveMods| !cursor || !matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down);
+        while !header_held && let Some((mv, mods)) = cx.core.intents.take_move_where(leads) {
             if len == 0 {
                 break;
             }
@@ -149,9 +153,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         {
             self.pick_by(comp, row, false, true, PickBy::Keys);
         }
-        self.column_keys(cx, lead_at.filter(|_| !header_held));
+        // An open rename that ignores Shift+Enter and Ctrl/Cmd+Enter holds them (`rename_plain_enter`): a toggle column
+        // bound to one of them reads the press and flips nothing.
+        let ignoring = props.rename_plain_enter && self.renaming.key.is_some();
+        self.column_keys(cx, lead_at.filter(|_| !header_held && !ignoring));
         // The pass's `update_inputs` turned an `Activate` intent into the keyed activation.
         let activated = cx.core.intents.take(Intent::Activate) || cx.core.activation.is_some_and(|activation| activation.by_key);
+        // The Enter of a rename field that a dropdown's list takes from it commits or ends the rename, which runs until
+        // the rows are drawn later in this pass: it activates no row, and the popup or menu the list is in stays open.
+        if activated && self.renaming.key.is_some() {
+            cx.core.activation = None;
+            return;
+        }
         if activated
             && !header_held
             && let Some(row) = lead_at
@@ -179,17 +192,40 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.events.push(CollectionEvent::Activate(key));
     }
 
-    /// The context-menu key at the lead: the event's request is at the row's bottom start corner, and the context
-    /// request a `Trigger::Context` opener reads (9.2 rule 3) is the row's rect. With no lead the intent stays
+    /// The context-menu key at the lead asks for the lead row's menu (`row_menu`). With no lead the intent stays
     /// untaken, so the collection's own context request covers it, as a secondary release on its empty area does.
     pub(super) fn context_key(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, at: Placement, lead_at: Option<usize>) {
+        // Focus on a part of a row the lead never reached (an access focus straight onto a row's thumbnail button) asks
+        // at that row: the row whose children's group holds the focused stop.
+        let lead_at = lead_at.or_else(|| {
+            if cx.core.intents.peek() != Some(&Intent::ContextMenu) {
+                return None;
+            }
+            let group = crate::runtime::focus::focused_rec(&cx.core.ctx).filter(|rec| rec.stop.part.is_some())?.stop.group?;
+            let id = cx.core.id;
+            (0..self.source.len()).find(|&row| super::rows::row_group(super::members::item_id(&cx.core.ctx, id, &self.source.key(row))) == group)
+        });
         if let Some(row) = lead_at
             && cx.core.intents.take(Intent::ContextMenu)
         {
-            let rect = self.screen(layout, at.rect, row, at.offset, at.rtl);
-            crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
-            let place = self.on_screen(rect.left_bottom());
-            self.ask_menu(ContextMenuRequest { key: self.source.key(row), at: place, column: None, part: None });
+            // A focused part of an item (a row's thumbnail that is a button) is where the key asks, as the part under the
+            // pointer is for a secondary click.
+            let part = crate::runtime::focus::focused_rec(&cx.core.ctx).filter(|rec| rec.stop.id != cx.core.id).and_then(|rec| rec.stop.part);
+            self.row_menu(cx, layout, at, row, None, part);
+        }
+    }
+
+    /// Under `menu_on_click`, this pass's keyed activation of a row the source lets open its menu on a click
+    /// (`ItemSource::menu_on_click`) also asks for that row's menu, as a plain click on it does (`press.rs`); the
+    /// menu sits at the row (`row_menu`), as the context-menu key's does. Other rows only activate.
+    pub(super) fn menu_on_keyed_activation(&mut self, cx: &mut Cx<'_, C>, props: &CollectionProps, layout: &C::ItemLayout, at: Placement) {
+        if !props.menu_on_click {
+            return;
+        }
+        if let Some(row) = self.keyed_activation.as_ref().and_then(|key| self.index_of(key))
+            && self.source.menu_on_click(row)
+        {
+            self.row_menu(cx, layout, at, row, None, None);
         }
     }
 
@@ -210,7 +246,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 self.events.push(CollectionEvent::Delete(self.keys_at(&picked)));
                 return;
             }
-            let current = props.current.as_deref().and_then(|key| key.downcast_ref::<C::Key>()).and_then(|key| self.index_of(key));
+            // The first listed current key the source holds, in the host's list order.
+            let current = props
+                .current
+                .as_deref()
+                .and_then(|keys| keys.downcast_ref::<Vec<C::Key>>())
+                .and_then(|keys| keys.iter().find_map(|key| self.index_of(key)));
             if let Some(row) = current.or(lead_at) {
                 self.events.push(CollectionEvent::Delete(self.keys_at(&[row])));
             }
@@ -220,12 +261,48 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.events.push(CollectionEvent::Delete(self.keys_at(&self.acted_on(row))));
     }
 
+    /// The edit commands the collection declares (`ItemsShape::keys`): Copy of a `copy_rows` collection puts the
+    /// selected rows' text on the clipboard in display order, one row per line; with nothing selected the command is
+    /// inactive and is taken without a write, so it never reaches the commands around the collection. Select All of
+    /// a multi-select collection selects every shown row that can be picked, in display order, as one change; rows in
+    /// a closed group are not shown and stay out of it. The lead stays where it is when its row is in the selection:
+    /// `Set` takes its last key as the lead, so the lead's key goes last. A focused text field in the rows declares
+    /// both itself and takes them first, since focus decides.
+    pub(super) fn edit_commands(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, layout: &C::ItemLayout) {
+        if props.copy_rows && cx.core.intents.take_exact(&Intent::Edit(EditCommand::Copy)) {
+            let rows = self.placed().rows();
+            if !rows.is_empty() {
+                let lines: Vec<_> = rows.iter().map(|&at| self.source.text(at).unwrap_or_default()).collect();
+                crate::runtime::egui::clipboard::copy_text(&cx.core.ctx, lines.join("\n"));
+            }
+        }
+        if props.select_all && Self::select_mode(comp) == SelectMode::Multi && cx.core.intents.take_exact(&Intent::Edit(EditCommand::SelectAll)) {
+            let mut keys: Vec<C::Key> =
+                (0..self.source.len()).filter(|&at| layout.shown(at) && self.pickable(at)).map(|at| self.source.key(at)).collect();
+            if let Some(held) = self.lead.key.as_ref().and_then(|lead| keys.iter().position(|key| key == lead)) {
+                keys[held..].rotate_left(1);
+            }
+            self.change_by(SelectionChange::Set(keys), PickBy::Keys);
+        }
+    }
+
     /// Space on the lead row `row`, as `CollectionProps.space` says.
     fn space_key(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, row: usize) {
         match props.space {
             SpaceAction::Activate => match Self::select_mode(comp) {
                 SelectMode::None => self.events.push(CollectionEvent::Activate(self.source.key(row))),
-                mode => self.pick_by(comp, row, false, mode != SelectMode::Single, PickBy::Keys),
+                SelectMode::Single => {
+                    if !self.source.enabled(row) || (self.source.section_stop(row) && !self.source.selectable_section(row)) {
+                        return;
+                    }
+                    self.plain_pick(comp, row, PickBy::Keys);
+                }
+                _ => {
+                    if !self.source.enabled(row) {
+                        return;
+                    }
+                    self.pick_by(comp, row, false, true, PickBy::Keys);
+                }
             },
             SpaceAction::ActivateLead => {
                 if crate::contract::steps::takes_activation(cx.core.resolved) {
@@ -275,8 +352,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// The stacking keys move the selection (or the lead's row); the rename command starts an edit of its name.
-    pub(super) fn reorder_and_rename(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, lead_at: Option<usize>) {
+    /// The stacking keys move the selection (or the lead's row); the rename command starts an edit of its name while
+    /// the lead's row is shown, since a row in a closed group has no editor.
+    pub(super) fn reorder_and_rename(
+        &mut self,
+        comp: &C,
+        cx: &mut Cx<'_, C>,
+        (props, layout): (&CollectionProps, &C::ItemLayout),
+        lead_at: Option<usize>,
+    ) {
         if let Some(mv) = crate::contract::reorder::take_move_item(&mut cx.core.intents)
             && props.reorder.is_some()
             && let Some(at) = lead_at
@@ -286,6 +370,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             self.key_reorder(comp, cx, props, at, mv);
         }
         if let Some(at) = lead_at
+            && layout.shown(at)
             && self.can_rename_at(comp, at)
             && cx.core.intents.take(Intent::Rename)
         {

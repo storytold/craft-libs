@@ -69,8 +69,8 @@ enum Job {
 /// (`Priority::VISIBLE` for asks, `NEAR` for refreshes), and the result shows in the first pass
 /// after it lands. Lives in the app's state, one per tree.
 ///
-/// Refreshing (risk 8): `craft_platform::watch::FileWatch` watches regular files only
-/// (`FileStamp::at` filters `is_file`), so folders are not watched. Instead every listing goes
+/// Refreshing: this cache does not use `craft_platform::watch::FileWatch` for folders.
+/// Every listing goes
 /// stale on [`refresh`](Self::refresh), which `PlacesTree` calls when the window regains focus,
 /// and on [`refresh_folder`](Self::refresh_folder) (a row opened, the app made or moved a folder).
 /// A stale listing keeps showing and is listed again the next time it is asked for. There is no

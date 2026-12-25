@@ -8,3 +8,8 @@ layer = 2
 path = "runtime::egui"
 layer = 2
 internal = [2, 7]
+
+# Pure text budgets are shared by the runtime text buffer and higher-level editing pipeline.
+[[module]]
+path = "runtime::text_budget"
+layer = 2

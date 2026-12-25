@@ -22,24 +22,33 @@ pub use scalar::{ScalarKeyPolicy, ScalarKeyTrigger};
 #[doc(hidden)]
 pub use scalar::{ScalarRow, register_scalar};
 
+/// The access node for an item row, indexed by the hash of its key.
+pub(crate) const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("item_node");
+
 #[doc(hidden)]
 pub use claims::capture;
-#[doc(hidden)]
-pub use claims::claim;
 #[doc(hidden)]
 pub use claims::take_claimed;
 #[doc(hidden)]
 pub use claims::take_first_claimed;
+pub use claims::take_first_claimed_placed;
+#[doc(hidden)]
+pub use claims::{claim, claim_primary_drag_escape};
 #[doc(hidden)]
 pub use claims::{claim_alt_tap, take_alt_tap};
 pub(crate) use claims::{fire_claimed, hold_escape};
 /// The types `Intents` reads and returns, for an app that reads the window's intents (`with_window_intents`).
 pub use craft_behavior::{AccessRequest, Intent, MoveMods, NavMove, PartRef};
-pub use input::held;
+#[doc(hidden)]
+pub use input::held_in;
 #[doc(hidden)]
 pub use input::keyed;
 pub use input::textless_paste;
-pub(crate) use input::{claims_press, count_sent, input_hook, keys_state, note_ime_presses, queue_nav, sent, stirred, take_menu_keys, take_nav};
+pub use input::{HeldKeys, held, held_keys};
+pub(crate) use input::{
+    any_held, claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, queue_nav, queue_window_cycle, sent, stirred,
+    take_menu_keys, take_nav,
+};
 pub use intents::Intents;
 #[doc(hidden)]
 pub use intents::intents_of;
@@ -50,15 +59,63 @@ pub use intents::settle;
 #[doc(hidden)]
 pub use intents::take_submit;
 pub(crate) use intents::{
-    Lent, context_part, context_request, context_requests, give_back, hand_on_cancel, lend, request_context, route_whole_reset, scope_escape,
-    take_cancel, take_every_escape, take_window_cancel,
+    ContextSource, Lent, context_key_request, context_part, context_request, context_requests, discard_scroll_access, give_back, hand_on_cancel,
+    lend, release_on_escape, request_context, route_whole_reset, scope_escape, take_cancel, take_every_escape, take_routed_input, take_window_cancel,
 };
 pub use intents::{with_canvas_window_intents, with_window_intents};
-pub(crate) use nodes::{redirect_node, register_disabled, register_expanded, register_node};
+pub(crate) use nodes::{mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_keeps_focus, register_node};
 pub(crate) use route::{
     activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
 };
-pub use route::{escape_mods, focus_holds, leftover_events};
+pub use route::{escape_mods, focus_holds, leftover_events, unclaimed_events};
+
+/// A key release and the dismissal inputs that arrived before it in this pass.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct KeyRelease {
+    /// The pointer position when the key was released.
+    pub pointer: Option<egui::Pos2>,
+    /// A nonrepeating Escape press arrived before the release.
+    pub escape_before: bool,
+    /// The positions of pointer button presses that arrived before the release.
+    pub presses_before: Vec<egui::Pos2>,
+}
+
+/// Reads the first recorded release of `key` in this pass, regardless of its focus target.
+pub fn release(ctx: &Context, key: Key) -> Option<KeyRelease> {
+    current(ctx, |stage| stage.releases.iter().find(|(up, _)| *up == key).map(|(_, release)| release.clone()))
+}
+
+/// The key and pointer events applied in this pass, with their places shared by routed intents and claimed chords.
+#[doc(hidden)]
+pub fn pass_events(ctx: &Context) -> Vec<(usize, Event)> {
+    current(ctx, |stage| stage.events.clone())
+}
+
+/// Whether the key event at `place` among this pass's events went down without Alt, Ctrl or Command; `None` when no
+/// recorded key press has that place, which includes key events the pass applied without recording a press, such as a
+/// claimed Tab. A key step reads its own event's modifiers, so a modifier change later in the pass does
+/// not change it.
+pub fn key_without_command_mods(ctx: &Context, place: usize) -> Option<bool> {
+    current(ctx, |stage| stage.key_plain.iter().find(|(at, _)| *at == place).map(|(_, plain)| *plain))
+}
+
+/// Whether the key press at `place` among this pass's events is an auto-repeat of a held key; `None` when no key press
+/// has that place.
+pub fn key_repeat_at(ctx: &Context, place: usize) -> Option<bool> {
+    current(ctx, |stage| input::press_repeat_at(&stage.events, place))
+}
+
+/// Whether `key` is down now and its release will be routed, named as a [`release`] names it: by its physical key, or
+/// its typed key when the platform reports no physical key.
+pub fn key_down(ctx: &Context, key: Key) -> bool {
+    current(ctx, |stage| stage.pressed.iter().any(|(held, _)| *held == key))
+}
+
+/// The places among this pass's events of the Escape presses that are not repeats, in arrival order.
+pub fn escape_places(ctx: &Context) -> Vec<usize> {
+    current(ctx, |stage| stage.escape_places.clone())
+}
 
 /// A menu-bar key of an in-window bar (spec 9.7). F10 reaches the bar on every OS; Alt keys only off a Mac.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,9 +162,14 @@ impl HoverKeys {
 pub(crate) struct NavKeys {
     pub(crate) tabs: Vec<bool>,
     pub(crate) panes: Vec<bool>,
+    /// Moves of the window cycle (`window.nextToolWindow` with no tool window open): F6's pane moves that also visit
+    /// the windows a pane holds behind its shown one (`focus::pane_windows`).
+    pub(crate) windows: Vec<bool>,
 }
 
 struct Press {
+    /// A logical Enter from the physical keypad position.
+    keypad_enter: bool,
     key: Key,
     mods: Mods,
     /// An auto-repeat of a key that is still held.
@@ -147,6 +209,9 @@ pub(crate) struct Shortcut {
     press: Option<usize>,
     /// The press is the canvas's Space ([`Press::canvas`]): it fires its command whatever the focused stop types.
     pub(crate) canvas: bool,
+    /// The press is a bound Alt chord's whose text is the shortcut's own (`Strip::shortcut_text`, S-L177): the key stage
+    /// read it as the command's, not typing, so a text field that has the keys does not keep it from the command.
+    pub(crate) alt_command: bool,
     /// The input time the event arrived at when an earlier frame held it back; `None` for the pass's own input, which
     /// arrived at the pass time.
     pub(crate) at: Option<f64>,
@@ -203,7 +268,9 @@ struct LeftClip {
 /// What the input hook recorded for the next pass's begin hook.
 #[derive(Default)]
 struct Batch {
+    events: Vec<(usize, Event)>,
     presses: Vec<Press>,
+    pointer_presses: Vec<(usize, egui::Pos2)>,
     /// How many key presses the strip left in egui's input.
     egui_presses: usize,
     shortcuts: Vec<Shortcut>,
@@ -233,6 +300,8 @@ struct Batch {
     access: Vec<(Action, usize)>,
     escapes: Vec<EscapePress>,
     claimed: Vec<Chord>,
+    /// The place among the frame's events ([`Batch::place`]) of each of `claimed`.
+    claimed_places: Vec<usize>,
     nav: NavKeys,
     menu: Vec<MenuKey>,
     /// A lone Alt tap ended in this pass and a tool claimed it.
@@ -282,8 +351,16 @@ struct LastPress {
     input: KeyInput,
     /// Its place in `Batch::presses`, when the strip recorded it there.
     pressed: Option<usize>,
-    /// A claim took it: its text is the claim's too, so it reaches no field.
+    /// A claim, shortcut or mnemonic owns the text of this press.
     claimed: bool,
+    /// A digit shortcut owns only its matching digit text. Explicit claims still own all their text.
+    digit_only: bool,
+}
+
+impl LastPress {
+    fn claims_text(&self, text: &str) -> bool {
+        self.claimed && (!self.digit_only || (text.len() == 1 && text.chars().next().and_then(Key::from_char) == self.input.typed))
+    }
 }
 
 /// An Escape press the strip took as a scope escape.
@@ -308,11 +385,15 @@ struct TabPress {
 #[derive(Clone)]
 struct Item {
     intent: Intent,
+    /// Whether this intent was discarded while a copy of the queue can still settle by index.
+    discarded: bool,
     /// A physical left or right arrow: under right-to-left text it reads as the opposite logical move.
     horizontal: bool,
     /// The press or text it came from; `None` for an intent of no one event.
     source: Option<Source>,
     reported: Option<Arc<crate::runtime::access::text::Report>>,
+    /// A hold binding fired this edit command (`Fired::from_hold`); `false` for every other intent.
+    from_hold: bool,
 }
 
 /// The press or text an intent came from.
@@ -322,6 +403,9 @@ struct Source {
     place: usize,
     /// Shift was held at the press; never for a text.
     shift: bool,
+    mods: Mods,
+    /// The physical keypad Enter produced this submit.
+    keypad_enter: bool,
 }
 
 #[derive(Clone, Default)]
@@ -348,11 +432,21 @@ struct Node {
     numeric: bool,
     /// The node is enabled this pass: a request that acts on a disabled node reaches no one.
     enabled: bool,
+    /// A press on the node leaves key focus where it is (`nodes::register_keeps_focus`), and so does a Click request.
+    keeps_focus: bool,
     /// The node's expanded state this pass, `None` when it has none.
     expanded: Option<bool>,
+    /// A submenu row opens on activation even when already open. Forward the requested direction.
+    submenu: bool,
     /// The part of the owner that opens the popup whose state the node reports, when that part has no node of its own:
     /// Expand and Collapse on the node go to the part instead of activating the owner.
     toggle: Option<PartRef>,
+    /// The collection item whose node `redirect_node` gave its collection: a click on the node is also that item's
+    /// own activation, as a pointer click on it is.
+    item: Option<Id>,
+    /// The node sat behind a modal layer as its pass ended (`access::hide_behind_modal`): it is inert, and a request
+    /// that names it reaches no one, as a press on it does.
+    inert: bool,
 }
 
 #[derive(Default)]
@@ -361,16 +455,34 @@ struct AltTrack {
     /// The modifiers of the last `Modifiers` event, `None` before the first.
     last: Option<Mods>,
     other_key: bool,
+    /// The window lost the focus and has not got it back: an Alt held now went down in another window.
+    away: bool,
     /// The right Alt key is down: text typed with it (AltGr) teaches the layout nothing.
     right: bool,
+    /// The pointer buttons held for the Alt rules: the ones egui holds as the pass begins, less the `stale` ones and the
+    /// ones the system reports up, then pressed and released by the pass's events, except the events held for the next
+    /// frame. An Alt pressed with one held modifies a drag.
+    buttons: Vec<egui::PointerButton>,
+    /// The buttons held when the window lost the focus or the primary hold of an ended touch contact, which egui may
+    /// still hold. They do not count for the Alt rules until a press or release arrives or egui lets them go.
+    stale: Vec<egui::PointerButton>,
 }
 
 #[derive(Default)]
 pub(crate) struct Stage {
     batch: Batch,
+    events: Vec<(usize, Event)>,
+    /// Each key press's place among the frame's events, and whether it went down without Alt, Ctrl or Command.
+    key_plain: Vec<(usize, bool)>,
+    /// The places of this pass's Escape presses that are not repeats.
+    escape_places: Vec<usize>,
+    releases: Vec<(Key, KeyRelease)>,
     routed: HashMap<Option<Id>, Routed>,
-    claimed: Vec<(Id, Chord)>,
+    /// Each claimed chord with its owner and its place among the frame's events; a fired command's claim has none.
+    claimed: Vec<(Id, Chord, Option<usize>)>,
     claims: Vec<(Id, Chord)>,
+    /// A component holding Escape only until its current primary press ends.
+    primary_drag_escape: Option<Id>,
     /// The tool hosts that claim the next lone Alt tap, from the pass that registered them.
     alt_claims: Vec<Id>,
     /// The claimer of the lone Alt tap that ended in this pass.
@@ -392,8 +504,9 @@ pub(crate) struct Stage {
     scalar_rows: Vec<scalar::ScalarRow>,
     activated: IdMap<Id>,
     alt: AltTrack,
-    /// The keys down now, as the input hook read them before it withheld any press.
-    down: Vec<Key>,
+    /// The keys down now, as the input hook read them before it withheld any press, each with the press that put it
+    /// down: a held chord is matched against that press (`HeldKeys::holds`).
+    down: Vec<(Key, KeyInput)>,
     /// The keys down now whose first press, not a repeat, the input hook read, each as its physical key (or typed key
     /// without one) and its typed key: only their releases are routed.
     pressed: Vec<(Key, Option<Key>)>,
@@ -435,13 +548,13 @@ pub(crate) struct Stage {
     hold_ends: Vec<(Key, usize)>,
     /// The paste the focused component reads through its clipboard handle.
     pasted: Option<(Id, ClipContent)>,
-    /// Edit commands fired from the queue for the focused component.
-    queued_edits: Vec<EditCommand>,
+    /// Edit commands fired from the queue for the focused component, each with whether a hold binding fired it.
+    queued_edits: Vec<(EditCommand, bool)>,
     /// A component read its intents in this pass, so the pass's UI is running: an edit fired from now on waits for the
     /// next pass.
     intents_read: bool,
     /// The components that asked for a context menu in this pass, with the rect it opens at.
-    contexts: Vec<(Id, egui::Rect, Option<PartRef>)>,
+    contexts: Vec<(Id, egui::Rect, Option<PartRef>, ContextSource)>,
     /// Components with an open edit run this pass: Escape cancels the run before it leaves a row's child.
     open_edits: Vec<Id>,
     last_open_edits: Vec<Id>,
@@ -450,6 +563,9 @@ pub(crate) struct Stage {
     /// The keys that were down when a modal layer opened or closed: their repeats reach neither layer until a fresh
     /// press or the release.
     held_over: Vec<Key>,
+    /// The Space held down began as the canvas's, over the document canvas with a control focused elsewhere: its repeats
+    /// are the canvas's too, whether or not its press fired a command that holds the key.
+    canvas_space_down: bool,
     /// The modifiers of the last Escape of the pass that became a `Cancel`.
     escape_mods: Option<Mods>,
     /// The Escapes that windows opened from this one handed on (`intents::hand_on_cancel`), by their modifiers: the next
@@ -459,6 +575,8 @@ pub(crate) struct Stage {
     lent_taken: u64,
     /// The pane moves that menu, palette or automation fires of `NavCommand` asked for: `true` is forward.
     fired_panes: Vec<bool>,
+    /// The window-cycle moves asked for (`queue_window_cycle`): `true` is forward.
+    fired_windows: Vec<bool>,
     /// A menu, palette or automation fire of `NavCommand::FocusMenuBar` asked for the menu bar.
     fired_menu: bool,
 }
@@ -471,6 +589,32 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Stage) -> R) -> R {
     with(ctx, crate::runtime::egui::pass::current_viewport(ctx), f)
 }
 
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod reset_scroll_tests {
+    use super::route::push;
+    use super::{AccessRequest, Context, Intent, current, discard_scroll_access, intents_of, settle};
+    use crate::testing::trial;
+    use craft_behavior::AccessAction;
+
+    #[trial]
+    fn discarding_scroll_access_preserves_activation_during_settlement() {
+        let ctx = Context::default();
+        let owner = crate::runtime::memory::unique("reset active scroll owner");
+        current(&ctx, |stage| {
+            push(&mut stage.routed, Some(owner), Intent::Access(AccessRequest::new(AccessAction::ScrollDown, None, None)), false);
+            push(&mut stage.routed, Some(owner), Intent::Activate, false);
+        });
+        let mut active = intents_of(&ctx, Some(owner), false);
+        discard_scroll_access(&ctx, owner);
+        assert!(active.take_scroll_access(false).is_some(), "the active copy received the original scroll request");
+        settle(&ctx, Some(owner), &active);
+
+        let mut next = intents_of(&ctx, Some(owner), false);
+        assert_eq!(next.take_where(|intent| *intent == Intent::Activate), Some(Intent::Activate));
+        assert!(next.take_scroll_access(false).is_none());
+    }
+}
+
 pub(crate) fn register_hover_keys(ctx: &Context, id: Id, keys: HoverKeys) {
     crate::runtime::replay::journal(ctx, || (id, keys), |ctx, &(id, keys)| register_hover_keys(ctx, id, keys));
     current(ctx, |stage| {
@@ -478,4 +622,71 @@ pub(crate) fn register_hover_keys(ctx: &Context, id: Id, keys: HoverKeys) {
             stage.hover_keys.push((id, keys));
         }
     });
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod hold_mnemonic_tests {
+    use super::{MenuKey, take_menu_keys};
+    use crate::contract::Tracked;
+    use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandState, CommandStates, Scope};
+    use crate::runtime::focus;
+    use crate::runtime::frame::take_output;
+    use crate::testing::focus::key_release;
+    use crate::testing::input::key_press;
+    use crate::testing::{Frames, trial};
+    use craft_host::target::Os;
+    use std::cell::RefCell;
+
+    #[trial]
+    fn eligible_alt_letter_hold_reaches_the_dispatcher_before_a_menu_mnemonic() {
+        let result = check_alt_letter_hold_with_menu();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    fn check_alt_letter_hold_with_menu() -> Result<(), String> {
+        const HELD: &str = "holdMnemonicTrial.command";
+        const DELAY: f64 = 0.3;
+        let alt = egui::Modifiers { alt: true, ..egui::Modifiers::NONE };
+        let chord = Binding::parse("Hold Alt+K").map_err(|error| format!("{error:?}"))?;
+        let defs = vec![CommandDef::new(HELD, "Hold", Scope::app()).with_default(chord)];
+        let catalog = AppCatalog::new(defs, 1).map_err(|error| format!("{error:?}"))?;
+        let input = CommandInput::new().catalog(catalog).holds(Some(DELAY));
+
+        for os in [Os::Windows, Os::Linux] {
+            let mut frames = Frames::new();
+            crate::testing::windows::set_os(&frames.ctx, os);
+            frames.commands(input.clone());
+            let seen = RefCell::new(Vec::new());
+            let bar = crate::runtime::egui::memory::unique("holdMnemonicTrial.menu");
+            let mut show = |ui: &mut egui::Ui| {
+                focus::register_menu_bar(ui.ctx(), bar, false, false);
+                seen.borrow_mut().extend(take_menu_keys(ui.ctx()));
+            };
+            frames.idle(3, &mut show);
+            frames.frame(vec![egui::Event::ModifiersChanged(alt), key_press(egui::Key::K, alt)], &mut show);
+            assert!(take_output(&frames.ctx).fired.is_empty(), "{os:?}: a short press cannot fire the hold");
+            frames.advance(DELAY * 2.0);
+            frames.idle(2, &mut show);
+            let fired = take_output(&frames.ctx).fired;
+            assert_eq!(
+                fired.iter().map(|event| event.command.id.as_str()).collect::<Vec<_>>(),
+                [HELD],
+                "{os:?}: the menu bar must yield to the hold"
+            );
+            assert!(!seen.borrow().contains(&MenuKey::Letter('K')), "{os:?}: the held letter must not open a menu");
+            frames.frame(vec![key_release(egui::Key::K, alt), egui::Event::ModifiersChanged(egui::Modifiers::NONE)], &mut show);
+            frames.frame(vec![egui::Event::ModifiersChanged(alt), key_press(egui::Key::F, alt)], &mut show);
+            assert!(seen.borrow().contains(&MenuKey::Letter('F')), "{os:?}: an unbound Alt letter must still reach the menu bar");
+            frames.frame(vec![key_release(egui::Key::F, alt), egui::Event::ModifiersChanged(egui::Modifiers::NONE)], &mut show);
+            let mut states = Tracked::new(CommandStates::new());
+            states.set(HELD, CommandState::new().enabled(false));
+            frames.commands(input.clone().states(&states));
+            frames.frame(vec![egui::Event::ModifiersChanged(alt), key_press(egui::Key::K, alt)], &mut show);
+            frames.advance(DELAY * 2.0);
+            frames.idle(2, &mut show);
+            assert!(take_output(&frames.ctx).fired.is_empty(), "{os:?}: a disabled hold cannot fire");
+            assert!(seen.borrow().contains(&MenuKey::Letter('K')), "{os:?}: a disabled hold leaves the menu mnemonic available");
+        }
+        Ok(())
+    }
 }

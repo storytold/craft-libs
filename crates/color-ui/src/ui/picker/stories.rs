@@ -12,8 +12,9 @@ use egui::Ui;
 
 use super::channel::{ChannelRow, ChannelRule, ChannelUnit, TrackRamp};
 use super::screen_pick::ScreenPickButton;
-use super::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PickedColor};
+use super::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PanelSession, PickedColor, ShownSpace, SystemPanel};
 use crate::ui::{AreaMode, ColorPickerDialog, ColorPickerDialogLayout, ColorPickerTab, ColorWarning, PickerLibrary, PickerSwatches};
+use craft_window::color_panel::SystemPanelState;
 
 type StandardColors = (Vec<(Label, Srgba)>, Vec<(Label, Srgba)>);
 
@@ -113,6 +114,47 @@ fn start() -> PickedColor {
     PickedColor::rgb(Srgba::rgb(0.2, 0.5, 0.8))
 }
 
+struct StoryPanel(std::cell::Cell<[u8; 3]>);
+
+impl PanelSession for StoryPanel {
+    fn poll(&self) -> Result<SystemPanelState, String> {
+        Ok(SystemPanelState { color: Some(self.0.get()), open: true })
+    }
+    fn set(&self, color: [u8; 3]) -> Result<(), String> {
+        self.0.set(color);
+        Ok(())
+    }
+}
+
+/// The system-panel row with a stand-in session.
+#[story(ColorPicker<'static>, covers = [], drive = Drive::Never)]
+fn color_picker_system_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut slot =
+        data.note("panel", Some(SystemPanel::with(|color| Ok(Box::new(StoryPanel(std::cell::Cell::new(color))))))).take().unwrap_or_default();
+    let (color, color_at) = data.value_at("color", start());
+    let shown = ColorPicker::new("Foreground color", color_at.bind(color)).layout(ColorPickerLayout::SystemPanel).system_panel(&mut slot).show(ui);
+    *data.note("panel", None::<SystemPanel>) = Some(slot);
+    with_readout(data, shown)
+}
+
+/// The system-panel row where the host holds the panel itself: Choose Color reports its press for the host to open it.
+#[story(ColorPicker<'static>, covers = [], drive = Drive::Never)]
+fn color_picker_hosted_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (color, color_at) = data.value_at("color", start());
+    let shown = ColorPicker::new("Foreground color", color_at.bind(color)).layout(ColorPickerLayout::SystemPanel).hosted_panel(true).show(ui);
+    with_readout(data, shown)
+}
+
+/// The compact fallback after a panel error.
+#[story(ColorPicker<'static>, covers = [], drive = Drive::Never)]
+fn color_picker_system_panel_failed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut slot = SystemPanel::with(|_| Err("Panel unavailable".into()));
+    let _ = slot.open([0, 0, 0]);
+    let (color, color_at) = data.value_at("color", start());
+    let shown = ColorPicker::new("Foreground color", color_at.bind(color)).layout(ColorPickerLayout::SystemPanel).system_panel(&mut slot).show(ui);
+    with_readout(data, shown)
+}
+
 /// The compact popup's picker: the default models and the screen-pick button.
 #[story(ColorPicker<'static>, covers = [Default], drive = Drive::Never)]
 fn color_picker_compact(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -136,6 +178,23 @@ fn color_picker_web_colors(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut web = web;
     let (color, color_at) = data.value_at("color", start());
     let shown = ColorPicker::new("Foreground color", color_at.bind(color)).web_colors(Bind::bound(&mut web)).show(ui);
+    with_readout(data, shown)
+}
+
+/// The compact picker with a working space the host holds: the space choice over the area switches the rows between
+/// the encoded and the linear values, and the working-values line under them shows the linear ones.
+#[story(ColorPicker<'static>, covers = [], drive = Drive::Never)]
+fn color_picker_working_space(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let ((color, color_at), (space, space_at)) = data.pair_at(("color", start()), ("space", ShownSpace::default()));
+    let shown = ColorPicker::new("Foreground color", color_at.bind(color)).space(space_at.bind(space)).show(ui);
+    with_readout(data, shown)
+}
+
+/// The compact picker with the "More" menu at the hex row's end, which copies the colour's RGB values or hex code.
+#[story(ColorPicker<'static>, covers = [], drive = Drive::Never)]
+fn color_picker_copy_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (color, color_at) = data.value_at("color", start());
+    let shown = ColorPicker::new("Foreground color", color_at.bind(color)).eyedropper(true).copy(true).show(ui);
     with_readout(data, shown)
 }
 

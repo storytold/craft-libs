@@ -3,7 +3,7 @@
 //! Driven through craft_ui::cloud's public functions the way an application does.
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use craft_cloud::{Entry, EntryKind};
 use craft_cloud_local::LocalBackend;
@@ -74,17 +74,16 @@ impl CloudApp for Window {
 }
 
 fn settle(app: &mut Window, ctx: &egui::Context, mut done: impl FnMut(&Window) -> bool) {
-    let start = Instant::now();
-    loop {
+    for _ in 0..crate::PUMP_ROUNDS {
         ctx.begin_pass(Default::default());
         cloud::pump(app, ctx);
         ctx.end_pass().textures_delta.clear();
         if done(app) {
             return;
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "timed out");
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::sleep(crate::PUMP_PAUSE);
     }
+    panic!("the backend's worker thread never answered");
 }
 
 fn listed(app: &mut Window, ctx: &egui::Context, name: &str) -> Entry {

@@ -17,8 +17,8 @@
 //! that script's face goes first. egui takes a row's height from the first face of a family, so
 //! the UI language's own face sets the row height and its marks aren't clipped. Han, kana and
 //! Hangul sit inside the em square and fit a Latin row, so in Chinese, Japanese and Korean UIs the
-//! Latin face stays first, and rows keep the same height as in a Latin UI: CJK faces sit on the
-//! first face's baseline, scaled down only if a glyph would leave the row ([`CjkRows::Fit`]).
+//! Latin face stays first, and CJK fallbacks fit the first face's baseline and row height when
+//! possible, scaling down only if a sampled glyph would leave the row ([`CjkRows::Fit`]).
 //! Monospace, and every family declared [`Family::monospaced`], always keeps its Latin face first. A
 //! craft face with the `mono` role (craft-fonts' monospace face) leads those families when the app
 //! embeds it, ahead of egui's Hack. The same way, a craft face with the `signature` role leads the
@@ -45,15 +45,18 @@ mod chain;
 mod fit;
 mod install;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use craft_fonts_build::{EmbeddedFace, MONO_ROLE, SIGNATURE_ROLE, ServedFace};
 use craft_theme::InterfaceFont;
-use egui::{FontData, FontDefinitions, FontFamily, FontProvider};
+use egui::{FontData, FontDefinitions, FontFamily, FontProvider, FontTweak};
 
 pub(super) use chain::{EM_SQUARE_SCRIPTS, covers, is_cjk};
+pub(crate) use fit::descent;
+pub(in crate::fonts) use fit::{cjk_ink_extent, fitted_name, into_row, row_face};
 pub(in crate::fonts) use install::record_facts;
-pub(crate) use install::{StackFacts, stack_facts};
+pub(crate) use install::{StackFacts, installed_covers, refresh_system_rows, stack_facts};
 
 use super::FontRef;
 use super::coverage::script_sample;
@@ -68,7 +71,7 @@ use super::system::ui_face;
 /// proportional family.
 pub const SEMIBOLD: &str = "semibold";
 
-/// The family [`crate::style`] draws the `TabTitle` type role with (document tab titles in the semibold look), led by the
+/// The family [`crate::style`] draws the `TabTitle` type role with (condensed document tab titles in the semibold look), led by the
 /// craft face with the `tab` role. Without it, that role draws as the semibold roles do.
 pub const TAB_TITLE: &str = "tab-title";
 
@@ -159,8 +162,8 @@ pub struct Emoji {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CjkRows {
-    /// Rows keep the height of the family's first face in every language. CJK glyphs sit on that
-    /// face's baseline, scaled down only if they would leave the row.
+    /// Fits eligible CJK fallbacks, including system and on-demand text faces, to the first face's
+    /// baseline and row height when possible. A fallback that cannot fit keeps its own metrics.
     #[default]
     Fit,
     /// CJK faces keep their own metrics, so rows take their taller line in Chinese, Japanese and
@@ -321,7 +324,7 @@ impl<'a> UiFonts<'a> {
         self
     }
 
-    /// Whether CJK faces after the app's face keep its row height ([`CjkRows::Fit`], the default)
+    /// Whether CJK fallbacks try to fit the first face's row height ([`CjkRows::Fit`], the default)
     /// or keep their own metrics ([`CjkRows::Grow`]).
     pub fn cjk_rows(mut self, rows: CjkRows) -> Self {
         self.cjk_rows = rows;
@@ -380,7 +383,7 @@ impl<'a> UiFonts<'a> {
         let stack = self.stack();
         stack.install(ctx);
         if let Some(candidates) = &self.candidates {
-            OnDemandFonts::new(candidates.clone(), han_for_locale(&self.ui_language, self.os_locale.as_deref())).install(ctx);
+            OnDemandFonts::new(candidates.clone(), han_for_locale(&self.ui_language, self.os_locale.as_deref())).cjk_rows(self.cjk_rows).install(ctx);
         }
         stack
     }
@@ -388,6 +391,14 @@ impl<'a> UiFonts<'a> {
     /// Build the stack without installing it.
     pub fn stack(&self) -> Stack {
         self.stack_with_system_ui(ui_face::resolved())
+    }
+
+    /// Supplies a synthetic face when building a stack that selects the system interface font.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub fn stack_with_test_system_ui(&self, regular: FontData) -> Stack {
+        let face = ui_face::SystemUiFace { family: "Test UI".to_owned(), semibold: regular.clone(), regular, semibold_weight: REGULAR };
+        self.stack_with_system_ui(Some(Some(&face)))
     }
 }
 
@@ -410,8 +421,12 @@ pub struct Stack {
     pub(in crate::fonts) cjk_rows: CjkRows,
     /// Names of the served faces to fetch at install.
     pub(in crate::fonts) ui_downloads: Vec<String>,
-    /// The CJK faces fitted into the rows of the proportional family's first face.
-    cjk_faces: Vec<String>,
+    /// Configured CJK candidates for fitting, including pending downloads and family leads.
+    pub(in crate::fonts) cjk_faces: Vec<String>,
+    /// The configured CJK faces' tweaks before fitting.
+    pub(in crate::fonts) cjk_tweaks: BTreeMap<String, FontTweak>,
+    /// The after-system CJK faces' tweaks before fitting.
+    pub(in crate::fonts) cjk_after_tweaks: BTreeMap<String, FontTweak>,
     /// The stack has [`InterfaceFont::System`] and the system face hasn't resolved yet.
     system_ui_pending: bool,
     pub(in crate::fonts) fetcher: Option<Arc<dyn FontFetcher>>,
@@ -434,6 +449,7 @@ impl Stack {
 
     /// Insert a face into `family`'s chain at `index` (clamped), adding its data.
     pub fn insert(&mut self, family: &FontRef, index: usize, name: &str, data: FontData) {
+        self.cjk_tweaks.remove(name);
         self.definitions.font_data.insert(name.to_owned(), Arc::new(data));
         let chain = self.definitions.families.entry(family.family()).or_default();
         chain.retain(|n| n != name);
@@ -442,6 +458,8 @@ impl Stack {
 
     /// Replace the data of the face called `name`, wherever it is used.
     pub fn replace(&mut self, name: &str, data: FontData) {
+        self.cjk_tweaks.remove(name);
+        self.cjk_after_tweaks.remove(name);
         if self.after_system.contains(name) {
             self.after_system.insert(name, data.clone());
         }
@@ -451,6 +469,8 @@ impl Stack {
     /// Remove the face called `name` from every chain, including those asked after the system
     /// fonts.
     pub fn remove(&mut self, name: &str) {
+        self.cjk_tweaks.remove(name);
+        self.cjk_after_tweaks.remove(name);
         self.definitions.font_data.remove(name);
         for chain in self.definitions.families.values_mut() {
             chain.retain(|n| n != name);
@@ -505,26 +525,43 @@ impl Stack {
         definitions
     }
 
-    /// Fit the CJK faces `names` into the rows of the proportional family's first face, except where
-    /// one of them leads a family. A system face slot without data is passed over: the face after
-    /// it draws until the slot gets its data, which fits them again.
-    pub(in crate::fonts) fn fit_into_rows(&mut self, names: &[String]) {
+    /// The proportional family's first face, passing over an empty system UI slot and waiting for a served lead.
+    pub(in crate::fonts) fn row_primary(&self) -> Option<Arc<FontData>> {
         let font_data = &self.definitions.font_data;
-        let empty_slot = |name: &&String| *name == ui_face::SYSTEM_UI_REGULAR && !font_data.contains_key(name.as_str());
-        let Some(primary) =
-            self.chain_of(&FontFamily::Proportional).iter().find(|name| !empty_slot(name)).and_then(|name| font_data.get(name)).cloned()
-        else {
-            return;
-        };
+        let name = self
+            .chain_of(&FontFamily::Proportional)
+            .iter()
+            .find(|name| name.as_str() != ui_face::SYSTEM_UI_REGULAR || font_data.contains_key(name.as_str()))?;
+        font_data.get(name).cloned()
+    }
+
+    /// Fit the CJK faces `names` into the rows of the proportional family's first face, except where one of them
+    /// leads a family. A face that cannot fit keeps its original tweaks and sits on the baseline. A system face
+    /// slot without data is passed over. Fitting waits for the first remaining face's data.
+    pub(in crate::fonts) fn fit_into_rows(&mut self, names: &[String]) {
         let leads = |name: &String| self.definitions.families.values().any(|chain| chain.first() == Some(name));
+        for name in names.iter().filter(|name| leads(name)) {
+            if let Some(data) = self.definitions.font_data.get_mut(name)
+                && let Some(original) = self.cjk_tweaks.remove(name)
+            {
+                Arc::make_mut(data).tweak = original;
+            }
+        }
         let names: Vec<&String> = names.iter().filter(|name| !leads(name)).collect();
+        let Some(primary) = self.row_primary() else { return };
+        let fit = |name: &String, data: &mut FontData, originals: &mut BTreeMap<String, FontTweak>| {
+            data.tweak = originals.entry(name.clone()).or_insert_with(|| data.tweak.clone()).clone();
+            if !fit::known_cjk_ink_extent(data).is_some_and(|ink| fit::into_row(&primary, data, ink, 1.0)) {
+                data.tweak.set_baseline_fallback(true);
+            }
+        };
         for name in names {
             if let Some(data) = self.definitions.font_data.get_mut(name.as_str()) {
-                fit::into_row(&primary, Arc::make_mut(data));
+                fit(name, Arc::make_mut(data), &mut self.cjk_tweaks);
             }
             if let Some(data) = self.after_system.get(name) {
                 let mut data = data.clone();
-                fit::into_row(&primary, &mut data);
+                fit(name, &mut data, &mut self.cjk_after_tweaks);
                 self.after_system.insert(name, data);
             }
         }

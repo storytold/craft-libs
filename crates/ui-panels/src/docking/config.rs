@@ -4,6 +4,7 @@
 use super::targets::ZoneRule;
 use super::{ColumnCards, IconicMode};
 use crate::buttons::ActiveLook;
+use crate::style::GlyphRole;
 use crate::tabs::PanelTabLook;
 use craft_behavior::{DockSide, IconId};
 
@@ -41,6 +42,10 @@ impl DockSides {
 
 /// How a dock behaves. The sizes of its drop bands and zones are `DockSizes`; the
 /// look is the dock's style; the words are `DockWords`.
+///
+/// Two look options are root environment values an app sets once (`RootEnv::values`) rather than fields here, because the
+/// dock's styles read them: [`IconGroupSeparator`](super::IconGroupSeparator) and [`DockGripMarks`](super::DockGripMarks),
+/// the way an app hides the grip marks.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct DockConfig {
@@ -59,6 +64,9 @@ pub struct DockConfig {
     /// Without `side_edge_zones`, the body of a frame or floating group that takes no tabs takes no drop: a
     /// release there floats as over no target.
     pub new_dock_zones: bool,
+    /// The panel menu starts with a Tab Group submenu of the tabs of the panel's group, the active one checked, and a
+    /// separator; picking a tab makes it the group's active panel.
+    pub tab_group_item: bool,
     /// Group menu item Close Other Panels in Group.
     pub close_others_item: bool,
     /// Group menu item Maximize Frame / Restore Frame Size, for groups of the split tree.
@@ -71,6 +79,10 @@ pub struct DockConfig {
     /// only moves the window; tabs and drag bars dock, and so does a window that took over a panel's drag
     /// (`DockArea::continue_move`).
     pub title_bar_docks: bool,
+    /// A double click on a floating single-panel window's titled header runs Dock Panel when
+    /// available. A double click on the shown docked panel's title runs Float Panel. The arrow
+    /// keeps its normal collapse or expand action.
+    pub title_double_docks: bool,
     /// Shows the built-in Close items in tab and group menus for closable panels. A host that draws its own Close
     /// items turns this off.
     pub close_menu_items: bool,
@@ -94,8 +106,11 @@ pub struct DockConfig {
     /// `line.border` frame expanded columns show, so one rule parts a dock from the canvas; the flyouts of those columns
     /// stand square on the panel surface with that frame and no shadow ([`Flyout::docked`](super::Flyout::docked)):
     /// VectorCraft 0.24's dock.
-    /// Off: a `space.gap.tight` gap of the window's background parts them.
+    /// Off: a `size.pane.gap` gap of the window's background parts them.
     pub flush_docks: bool,
+    /// A transient side reveal draws over the body while leaving its original dock allocation in place.
+    /// During Shift+Tab, the host's `HidePanels::Except` identifies the panels visible before the reveal.
+    pub overlay_edge_reveals: bool,
     /// Shows a close button on the tabs of closable panels in docked and floating groups, where a middle click also
     /// closes them, for tabs that act as documents. Off: panels close from their menu. Accordion headers and iconic
     /// columns never show it.
@@ -104,32 +119,79 @@ pub struct DockConfig {
     /// single titled panel does; the panels are shown from a rail or a menu instead. Closing follows
     /// `tab_close_buttons`.
     pub titled_headers: bool,
+    /// Centers the title and moves Close to the trailing slot of a titled group header.
+    pub centered_titled_headers: bool,
     /// The wheel over a tab strip shows the next or previous panel, one per wheel notch.
     pub wheel_selects_tabs: bool,
     /// The look of the groups' panel tabs: the shown tab on the panel surface ([`PanelTabLook::Plain`]), on a
     /// filled rounded pill ([`PanelTabLook::Pill`]), on that pill with an upper-case caption label
-    /// ([`PanelTabLook::PillCaption`]), or a square filled block on a canvas strip ([`PanelTabLook::Block`]).
+    /// ([`PanelTabLook::PillCaption`]), a square filled block on a canvas strip ([`PanelTabLook::Block`]), or an
+    /// underlined label on a panel-surface strip ([`PanelTabLook::Underline`]).
     pub tab_look: PanelTabLook,
     /// A floating window opens in an OS window of its own where the window host opens OS windows and reports where
     /// they are on the desktop (not on Wayland) and its panels allow it (`PanelSpec::allow_native`). Elsewhere, and
     /// with this off, it shows in the app window. A window that takes over a held press (`DockArea::continue_move`)
-    /// opens its OS window once that press ends.
+    /// opens its OS window once that press ends. With this off, the layout keeps each window's rect from the float
+    /// area's top-left corner rather than in the viewport, so one workspace shows alike in areas at different places
+    /// (two previews of one app side by side).
     pub native_windows: bool,
     /// Docked groups' menus get Minimize and Move Group Up and Down.
     pub group_order_items: bool,
+    /// Right-clicking a docked group's tab opens a tab menu of its own instead of the group's panel menu: the Close
+    /// rows `close_menu_items` shows, the Minimize row `group_order_items` shows, a separator, and the column's
+    /// Collapse to Icons and Auto-Collapse Iconic Panels rows, with the host's [`tab_rows`] rows after them.
+    /// The menu of a docked column's icon gets the host's `tab_rows` rows after its own too. The panel menu button keeps
+    /// the full menu either way; floating groups, accordion sections and iconic flyouts keep today's context menu.
+    ///
+    /// [`tab_rows`]: crate::docking::DockPanels::tab_rows
+    pub tab_context_menu: bool,
     /// Every group shows its panel menu button, whose menu holds the dock's own rows when the shown panel has none of
-    /// its own (`DockPanels::panel_rows`). Off: only a group whose shown panel has rows of its own shows the button.
+    /// its own (`DockPanels::panel_rows`); a group whose menu would have no rows at all shows none. Off: only a group
+    /// whose shown panel has rows of its own shows the button.
     pub panel_menu_always: bool,
     /// The panel menu button's icon: `more` (the default), or `menu` for the three-line mark.
     pub panel_menu_icon: IconId,
+    /// The size of the panel menu button's glyph: the control's glyph (`GlyphRole::Control`, the default), or
+    /// `GlyphRole::Tool` for the icon size, as FilmCraft's three-line mark stood beside its tabs.
+    pub panel_menu_glyphs: GlyphRole,
     /// What the icons of a docked column collapsed to icons open: flyouts, or with [`IconicMode::Rail`] the column
     /// itself, whose icons then stay beside it while it is expanded. Floating windows' icons open flyouts.
     pub iconic_mode: IconicMode,
+    /// The current group, the one showing the panel the host's commands act on (`DockArea::current_panel`, else the
+    /// group that last held key focus), shows a `line.focus` rule across the top of its body, under its tab row and
+    /// over the panel's own content.
+    pub current_outline: bool,
+    /// A pointer that opens an iconic column's flyout leaves the key focus where it was, on the icon, so the flyout
+    /// stands beside what the user works on; the keyboard still opens it with the focus in it
+    /// ([`Flyout::pointer_keeps_focus`](super::Flyout::pointer_keeps_focus)). Off: every opening focuses the first
+    /// control of the flyout's panel.
+    pub flyout_pointer_keeps_focus: bool,
+    /// The header of an iconic column's flyout shows a Float button before the panel menu button, when the shown panel
+    /// may move and float and the host does not hold its Float command
+    /// ([`DockPanels::dock_command_enabled`](super::DockPanels::dock_command_enabled)); a press floats the panel in a
+    /// window where the flyout stood and closes the flyout. Off: the flyout's header has no Float button.
+    pub flyout_float_button: bool,
+    /// Where a panel menu lists the dock's own rows: after the host's rows ([`DockMenuOrder::HostFirst`]), or before
+    /// them, closing first ([`DockMenuOrder::DockFirst`]).
+    pub menu_order: DockMenuOrder,
     /// How a docked column's icon shows that its panel is open, when it is not the active look around the dock:
     /// [`ActiveLook::Inverted`] marks it by lightness rather than by a tint. `None` keeps the dock's own look (the
     /// active look around it, or [`ActiveLook::Control`] beside [`PanelTabLook::Block`] tabs). The panels' own
     /// controls keep the look around the dock.
     pub rail_active_look: Option<ActiveLook>,
+}
+
+/// Where a group's panel menu lists the dock's rows (Close, Float, Move, Maximize) against the host's own rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DockMenuOrder {
+    /// The host's rows, a separator, then the dock's rows, floating first.
+    #[default]
+    HostFirst,
+    /// The dock's rows, closing first, then floating and maximizing, a separator, then the host's rows: FilmCraft's
+    /// panel menus. A host row keyed `close` or `closeOthers` ([`PanelRow::keyed`](crate::menu::PanelRow::keyed)) is
+    /// listed with the closing rows, so a panel that closes its document in place of itself keeps them first.
+    DockFirst,
 }
 
 impl Default for DockConfig {
@@ -138,25 +200,35 @@ impl Default for DockConfig {
             side_edge_zones: false,
             drop_edges: DockSides::ALL,
             new_dock_zones: true,
+            tab_group_item: false,
             close_others_item: false,
             maximize_item: false,
             float_on_empty_drop: true,
             title_bar_docks: true,
+            title_double_docks: false,
             close_menu_items: true,
             close_button: true,
             floating_grip: false,
             floating_rounded_body: false,
             column_cards: ColumnCards::None,
             flush_docks: false,
+            overlay_edge_reveals: false,
             tab_close_buttons: false,
             titled_headers: false,
+            centered_titled_headers: false,
             wheel_selects_tabs: false,
             tab_look: PanelTabLook::Plain,
             native_windows: true,
             group_order_items: false,
+            tab_context_menu: false,
             panel_menu_always: false,
             panel_menu_icon: IconId::new("more"),
+            panel_menu_glyphs: GlyphRole::Control,
             iconic_mode: IconicMode::Flyouts,
+            current_outline: false,
+            flyout_pointer_keeps_focus: false,
+            flyout_float_button: false,
+            menu_order: DockMenuOrder::HostFirst,
             rail_active_look: None,
         }
     }
@@ -170,10 +242,31 @@ impl DockConfig {
         self
     }
 
+    /// Where panel menus list the dock's rows ([`menu_order`](Self::menu_order)).
+    #[must_use]
+    pub fn menu_order(mut self, order: DockMenuOrder) -> Self {
+        self.menu_order = order;
+        self
+    }
+
+    /// The current group's outline on or off ([`current_outline`](Self::current_outline)).
+    #[must_use]
+    pub fn current_outline(mut self, on: bool) -> Self {
+        self.current_outline = on;
+        self
+    }
+
     /// The Minimize and Move Group Up and Down items of docked groups' menus on or off.
     #[must_use]
     pub fn group_order_items(mut self, on: bool) -> Self {
         self.group_order_items = on;
+        self
+    }
+
+    /// The tab menu of docked groups on or off ([`tab_context_menu`](Self::tab_context_menu)).
+    #[must_use]
+    pub fn tab_context_menu(mut self, on: bool) -> Self {
+        self.tab_context_menu = on;
         self
     }
 
@@ -188,6 +281,20 @@ impl DockConfig {
     #[must_use]
     pub fn panel_menu_icon(mut self, icon: IconId) -> Self {
         self.panel_menu_icon = icon;
+        self
+    }
+
+    /// Transient side reveals cover the body without taking new layout space.
+    #[must_use]
+    pub fn overlay_edge_reveals(mut self, on: bool) -> Self {
+        self.overlay_edge_reveals = on;
+        self
+    }
+
+    /// The size of the panel menu button's glyph ([`panel_menu_glyphs`](Self::panel_menu_glyphs)).
+    #[must_use]
+    pub fn panel_menu_glyphs(mut self, glyphs: GlyphRole) -> Self {
+        self.panel_menu_glyphs = glyphs;
         self
     }
 
@@ -209,6 +316,13 @@ impl DockConfig {
     #[must_use]
     pub fn new_dock_zones(mut self, on: bool) -> Self {
         self.new_dock_zones = on;
+        self
+    }
+
+    /// The Tab Group submenu at the top of the panel menu on or off.
+    #[must_use]
+    pub fn tab_group_item(mut self, on: bool) -> Self {
+        self.tab_group_item = on;
         self
     }
 
@@ -237,6 +351,13 @@ impl DockConfig {
     #[must_use]
     pub fn title_bar_docks(mut self, on: bool) -> Self {
         self.title_bar_docks = on;
+        self
+    }
+
+    /// Whether a double click on a [titled header](Self::titled_headers) docks or floats the panel.
+    #[must_use]
+    pub fn title_double_docks(mut self, on: bool) -> Self {
+        self.title_double_docks = on;
         self
     }
 
@@ -310,10 +431,32 @@ impl DockConfig {
         self
     }
 
+    /// Centers the title of a group when titled headers are enabled.
+    #[must_use]
+    pub fn centered_titled_headers(mut self, on: bool) -> Self {
+        self.centered_titled_headers = on;
+        self
+    }
+
     /// See [`DockConfig::wheel_selects_tabs`].
     #[must_use]
     pub fn wheel_selects_tabs(mut self, on: bool) -> Self {
         self.wheel_selects_tabs = on;
+        self
+    }
+
+    /// Whether a pointer that opens a flyout keeps the key focus where it was
+    /// ([`flyout_pointer_keeps_focus`](Self::flyout_pointer_keeps_focus)).
+    #[must_use]
+    pub fn flyout_pointer_keeps_focus(mut self, on: bool) -> Self {
+        self.flyout_pointer_keeps_focus = on;
+        self
+    }
+
+    /// The Float button in iconic flyouts' headers on or off ([`flyout_float_button`](Self::flyout_float_button)).
+    #[must_use]
+    pub fn flyout_float_button(mut self, on: bool) -> Self {
+        self.flyout_float_button = on;
         self
     }
 

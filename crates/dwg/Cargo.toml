@@ -14,4 +14,5 @@ workspace = true
 # compile (hakanaktt/acadrust#224, fixed in 0.6.8); building it there again is a change of its own.
 [target.'cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))'.dependencies]
 acadrust = { workspace = true }
+craft-dxf = { workspace = true }
 log = { workspace = true }

@@ -1,6 +1,6 @@
 //! The precise painting crosshair (photocraft#16829, photocraft#16791): Painting Cursors = Precise, Caps Lock and Show
-//! Only Crosshair While Painting give four arms round an empty gap with a dot on the hotspot, while the crosshair that
-//! stands in for a tip too small to read keeps its plain look.
+//! Only Crosshair While Painting give four arms round an empty gap with a dot on the hotspot, while a tip too small to
+//! read shows as the small tip instead.
 
 use craft_behavior::kurbo::Point;
 use craft_behavior::{CanvasView, Cursor, PaintedCursor};
@@ -65,9 +65,11 @@ fn precise_caps_lock_and_only_crosshair_while_painting_give_the_precise_crosshai
 }
 
 #[trial]
-fn a_tip_too_small_to_read_keeps_the_plain_crosshair() {
+fn a_tip_too_small_to_read_shows_as_a_small_tip_not_the_precise_crosshair() {
+    // A tip under 3 points across keeps itself in sight inside clear arms (photocraft#13602); the precise crosshair
+    // stays for Precise, Caps Lock and Show Only Crosshair While Painting.
     let tiny = pointer(1.0, BrushCursorOptions::new(PaintingCursor::NormalBrushTip), false, false);
-    assert_eq!(tiny, PaintedCursor::Crosshair, "the stand-in for an unreadable outline is not the precise crosshair");
+    assert!(matches!(tiny, PaintedCursor::SmallTip { .. }), "the stand-in for an unreadable outline is the small tip, got {tiny:?}");
 }
 
 #[trial]

@@ -166,10 +166,14 @@ impl<R: std::io::Read> std::io::Read for Input<'_, R> {
     }
 }
 
+// `crate::sync::Arc` is `Rc` without `std`, and `Cancellation::new` needs a `Send + Sync` closure.
 #[cfg(test)]
-pub(crate) fn stop_at(n: usize) -> (Control, alloc::sync::Arc<core::sync::atomic::AtomicUsize>) {
+use alloc::sync::Arc as SyncArc;
+
+#[cfg(test)]
+pub(crate) fn stop_at(n: usize) -> (Control, SyncArc<core::sync::atomic::AtomicUsize>) {
     use core::sync::atomic::{AtomicUsize, Ordering};
-    let polls = alloc::sync::Arc::new(AtomicUsize::new(0));
+    let polls = SyncArc::new(AtomicUsize::new(0));
     let counter = polls.clone();
     let cancel = Cancellation::new(move || counter.fetch_add(1, Ordering::Relaxed) + 1 == n);
     (Control::new(&cancel), polls)

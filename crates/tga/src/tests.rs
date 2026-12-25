@@ -50,6 +50,24 @@ fn rle_runs_and_raw_packets_cross_lines() {
 }
 
 #[test]
+fn packets_that_hold_more_pixels_than_the_picture_has_are_rejected() {
+    // 1 × 1 24-bit: a run packet and a raw packet that each claim three pixels.
+    let overrun = || Err(Error::Malformed("run-length packet overruns the picture"));
+    let mut f = header(10, 1, 1, 24, 0);
+    f.extend_from_slice(&[0x82, 10, 20, 30]);
+    assert_eq!(dec(&f), overrun());
+    let mut f = header(10, 1, 1, 24, 0);
+    f.extend_from_slice(&[0x02, 10, 20, 30, 40, 50, 60, 70, 80, 90]);
+    assert_eq!(dec(&f), overrun());
+    // The last packet may hold exactly the pixels that remain; one more is rejected.
+    for (count, accepted) in [(4u8, true), (5, false)] {
+        let mut f = header(11, 2, 2, 8, 0);
+        f.extend_from_slice(&[0x80 | (count - 1), 9]);
+        assert_eq!(dec(&f).is_ok(), accepted, "a run packet of {count} pixels in a 2 × 2 picture");
+    }
+}
+
+#[test]
 fn colour_map_and_16_bit_alpha() {
     let mut f = header(1, 2, 1, 8, 0x20);
     f[1] = 1; // colour map present
@@ -74,6 +92,18 @@ fn colour_map_and_16_bit_alpha() {
     f.extend_from_slice(&[7, 9]);
     let r = dec(&f).unwrap();
     assert_eq!((r.rgba.as_slice(), r.layout, r.has_alpha), (&[7, 7, 7, 9][..], Layout::GrayAlpha, true));
+}
+
+#[test]
+fn five_bit_channels_scale_to_eight_bits() {
+    // Blue 4 in one pixel; red 24, green 8, blue 4 in the next.
+    let mut f = header(2, 2, 1, 16, 0x20);
+    f.extend_from_slice(&4u16.to_le_bytes());
+    f.extend_from_slice(&((24u16 << 10) | (8 << 5) | 4).to_le_bytes());
+    let r = dec(&f).unwrap();
+    // Pillow 9.0.1 reads a 5-bit channel as c * 255 / 31, truncated: 4 -> 32, 8 -> 65,
+    // 24 -> 197. Repeating the top bits would read 33, 66 and 198.
+    assert_eq!(r.rgba, [0, 0, 32, 255, 197, 65, 32, 255]);
 }
 
 #[test]

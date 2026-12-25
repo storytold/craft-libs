@@ -1,0 +1,72 @@
+//! A per-destination lock that writers hold from their first check through the rename.
+
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// The lock on one destination file, taken with [`WriteLock::hold`]; dropping it unlocks.
+///
+/// Writers that take the lock on the same destination run one after the other, so a writer's
+/// check before its rename sees what the writer before it renamed. [`crate::atomic_write_checked_locked`]
+/// holds it around [`crate::atomic_write_checked`].
+///
+/// Limits:
+/// - It is advisory: it covers writers that take this lock in the same `locks_dir`, which in
+///   practice means one app's processes under one user account on one machine. It does not cover
+///   other programs, other users, or other machines writing to a network share.
+/// - A destination is named by the file the write replaces, found as the write finds it: links
+///   followed (a dangling link names the missing file it points to), then the canonical path (for
+///   a file not created yet, its canonical folder joined with its name). So a link and the file it
+///   names share a lock, also before that file exists. Two spellings that differ only in case on a
+///   case-insensitive volume may not, for a file not created yet.
+/// - A writer names the destination when it takes the lock. If the folder moves while that writer
+///   still writes into it (its check approved the new place), a writer that starts after the move
+///   names the destination by the new path and takes another lock, so the two are not serialised.
+/// - A thread that already holds the lock on a destination and asks for it again waits forever.
+///
+/// The lock files are empty, named by the SHA-256 of the canonical path, and never deleted:
+/// deleting one while another writer waits on it would let a third writer lock a new file of the
+/// same name.
+#[derive(Debug)]
+pub struct WriteLock {
+    _file: File,
+}
+
+impl WriteLock {
+    /// Wait until no other writer holds the lock on `path`, then hold it. `locks_dir` is the
+    /// folder for the lock files, created when missing; an app passes a folder of its own.
+    ///
+    /// Fails when `locks_dir` cannot be created or written, when the folder that holds `path`
+    /// cannot be resolved, and where the system has no file locks ([`io::ErrorKind::Unsupported`],
+    /// as on `wasm32`).
+    pub fn hold(locks_dir: &Path, path: &Path) -> io::Result<WriteLock> {
+        std::fs::create_dir_all(locks_dir)?;
+        let file = OpenOptions::new().create(true).truncate(false).write(true).open(locks_dir.join(lock_name(&canonical(path)?)))?;
+        file.lock()?;
+        Ok(WriteLock { _file: file })
+    }
+}
+
+fn lock_name(canonical: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let mut name = String::with_capacity(64 + ".lock".len());
+    for b in Sha256::digest(canonical.as_os_str().as_encoded_bytes()) {
+        let _ = write!(name, "{b:02x}");
+    }
+    name.push_str(".lock");
+    name
+}
+
+/// The canonical path of the file a write of `path` replaces ([`crate::resolve_links`]); for a
+/// file not created yet, its canonical folder joined with its name, so the first write of a file
+/// and every later one, through a link or not, take the same lock.
+fn canonical(path: &Path) -> io::Result<PathBuf> {
+    let path = &crate::resolve_links(path)?;
+    if let Ok(found) = std::fs::canonicalize(path) {
+        return Ok(found);
+    }
+    let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    Ok(std::fs::canonicalize(parent)?.join(name))
+}

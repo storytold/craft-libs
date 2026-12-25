@@ -13,6 +13,7 @@
 //! report through the edit lifecycle of the contract.
 
 pub(crate) mod area;
+pub(crate) mod balance_wheel;
 mod channels;
 pub(crate) mod choice;
 pub(crate) mod compare;
@@ -50,6 +51,7 @@ pub(crate) mod wheel;
 
 pub use crate::AreaMode;
 pub use area::{AreaShape, ColorArea, ColorAreaStyle, smooth_mesh};
+pub use balance_wheel::{BalanceWheel, BalanceWheelOutput, BalanceWheelStyle};
 pub use channels::finite_values;
 pub use choice::{ChosenColor, ColorChoice, ColorChoiceOutput, ColorChoiceWords, NamedColor};
 pub use compare::{CompareSwatch, CompareSwatchOutput, CompareSwatchStyle};
@@ -57,6 +59,7 @@ pub use disc::{ColorDisc, ColorDiscOutput, ColorDiscStyle, ColorDiscWords, DiscH
 pub use droppers::{DropperButton, DropperButtonOutput, DropperKind, DropperMode, DropperTool};
 pub use eyedropper::{
     EyedropperBar, EyedropperBarOutput, EyedropperOptions, EyedropperPick, EyedropperRing, EyedropperTool, EyedropperWords, SampleSize, SampleSource,
+    eyedropper_cursor,
 };
 pub use harmony::{
     GuideCell, GuideCellAt, HarmonyCommand, HarmonyMenu, HarmonyMenuAction, HarmonyPanel, HarmonyPanelOutput, HarmonyPanelState, HarmonyPicked,
@@ -70,7 +73,7 @@ pub use paint_chip::{
     FillKind, GradientPreview, ImagePreview, Paint, PaintChip, PaintChipOutput, PaintChipSize, PaintEditor, PaintLink, PaintLinkKind, PaintList,
     PaintListEvent, PaintListOptions, PaintListOutput, PaintRow, PaintWords,
 };
-pub use pair::{DropAccepts, PairWell, SwatchPair, SwatchPairOutput, Well};
+pub use pair::{DropAccepts, PairWell, SwatchPair, SwatchPairOutput, Well, well_radius, well_side};
 pub use palette::{PaletteCell, SwatchPalette, SwatchPaletteOutput};
 pub use panel::{
     ColorPanel, ColorPanelAction, ColorPanelCommand, ColorPanelLayout, ColorPanelMenu, ColorPanelMode, ColorPanelOutput, ColorPanelRamp,
@@ -78,13 +81,13 @@ pub use panel::{
 };
 pub use picker::{
     ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, ColorConstraint, ColorPicker, ColorPickerLayout, ColorPickerOutput, ColorPickerWords,
-    PickedColor, ScreenPickGesture, TrackRamp,
+    HeldInput, InkDecimals, PanelSession, PickedColor, ScreenPickGesture, ShownSpace, SystemPanel, TrackRamp,
 };
 pub use picker_dialog::{
     ColorPickerDialog, ColorPickerDialogLayout, ColorPickerDialogWords, ColorPickerMemory, ColorPickerResult, ColorPickerTab, PickedSwatch,
     PickerLibrary, PickerSwatches,
 };
-pub use popover::{ColorPopover, ColorPopoverOutput};
+pub use popover::{ColorPopover, ColorPopoverKind, ColorPopoverOutput};
 pub use profile_prompts::{ProfileAction, ProfileAnswer, ProfileMismatchDialog, ProfileMode, ProfileQuestion, ProfileStatus, ProfileWords};
 pub use ramp::{ColorRamp, ColorRampOutput, ColorRampStyle, ColorRampWords, Gamut, RampKind, RampPick, RampRecolor};
 pub use readout::{ChannelEdit, ColorReadout, ColorReadoutOutput, ColorReadoutWords, ReadoutChannel};

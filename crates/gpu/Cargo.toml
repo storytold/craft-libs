@@ -14,7 +14,7 @@ workspace = true
 default = []
 # GPU start-up choices for apps on eframe's wgpu backend (`configure`): backends, power preference, DX12 compiler and
 # the Linux DRM device pick. Off by default, so the provider-neutral traits pull in no vendor crate.
-startup = ["dep:egui-wgpu", "dep:log", "dep:pollster"]
+startup = ["dep:egui-wgpu", "dep:log", "dep:pollster", "dep:eframe", "dep:serde_json", "dep:craft-atomic", "dep:windows-registry"]
 
 [dependencies]
 serde = { workspace = true }
@@ -23,10 +23,15 @@ thiserror = { workspace = true }
 # Its `wgpu` re-export is the wgpu eframe draws with.
 egui-wgpu = { version = "0.37", default-features = false, optional = true }
 log = { workspace = true, optional = true }
+# Only a `[patch.crates-io]` row at the framework root, as for ui-shell.
+eframe = { version = "0.37", default-features = false, features = ["wgpu", "x11"], optional = true }
+serde_json = { workspace = true, optional = true }
+craft-atomic = { workspace = true, optional = true }
+# Waits on wgpu in the start-up probe child, on every platform.
+pollster = { version = "1", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-# Waits for the DirectX 12 adapter list of the start-up probe.
-pollster = { version = "1", optional = true }
+windows-registry = { version = "0.6", optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

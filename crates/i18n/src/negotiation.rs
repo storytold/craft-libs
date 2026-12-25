@@ -1,6 +1,6 @@
 //! Locale candidate negotiation from tags and the environment, and plural rules.
 
-use super::{Cow, IcuLocale, Locale, OnceLock, PluralCategory, PluralRules, data, scripts};
+use super::{CatalogText, Cow, IcuLocale, Locale, OnceLock, PluralCategory, PluralRules, data, scripts};
 
 /// Codes to try for a locale tag, most specific first: `zh_TW.UTF-8` → `zh-tw`, `zh-hant`, `zh`.
 /// Chinese without a script picks one by region; Portuguese falls back to `pt-br` last, when
@@ -8,13 +8,31 @@ use super::{Cow, IcuLocale, Locale, OnceLock, PluralCategory, PluralRules, data,
 /// script (`sr-Latn-RS`), a code without one is tried only when that is its language's usual
 /// script, so Latin Serbian never picks Cyrillic `sr`, while `sr-Cyrl-RS` does. A region that
 /// implies a script (CLDR likely subtags) counts as that script after the tag as written:
-/// `pa-PK` → `pa-pk`, `pa-arab-pk`, `pa-arab`.
+/// `pa-PK` → `pa-pk`, `pa-arab-pk`, `pa-arab`. A withdrawn language code is tried as written,
+/// then as its replacement: `iw_IL` → `iw-il`, `iw`, `he-il`, `he`.
 pub(super) fn candidates(tag: &str) -> Vec<String> {
     let tag = tag.trim();
     if tag.len() > MAX_TAG_LEN {
         return Vec::new();
     }
-    candidates_unchecked(tag)
+    let mut out = candidates_unchecked(tag);
+    if let Some(current) = with_current_language(tag) {
+        for c in candidates_unchecked(&current) {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// `tag` with a withdrawn language code replaced by the current one (`iw_IL` → `he_IL`); `None`
+/// when its language code is current.
+fn with_current_language(tag: &str) -> Option<String> {
+    let len = tag.find(['-', '_', '.', '@']).unwrap_or(tag.len());
+    let language = tag.get(..len)?.to_ascii_lowercase();
+    let current = current_language(&language);
+    (current != language.as_str()).then(|| format!("{current}{}", tag.get(len..).unwrap_or_default()))
 }
 
 /// A locale tag is no longer than this: a language, script, region and a few variants or a
@@ -81,6 +99,17 @@ pub(super) fn marked(text: &str) -> String {
     format!("⟦{}⟧", text.replace('\n', "⟧\n⟦"))
 }
 
+/// The current ISO 639-1 code for one that was withdrawn in 1989 (`iw` → `he`, `ji` → `yi`,
+/// `in` → `id`). Older Java and Android locales still report the withdrawn codes.
+fn current_language(language: &str) -> &str {
+    match language {
+        "iw" => "he",
+        "ji" => "yi",
+        "in" => "id",
+        _ => language,
+    }
+}
+
 /// The script a code without one means, for languages written in more than one (CLDR likely
 /// subtags). Any other language is taken to have one script.
 // ponytail: the multi-script languages a Craft app could plausibly ship; add a row with the locale.
@@ -104,8 +133,7 @@ pub(super) fn is_region(subtag: &str) -> bool {
 pub(super) fn bare(code: &str) -> Locale {
     Locale {
         code: code.to_owned(),
-        shared: Cow::Borrowed(""),
-        app: Cow::Borrowed(""),
+        text: CatalogText::Ready { shared: Cow::Borrowed(""), app: Cow::Borrowed("") },
         forms: 1,
         parsed: OnceLock::new(),
         name: OnceLock::new(),

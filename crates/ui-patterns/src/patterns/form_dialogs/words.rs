@@ -15,5 +15,7 @@ craft_ui::words! {
         opacity: template "param.opacity" = "{name} opacity";
         choose_color: "param.chooseColor" = "Choose…";
         help: "param.help" = "Help";
+        missing: template "param.missing" = "{name} (missing)";
+        browse_unavailable: "param.browseUnavailable" = "No file picker is available here.";
     }
 }

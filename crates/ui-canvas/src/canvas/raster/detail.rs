@@ -62,9 +62,15 @@ impl DetailPlan {
             let snapped = PixelRect::new(down(seen.x0), down(seen.y0), up(seen.x1), up(seen.y1)).intersect(&bounds);
             // A reduced region's texel count can round one up.
             let fits = |n: i32| n.unsigned_abs().div_ceil(factor).saturating_add(1) <= side;
-            // Snapped when that fits, else just what is in view (a window near the device's limit).
-            for region in [snapped, seen] {
-                if !region.is_empty() && fits(region.width()) && fits(region.height()) {
+            if !snapped.is_empty() && fits(snapped.width()) && fits(snapped.height()) {
+                return Some(DetailPlan { factor, region: snapped });
+            }
+            // Near the device's limit, keep the visible region on the factor grid.
+            // The one-texel allowance in `fits` covers the outward rounding;
+            // check the actual allocation size after clipping to the bounds.
+            if fits(seen.width()) && fits(seen.height()) {
+                let region = snap_to_texels(seen, [0, 0], factor).intersect(&bounds);
+                if !region.is_empty() && texel_extent(region, factor).iter().all(|&n| n <= side as usize) {
                     return Some(DetailPlan { factor, region });
                 }
             }
@@ -159,8 +165,8 @@ fn visible_pixels(view: &CanvasView, bounds: PixelRect) -> PixelRect {
 }
 
 /// `region` grown outward to whole texels of `factor` pixels counted from `origin`, the document pixel where the
-/// texture starts. A base texture starts at `[0, 0]`; a detail region that fell back to the visible rect does not
-/// start at a multiple of `factor`, and a region update must land on whole texels of its own grid.
+/// texture starts. A base texture starts at `[0, 0]`; clipping a detail region to the bounds can leave its origin
+/// off the factor grid. A region update must land on whole texels of its own grid.
 pub fn snap_to_texels(region: PixelRect, origin: [i32; 2], factor: u32) -> PixelRect {
     let f = i32::try_from(factor.max(1)).unwrap_or(i32::MAX);
     let [dx, dy] = origin;
@@ -178,6 +184,36 @@ pub fn snap_to_texels(region: PixelRect, origin: [i32; 2], factor: u32) -> Pixel
 pub(super) fn texel_extent(region: PixelRect, factor: u32) -> [usize; 2] {
     let f = factor.max(1) as usize;
     [region.width() as usize, region.height() as usize].map(|n| n.div_ceil(f))
+}
+
+/// The part of `to` a texture of `from` at one texel per `factor` pixels already holds, when the two textures put their
+/// texels on the same grid there, so a texel of one is the same texel of the other: the shared part starts on both
+/// grids, and each far edge is on the grid of `to` or is the far edge of both (the document's last, partial texel).
+/// `None` when they share nothing or not on one grid.
+pub(super) fn shares_texels(from: PixelRect, to: PixelRect, factor: u32) -> Option<PixelRect> {
+    let shared = from.intersect(&to);
+    if shared.is_empty() {
+        return None;
+    }
+    let f = i32::try_from(factor.max(1)).unwrap_or(i32::MAX);
+    let on = |n: i32, start: i32| (n - start).rem_euclid(f) == 0;
+    let starts = on(shared.x0, to.x0) && on(shared.y0, to.y0) && on(shared.x0, from.x0) && on(shared.y0, from.y0);
+    let ends = (on(shared.x1, to.x0) || (shared.x1 == to.x1 && shared.x1 == from.x1))
+        && (on(shared.y1, to.y0) || (shared.y1 == to.y1 && shared.y1 == from.y1));
+    (starts && ends).then_some(shared)
+}
+
+/// The parts of `region` outside `inner`, a part of it: the bands above and below `inner` across the whole region, and
+/// those left and right of it beside it. Empty bands are left out.
+pub(super) fn outside(region: PixelRect, inner: PixelRect) -> impl Iterator<Item = PixelRect> {
+    [
+        PixelRect::new(region.x0, region.y0, region.x1, inner.y0),
+        PixelRect::new(region.x0, inner.y1, region.x1, region.y1),
+        PixelRect::new(region.x0, inner.y0, inner.x0, inner.y1),
+        PixelRect::new(inner.x1, inner.y0, region.x1, inner.y1),
+    ]
+    .into_iter()
+    .filter(|band| !band.is_empty())
 }
 
 /// Where `region` starts, in texels, in a texture that holds `origin` at one texel per `factor` pixels.

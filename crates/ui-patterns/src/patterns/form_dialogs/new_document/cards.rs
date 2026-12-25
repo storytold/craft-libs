@@ -11,7 +11,7 @@ use crate::patterns::presets::{PresetId, PresetLibrary};
 use crate::primitives::{ContentPainterCx, StrokeWidth};
 use crate::runtime::env::{Env, EnvValue, Label, UnitKind};
 use crate::style::TypeRole;
-use crate::tabs::{Tab, TabKind, TabStrip};
+use crate::tabs::{DialogTabLook, Tab, TabStrip};
 use crate::tile_grid::{CardText, ColumnRule, Tile, TileGrid};
 use craft_behavior::{DisplayOrder, ItemSource, Selection, SelectionChange, keyed};
 use egui::epaint::PathShape;
@@ -148,10 +148,11 @@ pub(super) fn tabs<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, read:
     let words = read.words;
     let tabs = TabId::shown(read.tabs, read.categories.len(), read.saved_after_recent);
     let source = keyed(&tabs, |tab| *tab);
-    let strip = TabStrip::new(words.tabs.clone())
-        .kind(TabKind::Text)
-        .shown(session.tab)
-        .show_items(ui, &source, &mut |tab, _| Tab::new(tab_title(*tab, read.categories, words)));
+    let strip = TabStrip::new(words.tabs.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(session.tab).show_items(
+        ui,
+        &source,
+        &mut |tab, _| Tab::new(tab_title(*tab, read.categories, words)),
+    );
     for event in strip.response.events {
         if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
             && let Some(tab) = keys.last()
@@ -218,8 +219,9 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
             grid = grid.card_columns(RECENT_COLUMNS);
         }
         if items {
-            // Four cards to a row in the pane's room, as the preset cards fill it.
-            grid = grid.card_columns(RECENT_COLUMNS);
+            // Four cards to a row in the pane's room, as the preset cards fill it, also where the compact dialog's pane fits
+            // three preset cards.
+            grid = grid.card_columns(RECENT_COLUMNS).column_rule(ColumnRule::Exactly(RECENT_COLUMNS));
         }
         let shown = grid.select(SelectMode::Single).detail_line().rows_stamp(stamp).selection(Bind::given(selection)).show_items(
             ui,
@@ -363,6 +365,7 @@ fn preset_title(preset: &DocumentPreset, setup: &RasterSetup, words: &NewDocumen
 pub(super) fn raster_preset_card(preset: &DocumentPreset, cx: &CardCx<'_, DocumentOptions>) -> DocumentCard<DocumentOptions> {
     let preset = cx.orientation.map_or_else(|| preset.clone(), |orientation| preset.turned(orientation));
     let mut settings = preset.options(cx.setup.print_ppi, cx.setup.screen_ppi);
+    settings.resolution_unit = if preset.is_print() { cx.setup.print_resolution_unit } else { cx.setup.screen_resolution_unit };
     if preset.in_inches() && !matches!(cx.values.unit, UnitKind::Pixels | UnitKind::Percent) {
         settings.unit = cx.values.unit;
     }
@@ -391,7 +394,13 @@ pub(super) fn raster_recent_cards(cx: &CardCx<'_, DocumentOptions>) -> Vec<Docum
     let (setup, words, units) = (cx.setup, cx.words, cx.units);
     let mut cards = Vec::new();
     if let Some(size) = setup.clipboard {
-        let settings = DocumentOptions { size, pixels_per_inch: setup.screen_ppi, unit: UnitKind::Pixels, ..DocumentOptions::default() };
+        let settings = DocumentOptions {
+            size,
+            pixels_per_inch: setup.screen_ppi,
+            unit: UnitKind::Pixels,
+            resolution_unit: setup.screen_resolution_unit,
+            ..DocumentOptions::default()
+        };
         cards.push(DocumentCard::new(words.clipboard.clone(), size_line(&settings, words, units), settings, CardSource::Clipboard));
     }
     for recent in cx.recents {
