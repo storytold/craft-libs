@@ -287,7 +287,12 @@ fn digest(config: &SignatureConfig, data: &[u8], cx: &Context<'_>, bases: &mut B
 }
 
 fn one(sig: &Signature, data: &[u8], cx: &Context<'_>, bases: &mut Bases) -> Outcome {
-    let Some(config) = sig.config() else { return Outcome::cant(CantCheck::UnknownAlgorithm) };
+    let Some(config) = sig.config() else {
+        // A signature of a version that is read has no fields only when it is malformed (bytes
+        // left over after its value: RFC 9580 §5.2.5); one of any other version isn't known.
+        let malformed = matches!(sig.version(), SignatureVersion::V4 | SignatureVersion::V6);
+        return Outcome::cant(if malformed { CantCheck::Unreadable } else { CantCheck::UnknownAlgorithm });
+    };
     let (fps, ids) = issuers(&config.hashed_subpackets);
     let (hint_fps, hint_ids) = issuers(&config.unhashed_subpackets);
     let issuer = Issuer { fingerprint: fps.first().cloned(), key_id: ids.first().copied() };
@@ -413,9 +418,9 @@ fn judged(sig: &Signature, key: &PublicKey, signing: &Signing, signer: Signer, c
     if signing.expired_at(when) || primary.is_some_and(|p| p.expired_at(when)) {
         return Err(CantCheck::KeyExpired);
     }
-    if let Some(after) = sig.signature_expiration_time().map(|d| u64::from(d.as_secs()))
-        && after > 0
-        && cx.now >= when.saturating_add(after)
+    // (No seconds: it says that it never expires.)
+    if let Some(after) = sig.signature_expiration_time().and_then(|d| d.as_secs())
+        && cx.now >= when.saturating_add(u64::from(after))
     {
         return Err(CantCheck::SignatureExpired);
     }

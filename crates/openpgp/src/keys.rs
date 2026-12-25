@@ -545,8 +545,8 @@ fn earlier(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 
 /// When a signature stops being valid by its own expiry (RFC 9580 §5.2.3.18).
 fn signature_until(sig: &Signature) -> Option<u64> {
-    let after = sig.signature_expiration_time()?.as_secs();
-    (after > 0).then(|| u64::from(created(sig)).saturating_add(u64::from(after)))
+    let after = sig.signature_expiration_time()?.as_secs()?;
+    Some(u64::from(created(sig)).saturating_add(u64::from(after)))
 }
 
 /// Makes `sig` the `newest` when it is at least as new.
@@ -584,8 +584,8 @@ fn flags(sig: &Signature) -> Option<KeyFlags> {
 
 /// When a key made at `created` stops being valid by self-signature `sig`.
 fn expiry(created: u32, sig: &Signature) -> Option<u64> {
-    let after = sig.key_expiration_time()?.as_secs();
-    (after > 0).then(|| u64::from(created).saturating_add(u64::from(after)))
+    let after = sig.key_expiration_time()?.as_secs()?;
+    Some(u64::from(created).saturating_add(u64::from(after)))
 }
 
 /// How many packet headers `bytes` holds, counted without reading them (RFC 9580 §4.2): a

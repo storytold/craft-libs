@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-openpgp: `pgp` 0.23.1 and `rsa` 0.10.0, whose advisories are fixed
+
+- craft-openpgp uses `pgp` 0.23.1 instead of 0.21.0, and craft-pkcs7 and craft-smime use `rsa` 0.10.0 instead of
+  0.10.0-rc.18. This removes the versions of `crypto-bigint`, `rsa` and `curve25519-dalek` that RUSTSEC-2026-0387,
+  RUSTSEC-2023-0071 (CVE-2023-49092) and RUSTSEC-2026-0620 are about, and `p521` 0.14.0 (RUSTSEC-2026-0662).
+- `secret::read` returns `Error::Unreadable` for a file with a secret part that can't be read or that no signature
+  binds. Before, that part was left out, and the key could be reported as protected.
+- A Public key with a subkey that can't be read is now always read without that subkey. Before, some faults in a subkey
+  left out the whole key.
+- An app that pins a release candidate of `rsa` 0.10.0 needs to move to 0.10.0.
+
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested

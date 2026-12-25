@@ -1,0 +1,191 @@
+//! The limits on hostile input, each at its edge: what one more packet, part, byte or bit than
+//! allowed does, with the packets as rPGP reads them.
+
+use pgp::composed::{SignedPublicKey, SignedSecretKey};
+use pgp::packet::PacketTrait;
+use pgp::ser::Serialize;
+use pgp::types::{Password, RsaPublicParams, S2kParams, StringToKey};
+use rand::SeedableRng;
+use rand::rngs::StdRng;
+
+use crate::fixtures::*;
+use crate::secret::{MAX_SECRET_PARTS, bounded, read};
+use crate::vector_tests::packet;
+use crate::{CantCheck, Error, KeyRing, Outcome, PublicKey, verify};
+
+const ALICE: &str = "Alice <alice@example.org>";
+
+fn public_bytes(secret: &SignedSecretKey) -> Vec<u8> {
+    SignedPublicKey::from(secret.clone()).to_bytes().unwrap()
+}
+
+/// The outcome of a message from Alice over [`SIGNED_PART`] with the signature packets `sigs`.
+fn outcome(sigs: &[u8], keys: &KeyRing) -> Outcome {
+    let armour = format!("-----BEGIN PGP SIGNATURE-----\n\n{}\n-----END PGP SIGNATURE-----", base64(sigs));
+    verify(&pgp_mime("alice@example.org", SIGNED_PART, &armour), ALICE, keys, LATER, |_, _| true).unwrap().outcome
+}
+
+/// A signature packet by `secret` over [`SIGNED_PART`], made `after` its key was.
+fn signature(secret: &SignedSecretKey, after: u32) -> Vec<u8> {
+    let sig = config(&secret.primary_key, pgp::packet::SignatureType::Binary, made(secret) + after, vec![])
+        .sign(&secret.primary_key, &Password::empty(), SIGNED_PART.as_bytes())
+        .unwrap();
+    pgp::composed::DetachedSignature::new(sig).to_bytes().unwrap()
+}
+
+#[test]
+fn a_key_with_more_subkeys_than_allowed_is_refused() {
+    let alice = secret(ALICE, Make { subkey: true, ..Make::default() });
+    let mut key = SignedPublicKey::from(alice);
+    let sub = key.public_subkeys[0].clone();
+    key.public_subkeys = vec![sub.clone(); 32];
+    assert_eq!(PublicKey::parse(&key.to_bytes().unwrap()).unwrap().len(), 1, "as many as allowed");
+    key.public_subkeys.push(sub);
+    assert_eq!(PublicKey::parse(&key.to_bytes().unwrap()).err(), Some(Error::Unreadable), "one more");
+}
+
+#[test]
+fn a_key_with_more_user_ids_than_allowed_is_refused() {
+    let mut key = SignedPublicKey::from(secret(ALICE, Make::default()));
+    // (Each with its certification: rPGP leaves out one with none.)
+    let user = key.details.users[0].clone();
+    key.details.users = vec![user.clone(); 64];
+    assert_eq!(PublicKey::parse(&key.to_bytes().unwrap()).unwrap()[0].addresses(), ["alice@example.org".to_string()], "as many as allowed");
+    key.details.users.push(user);
+    assert_eq!(PublicKey::parse(&key.to_bytes().unwrap()).err(), Some(Error::Unreadable), "one more");
+}
+
+/// A public subkey rPGP can't read is passed over with its signatures: any number of them costs
+/// no check and adds nothing to the key, and the cap on packets still ends the block.
+#[test]
+fn subkeys_that_cant_be_read_add_nothing_and_are_capped_as_packets() {
+    let alice = secret(ALICE, Make::default());
+    let mut bytes = public_bytes(&alice);
+    let own = crate::keys::packet_tags(&bytes, 100).len();
+    // Version 4, a time, X25519 (algorithm 25), and 3 of its 32 bytes; then a signature "on" it.
+    let broken = packet(14, &[4, 0, 0, 0, 1, 25, 1, 2, 3]);
+    let sig = signature(&alice, 1);
+    let mut packets = own;
+    while packets + 2 <= 4_096 {
+        bytes.extend(&broken);
+        bytes.extend(&sig);
+        packets += 2;
+    }
+    if packets < 4_096 {
+        bytes.extend(&broken);
+    }
+    let keys = PublicKey::parse(&bytes).unwrap();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].to_bytes(), public(&alice).to_bytes(), "nothing of them is kept");
+    bytes.extend(&broken);
+    assert_eq!(PublicKey::parse(&bytes).err(), Some(Error::Unreadable), "one packet too many");
+}
+
+/// A packet that says it is four gigabytes long, with a few bytes there: read as cut short.
+#[test]
+fn a_packet_longer_than_what_is_there_is_refused() {
+    let alice = secret(ALICE, Make::default());
+    for tag in [2u8, 5, 6, 7, 13, 14] {
+        let mut bytes = vec![0xC0 | tag, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+        bytes.extend([4, 0, 0, 0, 1, 1, 0xFF, 0xFF, 1]);
+        assert!(PublicKey::parse(&bytes).is_err(), "tag {tag}");
+        assert!(read(&bytes).is_err(), "tag {tag}");
+        assert!(matches!(outcome(&bytes, &KeyRing::new()), Outcome::CantCheck { why: CantCheck::Unreadable, .. }), "tag {tag}");
+        // After a whole secret key: something in the file that wasn't read.
+        let mut after = alice.to_bytes().unwrap();
+        after.extend(&bytes);
+        assert_eq!(read(&after).err(), Some(Error::SeveralKeys), "tag {tag}");
+    }
+}
+
+#[test]
+fn signatures_past_the_eighth_or_past_their_size_are_not_checked() {
+    let alice = secret(ALICE, Make::default());
+    let mallory = secret("Mallory <mallory@example.org>", Make { seed: 6, ..Make::default() });
+    let keys: KeyRing = std::iter::once(public(&alice)).collect();
+    let good = signature(&alice, 1);
+    let others = |n: u32| -> Vec<u8> { (0..n).flat_map(|i| signature(&mallory, i)).collect() };
+    assert!(matches!(outcome(&[others(7), good.clone()].concat(), &keys), Outcome::Verified(_)), "the eighth");
+    assert!(matches!(outcome(&[others(8), good.clone()].concat(), &keys), Outcome::CantCheck { .. }), "the ninth");
+    // Filled up to the limit with an experimental packet (tag 60), which is passed over.
+    let filled = |size: usize| {
+        let body = size - good.len() - 6;
+        let mut bytes = good.clone();
+        bytes.extend([0xC0 | 60, 0xFF]);
+        bytes.extend((body as u32).to_be_bytes());
+        bytes.resize(size, 0);
+        bytes
+    };
+    let max = crate::check::MAX_SIGNATURE_BYTES;
+    let check = |sigs: &[u8]| crate::check::check(sigs, SIGNED_PART.as_bytes(), &crate::tests::context(&keys));
+    assert!(matches!(check(&filled(max)), Outcome::Verified(_)), "as large as allowed");
+    assert!(matches!(check(&filled(max + 1)), Outcome::CantCheck { why: CantCheck::Unreadable, .. }), "a byte more");
+}
+
+/// What an RSA check costs grows with the cube of the modulus: rPGP reads none above 8192 bits.
+#[test]
+fn an_rsa_modulus_above_8192_bits_is_not_read() {
+    let key = |bits: usize| {
+        // The top bit and the lowest: an odd number of exactly `bits` bits. Then 65537.
+        let mut n = vec![0u8; bits.div_ceil(8)];
+        n[0] |= 1 << ((bits - 1) % 8);
+        *n.last_mut().unwrap() |= 1;
+        let mut bytes = (bits as u16).to_be_bytes().to_vec();
+        bytes.extend(n);
+        bytes.extend([0, 17, 1, 0, 1]);
+        RsaPublicParams::try_from_reader(&bytes[..])
+    };
+    assert!(key(8192).is_ok());
+    assert!(key(8193).is_err());
+    assert!(key(16_384).is_err());
+}
+
+#[test]
+fn a_secret_key_with_more_parts_than_allowed_is_refused() {
+    let mut key = secret(ALICE, Make { subkey: true, ..Make::default() });
+    let sub = key.secret_subkeys[0].clone();
+    key.secret_subkeys = vec![sub.clone(); MAX_SECRET_PARTS - 1];
+    assert!(read(&key.to_bytes().unwrap()).is_ok(), "as many as allowed");
+    key.secret_subkeys.push(sub);
+    assert_eq!(read(&key.to_bytes().unwrap()).err(), Some(Error::TooLarge), "one more");
+}
+
+/// rPGP passes over a secret subkey of a version it doesn't read, and one no signature binds:
+/// the file still holds it, so it isn't said to be protected.
+#[test]
+fn a_secret_part_that_cant_be_examined_refuses_the_key() {
+    let mut key = secret(ALICE, Make { subkey: true, ..Make::default() });
+    let mut unbound = Vec::new();
+    key.secret_subkeys[0].key.to_writer_with_header(&mut unbound).unwrap();
+    let password: Password = "correct horse".into();
+    let s2k = |seed| {
+        let mut iv = [0u8; 16];
+        rand::Rng::fill_bytes(&mut StdRng::seed_from_u64(seed), &mut iv);
+        S2kParams::Cfb {
+            sym_alg: pgp::crypto::sym::SymmetricKeyAlgorithm::AES256,
+            s2k: StringToKey::new_iterated(&mut StdRng::seed_from_u64(seed), Default::default(), 0),
+            iv: iv.to_vec().into(),
+        }
+    };
+    key.primary_key.set_password_with_s2k(&password, s2k(3)).unwrap();
+    key.secret_subkeys[0].key.set_password_with_s2k(&password, s2k(4)).unwrap();
+    let bytes = key.to_bytes().unwrap();
+    assert!(read(&bytes).unwrap().protected);
+    for (part, what) in [(packet(7, &[9, 0, 0, 0, 1, 27, 1, 2, 3]), "of a version not known"), (unbound, "bound by no signature")] {
+        assert_eq!(read(&[bytes.clone(), part].concat()).err(), Some(Error::Unreadable), "{what}");
+    }
+}
+
+/// An Argon2 derivation costs what the file says it does: only a cheap one is tried.
+#[test]
+fn a_costly_derivation_is_not_tried() {
+    let params = |t, m_enc| S2kParams::Aead {
+        sym_alg: pgp::crypto::sym::SymmetricKeyAlgorithm::AES256,
+        aead_mode: pgp::crypto::aead::AeadAlgorithm::Ocb,
+        s2k: StringToKey::new_argon2(&mut StdRng::seed_from_u64(5), t, 1, m_enc),
+        nonce: vec![0; 15].into(),
+    };
+    assert!(bounded(&params(8, 18)));
+    assert!(!bounded(&params(9, 18)), "a pass more");
+    assert!(!bounded(&params(8, 19)), "twice the memory");
+}
