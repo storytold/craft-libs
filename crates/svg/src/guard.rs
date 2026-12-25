@@ -800,7 +800,8 @@ mod tests {
         }
         // Either one alone, and one that ends what it does not open before it opens another.
         for value in ["<g>", "<g/></g>", "<g/></g><g>"] {
-            let scan = prescan(&file("", value, ""), DEPTH);
+            let text = file("", value, "");
+            let scan = prescan(&text, DEPTH);
             assert!(scan.too_deep && scan.depth == usize::MAX, "{value}");
         }
     }
