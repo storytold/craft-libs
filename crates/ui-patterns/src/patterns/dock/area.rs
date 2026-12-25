@@ -2852,14 +2852,18 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let ctx = ui.ctx().clone();
         let limits = |panel: &P| scene.spec(panel).limits;
         let dock_width = |columns: &[Column<P>]| scene.natural(columns).iter().map(|(width, _)| *width).sum::<f32>();
-        let stripless = |panel: &P| scene.spec(panel).canvas;
+        let canvas = |panel: &P| scene.spec(panel).canvas;
         let dock_claim = |edge| match edge {
             DockEdge::Start => at.claim[0],
             DockEdge::End => at.claim[1],
             _ => None,
         };
-        let rules =
-            FrameRules::new(&limits).dock_width(&dock_width).dock_claim_width(&dock_claim).stripless(&stripless).dock_gap(scene.sizes.dock_gap);
+        let rules = FrameRules::new(&limits)
+            .dock_width(&dock_width)
+            .dock_claim_width(&dock_claim)
+            .stripless(&canvas)
+            .canvas(&canvas)
+            .dock_gap(scene.sizes.dock_gap);
         // In body-only mode revealed docks lie over the canvas, which keeps its place.
         let body_only = at.shell.as_ref().is_some_and(|shell| shell.body_mode() == BodyMode::Only);
         let rules = if body_only { rules.docks_over() } else { rules };
