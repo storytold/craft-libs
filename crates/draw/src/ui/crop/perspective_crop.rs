@@ -154,8 +154,9 @@ struct Drag {
 #[derive(Clone, Default)]
 struct Live {
     drag: Option<Drag>,
-    /// The runtime cancelled the edit under a press still held (an undo or a change of the host's value, its removal
-    /// of the quad included): the press drags and commits nothing, its release included.
+    /// A press still held is spent: the runtime cancelled the edit under it (an undo or a change of the host's value),
+    /// or the host removed the quad, whether or not the press was dragging yet. It drags and commits nothing, its
+    /// release included.
     cancelled: bool,
 }
 
@@ -662,13 +663,10 @@ impl Component for PerspectiveCropQuad<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let space = space_of(&cx.env, cx.rect);
         let mut live = cx.memory::<Live>().clone();
-        // The edit was cancelled this pass, which the host removing the quad does too.
-        let cancel = matches!(cx.gesture(), Some(GesturePhase::Cancel));
         let Some(quad) = shown(cx.value()) else {
-            // A drag does not outlast its quad: its press stays cancelled while it is held, so a quad shown again
-            // under it does not move.
-            live.cancelled |= cancel || live.drag.is_some();
-            live.cancelled &= grabs().any(|(part, _)| cx.part_if_declared(part).is_some_and(|result| result.press.phase.button_down()));
+            // A press does not outlast its quad: one still held, dragging or not yet past slop, is cancelled, so a quad
+            // shown again under it does not move.
+            live.cancelled = grabs().any(|(part, _)| cx.part_if_declared(part).is_some_and(|result| result.press.phase.button_down()));
             live.drag = None;
             *cx.memory::<Live>() = live;
             return;
@@ -676,7 +674,7 @@ impl Component for PerspectiveCropQuad<'_> {
         let view = space.view;
         let bounds = self.bounds;
         // The drag ends with its cancelled edit, and its press changes nothing until it is released.
-        if cancel {
+        if matches!(cx.gesture(), Some(GesturePhase::Cancel)) {
             live.drag = None;
             live.cancelled = true;
         }

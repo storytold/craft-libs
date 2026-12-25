@@ -622,4 +622,23 @@ fn a_drag_the_runtime_cancels_stays_over_when_the_pointer_is_released() {
 
     rig.drag((200.0, 150.0), (200.0, 170.0), Modifiers::NONE);
     assert!(!near(rig.quad(), start), "a new press drags");
+
+    // The same for a press that has not moved yet, which runs no edit to cancel: it moves only while the quad is away.
+    rig.set(start);
+    assert_eq!(rig.zone_at((200.0, 150.0)), (Some(PerspectiveCropZone::Inside), false));
+    rig.button(press, true, Modifiers::NONE);
+    rig.fixture.frame(Vec::new());
+    rig.tool.borrow_mut().set(None);
+    rig.fixture.frame(Vec::new());
+    rig.fixture.frame(vec![Event::PointerMoved(rig.at(200.0, 90.0))]);
+    rig.set(start);
+    rig.fixture.frame(Vec::new());
+    rig.fixture.frame(vec![Event::PointerMoved(rig.at(250.0, 60.0))]);
+    assert!(near(rig.quad(), start), "the restored quad stays under the press held still: {:?}", rig.quad());
+    rig.button(release, false, Modifiers::NONE);
+    rig.fixture.frame(Vec::new());
+    assert!(near(rig.quad(), start), "its release commits nothing: {:?}", rig.quad());
+
+    rig.drag((200.0, 150.0), (200.0, 170.0), Modifiers::NONE);
+    assert!(!near(rig.quad(), start), "a new press drags");
 }
