@@ -22,4 +22,4 @@ kind = "marker"
 rule = "test/literal-size"
 path = "crates/draw/src/ui/transform/transform_box.rs"
 reason = "The hit trials probe screen-space points around the box, some as screen-space offsets from a corner; the numbers are positions and offsets, not sizes."
-count = 4
+count = 5

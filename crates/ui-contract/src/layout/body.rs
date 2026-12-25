@@ -3149,10 +3149,12 @@ fn run_grid<R>(
         });
         (least, true)
     });
-    // A fixed column is as wide as the app made it, whatever its cells take.
+    // A fixed column is as wide as the app made it, whatever its cells take, and a column that gives way goes down to
+    // the app's least for it.
     let least: Vec<f32> = (columns.iter().enumerate())
         .map(|(i, kind)| match kind {
             ColumnWidth::Fixed(width) => *width,
+            kind if kind.gives_way() => kind.least(),
             _ => least.get(i).copied().unwrap_or(0.0),
         })
         .collect();

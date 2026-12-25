@@ -1,0 +1,720 @@
+//! Tests for a folder with keychain entries of its own: a portable folder and the installed
+//! applications never change each other's sign-in, and nobody is signed out by the update that
+//! separates them. The keychain is [`Memory`] throughout, one for the whole computer.
+
+use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use crate::accounts::{self, Account, Accounts};
+use crate::lock;
+use crate::own_entries::{self, OwnEntries};
+use crate::paths::{self, Probe};
+use crate::service_tests::NotText;
+use crate::store::{Memory, TokenStore};
+use crate::{Adopted, Error, NewAccount, Secret, Shared, Store};
+
+const SERVICE: &str = "https://craft.example.com";
+const USER: &str = "sam";
+const NOW: i64 = 1_760_000_000;
+
+/// One computer: the installed applications' folder, a place for portable folders, and the keychain.
+struct Computer {
+    root: tempfile::TempDir,
+    keychain: Memory,
+}
+
+impl Computer {
+    fn new() -> Computer {
+        Computer { root: tempfile::tempdir().unwrap(), keychain: Memory::new() }
+    }
+
+    fn installed_dir(&self) -> PathBuf {
+        self.root.path().join("config").join(paths::DIR)
+    }
+
+    /// The portable folder on the drive with this name.
+    fn portable_dir(&self, drive: &str) -> PathBuf {
+        self.root.path().join(drive).join(paths::PORTABLE_DIR)
+    }
+
+    fn open(&self, dir: PathBuf) -> Store<Memory> {
+        Store::at(Some(dir), self.keychain.clone())
+    }
+
+    fn installed(&self) -> Store<Memory> {
+        self.open(self.installed_dir())
+    }
+
+    fn portable(&self) -> Store<Memory> {
+        self.open(self.portable_dir("usb"))
+    }
+
+    /// A sign-in or a token refresh by a build from before folders had their own entries: the token
+    /// goes under the handle alone, and the row moves to its next generation.
+    fn earlier_build_signs_in(&self, dir: &Path, token: &str) -> Account {
+        let path = paths::file(dir);
+        let mut list = accounts::read(&path).unwrap();
+        let id = accounts::handle(SERVICE, USER);
+        let generation = list.get(&id).map(|a| a.generation + 1).or_else(|| list.tombstone_generation(&id).map(|g| g + 1)).unwrap_or(0);
+        let account = Account {
+            id: id.clone(),
+            service: SERVICE.to_owned(),
+            user: USER.to_owned(),
+            added: NOW,
+            last_used: NOW,
+            generation,
+            ..Account::default()
+        };
+        list.put(account.clone());
+        accounts::write(&path, &list).unwrap();
+        self.keychain.put(&id, &secret(token)).unwrap();
+        account
+    }
+}
+
+fn sam() -> NewAccount {
+    NewAccount { service: SERVICE.to_owned(), user: USER.to_owned(), display: "Sam".to_owned(), ..NewAccount::default() }
+}
+
+fn secret(text: &str) -> Secret {
+    Secret::new(text)
+}
+
+/// The token a store hands out, or `None` when nobody is signed in there.
+fn token<S: TokenStore>(store: &Store<S>) -> Option<String> {
+    match store.shared() {
+        Shared::Session { token, .. } => Some(token.expose().to_owned()),
+        Shared::None => None,
+        Shared::Unreadable { why, .. } => panic!("expected a session or nobody, got: {why}"),
+    }
+}
+
+fn some(token: &str) -> Option<String> {
+    Some(token.to_owned())
+}
+
+// ---- which folders ----------------------------------------------------------
+
+fn probe(named: Option<&Path>, config: &Path) -> Probe {
+    let named = named.map(|dir| OsString::from(dir.as_os_str()));
+    Probe {
+        env: Box::new(move |name| (name == paths::ENV_VAR).then(|| named.clone()).flatten()),
+        exe_dir: None,
+        platform_config_dir: Some(config.to_path_buf()),
+    }
+}
+
+#[test]
+fn a_portable_folder_and_a_named_one_have_their_own_entries() {
+    let config = Path::new("/home/a/.config");
+    let platform = config.join(paths::DIR);
+    let named = Path::new("/srv/suite");
+    assert!(!paths::keeps_own_entries(&platform, &probe(None, config)));
+    assert!(paths::keeps_own_entries(&Path::new("/usb").join(paths::PORTABLE_DIR), &probe(None, config)));
+    assert!(paths::keeps_own_entries(named, &probe(Some(named), config)));
+    assert!(!paths::keeps_own_entries(named, &probe(None, config)), "no rule names this folder");
+    assert!(!paths::keeps_own_entries(&platform, &probe(Some(&platform), config)), "the variable names the platform's own folder");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_the_platforms_folder_is_the_platforms_folder() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join(paths::DIR)).unwrap();
+    for name in ["link", paths::PORTABLE_DIR] {
+        let link = root.path().join(name);
+        std::os::unix::fs::symlink(root.path().join(paths::DIR), &link).unwrap();
+        assert!(!paths::keeps_own_entries(&link, &probe(Some(&link), root.path())), "{name}");
+    }
+}
+
+/// Nobody has signed in yet, so the folder is not there, and the variable names it through a link.
+#[cfg(unix)]
+#[test]
+fn a_platform_folder_that_is_not_there_yet_is_recognized_through_a_link() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("config")).unwrap();
+    std::os::unix::fs::symlink(root.path().join("config"), root.path().join("link")).unwrap();
+    let named = root.path().join("link").join(paths::DIR);
+    assert!(!paths::keeps_own_entries(&named, &probe(Some(&named), &root.path().join("config"))));
+    let other = root.path().join("link").join("elsewhere");
+    assert!(paths::keeps_own_entries(&other, &probe(Some(&other), &root.path().join("config"))));
+}
+
+/// The variable names the folder through a link and an application opens the folder itself, or the
+/// reverse. The same goes for a link to a portable folder.
+#[cfg(unix)]
+#[test]
+fn a_folder_and_a_link_to_it_are_one_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config");
+    let (folder, link) = (root.path().join("suite"), root.path().join("suite-link"));
+    std::fs::create_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    assert!(paths::keeps_own_entries(&folder, &probe(Some(&link), &config)));
+    assert!(paths::keeps_own_entries(&link, &probe(Some(&folder), &config)));
+    assert!(!paths::keeps_own_entries(root.path(), &probe(Some(&link), &config)), "another folder");
+
+    let portable_link = root.path().join("portable-link");
+    std::fs::create_dir(root.path().join(paths::PORTABLE_DIR)).unwrap();
+    std::os::unix::fs::symlink(root.path().join(paths::PORTABLE_DIR), &portable_link).unwrap();
+    assert!(paths::keeps_own_entries(&portable_link, &probe(None, &config)));
+}
+
+/// The variable holds a path relative to the current folder, and nobody has signed in yet, so the
+/// folder it names is not there.
+#[test]
+fn a_relative_path_to_the_platforms_folder_is_the_platforms_folder() {
+    let config = std::env::current_dir().unwrap();
+    let relative = Path::new(paths::DIR);
+    assert!(!relative.exists(), "the test needs a folder that is not there");
+    assert!(!paths::keeps_own_entries(relative, &probe(Some(relative), &config)));
+    let other = Path::new("elsewhere");
+    assert!(paths::keeps_own_entries(other, &probe(Some(other), &config)));
+    assert!(paths::keeps_own_entries(&config.join(other), &probe(Some(other), &config)), "the same folder, written in full");
+}
+
+/// The variable is set for one application only, and another one opens the same folder without it.
+#[test]
+fn a_folder_with_its_own_entries_keeps_them_however_it_is_opened() {
+    let computer = Computer::new();
+    let dir = computer.root.path().join("suite");
+    let config = computer.root.path().join("config");
+    let named = Store::with_probe(Some(dir.clone()), computer.keychain.clone(), &probe(Some(&dir), &config));
+    let account = named.sign_in(&sam(), &secret("named"), NOW).unwrap();
+    assert!(!computer.keychain.has(&account.id));
+
+    let plain = computer.open(dir);
+    assert_eq!(token(&plain), some("named"));
+    plain.update_token(&account.id, account.generation, &secret("refreshed"), NOW + 1).unwrap();
+    assert_eq!(token(&named), some("refreshed"));
+}
+
+// ---- the two never change each other -----------------------------------------
+
+#[test]
+fn the_same_account_in_both_places_keeps_a_token_in_each() {
+    let computer = Computer::new();
+    let (installed, portable) = (computer.installed(), computer.portable());
+    installed.sign_in(&sam(), &secret("installed"), NOW).unwrap();
+    assert_eq!(token(&portable), None);
+
+    let there = portable.sign_in(&sam(), &secret("portable"), NOW + 1).unwrap();
+    portable.update_token(&there.id, there.generation, &secret("portable-2"), NOW + 2).unwrap();
+    assert_eq!(token(&installed), some("installed"));
+    assert_eq!(token(&portable), some("portable-2"));
+}
+
+#[test]
+fn signing_out_in_one_place_leaves_the_other_signed_in() {
+    for portable_first in [true, false] {
+        let computer = Computer::new();
+        let (installed, portable) = (computer.installed(), computer.portable());
+        let id = installed.sign_in(&sam(), &secret("installed"), NOW).unwrap().id;
+        portable.sign_in(&sam(), &secret("portable"), NOW).unwrap();
+
+        let (out, stays, left) = if portable_first { (&portable, &installed, "installed") } else { (&installed, &portable, "portable") };
+        out.discard(&id).unwrap();
+        assert_eq!(token(out), None, "portable first: {portable_first}");
+        assert_eq!(token(stays), some(left), "portable first: {portable_first}");
+        assert_eq!(computer.keychain.count(), 1, "portable first: {portable_first}");
+
+        stays.forget(&id).unwrap();
+        assert_eq!(token(stays), None, "portable first: {portable_first}");
+        assert_eq!(computer.keychain.count(), 0, "portable first: {portable_first}");
+    }
+}
+
+#[test]
+fn the_applications_of_one_portable_folder_share_its_sign_in() {
+    let computer = Computer::new();
+    let (one, other) = (computer.portable(), computer.portable());
+    let account = one.sign_in(&sam(), &secret("shared"), NOW).unwrap();
+    assert_eq!(token(&other), some("shared"));
+    assert!(other.has_token(&account.id).unwrap());
+    other.discard(&account.id).unwrap();
+    assert_eq!(token(&one), None);
+    assert!(!one.has_token(&account.id).unwrap());
+    assert_eq!(computer.keychain.count(), 0);
+}
+
+#[test]
+fn a_portable_folder_that_moves_stays_signed_in_and_apart_from_another_one() {
+    let computer = Computer::new();
+    computer.portable().sign_in(&sam(), &secret("first"), NOW).unwrap();
+    std::fs::rename(computer.root.path().join("usb"), computer.root.path().join("other-letter")).unwrap();
+    // Another portable folder takes the place of the first.
+    computer.portable().sign_in(&sam(), &secret("second"), NOW).unwrap();
+    assert_eq!(token(&computer.open(computer.portable_dir("other-letter"))), some("first"));
+    assert_eq!(token(&computer.portable()), some("second"));
+}
+
+// ---- sign-ins from before ----------------------------------------------------
+
+#[test]
+fn the_update_signs_nobody_out() {
+    let computer = Computer::new();
+    let id = computer.earlier_build_signs_in(&computer.installed_dir(), "earlier").id;
+    computer.earlier_build_signs_in(&computer.portable_dir("usb"), "earlier");
+    let (installed, portable) = (computer.installed(), computer.portable());
+    assert!(portable.has_token(&id).unwrap());
+    assert_eq!(token(&portable), some("earlier"));
+    assert_eq!(token(&installed), some("earlier"));
+
+    // The first use moved the portable folder to its own entry.
+    installed.discard(&id).unwrap();
+    assert!(!computer.keychain.has(&id));
+    assert_eq!(token(&portable), some("earlier"));
+    assert!(portable.has_token(&id).unwrap());
+}
+
+/// Each way out of the portable folder, before anything there has read the earlier entry.
+#[test]
+fn leaving_an_earlier_sign_in_leaves_the_installed_applications_signed_in() {
+    let ways: [fn(&Store<Memory>, &Account); 5] = [
+        |store, account| {
+            store.forget(&account.id).unwrap();
+            store.discard(&account.id).unwrap();
+        },
+        |store, account| store.discard(&account.id).unwrap(),
+        |store, account| store.forget(&account.id).unwrap(),
+        |store, account| {
+            store.update_token(&account.id, account.generation, &secret("new"), NOW).unwrap();
+            store.discard(&account.id).unwrap();
+        },
+        |store, account| {
+            store.sign_in(&sam(), &secret("new"), NOW).unwrap();
+            store.forget(&account.id).unwrap();
+        },
+    ];
+    for (way, leave) in ways.into_iter().enumerate() {
+        let computer = Computer::new();
+        computer.earlier_build_signs_in(&computer.installed_dir(), "earlier");
+        let account = computer.earlier_build_signs_in(&computer.portable_dir("usb"), "earlier");
+        let portable = computer.portable();
+        leave(&portable, &account);
+        assert_eq!(token(&portable), None, "way {way}");
+        assert!(!portable.has_token(&account.id).unwrap(), "way {way}");
+        assert_eq!(token(&computer.installed()), some("earlier"), "way {way}");
+
+        let account = portable.sign_in(&sam(), &secret("again"), NOW).unwrap();
+        assert!(portable.has_token(&account.id).unwrap(), "way {way}");
+        assert_eq!(token(&portable), some("again"), "way {way}");
+        portable.discard(&account.id).unwrap();
+        assert_eq!(computer.keychain.count(), 1, "way {way}: only the earlier entry stays");
+    }
+}
+
+/// The folder is on a stick that is used on two computers, and a third one has never seen it.
+#[test]
+fn each_computer_copies_its_own_earlier_token() {
+    let computer = Computer::new();
+    let dir = computer.portable_dir("usb");
+    let id = computer.earlier_build_signs_in(&dir, "here").id;
+    let on = |keychain: &Memory| Store::at(Some(dir.clone()), keychain.clone());
+    let (there, never) = (Memory::new(), Memory::new());
+    there.put(&id, &secret("there")).unwrap();
+
+    assert_eq!(token(&on(&never)), None);
+    let here = computer.portable();
+    assert_eq!(token(&here), some("here"));
+    let account = here.accounts().unwrap().get(&id).cloned().unwrap();
+    here.update_token(&id, account.generation, &secret("here-2"), NOW).unwrap();
+    assert!(on(&there).has_token(&id).unwrap());
+    assert_eq!(token(&on(&there)), some("there"));
+    assert_eq!(token(&here), some("here-2"));
+    here.forget(&id).unwrap();
+    assert_eq!(token(&on(&there)), some("there"), "forgetting is for one computer");
+}
+
+/// The person signed out of the folder on one computer and in again. The other computer has no token
+/// for the new sign-in, and the installed applications' one there is not the folder's.
+#[test]
+fn a_new_sign_in_on_one_computer_takes_nothing_from_another() {
+    let computer = Computer::new();
+    let dir = computer.portable_dir("usb");
+    let id = computer.earlier_build_signs_in(&dir, "here").id;
+    let here = computer.portable();
+    assert_eq!(token(&here), some("here"));
+    here.discard(&id).unwrap();
+    here.sign_in(&sam(), &secret("new"), NOW).unwrap();
+
+    let there = Memory::new();
+    there.put(&id, &secret("installed there")).unwrap();
+    let store = Store::at(Some(dir), there);
+    assert_eq!(token(&store), None);
+    assert!(!store.has_token(&id).unwrap());
+}
+
+/// One computer notes that it has no token, and then the person signs out and in again on another.
+#[test]
+fn the_note_that_there_is_no_token_is_never_a_token() {
+    let computer = Computer::new();
+    let dir = computer.portable_dir("usb");
+    let id = computer.earlier_build_signs_in(&dir, "here").id;
+    let there = Store::at(Some(dir), Memory::new());
+    assert_eq!(token(&there), None);
+    let here = computer.portable();
+    here.discard(&id).unwrap();
+    here.sign_in(&sam(), &secret("new"), NOW).unwrap();
+    assert_eq!(token(&there), None);
+    assert!(!there.has_token(&id).unwrap());
+}
+
+/// The keychain refuses at the start of a sign-out, or in the middle of one.
+#[test]
+fn a_sign_out_that_fails_changes_every_computer_or_none() {
+    for puts in [false, true] {
+        let computer = Computer::new();
+        let dir = computer.portable_dir("usb");
+        let id = computer.earlier_build_signs_in(&dir, "earlier").id;
+        let there = Memory::new();
+        there.put(&id, &secret("there")).unwrap();
+        let portable = computer.portable();
+        assert_eq!(token(&portable), some("earlier"), "puts: {puts}");
+
+        let refusing = Store::at(Some(dir.clone()), Refusing { tokens: computer.keychain.clone(), puts });
+        assert!(matches!(refusing.discard(&id), Err(Error::Keychain(_))), "puts: {puts}");
+        assert_eq!(token(&portable), (!puts).then(|| "earlier".to_owned()), "puts: {puts}");
+        assert_eq!(token(&Store::at(Some(dir), there)), (!puts).then(|| "there".to_owned()), "puts: {puts}");
+
+        portable.discard(&id).unwrap();
+        assert_eq!(computer.keychain.count(), 1, "puts: {puts}: only the earlier entry stays");
+    }
+}
+
+/// The earlier entry was already gone when the portable folder first looked.
+#[test]
+fn a_token_the_installed_applications_store_later_is_not_taken() {
+    let computer = Computer::new();
+    let account = computer.earlier_build_signs_in(&computer.portable_dir("usb"), "earlier");
+    computer.keychain.remove(&account.id).unwrap();
+    let portable = computer.portable();
+    assert_eq!(token(&portable), None);
+    computer.installed().sign_in(&sam(), &secret("installed"), NOW).unwrap();
+    assert_eq!(token(&portable), None);
+    assert!(!portable.has_token(&account.id).unwrap());
+}
+
+/// One application of the folder is updated and another one is not.
+#[test]
+fn an_earlier_build_in_the_folder_does_not_change_the_token_of_an_updated_one() {
+    let computer = Computer::new();
+    let portable = computer.portable();
+    portable.sign_in(&sam(), &secret("updated"), NOW).unwrap();
+    computer.earlier_build_signs_in(&computer.portable_dir("usb"), "earlier");
+    assert_eq!(token(&portable), some("updated"));
+}
+
+#[test]
+fn an_own_entry_that_is_not_a_token_is_damaged_and_not_replaced_by_the_earlier_one() {
+    let computer = Computer::new();
+    let dir = computer.portable_dir("usb");
+    let id = computer.earlier_build_signs_in(&dir, "earlier").id;
+    let store = Store::at(Some(dir), NotText::default());
+    assert!(matches!(store.shared(), Shared::Unreadable { .. }));
+    assert!(!store.has_token(&id).unwrap());
+    store.sign_in(&sam(), &secret("new"), NOW).unwrap();
+    assert_eq!(token(&store), some("new"));
+}
+
+/// A keychain that reads and does not remove, and writes only when `puts` is set.
+struct Refusing {
+    tokens: Memory,
+    puts: bool,
+}
+
+impl TokenStore for Refusing {
+    fn available(&self) -> Result<(), String> {
+        self.tokens.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        self.tokens.get(handle)
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        if self.puts { self.tokens.put(handle, token) } else { Err("the keychain refuses".to_owned()) }
+    }
+    fn remove(&self, _: &str) -> Result<(), String> {
+        Err("the keychain refuses".to_owned())
+    }
+}
+
+#[test]
+fn a_copy_that_fails_signs_nobody_out_and_is_tried_again() {
+    let computer = Computer::new();
+    let dir = computer.portable_dir("usb");
+    let id = computer.earlier_build_signs_in(&dir, "earlier").id;
+    let refusing = Store::at(Some(dir), Refusing { tokens: computer.keychain.clone(), puts: false });
+    assert_eq!(token(&refusing), some("earlier"));
+    assert_eq!(computer.keychain.count(), 1);
+
+    assert_eq!(token(&computer.portable()), some("earlier"));
+    computer.keychain.remove(&id).unwrap();
+    assert_eq!(token(&computer.portable()), some("earlier"));
+}
+
+/// A keychain that counts the reads of one entry. Something else happens during the first of them.
+struct DuringRead<'a> {
+    tokens: Memory,
+    entry: String,
+    reads: Cell<usize>,
+    meanwhile: Box<dyn Fn() + 'a>,
+}
+
+impl TokenStore for DuringRead<'_> {
+    fn available(&self) -> Result<(), String> {
+        self.tokens.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        let token = self.tokens.get(handle);
+        if handle == self.entry {
+            self.reads.set(self.reads.get() + 1);
+            if self.reads.get() == 1 {
+                (self.meanwhile)();
+            }
+        }
+        token
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        self.tokens.put(handle, token)
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.tokens.remove(handle)
+    }
+}
+
+/// What a portable folder's first read answers when something else happens during it, and how often it
+/// read the earlier entry.
+fn first_read(computer: &Computer, meanwhile: impl Fn(&Account)) -> (Option<String>, usize) {
+    let dir = computer.portable_dir("usb");
+    let account = computer.earlier_build_signs_in(&dir, "earlier");
+    let entry = account.id.clone();
+    let tokens = DuringRead { tokens: computer.keychain.clone(), entry, reads: Cell::new(0), meanwhile: Box::new(move || meanwhile(&account)) };
+    let store = Store::at(Some(dir), tokens);
+    (token(&store), store.tokens.reads.get())
+}
+
+/// A keychain can ask the person at each read, and the second read would be with the lock held.
+#[test]
+fn the_earlier_entry_is_read_once() {
+    let computer = Computer::new();
+    assert_eq!(first_read(&computer, |_| {}), (some("earlier"), 1));
+    assert_eq!(token(&computer.portable()), some("earlier"));
+}
+
+#[test]
+fn a_change_during_the_copy_wins() {
+    let computer = Computer::new();
+    let signed_out = first_read(&computer, |account| computer.portable().discard(&account.id).unwrap());
+    assert_eq!(signed_out.0, None);
+    assert_eq!(computer.keychain.count(), 1, "only the entry of the earlier build is left");
+
+    let computer = Computer::new();
+    let refreshed = first_read(&computer, |account| {
+        computer.portable().update_token(&account.id, account.generation, &secret("refreshed"), NOW).unwrap();
+    });
+    assert_eq!(refreshed.0, some("refreshed"));
+
+    let computer = Computer::new();
+    let forgotten = first_read(&computer, |account| computer.portable().forget(&account.id).unwrap());
+    assert_eq!(forgotten.0, None);
+
+    let computer = Computer::new();
+    let earlier_build = first_read(&computer, |_| drop(computer.earlier_build_signs_in(&computer.portable_dir("usb"), "again")));
+    assert_eq!(earlier_build.0, some("again"));
+    assert_eq!(token(&computer.portable()), some("again"));
+}
+
+#[test]
+fn a_session_file_moves_to_the_portable_folders_own_entry() {
+    let computer = Computer::new();
+    let file = computer.root.path().join("session.json");
+    std::fs::write(&file, format!(r#"{{"service":"{SERVICE}","token":"from-file","user":"{USER}"}}"#)).unwrap();
+    let id = computer.installed().sign_in(&sam(), &secret("installed"), NOW).unwrap().id;
+    let portable = computer.portable();
+    assert!(!portable.has_token(&id).unwrap(), "the installed applications' token is not this folder's");
+    assert!(matches!(crate::migrate::adopt(&portable, &file, NOW), Ok(Adopted::Taken(_))));
+    assert!(!file.exists());
+    assert_eq!(token(&portable), some("from-file"));
+    assert_eq!(token(&computer.installed()), some("installed"));
+}
+
+// ---- the file ----------------------------------------------------------------
+
+#[test]
+fn a_file_this_build_cannot_use_refuses_and_changes_nothing() {
+    let id = "0123456789abcdef01234567";
+    let unusable = [
+        "not JSON".to_owned(),
+        format!(r#"{{"format":2,"id":"{id}"}}"#),
+        format!(r#"{{"id":"{id}"}}"#),
+        r#"{"format":1,"id":""}"#.to_owned(),
+        r#"{"format":1,"id":"0123456789abcdef0123456/"}"#.to_owned(),
+        " ".repeat(2 << 20),
+    ];
+    for text in unusable {
+        let shown = &text[..text.len().min(60)];
+        let computer = Computer::new();
+        let account = computer.earlier_build_signs_in(&computer.portable_dir("usb"), "earlier");
+        let file = computer.portable_dir("usb").join(own_entries::FILE);
+        std::fs::write(&file, &text).unwrap();
+        let portable = computer.portable();
+        assert!(matches!(portable.shared(), Shared::Unreadable { .. }), "{shown}");
+        let refused = [
+            portable.sign_in(&sam(), &secret("new"), NOW).map(drop),
+            portable.update_token(&account.id, account.generation, &secret("new"), NOW).map(drop),
+            portable.discard(&account.id),
+            portable.forget(&account.id),
+            portable.has_token(&account.id).map(drop),
+        ];
+        assert!(refused.iter().all(|r| matches!(r, Err(Error::Malformed(_)))), "{shown}: {refused:?}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "{shown}");
+        assert_eq!(computer.keychain.get(&account.id).unwrap(), Some(secret("earlier")), "{shown}");
+        assert_eq!(computer.keychain.count(), 1, "{shown}");
+    }
+}
+
+/// The source has more bytes than the file had when its length was looked at.
+#[test]
+fn a_read_stops_one_byte_past_the_limit() {
+    for (length, fits, read) in [(0, true, 0), (100, true, 100), (101, false, 101), (5_000, false, 101)] {
+        let mut bytes = Vec::new();
+        assert_eq!(accounts::read_up_to(&vec![b' '; length][..], 100, &mut bytes).unwrap(), fits, "{length} bytes");
+        assert_eq!(bytes.len(), read, "{length} bytes");
+    }
+}
+
+#[test]
+fn an_entry_is_cleared_when_the_folder_cannot_be_read_or_changed() {
+    let computer = Computer::new();
+    let portable = computer.portable();
+    let id = portable.sign_in(&sam(), &secret("portable"), NOW).unwrap().id;
+    std::fs::write(portable.path().unwrap(), b"not JSON").unwrap();
+    let lock = computer.portable_dir("usb").join("accounts.json.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    assert!(matches!(portable.discard(&id), Err(Error::Io(_))), "the lock cannot be taken");
+    portable.forget(&id).unwrap();
+    assert_eq!(computer.keychain.count(), 0);
+
+    let computer = Computer::new();
+    let dir = computer.portable_dir("usb");
+    let id = computer.earlier_build_signs_in(&dir, "earlier").id;
+    let portable = computer.portable();
+    assert_eq!(token(&portable), some("earlier"));
+    std::fs::remove_file(dir.join("accounts.json.lock")).unwrap();
+    std::fs::create_dir(dir.join("accounts.json.lock")).unwrap();
+    portable.forget(&id).unwrap();
+    assert_eq!(token(&portable), None, "an account from an earlier build");
+}
+
+/// The application that holds the lock may be copying the earlier token, and its write would undo the
+/// sign-out.
+#[test]
+fn forgetting_is_refused_while_another_application_keeps_the_lock() {
+    let computer = Computer::new();
+    let id = computer.earlier_build_signs_in(&computer.portable_dir("usb"), "earlier").id;
+    let portable = computer.portable();
+    assert_eq!(token(&portable), some("earlier"));
+    let forgotten = lock::while_held_elsewhere(&portable.path().unwrap(), || portable.forget(&id));
+    assert!(matches!(forgotten, Err(Error::Io(_))), "{forgotten:?}");
+    assert_eq!(token(&portable), some("earlier"), "a refused call changes nothing");
+    portable.forget(&id).unwrap();
+    assert_eq!(token(&portable), None);
+}
+
+/// A keychain that refuses the first read of any entry, as one that was just unlocked, and then reads.
+struct RefusesOnce {
+    tokens: Memory,
+    refused: Cell<bool>,
+}
+
+impl TokenStore for RefusesOnce {
+    fn available(&self) -> Result<(), String> {
+        self.tokens.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        if self.refused.replace(true) { self.tokens.get(handle) } else { Err("the keychain is locked".to_owned()) }
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        self.tokens.put(handle, token)
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.tokens.remove(handle)
+    }
+}
+
+/// A session file would otherwise be removed as one the keychain already holds.
+#[test]
+fn the_note_is_no_token_after_a_refused_read_either() {
+    let computer = Computer::new();
+    let dir = computer.portable_dir("usb");
+    let id = computer.earlier_build_signs_in(&dir, "earlier").id;
+    let portable = computer.portable();
+    let has_token = || Store::at(Some(dir.clone()), RefusesOnce { tokens: computer.keychain.clone(), refused: Cell::new(false) }).has_token(&id);
+    assert_eq!(token(&portable), some("earlier"));
+    assert_eq!(has_token(), Ok(true));
+    portable.forget(&id).unwrap();
+    assert_eq!(has_token(), Ok(false));
+}
+
+/// A keychain that notes for each write whether the accounts lock of the folder was held.
+struct LockSeen {
+    tokens: Memory,
+    lock: PathBuf,
+    held: RefCell<Vec<bool>>,
+}
+
+impl TokenStore for LockSeen {
+    fn available(&self) -> Result<(), String> {
+        self.tokens.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        self.tokens.get(handle)
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        let lock = std::fs::File::options().read(true).write(true).open(&self.lock).unwrap();
+        self.held.borrow_mut().push(matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        self.tokens.put(handle, token)
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.tokens.remove(handle)
+    }
+}
+
+/// A copy looks at the folder's own entry and then writes it. A note written in between would be lost.
+#[test]
+fn a_copy_and_the_note_that_there_is_no_token_take_the_lock() {
+    let computer = Computer::new();
+    let dir = computer.portable_dir("usb");
+    let id = computer.earlier_build_signs_in(&dir, "earlier").id;
+    let lock = dir.join("accounts.json.lock");
+    let store = Store::at(Some(dir), LockSeen { tokens: computer.keychain.clone(), lock, held: RefCell::default() });
+    assert_eq!(token(&store), some("earlier"));
+    store.forget(&id).unwrap();
+    assert_eq!(*store.tokens.held.borrow(), [true, true]);
+}
+
+#[test]
+fn the_file_holds_no_token_and_a_look_at_an_empty_folder_makes_none() {
+    let computer = Computer::new();
+    let portable = computer.portable();
+    let file = computer.portable_dir("usb").join(own_entries::FILE);
+    assert_eq!(token(&portable), None);
+    assert!(!portable.has_token("nobody").unwrap());
+    portable.discard("nobody").unwrap();
+    portable.forget("nobody").unwrap();
+    assert!(!file.exists());
+
+    portable.sign_in(&sam(), &secret("a-session"), NOW).unwrap();
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("a-session"));
+    computer.installed().sign_in(&sam(), &secret("installed"), NOW).unwrap();
+    assert!(!computer.installed_dir().join(own_entries::FILE).exists());
+}
+
+#[test]
+fn two_folders_get_different_ids() {
+    let new = || OwnEntries::new(Path::new("same"), &Accounts::default());
+    assert_ne!(new().user("handle"), new().user("handle"));
+}

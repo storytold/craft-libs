@@ -19,6 +19,9 @@ use std::sync::Arc;
 /// The host's tab-menu rows carry this label, so the tests can see where the dock's rows end.
 const HOST_ROW: &str = "Host Tab Rows";
 
+/// The panel that is the canvas, in the layouts that have one.
+const CANVAS: usize = 9;
+
 /// The panel specs: each panel named by its number, with one panel that may not close.
 #[derive(PlainData, Default)]
 struct Specs {
@@ -30,7 +33,8 @@ struct Specs {
 
 impl PanelSpecs<usize> for Specs {
     fn spec(&self, panel: &usize) -> PanelSpec {
-        PanelSpec::new(format!("Panel {panel}"))
+        let spec = PanelSpec::new(format!("Panel {panel}"));
+        if *panel == CANVAS { spec.canvas() } else { spec }
     }
 
     fn permissions(&self, panel: &usize) -> Permissions {
@@ -240,6 +244,33 @@ fn framed_tabs_and_hosts_without_group_order_items_keep_today_s_rows() {
     let names = ["Close", "Close Tab Group", "Collapse to Icons", "Auto-Collapse Iconic Panels", HOST_ROW];
     assert_top_to_bottom(&menu_order(&fixture, &names), &names);
     assert!(fixture.by_label("Minimize").is_none(), "Minimize stays with the group-order rows the host turned off");
+}
+
+/// A group in a row under the canvas is in no column: its tab opens the short menu without Collapse to Icons, and with
+/// Minimize greyed, as the row has no minimized state. A group beside the canvas keeps the group menu
+/// (storytold/photocraft#28301).
+#[trial]
+fn a_tab_under_the_canvas_opens_the_tab_menu_without_collapse_to_icons() {
+    let bed = |axis| {
+        let root = Node::split(axis, SplitSize::Ratio(0.6), Node::tabs(vec![CANVAS], 0), Node::tabs(vec![0, 1], 0));
+        bed_over(option_on(), Specs::default(), Layout::new(Some(root), Vec::new()), false).0
+    };
+    let mut fixture = bed(Axis::Y);
+    let tab = fixture.by_label("Panel 0").expect("the row's front tab");
+    right_click(&mut fixture, tab.center());
+    let names = ["Close", "Close Tab Group", "Minimize", "Auto-Collapse Iconic Panels", HOST_ROW];
+    assert_top_to_bottom(&menu_order(&fixture, &names), &names);
+    for gone in ["Collapse to Icons", "Float", "Float Tab Group", "Move Panel To"] {
+        assert!(fixture.by_label(gone).is_none(), "{gone} is not in the menu of a row under the canvas");
+    }
+    let minimize = fixture.by_label("Minimize").expect("the Minimize row");
+    assert!(fixture.tree().is_disabled_key(minimize.node), "a row under the canvas cannot minimize");
+    drop(fixture);
+    let mut fixture = bed(Axis::X);
+    let tab = fixture.by_label("Panel 0").expect("the front tab beside the canvas");
+    right_click(&mut fixture, tab.center());
+    assert!(fixture.by_label("Float").is_some(), "a group beside the canvas keeps the group menu");
+    assert!(fixture.by_label(HOST_ROW).is_none(), "and has no tab menu of its own");
 }
 
 /// With the option off, today's behaviour stands: a right click on a docked tab opens the group menu with Float.
