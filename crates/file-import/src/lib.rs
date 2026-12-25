@@ -4,6 +4,7 @@
 //! product-specific placement options. Format detection, supported import capabilities, reader
 //! selection, unit normalization, and raster codec dispatch live here.
 
+use craft_metafile::{EmfPhysicalSize, Item, Picture, UnitFacts};
 use kurbo::{Affine, BezPath, PathEl, Point};
 
 pub mod write;
@@ -26,6 +27,9 @@ pub enum ImportFormat {
     Raster,
     /// Embroidery stitch files (DST, EXP, JEF, PES), read as stitch runs per thread.
     Embroidery,
+    /// Windows Metafiles (WMF) and Enhanced Metafiles (EMF, EMF+), read as outlines. Text and
+    /// images are left out with a warning.
+    Metafile,
 }
 
 /// Reader and writer capabilities for one family in the shared registry.
@@ -140,6 +144,15 @@ pub const CAPABILITIES: &[Capability] = &[
         extensions: &["dst", "exp", "jef", "pes"],
         write_extensions: &[],
         mime_types: &[],
+        raster: false,
+        vector: true,
+    },
+    Capability {
+        format: ImportFormat::Metafile,
+        detected_formats: &[],
+        extensions: &["wmf", "emf"],
+        write_extensions: &[],
+        mime_types: &["image/wmf", "image/emf"],
         raster: false,
         vector: true,
     },
@@ -259,6 +272,10 @@ pub fn format_for(name: &str, bytes: &[u8]) -> Option<ImportFormat> {
     if stitch.is_some() && detected.is_none_or(short_signature) {
         return Some(ImportFormat::Embroidery);
     }
+    // Metafiles have no entry in the shared detector either; they are known by their headers.
+    if craft_metafile::is_metafile(bytes) {
+        return Some(ImportFormat::Metafile);
+    }
     let detected = detected?;
     route(detected, bytes).or_else(|| match detected {
         // HEIF and AVIF brands are detected even in builds that do not route them. Such a file
@@ -347,6 +364,7 @@ pub fn import(name: &str, bytes: &[u8], limits: Limits) -> Result<Imported, Erro
         ImportFormat::Eps => import_eps(bytes, format, limits),
         ImportFormat::Raster => import_raster(bytes, format, limits),
         ImportFormat::Embroidery => import_embroidery(name, bytes, format, limits),
+        ImportFormat::Metafile => import_metafile(bytes, format, limits),
     }?;
     if let Imported::Vector(scene) = &imported
         && (!(scene.width_mm.is_finite() && scene.height_mm.is_finite() && scene.width_mm > 0.0 && scene.height_mm > 0.0)
@@ -573,6 +591,132 @@ fn import_eps(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<Impo
     }))
 }
 
+/// Millimetres per picture unit, across and down, and whether the file gives that scale. A
+/// placeable WMF and an EMF with a frame are in points. The scales for other files are the ones
+/// VectorCraft applies.
+fn metafile_unit_mm(bytes: &[u8]) -> ((f64, f64), bool) {
+    const MM_PER_INCH: f64 = 25.4;
+    let square = |mm: f64| (mm, mm);
+    match craft_metafile::unit_facts(bytes) {
+        Some(UnitFacts::WmfPlaceableFrame | UnitFacts::Emf { has_frame: true, device: Some(_) }) => (square(MM_PER_PT), true),
+        // Logical units: the header's units per inch, else twips.
+        Some(UnitFacts::WmfLogical { units_per_inch }) => (square(MM_PER_INCH / units_per_inch.map_or(1440.0, f64::from)), false),
+        // No frame: device pixels of the size the header gives the device.
+        Some(UnitFacts::Emf { device: Some(device), .. }) => {
+            let (width, height) = match device.physical_size {
+                EmfPhysicalSize::Micrometres(w, h) => (f64::from(w) / 1000.0, f64::from(h) / 1000.0),
+                EmfPhysicalSize::Millimetres(w, h) => (f64::from(w), f64::from(h)),
+            };
+            ((width / f64::from(device.pixels.0), height / f64::from(device.pixels.1)), true)
+        }
+        // Metric map modes are played at 96 pixels an inch; the same when nothing is said.
+        _ => (square(MM_PER_INCH / 96.0), false),
+    }
+}
+
+/// `path` with every figure closed, as a metafile fills it.
+fn closed_figures(path: &BezPath) -> BezPath {
+    let mut out = BezPath::new();
+    let mut open = false;
+    for &element in path.elements() {
+        if open && matches!(element, PathEl::MoveTo(_)) {
+            out.close_path();
+        }
+        open = !matches!(element, PathEl::MoveTo(_) | PathEl::ClosePath);
+        out.push(element);
+    }
+    if open {
+        out.close_path();
+    }
+    out
+}
+
+/// What the reader itself reports as left out of a metafile.
+fn metafile_warnings(bytes: &[u8], picture: &Picture) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if picture.skipped_records > 0 {
+        warnings.push(format!("Records of unknown types left out: {}", picture.skipped_records));
+    }
+    if picture.unplayed_raster_ops > 0 {
+        warnings.push(format!("Raster operations not applied: {}", picture.unplayed_raster_ops));
+    }
+    if picture.truncated {
+        warnings.push("Reading stopped at a limit, so the drawing is incomplete.".to_string());
+    }
+    if craft_metafile::sniff(bytes).is_some_and(|kind| craft_metafile::ends_early(bytes, kind)) {
+        warnings.push("The file ends early; what it held was imported.".to_string());
+    }
+    warnings
+}
+
+fn import_metafile(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<Imported, Error> {
+    let picture = craft_metafile::parse(bytes).map_err(|error| Error::Decode(error.to_string()))?;
+    if !picture.has_size() {
+        return Err(Error::Decode("the metafile has no drawing that can be read".into()));
+    }
+    let ((sx, sy), scale_given) = metafile_unit_mm(bytes);
+    let to_mm = Affine::scale_non_uniform(sx, sy);
+    let mut shapes: Vec<SceneShape> = Vec::new();
+    let (mut texts, mut images) = (0u64, u64::from(picture.dropped_images));
+    let (mut patterns, mut clipped) = (false, picture.ignored_clips > 0);
+    for item in &picture.items {
+        let (segs, filled, stroke_rgb, region, clips) = match item {
+            Item::Path { segs, fill, stroke, region, clips, .. } => (segs, fill.is_some(), stroke.map(|([r, g, b, _], _)| [r, g, b]), region, clips),
+            Item::Pattern { segs, region, clips, .. } => {
+                patterns = true;
+                (segs, true, None, region, clips)
+            }
+            Item::Bitmap { .. } => {
+                images += 1;
+                continue;
+            }
+            Item::Text(_) => {
+                texts += 1;
+                continue;
+            }
+        };
+        clipped |= region.is_some() || !clips.is_empty();
+        let path = to_mm * craft_metafile::bez_path(segs);
+        let closed = closed_figures(&path);
+        // A fill and its outline are often painted one after the other: one shape, not two cuts.
+        if let Some(last) = shapes.last_mut()
+            && (last.path == path || last.path == closed)
+        {
+            last.stroke_rgb = stroke_rgb.or(last.stroke_rgb);
+            continue;
+        }
+        if shapes.len() >= limits.max_shapes {
+            return Err(Error::ShapeLimit);
+        }
+        let path = if filled { closed } else { path };
+        shapes.push(SceneShape { path, tag: None, class: None, stroke: None, stroke_rgb, layer: None });
+    }
+    let mut warnings = metafile_warnings(bytes, &picture);
+    if !scale_given {
+        warnings.push("The file states no physical size; a usual scale was used, so check the size.".to_string());
+    }
+    if texts > 0 {
+        warnings.push(format!("Text items left out (text needs a font): {texts}"));
+    }
+    if images > 0 {
+        warnings.push(format!("Images left out: {images}"));
+    }
+    if patterns {
+        warnings.push("Pattern and hatch fills were imported as outlines.".to_string());
+    }
+    if clipped {
+        warnings.push("Clipping is not applied: clipped shapes are imported whole.".to_string());
+    }
+    Ok(Imported::Vector(VectorScene {
+        format,
+        width_mm: f64::from(picture.width) * sx,
+        height_mm: f64::from(picture.height) * sy,
+        shapes,
+        warnings,
+        dropped_warnings: 0,
+    }))
+}
+
 fn import_raster(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result<Imported, Error> {
     let (rgba, dpi) = craft_raster_codecs::common::decode_rgba_with_dpi(
         bytes,
@@ -692,6 +836,45 @@ mod format_tests {
     }
 
     use super::*;
+
+    #[test]
+    fn windows_metafiles_import_as_paths_at_their_physical_size() {
+        use craft_metafile::write::{self, Image, Op, Pen};
+        use craft_metafile::{Cap, Join};
+        use kurbo::Shape;
+
+        // A 1 × 0.5 inch picture: three sides of a square filled, then outlined, and an image
+        // beside it.
+        let mut square = kurbo::BezPath::new();
+        square.move_to((9.0, 9.0));
+        square.line_to((27.0, 9.0));
+        square.line_to((27.0, 27.0));
+        square.line_to((9.0, 27.0));
+        let pen = Pen { rgb: [255, 0, 0], width: 1.0, cap: Cap::Round, join: Join::Round, miter: 10.0, dash: None };
+        let image = std::sync::Arc::new(Image { width: 2, height: 2, rgba: vec![255; 16] });
+        let ops = [
+            Op::Fill { path: square.clone(), even_odd: false, rgb: [0, 0, 255] },
+            Op::Stroke { path: square, pen },
+            Op::Image { image, xf: Affine::translate((40.0, 9.0)) * Affine::scale(8.0), opacity: 1.0 },
+        ];
+        let page = kurbo::Rect::new(0.0, 0.0, 72.0, 36.0);
+        let emf = write::emf(&ops, page, "test", "square").unwrap();
+        let wmf = write::wmf(&ops, page).unwrap().bytes;
+        // The same WMF without its 22-byte placeable header states no size.
+        let plain = wmf[22..].to_vec();
+        for (bytes, sized) in [(emf, true), (wmf, true), (plain, false)] {
+            assert_eq!(format_for("drawing.bin", &bytes), Some(ImportFormat::Metafile));
+            let Imported::Vector(scene) = import("drawing.bin", &bytes, Limits::default()).unwrap() else { panic!("a vector scene") };
+            assert!((scene.width_mm - 25.4).abs() < 0.1 && (scene.height_mm - 12.7).abs() < 0.1, "{} {}", scene.width_mm, scene.height_mm);
+            assert_eq!(scene.shapes.len(), 1, "the fill and its outline are one shape");
+            assert_eq!(scene.shapes[0].stroke_rgb, Some([255, 0, 0]));
+            assert_eq!(scene.shapes[0].path.elements().last(), Some(&PathEl::ClosePath), "filled figures are closed");
+            let bounds = scene.shapes[0].path.bounding_box();
+            assert!((bounds.width() - 6.35).abs() < 0.1 && bounds.x1 < scene.width_mm / 2.0, "{bounds:?}");
+            assert!(scene.warnings.iter().any(|warning| warning.starts_with("Images left out")), "{:?}", scene.warnings);
+            assert_eq!(scene.warnings.iter().any(|warning| warning.contains("physical size")), !sized, "{:?}", scene.warnings);
+        }
+    }
 
     #[test]
     fn pdf_based_illustrator_is_routed_to_pdf_reader() {
