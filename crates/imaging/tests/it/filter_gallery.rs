@@ -223,8 +223,10 @@ fn a_refused_list_leaves_the_stack_and_the_history() {
     rig.fixture.settle();
     rig.events.borrow_mut().clear();
 
+    // Equal layers can have different ids, so the ids are compared on their own.
+    let ids = |rig: &Rig| rig.workspace.borrow().session().effects.iter().map(|effect| effect.id).collect::<Vec<_>>();
     let refuse = |rig: &Rig| {
-        let state = || (rig.workspace.borrow().session().clone(), rig.workspace.borrow().json_fields(&*rig.source));
+        let state = || (ids(rig), rig.workspace.borrow().session().clone(), rig.workspace.borrow().json_fields(&*rig.source));
         let before = state();
         let list = [
             ("filter", serde_json::json!("chalk")),
@@ -238,6 +240,7 @@ fn a_refused_list_leaves_the_stack_and_the_history() {
         assert_eq!(state(), before);
     };
     assert_eq!(set(&rig, &[("filter", serde_json::json!("sponge"))]), Ok(()));
+    let layers = ids(&rig);
     refuse(&rig);
     rig.fixture.settle();
     assert_eq!(rig.events(), [FilterGalleryEvent::Stack(EffectChange::set_filter(1, "sponge"))]);
@@ -252,6 +255,7 @@ fn a_refused_list_leaves_the_stack_and_the_history() {
     assert_eq!(rig.source.renders.load(Ordering::Relaxed), renders, "the refused list requests no preview render");
     rig.fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).settle();
     assert_eq!(filters(rig.workspace.borrow().session()), ["cutout", "sponge"], "Redo still brings back the undone filter");
+    assert_eq!(ids(&rig), layers, "Redo brings back the same layers");
 }
 
 // The app answers a color request by key and `Srgba`: the requesting effect's field takes it as one undo step.
