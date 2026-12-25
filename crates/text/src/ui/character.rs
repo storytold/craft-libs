@@ -30,7 +30,7 @@ use craft_ui::primitives::MixedMark;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 #[cfg(feature = "font-picker")]
 use craft_ui::runtime::memory::SaveKey;
-use craft_ui::text::{NamedOr, NumberField, NumberName, NumberPick, NumberValue as _, RangeAlert};
+use craft_ui::text::{NamedOr, NumberName, NumberPick, NumberValue as _, RangeAlert};
 use egui::{AsIdSalt, IdSalt, Response, Ui};
 
 pub(crate) mod format_text;
@@ -50,9 +50,9 @@ pub use paragraph_dialog::{
     ParagraphPreview, ParagraphPreviewStyle, ParagraphTab, SpacingKind, SpecialIndent,
 };
 use rows::{
-    LengthRow, Lengths, PlainRow, RowLook, RowMode, Toggle, agree, at_decimals, dressed_select_row, family_field_keyed, font_height_entries,
-    hidden_side, leading_events, leading_menu, mark, mixed, number_change, number_presets, plain, refused, select_row, size_menu, string_entries,
-    toggle_row,
+    LeadingField, LengthRow, Lengths, PlainRow, RowLook, RowMode, Toggle, agree, at_decimals, dressed_select_row, family_field_keyed,
+    font_height_entries, hidden_side, leading_menu, mark, mixed, named_leading_row, number_change, number_presets, plain, refused, select_row,
+    size_menu, string_entries, toggle_row,
 };
 pub use style_options::{
     STYLE_COLOR_KEY, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions, TextStyleOptionsOutput, TextStyleOptionsWords,
@@ -1470,7 +1470,7 @@ impl<'a> CharacterControls<'a> {
                         presets: &presets,
                         disabled: None,
                     };
-                    let (event, _, alert) = lengths.plain_keyed(ui, row, None);
+                    let (event, _, alert) = lengths.plain_keyed(ui, row, None, false);
                     if cell.reports_clamp() {
                         out_of_range = out_of_range.take().or(alert);
                     }
@@ -1494,7 +1494,7 @@ impl<'a> CharacterControls<'a> {
                             Some(keys::SIZE),
                             size_decimals,
                             mode,
-                            RowLook { preview: self.preview_font_choices, auto: None },
+                            RowLook { preview: self.preview_font_choices, ..RowLook::default() },
                         ) {
                             size_picker = Some(out.edit.response.id);
                             out_of_range = out_of_range.take().or(at_decimals(out.out_of_range, size_report_decimals));
@@ -1517,49 +1517,16 @@ impl<'a> CharacterControls<'a> {
                     }
                     Cell::Leading => {
                         let side = mark(GlyphLabel::text("A↕"), Some(words.leading_hint.clone()), FieldLayout::Inside);
-                        // Auto over one size shows that size × the auto-leading. Over several sizes there is no one
-                        // number, but the leading is not mixed: the field holds the Auto name and reads "(Auto)".
-                        let shown = match values.leading {
-                            Some(Leading::Fixed(points)) => Some(NamedOr::Number(f64::from(points))),
-                            Some(Leading::Auto) => {
-                                Some(values.size.map_or(NamedOr::Named(AutoLeading), |size| NamedOr::Number(f64::from(size * AUTO_LEADING))))
-                            }
-                            None => None,
+                        let setup = LeadingField {
+                            range: leading_range.clone(),
+                            decimals: leading_decimals,
+                            report_decimals: leading_report_decimals,
+                            presets: &leading_presets,
+                            key: Some(keys::LEADING),
                         };
-                        let value = mixed(shown);
-                        // Auto leading reads "(Auto)" at rest, over one size or several; focus still starts an edit
-                        // from the worked-out number (or the name, over several sizes).
-                        let auto_word = (values.leading == Some(Leading::Auto)).then(|| words.auto.clone());
-                        let label = words.leading.clone();
-                        let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
-                            let field = NumberField::named(label.clone(), Bind::given(value))
-                                .lengths(leading_unit.lengths())
-                                .range(leading_range.clone())
-                                .presets(&leading_presets)
-                                .scrub_by_label()
-                                .mixed_word(true)
-                                .sizing(Sizing::FillWidth)
-                                .doc_key(keys::LEADING);
-                            let field = match leading_decimals {
-                                Some(decimals) => field.max_decimals(decimals),
-                                None => field,
-                            };
-                            let field = match auto_word.clone() {
-                                Some(word) => field.derived(true).derived_word(word),
-                                None => field,
-                            };
-                            let field = match leading_lengths.target {
-                                Some(target) => field.edit_target(target),
-                                None => field,
-                            };
-                            let out = field.show(ui);
-                            (out.edit.events, out.out_of_range)
-                        });
-                        let (events, alert) = field.inner.unwrap_or_default();
-                        out_of_range = out_of_range.take().or(at_decimals(alert, leading_report_decimals));
-                        edits.extend(leading_events(ui, events, values.leading, |value: NamedOr<AutoLeading>| {
-                            Some(value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32)))
-                        }));
+                        let (found, alert) = named_leading_row(&leading_lengths, ui, &words, side, values.leading, values.size, setup);
+                        out_of_range = out_of_range.take().or(alert);
+                        edits.extend(found);
                     }
                     Cell::FontHeight => {
                         let entries = font_height_entries(&words);
@@ -1576,7 +1543,7 @@ impl<'a> CharacterControls<'a> {
                     Cell::Kerning => {
                         // PLAN: `NumberField::named` has no per-value display text, so the field shows the name
                         // (Metrics, Optical) and `auto_kerning` is not shown.
-                        let event = lengths.kerning(
+                        let (event, _) = lengths.kerning(
                             ui,
                             (
                                 words.kerning.clone(),
@@ -1599,7 +1566,7 @@ impl<'a> CharacterControls<'a> {
                             presets: &tracking_presets,
                             disabled: None,
                         };
-                        let (event, _, alert) = lengths.plain_keyed(ui, tracking, Some(keys::TRACKING));
+                        let (event, _, alert) = lengths.plain_keyed(ui, tracking, Some(keys::TRACKING), false);
                         out_of_range = out_of_range.take().or(alert);
                         edits.extend(number_change(event, CharacterChange::Tracking));
                     }
