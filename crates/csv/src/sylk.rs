@@ -233,10 +233,26 @@ fn parse_value(arg: &str) -> Value {
     if arg.starts_with('#') {
         return Value::Error(arg.to_string());
     }
-    match arg.trim().parse::<f64>() {
+    let value = arg.trim();
+    // Unquoted numbers can use a decimal comma. Keep the usual numeric grammar
+    // and reject mixed or repeated separators by normalizing at most one comma.
+    let number = match value.split_once(',') {
+        Some((whole, fraction)) if is_decimal_comma(whole, fraction) => value.replacen(',', ".", 1).parse::<f64>(),
+        _ => value.parse::<f64>(),
+    };
+    match number {
         Ok(n) if n.is_finite() => Value::Number(n),
         _ => Value::Text(arg.to_string()),
     }
+}
+
+/// Whether the comma between `whole` and `fraction` is a decimal point: it has a digit on each
+/// side, and the two don't look like thousands grouping (`1,234`), which is ambiguous.
+fn is_decimal_comma(whole: &str, fraction: &str) -> bool {
+    let whole = whole.strip_prefix(['+', '-']).unwrap_or(whole);
+    let decimals = fraction.chars().take_while(char::is_ascii_digit).count();
+    let grouped = decimals == 3 && (1..=3).contains(&whole.len()) && !whole.starts_with('0');
+    whole.ends_with(|c: char| c.is_ascii_digit()) && decimals > 0 && !grouped
 }
 
 /// ISO 6937's diacritics (codes 0xC1–0xCF): each code, its combining mark, and the letters it

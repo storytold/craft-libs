@@ -1,7 +1,8 @@
 # H.264 / AVC decoder (`craft_video::h264::decode`, feature `h264-decode`)
 
 Clean-room, pure-Rust (no `unsafe`) H.264 / AVC decoder, implemented from the public ITU-T
-Rec. H.264 (ISO/IEC 14496-10) specification. It depends only on
+Rec. H.264 (ISO/IEC 14496-10) specification (the 4:2:2 and high bit depth parts from Rec. ITU-T
+H.264 (V15) (08/2024)). It depends only on
 `craft_media::bitstream`, `thiserror`, and optionally `rayon` (feature `threads`), and builds
 for `wasm32-unknown-unknown`.
 
@@ -19,20 +20,35 @@ oracles and fixture generators.
 - Slice header: all fields incl. reference list modification, prediction weight table and
   decoded reference picture marking. POC types 0, 1, 2. `frame_num` gap handling ("non-existing"
   frames).
-- Entropy coding: CAVLC and CABAC (all syntax elements needed for frame coding, 4:2:0).
+- Entropy coding: CAVLC and CABAC (all syntax elements needed for frame coding, 4:2:0 and 4:2:2).
+- Sample formats: 4:2:0 and 4:2:2 at 8 to 10 bits, luma and chroma depths independent (Baseline,
+  Main, High, High 10, High 4:2:2 and their intra profiles). For 4:2:2 (ChromaArrayType 2) the
+  chroma of a macroblock is 8x16: eight 4x4 AC blocks a component, the 2x4 chroma DC transform
+  with qP,DC = QP'C + 3 (8.5.11), CAVLC chroma DC with nC = −2 and up to eight coefficients, CABAC
+  chroma DC contexts by NumC8x8, 8x16 intra chroma prediction (plane prediction with yCF = 4),
+  chroma motion vectors at quarter-sample vertical precision, and four horizontal chroma edges a
+  macroblock in deblocking (filtered with the bS of the luma edge at the same row, also with the
+  8x8 transform). Above 8 bits: QpBdOffset in the QP ranges and in QP'Y / QP'C, the chroma QP
+  table below 0, Clip1 to the bit depth, weighted prediction offsets scaled by (bitDepth − 8),
+  deblocking α, β and tC0 scaled by the bit depth, and I_PCM samples of BitDepthY / BitDepthC
+  bits.
 - Macroblocks: I (Intra 4x4 / 8x8 / 16x16, I_PCM), P (all partitions, P_8x8ref0, P_Skip),
   B (all partitions and sub-partitions, B_Skip, B_Direct_16x16, B_Direct_8x8), spatial and temporal
   direct prediction with/without `direct_8x8_inference`, constrained intra prediction.
-- Transforms / quantisation: 4x4, 8x8, Intra16x16 DC Hadamard, 2x2 chroma DC; flat and custom
-  scaling matrices (SPS and PPS level).
+- Transforms / quantisation: 4x4, 8x8, Intra16x16 DC Hadamard, 2x2 (4:2:0) and 2x4 (4:2:2) chroma
+  DC; flat and custom scaling matrices (SPS and PPS level).
 - Inter prediction: quarter-sample 6-tap luma, eighth-sample chroma, explicit and implicit weighted
   prediction, multiple reference frames, long-term references.
 - DPB: sliding window, all MMCOs (1-6), IDR / `no_output_of_prior_pics`, bumping with DPB size from
   the level (or VUI `max_dec_frame_buffering`) and `max_num_reorder_frames`.
 - Deblocking filter: full bS derivation, `disable_deblocking_filter_idc` 0/1/2, slice offsets,
   8x8-transform edges.
-- Output: cropped 8-bit planar 4:2:0 pictures in output order with the caller's `pts`, POC, key
-  flag, VUI colour description (range, primaries, transfer, matrix) and sample aspect ratio.
+- Output: cropped planar pictures in output order with the caller's `pts`, POC, key flag, VUI
+  colour description (range, primaries, transfer, matrix) and sample aspect ratio:
+  `Decoder::decode` returns 8-bit 4:2:0 `Picture`s (other formats are `Error::Unsupported` there),
+  `Decoder::decode_pictures` every supported format as `DecodedPicture`s (`Plane::U8` samples
+  when luma and chroma are 8-bit, else `Plane::U16`, with `ChromaFormat` and both bit depths).
+  `craft_video::TrackDecoder` uses `decode_pictures`.
 - Frame-level multithreading (see below).
 - Draft mode for reduced-resolution playback (off by default): non-reference pictures skip the
   deblocking filter and are flagged `Picture::draft`; every other picture stays bit-exact.
@@ -52,6 +68,12 @@ for (pts, access_unit) in access_units {
 }
 for pic in dec.flush() { /* ... */ }
 if let Some(err) = dec.take_error() { /* error reported by a decoding thread */ }
+
+// any supported format (4:2:0 / 4:2:2, 8 to 10 bits)
+for pic in dec.decode_pictures(access_unit, pts)? {
+    // pic.chroma, pic.bit_depth, pic.bit_depth_chroma, pic.y / pic.u / pic.v: Plane::U8 or U16
+}
+for pic in dec.flush_pictures() { /* ... */ }
 ```
 
 `decode` expects whole access units (a buffer with several complete access units — e.g. an
@@ -119,10 +141,18 @@ with ffmpeg + libx264; tests print a message and skip when `/opt/homebrew/bin/ff
   libx264 never produces — I_PCM, long-term references, MMCO 1-6, `frame_num` gaps, reference list
   modification (short- and long-term), explicit weighted prediction in P and B slices, B_Skip with
   explicit bi-prediction. The expected output is known exactly and is also checked against ffmpeg.
+- High 4:2:2 and High 10 (`synth_tests.rs`): I_PCM macroblocks of 8, 9 and 10 bits (luma and
+  chroma depths equal or not) in 4:2:2 and 4:2:0, alone and between skipped macroblocks, CAVLC
+  and CABAC. Expected output is computed independently and checked against ffmpeg where it has
+  the raw format. The 2x4 chroma DC dequantisation is checked against the matrix form of
+  8-325..8-330 (`transform.rs`).
 - Robustness: avcC input with pts round trip; randomly corrupted, truncated and garbage input never
-  panics or deadlocks (single- and multi-threaded).
+  panics or deadlocks (single- and multi-threaded), also for 4:2:2 8- and 10-bit seeds (decoded
+  with `decode_pictures`).
 - Conformance (`tests/it/conformance.rs`): every fixture is decoded single-threaded, with 3 threads
-  and with every core, and compared byte-for-byte with `ffmpeg -f rawvideo -pix_fmt yuv420p`; on
+  and with every core, and compared byte-for-byte with `ffmpeg -f rawvideo -pix_fmt yuv420p` (the
+  4:2:2 and High 10 fixtures through `decode_pictures`, against `yuv422p`, `yuv422p10le` or
+  `yuv420p10le`); on
   mismatch the first differing frame, plane, sample position and macroblock are reported. Output
   pts/POC order is checked too, and that no picture is flagged draft without draft mode. Draft
   mode (`draft_mode_changes_only_flagged_non_reference_pictures`): on five B-pyramid / B-frame
@@ -176,13 +206,24 @@ encoder is unavailable.
 | vt_main | mandelbrot+noise 640x360 | VideoToolbox, Main |
 | vt_high | testsrc2+noise 640x360 | VideoToolbox, High |
 | vt_high_1080p | testsrc2 1920x1080 | VideoToolbox, High 8 Mbit/s |
+| high422_intra_cavlc | testsrc2+noise 352x288 | High 4:2:2 8-bit, CAVLC, intra, no 8x8 transform |
+| high422_intra_cqm | mandelbrot+noise 352x288 | High 4:2:2 8-bit, intra, cqm=jvt |
+| high422_bpyramid | testsrc2+noise 352x288 | High 4:2:2 8-bit, bframes=3, b-pyramid, ref=3 |
+| high422_10_bpyramid | testsrc2+noise 352x288 | High 4:2:2 10-bit, bframes=3, b-pyramid, weightb |
+| high422_10_cavlc_temporal | mandelbrot+noise 352x288 | High 4:2:2 10-bit, CAVLC, temporal direct, no 8x8 |
+| high422_10_weightp | testsrc2 fade 352x288 | High 4:2:2 10-bit, weightp=2 |
+| high422_10_slices_deblock | testsrc2+noise 352x288 | High 4:2:2 10-bit, slices=4, deblock=3,3, chroma QP offset −4 |
+| high422_10_qp_low_cavlc | mandelbrot+noise 176x144 | High 4:2:2 10-bit, CAVLC, QP −11 |
+| high422_10_qp_high | testsrc2+noise 352x288 | High 4:2:2 10-bit, QP 51, chroma QP offset 6 |
+| high422_10_crop_350x285 | testsrc2+noise 350x285 | High 4:2:2 10-bit, cropping of an odd height |
+| high10_bpyramid | testsrc2+noise 352x288 | High 10, b-pyramid, weightp=2 |
 
-`cargo test --release -p craft-video --features h264-decode,threads --test h264_decode conformance::coverage_report -- --ignored --nocapture`
+`cargo test --release -p craft-video --features h264-decode,threads --test it h264_decode::conformance::coverage_report -- --ignored --nocapture`
 prints which coding tools each fixture exercises.
 
 ## Performance
 
-`cargo test --release -p craft-video --features h264-decode,threads --test h264_decode perf:: -- --ignored --nocapture` (1080p High profile,
+`cargo test --release -p craft-video --features h264-decode,threads --test it h264_decode::perf:: -- --ignored --nocapture` (1080p High profile,
 CABAC, B-pyramid, 120 frames, 8.8 Mbit/s; bit-exactness is verified first). Measured on an Apple M4
 Pro (14 cores) while the machine was heavily shared (load average 40-180), so these are lower bounds:
 
@@ -208,29 +249,45 @@ inverse transforms and dequantisation 9 %, motion compensation 8 %, intra predic
 picture copies 4 %. At ~4.5 GHz a 4K frame takes ~85 ms of one
 core, so 23.976 fps needs about two cores' worth of frame threads.
 
+High 4:2:2 10-bit against 8-bit 4:2:0 at 1080p (libx264 preset fast, CRF 20, 3 B-frames, 60
+frames, best of 10 runs of the example below) on an x86-64 desktop with 32 hardware threads:
+
+| stream | 1 thread | all threads |
+|---|---|---|
+| 8-bit 4:2:0 | ~30 fps | ~300 fps |
+| 10-bit 4:2:2 | ~24 fps | ~182 fps |
+
 The example `cargo run --release -p craft-video --features h264-decode,threads --example h264_h264dec -- in.h264 out.yuv` decodes a
-file; `H264_BENCH_ITERS=n` (and `H264_THREADS=t`, `H264_DRAFT=1`) turns it into a benchmark,
+file (any supported format, samples above 8 bits as 16-bit little-endian); `H264_BENCH_ITERS=n`
+(and `H264_THREADS=t`, `H264_DRAFT=1`) turns it into a benchmark,
 `H264_STATS=1` prints the coverage counters.
 
 ## Known gaps
 
 - Interlaced coding (field pictures, PAFF, MBAFF): streams with `frame_mbs_only_flag = 0` return
   `Error::Unsupported`.
-- Only 8-bit 4:2:0. High 10 / 4:2:2 / 4:4:4 / monochrome and lossless
-  (`qpprime_y_zero_transform_bypass`) return `Error::Unsupported`.
+- 4:4:4 (High 4:4:4 Predictive, also `separate_colour_plane_flag`), monochrome (4:0:0), bit
+  depths above 10 and lossless (`qpprime_y_zero_transform_bypass`) return `Error::Unsupported`;
+  `Decoder::decode` returns 8-bit 4:2:0 pictures only (use `decode_pictures` for the rest).
 - FMO (slice groups), SP/SI slices, data partitioning (Extended profile), MVC/SVC NAL units.
 - Error concealment is minimal: undecodable slices leave the prediction/previous content; missing
   references are replaced by other references.
 - No SIMD intrinsics (the hot loops are written to auto-vectorise); CABAC residual decoding is
   inherently serial and now dominates.
 
-### Extending to High 10 and 4:2:2
+### Sample formats in the code
 
-The chroma format and bit depth are isolated behind `Sps::check_supported`. The parts that are
-format-specific today: `Planes`/`FrameRow` sample type (`u8`; a `u16` variant or a generic sample
-type is needed for bit depths > 8, together with `Clip1` ranges, `QpBdOffset` in the QP
-derivations and the scaled tC0/alpha/beta in deblocking), chroma block geometry (`MbWidthC` /
-`MbHeightC` = 8x8 in `slicedec`, `intra::pred_chroma`, the chroma DC transform and the CABAC/CAVLC
-chroma DC parsing — the 2x4 total_zeros tables and ctxBlockCat 3 `NumC8x8` handling are already in
-place), chroma motion-vector vertical scaling and the chroma deblocking edges (4:2:2 has four
-horizontal chroma edges).
+The picture state is generic over the sample type (`pixel::Pixel`: `u8` keeps the 8-bit kernels,
+`u16` has its own inter-prediction and deblocking kernels with the bit depth's Clip1 bound), and a
+`pixel::PicFormat` (chroma format, two bit depths) travels with each picture, so the DPB and the
+frame storage (`RowBuf`) are not generic; the reference windows and the output copy are generic
+over the sample type and read the stored rows of either type. `MbHeightC` (8 or 16) comes from the format;
+`MbWidthC` is 8 throughout.
+
+4:4:4 would reuse the sample types, the bit-depth handling (QpBdOffset, Clip1, the 16-bit
+kernels; the transforms are bounded for up to 14 bits, but the deblocking lanes are `i16` and hold
+samples of up to 12 bits) and the output path. It also needs `MbWidthC` 16,
+and above all Cb and Cr decoded like luma (residual_luma per component with the CABAC block
+categories 6 to 13 and CAVLC nC from each component's own blocks, luma intra prediction and
+transforms per component, the luma deblocking filter on chroma edges),
+`separate_colour_plane_flag` slices and, for High 4:4:4 Predictive, the lossless transform bypass.

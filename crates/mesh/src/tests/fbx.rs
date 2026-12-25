@@ -1,7 +1,7 @@
 //! FBX: the same scene as ASCII and as every binary layout, textures, limits and hostile files.
 
 use super::hammer;
-use crate::fbx::{BINARY_MAGIC, Document, Prop, Record, is_binary, mesh_bytes, read, read_document, value_bytes};
+use crate::fbx::{BINARY_MAGIC, Document, Prop, Record, is_binary, mesh_bytes, read, read_document, read_document_impl, value_bytes};
 use crate::{AlphaMode, Corner, Error, Limits, NONE, Scene, mat_mul, no_external, transform_point};
 
 /// A Z-up scene: a Null parent with a mesh child (rotated, scaled, with a geometric offset)
@@ -416,11 +416,17 @@ fn binary_arrays(arrays: &[(u8, usize)]) -> Vec<u8> {
         props.extend(((len * size) as u32).to_le_bytes());
         props.extend(std::iter::repeat_n(1u8, len * size));
     }
+    binary_record(&props, arrays.len())
+}
+
+/// A version-7400 binary FBX holding one top-level record `A` with `count` properties, written
+/// as `props`.
+fn binary_record(props: &[u8], count: usize) -> Vec<u8> {
     let mut out = BINARY_MAGIC.to_vec();
     out.extend(7400u32.to_le_bytes());
     let end = out.len() + 13 + 1 + props.len();
     out.extend((end as u32).to_le_bytes());
-    out.extend((arrays.len() as u32).to_le_bytes());
+    out.extend((count as u32).to_le_bytes());
     out.extend((props.len() as u32).to_le_bytes());
     out.push(1);
     out.push(b'A');
@@ -447,6 +453,15 @@ fn arrays_are_charged_for_the_memory_they_keep() {
     let values = value_bytes(&document(ASCII.as_bytes()).records).unwrap();
     assert!(values > 45 * std::mem::size_of::<Prop>(), "{values}");
     assert!(matches!(within(ASCII.as_bytes(), values - 1), Err(Error::TooLarge(e)) if e.contains("memory limit")));
+}
+
+#[test]
+fn compressed_arrays_in_several_records_fit_the_limit_their_records_need() {
+    // Two records of one compressed one-element array each need 220 bytes of the limit; the
+    // bookkeeping of an array waiting to be inflated is freed with its record and not charged.
+    let record = |name: &str| Record { name: name.into(), props: vec![Prop::Ints(vec![1])], children: vec![] };
+    let bin = write_binary(&[record("A"), record("B")], 7400, true);
+    assert_eq!(read_document(&bin, &Limits { max_data_bytes: 220, ..Limits::default() }).unwrap().records.len(), 2);
 }
 
 /// [`ASCII`] with two more Models instancing its geometry: `Copy` with the same two materials,
@@ -503,6 +518,84 @@ fn a_failed_array_inflate_reports_only_its_status() {
     bin[at] = 0xff;
     let Err(Error::Malformed(e)) = read_document(&bin, &Limits::default()) else { panic!("read a broken array") };
     assert!(e.contains("array zlib") && e.len() < 80, "{e}");
+}
+
+#[test]
+fn an_empty_array_whose_stream_holds_a_byte_is_an_error() {
+    // A compressed f64 array of no elements whose zlib stream holds `raw`; its placeholder until
+    // it is inflated is `Prop::Ints`.
+    let empty_array = |raw: &[u8]| {
+        let stream = miniz_oxide::deflate::compress_to_vec_zlib(raw, 6);
+        let mut prop = vec![b'd'];
+        prop.extend(0u32.to_le_bytes());
+        prop.extend(1u32.to_le_bytes());
+        prop.extend((stream.len() as u32).to_le_bytes());
+        prop.extend(stream);
+        read_document(&binary_record(&prop, 1), &Limits::default())
+    };
+    assert_eq!(empty_array(&[]).unwrap().records[0].props, [Prop::Floats(vec![])]);
+    assert!(matches!(empty_array(&[1]), Err(Error::Malformed(e)) if e.contains("array zlib")));
+}
+
+/// `bin` read with its compressed arrays inflated on threads (`0`) or one after another.
+fn read_inflating(bin: &[u8], threads: bool) -> crate::Result<Document> {
+    read_document_impl(bin, &Limits::default(), false, if threads { 0 } else { usize::MAX })
+}
+
+#[test]
+fn arrays_inflated_on_threads_give_the_same_document() {
+    let bin = write_binary(&document(ASCII.as_bytes()).records, 7400, true);
+    let threaded = read_inflating(&bin, true).unwrap();
+    assert_eq!(threaded, read_inflating(&bin, false).unwrap());
+    assert_eq!(threaded.scene(&Limits::default(), &mut no_external).unwrap(), parse(ASCII.as_bytes()).unwrap());
+}
+
+#[test]
+fn arrays_inflated_on_threads_fail_at_the_first_broken_one() {
+    let mut bin = write_binary(&document(ASCII.as_bytes()).records, 7400, true);
+    // The byte after a record's name starts its array property: type, count, encoding, length,
+    // then the zlib stream.
+    let after = |bin: &[u8], name: &[u8]| bin.windows(name.len()).position(|w| w == name).unwrap() + name.len();
+    // `Vertices` (the first array) gets a broken zlib header, `UVIndex` a count past its stream.
+    let at = after(&bin, b"Vertices") + 13;
+    bin[at] = 0xff;
+    let at = after(&bin, b"UVIndex") + 1;
+    bin[at..at + 4].copy_from_slice(&8u32.to_le_bytes());
+    let first = read_inflating(&bin, true);
+    assert!(matches!(&first, Err(Error::Malformed(e)) if e.contains("array zlib")), "{first:?}");
+    assert_eq!(first, read_inflating(&bin, false));
+    // A fault found later while reading the records does not hide them.
+    let at = after(&bin, b"Materials") + 5;
+    bin[at..at + 4].copy_from_slice(&7u32.to_le_bytes());
+    assert_eq!(read_inflating(&bin, true), first);
+    assert_eq!(read_inflating(&bin, false), first);
+}
+
+#[test]
+fn a_broken_array_in_a_skipped_tail_leaves_the_budget_as_it_was_there() {
+    // `unknown_last`: the last array gets an unknown encoding, an error found while reading.
+    let read = |props: Vec<Prop>, unknown_last: bool| {
+        let n = props.len();
+        let tail = Record { name: "Tail".into(), props, children: vec![] };
+        let mut bin = write_binary(&[Record { name: "Objects".into(), ..Record::default() }, tail], 7400, true);
+        // Each array: type, count, encoding, length, stream.
+        let mut at = bin.windows(4).position(|w| w == b"Tail").unwrap() + 4;
+        // The first array's zlib header; the damaged tail after `Objects` is skipped.
+        bin[at + 13] = 0xff;
+        if unknown_last {
+            for _ in 1..n {
+                at += 13 + u32::from_le_bytes(bin[at + 9..at + 13].try_into().unwrap()) as usize;
+            }
+            bin[at + 5..at + 9].copy_from_slice(&7u32.to_le_bytes());
+        }
+        read_inflating(&bin, true).unwrap()
+    };
+    let broken = Prop::Ints(vec![1; 100]);
+    let doc = read(vec![broken.clone(), Prop::Ints(vec![2; 100])], false);
+    assert_eq!(doc.records.len(), 1);
+    // The arrays after the broken one are not charged, also when reading the record fails later.
+    assert_eq!(doc, read(vec![broken.clone()], false));
+    assert_eq!(doc, read(vec![broken, Prop::Ints(vec![2; 100]), Prop::Ints(vec![3; 100])], true));
 }
 
 #[test]

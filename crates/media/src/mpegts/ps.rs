@@ -126,7 +126,15 @@ fn unwrap_time(epoch: &mut Unwrap, stream: &mut Option<Unwrap>, raw: i64) -> i64
 /// Length of the packet (pack header, system header, PES…) starting at `b` (which begins with a
 /// start code), `None` if it is not one.
 fn packet_len(b: &[u8]) -> Option<usize> {
-    if b.len() < 6 || b[0] != 0 || b[1] != 0 || b[2] != 1 {
+    if b.len() < 4 || b[0] != 0 || b[1] != 0 || b[2] != 1 {
+        return None;
+    }
+    // The program end code has no length field and can occupy the last four bytes. Other
+    // packets still need the following header bytes before their fields can be inspected.
+    if b[3] == 0xB9 {
+        return Some(4);
+    }
+    if b.len() < 6 {
         return None;
     }
     match b[3] {
@@ -143,9 +151,26 @@ fn packet_len(b: &[u8]) -> Option<usize> {
                 None
             }
         }
-        0xB9 => Some(4),
         0xBB..=0xFF => Some(6 + u16::from_be_bytes([b[4], b[5]]) as usize),
         _ => None,
+    }
+}
+
+/// Where the next pack header or PES start code lies, searching from `from`; `None` when there is
+/// none before the end of the file. This is how bytes that are not a packet are skipped: garbage,
+/// or the zero bytes ffmpeg's VCD writer ends some packs with. `scan` and `read` skip them the same
+/// way, so `read` finds every packet of a unit that `scan` put in it.
+fn resync<S: ByteSource + ?Sized>(win: &mut Win<'_, S>, from: u64) -> Result<Option<u64>> {
+    let mut p = from;
+    loop {
+        let w = win.get(p, 1 << 16)?;
+        if w.len() < 4 {
+            return Ok(None);
+        }
+        if let Some(i) = w.windows(4).position(|x| x[0] == 0 && x[1] == 0 && x[2] == 1 && (x[3] == 0xBA || (0xBD..=0xEF).contains(&x[3]))) {
+            return Ok(Some(p + i as u64));
+        }
+        p += (w.len() - 3) as u64;
     }
 }
 
@@ -167,18 +192,7 @@ pub(crate) fn scan<S: ByteSource + ?Sized>(src: &S, mpeg1: bool) -> Result<File>
         let Some(plen) = packet_len(head) else {
             // resynchronise on the next pack header or PES start code
             resyncs += 1;
-            let mut p = pos + 1;
-            let found = loop {
-                let w = win.get(p, 1 << 16)?;
-                if w.len() < 4 {
-                    break None;
-                }
-                if let Some(i) = w.windows(4).position(|x| x[0] == 0 && x[1] == 0 && x[2] == 1 && (x[3] == 0xBA || (0xBD..=0xEF).contains(&x[3]))) {
-                    break Some(p + i as u64);
-                }
-                p += (w.len() - 3) as u64;
-            };
-            match found {
+            match resync(&mut win, pos + 1)? {
                 Some(f) => {
                     pos = f;
                     continue;
@@ -247,6 +261,8 @@ pub(crate) fn scan<S: ByteSource + ?Sized>(src: &S, mpeg1: bool) -> Result<File>
                         language: None,
                         units: Vec::new(),
                         lpcm,
+                        opus: None,
+                        av1c: None,
                         pes_packets: 0,
                         skipped_bytes: 0,
                     };
@@ -290,8 +306,14 @@ pub(crate) fn read<S: ByteSource + ?Sized>(src: &S, st: &Stream, u: &Unit, out: 
     while out.len() < need && pos + 4 <= len {
         let head = win.get(pos, 32)?;
         let Some(plen) = packet_len(head) else {
-            // corrupt: stop at what we have
-            return Ok(());
+            // not a packet: skip it as `scan` did, or stop at what we have at the end of the file
+            match resync(&mut win, pos + 1)? {
+                Some(p) => {
+                    pos = p;
+                    continue;
+                }
+                None => return Ok(()),
+            }
         };
         if head[3] == stream_id {
             let pkt = win.get(pos, plen)?;

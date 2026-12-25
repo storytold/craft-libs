@@ -89,7 +89,7 @@ mod tests {
         assert_eq!(unescape_codes(r"\U+005C\U+007B\U+007D"), r"\\\{\}");
         assert_eq!(unescape_codes(r"\\U+0041"), r"\\U+0041");
         assert_eq!(unescape_codes(r"\U+12"), r"\U+12");
-        assert_eq!(unescape_codes(r"\U+D800"), "�");
+        assert_eq!(unescape_codes(r"\U+D800"), "\u{FFFD}");
     }
     #[test]
     fn parameterized_commands_are_classified_without_relaxing_others() {

@@ -286,6 +286,7 @@ impl Reader {
         }) else {
             return;
         };
+        self.attach_trailing_bookmark_ends();
         if self.para_has || !self.para.inlines.is_empty() {
             self.end_para(false);
         }
@@ -413,7 +414,7 @@ impl Reader {
         }
         let blocks = std::mem::take(&mut s.blocks);
         s.read = true;
-        self.para.inlines.push(Inline::Shape { kind, w, h, float: Some(Box::new(f)), blocks, look, path: None });
+        self.para.inlines.push(Inline::Shape { kind, w, h, float: Some(Box::new(f)), blocks, look, path: None, link: None });
         self.para_has = true;
     }
 }

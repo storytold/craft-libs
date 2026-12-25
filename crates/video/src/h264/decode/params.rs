@@ -526,25 +526,37 @@ impl Sps {
         self.max_dpb_frames()
     }
 
+    /// The stream decodes to the 8-bit 4:2:0 pictures of [`Decoder::decode`](super::Decoder::decode).
     pub fn check_supported(&self) -> Result<()> {
-        self.check_supported_with_limit(MAX_LUMA_SAMPLES)
+        self.check_supported_with_limit(MAX_LUMA_SAMPLES, false)
     }
 
-    pub(super) fn check_supported_with_limit(&self, max_luma_samples: u64) -> Result<()> {
+    /// `wide`: any format of [`Decoder::decode_pictures`](super::Decoder::decode_pictures)
+    /// (4:2:0 or 4:2:2, 8 to 10 bits); otherwise 8-bit 4:2:0 only.
+    pub(super) fn check_supported_with_limit(&self, max_luma_samples: u64, wide: bool) -> Result<()> {
         if u64::from(self.width()).saturating_mul(u64::from(self.height())) > max_luma_samples {
             return unsupported("picture dimensions exceed the decoder memory limit");
         }
         if !self.frame_mbs_only {
             return unsupported("interlaced (field / MBAFF) coding");
         }
-        if self.chroma_array_type() != 1 {
-            return unsupported(format!("chroma_format_idc {} (only 4:2:0 is implemented)", self.chroma_format_idc));
+        if !matches!(self.chroma_array_type(), 1 | 2) {
+            return unsupported(format!("chroma_format_idc {} (only 4:2:0 and 4:2:2 are implemented)", self.chroma_format_idc));
         }
-        if self.bit_depth_luma != 8 || self.bit_depth_chroma != 8 {
-            return unsupported(format!("bit depth luma {} chroma {} (only 8-bit is implemented)", self.bit_depth_luma, self.bit_depth_chroma));
+        if !(8..=10).contains(&self.bit_depth_luma) || !(8..=10).contains(&self.bit_depth_chroma) {
+            return unsupported(format!(
+                "bit depth luma {} chroma {} (only 8 to 10 bits are implemented)",
+                self.bit_depth_luma, self.bit_depth_chroma
+            ));
         }
         if self.qpprime_y_zero_transform_bypass {
             return unsupported("qpprime_y_zero_transform_bypass (lossless)");
+        }
+        if !wide && (self.chroma_array_type() != 1 || self.bit_depth_luma != 8 || self.bit_depth_chroma != 8) {
+            return unsupported(format!(
+                "chroma_format_idc {}, bit depth luma {} chroma {}: Decoder::decode returns 8-bit 4:2:0 pictures only (Decoder::decode_pictures decodes this stream)",
+                self.chroma_format_idc, self.bit_depth_luma, self.bit_depth_chroma
+            ));
         }
         Ok(())
     }
@@ -771,7 +783,7 @@ mod tests {
         let sps = Sps::parse(&w.finish()).unwrap();
         assert_eq!((sps.width(), sps.height()), (8192, 8192));
         assert!(sps.check_supported().is_err());
-        assert!(sps.check_supported_with_limit(1 << 26).is_ok());
+        assert!(sps.check_supported_with_limit(1 << 26, false).is_ok());
     }
     /// Baseline SPS with the given `ue(v)` overrides for the fields hostile streams can max out.
     fn hostile_sps(profile: u32, bit_depth: u32, log2_frame_num: u32, w: u32, h: u32, crop: u32) -> Vec<u8> {

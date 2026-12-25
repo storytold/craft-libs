@@ -115,6 +115,8 @@ pub(super) struct Occ<'a> {
     pub(super) refs: Vec<W>,
     /// Its markup data and views; none when `None`.
     pub(super) markups: Option<W>,
+    /// Its scene display parameters.
+    pub(super) scenes: Vec<W>,
 }
 
 fn occ(w: &mut W, o: &Occ<'_>) {
@@ -148,7 +150,11 @@ fn occ(w: &mut W, o: &Occ<'_>) {
             }
         }
     }
-    w.bit(false).uint(0).uint(0).uint(0);
+    w.bit(false).uint(0).uint(len(o.scenes.len()));
+    for s in &o.scenes {
+        w.append(s);
+    }
+    w.uint(0);
 }
 
 pub(super) fn tree(parts: &[W], occs: &[Occ<'_>]) -> W {
@@ -228,11 +234,11 @@ fn globals_after(mut w: W, colours: &[Rgba], materials: &[W], styles: &[W], syst
 
 /// Red, green and blue colours, and styles [`S_RED`], [`S_GREEN`] and [`S_BLUE`] (a
 /// material with diffuse alpha 0).
-fn palette() -> W {
+pub(super) fn palette() -> W {
     globals(&[RED, GREEN, BLUE], &[material(7, 0.)], &[style(1, false, None), style(4, false, None), style(1, true, None)], &[])
 }
 
-fn translate(t: [f64; 3]) -> W {
+pub(super) fn translate(t: [f64; 3]) -> W {
     let mut w = W::default();
     w.uint(202).put(0x01, 8).double(t[0]).double(t[1]).double(t[2]);
     w
@@ -273,7 +279,7 @@ fn ref_faces(brep: (u32, u32), faces: &[u32], g: (u32, u16)) -> W {
 }
 
 /// A model file (schema included) whose roots are `(file structure, biased occurrence)`.
-fn model(roots: &[(usize, u32)]) -> W {
+pub(super) fn model(roots: &[(usize, u32)]) -> W {
     model_in(roots, false, 1.)
 }
 
@@ -293,10 +299,10 @@ fn model_in(roots: &[(usize, u32)], from_cad_file: bool, units_in_mm: f64) -> W 
 }
 
 /// One file structure's globals, tree and tessellation sections.
-struct Fs {
-    globals: W,
-    tree: W,
-    tess: W,
+pub(super) struct Fs {
+    pub(super) globals: W,
+    pub(super) tree: W,
+    pub(super) tess: W,
 }
 
 fn zlib(data: &[u8]) -> Vec<u8> {
@@ -311,7 +317,7 @@ fn u32s(out: &mut Vec<u8>, vs: &[u32]) {
 }
 
 /// A PRC stream of `structures` and `model`.
-fn prc(structures: &[Fs], model: &W) -> Vec<u8> {
+pub(super) fn prc(structures: &[Fs], model: &W) -> Vec<u8> {
     let header_len = 59 + 48 * structures.len();
     let at = |body: &Vec<u8>| len(header_len + body.len());
     let mut body = Vec::new();

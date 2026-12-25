@@ -514,9 +514,9 @@ fn overlapping_bookmarks_keep_their_ends() {
 
 /// What the writer writes for a character's vertical position: superscript and subscript as
 /// `sprmCIss`, a raised or lowered position as `sprmCHpsPos`, character spacing as
-/// `sprmCDxaSpace`. The reader reads them once craft-libs#1799 is in.
+/// `sprmCDxaSpace`. The reader reads `sprmCIss` and `sprmCHpsPos` once craft-libs#2920 is in.
 #[test]
-#[ignore = "the reader reads sprmCIss, sprmCHpsPos and sprmCDxaSpace once craft-libs#1799 is in"]
+#[ignore = "the reader reads sprmCIss and sprmCHpsPos once craft-libs#2920 is in"]
 fn position_and_spacing_round_trip() {
     let mut p = para("sup sub up sp");
     p.format(0, 3, &|c| c.vert_align = Some(VertAlign::Superscript)).unwrap();
@@ -530,6 +530,38 @@ fn position_and_spacing_round_trip() {
     assert_eq!(q.props_at(9).position, Some(3.0));
     assert_ne!(q.props_at(9).vert_align, Some(VertAlign::Superscript));
     assert_eq!(q.props_at(12).spacing, Some(1.5));
+}
+
+/// Expanded and condensed spacing, horizontal scale and kerning survive a round trip, and
+/// kerning turned off stays off rather than becoming a threshold.
+#[test]
+fn character_spacing_scale_and_kerning_round_trip() {
+    let mut p = para("wide tight narrow kern nokern");
+    p.format(0, 4, &|c| c.spacing = Some(1.5)).unwrap();
+    p.format(5, 10, &|c| c.spacing = Some(-0.75)).unwrap();
+    p.format(11, 17, &|c| c.scale = Some(80.0)).unwrap();
+    p.format(18, 22, &|c| c.kern = Some(12.0)).unwrap();
+    p.format(23, 29, &|c| c.kern = Some(0.0)).unwrap();
+    let r = round(&doc_of(vec![p]));
+    let q = r.body[0].as_para().unwrap();
+    assert_eq!(q.props_at(1).spacing, Some(1.5));
+    assert_eq!(q.props_at(6).spacing, Some(-0.75));
+    assert_eq!(q.props_at(12).scale, Some(80.0));
+    assert_eq!(q.props_at(19).kern, Some(12.0));
+    assert_eq!(q.props_at(24).kern, Some(0.0));
+    assert_eq!(q.props_at(1).kern, None);
+}
+
+/// The heavy dash underline is Kul 0x17 (`kulDashHeavy`): the legacy writer encodes it there
+/// and the reader reads that form back at its weight.
+#[test]
+fn a_heavy_dash_underline_round_trips_at_its_weight() {
+    let mut p = para("heavy dash");
+    p.format(0, 10, &|c| c.underline = Some(Underline::DashHeavy)).unwrap();
+    let r = round(&doc_of(vec![p.clone()]));
+    let q = r.body[0].as_para().unwrap();
+    assert_eq!(q.plain_text(), p.plain_text());
+    assert_eq!(q.props_at(5).underline, Some(Underline::DashHeavy), "{:?}", q.props_at(5).underline);
 }
 
 /// Double strikethrough, emboss and the double-wave underline. The reader reads them once
@@ -704,4 +736,53 @@ fn compound_border_lines_round_trip() {
     let r = round(&d);
     let got: Vec<_> = r.body.iter().filter_map(|b| b.as_para()).filter_map(|p| p.props.borders.as_ref()?.bottom.map(|b| b.style)).collect();
     assert_eq!(got, styles);
+}
+
+/// Original [MS-DOC] section-property records: the compatibility start precedes the
+/// full-width version (2.2.5), with the recommended legacy limit and required u32 limit (2.6.4).
+#[test]
+fn section_page_numbers_writer_emits_legacy_then_full_start() {
+    for (start, expected) in [(Some(70_007), Some((32_766u16, 70_007u32))), (Some(u32::MAX), Some((32_766, 0x7FFF_FFFE))), (None, None)] {
+        let props = SectionProps { page_num_start: start, page_num_format: craft_wordmodel::section::NumFormat::LowerRoman, ..Default::default() };
+        let encoded = super::grpprl::sepx(&props);
+        let numbering: Vec<_> = crate::sprm::iter(&encoded.0)
+            .filter(|prl| matches!(prl.op, 0x3011 | 0x501C | 0x7044 | 0x300E))
+            .map(|prl| (prl.op, prl.operand.to_vec()))
+            .collect();
+        let operand = |op| numbering.iter().rev().find(|(code, _)| *code == op).map(|(_, bytes)| bytes.as_slice());
+        assert_eq!(operand(0x300E), Some([2].as_slice()), "the numbering format is independent from restart");
+        if let Some((legacy, full)) = expected {
+            assert_eq!(operand(0x3011), Some([1].as_slice()));
+            assert_eq!(operand(0x501C), Some(legacy.to_le_bytes().as_slice()));
+            assert_eq!(operand(0x7044), Some(full.to_le_bytes().as_slice()));
+            let legacy_at = numbering.iter().rposition(|(op, _)| *op == 0x501C).expect("legacy start");
+            let full_at = numbering.iter().rposition(|(op, _)| *op == 0x7044).expect("full-width start");
+            assert!(legacy_at < full_at, "the newer start must take effect after its compatibility form");
+        } else {
+            for op in [0x3011, 0x501C, 0x7044] {
+                assert!(operand(op).is_none(), "a continuing section does not save a restart/start property");
+            }
+        }
+    }
+}
+
+#[test]
+fn section_page_numbers_survive_public_write_read() {
+    for start in [70_007, 0x7FFF_FFFE] {
+        let mut first = para("Opening");
+        first.section = Some(Box::new(SectionProps {
+            page_num_start: Some(start),
+            page_num_format: craft_wordmodel::section::NumFormat::LowerRoman,
+            ..Default::default()
+        }));
+        let mut doc = doc_of(vec![first, para("Continuation")]);
+        doc.last_section.page_num_format = craft_wordmodel::section::NumFormat::UpperLetter;
+        let reopened = round(&doc);
+        assert_eq!(texts(&reopened), texts(&doc));
+        let first = reopened.body[0].as_para().and_then(|p| p.section.as_ref()).expect("saved first section");
+        assert_eq!(first.page_num_start, Some(start), "save must not reduce the start to the legacy operand's range");
+        assert_eq!(first.page_num_format, craft_wordmodel::section::NumFormat::LowerRoman);
+        assert_eq!(reopened.last_section.page_num_start, None, "the last section still continues");
+        assert_eq!(reopened.last_section.page_num_format, craft_wordmodel::section::NumFormat::UpperLetter);
+    }
 }
