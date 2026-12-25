@@ -47,7 +47,7 @@ pub struct ArtboardTool {
 }
 
 /// A drag on the pasteboard.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Drag {
     /// A new board, or a marquee.
     run: Option<Run<Rect>>,
@@ -168,29 +168,16 @@ impl ArtboardTool {
         let rect = drag.board();
         (drag.run.is_some() && pointer.distance(drag.press) > slop && rect.width() >= 1.0 && rect.height() >= 1.0).then_some(rect)
     }
-
-    /// Takes the running drag to `pointer` and its Shift and Alt, reports the change of the board and returns it.
-    fn follow(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> Option<Rect> {
-        let at = Self::point(pointer, cx)?;
-        let square = self.square(pointer);
-        let drag = self.drag.as_mut()?;
-        (drag.at, drag.square, drag.centre) = (at, square, pointer.mods.alt);
-        let rect = Self::drawn(drag, cx.slop, pointer.pos)?;
-        if let Some(run) = drag.run.as_mut() {
-            self.events.extend(run.follow(rect).into_iter().map(ArtboardEvent::Draw));
-        }
-        Some(rect)
-    }
 }
 
 impl CanvasTool for ArtboardTool {
-    /// Hands the host the overlay's snap lines of this pass and, while a board is drawn, takes it to the pointer and
-    /// hands over its lines: every pass, also those where the pointer rests and the host calls no `drag`, so a Shift
-    /// or Alt pressed or released there shows at once.
+    /// Hands the host the overlay's snap lines of this pass and, while a board is drawn, the lines of the board under
+    /// the pointer: every pass, also those where the pointer rests and the host calls no `drag`.
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         cx.add_snapped(std::mem::take(&mut self.overlay_snapped));
-        let Some(pointer) = cx.pointer else { return };
-        if let Some(rect) = self.follow(&pointer, cx) {
+        let (Some(drag), Some(pointer)) = (self.drag.as_ref(), cx.pointer) else { return };
+        let Some(at) = Self::point(&pointer, cx) else { return };
+        if let Some(rect) = Self::drawn(&Drag { at, square: self.square(&pointer), centre: pointer.mods.alt, ..drag.clone() }, cx.slop, pointer.pos) {
             cx.add_aligned(rect);
         }
     }
@@ -225,7 +212,17 @@ impl CanvasTool for ArtboardTool {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        self.follow(pointer, cx);
+        let Some(at) = Self::point(pointer, cx) else { return };
+        let Some(mut drag) = self.drag.take() else { return };
+        drag.at = at;
+        drag.square = self.square(pointer);
+        drag.centre = pointer.mods.alt;
+        if let Some(rect) = Self::drawn(&drag, cx.slop, pointer.pos)
+            && let Some(run) = drag.run.as_mut()
+        {
+            self.events.extend(run.follow(rect).into_iter().map(ArtboardEvent::Draw));
+        }
+        self.drag = Some(drag);
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
@@ -251,6 +248,10 @@ impl CanvasTool for ArtboardTool {
                     // A board dragged to nothing wide or tall is no board.
                     self.events.extend(run.cancel(CancelReason::Dismissed).map(ArtboardEvent::Draw));
                 }
+            }
+            // Out past the slop and back: the board that was shown is not drawn, and this is no click.
+            Some(run) if run.began() => {
+                self.events.extend(run.cancel(CancelReason::Dismissed).map(ArtboardEvent::Draw));
             }
             _ => {
                 // A click with no drag: place a board while placing, else the product's fit rule.

@@ -105,6 +105,10 @@ fn placing_puts_a_board_at_a_click_and_a_drag_still_draws() {
     assert!(matches!(events.first(), Some(ArtboardEvent::Draw(EditEvent::Begin { .. }))), "{events:?}");
     assert!(matches!(events.last(), Some(ArtboardEvent::Draw(EditEvent::Commit { .. }))), "{events:?}");
 
+    fixture.press_at(at).move_to(at + Vec2::new(60.0, 40.0)).move_to(at).release_at(at);
+    let events: Vec<ArtboardEvent> = log.borrow_mut().drain(..).collect();
+    assert!(matches!(events.last(), Some(ArtboardEvent::Draw(EditEvent::Cancel { .. }))), "a drag back to its start draws nothing: {events:?}");
+
     placing.set(None);
     fixture.press_at(at).release_at(at);
     assert!(log.borrow().is_empty(), "a click with no placing size reports nothing: {:?}", log.borrow());
@@ -391,7 +395,7 @@ fn shift_draws_a_square_board_of_the_shorter_side() {
     let from = fixture.canvas().center() + Vec2::new(0.4, 0.0);
     let to = from + Vec2::new(-60.3, 40.7);
     let last = || match log.borrow().last() {
-        Some(ArtboardEvent::Draw(EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. })) => *value,
+        Some(ArtboardEvent::Draw(EditEvent::Update { value, .. })) => *value,
         other => panic!("the drag draws a board, got {other:?}"),
     };
     fixture.press_at(from).move_to(to);
@@ -407,5 +411,6 @@ fn shift_draws_a_square_board_of_the_shorter_side() {
 
     fixture.fixture().hold(egui::Modifiers::SHIFT);
     fixture.release_at(to);
-    assert_eq!(last(), square, "the release keeps the square");
+    let events = log.borrow();
+    assert!(matches!(events.last(), Some(ArtboardEvent::Draw(EditEvent::Commit { after, .. })) if *after == square), "{events:?}");
 }
