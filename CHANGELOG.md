@@ -44,6 +44,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `guard::entities_expand_past` and `guard::entity_holds_markup` also count the entities a file declares as parameter
   entities.
 
+### craft-svg: the attribute limits count an entity's elements at each reference
+
+- `guard::too_wide` adds the attributes in an entity's value each time the file refers to the entity, as an XML reader
+  builds those elements again. It counted them once.
+- An entity that ends inside a tag with attributes, which XML does not allow, is over the limit where it is referenced.
+- `guard::too_wide` and `guard::entity_holds_markup` are true of a file that declares an entity whose name is longer
+  than 256 bytes. `preflight` and `tree` already refused these files.
+
+### craft-xml: a DTD's names end at XML's own white space
+
+- `dtd::parse` ends names only at a space, tab, carriage return or line feed, so a name keeps the other characters that
+  XML allows in it.
+- `dtd::parse` returns an error for a declaration whose parts are separated by white space that XML does not have, such
+  as a no-break space. It read such a declaration as if it had an ordinary space.
+
 ### craft-openpgp: `pgp` 0.23.1 and `rsa` 0.10.0, whose advisories are fixed
 
 - craft-openpgp uses `pgp` 0.23.1 instead of 0.21.0, and craft-pkcs7 and craft-smime use `rsa` 0.10.0 instead of

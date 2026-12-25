@@ -96,15 +96,40 @@ fn declarations(src: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// Whether `c` is XML's white space, which ends a name. `char::is_whitespace` is also true of
+/// characters that a name may hold.
+fn is_xml_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n')
+}
+
+/// An error when `declaration` has, outside its quoted strings, Unicode white space that XML
+/// allows neither between its parts nor in a name (a no-break space). It would otherwise become
+/// part of a name and look like a space in messages.
+fn refuse_other_spaces(declaration: &str) -> Result<(), String> {
+    let mut quote = None;
+    for c in declaration.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if matches!(c, '"' | '\'') => quote = Some(c),
+            None if c.is_whitespace() && !is_xml_space(c) && !crate::is_name(c.encode_utf8(&mut [0; 4])) => {
+                return Err(format!("the character U+{:04X} is not white space in XML", u32::from(c)));
+            }
+            None => {}
+        }
+    }
+    Ok(())
+}
+
 fn tokens(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     for c in s.chars() {
-        if c.is_whitespace() || "(),|?*+".contains(c) {
+        if is_xml_space(c) || "(),|?*+".contains(c) {
             if !cur.is_empty() {
                 out.push(std::mem::take(&mut cur));
             }
-            if !c.is_whitespace() {
+            if !is_xml_space(c) {
                 out.push(c.to_string());
             }
         } else {
@@ -166,7 +191,7 @@ fn particle(t: &[String], i: &mut usize, depth: usize) -> Result<Cp, String> {
 }
 
 fn parse_model(s: &str) -> Result<Model, String> {
-    let s = s.trim();
+    let s = s.trim_matches(is_xml_space);
     match s {
         "EMPTY" => return Ok(Model::Empty),
         "ANY" => return Ok(Model::Any),
@@ -284,8 +309,7 @@ fn expand_parameter_entities(src: &str, ents: &[(String, String)]) -> Result<Str
             // A name has no whitespace and no `%` (`parse` ends a name at whitespace), whatever its
             // length: the search for the closing `;` stops at the first of those, so the searches of
             // a round never overlap and a round stays linear in the text.
-            let end =
-                rest.bytes().position(|b| matches!(b, b';' | b'%') || b.is_ascii_whitespace()).filter(|&k| rest.as_bytes().get(k) == Some(&b';'));
+            let end = rest.find(|c| matches!(c, ';' | '%') || is_xml_space(c)).filter(|&k| rest.as_bytes().get(k) == Some(&b';'));
             if let Some(end) = end
                 && let Some(value) = rest.get(..end).and_then(|name| entities.get(name))
             {
@@ -318,11 +342,12 @@ pub fn parse(src: &str) -> Result<Dtd, String> {
     let mut ents: Vec<(String, String)> = Vec::new();
     for d in declarations(src)? {
         if let Some(rest) = d.strip_prefix("ENTITY") {
-            let rest = rest.trim_start();
+            refuse_other_spaces(rest).map_err(|e| format!("<!ENTITY>: {e}"))?;
+            let rest = rest.trim_start_matches(is_xml_space);
             if let Some(rest) = rest.strip_prefix('%') {
-                let rest = rest.trim_start();
-                let name: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
-                let val = rest[name.len()..].trim();
+                let rest = rest.trim_start_matches(is_xml_space);
+                let name: String = rest.chars().take_while(|c| !is_xml_space(*c)).collect();
+                let val = rest[name.len()..].trim_matches(is_xml_space);
                 let q = val.chars().next().unwrap_or('"');
                 if let Some(v) = val.strip_prefix(q).and_then(|v| v.find(q).map(|e| &v[..e])) {
                     ents.push((name, v.to_string()));
@@ -334,11 +359,13 @@ pub fn parse(src: &str) -> Result<Dtd, String> {
     let mut dtd = Dtd::default();
     for d in declarations(&text)? {
         if let Some(rest) = d.strip_prefix("ELEMENT") {
-            let rest = rest.trim_start();
-            let name: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
+            refuse_other_spaces(rest).map_err(|e| format!("<!ELEMENT>: {e}"))?;
+            let rest = rest.trim_start_matches(is_xml_space);
+            let name: String = rest.chars().take_while(|c| !is_xml_space(*c)).collect();
             let model = parse_model(&rest[name.len()..]).map_err(|e| format!("<!ELEMENT {name}>: {e}"))?;
             dtd.elements.push((name, model));
         } else if let Some(rest) = d.strip_prefix("ATTLIST") {
+            refuse_other_spaces(rest).map_err(|e| format!("<!ATTLIST>: {e}"))?;
             // name (attr type default)*; only `#REQUIRED` matters here.
             let mut words = Vec::new();
             let mut cur = String::new();
@@ -363,7 +390,7 @@ pub fn parse(src: &str) -> Result<Dtd, String> {
                         group -= 1;
                         cur.push(c);
                     }
-                    (None, c) if c.is_whitespace() && group == 0 => {
+                    (None, c) if is_xml_space(c) && group == 0 => {
                         if !cur.is_empty() {
                             words.push(std::mem::take(&mut cur));
                         }
@@ -995,6 +1022,41 @@ mod tests {
         let problems = validate(&dtd, &format!("<r>{}</r>", "<a/>".repeat(41)));
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].message.starts_with("`r` contains a, a, a"), "{problems:?}");
+    }
+
+    /// XML allows U+1680 in a name, though Unicode counts it as white space.
+    #[test]
+    fn a_name_ends_only_at_xml_white_space() {
+        for space in [" ", "\t", "\r\n"] {
+            let src = format!(
+                "<!ENTITY{space}%{space}p\u{1680}q{space}\"(a\u{1680}b,c)\"><!ELEMENT{space}r\u{1680}s{space}%p\u{1680}q;>\
+                 <!ELEMENT{space}a\u{1680}b{space}EMPTY><!ELEMENT c (#PCDATA|a\u{1680}b)*>\
+                 <!ATTLIST{space}a\u{1680}b{space}k\u{1680}l{space}CDATA{space}#REQUIRED>"
+            );
+            let dtd = parse(&src).unwrap();
+            assert_eq!(dtd.element_names().collect::<Vec<_>>(), ["r\u{1680}s", "a\u{1680}b", "c"], "{space:?}");
+            let item = "<a\u{1680}b k\u{1680}l='1'/>";
+            let valid = format!("<r\u{1680}s>{item}<c>{item}</c></r\u{1680}s>");
+            assert!(validate(&dtd, &valid).is_empty(), "{space:?}");
+            let problems = validate(&dtd, &valid.replacen(" k\u{1680}l='1'", "", 1));
+            assert!(problems.len() == 1 && problems[0].message.contains("k\u{1680}l"), "{problems:?}");
+        }
+    }
+
+    #[test]
+    fn white_space_that_xml_does_not_have_is_refused_between_the_parts_of_a_declaration() {
+        for declaration in [
+            "<!ELEMENT r (a,\u{A0}b)>",
+            "<!ELEMENT r\u{3000}(a,b)>",
+            "<!ELEMENT r EMPTY><!ATTLIST r k\u{A0}CDATA #REQUIRED>",
+            "<!ELEMENT r EMPTY><!ENTITY %\u{A0}p 'x'>",
+            "<!ELEMENT r EMPTY><!ENTITY\u{A0}% p 'x'>",
+        ] {
+            let error = parse(declaration).unwrap_err();
+            assert!(error.contains("is not white space in XML"), "{declaration:?}: {error}");
+        }
+        // In a quoted string it is text.
+        assert!(parse("<!ENTITY % p 'a\u{A0}b'><!ELEMENT r EMPTY><!ATTLIST r k CDATA 'a\u{A0}b'>").is_ok());
     }
 
     #[test]

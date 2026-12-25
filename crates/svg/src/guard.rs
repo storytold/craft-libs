@@ -297,8 +297,15 @@ fn count_doctype_bytes(count: usize) {
     let _ = count;
 }
 
-/// What entity `name` expands to (bytes), references in its value followed.
-fn expanded<'a>(name: &'a str, entities: &HashMap<&'a str, Vec<&'a str>>, memo: &mut HashMap<&'a str, usize>, depth: u32) -> usize {
+/// The sum of `own` over the values that a reference to entity `name` expands to, references in its
+/// value followed: with a value's length, the bytes it expands to.
+fn expanded<'a>(
+    name: &'a str,
+    entities: &HashMap<&'a str, Vec<&'a str>>,
+    own: &impl Fn(&str) -> usize,
+    memo: &mut HashMap<&'a str, usize>,
+    depth: u32,
+) -> usize {
     if let Some(n) = memo.get(name) {
         return *n;
     }
@@ -308,14 +315,39 @@ fn expanded<'a>(name: &'a str, entities: &HashMap<&'a str, Vec<&'a str>>, memo: 
     }
     let mut most = 0usize;
     for value in values {
-        let mut total = value.len();
+        let mut total = own(value);
         for inner in references(value) {
-            total = total.saturating_add(expanded(inner, entities, memo, depth + 1));
+            total = total.saturating_add(expanded(inner, entities, own, memo, depth + 1));
         }
         most = most.max(total);
     }
     memo.insert(name, most);
     most
+}
+
+/// Whether `total` and what every reference in `svg` to one of `entities` adds to it ([`expanded`])
+/// come to more than `most`.
+fn references_add_past<'a>(
+    svg: &'a str,
+    entities: &HashMap<&'a str, Vec<&'a str>>,
+    own: &impl Fn(&str) -> usize,
+    mut total: usize,
+    most: usize,
+) -> bool {
+    let mut memo = HashMap::new();
+    for name in references(svg) {
+        total = total.saturating_add(expanded(name, entities, own, &mut memo, 0));
+        if total > most {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether one of `entities` has a name longer than [`references`] looks for. Its value isn't
+/// recorded, so a check that reads the values refuses the document instead.
+fn has_overlong_name(entities: &HashMap<&str, Vec<&str>>) -> bool {
+    entities.keys().any(|name| name.len() > MAX_NAME)
 }
 
 /// Whether the references to the entities `svg` declares expand to more than `most` bytes in
@@ -325,19 +357,7 @@ pub fn entities_expand_past(svg: &str, most: usize) -> bool {
     if entities.is_empty() {
         return false;
     }
-    // A reference to a longer name isn't looked for: refuse such a declaration instead.
-    if entities.keys().any(|name| name.len() > MAX_NAME) {
-        return true;
-    }
-    let mut memo = HashMap::new();
-    let mut total = 0usize;
-    for name in references(svg) {
-        total = total.saturating_add(expanded(name, &entities, &mut memo, 0));
-        if total > most {
-            return true;
-        }
-    }
-    false
+    has_overlong_name(&entities) || references_add_past(svg, &entities, &|value: &str| value.len(), 0, most)
 }
 
 /// Whether the document type of `svg` declares an entity whose value holds markup (a `<`). Such
@@ -346,10 +366,12 @@ pub fn entities_expand_past(svg: &str, most: usize) -> bool {
 /// refuse these outright instead of counting them ([`prescan`] counts them ten times). Text that
 /// only looks like a declaration in another entity's value counts too; comments are skipped.
 /// `&#60;` is text, not markup, and a declaration (`<!ELEMENT …>`) in a parameter entity's value
-/// becomes no element.
+/// becomes no element. The value of an entity whose name is longer than 256 bytes isn't read: it
+/// counts as markup.
 pub fn entity_holds_markup(svg: &str) -> bool {
     let declaration = |rest: &str| rest.strip_prefix('!').is_some_and(|kind| kind.starts_with(|c: char| c.is_ascii_alphabetic()));
-    declared(svg).values().flatten().any(|value| value.split('<').skip(1).any(|rest| !declaration(rest)))
+    let entities = declared(svg);
+    has_overlong_name(&entities) || entities.values().flatten().any(|value| value.split('<').skip(1).any(|rest| !declaration(rest)))
 }
 
 /// The most attributes one element may have, as a limit for [`too_wide`]: real elements have a
@@ -366,38 +388,68 @@ pub const MAX_ATTRIBUTE_WORK: usize = 1 << 28;
 /// attribute against the earlier ones on its element, so an element with millions of them is
 /// quadratic work before any other limit applies. Counted as quoted values per start tag,
 /// before a reader sees them; the declarations of a document type count as one element, as
-/// entities can hold elements.
+/// entities can hold elements, and the elements in an entity's value count again at each
+/// reference to it. Also true when an entity's name is longer than 256 bytes, as its value isn't
+/// read.
 pub fn too_wide(svg: &str, most: usize, most_work: usize) -> bool {
-    let data = svg.as_bytes();
-    let find = |from: usize, pat: &[u8]| -> usize {
-        data.get(from..).and_then(|r| r.windows(pat.len()).position(|w| w == pat)).map_or(data.len(), |p| from + p + pat.len())
-    };
-    let (mut i, mut work) = (0usize, 0usize);
-    let mut over = |attrs: usize| {
+    let mut work = 0usize;
+    let over = |attrs: usize, _closed: bool| {
         work = work.saturating_add(attrs.saturating_mul(attrs));
         attrs > most || work > most_work
     };
+    if any_element(svg.as_bytes(), over) {
+        return true;
+    }
+    if !svg.contains("<!ENTITY") {
+        return false;
+    }
+    let entities = declared(svg);
+    // Namespace entities, the usual ones, add nothing where they are referenced.
+    has_overlong_name(&entities)
+        || entities.values().flatten().any(|value| attribute_work(value) > 0) && references_add_past(svg, &entities, &attribute_work, work, most_work)
+}
+
+/// What the elements in `value`, the value of an entity, add to the attribute work ([`too_wide`])
+/// each time it is referenced. `usize::MAX` for a value that ends inside a tag that has
+/// attributes: a reader may add those to the next element's, and XML doesn't allow such a value.
+fn attribute_work(value: &str) -> usize {
+    let mut work = 0usize;
+    any_element(value.as_bytes(), |attrs, closed| {
+        work = if closed || attrs == 0 { work.saturating_add(attrs.saturating_mul(attrs)) } else { usize::MAX };
+        false
+    });
+    work
+}
+
+/// Whether `found` is true of an element in the XML text `data`; the search stops at the first.
+/// It is given the attributes of each start tag and whether the text closes the tag. A document
+/// type is one element, with half its quotes as attributes.
+fn any_element(data: &[u8], mut found: impl FnMut(usize, bool) -> bool) -> bool {
+    let mut i = 0usize;
     while let Some(off) = data.get(i..).and_then(|r| r.iter().position(|b| *b == b'<')) {
         i += off;
         let rest = data.get(i..).unwrap_or(&[]);
         if rest.starts_with(b"<!--") {
-            i = find(i + 4, b"-->");
+            i = past(data, i + 4, b"-->");
         } else if rest.starts_with(b"<![CDATA[") {
-            i = find(i + 9, b"]]>");
+            i = past(data, i + 9, b"]]>");
         } else if rest.starts_with(b"<!DOCTYPE") {
             // To the `>` after the `]` closing its subset (its first `>` when it has none),
             // quoted literals, comments and instructions skipped.
             let head = declaration_end(data, i);
-            let end = if data.get(head.wrapping_sub(1)) == Some(&b'[') { find(subset_end(data, head), b">") } else { head };
+            let end = if data.get(head.wrapping_sub(1)) == Some(&b'[') { past(data, subset_end(data, head), b">") } else { head };
             let quotes = data.get(i..end).unwrap_or(&[]).iter().filter(|b| matches!(**b, b'"' | b'\'')).count();
-            if over(quotes / 2) {
+            if found(quotes / 2, true) {
                 return true;
             }
             i = end;
         } else if rest.starts_with(b"<?") {
-            i = find(i + 2, b"?>");
+            i = past(data, i + 2, b"?>");
         } else if rest.starts_with(b"<!") || rest.starts_with(b"</") {
-            i = find(i + 2, b">");
+            i = past(data, i + 2, b">");
+        } else if !starts_name(rest.strip_prefix(b"<")) {
+            // Every tag has a name, so this is a `<` in text, which an entity's value may hold.
+            i += 1;
         } else {
             // A start tag: to its `>` outside quotes.
             let (mut quote, mut j, mut attrs) = (None, i + 1, 0usize);
@@ -414,7 +466,7 @@ pub fn too_wide(svg: &str, most: usize, most_work: usize) -> bool {
                 }
                 j += 1;
             }
-            if over(attrs) {
+            if found(attrs, j < data.len()) {
                 return true;
             }
             i = j + 1;
@@ -626,6 +678,62 @@ mod tests {
         let dtd = format!("<!DOCTYPE svg [<!ENTITY e '<g{}/>'>]><svg>&e;</svg>", many(5000));
         assert!(wide(&dtd), "entities can hold elements");
         assert!(!wide("<?xml version='1.0'?><!DOCTYPE svg [<!ENTITY ns 'http://www.w3.org/2000/svg'>]><svg/>"));
+    }
+
+    /// A file whose document type declares `entities` and whose root holds `body`.
+    fn declaring(entities: &str, body: &str) -> String {
+        format!("<!DOCTYPE svg [{entities}]><svg>{body}</svg>")
+    }
+
+    #[test]
+    fn the_attributes_in_an_entity_count_at_each_reference() {
+        // Three attributes, and four pairs of quotes in the document type.
+        let entity = "<!ENTITY a \"<g x='1' y='2' z='3'/>\">";
+        let (each, declared) = (3 * 3, 4 * 4);
+        for times in [0, 1, 5] {
+            let text = declaring(entity, &"&a;".repeat(times));
+            let work = declared + times * each;
+            assert!(reads(&text) && !too_wide(&text, 4, work) && too_wide(&text, 4, work - 1), "{times}");
+        }
+        // Through another entity, whose own two references count as well, on top of the elements
+        // that the file itself has.
+        let nested = declaring(&format!("{entity}<!ENTITY b '&a;&a;'>"), "<g x='1' y='2'/>&b;&b;&b;");
+        let work = 5 * 5 + 2 * 2 + (2 + 3 * 2) * each;
+        assert!(reads(&nested) && !too_wide(&nested, 5, work) && too_wide(&nested, 5, work - 1));
+    }
+
+    #[test]
+    fn an_entity_without_attributes_adds_no_attribute_work() {
+        let entities = "<!ENTITY ns 'http://www.w3.org/2000/svg'><!ENTITY t '1 < \"2\"'><!ENTITY g '<g></g>'>";
+        let text = declaring(entities, &format!("{}<g id=\"{}\"/>", "&g;".repeat(50), "&ns;&t;".repeat(50)));
+        // Four pairs of quotes in the document type, and the one attribute.
+        assert!(reads(&text) && !too_wide(&text, 4, 4 * 4 + 1));
+        assert!(!wide(&declaring("<!ENTITY a '&a;'>", "&a;")), "nor does one that refers to itself");
+        assert!(wide(&declaring("<!ENTITY a \"<g x='1'/>&a;\">", "&a;")), "unless it has attributes to repeat");
+    }
+
+    #[test]
+    fn a_referenced_entity_that_ends_inside_a_tag_with_attributes_is_too_wide() {
+        let entities = "<!ENTITY a \"<g x='1'\"><!ENTITY b \"<g\">";
+        let text = declaring(entities, "&a;<g/>");
+        assert!(reads(&text) && wide(&text));
+        // One nothing refers to, and one with no attribute.
+        for body in ["<g/>", "&b;<g/>"] {
+            let text = declaring(entities, body);
+            assert!(reads(&text) && !wide(&text), "{body}");
+        }
+    }
+
+    #[test]
+    fn an_entity_whose_name_is_too_long_to_look_for_is_refused() {
+        let file = |length: usize, value: &str| {
+            let name = "n".repeat(length);
+            declaring(&format!("<!ENTITY {name} \"{value}\">"), &format!("&{name};"))
+        };
+        let (longest, longer) = (file(MAX_NAME, "text"), file(MAX_NAME + 1, "<g x='1'/>"));
+        assert!(reads(&longest) && !entity_holds_markup(&longest) && !wide(&longest));
+        assert!(reads(&longer) && entity_holds_markup(&longer) && wide(&longer));
+        assert!(entity_holds_markup(&file(MAX_NAME, "<g/>")), "the longest name's value is read");
     }
 
     #[test]
