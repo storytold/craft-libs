@@ -448,6 +448,39 @@ fn geometry_tracking_preserves_the_pre_run_props_key() {
     }
 }
 
+/// A view that stops reading a scoped value takes the read out of the record of the view around it in the same run, so
+/// the outer view's next replay adds what its real run would.
+#[trial]
+fn a_nested_view_that_stops_reading_geometry_leaves_the_outer_record() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::contract::overlay::PopupRegion;
+    use craft_ui::testing::{MemoRun, audit_replays, last_frame_memo_runs};
+    use egui::{Ui, Vec2};
+
+    fn inner(reads: &mut bool, ui: &mut Ui) {
+        let _ = ui.allocate_space(Vec2::new(12.0, 10.0));
+        if *reads {
+            let _ = Env::of(ui).get::<PopupRegion>();
+        }
+    }
+
+    fn outer(reads: &mut (bool, ()), ui: &mut Ui) {
+        let _ = MemoView::new("inner", reads.0, inner).show(ui);
+    }
+
+    let mut frames = Frames::new();
+    audit_replays(&frames.ctx, true);
+    for reads in [true, false, true] {
+        for _ in 0..3 {
+            frames.frame(vec![], |ui| {
+                let _ = MemoView::new("outer", (reads, ()), outer).show(ui);
+            });
+        }
+        let runs = last_frame_memo_runs(&frames.ctx);
+        assert!(runs.iter().any(|(_, _, run)| *run == MemoRun::Replayed), "the views settled, so the audit compared them: {runs:?}");
+    }
+}
+
 #[trial]
 fn kept_measure_follows_changed_popup_bounds() {
     use craft_ui::contract::overlay::PopupRegion;

@@ -198,6 +198,13 @@ pub trait LayerTree: PlainData {
         None
     }
 
+    /// The tooltip over the empty part of the row of layer `id`, right of its name (PhotoCraft: the layer's blend mode,
+    /// Opacity and Fill, a line each). `None`, the default, shows none.
+    fn row_tip(&self, id: &Self::Id) -> Option<Label> {
+        let _ = id;
+        None
+    }
+
     /// The layer under the pointer on the canvas, drawn with the list's hover look.
     fn hovered(&self) -> Option<Self::Id> {
         None
@@ -800,7 +807,7 @@ pub struct LayerProperties {
     pub fill: f64,
     /// The layer's locks.
     pub locks: LayerLocks,
-    /// False for the Background: blend, Opacity and Fill grey out.
+    /// False for the Background and a layer with Lock all on: blend, Opacity and Fill grey out.
     pub editable: bool,
     /// False where the document takes no locks (an Indexed Color document): the five lock buttons grey out.
     pub locks_enabled: bool,

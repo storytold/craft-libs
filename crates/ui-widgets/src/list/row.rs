@@ -608,6 +608,12 @@ pub struct ListRow<'a> {
     pub(super) statuses: Vec<StatusCell>,
     /// The tooltips over text cells (`cell_tip`), one per column.
     pub(super) tips: Vec<(ColumnKey, Label)>,
+    /// A tooltip over the empty room between the end of the label and the trailing items, shown below the row. The
+    /// room starts past the label, a detail beside or under it and the lines below; on a heading it ends before the
+    /// detail. The label keeps its own, its whole text while it is cut; a row whose text leaves no room, and a row
+    /// with a progress line, shows no tooltip here.
+    #[prop(into)]
+    pub(super) room_tip: Option<Label>,
     /// An icon before the label. A thumbnail takes its place.
     #[prop]
     pub(super) icon: Option<IconSpec<'a>>,
@@ -849,6 +855,7 @@ impl<'a> ListRow<'a> {
             texts: Vec::new(),
             statuses: Vec::new(),
             tips: Vec::new(),
+            room_tip: None,
             icon: None,
             lead_paint: None,
             lead: None,
@@ -948,9 +955,11 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// The sub-row form and the divider under the row, from the collection's row state.
+    /// The sub-row form, the rename editor in the label's place and the divider under the row, from the collection's row
+    /// state.
     #[must_use]
     pub(crate) fn sub_row(mut self, row: &RowState) -> Self {
+        self.renaming |= row.renaming;
         self.sub_row = row.sub_row.is_some();
         self.sub_steps = row.sub_row.unwrap_or(0);
         self.divider_below = !row.continued && !row.last;

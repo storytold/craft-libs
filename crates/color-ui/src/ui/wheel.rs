@@ -687,11 +687,16 @@ pub(super) fn vertex(h: f32, s: f32, b: f32) -> egui::Color32 {
 }
 
 pub(crate) fn ring_mesh(geometry: &WheelGeometry) -> Mesh {
+    ring_mesh_along(geometry, hue_direction)
+}
+
+/// The ring in full colours, each hue in its `direction` from the centre.
+pub(super) fn ring_mesh_along(geometry: &WheelGeometry, direction: impl Fn(f32) -> Vec2) -> Mesh {
     let mut mesh = Mesh::default();
     for k in 0..=RING_STEPS {
         let hue = k as f32 / RING_STEPS as f32 * 360.0;
         let color = vertex(hue, 100.0, 100.0);
-        let dir = hue_direction(hue);
+        let dir = direction(hue);
         mesh.colored_vertex(geometry.center + dir * geometry.inner, color);
         mesh.colored_vertex(geometry.center + dir * geometry.outer, color);
     }

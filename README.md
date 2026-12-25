@@ -476,8 +476,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   revisions panel, presence, voting, cursor chat and join over the app's own transport (`ui`
   feature).
 - [`craft-artcraft-ui`](crates/artcraft-ui/README.md): the ArtCraft account screens: the sign-in dialog with its code,
-  "Is this you?", the account page and row with the credits and their notices, signing out, and a panel with the person's
-  own pictures and folders. They take plain data and report the button pressed, and build for the web.
+  "Is this you?", the account page and row with the credits and their notices, and signing out. Also a panel with the
+  person's own pictures and folders, and the Generate Image panel with its dialogs. They take plain data and report the
+  button pressed, and build for the web.
 - [`craft-settings`](crates/settings/README.md): `config.toml` settings storage for every app: platform folders, portable mode and overrides, atomic saves while running, backup, damaged-file recovery and schema migrations, plus remembered dialog options and preset folders (also on wasm32). Policy in [docs/settings-storage.md](docs/settings-storage.md).
 - [`craft-shared-vec`](crates/shared-vec/README.md): an ordered, indexed list whose clones share storage, for document trees kept in an undo history: an edit copies the blocks on its path instead of the whole list, and `bytes_not_in` counts what keeping two versions costs. Reads and writes as a plain sequence with `serde`.
 - [`craft-sheet`](crates/sheet/README.md): spreadsheet vocabulary shared by `craft-xls`, `craft-xlsx` and `craft-ods`: cell positions and A1 text, cell values and error values, sheet-name quoting, Excel's built-in number formats and indexed colour palette. Not a file format; no dependencies.
@@ -518,7 +519,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   tests and reads their version under a byte limit and a timeout. Its `fixtures` module (native targets
   only) generates test fixtures under `target/fixtures` and publishes each one under a lock. Its `temp`
   module makes a new test folder, private to the user on Unix, that is removed with its contents when
-  dropped (best effort). Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
+  dropped (best effort). Its `port` module (native targets only) holds a loopback port number for one
+  test, which can close it and listen on it again. Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
   strategies and geometry assertions (Hausdorff closeness); that feature alone pulls in `craft-geom`,
   `kurbo` and `proptest`, and the kernel crates take it from integration tests only. Not published.
 - [`craft-text`](crates/text/README.md): text processing below the composer: line breaking, bidi and

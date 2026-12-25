@@ -195,11 +195,17 @@ fn a_folder_without_a_name_that_can_be_shown_is_called_folder() {
 }
 
 #[trial]
-fn a_nested_folder_stands_in_from_the_one_it_is_in() {
-    let mut rig = Rig::new(view(|_| ()));
-    click(&mut rig.fixture, "Show");
-    let start = |text: &str| rig.fixture.texts().iter().find(|painted| painted.text == text).expect("the folder").rect.left();
-    assert!(start("Sketches") > start("Clients"));
+fn each_level_of_nested_folders_stands_in_by_the_same_step() {
+    for (panel, window) in [(260.0, 280.0), (800.0, 820.0)] {
+        let nested = vec![folder("c", "Clients", 0), folder("n", "Northern Lakes", 1), folder("s", "Sketches", 2)];
+        let mut rig = Rig::new(view(|view| view.folders = LibraryFolders::Ready(nested)));
+        rig.room.set(vec2(panel, 600.0));
+        rig.fixture.window(vec2(window, 700.0)).settle();
+        click(&mut rig.fixture, "Show");
+        let start = |text: &str| rig.fixture.texts().iter().find(|painted| painted.text == text).expect("the folder").rect.left();
+        let steps = [start("Northern Lakes") - start("Clients"), start("Sketches") - start("Northern Lakes")];
+        assert!(steps[0] > 0.0 && (steps[0] - steps[1]).abs() < 0.5, "uneven steps in a panel {panel} wide: {steps:?}");
+    }
 }
 
 #[trial]

@@ -1,7 +1,7 @@
 //! `ToolRail`: the rail of tool slots, with hidden tools, the last-used tool per slot and as many columns as its width
 //! holds.
 
-use super::flyout::{FlyoutButton, SlotEdit};
+use super::flyout::{FlyoutButton, FlyoutMarks, SlotEdit};
 use super::words::RailWords;
 use crate::buttons::{ActiveLook, IconButton};
 use crate::contract::{
@@ -15,7 +15,7 @@ use crate::docking::{DockGrid, DockSizes};
 use crate::layout::RowAlign;
 use crate::layout_components::{Row, Stack};
 use crate::runtime::access::{Name, part_key};
-use crate::runtime::commands::{ResolvedCommand, resolver_in};
+use crate::runtime::commands::{self, ResolvedCommand, resolver_in};
 use crate::runtime::env::{AppValues, Env, EnvValue, Label};
 use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
 use crate::tabs::TornOff;
@@ -268,6 +268,13 @@ pub struct ToolRail<'a, T: Value + MemoProps + PlainData + 'static> {
     /// reference application; the rail still reports the double click. The Extra Tools slot does not take part.
     #[prop(flag)]
     double_click_flyouts: bool,
+    /// The pointer over a tool slot's or the Edit Toolbar button opens its flyout at once, a one-row one for a one-tool
+    /// slot, and leaving both closes it ([`FlyoutButton`]'s `hover_opens`).
+    #[prop(flag)]
+    hover_flyouts: bool,
+    /// Which buttons, the Edit Toolbar button's cell included, draw the corner triangle ([`FlyoutButton`]'s `marks`).
+    #[prop]
+    flyout_marks: FlyoutMarks,
     /// The tips the tools' buttons and flyout rows show in place of the command tooltip, where a tool has one.
     #[prop]
     tips: Option<&'a dyn ToolTips<T>>,
@@ -319,6 +326,8 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             mark: None,
             reveal: None,
             double_click_flyouts: false,
+            hover_flyouts: false,
+            flyout_marks: FlyoutMarks::Groups,
             tips: None,
             density: RailDensity::Regular,
             active_look: ActiveLook::Accent,
@@ -401,6 +410,8 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             mark: self.mark,
             reveal: self.reveal,
             double_click_flyouts: self.double_click_flyouts,
+            hover_flyouts: self.hover_flyouts,
+            flyout_marks: self.flyout_marks,
             key: self.automation_key_ref().map(Arc::from),
             footer: scrolled,
         }
@@ -433,13 +444,15 @@ struct GridProps<'a, T: PlainData> {
     mark: Option<&'a T>,
     reveal: Option<&'a T>,
     double_click_flyouts: bool,
+    hover_flyouts: bool,
+    flyout_marks: FlyoutMarks,
     /// The rail's automation key, which its slots and flyout rows are keyed under: a new key reruns the grid.
     key: Option<Arc<str>>,
     sent: Outbox<'a, RailEvent<T>>,
 }
 
-/// The host's tool tips, keyed by which tools have a tip, how they follow the tooltip preference, and the host's
-/// revision of their content.
+/// The host's tool tips, keyed by which tools have a tip, how they follow the tooltip preference, how long they wait,
+/// and the host's revision of their content.
 #[derive(MemoProps)]
 struct HostTips<'a, T> {
     #[memo_props(
@@ -450,6 +463,7 @@ struct HostTips<'a, T> {
     /// Whether each tool of the slots, in order, has a tip.
     has: Vec<bool>,
     independent_of_plain_tooltips: bool,
+    delay: Option<f64>,
     revision: u64,
 }
 
@@ -460,7 +474,7 @@ impl<'a, T> HostTips<'a, T> {
         T: 's,
     {
         let has = slots.into_iter().flat_map(|slot| &slot.tools).map(|tool| tips.has(&tool.id)).collect();
-        HostTips { tips, has, independent_of_plain_tooltips: tips.independent_of_plain_tooltips(), revision: tips.revision() }
+        HostTips { tips, has, independent_of_plain_tooltips: tips.independent_of_plain_tooltips(), delay: tips.delay(), revision: tips.revision() }
     }
 }
 
@@ -483,6 +497,8 @@ struct Draw<'a, T: PlainData> {
     mark: Option<&'a T>,
     reveal: Option<&'a T>,
     double_click_flyouts: bool,
+    hover_flyouts: bool,
+    flyout_marks: FlyoutMarks,
     key: Option<Arc<str>>,
     /// The host's footer when it scrolls with the slots ([`ToolRail::footer_scrolls`]).
     footer: Option<FooterFn<'a>>,
@@ -530,6 +546,8 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
             mark: self.mark,
             reveal: self.reveal,
             double_click_flyouts: self.double_click_flyouts,
+            hover_flyouts: self.hover_flyouts,
+            flyout_marks: self.flyout_marks,
             key: self.key.clone(),
             sent: Outbox::new(events),
         };
@@ -557,6 +575,8 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
         mark,
         reveal,
         double_click_flyouts,
+        hover_flyouts,
+        flyout_marks,
         ..
     } = *props;
     let tips = tips.map(|tips| tips.tips);
@@ -608,6 +628,8 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                             marked: row_of(mark),
                                             reveal: row_of(reveal),
                                             double_click_flyouts,
+                                            hover_flyouts,
+                                            flyout_marks,
                                             key: rail_key.clone(),
                                             row_keys: row_keys.clone(),
                                             sent: Outbox::new(&mut events),
@@ -632,7 +654,18 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                         match extras.filter(|extras| !editing && !extras.tools.is_empty()) {
                                             Some(extras) => {
                                                 let marked = mark.and_then(|mark| extras.tools.iter().position(|tool| tool.id == *mark));
-                                                let extra = ExtraSlot { slot: extras, current, last_used, opens, label, icon, tips, marked };
+                                                let extra = ExtraSlot {
+                                                    slot: extras,
+                                                    current,
+                                                    last_used,
+                                                    opens,
+                                                    hover_flyouts,
+                                                    flyout_marks,
+                                                    label,
+                                                    icon,
+                                                    tips,
+                                                    marked,
+                                                };
                                                 for event in extra.show(ui) {
                                                     sent.send(event);
                                                 }
@@ -662,6 +695,8 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                                     .id_salt("edit-toolbar")
                                                     .label(label.clone())
                                                     .opens(opens)
+                                                    .hover_opens(hover_flyouts)
+                                                    .marks(flyout_marks)
                                                     .lead_row(label)
                                                     .idle_icon(icon);
                                                 // Only the host's current tool sets a state; otherwise the cell reports none.
@@ -692,12 +727,27 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
     (edit_toolbar, shown_at)
 }
 
+/// Tells `commands::shown` where a slot's tools are: its button shows the tool `shown`, and its flyout holds the rest.
+/// `states` are the resolved commands of `tools`, in order. A measuring run shows nothing.
+fn note_shown<T>(ui: &Ui, rect: Rect, tools: &[&RailTool<T>], shown: &RailTool<T>, states: &[Option<Arc<ResolvedCommand>>]) {
+    if crate::runtime::measure::active(ui.ctx()) {
+        return;
+    }
+    let is_shown = |tool: &RailTool<T>| std::ptr::eq(tool, shown);
+    let state = tools.iter().position(|tool| is_shown(tool)).and_then(|at| states.get(at)).and_then(Option::as_ref);
+    let label = state.map_or(Label::Empty, |state| Label::Shared(Arc::clone(&state.label)));
+    let behind = tools.iter().filter(|tool| !is_shown(tool)).map(|tool| tool.command.clone()).collect();
+    commands::shows_group(ui, rect, label, &Arc::new(shown.command.clone()), &behind);
+}
+
 /// The Extra Tools slot in the Edit Toolbar button's cell.
 struct ExtraSlot<'a, T> {
     slot: &'a ToolSlot<T>,
     current: &'a T,
     last_used: &'a LastUsed<T>,
     opens: Side,
+    hover_flyouts: bool,
+    flyout_marks: FlyoutMarks,
     /// The Edit Toolbar row's name, which also names the slot while it shows the edit icon.
     label: Label,
     icon: IconId,
@@ -710,7 +760,7 @@ struct ExtraSlot<'a, T> {
 impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
     /// Shows the slot's button; returns what it reported.
     fn show(self, ui: &mut Ui) -> Vec<RailEvent<T>> {
-        let ExtraSlot { slot, current, last_used, opens, label, icon, tips, marked } = self;
+        let ExtraSlot { slot, current, last_used, opens, hover_flyouts, flyout_marks, label, icon, tips, marked } = self;
         let resolve = resolver_in(ui);
         let states: Vec<Option<Arc<ResolvedCommand>>> = slot.tools.iter().map(|tool| resolve(tool.command.clone())).collect();
         let backdrop = crate::runtime::env::Env::of(ui).get::<crate::style::ModalBackdrop>();
@@ -727,6 +777,8 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
             .selected(selected)
             .resolved(&states)
             .opens(opens)
+            .hover_opens(hover_flyouts)
+            .marks(flyout_marks)
             .lead_row(label)
             .idle_icon(icon)
             .context_selects();
@@ -737,6 +789,7 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
             button = button.marked_row(at);
         }
         let out = show_tooltip(button, ui, tips, &shown.id);
+        note_shown(ui, out.response.rect, &tools, shown, &states);
         // The slot wears the mark; while its flyout is open the tool's row does.
         if marked.is_some() && !out.opened {
             TargetMark::new(out.response.rect).id_salt(("mark", slot.id)).show_mark(ui);
@@ -778,6 +831,8 @@ struct SlotProps<'a, T: PlainData> {
     marked: Option<usize>,
     reveal: Option<usize>,
     double_click_flyouts: bool,
+    hover_flyouts: bool,
+    flyout_marks: FlyoutMarks,
     /// The rail's automation key, which the slot is keyed under by the tool it shows.
     key: Option<Arc<str>>,
     /// The key the slot's flyout rows are keyed under.
@@ -788,8 +843,24 @@ struct SlotProps<'a, T: PlainData> {
 /// One slot's button, with the mark beside it while the slot wears it. The result is the button's rect, `None` for a
 /// slot whose tools are all hidden.
 fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, ui: &mut Ui) -> Option<Rect> {
-    let SlotProps { slots, index, current, last_used, hidden, editing, opens, columns, tear_off, tips, marked, reveal, double_click_flyouts, .. } =
-        *props;
+    let SlotProps {
+        slots,
+        index,
+        current,
+        last_used,
+        hidden,
+        editing,
+        opens,
+        columns,
+        tear_off,
+        tips,
+        marked,
+        reveal,
+        double_click_flyouts,
+        hover_flyouts,
+        flyout_marks,
+        ..
+    } = *props;
     let tips = tips.map(|tips| tips.tips);
     let slot = slots.get(index)?;
     let hidden = hidden_in(hidden);
@@ -812,6 +883,8 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
     let selected = current.is_some_and(|current| tools.iter().enumerate().any(|(at, tool)| tool.id == *current && on(at)));
     let mut button = FlyoutButton::new(&owned, &shown.id)
         .double_click_opens(double_click_flyouts)
+        .hover_opens(hover_flyouts)
+        .marks(flyout_marks)
         .id_salt(("slot", slot.id))
         .selected(selected)
         .enabled((0..tools.len()).any(on))
@@ -844,6 +917,7 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
         button = button.row_keys(rows.clone());
     }
     let out = show_tooltip(button, ui, tips, &shown.id);
+    note_shown(ui, out.response.rect, &tools, shown, &states);
     // The slot wears the mark; while its flyout is open the tool's row does.
     if marked.is_some() && !out.opened {
         TargetMark::new(out.response.rect).id_salt(("mark", slot.id)).show_mark(ui);

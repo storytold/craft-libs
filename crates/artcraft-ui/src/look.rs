@@ -3,12 +3,13 @@
 
 use std::cell::Cell;
 
+use craft_behavior::Proposal;
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Gap, LeastWidth, Pad, Props as _, RowAlign, Show as _, ShowContainer as _, Sizing, clicked};
+use craft_ui::contract::{Gap, LeastHeight, LeastWidth, Pad, Props as _, RowAlign, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::{Spinner, SpinnerSize, Text};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::notices::{Notice, NoticeCardLook, NoticeLayout};
+use craft_ui::notices::{Notice, NoticeCardLook, NoticeIcon, NoticeLayout};
 use craft_ui::runtime::env::{Label, Overrides, with_env};
 use craft_ui::runtime::measure;
 use craft_ui::style::SurfaceKind;
@@ -20,6 +21,22 @@ use egui::Ui;
 pub(crate) fn body(ui: &mut Ui, mut content: impl FnMut(&mut Ui)) {
     let sizing = if measure::active(ui.ctx()) { Sizing::RoleWidthAtMost(LeastWidth::Dialog) } else { Sizing::FillWidth };
     Stack::new().sizing(sizing).gap(Gap::Section).id_salt("body").show(ui, |ui, _| content(ui));
+}
+
+/// Ends a stack with its gap, so that what follows outside it stands as far off as its own parts do.
+pub(crate) fn end_gap(ui: &mut Ui) {
+    Row::new().least_height(LeastHeight::Points(0.0)).id_salt("end").show(ui, |_, _| ());
+}
+
+/// Shows the button that `button` makes with its whole label: in a row that is too short, the texts beside it give way.
+/// Reports a press.
+pub(crate) fn whole_button(ui: &mut Ui, id: &'static str, button: impl Fn() -> Button<'static>) -> bool {
+    let width = button().id_salt(id).measure_in(ui, Proposal::Ideal).x;
+    let mut pressed = false;
+    Row::new().least_points(width).id_salt((id, "whole")).show(ui, |ui, _| {
+        pressed |= clicked(&button().id_salt(id).show(ui));
+    });
+    pressed
 }
 
 /// The sunken plate a screen's large value stands on: the code, the account, the credits. Without a `value` its content
@@ -35,6 +52,12 @@ pub(crate) fn centered_plate(ui: &mut Ui, mut content: impl FnMut(&mut Ui)) {
     plate(ui, true, |ui| {
         Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| content(ui));
     });
+}
+
+/// `text` with each of its lines in the middle of the room.
+pub(crate) fn centered_text(ui: &mut Ui, text: impl Into<Label>) {
+    let notice = Notice::new(Tone::Neutral, text).layout(NoticeLayout::Centred).icon(NoticeIcon::None);
+    notice.sizing(Sizing::FillWidth).show(ui);
 }
 
 /// `text` after a spinner: something is under way.
