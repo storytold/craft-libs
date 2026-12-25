@@ -770,17 +770,33 @@ impl TextRun<'_> {
 
     /// The cut of `kept` (bytes of `full`) at `wrap`'s place that keeps the most characters within `max_width`, found
     /// by bisection over the character count; at least the ellipsis alone.
+    ///
+    /// A name cut keeps the extension whole from one count on. A narrow extension after wide letters is then narrower
+    /// than the cut one character shorter, which gives the extension up for a wider letter of the name, so the counts
+    /// that keep the extension are tried first and the shorter ones only when none of them fits.
     fn fit(layout: &dyn Fn(&[Piece]) -> Cut, full: &str, kept: Range<usize>, wrap: Wrap, max_width: f32) -> Cut {
         let text = full.get(kept.clone()).unwrap_or_default();
         let ends: Vec<usize> = text.char_indices().map(|(at, _)| kept.start + at).chain([kept.end]).collect();
         let total = ends.len() - 1;
         let cut = |count: usize| cut_pieces(full, &ends, kept.clone(), wrap, count);
-        let (mut lo, mut hi) = (0, total.saturating_sub(1));
-        while lo < hi {
-            let mid = (lo + hi).div_ceil(2);
-            if layout(&cut(mid)).0.size().x <= max_width { lo = mid } else { hi = mid - 1 }
-        }
-        layout(&cut(lo))
+        let fits = |count: usize| layout(&cut(count)).0.size().x <= max_width;
+        // The most characters of `lo..=hi` that fit, where the cut of `lo` does.
+        let most = |mut lo: usize, mut hi: usize| {
+            while lo < hi {
+                let mid = (lo + hi).div_ceil(2);
+                if fits(mid) { lo = mid } else { hi = mid - 1 }
+            }
+            lo
+        };
+        let longest = total.saturating_sub(1);
+        // The least count that keeps a name's extension whole: the extension and one character before it.
+        let whole_from = if wrap == Wrap::ElideName { extension_chars(text) + 1 } else { 1 };
+        let count = if (2..=longest).contains(&whole_from) {
+            if fits(whole_from) { most(whole_from, longest) } else { most(0, whole_from - 1) }
+        } else {
+            most(0, longest)
+        };
+        layout(&cut(count))
     }
 
     /// The job of `pieces` of `full`: each kept range in the style of the spans it covers, each ellipsis in the style
@@ -928,6 +944,27 @@ fn path_name(full: &str) -> (Range<usize>, Option<usize>) {
     (separator.map_or(0, |at| at + 1)..end, separator)
 }
 
+/// The longest extension [`Wrap::ElideName`] keeps whole, in letters or digits after the dot.
+const EXTENSION_CHARACTERS: usize = 5;
+
+/// The characters of the extension of the file name `name`, its dot included: the last dot, when it is not the first
+/// character, and the one to [`EXTENSION_CHARACTERS`] letters or digits after it. 0 for a name without one.
+fn extension_chars(name: &str) -> usize {
+    let Some((stem, extension)) = name.rsplit_once('.') else { return 0 };
+    let letters = extension.chars().count();
+    let plain = extension.chars().all(char::is_alphanumeric);
+    if stem.is_empty() || letters == 0 || letters > EXTENSION_CHARACTERS || !plain { 0 } else { letters + 1 }
+}
+
+/// The digits that end the stem of the file name `name`, whose extension is its last `extension` characters: the
+/// frame number that tells `DSC_0123.NEF` from `DSC_0124.NEF`. 0 for a name without an extension.
+fn number_chars(name: &str, extension: usize) -> usize {
+    if extension == 0 {
+        return 0;
+    }
+    name.chars().rev().skip(extension).take_while(char::is_ascii_digit).count()
+}
+
 /// The pieces of `kept` (bytes of `full`; `ends` holds where each of its characters starts, then its end) cut at
 /// `wrap`'s place to keep `count` characters and one ellipsis, less the white space before the ellipsis.
 fn cut_pieces(full: &str, ends: &[usize], kept: Range<usize>, wrap: Wrap, count: usize) -> Vec<Piece> {
@@ -935,6 +972,20 @@ fn cut_pieces(full: &str, ends: &[usize], kept: Range<usize>, wrap: Wrap, count:
     let (head, tail) = match wrap {
         Wrap::ElideStart => (0, count),
         Wrap::ElideMiddle => (count - count / 4, count / 4),
+        Wrap::ElideName => {
+            // The extension whole while a character of the name fits before it, and the number that ends the name
+            // with it: in less room the number's last digits stay before the extension and the name's start goes.
+            // Never less than the middle cut's end.
+            let name = full.get(kept.clone()).unwrap_or_default();
+            let extension = extension_chars(name);
+            let ending = extension + number_chars(name, extension);
+            if extension < count && count <= ending {
+                (0, count)
+            } else {
+                let tail = if extension < count { ending.max(count / 4) } else { count / 4 };
+                (count - tail, tail)
+            }
+        }
         _ => (count, 0),
     };
     let head_end = kept.start + full.get(kept.start..ends[head]).unwrap_or_default().trim_end().len();

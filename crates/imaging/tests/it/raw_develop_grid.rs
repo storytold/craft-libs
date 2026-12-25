@@ -171,6 +171,28 @@ fn in_the_grid_a_photo_the_filter_hides_takes_no_marks() {
 }
 
 #[trial]
+fn a_long_file_name_keeps_its_extension_on_the_smallest_grid_tiles() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    let long = "a-very-long-example-photo-name-from-the-summer.jpeg";
+    let items: Vec<RawFilmItem> = [long, "b.CR3"].into_iter().map(RawFilmItem::new).collect();
+    let open = RawDevelopOpen::new(long, PixelSize::new(400, 200), RawTarget::OpenRaw, RawDevelopSettings::default()).filmstrip(items, 0);
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Source::new()));
+    fixture.idle(10);
+    // The grid view at its smallest tile size: the room under a tile holds only a few characters.
+    set(&host, &mut fixture, "browse", json!({"grid": true, "gridSize": 0.6}));
+    let texts: Vec<String> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| if let egui::Shape::Text(text) = shape { Some(text.galley.job.text.clone()) } else { None })
+        .collect();
+    let cut = texts.iter().find(|text| text.starts_with("a-") && text.contains('\u{2026}')).unwrap_or_else(|| panic!("the name is cut: {texts:?}"));
+    let (head, tail) = cut.split_once('\u{2026}').expect("the ellipsis");
+    assert!(long.starts_with(head) && !head.is_empty() && tail.ends_with(".jpeg") && long.ends_with(tail), "{cut}");
+    assert!(fixture.by_label(long).is_some(), "the tile's accessible name is the whole file name");
+}
+
+#[trial]
 fn order_and_filter_rules() {
     let items = three();
     let mut browse = RawBrowse { sort: RawSortBy::Rating, reverse: true, ..RawBrowse::default() };

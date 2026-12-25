@@ -195,7 +195,7 @@ pub(crate) mod trials {
             assert!(turned.iter().any(|line| line[0].distance(expected[0]) < 1e-3 && line[1].distance(expected[1]) < 1e-3));
         }
         run.rotation = 0.0;
-        for wrap in [Wrap::Elide, Wrap::ElideStart, Wrap::ElideMiddle, Wrap::ElidePath] {
+        for wrap in [Wrap::Elide, Wrap::ElideStart, Wrap::ElideMiddle, Wrap::ElideName, Wrap::ElidePath] {
             run.wrap = wrap;
             let (cut, shapes, ink) = painted(&run, width, origin, FlagMark::Straight);
             assert!(cut.elided && cut.galley.job.text.chars().count() < whole.galley.job.text.chars().count());
