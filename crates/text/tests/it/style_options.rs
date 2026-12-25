@@ -343,14 +343,17 @@ fn checked_entries_take_fine_points_typed_auto_and_whole_tracking() {
 
 #[trial]
 fn checked_entries_report_text_that_is_no_size_and_keep_the_size() {
-    for (checked, reports) in [(true, 1), (false, 0)] {
-        for leave in [Key::Enter, Key::Tab] {
-            let (mut fixture, state) = numbers(checked);
-            let target = fixture.by_label("Font size").expect("the size field");
-            fixture.click(&target).idle(2);
-            fixture.key(Key::A, Modifiers::COMMAND).type_text("abc").key(leave, Modifiers::NONE).idle(4);
-            let state = state.borrow();
-            assert_eq!((state.values.size, state.invalid.len()), (Some(21.0), reports), "checked {checked}, {leave:?}");
+    // "12abc" has a numeric prefix: the prefix is not committed either.
+    for typed in ["abc", "12abc"] {
+        for (checked, reports) in [(true, 1), (false, 0)] {
+            for leave in [Key::Enter, Key::Tab] {
+                let (mut fixture, state) = numbers(checked);
+                let target = fixture.by_label("Font size").expect("the size field");
+                fixture.click(&target).idle(2);
+                fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(leave, Modifiers::NONE).idle(4);
+                let state = state.borrow();
+                assert_eq!((state.values.size, state.invalid.len()), (Some(21.0), reports), "{typed:?}, checked {checked}, {leave:?}");
+            }
         }
     }
 }
