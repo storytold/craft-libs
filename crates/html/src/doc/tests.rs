@@ -301,6 +301,23 @@ fn wbr_word_break_opportunity() {
 }
 
 #[test]
+fn a_line_break_that_starts_a_page_is_a_page_break() {
+    // How Word copies a manual page break: after text, a `br` in its paragraph; for a paragraph
+    // that holds only the break, a `br` between paragraphs and then the empty paragraph. The
+    // separator Word puts before its notes is a `br clear=all` too, without the break.
+    let f = parse(concat!(
+        "<p>One<br clear=all style='mso-special-character:line-break;\r\npage-break-before:always'>\r\n<o:p></o:p></p>",
+        "<p>Two <br clear=all style='page-break-before:always'>\r\n more</p>\r\n",
+        "<br clear=all style='mso-special-character:line-break;page-break-before:always'>\r\n",
+        "<p><o:p>&nbsp;</o:p></p><p>Three<br clear=all>\r\n</p>",
+    ));
+    let paras = paras(&f);
+    let got: Vec<(String, bool)> = paras.iter().map(|p| (p.text(), p.page_break)).collect();
+    let want = [("One\u{000C}", false), ("Two \u{000C}more", false), ("", true), ("Three", false)];
+    assert_eq!(got, want.map(|(t, b)| (t.to_string(), b)));
+}
+
+#[test]
 fn page_break_after_and_before() {
     let f = parse("<p style='page-break-after: always'>First</p><p>Second</p>");
     let paras: Vec<_> = f.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p) } else { None }).collect();

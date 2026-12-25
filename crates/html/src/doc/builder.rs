@@ -576,6 +576,15 @@ fn cell_width(css: &str, attrs: &[(String, String)]) -> Option<f32> {
     from_css.last().or_else(from_attr).filter(|w| w.is_finite() && *w > 1.0 && *w <= 1584.0)
 }
 
+/// Whether a `style` attribute starts a page before its element (`page-break-before: always`,
+/// `break-before: page`).
+fn breaks_page(style: &str) -> bool {
+    decls(style).filter(|(k, _)| matches!(k.as_str(), "page-break-before" | "break-before")).last().is_some_and(|(_, v)| {
+        let v = v.trim();
+        v.eq_ignore_ascii_case("always") || v.eq_ignore_ascii_case("page")
+    })
+}
+
 fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
 }
@@ -844,7 +853,7 @@ impl<'r> Builder<'r> {
         // Collapse whitespace.
         let mut s = String::with_capacity(t.len());
         let mut prev_space = self.para.as_ref().is_none_or(|p| match p.inlines.last() {
-            Some(Inline::Text(x, _)) => x.ends_with([' ', '\n']),
+            Some(Inline::Text(x, _)) => x.ends_with([' ', '\n', '\u{000C}']),
             Some(_) => false,
             None => true,
         });
@@ -1105,6 +1114,16 @@ impl<'r> Builder<'r> {
     /// - `img`: parses dimensions, styles, and data/remote sources, creating an image block or inline image run.
     fn start_special(&mut self, name: &str, attrs: &[(String, String)]) -> bool {
         match name {
+            "br" if attr(attrs, "style").is_some_and(breaks_page) => {
+                // Word writes a manual page break as a line break that starts a page. After
+                // text it is a break in that paragraph; before any, the paragraph starts the page.
+                if self.para.as_ref().is_some_and(|p| !p.is_empty()) {
+                    let fmt = self.fmt();
+                    self.start_para().push_text("\u{000C}", &fmt);
+                } else {
+                    self.pending_page_break = true;
+                }
+            }
             "br" => {
                 if self.stack.iter().any(|e| e.kind == ElKind::Pre) {
                     self.start_para();
