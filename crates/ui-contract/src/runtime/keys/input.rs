@@ -653,10 +653,22 @@ impl Strip<'_> {
             && focus::record(ctx, viewport).focused.map(crate::runtime::egui::access::node_key) != Some(Self::access_owner(ctx, request))
     }
 
+    /// Whether the keys and clipboard events of `batch` may change what `command`, an Undo or a Redo after them, has to
+    /// act on: typing, any other key press, a cut or a paste, and the opposite command. The focused part answers for the
+    /// history it had before the pass, so a command in the same pass would go on to the app instead of undoing them.
+    /// Repeats of `command` itself run in one pass, so a held key does not fall behind.
+    fn history_moves(batch: &Batch, command: EditCommand) -> bool {
+        !batch.texts.is_empty()
+            || !batch.presses.is_empty()
+            || !batch.claimed.is_empty()
+            || batch.clips.iter().any(|(before, _)| *before != command && !matches!(before, EditCommand::Copy | EditCommand::SelectAll))
+    }
+
     /// Whether `event` and later events wait in `HeldInput`: a text-editing AccessKit request or an AccessKit Focus
     /// request after key input, or a Tab or pane key after key input or a text-editing request. AccessKit requests to
     /// another node after a text edit wait unless they only scroll. Key input waits for a request that may move focus
     /// or a text field replacement that must commit before the next draft. Editors apply replacements in input order.
+    /// An Undo or Redo waits for input before it that may change what there is to undo (`history_moves`).
     fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent) -> bool {
         let typed = !batch.texts.is_empty()
             || !batch.presses.is_empty()
@@ -675,7 +687,14 @@ impl Strip<'_> {
         };
         match event {
             KeyEvent::Press { key, input, .. } => {
-                ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_))) || waits_for_access()
+                let held = match self.use_of(*key, input) {
+                    PressUse::Tab | PressUse::Pane(_) => typed || edited || selected,
+                    PressUse::Edit(command @ (EditCommand::Undo | EditCommand::Redo)) => {
+                        edited || Self::history_moves(batch, command) || crate::runtime::ime::queued_before(ctx, viewport, batch.place)
+                    }
+                    _ => false,
+                };
+                held || waits_for_access()
             }
             KeyEvent::Text(_) | KeyEvent::Clip { .. } => waits_for_access(),
             KeyEvent::Access(request) => {

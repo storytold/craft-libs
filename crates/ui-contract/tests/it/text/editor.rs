@@ -4,12 +4,13 @@
 
 use craft_behavior::{EditCommand, EditorInput, Granularity, PartKey, Sense, SurroundingUnit, TextPos};
 use craft_host::target::ShellInfo;
-use craft_ui::contract::{CommandSet, Common, Component, Cx, EditorHandle, EditorStep, PaintUi, PartsCx, Props as _, Role, Show as _};
+use craft_ui::contract::{CommandSet, Common, Component, Cx, EditorHandle, EditorStep, PaintUi, PartsCx, Props as _, Role, Show as _, Tracked};
 use craft_ui::primitives::{EditorLine, EditorPurpose, EditorRun, EditorState, EditorSurrounding, ImeStamp};
 use craft_ui::runtime::InstallSpec;
+use craft_ui::runtime::commands::{CommandInput, CommandRef, CommandState, CommandStates, EditCommands};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::runtime::frame::{FrameInput, discard_pass};
+use craft_ui::runtime::frame::{FrameInput, discard_pass, take_output};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
@@ -121,6 +122,10 @@ impl Component for Probe<'_> {
         } else {
             state.composing = doc.composing.get();
         }
+        if let Some(history) = &doc.history {
+            state.can_undo = !history.undo.borrow().is_empty();
+            state.can_redo = !history.redo.borrow().is_empty();
+        }
         if let Some(epoch) = doc.epoch.get() {
             state = state.surrounding(epoch, EditorSurrounding::text(shown, shown.len(), shown.len()));
         }
@@ -163,6 +168,41 @@ struct Doc {
     /// The probe refuses an input method's byte-counted deletion, as a word processor refuses one inside an equation:
     /// it drops the commit right after it (the refused deletion's replacement) and asks for an interrupt.
     refuses_bytes: Cell<bool>,
+    /// The probe keeps its own undo history and reports it; a paste inserts `PASTED`.
+    history: Option<History>,
+}
+
+/// What a paste puts into a probe with a history.
+const PASTED: &str = "pasted";
+
+/// The texts a probe goes back to with Undo and forward to with Redo.
+#[derive(Default)]
+struct History {
+    undo: RefCell<Vec<String>>,
+    redo: RefCell<Vec<String>>,
+}
+
+impl History {
+    /// Applies `input` to `text`.
+    fn apply(&self, text: &RefCell<String>, input: &EditorInput) {
+        let step = |from: &RefCell<Vec<String>>, to: &RefCell<Vec<String>>| {
+            if let Some(next) = from.borrow_mut().pop() {
+                to.borrow_mut().push(text.replace(next));
+            }
+        };
+        let insert = |typed: &str| {
+            self.undo.borrow_mut().push(text.borrow().clone());
+            self.redo.borrow_mut().clear();
+            text.borrow_mut().push_str(typed);
+        };
+        match input {
+            EditorInput::Text(typed) => insert(typed),
+            EditorInput::Edit(EditCommand::Paste) => insert(PASTED),
+            EditorInput::Edit(EditCommand::Undo) => step(&self.undo, &self.redo),
+            EditorInput::Edit(EditCommand::Redo) => step(&self.redo, &self.undo),
+            _ => {}
+        }
+    }
 }
 
 impl Doc {
@@ -176,6 +216,10 @@ impl Doc {
         let mut by_ime = false;
         let mut drop_replacement = false;
         for input in inputs {
+            if let Some(history) = &self.history {
+                history.apply(&self.text, input);
+                continue;
+            }
             match input {
                 EditorInput::DeleteSurrounding { unit: SurroundingUnit::Bytes, .. } if self.refuses_bytes.get() => {
                     drop_replacement = true;
@@ -1289,4 +1333,72 @@ fn tab_never_focuses_a_disabled_editor_s_widget() {
     frames.frame(Vec::new(), &mut show);
     let focused = craft_ui::testing::focus::egui_focused(&frames.ctx);
     assert!(focused == Some(app) || focused == Some(button.get()), "the arrow never reaches the disabled editor {:?}: {focused:?}", editor.get());
+}
+
+/// The rig of a focused prose editor that holds "a", with the app's Undo and Redo enabled; `history` gives the editor
+/// its own steps.
+fn undo_rig(history: Option<History>) -> Rig {
+    let mut rig = Rig::with(EditorPurpose::Text, Some(Doc { history, ..Doc::new("a", None) }), false);
+    let mut states = CommandStates::new();
+    for command in [EditCommands::Undo, EditCommands::Redo] {
+        states.set(command, CommandState::new().enabled(true));
+    }
+    rig.frames.commands(CommandInput::new().states(&Tracked::new(states)));
+    rig.focus();
+    take_output(&rig.frames.ctx);
+    rig
+}
+
+/// Sends `events` in one frame and returns the ids of the app commands that ran, with the editor's text after it.
+fn in_one_frame(rig: &mut Rig, events: Vec<Event>) -> (Vec<String>, String) {
+    rig.frame(events);
+    for _ in 0..4 {
+        rig.frame(Vec::new());
+    }
+    let fired = take_output(&rig.frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
+    let text = rig.doc().text.borrow().clone();
+    (fired, text)
+}
+
+fn undo() -> Event {
+    key_press(Key::Z, Modifiers::COMMAND)
+}
+
+fn redo() -> Event {
+    key_press(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)
+}
+
+/// An Undo that arrives in the frame of the edit before it, typed, pasted or committed by an input method, takes that
+/// edit back in an editor that had no step before the frame, and a Redo in the frame of the Undo before it puts the
+/// edit back. The app's enabled Undo and Redo do not run.
+#[trial]
+fn undo_and_redo_in_the_frame_of_the_edit_are_the_editors() {
+    let preedit = Event::Ime(ImeEvent::Preedit { text: "k".to_owned(), active_range_chars: None });
+    let edits = [
+        ("typing", vec![Event::Text("b".into())], "ab"),
+        ("a paste", vec![Event::Paste("clip".into())], "apasted"),
+        ("a composition", vec![preedit, Event::Ime(ImeEvent::Commit("k".to_owned()))], "ak"),
+    ];
+    for (how, edit, edited) in edits {
+        for (after, text) in [(vec![undo()], "a"), (vec![undo(), redo()], edited), (vec![undo(), redo(), undo()], "a")] {
+            let mut rig = undo_rig(Some(History::default()));
+            let steps = after.len();
+            let events = edit.iter().cloned().chain(after).collect();
+            assert_eq!(in_one_frame(&mut rig, events), (Vec::new(), text.to_owned()), "{how} and {steps} history keys in one frame");
+        }
+    }
+}
+
+/// With no edit before it in the frame and no step of its own, an editor passes Undo and Redo on to the app, as does an
+/// editor that keeps no history, whatever was typed before them in the frame; the typing after them is not lost.
+#[trial]
+fn undo_and_redo_an_editor_has_no_step_for_run_the_app_commands_once() {
+    let [undo_id, redo_id] = [EditCommands::Undo, EditCommands::Redo].map(|command| CommandRef::from(command).id);
+    let mut rig = undo_rig(Some(History::default()));
+    assert_eq!(in_one_frame(&mut rig, vec![undo()]), (vec![undo_id.clone()], "a".to_owned()), "an empty history leaves Undo to the app");
+    assert_eq!(in_one_frame(&mut rig, vec![redo()]), (vec![redo_id.clone()], "a".to_owned()), "an empty history leaves Redo to the app");
+
+    let mut rig = undo_rig(None);
+    let events = vec![Event::Text("b".into()), undo(), Event::Text("c".into()), redo()];
+    assert_eq!(in_one_frame(&mut rig, events), (vec![undo_id, redo_id], "abc".to_owned()), "an editor with no history leaves both to the app");
 }
