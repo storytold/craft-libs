@@ -159,10 +159,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // nothing in either layer: it is held over until its release or a fresh press. `down` already holds this pass's
     // presses, so a key pressed fresh in this pass is not held over.
     let held_over = current(ctx, |stage| {
-        let fresh = |key: Key| {
-            batch.presses.iter().any(|press| press.release == Some(key) && !press.repeat)
-                || (key == Key::Escape && batch.escapes.iter().any(|escape| !escape.repeat))
-        };
+        let fresh = |key: Key| batch.struck.contains(&key) || (key == Key::Escape && batch.escapes.iter().any(|escape| !escape.repeat));
         if modal != stage.modal_open {
             stage.held_over = stage.down.iter().map(|(key, _)| *key).collect();
         }

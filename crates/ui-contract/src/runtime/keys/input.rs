@@ -1193,8 +1193,11 @@ pub(crate) fn input_hook(
             let arrival =
                 Arrival { at: arrived.at, ime_next, press_next, focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place), focus_gained };
             follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(batch.place));
+            let press = note_struck(&mut batch.struck, &down, &read);
             let kept = !strip.holds_over(&mut stage.held_over, &down, next, &read, &mut dropped)
                 && strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival);
+            // A dropped repeat is another key pressed too: an Alt that is down is no lone one.
+            stage.alt.other_key |= press;
             quiet_text &= batch.last_press.is_some();
             batch.egui_events += usize::from(kept);
             kept
@@ -1359,6 +1362,15 @@ fn note_down(down: &mut Vec<(Key, KeyInput)>, event: &KeyEvent) {
         KeyEvent::RightAlt(false) => down.clear(),
         _ => {}
     }
+}
+
+/// Notes the key of a press that is no repeat, one of a key not in `down`, in `struck`. Returns whether `event` is a press.
+fn note_struck(struck: &mut Vec<Key>, down: &[Key], event: &KeyEvent) -> bool {
+    let KeyEvent::Press { input, repeat, .. } = event else { return false };
+    if !repeat {
+        struck.extend(input.physical.or(input.typed).filter(|key| !down.contains(key)));
+    }
+    true
 }
 
 /// Ends the hold of a key a command fired for (`Stage::fired_down`) at any release of the key, whatever has focus, and

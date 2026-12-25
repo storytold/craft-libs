@@ -3,9 +3,11 @@
 
 use super::{control, focused, id, tap};
 use craft_behavior::{Input, NavShape, Roving};
+use craft_host::target::Os;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, clicked};
 use craft_ui::dialog::Dialog;
+use craft_ui::menu::bar::{MenuBar, MenuTitle};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{DialogFocus, FocusPolicy, Initial, KeyUse};
 use craft_ui::testing::focus::{
@@ -241,6 +243,64 @@ fn a_key_held_on_a_closed_dialogs_button_reaches_nothing_behind_it() {
         } else {
             assert_eq!(behind.pressed.get(), 1, "{case}: the next press is the button's");
         }
+    }
+}
+
+/// A key pressed right after the dialog closed is the widget's own: held on, it goes on repeating there.
+#[trial]
+fn a_key_pressed_as_the_dialog_is_gone_repeats_in_the_field() {
+    for sends in [Sends::Marked, Sends::Unmarked] {
+        let (behind, mut fixture, _) = done_over_the_app(true);
+        fixture.frame(stroke(Key::Space, false, sends));
+        assert!(!behind.open.get(), "{sends:?}: the press closes the dialog");
+        fixture.idle(1);
+        fixture.frame(stroke(Key::Enter, false, sends));
+        for _ in 0..3 {
+            fixture.frame(stroke(Key::Enter, true, sends));
+        }
+        assert_eq!(behind.typed.borrow().as_str(), "\n\n\n\n", "{sends:?}: the press and its three repeats");
+    }
+}
+
+/// A dropped repeat is still another key pressed while Alt is down, so the Alt is no lone one for the menu bar.
+#[trial]
+fn a_held_over_key_keeps_alt_from_the_menu_bar() {
+    for held_over in [true, false] {
+        let open = Rc::new(Cell::new(false));
+        let shared = Rc::clone(&open);
+        let mut fixture = Fixture::new(move |ui| {
+            MenuBar::new("Main menu", vec![MenuTitle::new("&File", |_| {})]).show(ui);
+            let _ = ui.button("Open");
+            let mut opened = shared.get();
+            let mut done = false;
+            if opened {
+                Dialog::new("Options").opened(Bind::bound(&mut opened)).show(ui, |ui, _| {
+                    done = clicked(&Button::new("Done").show(ui));
+                });
+            }
+            shared.set(opened && !done);
+        });
+        fixture.os(Os::Windows).settle();
+        // the bar is the first stop
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let widget = egui_focused(fixture.ctx());
+        assert!(widget.is_some(), "the second Tab focuses the app's button");
+        if held_over {
+            open.set(true);
+            fixture.idle(2).settle();
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            fixture.frame(stroke(Key::Space, false, Sends::Unmarked)).idle(3);
+            assert!(!open.get(), "Space on Done closes the dialog");
+            assert_eq!(egui_focused(fixture.ctx()), widget, "the focus is back on the app's button");
+        }
+        let stop = fixture.focused_stop();
+        fixture.hold(Modifiers::ALT).settle();
+        if held_over {
+            fixture.frame(vec![key_press(Key::Space, Modifiers::ALT)]).settle();
+        }
+        fixture.hold(Modifiers::NONE).settle();
+        assert_eq!(fixture.focused_stop() == stop, held_over, "a repeat with Alt down: {held_over}");
     }
 }
 

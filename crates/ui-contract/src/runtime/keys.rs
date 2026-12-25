@@ -298,6 +298,8 @@ struct Batch {
     /// Each AccessKit request, with its place among the frame's events ([`Batch::place`]).
     access: Vec<(Action, usize)>,
     escapes: Vec<EscapePress>,
+    /// The keys pressed fresh in the pass, those of the app's own egui widget too: none of them is held over.
+    struck: Vec<Key>,
     claimed: Vec<Chord>,
     /// The place among the frame's events ([`Batch::place`]) of each of `claimed`.
     claimed_places: Vec<usize>,
