@@ -310,6 +310,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
   The next field on that item used to close as it opened.
 
+### craft-ui-panels, craft-ui-patterns: the tab menu of a row under the canvas
+
+- With `DockConfig::tab_context_menu`, a right click on the front tab of a group in a row under the canvas opens the
+  short tab menu, as in a dock column, without Collapse to Icons. Before, it opened the group's panel menu, which the
+  panel menu button still opens. Groups beside or above the canvas are unchanged.
+- `dock_states` disables Minimize for a tab group of the split tree, which has no minimized state. It was enabled there,
+  and the action was refused.
+
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 
 - Openers with `Trigger::Context` or `Trigger::Press`, and `Opener::context_release_at`, take a right-click on the part
