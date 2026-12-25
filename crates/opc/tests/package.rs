@@ -656,31 +656,38 @@ fn a_part_shorter_than_it_declares_is_refused_from_a_file() {
     assert!(file.read("b.xml").unwrap().is_some(), "an optional read costs only its allowance");
 }
 
-/// A file of `len` bytes that is zeros but for `pieces`, like a sparse file, without needing a
-/// file system that keeps one sparse (NTFS writes the zeros out). Every range read is logged.
+/// A file of `len` bytes that is zeros but for the pages written with other bytes, like a sparse
+/// file, without needing a file system that keeps one sparse (NTFS writes the zeros out). Every
+/// range read is logged.
 #[derive(Clone, Default)]
 struct SparseFile {
-    pieces: Vec<(u64, Vec<u8>)>,
+    pages: BTreeMap<u64, Vec<u8>>,
     len: u64,
     pos: u64,
     reads: Rc<RefCell<Vec<Range<u64>>>>,
 }
 
+const PAGE: usize = 4096;
+/// Copied rather than filled or compared byte by byte, which an unoptimised test build is slow at.
+static ZEROS: [u8; PAGE] = [0; PAGE];
+
 impl SparseFile {
+    /// Writes `bytes` at the end.
     fn put(&mut self, bytes: &[u8]) {
-        match self.pieces.last_mut() {
-            Some((at, piece)) if *at + piece.len() as u64 == self.len => piece.extend_from_slice(bytes),
-            _ => self.pieces.push((self.len, bytes.to_vec())),
-        }
-        self.len += bytes.len() as u64;
+        self.pos = self.len;
+        self.write_all(bytes).unwrap();
     }
 
     fn bytes_at(&mut self, start: u64, len: usize) -> Vec<u8> {
-        let mut out = vec![0; len];
-        self.seek(SeekFrom::Start(start)).unwrap();
-        self.read_exact(&mut out).unwrap();
-        out
+        bytes_at(self, start, len)
     }
+}
+
+fn bytes_at(file: &mut (impl Read + Seek), start: u64, len: usize) -> Vec<u8> {
+    let mut out = vec![0; len];
+    file.seek(SeekFrom::Start(start)).unwrap();
+    file.read_exact(&mut out).unwrap();
+    out
 }
 
 impl Read for SparseFile {
@@ -688,18 +695,40 @@ impl Read for SparseFile {
         let n = (buf.len() as u64).min(self.len.saturating_sub(self.pos));
         let (start, end) = (self.pos, self.pos + n);
         let buf = &mut buf[..n as usize];
-        buf.fill(0);
-        for (at, piece) in &self.pieces {
-            let (from, to) = (start.max(*at), end.min(at + piece.len() as u64));
-            if from < to {
-                buf[(from - start) as usize..(to - start) as usize].copy_from_slice(&piece[(from - at) as usize..(to - at) as usize]);
-            }
+        for chunk in buf.chunks_mut(PAGE) {
+            chunk.copy_from_slice(&ZEROS[..chunk.len()]);
         }
         if n > 0 {
+            for (page, data) in self.pages.range(start / PAGE as u64..=(end - 1) / PAGE as u64) {
+                let at = page * PAGE as u64;
+                let (from, to) = (start.max(at), end.min(at + PAGE as u64));
+                buf[(from - start) as usize..(to - start) as usize].copy_from_slice(&data[(from - at) as usize..(to - at) as usize]);
+            }
             self.reads.borrow_mut().push(start..end);
         }
         self.pos = end;
         Ok(n as usize)
+    }
+}
+
+impl Write for SparseFile {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut rest = buf;
+        while !rest.is_empty() {
+            let (page, offset) = (self.pos / PAGE as u64, (self.pos % PAGE as u64) as usize);
+            let (chunk, after) = rest.split_at(rest.len().min(PAGE - offset));
+            if chunk != &ZEROS[..chunk.len()] || self.pages.contains_key(&page) {
+                self.pages.entry(page).or_insert_with(|| vec![0; PAGE])[offset..offset + chunk.len()].copy_from_slice(chunk);
+            }
+            self.pos += chunk.len() as u64;
+            rest = after;
+        }
+        self.len = self.len.max(self.pos);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -843,20 +872,18 @@ fn crc_with_zeros(head: &[u8], zeros: u64, tail: &[u8]) -> u32 {
     crc.finalize()
 }
 
-/// A deck with a stored video over 4 GiB, and parts after it whose entries start past 4 GiB
-/// (ZIP64 sizes and offsets), built in a sparse file: opening it reads the index and no byte of
-/// the video, an ordinary read refuses the video under the limits, and the video's range and the
-/// parts after it are read where they lie.
-#[test]
-fn a_package_over_4_gib_opens_from_its_index() {
-    const HEAD: &[u8] = b"the video starts here";
-    const TAIL: &[u8] = b"and ends here";
+const HEAD: &[u8] = b"the video starts here";
+const TAIL: &[u8] = b"and ends here";
+const SLIDE: &[u8] = br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>"#;
+
+/// A deck in a sparse file: a stored video of 4 GiB and the two markers, then a slide and its
+/// relationships to the video, whose entries start past 4 GiB (ZIP64 sizes and offsets). Returns
+/// the file, where the video starts and its length.
+fn deck_over_4_gib() -> (SparseFile, u64, u64) {
     let zeros = 4u64 << 30;
     let video_len = HEAD.len() as u64 + zeros + TAIL.len() as u64;
-    let slide = br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>"#;
     let rels = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/video" Target="../media/media1.mp4"/></Relationships>"#;
     let types = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="mp4" ContentType="video/mp4"/></Types>"#;
-
     let mut file = SparseFile::default();
     let mut entries = vec![Stored::small(&mut file, "[Content_Types].xml", types)];
     entries.push(Stored::local(&mut file, "ppt/media/media1.mp4", video_len, crc_with_zeros(HEAD, zeros, TAIL)));
@@ -864,10 +891,19 @@ fn a_package_over_4_gib_opens_from_its_index() {
     file.put(HEAD);
     file.len += zeros;
     file.put(TAIL);
-    entries.push(Stored::small(&mut file, "ppt/slides/slide1.xml", slide));
+    entries.push(Stored::small(&mut file, "ppt/slides/slide1.xml", SLIDE));
     entries.push(Stored::small(&mut file, "ppt/slides/_rels/slide1.xml.rels", rels));
     assert!(entries[2].offset > u64::from(u32::MAX));
     finish_zip64(&mut file, &entries);
+    (file, video_start, video_len)
+}
+
+/// [`deck_over_4_gib`]: opening it reads the index and no byte of the video, an ordinary read
+/// refuses the video under the limits, and the video's range and the parts after it are read
+/// where they lie.
+#[test]
+fn a_package_over_4_gib_opens_from_its_index() {
+    let (file, video_start, video_len) = deck_over_4_gib();
     // The window the end records are looked for in: here the index, the parts after the video
     // and the video's last 64 KiB.
     let tail = file.len - (64 << 10) - 22;
@@ -880,7 +916,7 @@ fn a_package_over_4_gib_opens_from_its_index() {
     let read: u64 = reads.borrow().iter().map(|r| r.end - r.start).sum();
     assert!(read < video_len / 1000, "opening read {read} bytes");
 
-    assert_eq!(pkg.read("ppt/slides/slide1.xml"), Ok(Some(slide.to_vec())), "a part past 4 GiB, its checksum verified");
+    assert_eq!(pkg.read("ppt/slides/slide1.xml"), Ok(Some(SLIDE.to_vec())), "a part past 4 GiB, its checksum verified");
     let rels = pkg.rels("ppt/slides/slide1.xml").unwrap();
     let target = rels.target("rId1").unwrap().to_string();
     assert_eq!(pkg.read(&target), Err(Error::PartTooLarge { part: target.clone(), limit: LIMITS.max_part }));
@@ -892,5 +928,75 @@ fn a_package_over_4_gib_opens_from_its_index() {
     assert_eq!(own_handle.bytes_at(range.start + range.len - TAIL.len() as u64, TAIL.len()), TAIL);
     let range = pkg.stored_range("ppt/slides/slide1.xml").unwrap().expect("a stored part");
     assert!(range.start > u64::from(u32::MAX));
-    assert_eq!(own_handle.bytes_at(range.start, slide.len()), slide);
+    assert_eq!(own_handle.bytes_at(range.start, SLIDE.len()), SLIDE);
+}
+
+/// [`deck_over_4_gib`] saved to a new file with the video copied from it: the video is streamed
+/// from the source in small reads, once, and the saved file reopens with the video stored whole
+/// past the 4 GiB mark and the parts written in memory beside it.
+#[test]
+fn a_package_over_4_gib_is_copied_into_a_new_file() {
+    let (file, video_start, video_len) = deck_over_4_gib();
+    let reads = Rc::clone(&file.reads);
+    let mut source = SeekablePackage::open(file, &LIMITS, INDEX).unwrap();
+    let mut out = PackageOut::default();
+    out.xml_part("ppt/slides/slide1.xml", "application/vnd.openxmlformats-officedocument.presentationml.slide+xml", SLIDE.to_vec());
+    out.copy("ppt/media/media2.mp4", "video/mp4", "ppt/media/media1.mp4");
+    let saved = out.finish_to(SparseFile::default(), &mut source).unwrap();
+
+    let video = video_start..video_start + video_len;
+    let (mut copied, mut largest) = (0, 0);
+    for r in reads.borrow().iter().filter(|r| r.start < video.end && video.start < r.end) {
+        copied += r.end.min(video.end) - r.start.max(video.start);
+        largest = largest.max(r.end - r.start);
+    }
+    assert!(copied >= video_len && copied < 2 * video_len, "the video was read once: {copied} bytes");
+    assert!(largest < video_len / 1000, "in small reads, the largest {largest} bytes");
+    assert_eq!(source.spent(), 0);
+
+    let mut own_handle = saved.clone();
+    let mut back = SeekablePackage::open(saved, &LIMITS, INDEX).unwrap();
+    assert_eq!(back.read("ppt/slides/slide1.xml"), Ok(Some(SLIDE.to_vec())));
+    assert!(matches!(back.read("ppt/media/media2.mp4"), Err(Error::PartTooLarge { .. })));
+    let range = back.stored_range("ppt/media/media2.mp4").unwrap().expect("still stored");
+    assert_eq!(range.len, video_len);
+    assert_eq!(own_handle.bytes_at(range.start, HEAD.len()), HEAD);
+    assert_eq!(own_handle.bytes_at(range.start + range.len - TAIL.len() as u64, TAIL.len()), TAIL);
+}
+
+/// [`a_package_over_4_gib_is_copied_into_a_new_file`] with real files: the deck written to a
+/// temporary file, opened from disk, saved to a second file beside it and reopened. Not in the
+/// default run: the saved copy writes its 4 GiB out, and so does the source where the file system
+/// doesn't keep it sparse (NTFS). Run it with `cargo test -p craft-opc --test package --
+/// --ignored`, with `TMPDIR` on a disk with 9 GiB free (not a RAM-backed `/tmp`).
+#[test]
+#[ignore = "writes 4 to 8 GiB to the temporary folder; run with --ignored"]
+fn a_package_over_4_gib_is_copied_between_files() {
+    let (deck, video_start, video_len) = deck_over_4_gib();
+    let dir = tempfile::tempdir().unwrap();
+    let (source_path, saved_path) = (dir.path().join("deck.pptx"), dir.path().join("deck.pptx.saving"));
+    let mut file = std::fs::File::create(&source_path).unwrap();
+    for (page, data) in &deck.pages {
+        file.seek(SeekFrom::Start(page * PAGE as u64)).unwrap();
+        file.write_all(data).unwrap();
+    }
+    file.set_len(deck.len).unwrap();
+    drop(file);
+
+    let mut source = SeekablePackage::open(std::fs::File::open(&source_path).unwrap(), &LIMITS, INDEX).unwrap();
+    let range = source.stored_range("ppt/media/media1.mp4").unwrap().expect("a stored part");
+    assert_eq!((range.start, range.len), (video_start, video_len));
+    let mut out = PackageOut::default();
+    out.xml_part("ppt/slides/slide1.xml", "application/vnd.openxmlformats-officedocument.presentationml.slide+xml", SLIDE.to_vec());
+    out.copy("ppt/media/media2.mp4", "video/mp4", "ppt/media/media1.mp4");
+    out.finish_to(std::fs::File::create(&saved_path).unwrap(), &mut source).unwrap().sync_all().unwrap();
+    drop(source);
+
+    let mut back = SeekablePackage::open(std::fs::File::open(&saved_path).unwrap(), &LIMITS, INDEX).unwrap();
+    assert_eq!(back.read("ppt/slides/slide1.xml"), Ok(Some(SLIDE.to_vec())));
+    let range = back.stored_range("ppt/media/media2.mp4").unwrap().expect("still stored");
+    assert_eq!(range.len, video_len);
+    let mut own_handle = std::fs::File::open(&saved_path).unwrap();
+    assert_eq!(bytes_at(&mut own_handle, range.start, HEAD.len()), HEAD);
+    assert_eq!(bytes_at(&mut own_handle, range.start + range.len - TAIL.len() as u64, TAIL.len()), TAIL);
 }

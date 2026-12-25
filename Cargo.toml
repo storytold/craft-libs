@@ -394,3 +394,8 @@ opt-level = 3
 # 2 MiB stack of a test thread. The apps this reader came from build their crates at this level.
 [profile.dev.package.craft-affinity]
 opt-level = 1
+
+# The zip writer hashes every byte it writes, a raw copy's too: unoptimised, a test that copies a
+# part over 4 GiB (craft-opc's ZIP64 copy test) takes 12 s instead of 1.
+[profile.dev.package.crc32fast]
+opt-level = 3
