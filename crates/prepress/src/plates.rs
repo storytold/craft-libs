@@ -179,6 +179,7 @@ pub fn plates(pdf: &[u8], page: usize, dpi: f32, opts: &Options) -> Result<Plate
 ///   about content that doesn't show, which a normal render skips.
 /// - Setting `cancelled` stops the separation, which then fails with [`raster::Error::Cancelled`].
 /// - `plate` and `ink_sink` are ignored: the separation sets its own.
+/// - `preview` applies to the plates, not to the search for the page's inks.
 pub fn plates_with(pdf: &[u8], page: usize, dpi: f32, opts: &Options, settings: &InterpreterSettings) -> Result<Plates, Error> {
     let mut whole = None;
     let request = Request { pdf, page, dpi, opts, settings };
@@ -215,6 +216,9 @@ pub fn plates_in_bands(pdf: &[u8], page: usize, dpi: f32, opts: &Options, each: 
 
 /// [`plates_in_bands`] with a viewer's own `settings`, used as [`plates_with`] does. A warning is
 /// reported once for all the bands, and cancelling between two bands stops before the next.
+///
+/// The JBIG2 budget (`jbig2_work`) is counted for each band. On a page past it, a picture that
+/// crosses two bands can be drawn in one and left out of the other.
 pub fn plates_in_bands_with(
     pdf: &[u8],
     page: usize,

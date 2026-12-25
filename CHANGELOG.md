@@ -877,7 +877,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `plates_with` and `plates_in_bands_with` take a viewer's `InterpreterSettings`, so its plates use its installed fonts,
   layer states and comment visibility. Its warning sinks hear each distinct warning once, and setting its `cancelled`
   flag stops the separation with `raster::Error::Cancelled`. `plates` and `plates_in_bands` work as before.
-- Past a page's JBIG2 decoding budget, every plate leaves out the same images. Each drew more of them than the last.
+- Past a page's JBIG2 decoding budget, every plate of a band leaves out the same images. Each drew more of
+  them than the last.
 
 ### craft-menu: a mixed item shows its dash in the macOS menu bar
 
