@@ -50,6 +50,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   packets didn't count what followed such a packet.
 - An app that pins a release candidate of `rsa` 0.10.0 needs to move to 0.10.0.
 
+### craft-svg: long styles are read in time that grows with their length
+
+- `vendor/simplecss` is a copy of simplecss 0.2.2 whose parser reads a long style sheet or `style` attribute in time
+  that grows with its length. A sheet keeps at most 4,000,000 rules and declarations, and `StyleSheet::truncated` tells
+  whether it left any out. An app gets it with
+  `simplecss = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }` in its own `[patch.crates-io]`.
+- `tree::parse` and `tree::text` give `Error::Stylesheet` for a drawing whose style sheets hold more than that, instead
+  of a result with styles missing, and for one with too many sheets to put in order. The new
+  `tree::text_with_style_sheet` counts a style sheet of the caller's own too, and `craft_pdf::write::svg` uses it.
+- `paths::import` and `tree` read a style sheet of many at-rules once.
+
 ### craft-svg: the checks before parsing read a damaged document type once
 
 - `guard::prescan` measures a file's document type once, so a damaged file does not make it read the same text again
