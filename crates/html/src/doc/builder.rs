@@ -4,6 +4,7 @@ use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
     parse_color,
 };
+use craft_wordmodel::props::{Border, Borders};
 
 /// Open elements kept at most (deeper start tags are ignored).
 const MAX_STACK: usize = 256;
@@ -36,6 +37,9 @@ struct El {
     /// inherit it (`background: inherit` / `background-color: inherit`) and table cells can
     /// resolve shading through transparent row groups or rows (#1786).
     block_background: Option<Rgb>,
+    /// The visible borders a block's own CSS draws around it ([`block_borders`]); like its
+    /// margins they are its own, not its child blocks'.
+    borders: Option<Borders>,
     /// Margins, indents and line height its CSS states (blocks only; they don't inherit; on a
     /// page's spans, their margins).
     spacing: Spacing,
@@ -507,10 +511,26 @@ fn important_last(css: &str) -> String {
     normal.into_iter().chain(important).collect::<Vec<_>>().join(";")
 }
 
+/// The borders a block's CSS draws around it: [`cell_borders`]' sides that show a line. `None`
+/// when no side does (`border: none`, a zero width, a style with no line of ours).
+fn block_borders(css: &str) -> Option<Borders> {
+    let all = cell_borders(css)?;
+    let side = |b: Option<Border>| b.filter(Border::is_visible);
+    let b = Borders { top: side(all.top), left: side(all.left), bottom: side(all.bottom), right: side(all.right), ..Default::default() };
+    b.any_visible().then_some(b)
+}
+
+/// The border an inline element's CSS draws around its text: the one line all four sides share,
+/// as a character border is the same on every side. `None` when a side has none or differs.
+fn inline_border(css: &str) -> Option<Border> {
+    let b = block_borders(css)?;
+    b.top.filter(|top| [b.left, b.bottom, b.right].iter().all(|side| side.as_ref() == Some(top)))
+}
+
 /// The borders a cell's CSS gives it (`border`, `border-top`…: style, width and colour in any
 /// order; `windowtext` is the automatic colour). `None` when it states none.
-fn cell_borders(css: &str) -> Option<craft_wordmodel::props::Borders> {
-    use craft_wordmodel::props::{Border, BorderStyle, Borders};
+fn cell_borders(css: &str) -> Option<Borders> {
+    use craft_wordmodel::props::BorderStyle;
     let mut b = Borders::default();
     let mut any = false;
     for (k, v) in decls(css) {
@@ -667,9 +687,10 @@ impl<'r> Builder<'r> {
                 if p.align.is_none() && e.align.is_some() && e.kind != ElKind::Inline {
                     p.align = e.align;
                 }
-                // Margins belong to the paragraph's own block, not to those around it.
+                // Margins and borders belong to the paragraph's own block, not to those around it.
                 if !spaced && e.kind != ElKind::Inline {
                     p.spacing = e.spacing;
+                    p.borders = e.borders;
                     if self.page {
                         // Word opens a page's paragraphs with single lines; a margin a span
                         // states replaces the one its paragraph states, and one the paragraph
@@ -1415,6 +1436,23 @@ impl<'r> Builder<'r> {
             }
             _ => {}
         }
+        // A border isn't inherited, but an inline element's box surrounds the text of the inline
+        // elements in it; a block inside starts without it.
+        let borders = if kind == ElKind::Inline {
+            if let Some(border) = inline_border(&css) {
+                fmt.extra.get_or_insert_with(Default::default).border = Some(border);
+            }
+            None
+        } else {
+            if let Some(x) = fmt.extra.as_mut().filter(|x| x.border.is_some()) {
+                x.border = None;
+                if x.is_empty() {
+                    fmt.extra = None;
+                }
+            }
+            // The page's own border (`body`, `html`) isn't its paragraphs'.
+            if matches!(name, "body" | "html") { None } else { block_borders(&css) }
+        };
         // The page's own margins (`body`, `html`) aren't its paragraphs'.
         let spacing =
             if (kind != ElKind::Inline || self.page) && !matches!(name, "body" | "html") { block_spacing(&css) } else { Spacing::default() };
@@ -1424,6 +1462,7 @@ impl<'r> Builder<'r> {
             kind,
             fmt,
             block_background,
+            borders,
             spacing,
             auto_margins,
             align,
