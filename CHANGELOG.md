@@ -700,8 +700,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-draw: several selected artboards show no handles
 
-- `ArtboardOverlay`: under rules without `multi_select`, several selected boards have no handles; a drag still moves all
-  of them. Every selected board is exposed as selected in the accessibility tree, not only the active one.
+- `ArtboardOverlay`: under rules without `multi_select`, several selected boards have no handles. A drag of a label, the
+  content or an edge of one of them moves them all. Every selected board is exposed as selected in the accessibility
+  tree, not only the active one.
 
 ### craft-draw: a drag with a path tool keeps the cursor of its press
 
