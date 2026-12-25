@@ -150,7 +150,7 @@ fn down_moves_into_a_flyout_the_pointer_opened() {
 }
 
 #[trial]
-fn down_stays_with_a_text_field_the_app_drew() {
+fn down_and_escape_stay_with_a_text_field_the_app_drew() {
     let typed = Rc::new(RefCell::new(String::from("text")));
     let (slots, last) = (Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO, REDO]))]), Tracked::new(LastUsed::default()));
     let text = Rc::clone(&typed);
@@ -168,6 +168,8 @@ fn down_stays_with_a_text_field_the_app_drew() {
     assert_eq!(fixture.by_role(Role::MENU).len(), 1);
     fixture.key(Key::ArrowDown, Modifiers::NONE).idle(2);
     assert_eq!(fixture.focused(), focused, "Down is the field's");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert_eq!(fixture.by_role(Role::MENU).len(), 1, "Escape is the field's too");
 }
 
 #[trial]

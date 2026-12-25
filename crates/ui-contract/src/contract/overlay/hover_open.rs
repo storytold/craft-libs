@@ -18,7 +18,7 @@ const AWAY: f64 = 0.1;
 /// turns: opening one popup closes the one another of them showed, in any window and however that one was opened.
 ///
 /// A popup the pointer opened leaves the focus where it was, so the keys keep going where they went; Up and Down move
-/// into it (unless text is being typed) and Escape closes it. A popup opened any other way ignores the pointer leaving.
+/// into it and Escape closes it, unless text is being typed: those keys are the text's then. A popup opened any other way ignores the pointer leaving.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HoverOpen {
     /// The pointer opened the popup that is open now, and nothing else has taken it over.
@@ -116,7 +116,8 @@ impl HoverOpen {
             Some(HoverStep::Enter) => (self.by_pointer, self.away) = (false, None),
             None => self.was_open = open,
         }
-        if let Some(popup) = popup.filter(|_| self.was_open) {
+        // One whose close is queued, by the opener that takes its place, no longer has the turn.
+        if let Some(popup) = popup.filter(|popup| self.was_open && overlay::peek_close(ctx, *popup).is_none()) {
             with_popups(ctx, |popups| popups.hover_shown.insert(viewport, popup));
         }
         step
@@ -141,16 +142,19 @@ impl HoverOpen {
     fn stay(&mut self, ctx: &Context, id: Id, popup: Option<Id>, over: bool, pressed: bool) -> Option<HoverStep> {
         // The keys go where they went before the pointer came, so the ones the popup answers are taken ahead of that.
         let (escape, down, up) = (Chord::plain(Key::Escape), Chord::plain(Key::Down), Chord::plain(Key::Up));
-        keys::capture(ctx, id, escape);
-        if keys::take_claimed(ctx, id, escape) {
-            self.stays_closed = over;
-            return Some(HoverStep::Close);
+        let typing = typing(ctx);
+        if !typing {
+            keys::capture(ctx, id, escape);
+            if keys::take_claimed(ctx, id, escape) {
+                self.stays_closed = over;
+                return Some(HoverStep::Close);
+            }
         }
         if pressed {
             return Some(HoverStep::Close);
         }
         let inside = popup.is_some_and(|popup| focus::focus_in_scope(ctx, popup) == Some(true));
-        if !inside && !typing(ctx) {
+        if !inside && !typing {
             keys::capture(ctx, id, down);
             keys::capture(ctx, id, up);
             if keys::take_first_claimed(ctx, id, &[down, up]).is_some() {
