@@ -904,6 +904,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   (`PanelSpec::allow_native` off) has the band over its title row where other windows open as OS windows, and a compact
   or a grip title row has no rule. Before, such a window opened with too little or too much room for its content.
   `FloatSpace::with_window_chromes` gives a space the chrome by panel, and `chrome_of` and `for_window_of` read it.
+  Panels given to `FloatSpace::with_hidden_panels` do not count, unless the window holds no other.
+- The window is sized for what it shows: without the panels that only a revealed dock shows, and with the tab that an
+  open flyout shows.
 
 ### craft-ui-panels: a button after a dock group's tabs stays whole in a narrow group
 

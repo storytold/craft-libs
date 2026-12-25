@@ -397,7 +397,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Drops<'_, P> {
         let sizes = area_sizes(*cx.style.sizes(), self.config);
         let shell = cx.env.get::<ShellEntry>().0;
         let bounds = inset_top(shell.as_ref().map_or(cx.rect, ShellCx::float_bounds), self.top_inset);
-        let space = float_space(&ctx, bounds, &sizes, self.config, self.specs);
+        let floats = hide::Prune::floating(self.hide, shell.as_ref(), self.config.overlay_edge_reveals);
+        let shows = |panel: &P| floats.shows(panel, &|panel| (self.permissions)(panel).is_protected());
+        let space = float_space(&ctx, bounds, &sizes, self.config, self.specs, &shows);
         let origin = FloatOrigin::of(self.config, bounds);
         let dropped = self.with_target(&ctx, self.dock, sizes, shell.as_ref(), (&space, origin), |target| {
             cx.drop_target::<GroupDrag<P>, _>(target).or_else(|| cx.drop_target::<PanelDrag, _>(target))
@@ -705,6 +707,8 @@ struct Scene<'s, P> {
     layout: &'s Layout<P>,
     /// The workspace's layout before the hidden-panel prune: the panels a close of a group acts on, hidden ones included.
     unpruned: &'s Layout<P>,
+    /// Whether a panel shows in a floating window ([`hide::Prune::floating`]), also one a revealed dock shows now.
+    floats: &'s dyn Fn(&P) -> bool,
     specs: &'s HashMap<P, PanelSpec>,
     /// The spec of a panel the specs do not name.
     unnamed: &'s PanelSpec,
@@ -1330,8 +1334,8 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                     }
                 };
                 let proposed = std::mem::take(&mut result.actions);
-                // The panels the pass showed: a float is measured with those of its column.
-                let prune = hide::Prune::new(current.layout(), hide, body.shell().as_ref(), config.overlay_edge_reveals);
+                // The panels a floating window shows: a float is measured with those of its column.
+                let prune = hide::Prune::floating(hide, body.shell().as_ref(), config.overlay_edge_reveals);
                 let protected = |panel: &P| policy(panel).is_protected();
                 let shown = |panel: &P| prune.shows(panel, &protected);
                 let applied = apply_actions(body, workspace, before, (specs, &sizes, &shown), locked, (&label, id, &ctx), proposed);
@@ -1618,7 +1622,9 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         view
     });
     let layout: &Layout<P> = &view.layout;
-    let space = float_space(ctx, bounds, &sizes, config, specs);
+    let windows = hide::Prune::floating(hide, shell.as_ref(), config.overlay_edge_reveals);
+    let floats = |panel: &P| windows.shows(panel, &protected);
+    let space = float_space(ctx, bounds, &sizes, config, specs, &floats);
     let last_focused = memory.focused.clone();
     let scene = Scene {
         dock: id,
@@ -1627,6 +1633,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         config,
         layout,
         unpruned: current.layout(),
+        floats: &floats,
         specs,
         unnamed,
         permissions: rights,
@@ -1920,19 +1927,21 @@ fn register_bands<P: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
 }
 
 /// Where floats land in an area whose float bounds are `bounds`: each panel at its spec's float size, else the
-/// default float size of `sizes`, under the chrome of the windows the dock opens floats in, which a window's panels
-/// decide.
+/// default float size of `sizes`, under the chrome of the windows the dock opens floats in, which the panels a window
+/// shows decide: those `floats` tells.
 fn float_space<P: Clone + PartialEq>(
     ctx: &Context,
     bounds: Rect,
     sizes: &DockSizes,
     config: &DockConfig,
     specs: &HashMap<P, PanelSpec>,
+    floats: &dyn Fn(&P) -> bool,
 ) -> FloatSpace<P> {
     let os_windows = native::opens_os_windows(ctx, config);
     let mut space = FloatSpace::new(bounds, sizes)
         .in_os_windows(sizes, os_windows)
         .with_window_chromes(sizes, config, os_windows, specs)
+        .with_hidden_panels(specs.keys().filter(|panel| !floats(panel)).cloned())
         .with_side_edge_zones(config.side_edge_zones);
     for (panel, spec) in specs {
         if let Some(size) = spec.float_size {
@@ -2291,8 +2300,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 DockCommands::FloatGroup => Some(DragUnit::Group(active.clone())),
                 _ => None,
             };
-            // The measure takes ids of a `Ui` of its own: what shows after the window keeps its ids.
-            let stepped = unit.and_then(|unit| ui.scope_builder(UiBuilder::new(), |ui| self.stepped_out(ui, body, &unit)).inner);
+            // The measure takes ids of a `Ui` of its own: what shows after the window keeps its ids. The command runs
+            // without the actions that keep a flyout's panel open.
+            let stepped = unit.and_then(|unit| ui.scope_builder(UiBuilder::new(), |ui| self.stepped_out(ui, body, &unit, None)).inner);
             let space = self.scene.space.clone().fitted(stepped);
             self.run_in(active, command, Some(size), &space);
         }
@@ -2375,22 +2385,33 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// ([`DockSizes::missing_steps`]): its column's width in steps and its content's height there, not the size of the
     /// frame it leaves. In the app window it takes the fewest steps whose content fits the float area's height (the most
     /// steps when none fits), as far as the area is wide; an OS window opens at one and wraps to its monitor ([`Self::wrap_to_room`]). `None` for any other
-    /// unit. The measure takes ids of `ui`.
-    fn stepped_out(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, unit: &DragUnit<P>) -> Option<Vec2> {
+    /// unit.
+    ///
+    /// The window is measured as it will show: with the panels a floating window shows (`Scene::floats`) and, where the
+    /// float keeps the panel of an open flyout open ([`float_follow_ups`]), with that panel, which is `shown` for a group
+    /// and else the unit's own. The measure takes ids of `ui`.
+    fn stepped_out(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, unit: &DragUnit<P>, shown: Option<&P>) -> Option<Vec2> {
         let scene = self.scene;
         let spec = |panel: &P| scene.spec(panel).clone();
+        let permissions = |panel: &P| scene.permissions(panel);
         // Any rect does: only the column the float makes is read.
         let rect = scene.space.place(scene.space.size_of(unit, None));
         let float = match unit {
             DragUnit::Panel(panel) => Action::float(panel.clone(), rect),
             _ => Action::move_group(unit.lead().clone(), Target::float(rect)),
         };
+        let open = shown.map(|shown| if matches!(unit, DragUnit::Group(_)) { shown } else { unit.lead() });
+        let then = open.map(|panel| float_follow_ups(scene.unpruned, &float, panel, &permissions)).unwrap_or_default();
         let mut after = scene.unpruned.clone();
         after.apply(float).ok()?;
-        let steps = scene.sizes.missing_steps(scene.unpruned, &after, unit.lead(), &spec, &|panel| scene.layout.contains(panel))?;
+        let steps = scene.sizes.missing_steps(scene.unpruned, &after, unit.lead(), &spec, scene.floats)?;
         after.apply(steps).ok()?;
+        for follow_up in then {
+            // One the workspace refuses leaves the window as it is, as when the area applies them.
+            let _ = after.apply_with_permissions(follow_up, permissions);
+        }
         let place = after.place(unit.lead())?;
-        let column = &shown_column_of(after.column(&place)?, scene.layout);
+        let column = &shown_column_of(after.column(&place)?, scene.floats);
         let (grid, _) = scene.sizes.stepped(column, &spec)?;
         let native = native::opens_os_windows(ui.ctx(), scene.config) && column.panels().all(|panel| scene.spec(panel).allow_native);
         let steps = if native {
@@ -2409,15 +2430,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// opens at ([`Self::stepped_out`]). The column starts the drag in a view that measures no group, so the area
     /// measures it after its columns and windows have shown.
     fn fit_icon_drag(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) {
-        let (ctx, dock) = (ui.ctx().clone(), self.scene.dock);
+        let scene = self.scene;
+        let (ctx, dock) = (ui.ctx().clone(), scene.dock);
         let mut unit = None;
         // An icon's drag is the one that starts without a size of any kind. Another area may hold a panel of the same
         // key, so only the area the drag started in measures it.
         drag::amend::<GroupDrag<P>>(&ctx, |drag| {
             let icon = drag.source.is_none() && drag.strip.is_none() && drag.fitted.is_none();
-            unit = (icon && drag.started_in(dock)).then(|| drag.unit.clone());
+            unit = (icon && drag.started_in(dock)).then(|| (drag.unit.clone(), drag.active));
         });
-        if let Some(fitted) = unit.and_then(|unit| self.stepped_out(ui, body, &unit)) {
+        if let Some(fitted) = unit.and_then(|(unit, active)| self.stepped_out(ui, body, &unit, scene.panel(active))) {
             drag::amend::<GroupDrag<P>>(&ctx, |drag| drag.fitted = Some(fitted));
         }
     }
@@ -2445,7 +2467,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // Keyed by the rail's group: unique among the rails a dock area shows.
             let id = MemoView::new(("rail grip", PanelKey::of(anchor)), props, rail_grip::<P>).show(ui);
             let started = !sent.is_empty();
-            (id, started.then(|| self.stepped_out(ui, body, &DragUnit::Group(anchor.clone()))).flatten())
+            (id, started.then(|| self.stepped_out(ui, body, &DragUnit::Group(anchor.clone()), Some(shown))).flatten())
         });
         let (id, fitted) = grip.inner;
         // The group's size goes on the drag here, outside the view, whose measuring runs see no size; so does the
@@ -2772,7 +2794,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         }
                         // Measured in the group's own `Ui`: a measure takes ids of the `Ui` it runs in, and what the
                         // parent shows after the group keeps its ids in the pass something leaves the group.
-                        let stepped = leaving(scene, &output, (anchor, shown), floats_out).and_then(|unit| self.stepped_out(ui, body, &unit));
+                        let stepped =
+                            leaving(scene, &output, (anchor, shown), floats_out).and_then(|unit| self.stepped_out(ui, body, &unit, Some(shown)));
                         Some((output, stepped))
                     }
                 }
@@ -4299,13 +4322,16 @@ fn split_changes<P>(from: &Node<P>, to: &Node<P>) -> Vec<(Vec<bool>, SplitSize)>
     out
 }
 
-/// `column` as a window shows it: without the panels `view`, the area's layout as shown, leaves out, and with the
+/// `column` as a window shows it: with the panels `floats` tells, or all of them where it tells none, and with the
 /// selected panel still selected when it shows.
-fn shown_column_of<P: Clone + Eq + Hash>(column: &Column<P>, view: &Layout<P>) -> Column<P> {
+fn shown_column_of<P: Clone + PartialEq>(column: &Column<P>, floats: &dyn Fn(&P) -> bool) -> Column<P> {
     let mut shown = column.clone();
+    if !column.panels().any(floats) {
+        return shown;
+    }
     for group in &mut shown.groups {
         let selected = group.active_panel().cloned();
-        group.panels.retain(|panel| view.contains(panel));
+        group.panels.retain(floats);
         group.active = selected.and_then(|selected| group.panels.iter().position(|panel| *panel == selected)).unwrap_or(0);
     }
     shown.groups.retain(|group| !group.panels.is_empty());

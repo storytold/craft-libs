@@ -119,6 +119,8 @@ pub struct FloatSpace<P> {
     /// The chrome of a window by the panels it holds ([`Self::with_window_chromes`]); `None` where every window has
     /// `chrome`.
     windows: Option<WindowChromes<P>>,
+    /// The panels that do not show in a floating window ([`Self::with_hidden_panels`]).
+    hidden: Vec<P>,
     /// The area draws with `DockConfig::side_edge_zones`: an outer edge drop wraps the part between the docks.
     side_edge_zones: bool,
 }
@@ -164,6 +166,7 @@ impl<P: PartialEq> FloatSpace<P> {
             panels: Vec::new(),
             fitted: None,
             windows: None,
+            hidden: Vec::new(),
             side_edge_zones: false,
         }
     }
@@ -205,15 +208,26 @@ impl<P: PartialEq> FloatSpace<P> {
         self
     }
 
+    /// For an area that hides `panels` in its floating windows, where a revealed dock may still show them: they decide
+    /// nothing about the chrome of a window that shows another panel ([`chrome_of`](Self::chrome_of)).
+    #[must_use]
+    pub fn with_hidden_panels(mut self, panels: impl IntoIterator<Item = P>) -> Self {
+        self.hidden = panels.into_iter().collect();
+        self
+    }
+
     /// The height above the body of the window that holds `panels`: [`chrome`](Self::chrome) unless the area gave one
-    /// by panel ([`with_window_chromes`](Self::with_window_chromes)).
+    /// by panel ([`with_window_chromes`](Self::with_window_chromes)). The panels the window hides count only where it
+    /// hides them all ([`with_hidden_panels`](Self::with_hidden_panels)).
     pub fn chrome_of<'p>(&self, panels: impl IntoIterator<Item = &'p P>) -> f32
     where
         P: 'p,
     {
         let Some(windows) = &self.windows else { return self.chrome };
+        let held: Vec<&P> = panels.into_iter().collect();
+        let shows = held.iter().any(|panel| !self.hidden.contains(panel));
         let (mut kept, mut compact, mut holds) = (false, true, false);
-        for panel in panels {
+        for panel in held.into_iter().filter(|panel| !shows || !self.hidden.contains(panel)) {
             holds = true;
             kept |= windows.kept.contains(panel);
             compact &= windows.compact.contains(panel);

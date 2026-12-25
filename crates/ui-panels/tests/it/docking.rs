@@ -69,6 +69,22 @@ fn a_float_is_as_tall_as_its_content_under_its_own_windows_chrome() {
     }
 }
 
+/// A panel that a window hides does not decide its chrome, unless the window hides every panel it holds.
+#[trial]
+fn a_hidden_panel_decides_no_chrome_beside_a_shown_one() {
+    let sizes = sizes();
+    let specs = [(EXPLORER, PanelSpec::new("Explorer")), (LIBRARY, PanelSpec::new("Library").compact_window())];
+    let chrome = |hidden: &[usize]| {
+        let space = space().with_window_chromes(&sizes, &DockConfig::default(), false, specs.iter().map(|(panel, spec)| (panel, spec)));
+        space.with_hidden_panels(hidden.iter().copied()).chrome_of(&[EXPLORER, LIBRARY])
+    };
+    let (regular, compact) = (sizes.window_chrome(true), sizes.window_chrome_ruled(true, false));
+    assert_ne!(regular, compact, "a compact title row has no rule");
+    assert_eq!(chrome(&[]), regular, "Explorer asks for no compact window");
+    assert_eq!(chrome(&[EXPLORER]), compact, "Library shows alone");
+    assert_eq!(chrome(&[EXPLORER, LIBRARY]), regular, "neither shows, so both count");
+}
+
 /// Runs `command` on Library's tab menu as the dock does: over the workspace's layout and floated records.
 fn run(workspace: &mut Workspace<usize>, command: DockCommands) {
     let space = space();
