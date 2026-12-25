@@ -117,7 +117,7 @@ fn spatial_moves_go_to_the_nearest_item_in_that_direction() {
     assert_eq!(go(&mut state, NavMove::Up), NavStep::Stay);
 }
 
-/// Items at the places given; `None` for one that is not laid out.
+/// Items at the places given; `None` for one that is not laid out. One with no width stands for a disabled item.
 struct Placed(Vec<Option<Rect>>);
 
 impl NavOutline for Placed {
@@ -136,8 +136,8 @@ impl NavOutline for Placed {
     fn is_section(&self, _: usize) -> bool {
         false
     }
-    fn enabled(&self, _: usize) -> bool {
-        true
+    fn enabled(&self, at: usize) -> bool {
+        self.rect(at).is_none_or(|rect| rect.width() > 0.0)
     }
     fn rect(&self, at: usize) -> Option<Rect> {
         self.0.get(at).copied().flatten()
@@ -245,8 +245,9 @@ fn placed_rows_reach_a_short_item_at_the_foot_of_a_tall_one() {
     assert_eq!(down(3), NavStep::Moved(4));
 }
 
-/// An item out of view that did not run has no place: Up and Down reach it by the order, before a placed item that comes
-/// after it and where no placed item is left, and leave it by the order.
+/// An item out of view that did not run has no place: it counts as below the placed items before it in the order. Down
+/// reaches it before a lower placed item that comes after it, and where no placed item is left, and Up reaches it before
+/// the items over it.
 #[test]
 fn placed_rows_reach_an_item_with_no_place_through_the_order() {
     let rows = Placed(vec![placed(0.0, 0.0, 20.0), placed(24.0, 0.0, 20.0), None, placed(0.0, 48.0, 44.0), None, None]);
@@ -261,6 +262,9 @@ fn placed_rows_reach_an_item_with_no_place_through_the_order() {
     let end = Placed(vec![placed(0.0, 0.0, 20.0), placed(24.0, 0.0, 20.0), None]);
     let down = step(NavShape::PlacedRows, &end, &mut NavState::at(0), NavMove::Down, MoveMods::PLAIN);
     assert_eq!(down, NavStep::Moved(2), "from the start of the last row too, past the item beside it");
+    let past_disabled = Placed(vec![placed(0.0, 0.0, 20.0), placed(24.0, 96.0, 0.0), None, placed(0.0, 48.0, 20.0)]);
+    let down = step(NavShape::PlacedRows, &past_disabled, &mut NavState::at(2), NavMove::Down, MoveMods::PLAIN);
+    assert_eq!(down, NavStep::Moved(3), "a disabled item before it does not put it lower");
 }
 
 /// Two columns side by side whose order runs down the first and then the second. Up from an item with no place at the
@@ -271,7 +275,41 @@ fn placed_rows_leave_an_item_with_no_place_at_the_foot_of_a_column() {
     let go = |from, mv| step(NavShape::PlacedRows, &rows, &mut NavState::at(from), mv, MoveMods::PLAIN);
     assert_eq!(go(1, NavMove::Down), NavStep::Moved(2));
     assert_eq!(go(2, NavMove::Up), NavStep::Moved(1));
-    assert_eq!(go(2, NavMove::Down), NavStep::Moved(3), "the head of the next column");
+    assert_eq!(go(2, NavMove::Down), NavStep::Stay, "the next column is not below it");
+    let short = Placed(vec![placed(0.0, 0.0, 20.0), None, placed(24.0, 0.0, 20.0), placed(24.0, 24.0, 20.0)]);
+    let up = step(NavShape::PlacedRows, &short, &mut NavState::at(3), NavMove::Up, MoveMods::PLAIN);
+    assert_eq!(up, NavStep::Moved(2), "the item over the lead, not the one with no place in the other column");
+}
+
+/// Where the order goes down one column and then up to the head of another, and the item at the foot of the first has no
+/// place, a run of Down or of Up comes to an end: it never returns to an item it left. An item below both columns is
+/// still reached, and so is the one with no place.
+#[test]
+fn placed_rows_never_cycle_through_an_item_with_no_place() {
+    let columns = [placed(0.0, 0.0, 20.0), placed(0.0, 24.0, 20.0), None, placed(24.0, 0.0, 20.0)];
+    let walk = |items: &[Option<Rect>], from: usize, mv: NavMove| {
+        let rows = Placed(items.to_vec());
+        let mut state = NavState::at(from);
+        // A run that ends visits each item at most once.
+        let moves = std::iter::from_fn(|| match step(NavShape::PlacedRows, &rows, &mut state, mv, MoveMods::PLAIN) {
+            NavStep::Moved(to) => Some(to),
+            _ => None,
+        });
+        moves.take(items.len() + 1).collect::<Vec<_>>()
+    };
+    assert_eq!(walk(&columns, 0, NavMove::Down), [1, 2]);
+    assert_eq!(walk(&columns, 3, NavMove::Down), [1, 2], "the only lower item is in the first column");
+
+    let over_a_footer = [&columns[..], &[placed(0.0, 72.0, 44.0)]].concat();
+    assert_eq!(walk(&over_a_footer, 0, NavMove::Down), [1, 2, 4], "past the head of the second column, which is higher");
+    assert_eq!(walk(&over_a_footer, 3, NavMove::Down), [1, 2, 4]);
+    assert_eq!(walk(&over_a_footer, 4, NavMove::Up), [2, 1, 0]);
+
+    let raised = [placed(0.0, 48.0, 20.0), None, placed(24.0, 24.0, 20.0)];
+    assert_eq!(walk(&raised, 0, NavMove::Up), [2], "not down to the item that comes after the lowest one");
+    assert_eq!(walk(&raised, 2, NavMove::Down), [0, 1]);
+    let over_another = [&raised[..], &[None]].concat();
+    assert_eq!(walk(&over_another, 0, NavMove::Down), [1, 3], "past the higher item to the next one with no place");
 }
 
 #[test]

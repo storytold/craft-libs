@@ -469,18 +469,39 @@ fn placed_rows(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavM
 /// beside it. A row is the nearest item past `lead` and every other such item that is not past that one, less those that
 /// stand past another of them in its column: of items stacked beside a tall one, only the nearest is in its row.
 ///
-/// An item with no place (one out of view that did not run) goes by the order: it is left to the item after or before
-/// it, and it is reached when it comes between `lead` and the item found by position, or when there is no such item. Where
-/// the order runs down one column and then the next, Down from an item with no place at the foot of a column goes to the
-/// head of the next one.
+/// An item with no place (one out of view that did not run) counts as below every selectable placed item before it in the
+/// order, so a run of Down or of Up never comes back to an item it left. It is reached when that puts it past `lead` and,
+/// where an item is found by position, before that one; Up passes over one that comes before the found item in the
+/// order. Down leaves it to the next item in the order that also has no place or starts below all of those placed ones,
+/// and Up to the item before it. Where the order runs down one column and then the next, Down from an item with no place
+/// at the foot of a column does not go up to the head of the next one.
 fn placed_beside(outline: &dyn NavOutline, lead: usize, down: bool) -> Option<usize> {
-    let Some(from) = outline.rect(lead) else {
-        return neighbour(outline, &NavState::at(lead), lead, down);
+    let from = outline.rect(lead);
+    if from.is_none() {
+        let next = neighbour(outline, &NavState::at(lead), lead, down)?;
+        if !down || outline.rect(next).is_none() {
+            return Some(next);
+        }
+    }
+    let top = |at: usize| outline.rect(at).map(|rect| rect.min.y);
+    // The lowest top among the placed items before each position, of those a move goes to.
+    let above: Vec<f32> = (0..outline.len())
+        .scan(f32::NEG_INFINITY, |lowest, at| {
+            let before = *lowest;
+            *lowest = top(at).filter(|_| selectable(outline, at)).map_or(before, |top| before.max(top));
+            Some(before)
+        })
+        .collect();
+    let Some(from) = from else {
+        return (lead + 1..outline.len()).find(|&at| selectable(outline, at) && top(at).is_none_or(|top| top > above[lead]));
     };
     let found = next_placed(outline, lead, from, down);
-    let unplaced = |at: &usize| selectable(outline, *at) && outline.rect(*at).is_none();
-    let between =
-        if down { (lead + 1..found.unwrap_or(outline.len())).find(unplaced) } else { (found.map_or(0, |at| at + 1)..lead).rev().find(unplaced) };
+    let unplaced = |at: usize| selectable(outline, at) && top(at).is_none();
+    let between = if down {
+        (lead + 1..outline.len()).find(|&at| unplaced(at) && found.and_then(top).is_none_or(|found| above[at] < found))
+    } else {
+        (found.map_or(0, |at| at + 1)..lead).rev().find(|&at| unplaced(at) && above[at] < from.min.y)
+    };
     between.or(found)
 }
 
