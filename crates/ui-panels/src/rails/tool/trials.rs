@@ -3,14 +3,17 @@
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
 use super::super::FlyoutButton;
+use super::drag::{RailDrop, SlotDrop};
 use super::stories::tools;
-use super::{DropAt, LastUsed, RailDensity, RailFooter, ToolRail, ToolSlot};
+use super::{DropAt, LastUsed, RailDensity, RailFooter, ToolDrag, ToolRail, ToolSlot};
 use crate::buttons::{Button, IconButton};
 use crate::contract::Gap;
 use crate::contract::Props as _;
 use crate::contract::Show as _;
 use crate::contract::ShowContainer as _;
 use crate::contract::Tracked;
+use crate::contract::{DropMark, DropTarget as _};
+use crate::display::Text;
 use crate::docking::{DockGrid, DockSizes};
 use crate::layout_components::{Row, Stack};
 use crate::menu::MenuIconScale;
@@ -20,7 +23,7 @@ use crate::testing::pointer::secondary;
 use crate::testing::pointer::{moved, wheel};
 use crate::testing::relations::{above, equals_token, grows_with};
 use crate::testing::{Fixture, MemoRun, last_frame_derived_builds, last_frame_memo_runs, last_pass_memo_key_bytes, trial};
-use craft_behavior::IconId;
+use craft_behavior::{DropOperation, IconId};
 use craft_theme::Size;
 use egui::{Key, Modifiers, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -616,18 +619,19 @@ fn the_arrows_visit_each_line_of_a_footer_that_scrolls_in_a_two_column_rail() {
     }
 }
 
-/// Up from a footer that scrolled the tools out of view goes to the tool it goes to with them in view: the first of the
-/// last row, and on up its column.
+/// Up from a footer that scrolled the tools out of view, here with a caption between them and its first control, goes to
+/// the tool it goes to with them in view: the first of the last row, and on up its column.
 #[trial]
 fn up_from_a_scrolled_footer_keeps_the_column_of_tools_out_of_view() {
     const MODES: [&str; 6] = ["Normal", "Behind", "Inside", "Above", "Below", "Beside"];
     let grid = DockGrid::rail(4).resolved(&DockSizes::of(Fixture::new(|_| {}).ctx()));
-    for height in [800.0, 100.0] {
+    for (height, short) in [(800.0, false), (100.0, true)] {
         let slots = Tracked::new(slots().into_iter().take(4).collect::<Vec<_>>());
         let last = Tracked::new(LastUsed::default());
         let mut fixture = Fixture::new(move |ui| {
             ToolRail::new("Tools", &slots, &0, &last).footer_scrolls().show_rail(ui, |ui, _| {
                 Stack::new().show(ui, |ui, _| {
+                    Text::new("Mode").show(ui);
                     for mode in MODES {
                         Button::new(mode).show(ui);
                     }
@@ -642,12 +646,33 @@ fn up_from_a_scrolled_footer_keeps_the_column_of_tools_out_of_view() {
             assert!(focused(&fixture, mode), "{height} high: Up goes to {mode}");
         }
         let hidden = rect(&fixture, "Eraser").bottom() <= rect(&fixture, "Tools").top();
-        assert_eq!(hidden, height < 800.0, "{height} high: whether the tools are out of view");
+        assert_eq!(hidden, short, "{height} high: whether the tools are out of view");
         for tool in ["Pencil", "Move"] {
             fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
             assert!(focused(&fixture, tool), "{height} high: Up goes to {tool}");
         }
     }
+}
+
+/// A tool dropped on the rail off its buttons goes after the nearest one, in view or not. The mark is that button's edge
+/// while the button is in view, and the rail while it is scrolled out.
+#[trial]
+fn a_drop_beside_a_button_out_of_view_marks_the_rail() {
+    let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+    let mut fixture = Fixture::new(move |ui| {
+        ToolRail::new("Tools", &slots, &0, &last).show_rail(ui, |_, _| {});
+    });
+    fixture.settle();
+    let (rail, shown) = (rect(&fixture, "Tools"), rect(&fixture, "Move"));
+    let mark_beside = |button: Rect| {
+        let slot = SlotDrop { rect: button, slot: 0, index: 0, tools: 1, vertical: true, rtl: false };
+        let target = RailDrop { rect: rail, slots: vec![slot], count: LABELS.len(), beside: Cell::new(None) };
+        let drop = target.accept(&ToolDrag::drawer(0, 0), rail.center_bottom(), DropOperation::Move).expect("the rail takes the drop");
+        assert_eq!(drop.at, DropAt::new_slot(1), "the drop goes after the button");
+        target.mark(&drop)
+    };
+    assert_eq!(mark_beside(shown), DropMark::line(shown.left_bottom(), shown.right_bottom()));
+    assert_eq!(mark_beside(shown.translate(Vec2::UP * rail.height())), DropMark::Into(rail));
 }
 
 /// In a room too short for the rail, a counted command that takes the focus out of view is scrolled into view.

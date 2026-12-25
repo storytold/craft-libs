@@ -441,7 +441,8 @@ fn spatial(outline: &dyn NavOutline, lead: usize, mv: NavMove) -> NavStep {
 }
 
 /// Items in placed rows: Up and Down go a row by position and stop at the first and last rows, a page as many rows as
-/// it covers, and every other move steps through the order as a list does.
+/// it covers, and every other move steps through the order as a list does. An item with no place is reached and left by
+/// the order (`placed_beside`).
 fn placed_rows(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavMove) -> NavStep {
     let rows = |down: bool, count: usize| {
         let mut at = lead;
@@ -469,7 +470,9 @@ fn placed_rows(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavM
 /// stand past another of them in its column: of items stacked beside a tall one, only the nearest is in its row.
 ///
 /// An item with no place (one out of view that did not run) goes by the order: it is left to the item after or before
-/// it, and it is reached when it comes between `lead` and the item found by position, or when there is no such item.
+/// it, and it is reached when it comes between `lead` and the item found by position, or when there is no such item. Where
+/// the order runs down one column and then the next, Down from an item with no place at the foot of a column goes to the
+/// head of the next one.
 fn placed_beside(outline: &dyn NavOutline, lead: usize, down: bool) -> Option<usize> {
     let Some(from) = outline.rect(lead) else {
         return neighbour(outline, &NavState::at(lead), lead, down);
@@ -500,7 +503,12 @@ fn next_placed(outline: &dyn NavOutline, lead: usize, from: Rect, down: bool) ->
     let mut left: Vec<(usize, Rect)> = row.iter().filter(|(_, rect)| !row.iter().any(|(_, other)| behind(*rect, *other))).copied().collect();
     let apart = |rect: Rect| (rect.min.x - from.max.x).max(from.min.x - rect.max.x).max(0.0);
     let off_middle = |rect: Rect| (rect.center().x - from.center().x).abs();
-    keep_least(&mut left, apart);
+    if left.iter().any(|(_, rect)| apart(*rect) <= 0.0) {
+        // An item under `lead` comes before one beside it, however near that one is.
+        left.retain(|(_, rect)| apart(*rect) <= 0.0);
+    } else {
+        keep_least(&mut left, apart);
+    }
     keep_least(&mut left, off_middle);
     keep_least(&mut left, near);
     left.first().map(|(at, _)| *at)

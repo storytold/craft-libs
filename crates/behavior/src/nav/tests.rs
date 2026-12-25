@@ -217,14 +217,19 @@ fn placed_rows_enter_a_stack_beside_a_tall_item_at_its_near_end() {
     assert_eq!(go(5, NavMove::Up), NavStep::Moved(4), "the bottom of the stack");
 }
 
-/// From an item under the middle of two others Up goes to the first of them, also where a fractional scale puts the
-/// second a little nearer.
+/// From an item under the middle of two others, as wide as both or narrower than the gap between them, Up goes to the
+/// first of them, also where a fractional scale puts the second a little nearer.
 #[test]
 fn placed_rows_take_the_first_of_two_items_about_as_near() {
     for shift in [-0.3, 0.0, 0.3] {
-        let rows = Placed(vec![placed(0.0, 0.0, 30.0), placed(33.0, 0.0, 30.0), placed(shift, 24.0, 63.0)]);
-        let up = step(NavShape::PlacedRows, &rows, &mut NavState::at(2), NavMove::Up, MoveMods::PLAIN);
-        assert_eq!(up, NavStep::Moved(0), "shifted by {shift}");
+        let up = |over: [Option<Rect>; 2], from| {
+            let rows = Placed(vec![over[0], over[1], from]);
+            step(NavShape::PlacedRows, &rows, &mut NavState::at(2), NavMove::Up, MoveMods::PLAIN)
+        };
+        let wide = up([placed(0.0, 0.0, 30.0), placed(33.0, 0.0, 30.0)], placed(shift, 24.0, 63.0));
+        assert_eq!(wide, NavStep::Moved(0), "shifted by {shift}");
+        let narrow = up([placed(0.0, 0.0, 20.0), placed(60.0, 0.0, 20.0)], placed(30.0 + shift, 24.0, 20.0));
+        assert_eq!(narrow, NavStep::Moved(0), "in the gap, shifted by {shift}");
     }
 }
 
@@ -256,6 +261,17 @@ fn placed_rows_reach_an_item_with_no_place_through_the_order() {
     let end = Placed(vec![placed(0.0, 0.0, 20.0), placed(24.0, 0.0, 20.0), None]);
     let down = step(NavShape::PlacedRows, &end, &mut NavState::at(0), NavMove::Down, MoveMods::PLAIN);
     assert_eq!(down, NavStep::Moved(2), "from the start of the last row too, past the item beside it");
+}
+
+/// Two columns side by side whose order runs down the first and then the second. Up from an item with no place at the
+/// foot of the first column goes to the item over it, though the second column's items come after it and stand higher.
+#[test]
+fn placed_rows_leave_an_item_with_no_place_at_the_foot_of_a_column() {
+    let rows = Placed(vec![placed(0.0, 0.0, 20.0), placed(0.0, 24.0, 20.0), None, placed(24.0, 0.0, 20.0), placed(24.0, 24.0, 20.0)]);
+    let go = |from, mv| step(NavShape::PlacedRows, &rows, &mut NavState::at(from), mv, MoveMods::PLAIN);
+    assert_eq!(go(1, NavMove::Down), NavStep::Moved(2));
+    assert_eq!(go(2, NavMove::Up), NavStep::Moved(1));
+    assert_eq!(go(2, NavMove::Down), NavStep::Moved(3), "the head of the next column");
 }
 
 #[test]
