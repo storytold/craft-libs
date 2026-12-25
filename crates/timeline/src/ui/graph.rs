@@ -550,8 +550,8 @@ impl GraphEditorStyle {
 ///   separate dimensions, Hold, Linear, Auto Bezier, Easy Ease, Ease In, Ease Out; icon buttons with tooltips, one
 ///   Tab stop.
 /// - Keyboard: the plot is one Tab stop; the keys and handles are pointer-only. Arrows move the selected keys (a
-///   frame / a value step), F9, Shift+F9 and Ctrl+Shift+F9 report the Easy Ease actions; Delete and Backspace report
-///   [`GraphAction::Delete`]. Every chord matches its modifiers exactly.
+///   frame / a value step) except while a key or a handle is dragged, F9, Shift+F9 and Ctrl+Shift+F9 report the Easy
+///   Ease actions; Delete and Backspace report [`GraphAction::Delete`]. Every chord matches its modifiers exactly.
 /// - AccessKit: the plot is a group named by the label with the selected keys' count as its value.
 #[derive(Component, Props)]
 #[component(content_painter)]
@@ -1057,6 +1057,12 @@ impl Component for GraphEditor<'_> {
         }
 
         self.press_handles(cx, &hold, &axis, &frame, left, shown_range);
+        // A handle drag ends the same way: its hold would keep the range, and the arrow keys, after it.
+        if matches!(self.handle, Some(DragEvent::Commit(_) | DragEvent::Cancel))
+            && matches!(cx.press_slot::<Hold>().as_ref(), Some(Hold::Handle { .. }))
+        {
+            *cx.press_slot::<Hold>() = None;
+        }
 
         self.press_plot(cx, &hold, &axis, &frame, left);
 
@@ -1091,8 +1097,13 @@ impl Component for GraphEditor<'_> {
             }
         }
 
-        // The keys: arrows move the selected keys, F9 the Easy Ease family, Delete deletes.
+        // The keys: arrows move the selected keys, F9 the Easy Ease family, Delete deletes. While a key or a handle is
+        // dragged, the drag's first and last pass included, an arrow does nothing: its step would replace the drag's
+        // event or move the keys under it.
+        let dragging = |hold: &Hold| matches!(hold, Hold::Keys { .. } | Hold::Handle { .. });
+        let drag = dragging(&hold) || cx.press_slot::<Hold>().as_ref().is_some_and(dragging);
         if let Some((direction, _)) = cx.intents().take_nudge().filter(|(_, mods)| mods.is_none())
+            && !drag
             && !self.shown.items.is_empty()
         {
             let delta_time = if direction.x == 0.0 { Tick::ZERO } else { Tick(axis.frame().0 * if direction.x < 0.0 { -1 } else { 1 }) };

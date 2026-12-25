@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: an arrow key does not end a drag in the graph editor
+
+- `GraphEditor` ignores the arrow keys while a key or a handle is dragged, the drag's first and last pass included. An
+  arrow pressed then reported a step of the selected keys: in a key drag it replaced the drag's own event, the commit
+  too, and in a handle drag it moved the keys under the handle.
+- A handle drag is now over when it is committed or cancelled. The editor kept holding it until another drag began, so
+  the plot did not follow the curves afterwards.
+
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
