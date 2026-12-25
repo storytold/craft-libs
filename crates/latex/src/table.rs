@@ -98,6 +98,10 @@ pub(super) fn table(toks: &[Tok], spec: &str, depth: usize) -> FTable {
     if !row.is_empty() {
         rows.push(row);
     }
+    // The rules before each row read, and the row each lands above among those kept.
+    use super::rules::{RowRules, row_rules, rule_cells};
+    let lead: Vec<RowRules> = rows.iter().map(|r| r.first().map(|c| row_rules(c)).unwrap_or_default()).collect();
+    let mut lands: Vec<usize> = Vec::with_capacity(lead.len());
     let mut out = FTable { rows: Vec::new(), widths: Vec::new(), borderless: !has_rules, extra: None, kept: None, wrap: None };
     // Rows still covered by a `\multirow` above, per grid column.
     let mut covering: Vec<u32> = Vec::new();
@@ -121,7 +125,8 @@ pub(super) fn table(toks: &[Tok], spec: &str, depth: usize) -> FTable {
                         wrappers += 1;
                         sub.pos += 1;
                         cell.colspan = sub.arg_raw().trim().parse::<u32>().unwrap_or(1).clamp(1, 63);
-                        let _ = sub.arg_raw();
+                        // Its own bars, held in its borders until `rule_cells` gives every cell its rules.
+                        cell.borders = Some(super::rules::own_bars(&sub.arg_raw()));
                         content = sub.arg_tokens();
                         sub = Parser::new(content, depth + 1);
                     }
@@ -171,6 +176,7 @@ pub(super) fn table(toks: &[Tok], spec: &str, depth: usize) -> FTable {
         for c in covering.iter_mut() {
             *c = c.saturating_sub(1);
         }
+        lands.push(out.rows.len());
         // `\hline` alone after the last `\\` is not a row.
         let empty = cells.iter().all(|c| !c.covered && c.blocks.is_empty());
         if empty && cells.len() <= 1 {
@@ -182,6 +188,14 @@ pub(super) fn table(toks: &[Tok], spec: &str, depth: usize) -> FTable {
     if !widths.is_empty() && widths.len() == cols && spec_cols == cols {
         out.widths = widths;
     }
+    let mut above = vec![RowRules::default(); out.rows.len() + 1];
+    for (rules, at) in lead.iter().zip(&lands) {
+        if let Some(a) = above.get_mut(*at) {
+            a.full |= rules.full;
+            a.cols |= rules.cols;
+        }
+    }
+    rule_cells(&mut out, &super::units::spec_bars(spec), &above);
     out
 }
 
