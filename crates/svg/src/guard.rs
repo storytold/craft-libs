@@ -169,6 +169,12 @@ fn start_tag_end(value: &[u8], at: usize) -> Option<(usize, bool)> {
     None
 }
 
+/// Whether `c` is XML's white space, which ends a name. `char::is_whitespace` is also true of
+/// characters that a name may hold.
+fn is_xml_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n')
+}
+
 /// The internal entities declared in `svg`, general and parameter ones: name → every value
 /// declared for it. Text that only looks like a declaration in another entity's value is kept
 /// too: the largest value counts, so it can only make the estimate larger. Comments and CDATA are
@@ -206,16 +212,16 @@ fn declared(svg: &str) -> HashMap<&str, Vec<&str>> {
             }
         }
         if let Some(rest) = after.strip_prefix("!ENTITY") {
-            let rest = rest.trim_start();
+            let rest = rest.trim_start_matches(is_xml_space);
             // The reader finds a parameter entity (`%`) by its name for a `&name;` too.
-            let rest = rest.strip_prefix('%').map_or(rest, str::trim_start);
+            let rest = rest.strip_prefix('%').map_or(rest, |name| name.trim_start_matches(is_xml_space));
             // Bound the name scan: a comment full of `<!ENTITYx` with no spaces must not
             // search the rest of the file for whitespace after every marker. Floor the
             // cut to a character boundary; never fall back to the whole suffix.
             let window = bounded_prefix(rest, MAX_NAME + 1);
-            if let Some(end) = window.find(char::is_whitespace) {
+            if let Some(end) = window.find(is_xml_space) {
                 let (name, rest) = rest.split_at(end);
-                let rest = rest.trim_start();
+                let rest = rest.trim_start_matches(is_xml_space);
                 if let Some(quote) = rest.chars().next().filter(|q| matches!(q, '"' | '\''))
                     && let Some(value) = rest.get(1..).and_then(|r| r.split_once(quote)).map(|(v, _)| v)
                 {
@@ -248,7 +254,7 @@ fn references(text: &str) -> impl Iterator<Item = &str> {
         });
         count_name_bytes(read);
         let name = rest.get(..end?)?;
-        (!name.is_empty() && name.len() <= MAX_NAME && !name.starts_with('#') && !name.contains(char::is_whitespace)).then_some(name)
+        (!name.is_empty() && name.len() <= MAX_NAME && !name.starts_with('#') && !name.contains(is_xml_space)).then_some(name)
     })
 }
 
@@ -707,6 +713,27 @@ mod tests {
         let long = format!("{}é", "n".repeat(MAX_NAME));
         let long_name = format!("<!DOCTYPE svg [<!ENTITY {long} \"x\">]><svg id=\"&{long};\"/>");
         assert!(entities_expand_past(&long_name, MAX_ENTITY_EXPANSION));
+    }
+
+    #[test]
+    fn an_entity_name_ends_where_the_xml_reader_ends_it() {
+        let file = |space: &str, name: &str, value: &str| {
+            format!("<!DOCTYPE svg [<!ENTITY{space}{name}{space}\"{value}\">]><svg><g id=\"&{name};&{name};\"/></svg>")
+        };
+        let counted = |space: &str, name: &str| {
+            let text = file(space, name, "0123456789");
+            let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+            assert!(roxmltree::Document::parse_with_options(&text, options).is_ok(), "{text:?}");
+            assert!(entities_expand_past(&text, 19) && !entities_expand_past(&text, 20), "{text:?}");
+            assert!(entity_holds_markup(&file(space, name, "<g/>")), "{text:?}");
+        };
+        for space in [" ", "\t", "\r", "\n", " \r\n\t"] {
+            counted(space, "a");
+        }
+        // A character XML allows first and later in a name, though Unicode counts it as white space.
+        for name in ["\u{1680}a", "a\u{1680}b"] {
+            counted(" ", name);
+        }
     }
 
     fn svg(body: &str) -> String {
