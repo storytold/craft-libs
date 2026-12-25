@@ -101,6 +101,13 @@ fn harness_with(tool: PaintTool, eraser: EraserMode, bar_fields: bool, prepare: 
     (fixture, host)
 }
 
+/// `number` with the decimal mark of [`english_host`]'s format, which the fields of [`harness`] read whatever the
+/// system's mark is.
+fn host_local(number: &str) -> String {
+    let (mark, _) = craft_i18n::Format::from_tag("en").separators();
+    number.replace('.', &mark.to_string())
+}
+
 /// Pages the options bar to its end, so its last members are in view where a click reaches them.
 fn page_to_end(fixture: &mut Fixture) {
     let bar = fixture.by_label("Options").expect("the options bar");
@@ -849,7 +856,7 @@ fn the_eraser_has_an_angle_field_before_erase_to_history() {
     assert!(order.is_sorted(), "the gear, the Angle, Erase to History, then Pressure for Size: {order:?}");
 
     for mode in [EraserMode::Brush, EraserMode::Pencil] {
-        for (typed, kept, alerts, invalid) in [("400".to_owned(), 180.0, 1, 0), ("-45".to_owned(), -45.0, 0, 0), ("45.5".to_owned(), 45.0, 0, 1)] {
+        for (typed, kept, alerts, invalid) in [("400".to_owned(), 180.0, 1, 0), ("-45".to_owned(), -45.0, 0, 0), (host_local("45.5"), 45.0, 0, 1)] {
             let (mut fixture, host) = harness(PaintTool::Eraser, mode, |v| v.angle = 30.0);
             page_to_end(&mut fixture);
             type_into(&mut fixture, "Angle", &typed);
@@ -1150,7 +1157,7 @@ fn whole_percent_typing_drops_letters_and_the_other_separator_from_opacity_and_f
     };
     for label in ["Opacity", "Flow"] {
         for (start, typed, kept, alerts, filter_matters) in
-            [(0.01, "a7b", 0.07, 0, true), (0.07, "5,5", 0.55, 0, false), (1.0, "-1.5%", 0.01, 1, false), (0.42, "abc", 0.42, 0, false)]
+            [(0.01, "a7b", 0.07, 0, true), (0.07, "5,5", 0.55, 0, true), (1.0, "-1.5%", 0.01, 1, false), (0.42, "abc", 0.42, 0, false)]
         {
             let (value, reported) = typed_value(label, true, start, typed);
             assert!((value - kept).abs() < 1e-9, "{label} {typed}: {value} != {kept}");
@@ -1202,8 +1209,9 @@ fn whole_percent_typing_filters_smoothing_but_not_the_mixer_brushs() {
     assert!((mixer(true).0 - 0.03).abs() > 1e-9, "the letter reaches the Mixer Brush's Smoothing");
 }
 
-/// Whole-percent typing filters only typed keys (photocraft#17610 measured typing alone): a pasted or composed "5.5"
-/// in Opacity or Flow, over 42 %, keeps its separator and reads as the bar without the filter reads it, never as 55.
+/// Whole-percent typing filters only typed keys (photocraft#17610 measured typing alone): a pasted or composed "5,5"
+/// (the separator the English host does not use) in Opacity or Flow, over 42 %, reads as the bar without the filter
+/// reads it, never as 55, which the typed-key rule would make of it.
 #[trial]
 fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
     const START: f64 = 0.42;
@@ -1216,51 +1224,71 @@ fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
             fixture.frame(frame);
         }
         fixture.settle();
+        // The draft before the commit: it must hold the text, so a path that discards the input cannot pass by
+        // leaving the starting value.
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}"));
+        let draft = fixture.tree().value_of(field.node).map(|text| text.to_string()).unwrap_or_default();
         fixture.key(Key::Enter, Modifiers::NONE);
         fixture.settle();
         let host = host.borrow();
-        if label == "Opacity" { host.values.opacity } else { host.values.flow }
+        (if label == "Opacity" { host.values.opacity } else { host.values.flow }, draft)
     };
-    let paste = || vec![vec![Event::Paste("5.5".to_owned())]];
-    let compose = || {
-        vec![
-            vec![Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None })],
-            vec![Event::Ime(ImeEvent::Commit("5.5".to_owned()))],
-        ]
+    let paste_of = |text: &'static str| move || vec![vec![Event::Paste(text.to_owned())]];
+    let compose_of = |text: &'static str| {
+        move || {
+            vec![
+                vec![Event::Ime(ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None })],
+                vec![Event::Ime(ImeEvent::Commit(text.to_owned()))],
+            ]
+        }
     };
+    let paste = paste_of("5,5");
+    let compose = compose_of("5,5");
     for label in ["Opacity", "Flow"] {
         for (how, events) in [("paste", &paste as &dyn Fn() -> Vec<Vec<Event>>), ("composition", &compose)] {
-            let filtered = entered(label, true, events);
-            let unfiltered = entered(label, false, events);
-            assert!((filtered - START).abs() > 1e-9, "{label} {how} of 5.5 changed the value: {filtered}");
-            assert!(filtered < 0.1, "{label} {how} of 5.5 dropped the separator: {filtered}");
+            let (filtered, draft) = entered(label, true, events);
+            let (unfiltered, _) = entered(label, false, events);
+            assert!(draft.contains("5,5"), "{label} {how} of 5,5 never reached the field: {draft:?}");
+            assert!((filtered - 0.55).abs() > 1e-9, "{label} {how} of 5,5 was filtered as typed keys: {filtered}");
             assert!((filtered - unfiltered).abs() < 1e-9, "{label} {how}: {filtered} != {unfiltered} without the filter");
+        }
+        // A valid "5.5" must reach the field and change the committed value, so the cases above cannot pass on a
+        // path that discards everything.
+        let paste_valid = paste_of("5.5");
+        let compose_valid = compose_of("5.5");
+        for (how, events) in [("paste", &paste_valid as &dyn Fn() -> Vec<Vec<Event>>), ("composition", &compose_valid)] {
+            let (filtered, draft) = entered(label, true, events);
+            let (unfiltered, _) = entered(label, false, events);
+            assert!(draft.contains("5.5"), "{label} {how} of 5.5 never reached the field: {draft:?}");
+            assert!((filtered - START).abs() > 1e-9, "{label} {how} of 5.5 left the value at {START}: {filtered}");
+            assert!((filtered - unfiltered).abs() < 1e-9, "{label} {how} of 5.5: {filtered} != {unfiltered} without the filter");
         }
         // A host may deliver a composition's text as a typed text in the pass the composition ends (the web host can):
         // that text keeps its separator too and never reads as 55.
         let at_once = || {
             vec![vec![
-                Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None }),
-                Event::Text("5.5".to_owned()),
-                Event::Ime(ImeEvent::Commit("5.5".to_owned())),
+                Event::Ime(ImeEvent::Preedit { text: "5,5".to_owned(), active_range_chars: None }),
+                Event::Text("5,5".to_owned()),
+                Event::Ime(ImeEvent::Commit("5,5".to_owned())),
             ]]
         };
-        let filtered = entered(label, true, &at_once);
-        let unfiltered = entered(label, false, &at_once);
-        assert!((filtered - 0.55).abs() > 1e-9, "{label} one-pass composition of 5.5 never reads as 55: {filtered}");
+        let (filtered, draft) = entered(label, true, &at_once);
+        let (unfiltered, _) = entered(label, false, &at_once);
+        assert!(draft.contains("5,5"), "{label} one-pass composition of 5,5 never reached the field: {draft:?}");
+        assert!((filtered - 0.55).abs() > 1e-9, "{label} one-pass composition of 5,5 never reads as 55: {filtered}");
         assert!((filtered - unfiltered).abs() < 1e-9, "{label} one-pass composition: {filtered} != {unfiltered} without the filter");
         // The same with an empty end, so the typed text is the composition's only payload.
         let text_only = || {
             vec![vec![
-                Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None }),
-                Event::Text("5.5".to_owned()),
+                Event::Ime(ImeEvent::Preedit { text: "5,5".to_owned(), active_range_chars: None }),
+                Event::Text("5,5".to_owned()),
                 Event::Ime(ImeEvent::Commit(String::new())),
             ]]
         };
-        let filtered = entered(label, true, &text_only);
-        let unfiltered = entered(label, false, &text_only);
-        assert!((filtered - START).abs() > 1e-9, "{label} composed text alone changed the value: {filtered}");
-        assert!(filtered < 0.1, "{label} composed text alone kept its separator: {filtered}");
+        let (filtered, draft) = entered(label, true, &text_only);
+        let (unfiltered, _) = entered(label, false, &text_only);
+        assert!(draft.contains("5,5"), "{label} composed text alone never reached the field: {draft:?}");
+        assert!((filtered - 0.55).abs() > 1e-9, "{label} composed text alone was filtered as typed keys: {filtered}");
         assert!((filtered - unfiltered).abs() < 1e-9, "{label} composed text alone: {filtered} != {unfiltered} without the filter");
     }
 }
@@ -1472,7 +1500,7 @@ fn the_mixer_bars_smoothing_and_angle_keep_their_measured_ranges() {
 
     // (typed, kept, range alerts, invalid-entry alerts)
     let cases: [(String, f64, usize, usize); 4] =
-        [("400".into(), 180.0, 1, 0), ("-200".into(), -180.0, 1, 0), ("45.5".to_owned(), 45.0, 0, 1), ("abc".into(), 12.0, 0, 1)];
+        [("400".into(), 180.0, 1, 0), ("-200".into(), -180.0, 1, 0), (host_local("45.5"), 45.0, 0, 1), ("abc".into(), 12.0, 0, 1)];
     for (typed, kept, alerts, invalid) in cases {
         let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| v.angle = 12.0);
         page_to_end(&mut fixture);

@@ -213,8 +213,8 @@ pub const MIXER_COMBINATIONS: [Option<(f64, f64, f64)>; 13] = [
 /// The index of the first combination of each group (Dry, Moist, Wet, Very Wet); a separator goes above each.
 pub const MIXER_GROUP_STARTS: [usize; 4] = [1, 4, 7, 10];
 
-/// The percents a field of the bar holds, whether it takes input, whether it takes only digits, `-` and `%` as
-/// typed, the tooltip over the control, and whether a disabled field shows an empty field instead of its value, which
+/// The percents a field of the bar holds, whether it takes input, whether it takes only digits, `-`, `%` and the
+/// locale's decimal separator as typed, the tooltip over the control, and whether a disabled field shows an empty field instead of its value, which
 /// the Mixer Brush's Mix does while Wet is 0.
 struct Percents {
     range: RangeInclusive<f64>,
