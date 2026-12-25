@@ -115,6 +115,10 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) eye_alt: EyeAlt,
     /// Where a double click renames a row.
     pub(super) rename_on: RenameOn,
+    /// The most UTF-16 units the name field takes.
+    pub(super) rename_max_utf16_units: Option<usize>,
+    /// The name field keeps the first line of entered text.
+    pub(super) rename_first_line: bool,
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None".
     pub(super) label_colors: &'a [LabelColor],
     /// The modifiers held this pass: the thumbnails' load cursor follows them.

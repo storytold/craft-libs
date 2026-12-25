@@ -581,7 +581,12 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
             && !read_only
         {
             end_composition(&ctx, state, widget, decl, place, edits);
-            let text = if let Some(limit) = decl.options.max_utf16_units { utf16_insert("", 0..0, &text, Some(limit)).to_owned() } else { text };
+            let text = adapter::entered(&text, &decl.options);
+            let text = if let Some(limit) = decl.options.max_utf16_units {
+                utf16_insert("", 0..0, &text, Some(limit)).unwrap_or_default().to_owned()
+            } else {
+                text.into_owned()
+            };
             edits.extend(Splice::diff(state.draft.as_deref().unwrap_or(&decl.shown), &text));
             state.draft = Some(text);
             state.dirty = true;
@@ -616,7 +621,8 @@ fn insert_access(
     text: String,
 ) {
     end_composition(ctx, state, widget, decl, place, edits);
-    let insert = if decl.options.multiline() { text } else { text.replace(['\n', '\r'], " ") };
+    let text = adapter::entered(&text, &decl.options);
+    let insert = if decl.options.multiline() { text.into_owned() } else { text.replace(['\n', '\r'], " ") };
     let filtered: String = insert.chars().filter(|c| (decl.filter)(*c)).collect();
     if filtered != insert {
         crate::runtime::frame::refuse(ctx);
@@ -658,9 +664,13 @@ fn insert_access(
     let (lo, hi) = (caret.min(anchor).min(end), caret.max(anchor).min(end));
     let room = decl.options.limit.map_or(usize::MAX, |limit| limit.saturating_sub(end - (hi - lo)));
     let insert: String = filtered.chars().take(room).collect();
-    let insert = utf16_insert(base, lo..hi, &insert, decl.options.max_utf16_units);
-    edits.push(Splice { start: lo, removed: hi - lo, inserted: insert.chars().count() });
-    state.draft = Some(adapter::replace_selected(ctx, widget, base, insert, decl.options.max_utf16_units));
+    let draft = if let Some(insert) = utf16_insert(base, lo..hi, &insert, decl.options.max_utf16_units) {
+        edits.push(Splice { start: lo, removed: hi - lo, inserted: insert.chars().count() });
+        adapter::replace_selected(ctx, widget, base, insert, decl.options.max_utf16_units)
+    } else {
+        base.to_owned()
+    };
+    state.draft = Some(draft);
     state.dirty = true;
     state.end = Some(End::Blur);
 }
@@ -684,6 +694,7 @@ fn apply_ime_before(
     changes: &mut Vec<Splice>,
 ) {
     let place = place.unwrap_or(usize::MAX);
+    adapter::enter_ime(ctx, widget, &decl.options);
     let edits = if replacing {
         crate::runtime::ime::take_before_replacement(ctx, widget, place)
     } else {
