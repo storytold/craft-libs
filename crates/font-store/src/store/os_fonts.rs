@@ -674,7 +674,7 @@ impl FontStore {
         if self.caller != Caller::User {
             return Err(Error::NotAllowed);
         }
-        self.share(source, name, None)
+        self.share(source, name, false, None)
     }
 
     /// Takes the family's copies out of the OS user font folder, from the user's own action. Only
@@ -697,10 +697,11 @@ impl FontStore {
 
     /// After the user's install: copies new styles of an available family and brings its copies
     /// up to date. A failure leaves the earlier copies in place and the new files in
-    /// [`FontStore::pending_files`], as an agent's install does.
+    /// [`FontStore::pending_files`], as an agent's install does. A family that another program
+    /// withdraws meanwhile stays withdrawn.
     pub(super) fn reshare(&self, source: &str, name: &str, cancel: Option<&Cancel>) -> Result<(), Error> {
         if self.caller == Caller::User && self.is_available(source, name) {
-            self.share(source, name, cancel)?;
+            self.share(source, name, true, cancel)?;
         } else if cancel.is_some_and(|cancel| !cancel.begin_commit()) {
             return Err(Error::Cancelled);
         }
@@ -770,7 +771,9 @@ impl FontStore {
         Ok(())
     }
 
-    fn share(&self, source: &str, name: &str, cancel: Option<&Cancel>) -> Result<Vec<PathBuf>, Error> {
+    /// Makes the family's copies, or brings them up to date. With `only_listed`, a family the ledger
+    /// doesn't list once the store is locked gets none.
+    fn share(&self, source: &str, name: &str, only_listed: bool, cancel: Option<&Cancel>) -> Result<Vec<PathBuf>, Error> {
         let folder = self.os_fonts.as_ref().map_err(|reason| Error::Unsupported(reason.clone()));
         let ready = folder.and_then(|folder| {
             // Without a store folder there is no family to share, and none is made.
@@ -782,13 +785,20 @@ impl FontStore {
             if matches!(ready, Err(Error::Cancelled)) || cancel.is_some_and(|cancel| !cancel.begin_commit()) {
                 return Err(Error::Cancelled);
             }
-            let (folder, _lock) = ready?;
+            let (folder, lock) = ready?;
             let mut ledger = self.read_ledger()?;
-            ledger.settle(folder);
-            let before = ledger.clone();
+            let withdrawn = only_listed && ledger.family(source, name).is_none();
             // A manifest that can't be read doesn't show that the family isn't installed.
             let installed = self.try_read_manifest()?.families;
             let family = installed.into_iter().find(|f| f.is(source, name)).ok_or_else(|| Error::NotInstalled(name.to_string()))?;
+            if withdrawn {
+                drop(lock);
+                // The installer's last scan may have read the copies.
+                self.rescan();
+                return Ok(Vec::new());
+            }
+            ledger.settle(folder);
+            let before = ledger.clone();
             let planned = self.plan(folder, &family)?;
             let earlier: Vec<LedgerFile> = ledger.family(source, name).map(|f| f.files.clone()).unwrap_or_default();
             let others: Vec<&LedgerFile> = ledger.families.iter().filter(|f| !f.is(source, name)).flat_map(LedgerFamily::copies).collect();

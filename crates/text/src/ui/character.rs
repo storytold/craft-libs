@@ -1309,12 +1309,17 @@ impl<'a> CharacterControls<'a> {
         // With fine sizes, a field shown in points goes down to 0.01 pt and writes the decimals its range ends in, so
         // what it paints stays inside its range; every other field keeps 0.1 pt and its unit's display.
         let (size_range, size_decimals) = if self.fine_point_sizes && unit.kind == UnitKind::Points {
-            (FINE_SIZE_RANGE, fraction_decimals(&units, unit, FINE_SIZE_RANGE))
+            (FINE_SIZE_RANGE, fraction_decimals(&units, unit, FINE_SIZE_RANGE, values.size.map(f64::from)))
         } else {
             (SIZE_RANGE, None)
         };
         let (leading_range, leading_decimals) = if self.fine_point_sizes && leading_unit.kind == UnitKind::Points {
-            (FINE_LEADING_RANGE, fraction_decimals(&units, leading_unit, FINE_LEADING_RANGE))
+            let held = match values.leading {
+                Some(Leading::Fixed(points)) => Some(points),
+                Some(Leading::Auto) => values.size.map(|size| size * AUTO_LEADING),
+                None => None,
+            };
+            (FINE_LEADING_RANGE, fraction_decimals(&units, leading_unit, FINE_LEADING_RANGE, held.map(f64::from)))
         } else {
             (LEADING_RANGE, None)
         };
@@ -1333,8 +1338,10 @@ impl<'a> CharacterControls<'a> {
             size_presets.clone()
         };
         // The menus write in the shown unit, so a leading unit that differs only in its bare-number unit shares them.
-        let leading_sizes =
-            (leading_unit.kind != unit.kind || leading_unit.pixels_per_inch != unit.pixels_per_inch).then(|| size_menu(&units, leading_unit));
+        let shares_menu = leading_unit.kind == unit.kind
+            && leading_unit.pixels_per_inch == unit.pixels_per_inch
+            && leading_unit.stored_points_per_inch == unit.stored_points_per_inch;
+        let leading_sizes = (!shares_menu).then(|| size_menu(&units, leading_unit));
         let leading_presets = leading_menu(&words, values.leading, leading_sizes.as_deref().unwrap_or(&size_presets));
         let tracking_presets = number_presets(&units, TRACKING_PRESETS.iter().copied());
         let kerning_numbers = if self.grouped_menus {

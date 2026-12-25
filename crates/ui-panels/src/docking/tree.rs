@@ -56,7 +56,8 @@ impl<'a, P> FrameRules<'a, P> {
     }
 
     /// Docks lie over the node beside them instead of taking room from it: that node keeps the whole rect, as revealed
-    /// docks do over a body-only window's canvas.
+    /// docks do over a body-only window's canvas. Where one canvas (a [`stripless`](Self::stripless) group) has other
+    /// groups beside it, they lie over it as well, between the docks, and the canvas has the whole tree's rect.
     #[must_use]
     pub fn docks_over(mut self) -> Self {
         self.docks_over = true;
@@ -84,6 +85,30 @@ impl<'a, P> FrameRules<'a, P> {
     pub fn stripless(mut self, stripless: &'a dyn Fn(&P) -> bool) -> Self {
         self.stripless = Some(stripless);
         self
+    }
+
+    /// `panels` is a canvas alone in its group.
+    fn is_stripless(&self, panels: &[P]) -> bool {
+        matches!(panels, [panel] if self.stripless.is_some_and(|stripless| stripless(panel)))
+    }
+
+    /// The groups under `node` outside every dock: how many are a canvas and how many are not.
+    fn groups_of(&self, node: &Node<P>) -> (usize, usize) {
+        match node {
+            Node::Split { first, second, .. } => {
+                let (a, b) = (self.groups_of(first), self.groups_of(second));
+                (a.0 + b.0, a.1 + b.1)
+            }
+            Node::Dock { .. } => (0, 0),
+            Node::Tabs { panels, .. } if self.is_stripless(panels) => (1, 0),
+            _ => (0, 1),
+        }
+    }
+
+    /// Whether the groups beside the canvas under `node` lie over it as the docks do: with
+    /// [`docks_over`](Self::docks_over), around one canvas.
+    pub fn groups_over(&self, node: &Node<P>) -> bool {
+        self.docks_over && matches!(self.groups_of(node), (1, 1..))
     }
 
     fn dock_width_of(&self, columns: &[Column<P>], default: f32) -> f32 {
@@ -157,6 +182,13 @@ pub fn frames<'a, P>(root: &'a Node<P>, rect: Rect, sizes: &DockSizes, rules: &F
     let flow = Flow::new(rect, rtl);
     let mut out = Frames::default();
     sizer.collect(root, rect, &mut Vec::new(), &mut out);
+    if rules.groups_over(root) {
+        for group in &mut out.groups {
+            if matches!(group.node, Node::Tabs { panels, .. } if rules.is_stripless(panels)) {
+                group.rect = rect;
+            }
+        }
+    }
     for group in &mut out.groups {
         group.rect = flow.to_physical(group.rect);
     }
@@ -330,7 +362,7 @@ impl<P> Sizer<'_, '_, P> {
     }
 
     fn stripless(&self, panels: &[P]) -> bool {
-        matches!(panels, [panel] if self.rules.stripless.is_some_and(|stripless| stripless(panel)))
+        self.rules.is_stripless(panels)
     }
 
     fn dock_claim(&self, side: DockEdge) -> Option<f32> {
@@ -429,7 +461,13 @@ impl<P> Sizer<'_, '_, P> {
                 DockEdge::End => Rect::from_min_max(pos2(rect.right() - width, rect.top()), rect.max),
                 _ => Rect::from_min_max(rect.min, pos2(rect.left() + width, rect.bottom())),
             };
-            return (dock, rect);
+            // Groups that lie over the canvas too keep their place beside the dock (`frames` gives the canvas the room).
+            let rest = match edge {
+                _ if !self.rules.groups_over(other) => rect,
+                DockEdge::End => rect.with_max_x((dock.left() - gap).max(rect.left())),
+                _ => rect.with_min_x((dock.right() + gap).min(rect.right())),
+            };
+            return (dock, rest);
         }
         let reserved = claim.unwrap_or(natural).clamp(0.0, room);
         let shown = claim.map_or(reserved, |_| natural.clamp(0.0, rect.width()).max(reserved));

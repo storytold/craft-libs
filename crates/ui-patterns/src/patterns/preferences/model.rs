@@ -259,6 +259,9 @@ pub struct RowSpec<'a> {
     /// The row stands in its group's second column: a group with such rows shows two columns of equal width side by side
     /// (one under the other where the room is too narrow), its other rows in order down the first, these down the second.
     pub second_column: bool,
+    /// A [`RowKind::Choice`] row drawn as a drop-down: the width of its box, whatever its options ask; without one the
+    /// box is as wide as its widest option asks. Ignored by other kinds and by a segmented choice.
+    pub choice_width: Option<crate::contract::LeastWidth>,
     /// The control and the value it shows.
     pub kind: RowKind<'a>,
 }
@@ -279,6 +282,7 @@ impl<'a> RowSpec<'a> {
             pills: None,
             placeholder: None,
             second_column: false,
+            choice_width: None,
             kind,
         }
     }
@@ -352,6 +356,13 @@ impl<'a> RowSpec<'a> {
     #[must_use]
     pub fn second_column(mut self, second: bool) -> Self {
         self.second_column = second;
+        self
+    }
+
+    /// Sets the width of a [`RowKind::Choice`] row's drop-down.
+    #[must_use]
+    pub fn choice_width(mut self, width: crate::contract::LeastWidth) -> Self {
+        self.choice_width = Some(width);
         self
     }
 }

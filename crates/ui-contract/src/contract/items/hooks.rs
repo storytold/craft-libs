@@ -434,6 +434,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.switch_page(comp, cx, &props, &layout);
         let lead_at = self.lead.key.as_ref().and_then(|key| self.index_of(key)).or(lead_at);
         if matches!(props.select, crate::contract::SelectMode::Multi | crate::contract::SelectMode::Cells)
+            && props.escape_clears
             && !header_held
             && self.renaming.key.is_none()
             && cx.core.intents.untaken(&Intent::Cancel)
@@ -530,7 +531,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             // The rows see the panel around the collection through the transform they are shown through.
             if let (Some(transform), Some(panel)) = (props.transform, scoped.panel) {
                 let rows = areas::body_transform(rect.min, transform.scale, transform.offset);
-                scoped.panel = Some(panel.seen_from(areas::layer_to_screen(&ctx, ui.layer_id()), rows));
+                let parent = ui.layer_id();
+                scoped.panel = Some(panel.seen_from(areas::body_layer(parent, id), areas::layer_to_screen(&ctx, parent), rows));
             }
         });
         let known = self.known(comp, false);
@@ -943,6 +945,15 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let before = Rename { key, name };
             self.events.push(CollectionEvent::Rename(EditEvent::cancel(self.renaming.gesture, CancelReason::Removed, Some(Mixed::Same(before)))));
             self.ended_rename = true;
+        }
+        if self.renaming.key.is_some() && self.renaming.held && !self.ended_rename && comp.items().rename_plain_enter {
+            // Held, the chords reach neither the field nor a command of the app, whose run would commit the open name. A
+            // hold lasts through the next frame's input, so a rename that ended in this pass takes none, and a rename
+            // whose editor never held the focus (`Collection::rename_editor` gives none) holds none.
+            // Off macOS `CMD` is the Ctrl key; the Control key of macOS still commits.
+            for mods in [craft_keymap::Mods::SHIFT, craft_keymap::Mods::CMD] {
+                keys::capture(&ctx, id, Chord::new(mods, craft_keymap::Key::Enter));
+            }
         }
         self.continue_tab_rename(comp, (&ctx, id), &layout);
         self.settle_rename(&ctx, id);
@@ -1574,7 +1585,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         &mut self,
         comp: &mut C,
         row_ui: &mut Ui,
-        (ctx, _id, rtl): (&Context, Id, bool),
+        (ctx, id, rtl): (&Context, Id, bool),
         (at, key): (usize, &C::Key),
         label: Rect,
     ) {
@@ -1602,6 +1613,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 // framework tooltip to the response that already exists.
                 let tip = crate::contract::TooltipSpec::new(message).when(crate::contract::TooltipWhen::Now).into();
                 crate::contract::tooltip::attach(&editor.response, &tip);
+                // The field keeps the focus (requested above), so the hold goes on through the refused name.
+                if comp.items().rename_ignores_down && !row_ui.is_sizing_pass() && !crate::runtime::measure::active(ctx) {
+                    hold_down(ctx, id);
+                }
                 return;
             }
             let gesture = self.renaming.gesture;
@@ -1671,12 +1686,22 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
                 _ => {}
             }
+            if comp.items().rename_ignores_down && has_focus && real && !self.ended_rename {
+                hold_down(ctx, id);
+            }
             if let Some(forward) = editor.left_by_tab.filter(|_| self.ended_rename) {
                 // The next row is chosen once the rows are drawn (`tab_rename`), where the layout tells which are shown.
                 self.tab_rename = Some((at, forward));
             }
         }
     }
+}
+
+/// Holds the plain Down arrow for the next input pass of the collection `id`, whose rename field has the focus. The hold
+/// is for an owner nothing reads, so the key reaches neither the collection (a toggle column's key would flip its cell)
+/// nor a command of the app. A hold takes the key wherever the focus is, so it stands only while the field has the focus.
+fn hold_down(ctx: &Context, id: Id) {
+    keys::capture(ctx, sub(id, "rename-hold"), Chord::new(craft_keymap::Mods::NONE, craft_keymap::Key::Down));
 }
 
 /// The width `item` gives its cell in `column` at its ideal width in `ui`; `None` when it has no cell there.
