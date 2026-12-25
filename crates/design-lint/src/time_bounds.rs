@@ -38,6 +38,8 @@
 //! its closure returns is `Ok`. A closure or a function that returns a truth value, such as `took.is_zero()`, returns
 //! no reading. One that keeps a time in a `static` or a thread local and reads it back is not followed. A
 //! function, or a closure in a local, that returns a time of its own beside one that it is given holds only its own.
+//! A method that the check does not know, such as `took.is_budget()`, may return a time. A `?` on the time between two
+//! instants can return early, so whether the closure or function gives `Ok` or `Some` then depends on the clock.
 //! A `let` of a tuple or a slice gives each local its own element, also in nested ones, and `pair.0` and `times[1]`
 //! read or assign one. A comparison of two tuples or arrays compares their elements; `<` and the like stop at the first
 //! two that are different literals. A tuple or an array with more than 256 values counts as one value, and any field of
@@ -140,6 +142,50 @@ const ARITHMETIC: [&str; 20] = [
 const UNTIMED: [&str; 4] = ["capacity", "count", "is_empty", "len"];
 /// Methods that test a reading and give a truth value.
 const TESTS: [&str; 3] = ["is_none", "is_some", "is_zero"];
+/// The `is_*` methods of the standard library that the check knows, such as those of times, numbers, options and
+/// collections. Each gives a truth value. Any other method with such a name may give a time.
+const TRUTHS: [&str; 38] = [
+    "is_ascii",
+    "is_break",
+    "is_continue",
+    "is_disjoint",
+    "is_empty",
+    "is_eq",
+    "is_err",
+    "is_err_and",
+    "is_finite",
+    "is_ge",
+    "is_gt",
+    "is_infinite",
+    "is_le",
+    "is_lt",
+    "is_multiple_of",
+    "is_nan",
+    "is_ne",
+    "is_negative",
+    "is_none",
+    "is_none_or",
+    "is_normal",
+    "is_ok",
+    "is_ok_and",
+    "is_pending",
+    "is_positive",
+    "is_power_of_two",
+    "is_ready",
+    "is_sign_negative",
+    "is_sign_positive",
+    "is_some",
+    "is_some_and",
+    "is_sorted",
+    "is_sorted_by",
+    "is_sorted_by_key",
+    "is_subnormal",
+    "is_subset",
+    "is_superset",
+    "is_zero",
+];
+/// Methods that compare their receiver with an argument and keep neither.
+const COMPARISONS: [&str; 9] = ["cmp", "eq", "ge", "gt", "le", "lt", "ne", "partial_cmp", "total_cmp"];
 /// Methods that take the value out of a `Result` or an `Option`.
 const UNWRAPS: [&str; 5] = ["expect", "unwrap", "unwrap_or", "unwrap_or_default", "unwrap_or_else"];
 /// Methods that give any of the elements of an array.
@@ -805,6 +851,10 @@ struct Value {
     order: Clocks,
     /// The readings that a truth value such as `took.is_zero()` tests.
     truth: Clocks,
+    /// Whether the check knows it to be a truth value, or an `Option` of one. It is then no time.
+    is_truth: bool,
+    /// Only in `returns`: the check knows the order alone, and the result may also hold what the callable is given.
+    open: bool,
     parts: Vec<Value>,
     shape: Shape,
     /// What calling a closure or a function returns. `None` when the check does not know it.
@@ -838,6 +888,11 @@ impl Value {
         Clocks::OTHER.into()
     }
 
+    /// A truth value that tests no reading that the check knows.
+    fn truth_value() -> Self {
+        Self { is_truth: true, ..Self::other() }
+    }
+
     /// A tuple or an array with these parts.
     fn aggregate(shape: Shape, parts: Vec<Self>) -> Self {
         if parts.is_empty() {
@@ -868,8 +923,15 @@ impl Value {
 
     /// One value for all of it. What a callable inside it returns is left out.
     fn merged(self) -> Self {
-        let whole = Self { parts: Vec::new(), shape: Shape::Merged, returns: None, ..self };
+        let whole = Self { parts: Vec::new(), shape: Shape::Merged, returns: None, is_truth: false, ..self };
         self.parts.into_iter().map(Self::merged).fold(whole, Self::union)
+    }
+
+    /// [`Self::merged`] for the other side of a union with such a value. When this side is a callable itself, what it
+    /// returns stays known.
+    fn merged_side(mut self) -> Self {
+        let returns = self.returns.take();
+        Self { returns, ..self.merged() }
     }
 
     /// How many values it holds, itself included.
@@ -886,12 +948,17 @@ impl Value {
             || self.parts.iter().any(Self::tracked)
     }
 
+    /// Whether all that the check knows of it is which of two times is later.
+    fn only_order(&self) -> bool {
+        self.order.is_reading() && !Self { order: Clocks::default(), ..self.clone() }.tracked()
+    }
+
     /// A reading that one side holds as a whole may be in any element of the other.
     fn union(mut self, mut other: Self) -> Self {
         let shape = match (self.shape, other.shape) {
             (left, right) if left == right => left,
-            (Shape::Merged, _) => return self.union(other.merged()),
-            (_, Shape::Merged) => return self.merged().union(other),
+            (Shape::Merged, _) => return self.union(other.merged_side()),
+            (_, Shape::Merged) => return self.merged_side().union(other),
             _ if self.parts.is_empty() => other.shape,
             _ if other.parts.is_empty() => self.shape,
             (Shape::Array, Shape::Tuple) => return self.union_each(other),
@@ -919,6 +986,9 @@ impl Value {
             clock: self.clock.union(other.clock),
             order: self.order.union(other.order),
             truth: self.truth.union(other.truth),
+            // Another field of a merged value can be a time.
+            is_truth: (self.is_truth || other.is_truth) && shape != Shape::Merged,
+            open: self.open || other.open,
             parts,
             shape,
             returns: union_returns(self.returns, other.returns),
@@ -999,17 +1069,23 @@ impl Value {
     /// closure may put a reading of its input anywhere in its result. `flat` gives the elements of each result, as
     /// `and_then` does.
     fn mapped(&self, flat: bool, mapper: impl Fn(&Self) -> Option<Self>) -> Self {
-        let map = |input: &Self| mapper(input).unwrap_or_else(|| input.clone().union(input.any().into()));
+        let given = |input: &Self| Self { is_truth: false, ..input.clone().union(input.any().into()) };
+        let map = |input: &Self| match mapper(input) {
+            Some(result) if result.open => Self { order: result.order, open: false, ..given(input) },
+            Some(result) => result,
+            None => given(input),
+        };
         if flat {
             let inputs = if self.shape == Shape::Array { self.parts.clone() } else { vec![self.elements()] };
             let result = inputs.iter().map(map).reduce(Self::union).unwrap_or_else(Self::other);
-            return Self { order: self.order.union(result.order), ..Self::each(result.elements()) };
+            return Self { order: self.order.union(result.order), is_truth: false, ..Self::each(result.elements()) };
         }
         if self.shape == Shape::Array {
             return Self::aggregate(Shape::Array, self.parts.iter().map(map).collect());
         }
-        // Whether a `Result` holds a value does not depend on what the closure of `map` returns.
-        Self { order: self.order, ..Self::each(map(&self.elements())) }
+        // Whether a `Result` holds a value does not depend on what the closure of `map` returns, and neither does its
+        // error, which can be a time.
+        Self { order: self.order, is_truth: false, ..Self::each(map(&self.elements())) }
     }
 
     /// What element `index` of `len` holds in a slice pattern, a tuple pattern or a tuple of targets, where `rest` is
@@ -1298,14 +1374,18 @@ impl<'ast> Visit<'ast> for Scan<'_> {
             s.bind_parameters(&f.sig);
             visit::visit_item_fn(s, f);
             let tail = if s.live { s.tail_value(&f.block) } else { Value::default() };
-            let returned = std::mem::take(&mut s.exits).union(tail).returned();
+            let mut returned = std::mem::take(&mut s.exits).union(tail).returned();
             let timed = matches!(&f.sig.output, ReturnType::Type(_, ty) if s.holds_time(ty));
+            let mut names = Names::default();
+            f.sig.inputs.iter().for_each(|input| names.visit_fn_arg(input));
+            let mentioned = || names.mentioned(&|path| s.local(path).is_some(), |mention| mention.visit_block(&f.block));
             if timed && returned.tracked() {
+                returned.open = returned.only_order() && mentioned();
                 s.returned.insert(std::ptr::from_ref(f), returned);
             } else if !f.sig.inputs.is_empty() {
-                let mut names = Names::default();
-                f.sig.inputs.iter().for_each(|input| names.visit_fn_arg(input));
-                if returns_truth(&f.sig.output) || !names.mentioned(&|path| s.local(path).is_some(), |mention| mention.visit_block(&f.block)) {
+                if returns_truth(&f.sig.output) {
+                    s.returned.insert(std::ptr::from_ref(f), Value::truth_value());
+                } else if !mentioned() {
                     s.returned.insert(std::ptr::from_ref(f), Value::other());
                 }
             }
@@ -1363,6 +1443,14 @@ impl<'ast> Visit<'ast> for Scan<'_> {
             self.exits = std::mem::take(&mut self.exits).union(self.value(expr));
         }
         self.live = false;
+    }
+
+    /// A `?` returns the error of its operand, so which of two times is later can decide what a caller gets back.
+    fn visit_expr_try(&mut self, e: &'ast syn::ExprTry) {
+        visit::visit_expr_try(self, e);
+        if self.live {
+            self.exits.order = self.exits.order.union(self.value(&e.expr).order);
+        }
     }
 
     fn visit_expr_binary(&mut self, e: &'ast syn::ExprBinary) {
@@ -1561,6 +1649,10 @@ impl Scan<'_> {
         let start = m.args.first().filter(|_| folds || closure.as_ref().is_some_and(|(closure, _)| closure.inputs.len() > 1));
         let start_expr = start;
         let mut start = Value { returns: None, ..start_expr.map_or_else(Value::other, |start| self.value(start)) };
+        if m.method == "try_fold" {
+            // The start is inside the result. What the closure returns decides whether the result is `Ok` or `Some`.
+            start.order = Clocks::default();
+        }
         // What the start holds once an unknown closure has added the elements to it. A field that starts as an integer
         // counts the elements.
         let added = |mut start: Value| {
@@ -1575,6 +1667,10 @@ impl Scan<'_> {
         let Some((closure, returns)) = closure.filter(|_| !CHOOSES.iter().any(|name| m.method == *name)) else {
             let combined = m.args.iter().nth(1).filter(|_| folds).and_then(|combine| self.value(combine).returns);
             return match combined {
+                Some(combined) if combined.open => {
+                    let held = if start.tracked() { added(start) } else { receiver.any().into() };
+                    Value { order: held.order.union(combined.order), ..held }
+                }
                 Some(combined) => start.union(*combined),
                 None if start.tracked() => added(start),
                 None => receiver,
@@ -1592,11 +1688,18 @@ impl Scan<'_> {
         if m.method == "scan" && !mentioned(&mut closure.inputs.iter().take(elements), &start) {
             start = Value::other();
         }
-        if mentioned(&mut closure.inputs.iter().skip(elements), &element) {
-            if start.tracked() { added(start) } else { receiver.any().into() }
+        let returned = returns.map_or_else(Value::other, |returned| *returned);
+        let order = returned.order;
+        let value = if !mentioned(&mut closure.inputs.iter().skip(elements), &element) {
+            start.union(returned)
+        } else if start.tracked() {
+            added(start)
         } else {
-            Value { returns: None, ..start.union(returns.map_or_else(Value::other, |returned| *returned)) }
-        }
+            receiver.any().into()
+        };
+        // Whether `reduce` gives a value depends on the number of elements only.
+        let order = if m.method == "reduce" { Clocks::default() } else { value.order.union(order) };
+        Value { order, returns: None, open: false, ..value }
     }
 
     /// The element that `row[0].1` names in a local that holds a reading. `None` when the check does not know it.
@@ -1637,13 +1740,22 @@ impl Scan<'_> {
         self.loops = loops;
         self.live = true;
         let untimed = matches!(&e.output, ReturnType::Type(_, ty) if !self.holds_time(ty));
-        let truth = returns_truth(&e.output) || is_truth(&e.body);
-        let returned = if untimed || truth { Value::other() } else { value.returned() };
+        let truth = returns_truth(&e.output) || value.is_truth;
+        let mut returned = if truth {
+            // An `Option` of a truth value can still depend on which of two times is later.
+            Value { order: value.order.returned(), ..Value::truth_value() }
+        } else if untimed {
+            Value::other()
+        } else {
+            value.returned()
+        };
         // What a closure makes of a parameter that may hold a reading is unknown, but a truth value is not a time.
         let known = truth
-            || returned.tracked()
+            || (returned.tracked() && !returned.only_order())
             || element.is_some()
             || !names.mentioned(&|path| self.local(path).is_some(), |mention| mention.visit_expr(&e.body));
+        returned.open = !known;
+        let known = known || returned.tracked();
         Value { returns: known.then(|| Box::new(returned)), ..Value::other() }.shrunk()
     }
 
@@ -2083,9 +2195,12 @@ impl Scan<'_> {
                 value.into()
             }
         } else if SAME.iter().any(|name| m.method == *name) {
-            self.value(&m.receiver)
+            let receiver = self.value(&m.receiver);
+            // The error of a `Result` that holds a truth value can be a time.
+            let error = ["err", "map_err", "ok_or", "ok_or_else"].iter().any(|name| m.method == *name);
+            Value { is_truth: receiver.is_truth && !error, ..receiver }
         } else {
-            self.unknown_method(m)
+            Value { is_truth: false, ..self.unknown_method(m) }
         }
     }
 
@@ -2096,9 +2211,12 @@ impl Scan<'_> {
                 c.args.iter().map(|arg| self.clock(arg)).fold(Clocks::OTHER, Clocks::arithmetic).into()
             }
             Expr::Path(p) if c.args.len() == 1 && p.path.segments.last().is_some_and(|s| s.ident == "Some" || s.ident == "Ok") => {
-                Value::each(Value { order: Clocks::default(), ..self.value(&c.args[0]) })
+                let held = self.value(&c.args[0]);
+                // Another branch may give an `Err` that holds a time.
+                let is_truth = held.is_truth && p.path.segments.last().is_some_and(|s| s.ident == "Some");
+                Value::each(Value { order: Clocks::default(), is_truth, ..held })
             }
-            func => self.value(func).returns.map_or_else(Value::other, |returned| *returned),
+            func => self.value(func).returns.map_or_else(Value::other, |returned| Value { open: false, ..*returned }),
         }
     }
 
@@ -2114,15 +2232,28 @@ impl Scan<'_> {
 
     fn expression_value(&self, e: &Expr) -> Value {
         match e {
+            Expr::MethodCall(m) if TRUTHS.iter().any(|name| m.method == *name) => Value { is_truth: true, ..self.method_value(m) },
             Expr::MethodCall(m) => self.method_value(m),
             Expr::Call(c) => self.call_value(c),
+            Expr::Lit(syn::ExprLit { lit: syn::Lit::Bool(_), .. }) => Value::truth_value(),
+            Expr::Macro(m) if m.mac.path.is_ident("matches") => Value::truth_value(),
+            Expr::Unary(u) if matches!(u.op, UnOp::Not(_)) && self.value(&u.expr).is_truth => Value::truth_value(),
+            Expr::Binary(b)
+                if matches!(
+                    b.op,
+                    BinOp::And(_) | BinOp::Or(_) | BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_)
+                ) =>
+            {
+                Value::truth_value()
+            }
             Expr::Binary(b) if matches!(b.op, BinOp::Sub(_)) => self.clock(&b.left).combine(self.clock(&b.right), Clock::subtract).into(),
             Expr::Binary(b) if matches!(b.op, BinOp::Add(_)) => self.clock(&b.left).arithmetic(self.clock(&b.right)).map(Clock::shifted).into(),
             Expr::Binary(b) if matches!(b.op, BinOp::Mul(_) | BinOp::Div(_)) => self.clock(&b.left).arithmetic(self.clock(&b.right)).into(),
             Expr::Paren(p) => self.value(&p.expr),
             Expr::Group(g) => self.value(&g.expr),
             Expr::Reference(r) => self.value(&r.expr),
-            Expr::Cast(c) => self.value(&c.expr),
+            // A cast truth value is a number, and another branch may give a time as one.
+            Expr::Cast(c) => Value { is_truth: false, ..self.value(&c.expr) },
             Expr::Try(t) => self.value(&t.expr).unwrapped(),
             Expr::Await(a) => self.value(&a.base),
             Expr::Unary(u) if matches!(u.op, UnOp::Deref(_)) => self.value(&u.expr),
@@ -2387,21 +2518,6 @@ fn returns_truth(output: &ReturnType) -> bool {
     matches!(output, ReturnType::Type(_, ty) if matches!(&**ty, Type::Path(p) if p.path.is_ident("bool")))
 }
 
-/// Whether an expression is a truth value by its form: a comparison, `&&`, `||`, or a method such as `is_zero`.
-fn is_truth(expr: &Expr) -> bool {
-    match expr {
-        Expr::Paren(p) => is_truth(&p.expr),
-        Expr::Group(g) => is_truth(&g.expr),
-        Expr::Unary(u) => matches!(u.op, UnOp::Not(_)) && is_truth(&u.expr),
-        Expr::Block(b) => matches!(b.block.stmts.last(), Some(syn::Stmt::Expr(tail, None)) if is_truth(tail)),
-        Expr::Binary(b) => {
-            matches!(b.op, BinOp::And(_) | BinOp::Or(_) | BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_))
-        }
-        Expr::MethodCall(m) => m.method.to_string().starts_with("is_"),
-        _ => false,
-    }
-}
-
 /// The names that patterns bind.
 #[derive(Default)]
 struct Names(HashSet<String>);
@@ -2562,8 +2678,11 @@ impl<'ast> Visit<'ast> for Effects<'_> {
 
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
         let plain = self.mentions.plain(&m.receiver) && m.args.iter().all(|arg| self.mentions.plain(arg));
-        let computes = ARITHMETIC.iter().any(|name| m.method == *name);
+        let computes = ARITHMETIC.iter().chain(&COMPARISONS).chain(&READINGS).any(|name| m.method == *name);
         self.found |= !plain && !computes && m.args.iter().any(|arg| self.mentions.within(arg));
+        // `took.clone_into(&mut out)` keeps its receiver in an argument.
+        let stores = m.method == "clone_into" || m.args.iter().any(|arg| matches!(arg, Expr::Reference(r) if r.mutability.is_some()));
+        self.found |= stores && self.mentions.within(&m.receiver);
         visit::visit_expr_method_call(self, m);
     }
 

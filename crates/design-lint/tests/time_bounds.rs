@@ -1090,6 +1090,16 @@ fn a_field_of_a_value_too_large_to_hold_part_by_part_keeps_the_reading() {
 }
 
 #[test]
+fn a_callable_chosen_beside_a_field_of_a_large_value_keeps_what_it_returns() {
+    let zeros = "0, ".repeat(256);
+    for choice in ["if pick { big.0 } else { f }", "if pick { f } else { big.0 }"] {
+        let body =
+            format!("    let f = || start.elapsed();\n    let big = (f, {zeros});\n    let selected = {choice};\n    assert!(selected() < LIMIT);\n");
+        assert_eq!(hits(&in_test(&body), false), [(6, TIME_BOUND)], "{choice}");
+    }
+}
+
+#[test]
 fn nested_maps_share_a_limit_on_closure_reads() {
     let elements: Vec<_> = (0..16_u32)
         .map(|bits| (0..4).map(|bit| if bits >> bit & 1 == 0 { "Duration::ZERO" } else { "start.elapsed()" }).collect::<Vec<_>>().join(", "))
@@ -1176,6 +1186,70 @@ fn a_fold_keeps_the_reading_that_it_starts_from() {
 }
 
 #[test]
+fn whether_a_try_fold_succeeds_rests_on_its_closure_only() {
+    let late = "deadline.checked_duration_since(Instant::now())";
+    for (closure, succeeds, holds) in [
+        ("|acc, d| Ok::<Duration, ()>(acc.max(d))", 0, 1),
+        ("|acc, _| Ok::<Duration, ()>(acc)", 0, 1),
+        ("|_, _| Ok::<Duration, ()>(WAIT)", 0, 1),
+        (&format!("|acc, _| {late}.map(|_| acc)"), 1, 1),
+        (&format!("|acc, d| {late}.map(|_| acc.max(d))"), 1, 1),
+        (&format!("|acc, _| {{ {late}?; Some(acc) }}"), 1, 1),
+    ] {
+        for bind in [true, false] {
+            let (stored, step) = if bind { (format!("    let step = {closure};\n"), "step") } else { (String::new(), closure) };
+            let total = format!("{stored}    let total = [start.elapsed()].into_iter().try_fold(start.elapsed(), {step});\n");
+            let deadline = "    let deadline = Instant::now() + WAIT;\n";
+            let checked = format!("{deadline}{total}    assert_eq!(total.is_ok(), true);\n");
+            assert_eq!(hits(&in_test(&checked), false).len(), succeeds, "{checked}");
+            let bounded = format!("{deadline}{total}    assert!(total.unwrap() < LIMIT);\n");
+            assert_eq!(hits(&in_test(&bounded), false).len(), holds, "{bounded}");
+        }
+    }
+    let body = concat!(
+        "    let later = [WAIT].into_iter().map(|w| start.checked_duration_since(w)).reduce(|a, b| a.max(b));\n",
+        "    assert_eq!(later.is_some(), true);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), []);
+}
+
+#[test]
+fn a_question_mark_on_which_time_is_later_reaches_the_caller() {
+    let body = concat!(
+        "    let left = |n: u32| { deadline.duration_since(SystemTime::now())?; Ok(n) };\n",
+        "    assert_eq!(left(3).is_ok(), true);\n",
+        "    assert_eq!(left(3).unwrap(), 3);\n",
+        "    assert_eq!(count(3).is_ok(), true);\n",
+        "    let fixed = |n: u32| { let run = async { deadline.duration_since(SystemTime::now())?; Ok(n) }; Ok(n) };\n",
+        "    assert_eq!(fixed(3).is_ok(), true);\n",
+        "    fn count(n: u32) -> Result<u32, SystemTimeError> { END.duration_since(SystemTime::now())?; Ok(n) }\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(4, TIME_BOUND), (6, TIME_BOUND)]);
+    // What the callable is given is still in its result.
+    let late = "deadline.checked_duration_since(Instant::now())";
+    for closure in [format!("|t: Duration| {{ {late}?; Some(t) }}"), format!("|t: Duration| {late}.map(|_| t)")] {
+        for body in [
+            format!("    let step = {closure};\n    let took = [start.elapsed()].into_iter().filter_map(step);\n"),
+            format!("    let took = [start.elapsed()].into_iter().filter_map({closure});\n"),
+        ] {
+            let bounded = format!("{body}    assert!(took.max().unwrap() < LIMIT);\n");
+            assert_eq!(hits(&in_test(&bounded), false).len(), 1, "{bounded}");
+        }
+    }
+    let body = concat!(
+        "    let step = |acc: Duration, d: Duration| { deadline.checked_duration_since(Instant::now())?; Some(acc.max(d)) };\n",
+        "    assert!([start.elapsed()].into_iter().try_fold(Duration::ZERO, step).unwrap() < LIMIT);\n",
+        "    assert_eq!([WAIT].into_iter().try_fold(Duration::ZERO, step).is_some(), true);\n",
+        "    assert!(work().and_then(|()| Ok(start.elapsed())).and_then(on_time).unwrap() < LIMIT);\n",
+        "    assert_eq!(work().and_then(on_time).is_ok(), true);\n",
+        "    assert_eq!(on_time(WAIT).unwrap(), WAIT);\n",
+        "    fn on_time(t: Duration) -> Result<Duration, SystemTimeError> { END.duration_since(SystemTime::now())?; Ok(t) }\n",
+    );
+    let found: Vec<_> = hits(&in_test(body), false).into_iter().map(|(line, _)| line).collect();
+    assert_eq!(found, [4, 5, 6, 7]);
+}
+
+#[test]
 fn a_mapper_that_returns_a_truth_value_gives_no_reading() {
     for (mapper, count) in [
         ("|t: Duration| -> bool { t.is_zero() }", 0),
@@ -1183,6 +1257,23 @@ fn a_mapper_that_returns_a_truth_value_gives_no_reading() {
         ("|t| !t.is_zero()", 0),
         ("|t| { t > WAIT }", 0),
         ("|t| t.as_secs_f64().is_finite()", 0),
+        ("|t| { let flag = t.is_zero(); flag }", 0),
+        ("|t| { let flag = t > WAIT; !flag }", 0),
+        ("|t| if t.is_zero() { false } else { valid }", 0),
+        ("|t| matches!(t, Duration::ZERO)", 0),
+        ("|t| { let flag = zero(t); flag }", 0),
+        ("|t| Some(t.is_zero())", 0),
+        ("|t| t.cmp(&WAIT).is_lt()", 0),
+        ("|t| t.as_millis().is_multiple_of(2)", 0),
+        ("|t| step(t).is_break()", 0),
+        ("|t| if valid { t.as_millis() as u64 } else { (t > WAIT) as u64 }", 1),
+        ("|t| Some(t.is_zero()).ok_or(t)", 1),
+        ("|t| check(t).map(|()| true)", 1),
+        ("|t| t.is_budget()", 1),
+        ("|t| t.is_zero().then_some(t)", 1),
+        ("|t| t.is_zero().then(|| t)", 1),
+        ("|t| if valid { Ok(true) } else { Err(t) }", 1),
+        ("|t| [t.is_zero()].map(|flag| if flag { WAIT } else { t })[0]", 1),
         ("|t| check(t)", 1),
         ("|t: Duration| -> Duration { t }", 1),
         ("|t: Duration| -> Timing { Timing(t) }", 1),
@@ -1234,6 +1325,15 @@ fn a_helper_that_keeps_its_input_through_a_statement_returns_it() {
         ("assert!({ save(&mut out, d); true });", 1),
         ("assert!(save(&mut out, d));", 1),
         ("assert!(out.insert(d));", 1),
+        ("assert_eq!(d.clone_into(&mut out), ());", 1),
+        ("assert_eq!(d.clone_into(slot), ());", 1),
+        ("assert!(d.add_to(&mut out));", 1),
+        ("assert!(end.duration_since(d) >= Duration::ZERO);", 0),
+        ("assert!(d.duration_since(begin) >= Duration::ZERO);", 0),
+        ("assert!(d.as_secs_f64().powi(power) >= 0.0);", 0),
+        ("assert!(d.lt(&limit));", 0),
+        ("assert!(limit.ge(&d));", 0),
+        ("assert!(d.saturating_sub(limit).is_zero());", 0),
         ("assert!(keep!(out, d));", 1),
         ("println!(\"{}\", out.replace(d));", 1),
         ("let mut save = |t| out = t; save(d);", 1),
