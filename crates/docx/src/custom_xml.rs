@@ -19,9 +19,10 @@
 //!   editing it does not change the property.
 //! - Controls around whole tables, table rows or cells are not synced.
 //! - A control holding tracked changes or any inline object (bookmark and comment markers
-//!   included), or whose new text would pass the insertion cap, is not refreshed on open; a check
-//!   box is not limited by the cap. A save writes such a control back only if its value was
-//!   changed after opening.
+//!   included) is not refreshed on open. The first replacement that would pass the insertion cap
+//!   ends the refresh: no remaining control is refreshed, check boxes included. A typed date whose
+//!   format or language can't be displayed keeps its cached text and `w:fullDate`. A save writes
+//!   a control left like this only if its value was changed after opening.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -34,7 +35,7 @@ use quick_xml::events::Event;
 use quick_xml::name::ResolveResult;
 use quick_xml::reader::NsReader;
 
-use crate::package::{CUSTOM_XML_ROOTS, EMBEDDED_PARTS, EmbeddedManifest, MAX_EMBEDDED_RELS, rel_is, rt};
+use crate::package::{CUSTOM_XML_ROOTS, EMBEDDED_PARTS, EmbeddedManifest, Fnv, MAX_EMBEDDED_RELS, rel_is, rt};
 use crate::write::embed::EmbedWriter;
 use crate::xml::{self, El, esc};
 
@@ -1553,7 +1554,11 @@ fn apply_date_on_read(doc: &mut Document, r: &ControlRange, raw_val: &str, text_
         Some(exp) => r.control.showing_placeholder || cached_text != *exp,
         None => r.control.showing_placeholder || cached_text.is_empty(),
     };
-    // `w:fullDate` follows the text: neither changes if the text can't be replaced.
+    // `w:fullDate` follows the text: neither changes if the text can't be replaced, including
+    // when the stored date can't be displayed and the cached text would be left behind.
+    if resolved_display.is_none() && !need_text && normalized_full != *full_date {
+        return;
+    }
     if need_text {
         if range_has_non_text_objects(doc, r) {
             return;
@@ -1740,22 +1745,32 @@ fn record_opened_values(doc: &mut Document, all_stories: &[StoryRef], stores: &H
 }
 
 /// A digest of what [`control_bound_value`] would write to the store for this kind of control.
+/// It is saved with the model, so it must stay the same across builds.
 fn control_digest(doc: &Document, r: &ControlRange) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    let placeholder = r.control.showing_placeholder;
-    match &r.control.kind {
-        ControlKind::CheckBox { checked, .. } => checked.hash(&mut h),
+    let placeholder: &[u8] = &[u8::from(r.control.showing_placeholder)];
+    let text;
+    let fields: [&[u8]; 4] = match &r.control.kind {
+        ControlKind::CheckBox { checked, .. } => [b"check", if *checked { b"1" } else { b"0" }, b"", b""],
         // Entries may share a label, so the text alone doesn't say which one is chosen.
         ControlKind::ComboBox { last_value, .. } | ControlKind::DropDown { last_value, .. } => {
-            (placeholder, last_value, visible_control_text(doc, r)).hash(&mut h);
+            text = visible_control_text(doc, r);
+            [b"list", placeholder, last_value.as_bytes(), text.as_bytes()]
         }
         ControlKind::Date { full_date, store_as, .. } if matches!(store_as.as_str(), "date" | "dateTime") && !full_date.is_empty() => {
-            (placeholder, full_date).hash(&mut h);
+            [b"date", placeholder, full_date.as_bytes(), b""]
         }
-        _ => (placeholder, visible_control_text(doc, r)).hash(&mut h),
+        _ => {
+            text = visible_control_text(doc, r);
+            [b"text", placeholder, text.as_bytes(), b""]
+        }
+    };
+    let mut h = Fnv::new();
+    for field in fields {
+        // The length keeps neighbouring fields apart.
+        h.update(&(field.len() as u64).to_le_bytes());
+        h.update(field);
     }
-    h.finish()
+    h.0
 }
 
 /// Whether the control's value has not changed since the file was opened.

@@ -918,3 +918,46 @@ fn metadata_is_kept_when_the_text_replacement_hits_the_insertion_cap() {
         assert!(saved_after_unrelated_edit(doc) == xml, "the store is unchanged");
     }
 }
+
+/// The model saved as JSON and loaded again, as an app's native format does.
+fn reload(doc: &craft_wordmodel::Document) -> craft_wordmodel::Document {
+    serde_json::from_str(&serde_json::to_string(doc).unwrap()).unwrap()
+}
+
+#[test]
+fn stale_values_are_not_written_over_the_store_after_the_model_is_reloaded() {
+    for (kind, shown, stored) in
+        [(CHECKBOX.to_string(), "\u{2610}", "true"), (typed_date("date"), "10/11/2026", "2026-10-12"), (LIST.to_string(), "Alpha entry", "g")]
+    {
+        let body = bound_control("/root/v", &kind, &marked_text(shown));
+        let xml = format!("<root><v>{stored}</v></root>");
+        let doc = craft_docx::read(&zip(&bound_pkg(&body, &xml))).unwrap();
+        assert_eq!(saved_after_unrelated_edit(reload(&doc)), xml);
+    }
+}
+
+#[test]
+fn an_edit_made_after_the_model_is_reloaded_is_written() {
+    use craft_wordmodel::control::ControlKind;
+    let body = bound_control("/root/agree", CHECKBOX, &marked_text("\u{2610}"));
+    let doc = craft_docx::read(&zip(&bound_pkg(&body, "<root><agree>false</agree></root>"))).unwrap();
+    let mut doc = reload(&doc);
+    let start = doc.control_ranges(StoryRef::Body)[0].start.clone();
+    if let ControlKind::CheckBox { checked, .. } = &mut doc.control_mut(&start).unwrap().kind {
+        *checked = true;
+    }
+    assert_eq!(saved_after_unrelated_edit(doc), "<root><agree>true</agree></root>");
+}
+
+#[test]
+fn date_that_cannot_be_displayed_keeps_its_full_date_and_leaves_the_store_alone() {
+    use craft_wordmodel::control::ControlKind;
+    let kind = r#"<w:date w:fullDate="2026-10-11T00:00:00Z"><w:dateFormat w:val="d MMMM yyyy"/><w:lid w:val="ja-JP"/><w:storeMappedDataAs w:val="date"/></w:date>"#;
+    let body = bound_control("/root/when", kind, &run_text("11 X 2026"));
+    let xml = "<root><when>2026-10-12</when></root>";
+    let doc = craft_docx::read(&zip(&bound_pkg(&body, xml))).unwrap();
+    let r = &doc.control_ranges(StoryRef::Body)[0];
+    assert_eq!(doc.control_text(r), "11 X 2026");
+    assert!(matches!(&r.control.kind, ControlKind::Date { full_date, .. } if full_date == "2026-10-11T00:00:00Z"));
+    assert_eq!(saved_after_unrelated_edit(doc), xml);
+}

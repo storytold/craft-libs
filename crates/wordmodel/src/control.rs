@@ -246,9 +246,11 @@ pub struct DataBinding {
 }
 
 /// A digest of the value a data-bound control held when its file was opened, so a later save can
-/// tell an edit from a value that was never refreshed. Not saved, and never makes two controls
-/// differ.
-#[derive(Clone, Copy, Debug, Default)]
+/// tell an edit from a value that was never refreshed. Saved with the document model (and copied
+/// with the control) but not written to file formats, and never makes two controls differ. The
+/// digest must be stable across builds. `None`, as for a control made by an app, means a save
+/// writes the control's value.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct OpenedDigest(pub Option<u64>);
 
 impl PartialEq for OpenedDigest {
@@ -257,12 +259,16 @@ impl PartialEq for OpenedDigest {
     }
 }
 
+fn unset(opened: &OpenedDigest) -> bool {
+    opened.0.is_none()
+}
+
 /// A content control's properties (`w:sdtPr`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ContentControl {
     /// The value when the file was opened (set by the reader for data-bound controls).
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "unset")]
     pub opened: OpenedDigest,
     /// `w:id` (unique in the document).
     #[serde(skip_serializing_if = "Option::is_none")]
