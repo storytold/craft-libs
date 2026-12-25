@@ -2354,10 +2354,18 @@ enum Cursor {
 }
 
 impl Cursor {
-    fn cell(&mut self, size: Vec2) -> Rect {
+    /// The cell of the next child, whose measured size is `size`, and what it takes of the `Ui` it is placed in
+    /// (`GridCursor::taken`).
+    fn cell(&mut self, size: Vec2) -> (Rect, Rect) {
         match self {
-            Cursor::Grid(grid) => grid.cell(size),
-            Cursor::Spread(row) => row.cell(size),
+            Cursor::Grid(grid) => {
+                let cell = grid.cell(size);
+                (cell, grid.taken(cell))
+            }
+            Cursor::Spread(row) => {
+                let cell = row.cell(size);
+                (cell, cell)
+            }
         }
     }
 
@@ -2847,8 +2855,9 @@ pub(crate) fn take_cell(ui: &mut Ui, env: &Env, size: Vec2) -> Option<Rect> {
 }
 
 fn cell_in(ui: &mut Ui, grid: Option<Id>, size: Vec2) -> Option<Rect> {
-    let cell = grid.and_then(|body| pass_state::with::<Cursors, _>(ui.ctx(), |cursors| cursors.0.get_mut(&body).map(|cursor| cursor.cell(size))))?;
-    alloc::advance_past(ui, cell);
+    let (cell, taken) =
+        grid.and_then(|body| pass_state::with::<Cursors, _>(ui.ctx(), |cursors| cursors.0.get_mut(&body).map(|cursor| cursor.cell(size))))?;
+    alloc::advance_past(ui, taken);
     Some(cell)
 }
 
@@ -2955,14 +2964,15 @@ pub(crate) fn grid_cell(ctx: &egui::Context, env: &Env) -> Option<(Id, usize, bo
 }
 
 /// The child last placed under `env` ran past its cell of the `Grid` body that placed it: `content` is the cell's rect
-/// widened to where the child's content ends. Nothing outside a grid.
-pub(crate) fn report_overhang(ctx: &egui::Context, env: &Env, content: Rect) {
-    let Some(grid) = env.grid else { return };
-    pass_state::with::<Cursors, _>(ctx, |cursors| {
-        if let Some(Cursor::Grid(cursor)) = cursors.0.get_mut(&grid) {
-            cursor.overhang(content);
-        }
-    });
+/// widened to where the child's content ends. Returns whether the grid counts it (`GridCursor::overhang`), so the `Ui` the
+/// child was placed in must not; false outside a grid.
+pub(crate) fn report_overhang(ctx: &egui::Context, env: &Env, content: Rect) -> bool {
+    env.grid.is_some_and(|grid| {
+        pass_state::with::<Cursors, _>(ctx, |cursors| match cursors.0.get_mut(&grid) {
+            Some(Cursor::Grid(cursor)) => cursor.overhang(content),
+            _ => false,
+        })
+    })
 }
 
 fn column_id(grid: Id, index: usize) -> Id {
@@ -3035,8 +3045,7 @@ fn run_grid<R>(
     let columns = &resolved[..];
     // One sweep of the cells in `ui` over `columns`, with the cursor `make` given the flow of `ui`'s layout and the
     // column groups opened at `seed`; returns what the cursor measured, and from a measuring sweep the groups' widths
-    // when they have to settle (`ColumnGroup::grid`), then how far its cells reach past where the next run places them
-    // (`GridCursor::surplus`).
+    // when they have to settle (`ColumnGroup::grid`).
     let mut sweep = |ui: &mut Ui, scoped: &Env, seed: Option<Vec<Columns>>, columns: &[ColumnWidth], make: &dyn Fn(Flow) -> GridCursor| {
         let top = ui.available_rect_before_wrap().top();
         let cursor = make(Flow::new(ui.available_rect_before_wrap(), rtl));
@@ -3057,14 +3066,16 @@ fn run_grid<R>(
             _ => None,
         };
         let short = cursor.as_ref().is_some_and(GridCursor::short);
-        // Only a measuring run sizes the grid from what its cells reach.
-        let surplus = cursor.as_ref().filter(|_| measure::active(&ctx)).map_or(0.0, |cursor| cursor.surplus(ui.min_rect()));
+        // The cells of a sweep that sizes the grid took no width of `ui`: they count by where the real run ends them.
+        if let Some(end) = cursor.as_ref().and_then(GridCursor::settled_end) {
+            ui.expand_to_include_x(end);
+        }
         let measured = cursor.map(|cursor| cursor.measured().clone()).unwrap_or_default();
         // Cells place from last pass's rows, so a measuring run's rows all start at the top: the grid reaches as far
         // down as the rows this pass measured, whichever pass it is.
         let rows = measured.rows.iter().sum::<f32>() + gap.y * measured.rows.len().saturating_sub(1) as f32;
         alloc::reach_down_to(ui, top + rows);
-        (inner, measured, short, unsettled, surplus)
+        (inner, measured, short, unsettled)
     };
     if !measure::active(&ctx) {
         let stacked = this_pass(&ctx, false, sub(id, "stacked")).is_some_and(|stacked| stacked.x > 0.0);
@@ -3087,8 +3098,7 @@ fn run_grid<R>(
             crate::contract::keeping_ids(&ctx, || {
                 let found = layout_memory::probing(&ctx, || {
                     let mut probe = laid_out_child(ui, layout);
-                    let (_, measured, _, unsettled, _) =
-                        sweep(&mut probe, &natural, seed, columns, &|flow| GridCursor::unbounded(flow, columns, gap));
+                    let (_, measured, _, unsettled) = sweep(&mut probe, &natural, seed, columns, &|flow| GridCursor::unbounded(flow, columns, gap));
                     (measured.columns, unsettled)
                 });
                 (found, true)
@@ -3134,9 +3144,9 @@ fn run_grid<R>(
                 &ctx,
                 || {
                     let mut first = laid_out_child(ui, layout);
-                    let (inner, measured, short, unsettled, surplus) =
-                        sweep(&mut first, env, seed, columns, &|flow| cursor(columns, &none, flow).each_alone());
-                    (inner, measured, without_surplus(first.min_rect(), surplus, rtl), short, unsettled)
+                    let (inner, measured, short, unsettled) =
+                        sweep(&mut first, env, seed, columns, &|flow| cursor(columns, &none, flow).each_alone().settling());
+                    (inner, measured, first.min_rect(), short, unsettled)
                 },
                 |out| !out.3 && (seeded || out.4.is_none()),
             );
@@ -3207,21 +3217,9 @@ fn run_grid<R>(
         true => (STACKED, GridMeasure::default()),
         false => (columns, GridMeasure::default().with_least(least.clone())),
     };
-    let mut settled = laid_out_child(ui, layout);
-    let (inner, measured, _, _, surplus) = sweep(&mut settled, env, None, columns, &|flow| cursor(columns, &last, flow));
-    ui.advance_cursor_after_rect(without_surplus(settled.min_rect(), surplus, rtl));
+    let (inner, measured, ..) = child::block(ui, None, layout, |ui| sweep(ui, env, None, columns, &|flow| cursor(columns, &last, flow).settling())).0;
     record(&measured, &last.least, stacked, ui.available_rect_before_wrap().size());
     inner
-}
-
-/// `rect`, what the cells of a grid's measuring sweep took, less the `surplus` its cells reach past where the real run
-/// places them (`GridCursor::surplus`). What a cell's own content adds past its cell stays (`report_overhang`).
-fn without_surplus(mut rect: Rect, surplus: f32, rtl: bool) -> Rect {
-    match rtl {
-        true => rect.min.x += surplus,
-        false => rect.max.x -= surplus,
-    }
-    rect
 }
 
 /// The room a fixed grid of columns `widths` lays its cells out over in `ui`: the room `ui` offers, widened to the

@@ -8,10 +8,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A `Grid` without `fill_width` that has a `Content` column and a fill column measured wider than its room by its
   `Content` columns, and a control that fills its width after the grid ended that far past the room. The grid now
-  measures as wide as it lays its columns out, and content that runs past its cell still counts whole. Apps change
-  nothing.
-- `GridCursor::surplus` tells how much farther a sweep's cells reach than the next pass places them, and
-  `GridCursor::overhang` records content that runs past the cell last placed.
+  measures as wide as it lays its columns out, and content that runs past its cell or takes no cell still counts
+  whole. Apps change nothing.
+- `GridCursor::settling` makes a cursor for a sweep that sizes the grid. `GridCursor::settled_end` tells where its
+  cells end in the next pass, `GridCursor::taken` what a cell takes of the flow meanwhile, and `GridCursor::overhang`
+  records content that runs past the cell last placed.
 
 ### craft-theme: text contrast counts the alpha of a translucent color
 

@@ -195,28 +195,32 @@ fn what_follows_a_content_sized_grid_with_a_fill_column_keeps_to_the_room() {
 
 /// A block in a content-sized grid that is wider than the room keeps its whole extent, so what fills its width after the
 /// grid ends where the block ends, in both directions. The block runs past the cell of a column that gives way, or takes
-/// no cell. Regression: the grid measured narrower than the block by what its content column took off the fill column.
+/// no cell and ends past the cells or between the room's end and where the first sweep ends them. Regression: the grid
+/// measured narrower than the block by what its content column took off the fill column.
 #[trial]
 fn what_runs_past_the_cells_of_a_content_sized_grid_counts_whole() {
     const GIVING: &[ColumnWidth] = &[ColumnWidth::fill(1.0).giving_way(), ColumnWidth::Content];
     const ROOM: f32 = 500.0;
     const IN_CELL: f32 = 600.0;
     const OUTSIDE: f32 = 750.0;
+    // Past the room by less than `WORD` is wide, which is how far past it the first sweep places the field's end.
+    const WITHIN: f32 = 510.0;
     let in_cell = |ui: &mut Ui| {
         Stack::new().show(ui, |ui, _| {
             ui.allocate_space(Vec2::new(IN_CELL, 10.0));
         });
         Text::new(LONG).show(ui);
     };
-    let outside = |ui: &mut Ui| {
+    let outside = |ui: &mut Ui, wide: f32| {
         Text::new(WORD).show(ui);
         NumberField::new(WORD, Bind::given(Some(10.0))).show(ui);
-        ui.allocate_space(Vec2::new(OUTSIDE, 10.0));
+        ui.allocate_space(Vec2::new(wide, 10.0));
     };
     for direction in [Direction::Ltr, Direction::Rtl] {
         for (what, wide, (room, button)) in [
             ("in a cell", IN_CELL, button_after(GIVING, ROOM, direction, in_cell)),
-            ("outside the cells", OUTSIDE, button_after(SIDE_AND_MAIN, ROOM, direction, outside)),
+            ("outside the cells", OUTSIDE, button_after(SIDE_AND_MAIN, ROOM, direction, |ui| outside(ui, OUTSIDE))),
+            ("outside, short of the swept cells", WITHIN, button_after(SIDE_AND_MAIN, ROOM, direction, |ui| outside(ui, WITHIN))),
         ] {
             assert!((button.width() - wide).abs() <= SNAP, "{what}, {direction:?}: the button is as wide as the block: {button:?}");
             let start = if direction == Direction::Rtl { button.right() - room.right() } else { button.left() - room.left() };

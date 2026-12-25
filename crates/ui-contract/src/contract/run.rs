@@ -752,13 +752,16 @@ struct Pass<'p, 'r, 'a> {
     injected: Option<commands::FireSource>,
 }
 
-/// A component wider than its room widens the flow `Ui` it was placed in under `place`, toward the end of the line.
+/// A component wider than its room widens the flow `Ui` it was placed in under `place`, toward the end of the line, or the
+/// `Grid` that counts its cells itself (`layout::report_overhang`).
 fn expand_for_overflow(ui: &mut Ui, (at, place): (ShowAt, &Env), rect: Rect, overflow: f32, rtl: bool) {
     if overflow > 0.0 && matches!(at, ShowAt::Flow) {
+        let end = if rtl { rect.min.x - overflow } else { rect.max.x + overflow };
         let mut content = rect;
-        content.extend_with_x(if rtl { rect.min.x - overflow } else { rect.max.x + overflow });
-        ui.expand_to_include_x(if rtl { content.min.x } else { content.max.x });
-        crate::layout::report_overhang(ui.ctx(), place, content);
+        content.extend_with_x(end);
+        if !crate::layout::report_overhang(ui.ctx(), place, content) {
+            ui.expand_to_include_x(end);
+        }
     }
 }
 
