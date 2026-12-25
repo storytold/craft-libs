@@ -4,13 +4,14 @@
 //! YBR_FULL, 8- and 16-bit samples, interleaved or planar, both byte orders and explicit or
 //! implicit VR. Undefined-length sequences outside the pixel data are skipped (clinical files
 //! contain them); compressed transfer syntaxes, encapsulated pixel data and other photometric
-//! interpretations are refused with a clear error. Read-only in this crate.
+//! interpretations are refused with a clear error. A file with several frames gives the first one, with
+//! [`DecodeWarning::MoreFrames`]. Read-only in this crate.
 
 use std::collections::HashMap;
 
 use crate::error::CodecError;
 use crate::format::{Format, is_dicom};
-use crate::image::{ChannelLayout, Image, SampleType};
+use crate::image::{ChannelLayout, DecodeWarning, Image, SampleType};
 use crate::options::Limits;
 
 const F: Format = Format::Dicom;
@@ -306,7 +307,16 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
             }
         }
     }
-    Image::from_raw(cols, rows, layout, out_sample, out)
+    let mut img = Image::from_raw(cols, rows, layout, out_sample, out)?;
+    // NumberOfFrames is decimal text, padded to an even length.
+    let frames = tags
+        .get(&(0x0028, 0x0008))
+        .and_then(|e| b.get(e.start..e.start.checked_add(e.len)?))
+        .and_then(|v| std::str::from_utf8(v).ok()?.trim_matches(['\0', ' ']).parse::<u32>().ok());
+    if let Some(total @ 2..) = frames {
+        img.warnings.push(DecodeWarning::MoreFrames { total: Some(total) });
+    }
+    Ok(img)
 }
 
 #[cfg(test)]
@@ -407,6 +417,19 @@ mod tests {
         let img = decode(&b, &Limits::default()).unwrap();
         assert_eq!((img.width(), img.height(), img.layout(), img.sample_type()), (2, 2, ChannelLayout::Gray, SampleType::U8));
         assert_eq!(img.data(), &[0, 51, 102, 255]);
+    }
+
+    #[test]
+    fn a_file_with_several_frames_gives_the_first_and_says_how_many_it_holds() {
+        let one = synth("1.2.840.10008.1.2.1", true, false, 0, 1, 2, 1, 8, "MONOCHROME2", &[10, 20, 30, 40, 50, 60]);
+        let pixel_data = one.windows(4).position(|w| w == [0xE0, 0x7F, 0x10, 0x00]).unwrap();
+        for (frames, warnings) in [(b"3 ", vec![DecodeWarning::MoreFrames { total: Some(3) }]), (b"1 ", vec![]), (b"x ", vec![])] {
+            let mut b = one.clone();
+            let element = [&[0x28, 0x00, 0x08, 0x00, b'I', b'S', 0x02, 0x00][..], frames].concat();
+            b.splice(pixel_data..pixel_data, element);
+            let img = decode(&b, &Limits::default()).unwrap();
+            assert_eq!((img.data(), &img.warnings), (&[10u8, 20][..], &warnings));
+        }
     }
 
     #[test]
