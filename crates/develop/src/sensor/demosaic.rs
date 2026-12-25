@@ -129,11 +129,13 @@ pub fn demosaic(n: &Normalized, method: Method) -> Rgb32f {
 /// around a pixel, and red and blue fit their local model over 3 more and average it over 3 more.
 const RI_REACH: usize = 9;
 
-/// The samples of `n` at or above `clip`, before white balance (for [`demosaic_clipped`]); `None` unless `n` is a
-/// non-Bayer mosaic demosaiced with [`Method::Ahd`] and some sample is clipped.
+/// The samples of `n` at or above `clip`, before white balance (for [`demosaic_clipped`]); `None` unless the trained
+/// X-Trans method demosaics `n` and some sample is clipped. Other mosaics have nothing to guard, so they don't pay for
+/// a flag per sample.
 pub(crate) fn clipped_samples(n: &Normalized, method: Method, clip: f32) -> Option<Vec<bool>> {
     let cfa = n.cfa.as_ref().filter(|c| n.cpp == 1 && !c.is_bayer())?;
-    if mosaic_method(cfa, n.width, n.height, method) != Method::Ahd || !clip.is_finite() {
+    let trained = mosaic_method(cfa, n.width, n.height, method) == Method::Ahd && xtrans_ri::applies(cfa, n.width, n.height);
+    if !trained || !clip.is_finite() {
         return None;
     }
     let flags: Vec<bool> = n.data.iter().map(|&v| v >= clip).collect();
@@ -575,6 +577,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Only mosaics the trained method handles collect clip flags (one per sample): the others are directional anyway.
+    #[test]
+    fn clip_flags_are_collected_only_for_the_trained_method() {
+        let flags = |cfa: Cfa, side: usize, method: Method| {
+            let mut n = mosaic_from_rgb(&edgy_scene(side, side), &cfa);
+            n.data[10 * side + 10] = 1.0;
+            clipped_samples(&n, method, 0.99).is_some()
+        };
+        let other = Cfa { width: 3, height: 3, pattern: vec![0, 1, 2, 1, 2, 0, 2, 0, 1], origin_x: 0, origin_y: 0 };
+        assert!(flags(Cfa::xtrans().shifted(1, 4), 48, Method::Ahd));
+        assert!(!flags(Cfa::xtrans().shifted(1, 4), 48, Method::Ppg));
+        assert!(!flags(Cfa::xtrans(), 20, Method::Ahd));
+        assert!(!flags(other, 48, Method::Ahd));
     }
 
     /// Too small for the trained method: the guard returns the directional interpolation it falls back to.

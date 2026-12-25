@@ -167,11 +167,16 @@ impl Tables {
     }
 }
 
+/// Whether [`demosaic`] handles a `w × h` mosaic of this pattern: X-Trans in any phase, at least 24 × 24.
+pub(crate) fn applies(cfa: &Cfa, w: usize, h: usize) -> bool {
+    w >= 24 && h >= 24 && alignment(cfa).is_some()
+}
+
 /// Demosaic an X-Trans mosaic with white-balance `gains` (camera → balanced; ignored unless finite and positive).
 /// `None` when the pattern isn't X-Trans (in any phase) or the image is smaller than 24 × 24: callers fall back.
 pub(crate) fn demosaic(m: &Mosaic, gains: Option<[f32; 3]>) -> Option<Rgb32f> {
     let (w, h) = (m.w, m.h);
-    if w < 24 || h < 24 || m.data.len() < w.checked_mul(h)? || TAPS.len() != POSITIONS * CLASSES * TAPS_PER_FILTER {
+    if !applies(m.cfa, w, h) || m.data.len() < w.checked_mul(h)? || TAPS.len() != POSITIONS * CLASSES * TAPS_PER_FILTER {
         return None;
     }
     let (ox, oy) = alignment(m.cfa)?;
