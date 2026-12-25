@@ -50,6 +50,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
   The next field on that item used to close as it opened.
 
+### craft-ui-contract: a right-click opens a component's menu only where the component shows
+
+- Openers with `Trigger::Context` or `Trigger::Press`, and `Opener::context_release_at`, take a right-click on the part
+  of the opener its clip shows, at the position of the release. An area taller than its scroll view no longer opens its
+  menu over the panel below, beside that panel's own menu.
+- A context menu the app opens through its binding hangs at the pointer only over the visible part of its opener, else
+  from the opener.
+
 ### craft-ui-contract: a right-click in a rename field opens its edit menu
 
 - The open edit menu keeps the rename field of a list, table or tile grid and what was typed in it. The rename used to end
@@ -59,14 +67,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A right-click in the text of a field inside a `MemoView` shows the edit menu. The view used to replay instead of
   running, so no menu came up.
-
-### craft-ui-contract: a right-click opens a component's menu only where the component shows
-
-- Openers with `Trigger::Context` or `Trigger::Press`, and `Opener::context_release_at`, take a right-click on the part
-  of the opener its clip shows, at the position of the release. An area taller than its scroll view no longer opens its
-  menu over the panel below, beside that panel's own menu.
-- A context menu the app opens through its binding hangs at the pointer only over the visible part of its opener, else
-  from the opener.
 
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 
