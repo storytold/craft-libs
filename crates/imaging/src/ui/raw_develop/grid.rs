@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 
 use craft_behavior::IconId;
 use craft_theme::{LabelColor, Srgba};
-use craft_ui::buttons::ToggleButton;
+use craft_ui::buttons::{Button, ToggleButton};
 use craft_ui::choice::{Checkbox, Rating};
 use craft_ui::contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::display::Text;
@@ -270,6 +270,12 @@ pub struct RawFilter {
     pub rejected: bool,
     /// Only photos marked for deletion.
     pub delete: bool,
+    /// Hides the photos with stars that are not rejected.
+    pub hide_rated: bool,
+    /// Hides the photos with neither stars nor the reject.
+    pub hide_unrated: bool,
+    /// Hides the rejected photos, whatever their stars.
+    pub hide_rejected: bool,
     /// Only photos taken on this day (`2026-05-01`).
     pub date: Option<String>,
     /// Only files of this type (the extension, lower case).
@@ -290,7 +296,15 @@ impl RawFilter {
             (n, RatingCompare::AtMost) => item.rating <= n,
         };
         let same = |want: &Option<String>, have: Option<&str>| want.as_deref().is_none_or(|want| have == Some(want));
-        stars
+        let hidden = if item.rejected {
+            self.hide_rejected
+        } else if item.rating > 0 {
+            self.hide_rated
+        } else {
+            self.hide_unrated
+        };
+        !hidden
+            && stars
             && (self.labels.is_empty() || self.labels.contains(&item.label))
             && (!self.rejected || item.rejected)
             && (!self.delete || item.delete)
@@ -475,7 +489,36 @@ pub(crate) fn browse_bar(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmI
     });
 }
 
-/// The filter row over the preview or the grid, across their width: the rating comparison and its stars, a toggle per label and one for no label, Rejected and Marked
+/// A row over the preview or the grid while the filter hides photos, with the filter row open or closed: how many it
+/// hides, how many of the `selected` ones are among them, and a button that clears the filter and keeps its rating
+/// comparison; nothing otherwise. Edits and marks made from the filmstrip reach a selected photo the filter hides, so
+/// the count says it is there.
+pub(crate) fn hidden_notice(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmItem], selected: &[usize], browse: &mut RawBrowse) {
+    let hides = |index: usize| items.get(index).is_some_and(|item| !browse.filter.shows(item));
+    let hidden = (0..items.len()).filter(|index| hides(*index)).count();
+    if hidden == 0 {
+        return;
+    }
+    let unseen = selected.iter().filter(|index| hides(**index)).count();
+    let env = Env::of(ui);
+    let format = env.format();
+    let n = format.integer(hidden as u64);
+    let text = if unseen > 0 {
+        words.hidden_selected.fill(&[("n", n.as_str()), ("m", format.integer(unseen as u64).as_str())])
+    } else {
+        words.hidden_count.fill(&[("n", n.as_str())])
+    };
+    let text = Label::from(text);
+    Row::new().wrap(true).show(ui, |ui, _| {
+        Text::new(text.clone()).show(ui);
+        if Button::new(words.show_hidden.clone()).show(ui).clicked() {
+            browse.filter = RawFilter { compare: browse.filter.compare, ..RawFilter::default() };
+        }
+    });
+}
+
+/// The filter row over the preview or the grid, across their width: the rating comparison and its stars, a toggle per
+/// label and one for no label, a check box each for the rated, the unrated and the rejected photos, Rejected and Marked
 /// for Deletion, then the Date, Type, Camera and Lens selects the raws have values for.
 pub(crate) fn filter_row(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmItem], filter: &mut RawFilter) {
     Row::new().wrap(true).show(ui, |ui, _| {
@@ -504,6 +547,15 @@ pub(crate) fn filter_row(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmI
                 if *ticked {
                     filter.labels.push(label);
                 }
+            }
+        }
+        for (hide, name) in [
+            (&mut filter.hide_rated, words.show_rated.clone()),
+            (&mut filter.hide_unrated, words.show_unrated.clone()),
+            (&mut filter.hide_rejected, words.show_rejected.clone()),
+        ] {
+            if let Some(show) = Checkbox::new(Bind::given(!*hide)).label(name).show(ui).value() {
+                *hide = !*show;
             }
         }
         for (on, name) in [(&mut filter.rejected, words.rejected.clone()), (&mut filter.delete, words.marked_delete.clone())] {

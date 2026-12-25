@@ -191,3 +191,73 @@ fn order_and_filter_rules() {
     let dated = RawFilter { date: Some("2026-05-01".into()), ..RawFilter::default() };
     assert!(dated.shows(&items[2]) && !dated.shows(&items[0]), "the Date filter matches the day");
 }
+
+fn marks_of(host: &Rc<RefCell<DialogHost>>, mark: &str) -> Vec<Value> {
+    let photos = fields(host)["photos"].clone();
+    (0..3).map(|index| photos[index][mark].clone()).collect()
+}
+
+#[trial]
+fn the_hidden_count_says_how_many_the_filter_hides_and_show_hidden_photos_brings_them_back() {
+    let (host, mut fixture) = opened();
+    assert!(fixture.by_label("Show hidden photos").is_none(), "nothing is hidden");
+    let left = |fixture: &Fixture| fixture.by_role(Role::CANVAS).into_iter().next().expect("the preview").rect.min.x;
+    let before = left(&fixture);
+    set(&host, &mut fixture, "browse", json!({"filter": {"stars": 3}}));
+    fixture.idle(6);
+    assert_eq!(left(&fixture), before, "the notice does not widen the filmstrip's column");
+    assert!(fixture.by_label("2 hidden, 1 selected").is_some(), "the count is told while the filter row is closed, with the shown photo among them");
+    let show = fixture.by_label("Show hidden photos").expect("the button");
+    fixture.click(&show).idle(4);
+    assert_eq!(order(&host), json!([0, 1, 2]), "every photo shows again");
+    assert!(fixture.by_label("Show hidden photos").is_none());
+}
+
+#[trial]
+fn select_all_leaves_a_photo_the_filter_hides_out_of_the_selection() {
+    let (host, mut fixture) = opened();
+    // Only b (shown) is selected; the filter leaves a alone in the strip.
+    set(&host, &mut fixture, "browse", json!({"filter": {"stars": 3}}));
+    assert_eq!(order(&host), json!([1]));
+    // Focused once the filter bar is up, so its appearing cannot take the key from the canvas.
+    focus_canvas(&mut fixture);
+    fixture.key(Key::A, Modifiers::COMMAND).idle(4);
+    assert_eq!(fields(&host)["filmstrip"]["selected"], json!([0, 1]), "the key: the shown raw and the raws the filter shows");
+    set(&host, &mut fixture, "selectAll", json!(true));
+    assert_eq!(fields(&host)["filmstrip"]["selected"], json!([0, 1]), "the automation field selects the same");
+    set(&host, &mut fixture, "markedForDeletion", json!(true));
+    assert_eq!(fields(&host)["photos"][2]["markedForDeletion"], json!(false), "the hidden photo is not marked for deletion");
+    // Outside the grid view the shown photo is in the preview, hidden by the filter or not: it is selected and marked.
+    assert_eq!(marks_of(&host, "markedForDeletion"), [json!(true), json!(true), json!(false)]);
+    assert!(fixture.by_label("2 hidden, 1 selected").is_some(), "the count says a selected photo is among the hidden");
+
+    // A raw selected before the filter hid it stays selected.
+    set(&host, &mut fixture, "browse", json!({"filter": {}}));
+    set(&host, &mut fixture, "select", json!([2]));
+    set(&host, &mut fixture, "browse", json!({"filter": {"stars": 3}}));
+    set(&host, &mut fixture, "selectAll", json!(true));
+    assert_eq!(fields(&host)["filmstrip"]["selected"], json!([0, 1, 2]));
+}
+
+#[trial]
+fn rated_unrated_and_rejected_photos_can_each_be_hidden() {
+    let mut items = three();
+    items[2].rating = 5;
+    items[2].rejected = true;
+    let order = |filter: RawFilter| RawBrowse { filter, ..RawBrowse::default() }.order(&items);
+    assert_eq!(order(RawFilter { hide_rated: true, ..RawFilter::default() }), vec![0, 2], "a rejected photo is not a rated one");
+    assert_eq!(order(RawFilter { hide_unrated: true, ..RawFilter::default() }), vec![1, 2]);
+    assert_eq!(order(RawFilter { hide_rejected: true, ..RawFilter::default() }), vec![0, 1]);
+    assert!(RawFilter { hide_rejected: true, ..RawFilter::default() }.is_set());
+}
+
+#[trial]
+fn the_filter_row_hides_unrated_photos() {
+    let (host, mut fixture) = opened();
+    let filter = fixture.by_label("Filter").expect("the bar's Filter button");
+    fixture.click(&filter).idle(4);
+    let unrated = fixture.by_label("Show Unrated").expect("the check box");
+    fixture.click(&unrated).idle(6);
+    assert_eq!(order(&host), json!([1]), "only the rated photo is left");
+    assert_eq!(fields(&host)["browse"]["filter"]["hideUnrated"], json!(true));
+}

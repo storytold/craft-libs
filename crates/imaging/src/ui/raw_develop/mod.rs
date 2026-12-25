@@ -394,8 +394,8 @@ enum Action {
 /// and Zoom tools; U and O toggle the clipping warnings ([`ScopeCommand`]); ⌘Z and ⇧⌘Z step the history; Enter OK;
 /// Esc Cancel.
 ///
-/// The filmstrip selects several raws beside the one shown ([`RawFilmstrip::selected`], ⌘A selects all of them): an edit
-/// changes what it changed on each selected raw too, in the same history step, and reports their settings
+/// The filmstrip selects several raws beside the one shown ([`RawFilmstrip::selected`], ⌘A adds all the filter shows):
+/// an edit changes what it changed on each selected raw too, in the same history step, and reports their settings
 /// ([`RawDevelopEvent::Item`]); Open's result names the selected raws. The title reads "name (2 of 4)", or "name (3/4
 /// Selected)" with several selected, and a change of the count is announced.
 ///
@@ -749,6 +749,17 @@ impl RawDevelopWorkspace {
         items.extend(indices.iter().copied().filter(|index| *index != self.current));
         self.selected = Selection::new(items, Some(self.current), Some(self.current));
         Ok(())
+    }
+
+    /// Select All: adds the raws the filter shows to the selection, and adds no raw the filter hides. The selection keeps
+    /// its members: the shown raw, and one selected before the filter hid it, stay selected, and an edit (or, outside
+    /// the grid view, a mark) still reaches them.
+    fn select_shown(&mut self) -> Result<(), String> {
+        let mut indices = self.selected();
+        indices.extend(self.browse.clone().unwrap_or_default().order(&self.filmstrip));
+        indices.sort_unstable();
+        indices.dedup();
+        self.select(&indices)
     }
 
     /// The history's value now.
@@ -1331,8 +1342,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             w.tool = RawTool::Zoom;
                         }
                         (RawDevelopCommands::SelectAll, FirePhase::Press) if w.filmstrip.len() > 1 => {
-                            let all: Vec<usize> = (0..w.filmstrip.len()).collect();
-                            let _ = w.select(&all);
+                            let _ = w.select_shown();
                         }
                         (command, FirePhase::Press) if SETTINGS_FIELDS.iter().any(|(_, settings)| *settings == command) => {
                             actions.borrow_mut().push(Action::Settings(command));
@@ -1405,6 +1415,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let offers_save = !w.save_formats.is_empty();
                 let current = Cell::new(w.current);
                 let selected = RefCell::new(w.selected.clone());
+                let chosen = w.selected();
                 let rated = RefCell::new(None::<(Vec<usize>, u8)>);
                 let star_mark = Cell::new(None::<Mark>);
                 let mut hover = None;
@@ -1414,6 +1425,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     let browse_now = browse.borrow().clone();
                     let mut at = current.get();
                     let mut selection = selected.borrow_mut();
+                    if order.is_empty() && !grid_on {
+                        Text::new(words.none_shown.clone()).show(ui);
+                    }
                     let out = RawFilmstrip::new(&items, Bind::bound(&mut at))
                         .selected(&mut selection)
                         .order(&order)
@@ -1465,6 +1479,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 bar.show(ui);
                                 ToggleButton::command(RawDevelopCommands::ShowBefore).size(ControlSize::Sm).show(ui);
                             });
+                            if show_strip {
+                                grid::hidden_notice(ui, &words, &items, &chosen, &mut browse.borrow_mut());
+                            }
                             if show_strip && browse.borrow().filter_bar {
                                 let mut held = browse.borrow_mut();
                                 grid::filter_row(ui, &words, &items, &mut held.filter);
@@ -1777,8 +1794,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             }
             "selectAll" => {
                 if flag(field, &value)? {
-                    let all: Vec<usize> = (0..self.filmstrip.len()).collect();
-                    self.select(&all)?;
+                    self.select_shown()?;
                 }
                 Ok(())
             }

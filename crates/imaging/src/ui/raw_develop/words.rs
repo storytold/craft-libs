@@ -297,6 +297,18 @@ craft_ui::words! {
         thumbnail_size: "rawDevelop.thumbnailSize" = "Thumbnail Size";
         /// What the grid or the filmstrip shows when the filter hides every photo.
         none_shown: "rawDevelop.noneShown" = "No photos match the filter";
+        /// Over the preview while the filter hides photos; `{n}` the photos hidden.
+        hidden_count: template "rawDevelop.hiddenCount" = "{n} hidden";
+        /// The same when some of them are selected; `{m}` the selected ones among them.
+        hidden_selected: template "rawDevelop.hiddenSelected" = "{n} hidden, {m} selected";
+        /// The button beside the count, which clears the filter.
+        show_hidden: "rawDevelop.showHidden" = "Show hidden photos";
+        /// The filter's check box of the photos with stars.
+        show_rated: "rawDevelop.showRated" = "Show Rated";
+        /// The filter's check box of the photos without stars.
+        show_unrated: "rawDevelop.showUnrated" = "Show Unrated";
+        /// The filter's check box of the rejected photos.
+        show_rejected: "rawDevelop.showRejected" = "Show Rejected";
         /// The sort select.
         sort_by: "rawDevelop.sortBy" = "Sort By";
         /// The sort's Reverse Order check box.

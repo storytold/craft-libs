@@ -27,7 +27,7 @@ pub enum RawDevelopCommands {
     /// The zoom tool.
     #[command(modal = "in_dialogs", label = "Zoom Tool", default = "Z")]
     Zoom,
-    /// Selects every raw of the filmstrip.
+    /// Selects every raw of the filmstrip the filter shows.
     #[command(modal = "in_dialogs", label = "Select All", default = "Cmd+A")]
     SelectAll,
     /// Opens the Synchronize window: the ticked groups of the shown raw go to the other selected raws.
