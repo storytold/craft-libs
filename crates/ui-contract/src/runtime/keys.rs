@@ -645,7 +645,8 @@ pub(crate) fn register_hover_keys(ctx: &Context, id: Id, keys: HoverKeys) {
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod held_key_tests {
-    use super::input::still_held;
+    use super::input::{note_down, repeats_held, still_held};
+    use crate::runtime::egui::input::KeyEvent;
     use crate::testing::trial;
     use craft_keymap::{Key, KeyInput, Mods};
 
@@ -661,6 +662,31 @@ pub(crate) mod held_key_tests {
         }
         assert!(still_held(&down(Mods::NONE), &press(Mods::NONE), true), "without Cmd the browser reports every release");
         assert!(!still_held(&[], &press(Mods::CMD), false), "a first press is no repeat");
+    }
+
+    /// Where Cmd hides the releases, a key pressed with Cmd, or down as Cmd goes down, may have come up, so its next press
+    /// without Cmd is one of its own. The presses after that one repeat it.
+    #[trial]
+    fn a_press_after_cmd_hid_a_release_starts_a_new_hold() {
+        let press = |mods| KeyEvent::Press {
+            key: Key::L,
+            input: KeyInput::new(mods).with_typed(Key::L).with_physical(Key::L),
+            repeat: false,
+            keypad_enter: false,
+        };
+        let pressed_with_cmd = vec![press(Mods::CMD), press(Mods::NONE), press(Mods::NONE), press(Mods::NONE)];
+        let cmd_during_the_hold =
+            vec![press(Mods::NONE), KeyEvent::Modifiers(Mods::CMD), KeyEvent::Modifiers(Mods::NONE), press(Mods::NONE), press(Mods::NONE)];
+        for (events, expected) in [(pressed_with_cmd, vec![false, false, true, true]), (cmd_during_the_hold, vec![false, false, false, false, true])]
+        {
+            let mut down = Vec::new();
+            let mut repeats = Vec::new();
+            for event in &events {
+                repeats.push(repeats_held(&mut down, event, true));
+                note_down(&mut down, event);
+            }
+            assert_eq!(repeats, expected, "whether each event repeats a held key");
+        }
     }
 }
 
