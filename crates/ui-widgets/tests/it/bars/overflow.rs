@@ -12,6 +12,7 @@ use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, MemoProps, MemoView, Props as _, Role, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Divider, Elide, Text};
 use craft_ui::form::Field;
+use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::commands::EditCommands;
@@ -112,6 +113,51 @@ fn a_member_that_fills_takes_the_room_its_bar_leaves() {
         narrow.1,
         wide.1
     );
+}
+
+/// A row that fills a bar takes all the room its bar leaves, though the bar's members can scroll.
+#[trial]
+fn a_row_that_fills_a_bar_takes_all_the_room_the_bar_leaves() {
+    let row = |width: f32| {
+        let seen = Rc::new(Cell::new(Rect::NOTHING));
+        let out = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            Bar::new("Media", BarKind::Tool).show(ui, |ui, _| {
+                let row = Row::new().fill_width().show(ui, |ui, _| {
+                    Button::new("Export the selected frames").show(ui);
+                });
+                out.set(row.output.rect);
+            });
+        });
+        fixture.room(Vec2::new(width, 160.0)).settle();
+        seen.get()
+    };
+    let (narrow, wide) = (row(400.0), row(700.0));
+    assert!(wide.width() - narrow.width() >= 300.0 - SLACK, "the row grew from {narrow:?} to {wide:?} in a 300 pt wider bar");
+}
+
+/// The rects of a button and of the button inside the field after it, in an options bar `width` wide.
+fn button_and_field(width: f32) -> [Rect; 2] {
+    let labels = ["Match the first selected object", "Reset every value to its default"];
+    let mut fixture = Fixture::new(move |ui| {
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            Button::new(labels[0]).show(ui);
+            Field::new("Values").show(ui, |ui, _| Button::new(labels[1]).show(ui));
+        });
+    });
+    fixture.room(Vec2::new(width, 80.0)).settle();
+    labels.map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("no {label}")).rect)
+}
+
+/// A field in a bar that has its width keeps its content's width when the bar is too short: the button before it
+/// narrows to leave it that.
+#[trial]
+fn a_field_in_a_short_bar_keeps_its_width_and_the_button_before_it_narrows() {
+    let [wide_button, wide_inner] = button_and_field(900.0);
+    let width = wide_inner.right() - wide_button.width() / 8.0;
+    let [button, inner] = button_and_field(width);
+    assert!(button.width() < wide_button.width() - SLACK, "the button kept its width {}", button.width());
+    assert!((inner.width() - wide_inner.width()).abs() <= SLACK, "the field's button went from {} to {}", wide_inner.width(), inner.width());
 }
 
 /// An options bar `width` wide with eight buttons, and the clicks each button reported.

@@ -56,6 +56,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `layout::fits_one_line_narrowed` tells whether a line fits its room with every control at its least width.
 - The name prompt of a `Menu` row opens after the Manage presets button instead of before it.
 
+### craft-ui-contract: a field in a `Row` leaves the control beside it its room
+
+- A container that fills its width, such as a `Field`, a `NamedPresetRow` or a `FooterBar`, narrows or wraps in a `Row`
+  sized from its content (`Row::new()` without `fill_width`) when the row is too short. It kept the width its content
+  took in the whole room, and the control beside it ran past the room. A `Row` given its width shares it as before.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
