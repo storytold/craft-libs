@@ -276,11 +276,19 @@ copied or which parts of the shared tile logic were influenced.
 The wrapper change set excludes the proposed boundary change for tiles stored
 before their level table and the test specific to that change. It adds transport
 handling and leaves the tile decoder and its existing tests as on the base branch.
-This scope decision leaves the inherited tile-framing provenance question open.
-Separately review that lineage under the repository clean-room standard using the
-[public XCF format document](https://developer.gimp.org/core/standards/xcf/) and
-independently sourced fixtures. See the
-[format migration tracking issue](https://github.com/storytold/craft-libs/issues/778).
+The precision visitor in #3247 drops the historical framing change as well.
+It takes the wrapper-only revision from [#3246](https://github.com/storytold/craft-libs/pull/3246)
+and depends on the independent [#7169](https://github.com/storytold/craft-libs/pull/7169)
+reader at `4128a394ff57`. The existing pixel decoder and the visitor both use
+that reader's validated ranges. The visitor handles the empty-level sentinel
+before requesting ranges. It has no separate pre-table boundary calculation.
+
+This is an author decision to withdraw the disputed implementation. The exposure
+record above remains part of the history. Review and acceptance of the independent
+replacement belong to #7169. No maintainer approval is implied.
+
+The independent tile framing and zlib work [merged in #7169](https://github.com/storytold/craft-libs/pull/7169).
+See the [implementation record](clean-room/tile-decoding.md) for its scope.
 
 ### Tile reader review history
 
@@ -318,3 +326,119 @@ record both unmodified dependencies. The existing root `LICENSE-MIT` and
 `LICENSE-APACHE` retain the applicable licence terms; the dependency-specific MIT
 copyright is retained in `NOTICE`. This package licence check is not an audit of
 third-party implementation provenance.
+
+## Precision visitor: evidence and compatibility policies
+
+### Transfer disposition and public API replay
+
+The supported extension is **only XCF 12, code 675**. Do not generalize
+to another precision or version. The legacy `Precision` record cannot
+distinguish that perceptual format from code 650. Both yield normalized
+F32 samples without a colour conversion. Use `Xcf::source_precision().transfer`
+for image colour. Treat mask and channel interpretation separately.
+
+To cross-check the original GIMP 3.2.6 files, we verified the seven inputs
+below against the [pinned SHA-256 manifest](https://github.com/storytold/photocraft-corpus/blob/c08e9b5af6d2d222d8c76582e9549b434fd5932c/SHA256SUMS)
+and reopened each with the stock Windows GIMP 3.2.4 console, SHA-256
+`8dbb5502c69d63456ab53dc43b5c9baa8e435808a9fcad47d44c44a5e82fa3d4`.
+The [corpus](https://github.com/storytold/photocraft-corpus/tree/c08e9b5af6d2d222d8c76582e9549b434fd5932c#gimp-gimp-xcf-oracles)
+credits original procedural inputs under MIT OR Apache-2.0. No assets were
+imported. These are finite black-box observations, outside the test fixtures.
+
+In an isolated profile, run `python-fu-eval` with
+`-n -i -s --no-data --no-fonts --quit`. For each `gimp/<stem>.xcf` call
+`Gimp.file_load(Gimp.RunMode.NONINTERACTIVE, Gio.File.new_for_path(path))`.
+Record `image.get_precision().value_nick` and
+`Babl.get_name(drawable.get_format())` for each layer, its non-null mask,
+saved channels and the selection. Delete the image without saving.
+Two initial attempts failed on the first gray file because the buffer
+lacked `get_format` and the format object lacked a bound `get_name`.
+The corrected run and its repeat agreed. Profile suffixes are omitted.
+
+| Stem | Image precision | Observed drawable formats |
+| --- | --- | --- |
+| profile-original-gray-linear | float-linear | YA float |
+| profile-original-gray-perceptual | float-perceptual | Y~A float |
+| profile-original-rgb-linear | float-linear | RGBA float |
+| profile-original-rgb-perceptual | float-perceptual | R~G~B~A float |
+| channel | u8-non-linear | saved channel and selection Y' u8 |
+| mask | u8-non-linear | both layer masks and selection Y u8 |
+| effect-brightness-contrast-owner | u8-non-linear | layer R'G'B'A u8, selection Y' u8 |
+
+For the first four files the 9 by 5 layers decoded with matching Rust
+`source_precision` labels and unchanged initial sample values. The
+selection format varied even between U8 files with the same precision
+word 150. The public filter object exposed no mask getter in this run.
+Neither selection nor layer-mask observations establish effect-mask
+transfer. No role-based conversion follows from this check. Historical
+authorship remains a separate question from this corroboration.
+
+
+The precision visitor was extracted from the PhotoCraft part 2 work. The
+[pre-migration sample reader](https://github.com/storytold/photocraft/blob/4b9913bb0d653882c8f37bf31f55b6f40afc890e/crates/io/src/xcf/samples.rs)
+and the [shared visitor commit](https://github.com/storytold/craft-libs/commit/5c3fa27eee15210f55ac4863cd396aea13622042)
+document that lineage. The migration research cites the public XCF format
+description and the existing project readers. The retained records do not
+identify an original source for the full perceptual precision mapping.
+
+The public [XCF format description](https://developer.gimp.org/core/standards/xcf/)
+provides the baseline precision table and documents the high-depth sample-order
+warning for versions 7 through 11 in its Tile data organization section.
+
+The December 11, 2026 boundary and attachment checks use the same public
+description of color, floating selections, hierarchies and levels. A grayscale
+selection with alpha can target a channel or mask in an RGB image. The hierarchy
+pointer list includes a zero terminator even when dummy levels are unused.
+The 32-level scan limit is a reader policy. These checks use original synthetic
+fixtures and do not rely on another reader's implementation.
+
+The visitor also exposes a caller choice for versions 4 through 6. This is this
+reader's conservative compatibility policy for development formats, not a claim
+that the public spec documents a byte-order defect in those versions. The
+default remains big-endian; only an explicit option changes it, and
+`RequireExplicit` asks the caller to decide. Structural words remain big-endian.
+
+The public [Gimp.Precision API documentation (API 3.0)](https://developer.gimp.org/api/3.0/libgimp/enum.Precision.html)
+names perceptual integer, half, float and double representations. It does not
+establish the XCF numeric mapping or its version boundary.
+
+The [PhotoCraft XCF corpus](https://github.com/storytold/photocraft-corpus/blob/c08e9b5af6d2d222d8c76582e9549b434fd5932c/README.md#gimp-gimp-xcf-oracles)
+attributes its original procedural assets to PhotoCraft contributors under
+MIT OR Apache-2.0. The files below were added by
+[photocraft-corpus #9](https://github.com/storytold/photocraft-corpus/pull/9).
+At the pinned revision, the big-endian precision word at byte 26 gives:
+
+| GIMP 3.2.6 corpus fixtures | XCF version | Precision word |
+| --- | --- | --- |
+| `profile-original-rgb-perceptual.xcf`, `profile-original-gray-perceptual.xcf` | 12 | 675 |
+| `profile-original-rgb-linear.xcf`, `profile-original-gray-linear.xcf` | 12 | 600 |
+
+The corpus describes these as float samples and records native-byte checks
+before save and after reopen. This supports 675 for perceptual F32 in XCF 12.
+Only `Xcf::parse_with_source_precision` accepts that version and code pair. It rejects the
+unverified codes 175, 275, 375, 575 and 775, and rejects 675 in other
+precision-bearing versions. It does not infer transfer from a numeric suffix.
+The synthetic tests check this support boundary and do not establish file-format facts.
+
+`SourceDrawable.precision` currently reports the image header's storage and
+transfer metadata for every drawable, including masks and channels. The visitor
+returns stored samples without applying a curve. Consumers must distinguish
+image colour from mask/channel coverage by drawable context; the reported image
+transfer is not evidence that a mask or channel needs that colour transform.
+
+The wrapper suffixes in `Wrapper::from_name` are optional reader hints, not
+recognition evidence or a claim that they are specified by the XCF layout:
+`.xcf.gz`/`.xcfgz`, `.xcf.bz2`/`.xcfbz2`, and `.xcf.xz`/`.xcfxz`. Recognition
+checks the wrapper bytes and decoded XCF signature. RFC 1952 section 2.2
+describes concatenated gzip members. This reader additionally accepts terminal
+zero padding for gzip and rejects other trailing data; that is an explicit
+compatibility policy, not a requirement attributed to the XCF specification.
+XZ concatenation and stream padding are described in XZ format sections 2.1
+and 2.2. The bzip2 and XZ complete-read policies and bounded provisional probes
+are part of the reader API, separate from filename hints.
+
+Earlier crate documentation claimed evidence from files written by GIMP 3.2.
+This follow-up has no retained record identifying those files, their maker,
+ownership, release licence or the observations supporting the precision facts
+above. It therefore does not repeat that claim as verified. The original-file
+provenance and original-author reading declaration remain outstanding.

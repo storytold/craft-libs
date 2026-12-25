@@ -2,8 +2,12 @@
 
 Reads GIMP XCF images, including gzip, bzip2 and XZ wrappers. The
 [XCF specification](https://developer.gimp.org/core/standards/xcf/) describes the
-image layout. [PROVENANCE.md](PROVENANCE.md) lists the wrapper references and
-dependency notices.
+image layout. [PROVENANCE.md](PROVENANCE.md) lists the wrapper references,
+dependency notices and the evidence for precision handling. Only
+`Xcf::parse_with_source_precision` accepts XCF 12 code 675 (perceptual float).
+Use `source_precision().transfer` to distinguish it from profile-encoded samples.
+`Precision::from_header`, `Xcf::parse` and `Xcf::parse_with` reject code 675 in XCF 12.
+Other unverified perceptual headers return an unknown-precision error.
 
 The bzip2 wrapper uses crabz2 0.7.0, which rejects legacy randomized bzip2
 blocks. XCF files wrapped in a bzip2 stream containing those blocks cannot
