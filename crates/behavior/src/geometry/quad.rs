@@ -800,11 +800,15 @@ fn sides_frame(q: &[Point; 4], at: Point) -> Option<Affine> {
 }
 
 /// `quad` scaled about `at` by `ku` and `kv` along the mean directions of its sides: with two equal factors
-/// the same shape at another size. `None` for a collapsed box.
+/// the same shape at another size, whatever its sides. `None` for a box whose sides have no two mean directions.
 fn scaled_along_sides(quad: &[Point; 4], at: Point, ku: f64, kv: f64) -> Option<[Point; 4]> {
-    let frame = sides_frame(quad, at)?;
-    let map = frame * Affine::scale_non_uniform(ku, kv) * frame.inverse();
-    let scaled = quad.map(|q| map * q);
+    let scaled = if ku == kv {
+        quad.map(|q| at + (q - at) * ku)
+    } else {
+        let frame = sides_frame(quad, at)?;
+        let map = frame * Affine::scale_non_uniform(ku, kv) * frame.inverse();
+        quad.map(|q| map * q)
+    };
     scaled.iter().all(|q| q.is_finite()).then_some(scaled)
 }
 

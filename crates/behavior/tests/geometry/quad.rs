@@ -624,6 +624,11 @@ fn a_distorted_box_scales_evenly_about_a_reference_point_anywhere() {
         let dragged = drag(&start, &start, BoxPart::Corner(0), press, pivot.midpoint(press), Mods::NONE, &rules);
         assert!(dragged.quad.iter().zip(half.quad).all(|(a, b)| near(*a, b)), "{dragged:?}");
     }
+
+    // Folded over so that its left and right sides cancel out.
+    let folded = BoxState::new([p(0.0, 150.0), p(100.0, 150.0), p(100.0, 100.0), p(0.0, 200.0)], p(20.0, 20.0));
+    let half = folded.scaled_about_pivot(0.5, 0.5);
+    assert!(half.quad.iter().zip(folded.quad).all(|(a, b)| near(*a, folded.pivot.midpoint(b))), "{half:?}");
 }
 
 /// A box distorted by one corner and one in perspective, the reference point at the centre.
