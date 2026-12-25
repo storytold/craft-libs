@@ -114,6 +114,8 @@ craft_ui::words! {
         generate_invite_more: "artcraft.generateInviteMore" = "You need an ArtCraft account. Each picture costs credits, and you see the price first.";
         about_credits: "artcraft.aboutCredits" = "About Credits";
         placed_as_images: "artcraft.placedAsImages" = "Pictures are placed as images. Use Image Trace to turn them into paths.";
+        /// In an app that cannot trace.
+        placed_only: "artcraft.placedOnly" = "Pictures are placed as images.";
         signed_out_pictures: "artcraft.signedOutPictures" = "You are signed out of ArtCraft. Sign in to see your credits and make pictures.";
         /// Beside Buy Credits on Website in a panel.
         check_website_short: template "artcraft.checkWebsiteShort" = "Check that the website is signed in as {name}.";

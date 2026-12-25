@@ -1,5 +1,7 @@
 //! The panel's footer: what the next picture costs, and Generate or why it cannot be pressed.
 
+use std::cell::Cell;
+
 use craft_behavior::{IconId, Proposal};
 use craft_theme::variant::Variant;
 use craft_ui::buttons::{Button, ControlPlace, IconButton, IconButtonShape};
@@ -7,7 +9,7 @@ use craft_ui::contract::{Gap, LeastHeight, Props as _, RowAlign, Show as _, Show
 use craft_ui::display::{Spinner, SpinnerSize, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::{Env, Label, with_env};
-use egui::Ui;
+use egui::{Id, Ui};
 
 use super::view::{CreditNews, Draft, GenerateAction, GenerateView, ModelChoice, Models, Price, Reach, RecordTrouble, Work};
 use crate::account::{Account, Balance, credits_text};
@@ -41,6 +43,8 @@ pub(crate) struct Ask {
     sending: bool,
     /// Who can see a new picture, for a person who has not allowed sending yet.
     first_time: Option<String>,
+    /// Generate, once the footer was shown.
+    pub(crate) button: Cell<Option<Id>>,
 }
 
 /// The model the person chose, when the list has it.
@@ -90,6 +94,7 @@ impl Ask {
             why_not,
             sending: matches!(view.work, Work::Sending),
             first_time: first_time.then(|| words.first_time.fill(&[("app", app)])),
+            button: Cell::new(None),
         }
     }
 
@@ -200,7 +205,9 @@ impl Ask {
         let place = |overrides: &mut craft_ui::runtime::env::Overrides| {
             overrides.values.set(ControlPlace::CallToAction);
         };
-        let pressed = with_env(ui, place, |ui| clicked(&button.show(ui)));
+        let shown = with_env(ui, place, |ui| button.show(ui));
+        self.button.set(Some(shown.id));
+        let pressed = clicked(&shown);
         let credits = self.offered().filter(|_| pressed)?;
         Some(GenerateAction::Generate { credits })
     }

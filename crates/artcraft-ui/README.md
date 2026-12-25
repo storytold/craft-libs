@@ -88,8 +88,9 @@ match action {
    `Price::changed` and send nothing. When the person has not allowed sending, open a `SendDialog` first.
    Whenever nothing is sent, because the price changed, the person canceled the `SendDialog` or the app cannot start the
    picture, set `view.work` back to `Work::Idle`. The form comes back with the description and the settings.
-   The panel reports no `Generate` for half a second after a press, after a price came or changed, and after the button
-   could not be pressed or a dialog or a menu stood over the panel. A press that begins in that time does not count.
+   The panel reports no `Generate` for half a second after a press, after a price came or changed, after the panel came
+   into view, and after the button could not be pressed or a dialog or a menu stood over the panel. A press that begins
+   in that time does not count.
 3. Set `view.work` to `Work::making` with the picture's id in the list, then to `Work::finished`, `Work::not_saved` or
    `Work::failed`. When no answer arrived, set `Work::Unsure`: the panel then asks the person whether ArtCraft started the
    picture, and Generate waits for the answer.
@@ -138,8 +139,9 @@ screen reader, voice control or an on-screen keyboard is reported. An injected p
 dismiss a notice, refresh the credits, and fill in the form of the Generate Image panel. It cannot press Generate, answer
 a question about a picture, or place one.
 
-The names of the pictures and folders are in the accessibility tree of the window. An app that lets automation inspect its
-window has to leave the library panel out of what it reports.
+The accessibility tree of the window holds the names of the pictures and folders in the library panel. It also holds the
+description in the form of the Generate Image panel and the descriptions of the recent pictures. An app that lets
+automation inspect its window has to leave both panels out of what it reports.
 
 ## Features
 

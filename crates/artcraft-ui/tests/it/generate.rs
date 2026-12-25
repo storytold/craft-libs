@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use craft_artcraft_ui::{
     Account, AccountAction, AccountNotices, ArtCraftWords, Balance, CreditNews, CreditNewsKind, Draft, FailedBecause, GenerateAction, GeneratePanel,
@@ -9,16 +10,19 @@ use craft_artcraft_ui::{
     PrivateState, Question, QuestionRow, QuitDialog, QuitRequest, Reach, RecentPicture, RecentState, RecordTrouble, SendDialog, SendRequest,
     ShapeKey, SignOutDialog, SignedOut, SizeKey, StopWaitingDialog, StopWaitingRequest, Term, WebPage, Work,
 };
+use craft_behavior::dock::{Layout, Node, Workspace};
 use craft_i18n::{CalendarDate, DateTime};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, BodyCx, PlainData, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::{DialogHost, DialogResult};
+use craft_ui::docking::{DockConfig, DockPanels, PanelSpec, PanelSpecs};
+use craft_ui::patterns::dock::DockArea;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::{WordRows, WordSet as _, WordsOverride, with_env};
 use craft_ui::runtime::overlay::open_popups;
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::testing::{Fixture, in_audit_run, pointer, trial};
 use egui::{Key, Modifiers, Pos2, ViewportId, vec2};
 
 use crate::support::{
@@ -427,6 +431,135 @@ fn generate_waits_after_a_menu_closes() {
     assert_eq!(rig.press(GENERATE), []);
     rig.fixture.advance(1.0).idle(1).settle();
     assert_eq!(rig.press(GENERATE), [GenerateAction::generate(5)]);
+}
+
+/// The second half of a double click on the button that brings the panel back can land on Generate.
+#[trial]
+fn generate_waits_when_the_panel_comes_back() {
+    let (account, view, actions, shows) = (known(512), view(), Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(true)));
+    let (seen, shown, mut draft, mut notices) = (actions.clone(), shows.clone(), draft(), AccountNotices::new());
+    let mut fixture = Fixture::new(move |ui| {
+        if shown.get() {
+            seen.borrow_mut().extend(GeneratePanel::new(APP, &account, &view, &mut draft, &mut notices).show(ui));
+        }
+    });
+    fixture.window(vec2(340.0, 1400.0)).frame(vec![egui::Event::WindowFocused(true)]);
+    fixture.settle().advance(1.0).idle(1).settle();
+    shows.set(false);
+    fixture.idle(2).settle().advance(60.0).idle(1);
+    shows.set(true);
+    fixture.idle(2).settle();
+    click(&mut fixture, GENERATE);
+    assert_eq!(actions.take(), []);
+    fixture.advance(1.0).idle(1).settle();
+    click(&mut fixture, GENERATE);
+    assert_eq!(actions.take(), [GenerateAction::generate(5)]);
+}
+
+/// The Generate Image panel, and another panel in the same tab group.
+const PANELS: [&str; 2] = ["Generate Image", "Other Panel"];
+
+#[derive(PlainData)]
+struct DockSpecs;
+
+impl PanelSpecs<usize> for DockSpecs {
+    fn spec(&self, panel: &usize) -> PanelSpec {
+        PanelSpec::new(PANELS[*panel])
+    }
+}
+
+/// The panel in a dock.
+struct Docked {
+    draft: Draft,
+    notices: AccountNotices,
+    /// The dock repeats a settled panel instead of running it.
+    repeats: bool,
+    /// How often the panel ran.
+    runs: usize,
+    actions: Vec<GenerateAction>,
+}
+
+struct DockHost<'a>(&'a mut Docked);
+
+impl DockPanels<usize> for DockHost<'_> {
+    fn body(&mut self, panel: &usize, ui: &mut egui::Ui, _: &mut BodyCx<'_>) {
+        if *panel != 0 {
+            return;
+        }
+        let Docked { draft, notices, .. } = &mut *self.0;
+        let action = GeneratePanel::new(APP, &known(512), &view(), draft, notices).show(ui);
+        if !in_audit_run(ui.ctx()) {
+            self.0.runs += 1;
+            self.0.actions.extend(action);
+        }
+    }
+
+    fn content(&self, _: &usize) -> Option<u64> {
+        self.0.repeats.then_some(0)
+    }
+}
+
+fn docked(repeats: bool) -> (Fixture, Rc<RefCell<Docked>>) {
+    let panel = Docked { draft: draft(), notices: AccountNotices::new(), repeats, runs: 0, actions: Vec::new() };
+    let panel = Rc::new(RefCell::new(panel));
+    let (host, specs) = (panel.clone(), Tracked::new(DockSpecs));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![0, 1], 0)), Vec::new())));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = host.borrow_mut();
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut DockHost(&mut host), DockConfig::default()).show(ui);
+    });
+    fixture.window(vec2(340.0, 1400.0)).frame(vec![egui::Event::WindowFocused(true)]);
+    fixture.settle().advance(1.0).idle(2).settle();
+    (fixture, panel)
+}
+
+/// A dock can repeat what a settled panel drew instead of running it. The panel was in view all the time then.
+#[trial]
+fn generate_takes_a_press_in_a_dock() {
+    for repeats in [false, true] {
+        let (mut fixture, panel) = docked(repeats);
+        let button = find(&fixture, GENERATE);
+        fixture.access(AccessActionKind::Focus, &button).settle().advance(1.0).idle(4);
+        let runs = panel.borrow().runs;
+        fixture.idle(5);
+        assert_eq!(panel.borrow().runs == runs, repeats, "the dock repeats the panel: {repeats}");
+        for press in ["key", "click", "screen reader"] {
+            match press {
+                "key" => key(&mut fixture, Key::Enter),
+                "click" => click(&mut fixture, GENERATE),
+                _ => press_by_screen_reader(&mut fixture, GENERATE),
+            }
+            assert_eq!(std::mem::take(&mut panel.borrow_mut().actions), [GenerateAction::generate(5)], "{press}, repeats: {repeats}");
+            fixture.advance(1.0).idle(5).settle();
+        }
+    }
+}
+
+#[trial]
+fn generate_waits_after_its_dock_tab_comes_back() {
+    for repeats in [false, true] {
+        let (mut fixture, panel) = docked(repeats);
+        click(&mut fixture, PANELS[1]);
+        assert!(!has(&fixture, GENERATE));
+        fixture.advance(60.0).idle(2).settle();
+        let tab = find(&fixture, PANELS[0]);
+        fixture.click(&tab).idle(3);
+        press_by_screen_reader(&mut fixture, GENERATE);
+        assert_eq!(panel.borrow().actions, [], "repeats: {repeats}");
+        fixture.advance(1.0).idle(2).settle();
+        press_by_screen_reader(&mut fixture, GENERATE);
+        assert_eq!(panel.borrow().actions, [GenerateAction::generate(5)], "repeats: {repeats}");
+    }
+}
+
+#[trial]
+fn image_trace_is_named_only_in_an_app_that_can_trace() {
+    for can_trace in [true, false] {
+        let rig = PanelRig::new(Account::SignedOut(SignedOut::Ended), with(|view| view.can_trace = can_trace));
+        let names = names(&rig.fixture);
+        assert!(names.contains("Pictures are placed as images."), "{names}");
+        assert_eq!(names.contains("Image Trace"), can_trace, "{names}");
+    }
 }
 
 /// A collapsed dock shows its panels in a popup.

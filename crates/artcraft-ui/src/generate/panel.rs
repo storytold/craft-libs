@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use craft_behavior::{IconId, Proposal};
 use craft_keymap::Key;
 use craft_theme::variant::Tone;
-use craft_ui::contract::{Gap, Props as _, RowAlign, Show as _, ShowContainer as _};
+use craft_ui::contract::{Gap, Props as _, RowAlign, Show as _, ShowContainer as _, response_of};
 use craft_ui::display::{Divider, Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::notices::{EmptyStateLook, Notice, NoticeAction, NoticeIcon, NoticeLayout};
@@ -18,6 +18,7 @@ use craft_ui::runtime::frame::{clock, request_repaint};
 use craft_ui::runtime::keys::{escape_places, held};
 use craft_ui::runtime::measure;
 use craft_ui::runtime::overlay::{covered_by_modal, open_popups};
+use craft_ui::runtime::pointer::press_state;
 use craft_ui::sections::{FooterEdge, Panel};
 use craft_ui::style::TypeRole;
 use egui::{Context, Id, Ui, ViewportId};
@@ -62,33 +63,46 @@ struct Offer {
     held: bool,
     /// The press of the running pass began before the wait was over, so it does not count.
     early: bool,
+    /// Generate, when the last run of the panel showed it.
+    button: Option<Id>,
 }
 
 /// Whether the person presses the pointer, Enter or Space in the running pass, and whether they still hold it. Other keys
 /// do not press a button, and a browser can leave out the release of a shortcut's letter.
 fn pressing(ctx: &Context) -> (bool, bool) {
     let key = held(ctx).iter().any(|key| matches!(key, Key::Enter | Key::Space));
-    let (down, turned) = ctx.input(|input| (input.pointer.any_down(), input.pointer.any_pressed() || input.pointer.any_released()));
-    (key || down || turned, key || down)
+    // A tracked read: a release outside the panel runs a panel that a dock only repeats.
+    let pointer = press_state(ctx);
+    let down = !pointer.buttons.is_empty();
+    (key || down || pointer.press.is_some() || pointer.release.is_some(), key || down)
 }
 
 impl Offer {
     /// Follows the price that can be pressed in the running pass.
-    fn follow(&mut self, ctx: &Context, credits: Option<u64>, covers: usize) {
+    fn follow(&mut self, ui: &Ui, credits: Option<u64>, covers: usize) {
+        let ctx = ui.ctx();
         let frame = ctx.cumulative_frame_nr();
         let last = std::mem::replace(&mut self.frame, frame);
         let (pressing, held) = pressing(ctx);
-        if (self.credits, self.covers) != (credits, covers) {
+        // The window can go on without the panel, as with another dock tab in front. A dock that repeats what a settled
+        // panel drew shows the button without a run of the panel, so the frames do not tell.
+        let in_view = self.button.is_some_and(|button| response_of(ui, button).is_some());
+        if !in_view || (self.credits, self.covers) != (credits, covers) {
             (self.credits, self.covers, self.since) = (credits, covers, None);
         } else if self.since.is_none() && frame != last && !held {
             self.since = Some(clock(ctx));
         }
-        if self.since.is_none() && !held {
-            request_repaint(ctx);
-        }
         // A press after a release is a new one, even in the very next frame.
         let goes_on = std::mem::replace(&mut self.held, held);
         self.early = pressing && if goes_on { self.early } else { !self.waited(ctx) };
+    }
+
+    /// Notes the button that the running pass showed. The wait begins in the next frame.
+    fn shown(&mut self, ctx: &Context, button: Option<Id>) {
+        self.button = button;
+        if button.is_some() && self.since.is_none() && !self.held {
+            request_repaint(ctx);
+        }
     }
 
     /// Whether the wait is over.
@@ -310,8 +324,9 @@ impl Presses {
 ///   asks for permission with a [`SendDialog`](crate::SendDialog), sends and saves.
 /// - Generate has the price in its name. When it cannot be pressed, its tooltip and its description say why, and the
 ///   price line keeps its height.
-/// - Generate takes no press for half a second after a press, after a price came or changed, and after it could not be
-///   pressed: a double click makes one picture, and a press agrees to the price the person saw.
+/// - Generate takes no press for half a second after a press, after a price came or changed, after it could not be
+///   pressed, and after the panel came into view: a double click makes one picture, and a press agrees to the price the
+///   person saw.
 /// - The panel tells a screen reader once when a picture failed, could not be saved or may have been charged, and it
 ///   tells the new price after the person changed a setting. The focus does not move when a picture finishes. When a button
 ///   pressed with the keyboard goes, Try Again of a failure or else the description takes the focus.
@@ -352,7 +367,7 @@ impl<'a> GeneratePanel<'a> {
             let here = ui.max_rect().intersect(ui.clip_rect());
             let popups = open_popups(&ctx).iter().filter(|(_, _, popup)| popup.intersects(here)).count();
             let covers = usize::from(failed) + usize::from(covered_by_modal(&ctx)) + popups;
-            notices.panel.offers.entry(panel_key).or_default().follow(&ctx, ask.offered(), covers);
+            notices.panel.offers.entry(panel_key).or_default().follow(ui, ask.offered(), covers);
         }
         if !measure::active(&ctx) && account.name().is_some() {
             for news in notices.panel.follow(&env, &words, app, view, &ask) {
@@ -376,10 +391,8 @@ impl<'a> GeneratePanel<'a> {
             });
         }
         if account.name().is_none() {
-            let words = words.clone();
-            panel = panel.footer_edge(FooterEdge::Ruled).footer(move |ui, _| {
-                centered_text(ui, words.placed_as_images.clone());
-            });
+            let placed = if view.can_trace { &words.placed_as_images } else { &words.placed_only };
+            panel = panel.footer_edge(FooterEdge::Ruled).footer(|ui, _| centered_text(ui, placed.clone()));
         } else if !failed {
             let (words, presses, ask) = (words.clone(), &presses, &ask);
             panel = panel.footer_edge(FooterEdge::Ruled).footer(move |ui, _| presses.note(ask.show(ui, &words, quiet)));
@@ -394,7 +407,9 @@ impl<'a> GeneratePanel<'a> {
             return None;
         }
         let mut action = presses.0.into_inner().filter(|action| action.is_harmless() || by_person(&ctx));
-        if matches!(action, Some(GenerateAction::Generate { .. })) && !notices.panel.offers.entry(panel_key).or_default().take(&ctx) {
+        let offer = notices.panel.offers.entry(panel_key).or_default();
+        offer.shown(&ctx, ask.button.get());
+        if matches!(action, Some(GenerateAction::Generate { .. })) && !offer.take(&ctx) {
             action = None;
         }
         notices.panel.pressed(step.owner, view, action.as_ref(), *draft != before);
