@@ -20,7 +20,6 @@ use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
 use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::{CancelRule, Metrics, Sense};
-use craft_host::target::WindowState;
 use craft_theme::variant::Tone;
 use egui::{Align2, Context, Id, Pos2, Rangef, Rect, Response, Ui, Vec2, ViewportId};
 
@@ -627,8 +626,8 @@ impl Container for ModalDragStrip {
         if cx.band_double_pressed() {
             let host = WindowHost::of(ui.ctx());
             let viewport = host.current();
-            let shell = windows::shell_of(ui.ctx(), viewport);
-            if let Some(action) = windows::double_click_action(&host.frame(), shell.double_click, shell.window.state == WindowState::Maximized) {
+            let setting = windows::shell_of(ui.ctx(), viewport).double_click;
+            if let Some(action) = windows::double_click_action(&host.frame(), setting, host.maximized_now(viewport)) {
                 host.act(viewport, action);
             }
         }
@@ -717,9 +716,13 @@ impl Container for Dialog<'_> {
     }
 
     /// The refusal notice, under the body and above the footer: the reason is read in every run, after the body ran.
+    /// Then, in an OS window of its own, the dialogs a host opened over this one.
     fn body_end(&mut self, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
         if let Some(reason) = self.refusal.as_mut().and_then(|reason| reason()) {
             Notice::new(Tone::Bad, reason).layout(NoticeLayout::Inline).show(ui);
+        }
+        if matches!(self.props.mount, Mount::Viewport { .. }) {
+            super::host::show_in_window(ui);
         }
     }
 

@@ -1,5 +1,5 @@
 //! Hand-written decoders of the records a drawing's objects refer to: the `loda` argument table
-//! (R6), transforms (R8), colors (R14), fills (R11) and outlines (R12, R13).
+//! (R6), transforms (R8), colors (R14), fills (R11, R89) and outlines (R12, R13).
 
 use crate::bytes::Rd;
 use crate::layout::{ColorLayout, Profile};
@@ -267,35 +267,152 @@ pub(crate) fn untinted(rgb: [f32; 3], tint: f32) -> [f32; 3] {
     rgb.map(|v| (1.0 - (1.0 - v) / tint).clamp(0.0, 1.0))
 }
 
-/// A fill record: its id, and its color (`None`: no fill). Fills of other kinds read as none with
-/// a warning (R11).
-pub(crate) fn fill(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<(u32, Option<Color>)> {
+/// What a fill record holds.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Fill {
+    None,
+    Uniform(Color),
+    /// A two-color pattern, a color bitmap or a texture, repeated as tiles (R89).
+    Tiles(TileFill),
+}
+
+/// A fill of repeated tiles (R89).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TileFill {
+    pub(crate) source: TileSource,
+    pub(crate) size: TileSize,
+    /// The tiles change with the object's transform.
+    pub(crate) transforms: bool,
+}
+
+/// The picture on a tile.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TileSource {
+    /// The `bmpf` chunk of this id, whose 0 bits show `foreground` and 1 bits `background`.
+    Pattern { id: u32, foreground: Color, background: Color },
+    /// The `bmp ` chunk of this id.
+    Bitmap(u32),
+}
+
+/// A tile's width and height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TileSize {
+    /// In points.
+    Points(f64, f64),
+    /// As shares of the width and height of the object's box.
+    Share(f64, f64),
+}
+
+/// Fill types (R11).
+const TWO_COLOR_PATTERN: u16 = 7;
+const COLOR_BITMAP: u16 = 9;
+const TEXTURE: u16 = 11;
+/// The flags of a fill of tiles (R89): the tiles change with the object, and the tile's size is
+/// the object's.
+const TILE_TRANSFORMS: u8 = 1;
+const TILE_FITS: u8 = 4;
+/// The largest tile size that a tile the size of its object stores as a percentage (R89).
+const MAX_PERCENT: i32 = 1000;
+
+/// A fill record: its id and what it holds. Fills of kinds not read are none, with a warning
+/// (R11).
+pub(crate) fn fill(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<(u32, Fill)> {
     let mut r = Rd::new(b);
     let id = r.u32()?;
     let body = if p.tagged { tagged_body(&mut r)? } else { r.bytes(r.left())? };
     let mut r = Rd::new(body);
     let kind = r.u16()?;
-    let color = match kind {
-        0 => None,
+    let fill = match kind {
+        0 => Fill::None,
         1 if p.tagged => {
             if r.u32()? != TAG_1300 {
                 push(warn, Warning::Damaged);
-                return Some((id, None));
+                return Some((id, Fill::None));
             }
             // A uniform fill whose color can't be read is damage, not a fill of none.
             let len = r.u32()? as usize;
-            Some(property_color(r.bytes(len.min(r.left()))?, p, warn)?)
+            Fill::Uniform(property_color(r.bytes(len.min(r.left()))?, p, warn)?)
         }
         1 => {
             r.skip(2)?;
-            Some(color(&mut r, p, warn)?)
+            Fill::Uniform(color(&mut r, p, warn)?)
         }
+        // Files of 16-bit fields hold tiles that no public file shows: they are not read.
+        TWO_COLOR_PATTERN if !p.short => Fill::Tiles(pattern(&mut r, p, warn)?),
+        COLOR_BITMAP | TEXTURE if !p.short => Fill::Tiles(image_tiles(&mut r, p, warn)?),
         _ => {
             push(warn, Warning::UnsupportedFills);
-            None
+            Fill::None
         }
     };
-    Some((id, color))
+    Some((id, fill))
+}
+
+/// A two-color pattern (R89) after its fill type: 2 bytes before version 13 and the head of a
+/// record tagged 1300 from it, the id of its `bmpf` chunk, the tile, then the color of the 0 bits
+/// and the one of the 1 bits, each a property list from version 13.
+fn pattern(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<TileFill> {
+    let mut r = if p.tagged {
+        Rd::new(tagged_body(r)?)
+    } else {
+        r.skip(2)?;
+        *r
+    };
+    let id = r.u32()?;
+    let (size, transforms) = tile(&mut r, p, warn)?;
+    r.skip(1)?;
+    let mut ink = || if p.tagged { property_color(property_list(&mut r)?, p, warn) } else { color(&mut r, p, warn) };
+    let (foreground, background) = (ink()?, ink()?);
+    Some(TileFill { source: TileSource::Pattern { id, foreground, background }, size, transforms })
+}
+
+/// A color bitmap or a texture (R89) after its fill type: before version 13 2 bytes and an id, the
+/// tile, 21 bytes and the id of its `bmp ` chunk; from it a record tagged 1300 that holds another
+/// one with the tile, 17 bytes and the id.
+fn image_tiles(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<TileFill> {
+    let (mut r, after) = if p.tagged {
+        (Rd::new(tagged_body(&mut Rd::new(tagged_body(r)?))?), 17)
+    } else {
+        r.skip(2 + 4)?;
+        (*r, 21)
+    };
+    let (size, transforms) = tile(&mut r, p, warn)?;
+    r.skip(after)?;
+    Some(TileFill { source: TileSource::Bitmap(r.u32()?), size, transforms })
+}
+
+/// A tile's size and whether it changes with the object (R89): the width and height, where the
+/// first tile starts (two u16 shares), how far each next row or column moves (a u16 share) and the
+/// flags. A start, a move and the flags not read leave the plain tiles, with the
+/// unsupported-fills warning. A size of 0 or less is damage.
+fn tile(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<(TileSize, bool)> {
+    let (w, h) = (r.i32()?, r.i32()?);
+    let (start, stagger, flags) = ([r.u16()?, r.u16()?], r.u16()?, r.u8()?);
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    if start != [0, 0] || stagger != 0 || flags & !(TILE_TRANSFORMS | TILE_FITS) != 0 {
+        push(warn, Warning::UnsupportedFills);
+    }
+    let size = if flags & TILE_FITS != 0 && w <= MAX_PERCENT && h <= MAX_PERCENT {
+        TileSize::Share(f64::from(w) / 100.0, f64::from(h) / 100.0)
+    } else {
+        TileSize::Points(f64::from(w) * p.unit(), f64::from(h) * p.unit())
+    };
+    Some((size, flags & TILE_TRANSFORMS != 0))
+}
+
+/// The bytes of the property list at `r`, its end mark (a kind of 0 and four bytes) included.
+fn property_list<'a>(r: &mut Rd<'a>) -> Option<&'a [u8]> {
+    let mut end = *r;
+    loop {
+        let (kind, len) = (end.u8()?, end.u32()?);
+        if kind == 0 {
+            break;
+        }
+        end.skip(len as usize)?;
+    }
+    r.bytes(end.pos() - r.pos())
 }
 
 /// What a fill record is to a transparency made of it (R69), which does not use its color.
@@ -329,8 +446,18 @@ fn tagged_body<'a>(r: &mut Rd<'a>) -> Option<&'a [u8]> {
     None
 }
 
-/// An outline record: its id and the outline (`None`: no outline) (R12, R13).
-pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<(u32, Option<Outline>)> {
+/// An outline record (R12, R13).
+#[derive(Debug, PartialEq)]
+pub(crate) struct OutlineRecord {
+    pub(crate) id: u32,
+    /// `None`: no outline.
+    pub(crate) outline: Option<Outline>,
+    /// The ids of the arrowheads at the start and the end, 0 for none.
+    pub(crate) heads: [u32; 2],
+}
+
+/// Reads an outline record.
+pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<OutlineRecord> {
     let mut r = Rd::new(b);
     let id = r.u32()?;
     // A library color named in a record of type 2, with the warnings its read gave.
@@ -384,15 +511,14 @@ pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<
     }
     // At most 65,535; the read's dash limit is applied where shapes use them.
     let dashes: Vec<f64> = (0..count.min(fits)).filter_map(|_| r.u16().map(f64::from)).collect();
-    if let Some(after) = p.marker_after_dash {
+    let heads = p.marker_after_dash.and_then(|after| {
         let mut m = Rd::at(b, first_dash + after);
-        if matches!((m.u32(), m.u32()), (Some(s), Some(e)) if s != 0 || e != 0) {
-            push(warn, Warning::Arrowheads);
-        }
-    }
+        Some([m.u32()?, m.u32()?])
+    });
+    let heads = heads.unwrap_or_default();
     // Bit 0 of the line type: no outline (R13).
     if line_type & 1 != 0 {
-        return Some((id, None));
+        return Some(OutlineRecord { id, outline: None, heads });
     }
     let cap = match cap {
         1 => Cap::Round,
@@ -411,7 +537,7 @@ pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<
     let behind_fill = line_type & 0x10 != 0;
     // Bit 5 of the line type: scaled with the shape (R50).
     let scale_with = line_type & 0x20 != 0;
-    Some((id, Some(Outline { width, color, cap, join, dashes, behind_fill, scale_with })))
+    Some(OutlineRecord { id, outline: Some(Outline { width, color, cap, join, dashes, behind_fill, scale_with }), heads })
 }
 
 /// The transparency an argument 8000 holds (R47).
@@ -538,8 +664,8 @@ fn windows_1252(c: u8) -> char {
 mod tests {
     use super::*;
 
-    /// An outline that names an arrowhead says so with a warning, in each version whose arrowhead
-    /// ids have a known place: 22 bytes after the first dash in versions 6 to 12, 20 from 13.
+    /// An outline names its arrowheads in each version whose arrowhead ids have a known place: 22
+    /// bytes after the first dash in versions 6 to 12, 20 from 13.
     #[test]
     fn arrowheads_are_named_from_version_6() {
         let pen = crate::synth::Pen { line_type: 0, width: 1.0, cap: 0, join: 0 };
@@ -561,14 +687,14 @@ mod tests {
             // The record ends with 32 bytes after its dashes, and this one has none.
             let first_dash = plain.len() - 32;
             let mut w = vec![];
-            assert!(outline(&plain, &p, &mut w).is_some_and(|(id, o)| id == 7 && o.is_some()), "{version}");
-            assert!(w.is_empty(), "{version}: {w:?}");
-            let Some(place) = place else { continue };
+            assert!(outline(&plain, &p, &mut w).is_some_and(|r| r.id == 7 && r.outline.is_some() && r.heads == [0, 0]), "{version}");
             let mut arrow = plain.clone();
-            arrow[first_dash + place..first_dash + place + 4].copy_from_slice(&9u32.to_le_bytes());
-            let mut w = vec![];
-            assert!(outline(&arrow, &p, &mut w).is_some(), "{version}");
-            assert_eq!(w, vec![Warning::Arrowheads], "{version}");
+            let at = first_dash + place.unwrap_or(22);
+            arrow[at..at + 4].copy_from_slice(&9u32.to_le_bytes());
+            arrow[at + 4..at + 8].copy_from_slice(&10u32.to_le_bytes());
+            let named = if place.is_some() { [9, 10] } else { [0, 0] };
+            assert_eq!(outline(&arrow, &p, &mut w).map(|r| r.heads), Some(named), "{version}");
+            assert!(w.is_empty(), "{version}: {w:?}");
         }
     }
 

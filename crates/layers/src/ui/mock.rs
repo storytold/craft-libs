@@ -76,6 +76,11 @@ pub struct FakeLayers {
     pub takes_filters: Vec<u32>,
     /// The footer greys New Layer, as in an app whose document mode takes no new layers.
     pub new_layer_blocked: bool,
+    /// The keys of the blend modes the blend list disables, as in an app whose document cannot use them; the Mode filter
+    /// keeps them live.
+    pub unavailable_modes: Vec<String>,
+    /// The footer greys the layer style button, as in an app whose active layer is locked.
+    pub style_blocked: bool,
 }
 
 impl FakeLayers {
@@ -455,6 +460,52 @@ fn command(label: &str, command: &str) -> Entry<String> {
     Entry::new(command.to_owned(), label.to_owned())
 }
 
+/// Photoshop's modes in its groups (Normal, Dissolve | Darken, Multiply, … ), Pass Through first
+/// for a group.
+fn listed_blend_modes(group: bool) -> Vec<Entry<String>> {
+    const MODES: [(&str, &str, Option<S>); 27] = [
+        ("normal", "Normal", Some(S::Normal)),
+        ("dissolve", "Dissolve", Some(S::Dissolve)),
+        ("darken", "Darken", Some(S::Darken)),
+        ("multiply", "Multiply", Some(S::Multiply)),
+        ("colorBurn", "Color Burn", Some(S::ColorBurn)),
+        ("linearBurn", "Linear Burn", Some(S::LinearBurn)),
+        ("darkerColor", "Darker Color", None),
+        ("lighten", "Lighten", Some(S::Lighten)),
+        ("screen", "Screen", Some(S::Screen)),
+        ("colorDodge", "Color Dodge", Some(S::ColorDodge)),
+        ("linearDodge", "Linear Dodge (Add)", Some(S::LinearDodge)),
+        ("lighterColor", "Lighter Color", None),
+        ("overlay", "Overlay", Some(S::Overlay)),
+        ("softLight", "Soft Light", Some(S::SoftLight)),
+        ("hardLight", "Hard Light", Some(S::HardLight)),
+        ("vividLight", "Vivid Light", Some(S::VividLight)),
+        ("linearLight", "Linear Light", Some(S::LinearLight)),
+        ("pinLight", "Pin Light", Some(S::PinLight)),
+        ("hardMix", "Hard Mix", Some(S::HardMix)),
+        ("difference", "Difference", Some(S::Difference)),
+        ("exclusion", "Exclusion", Some(S::Exclusion)),
+        ("subtract", "Subtract", None),
+        ("divide", "Divide", None),
+        ("hue", "Hue", Some(S::Hue)),
+        ("saturation", "Saturation", Some(S::Saturation)),
+        ("color", "Color", Some(S::Color)),
+        ("luminosity", "Luminosity", Some(S::Luminosity)),
+    ];
+    let mut modes = Vec::new();
+    if group {
+        modes.push(BlendKeyEntry::new(String::from("passThrough"), S::PassThrough));
+    }
+    modes.extend(MODES.iter().map(|(key, _, shortcut)| match shortcut {
+        Some(shortcut) => BlendKeyEntry::new((*key).to_owned(), *shortcut),
+        None => BlendKeyEntry::unlettered((*key).to_owned()),
+    }));
+    blend_entries(&modes, |mode| match MODES.iter().find(|(key, ..)| *key == mode.key) {
+        Some((_, label, _)) => Label::from(*label),
+        None => Label::from("Pass Through"),
+    })
+}
+
 impl LayerTree for FakeLayers {
     type Id = u32;
 
@@ -522,50 +573,13 @@ impl LayerTree for FakeLayers {
         })
     }
 
-    /// Photoshop's modes in its groups (Normal, Dissolve | Darken, Multiply, … ), Pass Through first
-    /// for a group.
     fn blend_modes(&self, group: bool, _current: &str) -> Vec<Entry<String>> {
-        const MODES: [(&str, &str, Option<S>); 27] = [
-            ("normal", "Normal", Some(S::Normal)),
-            ("dissolve", "Dissolve", Some(S::Dissolve)),
-            ("darken", "Darken", Some(S::Darken)),
-            ("multiply", "Multiply", Some(S::Multiply)),
-            ("colorBurn", "Color Burn", Some(S::ColorBurn)),
-            ("linearBurn", "Linear Burn", Some(S::LinearBurn)),
-            ("darkerColor", "Darker Color", None),
-            ("lighten", "Lighten", Some(S::Lighten)),
-            ("screen", "Screen", Some(S::Screen)),
-            ("colorDodge", "Color Dodge", Some(S::ColorDodge)),
-            ("linearDodge", "Linear Dodge (Add)", Some(S::LinearDodge)),
-            ("lighterColor", "Lighter Color", None),
-            ("overlay", "Overlay", Some(S::Overlay)),
-            ("softLight", "Soft Light", Some(S::SoftLight)),
-            ("hardLight", "Hard Light", Some(S::HardLight)),
-            ("vividLight", "Vivid Light", Some(S::VividLight)),
-            ("linearLight", "Linear Light", Some(S::LinearLight)),
-            ("pinLight", "Pin Light", Some(S::PinLight)),
-            ("hardMix", "Hard Mix", Some(S::HardMix)),
-            ("difference", "Difference", Some(S::Difference)),
-            ("exclusion", "Exclusion", Some(S::Exclusion)),
-            ("subtract", "Subtract", None),
-            ("divide", "Divide", None),
-            ("hue", "Hue", Some(S::Hue)),
-            ("saturation", "Saturation", Some(S::Saturation)),
-            ("color", "Color", Some(S::Color)),
-            ("luminosity", "Luminosity", Some(S::Luminosity)),
-        ];
-        let mut modes = Vec::new();
-        if group {
-            modes.push(BlendKeyEntry::new(String::from("passThrough"), S::PassThrough));
-        }
-        modes.extend(MODES.iter().map(|(key, _, shortcut)| match shortcut {
-            Some(shortcut) => BlendKeyEntry::new((*key).to_owned(), *shortcut),
-            None => BlendKeyEntry::unlettered((*key).to_owned()),
-        }));
-        blend_entries(&modes, |mode| match MODES.iter().find(|(key, ..)| *key == mode.key) {
-            Some((_, label, _)) => Label::from(*label),
-            None => Label::from("Pass Through"),
-        })
+        let live = |entry: &Entry<String>| entry.value().is_none_or(|key| !self.unavailable_modes.contains(key));
+        listed_blend_modes(group).into_iter().map(|entry| if live(&entry) { entry } else { entry.enabled(false) }).collect()
+    }
+
+    fn filter_blend_modes(&self, _current: &str) -> Vec<Entry<String>> {
+        listed_blend_modes(false)
     }
 
     fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<u32>>, _: Mods) -> bool {
@@ -602,6 +616,7 @@ impl LayerTree for FakeLayers {
             mask_label: active.then(|| String::from("Add Layer Mask")),
             delete_enabled: active,
             adjustment_menu: vec![command("Brightness/Contrast", "brightnessContrast"), command("Levels", "levels"), command("Curves", "curves")],
+            style_enabled: !self.style_blocked,
             style_menu: vec![command("Drop Shadow", "dropShadow"), Entry::separator(), command("Stroke", "stroke")],
             ..LayersFooterState::new("Delete Layer")
         }

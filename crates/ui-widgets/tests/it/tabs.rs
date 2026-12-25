@@ -803,6 +803,31 @@ fn a_document_tab_shows_its_own_tooltip() {
     }
 }
 
+/// A tab whose tooltip is its own title shows the title once, also when the strip cuts it, and publishes no description
+/// that repeats its name, also while it is modified.
+#[trial]
+fn a_document_tabs_tooltip_that_is_its_title_shows_once() {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    const TITLE: &str = "Poster.vc @ 50% (CMYK/Preview)";
+    for width in [640.0, 100.0] {
+        let mut fixture = Fixture::new(|ui| {
+            let tabs = [DocumentTab::new(0_usize, TITLE).tooltip(TITLE).modified(true)];
+            let _ = DocumentTabs::new("Documents", &tabs).show(ui);
+        });
+        fixture.room(egui::Vec2::new(width, 120.0)).settle();
+        let whole = |fixture: &Fixture| fixture.texts().iter().filter(|run| run.text == TITLE && !run.elided).count();
+        let resting = whole(&fixture);
+        assert_eq!(resting == 0, width < 200.0, "the strip cuts the title at {width} pt only");
+        let tab = fixture.by_role(Role::TAB).first().cloned().expect("the tab");
+        assert_eq!(fixture.tree().description_of(tab.node), None, "the title is not described again at {width} pt");
+        fixture.frame(vec![moved(tab.rect.center())]).advance(DELAY).settle();
+        let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+        assert_eq!(whole(&fixture), resting + 1, "the tooltip shows the title at {width} pt: {texts:?}");
+        assert!(!texts.iter().any(|text| text.matches(TITLE).count() > 1), "and shows it once: {texts:?}");
+    }
+}
+
 /// A modified document tab with a name part shows the `*` right after the name, inside its text, and takes the mark's
 /// room once, as the same tab whose `*` follows the whole label does.
 #[trial]
@@ -2720,6 +2745,78 @@ fn large_text_tabs_have_bigger_labels_and_a_wider_gap() {
     let ((gap, width), (large_gap, large_width)) = (strip(false), strip(true));
     assert!(large_gap > gap, "the large tabs stand further apart: {large_gap} against {gap}");
     assert!(large_width > width, "the large labels are set larger or stronger: {large_width} against {width}");
+}
+
+/// A strip of text tabs as wide as its labels shows them all, whole: the room after the last label counts for nothing.
+/// A narrower strip sends a tab to the overflow menu.
+#[trial]
+fn text_tabs_whose_labels_fit_all_show() {
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TabStrip::new("Views").kind(TabKind::Text).shown(0).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+    });
+    fixture.room(egui::vec2(600.0, 100.0)).settle();
+    let label = |fixture: &Fixture, title: &str| fixture.texts().iter().find(|run| run.text == title).map(|run| run.rect);
+    let first = label(&fixture, TITLES[0]).expect("the first label shows");
+    let last = label(&fixture, TITLES[2]).expect("the last label shows");
+    let (start, end) = (fixture.by_label(TITLES[0]).expect("the first tab").rect.left(), last.right());
+
+    fixture.room(egui::vec2((end - start).ceil() + 1.0, 100.0)).settle();
+    assert_eq!(label(&fixture, TITLES[0]).map(|rect| rect.width()), Some(first.width()));
+    assert_eq!(label(&fixture, TITLES[2]).map(|rect| rect.width()), Some(last.width()), "the last label is whole");
+    let tab = fixture.by_label(TITLES[2]).expect("the last tab").rect;
+    assert!(tab.right() <= start + (end - start).ceil() + 1.5, "the last tab stays inside the strip: {tab:?}");
+
+    fixture.room(egui::vec2(end - start - last.width() / 2.0, 100.0)).settle();
+    assert_eq!(label(&fixture, TITLES[2]), None, "a tab whose label does not fit goes to the menu");
+}
+
+/// A text tab that shows its icon alone keeps the room after it, so the icon stands before the middle of the tab. In a
+/// strip too narrow for that room the icon stays inside the tab.
+#[trial]
+fn an_icon_only_text_tab_keeps_the_room_after_its_icon() {
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::tabs::TabShows;
+    let mut fixture = Fixture::new(|ui| {
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        let _ = TabStrip::new("Views")
+            .kind(TabKind::Text)
+            .show_items(ui, &source, &mut |_, _| Tab::new("All the fonts").icon(IconSpec::disc()).shows(TabShows::Icon));
+    });
+    let shown = |fixture: &mut Fixture, room: f32| {
+        fixture.room(egui::vec2(room, 100.0)).settle();
+        let icon = fixture.frame_shapes().iter().find_map(|shape| match shape {
+            egui::Shape::Circle(circle) => Some(circle.visual_bounding_rect()),
+            _ => None,
+        });
+        (fixture.by_label("All the fonts").expect("the tab").rect, icon.expect("the icon is painted"))
+    };
+    let (tab, icon) = shown(&mut fixture, 600.0);
+    assert!(icon.center().x < tab.center().x - 1.0, "{icon:?} in {tab:?}");
+    let (narrow, held) = shown(&mut fixture, icon.width() + 2.0);
+    assert!(narrow.width() < tab.width() && narrow.expand(0.5).contains_rect(held), "{held:?} in {narrow:?}");
+}
+
+/// A strip whose text tabs become shorter shrinks to them while a tab is in the overflow menu.
+#[trial]
+fn an_overflowed_text_tab_does_not_keep_the_taller_height() {
+    use craft_ui::tabs::TextTabHeight;
+    let mut fixture = Fixture::new(|ui| {
+        let source = keyed(&[0_usize, 1, 2], |key: &usize| *key);
+        let _ = TabStrip::new("Views").kind(TabKind::Text).shown(0).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+    });
+    let height = |fixture: &Fixture| fixture.by_label(TITLES[0]).expect("the first tab").rect.height();
+    fixture.root_value(TextTabHeight::Row).room(egui::vec2(600.0, 100.0)).settle();
+    let row = height(&fixture);
+    fixture.root_value(TextTabHeight::Toolbar).settle();
+    assert!(height(&fixture) > row, "a toolbar's tabs are taller");
+    let first = fixture.by_label(TITLES[0]).expect("the first tab").rect.width();
+    fixture.room(egui::vec2(first * 2.0, 100.0)).settle();
+    assert!(fixture.by_label(TITLES[2]).is_none(), "the last tab is in the menu");
+    fixture.root_value(TextTabHeight::Row).settle();
+    fixture.frame(Vec::new()).settle();
+    assert_eq!(height(&fixture), row);
 }
 
 /// The icon trials' tabs: each tab's name and its icon.
