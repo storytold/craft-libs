@@ -609,6 +609,19 @@ fn a_reference_point_off_the_centre_stays_or_goes_with_its_corner_or_edge() {
     assert!(near(corner.origin_of_pivot(rect), rect.origin()));
 }
 
+/// The best fit of the corners of a box this flat does not meet the middles of its edges.
+#[test]
+fn an_edges_middle_of_a_flattened_distorted_box_counts_from_that_edges_middle() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    for height in [0.0, 1e-11] {
+        let flat = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(80.0, height), p(0.0, height)], p(0.0, 0.0));
+        for (place, want) in [(Anchor9::Top, p(50.0, 0.0)), (Anchor9::Bottom, p(50.0, 50.0)), (Anchor9::Right, p(100.0, 25.0))] {
+            let origin = BoxState { pivot: flat.point_at(place), ..flat }.origin_of_pivot(rect);
+            assert!(near(origin, want), "{place:?} at height {height}: {origin:?}");
+        }
+    }
+}
+
 /// The free point no longer goes with the box, so it can lie past the horizon of the box's perspective.
 #[test]
 fn a_distorted_box_scales_evenly_about_a_reference_point_anywhere() {
@@ -640,6 +653,14 @@ fn distorted_boxes() -> [BoxState; 2] {
     ]
 }
 
+/// `start` with W and H typed as `kx` and `ky` times what the fields read.
+fn typed_size(start: &BoxState, kx: f64, ky: f64) -> BoxState {
+    let rect = Rect::new(100.0, 100.0, 800.0, 500.0);
+    let mut to = start.parts(rect, 0.0);
+    (to.w, to.h) = (to.w * kx, to.h * ky);
+    start.with_parts(rect, 0.0, to)
+}
+
 #[test]
 fn a_flip_of_a_distorted_box_about_its_centre_only_swaps_the_corners() {
     for start in distorted_boxes() {
@@ -647,6 +668,7 @@ fn a_flip_of_a_distorted_box_about_its_centre_only_swaps_the_corners() {
             let flipped = start.scaled_about_pivot(kx, ky);
             assert!(flipped.quad.iter().zip(swapped).all(|(q, k)| near(*q, start.quad[k])), "{start:?} flipped to {flipped:?}");
             assert_eq!(flipped.pivot, start.pivot);
+            assert_eq!(typed_size(&start, kx, ky), flipped, "a negative W or H typed in the fields is the same flip");
         }
     }
 }
@@ -663,6 +685,7 @@ fn a_flip_of_a_distorted_box_about_an_edge_or_corner_puts_it_on_the_other_side()
             let [before, after] = [&start, &flipped].map(|s| s.point_at(Anchor9::Centre) - start.pivot);
             let mirrored = if kx < 0.0 { before.x * after.x } else { before.y * after.y };
             assert!(mirrored < 0.0, "{place:?}: the box is on the other side: {flipped:?}");
+            assert_eq!(typed_size(&start, kx, ky), flipped, "{place:?}: a negative W or H typed in the fields is the same flip");
             let back = flipped.scaled_about_pivot(1.0 / kx, 1.0 / ky);
             assert!(back.quad.iter().zip(start.quad).all(|(a, b)| near(*a, b)), "{place:?}: and back again: {back:?}");
         }

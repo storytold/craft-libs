@@ -1002,9 +1002,10 @@ impl BoxState {
         if is_centre(&self.quad, self.pivot) {
             return rect.center();
         }
-        // The best fit of a distorted box meets the middles of its edges, but not its corners.
-        let corner = || self.anchor_of_pivot().map(Anchor9::uv).filter(|(u, v)| *u != 0.5 && *v != 0.5).map(|(u, v)| Point::new(u, v));
-        let unit = if self.is_parallelogram() { self.frame_maps().map(|(_, inv)| inv.apply(self.pivot)).filter(|u| u.is_finite()) } else { corner() };
+        // On a distorted box a point on a place is read from that place: the best fit meets no corner, and on a box all
+        // but flat not the middles of its edges either.
+        let place = || self.anchor_of_pivot().filter(|&at| at != Anchor9::Centre).map(Anchor9::uv).map(|(u, v)| Point::new(u, v));
+        let unit = if self.is_parallelogram() { self.frame_maps().map(|(_, inv)| inv.apply(self.pivot)).filter(|u| u.is_finite()) } else { place() };
         let unit = unit.unwrap_or_else(|| self.unit_by_least_squares());
         Point::new(rect.x0 + unit.x * rect.width(), rect.y0 + unit.y * rect.height())
     }
@@ -1087,21 +1088,25 @@ impl BoxState {
     /// `skew_v` is the V skew the box reads with now ([`parts`](Self::parts)); fields equal to the
     /// current reading change nothing. Skews stop at ±[`SKEW_LIMIT`].
     pub fn with_parts(&self, rect: Rect, skew_v: f64, mut to: Parts) -> Self {
+        let mut s = *self;
+        let now = s.parts(rect, skew_v);
+        // A distorted box scales and mirrors in the document along the mean directions of its sides, so its affine
+        // reading moves with the corners. When only W and H were asked to change, that drift is not an angle or skew
+        // edit and must not be undone.
+        let distorted = !self.is_parallelogram();
+        if distorted && to.angle == now.angle && to.skew_h == now.skew_h && to.skew_v == skew_v {
+            return s.scaled_about_pivot(ratio(to.w, now.w), ratio(to.h, now.h));
+        }
         // Mirrored along both axes is a half turn, which is how `parts` reads it.
         if to.w < 0.0 && to.h < 0.0 {
             let turned = to.angle + 180.0;
             (to.w, to.h, to.angle) = (-to.w, -to.h, if turned > 180.0 { turned - 360.0 } else { turned });
         }
-        let mut s = *self;
-        let now = s.parts(rect, skew_v);
         if to.w != now.w || to.h != now.h {
             s = s.scaled_about_pivot(ratio(to.w, now.w), ratio(to.h, now.h));
-            // A distorted box scales in the document along the mean directions of its sides, so its
-            // affine reading moves with the corners.
-            // When only W and H were asked to change, that drift is not an angle or skew edit and
-            // must not be undone.
+            // The same where taking the half turn out left the angle the box reads with.
             let same_sides = (to.w < 0.0) == (now.w < 0.0) && (to.h < 0.0) == (now.h < 0.0);
-            if !self.is_parallelogram() && same_sides && to.angle == now.angle && to.skew_h == now.skew_h && to.skew_v == skew_v {
+            if distorted && same_sides && to.angle == now.angle && to.skew_h == now.skew_h && to.skew_v == skew_v {
                 return s;
             }
         }
