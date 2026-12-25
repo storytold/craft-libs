@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: a clip's face carries the lane's time view
+
+- `ClipFace` has two more fields: `view`, the time view the lane is laid out at, and `lane_left`, the x of that view's
+  start. A host that paints by time, such as a waveform, places it with `face.view.x_of(time, face.lane_left)`, which
+  stays exact far into a long clip at a close zoom, where a place measured from the clip's left edge does not.
+
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill

@@ -2420,8 +2420,8 @@ fn a_compact_clip_face_gives_the_picture_the_whole_body_and_a_tall_one_the_part_
     assert!(face.picture.height() > 0.0, "a tall picture has room: {face:?}");
 }
 
-/// A clip's face carries the lane's time view, so a host places what it paints by time: far into a long clip at the
-/// closest zoom the body's own left edge lies millions of points away, where an `f32` no longer tells two points apart.
+/// A clip's face places a time where the lane does, also far into a long clip at the closest zoom, where the clip's head
+/// is millions of points off the lane.
 #[trial]
 fn a_clip_face_places_times_exactly_far_into_a_long_clip() {
     let faces: Faces = Rc::default();
@@ -2430,17 +2430,24 @@ fn a_clip_face_places_times_exactly_far_into_a_long_clip() {
         sequence.faces = Some(faces.clone());
         sequence.clips = vec![(ClipId(1), V1, span(0.0, 3600.0))];
         sequence.view = TimeView::new(secs(3000.0), TimeView::MAX_ZOOM);
+        // tall rows: the picture then ends where the clip does, with no inset
+        sequence.height = Some(80.0);
     });
     panel.fixture.advance(2.0).settle();
-    let face = faces.borrow().iter().rev().find(|(clip, _)| *clip == ClipId(1)).map(|(_, face)| face.clone()).expect("clip 1");
-    let lane = panel.shown_row(V1).rect;
-    // the panel keeps the view inside its content, so the start is its own and not the one asked for
-    let start = face.view.start;
-    assert!(start >= secs(60.0) && face.picture.left() < -1e6, "premise: the clip's head is far off the lane: {face:?}");
-    assert_eq!(face.view.x_of(start, face.lane_left), face.lane_left, "the view's start is the lane's left edge");
-    assert!(face.lane_left >= lane.left() - SLACK && face.lane_left < lane.right(), "{face:?} in {lane:?}");
-    let step = face.view.x_of(start + Tick::from_seconds_f64(1.0 / 48_000.0), face.lane_left) - face.lane_left;
-    assert!((step - 0.5).abs() < 1e-3, "one sample at 48 kHz is half a point: {step}");
+    let latest = |id| faces.borrow().iter().rev().find(|(clip, _)| *clip == id).map(|(_, face)| face.clone()).expect("the clip's face");
+    // the panel keeps the view inside its content, so the start is the one it shows and not the one asked for
+    let start = panel.sequence.borrow().axis.expect("the panel ran its body").view.start;
+    // a second clip that ends a few samples into the view, so that the lane draws an edge of it there
+    let end = start + Tick::from_seconds_f64(0.005);
+    panel.set(|sequence| sequence.clips.push((ClipId(2), A1, TimeRange::from_bounds(Tick::ZERO, end))));
+    panel.fixture.advance(2.0).settle();
+    let face = latest(ClipId(2));
+    let row = panel.shown_row(A1);
+    assert!(face.picture.left() < -1e6, "premise: the clip's head is far off the lane: {face:?}");
+    assert_eq!(face.lane_left, row.lane_left, "the face's lane begins where the row's does");
+    let x = face.view.x_of(end, face.lane_left);
+    assert!(x > row.lane_left && x < row.rect.right(), "premise: the clip's end is in view: {x} in {row:?}");
+    assert_eq!(x, face.picture.right(), "the clip's end is where the lane drew it: {face:?}");
 }
 
 /// While a zoom eases, a clip's face reports the picture's width at the zoom the view settled at before the ease, so
