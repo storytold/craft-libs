@@ -126,13 +126,8 @@ pub(crate) fn decode(
                 bail!(SymbolError::TooManySymbols);
             }
 
-            symbol_width = symbol_width
-                .checked_add_signed(width_delta)
-                .ok_or(OverflowError::BitmapDimension)?;
-            ctx.total_width = ctx
-                .total_width
-                .checked_add(symbol_width)
-                .ok_or(OverflowError::BitmapDimension)?;
+            symbol_width = symbol_width.checked_add_signed(width_delta).ok_or(OverflowError::BitmapDimension)?;
+            ctx.total_width = ctx.total_width.checked_add(symbol_width).ok_or(OverflowError::BitmapDimension)?;
             // PdfCraft patch: a dictionary's pixels have no bound of their own. Each symbol pays
             // for its pixels out of the stream's decoding work (`bitmap::MAX_WORK`) and for its
             // words out of what the page may retain (`room`), both before it is decoded, and those

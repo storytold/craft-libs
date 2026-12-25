@@ -98,7 +98,7 @@
       "path": "src/decode/symbol.rs",
       "source_sha256": "aa57e88cdc6fd1647d7996875c253a643fedfc4438d5137e326e00d17d0d29ee",
       "source_git_blob": "f1aa8a6639e53dd350057d8d078198d363daa918",
-      "sha256": "c2be7a13650a55ab71439820befb4c20527ccdfcdb63af99e680151e199e9539"
+      "sha256": "998b06fab9184b751dd94bd83207e5b3e64bbf360885bf281635d81947e5b749"
     },
     {
       "path": "src/decode/text.rs",
