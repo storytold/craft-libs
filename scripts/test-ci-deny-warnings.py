@@ -174,7 +174,7 @@ class Jobs(unittest.TestCase):
                     count += 1
                     with self.subTest(line):
                         self.assertRegex(line, r"python scripts/ci-deny-warnings\.py (?:--allow \S+ )*cargo ")
-        self.assertEqual(count, 12)
+        self.assertEqual(count, 13)
 
 
 if __name__ == "__main__":

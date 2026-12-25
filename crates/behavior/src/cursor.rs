@@ -244,7 +244,8 @@ pub enum PaintedCursor {
         /// Zooming out.
         out: bool,
     },
-    /// A tool's icon.
+    /// A tool's icon in the pointer's mark color over its halo. In an icon drawn in white and a dark or strong
+    /// color, the white parts (a page behind its lines) take the halo's color.
     #[non_exhaustive]
     Tool {
         /// The icon.
@@ -324,7 +325,7 @@ pub enum PaintedCursor {
         end: bool,
     },
     /// A pointer with the tool's icon below and right of it: a crosshair (Perspective Crop), or an arrow with its tip
-    /// on the hotspot (Paint Bucket, Ruler, the lassos).
+    /// on the hotspot (Paint Bucket, Ruler, the lassos). The icon is drawn as [`PaintedCursor::Tool`] draws one.
     #[non_exhaustive]
     PointerTool {
         /// The pointer the icon rides beside.

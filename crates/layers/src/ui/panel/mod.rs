@@ -249,8 +249,8 @@ pub enum RenameOn {
 ///   Cmd/Ctrl+] and [ move the selected layers, Shift to the ends; Enter activates; F2 renames; the app's
 ///   [`visibility_key`](Self::visibility_key) flips the selected layers' eyes, and its [`lock_key`](Self::lock_key)
 ///   their locks in the lock column). Shift+Right and Shift+Left open and close the active layer's effects, Alt for
-///   every layer ([`LayersPanelKeys`], on the panel's scope, so they work wherever focus is in the panel). The panel-menu rows and the stacking keys outside the rows are the app's
-///   commands ([`LayersPanelCommands`]).
+///   every layer ([`LayersPanelKeys`], on the panel's scope, so they work wherever focus is in the panel). The
+///   panel-menu rows and the stacking keys outside the rows are the app's commands ([`LayersPanelCommands`]).
 /// - **Pointer**: clicks select (Cmd/Ctrl toggles, Shift extends, the empty space clears), the eye
 ///   and lock columns sweep, Alt-click on an eye shows only that layer, the eye's right-click opens
 ///   its menu (show or hide the row, show or hide the others, the label colours), a modified thumbnail click is a [`LayersEvent::ThumbClick`], double clicks
@@ -290,6 +290,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     effects_parts: bool,
     eye_alt: EyeAlt,
     rename_on: RenameOn,
+    rename_ignores_down: bool,
     rename_plain_enter: bool,
     label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
@@ -396,6 +397,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts: true,
             eye_alt: EyeAlt::default(),
             rename_on: RenameOn::default(),
+            rename_ignores_down: false,
             rename_plain_enter: false,
             label_colors: None,
             reveal: None,
@@ -486,7 +488,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     }
 
     /// The app's key that flips the eyes of the selected layers while the rows have focus, as one
-    /// [`LayersEvent::Toggle`] (PhotoCraft's Cmd+, for Hide Layers), shown in the eye's tooltip.
+    /// [`LayersEvent::Toggle`] (PhotoCraft's Cmd+, for Hide Layers), shown in the eye's tooltip. It reaches the layers
+    /// whose rows the list shows, not a selected layer in a closed group or one the filter leaves out.
     pub fn visibility_key(mut self, key: craft_keymap::Chord) -> Self {
         self.visibility_key = Some(key);
         self
@@ -494,8 +497,9 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
 
     /// The app's key that flips the locks of the selected layers in the [`lock_column`](Self::lock_column) while the rows
     /// have focus, as one [`LayersEvent::Toggle`], shown in the lock cell's tooltip. On a row outside the selection
-    /// (Cmd/Ctrl with an arrow key) it flips that row alone. A layer with only an inherited lock is left as it is. The
-    /// cells are no focus stops, so an app without this key needs another way to unlock a layer from the keyboard.
+    /// (Cmd/Ctrl with an arrow key) it flips that row alone. A layer with only an inherited lock is left as it is, and so
+    /// is a selected layer whose row the list does not show (in a closed group, or left out by the filter). The cells are
+    /// no focus stops, so an app without this key needs another way to unlock a layer from the keyboard.
     pub fn lock_key(mut self, key: craft_keymap::Chord) -> Self {
         self.lock_key = Some(key);
         self
@@ -633,6 +637,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// The plain Down arrow does nothing in the name field, which stays open with the typed text. Off, the default, it
+    /// commits the name and selects the next row.
+    pub fn rename_ignores_down(mut self, on: bool) -> Self {
+        self.rename_ignores_down = on;
+        self
+    }
+
     /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the name field, which stays open with the typed text; Enter and
     /// Alt+Enter still commit it. Off, all of them commit, and Shift+Enter goes on renaming.
     pub fn rename_plain_enter(mut self, on: bool) -> Self {
@@ -736,6 +747,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_ignores_down,
             rename_plain_enter,
             label_colors,
             reveal,
@@ -779,6 +791,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_ignores_down,
             rename_plain_enter,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
@@ -878,18 +891,17 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             if blend_rows {
                 let properties = tree.properties();
                 let modes = tree.blend_modes(properties.as_ref().is_some_and(|p| p.group), properties.as_ref().map_or("normal", |p| &p.blend_key));
+                let active = cx.selection.active.as_ref();
+                let background = properties.as_ref().is_some_and(|p| !p.editable) && active.is_some_and(|active| tree.info(active).background);
                 // A lone Background layer's percents explain themselves on hover and stay out of the keyboard path.
-                let background_percent_hover_only = properties.as_ref().is_some_and(|p| !p.editable)
-                    && cx
-                        .selection
-                        .active
-                        .as_ref()
-                        .is_some_and(|active| cx.selection.layers.as_slice() == std::slice::from_ref(active) && tree.info(active).background);
+                let background_percent_hover_only =
+                    background && active.is_some_and(|active| cx.selection.layers.as_slice() == std::slice::from_ref(active));
                 let mut edits = Vec::new();
                 let props = BlendProps {
                     properties: properties.as_ref(),
                     modes: &modes,
                     background_percent_hover_only,
+                    background,
                     enabled: blend_controls_enabled,
                     fill_enabled,
                     lock_buttons_enabled,
@@ -1024,6 +1036,7 @@ struct BlendProps<'a> {
     properties: Option<&'a LayerProperties>,
     modes: &'a [Entry<String>],
     background_percent_hover_only: bool,
+    background: bool,
     enabled: bool,
     fill_enabled: bool,
     lock_buttons_enabled: bool,
@@ -1033,6 +1046,7 @@ struct BlendProps<'a> {
 fn show_blend_rows(props: &mut BlendProps<'_>, ui: &mut Ui) {
     let rows = BlendRows::new(props.properties, props.modes)
         .background_percent_hover_only(props.background_percent_hover_only)
+        .background(props.background)
         .enabled(props.enabled)
         .fill_enabled(props.fill_enabled)
         .lock_buttons_enabled(props.lock_buttons_enabled);
