@@ -221,6 +221,78 @@ fn a_pick_after_a_drag_left_the_shown_raw_out_does_not_put_it_back() {
     }
 }
 
+/// Escape leaves the selection as the drag found it: a raw picked that the app has not shown yet is still selected alone,
+/// in Grid View and out of it, so a delete mark reaches no other photo.
+#[trial]
+fn a_drag_cancelled_with_escape_keeps_an_unanswered_pick_alone() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    let third = tile_rect(&fixture, "c.CR3");
+    fixture.click_at(third.center()).idle(4);
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(false), json!(true)]);
+    let from = third.right_top() + egui::Vec2::new(2.0, -2.0);
+    let second = tile_rect(&fixture, "a.NEF").center();
+    fixture.drag_hold_at(from, second - from);
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(true), json!(true)], "the drag sweeps two tiles");
+    fixture.key(Key::Escape, Modifiers::NONE).release_at(second).idle(4);
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(false), json!(true)]);
+    set(&host, &mut fixture, "browse", json!({"grid": false}));
+    assert_eq!(marks_of(&host, "shown"), [json!(true), json!(false), json!(false)], "the app has not answered");
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(false), json!(true)], "the pick is still alone");
+}
+
+/// Only a plain drag selects the tiles it sweeps and no other: one that takes the shown raw out leaves it in, as a
+/// Cmd/Ctrl-click on it does.
+#[trial]
+fn a_modified_drag_does_not_leave_the_shown_raw_out() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    let second = tile_rect(&fixture, "a.NEF").center();
+    fixture.hold(Modifiers::COMMAND).click_at(second).idle(2);
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(false)]);
+    let first = tile_rect(&fixture, "b.CR3");
+    let from = first.left_top() - egui::Vec2::splat(2.0);
+    fixture.drag_at(from, first.center() - from).hold(Modifiers::NONE).idle(4);
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(false)]);
+}
+
+/// Grid View turned off and on again before a pass draws the preview: the raw a drag left out is selected again, as it is
+/// when the preview was drawn between.
+#[trial]
+fn grid_view_turned_off_and_on_at_once_selects_the_shown_raw() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    sweep_past_the_shown_raw(&mut fixture);
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(true), json!(true)]);
+    let ctx = fixture.ctx().clone();
+    for grid in [false, true] {
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), "browse", json!({"grid": grid})), Ok(()));
+    }
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(true)]);
+}
+
+/// A photo selected and then hidden by the filter stays selected when a Shift-drag adds others, and when a drag is
+/// cancelled.
+#[trial]
+fn a_drag_that_adds_or_is_cancelled_keeps_the_selected_photos_the_filter_hides() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    let second = tile_rect(&fixture, "a.NEF").center();
+    fixture.hold(Modifiers::COMMAND).click_at(second).hold(Modifiers::NONE).idle(4);
+    set(&host, &mut fixture, "browse", json!({"filter": {"fileType": "cr3"}}));
+    assert_eq!(order(&host), json!([0, 2]));
+    let hidden = [json!(true), json!(true), json!(false)];
+    assert_eq!(marks_of(&host, "selected"), hidden);
+    let third = tile_rect(&fixture, "c.CR3");
+    let from = third.right_top() + egui::Vec2::new(2.0, -2.0);
+    fixture.hold(Modifiers::SHIFT).drag_hold_at(from, third.center() - from);
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(true)], "the drag adds a tile");
+    fixture.key(Key::Escape, Modifiers::NONE).release_at(third.center()).idle(4);
+    assert_eq!(marks_of(&host, "selected"), hidden, "cancelled");
+    fixture.drag_at(from, third.center() - from).hold(Modifiers::NONE).idle(4);
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(true)], "dropped");
+}
+
 #[trial]
 fn sort_by_offers_only_what_there_is_data_for_and_orders_the_strip() {
     let (host, mut fixture) = opened();

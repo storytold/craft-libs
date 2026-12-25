@@ -1613,11 +1613,17 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             if grid_on {
                                 let mut left_out = apart.get();
                                 let mut menu = photo_menu.get();
-                                let picks = grid::GridPicks { current, selection: &mut selected.borrow_mut(), apart: &mut left_out, menu: &mut menu };
+                                let picks = grid::GridPicks {
+                                    current,
+                                    selection: &mut selected.borrow_mut(),
+                                    apart: &mut left_out,
+                                    menu: &mut menu,
+                                    swept: swept.get(),
+                                };
                                 let out = grid::grid_view(ui, &items, &order, picks, &mut browse.borrow_mut(), offers_save);
                                 apart.set(left_out);
-                                if out.swept {
-                                    swept.set(true);
+                                if let Some(by_drag) = out.swept {
+                                    swept.set(by_drag);
                                 }
                                 photo_menu.set(menu);
                                 if out.picked.is_some() {
@@ -1980,7 +1986,15 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     next.filter.stars = next.filter.stars.min(5);
                 }
                 next.filter_bar = next.filter_bar || next.filter.is_set();
+                // Leaving Grid View selects the shown raw again that a drag left out, also when no pass draws the preview
+                // before Grid View is back.
+                let was_out = self.left_out();
                 self.browse = Some(next);
+                if was_out && !self.left_out() {
+                    self.apart = false;
+                    self.swept = false;
+                    filmstrip::keep_shown(&mut self.selected, self.current, &mut self.apart);
+                }
                 self.save_browse(ctx);
                 Ok(())
             }
