@@ -2308,6 +2308,149 @@ fn a_turnover_dissolve_too_long_for_its_clips_stays_a_hard_cut() {
     assert_eq!(fades(&[4, 10, 12], &[(6, 4), (8, 4)]), (vec![(false, false); 3], true), "running into what a hard cut took off the clip");
 }
 
+/// A song that uses a nested composition is the only one to choose from, and a file with only
+/// recordings says so.
+#[test]
+fn a_turnover_takes_the_only_composition_that_nothing_else_uses() {
+    let mut root = turnover_root();
+    let mobs = turnover_mobs(&mut root);
+    let mut nested = mobs.iter().find(|m| m.class == cls::COMPOSITION_MOB).unwrap().clone();
+    let id = [7; 32];
+    nested.set(pid::MOB_ID, Value::Data(id.to_vec()));
+    let sound = nested
+        .objs(pid::SLOTS)
+        .iter()
+        .find(|s| s.strong(pid::SEGMENT).is_some_and(|s| s.objs(pid::COMPONENTS).iter().any(|c| c.class == cls::SOURCE_CLIP)));
+    let slot = sound.unwrap().u32(pid::SLOT_ID).unwrap();
+    mobs.push(nested);
+    assert!(turnover_error(&root).contains("Choose exactly one composition"), "two songs that don't use each other");
+
+    let clip = &mut objs_mut(turnover_track(&mut root), pid::COMPONENTS)[0];
+    clip.set(pid::SOURCE_ID, Value::Data(id.to_vec()));
+    clip.set(pid::SOURCE_MOB_SLOT_ID, Value::Data(slot.to_le_bytes().to_vec()));
+    let read = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+    assert_eq!(read.tracks.iter().map(|t| t.cuts.len()).collect::<Vec<_>>(), [1, 1]);
+
+    turnover_mobs(&mut root).retain(|m| m.class != cls::COMPOSITION_MOB);
+    assert!(turnover_error(&root).contains("no composition"));
+}
+
+/// Clips that are only grouped in a sequence of their own play as if they weren't.
+#[test]
+fn a_turnover_opens_sequences_that_only_group_clips() {
+    let rate = FrameRate::FPS_24;
+    let flat = store::read(&audio_turnover_with(|i, name| vec![clip(rate, i, 0, 12, name), clip(rate, i, 24, 12, name)], None)).unwrap();
+    let cuts = |root: &Obj| {
+        let t = turnover::read(&store::write(root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+        t.tracks[0].cuts.iter().map(|c| (c.start, c.end, c.offset)).collect::<Vec<_>>()
+    };
+    let mut grouped = flat.clone();
+    let track = turnover_track(&mut grouped);
+    let inner = track.clone();
+    let n = track.i64(pid::LENGTH).unwrap();
+    let one = sound_component(cls::SEQUENCE, n).with(pid::COMPONENTS, Value::StrongVec(vec![inner]));
+    track.set(pid::COMPONENTS, Value::StrongVec(vec![one]));
+    assert_eq!(cuts(&flat).len(), 2);
+    assert_eq!(cuts(&grouped), cuts(&flat));
+}
+
+/// Some programs count every slot in samples, the timecode's too, put the one clip of a media item between two
+/// empty fillers, and give a clip without automation a gain line with no points.
+#[test]
+fn a_turnover_reads_the_timecode_and_media_items_of_programs_that_count_in_samples() {
+    let mut root = turnover_root();
+    let before = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+    for mob in turnover_mobs(&mut root) {
+        let (item, song) = (mob.class == cls::MASTER_MOB, mob.class == cls::COMPOSITION_MOB);
+        for slot in objs_mut(mob, pid::SLOTS).iter_mut().filter(|s| s.get(pid::SEGMENT).is_some()) {
+            let segment = strong_mut(slot, pid::SEGMENT);
+            if item {
+                let empty = || sound_component(cls::FILLER, 0);
+                let n = segment.i64(pid::LENGTH).unwrap();
+                let clip = segment.clone();
+                *segment = sound_component(cls::SEQUENCE, n).with(pid::COMPONENTS, Value::StrongVec(vec![empty(), clip, empty()]));
+            } else if song && segment.class == cls::TIMECODE {
+                segment.set(pid::TC_START, Value::Data(96_000i64.to_le_bytes().to_vec()));
+                segment.set(pid::TC_FPS, Value::Data(24u16.to_le_bytes().to_vec()));
+                slot.set(pid::EDIT_RATE, Value::Data(store::rational(48_000, 1)));
+            } else if song && segment.class == cls::SEQUENCE {
+                let clip = &mut objs_mut(segment, pid::COMPONENTS)[0];
+                let line = Obj::new(cls::VARYING_VALUE).data_prop(pid::PARAMETER_DEFINITION, def::PARAM_AMPLITUDE.to_vec());
+                let group = audio_group(def::MONO_AUDIO_GAIN, clip.i64(pid::LENGTH).unwrap(), vec![clip.clone()]);
+                *clip = group.with(pid::PARAMETERS, Value::StrongVec(vec![line.with(pid::POINT_LIST, Value::StrongVec(vec![]))]));
+            }
+        }
+    }
+    let read = turnover::read_with(&store::write(&root, craft_cfb::Version::V4).unwrap(), None, turnover::Options::with_mix()).unwrap();
+    assert_eq!(read.timecode, Some((turnover::Ratio(2, 1), turnover::Ratio(24, 1), false)));
+    let cuts = |t: &turnover::Turnover| t.tracks.iter().flat_map(|t| &t.cuts).map(|c| (c.start, c.end, c.offset)).collect::<Vec<_>>();
+    assert_eq!(cuts(&read), cuts(&before));
+    assert!(read.tracks.iter().flat_map(|t| &t.cuts).all(|c| c.mix.gain.is_none()));
+    assert!(read.warnings.iter().any(|w| w.contains("counted in samples")), "{:?}", read.warnings);
+    assert!(!read.warnings.iter().any(|w| w.contains("gain")), "{:?}", read.warnings);
+}
+
+/// A clip in frames of another length than its recording's can end a fraction of a frame past it.
+#[test]
+fn a_turnover_cut_that_rounding_makes_too_long_ends_with_its_file() {
+    let bytes = |samples| {
+        let mut root = store::read(&audio_turnover_with(|i, name| vec![clip(FrameRate::FPS_24, i, 0, 24, name)], Some(samples))).unwrap();
+        let comp = turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+        for slot in objs_mut(comp, pid::SLOTS).iter_mut().filter(|s| s.strong(pid::SEGMENT).is_some_and(|s| s.class == cls::SEQUENCE)) {
+            slot.set(pid::EDIT_RATE, Value::Data(store::rational(24, 1)));
+            let track = strong_mut(slot, pid::SEGMENT);
+            track.set(pid::LENGTH, Value::Data(24i64.to_le_bytes().to_vec()));
+            objs_mut(track, pid::COMPONENTS)[0].set(pid::LENGTH, Value::Data(24i64.to_le_bytes().to_vec()));
+        }
+        store::write(&root, craft_cfb::Version::V4).unwrap()
+    };
+    // The files end half a frame before the clip does, then two frames before.
+    let read = turnover::read(&bytes(47_000), None).unwrap();
+    for track in &read.tracks {
+        let cut = &track.cuts[0];
+        assert!(read.sources[cut.source].holds(cut));
+        assert_ne!(cut.end, track.duration);
+    }
+    assert!(turnover::read(&bytes(44_000), None).is_err());
+}
+
+/// Asked to, a turnover leaves out what it can't read, says so, and keeps every other clip in place.
+#[test]
+fn a_turnover_can_leave_out_a_clip_it_cannot_read() {
+    let rate = FrameRate::FPS_24;
+    let clips = |i: usize, name: &str| vec![clip(rate, i, 0, 12, name), clip(rate, i, 24, 12, name), clip(rate, i, 48, 12, name)];
+    let mut root = store::read(&audio_turnover_with(clips, None)).unwrap();
+    let whole = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+    let track = turnover_track(&mut root);
+    let first = &mut objs_mut(track, pid::COMPONENTS)[1];
+    let n = first.i64(pid::LENGTH).unwrap();
+    *first = audio_group([0xEE; 16], n, vec![first.clone()]);
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    assert!(turnover::read(&bytes, None).is_err(), "refused unless asked");
+    let left = turnover::read_with(&bytes, None, turnover::Options::default().leave_out_unreadable()).unwrap();
+    let places = |t: &turnover::Turnover, i: usize| t.tracks[i].cuts.iter().map(|c| (c.start, c.offset)).collect::<Vec<_>>();
+    let mut kept = places(&whole, 0);
+    kept.remove(1);
+    assert_eq!(places(&left, 0), kept);
+    assert_eq!(places(&left, 1), places(&whole, 1));
+    assert_eq!(left.tracks[0].duration, whole.tracks[0].duration);
+    assert!(left.warnings.iter().any(|w| w.contains("left out 1 clip")), "{:?}", left.warnings);
+}
+
+/// A file that only a left-out clip used is not listed, so nobody is asked to find it.
+#[test]
+fn a_recording_of_another_kind_is_left_out_with_its_file() {
+    let mut root = turnover_root();
+    let mob = turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::SOURCE_MOB).unwrap();
+    strong_mut(mob, pid::ESSENCE_DESCRIPTION).class = [0xDD; 16];
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    assert!(turnover::read(&bytes, None).is_err());
+    let left = turnover::read_with(&bytes, None, turnover::Options::default().leave_out_unreadable()).unwrap();
+    assert_eq!(left.tracks.iter().map(|t| t.cuts.len()).sum::<usize>(), 1);
+    assert_eq!(left.sources.len(), 1);
+    assert!(left.warnings.iter().any(|w| w.contains("not a WAV or MXF")));
+}
+
 #[test]
 fn turnover_handles_single_clip_sequences_inside_gain_and_pan() {
     for op in [def::MONO_AUDIO_GAIN, def::MONO_AUDIO_PAN] {

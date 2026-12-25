@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-aaf: turnovers from more programs open
+
+- Without a composition URN, a turnover reads the one composition that no other uses, as the general reader does. It
+  used to ask for a choice when a song held subclips or nested sequences.
+- `Options::leave_out_unreadable` leaves out a clip that can't be read, such as one from a movie file, with a warning that
+  says where and why. Without it the document is still refused.
+- A clip that runs past its recording by less than a frame, because the two count in frames of another length, ends with
+  the recording. Sequences that only group clips are opened. A file with only recordings says so.
+- Files that count the timecode track in samples open, with the whole frame rate the timecode names and a warning. So do
+  media items whose one clip lies between empty fillers. A gain line without points sets no gain.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,

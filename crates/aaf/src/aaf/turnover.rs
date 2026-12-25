@@ -5,7 +5,8 @@ use super::FileReference;
 use super::ids::{cls, def, pid};
 use super::linked_audio::DescriptorKind;
 use super::read::{
-    DataKind, amplitude, compose_gain, data_kind, follows_lines, is_gain, is_pan, markers_of, package_umid, pan, stored_effect, usable, wraps_track,
+    DataKind, amplitude, compose_gain, data_kind, follows_lines, is_gain, is_pan, markers_of, package_umid, pan, stored_effect, top_level, usable,
+    wraps_track,
 };
 use super::store::{self, Obj};
 use crate::model::{CMarker, Gain, MAX_TIME, TrackMix, units_to_ticks};
@@ -38,6 +39,9 @@ impl Ratio {
     }
     fn plus(self, other: Self) -> Result<Self> {
         Self::reduced(i128::from(self.0) * i128::from(other.1) + i128::from(other.0) * i128::from(self.1), i128::from(self.1) * i128::from(other.1))
+    }
+    fn minus(self, other: Self) -> Result<Self> {
+        Self::reduced(i128::from(self.0) * i128::from(other.1) - i128::from(other.0) * i128::from(self.1), i128::from(self.1) * i128::from(other.1))
     }
     fn rounded(self) -> i64 {
         let whole = self.0 / self.1;
@@ -119,6 +123,10 @@ pub struct Options {
     /// whole file. For a host that can leave the cut out, as when the file isn't there: check each
     /// cut with [`FileSource::holds`].
     pub overruns: bool,
+    /// Leave out a clip that can't be read, such as one whose file is no WAV or MXF recording, instead
+    /// of refusing the whole file. Its place stays empty, and a warning says how many each track lost,
+    /// where the first one is and why. A dissolve that can't be read becomes a hard cut.
+    pub leave_out: bool,
 }
 impl Options {
     /// Asks for the gain, dissolves and markers, and for each track's own gain and pan.
@@ -137,6 +145,12 @@ impl Options {
     #[must_use]
     pub fn keep_overruns(self) -> Self {
         Self { overruns: true, ..self }
+    }
+
+    /// The same, with [`Options::leave_out`].
+    #[must_use]
+    pub fn leave_out_unreadable(self) -> Self {
+        Self { leave_out: true, ..self }
     }
 }
 /// A cut with exact times in seconds.
@@ -206,6 +220,11 @@ fn components(seg: &Obj) -> &[Obj] {
 
 fn length(item: &Obj) -> Result<i64> {
     item.i64(pid::LENGTH).filter(|n| *n >= 0).ok_or_else(|| bad("Invalid component length"))
+}
+/// Whether all an operation has are lines without points.
+fn only_empty_lines(op: &Obj) -> bool {
+    let params = op.objs(pid::PARAMETERS);
+    !params.is_empty() && params.iter().all(|p| p.class == cls::VARYING_VALUE && p.objs(pid::POINT_LIST).is_empty())
 }
 /// Whether a sequence holds one operation that is around the whole track too.
 fn nested(seq: &Obj) -> bool {
@@ -291,7 +310,8 @@ impl Mix {
                         self.rough_line |= !follows_lines(item) || (line && span == MAX_TIME);
                         self.gains.push(gain);
                     }
-                    None => self.lost_gain = true,
+                    // A gain line without points sets no gain.
+                    None => self.lost_gain |= !only_empty_lines(item),
                 }
             } else if self.track && !self.panned && is_pan(item) {
                 // Pans aren't nested: the outer one applies, and any under it is bypassed.
@@ -333,7 +353,7 @@ impl Mix {
 
     // Return outgoing and incoming trims, and the curve's name. The overlap counts once,
     // even for asymmetric dissolves or fades to/from filler.
-    fn trims(&mut self, transition: &Obj) -> Result<(i64, i64, String)> {
+    fn trims(&mut self, transition: &Obj, leave_out: bool) -> Result<(i64, i64, Option<String>)> {
         let n = length(transition)?;
         let cut = transition.i64(pid::CUT_POINT).filter(|c| (0..=n).contains(c)).ok_or_else(|| bad("Invalid dissolve cut point"))?;
         let group = transition.strong(pid::OPERATION_GROUP).ok_or_else(|| bad("Missing dissolve operation"))?;
@@ -344,15 +364,45 @@ impl Mix {
             || !group.objs(pid::INPUT_SEGMENTS).is_empty()
             || (op != Some(&def::MONO_AUDIO_DISSOLVE) && op != Some(&def::AVID_DISSOLVE))
         {
+            if leave_out {
+                return Ok((n - cut, cut, None));
+            }
             return Err(bad("Unsupported audio transition"));
         }
-        Ok((n - cut, cut, stored_effect(group).unwrap_or_else(|| "constant_power".into())))
+        Ok((n - cut, cut, Some(stored_effect(group).unwrap_or_else(|| "constant_power".into()))))
     }
 }
+/// The recordings a component plays: none for silence, one, or two mono ones side by side.
+fn sound_clips<'a>(item: &'a Obj, mix: &mut Mix) -> Result<&'a [Obj]> {
+    let kind = match item.class {
+        cls::FILLER => return Ok(&[]),
+        cls::SELECTOR if item.strong(pid::SELECTED).is_some_and(|s| s.class == cls::FILLER && same_span(item, s)) => {
+            mix.muted = true;
+            return Ok(&[]);
+        }
+        cls::SOURCE_CLIP => return Ok(std::slice::from_ref(item)),
+        cls::OPERATION_GROUP => {
+            let pair = item.objs(pid::INPUT_SEGMENTS);
+            if pair.len() != 2 || !pair.iter().all(|s| s.class == cls::SOURCE_CLIP && same_span(item, s)) {
+                return Err(bad("Unsupported channel combination"));
+            }
+            return Ok(pair);
+        }
+        cls::SEQUENCE => "Sequence",
+        cls::NESTED_SCOPE => "NestedScope",
+        cls::SCOPE_REFERENCE => "ScopeReference",
+        cls::SELECTOR => "Selector",
+        cls::TIMECODE => "Timecode",
+        _ => "unrecognized component",
+    };
+    Err(bad(format!("Unsupported audio {kind}")))
+}
+
 /// What a file SourceMob says of the file behind one of its slots.
 fn file_source(id: [u8; 32], mob: &Obj, slot_id: u32, slot: &Obj) -> Result<FileSource> {
     let desc = mob.strong(pid::ESSENCE_DESCRIPTION).ok_or_else(|| bad("Missing file descriptor"))?;
-    let kind = DescriptorKind::from_auid_le(desc.class).ok_or_else(|| bad("Unsupported referenced audio descriptor"))?;
+    let kind = DescriptorKind::from_auid_le(desc.class)
+        .ok_or_else(|| bad("Unsupported referenced audio descriptor: the file is not a WAV or MXF recording"))?;
     let (n, d) = desc.rational(pid::SAMPLE_RATE).ok_or_else(|| bad("Missing descriptor sample rate"))?;
     let (an, ad) = desc.rational(pid::AUDIO_SAMPLING_RATE).unwrap_or((n, d));
     if n <= 0 || d <= 0 || an <= 0 || ad <= 0 || an % ad != 0 {
@@ -382,6 +432,77 @@ fn file_source(id: [u8; 32], mob: &Obj, slot_id: u32, slot: &Obj) -> Result<File
     })
 }
 
+/// How far `end` lies past `limit`: nothing, or less than one `frame`, which is what is left when a clip
+/// is rounded to frames of another length than its recording's. `None` when it is more.
+fn rounding(end: Ratio, limit: Ratio, frame: Ratio) -> Result<Option<Ratio>> {
+    if !end.exceeds(limit) {
+        return Ok(Some(Ratio(0, 1)));
+    }
+    let over = end.minus(limit)?;
+    Ok(frame.exceeds(over).then_some(over))
+}
+
+/// The components of a track with a sequence that only groups some of them opened up. One beside a
+/// transition is opened only when it holds a single component, which is then what the transition is for.
+fn ungrouped<'a>(items: &'a [Obj], depth: usize, out: &mut Vec<&'a Obj>) -> Result<()> {
+    let transition = |i: Option<usize>| i.and_then(|i| items.get(i)).is_some_and(|o| o.class == cls::TRANSITION);
+    for (i, item) in items.iter().enumerate() {
+        let inner = item.objs(pid::COMPONENTS);
+        let opens = item.class == cls::SEQUENCE
+            && depth < 16
+            && match inner {
+                [one] => same_span(item, one),
+                _ => {
+                    let total = inner.iter().try_fold(0i64, |sum, c| sum.checked_add(c.i64(pid::LENGTH).filter(|n| *n >= 0)?));
+                    !transition(i.checked_sub(1))
+                        && !transition(Some(i + 1))
+                        && !inner.is_empty()
+                        && total == item.i64(pid::LENGTH)
+                        && inner.iter().all(|c| c.class != cls::TRANSITION)
+                }
+            };
+        if opens {
+            ungrouped(inner, depth + 1, out)?;
+        } else {
+            out.push(item);
+        }
+        if out.len() > 100_000 {
+            return Err(bad("Too many audio components"));
+        }
+    }
+    Ok(())
+}
+
+/// The message of an error of this reader.
+fn said(why: Error) -> String {
+    match why {
+        Error::Parse { message, .. } => message,
+        other => other.to_string(),
+    }
+}
+
+/// The clips of a track that were left out ([`Options::leave_out`]), by why.
+#[derive(Default)]
+struct LeftOut(Vec<(String, usize, Ratio)>);
+impl LeftOut {
+    fn add(&mut self, why: Error, at: Ratio) {
+        let why = said(why);
+        match self.0.iter_mut().find(|(known, ..)| *known == why) {
+            Some((_, count, _)) => *count += 1,
+            None => self.0.push((why, 1, at)),
+        }
+    }
+    fn notes(self, track: &str) -> impl Iterator<Item = String> {
+        self.0.into_iter().map(move |(why, count, first)| {
+            let seconds = first.0 / first.1;
+            format!("{track}: left out {count} clip(s), the first {}:{:02} after the start: {why}", seconds / 60, seconds % 60)
+        })
+    }
+}
+
+/// An edit rate from here on counts samples, not frames.
+const SLOWEST_SAMPLE_CLOCK: i64 = 8_000;
+
 struct Files<'a> {
     /// See [`Options::overruns`].
     overruns: bool,
@@ -391,15 +512,24 @@ struct Files<'a> {
     indices: HashMap<FileReference, usize>,
 }
 impl<'a> Files<'a> {
-    /// A cut must lie within its file's declared length; an exclusive end at the file's end is
-    /// inside.
-    fn within(&self, index: usize, offset: Ratio, duration: Ratio) -> Result<()> {
-        if !self.overruns && offset.plus(duration)?.exceeds(self.sources[index].length()?) {
-            return Err(bad("SourceClip exceeds file length"));
-        }
-        Ok(())
+    /// Drops the files after the first `known`, which only a clip that was left out used.
+    fn forget(&mut self, known: usize) {
+        self.sources.truncate(known);
+        self.indices.retain(|_, index| *index < known);
     }
-    fn resolve(&mut self, mut clip: &'a Obj, duration: Ratio, mix: &mut Mix) -> Result<(usize, Ratio)> {
+    /// A cut must lie within its file's declared length; an exclusive end at the file's end is
+    /// inside. Returns how much of its end is not, when that is only rounding.
+    fn within(&self, index: usize, offset: Ratio, duration: Ratio, frame: Ratio) -> Result<Ratio> {
+        match rounding(offset.plus(duration)?, self.sources[index].length()?, frame)? {
+            Some(over) => Ok(over),
+            None if self.overruns => Ok(Ratio(0, 1)),
+            None => Err(bad("SourceClip exceeds file length")),
+        }
+    }
+    /// The file and the place in it that a clip of `duration` reads, and how much of the clip's end lies
+    /// past the recording's because their frames differ in length. `frame` is one of the clip's.
+    fn resolve(&mut self, mut clip: &'a Obj, mut duration: Ratio, frame: Ratio, mix: &mut Mix) -> Result<(usize, Ratio, Ratio)> {
+        let full = duration;
         let mut offset = Ratio(0, 1);
         let mut seen = HashSet::new();
         loop {
@@ -418,21 +548,23 @@ impl<'a> Files<'a> {
                 }
                 let reference = FileReference { file_package_umid: package_umid(id), source_slot: slot_id };
                 if let Some(&index) = self.indices.get(&reference) {
-                    self.within(index, offset, duration)?;
-                    return Ok((index, offset));
+                    let over = self.within(index, offset, duration, frame)?;
+                    return Ok((index, offset, full.minus(duration)?.plus(over)?));
                 }
                 let index = self.sources.len();
                 self.sources.push(file_source(id, mob, slot_id, slot)?);
                 self.indices.insert(reference, index);
-                self.within(index, offset, duration)?;
-                return Ok((index, offset));
+                let over = self.within(index, offset, duration, frame)?;
+                return Ok((index, offset, full.minus(duration)?.plus(over)?));
             }
             if mob.class != cls::MASTER_MOB && mob.class != cls::COMPOSITION_MOB {
                 return Err(bad("Unsupported referenced mob"));
             }
             let seg = slot.strong(pid::SEGMENT).ok_or_else(|| bad("Missing master segment"))?;
             let seg = mix.dry(seg, er)?;
-            let [next] = components(seg) else {
+            // Some programs put the one clip between two empty fillers.
+            let mut items = components(seg).iter().filter(|c| c.class != cls::FILLER || c.i64(pid::LENGTH) != Some(0));
+            let (Some(next), None) = (items.next(), items.next()) else {
                 return Err(bad("Unsupported master sequence"));
             };
             if data_kind(seg) != DataKind::Sound || !same_span(seg, next) {
@@ -443,9 +575,10 @@ impl<'a> Files<'a> {
                 return Err(bad("Unsupported master segment"));
             }
             let length = next.i64(pid::LENGTH).ok_or_else(|| bad("Missing master length"))?;
-            if offset.plus(duration)?.exceeds(er.units(length)?) {
-                return Err(bad("SourceClip exceeds master slot"));
-            }
+            let own = er.units(1)?;
+            let frame = if own.exceeds(frame) { own } else { frame };
+            let over = rounding(offset.plus(duration)?, er.units(length)?, frame)?.ok_or_else(|| bad("SourceClip exceeds master slot"))?;
+            duration = duration.minus(over)?;
             clip = next;
         }
     }
@@ -462,6 +595,27 @@ fn primary_clock<'a>(slots: impl Iterator<Item = &'a Obj>) -> Result<Option<&'a 
         (Some(slot), None) => Ok(Some(slot)),
         _ => Err(bad("Ambiguous primary composition timecode")),
     }
+}
+
+/// The start, frame rate and drop-frame flag of a timecode track `seg` whose slot has the edit rate `er`.
+fn clock(seg: &Obj, er: Ratio, warnings: &mut Vec<String>) -> Result<(Ratio, Ratio, bool)> {
+    let [tc] = components(seg) else {
+        return Err(bad("Unsupported timecode sequence"));
+    };
+    let fps = tc.u16(pid::TC_FPS).map(i64::from).filter(|fps| tc.class == cls::TIMECODE && *fps > 0);
+    let fps = fps.ok_or_else(|| bad("Unsupported composition timecode"))?;
+    let start = er.units(tc.i64(pid::TC_START).ok_or_else(|| bad("Missing timecode start"))?)?;
+    let drop = tc.u8(pid::TC_DROP) == Some(1);
+    if fps == er.rounded() {
+        return Ok((start, er, drop));
+    }
+    // Some programs count this track in samples too. The frame rate is then only in the timecode, as a whole number.
+    if er.1 != 1 || er.0 < SLOWEST_SAMPLE_CLOCK {
+        return Err(bad("Unsupported composition timecode"));
+    }
+    warnings.push(format!("The timecode track is counted in samples, so {fps} fps can't be told from a pulled-down rate such as 23.976 for 24"));
+    let pulled_down = drop && matches!(fps, 30 | 60);
+    Ok((start, if pulled_down { Ratio(fps * 1000, 1001) } else { Ratio(fps, 1) }, drop))
 }
 
 /// The gain with its points counted from the cut's start, `head` into the component.
@@ -567,6 +721,44 @@ fn file_behind<'a>(
     None
 }
 
+/// The composition to read, of those in `choices`: the one with the URN `selection`, or the only song or cut.
+fn chosen<'a>(mobs: &'a [Obj], mut choices: Vec<(String, &'a Obj)>, selection: Option<&str>) -> Result<&'a Obj> {
+    if choices.is_empty() {
+        return Err(bad("The file holds no composition, only recordings"));
+    }
+    // Without a selection only whole songs or cuts count, not the clips and sequences nested in them.
+    if selection.is_none() {
+        let top = top_level(mobs);
+        choices.retain(|(_, m)| top.iter().any(|t| std::ptr::eq(*t, *m)));
+    }
+    let mut selected = choices.iter().filter(|(id, _)| selection.is_none_or(|s| s.trim().eq_ignore_ascii_case(id)));
+    if let (Some((_, only)), None) = (selected.next(), selected.next()) {
+        return Ok(only);
+    }
+    let list = choices.iter().map(|(id, m)| format!("({:?}, {id:?})", m.string(pid::MOB_NAME).unwrap_or_default())).collect::<Vec<_>>().join(", ");
+    Err(bad(format!("Choose exactly one composition by MobID: [{list}]")))
+}
+
+/// Ends the cuts of one component with their recordings, when a recording ends within the last frame: the
+/// ratio beside each cut says by how much. The dissolve after them gets shorter instead when it has room.
+fn end_with_recordings(cuts: &mut [(usize, Ratio, Cut)], fade_out: &mut Option<Dissolve>, mix: &mut Mix) -> Result<()> {
+    let over = cuts.iter().map(|c| c.1).fold(Ratio(0, 1), |a, b| if b.exceeds(a) { b } else { a });
+    if over.0 == 0 {
+        return Ok(());
+    }
+    if let Some(fade) = fade_out.as_mut().filter(|fade| !over.exceeds(fade.after)) {
+        fade.after = fade.after.minus(over)?;
+        return Ok(());
+    }
+    mix.dissolve |= fade_out.take().is_some();
+    for (.., cut) in cuts {
+        if cut.end.exceeds(cut.start.plus(over)?) {
+            cut.end = cut.end.minus(over)?;
+        }
+    }
+    Ok(())
+}
+
 fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Options) -> Result<Turnover> {
     let (mut root, essence) = store::read_turnover(cf).map_err(bad)?;
     super::classes::resolve(&mut root);
@@ -582,12 +774,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
             choices.push((urn(id), m));
         }
     }
-    let selected = choices.iter().filter(|(id, _)| selection.is_none_or(|s| s.trim().eq_ignore_ascii_case(id))).collect::<Vec<_>>();
-    let [(_, comp)] = selected.as_slice() else {
-        let list =
-            choices.iter().map(|(id, m)| format!("({:?}, {id:?})", m.string(pid::MOB_NAME).unwrap_or_default())).collect::<Vec<_>>().join(", ");
-        return Err(bad(format!("Choose exactly one composition by MobID: [{list}]")));
-    };
+    let comp = chosen(content.objs(pid::MOBS), choices, selection)?;
     let embedded = essence.into_keys().collect();
     let mut component_count = 0usize;
     let mut files = Files { overruns: options.overruns, mobs, embedded, indices: HashMap::new(), sources: Vec::new() };
@@ -620,14 +807,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
                 out.warnings.push(format!("Skipped auxiliary timecode slot {slot_id}"));
                 continue;
             }
-            let [tc] = components(seg) else {
-                return Err(bad("Unsupported timecode sequence"));
-            };
-            let er = rate(slot)?;
-            if tc.class != cls::TIMECODE || tc.u16(pid::TC_FPS).map(i64::from) != Some(er.rounded()) {
-                return Err(bad("Unsupported composition timecode"));
-            }
-            out.timecode = Some((er.units(tc.i64(pid::TC_START).ok_or_else(|| bad("Missing timecode start"))?)?, er, tc.u8(pid::TC_DROP) == Some(1)));
+            out.timecode = Some(clock(seg, rate(slot)?, &mut out.warnings)?);
             continue;
         }
         if data_kind(seg) != DataKind::Sound {
@@ -645,8 +825,16 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
             other => other,
         };
         let mut mix = Mix { keep: options.mix || options.tracks, track: options.tracks, ..Default::default() };
-        let seg = mix.dry(seg, er).map_err(at)?;
-        let items = components(seg);
+        let seg = match mix.dry(seg, er) {
+            Ok(seg) => seg,
+            Err(why) if options.leave_out => {
+                out.warnings.push(format!("{name}: left out the whole track: {}", said(why)));
+                continue;
+            }
+            Err(why) => return Err(at(why)),
+        };
+        let mut items = Vec::new();
+        ungrouped(components(seg), 0, &mut items).map_err(at)?;
         // A track's own gain can be a line over all its clips; otherwise it goes to each clip.
         let track_gain = mix.gain(items.len() > 1 && !options.tracks);
         let (mut track_mix, track_gain) =
@@ -660,7 +848,8 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
         // The length of that dissolve.
         let mut faded = 0;
         component_count = component_count.checked_add(items.len()).filter(|n| *n <= 100_000).ok_or_else(|| bad("Too many audio components"))?;
-        let mut iter = items.iter().peekable();
+        let mut left_out = LeftOut::default();
+        let mut iter = items.into_iter().peekable();
         while let Some(raw) = iter.next() {
             if data_kind(raw) != DataKind::Sound || raw.class == cls::TRANSITION {
                 return Err(at(bad("Invalid audio sequence component")));
@@ -671,7 +860,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
                 };
                 // What a dissolve before this clip took of it, also when that one became a hard cut.
                 let taken = i64::max(faded, head);
-                let (tail, head, effect) = mix.trims(t).map_err(at)?;
+                let (tail, head, effect) = mix.trims(t, options.leave_out).map_err(at)?;
                 let long = tail + head;
                 // What the transition after the next clip takes of that clip, as a dissolve or as a hard cut.
                 let left = iter.clone().nth(1).filter(|t| t.class == cls::TRANSITION).map_or(0, |t| {
@@ -679,15 +868,15 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
                     n.saturating_sub(t.i64(pid::CUT_POINT).unwrap_or(0).max(0)).max(0)
                 });
                 let fits = |item: &Obj, taken: i64| item.i64(pid::LENGTH).is_some_and(|n| long <= n.saturating_sub(taken));
-                let fits = options.mix && long > 0 && fits(raw, taken) && fits(next, left);
+                let fits = options.mix && long > 0 && effect.is_some() && fits(raw, taken) && fits(next, left);
                 mix.dissolve |= !options.mix || (long > 0 && !fits);
                 faded = if fits { long } else { 0 };
-                (tail, head, fits.then_some(effect))
+                (tail, head, effect.filter(|_| fits))
             } else {
                 faded = 0;
                 (0, 0, None)
             };
-            let fade_out =
+            let mut fade_out =
                 effect.map(|effect| Ok(Dissolve { before: er.units(next_head)?, after: er.units(tail)?, effect })).transpose().map_err(at)?;
             let original = length(raw).map_err(at)?;
             let span = original
@@ -696,56 +885,56 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
                 .filter(|n| *n >= 0)
                 .ok_or_else(|| at(bad("Dissolves exceed component")))?;
             let end = cursor.checked_add(span).ok_or_else(|| at(bad("Timeline length overflow")))?;
-            let item = mix.dry(raw, er).map_err(at)?;
-            let gain = mix.gain(false);
-            let gain = mix.combined(gain, track_gain.clone()).map(|g| from_cut(g, units_to_ticks(head, er.0, er.1)));
-            let clips = match item.class {
-                cls::FILLER => &[][..],
-                cls::SELECTOR if item.strong(pid::SELECTED).is_some_and(|s| s.class == cls::FILLER && same_span(item, s)) => {
-                    mix.muted = true;
-                    &[]
+            let known = files.sources.len();
+            let read = (|| {
+                let item = mix.dry(raw, er)?;
+                let gain = mix.gain(false);
+                let gain = mix.combined(gain, track_gain.clone()).map(|g| from_cut(g, units_to_ticks(head, er.0, er.1)));
+                let clips = sound_clips(item, &mut mix)?;
+                // A clip declared with no length is empty, so it adds no cut. A clip that dissolves
+                // consume entirely is an error.
+                let clips = if original == 0 { &[][..] } else { clips };
+                if !clips.is_empty() && (span == 0 || width.is_some_and(|w| w != clips.len())) {
+                    return Err(bad("Empty cut or inconsistent channel count"));
                 }
-                cls::SOURCE_CLIP => std::slice::from_ref(item),
-                cls::OPERATION_GROUP => {
-                    let pair = item.objs(pid::INPUT_SEGMENTS);
-                    if pair.len() != 2 || !pair.iter().all(|s| s.class == cls::SOURCE_CLIP && same_span(item, s)) {
-                        return Err(at(bad("Unsupported channel combination")));
+                mix.recorded = true;
+                let mut cuts = Vec::new();
+                for (lane, clip) in clips.iter().enumerate() {
+                    if clip.mob_id(pid::SOURCE_ID) == Some([0; 32]) {
+                        out.warnings.push(format!("Read a SourceClip with no source in {name} as silence"));
+                        continue;
                     }
-                    pair
+                    let (source, offset, over) = files.resolve(clip, er.units(original)?, er.units(1)?, &mut mix)?;
+                    let recorded = mix.gain(true);
+                    let gain = mix.combined(recorded, gain.clone());
+                    let offset = offset.plus(er.units(head)?)?;
+                    if clips.len() == 2 && files.sources[source].channels != Some(1) {
+                        return Err(bad("Expected mono channel input"));
+                    }
+                    let name =
+                        clip.mob_id(pid::SOURCE_ID).and_then(|id| files.mobs.get(&id)).and_then(|m| m.string(pid::MOB_NAME)).unwrap_or_default();
+                    let mix = CutMix { gain, ..CutMix::default() };
+                    cuts.push((lane, over, Cut { name, source, offset, start: er.units(cursor)?, end: er.units(end)?, mix }));
                 }
-                other => {
-                    let kind = match other {
-                        cls::SEQUENCE => "Sequence",
-                        cls::NESTED_SCOPE => "NestedScope",
-                        cls::SCOPE_REFERENCE => "ScopeReference",
-                        cls::SELECTOR => "Selector",
-                        cls::TIMECODE => "Timecode",
-                        _ => "unrecognized component",
-                    };
-                    return Err(at(bad(format!("Unsupported audio {kind}"))));
+                Ok((clips.len(), cuts))
+            })();
+            match read {
+                Ok((count, mut cuts)) => {
+                    if count > 0 {
+                        width = Some(count);
+                    }
+                    end_with_recordings(&mut cuts, &mut fade_out, &mut mix).map_err(at)?;
+                    for (lane, _, mut cut) in cuts {
+                        (cut.mix.fade_in, cut.mix.fade_out) = (fade_in.clone(), fade_out.clone());
+                        lanes[lane].push(cut);
+                    }
                 }
-            };
-            // A clip declared with no length is empty, so it adds no cut. A clip that dissolves
-            // consume entirely is an error.
-            let clips = if original == 0 { &[][..] } else { clips };
-            if !clips.is_empty() && (span == 0 || *width.get_or_insert(clips.len()) != clips.len()) {
-                return Err(at(bad("Empty cut or inconsistent channel count")));
-            }
-            mix.recorded = true;
-            for (lane, clip) in lanes.iter_mut().zip(clips) {
-                if clip.mob_id(pid::SOURCE_ID) == Some([0; 32]) {
-                    out.warnings.push(format!("Read a SourceClip with no source in {name} as silence"));
-                    continue;
+                Err(why) if options.leave_out => {
+                    mix.gains.clear();
+                    files.forget(known);
+                    left_out.add(why, er.units(cursor).map_err(at)?);
                 }
-                let (source, offset) = files.resolve(clip, er.units(original)?, &mut mix).map_err(at)?;
-                let recorded = mix.gain(true);
-                let mix = CutMix { gain: mix.combined(recorded, gain.clone()), fade_in: fade_in.clone(), fade_out: fade_out.clone() };
-                let offset = offset.plus(er.units(head)?)?;
-                if clips.len() == 2 && files.sources[source].channels != Some(1) {
-                    return Err(at(bad("Expected mono channel input")));
-                }
-                let name = clip.mob_id(pid::SOURCE_ID).and_then(|id| files.mobs.get(&id)).and_then(|m| m.string(pid::MOB_NAME)).unwrap_or_default();
-                lane.push(Cut { name, source, offset, start: er.units(cursor)?, end: er.units(end)?, mix });
+                Err(why) => return Err(at(why)),
             }
             mix.recorded = false;
             head = next_head;
@@ -755,6 +944,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
         if seg.class == cls::SEQUENCE && seg.i64(pid::LENGTH) != Some(cursor) {
             return Err(bad("Sequence declared length differs from components"));
         }
+        out.warnings.extend(left_out.notes(&name));
         if mix.bypassed && mix.keep {
             out.warnings.push(format!("{name}: bypassed audio processing (pan or plug-ins)"))
         } else if mix.bypassed {

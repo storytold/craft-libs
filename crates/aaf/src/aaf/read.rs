@@ -293,21 +293,7 @@ pub(super) fn document(
         picture_rated: HashSet::new(),
         assumed_rate: HashSet::new(),
     };
-    // Top-level compositions: those no other composition uses, among the ones tagged top-level
-    // when any are. (Premiere Pro tags a nested sequence's composition top-level too; it is still
-    // only a nested sequence.) Compositions that only use each other in a circle all count. The
-    // label older FilmCraft versions wrote for top-level counts as top-level too.
-    let comps: Vec<&Obj> = content.objs(pid::MOBS).iter().filter(|m| m.class == cls::COMPOSITION_MOB).collect();
-    let mut referenced = HashSet::new();
-    for c in &comps {
-        collect_refs(c, &mut referenced);
-    }
-    let is_top = |c: &&Obj| c.auid(pid::USAGE_CODE).is_some_and(|u| u == def::USAGE_TOP_LEVEL || u == def::USAGE_TOP_LEVEL_OLD);
-    let tagged_top: Vec<&Obj> = comps.iter().copied().filter(is_top).collect();
-    let pool = if tagged_top.is_empty() { comps } else { tagged_top };
-    let unused: Vec<&Obj> = pool.iter().copied().filter(|c| c.mob_id(pid::MOB_ID).is_none_or(|id| !referenced.contains(&id))).collect();
-    let top = if unused.is_empty() { pool } else { unused };
-    for c in top {
+    for c in top_level(content.objs(pid::MOBS)) {
         r.open.extend(c.mob_id(pid::MOB_ID));
         let (comp, _) = r.composition(c, None);
         r.open.clear();
@@ -322,6 +308,23 @@ pub(super) fn document(
         }
     }
     Ok(r.doc)
+}
+
+/// Top-level compositions: those no other composition uses, among the ones tagged top-level
+/// when any are. (Premiere Pro tags a nested sequence's composition top-level too; it is still
+/// only a nested sequence.) Compositions that only use each other in a circle all count. The
+/// label older FilmCraft versions wrote for top-level counts as top-level too.
+pub(super) fn top_level(mobs: &[Obj]) -> Vec<&Obj> {
+    let comps: Vec<&Obj> = mobs.iter().filter(|m| m.class == cls::COMPOSITION_MOB).collect();
+    let mut referenced = HashSet::new();
+    for c in &comps {
+        collect_refs(c, &mut referenced);
+    }
+    let is_top = |c: &&Obj| c.auid(pid::USAGE_CODE).is_some_and(|u| u == def::USAGE_TOP_LEVEL || u == def::USAGE_TOP_LEVEL_OLD);
+    let tagged_top: Vec<&Obj> = comps.iter().copied().filter(is_top).collect();
+    let pool = if tagged_top.is_empty() { comps } else { tagged_top };
+    let unused: Vec<&Obj> = pool.iter().copied().filter(|c| c.mob_id(pid::MOB_ID).is_none_or(|id| !referenced.contains(&id))).collect();
+    if unused.is_empty() { pool } else { unused }
 }
 
 fn collect_refs(o: &Obj, out: &mut HashSet<MobId>) {
