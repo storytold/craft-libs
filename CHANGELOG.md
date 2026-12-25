@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-imaging: the Magnetic Lasso drags the selection it is pressed in
+
+- With no outline open, a plain New press inside the selection drags it as the Lasso's does, and a click there is a zero
+  move, which the app takes as Deselect (photocraft#33368). Before, it started an outline.
+- `MagneticLassoTool::snapping` sets what the dragged selection snaps to, as the other selection tools' does.
+
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested

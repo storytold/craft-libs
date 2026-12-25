@@ -9,8 +9,8 @@ use egui::{CornerRadius, Pos2, Rect as ScreenRect, Vec2};
 use kurbo::Point;
 use serde::{Deserialize, Serialize};
 
-use super::drag::{PressRule, cmd_move_cursor, cursor_over};
-use super::lasso::{DraftKey, draft_command, outline_access};
+use super::drag::{InsideDrag, PressRule, SelectSnap, cmd_move_cursor, cursor_over, drag_kind, moved_selection_snap};
+use super::lasso::{DraftKey, begin_inside, draft_command, outline_access};
 use super::{Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectionProbe, SelectionShape};
 
 /// The detection settings of one edge query.
@@ -271,7 +271,11 @@ fn pen_pressure(pointer: &ToolPointer) -> Option<f32> {
 ///
 /// The closed outline is [`SelectEvent::Commit`] with a `SelectionShape::Polygon`: the selection is exactly the outline drawn. An
 /// outline of fewer than 3 points commits nothing. A document change or [`reset`](Self::reset)
-/// drops it. No selection drag: a press inside the selection draws.
+/// drops it.
+///
+/// With no outline open, a plain press inside the selection whose operation is New drags the selection's outline as the
+/// Lasso's does (a click without a drag ends as a zero move, which the app takes as Deselect); a Cmd press is
+/// `ToolAction::Ignored`. While an outline is open every press goes to the outline.
 ///
 /// Drawn: the outline as ants and a square with an edge at each fastening point. The cursor is the lasso icon; under
 /// the canvas's precise cursor (Other Cursors > Precise, swapped by Caps Lock: `ToolContext::precise`) it is the width
@@ -283,6 +287,10 @@ pub struct MagneticLassoTool<T> {
     settings: MagneticSettings,
     bar: SelectionOperation,
     outline: Option<MagneticOutline>,
+    /// The selection drag in progress and the document it began on; never while an outline is open.
+    inside: Option<(InsideDrag, u64)>,
+    /// What a dragged selection snaps to.
+    snap: SelectSnap,
     /// The modifiers of the last pass, to see Alt pressed or released during a drag.
     mods: Mods,
     report: Report,
@@ -296,6 +304,8 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
             settings: MagneticSettings::default(),
             bar: SelectionOperation::New,
             outline: None,
+            inside: None,
+            snap: SelectSnap::ALL,
             mods: Mods::NONE,
             report: Report::default(),
         }
@@ -322,6 +332,13 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
         self
     }
 
+    /// The targets a dragged selection snaps to ([`SelectSnap::moved`]; the tool draws no snapped corners); every kind
+    /// by default, [`SelectSnap::PHOTOSHOP`] for Photoshop's.
+    pub fn snapping(&mut self, snap: SelectSnap) -> &mut Self {
+        self.snap = snap;
+        self
+    }
+
     /// The tool as the `CanvasTool` for one pass, asking `probe` about the document.
     pub fn pass<'a>(&'a mut self, probe: &'a dyn SelectionProbe) -> SelectToolPass<'a, Self> {
         SelectToolPass::new(self, probe)
@@ -332,13 +349,17 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
         self.report.take()
     }
 
-    /// Drop the outline without an event (a tool switch).
+    /// Drop the outline and any selection drag without an event (a tool switch).
     pub fn reset(&mut self) {
         self.outline = None;
+        self.inside = None;
     }
 
-    /// What the tool is doing: an outline with its point count.
+    /// What the tool is doing: an outline with its point count, or a selection drag.
     pub fn phase(&self) -> SelectPhase {
+        if let Some((inside, _)) = &self.inside {
+            return SelectPhase::Dragging(inside.selection_drag());
+        }
         self.outline.as_ref().map_or(SelectPhase::Idle, |o| SelectPhase::Outline { points: o.points().count() })
     }
 
@@ -490,11 +511,14 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
 }
 
 impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
-    /// Drops an outline begun on another document; keeps the keys while an outline is open.
+    /// Drops an outline or a selection drag begun on another document; keeps the keys while an outline is open.
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         let (tool, probe) = (&mut *self.tool, self.probe);
         if tool.outline.as_ref().is_some_and(|o| o.document != probe.document()) {
             tool.outline = None;
+        }
+        if tool.inside.as_ref().is_some_and(|(_, document)| *document != probe.document()) {
+            tool.inside = None;
         }
         let before = std::mem::replace(&mut tool.mods, cx.mods);
         if let Some(o) = tool.outline.as_mut()
@@ -537,8 +561,8 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         if tool.outline.is_none()
             && let (Some(pointer), Some(place)) = (cx.pointer, Place::of(cx))
         {
-            // Only the cursor: what a press there does is unchanged.
-            if let Some(over) = cursor_over(self.probe, place.doc(pointer.pos), cx.mods, tool.bar, PressRule::Drags, None) {
+            let dragging = tool.inside.as_ref().map(|(inside, _)| inside.kind());
+            if let Some(over) = cursor_over(self.probe, place.doc(pointer.pos), cx.mods, tool.bar, PressRule::Drags, dragging) {
                 return over;
             }
         }
@@ -582,7 +606,8 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, icon.icon(), badge).into()
     }
 
-    /// The first click starts an outline; later ones close near the first point, add a straight segment with Alt (and
+    /// With no outline open, a plain New press inside the selection drags it. Otherwise the first click starts an
+    /// outline; later ones close near the first point, add a straight segment with Alt (and
     /// freehand while dragging), or fasten a point; a double-click closes.
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let (tool, probe) = (&mut *self.tool, self.probe);
@@ -593,6 +618,12 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
             // Cmd makes it the Move tool (the app's rule).
             if pointer.mods.cmd {
                 return ToolAction::Ignored;
+            }
+            if let Some(kind) = drag_kind(probe, p, pointer.mods, tool.bar, PressRule::Drags) {
+                let mut inside = None;
+                begin_inside(kind, pointer, &place, cx, probe.bounds(), &mut inside, &mut tool.report);
+                tool.inside = inside.map(|drag| (drag, probe.document()));
+                return ToolAction::Claimed;
             }
             let start = tool.tracer.snap(p, search).unwrap_or(p);
             tool.outline = Some(MagneticOutline {
@@ -643,15 +674,30 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         ToolAction::Claimed
     }
 
-    /// An Alt drag adds freehand points (0.5 px apart); otherwise the outline follows the edges.
+    /// A selection drag moves; an Alt drag adds freehand points (0.5 px apart); otherwise the outline follows the edges.
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        if let Some(place) = Place::of(cx) {
-            self.tool.moved(pointer, place.doc(pointer.pos), place.zoom());
+        let tool = &mut *self.tool;
+        let Some(place) = Place::of(cx) else { return };
+        let moved = tool.snap.moved;
+        if let Some((inside, _)) = tool.inside.as_mut() {
+            if let Some(event) = inside.drag(place.doc(pointer.pos), pointer.mods, place.zoom(), &mut |rect| moved_selection_snap(cx, rect, moved)) {
+                tool.report.push(event);
+            }
+            return;
         }
+        tool.moved(pointer, place.doc(pointer.pos), place.zoom());
     }
 
-    /// Ends an Alt drag: where it stopped fastens.
+    /// Ends a selection drag, or an Alt drag: where it stopped fastens.
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let tool = &mut *self.tool;
+        let moved = tool.snap.moved;
+        if let Some(place) = Place::of(cx)
+            && let Some((inside, _)) = tool.inside.take()
+        {
+            tool.report.push(inside.end(place.doc(pointer.pos), pointer.mods, place.zoom(), &mut |rect| moved_selection_snap(cx, rect, moved)));
+            return;
+        }
         let at = Place::of(cx).map(|place| place.doc(pointer.pos));
         self.tool.end_gesture(pointer.mods.alt, at);
     }
@@ -668,8 +714,11 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
 
     /// Escape during a press drops the whole outline, as Escape between clicks does. A lost pointer or a
     /// `ToolHost::cancel` for another reason ends an Alt drag as `release` would and keeps the outline (the app calls
-    /// [`reset`](MagneticLassoTool::reset) to drop it).
+    /// [`reset`](MagneticLassoTool::reset) to drop it). A selection drag reports `Cancel`.
     fn cancel(&mut self, reason: CancelReason, _cx: &mut ToolContext<'_>) {
+        if let Some((inside, _)) = self.tool.inside.take() {
+            self.tool.report.push(inside.cancel(reason));
+        }
         self.tool.end_gesture(false, None);
         if reason == CancelReason::Escape {
             self.tool.outline = None;
@@ -738,6 +787,12 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
     fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
         let points: Vec<Point> = self.tool.outline.as_ref()?.points().collect();
         outline_access(&points, cx)
+    }
+
+    /// A selection drag takes every move from the press, so a drag of a pixel or two moves the selection;
+    /// [`MoveGesture::left_press`](craft_behavior::geometry::MoveGesture::left_press) alone decides its click.
+    fn takes_every_move(&self) -> bool {
+        self.tool.inside.is_some()
     }
 
     fn command_form(&self) -> ToolPath {
