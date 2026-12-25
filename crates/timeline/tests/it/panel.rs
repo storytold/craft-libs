@@ -472,6 +472,46 @@ fn the_wheel_over_the_video_timecode_steps_the_playhead() {
     }
 }
 
+/// Under `TimelineLook::Video` a click on the timecode, or a time typed into it, leaves the wheel over the tracks to
+/// the tracks; a notch over the timecode while a time is typed keeps the typed time.
+#[trial]
+fn the_video_timecode_keeps_the_wheel_only_under_the_pointer() {
+    let video_panel = || {
+        let mut panel = panel();
+        panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video);
+        panel.fixture.settle();
+        panel
+    };
+    let notch = |panel: &mut Panel, at: Pos2| {
+        panel.fixture.frame(vec![moved(at)]).idle(1);
+        panel.fixture.frame(vec![craft_ui::testing::pointer::wheel_lines(-1.0)]).settle();
+    };
+    for typed in [false, true] {
+        let mut panel = video_panel();
+        let field = keyed_target(&panel.fixture, "timeline.timecode");
+        panel.fixture.click(&field).settle();
+        if typed {
+            panel.fixture.key(Key::A, Modifiers::COMMAND).type_text("00:00:02:00").key(Key::Enter, Modifiers::NONE).settle();
+        }
+        let before = panel.sequence.borrow().playhead;
+        let over_tracks = point(&panel.sequence.borrow(), A1, 1.0);
+        notch(&mut panel, over_tracks);
+        assert_eq!(panel.sequence.borrow().playhead, before, "typed {typed}: the wheel over the tracks left the playhead alone");
+    }
+    let typed = |turn: bool| {
+        let mut panel = video_panel();
+        let field = keyed_target(&panel.fixture, "timeline.timecode");
+        panel.fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("00:00:07:00").settle();
+        if turn {
+            notch(&mut panel, field.rect.center());
+        }
+        panel.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        panel.sequence.borrow().playhead
+    };
+    assert!(typed(false) > secs(6.0), "premise: Enter goes to the typed time");
+    assert_eq!(typed(true), typed(false), "a notch while typing keeps the typed time");
+}
+
 /// The video track `n` of [`many`]: V1 and V2 are the constants.
 fn video(n: u64) -> TrackId {
     match n {

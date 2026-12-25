@@ -372,8 +372,12 @@ impl Component for TimecodeField<'_> {
 
     /// Up and Down step the time by a frame, with Shift by ten; with `wheel_steps`, each wheel notch by a frame.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // A time being typed is not stepped: a notch would drop the typed text. The notch is still taken, or it would
+        // step the time once the typing ends.
+        let typing = cx.text(&TextKey::<Tick>::new(TEXT)).is_some_and(|text| text.draft.is_some());
         if self.wheel_steps
             && let Some(wheel) = cx.take_value_wheel()
+            && !typing
         {
             let steps = ValueSteps::new(0.0, f64::MIN, f64::MAX, 1.0, LARGE_STEPS);
             if let Some(turn) = wheel_notches(&steps, ValueAxes::Vertical, &wheel, false, WheelRule::Scaled) {
