@@ -693,6 +693,77 @@ impl Sources {
         while n < MAX_DECODED && self.read(id).is_some() {
             n += 1;
         }
+        self.settle(id);
+    }
+
+    /// After the last byte wanted from a filter: when its end marker is what comes next, read the
+    /// marker, and those of the filters beneath, so the program carries on after the data. An image
+    /// whose procedures read exactly its samples leaves the markers in the file. Data that goes on
+    /// (another image, or text with no marker) stays unread.
+    pub fn settle(&mut self, mut id: usize) {
+        enum Marker {
+            Byte(u8),
+            Text(u8),
+            InStream,
+        }
+        for _ in 0..=MAX_CHAIN {
+            let Some(Source { kind: Kind::Filter { up, dec, out, done, .. }, back, closed: false, .. }) = self.list.get(id) else { return };
+            if !out.is_empty() || !back.is_empty() {
+                return;
+            }
+            let (up, done) = (*up, *done);
+            let marker = match dec {
+                Dec::Hex { hi: None } => Marker::Text(b'>'),
+                Dec::A85 { n: 0, .. } => Marker::Text(b'~'),
+                Dec::RunLength => Marker::Byte(128),
+                // Their end is a code inside the data.
+                Dec::Flate { .. } | Dec::Lzw { .. } => Marker::InStream,
+                _ => return,
+            };
+            if !done {
+                match marker {
+                    Marker::Byte(end) => match self.read(up) {
+                        Some(c) if c == end => {}
+                        Some(_) => return self.unread(up),
+                        None => return,
+                    },
+                    Marker::Text(end) => {
+                        if !self.skip_past(up, end) {
+                            return;
+                        }
+                        if end == b'~' {
+                            // The `>` may be on the next line.
+                            self.skip_past(up, b'>');
+                        }
+                    }
+                    Marker::InStream => {
+                        if self.read(id).is_some() {
+                            return self.unread(id);
+                        }
+                    }
+                }
+                if let Some(Source { kind: Kind::Filter { done, .. }, .. }) = self.list.get_mut(id) {
+                    *done = true;
+                }
+            }
+            id = up;
+        }
+    }
+
+    /// Read through `end` when only whitespace comes before it; otherwise read nothing.
+    fn skip_past(&mut self, id: usize, end: u8) -> bool {
+        let mut read = Vec::new();
+        while let Some(c) = self.read(id) {
+            if c == end {
+                return true;
+            }
+            read.push(c);
+            if !is_ws(c) {
+                break;
+            }
+        }
+        self.unread_many(id, &read);
+        false
     }
 
     pub fn close(&mut self, id: usize) {

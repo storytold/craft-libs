@@ -978,3 +978,66 @@ fn readline_partial_line_and_eof() {
     assert!(conv.warnings.is_empty(), "{:?}", conv.warnings);
     assert!(c.lines().any(|l| l == "f"), "{c}");
 }
+
+fn a85(data: &[u8]) -> String {
+    let mut out = String::new();
+    for group in data.chunks(4) {
+        let mut four = [0u8; 4];
+        four[..group.len()].copy_from_slice(group);
+        let v = u32::from_be_bytes(four);
+        let digits = [85u32.pow(4), 85u32.pow(3), 85 * 85, 85, 1].map(|p| char::from(b'!' + (v / p % 85) as u8));
+        out.extend(&digits[..=group.len()]);
+    }
+    out + "\r\n~>"
+}
+
+/// Images as Illustrator writes them: procedures read exactly the samples, a row of one
+/// component at a time, and the end markers of the filters follow in the file.
+#[test]
+fn an_image_read_by_procedures_steps_over_the_end_markers_of_its_filters() {
+    let samples: Vec<u8> = (1..=16).map(|v| v * 15).collect();
+    let run_length = [&[15u8], &samples[..], &[128]].concat();
+    let flate = miniz_oxide::deflate::compress_to_vec_zlib(&samples, 6);
+    let lzw = weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8).encode(&samples).unwrap();
+    let hex = |d: &[u8]| d.iter().map(|b| format!("{b:02x}")).collect::<String>() + "\n>";
+    for (filters, data) in [
+        ("/ASCIIHexDecode filter", hex(&samples)),
+        ("/ASCII85Decode filter", a85(&samples)),
+        ("/ASCII85Decode filter", a85(&samples).replace("~>", "~\r\n>")),
+        ("/ASCIIHexDecode filter /RunLengthDecode filter", hex(&run_length)),
+        ("/ASCII85Decode filter /RunLengthDecode filter", a85(&run_length)),
+        ("/ASCII85Decode filter /FlateDecode filter", a85(&flate)),
+        ("/ASCII85Decode filter /LZWDecode filter", a85(&lzw)),
+    ] {
+        // Read by procedures, by the operator itself, and as two images from one filter.
+        for draw in [
+            "2 2 8 [2 0 0 -2 0 2] {f s readstring pop} dup dup dup true 4 colorimage",
+            "2 2 8 [2 0 0 -2 0 2] f false 4 colorimage",
+            "2 { 2 1 8 [2 0 0 -1 0 1] {f s readstring pop} dup dup dup true 4 colorimage } repeat",
+        ] {
+            let (c, converted) = run(&format!(
+                "/f currentfile {filters} def /s 2 string def gsave 20 20 scale {{ {draw} }} exec\n{data}\ngrestore 0 0 10 10 rectfill"
+            ));
+            assert!(converted.warnings.is_empty(), "{filters} {draw}: {:?}", converted.warnings);
+            assert_eq!(c.lines().filter(|l| *l == "f").count(), 1, "{filters} {draw}: {c}");
+        }
+    }
+}
+
+/// Only an end marker is stepped over: the rest of the data, or a program that follows data
+/// without a marker, is left to be read.
+#[test]
+fn a_filled_string_leaves_what_is_not_an_end_marker() {
+    let (c, converted) = run("/f (4142 4344>) /ASCIIHexDecode filter def /s 2 string def \
+                              f s readstring pop pop f s readstring pop (CD) eq f s readstring exch pop not and { 0 0 10 10 rectfill } if");
+    assert!(converted.warnings.is_empty(), "{:?}", converted.warnings);
+    assert_eq!(c.lines().filter(|l| *l == "f").count(), 1, "{c}");
+    let (c, converted) = run("currentfile /ASCIIHexDecode filter 2 string readstring 4142 pop pop 0 0 10 10 rectfill");
+    assert!(converted.warnings.is_empty(), "{:?}", converted.warnings);
+    assert_eq!(c.lines().filter(|l| *l == "f").count(), 1, "{c}");
+    // Whitespace that no marker follows is the program's too.
+    let (c, converted) = run("{ currentfile /ASCIIHexDecode filter 2 string readstring pop pop \
+                              currentfile 3 string readstring pop (  Y) eq { 0 0 10 10 rectfill } if } exec 4142  Y");
+    assert!(converted.warnings.is_empty(), "{:?}", converted.warnings);
+    assert_eq!(c.lines().filter(|l| *l == "f").count(), 1, "{c}");
+}
