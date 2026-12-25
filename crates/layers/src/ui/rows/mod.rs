@@ -72,6 +72,8 @@ craft_ui::words! {
         unavailable: "blendRows.unavailable" = "This control is unavailable";
         /// Why the lock buttons are disabled in a document that takes no locks.
         locks_unavailable: "blendRows.locksUnavailable" = "Locks are not available in this color mode";
+        /// Why a lock button is disabled on a layer of a kind the lock does not apply to.
+        lock_not_applicable: "blendRows.lockNotApplicable" = "This lock does not apply to this kind of layer";
     }
 }
 
@@ -87,7 +89,8 @@ craft_ui::words! {
 /// - **Caption**: a drag on the "Opacity" or "Fill" caption scrubs its field.
 /// - **States**: with no properties the rows show Normal, 100 %, unlocked, all disabled with a
 ///   reason. With `editable` false (the Background) the select, Opacity and Fill are disabled with
-///   a reason; the locks stay. With `locks_enabled` false the five lock buttons are disabled with a reason.
+///   a reason; the locks stay. With `locks_enabled` false the five lock buttons are disabled with a reason,
+///   and each lock in `locks_not_applicable` has its button disabled with a reason.
 ///   The host can disable Fill alone with [`Self::fill_enabled`], or the Lock caption and buttons with [`Self::lock_buttons_enabled`].
 /// - **Values**: the app passes its value back each pass; a field shows the value it is given.
 /// - **Keyboard**: each control is a Tab stop; the fields take arrows (with Shift by 10) and
@@ -213,8 +216,15 @@ impl<'a> BlendRows<'a> {
                                 let held = props.locks;
                                 let included = kind != LockKind::All && held.all;
                                 let unavailable = live && !props.locks_enabled;
-                                let reason = if unavailable {
+                                let not_taken = if unavailable {
                                     Some(&words.locks_unavailable)
+                                } else if live && props.locks_not_applicable.get(kind) {
+                                    Some(&words.lock_not_applicable)
+                                } else {
+                                    None
+                                };
+                                let reason = if not_taken.is_some() {
+                                    not_taken
                                 } else if included {
                                     Some(&words.all_included)
                                 } else if kind == LockKind::Transparency && held.pixels {
@@ -230,8 +240,9 @@ impl<'a> BlendRows<'a> {
                                     .size(ControlSize::Sm)
                                     .enabled(live && lock_buttons_enabled && reason.is_none())
                                     .tooltip(TooltipSpec::new(name).disabled_text(disabled_reason.clone()));
-                                // Where the document takes no locks a screen reader hears why, not only the tooltip.
-                                let button = if unavailable { button.description(words.locks_unavailable.as_str()) } else { button };
+                                // Where the document or the layer does not take the lock a screen reader hears why, not
+                                // only the tooltip.
+                                let button = if let Some(why) = not_taken { button.description(why.as_str()) } else { button };
                                 let button = button.show(ui);
                                 if let Some(on) = button.value() {
                                     events.push(LayerPropertyEdit::Lock { kind, on: *on });

@@ -623,6 +623,7 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn tab(before: Option<P>) -> Self`. Builds [`DockPlacement::Tab`].
   - `pub fn group(below: bool, height: Option<f32>) -> Self`. Builds [`DockPlacement::Group`].
   - `pub fn column(after: bool) -> Self`. Builds [`DockPlacement::Column`].
+  - `pub fn split_sized(zone: DockSide, size: SplitSize, outer: SplitSize) -> Self`. Builds [`DockPlacement::SplitSized`]: the new split takes `size`, and the enclosing split that gives the room takes `outer`.
   - `pub fn allowed_by(&self, anchor: Permissions) -> bool`. Whether the anchor's permissions take this placement: tabs need `accepts_tabs` and `shares_column`, a group in the anchor's column `shares_column`, and side splits `accepts_splits`.
 - `craft_behavior::dock::DocumentGroup`: `pub struct DocumentGroup<D> { pub id: u64, pub documents: Vec<D>, pub shown: Option<D> }`. A document group: the documents in one tab strip, one of them shown.
   - `pub fn new(id: u64, documents: Vec<D>) -> Self`. A group with id `id` holding `documents`, none shown.
@@ -2357,6 +2358,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub const fn rename_selects_name(mut self, on: bool) -> Self`. The rename editor selects the name without its extension: the text before its last dot.
   - `pub const fn label_double_click_rename(mut self, on: bool) -> Self`. A double click on the label of a renamable item (`rename`, `Collection::can_rename`) opens its rename editor; the double click elsewhere on the row activates it, on the release.
   - `pub const fn rename_on_name_only(mut self, on: bool) -> Self`. A double click on the `rename_column` renames only on the item's painted name; on the rest of the column it activates the item.
+  - `pub const fn rename_plain_enter(mut self, on: bool) -> Self`. Shift+Enter and Ctrl/Cmd+Enter do nothing in the rename editor instead of committing the name; Enter and Alt+Enter still commit it.
   - `pub fn columns(mut self, columns: Vec<ColumnSpec>) -> Self`. The columns.
   - `pub fn sort(mut self, sort: impl Into<Option<ColumnSort>>) -> Self`. The column the rows are sorted by.
   - `pub const fn activate(mut self, on: ActivateOn) -> Self`. What activates an item with the pointer.
@@ -3753,6 +3755,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn reserve(painter: &Painter) -> Self`. Reserves an empty shape at the end of `painter`'s layer, clipped like the painter.
   - `pub fn extend(self, ctx: &Context, shapes: Vec<Shape>)`. Adds `shapes` to the slot, after the shapes it holds, keeping the slot's clip.
   - `pub fn take_after(self, ctx: &Context) -> Vec<Shape>`. Takes the shapes painted on the slot's layer after it, in paint order, leaving empty shapes in their places.
+  - `pub fn shapes_after(self, ctx: &Context) -> Vec<ClippedShape>`. The shapes painted on the slot's layer after it, in paint order, left in place, each with its clip.
 - `craft_ui::primitives::PartResult`: `pub struct PartResult { pub rect: Rect, pub press: PressState, pub hovered: bool, pub flags: Flags, pub sense: Sense, pub inactive: bool, pub held: bool }`. A part's results this pass.
   - `pub const IDLE: PartResult`. What a read returns for a part with no press history: face mode, or a part first registered this pass.
   - `pub fn pressed(&self) -> bool`. The part paints pressed: its own press, or one its component holds on it.
@@ -3813,6 +3816,10 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
 - `craft_ui::primitives::SubmitKey`: `pub enum SubmitKey { CommandEnter, Enter }`. Which Enter chord submits a multi-line text.
 - `craft_ui::primitives::Surface`: `pub struct Surface`. The surface painter: shadow, fill, then edge.
   - `pub fn shapes(style: &SurfaceStyle, fill: Option<Color32>, rect: Rect, corners: Corners, direction: Direction, pixels_per_point: f32,) -> Vec<Shape>`. The shapes of `style` over `rect`, snapped to the pixel grid: shadow, fill, edge. `fill` replaces the kind's fill (the state fill), so washes never stack.
+- `craft_ui::primitives::SurroundTile`: `pub struct SurroundTile`. The repeating tile a surround's pattern is painted with: its texture and what the texture shows, for code that has to know the colour painted at a point.
+  - `pub fn of(ctx: &egui::Context, look: &SurroundLook) -> Option<Self>`. The tile [`paint_surround`] paints `look`'s pattern with; `None` for a look without one.
+  - `pub fn texture(&self) -> egui::TextureId`. The tile's texture.
+  - `pub fn texel(&self, uv: Pos2) -> [f32; 4]`. The tile's colour at the texture coordinates `uv`, premultiplied, from 0 to 1 each: filtered and repeated as the renderer samples it.
 - `craft_ui::primitives::TabKey`: `pub enum TabKey { Moves, Inserts, Rewrites, Reports }`. What Tab does in a text field.
 - `craft_ui::primitives::TextKey`: `pub struct TextKey<V>`. A text part's key, typed by the value its codec gives.
   - `pub const fn new(key: PartKey) -> Self`. The key of the text part `key`.
@@ -3969,6 +3976,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
 - `craft_ui::primitives::ramp`: `pub fn ramp(rect: Rect, radius: CornerRadius, stops: &[(f32, DataColor)], axis: Axis) -> Vec<Shape>`. A colour ramp over `rect` with corners of `radius` (`CornerRadius::ZERO` for square ones): the strip shades from stop to stop along `axis` (`Axis::X` runs left to right, `Axis::Y` top to bottom).
 - `craft_ui::primitives::reduce_image`: `pub fn reduce_image(image: &ColorImage, factor: u32) -> ColorImage`. `image` box-averaged by the whole `factor`, in premultiplied values.
 - `craft_ui::primitives::register_app_icons`: `pub fn register_app_icons(set: &'static AppIcons)`. Registers `set` in the process-wide list beside the built-in catalog; runs before the first pass.
+- `craft_ui::primitives::surround_tessellator`: `pub fn surround_tessellator(ctx: &egui::Context, pixels_per_point: f32) -> Tessellator`. A tessellator that turns the shapes painted around a page into the triangles egui draws at `pixels_per_point`.
 - `craft_ui::primitives::swath`: `pub fn swath(tokens: &UiTokens, points: &[Pos2], width: f32) -> Vec<Shape>`. A line `width` points wide along `points`, with round dots at every point, in the theme's text-selection fill (translucent, so the content under it shows): the swath a rubbing tool leaves.
 - `craft_ui::primitives::texture_factor`: `pub fn texture_factor(size: PixelSize, side: u32) -> u32`. How many document pixels per side one texel of the base texture holds for a document of `size` with textures at most `side` per side: 1 when it fits.
 - `craft_ui::primitives::texture_side`: `pub fn texture_side(ctx: &Context) -> u32`. The texture side on this device: [`MAX_TEXTURE`], or the device's smaller limit (2048 on some older GPUs and WebGL); past it egui asserts and the backend fails.
@@ -4837,6 +4845,7 @@ The focus service: stops, scopes and roving groups registered per pass, the focu
 - `craft_ui::runtime::focus::has`: `pub fn has(ctx: &Context, id: Id) -> bool`. Whether focus is on the component `id` or on one of its parts (a canvas's editor part), from the focus record of the stop focus is on.
 - `craft_ui::runtime::focus::has_any`: `pub fn has_any(ctx: &Context) -> bool`. Whether anything holds keyboard focus in the current viewport, including framework components, their hosted parts and foreign egui widgets.
 - `craft_ui::runtime::focus::host_canvas`: `pub fn host_canvas(ctx: &Context, id: Id, keys: KeyUse)`. Registers the app's own egui widget `id`, drawn in the running pass, as its window's document canvas: its focus stop takes `keys` and is marked as the canvas (`KeyUse::chrome_key`), in place of the stop it has as one of the app's focusable egui widgets, at the same place in Tab order.
+- `craft_ui::runtime::focus::host_empty_canvas`: `pub fn host_empty_canvas(ctx: &Context)`. Declares that the running pass shows its window's document area with no document in it, so the window has no canvas to register.
 - `craft_ui::runtime::focus::is_focused`: `pub fn is_focused(ctx: &Context, id: Id) -> bool`. Whether the focus stop is the component `id`: the focused member or item of its arena, or a root that holds focus while none of its members is the stop.
 - `craft_ui::runtime::focus::release_keyboard`: `pub fn release_keyboard(ctx: &Context)`. Releases the keyboard in the running viewport for one pass: the focused component takes that pass's keys as usual, a text part being edited commits its draft as on any focus loss, and at the pass's end nothing holds the keyboard.
 - `craft_ui::runtime::focus::request`: `pub fn request(ctx: &Context, target: FocusTarget) -> bool`. Moves focus to `target`, leaves modality unchanged and asks the enclosing scroll owner to reveal it.
@@ -5442,7 +5451,8 @@ The wheel service (8.6): takers register their view rects, the begin hook splits
   - `pub fn main_window_handle(&self) -> Option<std::num::NonZeroIsize>`. The main window's native handle (the Win32 `HWND` value, read through the safe `HasWindowHandle` API), `None` on other platforms and where no window is open.
   - `pub fn native_window_handle(&self, viewport: ViewportId) -> Option<std::num::NonZeroIsize>`. The Win32 HWND of the given viewport's window, for owning a native dialog.
   - `pub fn maximized_now(&self, viewport: ViewportId) -> bool`. Whether `viewport`'s window is maximized, read from the platform at the call.
-  - `pub fn facts(&self, viewport: ViewportId) -> Option<WindowFacts>`. `viewport`'s window facts, once it has reported its inner rect.
+  - `pub fn facts(&self, viewport: ViewportId) -> Option<WindowFacts>`. `viewport`'s window facts, once it has reported its inner rect. A platform that tells no window positions (Wayland, the web) reports none, so this stays `None` there; [`focused`] reads the focus on every platform.
+  - `pub fn focused(&self, viewport: ViewportId) -> bool`. Whether `viewport`'s window has OS focus, as its last pass began. It needs no window position, unlike [`facts`]. Where the platform does not tell the window's focus (the web), the focus of the pass's input stands for it. A window that has run no pass is not focused.
   - `pub fn any_focused(&self) -> bool`. True while some open app window reports [`WindowFacts::focused`]; a window that has not reported its facts yet counts as focused.
   - `pub fn key_window(&self) -> ViewportId`. The window that has the keys: the one the platform reports focused, else the main window.
   - `pub fn typing(&self) -> bool`. Whether a text field has the keys in [`key_window`], as its last pass ended.

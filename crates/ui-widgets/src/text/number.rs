@@ -334,8 +334,9 @@ pub enum NumberEnter {
     DefaultAction,
     /// Enter commits the typed value and is the field's alone: a dialog around it stays open.
     Commits,
-    /// The Enter that ends an edit commits the typed value and is the field's alone; an Enter with no edit under way
-    /// goes on to the scope's default action. Typing a value, Enter, Enter commits it, then presses a dialog's OK.
+    /// The Enter that ends an edit (it commits the typed value, or refuses text that is no number) is the field's
+    /// alone; an Enter with no edit under way goes on to the scope's default action. Typing a value, Enter, Enter
+    /// commits it, then presses a dialog's OK.
     EndsEdit,
 }
 

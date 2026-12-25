@@ -3,9 +3,12 @@
 
 pub(crate) mod drawer;
 pub(crate) mod extras;
+pub(crate) mod flyout_click_closes;
 pub(crate) mod flyout_hold_threshold;
 pub(crate) mod locate;
 pub(crate) mod work;
+
+pub(crate) mod flyout_context_selects;
 
 use craft_behavior::{GesturePhase, Mixed, PartKey};
 use craft_ui::contract::overlay::{PlacementChange, PlacementKind};

@@ -8,9 +8,10 @@
 //! - [`AccountPage`]: the account page of an app's Preferences, signed in or out.
 //! - [`AccountRow`]: the account, its credits and its notice, for a panel that uses them.
 //! - [`SignOutDialog`]: the question before signing out, and what to do when ArtCraft cannot be reached.
+//! - [`LibraryPanel`]: the person's own pictures and folders, one of which can be placed in a document.
 //!
-//! The screens take plain data ([`Account`], [`SignInStage`]) and report the button pressed ([`AccountAction`],
-//! [`SignInRequest`], [`SignOutRequest`]). The crate makes no network request, opens no address and is never given
+//! The screens take plain data ([`Account`], [`SignInStage`], [`LibraryView`]) and report what the person asked for
+//! ([`AccountAction`], [`SignInRequest`], [`SignOutRequest`], [`LibraryAction`]). The crate makes no network request, opens no address and is never given
 //! the approval link or the session: the app keeps those and does the work.
 //!
 //! **Only the person acts.** A press that an automation client injected is never reported, so a script or an agent
@@ -28,6 +29,7 @@
 
 mod account;
 mod identity;
+mod library;
 mod look;
 mod notices;
 mod page;
@@ -41,6 +43,10 @@ mod stories;
 
 pub use account::{Account, AccountAction, AccountName, Balance, Installation, LastBalance, SignedIn, SignedOut, WebPage};
 pub use identity::IdentityDialog;
+pub use library::{
+    LibraryAction, LibraryFolder, LibraryFolderId, LibraryFolders, LibraryPanel, LibraryPicture, LibraryPictureId, LibraryPlacing, LibraryShown,
+    LibraryStage, LibraryState, LibraryTrouble, LibraryView, LibraryWords, PlaceProblem, SmallPicture,
+};
 pub use notices::AccountNotices;
 pub use page::AccountPage;
 pub use row::{AccountRow, AccountRowOutput};

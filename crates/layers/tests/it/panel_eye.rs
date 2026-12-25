@@ -1,6 +1,7 @@
 //! `LayersPanel` eye boxes: a hidden layer's box shows an outline (photocraft#20350); an effect row's off box stays
-//! empty; and the eye's Alt rule (`EyeAlt`).
+//! empty; a host can leave the box out (`hidden_eye_box`); and the eye's Alt rule (`EyeAlt`).
 
+use craft_behavior::Mixed;
 use craft_layers::ui::mock::{FakeLayers, effects};
 use craft_layers::ui::panel::{EyeAlt, LayerColumn, LayersEvent, LayersPanel};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerRowKey};
@@ -95,6 +96,57 @@ fn a_hidden_layers_eye_box_is_an_empty_outline_at_rest_and_hovered() {
             assert_empty_outline(&mut fixture, hidden);
         }
     }
+}
+
+/// With `hidden_eye_box(false)` a hidden layer's eye cell draws nothing, at rest and under the pointer, and the visible
+/// layer keeps its eye. The cell stays a control: it keeps its name and its off state, a click reports the toggle, and a
+/// sweep that starts on it shows the hidden layers it crosses.
+#[trial]
+fn without_the_box_a_hidden_layers_eye_cell_is_blank_and_still_a_control() {
+    let mut tree = FakeLayers::default();
+    tree.add(None, LayerInfo::new("Shown", LayerKind::Pixel), false);
+    for name in ["Hidden", "Hidden Too"] {
+        let mut hidden = LayerInfo::new(name, LayerKind::Pixel);
+        hidden.visible = false;
+        tree.add(None, hidden, false);
+    }
+    let tree = Tracked::new(tree);
+    let seen: Rc<RefCell<Vec<LayersEvent<u32>>>> = Rc::default();
+    let sink = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        sink.borrow_mut().extend(LayersPanel::new(&tree).hidden_eye_box(false).show(ui).events);
+    });
+    fixture.room(Vec2::new(420.0, 560.0));
+    fixture.settle();
+    let cell = |fixture: &Fixture, row: &str| fixture.by_label(&format!("Visibility {row}")).unwrap_or_else(|| panic!("no eye cell for {row}"));
+    let (shown, hidden, below) = (cell(&fixture, "Shown"), cell(&fixture, "Hidden"), cell(&fixture, "Hidden Too"));
+
+    assert_eq!(drawn_in(&mut fixture, hidden.rect), (0, 0), "blank at rest");
+    assert!(drawn_in(&mut fixture, shown.rect).0 > 0, "the visible layer's eye is drawn");
+    fixture.frame(vec![pointer::moved(hidden.center())]).idle(2);
+    assert_eq!(drawn_in(&mut fixture, hidden.rect).0, 0, "no icon under the pointer");
+
+    assert_eq!(fixture.tree().toggled_of(hidden.node), Some(Mixed::Same(false)), "the blank cell says it is off");
+
+    let shows = |events: &[LayersEvent<u32>]| -> Vec<u32> {
+        let toggles = events.iter().filter_map(|event| match event {
+            LayersEvent::Toggle(toggle) if toggle.column == LayerColumn::Visibility && toggle.edit.value() == Some(&true) => Some(&toggle.rows),
+            _ => None,
+        });
+        let mut rows: Vec<u32> = toggles.flatten().map(|row| *row.layer()).collect();
+        rows.dedup();
+        rows
+    };
+    seen.borrow_mut().clear();
+    fixture.click(&hidden).idle(2);
+    assert_eq!(shows(&seen.borrow()), [2], "a click on the blank cell shows its layer");
+
+    fixture.advance(1.0).idle(1);
+    seen.borrow_mut().clear();
+    fixture.frame(vec![pointer::moved(hidden.center())]).frame(vec![pointer::press(hidden.center())]);
+    fixture.frame(vec![pointer::moved(below.center())]).frame(vec![pointer::release(below.center())]).idle(2);
+    let swept = shows(&seen.borrow());
+    assert!(swept.contains(&2) && swept.contains(&3), "a drag down the blank cells shows both layers: {swept:?}");
 }
 
 /// An effect row's off box keeps today's look: nothing drawn at rest (not measured, photocraft#20350).
