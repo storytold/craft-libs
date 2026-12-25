@@ -1402,7 +1402,8 @@ pub fn held_in(ctx: &Context, viewport: ViewportId) -> Vec<Key> {
 pub fn held_keys(ctx: &Context) -> HeldKeys {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
     let viewport = crate::runtime::egui::pass::current_viewport(ctx);
-    let (mut keys, layout) = current(ctx, |stage| (stage.down.clone(), stage.layout.clone()));
+    let platform = crate::runtime::windows::os_of(ctx);
+    let (mut keys, layout, right_alt) = current(ctx, |stage| (stage.down.clone(), stage.layout.clone(), stage.alt.right));
     for key in crate::runtime::windows::WindowHost::of(ctx).injected_holds(viewport) {
         if !keys.iter().any(|(held, _)| *held == key) {
             // A key automation holds has no press: it stands for itself at its own position.
@@ -1410,7 +1411,7 @@ pub fn held_keys(ctx: &Context) -> HeldKeys {
         }
     }
     let mods = crate::runtime::pointer::frame(ctx).mods;
-    HeldKeys { keys, mods, layout, platform: crate::runtime::windows::os_of(ctx) }
+    HeldKeys { keys, mods, alt_gr: right_alt && platform == Os::Windows, layout, platform }
 }
 
 /// The keys down in one pass and what a held chord is matched against ([`held_keys`]). An app's rebindable hold (a key
@@ -1420,6 +1421,8 @@ pub fn held_keys(ctx: &Context) -> HeldKeys {
 pub struct HeldKeys {
     keys: Vec<(Key, KeyInput)>,
     mods: Mods,
+    /// AltGr is down on Windows, which reports no modifier for it: a press read as Ctrl+Alt with it is held so.
+    alt_gr: bool,
     layout: Layout,
     platform: Os,
 }
@@ -1446,17 +1449,17 @@ impl HeldKeys {
     /// snaps) passes `Mods::SHIFT`.
     pub fn holds(&self, chord: &Chord, also: Mods) -> bool {
         let wanted = chord.mods.effective(self.platform);
-        let now = self.mods.effective(self.platform);
         let kept = |held: bool, want: bool, tolerated: bool| held && (want || !tolerated);
-        let mods = Mods {
-            cmd: kept(now.cmd, wanted.cmd, also.cmd),
-            ctrl: kept(now.ctrl, wanted.ctrl, also.ctrl),
-            alt: kept(now.alt, wanted.alt, also.alt),
-            shift: kept(now.shift, wanted.shift, also.shift),
-        };
         self.keys.iter().any(|(_, press)| {
+            let ctrl_alt = self.alt_gr && press.mods.cmd && press.mods.alt;
+            let now = if ctrl_alt { Mods { cmd: true, alt: true, ..self.mods } } else { self.mods }.effective(self.platform);
             let mut input = *press;
-            input.mods = mods;
+            input.mods = Mods {
+                cmd: kept(now.cmd, wanted.cmd, also.cmd),
+                ctrl: kept(now.ctrl, wanted.ctrl, also.ctrl),
+                alt: kept(now.alt, wanted.alt, also.alt),
+                shift: kept(now.shift, wanted.shift, also.shift),
+            };
             self.layout.matches(chord, &input, self.platform)
         })
     }
