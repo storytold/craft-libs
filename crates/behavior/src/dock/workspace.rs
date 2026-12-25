@@ -17,7 +17,7 @@ use super::{
     limits::{MAX_PANELS, valid_height},
     node::Node,
     policy::{DockError, Permissions},
-    rows::{RowHeights, RowNote},
+    rows::{RowHeights, RowNote, same_rooms},
 };
 
 /// A saved arrangement of panels: the [`Layout`] and the closed panels' former places.
@@ -151,12 +151,19 @@ impl<P> Workspace<P> {
         }
     }
 
-    /// Notes the heights a renderer drew the docked groups at: the whole tree's (`area`), the room between two rows and
-    /// each panel's group. Closing a row below the canvas then gives its height to the canvas, and reopening it takes
-    /// that height back. Not an edit: the revision stays, and the clones of this workspace share the note.
+    /// Notes the heights a renderer drew the docked groups at in the dock area `by`: the whole tree's (`area`), the room
+    /// between two rows and each panel's group, with the least height the group is drawn at. Closing a row below the
+    /// canvas then gives its height to the canvas, and reopening it takes that height back; not while several areas draw
+    /// clones of this workspace, each at heights of its own. Not an edit: the revision stays, and the clones of this
+    /// workspace share the note.
     #[doc(hidden)]
-    pub fn note_row_heights(&self, area: f32, gap: f32, groups: Vec<(P, f32)>) {
-        self.rows.set(RowHeights { area, gap, groups });
+    pub fn note_row_heights(&self, by: u64, area: f32, gap: f32, groups: Vec<(P, f32, f32)>)
+    where
+        P: Clone,
+    {
+        let least = groups.iter().map(|(panel, _, least)| (panel.clone(), *least)).collect();
+        let groups = groups.into_iter().map(|(panel, height, _)| (panel, height)).collect();
+        self.rows.set(by, RowHeights { area, gap, groups, least });
     }
 
     /// The workspace with its arrangement replaced by `layout`, for a stored set whose saved arrangement is kept apart.
@@ -301,10 +308,12 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
             closing_groups.extend(closed.iter().map(|panel| proposed.layout.members(panel, Unit::Group).unwrap_or_else(|_| vec![panel.clone()])));
             let mut locations = close_locations(&proposed.layout, &closed);
             // The row below the canvas a close takes away, and those a reopen brings back.
-            let closed_row = match (&action, &heights, &proposed.layout.root) {
-                (Action::Close { panel }, Some(heights), Some(root)) => heights.row(root, panel, &canvas),
+            let closed_row = match (&heights, &proposed.layout.root) {
+                (Some(heights), Some(root)) => heights.closed_row(root, &closed, &canvas),
                 _ => None,
             };
+            // Another close than Close gives the room to the neighbour; the last row's only neighbour is the canvas.
+            let settles = closed_row.is_some() && matches!(action, Action::Close { .. });
             let hidden_rows: Vec<(P, f32)> = proposed
                 .hidden
                 .iter()
@@ -351,14 +360,24 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
                 }
             }
             if let Some(heights) = &mut heights {
-                let mut moved = closed_row.is_some();
-                for (panel, height) in hidden_rows.into_iter().filter(|(panel, _)| reopened && proposed.layout.contains(panel)) {
-                    heights.set(panel.clone(), height);
-                    moved |= proposed.layout.root.as_ref().is_some_and(|root| heights.row(root, &panel, &canvas).is_some());
+                let (mut moved, mut settled) = (settles, false);
+                if reopened && let Some(root) = &proposed.layout.root {
+                    for (panel, height) in &hidden_rows {
+                        moved |= !before.contains(panel) && heights.reopen_row(root, panel, *height, &canvas, |p| before.contains(p));
+                    }
                 }
                 if moved && let Some(root) = proposed.layout.root.as_ref().and_then(|root| heights.settled(root, &canvas)) {
                     proposed.layout.root = Some(root);
-                    locations.iter_mut().for_each(|(_, location)| location.row_height = closed_row);
+                    settled = true;
+                }
+                if let Some(row) = closed_row.filter(|row| settled || row.last) {
+                    locations.iter_mut().for_each(|(_, location)| location.row_height = Some(row.height));
+                }
+                // The next action runs before the renderer draws this one.
+                if let Some(root) = &proposed.layout.root
+                    && !before.root.as_ref().is_some_and(|before| same_rooms(before, root))
+                {
+                    *heights = heights.redrawn(root);
                 }
             }
             for (panel, location) in locations {
