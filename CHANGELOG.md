@@ -931,7 +931,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - In `BrushesPanel` a Ctrl or Cmd click adds a brush to the selection or takes it out, and a Shift click selects the
   brushes from the last one to the one clicked. A plain click still selects one brush and loads it. Select All stays with
-  the app.
+  the app. Space on the focused brush still loads it, and Ctrl+Space toggles it in the selection. Escape stays with the
+  app and leaves the outline.
+- New `SpaceAction::PickLead`: Space picks the lead row alone, as a click does, also in a list or grid that selects
+  several rows, where the default toggles it. `PresetBrowser` with `view_selection` sets it, and turns off
+  `CollectionProps::escape_clears` so that Escape reaches the app.
 - With `PresetBrowser::view_selection`, the Delete keys on a selected preset, Delete in the row menu of a selected preset
   and the footer's Delete report one `PresetEvent::Delete` for each selected preset that is shown, in display order; a
   selected preset in a closed group is left out. The Delete keys on a preset that is not selected (one the arrow keys

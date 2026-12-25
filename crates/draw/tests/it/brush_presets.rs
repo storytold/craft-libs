@@ -344,6 +344,38 @@ fn a_click_selects_a_group_when_the_host_asks_for_it() {
     }
 }
 
+/// Space on the focused brush loads it as a click does, though the panel selects several: it does not toggle the brush
+/// in the selection (Ctrl+Space does).
+#[trial]
+fn space_in_the_brushes_panel_loads_the_brush_the_arrow_keys_moved_to() {
+    for view in [PresetView::Grid, PresetView::List] {
+        let (mut fixture, picks) = brushes_panel(view);
+        // A modified click focuses the panel and takes the lead to Soft Round without loading it; Hard Round is
+        // selected with it. The arrow keys move the lead away and back.
+        click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
+        for key in [Key::ArrowDown, Key::ArrowDown, Key::ArrowUp, Key::ArrowUp] {
+            fixture.key(key, Modifiers::NONE).settle();
+        }
+        picks.borrow_mut().clear();
+        fixture.key(Key::Space, Modifiers::NONE).settle();
+        assert!(picks.borrow().contains(&BrushPick::Select(1)), "{view:?}: Space loads the focused brush");
+        assert!(brush_is_outlined(&fixture, "Soft Round"), "{view:?}: and outlines it");
+        assert!(!brush_is_outlined(&fixture, "Hard Round"), "{view:?}: alone");
+    }
+}
+
+/// Escape on the panel stays with the app: it does not empty the selection the outline shows.
+#[trial]
+fn escape_in_the_brushes_panel_leaves_the_outline() {
+    for view in [PresetView::Grid, PresetView::List] {
+        let (mut fixture, _picks) = brushes_panel(view);
+        click_with(&mut fixture, "Soft Round", Modifiers::NONE);
+        assert!(brush_is_outlined(&fixture, "Soft Round"), "{view:?}: the brush is outlined");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(brush_is_outlined(&fixture, "Soft Round"), "{view:?}: Escape leaves the outline");
+    }
+}
+
 /// The Delete key follows the row menu's rule: the selected brushes when the focused one is selected, else the focused
 /// brush alone, such as one a Ctrl or Cmd click just took out.
 #[trial]

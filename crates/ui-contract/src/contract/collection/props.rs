@@ -197,6 +197,9 @@ pub enum SpaceAction {
     /// Picks the lead row in a collection that selects, else activates it.
     #[default]
     Activate,
+    /// Picks the lead row alone as a click on it does, also in a collection that selects several rows, where `Activate`
+    /// toggles it in the selection; else activates it. Ctrl+Space still toggles the lead's pick.
+    PickLead,
     /// Activates the lead like Enter, including when it is already selected.
     ActivateLead,
     /// Flips the lead row's first enabled toggle cell; with several rows selected, the cell of every selected row.

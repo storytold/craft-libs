@@ -23,7 +23,7 @@ use crate::choice::Segmented;
 use crate::contract::{
     Bind, BodyCx, CollectionEvent, ColumnSpec, DragPayload, DragPicture, DropAt, DropKind, DropMark, DropPayload, DropPlace, DropTarget, DropZone,
     Entry, ListDrag, MemoProps, MemoView, OpenChange, Outbox, Pattern, Props, Rename, ReorderMove, ReorderRule, RowHeight, RowPreview, SelectMode,
-    Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn, ToggleEdit, TooltipSpec, request_rename,
+    Show as _, ShowCollection as _, ShowContainer as _, SpaceAction, ToggleColumn, ToggleEdit, TooltipSpec, request_rename,
 };
 use crate::display::Divider;
 use crate::layout_components::Stack;
@@ -470,7 +470,9 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// A pick that holds no preset (a group's row) leaves the selection. The host does not hold it, so the
     /// Delete keys on a selected preset, the row menu's Delete on a selected preset and the footer's Delete report
     /// `PresetEvent::Delete` for each selected preset that is shown (not in a closed group). The Delete keys on a preset
-    /// that is not selected, such as one the arrow keys moved to, report that preset alone.
+    /// that is not selected, such as one the arrow keys moved to, report that preset alone. Space on the focused preset
+    /// picks it alone (Ctrl+Space toggles it), and Escape leaves the selection and stays with the commands around the
+    /// browser.
     #[prop]
     view_selection: bool,
     /// The host's controls at the reading end of the toolbar.
@@ -1718,6 +1720,8 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .id(list_id)
             .select(select)
             .select_all(props.select_all)
+            .escape_clears(!props.view_selection)
+            .space(if props.view_selection { SpaceAction::PickLead } else { SpaceAction::default() })
             .arrows_select(false)
             .selection(Bind::given(shown_selection))
             .aspect(aspect);
@@ -1826,6 +1830,8 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .group_heads(group_heads)
             .select(select)
             .select_all(props.select_all)
+            .escape_clears(!props.view_selection)
+            .space(if props.view_selection { SpaceAction::PickLead } else { SpaceAction::default() })
             .arrows_select(false)
             .selection(Bind::given(shown_selection))
             .rename(true)
