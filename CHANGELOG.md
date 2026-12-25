@@ -4,19 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-openpgp: `pgp` 0.23.1 and `rsa` 0.10.0, whose advisories are fixed
+### craft-ui-widgets: large document tabs are only taller
 
-- craft-openpgp uses `pgp` 0.23.1 instead of 0.21.0, and craft-pkcs7 and craft-smime use `rsa` 0.10.0 instead of
-  0.10.0-rc.18. This removes the versions of `crypto-bigint`, `rsa` and `curve25519-dalek` that RUSTSEC-2026-0387,
-  RUSTSEC-2023-0071 (CVE-2023-49092) and RUSTSEC-2026-0620 are about.
-- `secret::read` returns `Error::Unreadable` for a file with a secret part that can't be read or that no signature
-  binds. Before, that part was left out, and the key could be reported as protected.
-- A Public key is read without a subkey that can't be read. Before, some faults in a subkey left out the whole key.
-- A version 4 Public key with a subkey of another version isn't read (RFC 9580 §10.1.3). Before, a version 6 subkey was
-  kept and others were left out.
-- A block of Public keys with a packet of partial or indeterminate length in it isn't read: the limit on the number of
-  packets didn't count what followed such a packet.
-- An app that pins a release candidate of `rsa` 0.10.0 needs to move to 0.10.0.
+- `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,
+  and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
+  `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
 
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
@@ -43,6 +35,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ThreadJobs` gives each job's thread an explicit stack size, larger than the platform default, so a job that reads a
   document has more room before the app runs out of stack. Apps change nothing. `RUST_MIN_STACK` no longer sets the size of these
   threads.
+
+### craft-openpgp: `pgp` 0.23.1 and `rsa` 0.10.0, whose advisories are fixed
+
+- craft-openpgp uses `pgp` 0.23.1 instead of 0.21.0, and craft-pkcs7 and craft-smime use `rsa` 0.10.0 instead of
+  0.10.0-rc.18. This removes the versions of `crypto-bigint`, `rsa` and `curve25519-dalek` that RUSTSEC-2026-0387,
+  RUSTSEC-2023-0071 (CVE-2023-49092) and RUSTSEC-2026-0620 are about.
+- `secret::read` returns `Error::Unreadable` for a file with a secret part that can't be read or that no signature
+  binds. Before, that part was left out, and the key could be reported as protected.
+- A Public key is read without a subkey that can't be read. Before, some faults in a subkey left out the whole key.
+- A version 4 Public key with a subkey of another version isn't read (RFC 9580 §10.1.3). Before, a version 6 subkey was
+  kept and others were left out.
+- A block of Public keys with a packet of partial or indeterminate length in it isn't read: the limit on the number of
+  packets didn't count what followed such a packet.
+- An app that pins a release candidate of `rsa` 0.10.0 needs to move to 0.10.0.
 
 ### craft-svg: the checks before parsing read a damaged document type once
 
@@ -2032,11 +2038,10 @@ even when the embedding binary disables defaults.
 
 ### craft-ui-widgets: semibold document tab titles can use the regular-width face
 
-- `TabTitleWidth`, an env value an app sets at its root, picks the face of a standard-size document tab's title under
+- `TabTitleWidth`, an env value an app sets at its root, picks the face of a document tab's title under
   `DocumentTabLook::Semibold`. The default, `Condensed`, keeps the tab-title family's condensed face where the font
   stack has it. `Regular` draws the title and its `*` in the label's semibold face at the label's size, and the strip
-  widens the tabs to fit. An app can offer it as a preference. Large tabs and the other document tab looks are
-  unaffected.
+  widens the tabs to fit. An app can offer it as a preference. The other document tab looks are unaffected.
 
 ### egui pin on egui's next branch; right-to-left menus align their items to the right
 
