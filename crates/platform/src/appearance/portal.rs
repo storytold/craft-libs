@@ -166,6 +166,8 @@ struct GnomeCaret {
     /// Whether the first portal attempt finished.
     asked: Cell<bool>,
     portal: Cell<Caret>,
+    /// Whether a valid change was received in the current portal session.
+    saw_change: Cell<bool>,
     known: Cell<Caret>,
     /// The ticks the known switch and time date from. A `gsettings` value dates from the start of its read.
     known_at: Cell<(u64, u64)>,
@@ -197,10 +199,23 @@ impl GnomeCaret {
             shared.publish_caret(from_gtk(caret.blink, caret.cycle));
         }
     }
+    /// Takes the portal's first answer for a key in a session, unless a change of that key came before it.
+    fn first(&self, shared: &Shared, answer: Caret) {
+        let portal = self.portal.get();
+        let answer = answer.missing_from(portal);
+        self.portal.set(answer.or(portal));
+        self.learn(answer, self.tick());
+        if self.saw_change.get() {
+            self.publish(shared);
+        }
+    }
     /// Takes the value the portal says `key` changed to.
     fn changed(&self, shared: &Shared, key: &str, value: &Value<'_>) {
         let mut change = Caret::default();
         change.apply(key, value);
+        if change.answered() {
+            self.saw_change.set(true);
+        }
         self.portal.set(change.or(self.portal.get()));
         self.learn(change, self.tick());
         self.publish(shared);
@@ -216,6 +231,7 @@ impl GnomeCaret {
     /// running keeps counting, except for a key the session answered after that read began.
     async fn ended(&self, shared: &Shared, gsettings: impl AsyncFn() -> Caret) {
         self.portal.set(Caret::default());
+        self.saw_change.set(false);
         if !self.asked.replace(true) {
             self.fill(shared, gsettings).await;
         }
@@ -670,15 +686,10 @@ async fn read_caret(connection: &zbus::Connection, shared: &Shared, schema: Opti
     let Some(schema) = schema else {
         return Caret::default();
     };
-    let started = gnome_caret.tick();
     let read = |key: &'static str| async move {
         let answer = read_with(connection, schema, key, |value, legacy| Caret::reply(key, value, legacy)).await;
         if let Some(answer) = answer {
-            gnome_caret.learn(answer, started);
-            // Correct a caret published by a change. Otherwise, wait for both reads before publishing.
-            if gnome_caret.portal.get().answered() {
-                gnome_caret.publish(shared);
-            }
+            gnome_caret.first(shared, answer);
         }
         answer
     };
@@ -1084,6 +1095,60 @@ mod tests {
             assert_eq!(block_on(poll_once(running.as_mut())), Some(()));
             assert_eq!((reads.get(), caret(&shared)), (1, CaretBlink::from_millis(800, 800)), "{session_had:?}");
         }
+    }
+    // A retry can receive a portal answer before or after an activation reads the fallback.
+    #[test]
+    fn first_caret_answers_take_precedence_over_fallback_reads() {
+        use futures_lite::future::{block_on, poll_once};
+
+        let gsettings = async || Caret { blink: Some(true), cycle: Some(1200) };
+        for fallback_first in [false, true] {
+            let shared = Shared::new(false, Box::new(|| {}));
+            let gnome_caret = GnomeCaret::default();
+            block_on(gnome_caret.answered(&shared, Caret { blink: Some(true), cycle: Some(1600) }, gsettings));
+            block_on(gnome_caret.ended(&shared, gsettings));
+
+            if fallback_first {
+                block_on(gnome_caret.fill(&shared, gsettings));
+                assert_eq!(caret(&shared), CaretBlink::from_millis(600, 600), "the fallback publishes first");
+            }
+            let before = caret(&shared);
+            gnome_caret.first(&shared, Caret { blink: Some(false), cycle: None });
+            assert_eq!(caret(&shared), before, "one portal answer waits to publish");
+            gnome_caret.changed(&shared, CARET_TIME_KEY, &Value::I32(1800));
+            assert_eq!(caret(&shared), Some(CaretBlink::STEADY), "the time signal uses the portal switch");
+
+            if !fallback_first {
+                assert!(shared.activated.0.try_send(()).is_ok(), "activation is queued");
+                assert_eq!(block_on(poll_once(gnome_caret.follow_activation(&shared, gsettings))), None, "activation waits again");
+                assert_eq!(caret(&shared), Some(CaretBlink::STEADY), "activation keeps the portal switch");
+            }
+
+            gnome_caret.first(&shared, Caret { blink: None, cycle: Some(1200) });
+            gnome_caret.changed(&shared, CARET_KEY, &Value::Bool(true));
+            assert_eq!(caret(&shared), CaretBlink::from_millis(900, 900), "the time signal outlasts the older reply");
+        }
+    }
+    #[test]
+    fn first_caret_answers_wait_for_a_change_in_the_current_session() {
+        use futures_lite::future::block_on;
+
+        let gsettings = async || Caret::default();
+        let shared = Shared::new(false, Box::new(|| {}));
+        let gnome_caret = GnomeCaret::default();
+        block_on(gnome_caret.answered(&shared, Caret { blink: Some(true), cycle: Some(1600) }, gsettings));
+        gnome_caret.changed(&shared, CARET_TIME_KEY, &Value::I32(1800));
+        block_on(gnome_caret.ended(&shared, gsettings));
+
+        let before = caret(&shared);
+        gnome_caret.changed(&shared, CARET_TIME_KEY, &Value::Bool(false));
+        gnome_caret.first(&shared, Caret { blink: Some(false), cycle: None });
+        assert_eq!(caret(&shared), before);
+        gnome_caret.first(&shared, Caret { blink: None, cycle: Some(1200) });
+        assert_eq!(caret(&shared), before);
+
+        gnome_caret.changed(&shared, CARET_KEY, &Value::Bool(true));
+        assert_eq!(caret(&shared), CaretBlink::from_millis(600, 600));
     }
     /// A settings portal at the other end of a socket, and what the watcher under test published from it.
     struct Portal {
