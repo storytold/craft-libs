@@ -5938,6 +5938,43 @@ fn a_focused_child_left_out_of_a_repeated_pass_no_longer_keeps_the_app_active() 
     assert_eq!(level(&after_frames(2, frame)), Some(egui::WindowLevel::AlwaysOnBottom), "the frame after the nested window closed");
 }
 
+/// An egui window shown a second time in one pass closes only the windows its first run showed, and the ones opened from
+/// those: another window shown between the two runs still counts while it has the focus.
+#[trial]
+fn an_egui_window_shown_twice_in_a_pass_closes_only_the_windows_inside_it() {
+    let [nested, innermost, sibling] = ["nested", "innermost", "sibling"].map(ViewportId::from_hash_of);
+    for (focused, after_the_second_run) in [
+        (sibling, egui::WindowLevel::AlwaysOnTop),
+        (child(), egui::WindowLevel::AlwaysOnTop),
+        (nested, egui::WindowLevel::AlwaysOnBottom),
+        (innermost, egui::WindowLevel::AlwaysOnBottom),
+    ] {
+        let windows = on_x11();
+        windows.root_info(focus(false));
+        windows.child_info(focus(false));
+        windows.focus(focused);
+        let twice = Cell::new(false);
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |ui, _| {
+                    ui.ctx().show_viewport_immediate(nested, ViewportBuilder::default(), |ui, _| {
+                        ui.ctx().show_viewport_immediate(innermost, ViewportBuilder::default(), |_, _| {});
+                    });
+                });
+                ui.ctx().show_viewport_immediate(sibling, ViewportBuilder::default(), |_, _| {});
+                if twice.get() {
+                    ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |_, _| {});
+                }
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            })
+        };
+        let level = |out: &Out| builder_titled(out, "tool").1.window_level;
+        assert_eq!(level(&after_frames(4, frame)), Some(egui::WindowLevel::AlwaysOnTop), "{focused:?} has the focus, each window shown once");
+        twice.set(true);
+        assert_eq!(level(&after_frames(4, frame)), Some(after_the_second_run), "{focused:?} has the focus, the first window shown twice");
+    }
+}
+
 /// A palette's window is hidden while the main window is minimized and shown again at its place when the main window
 /// is restored, on Windows and Linux; a document window stays. On macOS a minimized main window leaves the app active,
 /// and its palettes stay.

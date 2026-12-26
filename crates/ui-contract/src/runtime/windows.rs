@@ -165,10 +165,11 @@ pub(crate) struct Shared {
     /// The windows [`show_viewport`] showed in this root frame: with the root's, the app's windows. [`follow_activity`]
     /// takes them at the end of the root pass, inside which every child window's pass ran.
     shown: Vec<ViewportId>,
-    /// The immediate viewports in this root pass, in the order their passes began. A repeated pass drops the viewports
-    /// its previous pass showed. [`follow_activity`] takes the list at the end of the root pass. A deferred viewport runs
-    /// its passes outside the root's, and a change of its focus starts no root pass that would follow it.
-    immediate: Vec<ViewportId>,
+    /// The immediate viewports in this root pass and the viewports that showed them, in the order their first passes
+    /// began. A viewport that runs again drops the ones its previous run showed, and the ones opened from those; the
+    /// others stay. [`follow_activity`] takes the list at the end of the root pass. A deferred viewport runs its passes
+    /// outside the root's, and a change of its focus starts no root pass that would follow it.
+    immediate: Vec<(ViewportId, ViewportId)>,
     /// The open tool windows and their owners, in mount order.
     tool_windows: Vec<(ViewportId, ViewportId)>,
     /// Whether a document window showed in the last root frame: it is how a windowless root knows its last one went.
@@ -1090,11 +1091,16 @@ pub(crate) fn begin(ctx: &Context) {
     if viewport == ViewportId::ROOT {
         shared(ctx, |shared| shared.immediate.clear());
     } else if !viewports::runs_deferred(ctx) {
+        let opener = viewports::parent(ctx);
         shared(ctx, |shared| {
-            if let Some(at) = shared.immediate.iter().position(|id| *id == viewport) {
-                shared.immediate.truncate(at + 1);
-            } else {
-                shared.immediate.push(viewport);
+            let immediate = &mut shared.immediate;
+            match immediate.iter_mut().find(|(id, _)| *id == viewport) {
+                Some(shown) => shown.1 = opener,
+                None => immediate.push((viewport, opener)),
+            }
+            let mut again = vec![viewport];
+            while let Some(opener) = again.pop() {
+                again.extend(immediate.extract_if(.., |(_, by)| *by == opener).map(|(id, _)| id));
             }
         });
     }
@@ -1977,7 +1983,7 @@ fn follow_activity(ctx: &Context) -> bool {
     // next frame on. The palettes follow a modal in such a window at once, in the frame the change asks for.
     let live: Vec<ViewportId> = viewports::reported(ctx).into_iter().map(|(viewport, _)| viewport).collect();
     let immediate = shared(ctx, |shared| std::mem::take(&mut shared.immediate));
-    let followed = windows.iter().copied().chain(immediate.into_iter().filter(|viewport| !mounted(ctx, *viewport)));
+    let followed = windows.iter().copied().chain(immediate.into_iter().map(|(viewport, _)| viewport).filter(|viewport| !mounted(ctx, *viewport)));
     let opened = windows.iter().copied().filter(|viewport| !live.contains(viewport));
     let open: Vec<ViewportId> =
         live.iter().copied().filter(|viewport| windows.contains(viewport) || !mounted(ctx, *viewport)).chain(opened).collect();
