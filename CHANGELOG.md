@@ -805,9 +805,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   on the clicked panel. The Menu key, Shift+F10 and a locked workspace keep the menu they had.
 - The same goes for a tab behind the shown one in the flyout of a collapsed column. Its menu has no Collapse to Icons
   row, and the flyout keeps the panel it shows.
-- `DockGroup::behind_menu` gives the rows, and `DockGroupOutput::item_panel` names the panel a picked row acts on.
-- With these rows a dock group's strip shows a tab on a primary press only, as document tabs do, so a middle click there
-  closes a tab without showing it first.
+- `DockGroup::behind_menu` gives the rows, and `DockGroupOutput::item_panel` names the panel a picked item row
+  (`PanelRow::Item`) acts on. A command row does not set it and runs in the shown panel's scope, so a host's command has
+  to name the panel behind itself.
+- With these rows a dock group's strip shows a tab on a primary press only, as document tabs do. A middle click there
+  no longer shows a tab; it closes one that can be closed (for a panel, with `DockConfig::tab_close_buttons`).
 
 ### craft-draw: Space moves the anchor during a Convert Point drag
 
