@@ -817,6 +817,7 @@ impl State {
                 self.revealed = Some(key);
                 self.awaited = Some(key);
                 self.focus_now = Some(key.0);
+                self.tab_into = None;
                 vec![Act::Focus(key.0, Default::default())]
             }
         }
