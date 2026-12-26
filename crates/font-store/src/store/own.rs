@@ -17,8 +17,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use super::folder::{BeforeMove, Folder, go_on};
-use super::os_fonts::file_id;
+use super::folder::{BeforeMove, Folder, go_on, open_stage};
 use super::{Commit, Error, FontStore, InstalledFamily, InstalledFile, Stage, io, sha256_hex};
 use crate::cancel::Cancel;
 use crate::index::MAX_FILE_BYTES;
@@ -211,10 +210,10 @@ pub(super) fn same_face(a: &str, b: &str) -> bool {
     a.rsplit_once('-').zip(b.rsplit_once('-')).is_some_and(|((a, _), (b, _))| a.eq_ignore_ascii_case(b))
 }
 
-/// Whether the file at `path` is one [`FontStore::install_own_family`] wrote and nothing changed
-/// since: its name holds the start of its own sha256. An error when its name has a hash and it
-/// can't be read.
-fn is_own_file(path: &Path) -> std::io::Result<bool> {
+/// Whether the file at `path` in `folder` is one [`FontStore::install_own_family`] wrote and
+/// nothing changed since: its name holds the start of its own sha256. An error when its name has a
+/// hash and it can't be read.
+fn is_own_file(folder: &Folder, path: &Path) -> std::io::Result<bool> {
     let hash = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -223,17 +222,13 @@ fn is_own_file(path: &Path) -> std::io::Result<bool> {
         .map(|(_, hash)| hash)
         .filter(|h| h.len() == NAME_HASH && h.bytes().all(|b| b.is_ascii_hexdigit()));
     let Some(hash) = hash else { return Ok(false) };
-    Ok(regular_file_sha256(path)?.is_some_and(|sha| sha.starts_with(hash)))
+    Ok(regular_file_sha256(folder, path)?.is_some_and(|sha| sha.starts_with(hash)))
 }
 
-/// The sha256 of the regular file at `path`; `None` for a link, or a file larger than an install
-/// allows.
-fn regular_file_sha256(path: &Path) -> std::io::Result<Option<String>> {
-    let meta = std::fs::symlink_metadata(path)?;
-    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-        return Ok(None);
-    }
-    std::fs::read(path).map(|bytes| Some(sha256_hex(&bytes)))
+/// The sha256 of the regular file at `path` in `folder`; `None` for a link, or a file larger than
+/// an install allows.
+fn regular_file_sha256(folder: &Folder, path: &Path) -> std::io::Result<Option<String>> {
+    Ok(folder.read_file(path, MAX_FILE_BYTES)?.map(|bytes| sha256_hex(&bytes)))
 }
 
 /// Whether a link is at `path`, a Windows junction included.
@@ -250,18 +245,15 @@ pub(super) struct OldFile {
 
 /// The files in `folder` that aren't in `keep` and are of builds before it: the ones `before`
 /// lists, and the ones an update left there ([`is_own_file`]). None in a folder that isn't there.
-pub(super) fn old_files(folder: &Path, keep: &[InstalledFile], before: &[InstalledFile]) -> std::io::Result<Vec<OldFile>> {
+pub(super) fn old_files(folder: &Folder, keep: &[InstalledFile], before: &[InstalledFile]) -> std::io::Result<Vec<OldFile>> {
+    let path = folder.path();
     // Where names that differ in case are one file, the listed file can show either.
-    let same_file = |a: &OsString, b: &str| file_id(&folder.join(a)).is_some_and(|id| Some(id) == file_id(&folder.join(b)));
+    let same_file = |a: &OsString, b: &str| folder.same_file(&path.join(a), &path.join(b));
     let is = |name: &OsString, f: &InstalledFile| name == f.name.as_str() || (name.eq_ignore_ascii_case(&f.name) && same_file(name, &f.name));
     let listed = |files: &[InstalledFile], name: &OsString| files.iter().any(|f| is(name, f));
-    let entries = match std::fs::read_dir(folder) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        entries => entries?,
-    };
-    let files = entries.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_dir())).map(|e| e.file_name());
+    let files = folder.file_names()?.into_iter();
     let old = files.filter(|n| !listed(keep, n)).filter_map(|name| {
-        let own = if listed(before, &name) { Ok(true) } else { is_own_file(&folder.join(&name)) };
+        let own = if listed(before, &name) { Ok(true) } else { is_own_file(folder, &path.join(&name)) };
         match own {
             Ok(own) => own.then_some(OldFile { name, checked: Ok(()) }),
             Err(e) => Some(OldFile { name, checked: Err(e) }),
@@ -426,7 +418,8 @@ impl FontStore {
                 return Err(OwnFontError::NameInUse { family: other.family.clone(), installed_from: other.source.clone() }.into());
             }
             // The fonts stay in the store: none is written, replaced or deleted through a link.
-            // Files move through the folder held here, also when a link takes its place later.
+            // Files are read and move through the folder held here, also when a link takes its place
+            // later.
             let mut held = match Folder::hold(&folder) {
                 Err(_) if is_link(&folder) => return Err(OwnFontError::InTheWay(folder).into()),
                 held => held.map_err(io("opening the family folder"))?,
@@ -443,7 +436,7 @@ impl FontStore {
             let mut wanted: Vec<&OwnFile<'_>> = Vec::new();
             for f in &files {
                 self.before_own_file(cancel)?;
-                if regular_file_sha256(&folder.join(&f.entry.name)).ok().flatten().as_ref() != Some(&f.entry.sha256) {
+                if regular_file_sha256(&held, &folder.join(&f.entry.name)).ok().flatten().as_ref() != Some(&f.entry.sha256) {
                     wanted.push(f);
                 }
             }
@@ -452,7 +445,7 @@ impl FontStore {
             let listed = |name: &str| before.as_ref().is_some_and(|b| b.files.iter().any(|f| f.name == name));
             for f in &wanted {
                 let path = folder.join(&f.entry.name);
-                if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() || !listed(&f.entry.name)) {
+                if held.find(&path).is_ok_and(|m| m.is_dir() || !listed(&f.entry.name)) {
                     return Err(OwnFontError::InTheWay(path).into());
                 }
             }
@@ -480,15 +473,19 @@ impl FontStore {
                 held = commit.keep();
             } else {
                 begin_commit(cancel)?;
+                if !held.in_place() {
+                    return Err(OwnFontError::InTheWay(folder).into());
+                }
             }
             // The new build is in: an old file that can't be moved stays for the next call.
-            let old = old_files(&folder, &entry.files, &before.map(|b| b.files).unwrap_or_default()).unwrap_or_default();
+            let old = old_files(&held, &entry.files, &before.map(|b| b.files).unwrap_or_default()).unwrap_or_default();
             if !old.is_empty()
                 && let Ok(stage) = Stage::new(&self.dir)
+                && let Ok(opened) = open_stage(&stage.dir)
             {
                 for OldFile { name, .. } in old.iter().filter(|f| f.checked.is_ok()) {
                     let (from, to) = (folder.join(name), stage.dir.join(name));
-                    let _ = before_move(&from, &to).and_then(|()| held.move_out(&from, &to));
+                    let _ = before_move(&from, &to).and_then(|()| held.move_out(&from, &opened, &to));
                 }
             }
             entry

@@ -131,7 +131,7 @@ pub(super) fn accept_loop(listener: Listener, tcp: Option<BoundTcp>, hub: Arc<Hu
         match accept_stream(&listener) {
             Ok(stream) => {
                 busy = true;
-                accept_local(stream, &hub);
+                accept_local(stream, &hub, std::convert::identity);
             }
             Err(err) if idle_accept(&err) => {}
             Err(_) => {
@@ -143,7 +143,7 @@ pub(super) fn accept_loop(listener: Listener, tcp: Option<BoundTcp>, hub: Arc<Hu
             && let Ok(Some(stream)) = super::tcp::poll_accept(&bound.listener)
         {
             busy = true;
-            accept_tcp(stream, &hub);
+            accept_tcp(stream, &hub, std::convert::identity);
         }
         if !busy {
             std::thread::sleep(Duration::from_millis(10));
@@ -244,7 +244,11 @@ impl Drop for Slot {
     }
 }
 
-fn accept_local(stream: Stream, hub: &Arc<Hub>) {
+/// The read half of a connection.
+type Reader = Box<dyn Read + Send>;
+
+/// Admit and serve one local connection. `wrap` gets the read half before the connection thread does.
+fn accept_local(stream: Stream, hub: &Arc<Hub>, wrap: impl FnOnce(Reader) -> Reader) {
     #[cfg(unix)]
     let mut stream = stream;
     #[cfg(unix)]
@@ -286,10 +290,11 @@ fn accept_local(stream: Stream, hub: &Arc<Hub>) {
     #[cfg(not(windows))]
     let (reader, writer): (Box<dyn Read + Send>, Box<dyn Write + Send>) =
         (Box::new(stream), Box::new(Stoppable { inner: writer_stream, stop: HubStop(Arc::clone(hub)) }));
-    spawn(slot, Arc::clone(hub), BufReader::new(reader), Arc::new(std::sync::Mutex::new(writer)), true);
+    spawn(slot, Arc::clone(hub), BufReader::new(wrap(reader)), Arc::new(std::sync::Mutex::new(writer)), true);
 }
 
-fn accept_tcp(mut stream: std::net::TcpStream, hub: &Arc<Hub>) {
+/// Admit and serve one TCP connection, like [`accept_local`].
+fn accept_tcp(mut stream: std::net::TcpStream, hub: &Arc<Hub>, wrap: impl FnOnce(Reader) -> Reader) {
     let _ = stream.set_write_timeout(Some(REFUSE_WRITE));
     let slot = match Slot::admit(hub, true) {
         Ok(slot) => slot,
@@ -309,7 +314,7 @@ fn accept_tcp(mut stream: std::net::TcpStream, hub: &Arc<Hub>) {
     };
     let reader: Box<dyn Read + Send> = Box::new(stream);
     let writer: Box<dyn Write + Send> = Box::new(Stoppable { inner: writer_stream, stop: HubStop(Arc::clone(hub)) });
-    spawn(slot, Arc::clone(hub), BufReader::new(reader), Arc::new(std::sync::Mutex::new(writer)), true);
+    spawn(slot, Arc::clone(hub), BufReader::new(wrap(reader)), Arc::new(std::sync::Mutex::new(writer)), true);
 }
 
 fn refuse(stream: &mut impl Write, refusal: &Refusal) {
@@ -355,7 +360,7 @@ fn connection(
 ) {
     let first_patience = if auth { hub.limits.partial_line.min(hub.limits.auth_deadline) } else { hub.limits.partial_line };
     let mut lines = LineReader::new(MAX_LINE).with_patience(first_patience);
-    if auth && authenticate(&hub, &mut reader, &mut lines, &writer).is_err() {
+    if auth && authenticate(&hub, &mut reader, &mut lines, &writer, Instant::now).is_err() {
         return;
     }
     slot.authenticated();
@@ -438,19 +443,21 @@ fn connection(
     drop(cleanup);
 }
 
+/// Read lines until one authenticates the peer. `now` is the clock of the auth deadline.
 fn authenticate(
     hub: &Hub,
     reader: &mut BufReader<Box<dyn Read + Send>>,
     lines: &mut LineReader,
     writer: &Arc<std::sync::Mutex<Box<dyn Write + Send>>>,
+    now: impl Fn() -> Instant,
 ) -> Result<(), ()> {
-    let deadline = Instant::now() + hub.limits.auth_deadline;
+    let deadline = now() + hub.limits.auth_deadline;
     loop {
         if hub.stop.load(Ordering::SeqCst) {
             return Err(());
         }
         let line = match next_line(hub, reader, lines) {
-            Incoming::Again if Instant::now() >= deadline || lines.partial_age().is_some_and(|age| age >= hub.limits.partial_line) => {
+            Incoming::Again if now() >= deadline || lines.partial_age().is_some_and(|age| age >= hub.limits.partial_line) => {
                 let _ = write_value(writer, &wire::auth_failure());
                 return Err(());
             }
@@ -460,14 +467,14 @@ fn authenticate(
                 return Err(());
             }
             // A line that completes after the deadline is too late, even when the read poll has not run since.
-            Incoming::Line(_) if Instant::now() >= deadline => {
+            Incoming::Line(_) if now() >= deadline => {
                 let _ = write_value(writer, &wire::auth_failure());
                 return Err(());
             }
             Incoming::Line(bytes) => bytes,
         };
         match wire::parse_request(&line) {
-            Ok(None) if Instant::now() < deadline => continue,
+            Ok(None) if now() < deadline => continue,
             Ok(None) => {
                 let _ = write_value(writer, &wire::auth_failure());
                 return Err(());
@@ -653,6 +660,7 @@ mod tests {
 
     use serde_json::json;
 
+    use super::super::{Activate, Activation, ControlSink, Extensions, FrameOpen, Frames, Limits, Server, ServerConfig};
     use super::*;
 
     /// Takes `room` bytes, fails one write, then takes everything: a socket whose send timeout
@@ -744,6 +752,305 @@ mod tests {
         let stop = std::sync::atomic::AtomicBool::new(false);
         let mut patient = Patient { inner: &mut Fails, deadline: Instant::now() + Duration::from_secs(3600), stop: &stop };
         assert_eq!(patient.read(&mut [0; 1]).unwrap_err().kind(), std::io::ErrorKind::ConnectionReset);
+    }
+
+    /// An app with nothing to offer. The connections in these tests stop at `link.hello`.
+    struct NoApp;
+
+    impl ControlSink for NoApp {
+        fn submit(&self, _method: String, _params: Value) -> Option<std::sync::mpsc::Receiver<Value>> {
+            None
+        }
+    }
+
+    impl Activate for NoApp {
+        fn activate(&self, _token: Option<String>, _from_pid: Option<u32>, _open: Option<Value>) -> Activation {
+            Activation::No
+        }
+    }
+
+    impl Frames for NoApp {
+        fn open(&self, _params: &serde_json::Map<String, Value>) -> Result<FrameOpen, LinkError> {
+            Err(LinkError::NotReady("no frames".into()))
+        }
+
+        fn render(&self, _ticket: &str, _header: &Value) -> Result<(Value, Vec<u8>), LinkError> {
+            Err(LinkError::NotReady("no frames".into()))
+        }
+
+        fn close_ticket(&self, _ticket: &str) {}
+    }
+
+    /// A running server in a runtime directory of its own, removed at the end.
+    struct Host {
+        server: Option<Server>,
+        dir: std::path::PathBuf,
+    }
+
+    impl Host {
+        /// `app` names the socket or pipe, so each test passes its own.
+        fn start(app: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("cl-{app}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let config = ServerConfig {
+                app: app.into(),
+                app_version: "0.0.1".into(),
+                instance: None,
+                runtime: Some(RuntimeDir::at(&dir).unwrap()),
+                tcp_port: None,
+                sink: Arc::new(NoApp),
+                activate: Arc::new(NoApp),
+                frames: Arc::new(NoApp),
+            };
+            let limits = Limits { auth_deadline: FAR_OFF, partial_line: FAR_OFF, ..Limits::default() };
+            let server = Server::start_with_limits(config, Extensions::default(), limits).unwrap();
+            Self { server: Some(server), dir }
+        }
+
+        fn hub(&self) -> &Arc<Hub> {
+            &self.server.as_ref().unwrap().hub
+        }
+
+        fn auth_line(&self) -> String {
+            auth_line(&self.hub().record.token)
+        }
+    }
+
+    impl Drop for Host {
+        fn drop(&mut self) {
+            drop(self.server.take());
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// The auth and partial-line limits of a [`Host`]. No test waits this long.
+    const FAR_OFF: Duration = Duration::from_secs(3600);
+
+    fn hello_line(id: u32) -> String {
+        format!("{{\"id\":{id},\"method\":\"link.hello\",\"params\":{{\"protocol\":{{\"min\":1,\"max\":1}}}}}}\n")
+    }
+
+    fn auth_line(token: &str) -> String {
+        format!("{{\"id\":0,\"method\":\"auth\",\"params\":{{\"token\":\"{token}\"}}}}\n")
+    }
+
+    /// Reports each read poll that ends with no data, with the number of bytes read before it.
+    struct Polled {
+        inner: Reader,
+        read: usize,
+        quiet: std::sync::mpsc::Sender<usize>,
+    }
+
+    impl Read for Polled {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let result = self.inner.read(out);
+            match &result {
+                Ok(count) => self.read += count,
+                // An interrupted read is not a poll that ended: `LineReader` repeats it.
+                Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                    let _ = self.quiet.send(self.read);
+                }
+                Err(_) => {}
+            }
+            result
+        }
+    }
+
+    #[cfg(unix)]
+    type PeerStream = std::os::unix::net::UnixStream;
+    #[cfg(windows)]
+    type PeerStream = std::net::TcpStream;
+
+    /// Longest a test waits for a read poll or a reply before it gives up. It only stops a broken
+    /// build from hanging.
+    const HANG_GUARD: Duration = Duration::from_secs(20);
+
+    /// The client end of a connection that `Host` serves, which can wait for the server's read polls.
+    struct Peer {
+        stream: PeerStream,
+        sent: usize,
+        quiet: std::sync::mpsc::Receiver<usize>,
+    }
+
+    impl Peer {
+        /// Connect through the server's own accept functions: a local socket on Unix, TCP on Windows.
+        fn connect(host: &Host) -> Self {
+            let (report, quiet) = std::sync::mpsc::channel();
+            let wrap = |inner: Reader| -> Reader { Box::new(Polled { inner, read: 0, quiet: report }) };
+            #[cfg(unix)]
+            let stream = {
+                let runtime = RuntimeDir::at(&host.dir).unwrap();
+                let listener = bind(&runtime, "peer", 1).unwrap();
+                let path = runtime.socket_file("peer", 1);
+                let stream = PeerStream::connect(&path).unwrap();
+                accept_local(accept_stream(&listener).unwrap(), host.hub(), wrap);
+                std::fs::remove_file(&path).unwrap();
+                stream
+            };
+            #[cfg(windows)]
+            let stream = {
+                let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+                let stream = PeerStream::connect(listener.local_addr().unwrap()).unwrap();
+                accept_tcp(listener.accept().unwrap().0, host.hub(), wrap);
+                stream
+            };
+            stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
+            Self { stream, sent: 0, quiet }
+        }
+
+        fn send(&mut self, text: &str) {
+            self.stream.write_all(text.as_bytes()).unwrap();
+            self.sent += text.len();
+        }
+
+        /// Wait for one more read poll that found nothing after the server had read everything sent so
+        /// far. Reports with a smaller count are skipped. `false` when the server closed the connection instead.
+        fn polled_after_reading_all(&self) -> bool {
+            use std::sync::mpsc::RecvTimeoutError;
+
+            let give_up = Instant::now() + HANG_GUARD;
+            let mut last = 0;
+            while last != self.sent {
+                last = match self.quiet.recv_timeout(give_up.saturating_duration_since(Instant::now())) {
+                    Ok(read) => read,
+                    Err(RecvTimeoutError::Disconnected) => return false,
+                    Err(RecvTimeoutError::Timeout) => panic!("the server read {last} of {} bytes and then stalled", self.sent),
+                };
+            }
+            true
+        }
+
+        fn wait_for_a_quiet_poll(&self) {
+            assert!(self.polled_after_reading_all(), "the server closed the connection");
+        }
+
+        /// Read `N` lines while the client can still send, then end the client's side and check that
+        /// the server wrote nothing more.
+        fn replies<const N: usize>(self) -> [String; N] {
+            let mut reader = BufReader::new(self.stream);
+            let lines = std::array::from_fn(|_| {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                line
+            });
+            reader.get_ref().shutdown(std::net::Shutdown::Write).unwrap();
+            let mut rest = String::new();
+            reader.read_to_string(&mut rest).unwrap();
+            assert_eq!(rest, "", "the server wrote more than {N} lines");
+            lines
+        }
+
+        /// Return everything the server wrote before it closed the connection, while the client could
+        /// still send. A server that reads everything sent and then polls for more has not closed it.
+        fn closed_by_the_server(mut self) -> String {
+            assert!(!self.polled_after_reading_all(), "the server kept the connection open");
+            let mut text = String::new();
+            self.stream.read_to_string(&mut text).unwrap();
+            text
+        }
+    }
+
+    fn assert_authenticated(line: &str) {
+        let reply: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(reply, wire::auth_success(&json!(0)));
+    }
+
+    fn assert_hello_reply(line: &str, id: u32) {
+        let reply: Value = serde_json::from_str(line).unwrap();
+        assert_eq!((&reply["id"], &reply["ok"]), (&json!(id), &json!(true)), "{reply}");
+    }
+
+    /// A request in two pieces, with a read poll that finds nothing between them, is served.
+    #[test]
+    fn a_line_split_across_a_read_poll_is_kept() {
+        let host = Host::start("polla");
+        let line = hello_line(1);
+        for cut in [1, 23, line.len() - 2, line.len() - 1] {
+            let mut peer = Peer::connect(&host);
+            peer.send(&host.auth_line());
+            peer.send(&line[..cut]);
+            peer.wait_for_a_quiet_poll();
+            peer.send(&line[cut..]);
+            let [auth, hello] = peer.replies();
+            assert_authenticated(&auth);
+            assert_hello_reply(&hello, 1);
+        }
+    }
+
+    /// The auth line itself may arrive in pieces.
+    #[test]
+    fn an_auth_line_split_across_a_read_poll_is_kept() {
+        let host = Host::start("pollb");
+        let mut peer = Peer::connect(&host);
+        let line = host.auth_line();
+        peer.send(&line[..20]);
+        peer.wait_for_a_quiet_poll();
+        peer.send(&line[20..]);
+        let [auth] = peer.replies();
+        assert_authenticated(&auth);
+    }
+
+    /// An auth line that arrives in pieces must still carry the right token.
+    #[test]
+    fn a_split_auth_line_with_the_wrong_token_is_refused() {
+        let host = Host::start("pollc");
+        let mut peer = Peer::connect(&host);
+        let line = auth_line("wrong-token");
+        peer.send(&line[..20]);
+        peer.wait_for_a_quiet_poll();
+        peer.send(&line[20..]);
+        assert_eq!(peer.closed_by_the_server(), format!("{}\n", wire::auth_failure()));
+    }
+
+    /// A read poll that finds nothing means "idle, keep waiting". On Linux it surfaces as
+    /// `WouldBlock` ("Resource temporarily unavailable"), elsewhere as `TimedOut`.
+    #[test]
+    fn a_connection_idle_across_read_polls_still_answers() {
+        let host = Host::start("polld");
+        let mut peer = Peer::connect(&host);
+        peer.send(&host.auth_line());
+        peer.send(&hello_line(1));
+        for _ in 0..3 {
+            peer.wait_for_a_quiet_poll();
+        }
+        peer.send(&hello_line(2));
+        let [auth, before, after] = peer.replies();
+        assert_authenticated(&auth);
+        assert_hello_reply(&before, 1);
+        assert_hello_reply(&after, 2);
+    }
+
+    /// Hands out `text` in one read, which takes `takes` on `clock`.
+    struct SlowRead {
+        text: std::io::Cursor<String>,
+        takes: Duration,
+        clock: Arc<Mutex<Instant>>,
+    }
+
+    impl Read for SlowRead {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            *self.clock.lock().unwrap() += self.takes;
+            self.text.read(out)
+        }
+    }
+
+    /// An auth line that completes after the deadline does not authenticate, even when no read poll
+    /// has ended since the deadline passed.
+    #[test]
+    fn an_auth_line_that_completes_after_the_deadline_is_refused() {
+        let host = Host::start("polle");
+        let second = Duration::from_secs(1);
+        for (takes, in_time) in [(FAR_OFF - second, true), (FAR_OFF, false), (FAR_OFF + second, false)] {
+            let (writer, seen) = rig(usize::MAX);
+            let clock = Arc::new(Mutex::new(Instant::now()));
+            let read = SlowRead { text: std::io::Cursor::new(host.auth_line()), takes, clock: Arc::clone(&clock) };
+            let line: Box<dyn Read + Send> = Box::new(read);
+            let now = || *clock.lock().unwrap();
+            let result = authenticate(host.hub(), &mut BufReader::new(line), &mut LineReader::new(MAX_LINE), &writer, now);
+            assert_eq!(result.is_ok(), in_time, "a line that takes {takes:?}");
+            let answer = if in_time { wire::auth_success(&json!(0)) } else { wire::auth_failure() };
+            assert_eq!(String::from_utf8(seen.lock().unwrap().clone()).unwrap(), format!("{answer}\n"));
+        }
     }
 
     /// Far more than a socket buffer holds, so one write has to wait for the peer to read.

@@ -193,11 +193,10 @@ fn presses_of_one_frame_move_a_shared_letter_in_the_order_typed() {
     fixture.os(Os::Linux).settle();
     let title = fixture.by_label("File").expect("File title");
     fixture.click(&title).settle();
+    // The key comes up after each press: a press of a key that is still down is a repeat.
     let press = |key: Key, text: &str| {
-        [
-            egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE },
-            egui::Event::Text(text.to_owned()),
-        ]
+        let event = |pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Modifiers::NONE };
+        [event(true), egui::Event::Text(text.to_owned()), event(false)]
     };
     let focused = |fixture: &Fixture, label: &str| {
         let row = fixture.by_label(label).unwrap_or_else(|| panic!("no row {label}"));
@@ -244,4 +243,36 @@ fn enter_in_the_frame_of_a_shared_letter_runs_the_row_by_press_order() {
         assert_eq!(fired(&fixture), [ran], "the press order decides which row Enter runs");
         fixture.settle();
     }
+}
+
+/// A screen reader's click in the frame of a letter names its own row: the letter moves the focus or runs its row, and
+/// does not take the click along.
+#[trial]
+fn an_accessibility_click_in_the_frame_of_a_shared_letter_runs_the_row_it_names() {
+    use egui::accesskit::{Action, ActionRequest, NodeId, TreeId};
+
+    const FIXED: &[(&str, Option<char>)] = &[("new.light", Some('L')), ("new.levels", Some('L'))];
+    let rows = vec![Item::new("new.light", "Light").into(), Item::new("new.levels", "Levels").into(), Item::new("new.color", "Color").into()];
+    let bar = Tracked::new(MenuBar::new(vec![Menu::new("File", rows)]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).fixed_mnemonics(FIXED).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let title = fixture.by_label("File").expect("File title");
+    fixture.click(&title).settle();
+    let color = fixture.by_label("Color").expect("Color row");
+    fixture.frame(vec![
+        egui::Event::Key { key: Key::L, physical_key: Some(Key::L), pressed: true, repeat: false, modifiers: Modifiers::NONE },
+        egui::Event::Text("l".to_owned()),
+        egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: NodeId(color.node.raw()),
+            data: None,
+        }),
+    ]);
+    fixture.settle();
+    let fired: Vec<String> =
+        craft_ui::runtime::frame::take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id.to_string()).collect();
+    assert_eq!(fired, ["new.color"], "the click runs the row it names, and the shared letter runs nothing");
 }
