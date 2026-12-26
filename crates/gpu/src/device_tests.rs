@@ -2,7 +2,7 @@
 
 use crate::device::drm::{self, DisplayCard, display_cards_in};
 use crate::device::linux::{Asked, Candidate, Why, choose};
-use crate::device::windows::{Dx12Adapter, choose_backends, dx12_compiler};
+use crate::device::windows::{Dx12Adapter, choose_backends, dx12_compiler, parse_user_gpu_preference, power_preference};
 use egui_wgpu::wgpu::{Backends, DeviceType, Dx12Compiler, PowerPreference};
 use std::fs;
 use std::path::Path;
@@ -40,6 +40,28 @@ fn dx12_compiles_with_fxc_unless_asked() {
     assert!(matches!(dx12_compiler(None), Dx12Compiler::Fxc));
     assert!(matches!(dx12_compiler(Some("bogus")), Dx12Compiler::Fxc));
     assert!(matches!(dx12_compiler(Some("dxc")), Dx12Compiler::DynamicDxc { .. }));
+}
+
+/// On Windows, precedence is: `WGPU_POWER_PREF` > per-app Windows Graphics Settings
+/// (`UserGpuPreferences`) > `PowerPreference::None` (primary-display adapter).
+#[test]
+fn windows_power_preference_honors_env_and_user_gpu_preferences() {
+    assert_eq!(power_preference(None, None), PowerPreference::None);
+    assert_eq!(power_preference(None, Some(PowerPreference::LowPower)), PowerPreference::LowPower);
+    assert_eq!(power_preference(None, Some(PowerPreference::HighPerformance)), PowerPreference::HighPerformance);
+    // Explicit `WGPU_POWER_PREF` always wins over the per-app Windows setting.
+    assert_eq!(power_preference(Some(PowerPreference::HighPerformance), Some(PowerPreference::LowPower)), PowerPreference::HighPerformance);
+    assert_eq!(power_preference(Some(PowerPreference::LowPower), Some(PowerPreference::HighPerformance)), PowerPreference::LowPower);
+    assert_eq!(power_preference(Some(PowerPreference::None), Some(PowerPreference::HighPerformance)), PowerPreference::None);
+
+    // `HKCU\Software\Microsoft\DirectX\UserGpuPreferences` value parsing.
+    assert_eq!(parse_user_gpu_preference("GpuPreference=1;"), Some(PowerPreference::LowPower));
+    assert_eq!(parse_user_gpu_preference("GpuPreference=2;"), Some(PowerPreference::HighPerformance));
+    assert_eq!(parse_user_gpu_preference("GpuPreference=0;"), None);
+    assert_eq!(parse_user_gpu_preference("SwapEffectUpgradeEnable=1;GpuPreference=2;"), Some(PowerPreference::HighPerformance));
+    assert_eq!(parse_user_gpu_preference(" gpupreference = 1 "), Some(PowerPreference::LowPower));
+    assert_eq!(parse_user_gpu_preference("AppStatus=0;"), None);
+    assert_eq!(parse_user_gpu_preference(""), None);
 }
 
 const AMD: (u32, u32, &str) = (0x1002, 0x1638, "0000:05:00.0");
