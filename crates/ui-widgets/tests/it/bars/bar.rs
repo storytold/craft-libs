@@ -987,6 +987,25 @@ fn a_narrow_bar_gives_way_from_its_end_so_the_message_elides_before_the_readout(
     assert!(!cut(&narrow, "Doc"), "the readout's text was cut while the message after it could still give way");
 }
 
+#[trial]
+fn the_status_readout_shows_the_apps_text_for_the_current_tool() {
+    let mut fixture = Fixture::new(|ui| {
+        let mut values = StatusValues::default();
+        values.current_tool_text = Some("Gradient/Linear".to_owned());
+        Bar::new("Status", BarKind::Status).show(ui, |ui, _| {
+            StatusReadout::new(Bind::given(1.0), Size::new(2000.0, 1500.0), StatusItem::CurrentTool, &values).show(ui);
+        });
+    });
+    fixture.room(Vec2::new(600.0, 80.0)).settle();
+    let readout = fixture.texts().iter().find(|text| text.text == "Gradient/Linear").expect("the app's text");
+    assert!(
+        !readout.elided && readout.rect.min.x + SLACK >= readout.clip.min.x && readout.rect.max.x <= readout.clip.max.x + SLACK,
+        "the app's text is clipped: {:?} outside {:?}",
+        readout.rect,
+        readout.clip,
+    );
+}
+
 fn status_zoom(zoom: f64, comma: bool) -> Fixture {
     let mut fixture = Fixture::new(move |ui| {
         let size = Size::new(2000.0, 1500.0);
