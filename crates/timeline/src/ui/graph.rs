@@ -1,10 +1,12 @@
 //! `GraphEditor`: keyframed values (or their speed) as curves over time (N1.08), a leaf with a content painter for the
 //! plot and parts for the keys, the handles and the bottom bar.
 
+pub(crate) mod resize;
 pub(crate) mod scale;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+pub use resize::GraphResize;
 pub use scale::GraphScale;
 
 use craft_behavior::kurbo;
@@ -572,6 +574,9 @@ pub struct GraphEditor<'a> {
     #[style_key]
     #[prop]
     layout: GraphLayout,
+    /// The height of an inline graph in points, instead of the standard one for its mode ([`GraphResize`] changes it).
+    #[prop(into, quantity = "points")]
+    plot_height: Option<f32>,
     picked: Option<SelectionChange<KeyframeId>>,
     keys: Option<DragEvent<GraphKeyMove>>,
     handle: Option<DragEvent<HandleMove>>,
@@ -597,6 +602,7 @@ impl<'a> GraphEditor<'a> {
             reference: &[],
             playhead: Tick::ZERO,
             layout: GraphLayout::Full,
+            plot_height: None,
             picked: None,
             keys: None,
             handle: None,
@@ -905,8 +911,9 @@ fn applied(selection: &Selection<KeyframeId>, change: &SelectionChange<KeyframeI
     next
 }
 
-/// How tall a graph under a property row is: a value graph a standard plot, a speed graph, one curve read against zero,
-/// a short one. The one plot-height measure the histograms use, so the graph and its [`GraphScale`] stand as high.
+/// How tall a graph under a property row is where the host sets no height: a value graph a standard plot, a speed
+/// graph, one curve read against zero, a short one. The one plot-height measure the histograms use, so the graph and
+/// its [`GraphScale`] stand as high.
 pub(crate) fn inline_plot(mode: GraphMode) -> PlotHeight {
     if mode == GraphMode::Speed { PlotHeight::Short } else { PlotHeight::Standard }
 }
@@ -964,11 +971,14 @@ impl Component for GraphEditor<'_> {
     }
 
     /// As wide as its room, a plot high over the bottom bar. Under a property row the plot is as high as
-    /// `inline_plot` says for its mode.
+    /// `inline_plot` says for its mode, or as the host set ([`GraphEditor::plot_height`]).
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let height = match self.layout {
             GraphLayout::Full => cx.style.plot + cx.style.button,
-            GraphLayout::Inline => cx.style.control * inline_plot(cx.value().map_or(GraphMode::Value, |range| range.mode)).controls(),
+            GraphLayout::Inline => {
+                let standard = || cx.style.control * inline_plot(cx.value().map_or(GraphMode::Value, |range| range.mode)).controls();
+                self.plot_height.unwrap_or_else(standard)
+            }
         };
         Vec2::new(0.0, height)
     }
