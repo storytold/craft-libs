@@ -497,6 +497,17 @@ fn a_source_replaces_the_category_list_and_a_category_it_lacks_shows_the_entire_
 
     let category = fx.by_label("Category").expect("the category list");
     fx.click(&category).settle();
+    fx.key(egui::Key::ArrowDown, egui::Modifiers::NONE).settle();
+    assert!(!visible(&fx, 'A') && visible(&fx, 'B'), "the grid follows the entry the keys reach");
+    fx.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert!(visible(&fx, 'A'));
+    assert_eq!(settings.borrow().category, "Ornaments", "a preview that is cancelled saves nothing");
+
+    fx.click(&category).settle();
+    fx.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert_eq!(settings.borrow().category, "Entire Font", "picking the entry already shown saves it");
+
+    fx.click(&category).settle();
     assert!(fx.by_label("Punctuation").is_none(), "the shared list is replaced");
     let fractions = fx.by_label("Fractions").expect("the source's own category");
     fx.click(&fractions).settle();

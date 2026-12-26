@@ -10,7 +10,7 @@ pub(crate) mod stories;
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use craft_behavior::{IconId, Selection};
+use craft_behavior::{EditEvent, IconId, Selection};
 use craft_host::Section;
 use craft_ui::contract::{
     ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, NoValue, Outcome, Pad, Pattern, Props, Remember as _, SelectMode, Show as _,
@@ -329,6 +329,10 @@ struct CellsCache {
     cells: Arc<Vec<GlyphCell>>,
 }
 
+/// The category the arrow keys or the wheel show before it is picked: the grid follows it, the settings do not.
+#[derive(Clone, Default)]
+struct CategoryPreview(Option<String>);
+
 /// The tile selection of the main grid and the host's last mark in the shown cells.
 #[derive(Clone, Default)]
 struct Marked {
@@ -616,7 +620,8 @@ impl<'a> GlyphsPanel<'a> {
             let groups = source.category_groups(&words, face.0, face.1);
             let offered = groups.iter().flatten().any(|(id, _)| *id == state.category);
             let shown = if offered { state.category.clone() } else { CATEGORIES[0].to_owned() };
-            let mut category = shown.clone();
+            let mut preview = std::mem::take(cx.memory::<CategoryPreview>()).0;
+            let mut picked_category = None;
             let mut category_controls = |ui: &mut Ui| {
                 Text::new(words.show.clone()).show(ui);
                 let mut entries: Vec<Entry<String>> = Vec::new();
@@ -626,18 +631,32 @@ impl<'a> GlyphsPanel<'a> {
                     }
                     entries.extend(group.iter().map(|(id, name)| Entry::new(id.clone(), name.clone())));
                 }
-                Select::new(words.category.clone(), Bind::bound(&mut category), &entries)
+                let edit = Select::new(words.category.clone(), Bind::given(shown.clone()), &entries)
                     .id(picker_ids.with("category"))
                     .sizing(Sizing::FillWidth)
                     .show(ui);
+                for event in edit.events.iter() {
+                    match event {
+                        EditEvent::Update { value, .. } => preview = Some(value.clone()),
+                        EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
+                            preview = None;
+                            picked_category = Some(after.clone());
+                        }
+                        EditEvent::Cancel { .. } => preview = None,
+                        _ => {}
+                    }
+                }
             };
             if compact {
                 Stack::new().id(picker_ids.with("category-controls")).fill_width().show(ui, |ui, _| category_controls(ui));
             } else {
                 Row::new().id(picker_ids.with("category-controls")).fill_width().show(ui, |ui, _| category_controls(ui));
             }
-            if category != shown {
-                state.category.clone_from(&category);
+            // Only a pick is saved, also one of the entry shown in place of a category the face lacks.
+            let category = preview.clone().or_else(|| picked_category.clone()).unwrap_or(shown);
+            *cx.memory::<CategoryPreview>() = CategoryPreview(preview);
+            if let Some(picked) = picked_category {
+                state.category = picked;
             }
 
             // Recently used.
