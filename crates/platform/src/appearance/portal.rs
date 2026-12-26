@@ -890,16 +890,19 @@ async fn watch_connection(
     let mut answers = Answers { standard, gnome, desktop: Some(desktop), gnome_caret: Some(gnome_caret) };
     let portal_contrast = contrast.flatten();
     let mut portal = Known { portal_contrast, motion, gnome_motion, kde_motion, portal_text_scale, gnome_text_scale, ..Known::default() };
+    let earlier = desktop.known.get();
     // The bus is there without the portal too, and then every read fails.
-    let answered = combined(standard, gnome).is_some() || portal != Known::default();
+    let answered =combined(standard, gnome).is_some() || portal != Known::default();
     if contrast.is_none() {
         // A read that failed does not say that the key is gone, so what the portal said earlier stands.
-        portal.portal_contrast = desktop.known.get().portal_contrast;
+        portal.portal_contrast = earlier.portal_contrast;
     }
     portal.publish_final(shared);
+    // With no answer but that the contrast key is missing, only the earlier contrast goes.
+    let first = if answered{ portal } else { Known { portal_contrast: portal.portal_contrast, ..earlier } };
     // The desktop's own schemas answer before the theme settles `wait_first`, so the first frame has them too. The
     // caret's reads go on beside them.
-    let ((), caret) = first_of_two(desktop.begin(answered.then_some(portal)), caret).await;
+    let ((), caret) = first_of_two(desktop.begin(Some(first)), caret).await;
     publish_first_reads(shared, fallbacks, desktop);
     let caret = read_rest(shared, fallbacks, &connection, combined(standard, gnome), caret).await?;
     *connected = true;
@@ -1621,6 +1624,23 @@ mod tests {
             })?;
             assert_eq!(published, expected);
         }
+        Ok(())
+    }
+    // A missing contrast key takes the earlier contrast back also when the portal answers for nothing else, and leaves the
+    // earlier motion. Without that, the session ends with an error once the held caret calls are given up.
+    #[test]
+    fn a_portal_that_only_lacks_the_contrast_key_takes_the_earlier_contrast_back() -> Result<(), Box<dyn std::error::Error>> {
+        let ((earlier, motion), _) = with_portal(true, Vec::new(), true, async |portal| {
+            portal.schema.says(GNOME_MOTION, "true");
+            let known = Known { portal_contrast: Some(Contrast::High), motion: Some(true), ..Known::default() };
+            portal.desktop.begin(Some(known)).await;
+            portal.desktop.publish(&portal.shared);
+            let earlier = contrast(&portal.shared);
+            portal.until(|shared| contrast(shared) == 0).await;
+            Ok((earlier, portal.shared.motion.load(Ordering::Acquire)))
+        })?;
+        assert_eq!(earlier, 2, "the earlier portal asked for more contrast");
+        assert_eq!(motion, 2, "the earlier portal still asks for reduced motion");
         Ok(())
     }
     // With no color scheme, the session ends for the next attempt unless a GNOME desktop's portal has the caret's keys.
