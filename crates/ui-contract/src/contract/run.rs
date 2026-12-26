@@ -2110,6 +2110,26 @@ fn measure_step(
         measured(t, &MeasureIn { ui: &*ui, env, proposal, room }, style, resolved, extent)
     };
     let (size, inputs) = ask(&mut *t, Proposal::Ideal, room, extent);
+    // What a leaf that a row counts asks for in no room (the `Ideal` size), and the least width at which its content
+    // shows whole.
+    let counted = matches!(shrink, Some(crate::layout::Shrink::Count(_))) && shape == ShapeKind::Leaf;
+    let asked = counted.then(|| {
+        let input = MeasureIn { ui, env, proposal: Proposal::Ideal, room: None };
+        let (content, _) = t.measure_content(&input, resolved);
+        (steps::measure(style, &input, content, Vec2::ZERO, resolved).x, steps::whole(style, content, Vec2::ZERO, resolved))
+    });
+    // The row gives the leaf no more than that, so in a row sized from its content one that takes the room it is offered
+    // (a picture) is counted at it: a body after it, which gets the width it was counted at, is then counted in the room
+    // the leaf leaves it, not in what a leaf across the whole line leaves. A row given its width counts the leaf at the
+    // room, and a body that fills the row takes the rest whatever it was counted at.
+    let takes_room = |ideal: f32| !begun.place.gives_width() && room.is_some() && size.x > ideal + 0.5;
+    let (room, size, inputs) = match asked.filter(|(ideal, _)| takes_room(*ideal)) {
+        Some((ideal, _)) => {
+            let (size, inputs) = ask(&mut *t, Proposal::Ideal, Some(ideal), extent);
+            (Some(ideal), size, inputs)
+        }
+        None => (room, size, inputs),
+    };
     let uncapped = size;
     let ideal = Call { proposal: Proposal::Ideal, room, inputs, took: size };
     // A control in a label scope reports its narrowest width, in a measuring run too: the real run's label step reads
@@ -2224,11 +2244,7 @@ fn measure_step(
     };
     match shrink {
         Some(crate::layout::Shrink::Count(row)) if shape == ShapeKind::Leaf => {
-            // The `Ideal` size in no room, and the least width at which its content shows whole.
-            let input = MeasureIn { ui, env, proposal: Proposal::Ideal, room: None };
-            let (content, _) = t.measure_content(&input, resolved);
-            let ideal = steps::measure(style, &input, content, Vec2::ZERO, resolved).x;
-            let whole = steps::whole(style, content, Vec2::ZERO, resolved);
+            let (ideal, whole) = asked.unwrap_or((size.x, size.x));
             let least = ask(&mut *t, Proposal::Min, None, Vec2::ZERO).0.x;
             crate::layout::report_shrink(ctx, row, id, size.x, ideal, Some((whole, least)), (t.cut_first(), None));
         }

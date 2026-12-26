@@ -5513,6 +5513,48 @@ fn a_windows_popup_hides_while_its_taskbar_palette_is_minimized() {
     assert!(shown, "the popup window is shown after the palette is restored");
 }
 
+/// A Windows palette opened in a window the app built with egui itself hides while the document that window's builder names
+/// as its owner is minimized. The palette of a window without an owner stays.
+#[trial]
+fn a_windows_palette_hides_while_the_owner_its_windows_builder_names_is_minimized() {
+    let os = Os::Windows;
+    let window = ViewportId::from_hash_of("egui window");
+    for (owned, expected) in [(true, vec![false, true]), (false, vec![])] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                    let document = ui.ctx().viewport_id();
+                    // The body can run in the main window before the document's window opens.
+                    if document == ViewportId::ROOT {
+                        return;
+                    }
+                    let builder = ViewportBuilder::default().with_title("egui window");
+                    let builder = if owned { builder.with_owner(document) } else { builder };
+                    ui.ctx().show_viewport_immediate(window, builder, |ui, _| {
+                        Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                    });
+                });
+            })
+        };
+        let settle = || (0..4).map(|_| frame()).collect::<Vec<_>>();
+        let opening = settle();
+        let document = builder_titled(&opening[3], "document").0;
+        let (tool, builder) = builder_titled(&opening[3], "tool");
+        assert_eq!(builder.owner, Some(window), "premise: the palette belongs to the egui window");
+        // Only the document uses the root children's facts: the windows nested in it have their own.
+        windows.child_info(ViewportInfo { minimized: Some(true), ..windows.facts(document) });
+        let minimized = [document, window, tool].map(|id| windows.facts(id).minimized == Some(true));
+        assert_eq!(minimized, [true, false, false], "premise: owned: {owned}: only the document is minimized");
+        let mut frames = settle();
+        windows.child_info(ViewportInfo { minimized: Some(false), ..windows.facts(document) });
+        frames.extend(settle());
+        let visibility: Vec<_> = frames.iter().flat_map(|out| visibility_commands(out, tool)).collect();
+        assert_eq!(visibility, expected, "owned: {owned}: the palette's visibility as the document is minimized and restored");
+    }
+}
+
 /// A replacement Windows palette opens hidden while its document owner is minimized and shows when it is restored.
 #[trial]
 fn an_owned_windows_palette_recreated_while_its_owner_is_minimized_shows_on_restore() {
