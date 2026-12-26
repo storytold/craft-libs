@@ -427,6 +427,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `secret::holds_secret` finds a binary secret key that comes after data of partial length, such as an encrypted
   message.
 
+### craft-openpgp: revocations of old versions and after the end of a key, and the size of a joined key
+
+- A revocation of signature version 2 or 3 by the key itself counts, for the key, a User ID or a subkey, in Public keys
+  and in `secret::read`. Before, a Public key with one was read as not revoked, and `secret::read` refused the file. A
+  malformed one leaves out the key, as one of version 4 does.
+- `PublicKey::parse`, `parse_autocrypt` and `keys_in_message` leave out a key with a revocation that names the key as
+  its issuer, or a malformed one, after a packet that ends the key: a trust packet, which old key rings have, or a User ID
+  after a subkey. Before, the key was read without it. A key that another revocation revokes whole is still read.
+- An address that two User IDs of a key hold is the key's until the later of their self-signatures ends. Before, the first
+  one decided.
+- A kept signature has nothing in its unhashed area, which isn't signed, but the subpackets that name its issuer and a
+  subkey's signature back to the primary key. `KeyRing::insert` could join copies of a key into one whose `to_bytes`
+  `PublicKey::parse` refuses as too large. It now adds only the revocations of a copy, with the
+  certifications that take one back if they fit, when the two are too large together.
+
 ### craft-openpgp: repeated User IDs and subkeys, and malformed signatures, in Public keys
 
 - When a key holds the same User ID more than once, a revocation on any copy counts, unless a newer certification on
@@ -442,8 +457,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   first, whatever order they come in. Before, it was the last one, and a copy of the key could change it.
 - A signing subkey whose signature back to the primary key uses MD5 no longer signs for the key.
 - `PublicKey::parse`, `parse_autocrypt` and `keys_in_message` leave out a key with a malformed revocation after a User ID
-  or a subkey, as they did for one after the primary key. One of version 2 or 3 is passed over, malformed or not, and so
-  is one after a user attribute or a subkey that can't be read.
+  or a subkey, as they did for one after the primary key. One after a user attribute or a subkey that can't be read is
+  passed over.
 - A key is read, and told as revoked, when a revocation of the whole key checks and another one is malformed. A
   malformed signature after the primary key that is no revocation is passed over. Before, both left out the key.
 - Each key of a binary block is read by itself. Before, a key could be left out because the one after it can't be read.
