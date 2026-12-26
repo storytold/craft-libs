@@ -233,10 +233,10 @@ fn a_first_page_master_followed_by_another_is_a_different_first_page() {
 }
 
 #[test]
-fn master_pages_naming_each_other_take_the_next_ones_own_headers() {
-    // LibreOffice's Left Page and Right Page name each other as next: the pages after the first
-    // take the other master's own header, whatever order the masters are gone through in (each
-    // import hashes them afresh, so a few imports cover both orders).
+fn master_pages_naming_each_other_alternate_their_headers() {
+    // LibreOffice's Left Page and Right Page name each other as next: the pages alternate between
+    // the two masters' own headers, whatever order the masters are gone through in (each import
+    // hashes them afresh, so a few imports cover both orders).
     let ns = crate::text::tests::NS_T;
     let styles = format!(
         r#"<office:document-styles {ns}><office:styles><style:style style:name="Opening" style:family="paragraph" style:master-page-name="Right_20_Page"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Left_20_Page" style:page-layout-name="pm1" style:next-style-name="Right_20_Page"><style:header><text:p>Left head</text:p></style:header></style:master-page><style:master-page style:name="Right_20_Page" style:page-layout-name="pm1" style:next-style-name="Left_20_Page"><style:header><text:p>Right head</text:p></style:header></style:master-page></office:master-styles></office:document-styles>"#
@@ -253,9 +253,56 @@ fn master_pages_naming_each_other_take_the_next_ones_own_headers() {
                 .unwrap_or_default()
         };
         let sec = &d.last_section;
-        assert_eq!(text(sec.headers.first), "Right head", "the first page is the Right Page's own");
-        assert_eq!(text(sec.headers.default), "Left head", "the pages after it the Left Page's");
+        assert!(sec.title_page && d.settings.even_odd_headers);
+        // Page numbers 1..=5 pick the header the way a viewer does: first, then even or odd.
+        let page = |n: u32| match n {
+            1 => sec.headers.first,
+            n if n % 2 == 0 => sec.headers.even,
+            _ => sec.headers.default,
+        };
+        let shown: Vec<String> = (1..=5).map(|n| text(page(n))).collect();
+        assert_eq!(shown, ["Right head", "Left head", "Right head", "Left head", "Right head"]);
     }
+}
+
+#[test]
+fn a_section_after_alternating_master_pages_keeps_its_own_header_on_even_pages() {
+    // Left and Right pages turn on even-page headers for the whole document: a later section on
+    // another master shows its own header on its even pages too, not the Left Page's.
+    let ns = crate::text::tests::NS_T;
+    let styles = format!(
+        r#"<office:document-styles {ns}><office:styles><style:style style:name="Opening" style:family="paragraph" style:master-page-name="Right_20_Page"/><style:style style:name="Later" style:family="paragraph" style:master-page-name="Plain"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Left_20_Page" style:page-layout-name="pm1" style:next-style-name="Right_20_Page"><style:header><text:p>Left head</text:p></style:header></style:master-page><style:master-page style:name="Right_20_Page" style:page-layout-name="pm1" style:next-style-name="Left_20_Page"><style:header><text:p>Right head</text:p></style:header></style:master-page><style:master-page style:name="Plain" style:page-layout-name="pm1"><style:header><text:p>Plain head</text:p></style:header></style:master-page></office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {ns}><office:body><office:text><text:p text:style-name="Opening">Recto.</text:p><text:p text:style-name="Later">Appendix.</text:p></office:text></office:body></office:document-content>"#
+    );
+    let d = import(&crate::text::tests::package(&content, Some(&styles))).unwrap();
+    let text = |id: Option<u32>| -> String {
+        id.and_then(|id| d.parts.get(&id)).map(|p| p.blocks.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect()).unwrap_or_default()
+    };
+    let sec = &d.last_section;
+    assert!(d.settings.even_odd_headers);
+    assert_eq!(text(sec.headers.default), "Plain head");
+    assert_eq!(text(sec.headers.even), "Plain head", "{:?}", sec.headers);
+}
+
+#[test]
+fn alternating_master_pages_show_the_even_masters_left_page_header() {
+    // The even pages are the Left Page's left-hand ones: its own left-page header goes there.
+    let ns = crate::text::tests::NS_T;
+    let styles = format!(
+        r#"<office:document-styles {ns}><office:styles><style:style style:name="Opening" style:family="paragraph" style:master-page-name="Right_20_Page"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Left_20_Page" style:page-layout-name="pm1" style:next-style-name="Right_20_Page"><style:header><text:p>Left main</text:p></style:header><style:header-left><text:p>Left even</text:p></style:header-left></style:master-page><style:master-page style:name="Right_20_Page" style:page-layout-name="pm1" style:next-style-name="Left_20_Page"><style:header><text:p>Right head</text:p></style:header></style:master-page></office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {ns}><office:body><office:text><text:p text:style-name="Opening">Recto.</text:p></office:text></office:body></office:document-content>"#
+    );
+    let d = import(&crate::text::tests::package(&content, Some(&styles))).unwrap();
+    let text = |id: Option<u32>| -> String {
+        id.and_then(|id| d.parts.get(&id)).map(|p| p.blocks.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect()).unwrap_or_default()
+    };
+    let sec = &d.last_section;
+    assert_eq!(text(sec.headers.default), "Right head");
+    assert_eq!(text(sec.headers.even), "Left even", "{:?}", sec.headers);
 }
 
 #[test]
