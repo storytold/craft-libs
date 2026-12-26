@@ -1090,6 +1090,8 @@ struct Probe {
     cancel_urls: Vec<String>,
     secondary_presses: usize,
     release_count: usize,
+    /// The document x a point at x = 96 snaps to in the release call, when set.
+    release_snap: Option<f64>,
     log: Log,
 }
 
@@ -1115,6 +1117,7 @@ impl Probe {
             cancel_urls: Vec::new(),
             secondary_presses: 0,
             release_count: 0,
+            release_snap: None,
             log: Rc::clone(log),
         }
     }
@@ -1168,9 +1171,12 @@ impl CanvasTool for Probe {
         self.space_drags.push(cx.held(craft_keymap::Key::Space));
     }
 
-    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
+    fn release(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) {
         self.note("release");
         self.release_count += 1;
+        if self.release_snap.is_some() {
+            self.release_snap = Some(cx.snap_to(Point::new(96.0, 0.0), craft_behavior::geometry::SnapKinds::ALL).x);
+        }
     }
 
     fn hover(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
@@ -5536,4 +5542,27 @@ fn a_qualified_region_does_not_steal_a_controls_drag_when_alt_is_pressed_later()
     fixture.move_to(at + Vec2::new(30.0, 20.0)).release_at(at + Vec2::new(30.0, 20.0));
     assert_eq!(fixture.tool().recorder.count(Call::Press), 0);
     assert_ne!(*crop.borrow(), before, "the control that received the ordinary press finishes its drag");
+}
+
+/// Where a point at x = 96 lands in the release call, with a guide at x = 100: a press with no modifiers, then a
+/// button-up carrying `at_release` while `held` is what the window holds in that frame. A button event that names
+/// no modifiers carries the held ones, so a differing button-up names its own.
+fn release_snap_with(held: Modifiers, at_release: Modifiers) -> Option<f64> {
+    let log = Log::default();
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide));
+    let mut main = Probe::new("main", &log);
+    main.release_snap = Some(0.0);
+    let mut rig = Rig::new(main, &log, Some(Snap::new(Arc::new(targets), SnapOptions::default())));
+    let at = rig.centre();
+    rig.fixture.frame(vec![pointer::moved(at), pointer::press(at)]);
+    rig.fixture.hold(held).frame(vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: at_release }]);
+    rig.main.borrow().release_snap
+}
+
+// Control is the suspend key on every OS: Ctrl elsewhere, the Control key on macOS.
+#[trial]
+fn a_release_snaps_with_the_modifiers_of_the_button_up() {
+    assert_eq!(release_snap_with(Modifiers::CTRL, Modifiers::SHIFT), Some(100.0), "Control is held but the button-up did not carry it");
+    assert_eq!(release_snap_with(Modifiers::NONE, Modifiers::CTRL), Some(96.0), "Control down at the release suspends snapping");
 }

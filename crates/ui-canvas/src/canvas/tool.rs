@@ -291,7 +291,8 @@ pub(crate) type HudRequest = (Vec<(Label, String)>, Option<Pos2>);
 pub struct ToolContext<'a> {
     /// The pointer's last sample this pass; `None` while the pointer is off the canvas and no gesture runs.
     pub pointer: Option<ToolPointer>,
-    /// The modifiers held now.
+    /// The modifiers held now; in a `release` call, and a `drag` call delivered with the release, the ones the button-up
+    /// carried (`ToolPointer::mods`).
     pub mods: Mods,
     /// The canvas on screen.
     pub rect: Rect,

@@ -1021,6 +1021,7 @@ impl<'m> ToolHost<'m> {
             hover_scrolls: false,
             pending_drag: None,
             ended_session: false,
+            release_mods: false,
             hovered: false,
             answered: false,
             gesture_lines: None,
@@ -1649,6 +1650,8 @@ struct Run<'a, 't> {
     pending_drag: Option<DragRequest>,
     /// The gesture whose release or cancel is being delivered started a drag session.
     ended_session: bool,
+    /// The release of the gesture is being delivered: its calls run with the pointer's modifiers, not the ones held at the start of the pass.
+    release_mods: bool,
     /// The tool had a press or a drag call this pass: what it asked to show beside the pointer replaces the gesture's box.
     answered: bool,
     /// Where the snap lines and measures of the pass's last press or drag call sit in `requests`.
@@ -1676,7 +1679,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
             .navigation(self.navigation)
             .pointer_motion(pointer::with_pass_pointer(self.ctx, |pass| pass.moved))
             .pointer(pointer)
-            .mods(self.mods)
+            .mods(pointer.filter(|_| self.release_mods).map_or(self.mods, |pointer| pointer.mods))
             .time(self.time)
             .slop(self.slop)
             .down(self.down)
@@ -2328,6 +2331,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 }
                 self.every_move(start, press);
                 let pointer = press_pointer(start, pos, self.time, press, self.kind, self.verified_kind);
+                self.release_mods = true;
                 if let Some(active) = self.state.gesture {
                     // A press that moved past slop and came up within one pass is still a drag.
                     let final_drag = !click && !active.dragged;
@@ -2345,6 +2349,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
                     }
                 }
                 self.end(pointer);
+                self.release_mods = false;
                 self.state.spent = false;
                 // A secondary press the tool refused, or took to move the view (`CanvasTool::secondary_navigates`, the
                 // momentary Hand), asks for the menu when it comes up as a click: a right drag pans, orbits or does
