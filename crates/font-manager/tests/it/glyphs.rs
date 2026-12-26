@@ -412,6 +412,11 @@ fn a_recent_glyph_is_selected_by_a_click_and_inserted_once_by_a_double_click() {
     fx.click(&arrow).settle();
     assert_eq!(*inserted.borrow(), [GlyphCell::Char('→')], "a double-click inserts the glyph once");
     assert_eq!(glyphs(&settings.borrow()), ["→", "€"], "the glyph moves to the front, without a duplicate");
+
+    // The selection went along: Enter takes the same glyph again, not the one now in its old place.
+    assert!(selected(&fx, '→') && !selected(&fx, '€'), "the used glyph stays selected");
+    fx.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*inserted.borrow(), [GlyphCell::Char('→'); 2], "Enter inserts the selected glyph");
 }
 
 /// storytold/photocraft#30286: a recent glyph took the font the panel showed.

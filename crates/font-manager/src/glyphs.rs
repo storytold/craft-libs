@@ -400,10 +400,11 @@ struct CellsCache {
     cells: Arc<Vec<GlyphCell>>,
 }
 
-/// The tile selection of the main grid and the host's last mark in the shown cells.
+/// The tile selections of the main grid and the recently used row, and the host's last mark in the shown cells.
 #[derive(Clone, Default)]
 struct Marked {
     selection: Selection<usize>,
+    recent: Selection<usize>,
     host: Option<(GlyphCell, usize)>,
 }
 
@@ -458,6 +459,13 @@ fn recent_cells(recent: &[RecentGlyph], face: (&str, &str)) -> Vec<(GlyphCell, G
         }
     }
     seen
+}
+
+/// Keeps `selection`, a row of the recents `old`, on its glyph where the glyph now stands in `new`.
+fn follow_recent(selection: &mut Selection<usize>, old: &[(GlyphCell, GlyphFont)], new: &[(GlyphCell, GlyphFont)]) {
+    let Some(lead) = selection.lead else { return };
+    let at = old.get(lead).and_then(|entry| new.iter().position(|other| other == entry));
+    *selection = at.map(Selection::single).unwrap_or_default();
 }
 
 /// The source's cells of the category, read again when the source's `revision` (read once for the pass) is not the
@@ -545,7 +553,8 @@ fn cell_name(words: &GlyphsWords, cell: GlyphCell, info: &CellInfo) -> String {
 ///   only the current category; a cell the source returns no image for stays empty.
 /// - A cell the source says has alternates shows a corner action that opens a popup of them; a pick is reported
 ///   as [`GlyphsPanelOutput::alternate`].
-/// - Where the app cannot insert, the cells still show, Enter and double-click do nothing and the footer says so.
+/// - Where the app cannot insert, the cells still show, Enter and double-click only make the glyph recent and the
+///   panel says so.
 /// - While the source is not [ready](GlyphSource::ready) the panel shows a spinner and "Loading fonts…" only.
 /// - The font and style lists come from the app ([`families`](GlyphsPanel::families),
 ///   [`styles`](GlyphsPanel::styles)); without a list the name is shown as text.
@@ -736,12 +745,14 @@ impl<'a> GlyphsPanel<'a> {
             let recent = recent_cells(&state.recent, face);
             let recent_chars: Vec<GlyphCell> = recent.iter().map(|(cell, _)| *cell).collect();
             let plain = CellInfo::default();
+            let mut marked = cx.memory::<Marked>().clone();
             let mut activated: Option<(GlyphCell, GlyphFont)> = None;
             let strip = TileGrid::<usize>::new(words.recent.clone())
                 .thumb_size(ThumbSize::Medium)
                 .zoom(GridZoom::Fixed(RECENT_ZOOM))
                 .caption(CaptionPlace::None)
                 .select(SelectMode::Single)
+                .selection(Bind::bound(&mut marked.recent))
                 .sizing(craft_ui::contract::Sizing::FillWidth)
                 .surface(SurfaceKind::Sunken)
                 .pad(Pad::Control)
@@ -773,7 +784,6 @@ impl<'a> GlyphsPanel<'a> {
                 let in_panel_font = (0..cells.len()).find(|&at| cells[at] == cell && face_at(at) == face);
                 in_panel_font.or_else(|| cells.iter().position(|c| *c == cell))
             };
-            let mut marked = cx.memory::<Marked>().clone();
             let host = marked_cell.and_then(|cell| index_of(cell).map(|at| (cell, at)));
             if let Some((_, at)) = host
                 && (marked.host != host || reveal_cell == marked_cell)
@@ -898,8 +908,6 @@ impl<'a> GlyphsPanel<'a> {
                 Some((GlyphCell::Glyph(gid), _)) => words.unencoded.fill(&[("gid", &gid.to_string()), ("count", &count)]),
                 None => count,
             };
-            *cx.memory::<Marked>() = marked;
-
             state.zoom = size as f32;
             if let Some((cell, picked_from)) = activated {
                 // A used glyph is recent also when there is no text to insert it into.
@@ -910,12 +918,21 @@ impl<'a> GlyphsPanel<'a> {
                     let font = (!picked_from.family.is_empty()).then(|| picked_from.clone());
                     state.recent.insert(0, RecentGlyph { glyph: c.to_string(), font });
                     state.recent.truncate(RECENT_LIMIT);
+                    // The used glyph moved to the front: a selection stays on its glyph, not on its place.
+                    let now = recent_cells(&state.recent, face);
+                    follow_recent(&mut marked.recent, &recent, &now);
+                    if shows_recent {
+                        follow_recent(&mut marked.selection, &recent, &now);
+                        // The host's mark moved with its glyph too, so that it does not take the selection back.
+                        marked.host = marked.host.and_then(|(cell, at)| Some((cell, now.iter().position(|entry| recent.get(at) == Some(entry))?)));
+                    }
                 }
                 if can_insert {
                     activated_out = Some(cell);
                     font = Some(picked_from);
                 }
             }
+            *cx.memory::<Marked>() = marked;
             *pass.borrow_mut() = Some((state, info));
         });
         GlyphsPanelOutput { response: shown.output, activated: activated_out, alternate: picked, font, font_changed, menu }
