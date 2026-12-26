@@ -163,6 +163,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A cropped picture in a `.doc` file that an earlier `write` saved now opens at its uncropped size, which is the size
   that file gives.
 
+### craft-doc-binary: the dates of a `.doc` are worked out with jiff instead of chrono
+
+- `read` and `write` convert the creation and save times of a document and the times of its tracked changes with jiff,
+  because chrono is unmaintained (RUSTSEC-2026-0543). They accept the same dates, return the same text and write the same
+  bytes as before, and the public API is the same.
+
 ### craft-font-manager: the date of a font list comes from craft-i18n instead of chrono
 
 - The fonts panel and the font sources work out the day a font list was issued with `craft_i18n::DateTime`, which uses

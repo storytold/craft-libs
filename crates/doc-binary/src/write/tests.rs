@@ -402,6 +402,60 @@ fn tracked_changes_round_trip() {
     assert_eq!(q.mark.ins, None);
 }
 
+/// Fixed `DTTM`s, with the day of the week in the top three bits.
+#[test]
+fn dttms_of_dates() {
+    for (iso, d) in [
+        ("2024-05-06T07:08:09Z", 0x27C5_31C8),
+        ("2024-05-06T09:08:59.5+02:00", 0x27C5_31C8),
+        ("2024-3-5", 0x47C3_2800),
+        ("2000-02-29", 0x4642_E800),
+        ("2016-12-31T23:59:60Z", 0xC74C_FDFB),
+        // The offset moves the day and the year.
+        ("2024-01-01T00:30:00+01:00", 0x07BC_FDDE),
+        // The nine bits of the year hold 1900 to 2411.
+        ("1900-01-01T00:00:00Z", 0x2001_0800),
+        ("1900-01-01T00:59:59+01:00", 0),
+        ("2411-12-31T23:59:59Z", 0xDFFC_FDFB),
+        ("2412-01-01T00:00:00Z", 0),
+        ("9999-12-31T23:59:59Z", 0),
+        ("+10000-01-01", 0),
+        ("+2147483647-12-31", 0),
+        ("-2147483648-01-01", 0),
+        ("2023-02-29T00:00:00Z", 0),
+        ("yesterday", 0),
+        ("", 0),
+    ] {
+        assert_eq!(super::dttm(iso), d, "{iso:?}");
+    }
+}
+
+/// The dates of a document and of its revisions are saved in UTC, whatever form they have.
+#[test]
+fn dates_of_a_saved_file() {
+    use craft_wordmodel::{Revision, RevisionKind};
+    for (created, modified, revised, read) in [
+        (
+            "2024-03-01T00:30:15+01:00",
+            "2024-3-5",
+            "2024-01-01T00:30:45+01:00",
+            ["2024-02-29T23:30:15Z", "2024-03-05T00:00:00Z", "2023-12-31T23:30:00Z"],
+        ),
+        ("2023-02-29", "2024-05-06T24:00:00Z", "2024-13-01", ["", "", ""]),
+        ("+10000-01-01T00:00:00Z", "1601-01-01T00:00:01Z", "2412-01-01", ["10000-01-01T00:00:00Z", "", ""]),
+    ] {
+        let mut d = Document::new();
+        d.core.created = created.into();
+        d.core.modified = modified.into();
+        d.revisions = vec![Revision::new(RevisionKind::Insert, "Ada", revised)];
+        let mut p = para("added");
+        p.format(0, 5, &|c| c.ins = Some(0)).unwrap();
+        d.body = vec![para_block(p)];
+        let r = round(&d);
+        assert_eq!([r.core.created.as_str(), r.core.modified.as_str(), r.revisions[0].date.as_str()], read, "{created}");
+    }
+}
+
 /// An inserted or deleted paragraph break (the paragraph mark's revision) round-trips too.
 #[test]
 fn tracked_paragraph_marks_round_trip() {
