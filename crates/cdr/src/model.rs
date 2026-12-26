@@ -462,6 +462,7 @@ pub enum Warning {
 
 /// What a read left out, counted. A read counts each object of a kind it does not read, and
 /// counts the copies of a clipped group's objects once for each container that clips that group.
+/// The objects left out of a vector pattern's drawing count once, however many shapes it fills.
 /// When the reader cannot tell how many objects it passed over (the records after an object of
 /// unknown length in a version 1 or 2 file, the images a `.cmx` page jumps over), the
 /// unsupported-objects warning is listed with no count for them. Objects the reader skips at its
@@ -503,6 +504,16 @@ impl LeftOut {
     /// The objects counted by kind: every count but [`LeftOut::emptied_clips`].
     pub fn objects(&self) -> usize {
         self.text + self.bitmaps + self.linked_groups + self.other
+    }
+
+    /// Adds the counts of `more`.
+    pub(crate) fn add(&mut self, more: &LeftOut) {
+        let LeftOut { text, bitmaps, linked_groups, other, emptied_clips } = more;
+        self.text += text;
+        self.bitmaps += bitmaps;
+        self.linked_groups += linked_groups;
+        self.other += other;
+        self.emptied_clips += emptied_clips;
     }
 }
 

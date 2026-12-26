@@ -149,8 +149,19 @@ struct Vectors<'b> {
     /// with `bmp ` chunks, none is looked at past the last one a fill names.
     list: std::vec::IntoIter<&'b Chunk>,
     chunks: HashMap<u32, &'b [u8]>,
-    /// The drawings read, by pattern id; `None` for one that can't be read.
-    read: HashMap<u32, Option<Arc<Vec<Object>>>>,
+    /// The drawings read, by pattern id.
+    read: HashMap<u32, VectorDrawing>,
+    /// The ids of those whose losses count in [`Ctx::left_out`], in the order they were counted.
+    counted: Vec<u32>,
+}
+
+/// The drawing of a vector pattern as it was read.
+struct VectorDrawing {
+    /// `None` for one that can't be read.
+    objects: Option<Arc<Vec<Object>>>,
+    /// The objects the drawing lost, and whether [`Ctx::left_out`] counts them.
+    left_out: LeftOut,
+    counted: bool,
 }
 
 /// Text outlines by value: each outline a read compares gets the number of the first equal
@@ -1108,14 +1119,29 @@ impl<'a, 'b> Ctx<'a, 'b> {
 
     /// The objects of the drawing in `vpat` chunk `b` of pattern `id`: a `.cmx` file after the id
     /// (R107), read once however many shapes it fills. Its chunks, objects and points count toward
-    /// the limits of this read, also those of one that stops at a limit. `None`, with a warning, for
-    /// one that can't be read.
+    /// the limits of this read, also those of one that stops at a limit, and the objects it lost
+    /// count once in [`Ctx::left_out`]. `None`, with a warning, for one that can't be read.
     fn vector_drawing(&mut self, id: u32, b: &[u8]) -> Option<Arc<Vec<Object>>> {
-        if let Some(read) = self.vectors.read.get(&id) {
-            return read.clone();
+        let mut read = match self.vectors.read.remove(&id) {
+            Some(read) => read,
+            None => self.read_vector_drawing(b),
+        };
+        if !read.counted {
+            read.counted = true;
+            self.vectors.counted.push(id);
+            self.left_out.add(&read.left_out);
         }
-        let read: Option<Arc<Vec<Object>>> = match cmx::pattern(b.get(4..).unwrap_or_default(), self.budget) {
+        let objects = read.objects.clone();
+        self.vectors.read.insert(id, read);
+        objects
+    }
+
+    /// The drawing in `vpat` chunk `b`, as [`Ctx::vector_drawing`] says, its losses not counted yet.
+    fn read_vector_drawing(&mut self, b: &[u8]) -> VectorDrawing {
+        let mut left_out = LeftOut::default();
+        let objects = match cmx::pattern(b.get(4..).unwrap_or_default(), self.budget) {
             Ok(d) => {
+                left_out = d.left_out;
                 for w in d.warnings {
                     push(self.warn, w);
                 }
@@ -1141,8 +1167,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         };
         // Points refused here are not those of the next shape.
         self.budget.coordinates_refused();
-        self.vectors.read.insert(id, read.clone());
-        read
+        VectorDrawing { objects, left_out, counted: false }
     }
 
     /// The picture of the two-color pattern `id`, decoded once however many shapes it fills; the
@@ -1431,12 +1456,20 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         self.open_clips.push(id);
         let (ix, mark, counted, dropped, misplaced) = (self.ix, guides.len(), self.left_out, self.dropped, self.misplaced);
+        let patterns = self.vectors.counted.len();
         let objects = self.objects(ix.children(group), guides, around);
         self.misplaced = misplaced;
         self.open_clips.pop();
         if std::mem::take(&mut self.clip_cut) {
             guides.truncate(mark);
             self.left_out = LeftOut { emptied_clips: counted.emptied_clips + 1, ..counted };
+            // The losses of the patterns first shown in the group count with the next shape that
+            // shows them.
+            for id in self.vectors.counted.split_off(patterns) {
+                if let Some(read) = self.vectors.read.get_mut(&id) {
+                    read.counted = false;
+                }
+            }
             return Object::Shape(container);
         }
         // The clipped group's own flags hide or lock the objects it holds; it and the container

@@ -1782,7 +1782,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `Shape::tiles` stay `None` for it. Before, these shapes read unfilled with `Warning::UnsupportedFills`; the warning is
   now given only for what of such a fill is not read, so a caller that does not draw vector tiles checks the field.
 - Breaking: `Shape` gains a public field, so a struct literal adds `vector_tiles: None` or starts from `Shape::new`.
-- The chunks, objects and coordinates of a pattern's drawing count toward `Limits`.
+- The chunks, objects and coordinates of a pattern's drawing count toward `Limits`. The objects left out of it count once
+  in `Drawing::left_out`, however many shapes it fills.
 - `write` refuses a drawing with vector tiles, and `write_cmx` leaves them out and sets `Written::left_out`.
 
 ### craft-cdr: tile fills have a memory limit of their own

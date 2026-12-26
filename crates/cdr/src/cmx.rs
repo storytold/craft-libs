@@ -192,9 +192,7 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool)
     pages.sort_by_key(|(start, _)| *start);
     let mut left_out = LeftOut::default();
     for (_, (_, on_page)) in &pages {
-        left_out.text += on_page.text;
-        left_out.bitmaps += on_page.bitmaps;
-        left_out.other += on_page.other;
+        left_out.add(on_page);
     }
     let pages = pages.into_iter().map(|(_, (page, _))| page).collect();
     Ok(Drawing { version: 0, page_size: None, pages, master: Vec::new(), guides: Vec::new(), warnings: warn, left_out })

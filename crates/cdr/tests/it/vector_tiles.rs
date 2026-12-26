@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use craft_cdr::model::{Color, Drawing, Geometry, Matrix, Object, Pt, Shape, VectorTiles};
+use craft_cdr::model::{Color, Drawing, Geometry, LeftOut, Matrix, Object, Pt, Shape, VectorTiles};
 use craft_cdr::synth::{self, Bitmap, Node, Tile, V, chunk, list};
 use craft_cdr::synth_cmx as cmx;
 use craft_cdr::{Limits, Warning, WriteError, read, write, write_cmx};
@@ -290,6 +290,56 @@ fn what_a_patterns_drawing_loses_is_named() {
     // Front to back: the square drawn last comes first.
     let fills: Vec<_> = tiles(&d).objects.iter().map(|o| if let Object::Shape(s) = o { s.fill.clone() } else { None }).collect();
     assert_eq!(fills, vec![Some(Color::Rgb([1.0, 0.0, 0.0])), None]);
+}
+
+/// A pattern's drawing that holds a text object, an image and an ellipse, which are not read, and
+/// the red square when `shown`.
+fn lossy(shown: bool) -> Vec<u8> {
+    let unread = |code: i16| cmx::instr(code, &cmx::fields(&[cmx::field(1, &[0; 8])]));
+    let mut objects = vec![unread(20), unread(69), unread(66)];
+    objects.extend(shown.then(|| cmx::square(&cmx::attrs(Some(1), None, false), 0, 0, 127_000)));
+    file(b'4', cmx::begin_page(Some((2_540_000, 2_540_000))), &objects)
+}
+
+/// What [`lossy`] loses.
+const LOST: LeftOut = LeftOut { text: 1, bitmaps: 1, linked_groups: 0, other: 1, emptied_clips: 0 };
+
+#[test]
+fn objects_left_out_of_a_patterns_drawing_count_once() {
+    let v = V(700);
+    for shown in [true, false] {
+        let two = vec![shape(v, 72.0, 36.0, AT), shape(v, 10.0, 10.0, AT)];
+        let bytes = drawing(700, v.vector_pattern(1, TILE, PART, false), vec![synth::vpat(9, &lossy(shown))], two);
+        let d = read(&bytes, Limits::default()).unwrap();
+        assert_eq!(d.warnings, vec![Warning::UnsupportedObjects], "{shown}");
+        assert_eq!(d.left_out, LOST, "{shown}");
+        let tiled = |o: &&Object| matches!(o, Object::Shape(s) if s.vector_tiles.is_some());
+        assert_eq!(d.pages[0].layers[0].objects.iter().filter(tiled).count(), if shown { 2 } else { 0 });
+    }
+}
+
+/// A clipped group cut off at its limit takes the counts of a pattern first shown in it along, and
+/// a shape outside it that shows the pattern brings them back, on either side of the container.
+#[test]
+fn a_group_cut_off_at_the_limit_leaves_a_patterns_counts_to_the_next_shape() {
+    let v = V(1100);
+    let mut contents = vec![shape(v, 72.0, 36.0, AT)];
+    contents.extend((0..50).map(|_| list(b"grp ", vec![])));
+    let patterns = vec![synth::vpat(9, &lossy(true)), synth::clpt(vec![(0x77, contents)])];
+    let points = v.points(&[(0.0, 0.0, 0), (40.0, 0.0, 0x40), (40.0, 40.0, 0x40), (0.0, 0.0, 0x48)]);
+    let container = synth::object(v, 3, &[(30, points), synth::container(0x77)], Some(AT));
+    let plain = shape(v, 10.0, 10.0, AT);
+    let left_out = |objects, clipped_chunks| {
+        let bytes = drawing(1100, v.vector_pattern(1, TILE, PART, false), patterns.clone(), objects);
+        read(&bytes, Limits { clipped_chunks, ..Limits::default() }).unwrap().left_out
+    };
+    let whole = Limits::default().clipped_chunks;
+    assert_eq!(left_out(vec![container.clone()], whole), LOST);
+    let cut = LeftOut { emptied_clips: 1, ..LeftOut::default() };
+    assert_eq!(left_out(vec![container.clone()], 40), cut);
+    for objects in [vec![container.clone(), plain.clone()], vec![plain, container]] {
+        assert_eq!(left_out(objects, 40), LeftOut { emptied_clips: 1, ..LOST });
+    }
 }
 
 #[test]

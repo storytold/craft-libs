@@ -75,7 +75,8 @@ left out, and the clipping containers, bitmaps and text objects that lost what t
 or text object counts there when it names a group to clip that holds objects, whether the object
 itself is read or left out. A group to clip that lost lists to damage or a limit counts as one that
 held objects. A container that lost objects counts even when it keeps text without characters or
-1-bit bitmaps whose pixels are all clear. Drawings of versions after 27 are refused, and so are packages
+1-bit bitmaps whose pixels are all clear. The objects left out of a vector pattern's drawing count
+once, however many shapes it fills. Drawings of versions after 27 are refused, and so are packages
 that are encrypted, ZIP64 archives or split across files.
 
 VectorCraft reads a uniform transparency's stored value as the transparency in percent (0 opaque,
