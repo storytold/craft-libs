@@ -4,6 +4,8 @@
 mod common;
 
 mod objects;
+mod outline;
+mod page;
 mod read;
 mod styles;
 mod validation;
