@@ -287,7 +287,7 @@ fn a_caption_is_clipped_to_the_room_left_by_its_launcher() {
     let band = Rect::from_min_size(egui::Pos2::ZERO, vec2(80.0, fit::LABEL_BAND));
     let caption = "A group caption far wider than the band";
     let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
-        caption_row(ui, &s, band, caption, Some("Dialog"), egui::Id::new("launcher"));
+        caption_row(ui, &s, band, caption, Some("Dialog"), egui::Id::unique("launcher"));
     });
     full.textures_delta.clear();
     let (text_area, launcher) = fit::caption_slots(band, LAUNCHER_W);
