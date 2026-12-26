@@ -270,6 +270,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
 
+### craft-text: a styles panel can keep its base style from being redefined
+
+- `TextStylesPanel::keep_base(true)` takes Redefine away for the base style (style 0), with and without overrides: on the
+  footer button, in the panel menu and in its row's menu. Style Options and Duplicate stay. Off by default.
+
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
