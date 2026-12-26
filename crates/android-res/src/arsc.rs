@@ -529,12 +529,15 @@ fn parse_package(data: &[u8], pos: usize, cs: usize, global: &StringPool, table:
             }
         }
     };
-    let types = read_pool(type_strings, "type");
-    let keys = read_pool(key_strings, "key");
+    // One pool can hold both the types and the keys; it is decoded once.
+    let shared = type_strings == key_strings;
+    let types = read_pool(type_strings, if shared { "type and key" } else { "type" });
+    let own_keys = (!shared).then(|| read_pool(key_strings, "key"));
+    let keys = own_keys.as_ref().unwrap_or(&types);
     let mut package = Package { id, name: name.clone(), types: Vec::new(), keys: keys.declared, libraries: Vec::new() };
     // The configurations of each type ID, which move into the package at its end.
     let mut configs: HashMap<u8, Configs> = HashMap::new();
-    let p = Pkg { name: &name, id, types: &types, keys: &keys };
+    let p = Pkg { name: &name, id, types: &types, keys };
     let mut c = pos.saturating_add(hsize.max(8));
     while c < end {
         let Some((ct, ch, sz)) = chunk(&r, c) else {

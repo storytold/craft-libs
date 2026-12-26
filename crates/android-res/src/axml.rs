@@ -66,8 +66,7 @@ pub fn chunk_header(data: &[u8], off: usize) -> Option<(u16, usize, usize)> {
 /// What the string pools of one file may still decode. A file can hold any number of pools, so
 /// they share it, the pools that a later one replaces included.
 pub(crate) struct PoolBudget {
-    /// Total size of the pools started so far. A package that names one pool for both its types and
-    /// its keys decodes it twice, so it counts twice.
+    /// Total size of the pools started so far.
     pool_bytes: usize,
     /// String bytes decoded so far.
     decoded: usize,
@@ -1330,17 +1329,23 @@ mod tests {
         assert_eq!(parsed.recovery_omitted, 0);
     }
 
-    fn utf8_recovery_exhausted_pool() -> (Vec<u8>, usize) {
+    /// A pool whose first `repeated` strings spend three recovery probes each, then a string that
+    /// needs one, then "ok".
+    fn utf8_recovery_pool(repeated: usize) -> Vec<u8> {
         let mut strings = vec![b'x'; 2 * 0x8000 + 16];
         strings[..4].copy_from_slice(&[0x80, 0, 0x80, 0]);
         let long = append_legacy_ascii(&mut strings, 0x8000);
         let short = strings.len() as u32;
         strings.extend_from_slice(b"\x02\x02ok\0");
         // Offset zero has three in-bounds extra candidates, all nonzero.
-        let repeated = MAX_RECOVERY_PROBES / 3 + 1;
         let mut offsets = vec![0; repeated];
         offsets.extend([long, short]);
-        (pool_with_offsets(&offsets, &strings), repeated)
+        pool_with_offsets(&offsets, &strings)
+    }
+
+    fn utf8_recovery_exhausted_pool() -> (Vec<u8>, usize) {
+        let repeated = MAX_RECOVERY_PROBES / 3 + 1;
+        (utf8_recovery_pool(repeated), repeated)
     }
 
     #[test]
@@ -1450,6 +1455,26 @@ mod tests {
         assert_eq!(warnings[1..], [format!("package : type {omitted}"), format!("package : key {omitted}")]);
         let warnings = table_of_pools(&small, &spent, &small).warnings;
         assert_eq!(warnings[1..], [format!("package : key {omitted}")]);
+    }
+
+    #[test]
+    fn a_pool_that_holds_both_the_types_and_the_keys_is_decoded_once() {
+        let table = |pool: &[u8]| {
+            let mut package = pool_container(0x0200, 288, pool);
+            for field in [268, 276] {
+                package[field..field + 4].copy_from_slice(&288u32.to_le_bytes());
+            }
+            crate::arsc::parse(&pool_container(2, 12, &package), crate::arsc::Limits::default()).unwrap()
+        };
+        // Just over half of the recovery budget, so a second decode would leave a string out.
+        let repeated = MAX_RECOVERY_PROBES / 6 + 1;
+        let whole = table(&utf8_recovery_pool(repeated));
+        assert!(!whole.truncated, "{:?}", whole.warnings);
+        assert_eq!(whole.packages[0].keys, repeated + 2);
+
+        let partial = table(&utf8_recovery_exhausted_pool().0);
+        assert_eq!(partial.warnings.len(), 1, "{:?}", partial.warnings);
+        assert!(partial.warnings[0].starts_with("package : type and key string pool omitted"), "{:?}", partial.warnings);
     }
 
     #[test]
