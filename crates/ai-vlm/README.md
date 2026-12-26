@@ -69,7 +69,8 @@ endpoint, and reports a missing or corrupt model as an error naming the folder b
 request. The loopback endpoint is trusted but not authenticated: requests carry no token, so the
 app must stop submitting when the server it launched exits — another local process binding the
 same address and port would otherwise receive the image; the files being verified says nothing
-about who is listening.
+about who is listening. An install or a manifest change replaces files on disk only, so the app
+must restart the server before a new revision answers requests.
 
 ## Features
 

@@ -5,7 +5,8 @@ use std::fmt;
 /// Why a vision request could not be answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VlmError {
-    /// The image or prompt is empty, too large, or not the media type it claims.
+    /// The image or prompt is empty, too large, or not the media type it claims, or a path
+    /// handed to the adapter (such as the model root) cannot be used.
     InvalidRequest(String),
     /// No model is installed in the directory the adapter names.
     ModelMissing { dir: String },

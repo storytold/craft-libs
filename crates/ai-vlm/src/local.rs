@@ -11,7 +11,10 @@
 //! tell the `llama-server` the app launched from another local process that binds the same
 //! address and port after that server exits. The app owns the server's lifecycle and must stop
 //! submitting requests when its server exits; the model files being Ready says nothing about who
-//! is listening.
+//! is listening. An install or a manifest change replaces files on disk only: `status()` and
+//! [`ModelState::Ready`] describe the folder, not what a running server loaded, so the app must
+//! restart the server (or build a new `LocalVlm` and launch a fresh one) before it expects
+//! answers from a new revision.
 //!
 //! The `local` feature gates this module; [`crate::OpenAiVision`] is the same transport for a
 //! remote BYO endpoint.
@@ -55,7 +58,9 @@ fn loopback_bind_host(endpoint: &str) -> String {
 ///
 /// The endpoint is trusted but not authenticated: requests carry no token, so any local process
 /// that binds the same address and port would receive the image. The app owns the server's
-/// lifecycle and must stop submitting requests when the server it launched exits.
+/// lifecycle and must stop submitting requests when the server it launched exits. Installing a
+/// new revision only replaces the files: the app must restart the server before the new files
+/// answer requests.
 pub struct LocalVlm {
     manifest: ModelManifest,
     dir: PathBuf,
@@ -84,6 +89,11 @@ impl LocalVlm {
     ) -> Result<Self, VlmError> {
         manifest.validate().map_err(|error| VlmError::Manifest(error.to_string()))?;
         check_file_roles(&manifest)?;
+        // `server_command` prints the folder for a model panel to copy; a root that is not UTF-8
+        // would be shown lossily as a path that does not exist.
+        if model_root.to_str().is_none() {
+            return Err(VlmError::InvalidRequest("the model root path is not valid UTF-8".into()));
+        }
         let endpoint = endpoint.into();
         if !is_loopback(&endpoint) {
             return Err(VlmError::NotLocal(endpoint));
@@ -241,6 +251,19 @@ mod tests {
         let local = LocalVlm::qwen3_vl_2b(dir.path(), "http://127.0.0.1:8080/v1", Arc::new(Never)).expect("local");
         let invalid = VisionRequest { image: PNG, media_type: "image/png", prompt: "   " };
         assert!(matches!(local.recognize(&invalid), Err(VlmError::InvalidRequest(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_model_root_is_refused_at_construction() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = PathBuf::from(std::ffi::OsStr::from_bytes(b"models-\xff"));
+        let error = match LocalVlm::qwen3_vl_2b(&root, "http://127.0.0.1:8080/v1", Arc::new(Never)) {
+            Ok(_) => panic!("accepted a non-UTF-8 model root"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, VlmError::InvalidRequest(_)), "{error}");
     }
 
     #[test]

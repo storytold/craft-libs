@@ -132,6 +132,11 @@ pub fn parse_completion(value: &Json) -> Result<String, VlmError> {
         Json::Array(parts) => parts.iter().filter_map(|part| part.get("text").and_then(Json::as_str)).collect::<Vec<_>>().join("\n"),
         _ => return Err(VlmError::BadResponse("message.content is not text".into())),
     };
+    // A completed answer that is longer than the limit is refused, not truncated: cutting a JSON
+    // answer in half would hand the caller text that parses as nothing.
+    if text.chars().count() > MAX_ANSWER_CHARS {
+        return Err(VlmError::BadResponse(format!("the answer is longer than {MAX_ANSWER_CHARS} characters")));
+    }
     let text = clean_text(&text, MAX_ANSWER_CHARS);
     if text.is_empty() {
         return Err(VlmError::BadResponse("the model returned an empty answer".into()));
@@ -247,6 +252,15 @@ mod tests {
             ..Default::default()
         });
         assert!(matches!(recognize(client), Err(VlmError::BadResponse(_))));
+    }
+
+    #[test]
+    fn an_answer_past_the_character_limit_is_refused_not_truncated() {
+        let client = Arc::new(FakeHttp { reply: reply(&"x".repeat(MAX_ANSWER_CHARS + 1)), ..Default::default() });
+        let error = recognize(client).expect_err("an over-long answer is refused");
+        assert!(matches!(error, VlmError::BadResponse(_)), "{error}");
+        let client = Arc::new(FakeHttp { reply: reply(&"x".repeat(MAX_ANSWER_CHARS)), ..Default::default() });
+        assert_eq!(recognize(client).expect("an answer at the limit is accepted").chars().count(), MAX_ANSWER_CHARS);
     }
 
     #[test]

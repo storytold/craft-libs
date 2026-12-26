@@ -147,6 +147,10 @@ impl ModelManifest {
         if self.id.len() > MAX_ID_BYTES {
             return Err(ManifestError::FieldTooLong { field: "id", max: MAX_ID_BYTES });
         }
+        // The id becomes a directory name, so a reserved Windows device name would fail there.
+        if RESERVED_DEVICE_NAMES.iter().any(|device| self.id.eq_ignore_ascii_case(device)) {
+            return Err(ManifestError::ReservedName { name: self.id.clone() });
+        }
         for (field, value) in
             [("name", self.name.as_str()), ("repo", self.repo.as_str()), ("revision", self.revision.as_str()), ("license", self.license.as_str())]
         {
@@ -302,12 +306,15 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 pub fn sha256_file(path: &Path) -> std::io::Result<(u64, String)> {
-    let mut file = std::fs::File::open(path)?;
+    sha256_reader(std::fs::File::open(path)?)
+}
+
+fn sha256_reader(mut reader: impl Read) -> std::io::Result<(u64, String)> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     let mut len = 0u64;
     loop {
-        let read = file.read(&mut buf)?;
+        let read = reader.read(&mut buf)?;
         if read == 0 {
             break;
         }
@@ -326,16 +333,22 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Check one file against `file`: length first, then SHA-256.
+///
+/// The file is opened once and the handle that was inspected is the one hashed, reading at most
+/// one byte past the declared size: a file that grows after the metadata check is reported as
+/// [`VerifyError::Changed`] without hashing the extra data.
 pub fn verify_path(path: &Path, file: &ModelFile) -> Result<(), VerifyError> {
     let name = file.name.clone();
-    let meta = std::fs::metadata(path).map_err(|_| VerifyError::Missing { name: name.clone() })?;
+    let handle = std::fs::File::open(path).map_err(|_| VerifyError::Missing { name: name.clone() })?;
+    let meta = handle.metadata().map_err(|error| VerifyError::Io { name: name.clone(), problem: error.to_string() })?;
     if !meta.is_file() {
         return Err(VerifyError::NotAFile { name });
     }
     if meta.len() != file.bytes {
         return Err(VerifyError::Size { name, expected: file.bytes, got: meta.len() });
     }
-    let (len, hash) = sha256_file(path).map_err(|error| VerifyError::Io { name: name.clone(), problem: error.to_string() })?;
+    let (len, hash) = sha256_reader(handle.take(file.bytes.saturating_add(1)))
+        .map_err(|error| VerifyError::Io { name: name.clone(), problem: error.to_string() })?;
     if len != file.bytes {
         return Err(VerifyError::Changed { name });
     }
@@ -438,6 +451,26 @@ mod tests {
         let mut bad = manifest();
         bad.files.push(bad.files[0].clone());
         assert!(matches!(bad.validate(), Err(ManifestError::Duplicate { .. })));
+    }
+
+    #[test]
+    fn verification_reads_stop_one_byte_past_the_declared_size() {
+        let source = vec![b'a'; 10];
+        let (len, _) = sha256_reader(std::io::Cursor::new(source.clone()).take(5)).expect("reader");
+        assert_eq!(len, 5, "the reader is bounded by the take limit");
+        let (len, _) = sha256_reader(std::io::Cursor::new(source).take(10u64.saturating_add(1))).expect("reader");
+        assert_eq!(len, 10);
+    }
+
+    #[test]
+    fn a_reserved_device_name_id_is_refused() {
+        let mut manifest = manifest();
+        manifest.id = "CON".into();
+        assert!(matches!(manifest.validate(), Err(ManifestError::ReservedName { .. })));
+        manifest.id = "con".into();
+        assert!(matches!(manifest.validate(), Err(ManifestError::ReservedName { .. })));
+        manifest.id = "qwen3-vl-2b".into();
+        manifest.validate().expect("a plain id is fine");
     }
 
     #[test]
