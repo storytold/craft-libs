@@ -39,7 +39,7 @@ use craft_ui::contract::{
 };
 use craft_ui::fonts::{FaceBytes, FaceState};
 use craft_ui::primitives::{EditorLine, EditorPurpose, EditorRun, EditorState, PaintShape, StrokeWidth};
-use craft_ui::runtime::commands::ClipItem;
+use craft_ui::runtime::commands::{ClipItem, CommandState};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{FocusPolicy, KeyUse};
 use craft_ui::runtime::pending::Pending;
@@ -192,7 +192,8 @@ pub enum EditKind {
     Deleted,
 }
 
-/// A character style toggle on the selection (or the insertion style at a caret).
+/// A character style toggle on the selection (or the insertion style at a caret). The editor offers a toggle's command
+/// only to a host that takes it ([`TextEditorHost::takes_toggle`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum CharToggle {
@@ -206,6 +207,12 @@ pub enum CharToggle {
     FauxItalic,
     /// Strikethrough.
     Strikethrough,
+    /// Small Caps. It and All Caps replace each other.
+    SmallCaps,
+    /// Superscript. It and Subscript replace each other.
+    Superscript,
+    /// Subscript.
+    Subscript,
 }
 
 /// A formatting key the editor recognised, for the app to apply to [`TextEditorHost::style_key`]'s selection. The
@@ -213,7 +220,7 @@ pub enum CharToggle {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum StyleKey {
-    /// All Caps, Underline, Faux Bold, Faux Italic or Strikethrough.
+    /// All Caps, Small Caps, Superscript, Subscript, Underline, Faux Bold, Faux Italic or Strikethrough.
     Toggle(CharToggle),
     /// Hyphenate on the selected paragraphs.
     Hyphenate,
@@ -406,6 +413,14 @@ pub trait TextEditorHost {
     /// Apply a formatting key to `selection`. `false` (the default) when the app has no such formatting.
     fn style_key(&mut self, _key: StyleKey, _selection: TextSelection) -> bool {
         false
+    }
+
+    /// Whether the host applies `toggle` through [`style_key`](Self::style_key). The editor offers the command of a
+    /// toggle only then; a host that does not leaves its chord to the next binding of the keymap (a zoom key, an app
+    /// command). The default is `true` for the toggles every host knew (All Caps, Underline, Faux Bold, Faux Italic and
+    /// Strikethrough) and `false` for Small Caps, Superscript and Subscript, so a host takes the new ones by saying so.
+    fn takes_toggle(&self, toggle: CharToggle) -> bool {
+        !matches!(toggle, CharToggle::SmallCaps | CharToggle::Superscript | CharToggle::Subscript)
     }
 
     /// The host's own Tab and Shift+Tab in the canvas editor. With them the editor keeps Shift+Tab for the host; `None`
@@ -636,7 +651,9 @@ impl Outcome for TextEditorOutput {
 ///   Cmd+T asks the host for its Character panel. In a form field ([`mode`](Self::mode)) Tab and Shift+Tab end the
 ///   session toward the next or previous field, a press that moves focus away commits, and in a one-line field Enter commits. The
 ///   [`TextEditorCommand`]s format. In vertical text the arrows turn with the flow, the formatting keys too: Alt+Up
-///   and Alt+Down track, Alt+Left and Alt+Right set the leading. A formatting key the host does not take moves the
+///   and Alt+Down track, Alt+Left and Alt+Right set the leading. A toggle the host does not take
+///   ([`TextEditorHost::takes_toggle`]: Small Caps, Superscript and Subscript by default) is no command of the
+///   editor: its chord goes on to the next binding. A formatting key the host does not take moves the
 ///   caret as its arrow does: a line, a word, or with Cmd to the text's start or end; Shift extends.
 /// - Typed straight quotes become the language's marks while [`smart_quotes`](Self::smart_quotes) is set; pasted
 ///   text is kept as it is. Pasted line endings become `\n`, in a one-line field a space.
@@ -1007,6 +1024,10 @@ impl Component for TextEditor<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         // Update runs before paint, so one layout serves the pass's edits and its paint.
         self.host.lay_out(&HostCx { faces: &*cx });
+        // The toggles a host does not take are disabled, so their chords go to the next binding of the keymap.
+        for (command, toggle) in TextEditorCommand::TOGGLES {
+            cx.publish(command, CommandState::new().enabled(self.host.takes_toggle(toggle)));
+        }
         let space = Space::of(&cx.env);
         let before = cx.value().copied().unwrap_or_default();
         // The inputs and the commands keys fired, in the order their events came: typing after a commit's chord is

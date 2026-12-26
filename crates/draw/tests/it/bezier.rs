@@ -278,6 +278,8 @@ struct State {
     reset: Option<Vec<EditPath>>,
     /// The overlay's Convert anchor reach in device pixels, if set.
     anchor_reach_px: Option<f32>,
+    /// The overlay's Convert ⌥ on a segment takes its subpath.
+    alt_takes_subpath: bool,
 }
 
 struct Harness {
@@ -357,6 +359,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         display: false,
         reset: None,
         anchor_reach_px: None,
+        alt_takes_subpath: false,
     }));
     let shown = Rc::clone(&state);
     let mut fixture = Fixture::new(move |ui| {
@@ -418,7 +421,8 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 .segment_mark(st.segment_mark)
                 .path_options(&st.options)
                 .body_drag(st.body_drag)
-                .constrain_path_dragging(st.constrain);
+                .constrain_path_dragging(st.constrain)
+                .alt_takes_subpath(st.alt_takes_subpath);
             let output = match st.anchor_reach_px {
                 Some(px) => overlay.anchor_reach_px(px),
                 None => overlay,
@@ -1395,6 +1399,60 @@ fn convert_bends_a_straight_segment_and_moves_a_fully_selected_path() {
     assert!(matches!(h.last_change(), Some(PathEdit::BendSegment { path: 1, .. })), "{:?}", h.last_change());
 }
 
+// Convert Point with ⌥ on a segment (PhotoCraft #12742), here a curved one of an open subpath, which a plain press leaves
+// alone: a click selects the subpath and shows only its anchors, a drag moves a copy of it, also when ⌥ is let go during
+// the drag, and the copy ends selected and shown. ⌥⇧, a path that takes no copies and a host that does not turn it on
+// (the Pen's ⌥) change nothing.
+#[trial]
+fn alt_under_convert_selects_or_copies_the_subpath_of_a_segment() {
+    let alt = egui::Modifiers::ALT;
+    let convert = |path: EditPath, on: bool| {
+        let mut h = harness(vec![path]);
+        h.update(|st| (st.tool, st.alt_takes_subpath) = (BezierTool::Convert, on));
+        let at = h.screen(path_a().subpaths[0].segment(1).expect("segment").eval(0.5));
+        (h, at)
+    };
+    let whole = |subpath: usize| sel(1, &[0, 1, 2, 3].map(|knot| (subpath, knot))).shown(Some(vec![subpath]));
+
+    // ⌥ and the button go down in one frame.
+    let (mut h, at) = convert(path_a(), true);
+    h.move_to(at);
+    h.fixture.hold(alt);
+    h.fixture.frame_held(vec![pointer::press(at)]);
+    h.release_at(at);
+    {
+        let st = h.state.borrow();
+        assert_eq!(st.selection, whole(0));
+        assert!(st.changes.is_empty() && st.seen.is_empty() && !st.pressed_empty, "{:?} {:?}", st.changes, st.seen);
+    }
+
+    // The subpath is selected now: ⌥ copies it all the same.
+    h.press_at(at);
+    h.move_to(at + vec2(0.0, 25.0));
+    h.fixture.hold(egui::Modifiers::NONE);
+    h.move_to(at + vec2(0.0, 50.0));
+    h.release_at(at + vec2(0.0, 50.0));
+    {
+        let st = h.state.borrow();
+        let subs = &st.paths[0].subpaths;
+        assert_eq!((subs.len(), &subs[0]), (2, &path_a().subpaths[0]), "the source stays");
+        assert!(subs[1].knots.iter().zip(&subs[0].knots).all(|(copy, source)| near(copy.anchor, source.anchor + Vec2::new(0.0, 50.0))));
+        assert_eq!(st.selection, whole(1));
+        assert_eq!((st.seen.first(), st.seen.last()), (Some(&Seen::Begin), Some(&Seen::Commit)), "{:?}", st.seen);
+    }
+
+    for (path, on, mods) in [(path_a(), true, alt | egui::Modifiers::SHIFT), (path_a().copies(false), true, alt), (path_a(), false, alt)] {
+        let (mut h, curved) = convert(path, on);
+        let straight = h.screen(p(110.0, 60.0));
+        for at in [curved, straight] {
+            h.fixture.hold(mods);
+            h.drag(at, vec2(0.0, 50.0));
+            let st = h.state.borrow();
+            assert!(st.changes.is_empty() && st.selection == PathSelection::default(), "on {on}, {mods:?}: {:?}", st.changes);
+        }
+    }
+}
+
 /// PhotoCraft's Convert Point reach (storytold/photocraft#12748, #13174): an anchor 5 device pixels from the press is
 /// converted and one 6 px away is not, on every display scale. Without `anchor_reach_px` the theme's reach in points
 /// applies; Direct Selection and the shown handles keep it either way.
@@ -1554,6 +1612,29 @@ fn shift_keeps_an_anchor_drag_on_the_axis_or_the_diagonal() {
         assert!(proposed.distance(want) < 1e-3, "({dx}, {dy}) proposes {proposed:?}, wants {want:?}");
         assert!(committed.distance(proposed) < 1e-9, "({dx}, {dy}) commits {committed:?}, proposed {proposed:?}");
         assert_eq!(st.seen.last(), Some(&Seen::Commit));
+    }
+}
+
+// ⇧ pressed during a segment drag, under every tool that drags one: a move within the axis band stays on that
+// axis, one past it takes the shorter offset on both axes (measured, storytold/photocraft#33465).
+#[trial]
+fn shift_keeps_a_segment_drag_on_the_axis_or_the_diagonal() {
+    let cases = [((30.0, 15.0), Vec2::new(30.0, 0.0)), ((10.0, 40.0), Vec2::new(0.0, 40.0)), ((30.0, 28.0), Vec2::new(28.0, 28.0))];
+    for tool in [BezierTool::DeleteAnchor, BezierTool::Direct, BezierTool::Convert] {
+        for ((dx, dy), want) in cases {
+            let mut h = two_paths();
+            h.update(|st| st.tool = tool);
+            let segment = h.screen(p(110.0, 60.0));
+            // Convert takes no segment press with ⇧ down: it comes once the drag is under way.
+            h.press_at(segment);
+            h.move_to(segment + vec2(dx, dy) * 0.5);
+            h.fixture.hold(egui::Modifiers::SHIFT);
+            h.move_to(segment + vec2(dx, dy));
+            h.release_at(segment + vec2(dx, dy));
+            h.fixture.hold(egui::Modifiers::NONE);
+            let Some(PathEdit::BendSegment { by, .. }) = h.last_change() else { panic!("{tool:?}: a segment move: {:?}", h.last_change()) };
+            assert!((by - want).hypot() < 1e-3, "{tool:?} ({dx}, {dy}) moves {by:?}, wants {want:?}");
+        }
     }
 }
 
@@ -1733,8 +1814,9 @@ fn add_anchor_shows_the_pen_with_plus_over_a_segment_and_the_arrow_over_an_ancho
 
 // Add Anchor with ⌥ takes the whole subpath, as the reference application does (PhotoCraft #12709), instead of
 // turning into Delete Anchor: a click on a segment selects every anchor of its subpath and adds nothing; a drag moves
-// a copy of the subpath, which ends up selected, the source staying; a press on an anchor deletes and selects nothing;
-// there is no hover mark and the cursor is the arrow with "+" over the parts. Delete Anchor with ⌥ still adds.
+// a copy of the subpath, which ends up selected, the source staying; a drag from an anchor
+// copies it too (PhotoCraft #33085), a click on one deletes and selects nothing; there is no hover mark and the cursor
+// is the arrow with "+" over the parts. Delete Anchor with ⌥ still adds.
 #[trial]
 fn alt_under_add_anchor_selects_or_copies_the_whole_subpath() {
     use craft_behavior::{Cursor, CursorBadge, PaintedCursor};
@@ -1781,12 +1863,46 @@ fn alt_under_add_anchor_selects_or_copies_the_whole_subpath() {
 
     let mut h = add_anchor();
     let at = h.screen(p(160.0, 60.0));
+    h.drag(at, vec2(0.0, 50.0));
+    {
+        let st = h.state.borrow();
+        assert!(matches!(st.changes.last(), Some(PathEdit::DuplicateSubpath { path: 1, subpath: 0, grabbed: Some(_), .. })), "{:?}", st.changes);
+        let subs = &st.paths[0].subpaths;
+        assert_eq!((subs.len(), &subs[0]), (2, &path_a().subpaths[0]), "the source stays");
+        assert_eq!(st.selection, sel(1, &[(1, 0), (1, 1), (1, 2), (1, 3)]), "the copy is selected");
+    }
+
+    let mut h = add_anchor();
     click(&mut h, at);
     {
         let st = h.state.borrow();
         assert!(st.deletes.is_empty() && st.changes.is_empty(), "{:?} {:?}", st.deletes, st.changes);
         assert_eq!(st.selection, PathSelection::default());
     }
+
+    // A press that began with ⇧ too does nothing for the whole press, whatever keys are held when the drag starts; one
+    // that began with ⌥ alone keeps copying when ⇧ joins it.
+    let alt_shift = egui::Modifiers { alt: true, shift: true, ..egui::Modifiers::NONE };
+    let mut h = add_anchor();
+    h.fixture.hold(alt_shift);
+    h.press_at(at);
+    h.fixture.hold(egui::Modifiers::ALT);
+    h.move_to(at + vec2(0.0, 25.0));
+    h.move_to(at + vec2(0.0, 50.0));
+    h.release_at(at + vec2(0.0, 50.0));
+    {
+        let st = h.state.borrow();
+        assert!(st.changes.is_empty() && st.seen.is_empty(), "{:?} {:?}", st.changes, st.seen);
+        assert_eq!(st.paths, [path_a(), path_b()]);
+    }
+
+    let mut h = add_anchor();
+    h.press_at(at);
+    h.fixture.hold(alt_shift);
+    h.move_to(at + vec2(0.0, 25.0));
+    h.move_to(at + vec2(0.0, 50.0));
+    h.release_at(at + vec2(0.0, 50.0));
+    assert!(matches!(h.last_change(), Some(PathEdit::DuplicateSubpath { path: 1, grabbed: Some(_), .. })), "{:?}", h.last_change());
 
     let mut h = two_paths();
     h.update(|st| st.tool = BezierTool::DeleteAnchor);
@@ -3145,6 +3261,66 @@ fn space_release_applies_only_an_alt_modifier_still_held(space_key: fn(bool) -> 
         assert_eq!(st.seen.iter().filter(|s| **s == Seen::Commit).count(), 1);
         assert!(!st.seen.contains(&Seen::Cancel) && !st.seen.contains(&Seen::Set));
     }
+}
+
+// Space during Convert Point's drag moves the converted anchor with its handles; letting it go
+// resumes pulling the handles from there. With ⌥ at the press the handle that stays travels along too.
+#[trial]
+fn space_moves_the_converted_anchor_with_its_handles() {
+    let key = |pressed| egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: Some(egui::Key::Space),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for alone in [false, true] {
+        let mut h = harness_with(vec![path_a(), path_b()], true);
+        h.update(|st| {
+            st.tool = BezierTool::Convert;
+            st.canvas_tool = Some(PathTool::ConvertPoint);
+            st.momentary = Some(Momentary::new(NavigationOptions::default()));
+        });
+        let at = h.screen(p(140.0, 200.0));
+        if alone {
+            h.fixture.hold(egui::Modifiers::ALT);
+        }
+        h.press_at(at);
+        h.fixture.hold(egui::Modifiers::NONE);
+        h.move_to(at + vec2(50.0, 30.0));
+        h.fixture.frame(vec![key(true)]);
+        h.move_to(at + vec2(50.0, -10.0));
+        let moved = h.state.borrow().paths[1].subpaths[0].knots[1];
+        let still = |at: Point| if alone { at } else { Point::new(90.0, 130.0) };
+        assert!(near(moved.anchor, p(140.0, 160.0)) && near(moved.out_ctrl, p(190.0, 190.0)), "{moved:?}");
+        assert!(near(moved.in_ctrl, still(p(140.0, 160.0))), "{moved:?}");
+        h.fixture.frame(vec![key(false)]);
+        assert_eq!(h.state.borrow().paths[1].subpaths[0].knots[1], moved, "letting Space go moves nothing");
+        let end = at + vec2(60.0, -10.0);
+        h.move_to(end);
+        h.release_at(end);
+        let st = h.state.borrow();
+        let k = st.paths[1].subpaths[0].knots[1];
+        assert!(near(k.anchor, moved.anchor) && near(k.out_ctrl, p(200.0, 190.0)), "{k:?}");
+        assert!(near(k.in_ctrl, if alone { moved.in_ctrl } else { p(80.0, 130.0) }) && k.smooth != alone, "{k:?}");
+        assert_eq!(st.seen.iter().filter(|s| **s == Seen::Commit).count(), 1);
+    }
+    // Space before any handle was pulled: the anchor's own handles travel with it.
+    let mut h = harness_with(vec![path_a(), path_b()], true);
+    h.update(|st| {
+        st.tool = BezierTool::Convert;
+        st.canvas_tool = Some(PathTool::ConvertPoint);
+        st.momentary = Some(Momentary::new(NavigationOptions::default()));
+    });
+    let before = h.state.borrow().paths[0].subpaths[0].knots[2];
+    let at = h.screen(before.anchor);
+    h.press_at(at);
+    h.fixture.frame(vec![key(true)]);
+    h.move_to(at + vec2(30.0, 20.0));
+    h.release_at(at + vec2(30.0, 20.0));
+    let k = h.state.borrow().paths[0].subpaths[0].knots[2];
+    let by = Vec2::new(30.0, 20.0);
+    assert!(near(k.anchor, before.anchor + by) && near(k.out_ctrl, before.out_ctrl + by) && near(k.in_ctrl, before.in_ctrl + by), "{k:?}");
 }
 
 // Without an overlay-owned press, the same held key still gives the canvas its ordinary hand drag.

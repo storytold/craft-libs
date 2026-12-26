@@ -519,12 +519,12 @@ impl NumberCodec {
         self
     }
 
-    /// The same codec with the typing rules of a whole-percent field: only digits, `-`, `%` and the reader's decimal
-    /// separator go in as typed keys, so a typed letter or the other separator never reaches the text ("a7b" types as
-    /// "7"; with a decimal comma "5.5" types as "55" and "5,5" as itself). A field that commits whole numbers (`commit_decimals(0)`)
-    /// rounds a typed fraction; one without it commits the fraction as typed. Pasted and composed text and reading are
-    /// unchanged ([`Codec::takes_key`]). With [`Self::leading_plus_absolute`] enabled, the absolute `+` sign is
-    /// admitted too.
+    /// The same codec with the typing rules of a whole-percent field: only digits, `-`, `%`, the reader's decimal
+    /// separator and the arithmetic signs `*`, `×`, `/`, `÷`, `(` and `)` go in as typed keys, so a typed letter or the
+    /// other separator never reaches the text ("a7b" types as "7"; with a decimal comma "5.5" types as "55" and "5,5" as
+    /// itself). A field that commits whole numbers (`commit_decimals(0)`) rounds a typed fraction; one without it commits
+    /// the fraction as typed. Pasted and composed text and reading are unchanged ([`Codec::takes_key`]). With
+    /// [`Self::leading_plus_absolute`] enabled, `+` is admitted too, as an absolute sign or a sum ("50+10").
     pub fn whole_percent_typing(mut self) -> Self {
         self.whole_percent = true;
         self
@@ -716,13 +716,106 @@ impl NumberCodec {
     }
 
     /// The numbers [`range_samples`](Self::range_samples) writes: both ends of the range and the number one shown
-    /// place just inside each. A caller that writes numbers its own way sizes from these.
+    /// place just inside each. An end too large to hold that place adds a number of the range with a longer
+    /// text, whose fraction it can hold. A caller that writes numbers its own way sizes from these.
     pub fn range_numbers(&self, range: &RangeInclusive<f64>) -> impl Iterator<Item = f64> + use<> {
         let (low, high) = (*range.start(), *range.end());
         let decimals = if self.round_trip_f32 { self.decimals } else { self.truncate_display.unwrap_or(self.decimals) };
         let place = 10f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX));
-        let inside = |end: f64, other: f64| (decimals > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
-        [Some(low), Some(high), inside(low, high), inside(high, low)].into_iter().flatten()
+        let holds = |end: f64, other: f64| decimals > 0 && (other - end).abs() >= place;
+        let inside = |end: f64, other: f64| holds(end, other).then(|| end + place.copysign(other - end));
+        let longest = |end: f64, other: f64| if holds(end, other) { self.longest_inside(end, other, place) } else { None };
+        [Some(low), Some(high), inside(low, high), inside(high, low), longest(low, high), longest(high, low)].into_iter().flatten()
+    }
+
+    /// The number with the longest text just inside `end` of the range to `other`, where the numbers at `end` are further
+    /// apart than one shown `place`; `None` where they are not. Numbers get further apart as they grow, so a power of
+    /// ten nearer to zero can have more decimals beside it than `end`: each one in the range counts too, down to the
+    /// first that holds `place`.
+    fn longest_inside(&self, end: f64, other: f64, place: f64) -> Option<f64> {
+        let single = self.round_trip_f32;
+        if !end.is_finite() || (single && !(end as f32).is_finite()) {
+            return None;
+        }
+        // The numbers from this one on are whole.
+        let whole: f64 = if single { 16_777_216.0 } else { 9_007_199_254_740_992.0 };
+        let digits = end.abs().min(whole).log10().floor() as i32;
+        let powers = (0..=digits)
+            .rev()
+            .map(|digits| 10f64.powi(digits).copysign(end))
+            .filter(|power| power.abs() < end.abs() && (end.min(other)..=end.max(other)).contains(power));
+        let loses = |from: f64, to: f64| self.gap_beside(from, to) > place;
+        if !loses(end, other) {
+            return None;
+        }
+        // The first power that holds `place` counts: a number beside it can be longer than one beside `end`.
+        let mut lost = true;
+        std::iter::once((end, other))
+            .chain(powers.map(|power| (power, end)))
+            .take_while(|&(from, to)| std::mem::replace(&mut lost, loses(from, to)))
+            .filter_map(|(from, to)| self.longest_beside(from, to))
+            .max_by_key(|number| self.length(*number))
+    }
+
+    /// The number with the longest text among the nearest ones to `from` on the side of `to`, up to `to`. The text of
+    /// any one of them can end in zeros that are not written, or need fewer decimals than its neighbour.
+    fn longest_beside(&self, from: f64, to: f64) -> Option<f64> {
+        // A shortest spelling has all the decimals the gap calls for only now and then: where the gap is just under a
+        // power of ten (2^-10, 0.98 of 0.001), for one number in 43. Rounded decimals can end in a zero for ten numbers
+        // in a row.
+        const NEAREST: usize = 48;
+        let gap = self.gap_beside(from, to);
+        // The most decimals a number can show here: a shortest spelling needs none finer than the gap, and an exact one
+        // has as many as the gap has binary places.
+        let spelled = (-gap.log10()).ceil().max(0.0) as usize;
+        let decimals = match self.truncate_display {
+            _ if self.round_trip_f32 => spelled,
+            Some(places) => spelled.min(places),
+            None => ((-gap.log2()).ceil().max(0.0) as usize).min(self.decimals),
+        };
+        let mark = self.reader.decimal_separator();
+        let mut longest: Option<(usize, f64)> = None;
+        for number in std::iter::successors(Some(self.next_beside(from, to)), |number| Some(self.next_beside(*number, to)))
+            .take(NEAREST)
+            .take_while(|number| (from.min(to)..=from.max(to)).contains(number))
+        {
+            let text = self.format(&Some(number));
+            let length = text.chars().count();
+            if longest.is_none_or(|(most, _)| length >= most) {
+                longest = Some((length, number));
+            }
+            // No number further on has more decimals.
+            if text.split_once(mark).is_some_and(|(_, fraction)| fraction.len() >= decimals) {
+                break;
+            }
+        }
+        longest.map(|(_, number)| number)
+    }
+
+    /// The number the codec reads `number` as: its f32 with [`round_trip_f32`](Self::round_trip_f32).
+    fn held(&self, number: f64) -> f64 {
+        if self.round_trip_f32 { f64::from(number as f32) } else { number }
+    }
+
+    /// The nearest number the codec can hold beside `from`, on the side of `to`.
+    fn next_beside(&self, from: f64, to: f64) -> f64 {
+        match (self.round_trip_f32, to > from) {
+            (true, true) => f64::from((from as f32).next_up()),
+            (true, false) => f64::from((from as f32).next_down()),
+            (false, true) => from.next_up(),
+            (false, false) => from.next_down(),
+        }
+    }
+
+    /// How far the numbers the codec can hold are apart at `from`, on the side of `to`.
+    fn gap_beside(&self, from: f64, to: f64) -> f64 {
+        let from = self.held(from);
+        (self.next_beside(from, to) - from).abs()
+    }
+
+    /// The characters the codec writes `number` with.
+    fn length(&self, number: f64) -> usize {
+        self.format(&Some(number)).chars().count()
     }
 
     /// The codec's normal precision, before any display-only truncation.
@@ -836,13 +929,14 @@ impl Codec for NumberCodec {
             || c == self.reader.decimal_separator()
     }
 
-    /// A whole-percent field takes typed digits of any script the reader reads, `-`, `%` and the reader's decimal
-    /// separator, of what [`filter`](Codec::filter) takes, and `+` only for the absolute-leading-plus reader opt-in. Pasted
-    /// or composed text keeps the other separator too and reads as on any field.
+    /// A whole-percent field takes typed digits of any script the reader reads, `-`, `%`, the reader's decimal
+    /// separator and `*`, `×`, `/`, `÷`, `(` and `)` for typed arithmetic, of what [`filter`](Codec::filter) takes, and
+    /// `+` only for the absolute-leading-plus reader opt-in. Pasted or composed text keeps the other separator too and
+    /// reads as on any field.
     fn key_rule(&self, c: char) -> bool {
         !self.whole_percent
             || crate::quantity::digit(c).is_some()
-            || matches!(c, '-' | '%')
+            || matches!(c, '-' | '%' | '*' | '×' | '/' | '÷' | '(' | ')')
             || c == self.reader.decimal_separator()
             || (c == '+' && self.reader.leading_plus_is_absolute())
     }
@@ -907,10 +1001,10 @@ mod tests {
         assert!(NumberCodec::new(Reader::new().leading_plus_absolute(true), 2).whole_percent_typing().takes_key('+'));
         assert!(!absolute.clone().leading_plus_absolute(false).takes_key('+'), "turning the opt-in off restores the gate");
         assert!(!whole.clone().explicit_plus().takes_key('+'), "written signs are not the reader opt-in");
-        for c in ['7', '\u{0664}', '-', '%'] {
+        for c in ['7', '\u{0664}', '-', '%', '*', '×', '/', '÷', '(', ')'] {
             assert!(whole.takes_key(c) && absolute.takes_key(c), "existing admitted key {c:?}");
         }
-        for c in [',', '/', '*', 'x', 'a'] {
+        for c in [',', 'x', 'a'] {
             assert!(!whole.takes_key(c) && !absolute.takes_key(c), "existing refused key {c:?}");
         }
         assert!(NumberCodec::default().takes_key('+'), "unrestricted fields keep their relative-plus input");
@@ -985,6 +1079,50 @@ mod tests {
         let samples: Vec<_> = signed.range_samples(&(-0.001..=0.001)).collect();
         assert_eq!(samples, ["-0.001", "+0.001", "0", "0"]);
         assert_eq!(signed.format(&Some(-0.0009)), "0");
+    }
+
+    /// A range whose ends are too large to hold one place of the last decimal is still sized for the fractions its
+    /// numbers show.
+    #[test]
+    fn a_range_past_the_last_place_is_sized_for_its_fractions() {
+        let length = |text: &str| text.chars().count();
+        let twelve = NumberCodec::new(Reader::new(), 12);
+        let single = NumberCodec::new(Reader::new(), 3).round_trip_f32(true);
+        let large = 100_000.0..=200_000.0;
+        let below = -200_000.0..=-100_000.0;
+        for (codec, range, shown) in [
+            (twelve.clone(), &large, 123_456.125),
+            (twelve.clone(), &large, 123_456.123_456_789),
+            (twelve.clone(), &below, -123_456.123_456_789),
+            (twelve.clone().truncate_display(11), &large, 123_456.123_456_789),
+            (single.clone(), &large, 123_456.125),
+            // Numbers further from zero show fewer decimals, so the longest text is not beside an end.
+            (single.clone(), &(-1_000_000.0..=1_000_000.0), -123_456.125),
+            (twelve.clone(), &(800_000_000_000_000.0..=1_200_000_000_000_000.0), 1e15 + 0.125),
+            // 1e16 is too large for a fraction, and 1e15 holds one place.
+            (NumberCodec::new(Reader::new(), 1), &(0.0..=1e16), 1e15 + 0.125),
+            (NumberCodec::new(Reader::new(), 1), &(-1e16..=0.0), -1e15 - 0.125),
+            // The number next to either end ends in a zero at eleven places, which is not written.
+            (NumberCodec::new(Reader::new(), 11), &(100_000_000.0..=120_000_000.0), 110_000_000.123_456_78),
+            // So do the eight numbers next to either of these ends.
+            (NumberCodec::new(Reader::new(), 11), &(100_000_000.000_001_22..=120_000_000.000_000_06), 100_000_000.000_001_36),
+            // The low end's f32 is below it, and one place more rounds to the next f32.
+            (single.clone(), &(100_000.003..=200_000.0), 100_000.125),
+            // Only one number in some twenty has the last decimal, so it can be further from the ends.
+            (NumberCodec::new(Reader::new(), 8).truncate_display(8), &(7_747_011_248.915_469..=8_663_279_150.655_575), 8_004_233_218.647_696_5),
+            (twelve.clone().truncate_display(12), &(4_400_000_000_000.0..=8_700_000_000_000.0), 4_400_000_000_000.354_5),
+            (NumberCodec::new(Reader::new(), 4).round_trip_f32(true), &(8_200.0..=9_900.0), 8_200.354_5),
+        ] {
+            let (widest, text) = (codec.widest(range), codec.format(&Some(shown)));
+            assert!(length(&widest) >= length(&text), "{range:?} is sized by {widest}, shorter than {text}");
+            assert!(codec.range_numbers(range).all(|number| range.contains(&number)), "{range:?}: a sample lies outside it");
+        }
+        // A caller's own format can write the place the codec's text rounds away.
+        assert!(single.range_numbers(&large).any(|number| number == 100_000.001), "the number one place inside the low end stays");
+        let whole = 1e16..=2e16;
+        assert_eq!(length(&twelve.widest(&whole)), 17, "numbers this large hold no fraction");
+        let open: Vec<_> = twelve.range_numbers(&(f64::NEG_INFINITY..=f64::INFINITY)).collect();
+        assert!(open.iter().all(|number| number.is_infinite()), "an open end has no number beside it: {open:?}");
     }
 
     #[test]

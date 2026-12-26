@@ -127,10 +127,11 @@ pub struct EditPath {
     /// The layer colour its outline, anchors and handles are drawn in (DesignCraft, VectorCraft);
     /// the overlay's line colour without one.
     pub color: Option<Srgba>,
-    /// Whether the path takes copies of its subpaths: Direct Selection's ⌥ drag on a segment drags a copy of the
-    /// subpath ([`PathEdit::DuplicateSubpath`]) instead of the subpath itself. The host turns it off for a path
-    /// whose subpaths are not copied that way (PhotoCraft: the pen draft and Type Paths, where the drag moves the
-    /// subpath).
+    /// Whether the path takes copies of its subpaths: an ⌥ drag on a segment (Direct Selection's, and Convert Point's
+    /// with [`alt_takes_subpath`](super::BezierOverlay::alt_takes_subpath)) drags a copy of the subpath
+    /// ([`PathEdit::DuplicateSubpath`]) instead of the subpath itself. The host turns it off for a path whose subpaths
+    /// are not copied that way (PhotoCraft: the pen draft and Type Paths, where Direct Selection's drag moves the
+    /// subpath and Convert Point's does nothing).
     pub copies: bool,
     /// Whether Direct Selection with only the command modifier (Command on macOS, Ctrl elsewhere)
     /// selects and drags the pressed subpath ([`PathEdit::MoveSubpath`]). Off by default; the host enables it only for eligible
@@ -431,16 +432,19 @@ pub enum PathEdit {
     /// Convert Point: `None` makes a corner with retracted handles; `Some(out)` a smooth point
     /// whose out handle is at `out` and whose in handle mirrors it; `Some(out)` with `alone` moves
     /// only the out handle, the in handle stays where it is and the knot is not smooth (the ⌥
-    /// press of Convert Point on a corner anchor, PhotoCraft #12740).
+    /// press of Convert Point on a corner anchor, PhotoCraft #12740). `by` moves the anchor and both handles first (Space
+    /// held during the drag); `out` is an absolute position, including that move.
     #[non_exhaustive]
     Convert {
         /// The path's host key.
         path: u64,
         /// The converted anchor.
         knot: KnotRef,
+        /// The move of the anchor with its handles, in document units.
+        by: Vec2,
         /// The out handle of the converted point, or `None` for a corner.
         out: Option<Point>,
-        /// Whether the in handle stays where it is instead of mirroring `out` (⌥ held at the press).
+        /// Whether the in handle only moves by `by` instead of mirroring `out` (⌥ held at the press).
         alone: bool,
     },
     /// The Curvature tool's drag of anchors: move them with their handles by `by` (the whole move
@@ -509,8 +513,9 @@ pub enum PathEdit {
         /// The toggled anchor.
         knot: KnotRef,
     },
-    /// Direct Selection's ⌥ drag on a segment: a copy of subpath `subpath` goes last in the path and moves, with
-    /// its handles, by `by`; the source stays. Photoshop names the step "Drag Path".
+    /// An ⌥ drag on a segment, or on an anchor under Add Anchor: a copy of subpath `subpath` goes last in the path and
+    /// moves, with its handles, by `by`; the source stays. The reference application names the step "Drag Path" for a
+    /// segment and "Duplicate Paths" for an anchor (`grabbed`).
     #[non_exhaustive]
     DuplicateSubpath {
         /// The path's host key.
@@ -519,6 +524,8 @@ pub enum PathEdit {
         subpath: usize,
         /// The copy's move, in document units.
         by: Vec2,
+        /// The anchor of the source the drag began on; `None` for a drag on a segment.
+        grabbed: Option<KnotRef>,
     },
 }
 
@@ -572,7 +579,13 @@ impl PathEdit {
     /// Converts `knot` to a corner (`out` is `None`) or to a smooth point whose out handle is at `out`;
     /// `alone` keeps the in handle where it is instead of mirroring `out`.
     pub fn convert(path: u64, knot: KnotRef, out: Option<Point>, alone: bool) -> Self {
-        PathEdit::Convert { path, knot, out, alone }
+        Self::convert_moved(path, knot, Vec2::ZERO, out, alone)
+    }
+
+    /// [`convert`](Self::convert) with the anchor moved by `by`, its handles with it, before its handles are set.
+    /// `out` is an absolute document position; hosts applying edits themselves must apply `by` first.
+    pub fn convert_moved(path: u64, knot: KnotRef, by: Vec2, out: Option<Point>, alone: bool) -> Self {
+        PathEdit::Convert { path, knot, by, out, alone }
     }
 
     /// The Curvature tool's move of `anchors` by `by`, with the curve reflowed.
@@ -610,7 +623,7 @@ impl PathEdit {
 
     /// A copy of `subpath` of the path keyed `path`, appended and moved by `by`.
     pub fn duplicate_subpath(path: u64, subpath: usize, by: Vec2) -> Self {
-        PathEdit::DuplicateSubpath { path, subpath, by }
+        PathEdit::DuplicateSubpath { path, subpath, by, grabbed: None }
     }
 
     /// The edit's path.
