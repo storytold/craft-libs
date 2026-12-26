@@ -1776,11 +1776,11 @@ fn a_waiting_modal_asks_the_system_again_while_an_egui_windows_listing_lags() {
     assert_eq!(sent, 1, "the main window takes the keyboard once the app is active");
 }
 
-/// The user turns to a window that a modal blocks: it gets the focus, a press or a request to close. A native dialog
-/// keeps the press from the app's windows and keeps the modal's window from coming forward. Once the dialog is closed
-/// the modal's window takes the keyboard from the blocked window that has it.
+/// A window that a modal blocks gets the focus, a press or a request to close. A native dialog or an inactive app report
+/// keeps the modal's window from coming forward. When the dialog closes or the app becomes active, the modal's window
+/// takes the keyboard if the blocked window still reports focus.
 #[trial]
-fn a_blocked_window_brings_no_modal_over_a_native_dialog() {
+fn a_blocked_window_defers_modal_focus_while_input_is_elsewhere() {
     let at = Pos2::new(10.0, 10.0);
     let close = || ViewportInfo { events: vec![ViewportEvent::Close], ..focus(false) };
     let turns = [
@@ -1789,9 +1789,10 @@ fn a_blocked_window_brings_no_modal_over_a_native_dialog() {
         ("a close", close(), vec![], 0),
     ];
     for (turn, info, events, after) in turns {
-        for dialog in [false, true] {
-            let case = format!("{turn}, native dialog: {dialog}");
-            let windows = on_x11();
+        for (dialog, inactive) in [(false, false), (true, false), (false, true)] {
+            let case = format!("{turn}, native dialog: {dialog}, inactive app: {inactive}");
+            let system = Arc::new(FakeSystem::new());
+            let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system.clone()));
             let frame = |events: Vec<Event>| {
                 windows.frame(events, vec![], |ui| {
                     ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |cui, _| {
@@ -1804,6 +1805,9 @@ fn a_blocked_window_brings_no_modal_over_a_native_dialog() {
             windows.child_info(focus(true));
             after_frames(PAST_THE_WAIT, || frame(vec![]));
             windows.external_modal(dialog);
+            if inactive {
+                system.set_app_active(Some(false));
+            }
             windows.child_info(focus(false));
             frame(vec![]);
             let requests = |out: &Out| focus_requests(out, child());
@@ -1812,12 +1816,73 @@ fn a_blocked_window_brings_no_modal_over_a_native_dialog() {
             craft_ui::runtime::windows::logic(&windows.ctx);
             windows.root_info(ViewportInfo { events: vec![], ..info.clone() });
             asked += (0..3).map(|_| requests(&frame(vec![]))).sum::<usize>();
-            assert_eq!(asked > 0, !dialog, "{case}: whether the modal's window comes forward");
+            let waits = dialog || inactive;
+            assert_eq!(asked > 0, !waits, "{case}: whether the modal's window comes forward");
             windows.external_modal(false);
-            let closed: usize = (0..3).map(|_| requests(&frame(vec![]))).sum();
-            assert_eq!(closed, if dialog { after } else { 0 }, "{case}: the focus requests once no dialog is open");
+            if inactive {
+                system.set_app_active(Some(true));
+            }
+            let resumed: usize = (0..3).map(|_| requests(&frame(vec![]))).sum();
+            assert_eq!(resumed, if waits { after } else { 0 }, "{case}: the focus requests once the app can take focus");
         }
     }
+}
+
+/// A blocked window activates the app while its pass still sees an inactive report. It requests a root pass, which
+/// reads the updated activity and focus reports and focuses the modal's window once.
+#[trial]
+fn a_blocked_deferred_window_hands_focus_to_the_modal_on_the_next_root_pass() {
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+
+    let system = Arc::new(FakeSystem::new());
+    let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system.clone()));
+    let root = ViewportId::ROOT;
+    let ctx = &windows.ctx;
+    let root_pass = |time, child_focused| {
+        set_input(ctx, FrameInput::new(RootEnv::default()).app_modal(Some(root)));
+        let info = ViewportInfo { parent: Some(root), ..focus(child_focused) };
+        let viewports = [(root, focus(false)), (child(), info)].into_iter().collect();
+        let input = egui::RawInput { viewports, focused: false, time: Some(time), ..Default::default() };
+        ctx.run_ui(input, |ui| ui.ctx().show_viewport_deferred(child(), ViewportBuilder::default(), |_, _| {}))
+    };
+    system.set_app_active(Some(true));
+    root_pass(0.0, false).drop_without_applying_deltas();
+    root_pass(1.0, false).drop_without_applying_deltas();
+    system.set_app_active(Some(false));
+    root_pass(2.0, false).drop_without_applying_deltas();
+
+    let child_pass = |time, focused| {
+        let info = ViewportInfo { parent: Some(root), ..focus(focused) };
+        let input = egui::RawInput {
+            viewport_id: child(),
+            viewports: [(root, focus(false)), (child(), info)].into_iter().collect(),
+            focused,
+            time: Some(time),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |_| {})
+    };
+    child_pass(3.0, false).drop_without_applying_deltas();
+
+    let requested = Arc::new(Mutex::new(false));
+    ctx.set_repaint_observer({
+        let requested = requested.clone();
+        move |info| *requested.lock().unwrap() |= info.viewport_id == root && info.delay.is_zero()
+    });
+    system.set_app_active(Some(true));
+    let out = child_pass(4.0, true);
+    assert!(
+        out.viewport_output.get(&root).is_none_or(|root| !root.commands.contains(&ViewportCommand::Focus)),
+        "the child defers focus while the activity report is stale"
+    );
+    assert!(*requested.lock().unwrap(), "the child asks the root to read the system again immediately");
+    out.drop_without_applying_deltas();
+
+    let out = root_pass(5.0, true);
+    let root_output = out.viewport_output.get(&root);
+    let requests = root_output.map_or(0, |root| root.commands.iter().filter(|command| **command == ViewportCommand::Focus).count());
+    assert_eq!(requests, 1, "the root pass focuses the modal once");
+    out.drop_without_applying_deltas();
 }
 
 /// A menu's layer hung from a place near its window's corner: opened in a palette it shows in a popup window.
@@ -5607,16 +5672,20 @@ fn a_press_blocked_by_a_windows_palettes_modal_restores_its_minimized_owner() {
     assert!(pressed.commands.contains(&(owner, ViewportCommand::Minimized(false))), "the blocked press restores the modal palette's document owner");
 }
 
-/// A refused close restores the minimized document that owns the Windows palette holding the modal once the native
-/// dialog closes and the app has the focus again, if the same modal is still on top.
+/// A refused close restores the minimized document that owns the Windows palette holding the modal once the app has
+/// focus, no native dialog holds the input, and the system no longer reports the app inactive. The same modal must remain on top.
 #[trial]
-fn a_refused_close_restores_the_modal_palettes_owner_after_a_native_dialog() {
+fn a_refused_close_restores_the_modal_palettes_owner_when_the_app_can_take_focus() {
     let modal = Some("palette modal");
     let other = Some("replacement modal");
     // `before`: the modal until the frame of the refused close.
     let cases = [(modal, modal, false), (modal, None, false), (modal, modal, true), (modal, None, true), (modal, other, false)];
-    for (before, after, away) in cases.into_iter().chain([(None, modal, false), (other, modal, false)]) {
-        let windows = windows_on(Os::Windows);
+    let cases = cases.into_iter().chain([(None, modal, false), (other, modal, false)]);
+    for ((before, after, away), dialog) in cases.flat_map(|case| [(case, true), (case, false)]) {
+        let case = format!("native dialog: {dialog}, before: {before:?}, after: {after:?}, away: {away}");
+        let os = Os::Windows;
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), system.clone()));
         windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
         windows.root_info(focus(false));
         let frame = |modal: Option<&str>| {
@@ -5640,24 +5709,30 @@ fn a_refused_close_restores_the_modal_palettes_owner_after_a_native_dialog() {
         after_frames(4, || frame(before));
 
         let restores = |out: &Out| out.commands.iter().filter(|(id, command)| *id == owner && *command == ViewportCommand::Minimized(false)).count();
-        windows.external_modal(true);
+        windows.external_modal(dialog);
+        if !dialog {
+            system.set_app_active(Some(false));
+        }
         windows.root_info(ViewportInfo { events: vec![ViewportEvent::Close], ..focus(false) });
         let refused = frame(modal);
-        assert!(refused.commands.contains(&(ViewportId::ROOT, ViewportCommand::CancelClose)), "the blocked close is refused");
-        assert_eq!(restores(&refused), 0, "the native dialog is open");
+        assert!(refused.commands.contains(&(ViewportId::ROOT, ViewportCommand::CancelClose)), "{case}: the blocked close is refused");
+        assert_eq!(restores(&refused), 0, "{case}: focus is held elsewhere");
         windows.root_info(focus(false));
-        assert_eq!(restores(&frame(after)), 0, "the native dialog is still open");
+        assert_eq!(restores(&frame(after)), 0, "{case}: focus is still held elsewhere");
 
         if away {
             windows.focus(ViewportId::from_hash_of("another app"));
         }
         windows.external_modal(false);
+        if !dialog {
+            system.set_app_active(Some(true));
+        }
         if away {
-            assert_eq!(restores(&frame(after)), 0, "the native dialog is closed and the app is away");
+            assert_eq!(restores(&frame(after)), 0, "{case}: the app's windows still lack focus");
             windows.focus(tool);
         }
-        assert_eq!(restores(&frame(after)), usize::from(after == modal), "the first frame with the focus and no native dialog, modal: {after:?}");
-        assert_eq!((0..4).map(|_| restores(&frame(after))).sum::<usize>(), 0, "later frames");
+        assert_eq!(restores(&frame(after)), usize::from(after == modal), "{case}: the first frame when the app can take focus");
+        assert_eq!((0..4).map(|_| restores(&frame(after))).sum::<usize>(), 0, "{case}: later frames");
     }
 }
 
