@@ -1944,7 +1944,7 @@ impl Component for FontPicker<'_> {
                 _ => {}
             }
         }
-        let wheel = cx.take_wheel();
+        let wheel = cx.take_value_wheel();
         let mut wheel_along = wheel.as_ref().and_then(|wheel| {
             if wheel.phase == WheelPhase::End {
                 None
@@ -1957,6 +1957,7 @@ impl Component for FontPicker<'_> {
                 None
             }
         });
+        let part_start = wheel_along.is_none() && wheel.as_ref().is_some_and(|wheel| wheel.phase == WheelPhase::Start);
         let mut wheel_ended = wheel.as_ref().is_some_and(|wheel| wheel.phase == WheelPhase::End);
         let origin = (cx.value().cloned(), self.current_host.clone());
         let editable = cx.resolved.enabled && !cx.resolved.read_only;
@@ -2007,6 +2008,11 @@ impl Component for FontPicker<'_> {
                 typing.discard_wheel = false;
             }
             wheel_ended = false;
+        }
+        // A new gesture's start that is only part of a notch steps nothing. It replays as a start of no steps, so it
+        // still ends the gesture before it, one whose steps wait or whose run is open.
+        if part_start && (!inputs.is_empty() || cx.in_wheel_run()) {
+            wheel_along = Some((WheelPhase::Start, 0.0));
         }
         if moves.is_empty() && wheel_along.is_none() && inputs.is_empty() {
             if wheel_ended {

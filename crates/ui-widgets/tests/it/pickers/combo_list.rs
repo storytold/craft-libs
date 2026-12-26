@@ -50,6 +50,35 @@ fn closed_combo_steps_for_each_arrow_in_one_frame() {
     assert_eq!(font(&mut fixture), "Garamond", "the two ArrowUp presses should advance through Georgia");
 }
 
+/// The wheel over a closed combo steps one option a whole notch: part notches of lines or points add up across a
+/// gesture's shares, and a share of two lines steps two options.
+#[trial]
+fn the_wheel_steps_a_closed_combo_once_per_whole_notch() {
+    use craft_ui::testing::pointer::{trackpad, wheel_lines};
+
+    let focused = || {
+        let mut fixture = Fixture::story(&Story::new("combo_wheel", combo));
+        fixture.settle().key(Key::Tab, Modifiers::NONE).settle();
+        let field = fixture.by_label("Font").expect("the combo field");
+        fixture.frame(vec![moved(field.center())]);
+        fixture
+    };
+    // A quarter of a line, and a quarter of the 40 points of a notch.
+    for quarter in [wheel_lines(0.25), trackpad(10.0)] {
+        let mut fixture = focused();
+        for _ in 0..3 {
+            fixture.frame(vec![quarter.clone()]);
+        }
+        assert_eq!(font(&mut fixture), "Arial", "part of a notch steps nothing: {quarter:?}");
+        fixture.frame(vec![quarter.clone()]);
+        assert_eq!(font(&mut fixture), "Georgia", "four quarters step one option: {quarter:?}");
+    }
+
+    let mut fixture = focused();
+    fixture.frame(vec![wheel_lines(2.0)]);
+    assert_eq!(font(&mut fixture), "Garamond", "two lines step two options");
+}
+
 #[trial]
 fn the_hovered_option_is_previewed_until_the_pointer_leaves_the_list() {
     let mut fixture = Fixture::story(&Story::new("combo_preview", previewing));

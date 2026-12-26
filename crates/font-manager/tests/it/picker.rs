@@ -22,7 +22,7 @@ use craft_ui::fonts::FontRef;
 use craft_ui::runtime::env::{Label, RootEnv, with_env};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer::{moved, secondary, wheel_lines};
+use craft_ui::testing::pointer::{moved, secondary, trackpad, wheel_lines};
 use craft_ui::testing::{Fixture, Room, last_frame_derived_builds, trial};
 use egui::{Color32, Event, Key, Modifiers, Shape};
 
@@ -655,6 +655,83 @@ fn the_closed_fields_wheel_steps_one_family_per_line_through_the_filtered_order_
     assert_eq!(seen.borrow().family, all[2], "a line steps over the family the favorites filter hides");
     fx.advance(GESTURE_GAP * 2.0).idle(3);
     assert_eq!(seen.borrow().picks, [(all[2].clone(), None)]);
+}
+
+/// The wheel over the closed field steps one family a whole notch: part notches of lines or points add up across a
+/// gesture's shares, and the part a gesture leaves goes with it.
+#[trial]
+fn part_notches_over_the_closed_field_add_up_to_one_family() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    // A quarter of a line, and a quarter of the 40 points of a notch.
+    for quarter in [wheel_lines(-0.25), trackpad(-10.0)] {
+        let (mut fx, seen) = rig(three_faces(), vec![]);
+        seen.borrow_mut().family = all[0].clone();
+        aim_at_field(&mut fx);
+        for _ in 0..3 {
+            fx.frame(vec![quarter.clone()]);
+        }
+        assert_eq!(seen.borrow().family, all[0], "part of a notch steps nothing: {quarter:?}");
+        fx.frame(vec![quarter.clone()]);
+        assert_eq!(seen.borrow().family, all[1], "four quarters step one family: {quarter:?}");
+        fx.frame(vec![quarter.clone()]);
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        for _ in 0..3 {
+            fx.frame(vec![quarter.clone()]);
+        }
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(seen.borrow().family, all[1], "a new gesture starts without the last one's part: {quarter:?}");
+        assert_eq!(seen.borrow().picks, [(all[1].clone(), None)], "only the whole notch picks: {quarter:?}");
+    }
+}
+
+/// A gesture that begins with part of a notch, in the pass that ends the one before, commits that one, and the notch
+/// it completes later is an edit of its own.
+#[trial]
+fn a_gesture_that_begins_with_part_of_a_notch_commits_the_one_before() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let (mut fx, seen) = rig(three_faces(), vec![]);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert_eq!(seen.borrow().family, all[1]);
+    assert!(seen.borrow().picks.is_empty(), "the first gesture is open");
+
+    fx.advance(GESTURE_GAP * 2.0);
+    fx.frame(vec![wheel_lines(-0.5)]);
+    assert_eq!(seen.borrow().family, all[1], "half a notch steps nothing");
+    assert_eq!(seen.borrow().picks, [(all[1].clone(), None)], "and the first gesture is committed");
+    fx.frame(vec![wheel_lines(-0.5)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[2], "the halves make one notch");
+    assert_eq!(seen.borrow().picks, [(all[1].clone(), None), (all[2].clone(), None)], "each gesture picks once");
+}
+
+/// While the notch of an earlier gesture waits for font information, a gesture that begins with part of a notch in the
+/// pass of an arrow ends that one before the arrow steps, so the notch and the arrow each pick a family.
+#[trial]
+fn an_arrow_beside_part_of_a_notch_keeps_the_waiting_gestures_pick() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let mut filters = FontFilters::default();
+    filters.script = Some(FontScript::Latin);
+    let (mut fx, seen) = rig_with(three_faces(), vec![], FontPickerSettings::default(), Some(filters));
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.settle();
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert!(jobs.waiting() > 0, "the notch waits for font information");
+
+    fx.advance(GESTURE_GAP * 2.0);
+    let arrow = |pressed| Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed, repeat: false, modifiers: Modifiers::NONE };
+    fx.frame(vec![arrow(true), wheel_lines(-0.5)]);
+    fx.frame(vec![arrow(false)]);
+    assert_eq!(seen.borrow().family, all[0], "both wait");
+    jobs.run_all();
+    fx.settle();
+    assert_eq!(seen.borrow().family, all[2], "the arrow steps on from the notch's family");
+    assert_eq!(seen.borrow().picks, [(all[1].clone(), None), (all[2].clone(), None)], "the notch and the arrow each pick once");
 }
 
 /// Escape during a wheel run over the closed field puts the family back, and the notches left in that wheel gesture
