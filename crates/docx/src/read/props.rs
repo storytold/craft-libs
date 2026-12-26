@@ -504,6 +504,7 @@ impl PropCtx {
                 "w:jc" => {
                     if let Some(v) = k.attr("w:val") {
                         p.align = Some(align(v));
+                        p.thai_distributed = v == "thaiDistribute";
                         if let Some(kashida) = Kashida::from_jc(v) {
                             p.kashida = Some(kashida);
                         }

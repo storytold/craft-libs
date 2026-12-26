@@ -714,7 +714,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
     let mut out = Para {
         kind,
         list,
-        align: p.props.align,
+        align: p.props.portable_align(),
         // Direction can come from the paragraph's style (`w:bidi` in the style's pPr).
         rtl: doc.styles.resolve_para(&p.props).bidi,
         page_break: p.props.page_break_before.unwrap_or(false),
@@ -779,7 +779,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                     let next = Para {
                         kind,
                         list: None,
-                        align: p.props.align,
+                        align: p.props.portable_align(),
                         rtl: out.rtl,
                         page_break: true,
                         keep_next: p.props.keep_next.unwrap_or(false),
@@ -917,7 +917,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
             let old = Para {
                 kind,
                 list,
-                align: c.old.align,
+                align: c.old.portable_align(),
                 rtl,
                 page_break: c.old.page_break_before.unwrap_or(false),
                 spacing: direct_spacing(&c.old),

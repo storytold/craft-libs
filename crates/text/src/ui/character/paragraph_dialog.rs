@@ -52,6 +52,7 @@ craft_ui::words! {
         justify: "paragraphDialog.justify" = "Justify";
         justify_low: "paragraphDialog.justifyLow" = "Justify low";
         distributed: "paragraphDialog.distributed" = "Distributed";
+        thai_distributed: "paragraphDialog.thaiDistributed" = "Thai Distributed";
         indentation: "paragraphDialog.indentation" = "Indentation";
         before_text: "paragraphDialog.beforeText" = "Before text";
         after_text: "paragraphDialog.afterText" = "After text";
@@ -121,6 +122,8 @@ pub enum ParagraphAlign {
     JustifyLow,
     /// Distributed.
     Distributed,
+    /// Thai-specific distributed alignment.
+    ThaiDistributed,
 }
 
 /// The first line against the others.
@@ -773,11 +776,15 @@ impl ParagraphDialog {
             (ParagraphAlign::Justify, &words.justify),
             (ParagraphAlign::JustifyLow, &words.justify_low),
             (ParagraphAlign::Distributed, &words.distributed),
+            (ParagraphAlign::ThaiDistributed, &words.thai_distributed),
         ];
         let entries: Vec<Entry<ParagraphAlign>> = every
             .into_iter()
             .filter(|(value, _)| {
                 let word_only = matches!(value, ParagraphAlign::JustifyLow | ParagraphAlign::Distributed);
+                if *value == ParagraphAlign::ThaiDistributed {
+                    return self.word;
+                }
                 !self.word || !word_only || self.format.align == Some(*value)
             })
             .map(|(value, text)| Entry::new(value, text.clone()))
