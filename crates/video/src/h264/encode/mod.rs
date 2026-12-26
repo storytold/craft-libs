@@ -169,7 +169,8 @@ pub struct EncoderConfig {
     pub format: PacketFormat,
     /// Variance adaptive quantisation strength (0 = off).
     pub aq_strength: f32,
-    /// Sample aspect ratio (1:1 by default).
+    /// Sample aspect ratio (1:1 by default). The VUI gives a ratio that H.264 Table E-1 lists as its
+    /// aspect_ratio_idc (10:11 as 3), and any other as Extended_SAR with the ratio as given.
     pub sar: (u16, u16),
     /// Insert IDR frames at detected scene cuts.
     pub scenecut: bool,
@@ -1650,5 +1651,30 @@ mod tests {
         let want = format!("{:?}", MbInfo::default());
         assert_eq!(again.len(), n);
         assert!(again.iter().all(|mb| format!("{mb:?}") == want));
+    }
+
+    /// The aspect_ratio_idc and sample aspect ratio that the decoder reads from the SPS of an
+    /// encoder configured with `sar`.
+    #[cfg(feature = "h264-decode")]
+    fn signalled_sar(sar: (u16, u16)) -> (u8, (u16, u16)) {
+        let mut cfg = EncoderConfig::new(64, 64, 30, 1);
+        cfg.sar = sar;
+        cfg.threads = 1;
+        let (sps, _) = Encoder::new(cfg).unwrap().sps_pps();
+        let rbsp = craft_media::bitstream::unescape_rbsp(&sps[1..]);
+        let vui = crate::h264::decode::params::Sps::parse(&rbsp).unwrap().vui.unwrap();
+        (vui.aspect_ratio_idc, vui.sar)
+    }
+
+    #[test]
+    #[cfg(feature = "h264-decode")]
+    fn a_sample_aspect_ratio_of_table_e1_is_written_as_its_index() {
+        // H.264 Table E-1: 12:11 is 2, 10:11 is 3, 16:11 is 4, 40:33 is 5, 4:3 is 14.
+        for (sar, idc) in [((12, 11), 2), ((10, 11), 3), ((16, 11), 4), ((40, 33), 5), ((4, 3), 14)] {
+            assert_eq!(signalled_sar(sar), (idc, sar), "{sar:?}");
+        }
+        assert_eq!(signalled_sar((20, 22)), (3, (10, 11)), "a table ratio in other terms");
+        assert_eq!(signalled_sar((1, 1)), (1, (1, 1)));
+        assert_eq!(signalled_sar((8, 9)), (255, (8, 9)), "a ratio the table does not have");
     }
 }

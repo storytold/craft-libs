@@ -30,6 +30,37 @@ pub struct Vui {
     pub max_dec_frame_buffering: u32,
 }
 
+/// The sample aspect ratios of aspect_ratio_idc 1 to 16 (Table E-1).
+const SAR_TABLE: [(u16, u16); 16] = [
+    (1, 1),
+    (12, 11),
+    (10, 11),
+    (16, 11),
+    (40, 33),
+    (24, 11),
+    (20, 11),
+    (32, 11),
+    (80, 33),
+    (18, 11),
+    (15, 11),
+    (64, 33),
+    (160, 99),
+    (4, 3),
+    (3, 2),
+    (2, 1),
+];
+
+/// The Table E-1 aspect_ratio_idc of `sar` in any terms (20:22 is 10:11, idc 3), or None when the
+/// table does not have it and it is written as Extended_SAR.
+fn aspect_ratio_idc((width, height): (u16, u16)) -> Option<u8> {
+    let (width, height) = (u32::from(width), u32::from(height));
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let i = SAR_TABLE.iter().position(|&(w, h)| width * u32::from(h) == height * u32::from(w))?;
+    u8::try_from(i + 1).ok()
+}
+
 #[derive(Clone, Debug)]
 pub struct Sps {
     pub profile_idc: u8,
@@ -83,12 +114,13 @@ impl Sps {
         let has_sar = v.sar != (0, 0);
         w.write_bit(has_sar);
         if has_sar {
-            if v.sar == (1, 1) {
-                w.write_bits(1, 8);
-            } else {
-                w.write_bits(255, 8); // Extended_SAR
-                w.write_bits(v.sar.0 as u32, 16);
-                w.write_bits(v.sar.1 as u32, 16);
+            match aspect_ratio_idc(v.sar) {
+                Some(idc) => w.write_bits(u32::from(idc), 8),
+                None => {
+                    w.write_bits(255, 8); // Extended_SAR
+                    w.write_bits(v.sar.0 as u32, 16);
+                    w.write_bits(v.sar.1 as u32, 16);
+                }
             }
         }
         w.write_bit(false); // overscan_info_present_flag
