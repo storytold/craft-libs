@@ -50,7 +50,9 @@ pub(super) use registry::stand_in;
 
 pub(super) const LEDGER: &str = "os-fonts.json";
 const LEDGER_VERSION: u32 = 1;
-const MAX_LEDGER_BYTES: u64 = 16 << 20;
+pub(super) const MAX_LEDGER_BYTES: u64 = 16 << 20;
+/// More than `withdrawing` and `replacing` add to a file in the ledger.
+const WITHDRAWAL_BYTES: u64 = 128;
 
 /// How the OS user font folder is laid out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -378,7 +380,9 @@ struct LedgerFile {
     postscript: Vec<String>,
     mechanism: Mechanism,
     state: State,
-    /// The sha256 of the earlier copy this one replaces, until the earlier one is deleted.
+    /// The sha256 of the earlier copy this one replaces, until the earlier one is deleted. It is
+    /// `sha256` while the copy itself is still aside after a withdrawal that stopped, and another
+    /// program put the same file in its place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replacing: Option<String>,
     /// Windows: the per-user font value in the registry that names the copy.
@@ -517,6 +521,8 @@ impl Ledger {
                         }
                         // It can't be checked, so the earlier copy stays aside for the next change.
                         None if f.path.is_file() => return true,
+                        // The same file is in place already, so only the one aside goes, below.
+                        Some(sha) if f.replacing.as_ref() == Some(&sha) => {}
                         _ => {
                             let _ = std::fs::rename(&replaced, &f.path);
                         }
@@ -532,12 +538,15 @@ impl Ledger {
                     }
                     // A copy that a withdrawal left, but that can't go back or be read yet: the next
                     // change tries again.
-                    None if f.withdrawing && (f.path.is_file() || replaced.is_file()) => return true,
+                    None if (f.withdrawing || f.replacing.as_ref() == Some(&f.sha256)) && (f.path.is_file() || replaced.is_file()) => {
+                        return true;
+                    }
                     _ => return folder.unregister(f).is_err(),
                 }
-                // Another program put the same file back, so the one aside isn't needed.
-                if f.left_aside() {
-                    f.keeps_left_aside();
+                // Another program put the same file back, so the one aside is deleted like an earlier
+                // copy: below, or at a later change while it can't be read or deleted.
+                if f.left_aside() && f.replacing.is_none() {
+                    f.replacing = Some(f.sha256.clone());
                 }
                 // One the OS doesn't list yet waits for the next make-available, which registers it.
                 if folder.registry.is_none() || f.registry.is_none() || folder.lists(f) {
@@ -602,15 +611,18 @@ fn restore_removing(path: &Path) {
     }
 }
 
-/// Deletes the earlier copy an update kept aside, once the update is through. While it can't be
-/// read or deleted, `replacing` stays, and the next change tries again.
+/// Deletes the earlier copy an update kept aside, once the update is through, or the listed copy a
+/// withdrawal that stopped moved aside, once the same file is in its place. While it can't be read
+/// or deleted, `replacing` stays, and the next change tries again.
 fn drop_replaced(f: &mut LedgerFile) {
-    let Some(earlier) = &f.replacing else { return };
+    if f.replacing.is_none() {
+        return;
+    }
     let replaced = aside(&f.path, "removing");
     let left = match file_sha256(&replaced) {
         // With nothing in its place, a file of the listed build is the listed copy, which a
         // withdrawal that stopped moved aside.
-        Some(sha) if sha == *earlier && (sha != f.sha256 || f.path.exists()) => std::fs::remove_file(&replaced).is_err(),
+        Some(sha) if f.is_copy(&sha) && (sha != f.sha256 || f.path.exists()) => std::fs::remove_file(&replaced).is_err(),
         Some(_) => false,
         None => replaced.is_file(),
     };
@@ -992,7 +1004,9 @@ impl FontStore {
             ledger.families.push(LedgerFamily { family: family.family.clone(), source: family.source.clone(), dir: family.dir.clone(), files });
             ledger.families.retain(|f| !f.files.is_empty());
             ledger.families.sort_by_key(|f| (f.family.to_lowercase(), f.source.clone()));
-            self.write_ledger(&ledger)?;
+            // A withdrawal lists more per file before it deletes the copies, so it needs room for that.
+            let listed_files: usize = ledger.families.iter().map(|f| f.files.len()).sum();
+            self.write_ledger_below(&ledger, MAX_LEDGER_BYTES.saturating_sub(WITHDRAWAL_BYTES * listed_files as u64))?;
 
             let mut made: Vec<&LedgerFile> = Vec::new();
             let copied = to_copy.into_iter().try_for_each(|(p, found)| {
@@ -1198,10 +1212,24 @@ impl FontStore {
         Some(ledger)
     }
 
-    /// Saves the ledger. A failure leaves the one on disk.
+    /// Saves the ledger. A failure leaves the one on disk, as does a ledger larger than
+    /// [`FontStore::read_ledger`] reads.
     pub(super) fn write_ledger(&self, ledger: &Ledger) -> Result<(), Error> {
+        self.write_ledger_below(ledger, MAX_LEDGER_BYTES)
+    }
+
+    /// [`FontStore::write_ledger`], for a ledger of `max` bytes at most: indented where that fits.
+    fn write_ledger_below(&self, ledger: &Ledger, max: u64) -> Result<(), Error> {
         let ledger = Ledger { version: LEDGER_VERSION, families: ledger.families.clone() };
-        let bytes = serde_json::to_vec_pretty(&ledger).map_err(|e| io("saving the OS font ledger")(std::io::Error::other(e)))?;
+        let failed = |e| io("saving the OS font ledger")(std::io::Error::other(e));
+        let mut bytes = serde_json::to_vec_pretty(&ledger).map_err(failed)?;
+        if bytes.len() as u64 > max {
+            // Without the indent there is room for what a withdrawal adds to a full ledger.
+            bytes = serde_json::to_vec(&ledger).map_err(failed)?;
+        }
+        if bytes.len() as u64 > max {
+            return Err(Error::Ledger(format!("it would be larger than {max} bytes")));
+        }
         self.clear_ledger_cache();
         self.write_file(LEDGER, &bytes)
     }
@@ -1314,6 +1342,10 @@ fn take_aside(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Result<bool, 
     }
     if !folder.owns(dir, f) {
         return Ok(false);
+    }
+    // The copy itself is aside too. It is replaced or deleted below, so it has to be readable.
+    if f.replacing.as_ref() == Some(&f.sha256) && removing.is_file() {
+        try_file_sha256(&removing).map_err(io(what()))?;
     }
     folder.unregister(f)?;
     if f.replacing.is_none() {

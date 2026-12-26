@@ -865,6 +865,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `os-fonts.json` without them, the next update or reinstall of the family made the copies again. The ledger now lists
   the files with `withdrawing: true` before the copies are deleted, and such an update makes no copies. The version of
   `os-fonts.json` is still 1, and an earlier build reads the file and ignores the new field.
+- A change that would save `os-fonts.json` larger than the 16 MiB the store reads now gives `Error::Ledger` and leaves
+  the file as it is.
 
 ### craft-font-store, craft-font-manager: font previews load again after their threads could not start
 

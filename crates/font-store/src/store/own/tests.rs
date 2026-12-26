@@ -1025,6 +1025,144 @@ fn a_copy_left_aside_goes_when_the_same_file_takes_its_place() {
     assert!(copy.is_file() && !aside.exists());
 }
 
+/// The same, while the copy left aside can't be read, or can't be deleted.
+#[cfg(unix)]
+#[test]
+fn a_copy_left_aside_stays_listed_when_the_same_file_takes_its_place() {
+    use std::os::unix::fs::PermissionsExt;
+    let set_mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    for unreadable in [true, false] {
+        let f = Fixture::new();
+        let copy = withdrawal_stopped(&f);
+        let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+        std::fs::copy(&copy, &aside).unwrap();
+        let (held, mode, usual) = if unreadable { (aside.as_path(), 0o000, 0o644) } else { (aside.parent().unwrap(), 0o555, 0o755) };
+        set_mode(held, mode);
+        if unreadable && std::fs::read(&aside).is_ok() {
+            return; // Modes don't hold root back.
+        }
+        // Changes to another family settle this one too.
+        f.install(&[&font("Other Sans", "Regular", 500)]);
+        f.store.make_available(SOURCE, "Other Sans").unwrap();
+        let withdrawn = f.store.withdraw(SOURCE, "My Sans");
+        let left = aside.exists() && copy.is_file();
+        set_mode(held, usual);
+        assert!(matches!(withdrawn, Err(Error::Io { .. })), "unreadable: {unreadable}, {withdrawn:?}");
+        assert!(left, "unreadable: {unreadable}");
+        assert_eq!(f.store.available_files(SOURCE, "My Sans"), std::slice::from_ref(&copy), "unreadable: {unreadable}");
+
+        f.store.withdraw(SOURCE, "Other Sans").unwrap();
+        assert!(!aside.exists() && copy.is_file(), "unreadable: {unreadable}");
+        assert!(f.store.withdraw(SOURCE, "My Sans").unwrap().is_empty(), "unreadable: {unreadable}");
+        assert!(!copy.exists(), "unreadable: {unreadable}");
+    }
+}
+
+/// The same where the system lists fonts, which it doesn't do for this one: the file another program
+/// put in the copy's place is still that program's after the copy left aside is deleted.
+#[cfg(unix)]
+#[test]
+fn a_copy_left_aside_never_replaces_the_same_file_in_its_place() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let f = Fixture::like_windows();
+    let copy = withdrawal_stopped(&f);
+    let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+    std::fs::copy(&copy, &aside).unwrap();
+    let inode = || std::fs::metadata(&copy).unwrap().ino();
+    let before = inode();
+    let folder = copy.parent().unwrap();
+    let set_mode = |mode| std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o555);
+    if std::fs::write(folder.join("probe"), b"").is_ok() {
+        set_mode(0o755);
+        return; // Modes don't hold root back.
+    }
+    f.install(&[&font("Other Sans", "Regular", 500)]);
+    // Another thread has no font values: the withdrawal unregistered the copy.
+    std::thread::scope(|s| {
+        let run = s.spawn(|| {
+            // Changes to another family settle this one too.
+            f.store.make_available(SOURCE, "Other Sans").unwrap();
+            assert!(aside.exists());
+            set_mode(0o755);
+            f.store.withdraw(SOURCE, "Other Sans").unwrap();
+        });
+        run.join().unwrap();
+    });
+    assert!(!aside.exists());
+    assert_eq!(inode(), before);
+}
+
+/// The same, but the other program's file goes before the copy left aside can be read: the copy goes
+/// back and stays listed.
+#[cfg(unix)]
+#[test]
+fn a_copy_left_aside_stays_listed_when_the_same_file_goes_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::like_windows();
+    let copy = withdrawal_stopped(&f);
+    let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+    std::fs::copy(&copy, &aside).unwrap();
+    std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&aside).is_ok() {
+        return; // Modes don't hold root back.
+    }
+    f.install(&[&font("Other Sans", "Regular", 500)]);
+    // Another thread has no font values: the withdrawal unregistered the copy.
+    std::thread::scope(|s| {
+        let run = s.spawn(|| {
+            // Changes to another family settle this one too.
+            f.store.make_available(SOURCE, "Other Sans").unwrap();
+            assert!(aside.exists());
+            std::fs::remove_file(&copy).unwrap();
+            f.store.withdraw(SOURCE, "Other Sans").unwrap();
+        });
+        run.join().unwrap();
+    });
+    assert!(copy.is_file() && !aside.exists());
+    assert_eq!(f.store.available_files(SOURCE, "My Sans"), [copy]);
+}
+
+/// The ledger is about as large as one that is read may be. A withdrawal lists more in it before it
+/// deletes the copies.
+#[test]
+fn a_ledger_never_grows_too_large_to_be_read() {
+    let f = Fixture::new();
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    f.install(&[&font("Other Sans", "Regular", 500)]);
+    let copy = f.store.make_available(SOURCE, "My Sans").unwrap().remove(0);
+    f.store.make_available(SOURCE, "Other Sans").unwrap();
+    let ledger = f.store.dir.join(super::super::os_fonts::LEDGER);
+    let max = usize::try_from(super::super::os_fonts::MAX_LEDGER_BYTES).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    // Writes the ledger, `len` bytes long.
+    let fill = |len: usize, to_vec: fn(&serde_json::Value) -> serde_json::Result<Vec<u8>>| {
+        let mut json = json.clone();
+        let size = to_vec(&json).unwrap().len();
+        let name = &mut json["families"][1]["files"][0]["postscript"][0];
+        *name = format!("{}{}", name.as_str().unwrap(), "x".repeat(len - size)).into();
+        let full = to_vec(&json).unwrap();
+        assert_eq!(full.len(), len);
+        std::fs::write(&ledger, &full).unwrap();
+        full
+    };
+
+    let full = fill(max, serde_json::to_vec);
+    assert!(matches!(f.store.withdraw(SOURCE, "My Sans"), Err(Error::Ledger(_))));
+    assert!(copy.is_file());
+    assert!(std::fs::read(&ledger).unwrap() == full, "the ledger changed");
+
+    // The store itself leaves room for a withdrawal.
+    let full = fill(max - 64, serde_json::to_vec);
+    assert!(matches!(f.store.make_available(SOURCE, "My Sans"), Err(Error::Ledger(_))));
+    assert!(std::fs::read(&ledger).unwrap() == full, "the ledger changed");
+
+    // So does the indent of one an earlier build filled.
+    fill(max, serde_json::to_vec_pretty);
+    assert!(f.store.withdraw(SOURCE, "My Sans").unwrap().is_empty());
+    assert!(!copy.exists() && !f.store.is_available(SOURCE, "My Sans"));
+}
+
 /// A withdrawal unregistered the copy, then left it aside or deleted it, and another program
 /// registered its own font at the copy's path.
 #[test]
