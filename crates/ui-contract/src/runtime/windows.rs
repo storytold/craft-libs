@@ -313,6 +313,8 @@ struct FocusBack {
     to: ViewportId,
     /// The pass time until which it may ([`FOCUS_HANDOFF_WAIT`]).
     due: f64,
+    /// Whether the system reported the app active as the palette was shown or in a root pass since.
+    was_active: bool,
     /// Whether the palette took the focus already, and the return waits for a minimized window that hides `to` or for a new
     /// report of the app's activity ([`viewport::settle_focus_returns`]). Such a return ends once the palette no longer
     /// has the focus.
@@ -2080,15 +2082,15 @@ fn follow_activity(ctx: &Context) -> bool {
     // The root's input lists a window that opened in this frame, and leaves out one that closed in it, only from the
     // next frame on. The palettes follow a modal in such a window at once, in the frame the change asks for.
     let live: Vec<ViewportId> = viewports::reported(ctx).into_iter().map(|(viewport, _)| viewport).collect();
-    let immediate = shared(ctx, |shared| std::mem::take(&mut shared.immediate));
-    let followed = windows.iter().copied().chain(immediate.into_iter().map(|(viewport, _)| viewport).filter(|viewport| !mounted(ctx, *viewport)));
+    let immediate: Vec<ViewportId> = shared(ctx, |shared| std::mem::take(&mut shared.immediate)).into_iter().map(|(viewport, _)| viewport).collect();
+    let followed = windows.iter().copied().chain(immediate.iter().copied().filter(|viewport| !mounted(ctx, *viewport)));
     let opened = windows.iter().copied().filter(|viewport| !live.contains(viewport));
     let open: Vec<ViewportId> =
         live.iter().copied().filter(|viewport| windows.contains(viewport) || !mounted(ctx, *viewport)).chain(opened).collect();
     // A viewport the app shows with egui itself may have opened in this frame too, with a modal in it.
     let open_now: Vec<ViewportId> = open.iter().copied().chain(followed.clone().filter(|viewport| !open.contains(viewport))).collect();
     viewport::settle_owed_focus(ctx, &open_now);
-    viewport::settle_focus_returns(ctx, &windows, &open_now);
+    viewport::settle_focus_returns(ctx, &windows, viewport::Settling { open: &open_now, ran: &immediate });
     let top_modal = overlay::app_modal_with_opened_among(ctx, open.clone());
     let modal = top_modal.map(|(viewport, _)| viewport);
     // A windowless root is never minimized: the app is minimized when every document window is.
