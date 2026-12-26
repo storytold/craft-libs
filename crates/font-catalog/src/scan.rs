@@ -152,7 +152,7 @@ impl FaceInfo {
     /// [`FaceInfo::path`] again can give another file than the scan found. This gives the file only when what was opened
     /// is a regular file and, for a face found in a confined folder ([`crate::Catalog::set_confined_dirs`]), one inside a
     /// confined folder. It doesn't wait for a writer when the path names a FIFO. A Mac suitcase font's own data is empty:
-    /// its fonts are in the resource fork, which [`crate::Catalog::load`] reads.
+    /// its fonts are in the resource fork, which [`crate::Catalog::load`] and [`FaceInfo::read_suitcase_fonts`] read.
     ///
     /// # Errors
     ///
@@ -162,6 +162,30 @@ impl FaceInfo {
     pub fn open_file(&self) -> Result<std::fs::File, FontFileError> {
         let path = self.path.as_deref().filter(|_| self.blob.is_none()).ok_or(FontFileError::Gone)?;
         confined::open_font(path, self.confinement())
+    }
+
+    /// Every font of the Mac suitcase font the face is in, as [`crate::read_suitcase_fonts`] reads them: this face's is at
+    /// [`FaceInfo::index`]. The opened file and its resource fork are checked as [`FaceInfo::open_file`] checks a file.
+    /// Empty when the file isn't a suitcase, and off macOS.
+    ///
+    /// # Errors
+    ///
+    /// [`FaceInfo::open_file`]'s, and [`FontFileError::Io`] when the resource fork can't be read, or is outside the confined
+    /// folders (`PermissionDenied`).
+    pub fn read_suitcase_fonts(&self) -> Result<Vec<Vec<u8>>, FontFileError> {
+        let meta = self.open_file()?.metadata()?;
+        let path = self.path.as_deref().ok_or(FontFileError::Gone)?;
+        if !crate::suitcase::check_suitcase_of(path, &meta)? {
+            return Ok(Vec::new());
+        }
+        Ok(crate::suitcase::read_fonts(path, self.confinement())?)
+    }
+
+    /// Whether the scan found the face's file in a confined folder ([`crate::Catalog::set_confined_dirs`]). Such a face
+    /// and one of the same path that isn't confined, as [`crate::Catalog::add_file`] adds, can be of different files, so
+    /// a caller that keeps what it read by path keeps the two apart.
+    pub fn is_confined(&self) -> bool {
+        self.confinement().is_some()
     }
 
     pub(crate) fn confinement(&self) -> Option<&Confinement> {
