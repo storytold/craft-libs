@@ -342,6 +342,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - With `DockConfig::tab_context_menu`, a right click on a docked tab that is not the shown one opens that panel's menu,
   without Minimize, and no longer brings the panel to the front or expands a minimized group. The dock's rows act
   on the clicked panel. The Menu key, Shift+F10 and a locked workspace keep the menu they had.
+- The same goes for a tab behind the shown one in the flyout of a collapsed column. Its menu has no Collapse to Icons
+  row, and the flyout keeps the panel it shows.
 - `DockGroup::behind_menu` gives the rows, and `DockGroupOutput::item_panel` names the panel a picked row acts on.
 - `TabStrip::primary_picks` makes a strip of any kind show a tab on a primary press only, as document tabs do. A dock
   group's strip takes it with these rows, so a middle click there closes a tab without showing it first.

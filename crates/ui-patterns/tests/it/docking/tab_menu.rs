@@ -359,8 +359,44 @@ fn without_the_option_an_icon_menu_has_no_host_tab_rows() {
     assert!(fixture.by_label(HOST_ROW).is_none(), "and holds no host tab rows");
 }
 
-/// The gate that gives a tab menu only to the tabs of a dock column leaves three places alone: the tab of a group
-/// shown in an iconic column's flyout, the tab of an accordion section, and the tab of a floating window's group all
+/// A right click on the tab behind the shown one in an iconic column's flyout opens that tab's menu, without Collapse to
+/// Icons, and the flyout keeps the panel it shows. Its Close row closes the clicked panel only, and a left click still
+/// switches the flyout (storytold/photocraft#27825).
+#[trial]
+fn a_right_click_on_a_flyout_s_tab_behind_keeps_the_shown_panel() {
+    let mut column = Column::new(vec![Group::new(vec![0, 1, 3], 0)]);
+    column.iconic = true;
+    let dock = Node::dock(DockEdge::Start, vec![column]);
+    let root = Node::split(Axis::X, SplitSize::FixedFirst(ICONIC_COLUMN), dock, Node::tabs(vec![2], 0));
+    let (mut fixture, workspace, flyout, _events) = bed_over(option_on(), Specs::default(), Layout::new(Some(root), Vec::new()), false);
+    let icon = fixture.by_label("Panel 0").expect("the collapsed column's icon");
+    fixture.click(&icon).idle(3);
+    let tab = |fixture: &Fixture, name: &str| {
+        let tabs = fixture.by_role(Role::TAB);
+        tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some(name)).expect("the flyout shows the group's tabs")
+    };
+    let before = workspace.borrow().layout().clone();
+    let behind = tab(&fixture, "Panel 1").center();
+    right_click(&mut fixture, behind);
+    let names = ["Close", "Close Tab Group", "Auto-Collapse Iconic Panels", HOST_ROW];
+    assert_top_to_bottom(&menu_order(&fixture, &names), &names);
+    for gone in ["Minimize", "Collapse to Icons", "Expand Panels", "Float"] {
+        assert!(fixture.by_label(gone).is_none(), "{gone} is not in the menu");
+    }
+    assert_eq!(*flyout.borrow(), Some(0), "the flyout stays on the panel it showed");
+    assert_eq!(workspace.borrow().layout(), &before, "and the right click changes no layout");
+    let close = fixture.by_label("Close").expect("the tab menu's Close row");
+    fixture.click(&close).idle(3);
+    assert_eq!(*flyout.borrow(), Some(0), "the shown panel stays open");
+    let panels: Vec<usize> = workspace.borrow().layout().panels().into_iter().copied().collect();
+    assert!(!panels.contains(&1) && panels.contains(&0) && panels.contains(&3), "Close closes the clicked panel only: {panels:?}");
+    let other = tab(&fixture, "Panel 3");
+    fixture.click(&other).idle(3);
+    assert_eq!(*flyout.borrow(), Some(3), "a left click still switches the flyout");
+}
+
+/// The gate that gives a tab menu only to the tabs of a dock column leaves three places alone: the shown tab of a group
+/// in an iconic column's flyout, the tab of an accordion section, and the tab of a floating window's group all
 /// still open today's group menu — Float or Dock Panel there, and no host `tab_rows` row.
 #[trial]
 fn a_flyout_tab_an_accordion_section_and_a_window_tab_keep_the_group_menu() {
@@ -372,10 +408,10 @@ fn a_flyout_tab_an_accordion_section_and_a_window_tab_keep_the_group_menu() {
     let tab = fixture
         .by_role(Role::TAB)
         .into_iter()
-        .find(|tab| fixture.tree().name_of(tab.node) == Some("Panel 1"))
-        .expect("the flyout shows the group's second tab");
+        .find(|tab| fixture.tree().name_of(tab.node) == Some("Panel 0"))
+        .expect("the flyout shows the group's shown tab");
     right_click(&mut fixture, tab.center());
-    assert!(fixture.by_label("Float").is_some(), "the flyout's tab keeps today's group menu");
+    assert!(fixture.by_label("Float").is_some(), "the flyout's shown tab keeps today's group menu");
     assert!(fixture.by_label(HOST_ROW).is_none(), "and no tab menu of its own");
     drop(fixture);
     // An accordion section: a `Stack` node of the docked tree, not a group of a dock column.

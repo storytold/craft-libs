@@ -2241,14 +2241,20 @@ fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut 
 }
 
 /// The rows of the tab menu of `panel`, whose tab is behind its group's shown one: those of [`panel_tab_menu_rows`]
-/// without the Minimize row. The group's command scope is the shown panel's, so the dock's rows are item rows, which
-/// [`Pass::pick`] runs on `panel`.
-fn behind_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut dyn DockPanels<P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
+/// without the Minimize row, and in a `flyout`, whose column is collapsed already, without Collapse to Icons. The
+/// group's command scope is the shown panel's, so the dock's rows are item rows, which [`Pass::pick`] runs on `panel`.
+fn behind_tab_menu_rows<P: Clone + Eq + Hash>(
+    scene: &Scene<'_, P>,
+    panels: &mut dyn DockPanels<P>,
+    words: &MenuWords,
+    panel: &P,
+    flyout: bool,
+) -> Vec<PanelRow> {
     let mut rows = icon_menu_rows(scene, panels, words, panel);
     if !rows.is_empty() {
         rows.push(PanelRow::Separator);
     }
-    if matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. })) {
+    if !flyout && matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. })) {
         let collapse = DockCommands::CollapseToIcons;
         let state = menu_states(scene, panels, panel).into_iter().find(|(command, _)| *command == collapse).map(|(_, state)| state);
         let name = Label::from(words.panel_collapse_to_icons.as_str().to_owned());
@@ -2768,10 +2774,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if *menu {
                 group = group.menu(move || panel_menu_rows(scene, &mut **panels.borrow_mut(), words, shown).0);
             }
-            // In a locked workspace the click still shows the tab first and opens the shown panel's menu.
-            if !tab.is_empty() && !scene.locked {
+            // In a locked workspace the click still shows the tab first: a docked group then opens the shown panel's
+            // menu, and a flyout switches to the tab. A flyout's shown tab keeps the panel menu; only its tabs behind
+            // have a tab menu.
+            if (!tab.is_empty() || (look.flyout && scene.config.tab_context_menu)) && !scene.locked {
                 group = group.behind_menu(move |key| {
-                    scene.panel(key).map_or_else(Vec::new, |panel| behind_tab_menu_rows(scene, &mut **panels.borrow_mut(), words, panel))
+                    scene.panel(key).map_or_else(Vec::new, |panel| behind_tab_menu_rows(scene, &mut **panels.borrow_mut(), words, panel, look.flyout))
                 });
             }
             if let Some(id) = look.id {
