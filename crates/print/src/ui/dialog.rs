@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use craft_behavior::{CursorIcon, EditEvent, EditEvents, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense, Value, keyed};
+use craft_behavior::{
+    CursorIcon, EditEvent, EditEvents, HitLevel, HitPriority, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense, Value, keyed,
+};
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{
@@ -28,17 +30,21 @@ use craft_ui::patterns::presets::{
 };
 use craft_ui::primitives::{ContentPainterCx, TextRun, Wrap, fill_polygon};
 use craft_ui::runtime::env::{Env, Label, Message};
-use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
+use craft_ui::runtime::focus::{ActivateKeys, FocusShape, KeepKeys, KeyUse};
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::requests::HostAnswer;
 use craft_ui::sections::{DialogRole, FooterButton, HeaderStrength, Section};
 use craft_ui::style::{ComponentStyle, Corners, RuleKind, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use craft_ui::text::TextField;
 use egui::load::SizedTexture;
-use egui::{Color32, Mesh, Pos2, Rect, Response, Shape, TextureId, Ui, Vec2, pos2, vec2};
+use egui::{Color32, Mesh, Pos2, Rect, Response, Shape, Stroke, StrokeKind, TextureId, Ui, Vec2, pos2, vec2};
 
 use super::panel::{Destinations, DriverControls, MOST_COPIES, PrintPanel, PrintPanelLayout, PrintWords};
 use super::{Destination, Duplex, Printer, Settings, State};
+
+#[path = "resize.rs"]
+mod resize;
+pub use resize::{PrintCorner, PrintResize};
 
 craft_ui::words! {
     /// The words of the print dialog.
@@ -58,6 +64,15 @@ craft_ui::words! {
         previous: "printDialog.previous" = "Previous";
         next: "printDialog.next" = "Next";
         sheet_of: template "printDialog.sheetOf" = "{n} of {count}";
+    }
+}
+
+craft_ui::words! {
+    struct PrintResizeWords {
+        resize_top_left: "printDialog.resizeTopLeft" = "Resize from top left";
+        resize_top_right: "printDialog.resizeTopRight" = "Resize from top right";
+        resize_bottom_right: "printDialog.resizeBottomRight" = "Resize from bottom right";
+        resize_bottom_left: "printDialog.resizeBottomLeft" = "Resize from bottom left";
     }
 }
 
@@ -189,6 +204,7 @@ pub struct PrintSheet {
     pub cuts: Vec<[Pos2; 2]>,
     /// The notes under the readout.
     pub notes: Vec<Label>,
+    resize_image: bool,
 }
 
 impl PrintSheet {
@@ -196,6 +212,13 @@ impl PrintSheet {
     /// and no marks.
     pub fn new(paper: egui::Vec2, image: egui::Rect, picture: SizedTexture, readout: Label) -> Self {
         Self::of(paper, SheetContent::Image { image, picture }, readout)
+    }
+
+    /// Shows four proportional resize handles on an image sheet. The host applies the requests
+    /// read from [`PrintDialogOutput::resized`] or [`HostedPrint::take_resizes`].
+    pub fn resize_handles(mut self, enabled: bool) -> Self {
+        self.resize_image = enabled;
+        self
     }
 
     /// A sheet of `paper` holding `pages`, with `readout` under the preview.
@@ -223,7 +246,13 @@ impl PrintSheet {
             borders: Vec::new(),
             cuts: Vec::new(),
             notes: Vec::new(),
+            resize_image: false,
         }
+    }
+
+    /// The preview declares, exposes and paints the same four handles.
+    fn shows_resize_handles(&self, frame: Rect) -> bool {
+        self.resize_image && frame.is_finite() && frame.width() > 0.0 && frame.height() > 0.0
     }
 
     /// The image box of an `Image` sheet; none for pages or a message.
@@ -429,7 +458,7 @@ pub enum PrintFinish {
 const PAPER_INSET: f32 = 0.04;
 
 /// Where the paper stands in the preview's room: the paper's top-left corner and the screen points per paper point.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Placement {
     origin: Pos2,
     scale: f32,
@@ -457,6 +486,11 @@ pub(super) struct PrintPreviewStyle {
     stand_in: StyleColor,
     /// A stand-in's number and the message shown instead of a sheet.
     ink: StyleColor,
+    handle_fill: StyleColor,
+    handle_edge: StyleColor,
+    handle_side: f32,
+    handle_hit: f32,
+    handle_stroke: f32,
 }
 
 /// What a grayscale job's pictures are multiplied by: the light grey of production's preview. The vertex colour only
@@ -517,11 +551,15 @@ pub(super) struct PrintPreview<'a> {
     /// width, so the paper stands about as tall as the settings beside it.
     #[prop(vis = "pub(super)")]
     wide: bool,
+    /// The active resize belongs to the dialog, which remains even when its preview is gone.
+    #[prop(vis = "pub(super)", optional)]
+    resize_memory: Option<&'a mut resize::ResizeMemory>,
+    resized: Option<PrintResize>,
 }
 
 impl<'a> PrintPreview<'a> {
     pub(super) fn new(label: impl Into<Label>, sheet: &'a PrintSheet, position: Bind<'a, Pos2>) -> Self {
-        PrintPreview { common: Common::new(), sheet, position, grayscale: false, wide: false }.label(label)
+        PrintPreview { common: Common::new(), sheet, position, grayscale: false, wide: false, resize_memory: None, resized: None }.label(label)
     }
 
     /// The colour the pictures are multiplied by.
@@ -550,13 +588,22 @@ impl Component for PrintPreview<'_> {
     const OVERLAYS: bool = false;
     /// One image box: its position has no mixed state.
     const SINGLE_VALUE: bool = true;
-    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_keep(KeepKeys::BlockArrows).with_activate(ActivateKeys::Neither);
+    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_keep(KeepKeys::BlockArrows).with_activate(ActivateKeys::Neither).with_moves();
     type Style = PrintPreviewStyle;
     type Output = PrintPreviewOutput;
 
     fn style(cx: &StyleCx<'_>, _: PrintPreviewStyleKey) -> PrintPreviewStyle {
         let tokens = cx.tokens;
-        PrintPreviewStyle { metrics: Metrics::new(), stand_in: cx.color(tokens.color.surface.sunken), ink: cx.color(tokens.color.text.muted) }
+        PrintPreviewStyle {
+            metrics: Metrics::new(),
+            stand_in: cx.color(tokens.color.surface.sunken),
+            ink: cx.color(tokens.color.text.muted),
+            handle_fill: cx.color(tokens.color.surface.inverse),
+            handle_edge: cx.color(tokens.color.text.on_inverse),
+            handle_side: tokens.size.handle.sm,
+            handle_hit: tokens.size.hit.target,
+            handle_stroke: tokens.stroke.thin,
+        }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -585,15 +632,45 @@ impl Component for PrintPreview<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(image) = self.sheet.image_box() else { return };
         let Some(place) = self.place(rect) else { return };
-        let part = cx.part(IMAGE, place.rect(image)).sense(Sense::DRAG).pointer_only("the Position and Size rows place the image");
+        let frame = place.rect(image);
+        let part = cx.part(IMAGE, frame).sense(Sense::DRAG).pointer_only("the Position and Size rows place the image");
         part.cursor(CursorIcon::Move);
+        if self.sheet.shows_resize_handles(frame) {
+            // Keep the full hit target but shift it outwards on small previews so the centre still moves the image.
+            let target = Vec2::splat(cx.style.handle_hit);
+            let centres = frame.expand2((target * 0.5 - frame.size() * 0.25).max(Vec2::ZERO));
+            for corner in PrintCorner::ALL {
+                let hit = Rect::from_center_size(corner.point(centres), target);
+                cx.part(corner.key(), hit)
+                    .sense(Sense::DRAG | Sense::TAKE_FOCUS)
+                    .priority(HitPriority::new(HitLevel::Handle, 0))
+                    .focus_shape(FocusShape::Rect)
+                    .focusable()
+                    .cursor(corner.cursor())
+                    .drag_cursor(corner.cursor());
+            }
+        }
     }
 
     /// Every phase of a press carries the press point and the gesture keeps the position it began from, so the drag
     /// reads both, keeping nothing across passes. Only a running drag takes the release: a part that senses no click
     /// reports `click: false` within the slop too.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let Some(place) = self.place(cx.rect) else { return };
+        let place = self.place(cx.rect);
+        if !craft_ui::runtime::measure::active(&cx.core.ctx)
+            && let Some(memory) = self.resize_memory.as_deref_mut()
+        {
+            self.resized = if let Some(place) = place
+                && let Some(image) = self.sheet.image_box()
+                && self.sheet.shows_resize_handles(place.rect(image))
+            {
+                resize::update(cx, memory, place, image)
+            } else {
+                // A held corner must terminate when the host stops showing its handles.
+                memory.cancel()
+            };
+        }
+        let Some(place) = place else { return };
         let Some(result) = cx.part_if_declared(IMAGE) else { return };
         let phase = result.press.phase;
         let moved = |cx: &Cx<'_, Self>, start: craft_behavior::PressStart, pos: Pos2| match cx.gesture_before()? {
@@ -627,12 +704,25 @@ impl Component for PrintPreview<'_> {
             node.bounds(cx.rect);
             return;
         }
-        if self.sheet.image_box().is_none() {
-            return;
-        }
+        let Some(image) = self.sheet.image_box() else { return };
         let words = cx.words::<PrintDialogWords>();
         let node = access.node(IMAGE, Role::BUTTON);
         node.name = Name::Text(words.image_box.as_str().to_owned());
+        if self.place(cx.rect).is_some_and(|place| self.sheet.shows_resize_handles(place.rect(image))) {
+            let words = cx.words::<PrintResizeWords>();
+            for (corner, name) in PrintCorner::ALL.into_iter().zip([
+                words.resize_top_left.clone(),
+                words.resize_top_right.clone(),
+                words.resize_bottom_right.clone(),
+                words.resize_bottom_left.clone(),
+            ]) {
+                if cx.part_if_declared(corner.key()).is_some() {
+                    let handle = access.node(corner.key(), Role::SLIDER);
+                    handle.name = Name::Text(name.as_str().to_owned());
+                    handle.steps().value(cx.env.resolve(&self.sheet.readout).as_str());
+                }
+            }
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -714,6 +804,15 @@ impl Component for PrintPreview<'_> {
         let Some(image) = marked else { return };
         if sheet.image_box().is_some() {
             outline(RuleKind::DropMark, image);
+            if sheet.shows_resize_handles(image) {
+                for corner in PrintCorner::ALL {
+                    let handle = Rect::from_center_size(corner.point(image), Vec2::splat(style.handle_side));
+                    painter.data_shapes([
+                        Shape::rect_filled(handle, 0.0, style.handle_fill.egui()),
+                        Shape::rect_stroke(handle, 0.0, Stroke::new(style.handle_stroke, style.handle_edge.egui()), StrokeKind::Inside),
+                    ]);
+                }
+            }
         }
 
         let marks = sheet.marks;
@@ -767,7 +866,7 @@ impl Component for PrintPreview<'_> {
                 [(size.x * scale).round() as u32, (size.y * scale).round() as u32]
             }),
         };
-        PrintPreviewOutput { edit: cx.edit_response(), paper_px }
+        PrintPreviewOutput { edit: cx.edit_response(), paper_px, resized: self.resized }
     }
 }
 
@@ -777,6 +876,7 @@ pub(super) struct PrintPreviewOutput {
     /// The image box drag: `Begin` at the first move past the click slop, `Update` with the image box's position on the
     /// paper in paper points, `Commit` at the release.
     edit: EditResponse<Pos2>,
+    resized: Option<PrintResize>,
     /// The page box as drawn this pass, in physical pixels (its rect times `pixels_per_point`, rounded, saturating).
     /// `None` before the preview is drawn, while the paper has no area, and for a message in place of a sheet.
     paper_px: Option<[u32; 2]>,
@@ -802,6 +902,7 @@ struct Own {
     sheet: usize,
     name: String,
     picker: PresetState<String>,
+    resize: resize::ResizeMemory,
 }
 
 /// The value `bind` holds this pass; `None` while it holds none (a kept or mixed binding).
@@ -840,7 +941,7 @@ fn preview_room(
     sheet: Option<&PrintSheet>,
     message: Option<&Label>,
     index: &mut Bind<'_, usize>,
-    moved: &mut EditEvents<Pos2>,
+    edits: (&mut EditEvents<Pos2>, &mut Option<PrintResize>, &mut resize::ResizeMemory),
     stepped: &mut Option<usize>,
 ) {
     let Some(sheet) = sheet else {
@@ -850,8 +951,9 @@ fn preview_room(
         return;
     };
     let position = sheet.image_box().map_or(Pos2::ZERO, |image| image.min);
-    let preview = PrintPreview::new(words.preview.clone(), sheet, Bind::given(position)).show(ui);
-    moved.extend(preview.edit.events);
+    let preview = PrintPreview::new(words.preview.clone(), sheet, Bind::given(position)).resize_memory(Some(edits.2)).show(ui);
+    edits.0.extend(preview.edit.events);
+    *edits.1 = preview.resized;
     Text::new(sheet.readout.clone()).show(ui);
     if sheet.count > 1 {
         step_row(ui, words, sheet.count, index, stepped);
@@ -1051,6 +1153,9 @@ pub struct PrintDialogOutput {
     pub finish: Option<PrintFinish>,
     /// The image box drag as the box's top-left corner on the paper, in paper points.
     pub moved: EditEvents<egui::Pos2>,
+    /// A corner resize, when the sheet has enabled resize handles, or the cancellation of a
+    /// resize already under way when its sheet or handles are removed.
+    pub resized: Option<PrintResize>,
     /// The panel's Refresh was pressed.
     pub refresh: bool,
     /// The panel's Properties… was pressed.
@@ -1180,6 +1285,7 @@ impl<'a> PrintDialog<'a> {
             form = form.opened(opened);
         }
         let mut moved = EditEvents::new();
+        let mut resized = None;
         let mut refresh = false;
         let mut setup = false;
         let mut preset_events: Vec<NamedPresetEvent<String>> = Vec::new();
@@ -1191,6 +1297,7 @@ impl<'a> PrintDialog<'a> {
         let mut turned = None;
         let shown = form.show(ui, |ui, form, values| {
             moved = EditEvents::new();
+            resized = None;
             refresh = false;
             setup = false;
             preset_events.clear();
@@ -1216,8 +1323,13 @@ impl<'a> PrintDialog<'a> {
                 }
             }
             let mut own = form.memory::<Own>().clone();
+            // A missing sheet has no preview child to terminate the drag. The dialog still owns
+            // the active corner and reports the cancellation even if no preview is drawn.
+            if sheet.is_none() && !craft_ui::runtime::measure::active(ui.ctx()) {
+                resized = own.resize.cancel();
+            }
             let accepted = {
-                let Own { section: own_section, sheet: own_sheet, name: own_name, picker } = &mut own;
+                let Own { section: own_section, sheet: own_sheet, name: own_name, picker, resize } = &mut own;
                 let mut section_bind = bound_or(&mut section, own_section);
                 let mut index_bind = bound_or(&mut sheet_index, own_sheet);
                 let mut name_bind = bound_or(&mut preset_name, own_name);
@@ -1258,7 +1370,7 @@ impl<'a> PrintDialog<'a> {
                         }
                     };
                     // The sheet preview, the pager under it in the `Document` layout, the readout and the notes.
-                    let mut sheet_column = |ui: &mut Ui, moved: &mut EditEvents<Pos2>| {
+                    let mut sheet_column = |ui: &mut Ui, edits: (&mut EditEvents<Pos2>, &mut Option<PrintResize>, &mut resize::ResizeMemory)| {
                         let Some(sheet) = sheet else {
                             if let Some(message) = message.as_ref() {
                                 Text::new(message.clone()).show(ui);
@@ -1267,10 +1379,12 @@ impl<'a> PrintDialog<'a> {
                         };
                         let position = sheet.image_box().map_or(Pos2::ZERO, |image| image.min);
                         let preview = PrintPreview::new(words.preview.clone(), sheet, Bind::given(position))
+                            .resize_memory(Some(edits.2))
                             .grayscale(grayscale)
                             .wide(layout == PrintLayout::Panes)
                             .show(ui);
-                        moved.extend(preview.edit.events);
+                        edits.0.extend(preview.edit.events);
+                        *edits.1 = preview.resized;
                         paper_px = preview.paper_px;
                         let mut step = None;
                         if let Some(pager) = preview_pager.as_ref().filter(|_| document) {
@@ -1290,9 +1404,17 @@ impl<'a> PrintDialog<'a> {
                             Row::new().show(ui, |ui, _| {
                                 Stack::new().show(ui, |ui, _| {
                                     if preview_pager.is_none() && sheet.is_some_and(|s| s.count > 1) {
-                                        preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, &mut moved, &mut stepped);
+                                        preview_room(
+                                            ui,
+                                            &words,
+                                            sheet,
+                                            message.as_ref(),
+                                            &mut index_bind,
+                                            (&mut moved, &mut resized, resize),
+                                            &mut stepped,
+                                        );
                                     } else {
-                                        preview_step = sheet_column(ui, &mut moved);
+                                        preview_step = sheet_column(ui, (&mut moved, &mut resized, resize));
                                     }
                                 });
                                 Stack::new().show(ui, |ui, _| printer_setup(ui, values, form.requests()));
@@ -1306,7 +1428,7 @@ impl<'a> PrintDialog<'a> {
                                     // The wide preview keeps its paper size, grayscale and notes with several sheets too; the
                                     // step row follows it.
                                     let preview = Stack::new().show(ui, |ui, _| {
-                                        preview_step = sheet_column(ui, &mut moved);
+                                        preview_step = sheet_column(ui, (&mut moved, &mut resized, resize));
                                         if let Some(sheet) = sheet.filter(|sheet| preview_pager.is_none() && sheet.count > 1) {
                                             step_row(ui, &words, sheet.count, &mut index_bind, &mut stepped);
                                         }
@@ -1376,12 +1498,13 @@ impl<'a> PrintDialog<'a> {
                             ui.columns_const(|[left, right]| {
                                 let (options, preview) = if env.direction.is_rtl() { (right, left) } else { (left, right) };
                                 Stack::new().fill_width().scroll(Scroll::both()).show(options, |ui, _| printer_setup(ui, values, form.requests()));
-                                Stack::new().fill_width().show(preview, |ui, _| preview_step = sheet_column(ui, &mut moved));
+                                Stack::new().fill_width().show(preview, |ui, _| preview_step = sheet_column(ui, (&mut moved, &mut resized, resize)));
                             });
                         }
                         PrintLayout::Sections => {
-                            let mut preview =
-                                |ui: &mut Ui| preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, &mut moved, &mut stepped);
+                            let mut preview = |ui: &mut Ui| {
+                                preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, (&mut moved, &mut resized, resize), &mut stepped)
+                            };
                             Stack::new().show(ui, |ui, _| {
                                 FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
                                     if let Some(presets) = &presets {
@@ -1454,6 +1577,7 @@ impl<'a> PrintDialog<'a> {
             closed: shown.closed,
             finish,
             moved,
+            resized,
             refresh,
             settings_clicked,
             requests: shown.requests,
@@ -1506,6 +1630,7 @@ pub struct HostedPrint {
     sections: Vec<PrintSection>,
     sheet: Option<PrintSheet>,
     moves: Vec<EditEvent<egui::Pos2>>,
+    resizes: Vec<PrintResize>,
     refresh: bool,
     /// The panel's Properties… press, not taken yet.
     settings_clicked: bool,
@@ -1561,6 +1686,7 @@ impl HostedPrint {
             sections,
             sheet: None,
             moves: Vec::new(),
+            resizes: Vec::new(),
             refresh: true,
             settings_clicked: false,
             page: None,
@@ -1731,6 +1857,11 @@ impl HostedPrint {
     /// The image box drags since the last call.
     pub fn take_moves(&mut self) -> EditEvents<egui::Pos2> {
         std::mem::take(&mut self.moves).into_iter().collect()
+    }
+
+    /// The corner resize proposals since the last call.
+    pub fn take_resizes(&mut self) -> Vec<PrintResize> {
+        std::mem::take(&mut self.resizes)
     }
 
     /// The sections' values, for the app to read and write.
@@ -1970,6 +2101,7 @@ impl StackDialog for HostedPrint {
             closed,
             finish,
             moved,
+            resized,
             refresh,
             settings_clicked,
             paper_px,
@@ -1982,6 +2114,7 @@ impl StackDialog for HostedPrint {
             ..
         } = shown;
         self.moves.extend(moved);
+        self.resizes.extend(resized);
         if paper_px.is_some() {
             self.paper_px = paper_px;
         }

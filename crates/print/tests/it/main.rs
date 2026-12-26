@@ -5,3 +5,4 @@
 pub(crate) mod dialog;
 pub(crate) mod panel;
 pub(crate) mod print;
+pub(crate) mod resize_handles;
