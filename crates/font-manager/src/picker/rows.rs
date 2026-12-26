@@ -930,9 +930,12 @@ impl ListSize {
     }
 
     /// The size with the name column `by` points wider where there is room: the list takes the room of the hidden class
-    /// column, so it fills the menu the class column left.
-    fn wider(self, by: f32) -> ListSize {
-        ListSize { name: self.name + by.max(0.0), ..self }
+    /// column, so it fills the menu the class column left. `keep` widens its least width as well, for a menu that takes
+    /// its width from its columns: where the least widths and the class column went past the menu's share of the window,
+    /// the list goes as far without the class column. A menu the user sizes may still narrow to the least of the names.
+    fn wider(self, by: f32, keep: bool) -> ListSize {
+        let by = by.max(0.0);
+        ListSize { name: self.name + by, least_name: self.least_name + if keep { by } else { 0.0 }, ..self }
     }
 
     /// The height of as many whole rows, each `row` points high, as the list holds unfiltered, up to what fits in `room`
@@ -1560,8 +1563,11 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     classes_room = Some(egui::Vec2::new(took.x + ui.spacing().item_spacing.x, took.y));
                 }
                 // A hidden class column leaves its room to the name column, so the list fills the menu's width.
-                let list_size =
-                    if has_filters && hide_classes && !chips { list_size.wider(classes_room.map_or(0.0, |room| room.x)) } else { list_size };
+                let list_size = if has_filters && hide_classes && !chips {
+                    list_size.wider(classes_room.map_or(0.0, |room| room.x), !resizable || sizing)
+                } else {
+                    list_size
+                };
                 let room = ui.available_size();
                 let kept = classes_room.filter(|_| similar_collapse).unwrap_or(egui::Vec2::ZERO);
                 let place = if resizable && !sizing {
