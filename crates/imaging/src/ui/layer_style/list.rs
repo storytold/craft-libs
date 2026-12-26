@@ -139,7 +139,8 @@ fn instance_name(draft: &LayerStyleDraft, words: &LayerStyleWords, units: &Units
 /// instances of a kind in the style's order) and one dimmed row per kind the layer lacks (a click or Space adds it,
 /// turned on).
 ///
-/// Each effect row has a check box in a toggle column, and its name is muted while the effect is off. A kind that
+/// Each effect row has a check box in a toggle column, and its name is muted while the effect is off. A click on the
+/// name of an effect that is off shows its page and turns it on with its values kept. A kind that
 /// allows several has a `+` trailing part and, while it has more than one instance, a `−` before it; both keep the
 /// selection, and `+` and `−` on the lead row do the same through [`LayerStyleCommand`]. At the kind's
 /// [`EffectSpec::max_instances`] its `+` and its fx menu entry are greyed and the `+` key adds nothing. The list is one Tab stop; ↑, ↓,
@@ -179,6 +180,8 @@ pub(super) fn effect_list(
     let source = Rows { rows: &rows, draft };
     let columns = vec![ColumnSpec::toggle(CHECK, Label::Empty, ToggleColumn::sweepable()), ColumnSpec::new(NAME, Label::Empty, ColumnWidth::Content)];
 
+    // The effect whose row Enter activated this pass: Enter shows its page and leaves its check box alone.
+    let mut keyed: Option<EffectId> = None;
     let out = List::<EffectRow>::new(words.effects.clone())
         .select(SelectMode::Single)
         .activate(ActivateOn::Click)
@@ -198,6 +201,9 @@ pub(super) fn effect_list(
                 .toggle(ToggleCell::check(CHECK, ToggleState::of(false), words.effect(*kind).clone()))
                 .ink(RowInk::Dimmed),
             EffectRow::Instance(id) => {
+                if icx.row.activated_by_key {
+                    keyed = Some(*id);
+                }
                 let Some(instance) = draft.style.effect(*id) else { return ListRow::new(Label::Empty) };
                 let name = instance_name(draft, words, units, instance.kind, *id);
                 let mut row = ListRow::new(words.effect(instance.kind).clone())
@@ -303,6 +309,12 @@ pub(super) fn effect_list(
             },
             CollectionEvent::Activate(row) => match row {
                 EffectRow::Absent(kind) => Some(ListAction::Add(*kind)),
+                EffectRow::Instance(id) if keyed != Some(*id) && draft.style.effect(*id).is_some_and(|instance| !instance.on) => {
+                    if actions.is_empty() {
+                        actions.push(ListAction::Select(LayerStylePage::Effect(*id)));
+                    }
+                    Some(ListAction::Check(*id, true))
+                }
                 other => other.page().map(ListAction::Select),
             },
             CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
