@@ -9,7 +9,8 @@ use craft_behavior::{
 use craft_keymap::Mods;
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, EditResponse, Focus as _,
-    MeasureCx, PartsCx, Pointer as _, Props as _, Role, SelectMode, ShowCollection as _, cancel_rename, commit_rename, request_rename,
+    MeasureCx, Overlay, OverlayUi, Overlays as _, PartsCx, Pointer as _, Props as _, Role, SelectMode, Show as _, ShowCollection as _, cancel_rename,
+    commit_rename, request_rename,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
@@ -234,6 +235,8 @@ struct Probe<'a> {
     rename_conflict: Option<&'a Cell<bool>>,
     section_rename: bool,
     room_rows: bool,
+    /// When given, the rename field is a `Suggesting`; once set, it opens its popup and stops asking for the focus.
+    suggests: Option<&'a Cell<bool>>,
 }
 
 impl<'a> Probe<'a> {
@@ -250,6 +253,7 @@ impl<'a> Probe<'a> {
             rename_conflict: None,
             section_rename: false,
             room_rows: false,
+            suggests: None,
         }
     }
 
@@ -363,13 +367,56 @@ impl Collection for Probe<'_> {
             }
             None => (enter.get(), Mods::NONE),
         };
-        let mut editor = EditResponse::lifted(ui.allocate_rect(label, egui::Sense::hover()), events, None);
+        let suggesting = self.suggests.map(Cell::get);
+        let response = match suggesting {
+            Some(open) => ui.scope_builder(egui::UiBuilder::new().max_rect(label), |ui| Suggesting { common: Common::new(), open }.show(ui)).inner,
+            None => ui.allocate_rect(label, egui::Sense::hover()),
+        };
+        let mut editor = EditResponse::lifted(response, events, None);
         // The probe field is no focus stop, so it asks for the focus a real text field keeps: a field that holds the focus
         // and then loses it ends the rename.
-        request(ui.ctx(), FocusTarget::Id(editor.response.id));
+        if suggesting != Some(true) {
+            request(ui.ctx(), FocusTarget::Id(editor.response.id));
+        }
         editor.submitted = submitted;
         editor.submit_mods = mods;
         Some(editor)
+    }
+}
+
+/// A rename field with a popup of its own that is not its edit menu, as a field with suggestions has.
+#[derive(craft_ui::contract::Component)]
+#[component(overlay)]
+struct Suggesting {
+    #[common]
+    common: Common,
+    open: bool,
+}
+
+impl Component for Suggesting {
+    const ROLE: Role = Role::BUTTON;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: SuggestingStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::new(40.0, 20.0))
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let popup = cx.popup("suggestions");
+        if self.open && !popup.is_open(cx) {
+            popup.open(cx);
+        }
+    }
+
+    fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
+        ui.show(cx.popup("suggestions"), Overlay::menu(), |ui, _| {
+            ui.label("Suggestion");
+        });
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
     }
 }
 
@@ -1059,6 +1106,36 @@ fn a_reveal_of_a_rect_in_view_runs_no_second_pass() {
         let passes = frames.frame(vec![], &mut show);
         assert_eq!(passes, idle, "a reveal of a row in view runs no extra pass");
     }
+}
+
+/// Only the rename field's edit menu keeps the rename while the focus is away: with another popup of the field's open,
+/// a field that loses the focus ends it.
+#[trial]
+fn another_popup_of_the_rename_field_does_not_keep_the_rename_without_the_focus() {
+    let (log, enter, suggests, words) = (Log::new(), Cell::new(false), Cell::new(false), Words::flat(&["a", "b", "c"]));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let mut list = Probe::new(SelectMode::Single).id_salt("list").renaming("b", &enter);
+            list.suggests = Some(&suggests);
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    let cancelled =
+        || log.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Rename(EditEvent::Cancel { reason: CancelReason::Blur, .. })));
+    frames.idle(3, &mut show);
+    request_rename(&frames.ctx, log.id(), &1_usize);
+    frames.idle(3, &mut show);
+    assert!(!cancelled(), "the field holds the focus: {:?}", log.events.borrow());
+    suggests.set(true);
+    frames.idle(3, &mut show);
+    frames.ctx.memory_mut(|memory| {
+        if let Some(focused) = memory.focused() {
+            memory.surrender_focus(focused);
+        }
+    });
+    frames.idle(3, &mut show);
+    assert!(cancelled(), "the rename ends: {:?}", log.events.borrow());
 }
 
 /// Enter on a rename field nobody typed in commits the draft the collection proposed, and ends with no event when the

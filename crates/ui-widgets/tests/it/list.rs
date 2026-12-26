@@ -3942,6 +3942,90 @@ fn a_rename_editor_selects_the_name_once_keeps_the_caret_and_escape_cancels() {
     assert_eq!(edits(&seen), [(0, String::from("Özet"))], "typing replaces the whole multibyte name");
 }
 
+/// A right click in the open rename field opens the field's own edit menu and not the row's (photocraft#28447): the
+/// field and what was typed stay under it, Escape closes only the menu, and the menu's rows edit the name.
+#[trial]
+fn a_right_click_in_the_rename_field_opens_its_edit_menu_and_keeps_the_rename() {
+    use craft_ui::testing::focus::egui_focused;
+    use craft_ui::testing::pointer;
+    use egui::{Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    let row = fixture.by_label(NAMES[0]).expect("the first row shows").rect.center();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    let field = egui_focused(fixture.ctx()).expect("the rename field takes the focus");
+    fixture.type_text("Cover").settle();
+    let right_click = |fixture: &mut Fixture| {
+        fixture.advance(1.0);
+        fixture.frame(vec![pointer::moved(row), pointer::secondary(row, true)]);
+        fixture.frame(vec![pointer::secondary(row, false)]).settle();
+    };
+    let ended = |seen: &Events| {
+        seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Rename(EditEvent::Commit { .. } | EditEvent::Cancel { .. })))
+    };
+
+    right_click(&mut fixture);
+    assert!(fixture.by_label("Select All").is_some(), "the edit menu opens over the field: {:?}", seen.borrow());
+    assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::ContextMenu(_))), "the row asks for no menu: {:?}", seen.borrow());
+    assert_eq!(fixture.tree().value(field), Some("Cover"), "the typed name stays in the field under the menu");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Select All").is_none(), "Escape closes the menu");
+    assert_eq!(egui_focused(fixture.ctx()), Some(field), "the field has the focus back");
+    assert!(!ended(&seen), "the rename still runs: {:?}", seen.borrow());
+    assert_eq!(fixture.tree().value(field), Some("Cover"), "the typed name stays in the field after the menu closes");
+
+    right_click(&mut fixture);
+    let all = fixture.by_label("Select All").expect("the edit menu opens again");
+    fixture.click(&all).settle();
+    fixture.type_text("Back").key(Key::Enter, Modifiers::NONE).settle();
+    let committed: Vec<String> = seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some(after.name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(committed, ["Back"], "Select All selected the typed name, which the typing replaced");
+}
+
+/// The edit menu of a rename field closes (Escape) while the focus is elsewhere: the rename ends with a blur cancel
+/// with no input after the close, in the pass that follows the menu's last one.
+#[trial]
+fn a_rename_ends_by_itself_when_its_edit_menu_closes_with_the_focus_elsewhere() {
+    use craft_behavior::CancelReason;
+    use craft_ui::testing::pointer;
+    let (mut fixture, seen) = rig(|_| None);
+    let row = fixture.by_label(NAMES[0]).expect("the first row shows").rect.center();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    fixture.type_text("Cover").settle();
+    fixture.advance(1.0);
+    fixture.frame(vec![pointer::moved(row), pointer::secondary(row, true)]);
+    fixture.frame(vec![pointer::secondary(row, false)]).settle();
+    assert!(fixture.by_label("Select All").is_some(), "the edit menu opens over the field");
+    fixture.ctx().memory_mut(|memory| {
+        if let Some(focused) = memory.focused() {
+            memory.surrender_focus(focused);
+        }
+    });
+    fixture.settle();
+    assert!(fixture.by_label("Select All").is_some(), "the menu stays open while the focus is elsewhere");
+    fixture.advance(1.0);
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+    let mut passes = 0;
+    while fixture.repaint_delay().is_some() && passes < 64 {
+        fixture.advance(0.05);
+        fixture.idle(1);
+        passes += 1;
+    }
+    let blurred = |seen: &Events| {
+        seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Rename(EditEvent::Cancel { reason: CancelReason::Blur, .. })))
+    };
+    assert!(fixture.by_label("Select All").is_none(), "the menu is gone after {passes} passes");
+    assert!(blurred(&seen), "the rename ended without further input, after {passes} passes: {:?}", seen.borrow());
+}
+
 /// With `rename_selects_name`, the rename field selects a name without its extension, so typing keeps the extension; a
 /// name with no dot, or with only a leading one, is selected whole. Without it, the whole name is selected.
 #[trial]
