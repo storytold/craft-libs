@@ -322,11 +322,60 @@ struct CellsCache {
     cells: Arc<Vec<GlyphCell>>,
 }
 
-/// The tile selection of the main grid and the host's last mark in the shown cells.
+/// The highlighted glyph of the main grid and the host's last mark. Kept for the session, so a
+/// panel that was closed and opened again shows the same highlight. The grid selects positions, so `glyph` says which
+/// glyph is meant: it stays while the shown list lacks it, and `selection` is then empty.
 #[derive(Clone, Default)]
 struct Marked {
     selection: Selection<usize>,
-    host: Option<(GlyphCell, usize)>,
+    glyph: Option<FaceCell>,
+    host: Option<GlyphCell>,
+    /// Whether `host` has yet to take the highlight ([`hear`](Marked::hear)), as no list since had it. A pick in
+    /// the grid ends the wait.
+    waiting: bool,
+}
+
+impl Marked {
+    /// Moves the selection to where the highlighted glyph is in `cells`, the list shown for `face` at `revision`.
+    /// Returns its new place when it moved: the grid keeps a keyboard position of its own, which has to go along.
+    fn follow(&mut self, cells: &[GlyphCell], face: (&str, &str), revision: u64) -> Option<usize> {
+        let glyph = self.glyph.as_ref().filter(|held| held.same_glyph_in(face, revision));
+        let Some(cell) = glyph.map(|held| held.cell) else {
+            self.selection = Selection::default();
+            return None;
+        };
+        if self.lead_in(cells) == Some(cell) {
+            return None;
+        }
+        let at = cells.iter().position(|c| *c == cell);
+        self.selection = at.map(Selection::single).unwrap_or_default();
+        at
+    }
+
+    /// Takes the glyph the grid's lead is on in `cells`. Without a lead the highlighted glyph is only out of the list.
+    fn note(&mut self, cells: &[GlyphCell], face: (&str, &str), revision: u64) {
+        if let Some(cell) = self.lead_in(cells)
+            && self.glyph.as_ref().is_none_or(|held| held.cell != cell || !held.same_glyph_in(face, revision))
+        {
+            self.glyph = Some(FaceCell::new(cell, face, revision));
+        }
+    }
+
+    /// Notes the host's mark of the pass. One that changed is to take the highlight, and so is a highlighted glyph id
+    /// that the host still marks in another face or source revision. Returns whether an older mark still waits.
+    fn hear(&mut self, mark: Option<GlyphCell>, face: (&str, &str), revision: u64) -> bool {
+        let lost = self.glyph.as_ref().is_some_and(|held| Some(held.cell) == mark && !held.same_glyph_in(face, revision));
+        if self.host != mark || lost {
+            self.host = mark;
+            self.waiting = mark.is_some();
+            return false;
+        }
+        self.waiting
+    }
+
+    fn lead_in(&self, cells: &[GlyphCell]) -> Option<GlyphCell> {
+        self.selection.lead.and_then(|lead| cells.get(lead)).copied()
+    }
 }
 
 /// The glyph a context menu was opened on, and the face it was opened in. Later passes keep this glyph: the grid
@@ -334,19 +383,29 @@ struct Marked {
 /// only in its own face, so the menu holds the cell only while that face is shown: the same family and style, and
 /// for a glyph id the same source revision, since the source can replace a face under the same names.
 #[derive(Clone, Default)]
-struct HeldMenu(Option<MenuCell>);
+struct HeldMenu(Option<FaceCell>);
 
-/// A held menu's cell, the family and style it was clicked in, and the source revision then.
+/// A cell, the family and style it was picked in, and the source revision then.
 #[derive(Clone)]
-struct MenuCell {
+struct FaceCell {
     cell: GlyphCell,
     family: String,
     style: String,
     revision: u64,
 }
 
-impl MenuCell {
-    /// Whether the cell still names the glyph it was clicked on in `face` at `revision`. A character names the same
+impl FaceCell {
+    fn new(cell: GlyphCell, face: (&str, &str), revision: u64) -> Self {
+        FaceCell { cell, family: face.0.to_owned(), style: face.1.to_owned(), revision }
+    }
+
+    /// Whether the cell is the glyph it was picked as in `face` at `revision`: a character is in every face, a glyph
+    /// id only where [`holds_in`](FaceCell::holds_in) says so.
+    fn same_glyph_in(&self, face: (&str, &str), revision: u64) -> bool {
+        matches!(self.cell, GlyphCell::Char(_)) || self.holds_in(face, revision)
+    }
+
+    /// Whether the cell still names the glyph it was picked as in `face` at `revision`. A character names the same
     /// glyph after the source reads its faces again; a glyph id may not.
     fn holds_in(&self, face: (&str, &str), revision: u64) -> bool {
         (self.family.as_str(), self.style.as_str()) == face && (matches!(self.cell, GlyphCell::Char(_)) || self.revision == revision)
@@ -445,6 +504,8 @@ fn cell_tile<'s>(
 ///   only the current category; a cell the source returns no image for stays empty.
 /// - A cell the source says has alternates shows a corner action that opens a popup of them; a pick is reported
 ///   as [`GlyphsPanelOutput::alternate`].
+/// - The highlight stays on its glyph, not on its place in the grid: another category or font moves it with the glyph
+///   or hides it, and it is still there after the panel was closed and opened again in the session.
 /// - Where the app cannot insert, the cells still show, Enter and double-click do nothing and the footer says so.
 /// - While the source is not [ready](GlyphSource::ready) the panel shows a spinner and "Loading fonts…" only.
 /// - The font and style lists come from the app ([`families`](GlyphsPanel::families),
@@ -466,7 +527,9 @@ pub struct GlyphsPanel<'a> {
     /// Whether the app has a place to insert a glyph: a double click or Enter inserts.
     #[prop]
     can_insert: bool,
-    /// The host's cell (the selected character); a change selects it without overriding grid navigation.
+    /// The host's cell (the selected character); a change selects it without overriding grid navigation. A change
+    /// the list lacks waits for a list that has it, until a cell is picked in the grid. A selected glyph id that
+    /// is still marked is selected again in another font, style or source revision.
     #[prop]
     marked: Option<GlyphCell>,
     /// In this pass only, the grid moves its lead to that cell and scrolls it into view. The host passes it in the
@@ -660,15 +723,17 @@ impl<'a> GlyphsPanel<'a> {
             let revision = source.revision();
             let cells = category_cells(cx.memory::<CellsCache>(), source, revision, face.0, face.1, &state.category, &state.recent);
             let index_of = |cell: GlyphCell| cells.iter().position(|c| *c == cell);
-            let mut marked = cx.memory::<Marked>().clone();
-            let host = marked_cell.and_then(|cell| index_of(cell).map(|at| (cell, at)));
-            if let Some((_, at)) = host
-                && (marked.host != host || reveal_cell == marked_cell)
-                && marked.selection.lead != Some(at)
-            {
-                marked.selection = Selection::single(at);
+            let mut marked = cx.keep::<Marked>().clone();
+            let mut moved = marked.follow(&cells, face, revision);
+            let waited = marked.hear(marked_cell, face, revision);
+            if let Some(at) = marked_cell.filter(|_| marked.waiting || reveal_cell == marked_cell).and_then(index_of) {
+                marked.waiting = false;
+                if marked.selection.lead != Some(at) {
+                    marked.selection = Selection::single(at);
+                    // The pass the host passed `reveal` in is over for a mark that waited.
+                    moved = waited.then_some(at);
+                }
             }
-            marked.host = host;
             match &empty {
                 Some(text) if cells.is_empty() => {
                     Text::new(text.clone()).shade(Shade::Muted).show(ui);
@@ -680,7 +745,7 @@ impl<'a> GlyphsPanel<'a> {
                         .caption(CaptionPlace::None)
                         .select(SelectMode::Single)
                         .selection(Bind::bound(&mut marked.selection));
-                    if let Some(at) = reveal_cell.and_then(index_of) {
+                    if let Some(at) = reveal_cell.and_then(index_of).or(moved) {
                         grid = grid.reveal(at);
                     }
                     let shown_grid = grid.show_items(ui, &Cells(&cells), &mut |key, _| {
@@ -706,7 +771,7 @@ impl<'a> GlyphsPanel<'a> {
                     });
                     let mut held = std::mem::take(cx.memory::<HeldMenu>());
                     if let Some(cell) = clicked {
-                        held = HeldMenu(Some(MenuCell { cell, family: face.0.to_owned(), style: face.1.to_owned(), revision }));
+                        held = HeldMenu(Some(FaceCell::new(cell, face, revision)));
                     }
                     // A closed menu lets go of its cell, and so does another face, or a glyph id after the source
                     // replaced its faces: the same id there is another glyph.
@@ -720,6 +785,8 @@ impl<'a> GlyphsPanel<'a> {
                     for event in shown_grid.response.events {
                         match event {
                             CollectionEvent::Activate(key) => activated = cells.get(key).copied().or(activated),
+                            // `Picked` is a pick of the cell that is highlighted already.
+                            CollectionEvent::Selection { .. } | CollectionEvent::Picked { .. } => marked.waiting = false,
                             CollectionEvent::Item(key, TilePartEvent::Action(0)) => {
                                 if let Some(&cell) = cells.get(key) {
                                     *cx.memory::<Popup>() = Popup { open: true, cell: Some(cell), cells: source.alternates(face.0, face.1, cell) };
@@ -766,10 +833,12 @@ impl<'a> GlyphsPanel<'a> {
             }
             *cx.memory::<Popup>() = popup;
 
+            marked.note(&cells, face, revision);
+
             // Footer: the selection, the count and the zoom.
             let n = cells.len() as u64;
             let count = words.count.text(n, &env.format().integer(n));
-            let info = match marked.selection.lead.and_then(|lead| cells.get(lead)).copied() {
+            let info = match marked.lead_in(&cells) {
                 Some(GlyphCell::Char(c)) => match source.describe(face.0, face.1, GlyphCell::Char(c)).gid {
                     Some(gid) => words.selected_glyph.fill(&[("code", &code(c)), ("gid", &gid.to_string()), ("count", &count)]),
                     None => words.selected.fill(&[("code", &code(c)), ("count", &count)]),
@@ -777,7 +846,7 @@ impl<'a> GlyphsPanel<'a> {
                 Some(GlyphCell::Glyph(gid)) => words.unencoded.fill(&[("gid", &gid.to_string()), ("count", &count)]),
                 None => count,
             };
-            *cx.memory::<Marked>() = marked;
+            *cx.keep::<Marked>() = marked;
 
             state.zoom = size as f32;
             if let Some(cell) = activated

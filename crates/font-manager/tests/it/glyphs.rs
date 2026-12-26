@@ -148,6 +148,120 @@ fn a_held_host_mark_leaves_the_keyboard_selection_on_the_active_glyph() {
     assert!(selected(&fx, 'Ą'), "a new host mark selects its glyph");
 }
 
+/// Characters from U+0100 on, or from the second one in Punctuation, and one glyph without a character. The
+/// test sets the revision.
+struct Shifted(Arc<AtomicU64>);
+
+impl GlyphSource for Shifted {
+    fn cells(&self, _: &str, _: &str, category: &str) -> Vec<GlyphCell> {
+        let skipped = u32::from(category == "Punctuation");
+        (skipped..20).filter_map(|i| char::from_u32(0x100 + i)).map(GlyphCell::Char).chain([GlyphCell::Glyph(7)]).collect()
+    }
+
+    fn glyph(&self, _: &str, _: &str, _: GlyphCell, _: u32) -> Option<ColorImage> {
+        None
+    }
+
+    fn revision(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// storytold/photocraft#30341: the highlight was lost once the panel had been closed for half a second, and it stayed
+/// on its place in the grid when the glyphs there changed.
+#[trial]
+fn the_highlight_stays_on_its_glyph_while_the_panel_is_closed_and_in_other_lists() {
+    struct Host {
+        open: bool,
+        family: String,
+        mark: char,
+        settings: GlyphsPanelSettings,
+    }
+    let host = Rc::new(RefCell::new(Host { open: true, family: "Plain".to_owned(), mark: 'ą', settings: GlyphsPanelSettings::default() }));
+    let shown = Rc::clone(&host);
+    let revision = Arc::new(AtomicU64::new(0));
+    let source = Shifted(Arc::clone(&revision));
+    let mut style = "Regular".to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let Host { open, family, mark, settings } = &mut *shown.borrow_mut();
+        if *open {
+            GlyphsPanel::new("Glyphs", &source, Bind::bound(family), Bind::bound(&mut style), Bind::bound(settings))
+                .marked(GlyphCell::Char(*mark))
+                .show(ui);
+        }
+    });
+    fx.in_room(Room::Window).settle();
+    let highlighted = |fx: &Fixture| -> Vec<String> {
+        let names = (0..20).filter_map(|i| char::from_u32(0x100 + i)).map(name).chain(["7, glyph 7".to_owned()]);
+        names.filter(|name| fx.by_label(name).is_some_and(|cell| fx.tree().selected_of(cell.node) == Some(true))).collect()
+    };
+    let reopen = |fx: &mut Fixture| {
+        host.borrow_mut().open = false;
+        // Two seconds at the fixture's sixty frames a second.
+        for _ in 0..120 {
+            fx.frame(Vec::new());
+        }
+        assert!(fx.by_label(&name('ă')).is_none(), "the panel is closed");
+        host.borrow_mut().open = true;
+        fx.frame(Vec::new()).settle();
+    };
+
+    let cell = fx.by_label(&name('ă')).expect("the glyph");
+    fx.click(&cell).settle();
+    assert_eq!(highlighted(&fx), [name('ă')]);
+    reopen(&mut fx);
+    assert_eq!(highlighted(&fx), [name('ă')], "the closed panel keeps the highlight");
+
+    host.borrow_mut().settings.category = "Punctuation".to_owned();
+    fx.frame(Vec::new()).settle();
+    assert_eq!(highlighted(&fx), [name('ă')], "the glyph has another place in this category");
+    let cell = fx.by_label(&name('ă')).expect("the glyph");
+    fx.click(&cell).settle();
+    host.borrow_mut().settings.category = "Entire Font".to_owned();
+    fx.frame(Vec::new()).settle();
+    fx.key(egui::Key::ArrowRight, egui::Modifiers::NONE).settle();
+    assert_eq!(highlighted(&fx), [name('Ą')], "the arrow keys go on from the glyph");
+    fx.key(egui::Key::ArrowLeft, egui::Modifiers::NONE).settle();
+
+    // The list of this category lacks the glyph: it holds the recent glyphs, and there are none.
+    host.borrow_mut().settings.category = "Recently Used".to_owned();
+    fx.frame(Vec::new()).settle();
+    assert!(highlighted(&fx).is_empty());
+    host.borrow_mut().settings.category = "Entire Font".to_owned();
+    fx.frame(Vec::new()).settle();
+    assert_eq!(highlighted(&fx), [name('ă')], "the highlight is back with its glyph, not on the host's unchanged mark");
+
+    host.borrow_mut().settings.category = "Recently Used".to_owned();
+    host.borrow_mut().mark = 'Ć';
+    fx.frame(Vec::new()).settle();
+    host.borrow_mut().settings.category = "Entire Font".to_owned();
+    fx.frame(Vec::new()).settle();
+    assert_eq!(highlighted(&fx), [name('Ć')], "a mark that changed meanwhile takes the highlight");
+
+    host.borrow_mut().settings.category = "Punctuation".to_owned();
+    host.borrow_mut().mark = 'Ā';
+    fx.frame(Vec::new()).settle();
+    let cell = fx.by_label(&name('Ć')).expect("the glyph");
+    fx.click(&cell).settle();
+    host.borrow_mut().settings.category = "Entire Font".to_owned();
+    fx.frame(Vec::new()).settle();
+    assert_eq!(highlighted(&fx), [name('Ć')], "a later pick, also of the highlighted glyph, wins over a mark that waited");
+
+    // A glyph id is another glyph in another font.
+    let cell = fx.by_label("7, glyph 7").expect("the glyph without a character");
+    fx.click(&cell).settle();
+    assert_eq!(highlighted(&fx), ["7, glyph 7"]);
+    host.borrow_mut().family = "Other".to_owned();
+    fx.frame(Vec::new()).settle();
+    assert!(highlighted(&fx).is_empty(), "the same id in another font is not highlighted");
+    host.borrow_mut().family = "Plain".to_owned();
+    fx.frame(Vec::new()).settle();
+    assert_eq!(highlighted(&fx), ["7, glyph 7"]);
+    revision.store(1, Ordering::Relaxed);
+    fx.frame(Vec::new()).settle();
+    assert!(highlighted(&fx).is_empty(), "nor is it once the source replaced the font");
+}
+
 #[trial]
 fn a_corner_pick_reports_the_cell_and_the_glyph() {
     let (mut fx, seen) = rig();

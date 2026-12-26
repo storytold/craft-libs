@@ -1535,6 +1535,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Breaking, `craft-ui-contract`: `runtime::commands::HeldDown` gains the public field `viewport` (the window its key
   went down in), so a struct literal or an exhaustive pattern of it outside the crate no longer compiles.
 
+### craft-font-manager: the Glyphs panel keeps its highlight
+
+- The highlighted glyph is still highlighted after the panel was closed and opened again in the session. The highlight
+  follows its glyph when the category or the font changes, and shows none where the list lacks it, instead of staying
+  on the same place in the grid.
+
 ### craft-font-manager: host sets grouped in a dropdown
 
 - `FamilySet::menu` lists a font picker's host set in a dropdown with the other sets of the same menu name, in both
