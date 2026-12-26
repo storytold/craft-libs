@@ -638,6 +638,7 @@ pub(crate) trait ErasedPass<'a> {
     fn gesture_gate(&mut self);
     fn edit_intents(&mut self);
     fn scrub_by_label(&mut self);
+    fn expand_clicks(&mut self);
     fn update(&mut self);
     fn overlay(&mut self, overlays: &mut OverlayUi<'_>);
     fn apply_values(&mut self) -> steps::ValueEdit;
@@ -656,6 +657,8 @@ pub(crate) trait ErasedPass<'a> {
     fn shows_label(&self) -> bool;
     /// `Component::tooltip_anchor`.
     fn tooltip_anchor(&self) -> Option<Rect>;
+    /// `Component::flips_on_activation` at the focused part.
+    fn flips_on_activation(&self) -> bool;
     fn activated(&self) -> bool;
     /// Whether the pass's events moved the value.
     fn changed(&self) -> bool;
@@ -760,10 +763,16 @@ struct Pass<'p, 'r, 'a> {
     injected: Option<commands::FireSource>,
 }
 
-/// A component wider than its room widens the flow `Ui` it was placed in, toward the end of the line.
-fn expand_for_overflow(ui: &mut Ui, at: ShowAt, rect: Rect, overflow: f32, rtl: bool) {
+/// A component wider than its room widens the flow `Ui` it was placed in under `place`, toward the end of the line, or the
+/// `Grid` that counts its cells itself (`layout::report_overhang`).
+fn expand_for_overflow(ui: &mut Ui, (at, place): (ShowAt, &Env), rect: Rect, overflow: f32, rtl: bool) {
     if overflow > 0.0 && matches!(at, ShowAt::Flow) {
-        ui.expand_to_include_x(if rtl { rect.min.x - overflow } else { rect.max.x + overflow });
+        let end = if rtl { rect.min.x - overflow } else { rect.max.x + overflow };
+        let mut content = rect;
+        content.extend_with_x(end);
+        if !crate::layout::report_overhang(ui.ctx(), place, content) {
+            ui.expand_to_include_x(end);
+        }
     }
 }
 
@@ -917,16 +926,24 @@ fn declared_with(parts: &PartsStep, has: impl Fn(&super::cx::PartExtras) -> bool
 }
 
 /// The activation this pass: none for a component that takes none; a key or AccessKit activation of a member
-/// (`keyed`); else the click, or the release of a press that opened a popup and ended over this row. A pointer
+/// (`keyed`, which tells whether auto-repeats of a held key alone gave it); else the click, or the release of a press that opened a popup and ended over this row. A pointer
 /// activation carries the modifiers of the release that ended the primary press (`PointerFrame::click_mods`), not the
 /// ones still held when the pass runs: an Alt-click whose Alt goes up in the same frame is an Alt-click, and another
 /// button's release later in that pass does not take its modifiers.
-fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, keyed: bool, root_sense: Sense, clicked: bool) -> Option<Activation> {
+fn activation_of(
+    ctx: &Context,
+    ui: &Ui,
+    rect: Rect,
+    resolved: &Resolved<'_>,
+    keyed: Option<bool>,
+    root_sense: Sense,
+    clicked: bool,
+) -> Option<Activation> {
     if !steps::takes_activation(resolved) {
         return None;
     }
-    if keyed {
-        return Some(steps::key_activation(ctx));
+    if keyed == Some(false) {
+        return Some(steps::key_activation(ctx, false));
     }
     // A release over the part clipped out of a scroll view is on whatever lies there, not on the part.
     let released = root_sense.contains(Sense::CLICK)
@@ -935,11 +952,13 @@ fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, ke
             ui.layer_id(),
             crate::runtime::egui::areas::layer_to_screen(ctx, ui.layer_id()) * rect.intersect(ui.clip_rect()),
         );
-    (clicked || released).then(|| Activation {
+    let pointer = (clicked || released).then(|| Activation {
         by_key: false,
         mods: crate::runtime::pointer::with_frame(ctx, |frame, _| frame.map_or(craft_keymap::Mods::NONE, |frame| frame.click_mods)),
         repeat: false,
-    })
+    });
+    // A click in the pass of a repeat counts: a component that flips leaves the repeat out.
+    pointer.or_else(|| keyed.map(|repeat| steps::key_activation(ctx, repeat)))
 }
 
 /// Step 8: the sense of a root, a member of an arena, or a component with nothing to sense.
@@ -1252,7 +1271,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // root, or a fill-width one held at its measured width. A root that fills the flow keeps to the room it fills, and
     // a unit its row dropped takes no place.
     let overflow = if !p.dropped && (held || !p.p.fills_width()) { p.p.overflow() } else { 0.0 };
-    expand_for_overflow(ui, host_at.unwrap_or(p.at), rect, overflow, rtl);
+    expand_for_overflow(ui, (host_at.unwrap_or(p.at), place), rect, overflow, rtl);
     // The component sits where the interface puts it; a component whose axis keeps its order flows its content left to right.
     let rtl = rtl && !resolved.ltr_axis;
     // A sizing pass of the parent or host `Ui` allocates the size and stops: no parts, no body, and the stage
@@ -1402,7 +1421,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     core.press = press;
     core.member_of = member.map(|arena| arena.0);
     // A key or AccessKit activation of a member reaches its arena root, which names the member.
-    let keyed = member.is_some_and(|arena| keys::activated_member(&ctx, arena.0) == Some(id));
+    let keyed = member.filter(|arena| keys::activated_member(&ctx, arena.0) == Some(id)).map(|arena| keys::member_repeats(&ctx, arena.0));
     core.activation = activation_of(&ctx, ui, hit, resolved, keyed, root_sense, activation);
     core.activated_member = activated_member.or_else(|| arena.then(|| keys::activated_member(&ctx, id)).flatten());
     // A session member with no focused part takes the canvas's and the window's Enter, Escape and arrows first.
@@ -1480,7 +1499,9 @@ fn update_steps(p: &mut Pass<'_, '_, '_>, env: &Env, h: &HostStep) {
     // 9 update
     p.trace.mark(Step::Update);
     e.gesture_gate();
-    steps::update_inputs(e.core());
+    e.expand_clicks();
+    let flips = e.flips_on_activation();
+    steps::update_inputs(e.core(), flips);
     overlay::drive_toggles(e.core(), facts.overlays, facts.name);
     e.edit_intents();
     e.scrub_by_label();
@@ -1735,6 +1756,9 @@ fn report_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
     let injected = e.core().injected.take().filter(|_| fires);
     if (natural || injected.is_some()) && !e.core_ref().keep_open {
         crate::runtime::overlay::note_activated(ctx, id);
+    }
+    if e.core_ref().activation.is_some_and(|activation| activation.repeat) {
+        crate::runtime::overlay::note_repeat(ctx, id);
     }
     p.activated |= natural || injected.is_some();
     p.injected = p.injected.or(injected);
@@ -2087,6 +2111,68 @@ fn extent_step(
     }
 }
 
+/// Step 5's `Ideal` call: in `room`, or in its own `Ideal` width for a leaf that takes the room it is offered in a row
+/// sized from its content. For a leaf that a row counts, also what it asks for in no room: its `Ideal` width, and the
+/// least width at which its content shows whole.
+fn ideal_call(
+    t: &mut dyn Erased,
+    ui: &Ui,
+    (begun, resolved, shrink): (&Begun, &Resolved<'_>, Option<crate::layout::Shrink>),
+    room: Option<f32>,
+    extent: Vec2,
+) -> (Call, Option<(f32, f32)>) {
+    let (env, style, proposal) = (begun.env(), &*begun.style, Proposal::Ideal);
+    let (took, inputs) = measured(t, &MeasureIn { ui, env, proposal, room }, style, resolved, extent);
+    let call = Call { proposal, room, inputs, took };
+    if !matches!(shrink, Some(crate::layout::Shrink::Count(_))) || begun.shape != ShapeKind::Leaf {
+        return (call, None);
+    }
+    let input = MeasureIn { ui, env, proposal, room: None };
+    let (content, _) = t.measure_content(&input, resolved);
+    let ideal = steps::measure(style, &input, content, Vec2::ZERO, resolved).x;
+    let asked = Some((ideal, steps::whole(style, content, Vec2::ZERO, resolved)));
+    // The row gives the leaf no more than that, so in a row sized from its content one that takes the room it is offered
+    // (a picture) is counted at it: a body after it, which gets the width it was counted at, is then counted in the room
+    // the leaf leaves it, not in what a leaf across the whole line leaves. A row given its width counts the leaf at the
+    // room, and a body that fills the row takes the rest whatever it was counted at.
+    let takes_room = !begun.place.gives_width() && room.is_some() && call.took.x > ideal + 0.5;
+    if !takes_room {
+        return (call, asked);
+    }
+    let room = Some(ideal);
+    let (took, inputs) = measured(t, &MeasureIn { ui, env, proposal, room }, style, resolved, extent);
+    (Call { proposal, room, inputs, took }, asked)
+}
+
+/// Reports a unit of a shrinking row to the row: in the count its width and what it asks for (`asked` from `ideal_call`
+/// for a leaf), and a body its width in the sweep for its least.
+fn report_unit(
+    t: &mut dyn Erased,
+    ui: &Ui,
+    (begun, resolved, shrink): (&Begun, &Resolved<'_>, Option<crate::layout::Shrink>),
+    (size, measured_size): (Vec2, Vec2),
+    asked: Option<(f32, f32)>,
+) {
+    let (ctx, shape, id) = (&begun.ctx, begun.shape, begun.id);
+    match shrink {
+        Some(crate::layout::Shrink::Count(row)) if shape == ShapeKind::Leaf => {
+            let (ideal, whole) = asked.unwrap_or((size.x, size.x));
+            let input = MeasureIn { ui, env: begun.env(), proposal: Proposal::Min, room: None };
+            let least = measured(t, &input, &*begun.style, resolved, Vec2::ZERO).0.x;
+            crate::layout::report_shrink(ctx, row, id, size.x, ideal, Some((whole, least)), (t.cut_first(), None));
+        }
+        Some(crate::layout::Shrink::Count(row)) => {
+            // The flow does not widen for what the content of a body that fills wants past the room (step 6), so one
+            // that takes its content's width asks for it here. One given its width takes its share of what is left.
+            let from_content = t.fills_width() && !t.takes_given_width(&begun.place);
+            let ideal = if from_content { size.x.max(measured_size.x + t.overflow()) } else { size.x };
+            crate::layout::report_shrink(ctx, row, id, size.x, ideal, None, (false, t.fit_rank()));
+        }
+        Some(crate::layout::Shrink::Least(row)) if shape == ShapeKind::Body => crate::layout::report_least(ctx, row, id, size.x),
+        _ => {}
+    }
+}
+
 /// Step 5's sizes from the `extent`, and what the rows and bodies around the component take from it.
 // Kept out of the recursive frame above it: opt-level 2 inlines it there, so its locals stay on the stack while children run.
 #[inline(never)]
@@ -2109,29 +2195,9 @@ fn measure_step(
     let ask = |t: &mut dyn Erased, proposal: Proposal, room: Option<f32>, extent: Vec2| {
         measured(t, &MeasureIn { ui: &*ui, env, proposal, room }, style, resolved, extent)
     };
-    let (size, inputs) = ask(&mut *t, Proposal::Ideal, room, extent);
-    // What a leaf that a row counts asks for in no room (the `Ideal` size), and the least width at which its content
-    // shows whole.
-    let counted = matches!(shrink, Some(crate::layout::Shrink::Count(_))) && shape == ShapeKind::Leaf;
-    let asked = counted.then(|| {
-        let input = MeasureIn { ui, env, proposal: Proposal::Ideal, room: None };
-        let (content, _) = t.measure_content(&input, resolved);
-        (steps::measure(style, &input, content, Vec2::ZERO, resolved).x, steps::whole(style, content, Vec2::ZERO, resolved))
-    });
-    // The row gives the leaf no more than that, so in a row sized from its content one that takes the room it is offered
-    // (a picture) is counted at it: a body after it, which gets the width it was counted at, is then counted in the room
-    // the leaf leaves it, not in what a leaf across the whole line leaves. A row given its width counts the leaf at the
-    // room, and a body that fills the row takes the rest whatever it was counted at.
-    let takes_room = |ideal: f32| !begun.place.gives_width() && room.is_some() && size.x > ideal + 0.5;
-    let (room, size, inputs) = match asked.filter(|(ideal, _)| takes_room(*ideal)) {
-        Some((ideal, _)) => {
-            let (size, inputs) = ask(&mut *t, Proposal::Ideal, Some(ideal), extent);
-            (Some(ideal), size, inputs)
-        }
-        None => (room, size, inputs),
-    };
+    let (ideal, asked) = ideal_call(&mut *t, ui, (begun, resolved, shrink), room, extent);
+    let (room, size) = (ideal.room, ideal.took);
     let uncapped = size;
-    let ideal = Call { proposal: Proposal::Ideal, room, inputs, took: size };
     // A control in a label scope reports its narrowest width, in a measuring run too: the real run's label step reads
     // it to decide whether the row fits the label beside it.
     let in_label = shape == ShapeKind::Leaf && scope::in_label(ctx);
@@ -2242,22 +2308,7 @@ fn measure_step(
     } else {
         size
     };
-    match shrink {
-        Some(crate::layout::Shrink::Count(row)) if shape == ShapeKind::Leaf => {
-            let (ideal, whole) = asked.unwrap_or((size.x, size.x));
-            let least = ask(&mut *t, Proposal::Min, None, Vec2::ZERO).0.x;
-            crate::layout::report_shrink(ctx, row, id, size.x, ideal, Some((whole, least)), (t.cut_first(), None));
-        }
-        Some(crate::layout::Shrink::Count(row)) => {
-            // The flow does not widen for what the content of a body that fills wants past the room (step 6), so one
-            // that takes its content's width asks for it here. One given its width takes its share of what is left.
-            let from_content = t.fills_width() && !t.takes_given_width(&begun.place);
-            let ideal = if from_content { size.x.max(measured.x + t.overflow()) } else { size.x };
-            crate::layout::report_shrink(ctx, row, id, size.x, ideal, None, (false, t.fit_rank()));
-        }
-        Some(crate::layout::Shrink::Least(row)) if shape == ShapeKind::Body => crate::layout::report_least(ctx, row, id, size.x),
-        _ => {}
-    }
+    report_unit(&mut *t, ui, (begun, resolved, shrink), (size, measured), asked);
     if matches!(at, ShowAt::Flow) && t.in_flow() {
         crate::layout::report_stack_rank(ctx, &begun.place, id, size.y, t.fit_rank());
     }

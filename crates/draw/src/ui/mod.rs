@@ -133,6 +133,6 @@ pub use transform::{
     TransformGroups, TransformRow, TransformSource,
 };
 pub use transform::{
-    Interpolation, TransformBar, TransformBarOutput, TransformChoice, TransformEdit, TransformOverlay, TransformPhase, TransformPreset,
+    ControlZones, Interpolation, TransformBar, TransformBarOutput, TransformChoice, TransformEdit, TransformOverlay, TransformPhase, TransformPreset,
     TransformRequest, TransformResult, TransformSession, TransformSettings, TransformWarp,
 };
