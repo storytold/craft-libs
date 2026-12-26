@@ -141,5 +141,10 @@ name = "packets"
 required-features = ["decode"]
 
 [[example]]
+name = "mp3_quality"
+path = "examples/mp3_quality/main.rs"
+required-features = ["mp3-encode", "mp3-decode"]
+
+[[example]]
 name = "encode"
 required-features = ["lossless-encode", "aac-encode"]
