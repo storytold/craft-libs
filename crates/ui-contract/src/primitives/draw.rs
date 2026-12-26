@@ -638,15 +638,11 @@ impl<'a> Draw<'a> {
             }
         }
         match icon.badge {
-            Some(super::IconMark::Dot(badge)) => {
-                let radius = self.env.tokens.size.handle.sm / 2.0;
-                let centre = if self.env.direction == Direction::Rtl {
-                    square.left_bottom() + Vec2::new(radius, -radius)
-                } else {
-                    square.right_bottom() - Vec2::splat(radius)
-                };
-                let ring = Stroke::new(self.width(StrokeWidth::Thin), color);
-                self.paint(&PaintShape::Circle(centre, radius), Some(self.data_color(badge)), Some(ring));
+            Some(super::IconMark::Dot(badge)) => self.icon_dot(square, self.data_color(badge), color),
+            // A tone's ink dims with a disabled component as a data colour does, so the two dots read alike.
+            Some(super::IconMark::Status(tone)) => {
+                let ink = crate::style::rgba_color(tone.ink(self.env.tokens));
+                self.icon_dot(square, self.data.color(self.env.tokens, ink), color);
             }
             Some(super::IconMark::Bar { color: bar, weight }) => {
                 // The bar lies inside the square at its bottom, so it never leaves the icon's box.
@@ -656,6 +652,19 @@ impl<'a> Draw<'a> {
             }
             None => {}
         }
+    }
+
+    /// The dot an icon's mark paints at the bottom-trailing corner of its `square`: `fill`, ringed in the icon's colour
+    /// `ring`.
+    fn icon_dot(&self, square: Rect, fill: Color32, ring: Color32) {
+        let radius = self.env.tokens.size.handle.sm / 2.0;
+        let centre = if self.env.direction == Direction::Rtl {
+            square.left_bottom() + Vec2::new(radius, -radius)
+        } else {
+            square.right_bottom() - Vec2::splat(radius)
+        };
+        let ring = Stroke::new(self.width(StrokeWidth::Thin), ring);
+        self.paint(&PaintShape::Circle(centre, radius), Some(fill), Some(ring));
     }
 
     /// Paints `icon` as `icon` does, in the data colour `color` in place of the icon's own colour or ink: an icon drawn in

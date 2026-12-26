@@ -3702,7 +3702,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn run<R>(&self, ui: &mut Ui, run: impl FnOnce(&mut Ui) -> R) -> R`. Runs `run` on `ui` with the kept style, and gives `ui` its own style back after it.
   - `pub fn show<R: Clone + Default + Send + Sync + 'static>(&self, ui: &mut Ui, id: Id, run: impl FnOnce(&mut Ui) -> R) -> R`. Shows the app's code `run` in `ui` as [`HostStyle::run`] runs it, in the real run of a pass only: in a child of `ui` with its layout and the rest of its room, scoped by `id`, which `ui` then takes.
   - `pub fn paint_panel(&self, ui: &Ui, rect: Rect)`. Fills `rect` on `ui` with the kept style's panel fill (`Visuals::panel_fill`), as an egui panel of the app paints its background.
-- `craft_ui::primitives::IconMark`: `pub enum IconMark { Dot(DataColor), Bar { color: DataColor, weight: Option<f32> } }`. A data-colour mark on an icon.
+- `craft_ui::primitives::IconMark`: `pub enum IconMark { Dot(DataColor), Status(Tone), Bar { color: DataColor, weight: Option<f32> } }`. A mark on an icon, in a colour from data or in a tone's ink.
   - `pub const fn bar(color: DataColor) -> Self`. A bar of `color` with the default thickness.
   - `pub const fn weighted_bar(color: DataColor, weight: f32) -> Self`. A bar of `color` `weight` points thick.
 - `craft_ui::primitives::IconSet`: re-export of `craft_ui::primitives::icon::IconSet` (defined outside these crates).
@@ -3723,6 +3723,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn data_color(mut self, color: DataColor) -> Self`. Sets the colour from data, in place of the ink's: an icon drawn in document content (an annotation pictogram), whose colour belongs to the document and not to a state.
   - `pub fn mirror(mut self, mirror: Mirror) -> Self`. Sets the mirroring.
   - `pub fn badge(mut self, color: DataColor) -> Self`. Adds a dot of `color` at the bottom-trailing corner of an SVG or glyph icon, ringed in the icon's colour: the tone a point picker sets.
+  - `pub fn status_badge(mut self, tone: Tone) -> Self`. Adds a dot in the ink of `tone` at the bottom-trailing corner of an SVG or glyph icon, ringed in the icon's colour: the status of what the icon stands for (a running machine `Tone::Good`, a paused one `Tone::Warn`).
   - `pub fn with_mark(mut self, mark: IconMark) -> Self`. Puts `mark` on the icon in place of any mark it has.
 - `craft_ui::primitives::ImeStamp`: re-export of `craft_ui::primitives::text_input::ImeStamp` (defined outside these crates).
 - `craft_ui::primitives::ImeSurface`: `pub struct ImeSurface`. The handle of an editor part's focus widget.
