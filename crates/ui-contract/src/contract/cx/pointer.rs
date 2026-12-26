@@ -442,10 +442,12 @@ impl<C: Component> Cx<'_, C> {
     /// outside the control and leaves the value as it was.
     pub fn swept_toggle(&self, on: Option<bool>) -> Option<bool> {
         let group = self.pointer_group?;
-        crate::runtime::replay::note_sweep_group(&self.ctx, group);
+        let (id, layer) = (self.id, self.response.layer_id);
+        let rect = self.rect.expand(C::paint_outset(&self.env.shared_tokens()));
+        crate::runtime::replay::note_swept_toggle(&self.ctx, crate::runtime::toggle_sweep::SweptToggle { id, group, layer, rect });
         let target = crate::runtime::toggle_sweep::ToggleTarget {
-            id: self.id,
-            layer: self.response.layer_id,
+            id,
+            layer,
             visible: self.visible,
             enabled: self.resolved.enabled && !self.resolved.read_only,
             press: self.press().phase,

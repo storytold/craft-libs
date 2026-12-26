@@ -2,12 +2,13 @@
 //! arrives once, in order with the presses of its pass, with where the pointer was when the key went up.
 
 use craft_behavior::{Input, Intent, NavMove};
+use craft_host::target::{Caps, Os, Runtime, ShellInfo};
 use craft_keymap::Key as KeymapKey;
 use craft_ui::runtime::focus::{FocusTarget, KeyUse};
 use craft_ui::runtime::keys;
 use craft_ui::testing::focus::{Stop, intents_of, key_release, named_id, register_stop, widget};
 use craft_ui::testing::input::{key_press, key_repeat};
-use craft_ui::testing::{Frames, pointer, trial};
+use craft_ui::testing::{Frames, install_spec, pointer, trial};
 use egui::{Id, Key, Modifiers, Pos2, Ui};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -242,6 +243,29 @@ fn a_press_after_a_release_with_only_its_typed_key_is_no_repeat() {
     assert_eq!((held.take(), repeats.take()), (Vec::new(), Vec::new()), "the release lets go of the physical key");
     frames.frame(vec![press], &mut show);
     assert_eq!((held.take(), repeats.take()), (vec![KeymapKey::Q], vec![false]), "the press after the release is a new one");
+}
+
+/// A browser on a Mac sends no release of a key while Cmd is held, so there a second unmarked press with Cmd is a press of
+/// its own. In a native Mac window and in a browser on another system it repeats the first.
+#[trial]
+fn a_second_cmd_press_is_no_repeat_only_in_a_browser_on_a_mac() {
+    let web = ShellInfo::default().runtime(Runtime::Web).caps(Caps::web());
+    let native = ShellInfo::default().runtime(Runtime::Native).caps(Caps::native(Os::Mac));
+    for (shell, repeats_first) in [(web.clone().os(Os::Mac), false), (native.os(Os::Mac), true), (web.os(Os::Linux), true)] {
+        let place = format!("{:?} on {:?}", shell.runtime, shell.os);
+        let mut frames = Frames::uninstalled();
+        let mut spec = install_spec();
+        spec.shell_info = shell;
+        craft_ui::install(&frames.ctx, spec).expect("the runtime installs once");
+        let repeats = RefCell::new(Vec::new());
+        let mut show = |ui: &mut Ui| {
+            repeats.borrow_mut().extend(keys::pass_events(ui.ctx()).iter().filter_map(|(at, _)| keys::key_repeat_at(ui.ctx(), *at)));
+        };
+        for _ in 0..2 {
+            frames.frame(vec![key_press(Key::J, Modifiers::COMMAND)], &mut show);
+        }
+        assert_eq!(repeats.take(), [false, repeats_first], "{place}: whether each press repeats a held key");
+    }
 }
 
 /// A release that carries only its typed key ends the press that carried only that key, not an earlier one that typed the
