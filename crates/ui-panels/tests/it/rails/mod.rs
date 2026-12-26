@@ -31,7 +31,7 @@ use std::rc::Rc;
 const UNDO: u8 = 1;
 const REDO: u8 = 2;
 const CUT: u8 = 3;
-/// More than the 0.15 s a press must be held to open the flyout.
+/// More than the 0.15 s (0.3 s on Linux) a press must be held to open the flyout.
 const HELD: f64 = 0.7;
 
 fn tools(ids: &[u8]) -> Vec<RailTool<u8>> {

@@ -17,6 +17,7 @@ use crate::runtime::env::{Label, Overrides, with_env};
 use crate::style::{ComponentStyle, FocusLook, GlyphRole, StyleColor, StyleCx};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{CursorIcon, HitLevel, HitPriority, IconId, Metrics, PartKey, PointerButton, PressPhase, Sense, Value};
+use craft_host::target::Os;
 use egui::{Pos2, Rect, Response, Vec2};
 use std::sync::Arc;
 
@@ -53,9 +54,13 @@ pub enum FlyoutMarks {
 
 /// The face over the whole button.
 const FACE: PartKey = PartKey::new("face");
-/// Tool slots reveal their flyout after 150 ms, and a held second press is told from a click by
-/// the same deadline; other popup holds keep the shared default.
-const TOOL_HOLD: f64 = 0.15;
+/// Tool slots reveal their flyout after this long, and a held second press is told from a click by the same deadline;
+/// other popup holds keep the shared default. On Linux a touchpad tap with tap-to-drag on holds the button for 150-250 ms,
+/// so the deadline is 300 ms to keep a tap a click; elsewhere it is 150 ms. `os` is the one egui reports,
+/// so a browser build follows the browser's system.
+fn tool_hold(os: Os) -> f64 {
+    if matches!(os, Os::Linux) { 0.3 } else { 0.15 }
+}
 /// The corner mark: a press on it opens the flyout at once, and releasing over a row picks it.
 const MARK: PartKey = PartKey::new("mark");
 /// The tear-off bar's one part, over the whole bar.
@@ -562,7 +567,8 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let down = cx.memory::<DoubleOpen>().click_opening
             && crate::runtime::pointer::press_state(&cx.ctx).buttons.contains(craft_behavior::Buttons::PRIMARY);
         let now = crate::runtime::frame::clock(&cx.ctx);
-        let click_opening = cx.memory::<DoubleOpen>().activates_as_click(phase, down, now, TOOL_HOLD);
+        let hold = tool_hold(Os::of_egui(cx.ctx.os()));
+        let click_opening = cx.memory::<DoubleOpen>().activates_as_click(phase, down, now, hold);
         let alt = self.has_flyout() && cx.activation().is_some_and(|activation| !activation.by_key && activation.mods.alt);
         let stepped = if alt {
             let len = self.tools.len();
@@ -576,7 +582,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         if self.can_open() {
             let menu = cx.popup("menu");
             if self.has_flyout() {
-                menu.trigger_hold(TOOL_HOLD, cx);
+                menu.trigger_hold(hold, cx);
                 menu.trigger(Trigger::Context, cx);
             }
             let away = match cx.press().phase {

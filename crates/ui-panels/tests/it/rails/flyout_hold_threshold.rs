@@ -1,6 +1,7 @@
 //! Tool slots use their measured hold deadline; other popup holds retain the shared deadline.
 
 use craft_behavior::{PointerKind, PointerSample};
+use craft_host::target::Os;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Role, Show as _, ShowContainer as _, Trigger};
 use craft_ui::menu::{Menu, MenuItem};
@@ -10,10 +11,14 @@ use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::pen::PenSource;
 use craft_ui::runtime::pointer::with_pass_pointer;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
+use craft_ui::testing::windows::set_os;
 use craft_ui::testing::{Frames, install_spec, trial};
 use egui::{Event, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase};
 
 use super::{REDO, UNDO, tools};
+
+/// The tool slot's hold deadline: 300 ms on Linux, where a touchpad tap holds the button, 150 ms elsewhere.
+const TOOL_HOLD: f64 = if matches!(Os::current(), Os::Linux) { 0.3 } else { 0.15 };
 
 fn rail_frame(frames: &mut Frames, events: Vec<Event>, click: bool, selected: &mut Vec<u8>) -> Rect {
     let mut rect = Rect::NOTHING;
@@ -66,10 +71,10 @@ fn a_tool_slot_held_to_155_ms_opens_before_selection_and_respects_its_release_mo
         let at = rect.center();
         rail_frame(&mut frames, vec![moved(at)], click, &mut selected);
         rail_frame(&mut frames, vec![press(at)], click, &mut selected);
-        frames.advance(0.155);
+        frames.advance(TOOL_HOLD + 0.005);
         rail_frame(&mut frames, vec![], click, &mut selected);
         rail_frame(&mut frames, vec![], click, &mut selected);
-        assert!(!frames.tree().with_role(Role::MENU).is_empty(), "155 ms reveals the slot flyout");
+        assert!(!frames.tree().with_role(Role::MENU).is_empty(), "just past the slot's hold deadline reveals its flyout");
         assert!(selected.is_empty(), "opening the flyout while held selects no tool");
         assert!(take_output(&frames.ctx).fired.is_empty(), "neither the shown tool nor a deferred click command fires during the hold");
         rail_frame(&mut frames, vec![release(at)], click, &mut selected);
@@ -79,6 +84,49 @@ fn a_tool_slot_held_to_155_ms_opens_before_selection_and_respects_its_release_mo
         let expected: Vec<CommandRef> = if click { vec![] } else { vec![EditCommands::Undo.into()] };
         assert_eq!(fired, expected, "hold_selects fires the shown tool once on release; a deferred click stays suppressed");
     }
+}
+
+#[trial]
+fn on_linux_a_tool_slot_held_200_ms_opens_no_flyout_and_350_ms_does() {
+    let mut frames = Frames::new();
+    set_os(&frames.ctx, Os::Linux);
+    frames.still_clock();
+    let mut selected = Vec::new();
+    let mut rect = Rect::NOTHING;
+    for _ in 0..3 {
+        rect = rail_frame(&mut frames, vec![], false, &mut selected);
+    }
+    let at = rect.center();
+    rail_frame(&mut frames, vec![moved(at)], false, &mut selected);
+    rail_frame(&mut frames, vec![press(at)], false, &mut selected);
+    frames.advance(0.2);
+    rail_frame(&mut frames, vec![], false, &mut selected);
+    rail_frame(&mut frames, vec![], false, &mut selected);
+    assert!(frames.tree().with_role(Role::MENU).is_empty(), "a touchpad tap held 200 ms is still a click");
+    frames.advance(0.15);
+    rail_frame(&mut frames, vec![], false, &mut selected);
+    rail_frame(&mut frames, vec![], false, &mut selected);
+    assert!(!frames.tree().with_role(Role::MENU).is_empty(), "a press held 350 ms opens the flyout");
+}
+
+/// The deadline follows the system egui reports, which in a browser is not the one the build targets.
+#[trial]
+fn on_a_mac_a_tool_slot_held_200_ms_opens_the_flyout() {
+    let mut frames = Frames::new();
+    set_os(&frames.ctx, Os::Mac);
+    frames.still_clock();
+    let mut selected = Vec::new();
+    let mut rect = Rect::NOTHING;
+    for _ in 0..3 {
+        rect = rail_frame(&mut frames, vec![], false, &mut selected);
+    }
+    let at = rect.center();
+    rail_frame(&mut frames, vec![moved(at)], false, &mut selected);
+    rail_frame(&mut frames, vec![press(at)], false, &mut selected);
+    frames.advance(0.2);
+    rail_frame(&mut frames, vec![], false, &mut selected);
+    rail_frame(&mut frames, vec![], false, &mut selected);
+    assert!(!frames.tree().with_role(Role::MENU).is_empty(), "a press held 200 ms opens the flyout");
 }
 
 #[trial]
@@ -175,7 +223,7 @@ fn a_finger_and_a_pen_double_tap_activates_on_a_quick_release_and_not_after_a_ho
             step(&mut frames, vec![]);
             assert!(!frames.tree().with_role(Role::MENU).is_empty(), "{kind:?}: the second press opens the flyout");
             if held {
-                frames.advance(0.155);
+                frames.advance(TOOL_HOLD + 0.005);
                 step(&mut frames, vec![]);
             }
             step(&mut frames, contact(at, false));
