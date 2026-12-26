@@ -379,3 +379,18 @@ fn the_conflict_note_goes_under_the_conflict_message() {
     assert!(says(&rig, "is used by"), "the conflict is named");
     assert!(!says(&rig, CONFLICT_NOTE), "a rule that returns nothing adds nothing");
 }
+
+/// Where the app reads the pad's own keys, the pad's Enter still accepts the waiting chord.
+#[trial]
+fn the_pads_enter_commits_a_waiting_chord() {
+    let mut rig = rig();
+    craft_ui::runtime::keys::set_numpad_keys(rig.fixture.ctx(), craft_keymap::NumpadKeys::OwnFirst);
+    press_into_save(&mut rig, Modifiers::NONE, Key::F11);
+    for pressed in [true, false] {
+        let physical_key = Some(Key::NumpadEnter);
+        rig.fixture.frame(vec![egui::Event::Key { key: Key::Enter, physical_key, pressed, repeat: false, modifiers: Modifiers::NONE }]);
+    }
+    rig.fixture.settle();
+    assert_eq!(rig.bindings("file.save"), ["F11"]);
+    assert!(!rig.shared.borrow().state.is_recording());
+}

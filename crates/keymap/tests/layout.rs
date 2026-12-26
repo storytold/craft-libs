@@ -1,5 +1,7 @@
 //! Integration tests of craft-keymap: layout.
 
+#[cfg(feature = "egui")]
+use craft_keymap::NumpadKeys;
 use craft_keymap::{Chord, Key, KeyInput, Layout, Mods, Platform};
 
 fn chord(text: &str) -> Chord {
@@ -49,4 +51,99 @@ fn reported_cases_match_only_the_chord_the_press_means() {
     // Zoom keys: + also runs =, and Shift+= runs +.
     assert_eq!(texts(&Layout::new().candidates(&at("Cmd+Shift++", Key::Equals))), ["Cmd++", "Cmd+Shift+=", "Cmd+="]);
     assert_eq!(texts(&Layout::new().candidates(&KeyInput::new(Mods::SHIFT).with_typed(Key::Equals))), ["Shift+=", "+"]);
+}
+
+#[cfg(feature = "egui")]
+/// The number pad's keys, with the key egui reports each one as typing with Num Lock on.
+const PAD: &[(egui::Key, egui::Key)] = &[
+    (egui::Key::Numpad0, egui::Key::Num0),
+    (egui::Key::Numpad1, egui::Key::Num1),
+    (egui::Key::Numpad2, egui::Key::Num2),
+    (egui::Key::Numpad3, egui::Key::Num3),
+    (egui::Key::Numpad4, egui::Key::Num4),
+    (egui::Key::Numpad5, egui::Key::Num5),
+    (egui::Key::Numpad6, egui::Key::Num6),
+    (egui::Key::Numpad7, egui::Key::Num7),
+    (egui::Key::Numpad8, egui::Key::Num8),
+    (egui::Key::Numpad9, egui::Key::Num9),
+    (egui::Key::NumpadEnter, egui::Key::Enter),
+    (egui::Key::NumpadAdd, egui::Key::Plus),
+    (egui::Key::NumpadSubtract, egui::Key::Minus),
+    (egui::Key::NumpadMultiply, egui::Key::NumpadMultiply),
+    (egui::Key::NumpadDivide, egui::Key::Slash),
+    (egui::Key::NumpadDecimal, egui::Key::Period),
+    (egui::Key::NumpadEqual, egui::Key::Equals),
+];
+
+/// A press as egui reports it: `key` typed at the position `physical`.
+#[cfg(feature = "egui")]
+fn reported(key: egui::Key, physical: egui::Key, modifiers: egui::Modifiers) -> KeyInput {
+    let event = egui::Event::Key { key, physical_key: Some(physical), pressed: true, repeat: false, modifiers };
+    KeyInput::from_egui(&event, Platform::Windows).expect("a key event")
+}
+
+#[cfg(feature = "egui")]
+fn own_first() -> Layout {
+    let mut layout = Layout::new();
+    layout.set_numpad_keys(NumpadKeys::OwnFirst);
+    layout
+}
+
+/// By default a pad press is the key it types and nothing else; the pad's `*`, which types no key, is none. A layout
+/// that reads the pad's own keys tries that chord first and then the same ones.
+#[cfg(feature = "egui")]
+#[test]
+fn a_pad_press_is_the_typed_key_until_the_layout_reads_the_pads_own() {
+    for &(pad, typed) in PAD {
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT, egui::Modifiers::COMMAND] {
+            let press = reported(typed, pad, modifiers);
+            // Without a position, as a press on a key the keymap cannot name.
+            let unplaced = match Key::from_egui(typed).filter(|key| !key.is_numpad()) {
+                Some(key) => Layout::new().candidates(&KeyInput::new(press.mods).with_typed(key)),
+                None => Vec::new(),
+            };
+            assert_eq!(Layout::new().candidates(&press), unplaced, "{pad:?} {modifiers:?}");
+            let own = Chord::new(press.mods, Key::from_egui(pad).expect("a key of the keymap"));
+            assert_eq!(own_first().candidates(&press), [vec![own], unplaced].concat(), "{pad:?} {modifiers:?}");
+            assert_eq!(own_first().resolve(&press), Some(own), "the recorder's chord");
+        }
+    }
+}
+
+/// With Num Lock off the pad types navigation and editing keys, which stay those keys.
+#[cfg(feature = "egui")]
+#[test]
+fn a_pad_press_that_navigates_is_the_typed_key() {
+    use egui::Key as E;
+    let off = [
+        (E::Numpad8, E::ArrowUp),
+        (E::Numpad2, E::ArrowDown),
+        (E::Numpad4, E::ArrowLeft),
+        (E::Numpad6, E::ArrowRight),
+        (E::Numpad7, E::Home),
+        (E::Numpad1, E::End),
+        (E::Numpad9, E::PageUp),
+        (E::Numpad3, E::PageDown),
+        (E::Numpad0, E::Insert),
+        (E::NumpadDecimal, E::Delete),
+    ];
+    for (pad, typed) in off {
+        let press = reported(typed, pad, egui::Modifiers::NONE);
+        let key = Key::from_egui(typed).expect("a key of the keymap");
+        assert_eq!(own_first().candidates(&press), [Chord::plain(key)], "{pad:?}");
+    }
+}
+
+/// Every pad key reads back from its name, its egui key and its chord's text, and shows with a space in its name.
+#[cfg(feature = "egui")]
+#[test]
+fn a_pad_keys_name_text_and_egui_key_are_that_key() {
+    for &(pad, _) in PAD {
+        let key = Key::from_egui(pad).expect("a key of the keymap");
+        assert!(key.is_numpad(), "{key:?}");
+        assert_eq!(key.to_egui(), pad);
+        assert_eq!(Key::parse(key.name()), Some(key));
+        assert_eq!(chord(&Chord::new(Mods::CMD, key).to_string()), Chord::new(Mods::CMD, key));
+        assert!(Chord::plain(key).display(Platform::Mac).starts_with("Numpad "), "{key:?}");
+    }
 }

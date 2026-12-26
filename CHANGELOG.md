@@ -2023,6 +2023,24 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   more. They hold up to eight blurred copies at once, up to 110 MB for a large photo while they run; on wasm32,
   which builds the copies one after another, they hold one.
 
+### craft-keymap, craft-ui-contract: number pad keys can have shortcuts of their own
+
+- `Key` has the number pad's keys, `Numpad0` to `Numpad9`, `NumpadEnter`, `NumpadAdd`, `NumpadSubtract`,
+  `NumpadMultiply`, `NumpadDivide`, `NumpadDecimal` and `NumpadEqual`, shown as "Numpad 1". `KeyInput::pad` carries
+  the pad key a press is at.
+- An app opts in with `craft_ui::runtime::keys::set_numpad_keys(ctx, NumpadKeys::OwnFirst)`
+  (`Layout::set_numpad_keys` without the runtime): a pad press then runs the binding of its own key, else that of the
+  key it types, and the recorder records its own key. With Num Lock off an arrow, Home, Delete and so on stay that key.
+  Without the call a pad press is the typed key, as before. On Windows and Linux Alt with a pad digit and no other
+  modifier stays an Alt code and runs no binding.
+- Where anything is bound to a pad key's own chord, the double press and the hold of the key it types are not taken
+  for it.
+- Automation's `ui.key` and `ui.release` take the pad's key names; the press is the one a real pad gives, so without the
+  call `Numpad1` runs what `1` runs.
+- A shortcut set saved by such an app may name the new keys; a build without them keeps that text and does not run it.
+  Imported `Num 5` still binds `5`. Pad keys are not registered as system-wide hotkeys and are not native menu key
+  equivalents.
+
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
 - Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,

@@ -233,7 +233,8 @@ fn foreign_key(name: &str) -> Option<(Key, bool)> {
     if squashed.is_empty() {
         return None;
     }
-    // egui reports keypad keys as the main keys, so `Num 5` binds `5`.
+    // Another application's `Num 5` binds the main `5`, which a pad press runs in every app; the pad's own `Numpad5`
+    // runs only where the app asks for it (`NumpadKeys::OwnFirst`).
     let keypad = squashed.strip_prefix("numpad").or_else(|| squashed.strip_prefix("num")).filter(|r| !r.is_empty() && *r != "lock");
     let (n, numpad) = match keypad {
         Some(r) => (r, true),

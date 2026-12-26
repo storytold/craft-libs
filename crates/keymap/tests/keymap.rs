@@ -2,7 +2,7 @@
 
 use craft_keymap::{
     Active, Binding, Chord, CommandDef, CommandRef, DeleteKeys, Dispatch, DropReason, Key, KeyInput, Keymap, Layout, Lookup, MAX_COMMANDS, Matcher,
-    Mods, Overrides, Platform, Policy, Press, Problem, Scope, Scopes, Trigger,
+    Mods, NumpadKeys, Overrides, Platform, Policy, Press, Problem, Scope, Scopes, Trigger,
 };
 use serde_json::json;
 
@@ -576,4 +576,102 @@ fn an_extra_modifier_is_another_chord() {
         assert_eq!(hit(platform, held(false, true, false, true), Key::Z), Some(cmd("edit.redo")), "{at}: Ctrl+Shift+Z meets Cmd+Shift+Z");
         assert_eq!(chord("Ctrl+Z").effective(platform), chord("Cmd+Z").effective(platform), "{at}: one key off a Mac");
     }
+}
+
+/// The command a number pad press runs where the layout reads the pad's own keys.
+fn pad_press(km: &Keymap, mods: Mods, typed: Key, pad: Key, active: &Active) -> Option<CommandRef> {
+    let mut layout = Layout::new();
+    layout.set_numpad_keys(NumpadKeys::OwnFirst);
+    let input = KeyInput::new(mods).with_typed(typed).with_pad(pad);
+    Matcher::new().press(&layout, km, &Press { input: &input, repeat: false, now: 0.0, active, outer: &[] }).map(|hit| hit.command)
+}
+
+/// The pad's own binding wins over the typed key's, also over one a nearer scope binds; a pad key with no binding runs
+/// what the key it types runs.
+#[test]
+fn a_bound_pad_key_runs_its_own_command_and_an_unbound_one_the_typed_keys() {
+    let catalog = vec![
+        app("view.angle", &["Numpad1"]),
+        in_scope("timeline.tool", "Timeline", &["1"]),
+        app("app.accept", &["Enter"]),
+        app("view.zoomIn", &["+"]),
+        app("view.fit", &["Shift+NumpadAdd"]),
+    ];
+    let km = Keymap::new(catalog, scopes(), Platform::Windows);
+    let timeline = Active::panel("Timeline");
+    assert_eq!(pad_press(&km, Mods::NONE, Key::Num1, Key::Numpad1, &timeline), Some(cmd("view.angle")));
+    assert_eq!(press(&km, "1", &timeline), run("timeline.tool"), "the number row keeps its own");
+    assert_eq!(pad_press(&km, Mods::NONE, Key::Enter, Key::NumpadEnter, &timeline), Some(cmd("app.accept")));
+    assert_eq!(pad_press(&km, Mods::NONE, Key::Plus, Key::NumpadAdd, &timeline), Some(cmd("view.zoomIn")));
+}
+
+/// Shift that typed `+` is kept first for the typed key behind an unbound pad key, as for any other press.
+#[test]
+fn a_pad_press_keeps_the_shift_binding_of_the_key_it_types_first() {
+    let km = Keymap::new(vec![app("edit.plain", &["+"]), app("edit.shifted", &["Shift++"])], scopes(), Platform::Windows);
+    assert_eq!(pad_press(&km, Mods::SHIFT, Key::Plus, Key::NumpadAdd, &Active::NONE), Some(cmd("edit.shifted")));
+}
+
+/// A hold may be bound to a pad key, as to the key it types.
+#[test]
+fn a_pad_key_takes_a_hold_binding() {
+    let mut km = Keymap::new(vec![app("edit.hand", &[])], scopes(), Platform::Windows);
+    km.set_holds(true);
+    km.assign(&cmd("edit.hand"), b("Hold Numpad0"), Policy::Steal).expect("a pad key can be held");
+    assert_eq!(km.bindings(&cmd("edit.hand")), vec![b("Hold Numpad0")]);
+}
+
+/// Where the pad's own chord is bound, the typed key's double press is not the pad's: pressed twice quickly, the pad
+/// key runs its own command twice. The number row still completes its pair, and so does a pad key with no binding.
+#[test]
+fn a_bound_pad_key_never_completes_the_typed_keys_double_press() {
+    let km = Keymap::new(vec![app("view.angle", &["Numpad1"]), app("row.double", &["1 1"])], scopes(), Platform::Windows);
+    let mut layout = Layout::new();
+    layout.set_numpad_keys(NumpadKeys::OwnFirst);
+    let twice = |input: KeyInput| {
+        let mut matcher = Matcher::new();
+        [0.0, 0.1].map(|now| {
+            let press = Press { input: &input, repeat: false, now, active: &Active::NONE, outer: &[] };
+            matcher.press(&layout, &km, &press).map(|hit| hit.command)
+        })
+    };
+    let typed = KeyInput::new(Mods::NONE).with_typed(Key::Num1);
+    assert_eq!(twice(typed.with_pad(Key::Numpad1)), [Some(cmd("view.angle")), Some(cmd("view.angle"))]);
+    assert_eq!(twice(typed), [None, Some(cmd("row.double"))], "the number row");
+    assert_eq!(twice(typed.with_pad(Key::Numpad2)), [None, Some(cmd("row.double"))], "an unbound pad key");
+}
+
+/// The typed key's hold is not the pad's either where the pad's own chord is bound, and a pad key bound only to a hold
+/// takes no double press from the typed key.
+#[test]
+fn a_bound_pad_key_never_takes_the_typed_keys_hold() {
+    let catalog = vec![app("view.angle", &["Numpad1"]), app("row.hold", &[]), app("pad.hold", &[]), app("row.double", &["2 2"])];
+    let mut km = Keymap::new(catalog, scopes(), Platform::Windows);
+    km.set_holds(true);
+    km.assign(&cmd("row.hold"), b("Hold 1"), Policy::Steal).expect("a digit can be held");
+    km.assign(&cmd("pad.hold"), b("Hold Numpad2"), Policy::Steal).expect("a pad key can be held");
+    let mut layout = Layout::new();
+    layout.set_numpad_keys(NumpadKeys::OwnFirst);
+    let held = |input: &KeyInput| Matcher::hold(&layout, &km, input, &Active::NONE, &[]).map(|hit| hit.command);
+    let one = KeyInput::new(Mods::NONE).with_typed(Key::Num1);
+    assert_eq!(held(&one.with_pad(Key::Numpad1)), None);
+    assert_eq!(held(&one), Some(cmd("row.hold")), "the number row");
+    assert_eq!(held(&one.with_pad(Key::Numpad3)), Some(cmd("row.hold")), "an unbound pad key");
+
+    let two = KeyInput::new(Mods::NONE).with_typed(Key::Num2).with_pad(Key::Numpad2);
+    let mut matcher = Matcher::new();
+    for now in [0.0, 0.1] {
+        let press = Press { input: &two, repeat: false, now, active: &Active::NONE, outer: &[] };
+        assert_eq!(matcher.press(&layout, &km, &press), None, "a pad key with a hold, pressed at {now}");
+    }
+}
+
+/// The Alt variant of the pad's own binding wins over a binding of the typed key with Alt.
+#[test]
+fn a_pad_keys_alt_variant_wins_over_the_typed_keys_alt_binding() {
+    let mut angle = app("view.angle", &["Numpad1"]);
+    angle.has_alt_variant = true;
+    let km = Keymap::new(vec![angle, app("row.alt", &["Alt+1"])], scopes(), Platform::Windows);
+    assert_eq!(pad_press(&km, Mods::ALT, Key::Num1, Key::Numpad1, &Active::NONE), Some(cmd("view.angle")));
+    assert_eq!(pad_press(&km, Mods::ALT, Key::Num1, Key::Numpad2, &Active::NONE), Some(cmd("row.alt")), "an unbound pad key");
 }

@@ -5076,13 +5076,14 @@ The key stage (spec 9.1, 9.2, 9.3, 9.7): the input hook strips the keys the runt
 - `craft_ui::runtime::keys::KeyRelease`: `pub struct KeyRelease { pub pointer: Option<egui::Pos2>, pub escape_before: bool, pub presses_before: Vec<egui::Pos2> }`. A key release and the dismissal inputs that arrived before it in this pass.
 - `craft_ui::runtime::keys::MenuKey`: `pub enum MenuKey { Focus, Letter(char) }`. A menu-bar key of an in-window bar (spec 9.7).
 - `craft_ui::runtime::keys::escape_places`: `pub fn escape_places(ctx: &Context) -> Vec<usize>`. The places among this pass's events of the Escape presses that are not repeats, in arrival order.
-- `craft_ui::runtime::keys::key_down`: `pub fn key_down(ctx: &Context, key: Key) -> bool`. Whether `key` is down now and its release will be routed, named as a [`release`] names it: by its physical key, or its typed key when the platform reports no physical key.
+- `craft_ui::runtime::keys::key_down`: `pub fn key_down(ctx: &Context, key: Key) -> bool`. Whether `key` is down now and its release will be routed, named as a [`release`] names it: by its physical key, or its typed key when the platform reports no physical key, and for a number pad press.
 - `craft_ui::runtime::keys::key_repeat_at`: `pub fn key_repeat_at(ctx: &Context, place: usize) -> Option<bool>`. Whether the key press at `place` among this pass's events is an auto-repeat of a held key; `None` when no key press has that place.
 - `craft_ui::runtime::keys::key_without_command_mods`: `pub fn key_without_command_mods(ctx: &Context, place: usize) -> Option<bool>`. Whether the key event at `place` among this pass's events went down without Alt, Ctrl or Command; `None` when no recorded key press has that place, which includes key events the pass applied without recording a press, such as a claimed Tab.
 - `craft_ui::runtime::keys::release`: `pub fn release(ctx: &Context, key: Key) -> Option<KeyRelease>`. Reads the first recorded release of `key` in this pass, regardless of its focus target.
+- `craft_ui::runtime::keys::set_numpad_keys`: `pub fn set_numpad_keys(ctx: &Context, numpad: NumpadKeys)`. How number pad presses are read ([`craft_keymap::NumpadKeys`]) in every window of `ctx`, from the next input on:
 - `craft_ui::runtime::keys::AccessRequest`: re-export of `craft_behavior::intent::AccessRequest`.
 - `craft_ui::runtime::keys::HeldKeys`: `pub struct HeldKeys`. The keys down in one pass and what a held chord is matched against ([`held_keys`]).
-  - `pub fn keys(&self) -> impl Iterator<Item = Key> + '_`. The keys down, each by its physical key, or its typed key when the platform reports no physical key.
+  - `pub fn keys(&self) -> impl Iterator<Item = Key> + '_`. The keys down, each by its physical key, or its typed key when the platform reports no physical key, and for a number pad press.
   - `pub fn contains(&self, key: Key) -> bool`. Whether `key` is down.
   - `pub fn mods(&self) -> Mods`. The modifiers held now.
   - `pub fn holds(&self, chord: &Chord, also: Mods) -> bool`. Whether `chord` is held: a key down, read with the modifiers held now, runs `chord` as the key stage matches a press (the layout's shifted symbols and positions, Ctrl folded into Command off macOS).

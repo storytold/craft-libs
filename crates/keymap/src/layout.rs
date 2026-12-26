@@ -40,6 +40,9 @@
 //!    bracket or a table symbol shows otherwise. Cmd chords on Period and Comma follow the key's
 //!    position. No other position falls back.
 //!
+//! A number pad press is the key it types, read by these rules; with [`NumpadKeys::OwnFirst`] the pad's own key comes
+//! before it.
+//!
 //! [`KeyInput`] carries what the toolkit reports for one press; toolkits that learn more from the
 //! platform fill more of it. [`Layout`] holds what is known about the layout itself, reported by
 //! the platform or learned from what plain typing produces ([`Layout::observe`]).
@@ -70,12 +73,28 @@ pub struct KeyInput {
     /// Shift counts as needed when `typed` differs from `physical`, and without `physical` when
     /// `typed` is a shifted symbol on a US layout (`:`, `?`, `+`). Only punctuation drops Shift.
     pub shift_needed: Option<bool>,
+    /// The number pad key the press is at, when it is one; [`physical`](Self::physical) is then `None`.
+    /// [`typed`](Self::typed) stays the key the pad types (`1`, Enter, `+`; with Num Lock off an arrow, Home, Delete).
+    pub pad: Option<Key>,
+}
+
+/// How a layout reads a press of a number pad key ([`Layout::set_numpad_keys`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NumpadKeys {
+    /// As the key it types only: the pad's `1` is `1`.
+    #[default]
+    AsTyped,
+    /// First as the pad's own key (`Numpad1`), then as the key it types, so a pad key with no binding keeps working.
+    /// The recorder records the pad's own key. A press that types an arrow, Home, End, Page Up, Page Down, Insert or
+    /// Delete (Num Lock off) is that key only.
+    OwnFirst,
 }
 
 impl KeyInput {
     /// A press with `mods` and nothing else known about the key.
     pub const fn new(mods: Mods) -> KeyInput {
-        KeyInput { mods, typed: None, physical: None, latin: None, shift_needed: None }
+        KeyInput { mods, typed: None, physical: None, latin: None, shift_needed: None, pad: None }
     }
 
     /// Sets [`typed`](Self::typed).
@@ -102,6 +121,12 @@ impl KeyInput {
         self
     }
 
+    /// Sets [`pad`](Self::pad).
+    pub const fn with_pad(mut self, key: Key) -> KeyInput {
+        self.pad = Some(key);
+        self
+    }
+
     fn needs_shift(&self, typed: Key) -> bool {
         // A shifted symbol is no key position (egui's numeric keypad Plus is the one physical
         // key among them), so it says nothing about the Shift level.
@@ -123,6 +148,8 @@ pub struct Layout {
     letters: BTreeMap<Key, char>,
     /// See [`Layout::with_position_fallback`].
     pub(crate) position_fallback: bool,
+    /// See [`Layout::set_numpad_keys`].
+    numpad: NumpadKeys,
     /// A real bracket was typed ([`Layout::adjust`]): the bracket fallback would only steal keys.
     brackets: bool,
     /// A [`SYMBOL_TABLE`] layout's own symbol was seen: its keys are the brush keys, not the
@@ -138,6 +165,7 @@ impl Default for Layout {
             chars: BTreeMap::new(),
             letters: BTreeMap::new(),
             position_fallback: true,
+            numpad: NumpadKeys::AsTyped,
             brackets: false,
             table_layout: false,
         }
@@ -242,6 +270,21 @@ impl Layout {
         }
     }
 
+    /// How presses of number pad keys are read from now on.
+    pub fn set_numpad_keys(&mut self, numpad: NumpadKeys) {
+        self.numpad = numpad;
+    }
+
+    /// The number pad key `input` is read as before the key it types: none unless the layout asks for the pad's own
+    /// keys, and none when Num Lock is off and the press types a navigation or editing key.
+    fn own_pad_key(&self, input: &KeyInput) -> Option<Key> {
+        let navigates = matches!(
+            input.typed,
+            Some(Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End | Key::PageUp | Key::PageDown | Key::Insert | Key::Delete)
+        );
+        input.pad.filter(|_| self.numpad == NumpadKeys::OwnFirst && !navigates)
+    }
+
     /// The character known to be typed without modifiers at the punctuation position `physical`.
     pub fn char_at(&self, physical: Key) -> Option<char> {
         self.chars.get(&physical).copied()
@@ -274,6 +317,13 @@ impl Layout {
     /// `None` when the press names no key.
     pub fn resolve(&self, input: &KeyInput) -> Option<Chord> {
         let held = input.mods;
+        if let Some(pad) = self.own_pad_key(input) {
+            return Some(Chord::new(held, pad));
+        }
+        // A pad key egui reports as the typed key too (`*`) types no key of the main block: as typed it is no key.
+        if input.pad.is_some() && input.typed.is_some_and(Key::is_numpad) {
+            return None;
+        }
         let latin = input.latin.map(|c| Key::from_char(c).filter(|k| k.is_letter()));
         if let Some(Some(letter)) = latin {
             return Some(Chord::new(held, letter));
@@ -310,10 +360,16 @@ impl Layout {
         self.letters.get(&position).is_none_or(|&c| Key::from_char(c) == Some(position))
     }
 
-    /// The chords a press can run, most specific first: [`resolve`](Self::resolve)'s chord, the
+    /// The chords a press can run, most specific first: with [`NumpadKeys::OwnFirst`] a pad press's own key, then
+    /// those of the key it types. For any other press [`resolve`](Self::resolve)'s chord, the
     /// same press written as Shift with a US base key (`Shift+;` for `:`), `=` for `+` and `+`
     /// for Shift+`=`, and on the digit row the position's digit.
     pub fn candidates(&self, input: &KeyInput) -> Vec<Chord> {
+        if let Some(pad) = self.own_pad_key(input) {
+            let mut out = vec![Chord::new(input.mods, pad)];
+            out.extend(self.candidates(&KeyInput { pad: None, typed: input.typed.filter(|key| !key.is_numpad()), ..*input }));
+            return out;
+        }
         let Some(first) = self.resolve(input) else { return Vec::new() };
         let mut out = Vec::with_capacity(4);
         let mut push = |chord: Chord| {

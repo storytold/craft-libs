@@ -65,7 +65,8 @@ pub enum GlobalError {
     NoDisplay(String),
     /// Another [`GlobalHotkeys`] is open in this process.
     AlreadyOpen,
-    /// The key has no physical key of its own (`+`, `:`, `|`, `?`, `!`, `{`, `}`), or the system
+    /// The key has no physical key of its own (`+`, `:`, `|`, `?`, `!`, `{`, `}`), is a number pad key, which this
+    /// set does not register, or the system
     /// cannot grab it (`'` on X11). On X11 a key is also refused when the current layout types its
     /// character only with AltGr (`[` on German): the grab would go to the key that types it
     /// (Ctrl+8 for Ctrl+[). A symbol the layout types with Shift is refused with Shift in the chord
@@ -1633,6 +1634,9 @@ fn code(key: Key) -> Option<Code> {
         Slash => Code::Slash,
         IntlBackslash => Code::IntlBackslash,
         Plus | Colon | Pipe | Questionmark | Exclamationmark | OpenCurlyBracket | CloseCurlyBracket => return None,
+        // Not registered system-wide: each backend would need its own handling of Num Lock and the pad.
+        Numpad0 | Numpad1 | Numpad2 | Numpad3 | Numpad4 | Numpad5 | Numpad6 | Numpad7 | Numpad8 | Numpad9 | NumpadEnter | NumpadAdd
+        | NumpadSubtract | NumpadMultiply | NumpadDivide | NumpadDecimal | NumpadEqual => return None,
     })
 }
 
@@ -1782,8 +1786,8 @@ mod tests {
             }
         }
         assert_eq!(
-            missing,
-            [Key::Plus, Key::Colon, Key::Pipe, Key::Questionmark, Key::Exclamationmark, Key::OpenCurlyBracket, Key::CloseCurlyBracket]
+            missing.iter().filter(|key| !key.is_numpad()).collect::<Vec<_>>(),
+            [&Key::Plus, &Key::Colon, &Key::Pipe, &Key::Questionmark, &Key::Exclamationmark, &Key::OpenCurlyBracket, &Key::CloseCurlyBracket]
         );
         assert_eq!(seen.len() + missing.len(), Key::ALL.len());
     }

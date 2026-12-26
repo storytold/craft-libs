@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use craft_keymap::chord::foreign::{Flavor, ForeignError};
+use craft_keymap::chord::foreign::{Flavor, ForeignError, read_foreign};
 use craft_keymap::import::{FailedChange, MAX_IMPORT_ENTRIES, MAX_SUGGESTIONS, UnmatchedReason, kys};
 use craft_keymap::{
-    Binding, CommandDef, CommandKind, CommandRef, ContextRule, ForeignEntry, ForeignKey, ForeignSet, ImportOptions, ImportReport, Keymap,
+    Binding, CommandDef, CommandKind, CommandRef, ContextRule, ForeignEntry, ForeignKey, ForeignSet, ImportOptions, ImportReport, Key, Keymap,
     MAX_COMMANDS, NotRead, Overrides, Platform, Scope, Scopes, plan, reserved,
 };
 use serde_json::json;
@@ -467,4 +467,13 @@ fn the_main_default_key_among_the_sets_keys_stays_first() {
     let save = planned.commands.iter().find(|p| p.command == CommandRef::new("file.save")).expect("Save is in the plan");
     let keys: Vec<Binding> = save.bindings.iter().map(|p| p.binding.clone()).collect();
     assert_eq!(keys, bindings(&["Cmd+S", "Cmd+Alt+S"]));
+}
+
+/// Another application's pad key still imports as the main key: only an app that reads the pad's own keys runs those.
+#[test]
+fn an_imported_pad_key_is_the_main_key() {
+    for text in ["Numpad 5", "Num 5", "numpad5"] {
+        let (trigger, _) = read_foreign(text, Flavor::Windows).unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(trigger.chord().map(|chord| chord.key), Some(Key::Num5), "{text}");
+    }
 }

@@ -116,7 +116,8 @@ fn take_recorded_presses(ctx: &Context, input: &mut egui::RawInput) {
     for event in &mut input.events {
         match event {
             Event::Key { key, pressed, .. } => {
-                let Some(key) = Key::from_egui(*key) else { continue };
+                // egui gives only the pad's `*` as a pad key: it types no key a click can be held with.
+                let Some(key) = Key::from_egui(*key).filter(|key| !key.is_numpad()) else { continue };
                 held.retain(|k| *k != key);
                 if *pressed {
                     held.push(key);

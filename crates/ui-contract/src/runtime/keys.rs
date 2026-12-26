@@ -6,7 +6,7 @@ use crate::runtime::commands::{ClipContent, FirePhase};
 use crate::runtime::egui::input::Action;
 use crate::runtime::frame::PerViewport;
 use craft_behavior::EditCommand;
-use craft_keymap::{Chord, Key, KeyInput, Layout, Mods};
+use craft_keymap::{Chord, Key, KeyInput, Layout, Mods, NumpadKeys};
 use egui::{Context, Event, Id, IdMap, Vec2, ViewportId};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -88,6 +88,24 @@ pub struct KeyRelease {
     pub presses_before: Vec<egui::Pos2>,
 }
 
+/// Where [`set_numpad_keys`] keeps its setting.
+fn numpad_keys_id() -> Id {
+    crate::runtime::egui::memory::unique("craft.keys.numpad")
+}
+
+/// How number pad presses are read ([`craft_keymap::NumpadKeys`]) in every window of `ctx`, from the next input on:
+/// as the key they type until an app says otherwise. With [`NumpadKeys::OwnFirst`] a pad key runs its own binding, else
+/// that of the key it types, and a shortcut recorder records the pad's own key. Widgets read a pad press as the key it
+/// types either way: the pad's Enter activates and its digits type.
+pub fn set_numpad_keys(ctx: &Context, numpad: NumpadKeys) {
+    crate::runtime::egui::memory::put(ctx, numpad_keys_id(), numpad);
+}
+
+/// The setting of [`set_numpad_keys`].
+pub(crate) fn numpad_keys(ctx: &Context) -> NumpadKeys {
+    crate::runtime::egui::memory::peek_copy(ctx, numpad_keys_id()).unwrap_or_default()
+}
+
 /// Reads the first recorded release of `key` in this pass, regardless of its focus target.
 pub fn release(ctx: &Context, key: Key) -> Option<KeyRelease> {
     current(ctx, |stage| stage.releases.iter().find(|(up, _)| *up == key).map(|(_, release)| release.clone()))
@@ -126,7 +144,7 @@ pub(crate) fn is_repeat(ctx: &Context, place: Option<usize>) -> bool {
 }
 
 /// Whether `key` is down now and its release will be routed, named as a [`release`] names it: by its physical key, or
-/// its typed key when the platform reports no physical key.
+/// its typed key when the platform reports no physical key, and for a number pad press.
 pub fn key_down(ctx: &Context, key: Key) -> bool {
     current(ctx, |stage| stage.pressed.iter().any(|(held, _)| *held == key))
 }
@@ -195,6 +213,9 @@ struct Press {
     repeat: bool,
     /// The press's place among the key presses the strip left in egui's input, `None` when the strip took it.
     in_egui: Option<usize>,
+    /// The number pad's own key, when the layout reads the press as that before the key it types
+    /// ([`set_numpad_keys`]): what a recorder records.
+    pad: Option<Key>,
     /// The key the press's release names (the physical key, else the typed one), which the strip matches releases by.
     release: Option<Key>,
     /// The place in `Batch::texts` of the text the press typed.

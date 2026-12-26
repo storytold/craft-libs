@@ -925,12 +925,13 @@ impl DialogState {
                 continue;
             }
             // A cell with pending edits takes Enter and Escape, with or without modifiers, as commit and revert.
-            if holds_pending && matches!(rec.target, Target::Cell { .. }) && matches!(chord.key, Key::Enter | Key::Escape) {
+            let enter = matches!(chord.key, Key::Enter | Key::NumpadEnter);
+            if holds_pending && matches!(rec.target, Target::Cell { .. }) && (enter || chord.key == Key::Escape) {
                 if let Some((trigger, _)) = rec.waiting.take() {
                     self.commit_recorded(env, trigger);
                 }
                 self.end_cell_recording();
-                if chord.key == Key::Enter {
+                if enter {
                     self.commit_pending(env);
                 } else {
                     self.pending = None;

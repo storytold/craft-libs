@@ -22,7 +22,8 @@ macro_rules! keys {
     ($($variant:ident => $name:literal),* $(,)?) => {
         /// A key on the keyboard, independent of any UI toolkit.
         ///
-        /// Digits are the main row; numeric keypad keys map to the same keys.
+        /// Digits are the main row. The number pad's keys ([`Key::is_numpad`]) are keys of their own, which a press
+        /// is read as only where the layout asks ([`NumpadKeys`](crate::NumpadKeys)).
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, craft_ui_macros::PlainData)]
         #[non_exhaustive]
         pub enum Key {
@@ -134,6 +135,23 @@ macro_rules! keys {
             Key::Slash | Key::Questionmark => "Slash",
             Key::IntlBackslash => "IntlBackslash",
             Key::Exclamationmark => "Digit1",
+            Key::Numpad0 => "Numpad0",
+            Key::Numpad1 => "Numpad1",
+            Key::Numpad2 => "Numpad2",
+            Key::Numpad3 => "Numpad3",
+            Key::Numpad4 => "Numpad4",
+            Key::Numpad5 => "Numpad5",
+            Key::Numpad6 => "Numpad6",
+            Key::Numpad7 => "Numpad7",
+            Key::Numpad8 => "Numpad8",
+            Key::Numpad9 => "Numpad9",
+            Key::NumpadEnter => "NumpadEnter",
+            Key::NumpadAdd => "NumpadAdd",
+            Key::NumpadSubtract => "NumpadSubtract",
+            Key::NumpadMultiply => "NumpadMultiply",
+            Key::NumpadDivide => "NumpadDivide",
+            Key::NumpadDecimal => "NumpadDecimal",
+            Key::NumpadEqual => "NumpadEqual",
         }
     }
             /// Every key, in declaration order.
@@ -177,6 +195,11 @@ keys! {
     Comma => ",", Period => ".", Slash => "/", IntlBackslash => "IntlBackslash",
     Colon => ":", Pipe => "|", Questionmark => "?", Exclamationmark => "!",
     OpenCurlyBracket => "{", CloseCurlyBracket => "}",
+    Numpad0 => "Numpad0", Numpad1 => "Numpad1", Numpad2 => "Numpad2", Numpad3 => "Numpad3", Numpad4 => "Numpad4",
+    Numpad5 => "Numpad5", Numpad6 => "Numpad6", Numpad7 => "Numpad7", Numpad8 => "Numpad8", Numpad9 => "Numpad9",
+    NumpadEnter => "NumpadEnter", NumpadAdd => "NumpadAdd", NumpadSubtract => "NumpadSubtract",
+    NumpadMultiply => "NumpadMultiply", NumpadDivide => "NumpadDivide", NumpadDecimal => "NumpadDecimal",
+    NumpadEqual => "NumpadEqual",
 }
 
 /// Key aliases beyond the canonical and egui variant names. Matched without regard to ASCII case.
@@ -208,6 +231,23 @@ const KEY_ALIASES: &[(&str, Key)] = &[
     ("grave", Key::Backtick),
     ("backquote", Key::Backtick),
     ("apostrophe", Key::Quote),
+    ("numpad 0", Key::Numpad0),
+    ("numpad 1", Key::Numpad1),
+    ("numpad 2", Key::Numpad2),
+    ("numpad 3", Key::Numpad3),
+    ("numpad 4", Key::Numpad4),
+    ("numpad 5", Key::Numpad5),
+    ("numpad 6", Key::Numpad6),
+    ("numpad 7", Key::Numpad7),
+    ("numpad 8", Key::Numpad8),
+    ("numpad 9", Key::Numpad9),
+    ("numpad enter", Key::NumpadEnter),
+    ("numpad plus", Key::NumpadAdd),
+    ("numpad -", Key::NumpadSubtract),
+    ("numpad *", Key::NumpadMultiply),
+    ("numpad /", Key::NumpadDivide),
+    ("numpad .", Key::NumpadDecimal),
+    ("numpad =", Key::NumpadEqual),
     // The minus sign menus and docs print (U+2212), not the hyphen-minus the key types.
     ("−", Key::Minus),
 ];
@@ -215,7 +255,8 @@ const KEY_ALIASES: &[(&str, Key)] = &[
 impl Key {
     /// Reads a key name: canonical (`K`, `PageUp`, `;`), egui variant names (`ArrowUp`, `Num5`,
     /// `Semicolon`) and the aliases `esc`, `return`, `del`, `pgup`, `pgdn`, `spacebar`, `ins`,
-    /// the Mac key glyphs and the minus sign `−`. Case does not matter.
+    /// the Mac key glyphs, the minus sign `−` and the number pad keys as they are shown (`Numpad 1`, `Numpad Plus`).
+    /// Case does not matter.
     pub fn parse(name: &str) -> Option<Key> {
         Key::ALL
             .iter()
@@ -254,6 +295,30 @@ impl Key {
                 | Key::X
                 | Key::Y
                 | Key::Z
+        )
+    }
+
+    /// A key of the number pad, from `Numpad0` to `NumpadEqual`.
+    pub const fn is_numpad(self) -> bool {
+        matches!(
+            self,
+            Key::Numpad0
+                | Key::Numpad1
+                | Key::Numpad2
+                | Key::Numpad3
+                | Key::Numpad4
+                | Key::Numpad5
+                | Key::Numpad6
+                | Key::Numpad7
+                | Key::Numpad8
+                | Key::Numpad9
+                | Key::NumpadEnter
+                | Key::NumpadAdd
+                | Key::NumpadSubtract
+                | Key::NumpadMultiply
+                | Key::NumpadDivide
+                | Key::NumpadDecimal
+                | Key::NumpadEqual
         )
     }
 
@@ -360,6 +425,23 @@ impl Key {
         match self {
             Key::PageUp => "Page Up",
             Key::PageDown => "Page Down",
+            Key::Numpad0 => "Numpad 0",
+            Key::Numpad1 => "Numpad 1",
+            Key::Numpad2 => "Numpad 2",
+            Key::Numpad3 => "Numpad 3",
+            Key::Numpad4 => "Numpad 4",
+            Key::Numpad5 => "Numpad 5",
+            Key::Numpad6 => "Numpad 6",
+            Key::Numpad7 => "Numpad 7",
+            Key::Numpad8 => "Numpad 8",
+            Key::Numpad9 => "Numpad 9",
+            Key::NumpadEnter => "Numpad Enter",
+            Key::NumpadAdd => "Numpad Plus",
+            Key::NumpadSubtract => "Numpad -",
+            Key::NumpadMultiply => "Numpad *",
+            Key::NumpadDivide => "Numpad /",
+            Key::NumpadDecimal => "Numpad .",
+            Key::NumpadEqual => "Numpad =",
             k => k.name(),
         }
     }

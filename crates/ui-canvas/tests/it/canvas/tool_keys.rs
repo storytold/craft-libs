@@ -595,6 +595,20 @@ fn a_held_chord_reads_modifiers_and_shifted_symbols_as_a_shortcut_press_does() {
     assert_eq!(last(&canvas), [false, false, true], "Shift and the slash key hold the question mark");
 }
 
+/// Where the app reads the pad's own keys, the pad's Enter still reaches a tool that keeps the keyboard as `Submit`.
+#[trial]
+fn a_tool_that_keeps_the_keyboard_is_submitted_by_the_pads_enter() {
+    let mut canvas = ToolFixture::new("Document", Outline::new(true));
+    craft_ui::runtime::keys::set_numpad_keys(canvas.fixture().ctx(), craft_keymap::NumpadKeys::OwnFirst);
+    canvas.fixture().settle();
+    for pressed in [true, false] {
+        let event = egui::Event::Key { key: Key::Enter, physical_key: Some(Key::NumpadEnter), pressed, repeat: false, modifiers: Modifiers::NONE };
+        canvas.fixture().frame(vec![event]);
+    }
+    canvas.fixture().settle();
+    assert_eq!(canvas.tool().seen, [Seen::Submit { alt: false }]);
+}
+
 /// On Windows a key pressed with AltGr is a Ctrl+Alt press that the platform reports without modifiers. A hold reads it
 /// as the shortcuts do, until AltGr goes up (storytold/photocraft#27027).
 #[trial]

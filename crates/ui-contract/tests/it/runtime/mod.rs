@@ -29,6 +29,7 @@ pub(crate) mod lifetime;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod links;
 pub(crate) mod memory;
+pub(crate) mod numpad;
 pub(crate) mod param_commands;
 pub(crate) mod part_request;
 pub(crate) mod paste;

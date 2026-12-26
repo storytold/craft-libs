@@ -43,20 +43,50 @@ pub(crate) fn button(pos: Pos2, button: egui::PointerButton, pressed: bool, modi
     Event::PointerButton { pos, button, pressed, modifiers }
 }
 
+/// The key a press at `physical` types, as egui reports it: a number pad key types a key of the main block (`1`, Enter,
+/// `+`), but for `*`, which egui has no other key for. Any other key types itself.
+fn typed_at(physical: egui::Key) -> egui::Key {
+    use egui::Key;
+    match physical {
+        Key::Numpad0 => Key::Num0,
+        Key::Numpad1 => Key::Num1,
+        Key::Numpad2 => Key::Num2,
+        Key::Numpad3 => Key::Num3,
+        Key::Numpad4 => Key::Num4,
+        Key::Numpad5 => Key::Num5,
+        Key::Numpad6 => Key::Num6,
+        Key::Numpad7 => Key::Num7,
+        Key::Numpad8 => Key::Num8,
+        Key::Numpad9 => Key::Num9,
+        Key::NumpadEnter => Key::Enter,
+        Key::NumpadAdd => Key::Plus,
+        Key::NumpadSubtract => Key::Minus,
+        Key::NumpadDivide => Key::Slash,
+        Key::NumpadDecimal => Key::Period,
+        Key::NumpadEqual => Key::Equals,
+        other => other,
+    }
+}
+
+/// The event of the key at `physical`, with the key it types as its logical key.
+fn key_event(physical: egui::Key, pressed: bool, repeat: bool, modifiers: Modifiers) -> Event {
+    Event::Key { key: typed_at(physical), physical_key: Some(physical), pressed, repeat, modifiers }
+}
+
 /// A key press with `modifiers`. Keys carry their `physical_key`, which the shortcut dispatcher's position
 /// fallback reads.
 pub(crate) fn key_press(key: egui::Key, modifiers: Modifiers) -> Event {
-    Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }
+    key_event(key, true, false, modifiers)
 }
 
 /// The auto-repeat of a held `key`.
 pub(crate) fn key_repeat(key: egui::Key, modifiers: Modifiers) -> Event {
-    Event::Key { key, physical_key: Some(key), pressed: true, repeat: true, modifiers }
+    key_event(key, true, true, modifiers)
 }
 
 /// A key release.
 pub(crate) fn key_release(key: egui::Key, modifiers: Modifiers) -> Event {
-    Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers }
+    key_event(key, false, false, modifiers)
 }
 
 /// The modifiers held from this event on.
@@ -126,7 +156,9 @@ impl Held {
                         self.buttons.push(*button);
                     }
                 }
-                Event::Key { key, pressed, .. } => {
+                Event::Key { key, physical_key, pressed, .. } => {
+                    // Held by position: the pad's 1 and the main 1 type the same key.
+                    let key = &physical_key.unwrap_or(*key);
                     self.keys.retain(|held| held != key);
                     if *pressed {
                         self.keys.push(*key);
@@ -742,7 +774,7 @@ pub(crate) fn held_button(ctx: &Context, viewport: ViewportId, button: egui::Poi
 /// Whether injected input holds the key that types `key` down in `viewport` with a key event, from the step that pressed
 /// it to the one that releases it.
 pub(crate) fn held_key(ctx: &Context, viewport: ViewportId, key: egui::Key) -> bool {
-    Service::<Injected>::run(ctx, |injected| injected.held.get(&viewport).is_some_and(|held| held.keys.contains(&key)))
+    Service::<Injected>::run(ctx, |injected| injected.held.get(&viewport).is_some_and(|held| held.keys.iter().any(|&at| typed_at(at) == key)))
 }
 
 /// Queues the release of what `released` names, at `at` (a move there first) or where the pointer is. Releasing

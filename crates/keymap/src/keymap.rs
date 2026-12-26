@@ -232,11 +232,14 @@ type Bound = (Trigger, Scope);
 type BindingWrites = Vec<(usize, Vec<Bound>)>;
 type StoredBindingWrites = Vec<(usize, Vec<Bound>, Option<Vec<String>>)>;
 
-/// Presses can start any command. Holds need a letter, digit or punctuation key, with optional Shift and Alt.
+/// Presses can start any command. Holds need a letter, digit or punctuation key, the number pad's included, with
+/// optional Shift and Alt.
 fn holdable(trigger: &Trigger) -> bool {
     match *trigger {
         Trigger::Keys { chord: Chord { mods, key }, press: PressKind::Hold } => {
-            (key.is_letter() || key.is_digit() || key.is_symbol()) && key != Key::Backtick && !(mods.cmd || mods.ctrl)
+            (key.is_letter() || key.is_digit() || key.is_symbol() || (key.is_numpad() && key != Key::NumpadEnter))
+                && key != Key::Backtick
+                && !(mods.cmd || mods.ctrl)
         }
         _ => true,
     }

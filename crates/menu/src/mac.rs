@@ -320,6 +320,7 @@ fn only_shortcuts_appkit_takes_are_key_equivalents() {
     assert!(key_equivalent(&item(Mods::CMD, Key::N)).is_some(), "⌘N is a key equivalent");
     assert!(key_equivalent(&item(Mods::CMD, Key::F25)).is_none(), "AppKit has no code for F25");
     assert!(key_equivalent(&item(Mods::CMD, Key::Menu)).is_none(), "nor for the context-menu key");
+    assert!(key_equivalent(&item(Mods::CMD, Key::Numpad1)).is_none(), "a pad key is not the main key's equivalent");
     assert!(key_equivalent(&item(Mods::default(), Key::F7)).is_none(), "a tool key is no key equivalent");
     assert!(key_equivalent(&Item::new("view.x", "X")).is_none(), "nor is no shortcut");
 }
@@ -462,6 +463,9 @@ fn shortcut(c: &Chord) -> Option<native::Shortcut> {
         Key::OpenCurlyBracket | Key::CloseCurlyBracket | Key::Pipe | Key::Colon | Key::Questionmark | Key::Exclamationmark => return None,
         Key::F25 | Key::F26 | Key::F27 | Key::F28 | Key::F29 | Key::F30 | Key::F31 | Key::F32 | Key::F33 | Key::F34 | Key::F35 => return None,
         Key::Escape | Key::Enter | Key::Tab | Key::Space if mods_empty => return None,
+        // No equivalent for a pad key: a code name names no modifier that would tell it from the main key, so the app's
+        // key handling runs it.
+        key if key.is_numpad() => return None,
         key => key.code_name(),
     };
     Some(native::Shortcut { held: native::Held { command: m.cmd, control: m.ctrl, option: m.alt, shift: m.shift }, code })

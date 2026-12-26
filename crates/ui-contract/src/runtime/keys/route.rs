@@ -792,6 +792,7 @@ pub fn focus_holds(ctx: &Context, chord: Chord) -> bool {
     }
     let press = Press {
         keypad_enter: false,
+        pad: None,
         key: chord.key,
         mods: chord.mods,
         repeat: false,
@@ -1230,6 +1231,9 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
         return PressRoute::Chord;
     }
     let chord = Chord { mods: press.mods, key: press.key };
+    // A number pad press the layout reads as the pad's own key is also the command's that binds that key.
+    let scoped_enter =
+        || commands::binds_scoped(ctx, &chord) || press.pad.is_some_and(|key| commands::binds_scoped(ctx, &Chord { mods: press.mods, key }));
     // A stop that keeps the arrows keeps only those pressed with the modifiers it declares (`nudge_mods`): any other
     // arrow is the shortcuts', ahead of the stop, its roving group and the scroll owner (Cmd+Right past a timeline's
     // time area to the app's nudge), whatever the table makes of it (Alt+Up and Alt+Down past a piano roll that keeps
@@ -1261,7 +1265,7 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
         // A chord that a scoped command of the focused chain binds (Cmd+Enter of a panel's Load as Selection) is that
         // command's, not the stop's activation.
         Some(Intent::SubmitForce) if press.key == Key::Enter && (stop.role.space || stop.part.is_some()) && stop.keys.activate.enter() => {
-            if commands::binds_scoped(ctx, &chord) {
+            if scoped_enter() {
                 PressRoute::Free
             } else {
                 PressRoute::Activate
@@ -1284,10 +1288,10 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
         // not an activation. Enter elsewhere submits with Alt and Shift held or not, which the component reads (a
         // polygonal lasso closes straight on Alt+Enter); Enter chords with Cmd or Ctrl the table leaves unbound are the
         // app's.
-        None if press.key == Key::Enter && stop.keys.activate.enter() && (plain || !commands::binds_scoped(ctx, &chord)) => PressRoute::Activate,
+        None if press.key == Key::Enter && stop.keys.activate.enter() && (plain || !scoped_enter()) => PressRoute::Activate,
         // A stop that takes no Enter and types no text leaves an Enter a scoped command around it binds to that command
         // (a grid's Enter that its host runs as a command), ahead of the submit.
-        None if press.key == Key::Enter && stop.keys.owner != OwnerClass::Text && commands::binds_scoped(ctx, &chord) => PressRoute::Free,
+        None if press.key == Key::Enter && stop.keys.owner != OwnerClass::Text && scoped_enter() => PressRoute::Free,
         None if press.key == Key::Enter && !press.mods.cmd && !press.mods.ctrl => PressRoute::Intent(Intent::Submit),
         None if press.key == Key::Space && plain && stop.keys.activate.space() => PressRoute::Activate,
         // A control that keeps Tab from the focus order (a node graph) leaves it to a scoped command around it that binds
@@ -1357,7 +1361,13 @@ fn apply_press(
         PressRoute::List(list, intent) => push(routed, Some(list), intent, false),
         // Repeats are no chords.
         PressRoute::Chord if press.repeat => {}
-        PressRoute::Chord => routed.entry(id).or_default().chords.push(Chord { mods: press.mods, key: press.key }),
+        // The recorder takes the pad's own key where the layout reads it; a pad key that types no other key (`*`) is
+        // no key elsewhere.
+        PressRoute::Chord => {
+            if let Some(key) = press.pad.or(Some(press.key).filter(|key| !key.is_numpad())) {
+                routed.entry(id).or_default().chords.push(Chord { mods: press.mods, key });
+            }
+        }
         PressRoute::Move(mv, mods) => {
             let horizontal = matches!(press.key, Key::Left | Key::Right);
             let caret = caret_move(mv, stop.keys.owner);

@@ -241,6 +241,7 @@ impl Strip<'_> {
                     press.release = input.physical.or(input.typed);
                     press.ime = arrival.ime_next;
                     press.keypad_enter = keypad_enter;
+                    press.pad = self.layout.resolve(&input).map(|chord| chord.key).filter(|key| key.is_numpad());
                     press.held = down.iter().copied().filter(|key| Some(*key) != press.release).collect();
                     if kept {
                         press.in_egui = Some(batch.egui_presses);
@@ -582,6 +583,7 @@ impl Strip<'_> {
                 // keeps its momentary command from firing (production pans under a dialog whatever has focus).
                 batch.presses.push(Press {
                     keypad_enter: false,
+                    pad: None,
                     key,
                     mods,
                     repeat,
@@ -617,6 +619,7 @@ impl Strip<'_> {
             PressUse::CtrlTab => {
                 batch.presses.push(Press {
                     keypad_enter: false,
+                    pad: None,
                     key,
                     mods,
                     repeat,
@@ -649,6 +652,7 @@ impl Strip<'_> {
             PressUse::Press => {
                 batch.presses.push(Press {
                     keypad_enter: false,
+                    pad: None,
                     key,
                     mods,
                     repeat,
@@ -1062,6 +1066,7 @@ pub(crate) fn input_hook(
         && window_shortcuts.iter().any(|(key, chord)| matches!(key, WindowShortcut::Chrome(_)) && *chord == tab)
         && commands::runs_now(ctx, viewport, &tab);
     let latest_pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
+    let numpad = super::numpad_keys(ctx);
     let (batch, (keyed, visible), later, split) = with(ctx, viewport, |stage| {
         let primary_drag_escape = stage
             .primary_drag_escape
@@ -1070,6 +1075,7 @@ pub(crate) fn input_hook(
         let claims = stage_claims(&record, target_canvas.as_ref(), stage);
         let edits = |command| !record.host && keys.is_some_and(|keys| keys.edits.contains(command));
         stage.layout.set_latin(input.keyboard_layout_is_latin);
+        stage.layout.set_numpad_keys(numpad);
         let strip = Strip {
             os,
             layout: &stage.layout,
@@ -1330,6 +1336,7 @@ pub(crate) fn claims_press<'a>(ctx: &'a Context, input: &RawInput) -> impl Fn(&e
     let canvas = target_canvas(ctx, viewport, &record);
     let (claims, mut layout) = with(ctx, viewport, |stage| (stage_claims(&record, canvas.as_ref(), stage), stage.layout.clone()));
     layout.set_latin(input.keyboard_layout_is_latin);
+    layout.set_numpad_keys(super::numpad_keys(ctx));
     let latin = input.latin_layout_chars.clone();
     // Only a press is read, and it carries its own modifiers.
     move |event: &egui::Event| match raw_input::key_event(event, os, &latin, Mods::NONE) {
@@ -1565,7 +1572,8 @@ pub struct HeldKeys {
 }
 
 impl HeldKeys {
-    /// The keys down, each by its physical key, or its typed key when the platform reports no physical key.
+    /// The keys down, each by its physical key, or its typed key when the platform reports no physical key, and for a
+    /// number pad press.
     pub fn keys(&self) -> impl Iterator<Item = Key> + '_ {
         self.keys.iter().map(|(key, _)| *key)
     }

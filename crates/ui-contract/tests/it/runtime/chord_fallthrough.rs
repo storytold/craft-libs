@@ -343,7 +343,7 @@ fn a_press_on_a_chord_bound_only_to_a_disabled_command_reports_the_command() {
 }
 
 /// The panel scope of the app's command on F8, as a node editor's canvas declares its own.
-const PANEL: CommandScope = CommandScope::new("chordTrial.panel");
+pub(super) const PANEL: CommandScope = CommandScope::new("chordTrial.panel");
 const PANEL_COMMAND: &str = "chordTrial.panelCommand";
 /// The scope `HoldCommand::Peek`'s held key makes work.
 const HELD: CommandScope = CommandScope::new("chordTrial.held");
@@ -369,11 +369,11 @@ enum HoldCommand {
 /// An inline container, an instance of the scope its props name.
 #[derive(craft_ui::contract::Component)]
 #[component(container)]
-struct Scoped {
+pub(super) struct Scoped {
     #[common]
-    common: Common,
+    pub(super) common: Common,
     #[container]
-    props: ContainerProps,
+    pub(super) props: ContainerProps,
 }
 
 impl Component for Scoped {

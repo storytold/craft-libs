@@ -1506,7 +1506,7 @@ fn hover_pointer(frame: &PointerFrame, press: PressState) -> Option<ToolPointer>
 fn kept_chords() -> impl Iterator<Item = Chord> {
     Key::ALL
         .iter()
-        .filter(|key| !matches!(key, Key::Enter | Key::Escape | Key::Delete | Key::Backspace))
+        .filter(|key| !matches!(key, Key::Enter | Key::NumpadEnter | Key::Escape | Key::Delete | Key::Backspace))
         .flat_map(|key| [Mods::NONE, Mods::SHIFT].map(|mods| Chord::new(mods, *key)))
 }
 

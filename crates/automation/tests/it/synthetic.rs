@@ -10,10 +10,14 @@ use craft_automation::synthetic::{
     At, Click, ClickTarget, Focus, KeyPress, MAX_CLICKS, MAX_DRAG_STEPS, MAX_SCREEN_POINT, NO_DOCUMENT, NO_NODES, NOT_FINITE, OFF_SCREEN,
     input_method,
 };
+use craft_keymap::NumpadKeys;
 use craft_ui::contract::{Bind, Show as _};
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
 use craft_ui::runtime::egui::injected::hook_without_pass;
+use craft_ui::runtime::frame::take_output;
+use craft_ui::runtime::keys::set_numpad_keys;
 use craft_ui::runtime::windows::WindowHost;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, Frames, trial};
 use craft_ui::text::TextField;
 use egui::{Event, ImeEvent, Key, Pos2, Rect, ViewportId, pos2};
 use serde_json::{Value, json};
@@ -930,4 +934,40 @@ fn input_results_wait_for_delivery_and_are_discarded_on_cancel() {
     assert_eq!(cancelled["ok"], false);
     assert!(cancelled.get("result").is_none());
     assert!(cancelled["error"].as_str().is_some_and(|error| error.contains("target changed")));
+}
+
+/// `ui.key` presses a number pad key as a user's pad does: as the key it types, so it runs that key's command, and its
+/// own where the app reads pad keys as keys of their own.
+#[trial]
+fn a_pad_key_is_pressed_as_the_pad_reports_it() {
+    let command = |id: &str, chord: &str| CommandDef::new(id, id, Scope::app()).with_default(Binding::parse(chord).expect("the chord parses"));
+    for (mode, one) in [(NumpadKeys::AsTyped, "padTrial.row"), (NumpadKeys::OwnFirst, "padTrial.own")] {
+        // With modifiers no component's own command takes: a digit alone is a tool's opacity.
+        let commands =
+            vec![command("padTrial.row", "Cmd+Alt+1"), command("padTrial.own", "Cmd+Alt+Numpad1"), command("padTrial.accept", "Cmd+Alt+Enter")];
+        let mut frames = Frames::new();
+        frames.commands(CommandInput::new().catalog(AppCatalog::new(commands, 1).expect("the catalog is valid")));
+        set_numpad_keys(&frames.ctx, mode);
+        let mut show = |_: &mut egui::Ui| {};
+        frames.idle(2, &mut show);
+        for (key, expected) in [("Cmd+Alt+Numpad1", one), ("Cmd+Alt+NumpadEnter", "padTrial.accept")] {
+            take_output(&frames.ctx);
+            let host = WindowHost::of(&frames.ctx);
+            input_method("ui.key", &json!({ "key": key }), &host, ViewportId::ROOT, &map).expect("an input method").expect("valid params");
+            frames.idle(6, &mut show);
+            let fired: Vec<String> = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
+            assert_eq!(fired, [expected], "{mode:?}: {key}");
+        }
+    }
+}
+
+/// A held pad key is released by its own name, not by the name of the key it types.
+#[trial]
+fn a_held_pad_key_is_released_by_its_own_name() {
+    let mut rig = Rig::new();
+    rig.send("ui.key", json!({"key": "Numpad1", "hold": true}));
+    rig.send("ui.release", json!({"key": "1"}));
+    assert!(rig.now().any_key_down, "the main 1 is another key");
+    rig.send("ui.release", json!({"key": "Numpad1"}));
+    assert!(!rig.now().any_key_down);
 }
