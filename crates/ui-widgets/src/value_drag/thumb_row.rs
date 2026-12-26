@@ -676,6 +676,17 @@ impl<const N: usize> RowRules<'_, N> {
         }
     }
 
+    /// Translate between a wrapping thumb's stored coordinates and its accessible numerical coordinates.
+    fn access_number(&self, i: usize, number: f64, offset: f64) -> f64 {
+        let scale = self.scale_of(i);
+        let period = scale.span();
+        if self.wrap.is_some() && period.is_finite() && period > 0.0 && offset.is_finite() && offset != 0.0 {
+            wrap_value(number + offset.rem_euclid(period), scale.min, period)
+        } else {
+            number
+        }
+    }
+
     /// The bounds AccessKit reports for thumb `i`: the range of a wrapping row, else where a change of its value may
     /// take it (a split half with its partner).
     fn reported_bounds(&self, values: &[f64; N], i: usize) -> (f64, f64) {
@@ -1069,6 +1080,11 @@ pub struct ThumbRow<'a, const N: usize> {
     /// Each thumb's value in the caller's words beside its tip, and as its AccessKit value text.
     #[prop]
     value_texts: Option<[Label; N]>,
+    /// Offsets the reported numbers of a wrapping row without moving its thumbs. Setting an
+    /// accessible number applies the inverse offset; pointer input and the bound values keep
+    /// their own coordinates. Rows that do not wrap ignore this offset.
+    #[prop(must_use, quantity = "offset in the wrapping value's units")]
+    access_wrap_offset: f64,
     /// The groove above the thumbs ([`ThumbRow::track_face`]).
     track_face: Option<TrackFace<'a>>,
     /// The `opens` thumb this pass's double click or Enter opened, for [`ThumbRowOutput::opened`].
@@ -1113,6 +1129,7 @@ impl<'a, const N: usize> ThumbRow<'a, N> {
             span_face: SpanFace::Strip,
             scale: SliderScale::Linear,
             value_texts: None,
+            access_wrap_offset: 0.0,
             track_face: None,
             opened: None,
             pressed: None,
@@ -1354,7 +1371,17 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         let running = cx.gesture().is_some();
         for thumb in 0..N {
             if let Some(next) = cx.intents().take_set_value_at(Thumb::PART.at(thumb as u64)).filter(|_| !running && !rules.thumbs[thumb].locked) {
-                cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(next)), &current(&*cx)));
+                let row = current(&*cx);
+                // Writing back the reported number is not a change. Avoid snapping its original fraction.
+                if rules.wrap.is_some()
+                    && self.access_wrap_offset != 0.0
+                    && row[thumb].same().is_some_and(|v| v.is_finite())
+                    && next == rules.access_number(thumb, rules.placed(&row)[thumb], self.access_wrap_offset)
+                {
+                    continue;
+                }
+                let next = rules.access_number(thumb, next, -self.access_wrap_offset);
+                cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(next)), &row));
                 pressed = Some(Press::Grab(thumb));
             }
         }
@@ -1418,7 +1445,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             };
             let step = rules.scale_of(i).small();
             let numeric = match row[i].same() {
-                Some(value) if value.is_finite() => Numeric::new(shown[i], lo..=hi),
+                Some(value) if value.is_finite() => Numeric::new(rules.access_number(i, shown[i], self.access_wrap_offset), lo..=hi),
                 _ => Numeric::empty(lo..=hi),
             };
             let node = access.node(Thumb::PART.at(i as u64), Role::SLIDER);

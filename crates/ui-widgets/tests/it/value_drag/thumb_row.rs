@@ -251,6 +251,50 @@ fn a_value_text_flips_before_its_tip_at_the_row_end_and_is_the_thumbs_access_val
     assert!(text.right() < thumb.center().x, "text precedes the end thumb: {text:?}");
 }
 
+/// A wrapped offset speaks and accepts values in each thumb's advertised units.
+#[trial]
+fn wrapping_access_offset_uses_the_following_thumbs_own_range() {
+    use craft_ui::runtime::access::Role;
+    use craft_ui::testing::focus::AccessActionKind;
+    use craft_ui::value_drag::Follow;
+
+    let values = Rc::new(RefCell::new(Mixed::each([45.0, 40.0])));
+    let shown = values.clone();
+    let offset = Rc::new(Cell::new(180.0));
+    let current_offset = offset.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let follow = Follow::new(|_, value| value * 3.6, |_, at| at / 3.6);
+        ThumbRow::new(Bind::bound(&mut *shown.borrow_mut()), 0.0..=360.0)
+            .step(1.0)
+            .wrap()
+            .thumbs([Thumb::new("Hue"), Thumb::new("Amount").follows(&(0.0..=100.0), 1.0, follow)])
+            .access_wrap_offset(current_offset.get())
+            .show_at(ui, FIELD);
+    });
+
+    fixture.settle();
+    assert_eq!(fixture.by_role(Role::SLIDER).len(), 2);
+    let hue = fixture.by_label("Hue").expect("hue thumb");
+    let amount = fixture.by_label("Amount").expect("following thumb");
+    let numeric = fixture.tree().numeric_of(amount.node).expect("numeric amount");
+    assert_eq!(numeric.range, 0.0..=100.0);
+    assert_eq!(numeric.value, Some(20.0));
+    assert_eq!(fixture.tree().numeric_of(hue.node).unwrap().value, Some(225.0));
+
+    fixture.access(AccessActionKind::SetValue(30.0), &amount).settle();
+    assert_eq!(*values.borrow(), Mixed::each([45.0, 50.0]));
+    assert_eq!(fixture.tree().numeric_of(amount.node).unwrap().value, Some(30.0));
+    fixture.access(AccessActionKind::SetValue(240.0), &hue).settle();
+    assert_eq!(*values.borrow(), Mixed::each([60.0, 50.0]));
+
+    offset.set(0.0);
+    fixture.settle();
+    assert_eq!(fixture.tree().numeric_of(amount.node).unwrap().value, Some(50.0));
+    assert_eq!(fixture.tree().numeric_of(hue.node).unwrap().value, Some(60.0));
+    fixture.access(AccessActionKind::SetValue(65.0), &amount).settle();
+    assert_eq!(*values.borrow(), Mixed::each([60.0, 65.0]));
+}
+
 /// Captions at either row end appear only when the corresponding span has room.
 #[trial]
 fn a_span_caption_is_dropped_when_it_does_not_fit_and_a_span_may_start_at_the_row_start() {

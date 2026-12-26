@@ -10,8 +10,8 @@ use std::sync::Arc;
 use craft_behavior::Mixed;
 use craft_host::{AppInfo, Host};
 use craft_imaging::ui::adjust::{
-    AdjustContext, AdjustField, AdjustSession, AdjustSliders, AdjustWords, BrightnessContrast, BrightnessContrastEditor, HueRangeValue,
-    HueSaturation, HueSaturationEditor,
+    AdjustContext, AdjustField, AdjustSession, AdjustSliders, AdjustWords, BrightnessContrast, BrightnessContrastEditor, HostedAdjustDialog,
+    HueRangeValue, HueSaturation, HueSaturationEditor,
 };
 use craft_theme::Srgba;
 use craft_ui::contract::tooltip::DELAY;
@@ -85,6 +85,10 @@ struct HueHost {
 
 /// The Hue/Saturation editor over `start`, with an engine that changes nothing and notes what it was asked.
 fn hue_saturation(start: HueSaturation) -> (Fixture, Rc<RefCell<HueHost>>) {
+    hue_saturation_in(start, AdjustContext::dialog(true))
+}
+
+fn hue_saturation_in(start: HueSaturation, context: AdjustContext) -> (Fixture, Rc<RefCell<HueHost>>) {
     let host = Rc::new(RefCell::new(HueHost { value: start, shown: None, asked: Vec::new() }));
     let held = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
@@ -95,7 +99,7 @@ fn hue_saturation(start: HueSaturation) -> (Fixture, Rc<RefCell<HueHost>>) {
             noted.borrow_mut().push((*value, color));
             color
         };
-        *shown = HueSaturationEditor::new("Hue/Saturation", Bind::bound(value)).adjusted(&engine).show(ui).shown_range;
+        *shown = HueSaturationEditor::new("Hue/Saturation", Bind::bound(value)).adjusted(&engine).context(context).show(ui).shown_range;
         *asked = noted.into_inner();
     });
     fixture.room(vec2(400.0, 640.0));
@@ -382,4 +386,230 @@ fn reset_returns_to_the_values_found_when_edited_else_defaults() {
     assert!(!session.is_edited());
     session.edited();
     assert_eq!(session.start(), Some(&5));
+}
+
+// #14751: editor-only dialog presentation; action columns and app adoption are separate.
+
+#[trial]
+fn hue_dialog_plain_numbers_keep_unit_parsing_and_properties_readouts() {
+    let start = HueSaturation { hue: 30.0, saturation: 20.0, lightness: 10.0, ..HueSaturation::default() };
+    for dialog in [true, false] {
+        let context = if dialog { AdjustContext::dialog(true) } else { AdjustContext::properties(true) };
+        let (mut fixture, host) = hue_saturation_in(start, context);
+        let values: Vec<_> =
+            fixture.by_role(Role::SPIN_BUTTON).iter().map(|field| fixture.tree().value_of(field.node).unwrap_or_default().to_owned()).collect();
+        assert_eq!(values.len(), 3);
+        assert_eq!(values.iter().any(|text| text.contains('°')), !dialog);
+        assert_eq!(values.iter().any(|text| text.contains('%')), !dialog);
+        assert_eq!(fixture.by_label("Before - After").is_some(), dialog);
+        let hue = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|field| fixture.tree().name_of(field.node) == Some("Hue"))
+            .expect("the numeric Hue field");
+        fixture.click(&hue).key(Key::A, Modifiers::COMMAND).type_text("45°").key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(host.borrow().value.hue, 45.0, "hidden suffixes retain the same degree reader");
+        let saturation = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|field| fixture.tree().name_of(field.node) == Some("Saturation"))
+            .expect("the numeric Saturation field");
+        fixture.click(&saturation).key(Key::A, Modifiers::COMMAND).type_text("25%").key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(host.borrow().value.saturation, 25.0);
+        assert_eq!(host.borrow().value.lightness, start.lightness);
+    }
+}
+
+#[trial]
+fn hue_dialog_samples_rotate_both_bars_without_rotating_stored_values() {
+    let start = HueSaturation { hue: 25.0, lightness: 10.0, ..HueSaturation::default() };
+    for dialog in [true, false] {
+        let context = if dialog { AdjustContext::dialog(true) } else { AdjustContext::properties(true) };
+        let (_, host) = hue_saturation_in(start, context);
+        let host = host.borrow();
+        let samples: Vec<_> = host
+            .asked
+            .iter()
+            .rev()
+            .take(37)
+            .rev()
+            .map(|(value, colour)| {
+                assert_eq!(*value, start, "the engine receives the original adjustment");
+                *colour
+            })
+            .collect();
+        assert_eq!(samples.len(), 37);
+        let red = |c: Srgba| c.r > 0.99 && c.g < 0.01 && c.b < 0.01;
+        let cyan = |c: Srgba| c.r < 0.01 && c.g > 0.99 && c.b > 0.99;
+        assert_eq!(cyan(samples[0]) && red(samples[18]) && cyan(samples[36]), dialog);
+        assert_eq!(red(samples[0]) && cyan(samples[18]) && red(samples[36]), !dialog);
+        assert_eq!(host.value, start);
+    }
+}
+
+fn hue_range_thumb(fixture: &Fixture, label: &str) -> craft_ui::testing::Target {
+    // ThumbRow combines its row label and thumb label with the framework's normal joined-name separator.
+    let name = format!("Hue spectrum, after, {label}");
+    let target = fixture.by_label(&name).unwrap_or_else(|| panic!("the registered thumb hit target {name}"));
+    assert_eq!(fixture.tree().role_of(target.node), Some(Role::SLIDER));
+    target
+}
+
+#[trial]
+fn hue_dialog_reds_thumb_hits_and_drag_use_the_rotated_coordinate() {
+    let (mut fixture, host) = hue_saturation(HueSaturation::default());
+    click(&mut fixture, "Reds");
+    let names = ["Range start", "Fully affected start", "Fully affected end", "Range end"];
+    let markers: Vec<_> = names.iter().map(|label| hue_range_thumb(&fixture, label)).collect();
+    assert!(markers.windows(2).all(|pair| pair[0].center().x < pair[1].center().x), "Reds form one contiguous block");
+    let before = host.borrow().value;
+    let step = markers[3].center().x - markers[2].center().x;
+    fixture.drag(&markers[3], vec2(step / 2.0, 0.0)).settle();
+    let after = host.borrow().value;
+    assert!(after.ranges[0].bounds[3] > before.ranges[0].bounds[3]);
+    assert_eq!(&after.ranges[0].bounds[..3], &before.ranges[0].bounds[..3]);
+    assert_eq!(&after.ranges[1..], &before.ranges[1..]);
+    assert_eq!((after.hue, after.saturation, after.lightness), (before.hue, before.saturation, before.lightness));
+
+    let (mut properties, _) = hue_saturation_in(HueSaturation::default(), AdjustContext::properties(true));
+    click(&mut properties, "Reds");
+    let start = hue_range_thumb(&properties, "Range start");
+    let end = hue_range_thumb(&properties, "Range end");
+    assert!(start.center().x > end.center().x, "Properties retains its existing wrap seam");
+}
+
+#[trial]
+fn hue_dialog_thumb_drag_retains_unedited_fractions_through_release_and_cancel() {
+    for bounds in [[-44.125, -14.25, 15.375, 45.5], [-44.1, -14.2, 15.3, 45.4], [675.875, 705.75, 735.375, 765.5]] {
+        for cancel in [false, true] {
+            let mut start = HueSaturation::default();
+            start.ranges[0].bounds = bounds;
+            let (mut fixture, host) = hue_saturation(start);
+            click(&mut fixture, "Reds");
+            assert_eq!(host.borrow().value, start, "idle projection never rounds the stored range");
+            let target = hue_range_thumb(&fixture, "Range end");
+            fixture.drag_hold_at(target.center(), vec2(12.0, 0.0)).settle();
+            let dragged = host.borrow().value;
+            assert_ne!(dragged.ranges[0].bounds[3], start.ranges[0].bounds[3], "the actual pointer drag began");
+            assert_eq!(&dragged.ranges[0].bounds[..3], &start.ranges[0].bounds[..3], "held drag retains all untouched fractional endpoints");
+            assert_eq!(&dragged.ranges[1..], &start.ranges[1..]);
+            if cancel {
+                fixture.key(Key::Escape, Modifiers::NONE);
+            }
+            fixture.release_at(target.center() + vec2(12.0, 0.0)).settle();
+            let after = host.borrow().value;
+            if cancel {
+                assert_eq!(after, start, "cancellation restores the original whole adjustment");
+            } else {
+                assert_ne!(after.ranges[0].bounds[3], start.ranges[0].bounds[3], "release commits the changed endpoint");
+                assert_eq!(&after.ranges[0].bounds[..3], &start.ranges[0].bounds[..3], "commit also retains untouched fractional endpoints");
+                assert_eq!(&after.ranges[1..], &start.ranges[1..]);
+            }
+        }
+    }
+}
+
+/// The first thumb still follows the row's wrap and span constraints after its edited value is rounded.
+#[trial]
+fn hue_dialog_start_thumb_wrap_keeps_neighbours_and_maximum_span() {
+    use craft_ui::testing::focus::AccessActionKind;
+
+    for (bounds, home) in [([-178.7, -10.5, 10.3, 180.2], true), ([170.1, 200.2, 220.3, 250.4], false)] {
+        let mut start = HueSaturation::default();
+        start.ranges[0].bounds = bounds;
+        let (mut fixture, host) = hue_saturation(start);
+        click(&mut fixture, "Reds");
+        let first = hue_range_thumb(&fixture, "Range start");
+        fixture.access(AccessActionKind::Focus, &first).settle();
+        if home {
+            fixture.key(Key::Home, Modifiers::NONE).settle();
+        } else {
+            for _ in 0..20 {
+                fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+            }
+        }
+        let after = host.borrow().value.ranges[0].bounds;
+        assert_eq!(&after[1..], &bounds[1..], "moving the start never rewrites its neighbours");
+        assert!(after[0] <= after[1] && after[0] >= after[1] - 180.0);
+        assert!(after[3] - after[0] <= 359.0, "rounding cannot exceed the row's maximum span: {after:?}");
+        if !home {
+            assert!(after[0] > 180.0, "the actual first-thumb edit crossed the displayed cyan seam");
+        }
+    }
+}
+
+/// The shared editor obeys its host's existing policy; requesting no opening focus remains an app/host choice.
+#[trial]
+fn hue_editor_preserves_the_hosts_requested_initial_focus_policy() {
+    use craft_ui::dialog::DialogHost;
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::focus::DialogFocus;
+
+    for policy in [DialogFocus::Unfocused, DialogFocus::FirstField] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let mut root = RootEnv::new();
+        root.dialog_focus = policy;
+        fixture.root(root).room(vec2(800.0, 800.0));
+        host.borrow_mut().open(HostedAdjustDialog::<HueSaturation>::new(
+            "hue-layout",
+            "Hue/Saturation",
+            HueSaturation::default(),
+            |ui, value, cx| {
+                let _ = HueSaturationEditor::new("Hue/Saturation", Bind::bound(value)).context(cx.context).show(ui);
+                None
+            },
+        ));
+        fixture.settle();
+        let focused = fixture.tree().focused_key();
+        let numeric_focus = fixture.by_role(Role::SPIN_BUTTON).iter().any(|field| field.node == focused);
+        assert_eq!(numeric_focus, policy == DialogFocus::FirstField, "opening honors the configured host policy");
+        let original = *host.borrow().get::<HostedAdjustDialog<HueSaturation>>().unwrap().value();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        let after = *host.borrow().get::<HostedAdjustDialog<HueSaturation>>().unwrap().value();
+        if policy == DialogFocus::Unfocused {
+            assert_eq!(after, original, "no field focused means Up edits nothing");
+        } else {
+            assert_ne!(after, original, "the ordinary first-field host retains keyboard editing");
+        }
+    }
+}
+
+#[trial]
+fn hue_dialog_accessible_range_thumb_reads_and_sets_the_real_hue() {
+    for context in [AdjustContext::dialog(true), AdjustContext::properties(true)] {
+        let (mut fixture, host) = hue_saturation_in(HueSaturation::default(), context);
+        click(&mut fixture, "Reds");
+        let before = host.borrow().value.ranges[0].bounds;
+        let end = hue_range_thumb(&fixture, "Range end");
+        let numeric = fixture.tree().numeric_of(end.node).expect("the range end reports a number");
+        assert_eq!(numeric.value, Some(before[3].rem_euclid(360.0)), "the accessible hue is not the thumb's display offset");
+
+        fixture.access(craft_ui::testing::focus::AccessActionKind::SetValue(60.0), &end).settle();
+        let after = host.borrow().value.ranges[0].bounds;
+        assert_eq!(&after[..3], &before[..3], "setting the range end leaves its neighbours alone");
+        assert_eq!(after[3].rem_euclid(360.0), 60.0, "the value passed by assistive technology is a real hue");
+        let end = hue_range_thumb(&fixture, "Range end");
+        assert_eq!(fixture.tree().numeric_of(end.node).and_then(|n| n.value), Some(60.0));
+    }
+}
+
+#[trial]
+fn hue_dialog_accessible_writeback_preserves_fractional_hue() {
+    let mut start = HueSaturation::default();
+    start.ranges[0].bounds = [-44.1, -14.2, 15.3, 45.4];
+    let (mut fixture, host) = hue_saturation(start);
+    click(&mut fixture, "Reds");
+    let end = hue_range_thumb(&fixture, "Range end");
+    let current = fixture.tree().numeric_of(end.node).and_then(|n| n.value).expect("the reported hue");
+    assert!((current - 45.4).abs() < 1e-9);
+    fixture.access(craft_ui::testing::focus::AccessActionKind::SetValue(current), &end).settle();
+    assert_eq!(host.borrow().value, start, "writing back the reported number is not a deliberate whole-degree edit");
+
+    let end = hue_range_thumb(&fixture, "Range end");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::SetValue(60.0), &end).settle();
+    let after = host.borrow().value.ranges[0].bounds;
+    assert_eq!(&after[..3], &start.ranges[0].bounds[..3]);
+    assert!((after[3] - 60.0).abs() < 1e-9, "a deliberately different hue still edits the endpoint");
 }

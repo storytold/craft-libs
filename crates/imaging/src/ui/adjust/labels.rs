@@ -173,3 +173,11 @@ craft_ui::words! {
         disabled_reason: template "adjust.disabledReason" = "{name}: {reason}";
     }
 }
+
+craft_ui::words! {
+    /// Dialog-only captions of the Hue/Saturation editor, separate from the existing adjustment word table.
+    #[non_exhaustive]
+    pub struct HueSaturationDialogWords {
+        before_after: "adjust.hueSaturationBeforeAfter" = "Before - After";
+    }
+}

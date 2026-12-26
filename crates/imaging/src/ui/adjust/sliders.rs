@@ -406,8 +406,27 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         scale: SliderScale,
         set: impl Fn(&V, f64) -> V,
     ) {
-        let context = self.context;
-        let mut edit = field.slider(ui, field.clamp(value), context, scale).id_salt(field.key).show(ui).edit;
+        let slider = field.slider(ui, field.clamp(value), self.context, scale);
+        self.render_slider_row(ui, cx, field, slider, set);
+    }
+
+    /// Suppress only the displayed suffix; unit parsing and numeric values remain unchanged.
+    pub(super) fn slider_row_with_readout(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut BodyCx<'_>,
+        field: &AdjustField,
+        value: f64,
+        plain: bool,
+        set: impl Fn(&V, f64) -> V,
+    ) {
+        let slider = field.slider(ui, field.clamp(value), self.context, SliderScale::Linear);
+        let slider = if plain { slider.unit(Label::Empty) } else { slider };
+        self.render_slider_row(ui, cx, field, slider, set);
+    }
+
+    fn render_slider_row(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, field: &AdjustField, slider: SliderField<'_>, set: impl Fn(&V, f64) -> V) {
+        let mut edit = slider.id_salt(field.key).show(ui).edit;
         // A drag proposes the slider's own stops and the slider compares what it is shown with what it proposed, so
         // the running gesture carries them as they are; the value that ends the edit is rounded to the field's places.
         edit.events = std::mem::take(&mut edit.events)

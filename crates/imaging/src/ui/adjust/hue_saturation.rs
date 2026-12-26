@@ -22,10 +22,10 @@ use egui::{Color32, Response, Ui, Vec2};
 
 use super::sliders::{Run, editor_group, lifted, read, words};
 use super::style::tones;
-use super::{AdjustContext, AdjustField, AdjustTrack};
+use super::{AdjustContext, AdjustField, AdjustTrack, HueSaturationDialogWords};
 use crate::ui::curve::ToneRamp;
 
-/// Hues sampled on each spectrum bar: every 10°, 0 to 360.
+/// Hues sampled on each spectrum bar: every 10°, covering one full turn.
 const SAMPLES: usize = 37;
 /// The distance between two samples of a spectrum bar, in degrees.
 const SAMPLE_STEP: f64 = 10.0;
@@ -216,6 +216,46 @@ impl HueSaturation {
         self.ranges[r].bounds = bounds.map(f64::round);
         self
     }
+
+    /// A dialog drag rounds only its edited endpoint. Retain the other stored bounds, including their fractional
+    /// bits and whole-turn origin; malformed ordering still takes the existing canonical normalization.
+    fn with_dialog_thumbs(mut self, r: usize, row: &[Mixed<f64>; 4]) -> Self {
+        let shown = self.thumbs(r);
+        let mut bounds = self.ranges[r].bounds;
+        for (k, (put, was)) in row.iter().zip(shown).enumerate() {
+            let Some(&degrees) = put.same().filter(|&&degrees| degrees != was) else { continue };
+            let canonical = HueRangeValue::canonical_bounds(bounds);
+            if !degrees.is_finite() || !canonical.iter().all(|value| value.is_finite()) {
+                continue;
+            }
+            let moved = HueRangeValue::move_bound(canonical, k, degrees.round());
+            if !moved.iter().all(|value| value.is_finite()) {
+                continue;
+            }
+            let ordered =
+                bounds.iter().all(|value| value.is_finite()) && bounds.windows(2).all(|pair| pair[0] <= pair[1]) && bounds[3] - bounds[0] <= MAX_SPAN;
+            if !ordered {
+                bounds = moved;
+                continue;
+            }
+            let translated = moved[k] - (canonical[0] - bounds[0]);
+            if translated.is_finite() {
+                // Clamp against the original neighbours, so a round trip through the display's whole-turn origin
+                // cannot change their bits or put the edited endpoint a rounding error beyond them.
+                let low = if k == 0 { (bounds[1] - 180.0).max(bounds[3] - MAX_SPAN) } else { bounds[k - 1] };
+                let high = if k == 0 {
+                    bounds[1]
+                } else if k == 3 {
+                    bounds[0] + MAX_SPAN
+                } else {
+                    bounds[k + 1]
+                };
+                bounds[k] = translated.clamp(low, high);
+            }
+        }
+        self.ranges[r].bounds = bounds;
+        self
+    }
 }
 
 /// A fully saturated, full-brightness hue.
@@ -291,7 +331,8 @@ pub type AdjustedFn<'a> = dyn Fn(&HueSaturation, Srgba) -> Srgba + 'a;
 /// - **Colorize** (a `Set`): on, Hue wraps into 0..360 and Saturation becomes at least 25; off, a Hue above 180 wraps
 ///   back by −360.
 /// - **Spectrum bars**: the input hues above (37 samples, every 10°), the host's [`adjusted`](Self::adjusted) below
-///   (the same 37 hues after the adjustment; the input bar again without it). Not mirrored in right-to-left layouts: they are scales of the image.
+///   (the same 37 hues after the adjustment; the input bar again without it). Dialog bars start at cyan and put red
+///   in the centre; Properties keeps red at both ends. Not mirrored in right-to-left layouts: they are scales of the image.
 /// - **Range thumbs** (a range shown): four thumbs under the lower bar as one thumb row that wraps through 0° and keeps
 ///   its order going round from the first thumb, over a faint band from the first thumb to the last and a muted one
 ///   between the middle two. A drag on a thumb moves it with [`HueRangeValue::move_bound`], whole degrees; a press
@@ -338,6 +379,8 @@ impl<'a> HueSaturationEditor<'a> {
         let HueSaturationEditor { label, mut value, adjusted, range: host_range, context } = self;
         let words = words(ui);
         let units = Env::of(ui).units();
+        // This is a display coordinate only. Stored hues, typed values and engine samples stay in degrees.
+        let origin = if context.is_dialog() { TURN / 2.0 } else { 0.0 };
         let mut out = None;
         let shown = editor_group(ui, label, context, |ui, cx| {
             let now = read(&mut value, cx).unwrap_or_default();
@@ -433,14 +476,19 @@ impl<'a> HueSaturationEditor<'a> {
             };
             for (row, field, shown) in &rows {
                 let row = *row;
-                run.slider_row(ui, cx, field, *shown, move |now: &HueSaturation, x| now.with_row(range, row, x));
+                run.slider_row_with_readout(ui, cx, field, *shown, context.is_dialog(), move |now: &HueSaturation, x| now.with_row(range, row, x));
             }
             let colorize = Checkbox::new(Bind::given(now.colorize)).label(words.colorize.clone()).show(ui);
             run.push(cx, colorize, |now, on| now.colorized(*on));
 
-            let input: Vec<DataColor> = (0..SAMPLES).map(|i| hue_color(i as f64 * SAMPLE_STEP)).collect();
+            if context.is_dialog() {
+                Text::new(Env::of(ui).words::<HueSaturationDialogWords>().before_after.clone()).show(ui);
+            }
+            let input: Vec<DataColor> = (0..SAMPLES).map(|i| hue_color(origin + i as f64 * SAMPLE_STEP)).collect();
             let after: Vec<DataColor> = match adjusted {
-                Some(adjusted) => (0..SAMPLES).map(|i| DataColor::new(Color32::from(adjusted(&now, hue_srgba(i as f64 * SAMPLE_STEP))))).collect(),
+                Some(adjusted) => {
+                    (0..SAMPLES).map(|i| DataColor::new(Color32::from(adjusted(&now, hue_srgba(origin + i as f64 * SAMPLE_STEP))))).collect()
+                }
                 None => input.clone(),
             };
             ToneRamp::new(&input).label(words.spectrum_before.clone()).show(ui);
@@ -456,9 +504,11 @@ impl<'a> HueSaturationEditor<'a> {
                         Thumb::new(words.range_end.clone()).face(tones::GRAY),
                     ];
                     let bounds = now.thumbs(r);
-                    let row = ThumbRow::new(Bind::given(Mixed::each(bounds)), 0.0..=TURN)
+                    let displayed = if context.is_dialog() { bounds.map(|degrees| (degrees - origin).rem_euclid(TURN)) } else { bounds };
+                    let row = ThumbRow::new(Bind::given(Mixed::each(displayed)), 0.0..=TURN)
                         .step(1.0)
                         .anchor(Anchor::new(0, MAX_SPAN))
+                        .access_wrap_offset(origin)
                         .thumbs(thumbs)
                         .off_thumbs(OffThumbs::Ignore)
                         .spans(&RANGE_SPANS)
@@ -467,7 +517,19 @@ impl<'a> HueSaturationEditor<'a> {
                         .ltr_axis()
                         .show(ui)
                         .edit;
-                    run.push(cx, row, move |now: &HueSaturation, row: &[Mixed<f64>; 4]| now.with_thumbs(r, row));
+                    if context.is_dialog() {
+                        run.push(cx, row, move |now: &HueSaturation, row: &[Mixed<f64>; 4]| {
+                            let canonical = std::array::from_fn(|i| match row[i] {
+                                // Keep untouched endpoints exact; adding/subtracting an origin can lose low bits.
+                                Mixed::Same(degrees) if degrees == displayed[i] => Mixed::Same(bounds[i]),
+                                Mixed::Same(degrees) => Mixed::Same((degrees + origin).rem_euclid(TURN)),
+                                Mixed::Mixed => Mixed::Mixed,
+                            });
+                            now.with_dialog_thumbs(r, &canonical)
+                        });
+                    } else {
+                        run.push(cx, row, move |now: &HueSaturation, row: &[Mixed<f64>; 4]| now.with_thumbs(r, row));
+                    }
                     let [a, b, c, d] = bounds.map(|degrees| units.text(UnitKind::Degrees, degrees, 0..=0));
                     let readout = words.range_readout.fill(&[("a", &a), ("b", &b), ("c", &c), ("d", &d)]);
                     Text::new(readout).role(TypeRole::Mono).shade(Shade::Faint).show(ui);
