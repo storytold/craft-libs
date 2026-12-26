@@ -801,3 +801,48 @@ fn a_task_bar_a_little_too_wide_narrows_its_select_and_keeps_more_on_its_line() 
     assert!(narrowed.width() + SLACK < select.width(), "the select narrows: {narrowed:?} against {select:?}");
     assert!(more.max.x <= bar.max.x + SLACK, "More {more:?} lies inside the bar {bar:?}");
 }
+
+/// The opt-in task-bar marks are six original short bars, centred without changing the move band.
+#[trial]
+fn the_short_bar_grip_has_six_centered_text_colored_strokes_and_still_drags() {
+    let scene = scene();
+    let mut fixture = fixture_with(&scene, |bar| bar.grip(TaskBarGrip::Bars));
+    fixture.settle();
+    let grip = fixture.by_label("Move bar").expect("the grip keeps its accessible name");
+    let done = fixture.by_label("Done").unwrap();
+    let shapes = fixture.frame_shapes();
+    let mut strokes: Vec<_> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if grip.rect.contains_rect(rect.rect) => Some(rect),
+            _ => None,
+        })
+        .collect();
+    strokes.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+    assert_eq!(strokes.len(), 6);
+    let text_ink = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == "Done" => text.galley.job.sections.first().map(|section| section.format.color),
+            _ => None,
+        })
+        .expect("the member's normal text ink");
+    for stroke in &strokes {
+        assert!((stroke.rect.width() - 5.0).abs() < 0.01);
+        assert!((stroke.rect.height() - 2.0).abs() < 0.01);
+        assert!((stroke.rect.center().x - grip.center().x).abs() < 0.01);
+        assert_eq!(stroke.fill, text_ink);
+    }
+    for pair in strokes.windows(2) {
+        assert!((pair[1].rect.center().y - pair[0].rect.center().y - 4.0).abs() < 0.01);
+    }
+    let marks_center = (strokes.first().unwrap().rect.center().y + strokes.last().unwrap().rect.center().y) / 2.0;
+    assert!((marks_center - grip.center().y).abs() < 0.01);
+    assert!((marks_center - done.center().y).abs() < SLACK);
+    let before = seen(&scene);
+    let by = Vec2::new(70.0, 25.0);
+    fixture.drag(&grip, by).settle();
+    let after = seen(&scene);
+    assert!((after.rect.min - before.rect.min - by).length() < 2.0 * SLACK);
+    assert!(after.place.offset.is_some());
+}
