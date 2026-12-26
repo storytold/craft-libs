@@ -34,3 +34,20 @@ fn views_of_other_names() {
     let view = keyed(&fixture, "mixer.scroll").expect("the strips' view");
     assert!(view.contains(control.center()), "the control shows in the view");
 }
+
+/// A center that is printed or only checked is no place that the test clicks.
+#[trial]
+fn a_printed_center_is_not_a_click() {
+    dbg!(row.center());
+    assert!(view.contains(row.center()));
+    println!("{:?}", link.rect.center());
+    assert!(view.contains(link.rect.center()));
+    let Some(text) = texts.first() else { panic!("no text at {:?}", icon.center()) };
+    assert!(view.contains(icon.center()), "{text:?}");
+    assert!(is_valid_point(tab.center()));
+    assert!(view.contains(tab.center()));
+    assert_eq!(transform_point(footer.center()), expected);
+    assert!(view.contains(footer.center()));
+    assert_eq!(hover_fill(&badge), None);
+    assert!(view.contains(badge.center()));
+}

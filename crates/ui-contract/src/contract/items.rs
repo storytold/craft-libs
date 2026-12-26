@@ -212,7 +212,7 @@ impl<K> Renaming<K> {
 #[derive(Clone, Default)]
 struct Typing(TypeAhead);
 
-/// The item layout of the last pass, kept per collection in session memory.
+/// The full-width item layout of the last pass, kept per collection in session memory.
 #[derive(Clone)]
 struct LastLayout<L>(Option<Arc<L>>);
 
@@ -254,6 +254,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     source: Source<'s, C::Key>,
     item: &'s mut ItemFn<'r, C>,
     layout: Option<Arc<C::ItemLayout>>,
+    /// The full-width rows, kept while `layout` holds the rows beside the scroll bar.
+    across: Option<Arc<C::ItemLayout>>,
     /// The layout's column count this pass, which a row pick's whole-row cells span.
     columns: u32,
     /// The layout of the last pass, which `Collection::item_layout_in_room` may reuse.
@@ -391,6 +393,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             source: Source::Given(source),
             item,
             layout: None,
+            across: None,
             columns: 0,
             previous: None,
             content: Vec2::ZERO,
