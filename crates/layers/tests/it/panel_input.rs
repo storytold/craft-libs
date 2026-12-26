@@ -988,6 +988,25 @@ fn bring_to_front_of_a_layer_and_a_row_does_not_put_the_layer_in_itself() {
     assert_eq!(layer_drop(&take(&app)), None);
 }
 
+/// With a top-level layer and a row of another layer selected, Bring to Front and Send to Back do not nest the layer in
+/// the top or bottom layer. (storytold/craft-libs#9061)
+#[trial]
+fn bring_to_front_of_a_middle_layer_and_a_row_does_not_nest_the_layer() {
+    let (mut tree, [_, middle, _, _, last]) = empty_top_layers();
+    tree.layers_on_top = true;
+    let (mut fixture, app) = rig(tree);
+    let (layer, art) = (row(&fixture, "Middle").center(), row(&fixture, "Last").center());
+    fixture.click_at(layer).settle();
+    fixture.hold(Modifiers::COMMAND).click_at(art).settle();
+    fixture.hold(Modifiers::NONE);
+    assert_eq!(app.borrow().tree.selection.layers, [middle, last]);
+    for key in [Key::CloseBracket, Key::OpenBracket] {
+        take(&app);
+        fixture.key(key, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+        assert_eq!(layer_drop(&take(&app)), None, "{key:?}");
+    }
+}
+
 /// A stacking key that would step into a group the tree refuses moves nothing.
 #[trial]
 fn send_backward_into_a_group_that_refuses_it_moves_nothing() {

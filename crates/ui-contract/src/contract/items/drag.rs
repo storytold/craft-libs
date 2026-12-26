@@ -1120,11 +1120,23 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// Redirects a stacking gap that cannot stay at the top level; only its first slot means a drop onto the root row.
-    fn key_drop_gap(&self, comp: &C, drag: &ListDrag<C::Key>, gap: reorder::KeyGap, groups: bool) -> Option<(reorder::KeyGap, Option<C::Key>)> {
+    /// `None` when that would put a top-level row among the moved `places` inside another row.
+    fn key_drop_gap(
+        &self,
+        comp: &C,
+        drag: &ListDrag<C::Key>,
+        places: &[usize],
+        gap: reorder::KeyGap,
+        groups: bool,
+    ) -> Option<(reorder::KeyGap, Option<C::Key>)> {
         if !groups || gap.parent.is_some() || comp.top_level_takes(drag) {
             return Some((gap, None));
         }
-        let gap = reorder::key_gap_below_top(&Outline::new(&*self.source), gap)?;
+        let outline = Outline::new(&*self.source);
+        let gap = reorder::key_gap_below_top(&outline, gap)?;
+        if gap.parent.is_some() && places.iter().any(|&row| reorder::parent_of(&outline, row).is_none()) {
+            return None;
+        }
         let over = gap.parent.filter(|&root| gap.insert == root + 1).map(|root| self.source.key(root));
         Some((gap, over))
     }
@@ -1155,7 +1167,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let (keys, key) = (self.keys_at(&places), self.source.key(at));
         let drag = ListDrag::new(cx.core.id, keys.clone(), key.clone());
         let gap = reorder::key_move(self.source.len(), tree, &places, toward_end, mv.all_the_way);
-        let gap = gap.and_then(|gap| self.key_drop_gap(comp, &drag, gap, groups));
+        let gap = gap.and_then(|gap| self.key_drop_gap(comp, &drag, &places, gap, groups));
         // The root row the gap moved into can be one of the moved rows.
         let Some((gap, over)) = gap.filter(|(gap, _)| !groups || self.dragged_around(&drag, gap.parent).is_none()) else { return };
         let Some(&from) = places.first() else { return };
