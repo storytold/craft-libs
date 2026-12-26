@@ -28,7 +28,7 @@ const READ_TRIES: u32 = 50;
 const ALL_TRIES: u32 = 2 * READ_TRIES;
 /// A larger file is not read, and a larger record is not written.
 const MAX_RECORD: u64 = 256 * 1024;
-/// How long the record of a removed row is kept after its last change.
+/// How long the record of a removed row is kept after its last change. One with work left stays longer.
 const REMOVED_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub(super) type FileSystem = Arc<dyn AtomicFs + Send + Sync>;
@@ -231,6 +231,7 @@ impl Disk {
 
     /// The right to work on one job.
     pub fn lock_job(&self, id: &JobId) -> Result<Held, NoLock> {
+        self.forget_deleted(id);
         self.try_lock(&self.lock_file(id))
     }
 
@@ -257,6 +258,10 @@ impl Disk {
     /// Like [`Self::lock_job`], for something the person asked for. It waits a moment, since another
     /// window can hold the lock only to look at the job.
     pub fn lock_job_soon(&self, id: &JobId) -> Result<Held, Error> {
+        self.forget_deleted(id);
+        if !matches!(self.memory().newer.get(id), Some(Some(_))) && self.has_no_files(id) {
+            return Err(no_such_job());
+        }
         self.lock_soon(&self.lock_file(id), &mut LockTime::new()).map_err(|refused| match refused {
             NoLock::Held => Error::new(ErrorKind::InvalidRequest, "another window is working on this picture"),
             NoLock::Failed(error) => error,
@@ -325,7 +330,7 @@ impl Disk {
 
     /// The newest copy of a record.
     fn current(&self, memory: &Memory, id: &JobId) -> Result<Option<Kept>, Error> {
-        Self::newest(memory, id, self.read_file(id))
+        self.newest(memory, id, self.read_file(id))
     }
 
     /// The records that count as deleted here and whose files have a job, since another window may have found
@@ -338,13 +343,34 @@ impl Disk {
     }
 
     /// The newest copy of a record whose file has `on_disk`.
-    fn newest(memory: &Memory, id: &JobId, on_disk: Result<Option<Record>, Error>) -> Result<Option<Kept>, Error> {
+    fn newest(&self, memory: &Memory, id: &JobId, on_disk: Result<Option<Record>, Error>) -> Result<Option<Kept>, Error> {
         Ok(match memory.newer.get(id) {
             Some(None) => None,
-            Some(Some(newer)) if newer.was_erased(&on_disk) => None,
+            Some(Some(newer)) if self.was_deleted(newer) || newer.was_erased(&on_disk) => None,
             Some(Some(newer)) => Some(Kept { record: newer.with(on_disk.ok().flatten().as_ref()), unsaved: true }),
             None => on_disk?.map(|record| Kept { record, unsaved: false }),
         })
+    }
+
+    /// Another window deleted the record this change came from, as for a request that was not sent. Then the
+    /// lock file of the job is gone too. Without the record alone, the question about the request stays open.
+    /// A copy with a job is kept, since the paid picture may be known only here.
+    fn was_deleted(&self, newer: &Newer) -> bool {
+        newer.from.is_some() && newer.record.job.is_none() && self.has_no_files(&newer.record.id)
+    }
+
+    fn has_no_files(&self, id: &JobId) -> bool {
+        let is_gone = |file: PathBuf| matches!(fs::exists(file), Ok(false));
+        is_gone(self.record_file(id)) && is_gone(self.lock_file(id))
+    }
+
+    /// Forgets a change of a record that another window deleted. A lock on the job creates its lock file
+    /// again, and [`Self::was_deleted`] could not tell after that.
+    fn forget_deleted(&self, id: &JobId) {
+        let mut memory = self.memory();
+        if matches!(memory.newer.get(id), Some(Some(newer)) if self.was_deleted(newer)) {
+            memory.newer.remove(id);
+        }
     }
 
     pub fn record(&self, id: &JobId) -> Result<Option<Kept>, Error> {
@@ -450,12 +476,15 @@ impl Disk {
             drop((lock, memory));
             std::thread::sleep(LOCK_POLL);
         };
+        let earlier = memory.newer.get(id).and_then(Option::as_ref);
         let from = match &on_disk {
-            Ok(record) => record.clone(),
+            Ok(Some(record)) => Some(record.clone()),
+            // The paid picture may be known only here, so a later change does not count its record as erased.
+            Ok(None) if earlier.is_some_and(|newer| newer.record.job.is_some()) => None,
             // What the file had is still known from the change before this one.
-            Err(_) => memory.newer.get(id).and_then(|newer| newer.as_ref()?.from.clone()),
+            Ok(None) | Err(_) => earlier.and_then(|newer| newer.from.clone()),
         };
-        let before = Self::newest(&memory, id, on_disk)?.ok_or_else(no_such_job)?;
+        let before = self.newest(&memory, id, on_disk)?.ok_or_else(no_such_job)?;
         let mut record = before.record.clone();
         change(&mut record)?;
         if record == before.record && !before.unsaved {
@@ -531,7 +560,7 @@ impl Disk {
                 }
                 return !given || !self.delete_file(id);
             };
-            if newer.was_erased(&on_disk) {
+            if self.was_deleted(newer) || newer.was_erased(&on_disk) {
                 return false;
             }
             self.write(&newer.with(on_disk.ok().flatten().as_ref())).is_err()
@@ -639,7 +668,7 @@ impl Disk {
                 // From here on it is a record like the others.
                 memory.newer.remove(&id);
             }
-            let has_to_stay = match Self::newest(&memory, &id, on_disk) {
+            let has_to_stay = match self.newest(&memory, &id, on_disk) {
                 Ok(kept) => kept.is_some_and(|kept| kept.record.has_to_stay()),
                 // It was read and cannot be used, so nobody knows whether its picture is done.
                 Err(_) => true,
@@ -649,7 +678,8 @@ impl Disk {
                 continue;
             }
             // Another call may be asking for the picture of this job, or saving it, and needs the record then.
-            let _job = match self.lock_job(&id) {
+            // `lock_job` would wait for `memory`, which is held here.
+            let _job = match self.try_lock(&self.lock_file(&id)) {
                 Ok(lock) => lock,
                 Err(NoLock::Held) => {
                     left.insert(id);
@@ -725,12 +755,12 @@ impl Disk {
         self.fs.remove(file).or_else(|error| if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) })
     }
 
-    /// Deletes the records of rows that were removed long ago. The pictures stay.
+    /// Deletes the records of rows that were removed long ago and have no work left. The pictures stay.
     pub fn delete_old(&self) {
         let is_old = |record: &Record| {
             let changed = fs::metadata(self.record_file(&record.id)).and_then(|file| file.modified());
             record.removed
-                && !record.may_be_seen()
+                && !record.has_work()
                 && changed.is_ok_and(|changed| SystemTime::now().duration_since(changed).is_ok_and(|age| age > REMOVED_KEPT))
         };
         let Ok(listed) = self.records() else {

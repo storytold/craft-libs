@@ -65,8 +65,11 @@ pub use dock_column::{
 };
 pub use flyout::{Flyout, FlyoutOutput, FlyoutShown, FlyoutStyle, GroupAt};
 #[doc(hidden)]
-pub use iconic::forget_flyouts;
-pub use iconic::{FlyoutResize, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicColumnStyle, IconicMode, IconicSizes};
+pub use iconic::place_flyouts;
+pub use iconic::{
+    FlyoutResize, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicColumnStyle, IconicMode, IconicSizes, forget_column_flyouts,
+    forget_flyouts,
+};
 pub use window_menu::{WindowMenuRows, WindowMenuRowsOutput};
 
 use crate::contract::{
@@ -769,6 +772,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     /// nothing.
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {
         cx.part_activated(FOLD).is_some()
+    }
+
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == FOLD)
     }
 
     /// The handles: edge parts above the groups, each its own Tab stop that the arrow keys move. A pair with a fold

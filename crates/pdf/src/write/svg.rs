@@ -4,10 +4,11 @@
 //! fallback options, while this module checks input, embedded SVGs, and output/filter budgets
 //! before converting SVG to PDF drawing operations.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use craft_svg::svgz;
+use craft_svg::tree::EmbeddedAllowance;
 use krilla_svg::SurfaceExt;
 
 pub use krilla_svg::SvgSettings;
@@ -20,7 +21,8 @@ pub struct Limits {
     pub input_bytes: usize,
     /// Maximum SVG element and reference depth.
     pub depth: usize,
-    /// Maximum XML nodes in one document.
+    /// Maximum XML nodes in the document. The embedded SVGs may hold as many again, all of them
+    /// together.
     pub xml_nodes: u32,
     /// Maximum total decoded bytes of embedded SVGs.
     pub embedded_svg_bytes: usize,
@@ -70,6 +72,7 @@ pub enum Error {
 pub struct Document {
     tree: usvg::Tree,
     limits: Limits,
+    omitted_svgs: usize,
 }
 
 impl Document {
@@ -78,10 +81,18 @@ impl Document {
     /// replaced with a data-only resolver governed by `limits`.
     pub fn parse<'a>(bytes: &[u8], limits: Limits, mut options: usvg::Options<'a>) -> Result<Self, Error> {
         let text = svgz::text(bytes, limits.input_bytes).map_err(|e| Error::Preflight(e.to_string()))?;
-        check_text(&text, limits.input_bytes, limits, &options).map_err(|e| Error::Preflight(e.to_string()))?;
-        options.image_href_resolver = image_resolver(limits);
+        craft_svg::tree::check_text(&text, &shared_limits(limits), options.style_sheet.as_deref()).map_err(|e| Error::Preflight(e.to_string()))?;
+        let usage = Arc::new(Usage::new(limits));
+        options.image_href_resolver = image_resolver(limits, Arc::clone(&usage));
         let tree = usvg::Tree::from_str(&text, &options).map_err(|e| Error::Parse(e.to_string()))?;
-        Ok(Self { tree, limits })
+        Ok(Self { tree, limits, omitted_svgs: usage.svg_omitted.load(Ordering::Relaxed) })
+    }
+
+    /// How many embedded SVGs the drawing leaves out, because they are past a limit or malformed.
+    /// An export tells the user about them. Images whose data URL itself can't be decoded, for
+    /// example for bad base64, are left out too and are not counted.
+    pub fn omitted_svgs(&self) -> usize {
+        self.omitted_svgs
     }
 
     /// Draw the parsed tree as PDF vectors. The limits account for the destination size and the
@@ -103,16 +114,30 @@ impl Document {
     }
 }
 
-#[derive(Default)]
+/// What the embedded images of one document have used, and what is left for its embedded SVGs.
 struct Usage {
     svg_bytes: AtomicUsize,
     svg_depth: AtomicUsize,
+    svg_left: Mutex<EmbeddedAllowance>,
+    svg_omitted: AtomicUsize,
     image_bytes: AtomicUsize,
 }
 
-fn shared_limits(bytes: usize, limits: Limits) -> craft_svg::tree::Limits {
+impl Usage {
+    fn new(limits: Limits) -> Self {
+        Self {
+            svg_bytes: AtomicUsize::new(0),
+            svg_depth: AtomicUsize::new(0),
+            svg_left: Mutex::new(EmbeddedAllowance::new(shared_limits(limits))),
+            svg_omitted: AtomicUsize::new(0),
+            image_bytes: AtomicUsize::new(0),
+        }
+    }
+}
+
+fn shared_limits(limits: Limits) -> craft_svg::tree::Limits {
     craft_svg::tree::Limits {
-        bytes,
+        bytes: limits.input_bytes,
         depth: limits.depth,
         tree_depth: limits.depth,
         refuse_entity_markup: true,
@@ -121,10 +146,6 @@ fn shared_limits(bytes: usize, limits: Limits) -> craft_svg::tree::Limits {
         embedded_depth: limits.embedded_svg_depth,
         ..Default::default()
     }
-}
-
-fn check_text(text: &str, byte_limit: usize, limits: Limits, options: &usvg::Options<'_>) -> Result<(), craft_svg::tree::Error> {
-    craft_svg::tree::check_text(text, &shared_limits(byte_limit, limits), options.style_sheet.as_deref())
 }
 
 fn reserve(counter: &AtomicUsize, amount: usize, limit: usize) -> bool {
@@ -140,7 +161,8 @@ fn embedded_svg(usage: &Usage, limits: Limits, bytes: &[u8], options: &usvg::Opt
     if !reserve(&usage.svg_bytes, text.len(), limits.embedded_svg_bytes) {
         return None;
     }
-    check_text(&text, limit, limits, options).ok()?;
+    // Unlocked again before the conversion, as an image inside this document takes from the same allowance.
+    usage.svg_left.lock().unwrap_or_else(PoisonError::into_inner).check_text(&text, options.style_sheet.as_deref()).ok()?;
     let depth = usage.svg_depth.fetch_add(1, Ordering::Relaxed);
     if depth >= limits.embedded_svg_depth {
         usage.svg_depth.fetch_sub(1, Ordering::Relaxed);
@@ -151,13 +173,24 @@ fn embedded_svg(usage: &Usage, limits: Limits, bytes: &[u8], options: &usvg::Opt
     parsed.map(usvg::ImageKind::SVG)
 }
 
-fn image_resolver(limits: Limits) -> usvg::ImageHrefResolver<'static> {
-    let usage = Arc::new(Usage::default());
+/// Whether usvg takes `bytes` for a PNG, JPEG, GIF or WebP image by its first 12 bytes.
+fn is_raster(bytes: &[u8]) -> bool {
+    let Some(head) = bytes.get(..12) else { return false };
+    let webp = head.starts_with(b"RIFF") && head.ends_with(b"WEBP");
+    webp || [b"\x89PNG".as_slice(), b"\xFF\xD8\xFF", b"GIF8"].iter().any(|magic| head.starts_with(magic))
+}
+
+fn image_resolver(limits: Limits, usage: Arc<Usage>) -> usvg::ImageHrefResolver<'static> {
     let default_data = usvg::ImageHrefResolver::default_data_resolver();
     usvg::ImageHrefResolver {
         resolve_data: Box::new(move |mime, bytes, options| {
-            if mime == "image/svg+xml" || (mime == "text/plain" && (craft_svg::sniff::is_svg(&bytes) || craft_svg::sniff::is_svgz(&bytes))) {
-                return embedded_svg(&usage, limits, &bytes, options);
+            // usvg reads plain text that is no raster image as an SVG.
+            if mime == "image/svg+xml" || (mime == "text/plain" && !is_raster(&bytes)) {
+                let image = embedded_svg(&usage, limits, &bytes, options);
+                if image.is_none() {
+                    usage.svg_omitted.fetch_add(1, Ordering::Relaxed);
+                }
+                return image;
             }
             if !reserve(&usage.image_bytes, bytes.len(), limits.embedded_image_bytes) {
                 return None;
@@ -178,9 +211,54 @@ mod tests {
     fn an_embedded_svg_that_is_refused_counts_its_text() {
         let css = format!("{}{{{}}}", ["a"].repeat(2000).join(","), "b:c;".repeat(2000));
         let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><style>{css}</style></svg>");
-        let usage = Usage::default();
+        let usage = Usage::new(Limits::default());
         assert!(embedded_svg(&usage, Limits::default(), svg.as_bytes(), &usvg::Options::default()).is_none());
         assert_eq!(usage.svg_bytes.load(Ordering::Relaxed), svg.len());
+    }
+
+    #[test]
+    fn embedded_svgs_share_the_node_and_entity_limits() {
+        // Whether each of three equal documents embedded in one drawing is read.
+        let read = |svg: &str, limits: Limits| {
+            let usage = Usage::new(limits);
+            [(); 3].map(|()| embedded_svg(&usage, limits, svg.as_bytes(), &usvg::Options::default()).is_some())
+        };
+        let nodes = |xml_nodes: u32| Limits { xml_nodes, ..Limits::default() };
+        // Five nodes: the document, `svg` and three groups.
+        let plain = "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><g/><g/><g/></svg>";
+        assert_eq!(read(plain, nodes(15)), [true, true, true]);
+        assert_eq!(read(plain, nodes(14)), [true, true, false]);
+        assert_eq!(read(plain, nodes(4)), [false, false, false]);
+
+        // The entity references of each come to 6 MiB, and all of them may come to 16 MiB.
+        let expanding = format!(
+            "<!DOCTYPE svg [<!ENTITY a '{}'>]><svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><title>{}</title></svg>",
+            "x".repeat(6 << 10),
+            "&a;".repeat(1 << 10)
+        );
+        assert_eq!(read(&expanding, Limits::default()), [true, true, false]);
+    }
+
+    #[test]
+    fn a_drawing_counts_the_embedded_svgs_it_leaves_out() {
+        // Three nodes: the document, `svg` and a rectangle.
+        let inner = "%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'%3E%3Crect width='1' height='1'/%3E%3C/svg%3E";
+        let image = |url: &str| format!("<image width='1' height='1' href=\"data:{url}\"/>");
+        let omitted = |images: &str, xml_nodes: u32| {
+            let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'>{images}</svg>");
+            let limits = Limits { xml_nodes, ..Limits::default() };
+            Document::parse(svg.as_bytes(), limits, usvg::Options::default()).unwrap().omitted_svgs()
+        };
+        let declared = image(&format!("image/svg+xml,{inner}")).repeat(3);
+        assert_eq!(omitted(&declared, 9), 0);
+        assert_eq!(omitted(&declared, 8), 1);
+        // Plain text is read as an SVG too, however far into it the root element is. The comment is a node.
+        let plain = image(&format!("text/plain,%3C!--{}--%3E{inner}", "x".repeat(8192))).repeat(3);
+        assert_eq!(omitted(&plain, 12), 0);
+        assert_eq!(omitted(&plain, 11), 1);
+        // A raster image is none of them, and a shorter text than any of those is.
+        assert_eq!(omitted(&image("text/plain,GIF89a%01%00%01%00%00%00%00"), 9), 0);
+        assert_eq!(omitted(&image("text/plain,GIF89a"), 9), 1);
     }
 
     #[test]
@@ -199,7 +277,7 @@ mod tests {
 
     #[test]
     fn shared_depth_limit_also_bounds_svg_references() {
-        let limits = shared_limits(1024, Limits { depth: 7, ..Limits::default() });
+        let limits = shared_limits(Limits { depth: 7, ..Limits::default() });
         assert_eq!(limits.depth, 7);
         assert_eq!(limits.tree_depth, 7);
     }

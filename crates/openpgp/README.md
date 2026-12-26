@@ -14,7 +14,8 @@ and whether the owner has verified a key.
 - **`PublicKey`, `KeyRing`, `Fingerprint`, `KeyId`**: transferable public keys (armoured or
   binary) with their self-signatures, expiry and revocations checked. Only revocations made by the
   key itself are read: one made by a Revocation Key that the key names (RFC 9580 §5.2.3.23,
-  deprecated) is passed over, and the key isn't told as revoked.
+  deprecated) is passed over, and the key isn't told as revoked. Of the part of a signature that is
+  not signed, only what names the issuer and a subkey's signature back to the primary key are kept.
 - **`parse_autocrypt`**: one `Autocrypt:` header value.
 - **`secret::read`, `secret::holds_secret`**: what a transferable secret key file is (its
   fingerprint, addresses, public half, whether every secret part has a passphrase, whether it can
