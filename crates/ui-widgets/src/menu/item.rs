@@ -1172,7 +1172,8 @@ impl Component for MenuItem<'_> {
         } else if cx.part_if_declared(SHORTCUT).is_some()
             && let Some(keys) = self.keys(command, &level, cx.style, &cx.env)
         {
-            ui.face(SHORTCUT, keys);
+            // A face picks from the row's inks by its own flags, so the keys are told that the row is lit.
+            ui.face(SHORTCUT, keys.lit(cx.state().flags.contains(Flags::LEAD)));
         }
     }
 
