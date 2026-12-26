@@ -8,8 +8,8 @@ use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, GesturePha
 use craft_i18n::Collator;
 use craft_theme::variant::Tone;
 use craft_ui::contract::{
-    CollectionEvent, ColumnSort, ColumnSpec, DropAt, DropKind, DropPlace, ListDrag, OpenChange, Props as _, Rename, ReorderMove, ReorderRule,
-    SelectMode, ShowCollection as _, request_rename,
+    CollectionEvent, ColumnSort, ColumnSpec, DropAt, DropKind, DropPlace, ListDrag, OpenChange, OsFiles, Props as _, Rename, ReorderMove,
+    ReorderRule, SelectMode, ShowCollection as _, request_rename,
 };
 use craft_ui::display::Badge;
 use craft_ui::list::{ListRow, ThumbAspect, ThumbSize};
@@ -115,6 +115,7 @@ where
         prefix,
         item_key,
         reveal,
+        takes_files,
         ..
     } = input;
     let searching = !state.search.trim().is_empty();
@@ -158,6 +159,7 @@ where
         .accepts(accepts)
         .takes_drop(DropKind::new(DropPlace::Onto, into_bin))
         .takes_drop(DropKind::new(DropPlace::Between, into_bin));
+    let table = if takes_files { table.takes_drop(files_drop(model)) } else { table };
     let table = if let Some(payload) = payload { table.carry(payload.clone()) } else { table };
     let table = table.header_commands(header_commands.to_vec());
     let table = if list_thumb_zoom { table.thumb_zoom(state.settings.zoom as f32) } else { table };
@@ -251,6 +253,9 @@ where
             }
             CollectionEvent::Open(change) => events.push(BinEvent::Open(change)),
             CollectionEvent::Reorder(edit) => events.extend(reorder_event(model, state.shown.as_ref(), searching, user_order, edit)),
+            CollectionEvent::Dropped { at, payload, .. } if payload.get::<OsFiles>().is_some() => {
+                events.extend(files_dropped(&at, payload.get::<OsFiles>()));
+            }
             CollectionEvent::Dropped { at, payload, .. } => {
                 let into = at.key().cloned().or_else(|| state.shown.clone());
                 if let Some(items) = payload.get::<ListDrag<K>>().and_then(|drag| drop_items(model, into.as_ref(), &drag.keys)) {
@@ -271,6 +276,24 @@ where
         events.extend(stack_event(&order, &held.items, forward, parent));
     }
     ViewOut { response: out.response, events, moving: None, menu: out.menu }
+}
+
+/// Files from the OS go onto a bin row only: over anything else the host's window takes them.
+pub(super) fn files_drop<'a, K, M>(model: &'a M) -> DropKind<'a, K>
+where
+    K: Clone + PartialEq,
+    M: BinModel<K> + ?Sized,
+{
+    DropKind::new(DropPlace::Onto, move |files: &OsFiles, at: &DropAt<K>| {
+        matches!(at, DropAt::Onto(bin) if model.is_bin(bin)) && files.files.iter().any(|file| file.path.is_some())
+    })
+}
+
+/// The bin event of OS files dropped at `at`.
+pub(super) fn files_dropped<K: Clone>(at: &DropAt<K>, files: Option<&OsFiles>) -> Option<BinEvent<K>> {
+    let DropAt::Onto(into) = at else { return None };
+    let paths: Vec<std::path::PathBuf> = files?.files.iter().filter_map(|file| file.path.as_ref()).map(std::convert::Into::into).collect();
+    (!paths.is_empty()).then(|| BinEvent::FileDrop { paths, into: into.clone() })
 }
 
 /// The bin event a reorder of the table or the grid means. A move into another bin, or out to the shown bin, is
