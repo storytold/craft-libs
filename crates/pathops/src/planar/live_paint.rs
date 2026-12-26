@@ -1740,19 +1740,7 @@ fn channel_step(
 fn piece_spanned(piece: PathSeg, other: Bank<'_>, search: &ChannelSearch<'_>, left: &mut usize) -> Result<bool, TooManyPieces> {
     let Some(grid) = search.grid else { return Ok(false) };
     let window = piece.bounding_box().inflate(search.limits.1, search.limits.1);
-    let mut candidates = std::collections::BTreeSet::new();
-    let meets = |&at: &(usize, usize)| !search.tracks[at.0].closed && grid.bounds_of(at).is_some_and(|b| boxes_meet(window, b));
-    gap_work(left, grid.wide.len().div_ceil(GAP_GRID_READS))?;
-    for at in grid.wide.iter().copied().filter(meets) {
-        gap_work(left, usize::from(candidates.insert(at)))?;
-    }
-    for run in grid.listed_in(window) {
-        gap_work(left, run.len().div_ceil(GAP_GRID_READS) + 1)?;
-        for at in run.iter().map(|l| l.1).filter(meets) {
-            gap_work(left, usize::from(candidates.insert(at)))?;
-        }
-    }
-    for (j, k) in candidates {
+    for (j, k) in open_segments_in(window, search.tracks, grid, left)? {
         let open = search.tracks[j].segs[k];
         if !boxes_meet(window, open.bounding_box()) {
             continue;
@@ -1765,6 +1753,55 @@ fn piece_spanned(piece: PathSeg, other: Bank<'_>, search: &ChannelSearch<'_>, le
         }
     }
     Ok(false)
+}
+
+/// The segments of open paths whose widened bounds meet `window`, in track order. Costs a unit of
+/// `left` for each of them, or for the reading where that is more: a unit for every
+/// [`GAP_GRID_READS`] listings of a column of cells, and at least one for each column, as a window
+/// can be many cells wide.
+fn open_segments_in(
+    window: kurbo::Rect,
+    tracks: &[Track],
+    grid: &SegGrid,
+    left: &mut usize,
+) -> Result<std::collections::BTreeSet<(usize, usize)>, TooManyPieces> {
+    let mut found = std::collections::BTreeSet::new();
+    let meets = |&at: &(usize, usize)| !tracks[at.0].closed && grid.bounds_of(at).is_some_and(|b| boxes_meet(window, b));
+    let mut paid = 0usize;
+    let mut pay = |units: usize| {
+        let due = units.saturating_sub(paid);
+        paid += due;
+        gap_work(left, due)
+    };
+    let mut read = grid.wide.len().div_ceil(GAP_GRID_READS);
+    pay(read)?;
+    for at in grid.wide.iter().copied().filter(meets) {
+        found.insert(at);
+        pay(found.len())?;
+    }
+    for run in grid.listed_in(window) {
+        read = read.saturating_add(run.len().div_ceil(GAP_GRID_READS).max(1));
+        pay(read)?;
+        for at in run.iter().map(|l| l.1).filter(meets) {
+            found.insert(at);
+            pay(found.len())?;
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+#[test]
+fn open_segments_cost_the_greater_of_their_number_and_the_columns_read() {
+    // Each line lies in the cell between (0, 0) and (1, 1).
+    let line = |i: u32| SubPath::polyline(&[Point::new(0.2, 0.2 + 0.1 * f64::from(i)), Point::new(0.5, 0.2 + 0.1 * f64::from(i))], false);
+    for (lines, right, units) in [(1, 0.8, 1), (3, 0.8, 3), (1, 3.5, 4), (3, 3.5, 4), (5, 3.5, 5)] {
+        let tracks: Vec<Track> = (0..lines).filter_map(|i| Track::new(&line(i))).collect();
+        let grid = SegGrid::new(&tracks, Point::ORIGIN, 1.0, GAP_GRID_ENTRIES);
+        let mut left = 100;
+        let found = open_segments_in(kurbo::Rect::new(0.1, 0.1, right, 0.9), &tracks, &grid, &mut left).expect("within the budget");
+        assert_eq!((found.len(), 100 - left), (tracks.len(), units), "{lines} lines, columns up to {right}");
+    }
 }
 
 /// Finds a short open path from `p` to the other bank near the channel. Looks for contacts
