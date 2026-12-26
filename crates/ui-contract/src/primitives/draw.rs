@@ -454,7 +454,8 @@ impl<'a> Draw<'a> {
     /// Where `layout` starts in `rect`'s width by `align`, painted `sharp` or not ([`place_text`](Self::place_text)). Text
     /// that starts at the right edge and whose glyphs reach past one edge of `rect` moves back by whole pixels, only as far
     /// as the room between the glyphs and the other edge. The edges are the pixel edges the renderers round `rect` to, and
-    /// the glyphs are where egui draws them. A turned run does not run along `rect`'s width, so it does not move.
+    /// the glyphs are where egui draws them with its `round_text_to_pixels` on, as it is by default. A turned
+    /// run does not run along `rect`'s width, so it does not move.
     fn placed_x(&self, rect: Rect, layout: &TextLayout, align: super::text::HAlign, rtl: bool, sharp: bool) -> f32 {
         let x = rect.left() + (rect.width() - layout.size().x).max(0.0) * super::text::free_room_before(align, rtl);
         if !rtl || align != super::text::HAlign::Start || layout.rotation != 0.0 {

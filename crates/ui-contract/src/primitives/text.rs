@@ -187,7 +187,8 @@ pub(super) fn anchored_at_start(mut galley: Arc<Galley>) -> Arc<Galley> {
 /// The galley with each row placed within the widest one by `align`: at the left edge or the right, the centre, with
 /// Start and End swapping sides in a right-to-left paragraph. One rule for both directions, so a run measures the same
 /// by direction. The rect of the galley already spans its widest row. Rows that start at the right edge then
-/// move left by what they draw past it ([`pixels_past_edge`]), where their first letter would be cut.
+/// move left by what they draw past it ([`pixels_past_edge`]), where their first letter would be cut. A turned run's rows
+/// move too: they move along the run, whose length is the room its caller gives it.
 pub(super) fn aligned_rows(mut galley: Arc<Galley>, align: HAlign, rtl: bool, pixels_per_point: f32) -> Arc<Galley> {
     let share = free_room_before(align, rtl);
     let width = galley.rect.width();

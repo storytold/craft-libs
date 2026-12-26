@@ -218,6 +218,30 @@ fn a_turned_right_to_left_run_stays_at_its_aligned_place() {
     assert_eq!(places(FRAC_PI_2), 0, "no turned run moves");
 }
 
+/// A right-to-left run turned to rise ends with its first letter at the top. The letter shows inside the length of the
+/// layout, which is all the room a caller gives the run (a mixer strip's upward name).
+#[trial]
+fn a_turned_right_to_left_run_keeps_its_first_letter_inside_its_length() {
+    let mut longer = 0;
+    for (scale, size) in [1.0, 1.25, 2.0].into_iter().flat_map(|scale| SIZES.map(|size| (scale, size))) {
+        // On whole pixels at every scale.
+        let corner = pos2(40.0, 240.0);
+        let length = Cell::new(0.0);
+        let shown = text_painted(arabic_frames(), (scale, TSTransform::IDENTITY, Direction::Rtl), LABEL, |draw| {
+            let layout = draw.layout(&TextRun::new(LABEL).size_scale(size).rotated(-FRAC_PI_2), f32::INFINITY);
+            length.set(layout.size().x);
+            draw.galley(corner, &layout);
+        });
+        let shown = shown.expect("the text");
+        let reach = (corner.y - shown.top()) * scale;
+        let pixels = (length.get() * scale + 0.01).floor();
+        assert!(reach > pixels / 2.0, "{scale} pixels per point, {size} of its size: the run rises {reach} from its corner");
+        assert!(reach <= pixels + 0.03, "{scale} pixels per point, {size} of its size: the run reaches {reach} of its {pixels} pixels");
+        longer += usize::from(shown.height() * scale > pixels + 0.03);
+    }
+    assert!(longer > 0, "the glyphs of some runs are longer than the whole pixels of their layout");
+}
+
 /// A right-to-left mark on a zoomed layer, whose glyphs start a pixel before its layout, sits in the middle of its room.
 #[trial]
 fn a_right_to_left_mark_on_a_zoomed_layer_sits_in_the_middle() {
