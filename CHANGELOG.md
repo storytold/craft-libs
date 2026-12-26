@@ -9,6 +9,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
   without comparing it each time. With a 15 MB font, the conversion used to stop with "the program runs too long" after
   about 13,000 new characters and sizes, or 5,000 on wasm32. No call changes.
+
+### craft-metafile: CGM circles, wide characters, clear cells and font names are read as the file gives them
+
+- `parse_cgm` draws a CIRCULAR ARC 3 POINT that ends where it starts as the whole circle through its middle point. It
+  drew a line of no length. The outline of a whole circle closed as a pie has its radius once.
+- Text is as many times wider as its CHARACTER ORIENTATION base vector is longer than its up vector.
+- Cells of the TRANSPARENT CELL COLOUR are clear. They were drawn in that color.
+- Font names are read as UTF-8 or UTF-16 when BEGIN METAFILE's string designates one, so a name with letters outside
+  ASCII finds its font.
+
 ### craft-pathops: a merged face has one anchor where a curve is cut at its top
 
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
