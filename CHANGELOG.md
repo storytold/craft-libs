@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: a merged face has one anchor where a curve is cut at its top
+
+- `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
+  The circle left after its half under a rectangle was erased had two anchors 0.007 pt apart there.
+
 ### craft-ui-widgets: a tile grid's scroll bar covers no tile
 
 - The columns of a `TileGrid` with `ColumnRule::Exactly` or `ColumnRule::FillRow` share the width the scroll bar leaves
@@ -29,6 +34,17 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - On Linux no X11 offer is captured or read once reads go to a Wayland display the app attached, nor while the compositor
   accepts no connection. `craft_wayland`'s `WaylandClipboard::start_data_control` gives an error in the second case, in
   place of `Ok(None)`.
+### craft-dxf: application-defined groups are left out of what a record says
+
+- The typed readers of `craft_dxf::model` and `acis::text_data` leave out application-defined groups (`102 {` to
+  `102 }`). A code in one could be read as an entity's layer, color or handle, a vertex, a text, a block's name or a
+  dictionary entry. `text::map_text_groups` leaves the text in them as it is.
+- The methods of `Groups` leave them out too. An app that reads its own group through `Groups` has to pass the tags inside
+  the group; an XRECORD, whose 102 groups are its data, has to be read from the tags.
+- After a `102 {` that nothing closes, `outside_app` leaves out only the handles right after it (330 and 360). It left out
+  the rest of the record.
+- `Layout::block_record` and `DimAssoc::dimension` are no longer the record's owner. A record without a subclass marker
+  gave its first group 330, and a LAYOUT with a marker but no 330 after it gave its dictionary; that one now gives `None`.
 
 ### craft-dxf: a table style keeps its true colors
 
@@ -124,6 +140,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - `iso8601` writes a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It returns the same text as
   before for every value, and the public API is the same.
+
+### craft-update: release times are read with jiff instead of chrono
+
+- `parse_rfc3339` reads a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It accepts the same texts
+  and returns the same seconds as before, and the public API is the same.
+
 ### craft-cms: black point compensation fits the shadows of version 2 perceptual and saturation tables
 
 - With compensation on, a perceptual or saturation conversion into a version 2 gray, RGB or CMYK profile that has a
@@ -256,6 +278,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - What the list asked of the app is dropped with it: a chosen printer, a preset to apply, a contour to edit, a new
   spelling search. A shown refusal of OK stays in Hyperlink and Paragraph.
 
+### craft-behavior: a copy of an `EditHistory` shares the values of its steps
+
+- Cloning an `EditHistory` copies none of the values it keeps for undo and redo. Before, each `ui.dialog.set` list sent to
+  a full-window workspace copied every kept session, up to 100 undo steps with all their strokes, also when the list was
+  taken.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
@@ -301,6 +329,25 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   and `tree` refuse a file that declares one with `TooDeep`.
 - `guard::entities_expand_past` and `guard::entity_holds_markup` also count the entities a file declares as parameter
   entities.
+
+### craft-svg, craft-pdf: embedded SVGs share the attribute, node and entity limits
+
+- With `ImageResolver`, `image_resolver` and `ValidatedImageResolver`, the SVG documents embedded in a drawing's `<image>`
+  data URLs may together come to `Limits::attribute_work` and `Limits::xml_nodes`, as they already did for
+  `Limits::entity_bytes`. Each document had as much for itself. The drawing around them keeps its own.
+- `ImageUsage` counts an embedded SVG that needs more than the ones before it left in `svg_limit_images` and
+  `svg_resource_limit_images`. One that is over a limit on its own still counts in `invalid_svg_images`, except that a
+  document with more nodes than are left counts with the first two, however many it has.
+- `tree::EmbeddedAllowance` is new, for a caller that resolves data URLs itself. Its `check_text` checks an embedded
+  document as `tree::check_text` does and takes what it costs from an allowance for all of them.
+- The embedded SVGs of a drawing that craft-pdf's `write::svg` writes share the entity, attribute and node limits too. All of
+  them together may hold `write::svg::Limits::xml_nodes` nodes, 100,000 by default, and one past that is left out. An
+  app whose drawings embed larger SVGs has to raise it. `write::svg::Document::omitted_svgs` is new: how many embedded
+  SVGs a drawing leaves out, for a limit or because they are malformed. An image whose data URL can't be decoded isn't
+  counted.
+- craft-pdf's `write::svg` holds an SVG in a `text/plain` data URL to the limits also when its root element comes after the
+  first 4 KiB. Such a document was read without them, and without the caller's style sheet, which the other embedded SVGs
+  get.
 
 ### craft-svg: the entity limit counts the names a reader compares, and embedded SVGs share it
 
@@ -1471,6 +1518,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   window's first focus gain.
 - For tests, `craft_ui::testing::style::report_os_caret_blink` and `SystemReader::report_caret_blink` report a setting,
   and `os_activation_count` and `SystemReader::activation_count` count the activations.
+
+### craft-platform: a text caret on Cinnamon follows the desktop's blink setting
+
+- On Cinnamon `Watcher::caret_blink()` and `SystemReader::caret_blink()` read `cursor-blink` and `cursor-blink-time` of
+  `org.cinnamon.desktop.interface`, through the settings portal and, for a key it has no value for, `gsettings` (on the
+  host from a Flatpak). Before, they read only the user's GTK `settings.ini` files, which do not hold the desktop's
+  setting.
 
 ### craft-automation: the agent link reads and writes its files off the UI thread
 
