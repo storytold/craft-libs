@@ -274,6 +274,28 @@ Sanitization, animation fitting and numeric output policy remain caller-owned.
 
 `crates/video/src/screen_video.rs` extracts AniCraft `crates/xfl/src/video.rs` codec-3 decoding and its synthetic partial-block fixture, introduced by Tanish Manku in `1f3e603b7ff53a3da364e41ec4da8d43dc83aab0` with pixel-loop cleanup `2b7571363b4b647266df758f95b6e397021cfd4d` (MIT OR Apache-2.0). Import commits preserve Tanish as primary author. Caller-owned bounds and neutral RGBA output separate codec work from the consuming app's FLV first-frame/report policy. Boundary tests and integration are subsequent Dylan M. Taylor changes.
 
+## Planetary Data System 3 images
+
+The Voyager reader follows the [Voyager CD-ROM description](https://planetarydata.jpl.nasa.gov/img/data/voyager/vg_0029/document/volinfo.txt)
+and [VICAR record layout](https://planetarydata.jpl.nasa.gov/img/data/voyager/VGISS_0004/DOCUMENT/VICAR.ASC.TXT).
+The implementation and compressed test streams are original.
+
+`crates/image-codecs/tests/it/pds3.rs` generates original miniature camera files
+from numerical patterns in the test, under MIT OR Apache-2.0. The layouts follow
+the PDS Standards Reference v3.8, chapter 5 and appendix A.20. No mission data
+or third-party images are included.
+
+## NASA Planetary Data System 4 images
+
+The image reader uses the [PDS4 Data Dictionary](https://pds.nasa.gov/datastandards/documents/dd/v1/PDS4_PDS_DD_1O00/webhelp/all/ch03s06.html)
+and NASA's [binary data type definitions](https://pds.nasa.gov/datastandards/training/documents/PDS4%20Binary%20Data%20Type%20Definitions.pdf).
+The implementation, test labels and sample values are original. No mission files are included.
+
+## VICAR camera header validation
+
+The camera header checks follow NASA's [VICAR file format](https://nasa-ammos.github.io/VICAR-DOCS/external/VICAR_file_fmt.pdf).
+The implementation and test inputs are original.
+
 ## Source Map v3 parser and lookup
 
 `crates/sourcemap` extracts the bounded parser, source inventory and generated-position lookup from Craft Anything `crates/formats/src/sourcemap.rs` at `e5c9c94106747ed44b9a3fb0decce867c2285f93` (MIT OR Apache-2.0). Core-history ports preserve Brandon Thomas, BFlat, Afloat, RRFZ, Nicolas Bohn and Alex Joaquim Pereira as primary authors, with exact source revisions in each commit. Six regression files preserve their source authors; nine core unit tests retain the original tests. App annotation scanning, data URLs, base64 and file I/O are intentionally not imported. Workspace wiring is a subsequent change; existing limits and errors are unchanged.

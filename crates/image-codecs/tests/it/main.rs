@@ -37,6 +37,8 @@ mod malformed;
 mod metadata;
 mod orientation;
 mod pcx;
+#[cfg(not(all(target_arch = "wasm32", feature = "web-lean")))]
+mod pds3;
 mod png_jpeg;
 #[cfg(feature = "pnm")]
 mod pnm_headers;
@@ -78,3 +80,6 @@ mod xpm;
 mod jxl_decode;
 mod jxl_export;
 mod legacy_tiff_raw;
+
+#[cfg(all(feature = "pds4", not(all(target_arch = "wasm32", feature = "web-lean"))))]
+mod pds4;

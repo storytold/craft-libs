@@ -36,12 +36,20 @@ pub mod jpeg_probe;
 pub mod jpeg_sef;
 mod lab;
 mod options;
+
+#[cfg(all(feature = "pds4", not(all(target_arch = "wasm32", feature = "web-lean"))))]
+pub mod pds4;
+
 pub mod orientation;
 pub mod png_probe;
 pub mod raw_metadata;
 pub mod resolution;
 pub mod resolution_probe;
 pub mod source_settings;
+
+#[cfg(not(all(target_arch = "wasm32", feature = "web-lean")))]
+mod pds_vicar;
+
 pub mod tiff_probe;
 pub mod web;
 pub mod webp_probe;
@@ -84,6 +92,10 @@ pub use crate::source_settings::jpeg_quality;
 #[cfg(feature = "webp")]
 pub use crate::source_settings::{WebpEncoding, webp_encoding};
 pub use half::f16;
+
+// Explicit reader for raw measurements. An .img extension alone cannot identify the format.
+#[cfg(not(all(target_arch = "wasm32", feature = "web-lean")))]
+pub mod pds3;
 
 #[cfg(feature = "dds")]
 use crate::codecs::dds;

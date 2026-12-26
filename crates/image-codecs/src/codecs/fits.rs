@@ -619,6 +619,99 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     Ok(out)
 }
 
+// A block-aligned offset alone cannot distinguish an extension header
+// from bytes inside another image or table. Walk only as far as the named
+// HDU, accounting for table heaps and padding without decoding the pixels.
+#[cfg(all(feature = "pds4", not(all(target_arch = "wasm32", feature = "web-lean"))))]
+fn pds_hdu(mut bytes: &[u8], mut offset: usize) -> Result<Header, CodecError> {
+    let bad = || err("invalid FITS HDU boundary or layout");
+    for index in 0..MAX_HDUS {
+        let primary = index == 0;
+        let h = parse_header(&bytes[..bytes.len().min(1 << 20)], 0)?;
+        let bitpix = h.int("BITPIX").ok_or_else(bad)?;
+        let shape = axes(&h)?;
+        let n = shape.len();
+        if h.data_start > 1 << 20
+            || !bytes.starts_with(if primary { b"SIMPLE  = " } else { b"XTENSION= " })
+            || (primary && !h.logical("SIMPLE"))
+            || h.index.contains_key(if primary { "XTENSION" } else { "SIMPLE" })
+            || h.index.contains_key("GROUPS")
+            || !matches!(bitpix, 8 | 16 | 32 | 64 | -32 | -64)
+            || h.index.get("BITPIX") != Some(&1)
+            || h.index.get("NAXIS") != Some(&2)
+            || (1..=n).any(|axis| h.index.get(&format!("NAXIS{axis}")) != Some(&(2 + axis)))
+            || (!primary && (h.index.get("PCOUNT") != Some(&(3 + n)) || h.index.get("GCOUNT") != Some(&(4 + n))))
+        {
+            return Err(bad());
+        }
+        for (i, c) in h.cards.iter().enumerate() {
+            if c.key.starts_with("NAXIS") && !(2..=2 + n).contains(&i) {
+                return Err(bad());
+            }
+            if !c.hierarch
+                && (matches!(c.key.as_str(), "SIMPLE" | "XTENSION" | "BITPIX" | "BSCALE" | "BZERO" | "BLANK" | "PCOUNT" | "GCOUNT")
+                    || c.key.starts_with("NAXIS"))
+                && (h.index.get(&c.key) != Some(&i) || c.value.is_none())
+            {
+                return Err(bad());
+            }
+        }
+        let kind = if primary { "IMAGE" } else { h.string("XTENSION").ok_or_else(bad)? };
+        if kind != "IMAGE" && (offset == 0 || !matches!(kind, "TABLE" | "BINTABLE") || bitpix != 8 || n != 2) {
+            return Err(bad());
+        }
+        if h.index.contains_key("PCOUNT") && !h.int("PCOUNT").is_some_and(|v| v == 0 || (kind == "BINTABLE" && v > 0))
+            || h.index.contains_key("GCOUNT") && h.int("GCOUNT") != Some(1)
+        {
+            return Err(bad());
+        }
+        if offset == 0 {
+            return Ok(h);
+        }
+        let len = usize::try_from(data_len(&h, bitpix)?).map_err(|_| bad())?;
+        let end = len.checked_next_multiple_of(BLOCK).and_then(|size| h.data_start.checked_add(size)).ok_or_else(bad)?;
+        offset = offset.checked_sub(end).ok_or_else(bad)?;
+        bytes = bytes.get(end..).ok_or_else(bad)?;
+    }
+    Err(bad())
+}
+
+// Reuse the FITS card parser when a PDS4 label describes the same image.
+// Check the stored representation before applying either display convention.
+#[cfg(all(feature = "pds4", not(all(target_arch = "wasm32", feature = "web-lean"))))]
+pub(crate) fn check_pds_image(
+    file: &[u8],
+    header: std::ops::Range<usize>,
+    lengths: &[u64],
+    bitpix: i64,
+    scaling: (f64, f64),
+    flags: &[f64],
+) -> Result<(), CodecError> {
+    let bad = || err("FITS header disagrees with the PDS4 array");
+    if !header.start.is_multiple_of(BLOCK) || !header.end.is_multiple_of(BLOCK) || header.len() > 1 << 20 || !file.len().is_multiple_of(BLOCK) {
+        return Err(bad());
+    }
+    let bytes = file.get(header.clone()).ok_or_else(bad)?;
+    let h = pds_hdu(&file[..header.end], header.start)?;
+    if h.data_start != bytes.len() || h.int("BITPIX") != Some(bitpix) || axes(&h)? != lengths || h.index.contains_key("ZIMAGE") {
+        return Err(bad());
+    }
+    for (k, val, default) in [("BSCALE", scaling.0, 1.0), ("BZERO", scaling.1, 0.0)] {
+        let declared = if h.index.contains_key(k) { h.float(k).ok_or_else(bad)? } else { default };
+        if declared != val {
+            return Err(bad());
+        }
+    }
+    if h.index.contains_key("BLANK") && (bitpix < 0 || !h.int("BLANK").is_some_and(|v| flags.contains(&(v as f64)))) {
+        return Err(bad());
+    }
+    let len = usize::try_from(data_len(&h, bitpix)?).map_err(|_| bad())?;
+    if header.end.checked_add(len).is_none_or(|end| end > file.len()) {
+        return Err(bad());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
