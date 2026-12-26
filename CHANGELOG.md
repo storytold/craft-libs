@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: gap bridges do not count toward a merge's segment limit
+
+- `FaceMerger::with_gap` and `with_gap_report` count only the art's own segments toward `SHAPE_BUILDER_MAX_SEGMENTS`, as
+  the Shape Builder does. The temporary bridges counted too, so art just under the limit had its faces found in the
+  planar map and then united from their outlines, which can leave a hairline gap or a spur where they met.
+
 ### craft-pathops: a merged face has one anchor where a curve is cut at its top
 
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.

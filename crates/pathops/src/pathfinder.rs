@@ -679,9 +679,15 @@ pub struct FaceMerger {
 
 impl FaceMerger {
     pub fn new(shapes: &[Shape]) -> Self {
+        Self::with_bridges(shapes, shapes)
+    }
+
+    /// `shapes` are `inputs` and any temporary bridges across their gaps.
+    fn with_bridges(inputs: &[Shape], shapes: &[Shape]) -> Self {
         let has_open = crate::has_open_path(shapes);
-        // The Shape Builder's faces come from the planar map only up to its cap.
-        let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
+        // The Shape Builder's faces come from the planar map only up to its cap, which counts the
+        // inputs' segments without the bridges'.
+        let segments: usize = inputs.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
         let lines = (segments <= crate::SHAPE_BUILDER_MAX_SEGMENTS).then(|| (shapes.to_vec(), std::cell::OnceCell::new()));
         let arr = if has_open { None } else { arrangement(shapes, DEFAULT_PRECISION) };
         Self {
@@ -698,13 +704,13 @@ impl FaceMerger {
     /// Merge faces found with Gap Detection using the same temporary bridges as Live Paint.
     /// Source indices stay those of the original inputs; bridges have no fill and are never art.
     pub fn with_gap(shapes: &[Shape], gap: f64) -> Self {
-        Self::new(&crate::planar::gap_inputs(shapes, gap))
+        Self::with_bridges(shapes, &crate::planar::gap_inputs(shapes, gap))
     }
 
     /// Reuse the bridges from the gap search that built these faces. `shapes` must be the
     /// same original inputs, in arrangement order, with their original keys.
     pub fn with_gap_report(shapes: &[Shape], report: &crate::GapSearchReport) -> Self {
-        Self::new(&crate::planar::inputs_with_gaps(shapes, &report.gaps))
+        Self::with_bridges(shapes, &crate::planar::inputs_with_gaps(shapes, &report.gaps))
     }
 
     /// The union of `faces`.
@@ -1770,6 +1776,38 @@ mod tests {
         open.move_to((0.0, 300.0));
         open.line_to((50.0, 300.0));
         assert_eq!(without_shared_edges(&open, 16e-6), None);
+    }
+
+    /// Faces the Shape Builder found in its planar map with Gap Detection merge in the map too when
+    /// the art has as many segments as the map takes and the bridges come on top of them.
+    #[test]
+    fn bridges_do_not_count_toward_the_segment_cap_of_a_merge() {
+        // A tall shape whose left side is a leaning zigzag, one segment under the cap, and a line
+        // down it that ends 4 above its bottom side.
+        let n = u32::try_from(crate::SHAPE_BUILDER_MAX_SEGMENTS).unwrap() - 4;
+        let height = f64::from(n) * 0.25;
+        let mut points = vec![Point::new(100.0, 0.0), Point::new(100.0, height)];
+        points.extend((0..=n).rev().map(|k| Point::new(-f64::from(k % 2) - f64::from(k) / 1024.0, f64::from(k) * 0.25)));
+        let mut shapes = vec![
+            Shape::new(PathData::single(SubPath::polyline(&points, true)), FillRule::NonZero, 0),
+            Shape::new(shapes::line(Point::new(50.0, -10.0), Point::new(50.0, height - 4.0)), FillRule::NonZero, 1),
+        ];
+        let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(SubPath::segment_count).sum();
+        assert_eq!(segments, crate::SHAPE_BUILDER_MAX_SEGMENTS);
+        let (built, report) = crate::shape_builder_with_gap_report(&shapes, false, 6.0);
+        assert_eq!(report.gaps.len(), 1, "{report:?}");
+        assert_eq!(built.regions.len(), 2, "the line and its bridge cut the shape in two");
+        let faces: Vec<&Region> = built.regions.iter().collect();
+        let merger = FaceMerger::with_gap_report(&shapes, &report);
+        let map = merger.planar(&faces, None).expect("the faces merge in the planar map");
+        assert_eq!(map.subpaths.len(), 1, "the line between the faces disappears");
+        let whole = crate::area(&shapes[0].path, FillRule::NonZero);
+        assert!((crate::area(&map, FillRule::NonZero) - whole).abs() < 1e-6 * whole);
+        assert_eq!(merger.merge(&faces), map);
+        assert!(FaceMerger::with_gap(&shapes, 6.0).lines.is_some(), "a merger that finds the gaps itself counts the same");
+        // One more segment of art is past the cap.
+        shapes.push(Shape::new(shapes::line(Point::new(200.0, 0.0), Point::new(200.0, 10.0)), FillRule::NonZero, 2));
+        assert!(FaceMerger::with_gap_report(&shapes, &report).lines.is_none());
     }
 
     /// A merge walks the arrangement once for each batch of the faces' coverages. 49 rectangles in
