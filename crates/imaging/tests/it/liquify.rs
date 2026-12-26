@@ -50,6 +50,7 @@ impl RasterSource for Solid {
 /// The app's side: a picture and two layers.
 struct Source {
     image: Solid,
+    layers: Vec<(u64, String)>,
 }
 
 impl LiquifySource for Source {
@@ -70,7 +71,36 @@ impl LiquifySource for Source {
     }
 
     fn layers(&self) -> Vec<(u64, String)> {
-        vec![(7, "Sky".to_owned()), (9, "Lake".to_owned())]
+        self.layers.clone()
+    }
+}
+
+/// A shared preview with independently visible layers.
+struct MultiLayerSource(Source);
+
+impl LiquifySource for MultiLayerSource {
+    fn picture(&self) -> &dyn RasterSource {
+        self.0.picture()
+    }
+
+    fn freeze_mask(&self) -> Option<(&dyn RasterSource, u32)> {
+        None
+    }
+
+    fn mesh(&self, _: MeshSize) -> Option<LiquifyMesh> {
+        None
+    }
+
+    fn backdrop(&self) -> Option<&dyn RasterSource> {
+        None
+    }
+
+    fn layers(&self) -> Vec<(u64, String)> {
+        self.0.layers()
+    }
+
+    fn affected_layers(&self) -> Vec<(u64, String, bool)> {
+        vec![(7, "Sky".to_owned(), true), (9, "Lake".to_owned(), false)]
     }
 }
 
@@ -96,7 +126,7 @@ fn open() -> (Fixture, Rc<RefCell<App>>) {
 /// The app's source: a solid picture of the document's size.
 fn source() -> Arc<dyn LiquifySource> {
     let size = PixelSize::new(DOCUMENT[0], DOCUMENT[1]);
-    Arc::new(Source { image: Solid { size, colour: Color32::from_rgb(40, 120, 200) } })
+    Arc::new(Source { image: Solid { size, colour: Color32::from_rgb(40, 120, 200) }, layers: vec![(7, "Sky".to_owned()), (9, "Lake".to_owned())] })
 }
 
 /// `workspace` over a solid picture, settled.
@@ -381,6 +411,50 @@ fn liquify_preview_key_and_box_each_toggle_the_preview_once() {
     fixture.click(&target);
     assert!(app.borrow().hosted().workspace().preview());
     assert!(matches!(app.borrow().events.as_slice(), [LiquifyEvent::Preview(true)]), "{:?}", app.borrow().events);
+}
+
+/// The shared preview reports the clicked layer's new visibility once, independently of app history.
+#[trial]
+fn liquify_affected_layer_checkbox_reports_only_the_clicked_layer() {
+    let size = PixelSize::new(DOCUMENT[0], DOCUMENT[1]);
+    let source = Arc::new(MultiLayerSource(Source {
+        image: Solid { size, colour: Color32::from_rgb(40, 120, 200) },
+        layers: vec![(7, "Sky".to_owned()), (9, "Lake".to_owned())],
+    }));
+    let workspace = LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo"));
+    let (mut fixture, app) = host_workspace(HostedWorkspace::new(workspace, source));
+    // The affected layers follow the other Properties sections in the scrolling side.
+    fixture.room(by(1600.0, 2400.0)).settle();
+    app.borrow_mut().events.clear();
+    let tree = fixture.tree();
+    let checks = fixture.by_role(Role::CHECK_BOX);
+    let sky = checks.iter().find(|target| tree.name_of(target.node) == Some("Sky")).expect("Sky's checkbox");
+    let lake = checks.iter().find(|target| tree.name_of(target.node) == Some("Lake")).expect("Lake's checkbox");
+    assert_eq!(tree.toggled_of(sky.node), Some(craft_behavior::Mixed::Same(true)));
+    assert_eq!(tree.toggled_of(lake.node), Some(craft_behavior::Mixed::Same(false)));
+    fixture.click(lake).settle();
+    assert!(
+        matches!(app.borrow().events.as_slice(), [LiquifyEvent::AffectedLayerVisibility { layer: 9, visible: true, .. }]),
+        "the host receives only Lake's visibility change: {:?}",
+        app.borrow().events
+    );
+}
+
+/// The default source keeps single-layer clients free of affected-layer controls.
+#[trial]
+fn liquify_default_source_has_no_affected_layer_checkbox() {
+    let size = PixelSize::new(DOCUMENT[0], DOCUMENT[1]);
+    let source = Arc::new(Source { image: Solid { size, colour: Color32::from_rgb(40, 120, 200) }, layers: vec![(7, "Sky".to_owned())] });
+    assert_eq!(source.layers(), [(7, "Sky".to_owned())]);
+    assert!(source.affected_layers().is_empty());
+    let workspace = LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo"));
+    let (mut fixture, _) = host_workspace(HostedWorkspace::new(workspace, source));
+    fixture.room(by(1600.0, 2400.0)).settle();
+    let tree = fixture.tree();
+    let checks = fixture.by_role(Role::CHECK_BOX);
+    assert!(checks.iter().any(|target| tree.name_of(target.node) == Some("Show Mesh")), "the Properties view is visible");
+    assert!(checks.iter().all(|target| tree.name_of(target.node) != Some("Sky")), "no affected-layer checkbox for the sole layer");
+    assert!(tree.keys().into_iter().all(|key| tree.name_of(key) != Some("Affected Layers")), "no affected-layers section");
 }
 
 // Cmd+I and Cmd+D record the global step in the order pressed; Restore All empties the session.

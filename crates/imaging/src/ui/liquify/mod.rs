@@ -125,6 +125,12 @@ pub trait LiquifySource: Send + Sync {
     /// Show Backdrop › Use's layers, bottom to top, as `(layer id, name)`. "All Layers" is the
     /// library's own first entry.
     fn layers(&self) -> Vec<(u64, String)>;
+
+    /// Layers participating in a multi-layer Liquify preview, as `(layer id, name, visible)`.
+    /// The default keeps single-layer clients unchanged.
+    fn affected_layers(&self) -> Vec<(u64, String, bool)> {
+        Vec::new()
+    }
 }
 
 /// What opens the workspace.
@@ -212,6 +218,14 @@ pub enum LiquifyEvent {
     /// Show Backdrop turned on, or its Use changed: the app loads that backdrop (`None`: All
     /// Layers) and shows it through [`LiquifySource::backdrop`].
     BackdropWanted(Option<u64>),
+    /// A multi-layer preview layer's visibility changed in the Properties panel.
+    #[non_exhaustive]
+    AffectedLayerVisibility {
+        /// The affected layer's identifier.
+        layer: u64,
+        /// Whether the layer is visible after the change.
+        visible: bool,
+    },
     /// The settings differ from the last ones reported.
     SettingsChanged(LiquifySettings),
     /// The Preview checkbox or the `P` key turned the preview on or off.
@@ -474,6 +488,7 @@ impl LiquifyWorkspace {
         let words = env.words::<LiquifyWords>();
         let common = env.words::<CommonWords>();
         let layers = source.layers();
+        let affected_layers = source.affected_layers();
         let title = FullWindowTitle::new(words.name.clone()).subject(self.subject.clone()).zoom(self.zoom_percent).label(&env);
         if !self.edit.settings.show_backdrop {
             self.asked = None;
@@ -509,7 +524,8 @@ impl LiquifyWorkspace {
                 let work: &mut LiquifyWorkspace = &mut guard;
                 let Some(panel) = FullWindowSide::new(words.properties.clone())
                     .show(ui, |ui, _| {
-                        let panel = LiquifyPanel::new(Bind::bound(&mut work.edit.settings)).layers(&layers).show(ui);
+                        let panel =
+                            LiquifyPanel::new(Bind::bound(&mut work.edit.settings)).layers(&layers).affected_layers(&affected_layers).show(ui);
                         if let Some(reason) = &work.failed {
                             Text::new(reason.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
                         }
@@ -529,6 +545,9 @@ impl LiquifyWorkspace {
                 if let Some(of) = panel.backdrop_wanted {
                     work.edit.events.push(LiquifyEvent::BackdropWanted(of));
                     work.asked = Some(of);
+                }
+                for (layer, visible) in panel.affected_layer_visibility {
+                    work.edit.events.push(LiquifyEvent::AffectedLayerVisibility { layer, visible });
                 }
             })
             .show(ui, |ui, cx| {

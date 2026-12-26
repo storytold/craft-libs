@@ -44,3 +44,10 @@ craft_ui::words! {
         opacity: "liquify.opacity" = "Opacity";
     }
 }
+
+craft_ui::words! {
+    pub(crate) struct LiquifyLayerWords {
+        /// The affected-layers section in the Properties panel.
+        affected_layers: "liquify.affectedLayers" = "Affected Layers";
+    }
+}
