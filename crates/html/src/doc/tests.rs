@@ -82,6 +82,59 @@ fn table_style(html: &str) -> Option<String> {
 }
 
 #[test]
+fn table_captions_respect_caption_side_and_legacy_align() {
+    let f = parse("<table><caption style='caption-side:bottom'>CSS note</caption><tr><td>CSS cell</td></tr></table><p>After CSS</p>");
+    assert_eq!(texts(&f), ["table1x1", "NormalNone:CSS note", "NormalNone:After CSS"]);
+
+    let f = parse("<table><caption align='bottom'>Legacy note</caption><tr><td>Legacy cell</td></tr></table><p>After legacy</p>");
+    assert_eq!(texts(&f), ["table1x1", "NormalNone:Legacy note", "NormalNone:After legacy"]);
+
+    let f = parse("<table style='caption-side:bottom'><caption>Inherited note</caption><tr><td>Cell</td></tr></table>");
+    assert_eq!(texts(&f), ["table1x1", "NormalNone:Inherited note"]);
+
+    for html in [
+        "<table><caption>Top note</caption><tr><td>Top cell</td></tr></table>",
+        "<table><caption align='top'>Align top note</caption><tr><td>Align top cell</td></tr></table>",
+        "<table><caption style='caption-side:top'>CSS top note</caption><tr><td>CSS top cell</td></tr></table>",
+        "<table><caption align='bottom' style='caption-side:top'>CSS wins note</caption><tr><td>Cell</td></tr></table>",
+    ] {
+        let f = parse(html);
+        assert_eq!(f.blocks.len(), 2, "{html}: {:?}", texts(&f));
+        let FBlock::Para(caption) = &f.blocks[0] else { panic!("{html}: caption before table") };
+        assert!(matches!(caption.text().as_str(), "Top note" | "Align top note" | "CSS top note" | "CSS wins note"), "{html}");
+        assert!(matches!(&f.blocks[1], FBlock::Table(_)), "{html}");
+    }
+
+    // `caption-side` inherits. Explicit inheritance overrides an earlier declaration
+    // or a legacy presentational hint, while `initial` always goes back to top.
+    for (table, align, css, bottom) in [
+        ("bottom", "top", "caption-side:unset", true),
+        ("bottom", "top", "caption-side:top; caption-side:inherit", true),
+        ("top", "bottom", "caption-side:inherit", false),
+        ("bottom", "bottom", "caption-side:initial", false),
+    ] {
+        let html =
+            format!("<table style='caption-side:{table}'><caption align='{align}' style='{css}'>Caption</caption><tr><td>Cell</td></tr></table>");
+        let f = parse(&html);
+        let order = if bottom { ["table1x1", "NormalNone:Caption"] } else { ["NormalNone:Caption", "table1x1"] };
+        assert_eq!(texts(&f), order, "{html}");
+    }
+
+    // A nested table's bottom caption stays in its own cell, before the cell's following
+    // paragraph, not at the outer table level.
+    let f = parse(
+        "<table><tr><td><table><caption style='caption-side:bottom'>Inner note</caption><tr><td>Inner cell</td></tr></table><p>After inner</p></td></tr></table><p>After outer</p>",
+    );
+    assert_eq!(texts(&f), ["table1x1", "NormalNone:After outer"]);
+    let FBlock::Table(outer) = &f.blocks[0] else { panic!("outer table") };
+    let cell = &outer.rows[0][0];
+    assert_eq!(cell.blocks.len(), 3, "{:?}", cell.blocks);
+    assert!(matches!(&cell.blocks[0], FBlock::Table(_)));
+    assert!(matches!(&cell.blocks[1], FBlock::Para(p) if p.text() == "Inner note"));
+    assert!(matches!(&cell.blocks[2], FBlock::Para(p) if p.text() == "After inner"));
+}
+
+#[test]
 fn borderless_tables_get_no_grid_style() {
     assert_eq!(table_style("<table><tr><td>a<td>b</table>").as_deref(), Some(""));
     assert_eq!(table_style("<table style='border:none'><tr><td style='border:0'>a</table>").as_deref(), Some(""));
@@ -2770,4 +2823,188 @@ fn a_start_override_sets_the_ol_start() {
     let html = export(&d);
     assert_eq!(html.matches("<ol").count(), 2, "{html}");
     assert!(html.contains("<ol start=\"5\">"), "{html}");
+}
+
+#[test]
+fn a_page_break_before_a_bottom_captioned_table_goes_to_the_table() {
+    let cell_break = |html: &str| {
+        let f = parse(html);
+        let breaks: Vec<(String, bool)> =
+            f.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some((p.text(), p.page_break)) } else { None }).collect();
+        let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("{html}: table") };
+        let FBlock::Para(cell) = &t.rows[0][0].blocks[0] else { panic!("{html}: cell paragraph") };
+        (cell.page_break, breaks)
+    };
+    for html in [
+        "<p style='page-break-after:always'>Before</p><table><caption style='caption-side:bottom'>Caption</caption><tr><td>Cell</td></tr></table>",
+        "<table style='page-break-before:always'><caption style='caption-side:bottom'>Caption</caption><tr><td>Cell</td></tr></table>",
+        "<div style='page-break-before:always'><table><caption style='caption-side:bottom'>Caption</caption><tr><td>Cell</td></tr></table></div>",
+    ] {
+        let (cell, paras) = cell_break(html);
+        assert!(cell, "{html}: the table's first cell starts the page");
+        assert!(paras.iter().all(|(text, brk)| text != "Caption" || !brk), "{html}: {paras:?}");
+    }
+}
+
+/// The paragraphs in output order, those in cells too; `|` marks one that starts a page.
+fn page_starts(html: &str) -> String {
+    fn walk(blocks: &[FBlock], out: &mut Vec<String>) {
+        for block in blocks {
+            match block {
+                FBlock::Para(p) => out.push(format!("{}{}", if p.page_break { "|" } else { "" }, p.text())),
+                FBlock::Table(t) => t.rows.iter().flatten().for_each(|cell| walk(&cell.blocks, out)),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&parse(html).blocks, &mut out);
+    out.join(" ")
+}
+
+#[test]
+fn page_breaks_around_a_bottom_caption_stay_with_their_own_blocks() {
+    for (html, order) in [
+        (
+            "<table><caption style='caption-side:bottom; break-before:page; break-after:page'>N</caption><tr><td>C</td></tr></table><p>Z</p>",
+            "C |N |Z",
+        ),
+        (
+            "<table><caption style='caption-side:bottom'><p style='break-after:page'>N</p><p>M</p></caption><tr><td>C</td></tr></table><p>Z</p>",
+            "C N |M Z",
+        ),
+        // Without its end tag, the caption stays open around the rows.
+        (
+            "<table style='break-before:page; break-after:page'><caption style='caption-side:bottom; break-before:page'>N<tr style='break-after:page'><td>C<tr><td>D</table><p>Z</p>",
+            "|C |D |N |Z",
+        ),
+        // Written after the rows, the caption stays with them.
+        ("<table><tr style='break-after:page'><td>C</td></tr><caption style='caption-side:bottom'>N</caption></table><p>Z</p>", "C N |Z"),
+        // A break after the first of two captions falls between them.
+        (
+            "<table style='caption-side:bottom'><caption style='break-after:page'>N</caption><caption>M</caption><tr><td>C</td></tr></table><p>Z</p>",
+            "C N |M Z",
+        ),
+        // An empty one between them doesn't use it up, and a break after the rows stays behind them all.
+        (
+            "<table style='caption-side:bottom'><tr style='break-after:page'><td>C</td></tr><caption style='break-after:page'>N</caption><caption></caption><caption>M</caption></table><p>Z</p>",
+            "C N |M |Z",
+        ),
+    ] {
+        assert_eq!(page_starts(html), order, "{html}");
+    }
+}
+
+#[test]
+fn a_bottom_captioned_table_starts_a_page_without_text_in_its_first_cell() {
+    for (inner, order) in [
+        // The empty cell takes the break. In the next cell it would not move the table.
+        ("<caption>N</caption><tr><td></td><td>C</td></tr>", "| C N Z"),
+        // Nor would it in a nested table: the break comes before that one.
+        ("<caption>N</caption><tr><td><table><tr><td>C</td></tr></table></td></tr>", "| C N Z"),
+        // Without rows, the caption takes it, or what comes next.
+        ("<caption>N</caption>", "|N Z"),
+        ("<caption></caption>", "|Z"),
+    ] {
+        let html = format!("<table style='caption-side:bottom; break-before:page'>{inner}</table><p>Z</p>");
+        assert_eq!(page_starts(&html), order, "{html}");
+    }
+}
+
+#[test]
+fn a_page_break_asked_for_twice_is_used_once() {
+    for (html, order) in [
+        (
+            "<table style='break-before:page'><caption style='caption-side:bottom'>N</caption><tr><td><p style='break-before:page'>C</p><p>D</p></td></tr></table>",
+            "|C D N",
+        ),
+        (
+            "<table><caption style='caption-side:bottom; break-after:page'>N</caption><tr><td>C</td></tr></table><p style='break-before:page'>Y</p><p>Z</p>",
+            "C N |Y Z",
+        ),
+    ] {
+        assert_eq!(page_starts(html), order, "{html}");
+    }
+}
+
+#[test]
+fn nested_blocks_that_each_ask_for_a_page_break_give_one() {
+    let html = "<div style='break-before:page'><div style='break-before:page'><p>A</p><p>B</p></div></div>";
+    assert_eq!(page_starts(html), "|A B");
+}
+
+#[test]
+fn a_page_break_before_a_table_stays_there_when_its_bottom_caption_comes_after_the_rows() {
+    let caption = "<caption style='caption-side:bottom'>N</caption>";
+    for (rows, order) in [
+        // Nothing in the row can take the break.
+        ("<tr><td></td></tr>", "A | N Z"),
+        // A later cell, a nested table or the text after a rule takes it, which doesn't move the table.
+        ("<tr><td></td><td>C</td></tr>", "A | C N Z"),
+        ("<tr><td><table><tr><td>C</td></tr></table></td><td>D</td></tr>", "A | C D N Z"),
+        ("<tr><td><hr>C</td></tr>", "A | C N Z"),
+        // A break after the row is another one.
+        ("<tr style='break-after:page'><td>C</td></tr>", "A |C N |Z"),
+        // A second caption leaves the breaks in the rows after the first alone.
+        ("<tr><td>C</td></tr><caption style='caption-side:bottom'>M</caption><tr><td><p style='break-before:page'>D</p></td></tr>", "A |C |D M N Z"),
+        // A row without cells: the caption takes it.
+        ("<tr></tr>", "A |N Z"),
+        // A stray line break before the caption changes nothing.
+        ("<tr><td></td><td>C</td></tr><br>", "A | C N Z"),
+    ] {
+        let html = format!("<p style='break-after:page'>A</p><table>{rows}{caption}</table><p>Z</p>");
+        assert_eq!(page_starts(&html), order, "{html}");
+    }
+}
+
+#[test]
+fn page_breaks_asked_for_in_the_cells_stay_when_the_table_starts_a_page() {
+    for (rows, order) in [
+        // A nested table asks for one, wherever its own caption is written.
+        ("<tr><td><table style='break-before:page'><caption>M</caption><tr><td>C</td></tr></table></td></tr>", "A | |C M N Z"),
+        ("<tr><td><table style='break-before:page'><tr><td>C</td></tr><caption>M</caption></table></td></tr>", "A | |C M N Z"),
+        // The first text does, but not in the first cell.
+        ("<tr><td></td><td><p style='break-before:page'>C</p></td></tr>", "A | |C N Z"),
+        // A row without text does.
+        ("<tr style='break-after:page'><td></td></tr>", "A | N |Z"),
+        // The line break that editors put into an empty cell doesn't use up the page break.
+        ("<tr><td><br></td><td>C</td></tr>", "A | C N Z"),
+    ] {
+        // It makes no difference whether the caption comes before the rows or after them.
+        for inner in [format!("<caption>N</caption>{rows}"), format!("{rows}<caption>N</caption>")] {
+            let html = format!("<p style='break-after:page'>A</p><table style='caption-side:bottom'>{inner}</table><p>Z</p>");
+            assert_eq!(page_starts(&html), order, "{html}");
+        }
+    }
+}
+
+#[test]
+fn a_page_break_before_a_table_without_a_bottom_caption_goes_to_the_first_text() {
+    for (inner, order) in [
+        ("<tr><td>C</td></tr>", "A |C Z"),
+        ("<tr><td></td><td>C</td></tr>", "A |C Z"),
+        ("<tr><td></td></tr>", "A |Z"),
+        // A top caption or misplaced text after cells is put out before the table, but takes the
+        // break only if those cells have no text.
+        ("<tr><td></td></tr><caption>N</caption>", "A |N Z"),
+        ("<tr><td></td>N<td>C</td></tr>", "A |N C Z"),
+        ("<tr><td>C</td></tr><caption>N</caption>", "A N |C Z"),
+    ] {
+        let html = format!("<p style='break-after:page'>A</p><table>{inner}</table><p>Z</p>");
+        assert_eq!(page_starts(&html), order, "{html}");
+    }
+}
+
+#[test]
+fn a_table_that_starts_with_a_bottom_captioned_one_still_starts_a_page() {
+    let inner = "<table style='caption-side:bottom'><caption>M</caption><tr><td>C</td></tr></table>";
+    for (row, order) in [
+        // The first cell gets a paragraph for the break: in the inner table it would not move the outer one.
+        (format!("<td>{inner}</td>"), "A | C M Z"),
+        // Only at the start of the first cell: elsewhere the first text takes it, as ever.
+        (format!("<td><p>B</p>{inner}</td>"), "A |B C M Z"),
+        (format!("<td></td><td>{inner}</td>"), "A |C M Z"),
+    ] {
+        let html = format!("<p style='break-after:page'>A</p><table><tr>{row}</tr></table><p>Z</p>");
+        assert_eq!(page_starts(&html), order, "{html}");
+    }
 }

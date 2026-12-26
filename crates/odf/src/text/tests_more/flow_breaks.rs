@@ -160,6 +160,29 @@ fn a_table_starting_a_page_starts_it() {
     assert_eq!(c.matches(r#"fo:break-before="page""#).count(), 2, "{c}");
 }
 
+/// A table that HTML puts on a new page starts it in the ODT too, whatever its first cell holds and
+/// wherever its caption is written. A table nested there has only its own break.
+#[test]
+fn a_table_starting_a_page_in_html_starts_it() {
+    for (cell, breaks) in [
+        ("C", vec![true]),
+        ("", vec![true]),
+        ("<table><tr><td>C</td></tr></table>", vec![true, false]),
+        ("<table style='break-before:page'><caption>M</caption><tr><td>C</td></tr></table>", vec![true, true]),
+    ] {
+        for html in [
+            format!("<p>A</p><table style='caption-side:bottom; break-before:page'><caption>N</caption><tr><td>{cell}</td></tr></table>"),
+            format!("<p style='break-after:page'>A</p><table style='caption-side:bottom'><tr><td>{cell}</td></tr><caption>N</caption></table>"),
+        ] {
+            let c = content_of(&export(&craft_html::doc::import(&html)).unwrap());
+            // The outer table comes first.
+            let tables: Vec<bool> =
+                c.split("<style:table-properties ").skip(1).map(|t| t.split('>').next().unwrap().contains(r#"fo:break-before="page""#)).collect();
+            assert_eq!(tables, breaks, "{html}: {c}");
+        }
+    }
+}
+
 #[test]
 fn columns_stating_only_their_shares_keep_their_proportions() {
     // LibreOffice's CV template: a table filling the margins whose columns give only
