@@ -8,8 +8,8 @@ use super::model::{
 };
 use super::options::apply_preset;
 use super::{
-    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures, WebSlice,
-    WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
+    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, EYEDROPPER_KEY, FinishAction, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPane,
+    WebPictures, WebSlice, WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
 };
 use crate::contract::Bind;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
@@ -20,8 +20,8 @@ use crate::runtime::memory::SaveKey;
 use crate::runtime::requests::{ColorRequest, PathRequest};
 use craft_behavior::PixelSize;
 use craft_theme::Srgba;
-use egui::Ui;
 use egui::load::SizedTexture;
+use egui::{Pos2, Ui};
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -96,6 +96,14 @@ pub struct HostedSaveForWeb {
     zoom: Option<f32>,
     selection: Vec<[u8; 3]>,
     optimize_state: Option<(f64, OptimizeStart, OptimizeScope)>,
+    /// The pane and picture point of the last Eyedropper click, until the host takes it.
+    sample: Option<(WebPane, Pos2)>,
+    /// The colour the eyedropper last took.
+    eyedropper_color: [u8; 3],
+    /// The tool strip's active tool, as the dialog last reported it.
+    tool: super::panes::WebTool,
+    /// Whether Toggle Slices Visibility hid the slices, as the dialog last reported it.
+    slices_hidden: bool,
 }
 
 impl HostedSaveForWeb {
@@ -169,6 +177,24 @@ impl HostedSaveForWeb {
     pub fn ok_label(mut self, label: impl Into<Label>) -> Self {
         self.ok_label = Some(label.into());
         self
+    }
+
+    /// The pane and the point of its picture, in the picture's pixels, of the last Eyedropper click, once. The host
+    /// reads that pixel of the picture it gave the pane and answers its colour with
+    /// [`answer_eyedropper`](Self::answer_eyedropper).
+    pub fn take_eyedropper_sample(&mut self) -> Option<(WebPane, Pos2)> {
+        self.sample.take()
+    }
+
+    /// The colour of the pixel the last Eyedropper click landed on: the tool strip's eyedropper colour from the next
+    /// pass on.
+    pub fn answer_eyedropper(&mut self, color: Srgba) {
+        self.requests.answer_eyedropper(EYEDROPPER_KEY, color);
+    }
+
+    /// The colour the eyedropper last took; black until it takes one.
+    pub fn eyedropper_color(&self) -> [u8; 3] {
+        self.eyedropper_color
     }
 
     /// Preview in Browser was pressed since the last call, once; the host previews `current()`.
@@ -282,6 +308,10 @@ impl HostedSaveForWeb {
             zoom: None,
             selection: Vec::new(),
             optimize_state: None,
+            sample: None,
+            eyedropper_color: [0, 0, 0],
+            tool: super::panes::WebTool::default(),
+            slices_hidden: false,
         }
     }
 
@@ -452,6 +482,9 @@ impl StackDialog for HostedSaveForWeb {
         map.insert("zoom".to_owned(), self.zoom.map_or_else(|| Value::from("fit"), Value::from));
         map.insert("choice".to_owned(), Value::from(if self.done { "done" } else { "save" }));
         map.insert("colorSelection".to_owned(), self.selection.iter().map(|color| Value::String(hex(*color))).collect());
+        map.insert("eyedropperColor".to_owned(), Value::String(hex(self.eyedropper_color)));
+        map.insert("tool".to_owned(), serde_json::to_value(self.tool).ok()?);
+        map.insert("slicesVisible".to_owned(), Value::from(!self.slices.is_empty() && !self.slices_hidden));
         if let Some((k, start, scope)) = self.optimize_state {
             map.insert("optimizeK".to_owned(), Value::from(k));
             map.insert("optimizeStart".to_owned(), serde_json::to_value(start).ok()?);
@@ -484,6 +517,18 @@ impl StackDialog for HostedSaveForWeb {
                 let kbps = value.as_f64().filter(|kbps| WEB_SPEEDS.contains(kbps)).ok_or_else(rejected)?;
                 self.speed = kbps;
                 self.inputs.push(WebInput::Speed(kbps));
+                Ok(())
+            }
+            "tool" => {
+                self.tool = parsed(field, &value)?;
+                self.inputs.push(WebInput::Tool(self.tool));
+                Ok(())
+            }
+            // As the strip's toggle, which is disabled while the document has no slices.
+            "slicesVisible" => {
+                let visible = value.as_bool().filter(|_| !self.slices.is_empty()).ok_or_else(rejected)?;
+                self.slices_hidden = !visible;
+                self.inputs.push(WebInput::SlicesVisible(visible));
                 Ok(())
             }
             "zoom" => {
@@ -671,6 +716,12 @@ impl StackDialog for HostedSaveForWeb {
         self.speed = shown.speed;
         self.zoom = shown.zoom;
         self.selection = shown.selection;
+        self.eyedropper_color = shown.eyedropper_color;
+        self.tool = shown.tool;
+        self.slices_hidden = shown.slices_hidden;
+        if shown.eyedropper.is_some() {
+            self.sample = shown.eyedropper;
+        }
         self.optimize_state = shown.optimize_state;
         if !measuring
             && !self.variant_pending

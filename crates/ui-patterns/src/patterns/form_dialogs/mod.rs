@@ -119,10 +119,10 @@ pub(crate) mod section_list;
 pub(crate) mod watermark;
 
 pub use save_for_web::{
-    Animation, BrowserPreview, ColorTable, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, MATTE_COLOR_KEY, OptimizeAnswer,
-    OptimizeRequest, OptimizeScope, OptimizeStart, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog, SaveForWebOptions, SaveForWebOutput,
-    SaveForWebResult, SaveForWebWords, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPane,
-    WebPictures, WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
+    Animation, BrowserPreview, ColorTable, ColorTableEdit, ColorTableEvent, Dither, EYEDROPPER_KEY, HostedSaveForWeb, MATTE_COLOR_KEY,
+    OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog, SaveForWebOptions,
+    SaveForWebOutput, SaveForWebResult, SaveForWebWords, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat,
+    WebMetadata, WebPane, WebPictures, WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
 };
 pub use section_list::SectionList;
 pub use watermark::{ROTATIONS, WATERMARK_IMAGE_KEY, Watermark, WatermarkOutput, WatermarkSettings, WatermarkStyle, WatermarkWords};

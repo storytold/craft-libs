@@ -59,6 +59,10 @@ pub const MATTE_COLOR_KEY: &str = "web.matte";
 /// The key of the colour request the dialog files for an edited palette entry.
 pub const PALETTE_COLOR_KEY: &str = "web.palette";
 
+/// The key of the eyedropper answer: the colour of the pixel an Eyedropper click landed on
+/// ([`SaveForWebOutput::eyedropper`]), which [`HostedSaveForWeb::answer_eyedropper`] gives back.
+pub const EYEDROPPER_KEY: &str = "web.eyedropper";
+
 /// The key of the path request Save… files.
 pub const SAVE_PATH_KEY: &str = "web.save";
 
@@ -98,8 +102,9 @@ const MAX_PERCENT: f64 = 1000.0;
 /// The zoom range of the panes, as fractions of the picture's size.
 const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.0001..=32.0;
 
-/// The size the dialog opens at until the user resizes it, in points; a view with fewer panes keeps it.
-const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 760.0);
+/// The size the dialog opens at until the user resizes it, in points; a view with fewer panes keeps it. Wide enough
+/// that the four-up comparison takes half of it beside the tool strip and the settings column.
+const OPEN_SIZE: egui::Vec2 = egui::vec2(1152.0, 760.0);
 
 /// The least size the user can resize the dialog to, in points: two panes beside the settings column.
 const LEAST_SIZE: egui::Vec2 = egui::vec2(720.0, 520.0);
@@ -321,6 +326,10 @@ enum WebInput {
     OptimizeStart(OptimizeStart),
     OptimizeUse(OptimizeScope),
     OptimizeGo,
+    /// The tool strip's active tool.
+    Tool(panes::WebTool),
+    /// Whether the slice outlines and numbers show.
+    SlicesVisible(bool),
 }
 
 /// What the dialog keeps in its root container's slot besides the settings.
@@ -351,6 +360,12 @@ struct Live {
     /// The Preset row's picker.
     preset: PresetState<String>,
     optimize: OptimizeRows,
+    /// The tool strip's active tool; Hand when the dialog opens.
+    tool: panes::WebTool,
+    /// The colour the eyedropper last took; black until it takes one.
+    eyedropper: [u8; 3],
+    /// Toggle Slices Visibility hid the slice outlines and numbers.
+    slices_hidden: bool,
 }
 
 #[derive(Clone)]
@@ -389,6 +404,9 @@ impl Default for Live {
             speed: OPENING_SPEED,
             preset: PresetState::new(),
             optimize: OptimizeRows::default(),
+            tool: panes::WebTool::default(),
+            eyedropper: [0, 0, 0],
+            slices_hidden: false,
         }
     }
 }
@@ -428,6 +446,8 @@ impl Live {
                 WebInput::Speed(kbps) => self.speed = *kbps,
                 WebInput::Zoom(None) => self.shared = PreviewView::fitting().zoom_range(ZOOM_RANGE),
                 WebInput::Zoom(Some(scale)) => self.shared = self.shared.zoomed_to(*scale),
+                WebInput::Tool(tool) => self.tool = *tool,
+                WebInput::SlicesVisible(visible) => self.slices_hidden = !visible,
                 WebInput::Selection(colors) => {
                     let cells: Vec<usize> = palette
                         .map(|palette| colors.iter().filter_map(|color| palette.iter().position(|shown| shown == color)).collect())
@@ -504,6 +524,16 @@ pub struct SaveForWebOutput {
     pub zoom: Option<f32>,
     /// The colours of the selected Color Table cells.
     pub selection: Vec<[u8; 3]>,
+    /// The pane and the point of its picture (in the picture's pixels from its top-left corner) an Eyedropper click
+    /// landed on this pass. The host answers the pixel's colour under [`EYEDROPPER_KEY`]
+    /// ([`HostRequests::answer_eyedropper`]); the answer becomes the eyedropper colour.
+    pub eyedropper: Option<(WebPane, egui::Pos2)>,
+    /// The colour the eyedropper last took; black until it takes one.
+    pub eyedropper_color: [u8; 3],
+    /// The tool strip's active tool.
+    tool: panes::WebTool,
+    /// Toggle Slices Visibility hid the slices.
+    slices_hidden: bool,
 }
 
 impl Outcome for SaveForWebOutput {
@@ -748,6 +778,7 @@ impl<'a> SaveForWebDialog<'a> {
         let mut finished = SaveForWebOptions::default();
         let mut reported = options::Asked::default();
         let mut browser_pressed = false;
+        let mut eyedropper = None;
         let shown = form.show(ui, |ui, cx, options| {
             let mut live = cx.memory::<Live>().clone();
             let mut restored = false;
@@ -787,6 +818,10 @@ impl<'a> SaveForWebDialog<'a> {
                             asked.table.push(ColorTableEvent { edit: ColorTableEdit::Shift([r, g, b]), colors: vec![from] });
                         }
                     }
+                    HostAnswer::Eyedropper { key, color } if key == EYEDROPPER_KEY => {
+                        let Rgba([r, g, b, _]) = color.to_rgba();
+                        live.eyedropper = [r, g, b];
+                    }
                     HostAnswer::Path { key, path } if key == SAVE_PATH_KEY => {
                         chosen = Some(path);
                         cx.request_close_as(CloseReason::Activated);
@@ -816,11 +851,13 @@ impl<'a> SaveForWebDialog<'a> {
             live.apply(&inputs, palette, options, &mut asked);
 
             let mut slice_click = None;
+            let mut sample = None;
             let mut adopted_variant = false;
             let failed = failed_of(&pictures, live.selected);
             // The settings column is as wide as its rows, so none is cut at its edge; the panes take the rest.
             Row::new().fill().gap(Gap::Section).show(ui, |ui, _| {
                 let mut variant_click = None;
+                panes::tool_strip(ui, &mut live, !slices.is_empty());
                 Stack::new().fill().gap(Gap::Stack).id_salt("preview").show(ui, |ui, _| {
                     let reads = panes::Panes {
                         words: &words,
@@ -836,7 +873,7 @@ impl<'a> SaveForWebDialog<'a> {
                         browser: &browser_preview,
                         speed: live.speed,
                     };
-                    variant_click = panes::show(ui, &reads, &mut live, &mut slice_click, &mut browser_pressed);
+                    variant_click = panes::show(ui, &reads, &mut live, &mut slice_click, &mut sample, &mut browser_pressed);
                     if let Some(warning) = &slice_warning {
                         Text::new(warning.clone()).role(TypeRole::Caption).tone(Tone::Warn).show(ui);
                     }
@@ -943,6 +980,9 @@ impl<'a> SaveForWebDialog<'a> {
             }
             *cx.memory::<Live>() = live.clone();
             let accepts = !live.optimize.open;
+            if !measuring {
+                eyedropper = sample;
+            }
             after = live;
             finished = options.clone();
             reported = asked;
@@ -1014,6 +1054,10 @@ impl<'a> SaveForWebDialog<'a> {
             speed: live.speed,
             zoom: (!live.shared.fit).then_some(live.shared.transform.scale),
             selection: live.selected_colors(palette),
+            eyedropper,
+            eyedropper_color: live.eyedropper,
+            tool: live.tool,
+            slices_hidden: live.slices_hidden,
         }
     }
 }

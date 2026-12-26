@@ -1,6 +1,6 @@
 //! Save for Web on a `DialogHost`: slice selection, palette edits and the animation clock.
 
-use craft_behavior::PixelSize;
+use craft_behavior::{Mixed, PixelSize};
 use craft_theme::Srgba;
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
@@ -1471,4 +1471,299 @@ fn the_dialog_keeps_its_size_across_views_and_resizes_by_its_edge() {
     fixture.drag_at(pos2(one_pane.right() - 1.0, one_pane.center().y), vec2(120.0, 0.0)).idle(4);
     let dragged = dialog_rect(&fixture);
     assert!(dragged.width() > one_pane.width() + 60.0, "the right edge widens the dialog: {dragged:?} from {one_pane:?}");
+}
+
+/// The tool strip's items, top to bottom.
+const TOOL_STRIP: [&str; 6] = ["Hand Tool", "Slice Select Tool", "Zoom Tool", "Eyedropper Tool", "Eyedropper Color", "Toggle Slices Visibility"];
+
+/// Whether the strip item named `name` is pressed (the active tool, or slices shown).
+fn pressed(fixture: &Fixture, name: &str) -> bool {
+    let item = fixture.by_label(name).expect("the strip item");
+    fixture.tree().toggled_of(item.node) == Some(Mixed::Same(true))
+}
+
+/// Makes `name` the active tool with a click.
+fn pick_tool(fixture: &mut Fixture, name: &str) {
+    let tool = fixture.by_label(name).expect("the tool");
+    fixture.click(&tool).idle(2);
+}
+
+/// The panes' zoom as the automation reads it; `None` while they fit.
+fn zoom(host: &Rc<RefCell<DialogHost>>) -> Option<f64> {
+    let fields = host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(|web| web.json_fields()).expect("the fields");
+    fields["zoom"].as_f64()
+}
+
+/// The strip runs down the left edge, beside the panes, in the reference order (photocraft#26515); Hand is active when
+/// the dialog opens, and a picked tool is the one pressed.
+#[trial]
+fn the_tool_strip_lists_its_items_down_the_left_edge_with_hand_active() {
+    let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).slices(slices()));
+    let items: Vec<_> = TOOL_STRIP.iter().map(|name| fixture.by_label(name).expect("the strip has the item")).collect();
+    for (pair, names) in items.windows(2).zip(TOOL_STRIP.windows(2)) {
+        assert!(pair[0].center().y < pair[1].center().y, "{} comes before {}", names[0], names[1]);
+    }
+    let panes = pane_rects(&fixture);
+    assert!(!panes.is_empty(), "the panes show");
+    for (item, name) in items.iter().zip(TOOL_STRIP) {
+        assert!(panes.iter().all(|pane| item.rect.right() <= pane.left()), "{name} lies left of the panes");
+    }
+    assert!(pressed(&fixture, "Hand Tool"), "Hand is active when the dialog opens");
+    assert!(!pressed(&fixture, "Zoom Tool"));
+
+    pick_tool(&mut fixture, "Zoom Tool");
+    assert!(pressed(&fixture, "Zoom Tool"), "the picked tool is active");
+    assert!(!pressed(&fixture, "Hand Tool"), "one tool is active at a time");
+    pick_tool(&mut fixture, "Zoom Tool");
+    assert!(pressed(&fixture, "Zoom Tool"), "a click on the active tool keeps it");
+}
+
+/// The tools work by keyboard: Space on a focused tool makes it active.
+#[trial]
+fn space_on_a_focused_tool_makes_it_active() {
+    let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let tool = fixture.by_label("Eyedropper Tool").expect("the Eyedropper tool");
+    fixture.access(AccessActionKind::Focus, &tool).idle(1);
+    fixture.key(Key::Space, Modifiers::NONE).idle(3);
+    assert!(pressed(&fixture, "Eyedropper Tool"), "Space activates the focused tool");
+    assert!(!pressed(&fixture, "Hand Tool"));
+}
+
+/// With Zoom a click zooms in one step and Alt-click zooms out; the click selects no slice.
+#[trial]
+fn the_zoom_tool_zooms_in_on_a_click_and_out_on_an_alt_click() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).slices(slices()));
+    let actual = fixture.by_label("100%").expect("the 100% button");
+    fixture.click(&actual).settle();
+    let before = zoom(&host).expect("100% is a zoom");
+    pick_tool(&mut fixture, "Zoom Tool");
+    click_picture(&mut fixture, pos2(150.0, 50.0));
+    fixture.settle();
+    let zoomed = zoom(&host).expect("the click zooms");
+    assert!(zoomed > before, "a click zooms in: {zoomed} from {before}");
+    assert_eq!(current(&host).slices, WebSlices::All, "a Zoom click selects no slice");
+
+    fixture.advance(1.0);
+    let pane = fixture.by_label(ORIGINAL_PANE).expect("the Original pane");
+    fixture.hold(Modifiers::ALT);
+    fixture.click_at(pane.rect.center()).idle(2);
+    fixture.hold(Modifiers::NONE);
+    fixture.settle();
+    let out = zoom(&host).expect("Alt-click zooms");
+    assert!(out < zoomed, "Alt-click zooms out: {out} from {zoomed}");
+}
+
+/// A Zoom click keeps the picture point under the pointer where it is, once the picture is larger than the pane (a
+/// picture that fits stays centred): the Eyedropper reads the same point at the same place before and after.
+#[trial]
+fn the_zoom_tool_zooms_about_the_clicked_point() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let actual = fixture.by_label("100%").expect("the 100% button");
+    fixture.click(&actual).settle();
+    let pane = fixture.by_label(ORIGINAL_PANE).expect("the Original pane");
+    let spot = pane.rect.center() + vec2(60.0, 30.0);
+    let point_at_spot = |fixture: &mut Fixture| {
+        pick_tool(fixture, "Eyedropper Tool");
+        fixture.advance(1.0);
+        fixture.click_at(spot).idle(2);
+        let sample = host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(HostedSaveForWeb::take_eyedropper_sample);
+        sample.expect("the spot is on the picture").1
+    };
+    pick_tool(&mut fixture, "Zoom Tool");
+    for _ in 0..12 {
+        let covers = |zoom: f64| {
+            zoom * f64::from(IMAGE.width) > f64::from(pane.rect.width()) && zoom * f64::from(IMAGE.height) > f64::from(pane.rect.height())
+        };
+        if zoom(&host).is_some_and(covers) {
+            break;
+        }
+        fixture.advance(1.0);
+        fixture.click_at(spot).idle(2);
+        fixture.settle();
+    }
+    let before = point_at_spot(&mut fixture);
+    let zoom_before = zoom(&host).expect("zoomed");
+    pick_tool(&mut fixture, "Zoom Tool");
+    fixture.advance(1.0);
+    fixture.click_at(spot).idle(2);
+    fixture.settle();
+    assert!(zoom(&host).is_some_and(|zoom| zoom > zoom_before), "the click zooms in further");
+    let after = point_at_spot(&mut fixture);
+    assert!((after - before).length() < 1.0, "the point under the pointer stays: {after:?} from {before:?}");
+}
+
+/// Quick clicks stay the tool's: the second of two Zoom clicks zooms a second step instead of returning the panes to
+/// fit, and the second of two Eyedropper clicks takes a sample and leaves the zoom alone.
+#[trial]
+fn quick_clicks_stay_with_the_zoom_and_eyedropper_tools() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let actual = fixture.by_label("100%").expect("the 100% button");
+    fixture.click(&actual).settle();
+    let before = zoom(&host).expect("100% is a zoom");
+    pick_tool(&mut fixture, "Zoom Tool");
+    fixture.advance(1.0);
+    click_picture(&mut fixture, pos2(100.0, 50.0));
+    fixture.settle();
+    let once = zoom(&host).expect("the click zooms");
+    let pane = fixture.by_label(ORIGINAL_PANE).expect("the Original pane");
+    fixture.click_at(pane.rect.center()).idle(2);
+    fixture.click_at(pane.rect.center()).idle(2);
+    fixture.settle();
+    let after = zoom(&host).expect("quick clicks do not return the panes to fit");
+    assert!(once > before && after > once, "each quick click zooms a step: {before}, {once}, {after}");
+
+    pick_tool(&mut fixture, "Eyedropper Tool");
+    fixture.advance(1.0);
+    let take = |host: &Rc<RefCell<DialogHost>>| host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(HostedSaveForWeb::take_eyedropper_sample);
+    fixture.click_at(pane.rect.center()).idle(2);
+    assert!(take(&host).is_some(), "the first click takes a sample");
+    fixture.click_at(pane.rect.center()).idle(2);
+    assert!(take(&host).is_some(), "a quick second click takes a sample too");
+    fixture.settle();
+    assert_eq!(zoom(&host), Some(after), "and keeps the zoom");
+}
+
+/// Zoom and Eyedropper work by keyboard: Space on the focused pane is the tool's click at the pane's centre.
+#[trial]
+fn space_on_a_focused_pane_is_the_tools_click_at_its_centre() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).slices(slices()));
+    let actual = fixture.by_label("100%").expect("the 100% button");
+    fixture.click(&actual).settle();
+    let before = zoom(&host).expect("100% is a zoom");
+    let take = |host: &Rc<RefCell<DialogHost>>| host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(HostedSaveForWeb::take_eyedropper_sample);
+    let space_on_pane = |fixture: &mut Fixture| {
+        let pane = fixture.by_label(ORIGINAL_PANE).expect("the Original pane");
+        fixture.access(AccessActionKind::Focus, &pane).idle(1);
+        fixture.key(Key::Space, Modifiers::NONE).idle(3);
+    };
+
+    space_on_pane(&mut fixture);
+    assert_eq!(zoom(&host), Some(before), "with Hand, Space on a pane does nothing");
+    assert_eq!(current(&host).slices, WebSlices::All);
+
+    pick_tool(&mut fixture, "Eyedropper Tool");
+    space_on_pane(&mut fixture);
+    let (pane, point) = take(&host).expect("Space takes a sample");
+    assert_eq!(pane, WebPane::Original, "the sample names the focused pane");
+    let centre = pos2(IMAGE.width as f32 / 2.0, IMAGE.height as f32 / 2.0);
+    assert!((point - centre).length() < 1.5, "the sample is the pixel at the pane's centre: {point:?}");
+
+    pick_tool(&mut fixture, "Zoom Tool");
+    space_on_pane(&mut fixture);
+    fixture.settle();
+    assert!(zoom(&host).is_some_and(|zoom| zoom > before), "Space zooms in with the Zoom tool");
+}
+
+/// With Slice Select a click selects a slice and Shift-click adds one, as a pane click does.
+#[trial]
+fn the_slice_select_tool_selects_slices() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).slices(slices()));
+    let actual = fixture.by_label("100%").expect("the 100% button");
+    fixture.click(&actual).settle();
+    pick_tool(&mut fixture, "Slice Select Tool");
+    click_picture(&mut fixture, pos2(50.0, 50.0));
+    assert_eq!(current(&host).slices, WebSlices::Selected(vec![1]), "a click selects the slice under it");
+    fixture.advance(1.0);
+    fixture.hold(Modifiers::SHIFT);
+    click_picture(&mut fixture, pos2(150.0, 50.0));
+    fixture.hold(Modifiers::NONE);
+    assert_eq!(current(&host).slices, WebSlices::Selected(vec![1, 2]), "Shift adds a slice");
+}
+
+/// With Eyedropper a click asks the host for the pixel under it, and the host's answer is the eyedropper colour, black
+/// until then.
+#[trial]
+fn the_eyedropper_takes_the_clicked_pixel_into_its_swatch() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).slices(slices()));
+    let actual = fixture.by_label("100%").expect("the 100% button");
+    fixture.click(&actual).settle();
+    let color = |host: &Rc<RefCell<DialogHost>>| host.borrow_mut().get_mut::<HostedSaveForWeb>().map(|web| web.eyedropper_color()).expect("open");
+    assert_eq!(color(&host), [0, 0, 0], "the eyedropper colour is black at first");
+
+    pick_tool(&mut fixture, "Eyedropper Tool");
+    click_picture(&mut fixture, pos2(30.0, 40.0));
+    let sample = host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(HostedSaveForWeb::take_eyedropper_sample);
+    let (pane, point) = sample.expect("the click asks for its pixel");
+    assert_eq!(pane, WebPane::Original, "the sample names the pane clicked");
+    assert!((point - pos2(30.0, 40.0)).length() < 1.5, "the sample is the pixel clicked: {point:?}");
+    assert_eq!(current(&host).slices, WebSlices::All, "an Eyedropper click selects no slice");
+
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_eyedropper(Srgba::rgb(1.0, 0.0, 0.0));
+    fixture.settle();
+    assert_eq!(color(&host), [255, 0, 0], "the host's answer is the eyedropper colour");
+    let fields = host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(|web| web.json_fields()).expect("the fields");
+    assert_eq!(fields["eyedropperColor"].as_str(), Some("#ff0000"), "automation reads the eyedropper colour");
+}
+
+/// How many closed outlines the pass strokes inside the panes: the slices' outlines, while they show.
+fn outlines_in_panes(fixture: &mut Fixture) -> usize {
+    fn count(shape: &egui::Shape, panes: &[Rect]) -> usize {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().map(|shape| count(shape, panes)).sum(),
+            egui::Shape::Path(path) if path.closed => {
+                let bounds = shape.visual_bounding_rect();
+                usize::from(panes.iter().any(|pane| pane.expand(2.0).contains_rect(bounds)))
+            }
+            _ => 0,
+        }
+    }
+    let panes = pane_rects(fixture);
+    fixture.frame_shapes().iter().map(|shape| count(shape, &panes)).sum()
+}
+
+/// Toggle Slices Visibility hides and shows the slices, and is disabled while the document has none.
+#[trial]
+fn toggle_slices_visibility_follows_the_slices() {
+    let (_, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let toggle = fixture.by_label("Toggle Slices Visibility").expect("the toggle");
+    assert!(fixture.tree().is_disabled_key(toggle.node), "no slices, no toggle");
+
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).slices(slices()));
+    let toggle = fixture.by_label("Toggle Slices Visibility").expect("the toggle");
+    assert!(!fixture.tree().is_disabled_key(toggle.node), "slices enable the toggle");
+    assert!(pressed(&fixture, "Toggle Slices Visibility"), "the slices show at first");
+    let shown = outlines_in_panes(&mut fixture);
+    assert!(shown >= slices().len(), "each slice is outlined: {shown}");
+    fixture.click(&toggle).idle(2);
+    assert!(!pressed(&fixture, "Toggle Slices Visibility"), "a click hides them");
+    let hidden = outlines_in_panes(&mut fixture);
+    assert!(hidden + slices().len() <= shown, "the outlines are gone: {hidden} of {shown}");
+    let actual = fixture.by_label("100%").expect("the 100% button");
+    fixture.click(&actual).settle();
+    click_picture(&mut fixture, pos2(50.0, 50.0));
+    assert_eq!(current(&host).slices, WebSlices::All, "a click selects no slice while they are hidden");
+    fixture.advance(1.0);
+    fixture.click(&toggle).idle(2);
+    assert!(pressed(&fixture, "Toggle Slices Visibility"), "a second click shows them");
+    assert_eq!(outlines_in_panes(&mut fixture), shown, "the outlines are back");
+}
+
+/// The automation picks the tool and hides the slices as the strip does, and reads both back.
+#[trial]
+fn automation_picks_the_tool_and_hides_the_slices() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).slices(slices()));
+    let field = |host: &Rc<RefCell<DialogHost>>, name: &str| {
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(|web| web.json_fields()).expect("the fields")[name].clone()
+    };
+    let set = |host: &Rc<RefCell<DialogHost>>, fixture: &Fixture, name: &str, value: serde_json::Value| {
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), name, value)
+    };
+    assert_eq!(field(&host, "tool"), "hand");
+    assert_eq!(field(&host, "slicesVisible"), true);
+
+    set(&host, &fixture, "tool", "zoom".into()).expect("zoom is a tool");
+    set(&host, &fixture, "slicesVisible", false.into()).expect("the document has slices");
+    fixture.idle(3);
+    assert!(pressed(&fixture, "Zoom Tool"), "the strip shows the tool the automation picked");
+    assert!(!pressed(&fixture, "Toggle Slices Visibility"), "and that the slices are hidden");
+    assert_eq!(field(&host, "tool"), "zoom");
+    assert_eq!(field(&host, "slicesVisible"), false);
+    assert!(set(&host, &fixture, "tool", "lasso".into()).is_err(), "an unknown tool is refused");
+
+    pick_tool(&mut fixture, "Slice Select Tool");
+    assert_eq!(field(&host, "tool"), "sliceSelect", "the automation reads the tool the strip picked");
+
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    assert_eq!(field(&host, "slicesVisible"), false, "no slices, none visible");
+    assert!(set(&host, &fixture, "slicesVisible", true.into()).is_err(), "no slices to show");
 }
