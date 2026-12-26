@@ -279,8 +279,11 @@ impl Outcome for GlyphsPanelOutput {
 
 /// How many recent glyphs are kept (Photoshop).
 const RECENT_LIMIT: usize = 25;
-/// The cell size of the grid and its zoom: factors of the medium thumbnail.
-pub const ZOOM: TileZoom = TileZoom::bounded(1.0, 2.625, 0.125, 1.25);
+/// The cell size of the grid and its zoom: factors of the medium thumbnail. The smallest shows 16 columns in a panel
+/// about 305 points wide; at the largest one cell takes the panel's width.
+pub const ZOOM: TileZoom = TileZoom::bounded(0.5625, 10.875, 0.125, 1.25);
+/// What a press of a zoom button adds or takes: from the default, one press shows 5 columns in that panel.
+const ZOOM_BUTTON_STEP: f64 = 0.875;
 /// The cells of the recents strip, as a factor of the medium thumbnail.
 const RECENT_ZOOM: f64 = 0.75;
 /// The room round a glyph in its cell, as a fraction of the cell.
@@ -327,6 +330,14 @@ struct CellsCache {
 struct Marked {
     selection: Selection<usize>,
     host: Option<(GlyphCell, usize)>,
+}
+
+/// The zoom the grid was last shown at, and whether its lead cell was in view then: a new zoom reflows the cells, and
+/// a lead that was in view stays there.
+#[derive(Clone, Copy, Default)]
+struct ZoomView {
+    size: Option<f64>,
+    lead_shown: bool,
 }
 
 /// The glyph a context menu was opened on, and the face it was opened in. Later passes keep this glyph: the grid
@@ -545,7 +556,7 @@ impl<'a> GlyphsPanel<'a> {
             let mut zoom_value = f64::from(state.zoom);
             Row::new().show(ui, |ui, _| {
                 Text::new(info.clone()).show(ui);
-                ThumbnailSlider::new(words.zoom.clone(), Bind::bound(&mut zoom_value), ZOOM).show(ui);
+                ThumbnailSlider::new(words.zoom.clone(), Bind::bound(&mut zoom_value), ZOOM).button_step(ZOOM_BUTTON_STEP).show(ui);
             });
             if !can_insert {
                 Text::new(words.no_text.clone()).show(ui);
@@ -674,13 +685,18 @@ impl<'a> GlyphsPanel<'a> {
                     Text::new(text.clone()).shade(Shade::Muted).show(ui);
                 }
                 _ => {
+                    let view = *cx.memory::<ZoomView>();
+                    let zoomed = view.size.is_some_and(|before| before != size);
+                    let kept_lead = marked.selection.lead.filter(|&at| zoomed && view.lead_shown && at < cells.len());
+                    // The grid narrows a cell wider than itself to its own width.
+                    let factor = if size >= *zoom.end() { size.max(f64::from(ui.available_width() / env.tokens.size.thumb.md)) } else { size };
                     let mut grid = TileGrid::<usize>::new(words.grid.clone())
                         .thumb_size(ThumbSize::Medium)
-                        .zoom(GridZoom::Fixed(size))
+                        .zoom(GridZoom::Fixed(factor))
                         .caption(CaptionPlace::None)
                         .select(SelectMode::Single)
                         .selection(Bind::bound(&mut marked.selection));
-                    if let Some(at) = reveal_cell.and_then(index_of) {
+                    if let Some(at) = reveal_cell.and_then(index_of).or(kept_lead) {
                         grid = grid.reveal(at);
                     }
                     let shown_grid = grid.show_items(ui, &Cells(&cells), &mut |key, _| {
@@ -698,6 +714,9 @@ impl<'a> GlyphsPanel<'a> {
                             None => tile,
                         }
                     });
+                    let lead_shown =
+                        shown_grid.response.shown.iter().any(|row| Some(row.key) == marked.selection.lead && row.visible_rect.is_positive());
+                    *cx.memory::<ZoomView>() = ZoomView { size: Some(size), lead_shown: lead_shown || kept_lead.is_some() };
                     // The click names the glyph. Later passes keep that glyph: the grid remembers the row, so a
                     // same-length list must not move the open menu onto whatever glyph is there now.
                     let clicked = shown_grid.response.events.iter().find_map(|event| match event {

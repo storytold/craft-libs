@@ -375,6 +375,55 @@ fn the_zoom_slider_in_the_footer_writes_the_settings() {
     assert!(after > before, "a step on the footer's slider is written to the settings: {before} then {after}");
 }
 
+/// storytold/photocraft#30331: the zoom buttons reach 16 columns and one glyph across the panel, and the highlighted
+/// glyph stays in view on the way.
+#[trial]
+fn the_zoom_buttons_go_from_sixteen_columns_to_one_glyph_and_keep_the_highlighted_one_in_view() {
+    let settings = Rc::new(RefCell::new(GlyphsPanelSettings::default()));
+    let held = Rc::clone(&settings);
+    let reveal = Rc::new(RefCell::new(Some(GlyphCell::Char(FAR))));
+    let (mut family, mut style) = ("Plain".to_owned(), "Regular".to_owned());
+    let mut fx = Fixture::new(move |ui| {
+        let mut settings = held.borrow_mut();
+        let mut panel = GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut *settings))
+            .marked(GlyphCell::Char(FAR));
+        if let Some(cell) = reveal.borrow_mut().take() {
+            panel = panel.reveal(cell);
+        }
+        panel.show(ui);
+    });
+    fx.room(egui::vec2(305.0, 420.0)).settle();
+    // The cells in the row of the highlighted one.
+    let columns = |fx: &Fixture| {
+        let far = fx.by_label(&name(FAR)).expect("the highlighted cell").rect;
+        (0..300)
+            .filter_map(|i| char::from_u32(0x100 + i))
+            .filter(|c| visible(fx, *c))
+            .filter_map(|c| fx.by_label(&name(c)))
+            .filter(|cell| (cell.rect.top() - far.top()).abs() < 1.0)
+            .count()
+    };
+    let mut press_to_the_end = |button: &str| {
+        for press in 0.. {
+            assert!(press < 20, "{button} reaches its end in a few presses");
+            let before = settings.borrow().zoom;
+            let target = fx.by_label(button).expect("the zoom button");
+            fx.click(&target).settle();
+            assert!(visible(&fx, FAR), "the highlighted glyph is in view after {press} presses of {button}");
+            if settings.borrow().zoom == before {
+                break;
+            }
+        }
+        let cell = fx.by_label(&name(FAR)).expect("the highlighted cell").rect;
+        (columns(&fx), cell.width())
+    };
+    let (columns_out, small) = press_to_the_end("Smaller Thumbnails");
+    assert_eq!(columns_out, 16, "the smallest cells are {small} wide");
+    let (columns_in, large) = press_to_the_end("Larger Thumbnails");
+    assert_eq!(columns_in, 1);
+    assert!(large > 305.0 * 0.8, "one cell takes the panel's width: {large}");
+}
+
 #[trial]
 fn the_font_style_and_category_pickers_fit_in_a_narrow_glyphs_panel() {
     let expected_family = "A particularly long font family name";
