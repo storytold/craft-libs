@@ -1,0 +1,23 @@
+[package]
+name = "craft-structure"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Grouping and z-order as ordered structure commands for the Craft suite"
+
+[features]
+# The JSON surface of the vocabulary: keys, `Node`, `ZOrder`, `Place`, the ops
+# and the change set. Off by default, so the resolver stays dependency-free.
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
