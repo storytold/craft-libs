@@ -169,6 +169,30 @@ fn a_corner_pick_reports_the_cell_and_the_glyph() {
 }
 
 #[trial]
+fn press_and_hold_on_a_cell_with_alternates_opens_them_and_a_release_outside_picks_none() {
+    let (mut fx, seen) = rig();
+    let press = |fx: &mut Fixture, c: char| {
+        let cell = fx.by_label(&name(c)).expect("the cell");
+        fx.press(&cell);
+        assert!(!visible(fx, 'Ⓑ'), "a press alone opens nothing");
+        // Past the hold delay at the fixture's sixty frames a second.
+        for _ in 0..40 {
+            fx.frame(Vec::new());
+        }
+        cell
+    };
+    let cell = press(&mut fx, FIRST);
+    assert!(visible(&fx, 'Ⓑ'), "the hold opens the popup");
+    fx.release(&cell).settle();
+    assert!(visible(&fx, 'Ⓑ') && seen.borrow().picks.is_empty(), "the release picks nothing and leaves the popup to pick from");
+
+    let (mut fx, _seen) = rig();
+    let plain = press(&mut fx, 'ā');
+    assert!(!visible(&fx, 'Ⓑ'), "a cell without alternates opens none");
+    fx.release(&plain).settle();
+}
+
+#[trial]
 fn a_secondary_click_reports_the_cell_the_menu_is_for() {
     let (mut fx, seen) = rig();
     let cell = fx.by_label(&name(FIRST)).expect("the first cell");
