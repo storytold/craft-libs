@@ -1284,6 +1284,38 @@ fn a_copy_a_withdrawal_left_stays_listed_until_it_can_be_read() {
     assert!(!copy.exists());
 }
 
+/// A share that stopped after its copy was made: no withdrawal marked the copy.
+#[cfg(unix)]
+#[test]
+fn a_copy_a_share_left_stays_listed_until_it_can_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    let copy = f.store.make_available(SOURCE, "My Sans").unwrap().remove(0);
+    let ledger = f.store.dir.join(super::super::os_fonts::LEDGER);
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    json["families"][0]["files"][0]["state"] = "adding".into();
+    std::fs::write(&ledger, serde_json::to_vec(&json).unwrap()).unwrap();
+    let set_mode = |mode| std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o000);
+    if std::fs::read(&copy).is_ok() {
+        return; // Modes don't hold root back.
+    }
+
+    // Changes to another family settle this one too.
+    f.install(&[&font("Other Sans", "Regular", 500)]);
+    f.store.make_available(SOURCE, "Other Sans").unwrap();
+    assert_eq!(f.store.available_files(SOURCE, "My Sans"), std::slice::from_ref(&copy));
+    let withdrawn = f.store.withdraw(SOURCE, "My Sans");
+    assert!(matches!(withdrawn, Err(Error::Io { .. })), "{withdrawn:?}");
+    assert!(copy.is_file());
+    assert_eq!(f.store.available_files(SOURCE, "My Sans"), std::slice::from_ref(&copy));
+
+    set_mode(0o644);
+    assert!(f.store.withdraw(SOURCE, "My Sans").unwrap().is_empty());
+    assert!(!copy.exists() && !f.store.is_available(SOURCE, "My Sans"));
+}
+
 /// A share that stopped before its copy was made isn't a withdrawal: the next update makes it.
 #[test]
 fn an_update_makes_the_copies_of_a_share_that_stopped() {

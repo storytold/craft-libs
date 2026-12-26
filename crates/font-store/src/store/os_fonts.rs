@@ -6,10 +6,10 @@
 //! reads) and are renamed into place. The next call that changes the ledger settles every
 //! `adding` entry: the temporary file goes; a file that has the new sha256 (or, for a
 //! replacement, the old one) stays listed, as `active` where the OS has it registered or needs no
-//! registration; any other is dropped from the ledger and left alone. A copy being deleted or
-//! replaced is first kept as `.craft-<name>.removing` and checked there, so a file changed at the
-//! last moment goes back; one a crash leaves there goes back at the next change, unless another
-//! program wrote its place since.
+//! registration; one that can't be read stays listed as `adding`; any other is dropped from the
+//! ledger and left alone. A copy being deleted or replaced is first kept as
+//! `.craft-<name>.removing` and checked there, so a file changed at the last moment goes back; one
+//! a crash leaves there goes back at the next change, unless another program wrote its place since.
 //!
 //! An update deletes nothing before every new copy is in place, registered and listed as `active`:
 //! when a step before that fails, the new copies go and the earlier ones are what they were. A
@@ -537,9 +537,9 @@ impl Ledger {
                         // unregistered the copy, so a font registered there is another program's.
                         return f.left_aside() && f.keeps_left_aside();
                     }
-                    // A copy that a withdrawal left, but that can't go back or be read yet: the next
-                    // change tries again.
-                    None if (f.withdrawing || f.replacing.as_ref() == Some(&f.sha256)) && (f.path.is_file() || replaced.is_file()) => {
+                    // A file that can't be read yet may be the copy, as may one that a withdrawal left
+                    // and that can't go back yet: the next change tries again.
+                    None if f.path.is_file() || (replaced.is_file() && (f.withdrawing || f.replacing.as_ref() == Some(&f.sha256))) => {
                         return true;
                     }
                     _ => return folder.unregister(f).is_err(),
