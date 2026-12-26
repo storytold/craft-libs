@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels, craft-ui-patterns: the menu of a dock column's bar holds the host's tab rows
+
+- With `DockConfig::tab_context_menu`, a right click on the bar of a docked column opens a menu that ends with the host's
+  `DockPanels::tab_rows`, asked for the column's first panel, and whose first row reads Collapse to Icons or Expand
+  Panels, as in the tab and icon menus. The double arrow keeps its name. A column that does not collapse, as a
+  toolbar's, keeps its menu, and so does every column with the option off.
+- `DockColumn::column_menu_after` and `IconicColumn::column_menu_after` give the rows to a column shown without a
+  `DockArea`.
+
 ### craft-pathops: a merged face has one anchor where a curve is cut at its top
 
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
