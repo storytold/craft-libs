@@ -24,7 +24,7 @@ use craft_ui::runtime::commands::{self, CommandSet as _, EditCommands, FireSourc
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::{AccessActionKind, key_release};
-use craft_ui::testing::input::key_press;
+use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::{ToolFixture, pointer, trial};
 use egui::{Key, Modifiers};
 use std::cell::{Cell, RefCell};
@@ -536,6 +536,8 @@ fn a_claimed_key_under_a_held_pointer_drags_again() {
 struct Holds {
     busy: bool,
     seen: Vec<[bool; 3]>,
+    /// Whether Ctrl+Alt+S was held in the last drag pass.
+    ctrl_alt: bool,
 }
 
 impl CanvasTool for Holds {
@@ -552,6 +554,7 @@ impl CanvasTool for Holds {
         let s = Chord::new(Mods::NONE, ChordKey::S);
         let question = Chord::new(Mods::NONE, ChordKey::Questionmark);
         self.seen.push([cx.held_chord(&s, Mods::SHIFT), cx.held_chord(&s, Mods::NONE), cx.held_chord(&question, Mods::NONE)]);
+        self.ctrl_alt = cx.held_chord(&Chord::new(Mods { alt: true, ..Mods::CMD }, ChordKey::S), Mods::NONE);
     }
 
     fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
@@ -590,4 +593,23 @@ fn a_held_chord_reads_modifiers_and_shifted_symbols_as_a_shortcut_press_does() {
         egui::Event::Key { key: Key::Questionmark, physical_key: Some(Key::Slash), pressed: true, repeat: false, modifiers: Modifiers::SHIFT };
     canvas.fixture().frame(vec![slash]).frame(Vec::new());
     assert_eq!(last(&canvas), [false, false, true], "Shift and the slash key hold the question mark");
+}
+
+/// On Windows a key pressed with AltGr is a Ctrl+Alt press that the platform reports without modifiers. A hold reads it
+/// as the shortcuts do, until AltGr goes up (storytold/photocraft#27027).
+#[trial]
+fn a_key_pressed_with_alt_gr_on_windows_holds_the_ctrl_alt_chord() {
+    let mut canvas = ToolFixture::new("Document", Holds::default());
+    craft_ui::testing::windows::set_os(canvas.fixture().ctx(), craft_host::target::Os::Windows);
+    canvas.fixture().settle();
+    let at = canvas.canvas().center() + egui::vec2(40.0, 0.0);
+    canvas.press_at(canvas.canvas().center()).move_to(at);
+    let held = |canvas: &ToolFixture<Holds>| (canvas.tool().ctrl_alt, canvas.tool().seen.last().is_some_and(|seen| seen[1]));
+    canvas.fixture().frame(vec![key_press(Key::AltRight, Modifiers::NONE), key_press(Key::S, Modifiers::NONE)]).frame(Vec::new());
+    assert_eq!(held(&canvas), (true, false), "AltGr+S holds Ctrl+Alt+S and not S");
+    canvas.fixture().frame(vec![key_release(Key::AltRight, Modifiers::NONE)]).frame(Vec::new());
+    assert_eq!(held(&canvas), (false, true), "S alone is left once AltGr is up");
+    canvas.fixture().frame(vec![key_release(Key::S, Modifiers::NONE)]).frame(vec![key_press(Key::S, Modifiers::NONE)]);
+    canvas.fixture().frame(vec![key_press(Key::AltRight, Modifiers::NONE), key_repeat(Key::S, Modifiers::NONE)]).frame(Vec::new());
+    assert_eq!(held(&canvas), (true, false), "AltGr joining an S pressed alone makes its repeats hold Ctrl+Alt+S");
 }

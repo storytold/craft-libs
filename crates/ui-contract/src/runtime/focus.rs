@@ -1870,6 +1870,11 @@ pub(crate) fn menu_bar(ctx: &Context, viewport: ViewportId) -> Option<Id> {
     with_viewport(ctx, viewport, |state| state.record.menu_bar)
 }
 
+/// Whether a `request` made outside a pass in `viewport` still waits for the next pass's begin hook to move focus.
+pub(crate) fn request_pending_in(ctx: &Context, viewport: ViewportId) -> bool {
+    with_viewport(ctx, viewport, |state| state.pending.is_some())
+}
+
 /// Whether the focused owner in `viewport` takes text editing keys, including a document editor.
 pub(crate) fn typing(ctx: &Context, viewport: ViewportId) -> bool {
     with_viewport(ctx, viewport, |state| state.record.host_text || state.record.keys.is_some_and(|keys| keys.owner == OwnerClass::Text))
