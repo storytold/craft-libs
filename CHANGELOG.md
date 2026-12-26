@@ -2038,6 +2038,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   changed. While a widget holds the focus, the hidden run sees none of the frame's input events, so a key acts once, in
   the run that shows the widget. A widget that is drawn disabled, or only in a hidden run, still loses the focus.
 
+### craft-timeline: a track header's padlocks show their state
+
+- Under `TimelineLook::Video` a sync lock that is off is a struck-out padlock, no longer the same glyph in a fainter
+  grey, and one that is on takes the text's ink. A closed track lock is a solid padlock.
+- craft-ui-contract: the icon `track_sync_lock_off`.
+- Apps change nothing.
+
 ### craft-behavior, craft-imaging: a Fixed Ratio marquee keeps its ratio at the canvas edge
 
 - `MarqueeTool` holds a Fixed Ratio rectangle inside the document at its ratio, also for a press outside it. Its box used

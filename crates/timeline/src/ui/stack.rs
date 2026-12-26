@@ -1317,7 +1317,7 @@ pub struct TrackRowStyle {
     badge_fill: StyleColor,
     /// The colour strip while the track has no label and the pointer is over it.
     hover: StyleColor,
-    /// Under `TimelineLook::Video`, the sync lock's bare glyph while on and while off: muted, and faint off.
+    /// Under `TimelineLook::Video`, the sync lock's bare glyph while on and while off: the text's ink, and faint off.
     sync_lock: (StyleColor, StyleColor),
     /// Under `TimelineLook::Video`, a host's plain toggle button's bare glyph (the keyframe lane switch) while on and
     /// while off: the track keyframe line's yellow, and the disabled ink off.
@@ -1561,7 +1561,7 @@ impl Component for TrackRow<'_> {
             badge: (cx.color(color.text.on_picture), cx.tokens.space.gap.tight, cx.tokens.shape.radius.control),
             badge_fill: cx.color(super::clips::CAPTION_CLIP.0),
             hover: cx.color(color.state.hover),
-            sync_lock: (cx.color(color.text.muted), cx.color(color.text.faint)),
+            sync_lock: (cx.color(color.text.normal), cx.color(color.text.faint)),
             lane_switch: (cx.color(color.data.yellow), cx.color(color.text.disabled)),
             strip_spread: HeaderFaces::of(cx.tokens, cx.env::<TimelineLook>()).spread,
             pad: name_pad(cx.tokens),
@@ -2200,8 +2200,9 @@ impl TrackRow<'_> {
         let glyph_size = if video { ControlSize::Md } else { ControlSize::Sm };
         for (at, (key, look)) in SWITCHES.iter().enumerate() {
             let look = match *look {
-                // A video editor's open lock lifts its shackle clear of the body, open on one side.
-                SwitchFace::Icons(on_icon, _) if video && *key == LOCK => SwitchFace::Icons(on_icon, "track_lock_open"),
+                // A video editor's lock is solid while closed; the open one is an outline that lifts its shackle clear
+                // of the body, open on one side.
+                SwitchFace::Icons(..) if video && *key == LOCK => SwitchFace::Icons("lock_filled", "track_lock_open"),
                 other => other,
             };
             let look = &look;
@@ -2226,13 +2227,13 @@ impl TrackRow<'_> {
                 {
                     letter_face(&words, meaning, on)
                 }
-                // A video editor's sync lock is a bare padlock with a check, muted while on and faint while off.
+                // A video editor's sync lock is a bare padlock: with a check while on, struck out and faint while off.
                 SwitchFace::Icons(..) if video && *key == SYNC_LOCK => {
                     let (lit, rest) = style.sync_lock;
-                    let glyph = IconSpec::svg(IconId::new("track_sync_lock"));
+                    let glyph = |id| IconSpec::svg(IconId::new(id));
                     ToggleButton::new(switch_name(&words, key), Bind::given(on))
-                        .icon(glyph.clone().color(rest))
-                        .on_icon(glyph.color(lit))
+                        .icon(glyph("track_sync_lock_off").color(rest))
+                        .on_icon(glyph("track_sync_lock").color(lit))
                         .icon_only()
                         .active_look(ActiveLook::Bare)
                         .size(glyph_size)
