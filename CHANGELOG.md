@@ -339,6 +339,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   a full-window workspace copied every kept session, up to 100 undo steps with all their strokes, also when the list was
   taken.
 
+### craft-behavior: number fields read a quotient of two lengths as a number, and tell two units of one size apart
+
+- `quantity::Reader` reads `10in/2in` as it reads `5`, and `read_tagged` gives no unit for it, so a field that follows
+  the typed unit stays in its own. In a field whose bare numbers are in another unit than the one it shows
+  (`Reader::bare`, `LengthUnits::bare_in`), `12*(72pt/1in)` was 12 of the shown unit and is now 12 of the bare one.
+- A sum of two units that are as long as each other, such as an inch and one percent of a 7200 px page at 72 ppi, is a
+  length: `144/(1in+1%)` is 1 and was 5184. Spellings registered with one tag (`Reader::unit_tagged`) and one factor
+  still name one unit. Spellings registered with `Reader::unit` are units of their own. No call changes.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
