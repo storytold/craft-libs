@@ -82,12 +82,19 @@ impl<'a> FormXObject<'a> {
     pub(crate) fn new(stream: &Stream<'a>) -> Option<Self> {
         let dict = stream.dict();
 
+        // Craft patch (shared resources): a form that its own content reaches again, directly or as
+        // a soft mask's group, is skipped where it would draw, so nothing is decoded for it.
+        let skipped = crate::context::is_drawing(dict.obj_id());
         // PdfCraft patch: see `context::MAX_PAGE_CONTENT`.
-        let decoded = crate::context::decode_content(stream)?;
+        let decoded = if skipped {
+            crate::context::DecodedContent::empty()
+        } else {
+            crate::context::decode_content(stream)?
+        };
         // PdfCraft patch: retain absence; present malformed dictionaries stay local-empty.
-        let resources = dict
-            .contains_key(RESOURCES)
-            .then(|| dict.get::<Dict<'_>>(RESOURCES).unwrap_or_default());
+        // Craft patch (shared resources): they may be the object this form was found in.
+        let resources = (!skipped && dict.contains_key(RESOURCES))
+            .then(|| dict.reached_afresh().get::<Dict<'_>>(RESOURCES).unwrap_or_default());
 
         let matrix = Affine::new(
             dict.get::<[f64; 6]>(MATRIX)

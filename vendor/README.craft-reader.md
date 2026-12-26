@@ -659,3 +659,17 @@ Ported from approved PdfCraft head `8b1d5f96a8f293e7280169b2d57fbbc8d93c7e41` (M
 The interpreter expands complete, unmasked one-bit DeviceGray rows directly to grayscale samples for the default or inverted Decode array. It avoids the intermediate component and RGB buffers. Images with masks, transfer functions, other Decode arrays or incomplete samples keep their existing decoding path. A synthetic PDF regression in `crates/pdf/tests/interpretation.rs` exercises the actual interpreter and checks row padding, inversion and the existing masked and truncated cases.
 
 If the grayscale buffer cannot be reserved, the interpreter reports an image decoding failure and permits a later request to retry. Vendor unit tests exercise the warning and the successful retry followed by a cache hit using a deterministic reservation failure.
+
+## Shared resources
+
+A craft-libs patch, labeled `Craft patch (shared resources)` in code comments. hayro-syntax refuses a
+reference to an object the referring dictionary was itself reached through, which ends cycles. A form
+whose `/Resources` is the page's own resource object was found through that object, so the form was
+drawn with empty resources; LibreOffice writes see-through text this way. `Dict::reached_afresh`
+in hayro-syntax returns a dictionary whose references are read without that history, and
+hayro-interpret reads the `/Resources` of forms, tiling patterns, Type 3 fonts and their glyph
+procedures through it. `craft-prepress`'s PDF/X-1a check does so for the same four. A form or pattern
+can now reach itself through its own resources: patch 89 skips a form inside itself, and now a tiling
+pattern inside its own cell too. Neither is decoded again for that, nor is a soft mask group set
+inside itself. Other nested paints, such as a Type 3 glyph that shows itself, count against the depth
+and page limits. Tests: `self_draw_tests.rs` in hayro-interpret, and `craft-prepress`'s `pdfx1a.rs`.

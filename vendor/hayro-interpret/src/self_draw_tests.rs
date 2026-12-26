@@ -4,7 +4,7 @@
 //! interprets it while drawing the form. The tests of a form that draws itself directly or
 //! through another form are in `context.rs`.
 
-use crate::context::content_was_truncated;
+use crate::context::{MAX_PAGE_CONTENT, charge_content, content_was_truncated};
 use crate::font::{Glyph, Type3Glyph};
 use crate::pattern::Pattern;
 use crate::{
@@ -179,6 +179,11 @@ impl<'a> Device<'a> for Recorder<'a> {
 /// Draws the page of `pdf` and returns what was drawn and whether the page was reported
 /// truncated.
 fn draw(pdf: &Pdf, defer_glyphs: bool) -> (Drawn, bool) {
+    draw_within(pdf, defer_glyphs, MAX_PAGE_CONTENT)
+}
+
+/// [`draw`], when forms may decode only `content_left` bytes.
+fn draw_within(pdf: &Pdf, defer_glyphs: bool, content_left: usize) -> (Drawn, bool) {
     let cache = InterpreterCache::new();
     let warnings = Arc::new(Mutex::new(Vec::new()));
     let sink = warnings.clone();
@@ -193,6 +198,7 @@ fn draw(pdf: &Pdf, defer_glyphs: bool) -> (Drawn, bool) {
         pdf.xref(),
         settings,
     );
+    charge_content(MAX_PAGE_CONTENT - content_left);
     let mut device = Recorder {
         defer_glyphs,
         ..Recorder::default()
@@ -209,9 +215,7 @@ fn draw(pdf: &Pdf, defer_glyphs: bool) -> (Drawn, bool) {
 
 const SQUARE: &str = "0 0 10 10 re f";
 
-// A form that names itself in its own resources is a reference cycle, which hayro-syntax reads
-// as a missing object. The forms below have no resources of their own and reach themselves
-// through the page's.
+// The forms below have no resources of their own and reach themselves through the page's.
 
 #[test]
 fn a_soft_mask_set_outside_a_form_draws_that_form() {
@@ -325,4 +329,125 @@ fn a_type3_glyph_shown_inside_a_form_that_it_draws_skips_that_form() {
         }
     );
     assert!(!truncated);
+}
+
+// Craft patch (shared resources): a file may give a page and the forms, patterns and fonts it uses
+// one resource object, which names those same forms, patterns and fonts. LibreOffice does so for
+// the forms it writes see-through text into.
+
+/// The page's resources are object 5; `through` is what the page draws, reached through them, and
+/// it names them as its own to draw the square, form 6. A second case shares only the `/XObject`
+/// dictionary inside.
+fn draw_through(lists: &str, content: &str, through: impl Fn(&str) -> Vec<String>) -> [Drawn; 2] {
+    [("5 0 R", "5 0 R"), ("5 0 R", "<< /XObject 7 0 R >>")].map(|(page, own)| {
+        let mut objects = vec![
+            format!("<< /XObject 7 0 R {lists} >>"),
+            form(SQUARE),
+            "<< /Square 6 0 R /F 8 0 R >>".to_string(),
+        ];
+        objects.extend(through(own));
+        let (drawn, truncated) = draw(&pdf(page, content, &objects), false);
+        assert!(!truncated);
+        drawn
+    })
+}
+
+#[test]
+fn a_form_draws_with_the_resources_it_was_found_in() {
+    let form = |own: &str| {
+        let entries = format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources {own}");
+        vec![stream(&entries, "/Square Do")]
+    };
+    for drawn in draw_through("", "/F Do", form) {
+        assert_eq!(drawn.paths, 1);
+    }
+}
+
+#[test]
+fn a_tiling_pattern_draws_with_the_resources_it_was_found_in() {
+    let pattern = |own: &str| vec![tiling(own, "/Square Do")];
+    let content = "/Pattern cs /P scn 0 0 10 10 re f";
+    for drawn in draw_through("/Pattern << /P 8 0 R >>", content, pattern) {
+        assert!(drawn.in_patterns > 0, "{drawn:?}");
+    }
+}
+
+#[test]
+fn a_type3_font_draws_with_the_font_list_it_was_found_in() {
+    // The page and the font share a `/Font` list; the font's glyph shows one of the list's others.
+    // The font names the list, or its glyph's procedure does.
+    let list = "<< /Font 5 0 R >>";
+    for (font, procedure) in [(list, ""), ("<< >>", "/Resources << /Font 5 0 R >>")] {
+        let pdf = pdf(
+            list,
+            "BT /T 10 Tf (a) Tj ET",
+            &[
+                "<< /T 6 0 R /U 8 0 R >>".to_string(),
+                type3(font, 7),
+                stream(procedure, "1000 0 d0 BT /U 1000 Tf (a) Tj ET"),
+                type3("<< >>", 9),
+                stream("", &format!("1000 0 d0 {SQUARE}")),
+            ],
+        );
+        let (drawn, truncated) = draw(&pdf, false);
+        assert_eq!(drawn.in_glyphs, 1, "{font} {procedure}");
+        assert!(!truncated);
+    }
+}
+
+#[test]
+fn a_tiling_pattern_that_paints_itself_leaves_the_rest_of_the_page() {
+    // The cell fills with its own pattern: nested to the depth limit two fills spend the page's
+    // nested paints, and so do as many skipped fills as it has, if they count. The form inside
+    // the form drawn after it is then lost.
+    let own = "<< /Pattern << /P 5 0 R >> >>";
+    for fills in [2, crate::context::MAX_NESTED_PAINTS as usize] {
+        let cell = format!("/Pattern cs /P scn {}", "0 0 10 10 re f ".repeat(fills));
+        let pdf = pdf(
+            "<< /Pattern << /P 5 0 R >> /XObject << /F 6 0 R /Inner 7 0 R >> >>",
+            "/Pattern cs /P scn 0 0 10 10 re f /F Do",
+            &[tiling(own, &cell), form("/Inner Do"), form(SQUARE)],
+        );
+        let (drawn, _) = draw(&pdf, false);
+        assert_eq!(drawn.paths, 2, "{fills} fills");
+    }
+}
+
+#[test]
+fn forms_that_draw_each_other_through_shared_resources_are_each_drawn_once() {
+    let form = |draws: &str| {
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources 5 0 R",
+            &format!("{SQUARE} /{draws} Do"),
+        )
+    };
+    let resources = "<< /XObject << /A 6 0 R /B 7 0 R >> >>".to_string();
+    let pdf = pdf("5 0 R", "/A Do", &[resources, form("B"), form("A")]);
+    let (drawn, truncated) = draw(&pdf, false);
+    assert_eq!(drawn.paths, 2);
+    assert!(!truncated);
+}
+
+#[test]
+fn a_form_reached_inside_itself_is_not_decoded_again() {
+    // Form 5 is filtered, and the page's budget holds what it decodes to only once. It reaches
+    // itself by name, through form 6, and as the group of a soft mask.
+    let resources = "<< /XObject << /F 5 0 R >> >>";
+    let mask = "/ExtGState << /M << /SMask << /S /Alpha /G 5 0 R >> >> >>";
+    for (own, content) in [
+        ("", "/F Do"),
+        ("/Resources << /XObject << /F 5 0 R >> >>", "/F Do"),
+        ("/Resources << /XObject << /Other 6 0 R >> >>", "/Other Do"),
+        (&*format!("/Resources << {mask} >>"), "/M gs"),
+    ] {
+        let content = format!("{content} {SQUARE}");
+        let hex: String = content.bytes().map(|byte| format!("{byte:02x}")).collect();
+        let entries = format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Group << /S /Transparency >> /Filter /ASCIIHexDecode {own}"
+        );
+        let other = format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources {resources}");
+        let pdf = pdf(resources, "/F Do", &[stream(&entries, &hex), stream(&other, "/F Do")]);
+        let (drawn, truncated) = draw_within(&pdf, false, content.len() * 3 / 2);
+        assert_eq!((drawn.paths, truncated), (1, false), "{own}");
+    }
 }

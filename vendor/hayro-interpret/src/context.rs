@@ -104,6 +104,13 @@ pub(crate) fn decode_content<'a>(stream: &Stream<'a>) -> Option<DecodedContent<'
     Some(DecodedContent { data, held })
 }
 
+impl DecodedContent<'_> {
+    /// Craft patch (shared resources): for a form that is not going to be drawn.
+    pub(crate) fn empty() -> Self {
+        Self { data: Cow::Borrowed(&[]), held: 0 }
+    }
+}
+
 /// PdfCraft patch (87): what is left of this page's [`MAX_PAGE_CONTENT`].
 pub(crate) fn content_left() -> usize {
     CONTENT_LEFT.with(core::cell::Cell::get)
@@ -143,6 +150,14 @@ pub(crate) fn charge_content(len: usize) {
 /// PdfCraft patch (89): the forms being drawn now, outermost first.
 pub(crate) fn forms_drawing() -> Vec<hayro_syntax::object::ObjectIdentifier> {
     FORMS_DRAWING.with(|forms| forms.try_borrow().map(|f| f.clone()).unwrap_or_default())
+}
+
+/// Craft patch (shared resources): whether the form `id` is being drawn now, so
+/// [`Context::enter_form`] would refuse it.
+pub(crate) fn is_drawing(id: Option<hayro_syntax::object::ObjectIdentifier>) -> bool {
+    id.is_some_and(|id| {
+        FORMS_DRAWING.with(|forms| forms.try_borrow().is_ok_and(|forms| forms.contains(&id)))
+    })
 }
 
 /// PdfCraft patch (89): runs `draw` with `forms` as the forms being drawn, then puts back the
@@ -423,6 +438,8 @@ impl<'a> Context<'a> {
     /// reaches itself through one of those is skipped too, while a form drawn again after it
     /// has finished draws as usual. A soft mask, tiling pattern or Type 3 glyph draws inside
     /// the forms it was set in, wherever the device interprets it ([`drawing_within`]).
+    ///
+    /// Craft patch (shared resources): a tiling pattern being painted counts as a form here.
     pub(crate) fn enter_form(
         &mut self,
         id: Option<hayro_syntax::object::ObjectIdentifier>,

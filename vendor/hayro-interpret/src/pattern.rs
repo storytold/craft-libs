@@ -311,6 +311,13 @@ impl<'a> TilingPattern<'a> {
         initial_transform: Affine,
         is_stroke: bool,
     ) -> Option<()> {
+        // Craft patch (shared resources): a cell whose resources name its own pattern reaches it
+        // again; it is skipped there, as a form inside itself is, before it counts as a paint.
+        let id = self.stream.obj_id();
+        if self.forms_drawing.contains(&id) {
+            warn!("tiling pattern paints itself; the inner painting is skipped");
+            return None;
+        }
         // PdfCraft patch: a tiling pattern can paint itself (directly, or through resources it
         // inherits when its own are missing), which recursed until the stack overflowed. Bound
         // the nesting like XObjects do, tighter because every level rasterizes a tile.
@@ -332,12 +339,26 @@ impl<'a> TilingPattern<'a> {
             self.nesting_depth,
         );
 
+        context.enter_form(Some(id));
+        let drawn = self.interpret_cell_once(&mut context, device, initial_transform, is_stroke);
+        context.leave_form(Some(id));
+        drawn
+    }
+
+    fn interpret_cell_once(
+        &self,
+        context: &mut Context<'a>,
+        device: &mut impl Device<'a>,
+        initial_transform: Affine,
+        is_stroke: bool,
+    ) -> Option<()> {
         // PdfCraft patch: see `context::MAX_PAGE_CONTENT`.
         let decoded = crate::context::decode_content(&self.stream)?;
         // Tiling patterns have their own required resource scope, even when malformed
         // input omits the dictionary. They never borrow names from their caller.
         let resources = Resources::from_scope(
-            Some(self.stream.dict().get(RESOURCES).unwrap_or_default()),
+            // Craft patch (shared resources): they may be the object the pattern was found in.
+            Some(self.stream.dict().reached_afresh().get(RESOURCES).unwrap_or_default()),
             self.parent_resources.clone(),
         );
         let iter = TypedIter::new(decoded.as_ref());
@@ -349,7 +370,7 @@ impl<'a> TilingPattern<'a> {
         device.push_clip_path(&clip_path);
 
         if self.is_color {
-            interpret(iter, &resources, &mut context, device);
+            interpret(iter, &resources, context, device);
         } else {
             let paint = if !is_stroke {
                 Paint::Color(self.non_stroking_paint.clone())
@@ -358,7 +379,7 @@ impl<'a> TilingPattern<'a> {
             };
 
             let mut device = StencilPatternDevice::new(device, paint.clone());
-            interpret(iter, &resources, &mut context, &mut device);
+            interpret(iter, &resources, context, &mut device);
         }
 
         device.pop_clip_path();
