@@ -304,6 +304,12 @@ pub(super) fn ask_menu(ctx: &egui::Context, group: Id, at: Pos2) {
     crate::runtime::memory::hand_to(ctx, group, MenuAsked(Some(at), None));
 }
 
+/// The tab behind the shown one whose menu the group `group` (its component id) holds open, read from outside the
+/// group's pipeline ([`DockTargets::menu_behind`]).
+pub(super) fn menu_behind(ctx: &egui::Context, group: Id) -> Option<PanelKey> {
+    crate::runtime::memory::with_shown(ctx, group, sub(group, MENU_BEHIND), |behind: &mut MenuBehind| behind.0)
+}
+
 type HeaderHookFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 type MenuRowsFn<'a> = Box<dyn FnMut() -> Vec<PanelRow> + 'a>;
 /// The host's script name for a source's access node.

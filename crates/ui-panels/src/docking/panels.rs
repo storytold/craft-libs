@@ -65,10 +65,10 @@ impl<P, S: PanelSpecs<P>> SpecSource<P> for Tracked<S> {
 ///    has `PanelSpec::strip`, and `footer` under the body of a shown panel whose spec has `PanelSpec::footer`.
 ///
 /// Each of these runs every pass the group runs. Where every shown panel of a column has a version
-/// ([`content`](Self::content)), the column runs only when one of them, the arrangement, the specs or its place
-/// changed, or input reached it. A host memoizes inside them: a body or view shown through a
-/// [`MemoView`](crate::contract::MemoView) runs only when its props changed or input reached it, and otherwise repaints
-/// its last run. The dock's own chrome (each group's tab row, each column's bar) is memoized on what it shows: the
+/// ([`content`](Self::content)), the column runs only when one of them (or the version of a panel behind whose tab
+/// menu is open), the arrangement, the specs or its place changed, or input reached it. A host memoizes inside them: a
+/// body or view shown through a [`MemoView`](crate::contract::MemoView) runs only when its props changed or input reached
+/// it, and otherwise repaints its last run. The dock's own chrome (each group's tab row, each column's bar) is memoized on what it shows: the
 /// panels' specs ([`PanelSpecs`]), the arrangement and the look.
 ///
 /// `panel_rows` is read while the group's menu is open. The dock's actions name a group by one of its panels.
@@ -102,9 +102,9 @@ pub trait DockPanels<P> {
     /// `rail_footer` of a group or rail whose shown panel it is.
     ///
     /// The dock shows each column, and its docked tree, as a memoized view keyed by the versions of the panels shown
-    /// in it, the arrangement, the specs and the place: while those hold and no input reaches it, the column repaints
-    /// its last run and calls none of these methods. A column or tree that shows a panel without a version (`None`,
-    /// the default) runs every pass. The host memoizes inside its bodies itself, for the passes a column runs.
+    /// in it (and, while the tab menu of a panel behind is open, of that panel), the arrangement, the specs and the
+    /// place: while those hold and no input reaches it, the column repaints its last run and calls none of these
+    /// methods. A column or tree that shows a panel without a version (`None`, the default) runs every pass. The host memoizes inside its bodies itself, for the passes a column runs.
     fn content(&self, _panel: &P) -> Option<u64> {
         None
     }
