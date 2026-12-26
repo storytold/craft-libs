@@ -2062,6 +2062,32 @@ fn alt_over_a_handle_end_shows_the_convert_point_cursor() {
     assert_ne!(icon_at(320.0, 250.0, Modifiers::ALT), convert, "⌥ over empty canvas: the pen");
 }
 
+/// ⌘ makes the pointer Direct Selection, whose press the Pen leaves alone, so with no draft open the cursor is its
+/// hollow arrow (storytold/photocraft#27211). ⌘ on an open draft and ⌘⌥ keep the pen.
+#[trial]
+fn command_without_a_draft_shows_the_direct_selection_arrow() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    let cursor_at = |pen: &mut Pen, modifiers: Modifiers| {
+        let at = pen.at(320.0, 250.0);
+        pen.move_to(at, modifiers);
+        pen.fixture.fixture().frame(Vec::new());
+        craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx())
+    };
+    let arrow = Some(Cursor::Painted(PaintedCursor::arrow(true)));
+    for mode in [PenMode::Pen, PenMode::Curvature] {
+        let mut tool = PenTool::new();
+        tool.mode(mode);
+        let mut pen = pen_with(tool, view_of);
+        let nib = cursor_at(&mut pen, Modifiers::NONE);
+        assert_ne!(nib, arrow, "{mode:?}");
+        assert_eq!(cursor_at(&mut pen, Modifiers::COMMAND), arrow, "{mode:?}: ⌘ held");
+        assert_eq!(cursor_at(&mut pen, Modifiers::NONE), nib, "{mode:?}: ⌘ released");
+        assert_eq!(cursor_at(&mut pen, Modifiers::COMMAND | Modifiers::ALT), nib, "{mode:?}: ⌘⌥");
+        pen.click_doc(60.0, 60.0);
+        assert_eq!(cursor_at(&mut pen, Modifiers::COMMAND), nib, "{mode:?}: ⌘ on an open draft");
+    }
+}
+
 /// Whether a line or mesh the next frame paints passes within a point of `at`.
 fn painted_through(pen: &mut Pen, at: Pos2) -> bool {
     let near = |a: Pos2, b: Pos2| {

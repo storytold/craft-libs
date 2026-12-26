@@ -20,5 +20,20 @@ serde_json = { workspace = true }
 # rustls with the ring crypto provider and the operating system's certificate verifier, as craft-update.
 ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
 
+# With `generate` only: durable files for the records and the pictures, the identifier of a request, and folder names.
+craft-atomic = { workspace = true, optional = true }
+getrandom = { version = "0.3", optional = true }
+sha2 = { version = "0.10", optional = true }
+
+# The local time in the name of a picture, read from the system's time zone files with `generate`. Windows has its own
+# zones, for which jiff would bundle a database.
+[target.'cfg(windows)'.dependencies]
+time = { version = "0.3.55", default-features = false, features = ["local-offset"], optional = true }
+
 [dev-dependencies]
+craft-testkit = { workspace = true }
 tempfile = "3"
+
+[features]
+# Making pictures with ArtCraft's image models for credits (`generate`).
+generate = ["dep:craft-atomic", "dep:getrandom", "dep:sha2", "dep:time", "jiff/tz-system", "jiff/tzdb-zoneinfo"]

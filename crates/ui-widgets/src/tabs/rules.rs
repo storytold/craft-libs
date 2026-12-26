@@ -63,9 +63,9 @@ impl DocumentTabHeight {
     }
 }
 
-/// The face of a standard-size document tab's title under [`DocumentTabLook::Semibold`] app-wide. An app sets it at its
-/// root (`RootEnv::values`), for example from a user preference; the tabs read it from the env. Large tabs, whose titles
-/// are in the body type, and the other looks are unaffected.
+/// The face of a document tab's title under [`DocumentTabLook::Semibold`] app-wide. An app sets it at its
+/// root (`RootEnv::values`), for example from a user preference; the tabs read it from the env. The other
+/// looks are unaffected.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
 #[non_exhaustive]
@@ -136,6 +136,35 @@ impl TextTabLook {
     /// Whether the selected label is semibold, every tab measured at that weight.
     pub fn semibold_shown(self) -> bool {
         matches!(self, Self::Accent | Self::Strong)
+    }
+}
+
+/// The height of text tabs ([`TabKind::Text`]). An app sets it around the strips that take it (`with_env`); the tabs read
+/// it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum TextTabHeight {
+    /// The label's line with the underline right under it.
+    #[default]
+    Line,
+    /// A control and one regular pad: a row of tabs of its own. The label stands in the middle, and the underline lies
+    /// on the tab's bottom edge, under the label and the detail, where it meets a rule under the row.
+    Row,
+    /// A control with a regular pad above and below it, as a toolbar beside the tabs: the label and the underline lie as
+    /// in [`Row`](Self::Row).
+    Toolbar,
+}
+
+impl TextTabHeight {
+    /// The height of a tab whose label line with its underline is `line` high, beside controls `control` high.
+    pub(crate) fn resolve(self, tokens: &crate::style::UiTokens, control: f32, line: f32) -> f32 {
+        let pad = tokens.space.pad.regular;
+        match self {
+            Self::Line => line,
+            Self::Row => line.max(control + pad),
+            Self::Toolbar => line.max(control + 2.0 * pad),
+        }
     }
 }
 

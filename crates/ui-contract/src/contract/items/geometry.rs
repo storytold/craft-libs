@@ -4,6 +4,12 @@ use super::{ItemsHooks, ROW};
 use crate::contract::{Collection, Cx, PartsCx};
 use craft_behavior::{Flow, HitLevel, HitPriority, ItemLayout, ScrollPos, SelectionModel};
 use egui::{Context, Id, Pos2, Rect};
+use std::sync::Arc;
+
+/// How far (in points) rows or columns may run past the view and still fit it: sizes are split and summed again in
+/// `f32`, so content that exactly fits can total a hair more than the view, and a bar that comes and goes with that
+/// error moves the content beside it as a panel is resized.
+pub(super) const OVERFLOW_TOLERANCE: f64 = 0.5;
 
 impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// The rect of the rows: the content rect below the header row.
@@ -30,14 +36,45 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and run past its height, or the bar
-    /// zooms them.
+    /// zooms them. Rows that run past the view by less than `OVERFLOW_TOLERANCE` fit it.
     pub(super) fn shows_bar(&self, view: Rect) -> bool {
-        self.scrolls && !self.in_view && (self.bar_zooms || self.max_offset(view.height()) > self.min_offset(view.height()))
+        let range = self.max_offset(view.height()) - self.min_offset(view.height());
+        self.scrolls && !self.in_view && (self.bar_zooms || range > OVERFLOW_TOLERANCE)
     }
 
-    /// The rows' rect `view` less the scroll bar's track while the bar shows.
+    /// Places the rows beside a scroll bar `bar` wide when it shows over the rows' rect `view`, for a collection that
+    /// lays them out so (`Collection::layout_beside_bar`), else across the whole width. The rows across the width decide,
+    /// so rows that fit only beside the bar stay there and do not go back and forth.
+    pub(super) fn settle_layout(&mut self, comp: &C, (ctx, id): (&Context, Id), view: Rect, bar: f32) {
+        if self.source.is_empty() {
+            return;
+        }
+        let beside = if let Some(across) = self.across.take() {
+            let beside = self.layout.replace(Arc::clone(&across));
+            self.take_extent(comp, ctx, id, &across);
+            self.columns = across.column_count() as u32;
+            beside
+        } else {
+            None
+        };
+        if !self.shows_bar(view) {
+            if beside.is_some()
+                && let Some(across) = self.layout.as_deref()
+            {
+                comp.layout_settled(across);
+            }
+            return;
+        }
+        let Some(beside) = beside.or_else(|| comp.layout_beside_bar(self.layout.as_deref()?, bar).map(Arc::new)) else { return };
+        self.take_extent(comp, ctx, id, &beside);
+        comp.layout_settled(&beside);
+        self.columns = beside.column_count() as u32;
+        self.across = self.layout.replace(beside);
+    }
+
+    /// The rows' rect `view` less the scroll bar's track while the bar shows or `self.across` is set.
     pub(super) fn clear_of_bar(&self, view: Rect, thickness: f32, rtl: bool) -> Rect {
-        clear_of_bar(view, self.shows_bar(view), thickness, rtl)
+        clear_of_bar(view, self.across.is_some() || self.shows_bar(view), thickness, rtl)
     }
 
     /// The rows' offset is in the layout's coordinates: 0 puts the first row at the view's top. The scroll range runs
