@@ -2,12 +2,13 @@
 //! summary block into the pull request:
 //!
 //! ```text
-//! cargo run -p craft-scanner --example wia_hardware_check -- [part of the scanner's name] [git revision]
+//! cargo run --locked -p craft-scanner --example wia_hardware_check -- [part of the scanner's name] [git revision]
 //! ```
 //!
-//! The revision is the commit under test. `CRAFT_SCANNER_REV` may name it instead; with neither, the summary says
-//! "not recorded". The scanner is chosen by part of its name, or by number. The summary shows the scanner's model and a
-//! shortened SHA-256 of its device id, never the id itself, and no full folder path.
+//! The revision is the full commit id under test. `CRAFT_SCANNER_REV` may name it instead; with neither, the summary says
+//! "not recorded" and FAILs. The scanner is chosen by part of its name, or by number. The summary shows the scanner's model
+//! and a shortened SHA-256 of its device id, never the id itself, and no full folder path. The process exits zero only
+//! for PASS or PASS WITH UNCHECKED ITEMS, and nonzero for FAIL, NOT COMPLETED, or a platform where it does not run.
 //!
 //! It scans one page on the glass, then from the feeder with the scan cancelled after the first page completes. It prints
 //! each file returned and each file kept for recovery, with its size, its SHA-256 and whether its end marker is there,
@@ -18,14 +19,18 @@
 //! crate's public types, and `chrono` for timestamps; it adds no dependency. On other platforms it prints that it is
 //! unsupported and exits.
 
+use std::process::ExitCode;
+
 #[cfg(not(windows))]
-fn main() {
+fn main() -> ExitCode {
     println!("unsupported: wia_hardware_check runs only on Windows, where Windows.Devices.Scanners is available.");
+    // No result is made here, so this is not a pass.
+    ExitCode::FAILURE
 }
 
 #[cfg(windows)]
-fn main() {
-    check::run();
+fn main() -> ExitCode {
+    check::run()
 }
 
 #[cfg(windows)]
@@ -35,6 +40,7 @@ mod check {
     use craft_scanner::{Capabilities, ScanError, ScanEvent, Settings, Source, StopOutcome};
     use std::io::{self, BufRead, Read, Write};
     use std::path::{Path, PathBuf};
+    use std::process::ExitCode;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{Mutex, PoisonError};
     use std::time::{Duration, Instant};
@@ -225,7 +231,7 @@ mod check {
         }
     }
 
-    pub fn run() {
+    pub fn run() -> ExitCode {
         // The temporary folder is the parent of every scan folder, so it is hidden before anything can print a path.
         hide(&std::env::temp_dir().display().to_string(), "<temp folder>");
         let started = now();
@@ -241,7 +247,7 @@ mod check {
         if proceed && let Err(message) = session(&mut summary) {
             summary.incomplete = Some(message);
         }
-        print_summary(&summary);
+        print_summary(&summary)
     }
 
     fn now() -> String {
@@ -849,7 +855,8 @@ mod check {
         }
     }
 
-    fn print_summary(summary: &Summary) {
+    /// Prints the summary and returns the process's exit status: success only for PASS or PASS WITH UNCHECKED ITEMS.
+    fn print_summary(summary: &Summary) -> ExitCode {
         println!();
         say!("=== WIA hardware check (paste into the PR) ===");
         say!("Started (UTC):  {}", summary.started);
@@ -869,17 +876,22 @@ mod check {
                 say!("             {line}");
             }
         }
-        match &summary.incomplete {
-            Some(message) => say!("RESULT: NOT COMPLETED: {message}"),
+        let result = match &summary.incomplete {
+            Some(message) => {
+                say!("RESULT: NOT COMPLETED: {message}");
+                "NOT COMPLETED"
+            }
             None => {
                 let result = overall(&summary.checks);
                 say!("RESULT: {result}");
                 if result == "PASS WITH UNCHECKED ITEMS" {
                     say!("        Not a failure: each NOT CHECKED line is a check this run does not make, and its reason is given above.");
                 }
+                result
             }
-        }
+        };
         say!("=== end ===");
+        if matches!(result, "PASS" | "PASS WITH UNCHECKED ITEMS") { ExitCode::SUCCESS } else { ExitCode::FAILURE }
     }
 
     /// Known SHA-256 values: the empty input; "abc" fed in two pieces, so the streaming path is checked; and the 56-byte
