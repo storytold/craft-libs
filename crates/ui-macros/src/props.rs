@@ -195,6 +195,8 @@ const COLLECTION: &[Forwarded] = &[
         "bool",
         "A double click on the rename column renames only on the row's painted name; elsewhere in the column it activates.",
     ),
+    ("rename_ignores_down", "bool", "The plain Down arrow does nothing in the rename editor; off, it commits the name and moves the lead."),
+    ("rename_plain_enter", "bool", "Shift+Enter and Ctrl/Cmd+Enter do nothing in the rename editor; off, they commit the name."),
     ("columns", "::std::vec::Vec<$ui::contract::ColumnSpec>", "The columns."),
     (
         "sort",
@@ -204,6 +206,7 @@ const COLLECTION: &[Forwarded] = &[
     ("activate", "$ui::contract::ActivateOn", "Which gesture activates a row."),
     ("striped", "bool", "Odd rows are tinted: the item reads `ItemCx::row.striped`."),
     ("allow_empty", "bool", "A press on the empty space below the rows empties the selection."),
+    ("escape_clears", "bool", "Escape on the focused multi-select collection empties the selection; off, it stays with the commands around it."),
     ("select_all", "bool", "Select All on the focused multi-select collection selects its rows; off, it stays with the commands around it."),
     ("lead_on_open", "$ui::contract::LeadOnOpen", "Where the lead lands when rows first show."),
     ("hover_lead", "$ui::contract::HoverLead", "What the pointer moving over the rows changes: nothing, the lead, or the lead and the selection."),
@@ -262,6 +265,11 @@ const COLLECTION: &[Forwarded] = &[
         "picks_beside_current",
         "bool",
         "The selection is a pick beside the current item: a plain click empties it, modified clicks pick without moving the lead.",
+    ),
+    (
+        "thumb_modified_picks",
+        "bool",
+        "A click with modifiers on a row's thumbnail picks as on the row; off, it is left to the thumbnail's own command.",
     ),
     ("primary_picks", "bool", "Whether only a primary click picks an item, leaving secondary and middle clicks to menus or panning."),
 ];

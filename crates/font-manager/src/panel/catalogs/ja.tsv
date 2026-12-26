@@ -16,7 +16,6 @@
 @id	fontsBrowse.search	検索
 @id	fontsBrowse.searchCatalogue	フォントを名前で検索
 @id	fontsBrowse.searchInstalled	インストール済みのフォントを検索
-@id	fontsBrowse.downloads	ダウンロード
 @id	fontsBrowse.allowDownloads	ダウンロードを許可
 @id	fontsBrowse.category	カテゴリ
 @id	fontsBrowse.allCategories	すべてのカテゴリ
@@ -26,13 +25,9 @@
 @id	fontsBrowse.anyScript	すべての文字体系
 @id	fontsBrowse.source	入手元
 @id	fontsBrowse.allSources	すべての入手元
-@id	fontsBrowse.show	表示
-@id	fontsBrowse.allFonts	すべてのフォント
 @id	fontsBrowse.installed	インストール済み
-@id	fontsBrowse.notInstalled	未インストール
 @id	fontsBrowse.clearFilters	絞り込みを解除
 @id	fontsBrowse.installedNote	フォントストアのフォントはすべての Craft アプリで使えます。システムフォントの追加と削除は、システムのフォント管理ツールで行います。
-@id	fontsBrowse.sample	サンプル
 @id	fontsBrowse.sentence	文
 @id	fontsBrowse.alphabet	アルファベット
 @id	fontsBrowse.numerals	数字と記号
@@ -41,8 +36,6 @@
 @id	fontsBrowse.downloadsOff	ダウンロードはオフです
 @id	fontsBrowse.downloadsOffText	インストールしていないフォントは、プレビューするとサンプルが表示されます。許可するまで何もダウンロードされません。
 @id	fontsBrowse.noMatch	一致するフォントはありません
-@id	fontsBrowse.noMatchHint	別の名前を試すか、絞り込みを減らしてください。
-@id	fontsBrowse.clearSearch	検索と絞り込みを解除
 @id	fontsBrowse.indexesUnreadable	フォントの一覧を読み込めません: {error}
 @id	fontsBrowse.sourceError	{source}: {error}
 @id	fontsBrowse.tryAgain	もう一度試す
@@ -60,9 +53,6 @@
 @id	fontsBrowse.install	インストール
 @id	fontsBrowse.installFamily	{family} をインストール
 @id	fontsBrowse.preview	プレビュー
-@id	fontsBrowse.previewFamily	{family} をプレビュー
-@id	fontsBrowse.remove	削除
-@id	fontsBrowse.removeFamily	{family} を削除
 @id	fontsBrowse.notCurated	未審査
 @id	fontsBrowse.notCuratedTip	このファミリーは追加したソースのものです。Craft は審査していません。
 @id	fontsBrowse.cardSample	サンプル
@@ -75,11 +65,8 @@
 @id	fontDetails.installAll	すべてインストール
 @id	fontDetails.removeAll	すべて削除
 @id	fontDetails.preview	プレビュー
-@id	fontDetails.install	インストール
-@id	fontDetails.remove	削除
 @id	fontDetails.installStyle	{style} をインストール
 @id	fontDetails.removeStyle	{style} を削除
-@id	fontDetails.downloadSizeLine	ダウンロード {size}
 @id	fontDetails.previewNote	プレビューでは、このフォント ({size}) をこのセッションの間だけダウンロードし、インストールはしません。
 @id	fontDetails.notCurated	未審査
 @id	fontDetails.notCuratedNote	このファミリーは追加したソース ({url}) のものです。Craft はフォントもライセンスも審査していません。
@@ -90,11 +77,8 @@
 @id	fontDetails.systemFontsNote	システムフォントは、システムのフォント管理ツールで削除します。
 @id	fontDetails.systemFontsRemoval	システムのフォントツールで削除します
 @id	fontDetails.source	入手元
-@id	fontDetails.designer	デザイナー
 @id	fontDetails.licence	ライセンス
-@id	fontDetails.stylesFact	スタイル
 @id	fontDetails.filesFact	ファイル
-@id	fontDetails.downloadSize	ダウンロードサイズ
 @id	fontDetails.scripts	文字体系
 @id	fontDetails.languages	言語 · {n}
 @id	fontDetails.languagesMore	{list} ほか {n} 言語

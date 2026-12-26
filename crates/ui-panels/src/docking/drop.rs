@@ -6,12 +6,13 @@
 //! windows, and returns the mark the ghost paints. Every drag of a group, a window or a column starts through
 //! [`start_group_drag`], or [`start_icon_drag`] out of a collapsed column.
 
+use super::placed::{Laid, split_keeping_row_below};
 use super::{DockSpot, DockTargets, FloatSpace, GroupDrag, PanelDrag, PanelKey, Placing, WindowColumn, placed_rect};
 use crate::contract::{Component, Cx, DropMark, DropOperation, DropTarget, NameBeside, Pointer as _};
 use crate::primitives::IconSpec;
 use crate::runtime::drag::{self, DragPreview};
 use crate::runtime::env::{AppValues, EnvValue, EnvView, Label};
-use craft_behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, Permissions, Target};
+use craft_behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, PanelPlace, Permissions, Target};
 use craft_behavior::{CancelReason, DockSide};
 use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::hash::Hash;
@@ -234,17 +235,22 @@ fn action_for<P: Clone + Eq + Hash>(
     spot: &DockSpot<P>,
     unit: &DragUnit<P>,
     permissions: &dyn Fn(&P) -> Permissions,
+    laid: Option<Laid<'_, P>>,
 ) -> Option<(Action<P>, Layout<P>)> {
-    let action = spot_action(layout, spot, unit, permissions)?;
+    let action = spot_action(layout, spot, unit, permissions, laid)?;
     let after = applied(layout, &action, permissions)?;
     Some((action, after))
 }
+
+/// The size of the split a new row under the canvas makes: the row takes the share an outer edge drop does.
+const NEW_ROW: craft_behavior::dock::SplitSize = craft_behavior::dock::SplitSize::Ratio(0.75);
 
 fn spot_action<P: Clone + Eq + Hash>(
     layout: &Layout<P>,
     spot: &DockSpot<P>,
     unit: &DragUnit<P>,
     permissions: &dyn Fn(&P) -> Permissions,
+    laid: Option<Laid<'_, P>>,
 ) -> Option<Action<P>> {
     if !permissions(unit.lead()).movable {
         return None;
@@ -286,6 +292,15 @@ fn spot_action<P: Clone + Eq + Hash>(
             Some(anchor) => place(anchor, DockPlacement::group(true, None)),
             None => place(outside(layout, after, &moved)?, DockPlacement::group(false, None)),
         },
+        DockSpot::Row { canvas, .. } => {
+            // The new row takes its room from the canvas, and the row below keeps its height.
+            let mut rest = layout.clone();
+            for panel in &moved {
+                rest.apply(Action::close(panel.clone())).ok()?;
+            }
+            let outer = split_keeping_row_below(layout, &rest, canvas, laid)?;
+            place(canvas.clone(), DockPlacement::split_sized(DockSide::Bottom, NEW_ROW, outer))
+        }
         DockSpot::Column { anchor, side } => {
             let destination = outside(layout, anchor, &moved)?;
             let placement =
@@ -348,7 +363,9 @@ fn strip_under_pointer<P>(space: &FloatSpace<P>, at: Pos2, strip: Vec2, size: Ve
 }
 
 /// The action a release of `drag` at `at` makes in the dock `dock`, by the spots of the previous pass; `None` where
-/// no spot takes the drag. Call it from the dock's `DropTarget::accept` only (see `DockTargets::resolve`).
+/// no spot takes the drag. Call it from the dock's `DropTarget::accept` only (see `DockTargets::resolve`). It does not
+/// know how the dock lays out its panels, so on a [`DockSpot::Row`] the split over the row below keeps its stored size,
+/// and that row's height can change when the drag closes a frame. [`DockDropTarget`] with its `placing` keeps the height.
 pub fn resolve_drop<P, D>(
     ctx: &Context,
     dock: Id,
@@ -363,7 +380,7 @@ where
 {
     let unit = drag.unit(layout)?;
     let (spot, _) = DockTargets::<P>::resolve(ctx, dock, at)?;
-    action_for(layout, &spot, &unit, permissions).map(|(action, _)| action)
+    action_for(layout, &spot, &unit, permissions, None).map(|(action, _)| action)
 }
 
 /// The drop target of one dock over one layout, for a tab drag ([`PanelDrag`]) and a group drag ([`GroupDrag`]).
@@ -433,7 +450,9 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
             return None;
         }
         if let Some((spot, applies)) = DockTargets::<P>::resolve(self.ctx, self.dock, at) {
-            if let Some((action, after)) = action_for(self.layout, &spot, &unit, self.permissions) {
+            let room = DockTargets::<P>::room(self.ctx, self.dock);
+            let laid = room.zip(self.placing.as_ref()).map(|(room, placing)| Laid { room, placing, rtl: self.rtl });
+            if let Some((action, after)) = action_for(self.layout, &spot, &unit, self.permissions, laid) {
                 let mark = match self.region(&spot, &unit, &after) {
                     Some(area) => match spot.tab_line(applies, self.rtl) {
                         Some([from, to]) => DropMark::region_at(area, from, to),
@@ -452,7 +471,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
                 };
                 return Some(DockDropped { action, mark, beside, then: Vec::new() });
             }
-            if on_unit(self.layout, &spot, &unit) {
+            if on_unit(self.layout, &spot, &unit) || in_place(self.layout, &spot, &unit, self.permissions) {
                 return None;
             }
         }
@@ -546,6 +565,40 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
     }
 }
 
+/// Whether a release of `panel` alone at `at` in the dock `dock` lands on the side edge its dock column stands at
+/// already ([`in_place`]): no target takes it, and the panel stays docked instead of being torn off.
+#[doc(hidden)]
+pub fn released_in_place<P: Clone + Eq + Hash + Send + 'static>(
+    ctx: &Context,
+    dock: Id,
+    at: Pos2,
+    layout: &Layout<P>,
+    panel: &P,
+    permissions: &dyn Fn(&P) -> Permissions,
+) -> bool {
+    DockTargets::<P>::resolve(ctx, dock, at).is_some_and(|(spot, _)| in_place(layout, &spot, &DragUnit::Panel(panel.clone()), permissions))
+}
+
+/// Whether `spot` is a side edge the dock column of `unit` stands at already: the model takes the drop and it changes
+/// nothing, so a release there leaves the unit where it is.
+fn in_place<P: Clone + Eq + Hash>(layout: &Layout<P>, spot: &DockSpot<P>, unit: &DragUnit<P>, permissions: &dyn Fn(&P) -> Permissions) -> bool {
+    let DockSpot::Edge(side @ (DockSide::Start | DockSide::End)) = spot else {
+        return false;
+    };
+    if !matches!(layout.place(unit.lead()), Some(PanelPlace::Dock { .. })) || !permissions(unit.lead()).movable {
+        return false;
+    }
+    // The action an edge drop makes, as `spot_action` makes it for [`DockSpot::Edge`].
+    let moved = moving_panels(layout, unit);
+    let protected = |panel: &P| permissions(panel).is_protected();
+    let skip = |panel: &P| moved.contains(panel);
+    layout.edge_anchor(layout.edge_narrows(*side, &protected), &protected, &skip).is_some_and(|anchor| {
+        let action = beside(unit, anchor, DockPlacement::Edge(*side));
+        let mut after = layout.clone();
+        after.apply_with_permissions(action, permissions).is_ok() && after.same_arrangement(layout)
+    })
+}
+
 /// Whether `spot` lies on a group that `unit` moves panels out of: a release there that docks nowhere leaves the unit
 /// where it is.
 fn on_unit<P: Clone + Eq + Hash>(layout: &Layout<P>, spot: &DockSpot<P>, unit: &DragUnit<P>) -> bool {
@@ -554,6 +607,7 @@ fn on_unit<P: Clone + Eq + Hash>(layout: &Layout<P>, spot: &DockSpot<P>, unit: &
     match spot {
         DockSpot::Tab { anchor, .. } | DockSpot::Group { anchor, .. } | DockSpot::Column { anchor, .. } => touches(anchor),
         DockSpot::Seam { before, after } => touches(before) || touches(after),
+        DockSpot::Row { below, .. } => touches(below),
         _ => false,
     }
 }
