@@ -1,6 +1,7 @@
 //! [`ColorRamp`]: the bar under a colour panel's slider rows, with white and black boxes at its end.
 
 use super::channels::primary;
+use super::eyedropper::eyedropper_cursor;
 use craft_behavior::{Axis, Metrics, NavMove, PartKey, PressPhase, Sense};
 use craft_cms::convert::CmykConverter;
 use craft_theme::{Hsb, Srgba, Tokens};
@@ -20,6 +21,10 @@ use std::sync::Arc;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "color_panel_ramp_cursor_tests.rs"]
+pub(crate) mod color_panel_ramp_cursor_tests;
 
 /// The bar: a press picks the colour under the pointer.
 const BAR: PartKey = PartKey::new("bar");
@@ -509,11 +514,22 @@ impl Component for ColorRamp<'_> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let (bar, boxes) = self.layout(rect, cx.style);
-        cx.part(BAR, bar).sense(Sense::DRAG | Sense::SETS_ON_PRESS | Sense::CLICK).focusable().value_part();
+        // A press on the bar or a box picks a colour, so the pointer is the eyedropper unless the ramp is disabled.
+        let enabled = cx.resolved.enabled;
+        let part = cx.part(BAR, bar).sense(Sense::DRAG | Sense::SETS_ON_PRESS | Sense::CLICK).focusable().value_part();
+        if enabled {
+            part.cursor(eyedropper_cursor());
+        }
         if self.boxes {
             let half = boxes.center().y;
-            cx.part(WHITE, Rect::from_min_max(boxes.min, pos2(boxes.right(), half))).sense(Sense::CLICK).focusable();
-            cx.part(BLACK, Rect::from_min_max(pos2(boxes.left(), half), boxes.max)).sense(Sense::CLICK).focusable();
+            let white = Rect::from_min_max(boxes.min, pos2(boxes.right(), half));
+            let black = Rect::from_min_max(pos2(boxes.left(), half), boxes.max);
+            for (key, rect) in [(WHITE, white), (BLACK, black)] {
+                let part = cx.part(key, rect).sense(Sense::CLICK).focusable();
+                if enabled {
+                    part.cursor(eyedropper_cursor());
+                }
+            }
         }
     }
 
