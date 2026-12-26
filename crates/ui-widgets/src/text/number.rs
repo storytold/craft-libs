@@ -1592,9 +1592,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// One step of `notches` (up positive) scaled by `scale`, from the applied value or from blank, by the stepper when
     /// the field has one and by the rule otherwise: with `as_is` from the value as it is ([`Rule::added`]) unless the
     /// field round-trips `f32`, else as [`ruled_step`](Self::ruled_step) does; with `from_blank`, from blank whatever the
-    /// applied value. A wheel run commits first and the step starts from the value it showed. A field that applies on
-    /// commit and has the focus steps its text instead: from the draft when it reads as a number, and the value stays
-    /// until the text commits. Whether it set a value.
+    /// applied value. Without a stepper, a step from blank in a range that leaves out 0 lands on the end nearest 0. A
+    /// wheel run commits first and the step starts from the value it showed. A field that applies on commit and has the
+    /// focus steps its text instead: from the draft when it reads as a number, and the value stays until the text
+    /// commits. Whether it set a value.
     fn step_by(&mut self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64, from_blank: bool, as_is: bool) -> bool {
         self.stepped = true;
         self.step_ran = true;
@@ -1605,12 +1606,25 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let drafts = self.applies_on_commit && cx.is_focused();
         let typed = if drafts && !from_blank { self.drafted.or_else(|| self.pending_number(cx)) } else { None };
         let applied = if from_blank { None } else { typed.or_else(|| self.shown_number(cx.value())) };
+        // Blank means no number and no name, or a text the user emptied: a named value has no number either, but it is
+        // not blank.
+        let blank = from_blank || (applied.is_none() && cx.value().is_none_or(|value| value.named().is_none()));
         let from = applied.unwrap_or_else(|| rule.blank());
+        // A blank field whose range leaves out 0 starts at the end of the range nearest 0: the step lands there
+        // instead of one step past it. A named value is not blank and steps as before.
+        let lands = blank && from != 0.0;
         let next = match &self.stepper {
             Some(stepper) => Some(rule.settle(stepper.next(from, notches, scale))),
             None if self.whole_only && self.popup_slider.is_some() && !self.step_keeps_decimals => {
-                self.whole_popup_step(&rule, from, notches, scale, as_is)
+                if lands {
+                    // The whole number of the range nearest 0, as `whole_popup_step` keeps off a fractional end.
+                    let (low, high) = whole_bounds(rule.low, rule.high);
+                    (low <= high).then(|| rule.settle(from.round().clamp(low, high)))
+                } else {
+                    self.whole_popup_step(&rule, from, notches, scale, as_is)
+                }
             }
+            None if lands => Some(from),
             None if as_is && !self.round_trip_f32 => Some(rule.added(from, notches, scale)),
             None => Some(self.ruled_step(&rule, from, notches, scale)),
         };
@@ -2267,9 +2281,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// without a dropdown, with Alt by a tenth where the decimals show it (else by the step); on a field with presets
     /// or a popup slider Alt+Down opens the dropdown instead, so it has no fine key step, and the wheel keeps its Alt
     /// fine step. With `whole_steps` none of them has one. A step starts from the applied value (the text part applies
-    /// a typed draft first), or from 0 kept in the range while the field is blank. A wheel run is one edit gesture that
-    /// the wheel gesture's end commits; a key or an AccessKit set during the run commits it first and steps from the
-    /// value it showed.
+    /// a typed draft first), or from 0 kept in the range while the field is blank; where the range leaves out 0, the
+    /// first step from blank by a key, a half or AccessKit lands on that end. A wheel run is one edit gesture that the
+    /// wheel gesture's end commits; a key or an AccessKit set during the run commits it first and steps from the value
+    /// it showed.
     ///
     /// A readout joins the roving group around it, as the other value controls do (a rack row is one Tab stop). A
     /// field that takes typed text is a text field: like `TextField` it keeps its own Tab stop and its Up and Down
