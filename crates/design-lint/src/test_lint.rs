@@ -41,15 +41,16 @@
 //!   itself or through functions of its file, while none of them names an operating system. Each takes the build host's
 //!   system, and a palette is topmost on Linux and macOS, while on Windows its owner's window carries it. A test that
 //!   opens viewports of egui only passes: egui does the same on every system;
-//! - `test/wheel-focus`: a wheel (`wheel(..)`, `wheel_lines(..)`, `Event::MouseWheel`) turned with the pointer over one
-//!   number field after the test typed into another one and did not move the focus. A focused number field takes the wheel
-//!   wherever the pointer is, so it steps instead of the field under the pointer. Fields go by the label the test finds them
-//!   by, also through functions and closures of the file, and a label counts as a number field's when a test of the file
+//! - `test/wheel-focus`: a wheel (`wheel(..)`, `wheel_lines(..)`, `trackpad(..)`, `Event::MouseWheel`) turned with the pointer
+//!   over one number field after the test typed into another one and did not move the focus. A focused number field takes the
+//!   wheel wherever the pointer is, so it steps instead of the field under the pointer. Fields go by the label the test finds
+//!   them by, also through functions and closures of the file, and a label counts as a number field's when a test of the file
 //!   types a number into it or reads it with `number(..)`. Each fixture has its own focus. A test that reads the focused
-//!   field after the wheel passes, and so does one that presses Tab or Escape, clicks, or calls a function of another file
-//!   that can move the focus. A wheel with Alt, Control or Command passes, and so do an event kept in a local and a file
-//!   that sets `pointer_scoped_field_wheel(..)`. The rule follows one fixture at a time, and takes any later mention of
-//!   the focused field, on any branch, as a read.
+//!   field after the wheel passes, also when a function of the file reads it or turned the wheel. So does one that presses
+//!   Tab or Escape, clicks, or calls a function of another file that can move the focus. A wheel with Alt, Control or Command
+//!   passes, also while `Fixture::hold` holds one, and so do an event kept in a local and a file that sets
+//!   `pointer_scoped_field_wheel(..)` to anything but `false`. The rule follows one fixture at a time, and takes any later
+//!   mention of the focused field, on any branch, as a read.
 //!
 //! The last five rules go by names, so a helper, a closure or a rect can hide a finding on another one of the same name.
 //!
@@ -340,7 +341,7 @@ impl FileScan {
             functions: Vec::new(),
             bodies: Vec::new(),
             window_uses: src.contains("Windows::").then(Vec::new),
-            wheel_focus: (src.contains("wheel") || src.contains("MouseWheel")).then(|| WheelFocus::of(tree)),
+            wheel_focus: ["wheel", "MouseWheel", "trackpad"].iter().any(|word| src.contains(word)).then(|| WheelFocus::of(tree)),
         };
         walk.visit_file(tree);
         let Walk { mut findings, silent, functions, bodies, window_uses, wheel_focus, .. } = walk;

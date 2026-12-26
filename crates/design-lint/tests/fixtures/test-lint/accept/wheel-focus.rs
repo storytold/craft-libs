@@ -114,7 +114,65 @@ fn a_zoom_over_a_field() {
     h.fixture.frame(vec![Event::MouseWheel { unit, delta, phase, modifiers: Modifiers::COMMAND, source }]);
     h.fixture.frame(vec![Event::MouseWheel { unit, delta, phase, modifiers: Modifiers::ALT, source }]);
     h.fixture.frame(vec![Event::MouseWheel { unit, delta, phase, modifiers: Modifiers { alt: true, ..Modifiers::NONE }, source }]);
+    h.fixture.hold(Modifiers::ALT);
+    h.fixture.frame(vec![wheel_lines(1.0)]);
+    h.type_into("X position", "140");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]);
+    step_width(&mut h);
+    h.fixture.hold(Modifiers::NONE);
     assert!(view.zoom() > 1.0);
+}
+
+/// The caller of a function or closure that turns the wheel reads the focused field.
+#[trial]
+fn the_caller_reads_the_focused_field() {
+    step_width(&mut h);
+    assert!(close(h.number("X position"), 131.0));
+    let mut step = || {
+        h.type_into("X position", "130");
+        h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    };
+    step();
+    assert!(close(h.number("X position"), 131.0));
+}
+
+fn step_width(h: &mut Harness) {
+    h.type_into("Width", "10");
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+}
+
+/// A function or closure that the test calls after the wheel reads the focused field, also before it moves the focus.
+#[trial]
+fn a_function_reads_the_focused_field() {
+    h.type_into("Width", "10");
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_x(&h);
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_and_clear(&mut h, "X position");
+    h.type_into("X position", "130");
+    let check = || assert!(close(h.number("X position"), 131.0));
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check();
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center())]);
+    step_and_check(&mut h);
+}
+
+fn check_x(h: &Harness) {
+    assert!(close(h.number("X position"), 131.0));
+}
+
+fn check_and_clear(h: &mut Harness, label: &str) {
+    assert!(close(h.number(label), 131.0));
+    h.type_into(label, "0");
+}
+
+fn step_and_check(h: &mut Harness) {
+    h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+    check_x(h);
 }
 
 impl Harness {

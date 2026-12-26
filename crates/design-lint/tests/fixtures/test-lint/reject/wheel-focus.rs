@@ -92,3 +92,101 @@ impl Harness {
         self.target(label).value.parse().expect("a number")
     }
 }
+
+/// Neither the test nor the function it calls reads X after the wheel.
+#[trial]
+fn a_function_reads_the_wrong_field() {
+    step_width(&mut h);
+    check_width(&h);
+}
+
+fn step_width(h: &mut Harness) {
+    h.type_into("Width", "10");
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+}
+
+fn check_width(h: &Harness) {
+    assert!(close(h.number("Width"), 11.0));
+}
+
+/// Released and other modifiers leave the wheel to the focused field.
+#[trial]
+fn without_a_view_key() {
+    h.type_into("Width", "10");
+    h.type_into("X position", "130");
+    h.fixture.hold(Modifiers::ALT).hold(Modifiers::NONE);
+    h.fixture.frame(vec![moved(h.target("Width").center()), trackpad(-60.0)]).idle(1);
+    h.type_into("X position", "140");
+    h.fixture.frame(vec![moved(h.target("Width").center())]);
+    h.fixture.frame(vec![Event::MouseWheel {
+        unit,
+        delta,
+        phase,
+        modifiers: Modifiers { alt: false, ctrl: false, shift: true, mac_cmd: false, command: false },
+        source,
+    }]);
+    assert!(close(h.number("Width"), 12.0));
+}
+
+/// Nothing reads X after the wheel of a closure, whether it runs or not.
+#[trial]
+fn in_a_closure() {
+    let mut step = || {
+        h.type_into("X position", "130");
+        h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    };
+    step();
+    let unused = || {
+        h.type_into("X position", "130");
+        h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    };
+    assert!(close(h.number("Width"), 12.0));
+}
+
+/// The function lets go of Alt before its wheel.
+#[trial]
+fn after_a_function_lets_go() {
+    h.type_into("X position", "130");
+    h.fixture.hold(Modifiers::ALT);
+    h.fixture.frame(vec![moved(h.target("Width").center())]);
+    let_go_and_step(&mut h);
+    assert!(close(h.number("Width"), 12.0));
+}
+
+fn let_go_and_step(h: &mut Harness) {
+    h.fixture.hold(Modifiers::NONE);
+    h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+}
+
+/// The wheel is more calls away than the rule follows.
+#[trial]
+fn through_many_functions() {
+    step_6(&mut h);
+    assert!(close(h.number("Width"), 12.0));
+}
+
+fn step_6(h: &mut Harness) {
+    step_5(h);
+}
+
+fn step_5(h: &mut Harness) {
+    step_4(h);
+}
+
+fn step_4(h: &mut Harness) {
+    step_3(h);
+}
+
+fn step_3(h: &mut Harness) {
+    step_2(h);
+}
+
+fn step_2(h: &mut Harness) {
+    step_1(h);
+}
+
+fn step_1(h: &mut Harness) {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+}
