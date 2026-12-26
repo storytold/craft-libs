@@ -4,15 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-artcraft-account: an app can erase the picture records of an account
+### craft-ui-canvas: a rotation gesture turns the view after 5° and about the pointer
 
-- `Records::erase` deletes an account's records of pictures, with their descriptions, while no other window can change
-  one and write it back. It returns how many records stay: those of pictures that are not done yet or that a window
-  works on, and damaged ones. An app that deleted the files in the records folder itself calls this instead.
-- A window that could not save its last change of a finished picture's record no longer writes that record back after
-  another window deleted it.
-- `Records::erase` and `Records::open` also delete the staging files that a crash left in the records folder. Such a
-  file could keep a description for good.
+- With `NavigationOptions::trackpad_rotate`, a trackpad rotation or a twist of touch fingers turns a `Canvas` view only
+  once the gesture has turned 5°, so a pinch that twists a little only zooms. The view then turns by the whole rotation
+  and follows the rest of the gesture. A trackpad gesture ends `GESTURE_GAP` after its last rotation, and a touch
+  gesture ends when the fingers lift or the canvas is not shown for a frame.
+- The view turns about the pointer for a trackpad, also while fingers rest on a touch screen, and about the middle of
+  the fingers for a touch. Before, it turned about the middle of the view. Off the document it turns about the
+  document's nearest point, as a pinch zooms, unless `zoom_at_pointer_off_document` is on. The view's `center` now
+  changes with its `rotation`, so an app that keeps the view a canvas reports has to keep both.
+- `Wheel::touch_center` is the middle of a touch's fingers.
+- `PageView` ignores `trackpad_rotate`: its pages do not turn.
 
 ### craft-theme: text contrast counts the alpha of a translucent color
 
@@ -126,6 +129,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
   empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
 
+### Dialogs: a refused `ui.dialog.set` list leaves the other hosted dialogs as they were
+
+- When one of these dialogs refuses a field of a list, everything the fields before it changed goes back: Create Shape,
+  Divide Slice, Canvas Size, New Guide, New Guide Layout, New Document, the export format options, the recovery question,
+  Print, Layer Style, the adjustment dialogs, Keyboard Shortcuts, Hyperlink, Paragraph, Find and Replace, Check Spelling
+  and the file chooser. Some kept values of the list. Create Shape and Canvas Size read their old sizes in the list's
+  units.
+- What the list asked of the app is dropped with it: a chosen printer, a preset to apply, a contour to edit, a new
+  spelling search. A shown refusal of OK stays in Hyperlink and Paragraph.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
@@ -163,6 +176,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `guard::entities_expand_past` and `guard::too_wide` refuse entities that refer to one another more than 16 deep in
   whatever order the file declares them. In some orders they counted such entities as if they were not that deep.
 
+### craft-svg: the entity limit counts references to empty entities
+
+- `guard::entities_expand_past` is also true when a file's entity references, multiplied by the entities it declares,
+  come to more than 2^28. An XML reader goes through the declared entities at each reference, and a reference to an
+  entity with an empty value added nothing to the limit. `preflight` and `tree` refuse such a file with `Entities`. A
+  file that declares 250 entities may refer to them about a million times. There is no API change.
+- References to `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&apos;` add nothing to `guard::entities_expand_past` and
+  `guard::too_wide` in a file that declares these entities, as an XML reader does not use the declared values.
+
 ### craft-xml: a DTD's names end at XML's own white space
 
 - `dtd::parse` ends names only at a space, tab, carriage return or line feed, so a name keeps the other characters that
@@ -174,6 +196,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `dtd::parse` reads a `<!--` in a quoted string as text. It took it for the start of a comment.
 - `dtd::parse` expands no parameter entity reference inside a quoted string. An entity's value is expanded where the
   entity is referenced. A referenced value that held the string's quote ended the string early.
+
+### craft-xml: a limit on the problems that validation lists
+
+- `dtd::validate` lists at most 10,000 problems and 16 MiB of text. A document with more gets one last problem, with an
+  empty path, which says that the rest of the document wasn't checked.
+- A message shows at most 500 characters of a content model and of an element's children. A longer list ends in `…`.
+  When the list of children is cut, the message also names the first child that doesn't match, or says that
+  more is needed after the last one.
+- When the document can't be read, the message shows at most 500 characters of the error.
+- `dtd::validate` reports a missing attribute once when the DTD declares it more than once.
 
 ### craft-openpgp: `pgp` 0.23.1 and `rsa` 0.10.0, whose advisories are fixed
 
@@ -243,6 +275,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New crate, `craft`'s `barcode` feature. `code128` gives the dark bars of an ASCII text and `qr` the dark modules of a
   QR Code, both on a grid of modules with the quiet zone included, so an app draws them as its own shapes at any size.
   Text a symbol cannot carry is an error that says why.
+
+### craft-artcraft-account: an app can erase the picture records of an account
+
+- `Records::erase` deletes an account's records of pictures, with their descriptions, while no other window can change
+  one and write it back. It returns how many records stay: those of pictures that are not done yet or that a window
+  works on, and damaged ones. An app that deleted the files in the records folder itself calls this instead.
+- A window that could not save its last change of a finished picture's record no longer writes that record back after
+  another window deleted it.
+- `Records::erase` and `Records::open` also delete the staging files that a crash left in the records folder. Such a
+  file could keep a description for good.
 
 ### craft-artcraft-account: making a picture from a description
 
@@ -939,6 +981,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A confined folder is the one its path leads to when `set_confined_dirs` is called. Replacing the folder by a link
   later no longer takes the link's target in; call `set_confined_dirs` again for a folder that moved.
 
+### craft-ui-panels, craft-ui-patterns: a toolbar that leaves the bottom of the window resizes by steps again
+
+- A panel with a `DockGrid` that `DockArea` moves out of a frame, such as the bottom of the window, or out of a group it
+  shared with other panels gets a column of one step. A toolbar too tall for the app window at one step floats there at
+  the fewest steps whose tools fit. Its window shows the double arrow, is as tall as its tools and resizes by whole
+  steps. Before, the column had no steps: the window kept any size, with blank room below the tools or tools out of
+  sight. The outline of the drag is the size of that window, which opens under the pointer.
+- `DockArea` reports the `Action::SetColumnSteps` after the move in its actions. A toolbar column an app sets without
+  steps still keeps the width it was given, also when it moves or another toolbar joins or leaves it.
+- An app that moves such a panel with its own command, or with a `DockDropTarget` of its own, applies the action of
+  `DockSizes::missing_steps` after the move.
+- A panel dragged out or floated by a command opens under the chrome of its own window: one that keeps to the app window
+  (`PanelSpec::allow_native` off) has the band over its title row where other windows open as OS windows, and a compact
+  or a grip title row has no rule. Before, such a window opened with too little or too much room for its content.
+  `FloatSpace::with_window_chromes` gives a space the chrome by panel, and `chrome_of` and `for_window_of` read it.
+  Panels given to `FloatSpace::with_hidden_panels` do not count, unless the window holds no other.
+- The window is sized for what it shows: without the panels that only a revealed dock shows, and with the tab that an
+  open flyout shows.
+
 ### craft-ui-panels: a button after a dock group's tabs stays whole in a narrow group
 
 - Items placed with `HeaderPlace::End` keep at least the room of one control (`size.control.md`) beside a tab strip. In a
@@ -1424,6 +1485,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   lose the later ones, also when the drawing holds no bitmap objects. A caller that does not draw tiles sets it to 0:
   no picture is then decoded for a tile fill alone, and such a fill reads as no fill, with `Warning::TooDeep`. A fill
   whose picture a bitmap object has read first still shows it.
+- A `bitmap_bytes` below `tile_bytes` takes the place of `tile_bytes` in all of the above. A caller that lowered
+  `bitmap_bytes` before `tile_bytes` existed keeps a limit on tile fills, and 0 still decodes no picture at all.
 - Breaking: `Limits` gains a public field. A struct literal adds `tile_bytes` or ends with `..Limits::default()`.
 
 ### craft-pathops: gap bridges between closed contours that touch elsewhere

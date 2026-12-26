@@ -1845,7 +1845,7 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
         .can_close(move |key: &PanelKey| tabs.iter().any(|tab| &tab.key == key && tab.closes))
         .can_drag(move |key: &PanelKey| tabs.iter().any(|tab| &tab.key == key))
         .drag_payload(move |drag: &ListDrag<PanelKey>| {
-            (!documents.contains(&drag.grabbed)).then_some(PanelDrag { panel: drag.grabbed, from, source: None, started: None })
+            (!documents.contains(&drag.grabbed)).then_some(PanelDrag { panel: drag.grabbed, from, source: None, fitted: None, started: None })
         });
     // A panel's document tabs reorder within that panel's documents; the dock reports the move and the host reorders its
     // spec. Panel tabs keep moving through the dock's tab spots.
