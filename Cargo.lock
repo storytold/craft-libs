@@ -1827,6 +1827,7 @@ dependencies = [
  "craft-develop-model",
  "craft-dex",
  "craft-dialogs",
+ "craft-dispatch",
  "craft-doc",
  "craft-doc-binary",
  "craft-docpath",
@@ -2649,6 +2650,16 @@ dependencies = [
  "serde_json",
  "winsafe",
  "zbus",
+]
+
+[[package]]
+name = "craft-dispatch"
+version = "0.1.0"
+dependencies = [
+ "craft-ipc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
