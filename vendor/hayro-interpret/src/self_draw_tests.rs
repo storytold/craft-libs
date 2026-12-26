@@ -326,3 +326,88 @@ fn a_type3_glyph_shown_inside_a_form_that_it_draws_skips_that_form() {
     );
     assert!(!truncated);
 }
+
+/// A Type 3 font with `/FontBBox` `bbox` whose glyph `a` is drawn by the procedure in object 7.
+fn bounded_font(bbox: &str) -> String {
+    format!(
+        "<< /Type /Font /Subtype /Type3 /FontBBox {bbox} /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 7 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] >>"
+    )
+}
+
+/// A device that keeps the vertical bounds of every Type 3 glyph it is shown.
+#[derive(Default)]
+struct BoundsRecorder {
+    bounds: Vec<Option<(f64, f64)>>,
+}
+
+impl<'a> Device<'a> for BoundsRecorder {
+    fn set_soft_mask(&mut self, _: Option<SoftMask<'a>>) {}
+
+    fn set_blend_mode(&mut self, _: BlendMode) {}
+
+    fn draw_path(&mut self, _: &BezPath, _: Affine, _: &Paint<'a>, _: &PathDrawMode) {}
+
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+
+    fn draw_glyph(&mut self, glyph: &Glyph<'a>, _: Affine, _: Affine, _: &Paint<'a>, _: &GlyphDrawMode) {
+        if let Glyph::Type3(glyph) = glyph {
+            self.bounds.push(glyph.vertical_bounds());
+        }
+    }
+
+    fn draw_image(&mut self, _: Image<'a, '_>, _: Affine) {}
+
+    fn pop_clip_path(&mut self) {}
+
+    fn pop_transparency_group(&mut self) {}
+}
+
+/// The vertical bounds of the glyph `a` of a font with `/FontBBox` `bbox` and glyph procedure `proc`.
+fn type3_bounds(bbox: &str, proc: &str) -> Vec<Option<(f64, f64)>> {
+    let pdf = pdf(
+        "<< /Font << /T 5 0 R >> >>",
+        "BT /T 58 Tf (a) Tj ET",
+        &[bounded_font(bbox), stream("", ""), stream("", proc)],
+    );
+    let cache = InterpreterCache::new();
+    let mut ctx = Context::new(
+        Affine::IDENTITY,
+        Rect::new(0.0, 0.0, 100.0, 100.0),
+        &cache,
+        pdf.xref(),
+        InterpreterSettings::default(),
+    );
+    let mut device = BoundsRecorder::default();
+    interpret_page(&pdf.pages()[0], &mut ctx, &mut device);
+    device.bounds
+}
+
+fn assert_bounds(got: &[Option<(f64, f64)>], bottom: f64, top: f64) {
+    let [Some((b, t))] = got else {
+        panic!("expected one glyph with bounds, got {got:?}");
+    };
+    assert!((b - bottom).abs() < 1e-6 && (t - top).abs() < 1e-6, "{got:?}");
+}
+
+#[test]
+fn a_type3_glyph_is_bounded_by_its_d1_box() {
+    // The font size is nominal: the glyph is 6 units tall in a font whose /FontBBox is 100.
+    assert_bounds(&type3_bounds("[0 0 100 100]", "120 0 0 -2 100 4 d1 0 -2 100 6 re f"), -2.0, 4.0);
+}
+
+#[test]
+fn a_d0_glyph_is_bounded_by_the_font_bbox() {
+    assert_bounds(&type3_bounds("[0 -20 100 80]", "120 0 d0 0 0 100 100 re f"), -20.0, 80.0);
+}
+
+#[test]
+fn a_font_bbox_without_width_still_gives_the_height() {
+    assert_bounds(&type3_bounds("[0 -20 0 80]", "120 0 d0 0 0 100 100 re f"), -20.0, 80.0);
+}
+
+#[test]
+fn a_font_bbox_without_height_gives_no_bounds() {
+    assert_eq!(type3_bounds("[0 0 0 0]", "120 0 d0 0 0 100 100 re f"), vec![None]);
+}
