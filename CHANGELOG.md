@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: drop marks over a scrolled list or table
+
+- The mark a list, table or grid shows for a drop stays inside the rows in sight and clear of the scroll bar, and an
+  outline's bands stay inside its rect.
+
 ### craft-ui-canvas: a raster display that samples without filtering
 
 - New `RasterDisplay::unfiltered`, off by default, so existing displays are unchanged. With it on, a source picture's

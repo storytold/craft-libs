@@ -1156,12 +1156,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 line_view.max.x = (view.max.x - reach).max(view.min.x);
             }
         }
-        let clamp = |point: Pos2| line_view.clamp(point);
-        match mark {
-            DropMark::Line { from, to } => DropMark::Line { from: clamp(from), to: clamp(to) },
-            DropMark::Into(target) => DropMark::Into(target.intersect(view)),
-            DropMark::Region { area, line } => DropMark::Region { area: area.intersect(view), line: line.map(|line| line.map(clamp)) },
-        }
+        // A collection marks a line or an area. `mapped` reaches the points of any mark, so this names no other variant.
+        let within = if matches!(mark, DropMark::Line { .. }) { line_view } else { view };
+        mark.mapped(|point| within.clamp(point))
     }
 
     fn on_screen_rect(&self, rect: Rect) -> Rect {
