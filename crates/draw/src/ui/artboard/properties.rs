@@ -74,7 +74,11 @@ impl<'a> ArtboardProperties<'a> {
         presets.extend(self.presets.iter().enumerate().map(|(i, preset)| Entry::new(Some(i), preset.name.clone())));
         let section = Section::new(words.artboard.clone()).show(ui, |ui, _| {
             FieldGroup::new(words.artboard.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
-                let current = self.presets.iter().position(|preset| preset.size.width == width && preset.size.height == height);
+                let current = self
+                    .presets
+                    .iter()
+                    .position(|preset| preset.size.width == width && preset.size.height == height)
+                    .or_else(|| self.presets.iter().position(|preset| preset.size.width == height && preset.size.height == width));
                 Field::new(words.size.clone()).show(ui, |ui, _| {
                     let pick = Select::new(words.size.clone(), Bind::given(current), &presets).show(ui);
                     if let Some(Some(i)) = pick.value().copied()
