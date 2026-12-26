@@ -375,6 +375,15 @@ fn a_file_the_system_failed_to_read_whole_is_not_saved() {
     assert!(saved(&mut state));
     state.files.values_mut().for_each(|cached| cached.unread = true);
     assert!(!saved(&mut state));
+    drop(state);
+
+    // Read whole, it is saved, also when that gives the faces it had.
+    std::fs::remove_file(list_file(&root)).unwrap();
+    let generation = catalog.generation();
+    catalog.rescan();
+    assert_eq!(catalog.generation(), generation);
+    let list = saved::read(&list_dir(&root)).unwrap();
+    assert!(SavedList::parse(&list).unwrap().take(&scanned).is_some());
 }
 
 /// The list says nothing about where a file is: a file saved while a link could be followed is refused in a confined

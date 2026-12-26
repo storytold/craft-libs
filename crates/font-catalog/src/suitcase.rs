@@ -64,7 +64,8 @@ fn collect<'a>(fork: &'a [u8], fonts: &mut Vec<&'a [u8]>) -> Option<()> {
 /// The fonts of the suitcase font at `path` ([`check_suitcase`]), read from its resource fork; none off macOS,
 /// the only place such a fork is a part of a file.
 /// A fork past the cap gives the fonts of its first [`MAX_FORK`] bytes, as it always has.
-/// An error when the fork can't be read now, is gone, or was opened outside `confinement`.
+/// An error when the fork can't be read now, is gone, ends before the size it had when it was opened, or was opened
+/// outside `confinement`.
 pub(crate) fn read_fonts(path: &Path, confinement: Option<&Confinement>) -> io::Result<Vec<Vec<u8>>> {
     Ok(scan_fonts(path, confinement)?.0)
 }
@@ -161,7 +162,6 @@ pub(crate) fn fork_size(path: &Path) -> io::Result<u64> {
 /// The first `limit` bytes of the file's resource fork, and the opened fork's metadata after they were read.
 #[cfg(any(target_os = "macos", test))]
 fn read_fork(path: &Path, limit: u64, confinement: Option<&Confinement>) -> io::Result<(Vec<u8>, Option<std::fs::Metadata>)> {
-    use std::io::Read;
     #[cfg(test)]
     tests::FORK_OPENS.set(tests::FORK_OPENS.get() + 1);
     let fork_path = fork_path(path);
@@ -169,9 +169,21 @@ fn read_fork(path: &Path, limit: u64, confinement: Option<&Confinement>) -> io::
     if let Some(confinement) = confinement {
         confinement.check(&file, &fork_path)?;
     }
-    let mut fork = Vec::new();
-    (&file).take(limit).read_to_end(&mut fork)?;
+    let fork = read_measured(&file, file.metadata()?.len(), limit)?;
     Ok((fork, file.metadata().ok()))
+}
+
+/// The first `limit` bytes of `fork`, which had `size` bytes when it was opened. An error when it ends before that, since
+/// a font could be missing or cut short then.
+#[cfg(any(target_os = "macos", test))]
+fn read_measured(fork: impl io::Read, size: u64, limit: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut read = Vec::new();
+    fork.take(limit).read_to_end(&mut read)?;
+    if (read.len() as u64) < size.min(limit) {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(read)
 }
 
 #[cfg(not(any(target_os = "macos", test)))]
@@ -266,6 +278,18 @@ pub(crate) mod tests {
         assert!(matches!(fonts_within(&fork, size - 1), Err(crate::FontFileError::TooLarge { size: s, max }) if s == size && max == size - 1));
         // The legacy read keeps no size check: the fonts of whatever prefix it read.
         assert_eq!(fonts_of(&fork), [font]);
+    }
+
+    #[test]
+    fn a_fork_that_ends_before_its_size_is_an_error_and_one_past_the_limit_is_not() {
+        let fork = fork_of(&[b"\0\x01\0\0 regular".to_vec()]);
+        let size = fork.len() as u64;
+        let read = |bytes: &[u8], limit| read_measured(bytes, size, limit).map_err(|error| error.kind());
+        assert_eq!(read(&fork, size), Ok(fork.clone()));
+        assert_eq!(read(&fork[..fork.len() - 1], MAX_FORK), Err(io::ErrorKind::UnexpectedEof));
+        assert_eq!(read(&fork, size - 1), Ok(fork[..fork.len() - 1].to_vec()), "the limit ended the read");
+        let grown = [fork.as_slice(), b"more"].concat();
+        assert_eq!(read(&grown, MAX_FORK), Ok(grown.clone()));
     }
 
     #[test]

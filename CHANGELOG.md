@@ -9,7 +9,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A font file that opens but that the system then fails to read, as a network drive can for a moment, is read again by
   each rescan until a read is whole. It stayed out of the catalog, or without some of its faces, until the file itself
   changed. The faces read so far stay listed, and a rescan that reads no more leaves `Catalog::generation` as it is.
-- The same goes for a Mac suitcase font whose resource fork can't be looked at.
+- The same goes for a Mac suitcase font whose resource fork can't be looked at, or ends before the size it had when it
+  was opened. Loading a face of such a fork is a `FontFileError::Io`. It gave the fonts of the part that was read.
+- `Catalog::changes_since` lists a family as changed when a later read of the same file gives what an unread table left
+  out, such as the embedding permissions or the code pages.
 - `Catalog::add_file` returns `FontFileError::Io` for a file that can't be opened or not read whole. It returned
   `FontFileError::NotAFont`, or added the faces of the part it could read. An app that tells the two apart can offer to
   try again.

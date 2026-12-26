@@ -304,6 +304,10 @@ impl Index {
                     let i = &f.info;
                     (&i.family, &i.style, &i.postscript_name, &i.path, i.index, i.blob, i.source, i.italic, i.indexed_stamp.observed()).hash(&mut h);
                     (i.weight.to_bits(), i.width.to_bits(), i.confinement()).hash(&mut h);
+                    // What a font read without one of its tables, or without its file's size, gets from a later read of the
+                    // same file.
+                    (i.fs_type, i.code_pages, i.weight_class, i.family_class, i.panose, i.fixed_pitch).hash(&mut h);
+                    (i.variable, i.file_bytes, &f.keys).hash(&mut h);
                     for (tag, value) in &i.variations {
                         (tag, value.to_bits()).hash(&mut h);
                     }
@@ -785,21 +789,22 @@ impl FileStamp {
 
 /// Adds faces from `new` for collection indexes missing from `faces`, including partial reads. Replaces faces of a
 /// partly read font only when `new` contains a whole read of that font.
-/// Returns whether any faces were added or replaced.
-fn add_missing_faces(faces: &mut Vec<Face>, new: Vec<Face>) -> bool {
+fn add_missing_faces(faces: &mut Vec<Face>, new: Vec<Face>) {
     let previous: HashMap<_, _> = faces.iter().map(|face| (face.info.index, face.partly_read)).collect();
     let accepted: HashSet<_> = new
         .iter()
         .filter(|face| previous.get(&face.info.index).is_none_or(|&partly_read| partly_read && !face.partly_read))
         .map(|face| face.info.index)
         .collect();
-    if accepted.is_empty() {
-        return false;
-    }
     faces.retain(|face| !accepted.contains(&face.info.index));
     faces.extend(new.into_iter().filter(|face| accepted.contains(&face.info.index)));
     faces.sort_by_key(|face| face.info.index);
-    true
+}
+
+/// Whether two reads of a file gave the same: its faces in the same order, with what they say and the names they answer
+/// to.
+fn are_same_faces(a: &[Face], b: &[Face]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (&a.info, &a.keys, a.unlisted) == (&b.info, &b.keys, b.unlisted))
 }
 
 /// Keeps the faces of at most `fonts` fonts of a file (collection indexes), as [`Catalog::add_file`] does.
@@ -2012,6 +2017,8 @@ impl Catalog {
         let mut read = false;
         // A cached file whose faces became hidden or listed, by the platform or the store's manifest.
         let mut relisted = false;
+        // A file that an earlier scan couldn't read whole and this one did, which the saved font list can take now.
+        let mut mended = false;
         // The font files to compare one by one, the app's folders and the font store first.
         let mut stamped: Vec<(bool, PathBuf, FileStamp)> = Vec::new();
         let walked = std::mem::take(&mut walk.files);
@@ -2045,24 +2052,25 @@ impl Catalog {
                 Faces::Read { faces, .. } => faces.first().is_none_or(|face| face.info.indexed_stamp.for_fallback().is_some()),
                 _ => true,
             };
-            // After an earlier failed read of the same file, only what this one gave more is news, so a file with a part
-            // that can't be read doesn't change the index at every rescan.
-            if unread
-                && verified
-                && let Some(c) = cached.as_mut().filter(|c| c.unread && c.is_of(stamp, confinement))
-            {
-                let failed = std::mem::replace(&mut found, Faces::Unchanged);
-                if let Faces::Read { faces, .. } = failed {
-                    read |= add_missing_faces(&mut c.faces, faces);
+            // After an earlier failed read of the same file, only faces that differ from the ones it gave are news, so a
+            // file with a part that can't be read doesn't change the index at every rescan.
+            let mut earlier = None;
+            if verified && let Some(c) = cached.as_mut().filter(|c| c.unread && c.is_of(stamp, confinement)) {
+                if matches!(found, Faces::Read { .. }) {
+                    earlier = Some(c.faces.clone());
+                }
+                if unread && let Faces::Read { faces, .. } = std::mem::replace(&mut found, Faces::Unchanged) {
+                    add_missing_faces(&mut c.faces, faces);
                 }
             }
+            mended |= !unread && earlier.is_some();
             let mut faces = match (found, cached) {
                 (Faces::Unchanged, Some(c)) => {
                     relisted |= c.faces.iter().any(|f| f.info.hidden != hidden || f.unlisted != unlisted);
                     c.faces
                 }
                 (Faces::Read { faces, from, .. }, _) => {
-                    read = true;
+                    read |= earlier.is_none();
                     if let Some(noted) = state.list.reads.get_mut(&path) {
                         noted.settled &= from == Some(noted.identity);
                     }
@@ -2083,6 +2091,7 @@ impl Catalog {
                 f.info.found_in = FoundIn(confinement.cloned());
                 f.unlisted = unlisted;
             }
+            read |= earlier.is_some_and(|earlier| !are_same_faces(&earlier, &faces));
             let (len, mtime) = (stamp.len, stamp.modified);
             // Also a file with no faces: one read while it was being written is read again once it changes.
             stamped.push((source == Source::System && !first, path.clone(), stamp));
@@ -2090,7 +2099,7 @@ impl Catalog {
         }
         stamped.sort_by_key(|(later, ..)| *later);
         let stamped_files: Vec<(PathBuf, FileStamp)> = stamped.into_iter().take(MAX_STAMPED_FILES).map(|(_, p, s)| (p, s)).collect();
-        // A rescan that read no file, lost none and hid or listed none keeps the index and its generation, so the
+        // A rescan that read nothing new, lost no file and hid or listed none keeps the index and its generation, so the
         // caches keyed on the generation (the picker's family infos and samples) stay.
         let unchanged = !read && !relisted && state.files.is_empty() && self.generation.load(Ordering::Acquire) > 0;
         if !unchanged {
@@ -2099,7 +2108,7 @@ impl Catalog {
             *lock(&self.scanned) = by_path.into_iter().flat_map(|(_, c)| c.faces.iter().cloned()).collect();
         }
         state.files = files;
-        state.list.unsaved |= list_dir.is_some() && !unchanged;
+        state.list.unsaved |= list_dir.is_some() && (!unchanged || mended);
         drop(state);
 
         *lock(&self.stamp) = Stamp { app_dirs, dirs: walk.dirs, store_dirs: walk.store_dirs, files: stamped_files, registered };
@@ -2109,6 +2118,9 @@ impl Catalog {
         if !unchanged || read || refreshed {
             let scanned = self.scanned();
             self.publish(Index::build(&added.faces, &scanned));
+        } else if mended {
+            // A family loaded while the file couldn't be read can be without its faces.
+            lock(&self.loaded).clear();
         }
         self.pending.store(false, Ordering::Release);
         self.scans.fetch_add(1, Ordering::Release);

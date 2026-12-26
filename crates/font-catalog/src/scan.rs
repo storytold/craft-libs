@@ -222,7 +222,7 @@ pub(crate) struct Face {
 }
 
 /// Every name a face answers to besides its family and style, normalized ([`norm`]).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Keys {
     /// Its family in every language, typographic else legacy.
     pub families: Vec<String>,

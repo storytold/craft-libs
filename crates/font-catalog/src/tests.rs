@@ -670,8 +670,37 @@ fn a_font_whose_read_failed_is_read_again_until_it_is_whole() {
     assert_eq!(rescan(second..u64::MAX), ("One".into(), false, 1), "nothing more of it");
     assert_eq!(rescan(0..u64::MAX), ("One".into(), false, 1), "a worse read of the same file takes no face away");
     assert_eq!(rescan(20..second), ("One Two".into(), true, 1), "the other part joins it");
-    assert_eq!(rescan(0..0), ("One Two".into(), true, 1), "still read again until a read is whole");
+    assert_eq!(rescan(0..0), ("One Two".into(), false, 1), "a whole read that gives the same faces changes nothing");
     assert_eq!(rescan(0..0), ("One Two".into(), false, 0), "read whole, it is not read again");
+}
+
+/// A family that was loaded while its file couldn't be opened loads again once a scan has read the file whole, also when
+/// that leaves the catalog's generation as it is.
+#[test]
+fn a_family_loaded_without_its_file_loads_again_after_a_whole_read() {
+    let root = temp("read-failed-load");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("home/.local/share/fonts/Both.ttc");
+    let (one, two) = (font(&spec("One", "Regular", 400)), font(&spec("Two", "Regular", 400)));
+    let second = (20 + one.len()) as u64;
+    write(&file, collection(&[one, two]));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    // Each scan reads another of the two fonts.
+    for places in [second..u64::MAX, 20..second] {
+        fail_reads(&file, places);
+        cat.rescan();
+    }
+    assert_eq!(&*cat.families(), ["One", "Two"]);
+    let generation = cat.generation();
+
+    let away = root.join("away.ttc");
+    std::fs::rename(&file, &away).unwrap();
+    assert!(cat.load_family("Two").is_empty());
+    std::fs::rename(&away, &file).unwrap();
+    fail_reads(&file, 0..0);
+    cat.rescan();
+    assert_eq!(cat.generation(), generation);
+    assert_eq!(cat.load_family("Two").len(), 1);
 }
 
 /// A font read without one of its tables takes what that table says from a later read, also from one that fails at
@@ -696,6 +725,33 @@ fn a_font_read_without_a_table_gets_it_from_a_later_read() {
     assert_eq!(weights(os2..os2 + 1), [("One".into(), 400.0), ("Two".into(), 500.0)]);
     assert_eq!(weights(second..u64::MAX), [("One".into(), 700.0), ("Two".into(), 500.0)]);
     assert_eq!(weights(os2..os2 + 1), [("One".into(), 700.0), ("Two".into(), 500.0)], "a worse read takes nothing away");
+}
+
+/// What a font read without a table says after a later read is a change of its family, also when its names, weight and
+/// width stay as they were.
+#[test]
+fn a_family_is_changed_when_a_later_read_gives_a_missing_table() {
+    let root = temp("table-read-changes");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("home/.local/share/fonts/Both.ttc");
+    let one = font(&Spec { fs_type: 8, ..spec("One", "Regular", 400) });
+    let record = one[12..].chunks_exact(16).find(|record| record.starts_with(b"OS/2")).unwrap();
+    let os2 = 20 + u64::from(u32::from_be_bytes(record[8..12].try_into().unwrap()));
+    let second = (20 + one.len()) as u64;
+    write(&file, collection(&[one, font(&spec("Two", "Regular", 400))]));
+    // The later read is whole, or fails at the other font.
+    for places in [0..0, second..u64::MAX] {
+        let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+        let fs_type = || cat.styles("One")[0].fs_type;
+        fail_reads(&file, os2..os2 + 1);
+        cat.rescan();
+        assert_eq!(fs_type(), 0);
+        let generation = cat.generation();
+        fail_reads(&file, places.clone());
+        cat.rescan();
+        assert_eq!(fs_type(), 8);
+        assert_eq!(cat.changes_since(generation).changed, ["One"], "{places:?}");
+    }
 }
 
 /// A partial read of a file that changes meanwhile doesn't join the faces an earlier one gave of the old file.
