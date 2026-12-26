@@ -144,6 +144,7 @@ impl<'a> Body<'a> {
         let ModelChoice { visible, offered, words } = choice;
         let values = pass.shown.values_in(model);
         let lab_lightness_first = pass.lab_lightness_first && model.id() == LabModel.id();
+        let hsb_brightness_first = pass.hsb_brightness_first && model.id() == HsbModel.id();
         let lab_as_shown = pass.lab_as_shown && model.id() == LabModel.id();
         for (i, channel) in model.channels().iter().enumerate() {
             let name = channel_name(model, i, visible);
@@ -212,7 +213,7 @@ impl<'a> Body<'a> {
                         Some(kind) => field.unit_kind(kind),
                         None => field,
                     };
-                    let select = lab_lightness_first && i == 0;
+                    let select = (lab_lightness_first && i == 0) || (hsb_brightness_first && i == 2);
                     let field = if select { field.select_on_focus() } else { field };
                     let shown = field.show(ui);
                     if select && pass.initial_focus {

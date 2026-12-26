@@ -260,7 +260,7 @@ impl<'a> Body<'a> {
         if held.is_some() {
             got.held = Some(HeldInput::Hex);
         }
-        if pass.initial_focus && !pass.lab_lightness_first {
+        if pass.initial_focus && !pass.lab_lightness_first && !pass.hsb_brightness_first {
             focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
         }
         got.hex_unparsed |= edit.unparsed;

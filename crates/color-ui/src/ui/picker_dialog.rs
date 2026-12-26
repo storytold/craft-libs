@@ -327,6 +327,7 @@ pub struct ColorPickerDialog {
     /// Input the picker held to its range in the last pass, with the title and scope that word its alert.
     pending_alert: Option<(Label, HeldInput, Env)>,
     focus_lab_lightness: bool,
+    focus_hsb_brightness: bool,
     lab_values_as_shown: bool,
     requests: HostRequests,
     sampling: bool,
@@ -524,6 +525,7 @@ impl ColorPickerDialog {
             pending_screen: None,
             pending_alert: None,
             focus_lab_lightness: false,
+            focus_hsb_brightness: false,
             lab_values_as_shown: false,
             requests: HostRequests::new(),
             sampling: false,
@@ -752,6 +754,14 @@ impl ColorPickerDialog {
     #[must_use]
     pub fn focus_lab_lightness(mut self) -> Self {
         self.focus_lab_lightness = true;
+        self
+    }
+
+    /// Opens the full picker with the HSB brightness field focused and selected instead of the hex field.
+    /// Lab lightness wins when both are set.
+    #[must_use]
+    pub fn focus_hsb_brightness(mut self) -> Self {
+        self.focus_hsb_brightness = true;
         self
     }
 
@@ -1172,6 +1182,7 @@ impl StackDialog for ColorPickerDialog {
             pending_screen,
             pending_alert,
             focus_lab_lightness,
+            focus_hsb_brightness,
             lab_values_as_shown,
             open,
             layout,
@@ -1259,6 +1270,7 @@ impl StackDialog for ColorPickerDialog {
                     .eyedropper_busy(busy)
                     .hex_notations(hex_notations)
                     .focus_lab_lightness(*focus_lab_lightness)
+                    .focus_hsb_brightness(*focus_hsb_brightness)
                     .lab_values_as_shown(*lab_values_as_shown);
                 if let Some(sampled) = sampled {
                     picker = picker.sampled(sampled);

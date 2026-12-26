@@ -1713,6 +1713,31 @@ fn lab_lightness_can_take_initial_focus_and_tab_continues_to_lab_a() {
     assert_focus(&fixture, "Green-red");
 }
 
+/// A host can start the full picker with HSB brightness focused and selected instead of hex (storytold/photocraft#25354).
+#[trial]
+fn hsb_brightness_can_take_initial_focus() {
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(900.0, 700.0));
+    fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "picker-test", name: "Picker test", version: "0" }).build()));
+    let color = Srgba::rgb(0.2, 0.4, 0.6);
+    let dialog = ColorPickerDialog::new("foreground", "Color Picker", color).kept(HsbModel.from_srgb(color)).focus_hsb_brightness();
+    dialogs.borrow_mut().open(dialog);
+    fixture.idle(6);
+
+    let tree = fixture.tree();
+    let focused = craft_ui::testing::access::focused_key(tree);
+    assert_eq!(tree.role_of(focused), Some(Role::SPIN_BUTTON));
+    assert!(tree.name_of(focused).is_some_and(|name| name.to_lowercase().contains("brightness")), "brightness is focused, not hex");
+
+    // Typing without clicking or selecting first replaces the opening number.
+    fixture.type_text("73").key(Key::Tab, Modifiers::NONE).settle();
+    let model = dialogs.borrow().get::<ColorPickerDialog>().and_then(ColorPickerDialog::current).and_then(|color| color.model).unwrap();
+    assert_eq!(model.model, HsbModel.id());
+    assert_eq!(model.values[2], 73.0);
+}
+
 /// With Lab values as shown, a typed Lab channel keeps the other Lab channels as their fields show them: `L: 50` on
 /// ff8000 keeps a 45 and b 75, not the unrounded 45.5 and 74.8 the colour converts to (storytold/photocraft#19720).
 #[trial]
