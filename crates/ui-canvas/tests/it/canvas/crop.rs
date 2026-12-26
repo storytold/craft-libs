@@ -885,6 +885,59 @@ fn a_slow_press_that_never_leaves_slop_draws_no_frame_and_straightens_nothing() 
     assert!(rig.rect().width() > 40.0 && rig.rect().height() > 40.0, "a slow press dragged past slop draws: {:?}", rig.rect());
 }
 
+// Moves batched into one pass report one position, the last: a press that went well past slop and came back
+// within it in that pass still left slop, so its frame is drawn as the same moves in separate passes draw it.
+#[trial]
+fn a_batched_move_out_of_slop_and_back_still_draws_the_frame() {
+    let mut setup = Setup::new();
+    setup.hidden = true;
+    let mut rig = Rig::new(CropBox::upright(RECT), setup);
+    let at = rig.at(200.0, 150.0);
+    rig.press(at);
+    rig.frame(vec![pointer::moved(at + Vec2::new(20.0, 20.0)), pointer::moved(at + Vec2::new(2.0, 2.0))]);
+    rig.release(at + Vec2::new(2.0, 2.0));
+    assert_ne!(rig.rect(), RECT, "the batched excursion left slop, so the frame is not cancelled");
+    assert!(rig.rect().width() < RECT.width() / 4.0, "and it is the small frame the pointer ended on: {:?}", rig.rect());
+    assert!(rig.events().contains(&"commit"), "and it commits: {:?}", rig.events());
+}
+
+#[trial]
+fn a_batched_move_out_of_slop_and_back_still_straightens() {
+    let mut setup = Setup::new();
+    setup.straighten = true;
+    let mut rig = Rig::new(CropBox::upright(RECT), setup);
+    let at = rig.at(150.0, 120.0);
+    rig.press(at);
+    rig.frame(vec![pointer::moved(at + Vec2::new(20.0, 0.0)), pointer::moved(at + Vec2::new(4.0, 0.0))]);
+    rig.release(at + Vec2::new(4.0, 0.0));
+    assert!(rig.seen.borrow().straightened.is_some(), "the batched excursion left slop, so the line reports");
+}
+
+// A release far from the press with no move before it starts the drag at the release point for other parts, but
+// the press never moved: no frame is drawn and nothing straightens, however far the button came up.
+#[trial]
+fn a_release_jump_with_no_move_draws_no_frame() {
+    let mut setup = Setup::new();
+    setup.hidden = true;
+    let mut rig = Rig::new(CropBox::upright(RECT), setup);
+    let at = rig.at(200.0, 150.0);
+    rig.press(at);
+    rig.release(at + Vec2::new(80.0, 60.0));
+    assert_eq!(rig.rect(), RECT, "a release jump with no move draws nothing");
+    assert!(!rig.events().contains(&"commit"), "and commits nothing: {:?}", rig.events());
+}
+
+#[trial]
+fn a_release_jump_with_no_move_straightens_nothing() {
+    let mut setup = Setup::new();
+    setup.straighten = true;
+    let mut rig = Rig::new(CropBox::upright(RECT), setup);
+    let at = rig.at(150.0, 120.0);
+    rig.press(at);
+    rig.release(at + Vec2::new(80.0, 0.0));
+    assert_eq!(rig.seen.borrow().straightened, None, "a release jump with no move straightens nothing");
+}
+
 #[trial]
 fn a_default_turn_keeps_the_frame_inside_the_turned_image() {
     let image = Rect::new(0.0, 0.0, 400.0, 300.0);

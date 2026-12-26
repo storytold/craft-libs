@@ -464,17 +464,17 @@ impl CropOverlay<'_> {
             last: *frame,
             changed: false,
             pointer: origin,
-            origin,
             left_slop: false,
         })
     }
 
-    /// One step of the drag with the pointer at screen point `pos`.
-    fn step(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, drag: &mut Drag, pos: Pos2, mods: Mods) {
+    /// One step of the drag with the pointer at screen point `pos`; `moved` is how far the press has moved from
+    /// where it went down, by move events only, so moves batched into one pass count and a release jump does not.
+    fn step(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, drag: &mut Drag, pos: Pos2, moved: f32, mods: Mods) {
         let view = space.view;
         let rules = self.rules(&cx.env);
         drag.pointer = pos;
-        drag.left_slop |= pos.distance(drag.origin) > cx.style.slop.max(DRAG_SLOP);
+        drag.left_slop |= moved > cx.style.slop.max(DRAG_SLOP);
         if let Kind::Line { from, to } = &mut drag.kind {
             *to = rules.snap_screen(&view, pos, mods);
             self.report.dragging = true;
@@ -838,13 +838,13 @@ impl Component for CropOverlay<'_> {
                             (*anchor, drag.draw_start_lines) = self.rules(&cx.env).snap_draw_start(*anchor, press_mods);
                             *cur = *anchor;
                         }
-                        self.step(cx, &space, &mut drag, pos, mods);
+                        self.step(cx, &space, &mut drag, pos, press.moved(), mods);
                         live.drag = Some(drag);
                     }
                 }
                 PressPhase::Drag { pos, .. } => {
                     if let Some(mut drag) = live.drag.take() {
-                        self.step(cx, &space, &mut drag, pos, mods);
+                        self.step(cx, &space, &mut drag, pos, press.moved(), mods);
                         live.drag = Some(drag);
                     }
                 }
@@ -863,9 +863,11 @@ impl Component for CropOverlay<'_> {
                     // The press must have found the frame hidden too: the release of one that began on the shown frame,
                     // which the host then hid under the held button, must not bring it back.
                     self.report.reveal |= click && pressed_hidden && self.hidden && grab == Grab::Part(BoxPart::Inside);
-                    if !click && let Some(drag) = live.drag.take() {
-                        // Judged by where the drag went, not where the button came up: a release that jumps
-                        // far with no move before it does not turn a within-slop drag into a drawn frame.
+                    if !click && let Some(mut drag) = live.drag.take() {
+                        // Judged by where the drag moved, not where the button came up: moves batched into the
+                        // release pass count, and a release that jumps far with no move before it does not turn a
+                        // within-slop drag into a drawn frame.
+                        drag.left_slop |= press.moved() > cx.style.slop.max(DRAG_SLOP);
                         self.finish(cx, &space, drag);
                     }
                 }
