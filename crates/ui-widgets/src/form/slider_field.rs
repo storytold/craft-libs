@@ -259,10 +259,6 @@ pub struct SliderField<'a> {
     /// 1.5 leaves 15. Pasted text keeps its separator.
     #[prop(flag)]
     refuse_typed_decimal: bool,
-    /// A leading `+` typed into the number field sets a positive number instead of adding to the value
-    /// ([`NumberField::leading_plus_absolute`]), so what [`explicit_plus`](Self::explicit_plus) shows can be typed back.
-    #[prop(flag)]
-    leading_plus_absolute: bool,
     /// A typed value is cut toward zero to the typed decimals instead of rounded ([`NumberField::truncate_typed`]): 2.5
     /// in a whole-number field is 2. A slider drag or a step is unchanged.
     #[prop(flag)]
@@ -381,7 +377,6 @@ impl<'a> SliderField<'a> {
             explicit_plus: false,
             whole_only: false,
             refuse_typed_decimal: false,
-            leading_plus_absolute: false,
             truncate_typed: false,
             invalid_entries: false,
             edit_target: None,
@@ -469,7 +464,6 @@ impl<'a> SliderField<'a> {
             explicit_plus: self.explicit_plus,
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
-            leading_plus_absolute: self.leading_plus_absolute,
             truncate_typed: self.truncate_typed,
             invalid_entries: self.invalid_entries,
             edit_target: self.edit_target,
@@ -528,7 +522,6 @@ struct Look {
     explicit_plus: bool,
     whole_only: bool,
     refuse_typed_decimal: bool,
-    leading_plus_absolute: bool,
     truncate_typed: bool,
     invalid_entries: bool,
     edit_target: Option<egui::IdSalt>,
@@ -726,7 +719,6 @@ impl Look {
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = if self.whole_only { field.whole_only(true) } else { field };
         let field = if self.refuse_typed_decimal { field.refuse_typed_decimal(true) } else { field };
-        let field = if self.leading_plus_absolute { field.leading_plus_absolute(true) } else { field };
         let field = if self.truncate_typed { field.truncate_typed() } else { field };
         let field = if self.invalid_entries { field.invalid_entries() } else { field };
         let field = field.look(self.field_look);

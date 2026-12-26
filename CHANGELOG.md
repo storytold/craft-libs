@@ -1270,10 +1270,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Param::alert_without_unit` writes a plain number row's range-alert bounds as bare numbers ("between 1 and 100"). The
   unit stays beside the field. Rows that do not opt in keep their wording.
 
-### craft-ui-patterns, craft-ui-widgets: a range row can take a leading plus as a sign and drop a typed decimal
+### craft-ui-patterns, craft-ui-widgets: an inline range row can drop a typed decimal
 
-- `Param::leading_plus_absolute` makes a "+30" typed into a range row set 30 instead of adding 30, so a row with
-  `Param::explicit_plus` reads back what it shows. `SliderField::leading_plus_absolute` is the widget's flag.
 - `Param::refuse_typed_decimal` applies to a range row without a popup slider too (`SliderField::refuse_typed_decimal`).
   Such a row used to ignore the option.
 
