@@ -145,7 +145,11 @@ pub(crate) struct Shared {
     last_flush: f64,
     /// The placement store's write in flight, if any ([`flush_store`]).
     #[cfg(not(target_arch = "wasm32"))]
-    saving: Option<std::thread::JoinHandle<std::io::Result<u64>>>,
+    saving: Option<std::thread::JoinHandle<(craft_window::restore::Pending, std::io::Result<()>)>>,
+    /// The write that failed, so an idle app stops asking for passes to retry it until the placement changes again
+    /// ([`flush_store`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    write_failed: Option<craft_window::restore::Pending>,
     /// The root window's frame and its caption layout watch, from `InstallSpec::frame`.
     root_frame: Option<Frame>,
     /// Whether the root window lies over the desktop as a see-through layer ([`WindowHost::set_root_over_desktop`]).
@@ -1832,6 +1836,20 @@ fn flush_store(ctx: &Context) {
     if !in_flight {
         join_write(ctx, &store);
     }
+    // A write that failed is not tried again until the placement changes: an unwritable file would otherwise wake an
+    // idle app and log a warning every second.
+    let failed = shared(ctx, |shared| shared.write_failed.clone());
+    let unsaved = {
+        let store = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        store.read_only().is_none()
+            && store.path().is_some()
+            && store.is_dirty()
+            // The whole write is compared: a host may put another store in this one's place, at the same count of changes.
+            && failed.is_none_or(|failed| store.take_pending() != Some(failed))
+    };
+    if !in_flight && !unsaved {
+        return;
+    }
     let (due, wait) = shared(ctx, |shared| {
         let wait = shared.last_flush + FLUSH_SECONDS - now;
         if in_flight || wait > 0.0 {
@@ -1843,20 +1861,16 @@ fn flush_store(ctx: &Context) {
     if !due {
         // An idle app runs no further pass on its own: one is asked for when the change can be written, so it reaches
         // the file without waiting for the next input.
-        let unsaved = {
-            let store = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            store.path().is_some() && store.read_only().is_none() && store.is_dirty()
-        };
-        if unsaved {
-            repaint::request_after(ctx, ViewportId::ROOT, wait.max(SAVE_POLL_SECONDS));
-        }
+        repaint::request_after(ctx, ViewportId::ROOT, wait.max(SAVE_POLL_SECONDS));
         return;
     }
     let Some(pending) = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take_pending() else {
         return;
     };
-    let generation = pending.generation;
-    let write = move || craft_window::restore::write_pending(&pending).map(|()| generation);
+    let write = move || {
+        let written = craft_window::restore::write_pending(&pending);
+        (pending, written)
+    };
     // A later pass learns how the write ended, or starts it again when its thread could not start, idle or not.
     match std::thread::Builder::new().name("craft-placement-save".into()).spawn(write) {
         Ok(saving) => {
@@ -1877,8 +1891,20 @@ fn join_write(ctx: &Context, store: &Mutex<Store>) {
         return;
     };
     match saving.join() {
-        Ok(Ok(generation)) => store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).mark_saved(generation),
-        Ok(Err(error)) => log::warn!("window placement not saved: {error}"),
+        Ok((pending, Ok(()))) => {
+            shared(ctx, |shared| shared.write_failed = None);
+            let mut store = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Only a store that still holds what was written is told: the host may have put another in its place.
+            if store.take_pending().as_ref() == Some(&pending) {
+                store.mark_saved(pending.generation);
+            }
+        }
+        Ok((pending, Err(error))) => {
+            // One line per failed change, not one per attempt.
+            if shared(ctx, |shared| shared.write_failed.replace(pending.clone())) != Some(pending) {
+                log::warn!("window placement not saved: {error}");
+            }
+        }
         Err(_) => log::warn!("window placement not saved: the write panicked"),
     }
 }
