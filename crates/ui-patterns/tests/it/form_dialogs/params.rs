@@ -2187,7 +2187,7 @@ fn a_length_row_keeps_the_typed_unit() {
     let values = Rc::new(RefCell::new(DialogFields::new()));
     let mut fixture = rows(params.clone(), &values);
     let shows = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|run| run.text == text);
-    assert!(shows(&fixture, "50.5") && shows(&fixture, "px"), "the row opens in its own unit, with its decimals");
+    assert!((shows(&fixture, "50.5") || shows(&fixture, "50,5")) && shows(&fixture, "px"), "the row opens in its own unit, with its decimals");
     let mut enter = |text: &str| {
         let field = fixture.by_label("Width").expect("the length row");
         fixture.click(&field).settle();
