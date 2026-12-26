@@ -11,7 +11,7 @@ use super::{
     start_icon_drag,
 };
 use crate::buttons::{ActiveLook, IconButton};
-use crate::contract::overlay::{Anchor, PlacementKind};
+use crate::contract::overlay::{Anchor, PlacementKind, popup_ended};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, HeaderEdge, HeaderParts, HeaderRegion,
     MeasureCx, Name, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, ShowContainer as _, Sizing, Validity,
@@ -44,6 +44,8 @@ const NAME: PartKey = PartKey::new("name");
 const GRIP: PartKey = PartKey::new("grip");
 const EDGE: PartKey = PartKey::new("edge");
 
+/// The name of the flyouts' popups, one per cell.
+const FLYOUT: &str = "flyout";
 /// The panel whose icon menu is open and the point the menu hangs from.
 const ICON_MENU_AT: &str = "icon_menu_at";
 /// The panel and point of a context request on an icon in the last pass, which opens its icon menu.
@@ -63,11 +65,20 @@ struct EndedShown(bool);
 /// What a column remembers of its flyouts for a host that closes them with `overlay::end_popups`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct FlyoutRecord {
-    /// The cell whose popup shows the open flyout, and the flyout's panel. The cells move up when a panel leaves the
-    /// column, so the popup alone does not tell whose flyout closed.
-    open: Option<(usize, PanelKey)>,
+    open: Option<OpenFlyout>,
     /// The panel whose flyout the host closed and which the column's value still names.
     ended: Option<PanelKey>,
+}
+
+/// The flyout that a column showed last. The cells move up when a panel leaves the column, so the popup alone does not
+/// tell whose flyout closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OpenFlyout {
+    /// The id the column had, which with the cell names the popup. A `DockArea`'s column takes another id with another
+    /// place ([`place_flyouts`]), and a close can still wait at the popup of the one before.
+    column: Id,
+    cell: usize,
+    panel: PanelKey,
 }
 
 /// The flyout records of the columns that have one, each with its column's dock, by the column's id. One map for the
@@ -97,10 +108,17 @@ impl FlyoutRecords {
         });
     }
 
-    /// Notes that the popup of the cell `open.0` shows the flyout of the panel `open.1`.
-    fn note_open(ctx: &egui::Context, (dock, column): (Id, Id), open: (usize, PanelKey)) {
+    /// Notes that the column `open.column` of `dock` shows the flyout `open`.
+    fn note_open(ctx: &egui::Context, dock: Id, open: OpenFlyout) {
         Self::with(ctx, |records| {
-            let (_, record) = records.0.entry(column).or_insert((dock, FlyoutRecord::default()));
+            records.0.retain(|column, (_, record)| {
+                if *column != open.column && record.open.is_some_and(|old| old.column == open.column && old.cell == open.cell) {
+                    record.open = None;
+                    return *record != FlyoutRecord::default();
+                }
+                true
+            });
+            let (_, record) = records.0.entry(open.column).or_insert((dock, FlyoutRecord::default()));
             record.open = Some(open);
         });
     }
@@ -118,16 +136,70 @@ pub fn forget_column_flyouts(ctx: &egui::Context, column: Id) {
     FlyoutRecords::with(ctx, |records| records.0.remove(&column));
 }
 
-/// Drops what an iconic column of `dock` keeps of its flyouts when `keeps` takes, with the column's id, none of the panels
-/// it names.
+/// Moves flyout records in `docks` to the dock and column returned by `place`, or drops them if it returns `None`.
+/// The closed panel takes precedence over the open panel. `bound` is the panel the columns' one value names: no other
+/// panel counts as closed. Call before the columns show to capture closes at their former ids.
 #[doc(hidden)]
-pub fn retain_flyouts(ctx: &egui::Context, dock: Id, keeps: impl Fn(Id, PanelKey) -> bool) {
-    FlyoutRecords::with(ctx, |records| {
+pub fn place_flyouts(ctx: &egui::Context, docks: &[Id], bound: Option<PanelKey>, place: impl Fn((Id, Id), PanelKey) -> Option<(Id, Id)>) {
+    let (moved, stayed) = FlyoutRecords::with(ctx, |records| {
+        let mut moved = Vec::new();
+        let mut stayed = Vec::new();
         records.0.retain(|column, (of, record)| {
-            let mut named = record.open.map(|(_, panel)| panel).into_iter().chain(record.ended);
-            *of != dock || named.any(|panel| keeps(*column, panel))
+            if !docks.contains(of) {
+                return true;
+            }
+            let from = (*of, *column);
+            record.ended = record.ended.filter(|panel| bound == Some(*panel));
+            let open = record.open.map(|open| open.panel);
+            let to = record.ended.into_iter().chain(open).find_map(|panel| place(from, panel));
+            if let Some(to) = to.filter(|to| *to != from) {
+                moved.push((*column, to, *record));
+            } else if to == Some(from)
+                && let Some(open) = record.open.filter(|open| open.column != *column)
+            {
+                stayed.push((from, open, *record));
+            }
+            to == Some(from)
         });
+        (moved, stayed)
     });
+    let pending_close = |open: OpenFlyout| popup_ended(ctx, open.column, FLYOUT, open.cell);
+    let names = |open: &OpenFlyout| bound == Some(open.panel);
+    let ended_record = |open: OpenFlyout, record: FlyoutRecord| {
+        let ended = Some(open).filter(names).map(|open| open.panel);
+        FlyoutRecord { open: None, ended: ended.or(record.ended) }
+    };
+    // The marks the columns leave, read before one is written: a column can move to the id another one leaves.
+    let mark = |column: Id| sub(column, ENDED_SHOWN);
+    let moved: Vec<_> = moved
+        .into_iter()
+        .map(|(from, to, record)| {
+            let shown_since = with_shown::<EndedShown, _>(ctx, from, mark(from), |shown| shown.0);
+            match record.open.filter(|open| open.column != to.1 && pending_close(*open)) {
+                Some(open) => (to, ended_record(open, record), names(&open) || shown_since),
+                None => (to, record, shown_since),
+            }
+        })
+        .collect();
+    for ((dock, column), open, record) in stayed {
+        if pending_close(open) {
+            FlyoutRecords::write(ctx, (dock, column), ended_record(open, record));
+            if names(&open) {
+                with_shown::<EndedShown, _>(ctx, column, mark(column), |shown| shown.0 = true);
+            }
+        }
+    }
+    for ((dock, column), record, shown_since) in moved {
+        if record.ended.is_some() {
+            with_shown::<EndedShown, _>(ctx, column, mark(column), |shown| shown.0 = shown_since);
+        }
+        // A record can stay at that id: a hidden panel's, or in a column that takes the panel in, the one of the flyout
+        // whose close waits there. The open flyout of the bound panel goes before another one.
+        let there = FlyoutRecords::read(ctx, column);
+        let open = there.open.filter(names).or(record.open).or(there.open);
+        let record = FlyoutRecord { open, ended: record.ended.or(there.ended) };
+        FlyoutRecords::write(ctx, (dock, column), record);
+    }
 }
 
 /// How many iconic columns have a flyout record.
@@ -829,12 +901,12 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
                 .focusable()
                 .tooltip(label);
             if !rail {
-                part.toggles_at("flyout", at).on_click();
+                part.toggles_at(FLYOUT, at).on_click();
             }
             if let Some(name) = plan.names.get(at) {
                 let part = cx.part(NAME.at(at as u64), *name).sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK).keyboard_via(CELL);
                 if !rail {
-                    part.toggles_at("flyout", at).on_click();
+                    part.toggles_at(FLYOUT, at).on_click();
                 }
             }
         }
@@ -860,7 +932,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         self.expand = self.bar == ColumnBar::Own && cx.part_activated(CHEVRON).is_some();
         let Some(plan) = self.laid.take() else { return };
         let flat = self.flat();
-        let popup = cx.popup("flyout");
+        let popup = cx.popup(FLYOUT);
         // A context request on an icon in the last pass opens its menu at the request's point.
         let asked = std::mem::take(&mut cx.core.memory.shown::<IconMenuAsked>(sub(cx.core.id, ICON_MENU_ASKED)).0);
         let icon_menu = cx.popup("icon_menu");
@@ -944,7 +1016,10 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let bound_at = self.cell_of(&bound);
         let bound_key = bound.as_ref().map(PanelKey::of);
         let kept = FlyoutRecords::read(&ctx, cx.core.id);
-        let closing = kept.open.filter(|(at, _)| popup.at(*at).ended(cx) && !popup.at(*at).changed(cx));
+        let closing = kept.open.filter(|open| open.column == cx.core.id).filter(|open| {
+            let shown = popup.at(open.cell);
+            shown.ended(cx) && !shown.changed(cx)
+        });
         // A read-only or disabled column refuses the clear, as the binding's check may, so its value names the ended panel
         // in later passes too: the panel counts as ended until the column takes the clear, the value names another panel
         // or none, or the user toggles its icon.
@@ -956,7 +1031,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let shown_since = cx.core.memory.recall::<EndedShown>(mark).0;
         let held = kept.ended.filter(|_| refuses || shown_since);
         let clicked = bound_at.is_some_and(|at| handles[at].changed(cx));
-        let names_ended = bound_key.is_some_and(|key| held == Some(key) || closing.is_some_and(|(_, panel)| panel == key));
+        let names_ended = bound_key.is_some_and(|key| held == Some(key) || closing.is_some_and(|open| open.panel == key));
         let bound_ended = names_ended && !clicked;
         let chosen = if began {
             Some(None)
@@ -1089,7 +1164,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         if self.mode == IconicMode::Rail {
             return;
         }
-        let popup = cx.popup("flyout");
+        let popup = cx.popup(FLYOUT);
         let sizes = cx.style.sizes.column;
         let (opens, auto_collapse, column) = (self.opens, self.auto_collapse, cx.rect);
         // The screen side the flyouts open on, mirrored in a right-to-left layout.
@@ -1113,7 +1188,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let expanded = sizes.expanded_width(self.column, &others);
         let plans: Vec<Option<FlyoutPlan<P>>> =
             (0..self.flat().len()).map(|at| self.flyout_plan(at, column, bounds, right, (expanded, least), &sizes)).collect();
-        let (ids, open_cell) = ((self.dock, cx.core.id), self.shown);
+        let (dock, id, open_cell) = (self.dock, cx.core.id, self.shown);
         let Some(view) = self.view.as_mut() else { return };
         let mut dismissed = false;
         let mut resized = None;
@@ -1130,11 +1205,12 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
                 None => flyout,
             };
             // The flyout of another cell only fades out.
-            let open = group.active_panel().filter(|_| open_cell == Some(at)).map(|panel| (at, PanelKey::of(panel)));
+            let open = group.active_panel().filter(|_| open_cell == Some(at));
+            let open = open.map(|panel| OpenFlyout { column: id, cell: at, panel: PanelKey::of(panel) });
             let shown = flyout.show_popup(ui, popup.at(at), Anchor::Point(top_left), |ui, body, place| {
                 // Before the content, which may panic.
                 if let Some(open) = open {
-                    FlyoutRecords::note_open(ui.ctx(), ids, open);
+                    FlyoutRecords::note_open(ui.ctx(), dock, open);
                 }
                 view(&group, place, ui, body)
             });

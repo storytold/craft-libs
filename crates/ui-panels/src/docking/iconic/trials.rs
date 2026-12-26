@@ -3,7 +3,7 @@
 //! that the host ends.
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
-use super::{CELL, FlyoutRecord, FlyoutRecords, GRIP, forget_column_flyouts, forget_flyouts};
+use super::{CELL, FlyoutRecord, FlyoutRecords, GRIP, OpenFlyout, forget_column_flyouts, forget_flyouts, place_flyouts};
 use crate::buttons::{Button, IconButton};
 use crate::contract::overlay::{self, OpenFilter};
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, SizeLimits, Validity, clicked};
@@ -814,7 +814,7 @@ fn forgetting_a_column_leaves_the_records_of_the_others() {
     let ctx = fixture.ctx();
     let dock = global("iconic column", "forgotten");
     let (first, second) = (dock.with("first"), dock.with("second"));
-    let record = FlyoutRecord { open: Some((0, PanelKey::of(&1_u8))), ended: None };
+    let record = FlyoutRecord { open: None, ended: Some(PanelKey::of(&1_u8)) };
     FlyoutRecords::write(ctx, (dock, first), record);
     FlyoutRecords::write(ctx, (dock, second), record);
     forget_column_flyouts(ctx, first);
@@ -822,6 +822,53 @@ fn forgetting_a_column_leaves_the_records_of_the_others() {
     assert_eq!(FlyoutRecords::read(ctx, second), record, "the other column of the dock keeps its own");
     forget_flyouts(ctx, dock);
     assert_eq!(FlyoutRecords::read(ctx, second), FlyoutRecord::default(), "the dock's columns lose theirs together");
+}
+
+/// A popup shows another flyout than the one a moved record names it for: that record no longer names the popup.
+#[trial]
+fn reusing_a_popup_clears_the_moved_flyouts_open_record() {
+    let fixture = Fixture::new(|_| ());
+    let ctx = fixture.ctx();
+    let dock = global("iconic column", "reused popup");
+    let (column, moved) = (dock.with("column"), dock.with("moved"));
+    let ended = dock.with("ended");
+    let old = OpenFlyout { column, cell: 0, panel: PanelKey::of(&1_u8) };
+    FlyoutRecords::write(ctx, (dock, moved), FlyoutRecord { open: Some(old), ended: None });
+    FlyoutRecords::write(ctx, (dock, ended), FlyoutRecord { open: Some(old), ended: Some(old.panel) });
+
+    let new = OpenFlyout { panel: PanelKey::of(&2_u8), ..old };
+    FlyoutRecords::note_open(ctx, dock, new);
+
+    assert!(FlyoutRecords::with(ctx, |records| !records.0.contains_key(&moved)));
+    assert_eq!(FlyoutRecords::read(ctx, ended), FlyoutRecord { open: None, ended: Some(old.panel) });
+    assert_eq!(FlyoutRecords::read(ctx, column).open, Some(new));
+}
+
+/// `place_flyouts` moves a record to another dock, drops one without a place and one that the value names no longer, and
+/// leaves those of the other docks.
+#[trial]
+fn placing_flyouts_moves_records_between_docks() {
+    let fixture = Fixture::new(|_| ());
+    let ctx = fixture.ctx();
+    let dock = global("iconic column", "placed flyouts");
+    let (revealed, other) = (dock.with("revealed"), dock.with("other"));
+    let (from, to, missing, outside) = (dock.with("from"), revealed.with("to"), revealed.with("missing"), other.with("outside"));
+    let panel = PanelKey::of(&1_u8);
+    let record = FlyoutRecord { open: None, ended: Some(panel) };
+    FlyoutRecords::write(ctx, (dock, from), record);
+    FlyoutRecords::write(ctx, (revealed, missing), record);
+    // It stays with the column that the first record moves to.
+    FlyoutRecords::write(ctx, (revealed, to), FlyoutRecord { ended: Some(PanelKey::of(&2_u8)), ..record });
+    FlyoutRecords::write(ctx, (other, outside), record);
+
+    place_flyouts(ctx, &[dock, revealed], Some(panel), |(_, column), _| (column != missing).then_some((revealed, to)));
+
+    FlyoutRecords::with(ctx, |records| {
+        assert_eq!(records.0.get(&to), Some(&(revealed, record)));
+        assert_eq!(records.0.get(&outside), Some(&(other, record)));
+        assert!(!records.0.contains_key(&from));
+        assert!(!records.0.contains_key(&missing));
+    });
 }
 
 /// The panel whose flyout the host closed moves to another cell before the column runs again: its flyout stays closed.

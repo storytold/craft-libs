@@ -14,7 +14,7 @@ use crate::docking::stack::{StackSection, StackSections, section_heights};
 use crate::docking::tree::FrameRules;
 use crate::docking::{
     Arrangement, CardInset, close_requests, cross_window, end_replaced_drags, float_drop, float_follow_ups, forget_flyouts, native, open_requests,
-    retain_flyouts,
+    place_flyouts,
 };
 use crate::docking::{
     ColumnArrow, ColumnBar, DividerKind, DockColumn, DockCommandNames, DockCommandWords, DockCommands, DockConfig, DockDropTarget, DockDropped,
@@ -725,50 +725,54 @@ fn docked_columns<P>(node: &Node<P>, edge: DockEdge) -> &[Column<P>] {
     }
 }
 
-/// The ids of the floating windows the area's workspace held when it last showed, and the panels of each column of its
-/// Start and End docks, kept in the session memory under the area's id, so a panic in the area's run does not lose them.
-#[derive(Clone, Default)]
-struct HeldColumns {
-    windows: Vec<u64>,
-    docked: [Vec<Vec<PanelKey>>; 2],
+/// The edge and the index of the docked column of `layout` that holds `panel`.
+fn docked_at<P: Hash>(layout: &Layout<P>, panel: PanelKey) -> Option<(DockEdge, usize)> {
+    let root = layout.root.as_ref()?;
+    [DockEdge::Start, DockEdge::End].into_iter().find_map(|edge| {
+        let holds = |column: &Column<P>| column.panels().any(|held| PanelKey::of(held) == panel);
+        docked_columns(root, edge).iter().position(holds).map(|at| (edge, at))
+    })
 }
 
-impl HeldColumns {
-    /// Takes the columns `layout` holds now, and drops what those that left it kept of their flyouts. A window, a dock or a
-    /// panel the host only hides is still in the layout. A docked column's id counts the columns that show before it, so
-    /// what one keeps goes when its dock has fewer columns than that, or no longer holds the panel whose flyout it names.
-    fn update<P: Hash>(ctx: &Context, dock: Id, layout: &Layout<P>) {
-        let id = crate::runtime::memory::sub(dock, "held columns");
-        let docks = [DockEdge::Start, DockEdge::End].map(|edge| (edge, layout.root.as_ref().map_or(&[][..], |root| docked_columns(root, edge))));
-        let (closed, changed) = crate::runtime::memory::with_session::<HeldColumns, _>(ctx, id, |held| {
-            let closed: Vec<u64> = held.windows.iter().copied().filter(|id| !layout.floating.iter().any(|window| window.id == *id)).collect();
-            if !closed.is_empty() || held.windows.len() != layout.floating.len() {
-                held.windows = layout.floating.iter().map(|window| window.id).collect();
+/// Moves what the docked iconic columns of the area `dock` keep of their flyouts to where the columns show in this pass.
+/// A docked column's id counts the columns that show before it, so the record of a flyout follows its panel in `shown`,
+/// the layout the area shows. It stays where it is while the panel is only hidden, and goes once `held`, the whole layout,
+/// has no docked column with the panel.
+fn place_docked_flyouts<P: Hash>(ctx: &Context, dock: Id, open: Option<&P>, held: &Layout<P>, shown: &Layout<P>, revealing: [bool; 2]) {
+    let start = revealed_dock_registry(dock, DockEdge::Start);
+    let end = revealed_dock_registry(dock, DockEdge::End);
+    place_flyouts(ctx, &[dock, start, end], open.map(PanelKey::of), |from, panel| match docked_at(shown, panel) {
+        Some((edge, at)) => {
+            let registry = match edge {
+                DockEdge::Start if revealing[0] => start,
+                DockEdge::End if revealing[1] => end,
+                _ => dock,
+            };
+            Some((registry, iconic_id(column_id(registry, docked_place(edge, at)))))
+        }
+        None => docked_at(held, panel).map(|_| from),
+    });
+}
+
+/// The ids of the floating windows the area's workspace held when it last showed, kept in the session memory under the
+/// area's id, so a panic in the area's run does not lose them.
+#[derive(Clone, Default)]
+struct HeldWindows(Vec<u64>);
+
+impl HeldWindows {
+    /// Takes the windows `layout` holds now, and drops what the columns of the closed ones kept of their flyouts. A
+    /// window the host only hides is still in the layout.
+    fn update<P>(ctx: &Context, dock: Id, layout: &Layout<P>) {
+        let id = crate::runtime::memory::sub(dock, "held windows");
+        let closed = crate::runtime::memory::with_session::<HeldWindows, _>(ctx, id, |held| {
+            let closed: Vec<u64> = held.0.iter().copied().filter(|id| !layout.floating.iter().any(|window| window.id == *id)).collect();
+            if !closed.is_empty() || held.0.len() != layout.floating.len() {
+                held.0 = layout.floating.iter().map(|window| window.id).collect();
             }
-            let mut changed = false;
-            for (held, (_, columns)) in held.docked.iter_mut().zip(&docks) {
-                let same = |(held, column): (&Vec<PanelKey>, &Column<P>)| column.panels().map(PanelKey::of).eq(held.iter().copied());
-                if held.len() != columns.len() || !held.iter().zip(*columns).all(same) {
-                    *held = columns.iter().map(|column| column.panels().map(PanelKey::of).collect()).collect();
-                    changed = true;
-                }
-            }
-            (closed, changed)
+            closed
         });
         for window in closed {
             forget_flyouts(ctx, window_dock(dock, window));
-        }
-        if !changed {
-            return;
-        }
-        // A dock an edge reveals shows its columns under a registry of its own.
-        for registry in [dock, revealed_dock_registry(dock, DockEdge::Start), revealed_dock_registry(dock, DockEdge::End)] {
-            retain_flyouts(ctx, registry, |column, panel| {
-                docks.iter().any(|(edge, columns)| {
-                    (0..columns.len()).any(|at| iconic_id(column_id(registry, docked_place(*edge, at))) == column)
-                        && columns.iter().flat_map(|column| column.panels()).any(|held| PanelKey::of(held) == panel)
-                })
-            });
         }
     }
 }
@@ -1381,9 +1385,9 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
         let model = derived(&ctx, id, &key, || LeastWidths::read(&ctx, id, |least| DockModel::of(&held, specs, locked, least)));
         let error = model.error.clone();
         let current = if error.is_none() { held } else { Arc::default() };
-        // A workspace the area cannot show still holds its columns.
+        // A workspace the area cannot show still holds its windows.
         if error.is_none() {
-            HeldColumns::update(&ctx, id, current.layout());
+            HeldWindows::update(&ctx, id, current.layout());
         }
         let rights = &model.rights;
         let policy = |panel: &P| rights.get(panel).copied().unwrap_or(Permissions::ALL);
@@ -1425,6 +1429,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                 id,
                 ctx: &ctx,
                 current: &current,
+                holds: error.is_none(),
                 config: &config,
                 specs: &model.specs,
                 unnamed: &model.unnamed,
@@ -1619,6 +1624,8 @@ struct Input<'i, P> {
     id: Id,
     ctx: &'i Context,
     current: &'i Arc<Workspace<P>>,
+    /// Whether `current` is the host's workspace: one the area cannot show gives its place to an empty one.
+    holds: bool,
     config: &'i DockConfig,
     specs: &'i HashMap<P, PanelSpec>,
     unnamed: &'i PanelSpec,
@@ -1723,6 +1730,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         id,
         ctx,
         current,
+        holds,
         config,
         specs,
         unnamed,
@@ -1755,11 +1763,18 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         view
     });
     let layout: &Layout<P> = &view.layout;
+    // In body-only mode revealed docks use the area's registry and claim no width.
+    let overlay_shell = shell.as_ref().filter(|shell| shell.body_mode() != BodyMode::Only);
+    let revealing = hide::reveal_edges(overlay_shell, config.overlay_edge_reveals);
+    let open = open_of(&mut flyout, body, &memory);
+    // A workspace the area cannot show still holds its columns.
+    if holds {
+        place_docked_flyouts(ctx, id, open.as_ref(), current.layout(), layout, revealing);
+    }
     let windows = hide::Prune::floating(hide, shell.as_ref(), config.overlay_edge_reveals);
     let floats = |panel: &P| windows.shows(panel, &protected);
     let space = float_space(ctx, bounds, &sizes, config, specs, &floats);
     let last_focused = memory.focused.clone();
-    let open = open_of(&mut flyout, body, &memory);
     let flyout_bind = flyout.as_mut().map(|bind| bind.reborrow());
     let scene = Scene {
         dock: id,
@@ -1823,10 +1838,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
 
     let key = GeometryKey { view: scene.view, sizes, config };
     let docks = derived(ctx, id.with("geometry"), &key, || DockGeometry::of(&scene, layout));
-    let revealed = hide::reveal_edges(shell.as_ref(), config.overlay_edge_reveals);
-    // In body-only mode revealed docks lie over the canvas already (`FrameRules::docks_over`), so they claim no width.
-    let claim: [Option<f32>; 2] = if let Some(shell) = shell.as_ref().filter(|shell| revealed.contains(&true) && shell.body_mode() != BodyMode::Only)
-    {
+    let claim: [Option<f32>; 2] = if let Some(shell) = overlay_shell.filter(|_| revealing.contains(&true)) {
         let rest = shell.clone().with_edge_reveal(RevealEdge::Start, false).with_edge_reveal(RevealEdge::End, false);
         // Only the docks' widths are read, so the floating windows stay where the layout keeps them.
         let rest_prune = PruneKey::new(model, hide, Some(&rest), maximized.map(PanelKey::of), false, Vec2::ZERO);
@@ -1837,7 +1849,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         });
         std::array::from_fn(|index| {
             let edge = [DockEdge::Start, DockEdge::End][index];
-            revealed[index].then(|| resting.dock(edge).0.iter().map(|(width, _)| *width).sum())
+            revealing[index].then(|| resting.dock(edge).0.iter().map(|(width, _)| *width).sum())
         })
     } else {
         [None; 2]
