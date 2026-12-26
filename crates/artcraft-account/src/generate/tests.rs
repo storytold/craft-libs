@@ -84,12 +84,14 @@ impl AtomicFs for Disk {
     }
 }
 
+/// What a clock runs once, after its time was asked for so many times.
+type Later = (usize, Box<dyn FnOnce() + Send>);
+
 /// Waits for nothing, and moves only when a test moves it.
 #[derive(Default)]
 struct Still {
     now: Mutex<Duration>,
-    /// Runs once, after the time was asked for so many times.
-    later: Mutex<Option<(usize, Box<dyn FnOnce() + Send>)>>,
+    later: Mutex<Option<Later>>,
 }
 
 impl Clock for Still {
