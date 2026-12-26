@@ -1436,6 +1436,23 @@ fn a_style_with_no_parent_takes_the_default_styles_size() {
 }
 
 #[test]
+fn a_style_with_no_parent_does_not_take_the_standard_styles_colour() {
+    // Standard is blue (the document's defaults); a style with no parent and no colour of its
+    // own inherits the default style, which sets none, so it is black.
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><text:p text:style-name="Plain">Hi</text:p><text:p>Std</text:p></office:text></office:body></office:document-content>"#
+    );
+    let styles = format!(
+        r##"<office:document-styles {NS_T}><office:styles><style:style style:name="Standard" style:family="paragraph"><style:text-properties fo:color="#0000ff"/></style:style><style:style style:name="Plain" style:family="paragraph"/></office:styles></office:document-styles>"##
+    );
+    let d = import(&package(&content, Some(&styles))).unwrap();
+    let colors: Vec<_> =
+        d.body.iter().filter_map(|b| b.as_para()).map(|p| d.styles.resolve_char(p.props.style.as_deref(), &p.runs[0].props).color).collect();
+    let tc = craft_wordmodel::props::TextColor::Rgb;
+    assert_eq!(colors, [tc(Rgb(0, 0, 0)), tc(Rgb(0, 0, 255))]);
+}
+
+#[test]
 fn an_empty_paragraph_keeps_its_marks_size() {
     // LibreOffice's fax template: an empty 6 pt line above "Important!". Its size is the mark's,
     // the paragraph's height, and is written back on the paragraph's style.
