@@ -141,22 +141,40 @@ pub(crate) struct DirectoryLock {
     file: std::fs::File,
 }
 
-impl DirectoryLock {
-    pub(crate) fn acquire(dir: &Path) -> Result<Self, DownloadError> {
-        let path = dir.join(LOCK);
-        // `create_new` is exclusive, so a planted symlink (dangling or not) makes it fail
-        // instead of being followed; an existing lock file was checked not to be a symlink.
-        let file = match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-                    return Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", path.display())));
-                }
-                std::fs::OpenOptions::new().read(true).write(true).create(false).open(&path)?
+/// Open the directory's lock file, creating it if needed and refusing a symlink at its path.
+fn open_lock(dir: &Path) -> Result<std::fs::File, DownloadError> {
+    let path = dir.join(LOCK);
+    // `create_new` is exclusive, so a planted symlink (dangling or not) makes it fail instead
+    // of being followed; an existing lock file was checked not to be a symlink.
+    match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
+        Ok(file) => Ok(file),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                return Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", path.display())));
             }
-            Err(error) => return Err(error.into()),
-        };
+            Ok(std::fs::OpenOptions::new().read(true).write(true).create(false).open(&path)?)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+impl DirectoryLock {
+    /// The exclusive lock an installer holds while it replaces files.
+    pub(crate) fn acquire(dir: &Path) -> Result<Self, DownloadError> {
+        let file = open_lock(dir)?;
         match file.try_lock() {
+            Ok(()) => Ok(DirectoryLock { file }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(DownloadError::Busy(dir.to_path_buf())),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    /// A shared lock a readiness check holds while it hashes. Checks run together; an install's
+    /// exclusive lock makes them report busy instead of hashing a half-replaced folder, and a
+    /// check in progress makes a concurrent install busy rather than interleaved.
+    pub(crate) fn acquire_shared(dir: &Path) -> Result<Self, DownloadError> {
+        let file = open_lock(dir)?;
+        match file.try_lock_shared() {
             Ok(()) => Ok(DirectoryLock { file }),
             Err(std::fs::TryLockError::WouldBlock) => Err(DownloadError::Busy(dir.to_path_buf())),
             Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
@@ -206,10 +224,23 @@ fn remove_stale_parts(dir: &Path, manifest: &ModelManifest) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if name.ends_with(".part") && prefixes.iter().any(|prefix| name.starts_with(prefix)) {
+        // Only `.{name}.{pid}.{attempt}.part`, the exact shape `create_temp` produces: a file
+        // like `.m.gguf.backup.part` or `.manifest.json.notes.part` is not ours to delete.
+        let Some(rest) = name.strip_suffix(".part") else { continue };
+        let is_ours = prefixes.iter().any(|prefix| {
+            rest.strip_prefix(prefix.as_str()).is_some_and(|tail| {
+                let mut parts = tail.split('.');
+                matches!((parts.next(), parts.next(), parts.next()), (Some(pid), Some(attempt), None) if is_number(pid) && is_number(attempt))
+            })
+        });
+        if is_ours {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+fn is_number(part: &str) -> bool {
+    !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Download every missing file of `manifest` into `dir`, reporting `(done, total)` bytes, then
@@ -575,7 +606,27 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_planted_symlink_at_the_temporary_path_is_not_followed() {
+    fn create_temp_steps_over_a_planted_symlink_without_following_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, b"untouched").expect("victim");
+        let pid = std::process::id();
+        for attempt in 0..2 {
+            std::os::unix::fs::symlink(&victim, dir.path().join(format!(".m.gguf.{pid}.{attempt}.part"))).expect("plant a symlink");
+        }
+        // Called directly, without the stale-part cleanup an install runs first: the exclusive
+        // create must step over both planted names and write through the file it opened.
+        let (path, mut handle) = create_temp(dir.path(), "m.gguf").expect("a free name");
+        assert_eq!(path.file_name().and_then(|name| name.to_str()), Some(format!(".m.gguf.{pid}.2.part").as_str()));
+        std::io::Write::write_all(&mut handle, b"weights").expect("write");
+        drop(handle);
+        assert_eq!(std::fs::read(&victim).expect("victim"), b"untouched", "create_temp wrote through the planted symlink");
+        assert_eq!(std::fs::read(&path).expect("temp"), b"weights");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_install_steps_over_a_planted_symlink_at_the_temporary_path() {
         let body = b"weights";
         let manifest = manifest(body);
         let dir = tempfile::tempdir().expect("tempdir");
@@ -604,14 +655,29 @@ mod tests {
         let model = dir.path().join("model");
         std::fs::create_dir_all(&model).expect("mkdir");
         let stale = model.join(".m.gguf.99999.0.part");
+        let stale_sidecar = model.join(".manifest.json.99999.0.part");
         let unrelated = model.join(".other.1.0.part");
-        std::fs::write(&stale, b"half a model").expect("stale");
-        std::fs::write(&unrelated, b"not ours").expect("unrelated");
+        let prefix_sharing = model.join(".m.gguf.backup.part");
+        let sidecar_prefix_sharing = model.join(".manifest.json.notes.part");
+        let non_numeric = model.join(".m.gguf.x.0.part");
+        for (path, bytes) in [
+            (&stale, b"half a model".as_slice()),
+            (&stale_sidecar, b"{}".as_slice()),
+            (&unrelated, b"not ours".as_slice()),
+            (&prefix_sharing, b"keep".as_slice()),
+            (&sidecar_prefix_sharing, b"keep".as_slice()),
+            (&non_numeric, b"keep".as_slice()),
+        ] {
+            std::fs::write(path, bytes).expect("seed");
+        }
         let mut consent = Consent::new();
         consent.accept(&manifest).expect("accept");
         download_with(&consent, &manifest, &model, &transport, &mut |_, _| {}).expect("install");
         assert!(!stale.exists(), "the stale part file was not reclaimed");
-        assert!(unrelated.is_file(), "a file that is not one of this manifest's part files was removed");
+        assert!(!stale_sidecar.exists(), "the stale sidecar part file was not reclaimed");
+        for kept in [&unrelated, &prefix_sharing, &sidecar_prefix_sharing, &non_numeric] {
+            assert!(kept.is_file(), "a file that is not a temporary part file was removed: {}", kept.display());
+        }
         assert_eq!(std::fs::read(model.join("m.gguf")).expect("installed"), body);
     }
 

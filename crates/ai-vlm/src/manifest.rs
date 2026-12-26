@@ -366,8 +366,9 @@ pub fn check_dir(manifest: &ModelManifest, dir: &Path) -> ModelStatus {
     }
     // Serialize with an installer: while it replaces files the folder can hold one new file and
     // one old one, and a check that hashed both would report Ready for a folder matching neither
-    // manifest. The lock is held until every file is hashed.
-    let _lock = match crate::download::DirectoryLock::acquire(dir) {
+    // manifest. The lock is shared, so concurrent checks run together; an install holds it
+    // exclusively. It stays held until every file is hashed.
+    let _lock = match crate::download::DirectoryLock::acquire_shared(dir) {
         Ok(lock) => Some(lock),
         Err(crate::download::DownloadError::Busy(_)) => return status(ModelState::Incomplete, "a model install is in progress".into()),
         // A read-only or exotic folder cannot host the lock file; the hashes below still decide.
@@ -451,6 +452,11 @@ mod tests {
         assert!(status.problem.unwrap_or_default().contains("install"), "the status names the install");
         drop(held);
         assert_eq!(check_dir(&manifest, dir.path()).state, ModelState::Ready);
+        // A second readiness check is not refused by another: checks share the lock.
+        let shared = crate::download::DirectoryLock::acquire_shared(dir.path()).expect("a reader lock");
+        assert_eq!(check_dir(&manifest, dir.path()).state, ModelState::Ready, "two readiness checks can run together");
+        assert!(matches!(crate::download::DirectoryLock::acquire(dir.path()), Err(crate::download::DownloadError::Busy(_))));
+        drop(shared);
     }
 
     #[test]
