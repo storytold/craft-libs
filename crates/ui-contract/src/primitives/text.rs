@@ -1227,11 +1227,11 @@ pub(crate) mod memo_tests {
                 let room = run.least(ctx, &env).width;
                 (room, craft_i18n::strip_isolates(run.layout(ctx, &env, room).galley.text()))
             };
-            let pixel = 1.0 / ctx.pixels_per_point();
             for (text, wrap) in [("@mira", Wrap::Elide), ("@mirabelle", Wrap::Elide), ("pictures/mirabelle", Wrap::ElidePath)] {
                 let ((plain, shown), (marked, marked_shown)) = (least(text, wrap), least(&format!("\u{2068}{text}\u{2069}"), wrap));
                 assert_eq!(marked_shown, shown, "{text}: with marks, and without");
-                assert!((plain - marked).abs() < pixel, "{text}: {marked} with marks, {plain} without");
+                let rounding = f32::EPSILON * plain.max(marked);
+                assert!((plain - marked).abs() <= rounding, "{text}: {marked} with marks, {plain} without");
             }
             let short = TextRun::new("\u{2068}@mira\u{2069}").elide().least(ctx, &env);
             assert!(short.width >= short.whole.size().x, "a short name is never cut");
