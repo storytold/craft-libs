@@ -96,20 +96,15 @@ const HANDLE: PartKey = PartKey::new("handle");
 const FOLD: PartKey = PartKey::new("fold");
 
 /// Where a divider's pointer drag started. Each move of the drag is measured from it, so a pane a move pushed gets its
-/// room back when the pointer returns. `alone`, `folded` and `rect` place the divider: when one changes, the drag starts
-/// over from the layout as shown and the divider's place now. A layout the host changes cancels the drag's gesture.
+/// room back when the pointer returns. The divider's place is not kept: each move takes it from where `layout` puts the
+/// divider now, as the area's rect, the fold and the rules can change during the drag. When `alone` changes, the layout
+/// shown is another one, so the drag starts over from it. A layout the host changes cancels the drag's gesture.
 #[derive(Clone)]
 struct DragStart<P> {
     /// Whether the first body showed alone.
     alone: bool,
-    /// Whether the pair's second body was folded.
-    folded: bool,
-    /// The area's rect.
-    rect: Rect,
     /// The layout as shown.
     layout: Layout<P>,
-    /// The divider's place along its axis, in reading order.
-    at: f32,
 }
 
 /// The memory slot of a handle's [`DragStart`] under the area's id.
@@ -859,17 +854,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
             // Every move applies the pointer's whole travel to the layout the press found, not to the one the last move
             // left.
             if let Some(coord) = coord {
-                let start = cx
-                    .core
-                    .memory
-                    .recall::<Option<DragStart<P>>>(slot)
-                    .filter(|start| start.alone == alone.is_some() && start.folded == folded && start.rect == rect);
+                let start = cx.core.memory.recall::<Option<DragStart<P>>>(slot).filter(|start| start.alone == alone.is_some());
                 let start = start.unwrap_or_else(|| {
-                    let start = DragStart { alone: alone.is_some(), folded, rect, layout: shown.clone(), at: divider.at };
+                    let start = DragStart { alone: alone.is_some(), layout: shown.clone() };
                     *cx.core.memory.shown::<Option<DragStart<P>>>(slot) = Some(start.clone());
                     start
                 });
-                let next = frames.moved(&start.layout, rect, &sizes, &rules, handle, coord - start.at).unwrap_or(start.layout);
+                // Where the press's layout puts the divider under this pass's rect, fold and rules.
+                let pressed = SplitFrames::of(&start.layout, rect, &sizes, &rules, rtl, folded);
+                let from = pressed.handles.get(at).map_or(divider.at, |(handle, range)| divider_of(handle, *range, rect, &sizes, rtl).at);
+                let next = frames.moved(&start.layout, rect, &sizes, &rules, handle, coord - from).unwrap_or(start.layout);
                 if next != *shown {
                     cx.propose(whole(next));
                     edited = true;
