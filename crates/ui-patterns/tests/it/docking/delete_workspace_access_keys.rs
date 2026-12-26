@@ -72,7 +72,10 @@ fn alt_w_focuses_the_list_and_only_alt_d_deletes() {
         focus_cancel(&mut fixture);
         press(&mut fixture, Key::W, Modifiers::NONE, "w");
         press(&mut fixture, Key::D, Modifiers::NONE, "d");
-        assert_eq!(focused(&fixture).as_deref(), Some("Cancel"), "{os:?}: a bare letter moves nothing");
+        // AltGr arrives as Ctrl with Alt.
+        press(&mut fixture, Key::W, Modifiers::CTRL | Modifiers::ALT, "");
+        press(&mut fixture, Key::D, Modifiers::CTRL | Modifiers::ALT, "");
+        assert_eq!(focused(&fixture).as_deref(), Some("Cancel"), "{os:?}: a letter without Alt alone moves nothing");
         assert!(answers.borrow().is_empty(), "{os:?}: and deletes nothing");
         // Alt goes down before the letter, as on a keyboard. The second Alt+W finds the list focused.
         fixture.hold(Modifiers::ALT).idle(10);
@@ -83,6 +86,11 @@ fn alt_w_focuses_the_list_and_only_alt_d_deletes() {
         }
         press(&mut fixture, Key::D, Modifiers::ALT, "d");
         assert_eq!(*answers.borrow(), ["alpha"], "{os:?}: Alt+D deletes the pick, which no letter changed");
+
+        let (mut fixture, answers) = dialog(os, SAVED);
+        focus_cancel(&mut fixture);
+        press(&mut fixture, Key::D, Modifiers::ALT, "d");
+        assert_eq!(*answers.borrow(), ["alpha"], "{os:?}: Alt+D deletes from Cancel too");
     }
 }
 

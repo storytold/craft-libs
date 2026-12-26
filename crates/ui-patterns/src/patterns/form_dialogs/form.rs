@@ -351,8 +351,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         self
     }
 
-    /// The letter that presses the accepting button with Alt on Windows and Linux, underlined in its label while Alt is
-    /// held (`FooterButton::access_key`). The bare letter does nothing. Without it the button has no letter.
+    /// The letter that presses the accepting button with Alt on Windows and Linux, underlined while Alt is held where the
+    /// shown label has it (`FooterButton::access_key`). The bare letter does nothing. Without it the button has no letter.
+    /// Holding Alt still turns Cancel into Reset unless [`alt_resets(false)`](FormDialog::alt_resets) is set too.
     /// Under [`FormButtons::Close`], which has no such button, it does nothing.
     pub fn ok_access_key(mut self, letter: char) -> Self {
         self.ok_access_key = Some(letter);

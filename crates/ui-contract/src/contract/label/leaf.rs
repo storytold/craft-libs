@@ -474,7 +474,7 @@ impl Component for LabelLeaf {
             if key.is_some() && !wrapped {
                 // The underlined letter is laid out on its own, without the kerning to its neighbours, so the name can
                 // be a hair wider than the plain name its cell was measured for. Only the plain name's width decides
-                // whether it elides and where the colon sits, so holding Alt moves and cuts nothing.
+                // whether it elides and where the colon sits, so holding Alt moves and cuts nothing of a name that fits.
                 let plain = draw.layout(&TextRun::new(cx.core.resolved.label).role(cx.style.name.role).elide(), room);
                 if !plain.elided {
                     run = run.wrap(Wrap::Line);
