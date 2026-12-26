@@ -172,6 +172,46 @@ fn pen_arrows_nudge_the_last_anchor_and_handles_inside_the_drawing_gesture() {
     assert_eq!(p.kinds().into_iter().filter(|kind| *kind == "commit").count(), 1);
 }
 
+/// The Curvature Pen's arrow keys move the anchor pressed last with its handles, and nothing is solved again; after
+/// Backspace the last anchor is theirs, and an anchor of the path the draft carries on is never moved.
+#[trial]
+fn curvature_arrows_nudge_the_pressed_anchor_without_solving_the_curve_again() {
+    let mut p = pen();
+    p.fixture.tool_mut().mode(PenMode::Curvature);
+    for (x, y) in [(60.0, 160.0), (120.0, 60.0), (200.0, 160.0), (280.0, 60.0), (120.0, 60.0)] {
+        p.click_doc(x, y);
+    }
+    let mut want = p.draft();
+    assert_eq!(want.knots.len(), 4, "the last click took an anchor");
+    p.fixture.fixture().key(egui::Key::ArrowDown, Modifiers::NONE);
+    p.fixture.fixture().key(egui::Key::ArrowDown, Modifiers::SHIFT);
+    p.sync();
+    let by = DocVec::new(0.0, 11.0);
+    let nudge = |knot: &mut Knot, by: DocVec| {
+        knot.anchor += by;
+        knot.in_ctrl += by;
+        knot.out_ctrl += by;
+    };
+    nudge(&mut want.knots[1], by);
+    assert_eq!(p.draft(), want);
+    p.click_doc(120.0, 71.0);
+    assert_eq!(p.draft(), want, "a click on an anchor solves nothing either");
+
+    p.fixture.fixture().key(egui::Key::Backspace, Modifiers::NONE);
+    p.sync();
+    let mut want = p.draft();
+    assert_eq!(want.knots.len(), 3);
+    p.fixture.fixture().key(egui::Key::ArrowRight, Modifiers::NONE);
+    p.sync();
+    nudge(&mut want.knots[2], DocVec::new(1.0, 0.0));
+    assert_eq!(p.draft(), want, "the last anchor after Backspace");
+
+    p.fixture.tool_mut().kept(3);
+    p.fixture.fixture().key(egui::Key::ArrowRight, Modifiers::NONE);
+    p.sync();
+    assert_eq!(p.draft(), want, "a carried anchor stays");
+}
+
 #[trial]
 fn pen_arrows_leave_empty_foreign_and_pressed_drafts_alone() {
     let mut p = pen();
