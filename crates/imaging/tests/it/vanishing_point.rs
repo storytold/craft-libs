@@ -367,6 +367,7 @@ fn delete_removes_the_plane_and_escape_drops_a_half_plane_first() {
         "the child is drawn, its child follows it"
     );
     assert_eq!(with_workspace(&app, |workspace| workspace.editor().selected()), None);
+    assert_eq!(with_workspace(&app, |workspace| workspace.editor().tool()), VanishingTool::EditPlane, "planes are left to edit");
 
     // Escape: the half plane first, then the dialog's Cancel.
     let (mut fixture, app) = open(VanishingTool::CreatePlane);
@@ -382,6 +383,19 @@ fn delete_removes_the_plane_and_escape_drops_a_half_plane_first() {
     );
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(app.borrow().closed, Some(DialogResult::Cancel), "with nothing pending Escape cancels");
+}
+
+#[trial]
+fn deleting_the_last_plane_picks_create_plane() {
+    let (mut fixture, app) = open(VanishingTool::CreatePlane);
+    draw_plane(&mut fixture);
+    assert_eq!(with_workspace(&app, |workspace| workspace.editor().tool()), VanishingTool::EditPlane);
+    fixture.key(Key::Backspace, Modifiers::NONE).settle();
+    assert!(session(&app).planes.is_empty());
+    assert_eq!(with_workspace(&app, |workspace| workspace.editor().tool()), VanishingTool::CreatePlane);
+    let to = at(&fixture, corners()[0]);
+    click(&mut fixture, to);
+    assert_eq!(with_workspace(&app, |workspace| workspace.editor().pending().len()), 1, "the next click sets a corner");
 }
 
 // The app holds OK to run the command itself (a background job it may give back): a click on OK files the command
