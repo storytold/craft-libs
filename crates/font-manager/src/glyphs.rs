@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use craft_behavior::{IconId, Selection};
 use craft_host::Section;
+use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, NoValue, Outcome, Pad, Pattern, Props, Remember as _, SelectMode, Show as _,
     ShowCollection as _, ShowContainer as _, Sizing,
@@ -27,7 +28,7 @@ use craft_ui::primitives::textures::{Priority, Revision, ThumbPaint, ThumbRender
 use craft_ui::runtime::commands::{CommandState, Commands as _};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::{DataColor, SurfaceKind};
-use craft_ui::tile_grid::{CaptionPlace, GridZoom, ThumbnailSlider, Tile, TileGrid, TilePartEvent, TileZoom};
+use craft_ui::tile_grid::{CaptionPlace, GridZoom, ThumbnailSlider, Tile, TileGrid, TilePartEvent, TileZoom, ZoomStep};
 use egui::{ColorImage, Context, Rect, Response, Ui};
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +44,8 @@ craft_ui::words! {
         recent: "glyphs.recent" = "Recently Used";
         style: "glyphs.style" = "Style";
         zoom: "glyphs.zoom" = "Zoom";
+        scale_down: "glyphs.scaleDown" = "Scale down glyphs";
+        scale_up: "glyphs.scaleUp" = "Scale up glyphs";
         no_text: "glyphs.noText" = "Edit text to insert glyphs";
         loading: "glyphs.loading" = "Loading fonts…";
         font: "glyphs.font" = "Font";
@@ -181,7 +184,7 @@ pub trait GlyphSource: Send + Sync {
     }
 }
 
-/// The panel's remembered state (`[glyphs_panel]`): category, zoom and the recent glyphs.
+/// The panel's remembered state (`[glyphs_panel]`): category, zoom, glyph scale and the recent glyphs.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
@@ -191,6 +194,9 @@ pub struct GlyphsPanelSettings {
     /// The cell size as a multiple of the medium thumbnail, within [`ZOOM`]; a missing or unusable value is the
     /// zoom's default.
     pub zoom: f32,
+    /// The size of a grid glyph inside its cell, as a multiple of its usual size, within [`GLYPH_SCALE`]; a missing or
+    /// unusable value is the scale's default.
+    pub glyph_scale: f32,
     /// Most recent first, at most 25 (Photoshop).
     pub recent: Vec<String>,
 }
@@ -257,11 +263,23 @@ pub fn glyph_painter<'s>(
     style: &str,
     cell: GlyphCell,
 ) -> impl Fn(&ContentPainterCx, Rect) + use<'s> {
+    scaled_glyph_painter(ctx, source, (family, style), cell, GLYPH_SCALE.default_value())
+}
+
+/// [`glyph_painter`] with the glyph `scale` times its usual size, about the middle of the cell.
+fn scaled_glyph_painter<'s>(
+    ctx: &Context,
+    source: &'s dyn GlyphSource,
+    (family, style): (&str, &str),
+    cell: GlyphCell,
+    scale: f64,
+) -> impl Fn(&ContentPainterCx, Rect) + use<'s> {
+    let inset = (1.0 - GLYPH_SHARE * scale as f32) / 2.0;
     let thumbs = Thumbnails::<GlyphKey>::in_context(ctx, "craft-font-manager-glyphs", ThumbnailOptions::new());
     let ctx = ctx.clone();
     let key = GlyphKey { family: family.to_owned(), style: style.to_owned(), cell };
     move |cx: &ContentPainterCx<'_>, rect: Rect| {
-        let rect = rect.shrink(rect.width().min(rect.height()) * GLYPH_INSET_RATIO);
+        let rect = rect.shrink(rect.width().min(rect.height()) * inset);
         let request = ThumbRequest::for_cell(rect.width().max(rect.height()), ctx.pixels_per_point());
         let picture = thumbs.state(&ctx, &GlyphPictures(source), &key, &request, Priority::VISIBLE);
         let ink = DataColor::new(cx.ink());
@@ -283,8 +301,11 @@ const RECENT_LIMIT: usize = 25;
 pub const ZOOM: TileZoom = TileZoom::bounded(1.0, 2.625, 0.125, 1.25);
 /// The cells of the recents strip, as a factor of the medium thumbnail.
 const RECENT_ZOOM: f64 = 0.75;
-/// The room round a glyph in its cell, as a fraction of the cell.
-const GLYPH_INSET_RATIO: f32 = 0.1;
+/// The part of its cell a glyph takes at its usual size; the rest is the room round it.
+const GLYPH_SHARE: f32 = 0.8;
+/// The size of the grid's glyphs inside their cells, as a multiple of the usual size. At the largest a glyph takes the
+/// whole cell.
+pub const GLYPH_SCALE: TileZoom = TileZoom::bounded(0.5, 1.25, 0.125, 1.0);
 /// The most columns the alternates popup lays its cells in.
 const ALTERNATE_COLUMNS: usize = 8;
 /// The icon of the cell's corner action.
@@ -362,6 +383,12 @@ struct Popup {
     cells: Vec<GlyphCell>,
 }
 
+/// The remembered factor `held` within `zoom`, or the default for a missing or unusable one.
+fn factor(held: f32, zoom: TileZoom) -> f64 {
+    let range = zoom.range();
+    if held.is_finite() && held > 0.0 { f64::from(held).clamp(*range.start(), *range.end()) } else { zoom.default_value() }
+}
+
 fn code(c: char) -> String {
     format!("{:04X}", c as u32)
 }
@@ -417,7 +444,7 @@ impl craft_behavior::DisplayOrder<usize> for Cells<'_> {
 
 impl craft_behavior::ItemSource<usize> for Cells<'_> {}
 
-/// The tile of one glyph cell: its name for assistive tech and the glyph picture.
+/// The tile of one glyph cell: its name for assistive tech and the glyph picture at `scale` times its usual size.
 fn cell_tile<'s>(
     ctx: &Context,
     source: &'s dyn GlyphSource,
@@ -425,6 +452,7 @@ fn cell_tile<'s>(
     (family, style): (&str, &str),
     cell: GlyphCell,
     info: &CellInfo,
+    scale: f64,
 ) -> Tile<'s> {
     let name = match cell {
         GlyphCell::Char(c) => words.cell.fill(&[("char", &c.to_string()), ("code", &code(c))]),
@@ -433,7 +461,7 @@ fn cell_tile<'s>(
             words.glyph_cell.fill(&[("name", info.name.as_deref().unwrap_or(gid.as_str())), ("gid", gid.as_str())])
         }
     };
-    Tile::new(name).thumb(ThumbAspect::SQUARE, glyph_painter(ctx, source, family, style, cell))
+    Tile::new(name).thumb(ThumbAspect::SQUARE, scaled_glyph_painter(ctx, source, (family, style), cell, scale))
 }
 
 /// The Glyphs panel body. The family comes from the text selection while editing (the panel follows the caret),
@@ -546,6 +574,18 @@ impl<'a> GlyphsPanel<'a> {
             Row::new().show(ui, |ui, _| {
                 Text::new(info.clone()).show(ui);
                 ThumbnailSlider::new(words.zoom.clone(), Bind::bound(&mut zoom_value), ZOOM).show(ui);
+                let scale = f64::from(state.glyph_scale);
+                let steps = [
+                    ("text_smaller", &words.scale_down, ZoomStep::Out, zoom_value > *ZOOM.range().start()),
+                    ("text_larger", &words.scale_up, ZoomStep::In, true),
+                ];
+                for (icon, word, step, usable) in steps {
+                    let next = GLYPH_SCALE.step(scale, step);
+                    let button = IconButton::new(IconId::new(icon)).label(word.clone()).tooltip(word.clone()).enabled(usable && next != scale);
+                    if button.show(ui).clicked() {
+                        state.glyph_scale = next as f32;
+                    }
+                }
             });
             if !can_insert {
                 Text::new(words.no_text.clone()).show(ui);
@@ -562,12 +602,8 @@ impl<'a> GlyphsPanel<'a> {
             if state.category.is_empty() {
                 state.category = CATEGORIES[0].to_owned();
             }
-            let zoom = ZOOM.range();
-            let size = if state.zoom.is_finite() && state.zoom > 0.0 {
-                f64::from(state.zoom).clamp(*zoom.start(), *zoom.end())
-            } else {
-                ZOOM.default_value()
-            };
+            let size = factor(state.zoom, ZOOM);
+            let scale = factor(state.glyph_scale, GLYPH_SCALE);
             let (held_family, held_style) = (read_bind(&mut family, cx).unwrap_or_default(), read_bind(&mut style, cx).unwrap_or_default());
             let (mut face_family, mut face_style) = (held_family.clone(), held_style.clone());
 
@@ -644,7 +680,9 @@ impl<'a> GlyphsPanel<'a> {
                 .sizing(craft_ui::contract::Sizing::FillWidth)
                 .surface(SurfaceKind::Sunken)
                 .pad(Pad::Control)
-                .show_items(ui, &Cells(&recent), &mut |key, _| cell_tile(&ctx, source, &words, face, recent[*key], &plain))
+                .show_items(ui, &Cells(&recent), &mut |key, _| {
+                    cell_tile(&ctx, source, &words, face, recent[*key], &plain, GLYPH_SCALE.default_value())
+                })
                 .response
                 .events;
             for event in strip {
@@ -686,7 +724,7 @@ impl<'a> GlyphsPanel<'a> {
                     let shown_grid = grid.show_items(ui, &Cells(&cells), &mut |key, _| {
                         let cell = cells[*key];
                         let info = source.describe(face.0, face.1, cell);
-                        let mut tile = cell_tile(&ctx, source, &words, face, cell, &info);
+                        let mut tile = cell_tile(&ctx, source, &words, face, cell, &info, scale);
                         if info.dimmed {
                             tile = tile.dimmed();
                         }
@@ -747,7 +785,7 @@ impl<'a> GlyphsPanel<'a> {
                         .show_items(ui, &Cells(&popup.cells), &mut |key, _| {
                             let alternate = popup.cells[*key];
                             let info = source.describe(face.0, face.1, alternate);
-                            cell_tile(&ctx, source, &words, face, alternate, &info)
+                            cell_tile(&ctx, source, &words, face, alternate, &info, GLYPH_SCALE.default_value())
                         })
                         .response
                         .events;
@@ -766,7 +804,7 @@ impl<'a> GlyphsPanel<'a> {
             }
             *cx.memory::<Popup>() = popup;
 
-            // Footer: the selection, the count and the zoom.
+            // Footer: the selection, the count, the zoom and the glyph scale.
             let n = cells.len() as u64;
             let count = words.count.text(n, &env.format().integer(n));
             let info = match marked.selection.lead.and_then(|lead| cells.get(lead)).copied() {
@@ -780,6 +818,7 @@ impl<'a> GlyphsPanel<'a> {
             *cx.memory::<Marked>() = marked;
 
             state.zoom = size as f32;
+            state.glyph_scale = scale as f32;
             if let Some(cell) = activated
                 && can_insert
             {

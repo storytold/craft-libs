@@ -375,6 +375,71 @@ fn the_zoom_slider_in_the_footer_writes_the_settings() {
     assert!(after > before, "a step on the footer's slider is written to the settings: {before} then {after}");
 }
 
+/// The cells of [`Plain`], each with a picture that fills its square.
+struct Solid;
+
+impl GlyphSource for Solid {
+    fn cells(&self, family: &str, style: &str, category: &str) -> Vec<GlyphCell> {
+        Plain.cells(family, style, category)
+    }
+
+    fn glyph(&self, _: &str, _: &str, _: GlyphCell, px: u32) -> Option<ColorImage> {
+        Some(ColorImage::filled([px as usize; 2], egui::Color32::WHITE))
+    }
+}
+
+/// The rect of the cell of `c` and the width of the picture painted in it.
+fn cell_and_picture(fx: &mut Fixture, c: char) -> (egui::Rect, f32) {
+    let cell = fx.by_label(&name(c)).unwrap_or_else(|| panic!("no cell {c}")).rect;
+    let shapes = fx.frame_shapes();
+    let pictures = shapes.iter().filter(|shape| shape.texture_id() != egui::TextureId::default()).map(|shape| shape.visual_bounding_rect());
+    let width = pictures.filter(|picture| cell.expand(0.5).contains_rect(*picture)).map(|picture| picture.width()).reduce(f32::max);
+    (cell, width.unwrap_or_else(|| panic!("no picture in the cell {c}")))
+}
+
+/// storytold/photocraft#30332: the two buttons resize the glyphs of the grid, not its cells and not the recent glyphs.
+#[trial]
+fn the_scale_buttons_resize_only_the_glyphs_of_the_grid() {
+    const RECENT: char = '€';
+    let mut start = GlyphsPanelSettings::default();
+    start.recent = vec![RECENT.to_string()];
+    let settings = Rc::new(RefCell::new(start));
+    let held = Rc::clone(&settings);
+    let (mut family, mut style) = ("Solid".to_owned(), "Regular".to_owned());
+    let mut fx = Fixture::new(move |ui| {
+        let mut settings = held.borrow_mut();
+        GlyphsPanel::new("Glyphs", &Solid, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut *settings)).show(ui);
+    });
+    let room = egui::vec2(320.0, 420.0);
+    fx.room(room).settle();
+    let press = |fx: &mut Fixture, label: &str| {
+        let button = fx.by_label(label).unwrap_or_else(|| panic!("no button {label}"));
+        assert!(button.rect.right() <= room.x, "{label} is inside the panel");
+        fx.click(&button).settle();
+    };
+    // A cell of a later row moves when the columns change.
+    let later = |fx: &Fixture| fx.by_label(&name('Ċ')).expect("a cell of a later row").rect;
+
+    let (cell, usual) = cell_and_picture(&mut fx, FIRST);
+    let (row, recent) = (later(&fx), cell_and_picture(&mut fx, RECENT));
+    press(&mut fx, "Scale down glyphs");
+    let (down_cell, down) = cell_and_picture(&mut fx, FIRST);
+    assert!(down < usual, "the glyph is smaller: {usual} then {down}");
+    press(&mut fx, "Scale up glyphs");
+    press(&mut fx, "Scale up glyphs");
+    let (up_cell, up) = cell_and_picture(&mut fx, FIRST);
+    assert!(up > usual, "the glyph is larger: {usual} then {up}");
+    assert_eq!([down_cell, up_cell], [cell; 2], "the cell keeps its size and place");
+    assert_eq!(later(&fx), row, "the grid keeps its columns");
+    assert_eq!(cell_and_picture(&mut fx, RECENT), recent, "the recent glyph keeps its size");
+
+    let held = settings.borrow().glyph_scale;
+    settings.borrow_mut().zoom = 0.1;
+    fx.settle();
+    press(&mut fx, "Scale down glyphs");
+    assert_eq!(settings.borrow().glyph_scale, held, "at the smallest zoom Scale down glyphs is off");
+}
+
 #[trial]
 fn the_font_style_and_category_pickers_fit_in_a_narrow_glyphs_panel() {
     let expected_family = "A particularly long font family name";
