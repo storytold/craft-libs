@@ -42,7 +42,7 @@ macro_rules! bytes {
 }
 
 /// The names of the suite's interface faces among the default faces.
-pub(super) const SUITE_FACES: [&str; 2] = ["Inter-Regular", "Inter-SemiBold"];
+pub(super) const SUITE_FACES: [&str; 4] = ["Inter-Regular", "Inter-SemiBold", "InterKeys-Regular", "InterKeys-SemiBold"];
 
 #[cfg(not(target_arch = "wasm32"))]
 static HACK: &[u8] = embedded!("Hack-Regular");
@@ -58,6 +58,10 @@ static EMOJI_ICON_FONT: &[u8] = embedded!("emoji-icon-font");
 static INTER_REGULAR: &[u8] = embedded!("Inter-Regular");
 #[cfg(not(target_arch = "wasm32"))]
 static INTER_SEMIBOLD: &[u8] = embedded!("Inter-SemiBold");
+#[cfg(not(target_arch = "wasm32"))]
+static INTER_KEYS_REGULAR: &[u8] = embedded!("InterKeys-Regular");
+#[cfg(not(target_arch = "wasm32"))]
+static INTER_KEYS_SEMIBOLD: &[u8] = embedded!("InterKeys-SemiBold");
 
 #[cfg(target_arch = "wasm32")]
 static HACK: LazyLock<Vec<u8>> = LazyLock::new(|| inflate(deflated!("Hack-Regular")));
@@ -73,6 +77,10 @@ static EMOJI_ICON_FONT: LazyLock<Vec<u8>> = LazyLock::new(|| inflate(deflated!("
 static INTER_REGULAR: LazyLock<Vec<u8>> = LazyLock::new(|| inflate(deflated!("Inter-Regular")));
 #[cfg(target_arch = "wasm32")]
 static INTER_SEMIBOLD: LazyLock<Vec<u8>> = LazyLock::new(|| inflate(deflated!("Inter-SemiBold")));
+#[cfg(target_arch = "wasm32")]
+static INTER_KEYS_REGULAR: LazyLock<Vec<u8>> = LazyLock::new(|| inflate(deflated!("InterKeys-Regular")));
+#[cfg(target_arch = "wasm32")]
+static INTER_KEYS_SEMIBOLD: LazyLock<Vec<u8>> = LazyLock::new(|| inflate(deflated!("InterKeys-SemiBold")));
 
 /// Inflated fonts are bounded (the largest is 0.42 MB), so corrupt data can't exhaust memory.
 #[cfg(target_arch = "wasm32")]
@@ -135,14 +143,22 @@ fn definitions(faces: &[Face], families: &[(FontFamily, &[&str])]) -> FontDefini
 /// them. Install the definitions yourself with [`load`](super::load) only to bypass `UiFonts`.
 pub fn deflated_default_definitions() -> FontDefinitions {
     let [hack, ubuntu, icons] = egui_faces();
-    let faces = [("Inter-Regular", bytes!(INTER_REGULAR), 1.0), ("Inter-SemiBold", bytes!(INTER_SEMIBOLD), 1.0), hack, ubuntu, icons];
+    let faces = [
+        ("Inter-Regular", bytes!(INTER_REGULAR), 1.0),
+        ("Inter-SemiBold", bytes!(INTER_SEMIBOLD), 1.0),
+        ("InterKeys-Regular", bytes!(INTER_KEYS_REGULAR), 1.0),
+        ("InterKeys-SemiBold", bytes!(INTER_KEYS_SEMIBOLD), 1.0),
+        hack,
+        ubuntu,
+        icons,
+    ];
     // egui 0.37's family order: egui-icons last, as a fallback.
     definitions(
         &faces,
         &[
-            (FontFamily::Monospace, &["Hack", "Ubuntu-Light", "egui-icons"]),
-            (FontFamily::Proportional, &["Inter-Regular", "Ubuntu-Light", "egui-icons"]),
-            (FontFamily::Name(SEMIBOLD.into()), &["Inter-SemiBold", "Ubuntu-Light", "egui-icons"]),
+            (FontFamily::Monospace, &["Hack", "Ubuntu-Light", "InterKeys-Regular", "egui-icons"]),
+            (FontFamily::Proportional, &["Inter-Regular", "InterKeys-Regular", "Ubuntu-Light", "egui-icons"]),
+            (FontFamily::Name(SEMIBOLD.into()), &["Inter-SemiBold", "InterKeys-SemiBold", "Ubuntu-Light", "egui-icons"]),
         ],
     )
 }
