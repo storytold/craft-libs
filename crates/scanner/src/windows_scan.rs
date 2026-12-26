@@ -4150,15 +4150,36 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_page_completed_during_the_cancel_grace_is_kept_after_the_spool_goes_and_an_incomplete_page_is_not() {
+    /// How the job is stopped in the late-completion tests: Windows lost track of it (`recover_lost`), or the caller
+    /// cancelled it and Windows did not confirm the stop (`stop_keeping_completed`, then `recover_during_stop`).
+    #[derive(Clone, Copy)]
+    enum Stopping {
+        StatusLost,
+        Cancelled,
+    }
+
+    /// Fail the test, with the reason, when the volume holding `root` makes no hard links: holding completed pages needs
+    /// them, so the test cannot run there and must not pass as if it had.
+    fn require_hard_links(root: &Path) {
+        let probe = root.join("hard-link-probe");
+        fs::write(&probe, [0]).unwrap();
+        let linked = fs::hard_link(&probe, root.join("hard-link-probe-2"));
+        let _ = fs::remove_file(root.join("hard-link-probe-2"));
+        fs::remove_file(&probe).unwrap();
+        if let Err(error) = linked {
+            panic!("this test needs hard links (NTFS), and the temporary folder's volume made none: {error}");
+        }
+    }
+
+    /// A page the driver completes during the cancel grace is kept after the spool goes, and a page still being written
+    /// is not. Only the first page is delivered before the stop, and the stop is not confirmed, so the spool and the
+    /// device are handed to the job's completion. The grace is the same whichever path stops the job.
+    fn late_completed_page_is_kept(how: Stopping, key: &str) {
         use std::os::windows::fs::OpenOptionsExt;
 
         let offline = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
         let parent = tempfile::tempdir().unwrap();
-        if !hard_links_supported(parent.path()) {
-            return;
-        }
+        require_hard_links(parent.path());
         let mut spool = Spool::create(parent.path()).unwrap();
         let spool_path = spool.path().to_owned();
         let pages = spool_path.join("pages");
@@ -4169,9 +4190,8 @@ mod tests {
         let completed = std::cell::Cell::new(1);
         let mut busy = None;
         let mut pending = None;
-        let key = "retain-late-completed-page";
         let mut lease = Some((guard::lease(key).unwrap(), None));
-        let handoff = |scan: &mut WindowsScan, held: Option<HeldFiles>, total| {
+        let mut handoff = |scan: &mut WindowsScan, held: Option<HeldFiles>, total| {
             report_pending_recovery(scan, held, total, &spool_path);
             // Only the completed pages are offered: the second page, and not the third that is still being written.
             assert_eq!(scan.unread, ["page-1.png", "page-2.png"]);
@@ -4186,22 +4206,46 @@ mod tests {
                 |_| unreachable!("the completion handler was installed"),
             );
         };
-        let result = recover_lost(
-            feeder_scan(),
-            &root,
-            |root, count| super::hold_completed(root, count, parent.path(), None),
-            || completed.get(),
-            &offline,
-            || {
-                // During the grace the driver completes a second page and still holds it open, and a third is being written.
-                spool_file(&root, "page-2.png", &[4, 5, 6], 0, 1);
-                busy = Some(fs::OpenOptions::new().read(true).share_mode(0).open(root.join("page-2.png")).unwrap());
-                spool_file(&root, "page-3.png", &[7, 8, 9], 0, 2);
-                completed.set(2);
-                None
-            },
-            handoff,
-        )
+        let mut during_grace = || {
+            // The driver completes a second page and still holds it open, and a third is being written.
+            spool_file(&root, "page-2.png", &[4, 5, 6], 0, 1);
+            busy = Some(fs::OpenOptions::new().read(true).share_mode(0).open(root.join("page-2.png")).unwrap());
+            // The retry links a page while the driver holds it open, so the link is checked under that same share mode.
+            let probe = parent.path().join("link-under-exclusive-open");
+            fs::hard_link(root.join("page-2.png"), &probe).expect("a page the driver holds open can still be linked");
+            fs::remove_file(&probe).unwrap();
+            spool_file(&root, "page-3.png", &[7, 8, 9], 0, 2);
+            completed.set(2);
+        };
+        let hold = |root: &Path, count| super::hold_completed(root, count, parent.path(), None);
+        let result = match how {
+            Stopping::StatusLost => recover_lost(
+                feeder_scan(),
+                &root,
+                hold,
+                || completed.get(),
+                &offline,
+                || {
+                    during_grace();
+                    None
+                },
+                handoff,
+            ),
+            Stopping::Cancelled => {
+                let mut scan = feeder_scan();
+                let before = completed.get();
+                let (_, saved, listed, mut held) = stop_keeping_completed(&root, before, &mut scan, hold, || ());
+                saved.expect("the completed page is read before the stop");
+                scan.fail(&ScanError::new(ErrorKind::Cancelled, "Cancellation requested."));
+                during_grace();
+                // The stop is not confirmed in time, so the completed files are gathered without it and handed over.
+                let total = completed.get();
+                recover_during_stop(&root, before, &listed, total, &mut scan, held.as_mut()).expect("the late page is read");
+                scan.record_stop(None);
+                handoff(&mut scan, held, total);
+                scan
+            }
+        }
         .finish()
         .expect("the delivered page is kept");
         assert_eq!(result.stop, Some(StopOutcome::Unconfirmed));
@@ -4227,6 +4271,16 @@ mod tests {
         assert!(guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Resting));
         assert_eq!(read_bounded(&recovery.join("page-2.png"), MOST_FILE_BYTES).unwrap(), [4, 5, 6]);
         assert!(!recovery.join("page-3.png").exists());
+    }
+
+    #[test]
+    fn a_page_completed_during_the_cancel_grace_is_kept_after_the_spool_goes_and_an_incomplete_page_is_not() {
+        late_completed_page_is_kept(Stopping::StatusLost, "retain-late-completed-page");
+    }
+
+    #[test]
+    fn an_ordinary_cancel_keeps_a_page_completed_during_the_grace_and_an_incomplete_page_is_not() {
+        late_completed_page_is_kept(Stopping::Cancelled, "retain-late-completed-page-cancelled");
     }
 
     #[test]
