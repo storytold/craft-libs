@@ -2435,7 +2435,8 @@ fn zero_rowspan_covers_an_empty_trailing_row() {
 
 /// A copy's HTML has no style sheet, so its top-level paragraphs and headings carry their own
 /// spacing and indents (as margins and `text-indent`, in points), and a mail client lays the text
-/// out as the app does. Full-page ordinary paragraphs carry their direct left indents.
+/// out as the app does. A full page's ordinary paragraphs carry theirs too
+/// (storytold/wordcraft#10870); its headings keep the style sheet's.
 #[test]
 fn the_fragment_writes_a_paragraphs_spacing_and_indents() {
     let chr = craft_wordmodel::CharProps::default();
@@ -2467,12 +2468,41 @@ fn the_fragment_writes_a_paragraphs_spacing_and_indents() {
     assert!(fragment.contains("<p style=\"margin-left:0pt\">Tiny</p>"), "{fragment}");
     assert!(fragment.contains("<h1 style=\"margin-top:24pt\">Heading</h1>"), "{fragment}");
     let page = export(&d);
-    assert!(page.contains("<p style=\"margin-left:36pt\">Spaced</p>"), "{page}");
-    assert!(page.contains("<p>Plain</p>"), "{page}");
-    assert!(page.contains("<h1>Heading</h1>"), "{page}");
-    for fragment_only in ["margin-top:", "margin-right:", "margin-bottom:", "text-indent:"] {
-        assert!(!page.contains(fragment_only), "{page}");
+    for written in [
+        "<p style=\"margin-top:6pt;margin-bottom:12pt;margin-left:36pt;text-indent:-18pt\">Spaced</p>",
+        "<p style=\"margin-right:0pt\">Plain</p>",
+        "<p style=\"margin-left:0pt\">Tiny</p>",
+    ] {
+        assert!(fragment.contains(written) && page.contains(written), "the page writes {written} as the fragment does: {page}");
     }
+    assert!(page.contains("<h1>Heading</h1>"), "{page}");
+}
+
+/// storytold/wordcraft#10870: Save as HTML keeps a paragraph's own first-line indent (2.25 cm, set
+/// on the ruler) and the space around it, and the page opens with them again; a paragraph that
+/// sets none gets none.
+#[test]
+fn full_html_keeps_a_paragraphs_first_line_indent_and_spacing() {
+    let first = 2.25 / 2.54 * 72.0;
+    let chr = craft_wordmodel::CharProps::default();
+    let plain = craft_wordmodel::Paragraph::with_text("Baseline", chr.clone());
+    let mut indented = craft_wordmodel::Paragraph::with_text("Indented", chr);
+    indented.props.indent_first = Some(first);
+    indented.props.space_before = Some(6.0);
+    indented.props.space_after = Some(12.0);
+    let mut doc = Document::new();
+    doc.body = vec![craft_wordmodel::para_block(plain), craft_wordmodel::para_block(indented)];
+
+    let page = export(&doc);
+    assert!(page.contains("<p>Baseline</p>"), "{page}");
+    let reopened = import(&page);
+    let [plain, indented] = reopened.body.as_slice() else { panic!("expected two paragraphs") };
+    let (craft_wordmodel::Block::Para(plain), craft_wordmodel::Block::Para(indented)) = (&**plain, &**indented) else {
+        panic!("expected two ordinary paragraphs");
+    };
+    assert_eq!(plain.props.indent_first, None);
+    assert!(indented.props.indent_first.is_some_and(|v| (v - first).abs() < 0.01), "{:?}", indented.props.indent_first);
+    assert_eq!((indented.props.space_before, indented.props.space_after), (Some(6.0), Some(12.0)));
 }
 
 #[test]
