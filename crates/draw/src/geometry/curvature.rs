@@ -146,15 +146,15 @@ impl Arc {
     fn through(a: Point, b: Point, c: Point) -> Option<Self> {
         let (u, v, w) = (a - b, c - b, c - a);
         let (uu, vv, ww) = (u.hypot2(), v.hypot2(), w.hypot2());
-        let cross = v.cross(u);
-        if cross.abs() <= FLAT * (uu * vv).sqrt() || ww <= FLAT * (uu + vv) {
+        let (cross, lengths) = (v.cross(u), u.hypot() * v.hypot());
+        if cross.abs() <= FLAT * lengths || ww <= FLAT * (uu + vv) {
             return None;
         }
         let center = b + Vec2::new(v.y * uu - u.y * vv, u.x * vv - v.x * uu) / (-2.0 * cross);
         // Full for an anchor above the middle of its neighbours' chord, none past the chord's ends; an apex sharper
         // than a right angle fades it (fitted to the curves this follows).
         let even = (1.0 - (uu - vv).abs() / ww).max(0.0);
-        let sharp = if u.dot(v) > 0.0 { (cross * cross / (uu * vv)).powi(3) } else { 1.0 };
+        let sharp = if u.dot(v) > 0.0 { (cross / lengths).powi(6) } else { 1.0 };
         Some(Self { center, curvature: cross.signum() / (center - b).hypot(), share: even * sharp })
     }
 
@@ -173,7 +173,7 @@ const FLAT: f64 = 1e-9;
 /// Whether `a`, `b` and `c` lie on one line.
 fn flat(a: Point, b: Point, c: Point) -> bool {
     let (u, v) = (a - b, c - b);
-    v.cross(u).abs() <= FLAT * (u.hypot2() * v.hypot2()).sqrt()
+    v.cross(u).abs() <= FLAT * u.hypot() * v.hypot()
 }
 
 /// The frame at `b` of anchors on one line when the path turns back there. It is the one an ever narrower turn comes

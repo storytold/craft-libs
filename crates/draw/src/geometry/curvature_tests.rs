@@ -164,3 +164,18 @@ fn a_carried_run_keeps_the_kept_knots_and_bends_knot_0_in_line_when_closed() {
     let want = anchor + (anchor - toward) / anchor.distance(toward) * anchor.distance(bent);
     assert!(closed[0].0.distance(want) < 1e-9, "{:?} vs {want:?}", closed[0].0);
 }
+
+// Whether anchors lie on one line does not depend on the scale of the coordinates, so a drawing in huge units has the
+// handles of the same drawing in small ones.
+#[trial]
+fn the_handles_do_not_depend_on_the_scale_of_the_coordinates() {
+    let shape = [p(100.0, 0.0), p(0.0, 0.0), p(10.0, 0.001), p(50.0, 70.0)];
+    let unit = curvature_handles(&shape, &[], false);
+    for scale in [1e-90, 1e77] {
+        let scaled = shape.map(|a| p(a.x * scale, a.y * scale));
+        for (i, (want, got)) in unit.iter().zip(curvature_handles(&scaled, &[], false)).enumerate() {
+            let back = |h: Point| p(h.x / scale, h.y / scale);
+            assert!(want.0.distance(back(got.0)) < 1e-3 && want.1.distance(back(got.1)) < 1e-3, "scale {scale}, anchor {i}: {want:?} {got:?}");
+        }
+    }
+}
