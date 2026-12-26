@@ -637,26 +637,35 @@ impl Component for Menu<'_> {
         // The letters the rows' mnemonics name are the level's claims while focus is in it; any other key reaches the
         // app. A greyed row's letter is claimed too and does nothing: the menu stays open and no shortcut runs behind
         // it.
-        // A letter several enabled rows share runs none of them: it moves to the next one, which Enter runs.
+        // A letter several enabled rows share runs none of them: it moves to the next one, which Enter runs. Every press
+        // of the frame counts, in the order they were typed: each press of a shared letter moves on by one row.
         self.lettered = level.lettered_rows();
-        for (at, &(letter, ..)) in self.lettered.iter().enumerate() {
-            if self.lettered[..at].iter().any(|(earlier, ..)| *earlier == letter) {
+        let mut typed: Vec<(Chord, char)> = Vec::new();
+        for &(letter, ..) in &self.lettered {
+            if typed.iter().any(|(_, earlier)| *earlier == letter) {
                 continue;
             }
             let Some(key) = Key::from_char(letter) else { continue };
             let chord = Chord::plain(key);
             cx.claim(chord);
-            if cx.take_claimed(chord)
-                && let Some((row, shared)) = level.row_of_letter(letter)
-            {
-                if self.focus_mnemonics || shared {
-                    level.activate_row(row);
-                    cx.roving_lead(row);
-                    crate::runtime::focus::request(&cx.core.ctx, crate::runtime::focus::FocusTarget::Id(row));
-                } else {
+            typed.push((chord, letter));
+        }
+        let chords: Vec<Chord> = typed.iter().map(|(chord, _)| *chord).collect();
+        let mut ran = false;
+        while let Some(chord) = cx.take_first_claimed(&chords) {
+            let Some(&(_, letter)) = typed.iter().find(|(typed, _)| *typed == chord) else { continue };
+            let Some((row, shared)) = level.row_of_letter(letter) else { continue };
+            frame::request_repaint(&cx.core.ctx);
+            if self.focus_mnemonics || shared {
+                level.activate_row(row);
+                cx.roving_lead(row);
+                crate::runtime::focus::request(&cx.core.ctx, crate::runtime::focus::FocusTarget::Id(row));
+            } else {
+                // The row runs and the menu closes: the first press of the frame picks it, later ones are taken and do nothing.
+                if !ran {
                     level.run(row);
+                    ran = true;
                 }
-                frame::request_repaint(&cx.core.ctx);
             }
         }
     }

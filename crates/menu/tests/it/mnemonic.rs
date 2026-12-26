@@ -169,3 +169,43 @@ fn a_shared_letter_moves_between_its_rows_and_an_unlettered_row_has_none() {
     fixture.key(Key::Enter, Modifiers::NONE);
     assert_eq!(fired(&fixture), 1, "Enter runs the row L is on");
 }
+
+/// Two presses of a shared letter in one frame move on by two rows, and two letters in one frame take effect in the
+/// order they were typed, not in the order of the rows.
+#[trial]
+fn presses_of_one_frame_move_a_shared_letter_in_the_order_typed() {
+    const FIXED: &[(&str, Option<char>)] =
+        &[("new.light", Some('L')), ("new.levels", Some('L')), ("new.lens", Some('L')), ("new.grain", Some('G')), ("new.gap", Some('G'))];
+    let rows = vec![
+        Item::new("new.light", "Light").into(),
+        Item::new("new.grain", "Grain").into(),
+        Item::new("new.levels", "Levels").into(),
+        Item::new("new.gap", "Gap").into(),
+        Item::new("new.lens", "Lens").into(),
+    ];
+    let bar = Tracked::new(MenuBar::new(vec![Menu::new("File", rows)]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).fixed_mnemonics(FIXED).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let title = fixture.by_label("File").expect("File title");
+    fixture.click(&title).settle();
+    let press = |key: Key, text: &str| {
+        [
+            egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            egui::Event::Text(text.to_owned()),
+        ]
+    };
+    let focused = |fixture: &Fixture, label: &str| {
+        let row = fixture.by_label(label).unwrap_or_else(|| panic!("no row {label}"));
+        fixture.tree().focused_key() == row.node
+    };
+    // Nothing is highlighted in a menu the pointer opened: two presses of L reach the second of its three rows.
+    fixture.frame([press(Key::L, "l"), press(Key::L, "l")].concat()).settle();
+    assert!(focused(&fixture, "Levels"), "two presses of L in one frame move two rows");
+    // G, then L: G moves on from Levels to Gap, and the later L on from Gap to Lens. In the order of the rows the L
+    // would come first and move on to Lens, and the G from there to Grain.
+    fixture.frame([press(Key::G, "g"), press(Key::L, "l")].concat()).settle();
+    assert!(focused(&fixture, "Lens"), "the presses of a frame take effect in the order they were typed");
+    assert_eq!(craft_ui::runtime::frame::take_output(fixture.ctx()).fired.len(), 0, "a shared letter runs nothing");
+}
