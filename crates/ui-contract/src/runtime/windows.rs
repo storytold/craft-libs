@@ -381,7 +381,8 @@ pub(crate) struct Record {
     /// until which the focus goes back to it if the shown window takes it ([`FOCUS_HANDOFF_WAIT`]). Showing a window
     /// that was open before activates it on Windows and macOS.
     focus_back: Option<(ViewportId, f64)>,
-    /// The root frame in which the window's own pass last read its facts.
+    /// The root frame in which the window's own pass last read its facts. `None` once [`set_input`] has replaced them with
+    /// the root's listing of the window.
     facts_frame: Option<u64>,
     /// The buttons that are down as the viewport's events left the input hook.
     buttons_down: Vec<egui::PointerButton>,
@@ -716,6 +717,9 @@ pub(crate) fn set_input(ctx: &Context) {
     let mut discard = false;
     for (viewport, facts) in viewports::reported(ctx) {
         refresh(ctx, viewport, facts);
+        // A window whose passes run outside the root's can have run one since the last root pass, in what is already the
+        // coming root frame. The facts stored here are older than that pass, and do not count as its own.
+        PerViewport::<Record>::with(ctx, viewport, |record| record.facts_frame = None);
         discard |= ime::take_discard(ctx, viewport);
     }
     shared(ctx, |shared| {
@@ -1131,12 +1135,13 @@ pub(crate) fn begin(ctx: &Context) {
     if PerViewport::<Record>::with(ctx, viewport, |record| !record.keys_seen_down.is_empty()) {
         repaint::request_after(ctx, viewport, KEY_POLL_SECONDS);
     }
-    let gained_focus = facts.focused && had_focus_before == Some(false);
     let dropped_press = overlay::take_dropped_press(ctx, viewport);
     // The focus as the window's own passes report it: the root's listing of it, which also goes into its facts, can be a
     // frame old. A second press can come before the focus that the first one took is seen to go back.
     let focus = facts.focus_reported;
     let had_focus = PerViewport::<Record>::with(ctx, viewport, |record| record.focus_in_pass.replace(focus));
+    // A listing that stays behind the window's own passes would show a new gain in each of them.
+    let gained_focus = facts.focused && had_focus_before == Some(false) && had_focus != Some(true);
     if dropped_press || (focus && had_focus == Some(false)) {
         note_came_forward(ctx, viewport);
     }
