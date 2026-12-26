@@ -93,6 +93,9 @@ pub enum Auth {
     User,
 }
 
+/// The `/P` bits that grant an operation (3 to 6 and 9 to 12, ISO 32000-1 Table 22).
+const RESTRICTABLE_BITS: i32 = 0xF3C;
+
 /// Permission flags from `/P`, read the way the handler's revision reads them (ISO 32000-1:2008,
 /// Table 22). Owners have every permission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,9 +349,15 @@ impl SecurityHandler {
 
     /// For R5/R6, `/P` is stored in clear and again in `/Perms`, encrypted with the file key
     /// (Algorithm 13). Where the two differ, a permission counts only when both grant it, so an
-    /// edited `/P` grants nothing extra. Without a readable `/Perms`, `/P` applies as before.
+    /// edited `/P` grants nothing extra. Without a readable `/Perms` (missing, not one block, or not
+    /// marked `adb`), the clear `/P` is an unverified claim: a user-password holder gets no
+    /// restricted permission from it (the document still opens and shows); the owner is unaffected.
     pub fn permissions(&self) -> Permissions {
-        let bits = self.perms_p().map_or(self.dict.p, |p| self.dict.p & p);
+        let bits = match self.perms_p() {
+            Some(p) => self.dict.p & p,
+            None if matches!(self.dict.r, 5 | 6) && self.has_key() && self.auth != Auth::Owner => self.dict.p & !RESTRICTABLE_BITS,
+            None => self.dict.p,
+        };
         Permissions { bits, owner: self.auth == Auth::Owner, revision: self.dict.r }
     }
 

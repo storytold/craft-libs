@@ -336,6 +336,21 @@ fn page_extraction_needs_assembly_and_copying() {
     assert!(Permissions { bits: 0, owner: true, revision: 2 }.extract_pages(), "owners ignore /P");
 }
 
+// An R5/R6 file whose `/Perms` is missing or unreadable can't vouch for `/P`: the user password
+// opens it, but an edited clear `/P` grants nothing; the owner password is unaffected.
+#[test]
+fn a_missing_or_unreadable_perms_grants_the_user_nothing() {
+    let made = new(Algorithm::Aes256, "user pw", "owner pw", -4);
+    let open = |d: &EncryptDict, pw| SecurityHandler::open(d.clone(), ID, Some(pw)).unwrap().permissions();
+    assert!(open(made.dict(), "user pw").print(), "intact /Perms: /P applies");
+    for perms in [Vec::new(), vec![0; 16], vec![1; 7]] {
+        let d = EncryptDict { perms, ..made.dict().clone() };
+        let p = open(&d, "user pw");
+        assert!(!p.print() && !p.modify() && !p.copy() && !p.annotate() && !p.fill_forms() && !p.assemble() && !p.extract_for_accessibility());
+        assert!(open(&d, "owner pw").modify(), "owners ignore /P");
+    }
+}
+
 #[test]
 fn perms_limits_what_an_edited_p_grants() {
     let made = new(Algorithm::Aes256, "user pw", "owner pw", 0b0100); // print only
@@ -348,10 +363,12 @@ fn perms_limits_what_an_edited_p_grants() {
     assert!(open(&d, "owner pw").modify(), "owners ignore /P");
     d.p = -3904; // a stricter /P still applies
     assert!(!open(&d, "user pw").print());
-    // No /Perms, or one that does not decrypt to an `adb` block: /P as before.
+    // No /Perms, or one that does not decrypt to an `adb` block: /P vouches for nothing, so the
+    // user gets nothing from it (`a_missing_or_unreadable_perms_grants_the_user_nothing`).
     for perms in [Vec::new(), vec![0; 16], made.dict().perms[..15].to_vec()] {
         let d = EncryptDict { p: -4, perms, ..made.dict().clone() };
-        assert!(open(&d, "user pw").modify());
+        assert!(!open(&d, "user pw").modify());
+        assert!(open(&d, "owner pw").modify());
     }
     // R2 to R4 have no /Perms: /P is part of their file key, so an edited /P does not open.
     let d = EncryptDict { p: -4, ..new(Algorithm::Aes128, "user pw", "owner pw", 0b0100).dict().clone() };
