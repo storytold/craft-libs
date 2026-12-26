@@ -295,6 +295,24 @@ fn a_native_dialog_keeps_the_focus_of_a_closed_submenu() {
     }
 }
 
+/// A submenu closes while its window still reports the focus and the system reports the app inactive: another app may have
+/// the focus, and no window asks for it.
+#[trial]
+fn a_closed_submenu_that_reports_the_focus_takes_none_from_another_app() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let (palette, object) = Palette::with_object_open(os);
+        let hide = palette.open_hide(object);
+        palette.windows.focus(hide);
+        assert!(Palette::shows(&palette.run(2), hide), "premise: {os:?}: the submenu is open");
+        palette.system.set_app_active(Some(false));
+        palette.hide_enabled.set(false);
+        let frames: Vec<Out> = (0..4).map(|_| palette.frame()).collect();
+        assert!(!Palette::shows(&frames[3], hide), "premise: {os:?}: the submenu closed");
+        let asked = frames.iter().flat_map(|out| &out.commands).filter(|(_, command)| *command == ViewportCommand::Focus).count();
+        assert_eq!(asked, 0, "{os:?}: how many windows ask for the focus");
+    }
+}
+
 /// A submenu closes while its window still reports the focus. The window of its menu asks for the focus back, but not while
 /// a native dialog is open, and not while a minimized main window hides the menu's palette, as on Windows.
 #[trial]

@@ -90,6 +90,10 @@ const MODAL_FOCUS_WAIT: f64 = 0.2;
 /// and gives it to the opener only once it ran the request, a frame or more later.
 const FOCUS_HANDOFF_WAIT: f64 = 0.5;
 
+/// Seconds between the root passes that decide a focus return again while a minimized window hides the window it goes to
+/// ([`viewport::settle_focus_returns`]).
+const FOCUS_RETURN_POLL_SECONDS: f64 = 0.1;
+
 /// How long, in seconds, a window the app hid can still report the focus it had: X11 sends the focus loss later.
 const HIDDEN_FOCUS_WAIT: f64 = 1.0;
 
@@ -224,9 +228,10 @@ pub(crate) struct Shared {
     /// ([`FOCUS_HANDOFF_WAIT`]), with that window when its report of the focus ends the wait. It does not when the popup
     /// window had not reported the focus itself: the opener's report can be older than the loss to the popup window.
     focus_handoff: Option<(Option<ViewportId>, f64)>,
-    /// The windows whose popup windows closed in this frame before the focus on its way to them arrived
-    /// ([`viewport::settle_owed_focus`]).
-    focus_owed: Vec<ViewportId>,
+    /// The windows whose popup windows closed before the end of the root pass could settle where the focus goes
+    /// ([`viewport::settle_owed_focus`]), each with its popup window if that one reported the focus: it closed while the
+    /// system reported the app inactive. The focus was still on its way to one that did not.
+    focus_owed: Vec<(ViewportId, Option<ViewportId>)>,
     /// The popup windows that opened to take the OS focus, each with the pass time until which the focus may still be
     /// moving between it and its opener ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window closes or is no longer
     /// shown, or its wait is over. A focus the window reports does not end the wait: the window can lose it again. The
@@ -300,6 +305,20 @@ impl FocusedAt {
     fn changed(before: Option<Self>, now: Option<Self>) -> bool {
         before.zip(now).is_some_and(|(before, now)| now.moved(before))
     }
+}
+
+/// The window a palette shown again gives the focus back to ([`Record::focus_back`]).
+#[derive(Clone, Copy)]
+struct FocusBack {
+    to: ViewportId,
+    /// The pass time until which it may ([`FOCUS_HANDOFF_WAIT`]).
+    due: f64,
+    /// Whether the system reported the app active as the palette was shown or in a root pass since.
+    was_active: bool,
+    /// Whether the palette took the focus already, and the return waits for a minimized window that hides `to` or for a new
+    /// report of the app's activity ([`viewport::settle_focus_returns`]). Such a return ends once the palette no longer
+    /// has the focus.
+    waits: bool,
 }
 
 /// One viewport's window record.
@@ -377,10 +396,9 @@ pub(crate) struct Record {
     /// The root frame since which only a popup of the root window over the window hides it: it shows again once the
     /// popup shows above the palettes ([`lift_layer`]).
     yields_to_popup: Option<u64>,
-    /// After the app's state showed the hidden window again: the window that had the OS focus then, and the pass time
-    /// until which the focus goes back to it if the shown window takes it ([`FOCUS_HANDOFF_WAIT`]). Showing a window
-    /// that was open before activates it on Windows and macOS.
-    focus_back: Option<(ViewportId, f64)>,
+    /// After the app's state showed the hidden window again: the window that had the OS focus then, which gets the focus
+    /// back if the shown window takes it. Showing a window that was open before activates it on Windows and macOS.
+    focus_back: Option<FocusBack>,
     /// The root frame in which the window's own pass last read its facts.
     facts_frame: Option<u64>,
     /// The buttons that are down as the viewport's events left the input hook.
@@ -2064,12 +2082,15 @@ fn follow_activity(ctx: &Context) -> bool {
     // The root's input lists a window that opened in this frame, and leaves out one that closed in it, only from the
     // next frame on. The palettes follow a modal in such a window at once, in the frame the change asks for.
     let live: Vec<ViewportId> = viewports::reported(ctx).into_iter().map(|(viewport, _)| viewport).collect();
-    let immediate = shared(ctx, |shared| std::mem::take(&mut shared.immediate));
-    let followed = windows.iter().copied().chain(immediate.into_iter().map(|(viewport, _)| viewport).filter(|viewport| !mounted(ctx, *viewport)));
+    let immediate: Vec<ViewportId> = shared(ctx, |shared| std::mem::take(&mut shared.immediate)).into_iter().map(|(viewport, _)| viewport).collect();
+    let followed = windows.iter().copied().chain(immediate.iter().copied().filter(|viewport| !mounted(ctx, *viewport)));
     let opened = windows.iter().copied().filter(|viewport| !live.contains(viewport));
     let open: Vec<ViewportId> =
         live.iter().copied().filter(|viewport| windows.contains(viewport) || !mounted(ctx, *viewport)).chain(opened).collect();
-    viewport::settle_owed_focus(ctx, &open);
+    // A viewport the app shows with egui itself may have opened in this frame too, with a modal in it.
+    let open_now: Vec<ViewportId> = open.iter().copied().chain(followed.clone().filter(|viewport| !open.contains(viewport))).collect();
+    viewport::settle_owed_focus(ctx, &open_now);
+    viewport::settle_focus_returns(ctx, &windows, viewport::Settling { open: &open_now, ran: &immediate });
     let top_modal = overlay::app_modal_with_opened_among(ctx, open.clone());
     let modal = top_modal.map(|(viewport, _)| viewport);
     // A windowless root is never minimized: the app is minimized when every document window is.
