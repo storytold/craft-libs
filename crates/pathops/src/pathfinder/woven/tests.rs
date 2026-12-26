@@ -236,6 +236,59 @@ fn a_distant_area_preserves_a_thin_shape() {
     }
 }
 
+/// An area that lies over the part it raises and reaches far past it keeps thin shapes, also in Divide
+/// with an open path, and raises the part where it lies over it.
+#[test]
+fn an_area_that_reaches_far_keeps_a_thin_shape() {
+    let thin = || rect(0.0, 0.0, 10.0, 0.005);
+    let closed = vec![shape(thin(), 1), shape(thin(), 2)];
+    let line = PathData::single(SubPath::polyline(&[Point::new(0.0, -10.0), Point::new(10.0, -10.0)], false));
+    let open = [closed.as_slice(), &[shape(line, 9)]].concat();
+    let r = 1e10;
+    let round = || shapes::ellipse(Rect::new(-r, -r, r, r));
+    let cases = [
+        // The part in front is raised: nothing changes.
+        (raised(1, rect(-1.0, -2.0, 1e12, 2.0)), vec![(2, 0.05)]),
+        (raised(0, rect(-1.0, -2.0, 1e12, 2.0)), vec![(1, 0.05)]),
+        (raised(0, rect(5.0, -1e12, 1e12, 1e12)), vec![(1, 0.025), (2, 0.025)]),
+        (raised(0, round()), vec![(1, 0.05)]),
+    ];
+    for (area, expected) in cases {
+        let weaves = [weave(0, 2, vec![area])];
+        for shapes in [&closed, &open] {
+            assert_eq!(areas(&pathfinder_woven(Op::Divide, shapes, &weaves, 0.0001)), expected, "{} shapes, {weaves:?}", shapes.len());
+        }
+        let regions = regions_woven(&closed, &weaves, 0.0001, WovenSplit::Front);
+        assert_eq!(regions.len(), expected.len(), "{weaves:?}");
+    }
+}
+
+/// An outline that is cut off covers the same points inside the limit, and its handles do not lie far
+/// past it.
+#[test]
+fn an_outline_cut_off_covers_the_same_points() {
+    let limit = 100.0;
+    let polygon = |points: &[(f64, f64)]| PathData::single(SubPath::polyline(&points.iter().map(|&p| p.into()).collect::<Vec<Point>>(), true));
+    let parts = [shapes::ellipse(Rect::new(-500.0, -90.0, 80.0, 700.0)), rect(-60.0, -20.0, 40.0, 900.0), rect(200.0, 200.0, 300.0, 300.0)];
+    let ring = PathData::new(parts.into_iter().flat_map(|p| p.subpaths).collect());
+    // Loops around the limits and back through them, and a point on one.
+    let folded = polygon(&[(-300.0, -50.0), (300.0, -30.0), (300.0, 300.0), (100.0, 40.0), (-20.0, 400.0), (-20.0, 10.0), (-400.0, 20.0)]);
+    let around = polygon(&[(-1000.0, -900.0), (1100.0, -1000.0), (900.0, 1000.0), (-1000.0, 950.0)]);
+    for area in [ring, folded, around] {
+        let (whole, cut) = (fill_bezpath(&area), held_within(&area, limit));
+        assert!(reach(&whole) > limit && reach(&cut) <= 5.0 * limit, "{cut:?}");
+        for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+            // Off the straight edges.
+            for p in (0..400).map(|i| Point::new(f64::from(i % 20) * 10.0 - 94.7, f64::from(i / 20) * 10.0 - 93.3)) {
+                let over = |path| craft_geom::hit::fill_contains(path, rule, p);
+                assert_eq!(over(&cut), over(&whole), "{rule:?} at {p:?} of {cut:?}");
+            }
+        }
+    }
+    let near = rect(-100.0, 5.0, 60.0, 100.0);
+    assert_eq!(held_within(&near, limit), fill_bezpath(&near));
+}
+
 /// An area that can't be swept leaves the shapes as they lie in the stack. One with points that are not
 /// finite takes no other area with it.
 #[test]

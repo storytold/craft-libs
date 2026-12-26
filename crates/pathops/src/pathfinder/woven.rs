@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use craft_geom::{FillRule, PathData, Rect};
+use kurbo::{BezPath, ParamCurve, ParamCurveExtrema, PathSeg, Point};
 
-use super::{CoverIds, PathfinderOp, Region, Shape, arrangement, contour_trees, each_classified_face, each_classified_group, one, regions_with};
-use crate::boolean::{Arrangement, DEFAULT_PRECISION, Multi, contours_to_path};
+use super::{CoverIds, PathfinderOp, Region, Shape, arrangement_of, contour_trees, each_classified_face, each_classified_group, one, regions_with};
+use crate::boolean::{Arrangement, DEFAULT_PRECISION, Multi, contours_to_path, eps_for, fill_bezpath};
 
 /// A run of a Pathfinder stack whose parts pass over and under each other. Outside the areas of
 /// `raised`, the parts lie in their order in the stack. Shapes of the stack before and after the run
@@ -76,15 +77,17 @@ impl<'a> Woven<'a> {
         self.weaves.get(w)?.raised.get(k)
     }
 
-    /// The area as an input after the shapes.
-    fn input(&self, area: usize) -> Option<Shape> {
-        self.raised(area).map(|r| Shape::new(r.area.clone(), r.rule, 0))
-    }
-
     /// The arrangement of `shapes`, which are this stack's, and the areas.
     fn arrangement(&self, shapes: &[Shape], precision: f64) -> Option<Arrangement> {
-        let inputs: Vec<Shape> = shapes.iter().cloned().chain((0..self.areas.len()).filter_map(|a| self.input(a))).collect();
-        arrangement(&inputs, precision)
+        self.arrangement_with(shapes.iter().map(|s| (fill_bezpath(&s.path), s.rule)).collect(), 0..self.areas.len(), precision)
+    }
+
+    /// The arrangement of `outlines`, which are closed, and `areas` after them. The areas are cut off
+    /// where they would widen the sweep's tolerance, which grows with the farthest coordinate.
+    fn arrangement_with(&self, mut outlines: Vec<(BezPath, FillRule)>, areas: impl Iterator<Item = usize>, precision: f64) -> Option<Arrangement> {
+        let limit = outlines.iter().map(|(p, _)| reach(p)).fold(AREA_REACH, f64::max);
+        outlines.extend(areas.filter_map(|a| self.raised(a)).map(|r| (held_within(&r.area, limit), r.rule)));
+        arrangement_of(outlines, precision)
     }
 
     /// The shapes of `cover` back to front as they lie where it covers. `cover` lists the inputs
@@ -148,10 +151,12 @@ fn positive(precision: f64) -> f64 {
 /// where what is in front changes (Soft Mix gives the same faces; [`regions_woven`] splits them by
 /// the order of the shapes that it mixes). Crop crops to the last shape of the stack, wherever that
 /// is raised. The other operations take each shape as a whole in its place in the stack, and so do
-/// all of them when the shapes and areas together are more than one sweep takes.
+/// all of them, except Divide with an open path, when the shapes and areas together are more than one
+/// sweep takes.
 ///
-/// Divide with an open path divides as without weaves, then splits each piece by the areas. It divides
-/// as without weaves when [`try_pathfinder_with`](super::try_pathfinder_with) reports
+/// Divide with an open path divides as without weaves, then splits each piece by the areas that reach
+/// over it, in a sweep for each piece. It divides as without weaves when one of these sweeps is too
+/// large, when [`try_pathfinder_with`](super::try_pathfinder_with) reports
 /// [`TooManyPieces`](crate::TooManyPieces), or with more than
 /// [`SHAPE_BUILDER_MAX_SEGMENTS`](crate::SHAPE_BUILDER_MAX_SEGMENTS) segments of pieces and areas to go
 /// through. A sixteenth of the number of areas counts as segments for each piece that several shapes
@@ -190,6 +195,10 @@ pub fn pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], pr
 /// [`Region::sources`] has the shape in front last: the others are ascending with
 /// [`WovenSplit::Front`], and back to front with [`WovenSplit::Order`]. When the shapes and areas
 /// together are more than one sweep takes, the shapes keep their order in the stack.
+///
+/// [`merge_regions`](super::merge_regions) unites such faces. [`FaceMerger`](super::FaceMerger) does
+/// not know the edges that raised areas make, and takes a face for all of the area that its shapes
+/// cover.
 pub fn regions_woven(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> Vec<Region> {
     let precision = positive(precision);
     let found = Woven::new(shapes, weaves).and_then(|w| Some(regions_of(&w, &w.arrangement(shapes, precision)?, split)));
@@ -294,6 +303,91 @@ fn overlap(a: Rect, b: Rect) -> bool {
     a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
 }
 
+/// How far from 0 a raised area may reach whatever the shapes are. The sweep's tolerance is at its
+/// least up to about 7e7, and the handles of a curve cut off here lie within 5 times this.
+const AREA_REACH: f64 = 8_388_608.0;
+
+/// The largest coordinate of `path`, without its sign.
+fn reach(path: &BezPath) -> f64 {
+    let b = path.control_box();
+    b.x0.abs().max(b.x1.abs()).max(b.y0.abs()).max(b.y1.abs())
+}
+
+/// The outline of `area`, cut off at `limit` from 0 along x and y: it covers the same points nearer
+/// than that. One that the sweep refuses at any size stays as it is.
+fn held_within(area: &PathData, limit: f64) -> BezPath {
+    let path = fill_bezpath(area);
+    if reach(&path) <= limit || eps_for([&path]).is_err() {
+        return path;
+    }
+    let square = Rect::new(-limit, -limit, limit, limit);
+    let mut out = BezPath::new();
+    for sp in &area.subpaths {
+        let path = fill_bezpath(&PathData::single(sp.clone()));
+        if overlap(path.control_box(), square) {
+            out.extend(held_along(&held_along(&path, limit, |p| &mut p.x), limit, |p| &mut p.y));
+        }
+    }
+    out
+}
+
+/// `path`, one closed outline, with a straight line on the limit for each run of it past `limit` along
+/// `axis`. The run and the line lie on one side of the limit, so nothing nearer changes sides.
+fn held_along(path: &BezPath, limit: f64, axis: fn(&mut Point) -> &mut f64) -> BezPath {
+    let held = |mut p: Point| {
+        let c = axis(&mut p);
+        *c = c.clamp(-limit, limit);
+        p
+    };
+    let mut out = BezPath::new();
+    let mut last = None;
+    for seg in path.segments() {
+        if last.is_none() {
+            let start = held(seg.start());
+            out.move_to(start);
+            last = Some(start);
+        }
+        let at = |t: f64| *axis(&mut seg.eval(t));
+        // Between these, `seg` stays on one side of each limit.
+        let mut cuts = vec![0.0];
+        for run in seg.extrema_ranges() {
+            let mut crossings: Vec<f64> = [-limit, limit].into_iter().filter_map(|side| crossing(at, &run, side)).collect();
+            crossings.sort_by(f64::total_cmp);
+            cuts.extend(crossings);
+            cuts.push(run.end);
+        }
+        for (&a, &b) in cuts.iter().zip(cuts.iter().skip(1)).filter(|(a, b)| a < b) {
+            let end = held(if b < 1.0 { seg.eval(b) } else { seg.end() });
+            if !matches!(seg, PathSeg::Line(_)) && at(0.5 * (a + b)).abs() <= limit {
+                let c = seg.subsegment(a..b).to_cubic();
+                out.curve_to(c.p1, c.p2, end);
+            } else if last != Some(end) {
+                out.line_to(end);
+            }
+            last = Some(end);
+        }
+    }
+    if last.is_some() {
+        out.close_path();
+    }
+    out
+}
+
+/// Where `at`, which only rises or only falls in `run`, passes `side`.
+fn crossing(at: impl Fn(f64) -> f64, run: &Range<f64>, side: f64) -> Option<f64> {
+    let (mut lo, mut hi) = (run.start, run.end);
+    let below = at(lo) < side;
+    if below == (at(hi) < side) {
+        return None;
+    }
+    // Halving a range of doubles in 0..1 this often leaves nothing between its ends.
+    for _ in 0..64 {
+        let mid = 0.5 * (lo + hi);
+        if (at(mid) < side) == below { lo = mid } else { hi = mid }
+    }
+    Some(hi)
+}
+
 /// Divide of `shapes` with open paths among them: the pieces that the paths cut, each split where
 /// another shape is in front. They are the pieces of the plain Divide when the paths are too many to
 /// cut with, or [`split_by_areas`] gives none.
@@ -338,9 +432,7 @@ fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision:
         if work > crate::SHAPE_BUILDER_MAX_SEGMENTS {
             return None;
         }
-        let inputs: Vec<Shape> =
-            std::iter::once(Shape::new(piece.path.clone(), FillRule::NonZero, 0)).chain(near.iter().filter_map(|&a| woven.input(a))).collect();
-        let arr = arrangement(&inputs, precision)?;
+        let arr = woven.arrangement_with(vec![(fill_bezpath(&piece.path), FillRule::NonZero)], near.iter().copied(), precision)?;
         // The first input is the piece, and the others are the areas of `near`.
         let classes = Classes::new(&arr, |inputs| {
             let (&0, over) = inputs.split_first()? else { return None };
