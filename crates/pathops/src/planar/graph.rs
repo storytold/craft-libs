@@ -226,15 +226,103 @@ pub(super) fn there_and_back(open: &BezPath, out: &mut BezPath) {
     out.close_path();
 }
 
-/// `path` back from the sweep's frame, its anchors within `tol` of an input anchor (`sorted` by x)
-/// put exactly on it, handles moving with them.
-pub(super) fn unshear(mut path: PathData, sorted: &[Point], tol: f64) -> PathData {
+/// The inputs' anchors, which results land on again when they come within a tolerance of them.
+pub(super) struct InputAnchors {
+    /// Each distinct anchor after the column and row of its cell in a grid of cells `2 * tol` wide,
+    /// sorted by the cell and then by x and y. Many anchors can share one x, as on an upright line,
+    /// so an order by x alone would leave them all to be read.
+    cells: Vec<((f64, f64), Point)>,
+    tol: f64,
+}
+
+impl InputAnchors {
+    pub(super) fn new(anchors: impl IntoIterator<Item = Point>, tol: f64) -> Self {
+        let mut cells: Vec<((f64, f64), Point)> =
+            anchors.into_iter().filter(|p| p.is_finite()).map(|p| ((cell_at(p.x, tol), cell_at(p.y, tol)), p)).collect();
+        cells.sort_by(|(c, p), (d, q)| c.0.total_cmp(&d.0).then(c.1.total_cmp(&d.1)).then_with(|| left_first(*p, *q)));
+        cells.dedup();
+        Self { cells, tol }
+    }
+
+    /// Of the anchors within the tolerance of `p` both across and down, the leftmost, and the one
+    /// with the least y of those.
+    pub(super) fn near(&self, p: Point) -> Option<Point> {
+        let tol = self.tol;
+        let (left, right) = (p.x - tol, p.x + tol);
+        let last_column = cell_at(right, tol);
+        // Wider than the tolerance: the distance down is rounded once more than these two are.
+        let (first_row, last_row) = (cell_at(p.y - 1.5 * tol, tol), cell_at(p.y + 1.5 * tol, tol));
+        // What each cell around `p` holds from `left` on, by x and then y.
+        let mut runs = Vec::new();
+        let mut i = self.cells.partition_point(|(c, _)| *c < (cell_at(left, tol), first_row));
+        while let Some(&(cell, _)) = self.cells.get(i)
+            && cell.0 <= last_column
+        {
+            #[cfg(test)]
+            super::index::note_work(1);
+            i = if cell.1 < first_row {
+                self.cells.partition_point(|(c, _)| *c < (cell.0, first_row))
+            } else if cell.1 > last_row {
+                self.cells.partition_point(|(c, _)| c.0 <= cell.0)
+            } else {
+                let start = self.cells.partition_point(|(c, q)| *c < cell || *c == cell && q.x < left);
+                let end = self.cells.partition_point(|(c, _)| *c <= cell);
+                runs.push(self.cells.get(start..end).unwrap_or_default());
+                end
+            };
+        }
+        // Read the runs as one, from the left, up to the first anchor in reach.
+        loop {
+            #[cfg(test)]
+            super::index::note_work(1);
+            let (q, rest, run) = runs
+                .iter_mut()
+                .filter_map(|run| {
+                    let all = *run;
+                    all.split_first().map(|(&(_, q), rest)| (q, rest, run))
+                })
+                .min_by(|a, b| left_first(a.0, b.0))?;
+            if q.x > right {
+                return None;
+            }
+            if (q.y - p.y).abs() <= tol {
+                return Some(q);
+            }
+            // Past the others at this x that are out of reach too: they are in order of y. (-0 and 0
+            // are two values here, as in the order.)
+            *run = past_leading(rest, |(_, r)| r.x.total_cmp(&q.x).is_eq() && (q.y > p.y || p.y - r.y > tol));
+        }
+    }
+}
+
+/// `items` from the first that `skip` does not hold for. `skip` holds for none after that one. The
+/// first item is looked at alone, so that a list with nothing to skip is not searched.
+pub(super) fn past_leading<T>(items: &[T], skip: impl Fn(&T) -> bool) -> &[T] {
+    if !items.first().is_some_and(&skip) {
+        return items;
+    }
+    items.get(items.partition_point(skip)..).unwrap_or_default()
+}
+
+/// The order of two points by x and then by y.
+fn left_first(p: Point, q: Point) -> std::cmp::Ordering {
+    p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y))
+}
+
+/// The column or row of `v` in a grid of cells `2 * tol` wide. Adding 0 turns -0 into 0, which sorts
+/// as it compares.
+fn cell_at(v: f64, tol: f64) -> f64 {
+    (v / (2.0 * tol).max(f64::MIN_POSITIVE)).floor() + 0.0
+}
+
+/// `path` back from the sweep's frame, its anchors near one of `inputs` put exactly on it, handles
+/// moving with them.
+pub(super) fn unshear(mut path: PathData, inputs: &InputAnchors) -> PathData {
     path.transform(UNSHEAR);
     for a in path.subpaths.iter_mut().flat_map(|sp| sp.anchors.iter_mut()) {
-        let lo = sorted.partition_point(|q| q.x < a.p.x - tol);
-        if let Some(q) = sorted.get(lo..).unwrap_or_default().iter().take_while(|q| q.x <= a.p.x + tol).find(|q| (q.y - a.p.y).abs() <= tol) {
-            let d = *q - a.p;
-            a.p = *q;
+        if let Some(q) = inputs.near(a.p) {
+            let d = q - a.p;
+            a.p = q;
             a.h_in += d;
             a.h_out += d;
         }
