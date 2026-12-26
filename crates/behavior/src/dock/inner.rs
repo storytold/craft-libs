@@ -10,7 +10,7 @@ use crate::flow::Axis;
 use super::{
     DockSide,
     action::{Action, DockPlacement, Location},
-    edit::{node_at, split_frame, split_frame_sized},
+    edit::{node_at, open_beside, split_frame, split_frame_sized},
     groups::{Column, DockEdge, Group, Moving, PanelPlace, Target, Unit},
     layout::Layout,
     limits::{MAX_DEPTH, MAX_PANELS, valid_active, valid_height, valid_offset, valid_rect, valid_size, valid_width},
@@ -694,14 +694,11 @@ pub(super) fn restore_around_subtree<P: Clone + Eq + Hash>(
     node_members(node, &mut actual);
     if actual.len() == members.len() && actual.iter().all(|p| members.contains(p)) {
         let new = Node::tabs(vec![panel.clone()], 0);
-        let old = std::mem::replace(node, Node::tabs(Vec::new(), 0));
+        let mut old = std::mem::replace(node, Node::tabs(Vec::new(), 0));
+        let axis = if matches!(zone, DockSide::Top | DockSide::Bottom) { Axis::Y } else { Axis::X };
+        open_beside(&mut old, axis);
         let (first, second) = if matches!(zone, DockSide::Start | DockSide::Top) { (new, old) } else { (old, new) };
-        *node = Node::Split {
-            axis: if matches!(zone, DockSide::Top | DockSide::Bottom) { Axis::Y } else { Axis::X },
-            size,
-            first: Box::new(first),
-            second: Box::new(second),
-        };
+        *node = Node::Split { axis, size, first: Box::new(first), second: Box::new(second) };
         true
     } else if let Node::Split { first, second, .. } = node {
         restore_around_subtree(first, panel, members, zone, size) || restore_around_subtree(second, panel, members, zone, size)

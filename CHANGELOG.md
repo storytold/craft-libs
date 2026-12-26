@@ -568,8 +568,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   strip's empty room does. With many tabs the strip has no empty room left, so the tab is the only place to
   double-click. A double click on a tab behind the front one in a minimized group restores the group and shows that tab.
   Both clicks must land on the same tab with no other press between them, of any button and in any of the app's windows:
-  a click on a tab that slid under the pointer after a close only shows it. A double click with Shift, Cmd/Ctrl or Alt
-  does not minimize. A double press that turns into a drag also drags the tab, as on the empty room.
+  a click on a tab that slid under the pointer after a close only shows it. So does the first click on a tab of a
+  workspace that replaced another. A double click with Shift, Cmd/Ctrl or Alt does not minimize. A double press that
+  turns into a drag also drags the tab, as on the empty room.
 - `PanelSpec::tab_double_click_minimizes(false)` keeps a panel's tab out of it. Documents' tabs, the titles in a
   titled header (`DockConfig::titled_headers`) and Enter on a tab never minimize, so keys keep the paths they had, such
   as the group menu's Minimize row (`DockConfig::group_order_items`). `DockGroup::tab_double_click_minimizes` and
@@ -589,6 +590,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `DockConfig::tab_double_click_minimizes`), do the same, and do nothing where the action is refused.
 - `Node::Tabs` has the state as `minimized`, which a saved layout holds only while it is set.
   `Layout::minimized` says whether a panel's group is minimized, `Layout::minimizes` whether it can be.
+- A minimized row moved to another row position stays minimized; moved or split to where it is no row, it opens. A
+  group moved from a column or floating window into the split tree lands open.
+- `Permissions::locked` makes no canvas: `Permissions::is_protected` of its result answers as before the lock. So a
+  panel that takes no tabs is not taken for a canvas while the workspace is locked.
+- `tree::drag_sizes` names no split that the drag leaves as it was, so a size held at a limit on screen stays as stored.
 - `tree::frames`, `drag_sizes`, `drag_range` and `frees` need `P: Clone`.
 
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows

@@ -351,6 +351,8 @@ pub(super) struct Moving<P> {
     pub id: Option<u64>,
     /// Panels stay in the column the groups left, so a new column made of them is expanded.
     pub part: bool,
+    /// The group was a tab group of the docked tree, whose minimized state a frame made of it keeps.
+    pub row: bool,
 }
 
 impl<P> Moving<P> {
@@ -361,7 +363,7 @@ impl<P> Moving<P> {
 
     /// `group` taken out of a column whose state is `source` ([`Column::emptied`]), as all of that column.
     pub(super) fn taken(group: Group<P>, source: Column<P>) -> Self {
-        Self { column: Column { groups: vec![group], ..source }, id: None, part: false }
+        Self { column: Column { groups: vec![group], ..source }, id: None, part: false, row: false }
     }
 
     /// `panel` alone, taken out of a column whose state is `source`, with whether other panels stay in it.

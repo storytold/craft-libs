@@ -1176,3 +1176,56 @@ fn a_row_that_reconcile_puts_a_panel_beside_opens() {
     assert_ne!(saved.layout().place(&3), saved.layout().place(&1), "the panel has a frame of its own");
     assert!(!saved.layout().minimized(&1), "beside it the group is no row under the canvas");
 }
+
+/// A lock takes rights away without making a canvas of a panel: with a row that takes no tabs, the upper one or the one
+/// below it, the upper row still minimizes while the workspace is locked and stays minimized through a resize, and
+/// through a panel reopening in the row below.
+#[test]
+fn a_lock_makes_no_canvas_of_a_row_that_takes_no_tabs() {
+    assert!(!Permissions::ALL.accepts_tabs(false).locked().locked().is_protected());
+    assert!(Permissions::PROTECTED.locked().is_protected());
+    for tabless in [1, 2] {
+        let rows = Node::split(Axis::Y, SplitSize::Ratio(0.5), tabs(&[1], 0), tabs(&[2, 3], 0));
+        let root = Node::split(Axis::Y, SplitSize::Ratio(0.4), tabs(&[9], 0), rows);
+        let rights = move |panel: &u32| match *panel {
+            9 => Permissions::PROTECTED,
+            panel if panel == tabless => Permissions::ALL.accepts_tabs(false),
+            _ => Permissions::ALL,
+        };
+        let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+        workspace.set_visible(3, false, None, false, rights).unwrap();
+        workspace.apply(Action::set_minimized(1, true), true, rights).expect("the row minimizes while locked");
+        workspace.apply(Action::resize_split(vec![], SplitSize::Ratio(0.5)), true, rights).unwrap();
+        assert!(workspace.layout().minimized(&1), "a resize keeps the row minimized: {tabless}");
+        workspace.set_visible(3, true, None, true, rights).unwrap();
+        assert!(workspace.layout().contains(&3));
+        assert!(workspace.layout().minimized(&1), "a panel reopening elsewhere keeps the row minimized: {tabless}");
+    }
+}
+
+/// A frame made of a group from a column lands open, and so does one made of a minimized row where no panel is a canvas
+/// that could tell a row from any other frame; a minimized row split side by side opens there too.
+#[test]
+fn a_minimized_group_lands_open_where_it_is_no_row() {
+    let column = Column::new(vec![Group::new(vec![4], 0)]);
+    let (mut layout, rights) = rows_under_canvas();
+    layout.apply_with_permissions(Action::set_minimized(1, true), rights).unwrap();
+    let rows = layout.root.take().unwrap();
+    layout.root = Some(Node::split(Axis::X, SplitSize::Ratio(0.8), rows, Node::dock(DockEdge::End, vec![column])));
+    layout.apply_with_permissions(Action::set_minimized(4, true), rights).unwrap();
+    for placement in [DockPlacement::Split(DockSide::End), DockPlacement::Split(DockSide::Bottom), DockPlacement::Edge(DockSide::Bottom)] {
+        let to = || Action::move_group(4, Target::at(2, placement.clone()));
+        let (mut plain, mut under) = (layout.clone(), layout.clone());
+        plain.apply(to()).unwrap();
+        under.apply_with_permissions(to(), rights).unwrap();
+        assert!(!plain.minimized(&4) && !under.minimized(&4), "a column's group lands open: {placement:?}");
+    }
+    for placement in [DockPlacement::Split(DockSide::End), DockPlacement::Split(DockSide::Bottom), DockPlacement::Edge(DockSide::Bottom)] {
+        let mut moved = layout.clone();
+        moved.apply(Action::move_group(1, Target::at(2, placement.clone()))).unwrap();
+        assert!(!moved.minimized(&1), "a moved row lands open without a canvas: {placement:?}");
+    }
+    let mut beside = layout.clone();
+    beside.apply(Action::move_beside(2, 1, DockPlacement::Split(DockSide::End))).unwrap();
+    assert!(!beside.minimized(&1), "a panel put beside the row leaves it no row");
+}

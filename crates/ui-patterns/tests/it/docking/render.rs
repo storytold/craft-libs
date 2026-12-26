@@ -235,3 +235,44 @@ fn minimized_rows_that_one_canvas_supplies_share_its_room() {
         }
     }
 }
+
+/// A drag writes no size for a split it does not move, so one held at a limit on screen keeps its stored size. Here `A`
+/// is at its least width and so is `D`, and the divider between `C` and `D` takes its room from `E`, past `A | B`.
+#[trial]
+fn a_divider_drag_keeps_the_sizes_of_the_splits_it_does_not_move() {
+    const E_: usize = 4;
+    let rect = area(WIDTH);
+    let rules = FrameRules::new(&limits);
+    let leaf = |panel| Node::tabs(vec![panel], 0);
+    let split = |ratio, first, second| Node::split(Axis::X, SplitSize::Ratio(ratio), first, second);
+    let inner = split(0.5, split(0.1, leaf(A), leaf(B)), split(0.9, leaf(C), leaf(D)));
+    let mut root = split(0.7, inner, leaf(E_));
+    let before = widths(&root, rect, &rules);
+    let edits = tree::drag_sizes(&root, rect, &sizes(), &rules, &[false, true], 20.0);
+    assert!(edits.iter().all(|(path, _)| path != &[false, false]), "A and B do not move: {edits:?}");
+    tree::apply_sizes(&mut root, &edits);
+    let after = widths(&root, rect, &rules);
+    assert!(after[4] < before[4] && after[2] > before[2], "the divider moves: {before:?} to {after:?}");
+}
+
+/// The same beside a minimized row: a drag over the row under one canvas writes no size for the rows under another, one
+/// of which is held at its least height.
+#[trial]
+fn a_divider_drag_beside_a_minimized_row_keeps_the_sizes_under_another_canvas() {
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIDTH, 508.0));
+    let sizes = super::sizes(4.0, 0.0, HEADER);
+    let canvases = [A, 10];
+    let canvas = |panel: &usize| canvases.contains(panel);
+    let limits = |panel: &usize| SizeLimits::at_least(Vec2::new(LEAST_WIDTH, if *panel == 11 { 100.0 } else { 0.0 }));
+    let rules = FrameRules::new(&limits).stripless(&canvas);
+    let leaf = |panel| Node::tabs(vec![panel], 0);
+    let branch = |canvas, row, bottom, height| {
+        let rows = Node::split(Axis::Y, SplitSize::FixedFirst(height), leaf(row), leaf(bottom));
+        Node::split(Axis::Y, SplitSize::FixedFirst(200.0), leaf(canvas), rows)
+    };
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), branch(A, B, C, 200.0), branch(10, 11, 12, 50.0));
+    let root = set_minimized(root, &[B], &canvases, true);
+    let edits = tree::drag_sizes(&root, rect, &sizes, &rules, &[false], 10.0);
+    assert!(edits.iter().any(|(path, _)| path == &[false]), "the divider above the strip moves: {edits:?}");
+    assert!(edits.iter().all(|(path, _)| path.first() != Some(&true)), "the other canvas's rows do not: {edits:?}");
+}

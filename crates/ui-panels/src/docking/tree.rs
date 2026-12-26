@@ -578,9 +578,12 @@ impl<P> Sizer<'_, '_, P> {
 
     /// The sizes that move the end (`end`) or start edge of `node` drawn in `rect` outward by `grow` points.
     /// Growing, only the groups touching that edge change, or those beyond the minimized rows there. Shrinking, the
-    /// group at the edge gives way down to its minimum, then the next one along the axis, and so on. Paths are relative
-    /// to `path`.
+    /// group at the edge gives way down to its minimum, then the next one along the axis, and so on. With no `grow` the
+    /// node keeps its stored sizes, also where they are held at a limit on screen. Paths are relative to `path`.
     fn follow(&self, (node, rect): (&Node<P>, Rect), axis: Axis, end: bool, grow: f32, path: &mut Vec<bool>, out: &mut Vec<(Vec<bool>, SplitSize)>) {
+        if grow == 0.0 {
+            return;
+        }
         let Some([a, b]) = self.children(node, rect) else { return };
         let Node::Split { axis: split_axis, size, first, second, .. } = node else { return };
         let docked = is_dock(first) || is_dock(second);
@@ -669,8 +672,10 @@ impl<P> Sizer<'_, '_, P> {
         let (first_grow, second_grow) = if forward { (moved - owed, -given) } else { (-given, moved - owed) };
         let mut out = Vec::new();
         let mut path = path.to_vec();
-        let first_size = cells.first_size + first_grow;
-        push_size(&path, *size, first_size, first_size + extent(cells.second, axis) + second_grow, &mut out);
+        if first_grow != 0.0 || second_grow != 0.0 {
+            let first_size = cells.first_size + first_grow;
+            push_size(&path, *size, first_size, first_size + extent(cells.second, axis) + second_grow, &mut out);
+        }
         path.push(false);
         self.follow((first, cells.first), axis, true, first_grow, &mut path, &mut out);
         path.pop();
@@ -723,7 +728,9 @@ impl<P> Sizer<'_, '_, P> {
                     (a_size + grown, b_size + taken)
                 }
             };
-            if let Some((Node::Split { size, .. }, _)) = chain.get(depth) {
+            if (first_size, second_size) != (a_size, b_size)
+                && let Some((Node::Split { size, .. }, _)) = chain.get(depth)
+            {
                 push_size(&path, *size, first_size, first_size + second_size, &mut out);
             }
         }

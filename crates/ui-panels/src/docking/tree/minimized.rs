@@ -72,7 +72,8 @@ impl<P: Clone> Shown<P> {
     }
 
     /// `edits`, sizes for the splits of the tree as it shows, as sizes for the layout: the minimized rows keep their
-    /// open heights, less what would leave the canvas under its least height once they open.
+    /// open heights, less what would leave the canvas under its least height once they open. A split the edits leave as
+    /// it was keeps the size the layout has, also where that size is held at a limit on screen.
     pub(super) fn reopened(
         &self,
         edits: Vec<(Vec<bool>, SplitSize)>,
@@ -85,9 +86,19 @@ impl<P: Clone> Shown<P> {
         }
         let mut dragged = self.root.clone();
         apply_sizes(&mut dragged, &edits);
+        let mut reopened = self.open_sizes(&dragged, rect, sizes, rules);
+        let unmoved = self.open_sizes(&self.root, rect, sizes, rules);
+        let others: Vec<_> = edits.into_iter().filter(|(path, _)| reopened.iter().all(|(own, _)| own != path)).collect();
+        reopened.retain(|(path, size)| !unmoved.iter().any(|(own, before)| own == path && same_size(*before, *size)));
+        reopened.extend(others);
+        reopened
+    }
+
+    /// The sizes that give the layout `shown`, a tree as it shows in `rect`, with every minimized row open.
+    fn open_sizes(&self, shown: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>) -> Vec<(Vec<bool>, SplitSize)> {
         let sizer = Sizer { rules, sizes, strips: true };
         let mut frames = Frames::default();
-        sizer.collect(&dragged, rect, &mut Vec::new(), &mut frames);
+        sizer.collect(shown, rect, &mut Vec::new(), &mut frames);
         let canvases: Vec<_> = frames.groups.iter().filter(|group| sizer.holds_canvas(group.node)).collect();
         // A row takes its room from the canvases of its own branch: those in the first child of the split nearest it that
         // has a canvas there and the row in its second one (`at` is its depth).
@@ -116,10 +127,16 @@ impl<P: Clone> Shown<P> {
             budgets.map(|&(room, growth)| if growth > room { room / growth } else { 1.0 }).fold(1.0, f32::min)
         };
         let open = |path: &[bool], height: f32| self.open.get(path).map_or(height, |open| sizes.strip + (open - sizes.strip).max(0.0) * share(path));
-        let mut reopened = sizer.settled((&dragged, rect), &open).sizes;
-        let others: Vec<_> = edits.into_iter().filter(|(path, _)| reopened.iter().all(|(own, _)| own != path)).collect();
-        reopened.extend(others);
-        reopened
+        sizer.settled((shown, rect), &open).sizes
+    }
+}
+
+/// Whether two sizes of one split are the same, apart from rounding.
+fn same_size(a: SplitSize, b: SplitSize) -> bool {
+    match (a, b) {
+        (SplitSize::Ratio(a), SplitSize::Ratio(b)) => (a - b).abs() < 1e-5,
+        (SplitSize::FixedFirst(a), SplitSize::FixedFirst(b)) | (SplitSize::FixedSecond(a), SplitSize::FixedSecond(b)) => (a - b).abs() < 1e-2,
+        _ => false,
     }
 }
 

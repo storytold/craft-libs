@@ -173,6 +173,22 @@ fn a_click_on_the_tab_that_slid_under_a_closed_one_does_not_minimize() {
     }
 }
 
+/// A click on a tab is no first click in the workspace that replaces the one it was in, though that one shows the same
+/// tab in the same state: it takes two clicks of its own to minimize the group.
+#[trial]
+fn a_click_before_the_workspace_is_replaced_starts_no_double_click() {
+    let (mut fixture, workspace) = bed(DockConfig::default().tab_double_click_minimizes(true));
+    let five = fixture.by_label("Panel 5").expect("Panel 5's tab shows").rect.center();
+    fixture.advance(1.0).click_at(five);
+    let next = Workspace::clone(&workspace.borrow());
+    Arc::make_mut(&mut workspace.borrow_mut()).replace(next);
+    fixture.click_at(five).idle(3);
+    let (_, minimized, shown) = state(&workspace, 5);
+    assert!(shown && !minimized, "the click in the new workspace is its first");
+    double_click_tab(&mut fixture, "Panel 5");
+    assert!(state(&workspace, 5).1, "two clicks in it minimize");
+}
+
 /// Only a plain double click minimizes: a Shift or Alt double click, held or latched by the app (a tablet's express
 /// key), on a tab picked just before leaves the group open.
 #[trial]

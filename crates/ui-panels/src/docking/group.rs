@@ -286,13 +286,16 @@ struct MenuAsked(Option<Pos2>);
 /// The last primary press that landed on a tab, of any group in the app. The pointer counts a second click after a press
 /// of another button or beside the tab too, so a tab's double click is one only when the press right before it was on the
 /// same tab: `number` tells ([`TakenPress::number`](crate::runtime::pointer::TakenPress::number)). It belongs to no
-/// group, as a flyout shows the tab a click picked under another id.
+/// group, as a flyout shows the tab a click picked under another id. It does name the arrangement the tab was in, so a
+/// workspace that replaces another starts with no click of the old one.
 #[derive(Clone, Copy, Default)]
 struct TabPress(Option<PressedTab>);
 
 #[derive(Clone, Copy)]
 struct PressedTab {
     tab: PanelKey,
+    /// The dock area and workspace generation the group showed; `None` outside a dock area.
+    shows: Option<drop::Arrangement>,
     /// Whether the group was minimized at the press. The host restores a minimized group to show a tab from behind, so
     /// the double press aims for the other state from the one the first press found, not from the one it left.
     minimized: bool,
@@ -1569,8 +1572,8 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 TabEvent::EmptyDrag => reported.empty_drag = true,
                 TabEvent::EmptyDouble => reported.toggle_minimized = true,
                 TabEvent::Pressed(tab, number) => last_press(&mut |last| {
-                    press_before =
-                        last.0.replace(PressedTab { tab, minimized, number, picked: false, toggled: false }).filter(|last| last.number + 1 == number);
+                    let pressed = PressedTab { tab, shows: started, minimized, number, picked: false, toggled: false };
+                    press_before = last.0.replace(pressed).filter(|last| last.number + 1 == number && last.shows == started);
                 }),
                 // The first click already restored the group when it showed a tab from behind: the double click is done.
                 TabEvent::TabDouble(key) => {
