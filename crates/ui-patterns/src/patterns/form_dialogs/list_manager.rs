@@ -399,8 +399,8 @@ impl HostedListManager {
         self
     }
 
-    /// Names that differ only by the spaces around them are different names, and a choice keeps those spaces, as
-    /// [`ListManager`]'s `exact_names`.
+    /// Names that differ by more than case (accents, the spaces around them) are different names, and a choice keeps
+    /// the spaces, as [`ListManager`]'s `exact_names`.
     #[must_use]
     pub fn exact_names(mut self) -> Self {
         self.exact_names = true;
@@ -605,10 +605,10 @@ impl ItemSource<usize> for Rows<'_> {}
 /// Whether the name box names `entry`: its trimmed text equals the entry's name, case and accents ignored in the
 /// scope's language.
 fn is_named(entry: &ListManagerEntry, naming: &Naming, name: &str) -> bool {
-    naming.folder.fold(entry.box_name()).as_str() == naming.folder.fold(naming.clean(name)).as_str()
+    naming.key(entry.box_name()) == naming.key(naming.clean(name))
 }
 
-/// How names compare: case and accents ignored, and the spaces around a typed name too unless they are `exact`.
+/// How names compare: case and accents ignored, and the spaces around a typed name; `exact` names ignore case alone.
 struct Naming {
     folder: Folder,
     exact: bool,
@@ -618,6 +618,11 @@ impl Naming {
     /// `name` as it is compared and reported: without the spaces around it unless names are exact.
     fn clean<'n>(&self, name: &'n str) -> &'n str {
         if self.exact { name } else { name.trim() }
+    }
+
+    /// What two names share when they are the same name.
+    fn key(&self, name: &str) -> String {
+        if self.exact { name.to_lowercase() } else { self.folder.fold(name).as_str().to_owned() }
     }
 }
 
@@ -772,7 +777,8 @@ pub struct ListManager<'a> {
     /// The list's selection is its own, not the name box's: a click or the arrow keys set it, typing does not.
     #[prop]
     independent_selection: bool,
-    /// Names that differ only by the spaces around them are different names, and a choice keeps those spaces.
+    /// Names that differ by more than case (accents, the spaces around them) are different names, and a choice keeps
+    /// the spaces.
     #[prop]
     exact_names: bool,
     /// Binds the selected entry's id under `independent_selection`; without it the dialog keeps the selection, which

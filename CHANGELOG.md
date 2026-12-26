@@ -10,8 +10,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   (`WorkspaceError::Period`), so `save` and `rename` do too. New Workspace says why under the name.
 - A name keeps the spaces around it. A name of only spaces is still refused.
 - `WorkspaceSet::save_stored` saves a workspace from old settings under a name `check_name` would refuse today.
-- `ListManager::exact_names` and `HostedListManager::exact_names` tell names apart by the spaces around them and keep
-  those spaces in a rename. Edit Workspaces uses it.
+- `ListManager::exact_names` and `HostedListManager::exact_names` tell names apart that differ by more than case, such
+  as in accents or the spaces around them, and keep those spaces in a rename. Edit Workspaces uses it.
 
 ### craft-ui-widgets: a tile grid's scroll bar covers no tile
 
