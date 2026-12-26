@@ -659,3 +659,16 @@ Ported from approved PdfCraft head `8b1d5f96a8f293e7280169b2d57fbbc8d93c7e41` (M
 The interpreter expands complete, unmasked one-bit DeviceGray rows directly to grayscale samples for the default or inverted Decode array. It avoids the intermediate component and RGB buffers. Images with masks, transfer functions, other Decode arrays or incomplete samples keep their existing decoding path. A synthetic PDF regression in `crates/pdf/tests/interpretation.rs` exercises the actual interpreter and checks row padding, inversion and the existing masked and truncated cases.
 
 If the grayscale buffer cannot be reserved, the interpreter reports an image decoding failure and permits a later request to retry. Vendor unit tests exercise the warning and the successful retry followed by a cache hit using a deterministic reservation failure.
+
+## Slanted image edges
+
+A craft-libs patch, labeled `Craft patch (slanted image edges)` in code comments. hayro draws images
+through vello_cpu's aliasing threshold at 1, so an image covers every pixel it touches and the strips
+of a cut-up picture leave no seam. On an image drawn at a slant that made each edge a staircase.
+`Device::draw_image` now anti-aliases a slanted image, as a slanted fill is, and applies the edge once
+where a mask layer or the pattern under a stencil has it too. An image whose edges end less than a
+pixel off the device's axes (`MAX_LEVEL_TIP`) is drawn as before, as are images inside a knockout
+group and, with `RenderSettings::hard_edges`, images outside soft masks. Strips of one slanted picture
+can show the seam that slanted fills sharing an edge do. Tests in `crates/pdf/tests/upstream_raster.rs`:
+`a_slanted_image_has_the_edges_of_a_slanted_fill`, `level_image_strips_leave_no_seam` and
+`a_slanted_image_in_a_knockout_group_shows_no_backdrop_at_its_edge`.
