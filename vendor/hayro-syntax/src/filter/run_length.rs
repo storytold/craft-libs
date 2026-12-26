@@ -9,10 +9,20 @@ pub(crate) fn decode(data: &[u8], limit: usize) -> Option<Vec<u8>> {
 }
 
 pub(crate) fn decode_controlled(data: &[u8], limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
+    decode_with_completion(data, limit, control).map(|(data, _)| data)
+}
+
+/// Craft patch (inspect): [`decode_controlled`], and whether the data reached its end-of-data byte.
+pub(crate) fn decode_with_completion(
+    data: &[u8],
+    limit: usize,
+    control: Option<&crate::cancel::Control>,
+) -> Option<(Vec<u8>, bool)> {
     let mut reader = Reader::new(data);
     reader.set_control(control.cloned());
     let mut decoded = vec![];
     let mut checks = crate::cancel::Checkpoints::new(control);
+    let mut complete = false;
 
     loop {
         checks.at(decoded.len())?;
@@ -23,7 +33,10 @@ pub(crate) fn decode_controlled(data: &[u8], limit: usize, control: Option<&crat
         let length = reader.read_byte()?;
 
         match length {
-            128 => break,
+            128 => {
+                complete = true;
+                break;
+            }
             0..=127 => {
                 // PDFBOX-3990, just abort early if stream is invalid.
                 let Some(bytes) = reader.read_bytes(length as usize + 1) else {
@@ -44,7 +57,7 @@ pub(crate) fn decode_controlled(data: &[u8], limit: usize, control: Option<&crat
     if decoded.len() >= limit {
         warn!("run-length stream stopped at its decode limit of {limit} bytes");
     }
-    Some(decoded)
+    Some((decoded, complete))
 }
 
 #[cfg(test)]

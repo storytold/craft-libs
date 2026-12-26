@@ -303,8 +303,9 @@ impl<'a> ContentReader<'a> {
 
     /// A reader of `streams`, the content of a page in order. `separated` says whether they come
     /// from an array, whose streams are separated by spaces. `cap` is the most bytes that streams
-    /// decoded whole may make in all, and at least the budget's floor.
-    fn new(streams: Vec<Stream<'a>>, separated: bool, cap: usize) -> Self {
+    /// decoded whole may make in all, and at least the budget's floor. Craft patch (inspect):
+    /// `verify_completion` also marks a stream truncated when its filters did not all finish.
+    fn new(streams: Vec<Stream<'a>>, separated: bool, cap: usize, verify_completion: bool) -> Self {
         let mut counted = BTreeSet::new();
         let mut compressed = 0_usize;
         let mut pieces = VecDeque::new();
@@ -349,6 +350,15 @@ impl<'a> ContentReader<'a> {
                 compressed = compressed.saturating_add(raw.len());
             }
 
+            // Craft patch (inspect): a stream cut before `endstream`, or one whose filters this
+            // reader doesn't know, is not read whole.
+            if verify_completion && !stream.is_declared_empty() {
+                truncated |= !stream.has_complete_content_payload(&raw);
+                if stream.has_unresolved_filters() {
+                    truncated = true;
+                    continue;
+                }
+            }
             match incremental {
                 Incremental::Plain => pieces.push_back(Piece::Plain {
                     data: raw,
@@ -360,10 +370,16 @@ impl<'a> ContentReader<'a> {
                 }
                 Incremental::Whole => {
                     let limit = left.min(stream.dict().ctx().decode_limits().max_decoded_stream());
-                    let Ok(data) = stream.decoded_raw_within(raw, limit) else {
+                    let decoded = if verify_completion {
+                        stream.decode_content_raw_within(raw, limit)
+                    } else {
+                        stream.decoded_raw_within(raw, limit).map(|data| (data, true))
+                    };
+                    let Ok((data, complete)) = decoded else {
                         truncated = true;
                         continue;
                     };
+                    truncated |= !complete;
                     let mut data = data.into_owned();
                     // Whole-stream decoders may stop at the requested limit without exposing
                     // completion. Treat reaching it as incomplete rather than certifying a prefix.
@@ -547,16 +563,45 @@ impl<'a> Page<'a> {
         self.content_reader_within(MAX_DECODED_STREAM)
     }
 
+    /// Craft patch (inspect): a content reader that also tracks completion of whole-stream filter
+    /// chains, with `cap` (at most `MAX_DECODED_STREAM`) in place of `MAX_DECODED_STREAM`.
+    pub fn content_reader_for_inspection(&self, cap: usize) -> ContentReader<'a> {
+        self.content_reader_impl(cap.min(MAX_DECODED_STREAM), true)
+    }
+
     /// PdfCraft patch: [`Page::content_reader`], with `cap` in place of `MAX_DECODED_STREAM`.
     fn content_reader_within(&self, cap: usize) -> ContentReader<'a> {
-        if let Some(stream) = self.inner.get::<Stream<'a>>(CONTENTS) {
-            ContentReader::new(vec![stream], false, cap)
-        } else if let Some(array) = self.inner.get::<Array<'a>>(CONTENTS) {
-            ContentReader::new(array.iter::<Stream<'a>>().collect(), true, cap)
-        } else {
-            warn!("contents entry of page was neither stream nor array of streams");
+        self.content_reader_impl(cap, false)
+    }
 
-            ContentReader::empty()
+    fn content_reader_impl(&self, cap: usize, verify_completion: bool) -> ContentReader<'a> {
+        if let Some(stream) = self.inner.get::<Stream<'a>>(CONTENTS) {
+            ContentReader::new(vec![stream], false, cap, verify_completion)
+        } else if let Some(array) = self.inner.get::<Array<'a>>(CONTENTS) {
+            let streams: Vec<_> = array.iter::<Stream<'a>>().collect();
+            // Craft patch (inspect): an entry of the array that is not a stream is content left out.
+            let omitted = verify_completion && streams.len() != array.raw_iter().count();
+            let mut reader = ContentReader::new(streams, true, cap, verify_completion);
+            reader.truncated |= omitted;
+            reader
+        } else {
+            if !verify_completion {
+                warn!("contents entry of page was neither stream nor array of streams");
+            }
+            let mut reader = ContentReader::empty();
+            // Craft patch (inspect): `/Contents null`, or a reference to an object the file doesn't
+            // have, is no content, like a missing entry. Any other value, or an object that is there
+            // but can't be read as a stream or array, is content left out.
+            let is_null = |o: &Object<'_>| matches!(o, Object::Null(_));
+            let left_out = match self.inner.get_raw::<Object<'a>>(CONTENTS) {
+                None => false,
+                Some(MaybeRef::NotRef(o)) => !is_null(&o),
+                Some(MaybeRef::Ref(r)) => {
+                    self.inner.ctx().xref().has_entry(r.into()) && !self.inner.get::<Object<'_>>(CONTENTS).is_some_and(|o| is_null(&o))
+                }
+            };
+            reader.truncated = verify_completion && left_out;
+            reader
         }
     }
 

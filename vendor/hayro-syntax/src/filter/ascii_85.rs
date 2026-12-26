@@ -11,6 +11,16 @@ pub(crate) fn decode(data: &[u8], limit: usize) -> Option<Vec<u8>> {
 }
 
 pub(crate) fn decode_controlled(data: &[u8], limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
+    decode_with_completion(data, limit, control).map(|(data, _)| data)
+}
+
+/// Craft patch (inspect): [`decode_controlled`], and whether the data reached its `~>` end within
+/// `limit`.
+pub(crate) fn decode_with_completion(
+    data: &[u8],
+    limit: usize,
+    control: Option<&crate::cancel::Control>,
+) -> Option<(Vec<u8>, bool)> {
     const POW_85: [u32; 5] = [52200625, 614125, 7225, 85, 1];
 
     let mut reader = Reader::new(data);
@@ -70,7 +80,7 @@ pub(crate) fn decode_controlled(data: &[u8], limit: usize, control: Option<&crat
             decoded.truncate(limit);
             warn!("ascii85 stream stopped at its decode limit of {limit} bytes");
 
-            return Some(decoded);
+            return Some((decoded, false));
         }
 
         let Some(b) = read_byte() else {
@@ -79,7 +89,7 @@ pub(crate) fn decode_controlled(data: &[u8], limit: usize, control: Option<&crat
             flush_group(&mut group, &mut decoded)?;
             decoded.truncate(limit);
 
-            return Some(decoded);
+            return Some((decoded, false));
         };
 
         match b {
@@ -98,9 +108,10 @@ pub(crate) fn decode_controlled(data: &[u8], limit: usize, control: Option<&crat
                 // Technically requires a '>', but there is a PDF where it isn't
                 // appended and decodes fine in other viewers.
                 flush_group(&mut group, &mut decoded)?;
+                let complete = read_byte() == Some(b'>') && decoded.len() < limit;
                 decoded.truncate(limit);
 
-                return Some(decoded);
+                return Some((decoded, complete));
             }
             _ => return None, // Invalid character.
         }

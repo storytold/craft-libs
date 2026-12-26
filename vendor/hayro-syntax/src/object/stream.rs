@@ -184,6 +184,22 @@ impl<'a> Stream<'a> {
             && matches!(self.dict.get::<Number>(LENGTH), Some(Number(InternalNumber::Integer(0))))
     }
 
+    /// Craft patch (inspect): whether `/Filter` names a filter this reader doesn't know. `[]` and
+    /// `null` name none.
+    pub(crate) fn has_unresolved_filters(&self) -> bool {
+        let declared = self.dict.get::<Object<'_>>(FILTER).map_or(0, |value| match value {
+            Object::Array(array) => array.raw_iter().count(),
+            Object::Null(_) => 0,
+            _ => 1,
+        });
+        declared != self.filters_and_params().filters.len()
+    }
+
+    /// Craft patch (inspect): the payload ended at a verified `endstream` and is not empty.
+    pub(crate) fn has_complete_content_payload(&self, raw: &[u8]) -> bool {
+        self.verified_endstream && !raw.is_empty()
+    }
+
     /// Return the raw, underlying dictionary of the stream.
     pub fn dict(&self) -> &Dict<'a> {
         &self.dict
@@ -248,6 +264,54 @@ impl<'a> Stream<'a> {
     pub fn decoded_within(&self, max: usize) -> Result<Cow<'a, [u8]>, DecodeFailure> {
         self.decode_within(&ImageDecodeParams::default(), max)
             .map(|r| r.data)
+    }
+
+    /// Craft patch (inspect): decode page/form operators, reporting whether all filter stages
+    /// completed within the byte limit. Any bytes returned with `false` are a partial result.
+    pub fn decoded_content_within(&self, max: usize) -> Result<(Cow<'a, [u8]>, bool), DecodeFailure> {
+        self.decode_content_raw_within(self.raw_data(), max)
+    }
+
+    pub(crate) fn decode_content_raw_within(
+        &self,
+        mut data: Cow<'a, [u8]>,
+        max: usize,
+    ) -> Result<(Cow<'a, [u8]>, bool), DecodeFailure> {
+        let control = self.dict.ctx().control();
+        crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
+        if self.is_declared_empty() {
+            return Ok((data, true));
+        }
+        // An unrecognized entry must not be treated as an unfiltered or complete stream.
+        if self.has_unresolved_filters() {
+            return Err(DecodeFailure::StreamDecode);
+        }
+        let chain = self.filters_and_params();
+        if data.is_empty() {
+            return Ok((data, false));
+        }
+        let limit = max.min(self.decode_limits().max_decoded_stream());
+        let mut complete = self.verified_endstream;
+        for (filter, params) in chain.filters.iter().zip(chain.params.iter()) {
+            if *filter == Filter::Crypt {
+                continue;
+            }
+            let (mut next, finished) = filter.apply_content(&data, params, limit, control)?;
+            complete &= finished && next.len() < limit;
+            next.truncate(limit);
+            data = Cow::Owned(next);
+        }
+        if data.len() > limit {
+            complete = false;
+            match &mut data {
+                Cow::Borrowed(bytes) => {
+                    let slice = *bytes;
+                    *bytes = &slice[..limit];
+                }
+                Cow::Owned(bytes) => bytes.truncate(limit),
+            }
+        }
+        Ok((data, complete))
     }
 
     fn decode_within(
