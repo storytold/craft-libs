@@ -7,7 +7,7 @@ a `Scene` into bytes. One Cargo feature per format, all on by default.
 |---|---|---|---|---|
 | `stl` | STL, binary and ASCII | yes | binary and ASCII | none |
 | `obj` | Wavefront OBJ with MTL | yes | OBJ and MTL | `rayon` on native targets (large files are read on several threads) |
-| `ply` | PLY, ASCII and both binary byte orders | yes | no (no app writes PLY) | none |
+| `ply` | PLY, ASCII and both binary byte orders | yes | binary little endian | none |
 | `gltf` | glTF 2.0 (`.gltf`) and GLB | yes | GLB | `serde_json` (a dependency with every feature) |
 | `threemf` | 3MF, core and materials extension | yes | no | `craft-opc`, `craft-xml` |
 | `fbx` | FBX 6.x and 7.x, binary and ASCII | yes | no | `zlib-rs`, `craft-zip`, `rayon` (not on wasm32) |
@@ -79,6 +79,9 @@ material whose base colour texture is that file (named, never opened). A file wi
 point cloud (positions, no parts).
 `ply::parse_header` and `ply::Rows` are public for callers that need every property as a column,
 `edge` elements or thinning.
+`ply::write_binary` flattens placed geometry into one object, preserving whole polygons, point
+clouds, normals, the first UV set and vertex colours where available. An optional `TextureFile`
+name attaches one base-colour map. PLY does not carry scene hierarchy or per-part materials.
 
 **glTF and GLB.** The default scene's node tree (matrix or TRS); `TRIANGLES`, `TRIANGLE_STRIP` and
 `TRIANGLE_FAN`, indexed or not; POSITION, NORMAL, every TEXCOORD_n (up to 8), COLOR_0, JOINTS_0,

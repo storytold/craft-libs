@@ -857,7 +857,7 @@ fn the_current_pages_ring_clears_its_caption() {
     let accent = Rc::new(std::cell::Cell::new(egui::Color32::TRANSPARENT));
     let seen = Rc::clone(&accent);
     let mut fixture = Fixture::new(move |ui| {
-        let [r, g, b, a] = craft_ui::runtime::env::Env::of(ui).tokens.tokens().color.accent.solid.0;
+        let [r, g, b, a] = craft_ui::runtime::env::Env::of(ui).tokens.tokens().color.accent.indicator.0;
         seen.set(egui::Color32::from_rgba_unmultiplied(r, g, b, a));
         let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).show(ui);
     });

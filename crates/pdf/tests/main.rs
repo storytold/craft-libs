@@ -9,6 +9,7 @@ mod crypt;
 #[path = "filters/main.rs"]
 mod filters;
 mod font_tables;
+mod hard_edges;
 mod image_default_spaces;
 mod interpretation;
 mod knockout;
@@ -16,6 +17,7 @@ mod knockout_backdrop;
 mod plates;
 mod print_color;
 mod settings;
+mod structure_types;
 mod testing_pdf;
 mod unicode_writing;
 mod upstream_compatibility;

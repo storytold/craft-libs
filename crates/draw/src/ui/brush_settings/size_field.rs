@@ -1,7 +1,7 @@
 //! The brush Size row ([`BrushSizeField`]): a number field over a log slider.
 
 use craft_behavior::{NumberCodec, Reader};
-use craft_ui::contract::{Bind, EditResponse, Outcome, Props as _, Show as _};
+use craft_ui::contract::{Bind, EditResponse, Outcome, Props as _, Show as _, Tooltip};
 use craft_ui::form::SliderField;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::text::RangeAlert;
@@ -22,6 +22,10 @@ pub struct BrushSizeOutput {
     pub out_of_range: Option<RangeAlert>,
     /// Enter committed text that is not a number, in that pass; the size stays. The host may say so.
     pub rejected: bool,
+    /// With [`BrushSizeField::invalid_entries`]: text typed into the field that is no whole number ("8 30", "8x",
+    /// "abc"), in the pass it committed. The size stays what it was (`edit` holds no edit of that pass); the host
+    /// shows the invalid-entry alert.
+    pub invalid_entry: Option<RangeAlert>,
 }
 
 impl Outcome for BrushSizeOutput {
@@ -60,17 +64,24 @@ pub struct BrushSizeField<'a> {
     /// How the slider's track spreads 1 to the maximum; a log track without it. Field, typing and steps stay in pixels.
     #[prop]
     scale: Option<SliderScale>,
+    /// The tooltip of the field and the slider, when the host has one.
+    #[prop(into)]
+    controls_tooltip: Option<Tooltip>,
+    /// Text that is no whole number ("8 30", "8x", "abc") is an invalid entry, not the number it starts with: the size
+    /// stays and [`BrushSizeOutput::invalid_entry`] reports it.
+    #[prop(flag)]
+    invalid_entries: bool,
 }
 
 impl<'a> BrushSizeField<'a> {
     /// A Size row named `label` over `diameter` pixels, 1 to `max` (the app's engine limit).
     pub fn new(label: impl Into<Label>, diameter: Bind<'a, f64>, max: f64) -> Self {
-        Self { label: label.into(), diameter, max, restore: None, available: true, scale: None }
+        Self { label: label.into(), diameter, max, restore: None, available: true, scale: None, controls_tooltip: None, invalid_entries: false }
     }
 
     /// Shows the row and reports the new diameter.
     pub fn show(self, ui: &mut Ui) -> BrushSizeOutput {
-        let BrushSizeField { label, diameter, max, restore, available, scale } = self;
+        let BrushSizeField { label, diameter, max, restore, available, scale, controls_tooltip, invalid_entries } = self;
         let max = if max.is_finite() { max.max(1.0) } else { 1.0 };
         let diameter = match restore.filter(|original| original.is_finite()) {
             Some(original) => diameter.reset(original.clamp(1.0, max)),
@@ -83,16 +94,42 @@ impl<'a> BrushSizeField<'a> {
         let units = Env::of(ui).units();
         let reader = units.reader(Some(UnitKind::Pixels));
         let prefixes = reader.clone();
-        let codec = NumberCodec::new(reader, 0).or_parse(move |text| {
+        let codec = NumberCodec::new(reader, 0);
+        let codec = codec.or_parse(move |text| {
             let other_unit = units.document_reader(UnitKind::Pixels, 1.0, 72.0, 72.0).read(text, None).is_ok();
-            if other_unit { None } else { leading_number(text, &prefixes) }
+            if other_unit {
+                return None;
+            }
+            // With invalid entries, the number must be all the text, or all but a fraction the field cuts off ("2.5" is a
+            // number, "8 30" and "8x" are not).
+            let text = if invalid_entries { text.trim() } else { text };
+            let whole = |read: usize| {
+                text[read..].strip_prefix(['.', ',']).map_or(read == text.len(), |fraction| fraction.chars().all(|c| c.is_ascii_digit()))
+            };
+            leading_number(text, &prefixes).filter(|&(_, read)| !invalid_entries || whole(read)).map(|(number, _)| number)
         });
         let field =
             SliderField::new(label, diameter, 1.0..=max).scale(scale).step(1.0).truncate_typed().unit_kind(UnitKind::Pixels).number_codec(codec);
+        let field = match controls_tooltip {
+            Some(tooltip) => field.controls_tooltip(tooltip),
+            None => field,
+        };
+        let field = if invalid_entries { field.invalid_entries() } else { field };
         // A size-limited but available brush still shows its value while disabled.
         let field = if available { field } else { field.blank_when_disabled() };
         let shown = field.enabled(available && max > 1.0).show(ui);
-        BrushSizeOutput { response: shown.edit.response.clone(), edit: shown.edit, out_of_range: shown.out_of_range, rejected: shown.rejected }
+        let mut edit = shown.edit;
+        // The number read in front of a cut ("8" of "8 30") is no value: the size stays.
+        if shown.invalid_entry.is_some() {
+            edit.events = craft_behavior::EditEvents::new();
+        }
+        BrushSizeOutput {
+            response: edit.response.clone(),
+            edit,
+            out_of_range: shown.out_of_range,
+            rejected: shown.rejected,
+            invalid_entry: shown.invalid_entry,
+        }
     }
 }
 
@@ -102,8 +139,8 @@ const LEADING_NUMBER_CHARS: usize = 24;
 /// The number `text` starts with: the longest start ending in a digit that `reader` reads, so the locale's digit
 /// groups and decimal separator count ("1,234abc" is 1234 in English); `None` when no start reads. Only the start
 /// before the first letter counts; one longer than [`LEADING_NUMBER_CHARS`] is refused whole, never cut, so a long
-/// entry costs one scan and cannot commit part of its number.
-fn leading_number(text: &str, reader: &Reader) -> Option<f64> {
+/// entry costs one scan and cannot commit part of its number. The length is how many bytes of the trimmed start it read.
+fn leading_number(text: &str, reader: &Reader) -> Option<(f64, usize)> {
     let text = text.trim_start();
     let end = text.char_indices().find(|(_, c)| c.is_alphabetic()).map_or(text.len(), |(at, _)| at);
     let text = &text[..end];
@@ -114,5 +151,5 @@ fn leading_number(text: &str, reader: &Reader) -> Option<f64> {
         .filter(|(_, c)| c.is_ascii_digit())
         .map(|(at, c)| &text[..at + c.len_utf8()])
         .rev()
-        .find_map(|lead| reader.read(lead, None).ok())
+        .find_map(|lead| reader.read(lead, None).ok().map(|number| (number, lead.len())))
 }
