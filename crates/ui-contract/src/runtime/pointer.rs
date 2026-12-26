@@ -1414,16 +1414,16 @@ pub(crate) fn sensing_parts(ctx: &Context, root: Id, sense: craft_behavior::Sens
 }
 
 /// The bounds of every component and part in last pass's shape record, keyed as focus stops are, by owner and part
-/// (`None` for the component's own shapes). A move along a declared column uses the full shape of
-/// each member. Other spatial moves measure the union of the shapes clipped to the viewport.
-pub(crate) fn stop_bounds(ctx: &Context, column_move: bool) -> std::collections::HashMap<(Id, Option<PartRef>), Rect> {
+/// (`None` for the component's own shapes). A move along a declared column or in a group of placed rows uses the full
+/// shape of each member (`whole`). Other spatial moves measure the union of the shapes clipped to the viewport.
+pub(crate) fn stop_bounds(ctx: &Context, whole: bool) -> std::collections::HashMap<(Id, Option<PartRef>), Rect> {
     let viewport = pass::current_viewport(ctx);
     PerViewport::<Shapes>::with(ctx, viewport, |record| {
         let mut bounds = std::collections::HashMap::new();
         for root in record.last.values().flat_map(|roots| roots.values()) {
             for (shape, placed) in root.shapes.iter().zip(&root.placed) {
                 let full = shape.shape.bounds();
-                let rect = if column_move { full } else { full.intersect(placed.clip) };
+                let rect = if whole { full } else { full.intersect(placed.clip) };
                 bounds.entry((shape.owner, shape.part)).and_modify(|all: &mut Rect| *all = all.union(rect)).or_insert(rect);
             }
         }

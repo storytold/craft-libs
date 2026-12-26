@@ -2591,12 +2591,14 @@ pub fn place_in_flow(ui: &mut Ui, size: Vec2) -> Rect {
 }
 
 /// Returns the flow room for child `id` with `sizing`: the next cell of the `Grid` or spread `Row` body that encloses
-/// `ui` directly, else the rest of `ui`'s layout. A shrinking row caps the width unless the child fills a finite width.
+/// `ui` directly, else the rest of `ui`'s layout. A shrinking row caps the width unless the child has a role's width or
+/// fills a finite width that the row gives it.
 #[doc(hidden)]
 pub fn room_in_flow(ui: &Ui, id: Id, sizing: crate::contract::Sizing) -> Vec2 {
     let env = Env::of(ui);
     let room = flow_room(ui, &env);
-    let fills = !sizing.content_width() && room.x.is_finite();
+    let given = sizing.role_width().is_some() || (sizing.fills_width() && env.gives_width());
+    let fills = given && room.x.is_finite();
     let cap = match env.shrink {
         Some(Shrink::Apply(row)) if !fills => shrink_cap(ui.ctx(), row, id).map(|cap| cap.width),
         _ => None,

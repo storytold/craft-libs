@@ -2275,6 +2275,30 @@ fn gap_detection_bridges_the_shortest_gaps_a_shared_anchor_leaves() {
 }
 
 #[test]
+fn gap_detection_bridges_loose_ends_the_map_would_join() {
+    // A square open by less and by more than the 1.6e-5 within which the map gives outlines one
+    // anchor, drawn as one path and as two.
+    for side in [1.0, 100.0] {
+        for apart in [1.1e-6, 5e-6, 1.3e-5, 1.55e-5, 2e-5] {
+            let (from, to) = ((apart, 0.0), (0.0, 0.0));
+            let one = vec![open(&[from, (side, 0.0), (side, side), (0.0, side), to], 0)];
+            let two = vec![open(&[from, (side, 0.0), (side, side)], 0), open(&[(side, side), (0.0, side), to], 1)];
+            for s in [one, two] {
+                let bridge = [Point::new(from.0, from.1), Point::new(to.0, to.1)];
+                let (faces, _, gaps) = live_paint_with_gaps(&s, 0.01);
+                assert_eq!(gaps, [bridge], "side {side}, {apart} apart");
+                assert_eq!(faces.len(), 1, "side {side}, {apart} apart: {faces:?}");
+                assert!((area(&faces[0]).abs() - side * side).abs() < 1e-3 * side, "{}", area(&faces[0]));
+                assert_eq!(try_find_gaps(&s, 1.1 * apart), Ok(vec![bridge]), "side {side}, {apart} apart");
+            }
+        }
+        // Ends 0.000001 apart or less are one point.
+        let shut = open(&[(9e-7, 0.0), (side, 0.0), (side, side), (0.0, side), (0.0, 0.0)], 0);
+        assert_eq!(find_gaps(&[shut], 0.005), Vec::<[Point; 2]>::new());
+    }
+}
+
+#[test]
 fn nearly_equal_curves_leave_the_gap_search_its_budget() {
     let s = [circle(0.0, 0.0, 40.0, 0), circle(0.0, 0.0, 40.0002, 1), rect(60.0, 0.0, 70.0, 10.0, 2), rect(71.0, 0.0, 80.0, 10.0, 3)];
     let (gaps, [closed, _]) = gap_search_work(&s, 3.0);
@@ -2506,6 +2530,44 @@ fn shared_anchors_leave_the_sweep_its_budget() {
 }
 
 #[test]
+fn a_short_segment_that_ends_on_an_anchor_is_found_in_either_order() {
+    use super::touch::{Reach, contacts};
+    let long = PathSeg::Line(kurbo::Line::new((0.0, 0.0), (10.0, 0.0)));
+    let short = PathSeg::Line(kurbo::Line::new((0.0, 1e-4), (0.0, 5e-9)));
+    let reach = Reach { smooth: (-4e-6, 1.6e-5), corner: (1e-8, 1.6e-5) };
+    for segs in [[long, short], [short, long]] {
+        let found = contacts(&segs, reach, &mut 1000).unwrap();
+        assert_eq!(found.iter().map(|c| c.held).collect::<Vec<_>>(), [true], "{segs:?}");
+    }
+}
+
+#[test]
+fn touching_outlines_elsewhere_leave_a_merge_over_a_sliver_in_one_piece() {
+    // Two outlines whose 0.009 wide arms lie on each other between their squares. Both have that
+    // part twice, and the slivers of the second one touch neither of the merged faces.
+    let lower = [(0.0, 0.0), (10.0, 0.0), (10.0, 9.991), (1000.0, 9.991), (1000.0, 10.0), (0.0, 10.0)];
+    let upper = [(0.0, 9.991), (1000.0, 9.991), (1000.0, 10.0), (10.0, 10.0), (10.0, 20.0), (0.0, 20.0)];
+    let outline = |p: &[(f64, f64)], key| Shape::new(PathData::single(poly(p, true)), FillRule::NonZero, key);
+    let twice = |p: &[(f64, f64)], key| {
+        let lower_down = p.iter().map(|&(x, y)| (x, y + 100.0)).collect::<Vec<_>>();
+        Shape::new(PathData::new(vec![poly(p, true), poly(&lower_down, true)]), FillRule::NonZero, key)
+    };
+    let mut s = vec![twice(&lower, 0), twice(&upper, 1)];
+    let merged = |s: &[Shape]| {
+        let regions = shape_builder(s, false).regions;
+        let faces = [at(&regions, 5.0, 5.0), at(&regions, 5.0, 15.0)].concat();
+        assert_eq!(faces.len(), 2);
+        crate::FaceMerger::new(s).merge(&faces).subpaths.len()
+    };
+    assert_eq!(merged(&s), 1);
+    // A tip on a bar far from them.
+    s.push(rect(0.0, 500.0, 100.0, 550.0, 2));
+    s.push(outline(&[(50.0, 499.99999), (60.0, 450.0), (40.0, 450.0)], 3));
+    assert!(outlines_touch(&s));
+    assert_eq!(merged(&s), 1);
+}
+
+#[test]
 fn curves_that_go_on_from_each_other_cost_the_touch_search_little() {
     use super::touch::{Reach, contacts};
     let circles = |n: u32| {
@@ -2565,6 +2627,17 @@ fn contacts_are_single_points_within_reach() {
         Shape::new(PathData::from_bezpath(&b), FillRule::NonZero, 0)
     };
     assert_eq!(find(&[arc(1.0), arc(-1.0)], TOUCH_WORK).map(|f| f.0), Ok(1));
+    // So do shorter ones 1.4e-5 apart there, whose ends are 1.76e-5 apart.
+    let shorter = |up: f64, end: f64, handle: f64| {
+        let mut b = BezPath::new();
+        b.move_to((-0.135, up * end));
+        b.quad_to((0.0, up * handle), (0.135, up * end));
+        Shape::new(PathData::from_bezpath(&b), FillRule::NonZero, 0)
+    };
+    let pair = |end: f64, handle: f64| [shorter(1.0, end, handle), shorter(-1.0, end, handle)];
+    assert_eq!(find(&pair(8.8e-6, 5.2e-6), TOUCH_WORK).map(|f| f.0), Ok(1));
+    // Ends 1.58e-5 apart are within reach, and the place between them is no contact of its own.
+    assert_eq!(find(&pair(7.91125e-6, 6.08875e-6), TOUCH_WORK).map(|f| f.0), Ok(2), "the two ends");
     // Copies of one circle 1e-5 apart all the way round touch nowhere in particular.
     let rings = [turned(0.0, 40.0), turned(0.0, 40.00001)];
     let (_, work) = find(&rings, TOUCH_WORK).unwrap();

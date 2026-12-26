@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use craft_artcraft_ui::{Account, AccountAction, AccountName, AccountNotices, AccountPage, AccountRow, Balance, Installation, SignedIn};
 use craft_behavior::PointerButton;
+use craft_i18n::strip_isolates;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
@@ -14,7 +15,7 @@ use craft_ui::sections::DialogButtonLook;
 use craft_ui::style::Variant;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target};
-use egui::{Event, Key, Modifiers, ViewportId, vec2};
+use egui::{Event, Key, Modifiers, Shape, ViewportId, vec2};
 
 pub const APP: &str = "Sample App";
 
@@ -42,6 +43,48 @@ pub fn has(fixture: &Fixture, label: &str) -> bool {
 pub fn names(fixture: &Fixture) -> String {
     let tree = fixture.tree();
     tree.keys().into_iter().filter_map(|key| tree.name_of(key).map(str::to_owned)).collect::<Vec<_>>().join("\n")
+}
+
+/// The painted texts that hold an account's name: each as it is written, and as its letters stand on screen from left to
+/// right, row by row. Both are without spaces, which a wrapped line drops, and without marks that draw nothing.
+pub fn names_as_drawn(fixture: &mut Fixture) -> Vec<(String, String)> {
+    let plain = |text: String| strip_isolates(&text).chars().filter(|letter| !letter.is_whitespace()).collect::<String>();
+    let shapes = fixture.frame_shapes();
+    let texts = shapes.iter().filter_map(|shape| match shape {
+        Shape::Text(shown) if shown.galley.text().contains('@') => Some(&shown.galley),
+        _ => None,
+    });
+    texts
+        .map(|galley| {
+            let drawn = galley.rows.iter().flat_map(|placed| {
+                let mut glyphs: Vec<_> = placed.row.glyphs.iter().map(|glyph| (glyph.pos.x, glyph.chr)).collect();
+                glyphs.sort_by(|a, b| a.0.total_cmp(&b.0));
+                glyphs.into_iter().map(|(_, letter)| letter)
+            });
+            (plain(galley.text().to_owned()), plain(drawn.collect()))
+        })
+        .collect()
+}
+
+/// On a screen that runs right to left, each of the English `lines` is painted, reads from left to right and is the
+/// accessible name of its text as it is written, without marks.
+#[track_caller]
+pub fn lines_read_left_to_right(fixture: &mut Fixture, lines: &[&str]) {
+    reads_left_to_right(fixture, lines);
+    for line in lines {
+        find(fixture, line);
+    }
+}
+
+/// On a screen that runs right to left, each of the English `lines` is painted and reads from left to right.
+#[track_caller]
+pub fn reads_left_to_right(fixture: &mut Fixture, lines: &[&str]) {
+    let drawn = names_as_drawn(fixture);
+    for line in lines {
+        let line = line.replace(' ', "");
+        let (_, shown) = drawn.iter().find(|(written, _)| *written == line).unwrap_or_else(|| panic!("no `{line}` in {drawn:?}"));
+        assert_eq!(*shown, line);
+    }
 }
 
 #[track_caller]
