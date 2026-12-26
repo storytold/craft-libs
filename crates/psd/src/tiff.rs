@@ -25,6 +25,8 @@
 //! a byte-swapped block passed through unchanged would be read as garbage by every other
 //! application (and would end the block list for readers that stop at a bad signature).
 
+use std::borrow::Cow;
+
 use crate::descriptor::MAX_DEPTH;
 use crate::error::{PsdError, Result};
 use crate::file::{GlobalLayerMask, LayerInfoPlacement, PsdFile};
@@ -33,7 +35,7 @@ use crate::image_data::ImageData;
 use crate::io::{Reader, WriteExt};
 use crate::layer::{LayerInfo, LayerMask, mask_parameter_bytes};
 use crate::resources::ImageResource;
-use crate::tagged::{TaggedBlock, read_blocks, uses_long_length};
+use crate::tagged::{TaggedBlock, is_sig, read_blocks_with, uses_long_length};
 
 /// The byte order of a TIFF container (and so of the Photoshop data inside it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -100,7 +102,7 @@ impl Default for ImageSourceData {
     }
 }
 
-fn block_order(rest: &[u8]) -> Result<ByteOrder> {
+pub(super) fn block_order(rest: &[u8]) -> Result<ByteOrder> {
     match rest.get(..4) {
         None | Some(b"8BIM") | Some(b"8B64") => Ok(ByteOrder::Big),
         Some(b"MIB8") | Some(b"46B8") => Ok(ByteOrder::Little),
@@ -109,6 +111,34 @@ fn block_order(rest: &[u8]) -> Result<ByteOrder> {
             found: [other[0], other[1], other[2], other[3]],
         }),
     }
+}
+
+pub(super) fn trailing_parses_standalone(rest: &[u8], version: Version) -> bool {
+    match rest.len() {
+        0..=3 => true,
+        4..=11 => matches!(block_order(rest), Ok(ByteOrder::Big)),
+        _ => matches!(block_order(rest), Ok(ByteOrder::Big)) && read_blocks_with(&mut Reader::new(rest), version, 4, |_, _, _, _, _| false).is_ok(),
+    }
+}
+
+/// Returns `true` when appending `trailing` right after `pad` (the bytes emitted after the
+/// last block) cannot form a 12+ byte signature match within `0..=3` bytes of `pad.end`.
+pub(super) fn trailing_safe_after(pad: &[u8], trailing: &[u8]) -> bool {
+    let total = pad.len().saturating_add(trailing.len());
+    for k in 0..=3usize {
+        if total.saturating_sub(k) < 12 {
+            continue;
+        }
+        let mut sig = [0u8; 4];
+        for (i, slot) in sig.iter_mut().enumerate() {
+            let idx = k + i;
+            *slot = if idx < pad.len() { pad[idx] } else { trailing[idx - pad.len()] };
+        }
+        if is_sig(&sig) {
+            return false;
+        }
+    }
+    true
 }
 
 impl ImageSourceData {
@@ -131,7 +161,7 @@ impl ImageSourceData {
         } else {
             rest
         };
-        let (mut blocks, trailing) = read_blocks(&mut Reader::new(rest), version)?;
+        let (mut blocks, trailing) = read_blocks_with(&mut Reader::new(rest), version, 4, |_, _, _, _, _| false)?;
         // Blocks in a TIFF are padded to 4 (`to_bytes` re-pads them), so zero padding is the
         // canonical default here, as even-length padding is in a PSD.
         for b in &mut blocks {
@@ -143,6 +173,9 @@ impl ImageSourceData {
         let mut layer_info_key = *b"Layr";
         if let Some(i) = blocks.iter().position(|b| matches!(&b.key, b"Layr" | b"Lr16" | b"Lr32")) {
             let b = blocks.remove(i);
+            if b.is_foreign_order() {
+                return Err(PsdError::invalid("layer info block could not be converted from little-endian byte order"));
+            }
             layer_info = Some(LayerInfo::read_body(&b.data, version)?);
             layer_info_key = b.key;
         }
@@ -151,32 +184,68 @@ impl ImageSourceData {
     }
 
     /// Serializes the data in `order`. Returns the bytes and warnings about blocks that were
-    /// dropped because they could not be converted to a little-endian layout.
+    /// dropped because they could not be converted to `order`.
     pub fn to_bytes(&self, order: ByteOrder) -> Result<(Vec<u8>, Vec<String>)> {
-        Self::finish(self.body()?, self.version, order)
+        let (body, warnings) = self.body(!order.is_little())?;
+        Self::finish(body, warnings, self.version, order)
     }
 
     /// [`Self::to_bytes`] that frees the layers once their block is written, before the bytes
     /// are converted to `order` (a copy of them all): a layered TIFF save holds them one time
     /// fewer (photocraft#6607).
     pub fn into_bytes(self, order: ByteOrder) -> Result<(Vec<u8>, Vec<String>)> {
-        let (body, version) = (self.body()?, self.version);
+        let ((body, warnings), version) = (self.body(!order.is_little())?, self.version);
         drop(self);
-        Self::finish(body, version, order)
+        Self::finish(body, warnings, version, order)
     }
 
     /// The signature, then the blocks in big-endian order.
-    fn body(&self) -> Result<Vec<u8>> {
+    fn body(&self, drop_foreign: bool) -> Result<(Vec<u8>, Vec<String>)> {
         let version = self.version;
         let signature = if version.is_psb() { SIGNATURE_PSB } else { SIGNATURE };
         let len_field = |key: &[u8; 4]| if uses_long_length(version, key) { 8u64 } else { 4 };
+        let mut warnings = Vec::new();
+        let drop_warning = |b: &TaggedBlock| {
+            format!(
+                "{} block ({} bytes) dropped: its layout is unknown and cannot be converted to the file's byte order",
+                String::from_utf8_lossy(&b.key),
+                b.encoded_data_len()
+            )
+        };
+        let layer_info = self.layer_info.as_ref().map(|info| {
+            if drop_foreign && info.layers.iter().any(|l| l.blocks.iter().any(TaggedBlock::is_foreign_order)) {
+                let mut filtered = info.clone();
+                for l in &mut filtered.layers {
+                    l.blocks.retain(|b| {
+                        let keep = !b.is_foreign_order();
+                        if !keep {
+                            warnings.push(drop_warning(b));
+                        }
+                        keep
+                    });
+                    // Padding that holds text (`MIB`) would fuse with the next `8BIM` signature once the
+                    // block before it is gone, so the retained blocks are padded with zeros.
+                    for b in &mut l.blocks {
+                        if let Some(p) = b.padding.as_mut() {
+                            p.fill(0);
+                        }
+                    }
+                }
+                Cow::Owned(filtered)
+            } else {
+                Cow::Borrowed(info)
+            }
+        });
         // Reserved at its exact length, as the buffer holds all the layers' pixels: one that is a
         // few bytes short doubles at its last append, copying them once more (photocraft#6607).
+        const ZEROS: [u8; 4] = [0; 4];
+        let mut last_pad: Option<&[u8]> = None;
         let mut len = signature.len() as u64;
-        let info_pad = match &self.layer_info {
+        let info_pad = match layer_info.as_deref() {
             Some(info) => {
                 let pad = info.pad_len(version, 4)?;
                 len = len.saturating_add(8 + len_field(&self.layer_info_key)).saturating_add(info.unpadded_len(version)?).saturating_add(pad as u64);
+                last_pad = Some(&[]);
                 pad
             }
             None => 0,
@@ -184,14 +253,37 @@ impl ImageSourceData {
         if let Some(m) = &self.global_layer_mask {
             let pad = TaggedBlock::default_padding(m.data.len(), 4);
             len = len.saturating_add(8 + len_field(b"LMsk")).saturating_add(m.data.len() as u64).saturating_add(pad as u64);
+            last_pad = Some(&ZEROS[..pad]);
         }
-        len = self.global_blocks.iter().fold(len, |n, b| n.saturating_add(b.encoded_len_aligned(version, 4)));
-        len = len.saturating_add(self.trailing.len() as u64);
+        for b in &self.global_blocks {
+            if drop_foreign && b.is_foreign_order() {
+                warnings.push(drop_warning(b));
+                continue;
+            }
+            last_pad = Some(match b.padding.as_deref() {
+                Some(p) if drop_foreign && p.iter().any(|&x| x != 0) => &ZEROS[..p.len().min(ZEROS.len())],
+                Some(p) => p,
+                None => &ZEROS[..TaggedBlock::default_padding(b.data.len(), 4)],
+            });
+            len = len.saturating_add(b.encoded_len_aligned(version, 4));
+        }
+        let keep_trailing = if !drop_foreign || self.trailing.is_empty() {
+            true
+        } else if let Some(pad) = last_pad {
+            trailing_safe_after(pad, &self.trailing)
+        } else {
+            trailing_parses_standalone(&self.trailing, version)
+        };
+        if keep_trailing {
+            len = len.saturating_add(self.trailing.len() as u64);
+        } else {
+            warnings.push(format!("{} trailing bytes dropped: trailing bytes cannot follow preceding blocks cleanly", self.trailing.len()));
+        }
         let no_memory = || PsdError::OutOfMemory("not enough memory for the layer data");
         let mut body = Vec::new();
         body.try_reserve_exact(usize::try_from(len).map_err(|_| no_memory())?).map_err(|_| no_memory())?;
         body.put(signature);
-        if let Some(info) = &self.layer_info {
+        if let Some(info) = layer_info.as_deref() {
             // Written straight into the body, padded to 4 inside its length (as a padded copy
             // would be): a separate buffer for it would hold all the pixels a second time.
             let long = uses_long_length(version, &self.layer_info_key);
@@ -204,21 +296,34 @@ impl ImageSourceData {
         }
         // Blocks without explicit padding are padded to 4 as they are written (alignment 4), so
         // the global mask and blocks are written from the model, without a copy of their data.
-        // The signature stays (a foreign-order marker included).
+        // In big-endian output, foreign-order (`MIB8` / `46B8`) blocks are dropped above so the
+        // written stream always parses back as big-endian.
         if let Some(m) = &self.global_layer_mask {
             TaggedBlock::write_parts(&mut body, *b"8BIM", *b"LMsk", &m.data, None, version, 4)?;
         }
         for b in &self.global_blocks {
+            if drop_foreign && b.is_foreign_order() {
+                continue;
+            }
             b.write(&mut body, version, 4)?;
+            if drop_foreign
+                && let Some(p) = b.padding.as_deref()
+                && p.iter().any(|&x| x != 0)
+            {
+                let start = body.len() - p.len();
+                body[start..].fill(0);
+            }
         }
-        body.put(&self.trailing);
-        Ok(body)
+        if keep_trailing {
+            body.put(&self.trailing);
+        }
+        Ok((body, warnings))
     }
 
     /// The `body` (signature included) converted to `order`.
-    fn finish(body: Vec<u8>, version: Version, order: ByteOrder) -> Result<(Vec<u8>, Vec<String>)> {
+    fn finish(body: Vec<u8>, warnings: Vec<String>, version: Version, order: ByteOrder) -> Result<(Vec<u8>, Vec<String>)> {
         if !order.is_little() {
-            return Ok((body, Vec::new()));
+            return Ok((body, warnings));
         }
         let signature = if version.is_psb() { SIGNATURE_PSB } else { SIGNATURE };
         let blocks = body.get(signature.len()..).ok_or_else(|| PsdError::invalid("image source data without its signature"))?;

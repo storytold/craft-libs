@@ -577,6 +577,7 @@ pub fn channel_restrictions_data(mask: u32) -> Option<Vec<u8>> {
 /// Reads tagged blocks until the reader is exhausted. Bytes that do not form
 /// a block (fewer than 12 bytes or no valid signature) are returned as
 /// trailing data.
+#[cfg(test)]
 pub(crate) fn read_blocks(r: &mut Reader<'_>, version: Version) -> Result<(Vec<TaggedBlock>, Vec<u8>)> {
     read_blocks_with(r, version, 2, |_, _, _, _, _| false)
 }
