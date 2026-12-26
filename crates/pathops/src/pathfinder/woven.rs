@@ -304,7 +304,7 @@ fn overlap(a: Rect, b: Rect) -> bool {
 }
 
 /// How far from 0 a raised area may reach whatever the shapes are. The sweep's tolerance is at its
-/// least up to about 7e7, and the handles of a curve cut off here lie within 5 times this.
+/// least up to about 7e7.
 const AREA_REACH: f64 = 8_388_608.0;
 
 /// The largest coordinate of `path`, without its sign.
@@ -314,7 +314,8 @@ fn reach(path: &BezPath) -> f64 {
 }
 
 /// The outline of `area`, cut off at `limit` from 0 along x and y: it covers the same points nearer
-/// than that. One that the sweep refuses at any size stays as it is.
+/// than that, and none of its handles lies farther. One that the sweep refuses at any size stays as it
+/// is.
 fn held_within(area: &PathData, limit: f64) -> BezPath {
     let path = fill_bezpath(area);
     if reach(&path) <= limit || eps_for([&path]).is_err() {
@@ -359,8 +360,20 @@ fn held_along(path: &BezPath, limit: f64, axis: fn(&mut Point) -> &mut f64) -> B
         for (&a, &b) in cuts.iter().zip(cuts.iter().skip(1)).filter(|(a, b)| a < b) {
             let end = held(if b < 1.0 { seg.eval(b) } else { seg.end() });
             if !matches!(seg, PathSeg::Line(_)) && at(0.5 * (a + b)).abs() <= limit {
-                let c = seg.subsegment(a..b).to_cubic();
-                out.curve_to(c.p1, c.p2, end);
+                // The handles of a run within the limit can lie past it. Those of its halves lie nearer to it, so it
+                // is halved until they are within the limit but for rounding.
+                let mut runs = vec![(a, b)];
+                while let Some((a, b)) = runs.pop() {
+                    let c = seg.subsegment(a..b).to_cubic();
+                    let (p1, p2) = (held(c.p1), held(c.p2));
+                    let past = (c.p1 - p1).hypot().max((c.p2 - p2).hypot());
+                    if past > 16.0 * f64::EPSILON * limit && b - a > 1e-9 {
+                        let mid = 0.5 * (a + b);
+                        runs.extend([(mid, b), (a, mid)]);
+                    } else {
+                        out.curve_to(p1, p2, if runs.is_empty() { end } else { held(c.p3) });
+                    }
+                }
             } else if last != Some(end) {
                 out.line_to(end);
             }

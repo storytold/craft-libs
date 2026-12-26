@@ -263,8 +263,8 @@ fn an_area_that_reaches_far_keeps_a_thin_shape() {
     }
 }
 
-/// An outline that is cut off covers the same points inside the limit, and its handles do not lie far
-/// past it.
+/// An outline that is cut off covers the same points inside the limit, and its handles do not lie past
+/// it.
 #[test]
 fn an_outline_cut_off_covers_the_same_points() {
     let limit = 100.0;
@@ -274,9 +274,11 @@ fn an_outline_cut_off_covers_the_same_points() {
     // Loops around the limits and back through them, and a point on one.
     let folded = polygon(&[(-300.0, -50.0), (300.0, -30.0), (300.0, 300.0), (100.0, 40.0), (-20.0, 400.0), (-20.0, 10.0), (-400.0, 20.0)]);
     let around = polygon(&[(-1000.0, -900.0), (1100.0, -1000.0), (900.0, 1000.0), (-1000.0, 950.0)]);
-    for area in [ring, folded, around] {
+    // A curve that rises to the limit and has a handle past it.
+    let handle = PathData::from_bezpath(&BezPath::from_svg("M-50 0C-20 126 20 88 50 100L50 -50L-50 -50Z").unwrap());
+    for area in [ring, folded, around, handle] {
         let (whole, cut) = (fill_bezpath(&area), held_within(&area, limit));
-        assert!(reach(&whole) > limit && reach(&cut) <= 5.0 * limit, "{cut:?}");
+        assert!(reach(&whole) > limit && reach(&cut) <= limit * (1.0 + 1e-12), "{cut:?}");
         for rule in [FillRule::NonZero, FillRule::EvenOdd] {
             // Off the straight edges.
             for p in (0..400).map(|i| Point::new(f64::from(i % 20) * 10.0 - 94.7, f64::from(i / 20) * 10.0 - 93.3)) {
