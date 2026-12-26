@@ -12,21 +12,24 @@ use crate::boolean::{DEFAULT_PRECISION, try_unite_all_with};
 
 use super::Circle;
 
+mod convex;
+pub use convex::smooth_bridge_paths;
+
 /// How far (as a share of the radius) a path's outline may stray from a circle and still be read
 /// as that circle.
 const ROUND: f64 = 1e-3;
 /// Points [`circle_of`] checks on each segment, its ends included.
 const SAMPLES: usize = 9;
 
-/// Why [`smooth_bridge`] makes no outline.
+/// Why [`smooth_bridge`] or [`smooth_bridge_paths`] makes no outline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BridgeError {
-    /// One circle is inside the other (or they share a center).
+    /// One outline is inside the other, or they coincide.
     Inside,
-    /// The circles are too far apart for the radius: the two arcs would not reach both circles,
+    /// The outlines are too far apart for the radius: the two arcs would not reach both outlines,
     /// or would cross before they do.
     TooFar,
-    /// A radius or circle that is not a finite size above 0, or an outline too large for `f64`.
+    /// A nonpositive or nonfinite size, or an unsupported or ambiguous outline.
     Bad,
 }
 
@@ -479,6 +482,86 @@ mod tests {
     /// Each point of the outline is on circle `c` or outside it.
     fn outside(sp: &SubPath, c: Circle) -> bool {
         outline(sp).iter().all(|p| p.distance(c.center) >= c.radius - 1e-3)
+    }
+
+    fn oval(x: f64) -> PathData {
+        shapes::ellipse(kurbo::Rect::new(x - 30.0, -20.0, x + 30.0, 20.0))
+    }
+
+    #[test]
+    fn curved_bridge_trims_at_the_two_normal_contacts_and_keeps_the_far_cubics() {
+        let (a, b) = (oval(-36.0), oval(36.0));
+        let sp = smooth_bridge_paths(&a, &b, 20.0).unwrap();
+        assert!(sp.closed);
+        assert_smooth(&sp);
+        // For (30 cos t, 20 sin t), adding 20 times the unit outward normal reaches
+        // x = 36 at x(t) ≈ 23.30005 and gives y ≈ 28.04848. Allow for the cubic ellipse.
+        assert!(sp.anchors.iter().any(|p| (p.p.x + 36.0 - 23.30005).abs() < 0.05));
+        assert!((width_at(&sp, 0.0) - 2.0 * (28.04848 - 20.0)).abs() < 0.05);
+        for original in [a.subpaths[0].segment(0), b.subpaths[0].segment(2)] {
+            assert!((0..sp.segment_count()).any(|i| sp.segment(i) == original));
+        }
+        // At x = 46 the two centers still exist, but their heights ±15.95 leave no neck.
+        assert_eq!(smooth_bridge_paths(&oval(-46.0), &oval(46.0), 20.0), Err(BridgeError::TooFar));
+        assert_eq!(smooth_bridge_paths(&oval(-60.0), &oval(60.0), 20.0), Err(BridgeError::TooFar));
+    }
+
+    #[test]
+    fn a_bridge_between_rounded_rectangles_keeps_the_straight_sides() {
+        let left = kurbo::Rect::new(-66.0, -20.0, -6.0, 20.0);
+        let right = kurbo::Rect::new(6.0, -20.0, 66.0, 20.0);
+        let b = shapes::rounded_rectangle(right, 12.0);
+        let sp = smooth_bridge_paths(&shapes::rounded_rectangle(left, 12.0), &b, 20.0).unwrap();
+        assert!((0..sp.segment_count()).any(|i| {
+            let side = sp.segment(i);
+            sp.segment_is_line(i) && side.p0.x == left.x0 && side.p3.x == left.x0
+        }));
+        assert!(width_at(&sp, 0.0) < left.height());
+        assert_eq!(smooth_bridge_paths(&shapes::rectangle(left), &b, 20.0), Err(BridgeError::Bad));
+    }
+
+    #[test]
+    fn contact_at_a_split_does_not_leave_an_extra_anchor() {
+        // Halfway along the quarter cubic the outward normal is (2, 3) / √13.
+        for radius in [20.0, 0.0001] {
+            let x = 30.0 / SQRT_2 + radius * 2.0 / 13f64.sqrt();
+            let (a, b) = (oval(-x), oval(x));
+            let split = PathData::single(super::super::insert_at(&a.subpaths[0], &[(2, 0.5)]).0);
+            let sp = smooth_bridge_paths(&split, &b, radius).unwrap();
+            assert_smooth(&sp);
+            assert_eq!(sp.anchors.len(), smooth_bridge_paths(&a, &b, radius).unwrap().anchors.len());
+        }
+    }
+
+    #[test]
+    fn curved_bridge_follows_rotated_unequal_outlines_in_either_direction() {
+        use kurbo::{Affine, Rect};
+
+        let a = oval(-36.0);
+        let mut b = shapes::ellipse(Rect::new(-24.0, -18.0, 24.0, 18.0)).transformed(Affine::translate((33.0, 2.0)) * Affine::rotate(0.6));
+        let original = smooth_bridge_paths(&a, &b, 26.0).unwrap();
+        assert_smooth(&original);
+        b.reverse();
+        let turn = Affine::rotate(-0.83);
+        let rotated = smooth_bridge_paths(&a.transformed(turn), &b.transformed(turn), 26.0).unwrap();
+        assert_smooth(&rotated);
+        for p in &original.anchors {
+            assert!(rotated.anchors.iter().any(|q| q.p.distance(turn * p.p) < 1e-7));
+        }
+    }
+
+    #[test]
+    fn curved_bridge_rejects_unsupported_paths_and_keeps_the_circle_construction() {
+        let a = shapes::ellipse(kurbo::Rect::new(-20.0, -20.0, 20.0, 20.0));
+        let b = shapes::ellipse(kurbo::Rect::new(30.0, -15.0, 60.0, 15.0));
+        assert_eq!(smooth_bridge_paths(&a, &b, 20.0), smooth_bridge(circle_of(&a).unwrap(), circle_of(&b).unwrap(), 20.0));
+        let polygon = |x| shapes::polygon(Point::new(x, 0.0), 20.0, 128, 0.0);
+        assert_eq!(smooth_bridge_paths(&polygon(0.0), &polygon(60.0), 20.0), Err(BridgeError::Bad));
+        let mut open = oval(0.0);
+        open.subpaths[0].closed = false;
+        assert_eq!(smooth_bridge_paths(&open, &b, 20.0), Err(BridgeError::Bad));
+        assert_eq!(smooth_bridge_paths(&oval(0.0), &oval(0.0), 20.0), Err(BridgeError::Inside));
+        assert_eq!(smooth_bridge_paths(&oval(0.0), &b, f64::NAN), Err(BridgeError::Bad));
     }
 
     #[test]
