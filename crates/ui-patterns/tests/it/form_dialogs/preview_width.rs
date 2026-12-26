@@ -74,11 +74,13 @@ fn a_preview_in_a_dialog_sized_from_its_content_sets_no_width() {
 }
 
 /// The rects of a preview and of the two buttons in the column after it, in a row sized from its content in a room
-/// `width` wide. The column fills its width with `fills`.
-fn preview_and_column(width: f32, fills: bool) -> [Rect; 3] {
+/// `width` wide. The column fills its width with `fills`; without `preview` it is alone in the row.
+fn preview_and_column(width: f32, fills: bool, preview: bool) -> [Rect; 3] {
     let mut fixture = Fixture::new(move |ui| {
         Row::new().show(ui, |ui, _| {
-            PreviewPane::state("Preview", PreviewState::Pending(None), &PreviewView::fitting()).show(ui);
+            if preview {
+                PreviewPane::state("Preview", PreviewState::Pending(None), &PreviewView::fitting()).show(ui);
+            }
             let column = if fills { Stack::new().fill_width() } else { Stack::new() };
             column.show(ui, |ui, _| {
                 Row::new().show(ui, |ui, _| {
@@ -97,24 +99,22 @@ fn preview_and_column(width: f32, fills: bool) -> [Rect; 3] {
 #[trial]
 fn a_column_after_a_preview_in_a_content_sized_row_shows_every_control() {
     for fills in [true, false] {
-        let [preview, selection, image] = preview_and_column(800.0, fills);
-        assert!(preview.is_positive() && preview.right() <= selection.left(), "in a wide room: {preview:?} {selection:?}");
-        assert!(selection.is_positive() && selection.right() <= image.left(), "in a wide room: {selection:?} {image:?}");
-        // A room that the preview and the two buttons fill.
-        let width = image.right() + 1.0;
-        let [preview, short_selection, short_image] = preview_and_column(width, fills);
-        assert!(
-            short_image.is_positive() && short_image.right() <= width + 0.5,
-            "column fills {fills}: the last button at {short_image:?} in {width}"
-        );
-        assert!(
-            preview.is_positive() && preview.right() <= short_selection.left(),
-            "column fills {fills}: {preview:?} runs into {short_selection:?}"
-        );
-        assert!(short_selection.right() <= short_image.left(), "column fills {fills}: {short_selection:?} runs into {short_image:?}");
-        for (whole, short) in [(selection, short_selection), (image, short_image)] {
-            assert!((short.width() - whole.width()).abs() <= 0.5, "column fills {fills}: {whole:?} narrowed to {short:?}");
-        }
+        let [_, whole_selection, whole_image] = preview_and_column(800.0, fills, false);
+        let shows_whole = |width: f32| {
+            let shown = preview_and_column(width, fills, true);
+            let name = format!("column fills {fills}, room {width}: {shown:?}");
+            let [preview, selection, image] = shown;
+            assert!(shown.iter().all(|rect| rect.is_positive()), "{name}: a control is gone");
+            assert!(preview.right() <= selection.left() && selection.right() <= image.left(), "{name}: they overlap");
+            assert!(image.right() <= width + 0.5, "{name}: the last button ends past the room");
+            for (shown, whole) in [(selection, whole_selection), (image, whole_image)] {
+                assert!((shown.width() - whole.width()).abs() <= 0.5, "{name}: a button is not as wide as without the preview, {whole:?}");
+            }
+            image.right()
+        };
+        // A wide room, then one that the preview and the two buttons fill.
+        let end = shows_whole(800.0);
+        shows_whole(end + 1.0);
     }
 }
 

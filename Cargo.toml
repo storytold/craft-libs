@@ -338,7 +338,7 @@ proptest = "1.7"
 # Character sets of the WHATWG Encoding Standard (craft-mime). (Apache-2.0 OR MIT) AND BSD-3-Clause.
 encoding_rs = "0.8"
 # All date/time conversion goes through chrono (no hand-rolled calendar code beyond the 400-year range extension; AGENTS.md),
-# or jiff in craft-i18n, craft-ipc, craft-pcap and craft-update.
+# or jiff in craft-i18n, craft-ipc, craft-pcap, craft-raw and craft-update.
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 # 1.1.1 is the first whose time zone lookup a logger can call again. Its default features bundle a time zone database.
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
