@@ -642,6 +642,18 @@ cell or a soft mask. Nothing is skipped while an `ink_sink` is set. The same cha
 outer glyph keeps glyph rules. Tests: `crates/pdf/tests/interpretation.rs`, `plates.rs` and
 `upstream_raster.rs`.
 
+## Large image reductions on several threads
+
+A craft-libs patch, labeled `Craft patch (shrink threads)` in code comments: the area shrink of
+a non-interpolated image with a result of 256 KiB or more and at least 128 rows is made in bands
+of 64 target rows on the calling thread and up to three scoped helper threads, each with its own
+row buffers; the bytes are those of one thread. The three are shared by the whole process, so
+shrinks running together don't each start their own set, and a helper that can't be started, or
+gets no memory for its buffers, leaves its bands to the calling thread. On wasm the shrink stays
+on the calling thread. Tests: in `renderer.rs`, `a_row_at_a_time_shrink_equals_two_whole_passes`,
+which now includes sizes large enough to be split, and
+`a_band_no_helper_takes_is_filled_by_the_calling_thread`.
+
 ## Overdeep dictionary entries (PdfCraft #5320)
 
 Content-stream operands pass a nesting refusal back to the tokenizer so callers can detect incomplete content. The recovery described below applies to document dictionaries.

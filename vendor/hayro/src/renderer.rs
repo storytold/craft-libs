@@ -426,13 +426,15 @@ fn area_shrink_premultiplied(
 /// PdfCraft patch: the area shrink behind [`area_shrink`], reading source row `s` through
 /// `read_row(s, row)` into a buffer of one row. Each target row averages the source rows it
 /// covers, and that row is shrunk across at once with taps worked out once per image, so work
-/// memory is one source row of samples, one of `u32` accumulators, one shrunk row and the
-/// horizontal taps (at most `sw + 2 × tw`): never the image. A side over
-/// `MAX_RESAMPLING_SOURCE_SIDE` is refused, so none of it exceeds a few times one source row.
+/// memory is the horizontal taps (at most `sw + 2 × tw`) and, for each thread working, one
+/// source row of samples, one of `u32` accumulators and one shrunk row: never the image. A side
+/// over `MAX_RESAMPLING_SOURCE_SIDE` is refused, so no buffer exceeds a few times one source row.
+/// Craft patch (shrink threads): a large result is made in bands of target rows, shared with
+/// helper threads where some are free (not on wasm).
 fn area_shrink_rows<const N: usize>(
     source: (u32, u32),
     target: (u32, u32),
-    mut read_row: impl FnMut(usize, &mut [u8]) -> Option<()>,
+    read_row: impl Fn(usize, &mut [u8]) -> Option<()> + Sync,
 ) -> Option<Vec<u8>> {
     let ((sw, sh), (tw, th)) = (source, target);
     // A side over MAX_RESAMPLING_SOURCE_SIDE would make the accumulator row and the tap table
@@ -448,66 +450,162 @@ fn area_shrink_rows<const N: usize>(
         return None;
     }
     let row_len = (sw as usize).checked_mul(N)?;
-    let zeroed = |len: usize| {
-        let mut v = image_buffer(len)?;
-        v.resize(len, 0);
-        Some(v)
-    };
-    let (mut source_row, mut shrunk_row) = (zeroed(row_len)?, image_buffer(row_len)?);
-    let mut acc: Vec<u32> = Vec::new();
-    acc.try_reserve_exact(row_len).ok()?;
-    acc.resize(row_len, 0);
     // The taps depend only on the widths, so they are worked out once, not again for each row.
     let taps = if tw == sw { None } else { Some(AreaAxis::new(sw, tw)?) };
     let out_len = match taps {
         None => source_byte_len(tw, th, N, MAX_IMAGE_PIXELS)?,
         Some(_) => image_byte_len(tw, th, N, MAX_IMAGE_PIXELS)?,
     };
+    let out_row_len = (tw as usize).checked_mul(N)?;
     let mut out = image_buffer(out_len)?;
-    // Weights sum to AREA_ONE (2^16) and samples are at most 255, so every sum fits in a u32.
-    let round = |acc: u32| ((acc + (AREA_ONE as u32) / 2) >> 16).min(255) as u8;
-    // The last source row read: neighbouring target rows share the row on their boundary.
-    let mut loaded = None;
-    for t in 0..th {
-        // Vertical: the whole source rows target row `t` covers, averaged.
-        let row: &[u8] = if th == sh {
-            read_row(t as usize, &mut source_row)?;
-            &source_row
-        } else {
-            acc.fill(0);
-            for (s, w) in area_taps(sh, th, t) {
-                if loaded != Some(s) {
-                    read_row(s, &mut source_row)?;
-                    loaded = Some(s);
+    out.resize(out_len, 0);
+    // One thread's work memory: a source row, a shrunk row and the accumulators.
+    let buffers = || -> Option<(Vec<u8>, Vec<u8>, Vec<u32>)> {
+        let mut source_row = image_buffer(row_len)?;
+        source_row.resize(row_len, 0);
+        let mut acc: Vec<u32> = Vec::new();
+        acc.try_reserve_exact(row_len).ok()?;
+        acc.resize(row_len, 0);
+        Some((source_row, image_buffer(row_len)?, acc))
+    };
+    // This thread's, taken before any helper asks for its own.
+    let mut own = buffers()?;
+    // Fills `rows` with the target rows from `first` on.
+    let shrink_band = |first: u32, rows: &mut [u8], (source_row, shrunk_row, acc): &mut (Vec<u8>, Vec<u8>, Vec<u32>)| -> Option<()> {
+        // Weights sum to AREA_ONE (2^16) and samples are at most 255, so every sum fits in a u32.
+        let round = |acc: u32| ((acc + (AREA_ONE as u32) / 2) >> 16).min(255) as u8;
+        // The last source row read: neighbouring target rows share the row on their boundary.
+        let mut loaded = None;
+        for (t, line) in (first..).zip(rows.chunks_exact_mut(out_row_len)) {
+            // Vertical: the whole source rows target row `t` covers, averaged.
+            let row: &[u8] = if th == sh {
+                read_row(t as usize, source_row)?;
+                source_row
+            } else {
+                acc.fill(0);
+                for (s, w) in area_taps(sh, th, t) {
+                    if loaded != Some(s) {
+                        read_row(s, source_row)?;
+                        loaded = Some(s);
+                    }
+                    // A weight is at most AREA_ONE, so it fits in a u32.
+                    let w = w as u32;
+                    for (a, v) in acc.iter_mut().zip(source_row.iter()) {
+                        *a += w * u32::from(*v);
+                    }
                 }
-                // A weight is at most AREA_ONE, so it fits in a u32.
-                let w = w as u32;
-                for (a, v) in acc.iter_mut().zip(&source_row) {
-                    *a += w * u32::from(*v);
+                shrunk_row.clear();
+                shrunk_row.extend(acc.iter().map(|a| round(*a)));
+                shrunk_row
+            };
+            // Horizontal: that row shrunk to `tw` samples.
+            let Some(taps) = &taps else {
+                line.copy_from_slice(row);
+                continue;
+            };
+            for (x, pixel) in line.as_chunks_mut::<N>().0.iter_mut().enumerate() {
+                let (first, weights) = taps.get(x)?;
+                let samples = row.get(first * N..(first + weights.len()) * N)?;
+                let mut acc = [0_u32; N];
+                for (w, px) in weights.iter().zip(samples.chunks_exact(N)) {
+                    for (a, v) in acc.iter_mut().zip(px) {
+                        *a += w * u32::from(*v);
+                    }
                 }
+                *pixel = acc.map(round);
             }
-            shrunk_row.clear();
-            shrunk_row.extend(acc.iter().map(|a| round(*a)));
-            &shrunk_row
-        };
-        // Horizontal: that row shrunk to `tw` samples.
-        let Some(taps) = &taps else {
-            out.extend_from_slice(row);
-            continue;
-        };
-        for x in 0..tw as usize {
-            let (first, weights) = taps.get(x)?;
-            let samples = row.get(first * N..(first + weights.len()) * N)?;
-            let mut acc = [0_u32; N];
-            for (w, px) in weights.iter().zip(samples.chunks_exact(N)) {
-                for (a, v) in acc.iter_mut().zip(px) {
-                    *a += w * u32::from(*v);
-                }
-            }
-            out.extend(acc.map(round));
         }
+        Some(())
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if out_len >= PARALLEL_SHRINK_BYTES && th >= 2 * PARALLEL_SHRINK_ROWS {
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let helpers = Helpers::take(cores.min(th.div_ceil(PARALLEL_SHRINK_ROWS) as usize).saturating_sub(1));
+        let bands = out.chunks_mut(PARALLEL_SHRINK_ROWS as usize * out_row_len).enumerate();
+        let builder = || std::thread::Builder::new().name("craft-shrink".into());
+        share_bands((helpers.0, builder), bands, &mut own, buffers, |(band, rows), mine| {
+            shrink_band(band as u32 * PARALLEL_SHRINK_ROWS, rows, mine)
+        })?;
+        return Some(out);
     }
+    shrink_band(0, &mut out, &mut own)?;
     Some(out)
+}
+
+/// Craft patch (shrink threads): target rows in one band of a threaded [`area_shrink_rows`], and
+/// the smallest result, in bytes, worth splitting.
+#[cfg(not(target_arch = "wasm32"))]
+const PARALLEL_SHRINK_ROWS: u32 = 64;
+#[cfg(not(target_arch = "wasm32"))]
+const PARALLEL_SHRINK_BYTES: usize = 1 << 18;
+
+/// Craft patch (shrink threads): helper threads shrinking at once, at most, in the whole process,
+/// so shrinks running together don't each start their own set.
+#[cfg(not(target_arch = "wasm32"))]
+const SHRINK_HELPERS: usize = 3;
+
+/// Craft patch (shrink threads): how many of [`SHRINK_HELPERS`] are taken now.
+#[cfg(not(target_arch = "wasm32"))]
+static SHRINK_BUSY: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+/// Craft patch (shrink threads): helpers taken from [`SHRINK_BUSY`], given back when dropped.
+#[cfg(not(target_arch = "wasm32"))]
+struct Helpers(usize);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Helpers {
+    /// Up to `want` of the helpers free now.
+    fn take(want: usize) -> Self {
+        let mut busy = SHRINK_BUSY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let taken = want.min(SHRINK_HELPERS.saturating_sub(*busy));
+        *busy += taken;
+        Self(taken)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Helpers {
+    fn drop(&mut self) {
+        *SHRINK_BUSY.lock().unwrap_or_else(std::sync::PoisonError::into_inner) -= self.0;
+    }
+}
+
+/// Craft patch (shrink threads): runs `work` on every band, on this thread with `own` and on up
+/// to `helpers` more made by `builder`, each with work memory of its own from `buffers`. A helper
+/// that can't be started, or gets no memory, is done without: this thread takes every band no
+/// other thread has.
+#[cfg(not(target_arch = "wasm32"))]
+fn share_bands<T: Send, B>(
+    (helpers, builder): (usize, impl Fn() -> std::thread::Builder),
+    bands: impl Iterator<Item = T> + Send,
+    own: &mut B,
+    buffers: impl Fn() -> Option<B> + Sync,
+    work: impl Fn(T, &mut B) -> Option<()> + Sync,
+) -> Option<()> {
+    let bands = std::sync::Mutex::new(bands);
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let run = |mine: &mut B| {
+        // The lock is held only to take a band, not to fill it.
+        while let Some(band) = bands.lock().ok().and_then(|mut rest| rest.next()) {
+            if work(band, mine).is_none() {
+                failed.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    };
+    let help = || {
+        if let Some(mut mine) = buffers() {
+            run(&mut mine);
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..helpers {
+            if builder().spawn_scoped(scope, help).is_err() {
+                break;
+            }
+        }
+        run(own);
+    });
+    (!failed.into_inner()).then_some(())
 }
 
 /// PdfCraft patch: [`area_shrink`] for an image's pixel format. If it cannot run, the image keeps
@@ -3420,13 +3518,46 @@ mod area_shrink_tests {
     /// direction alone, and with source rows shared by neighbouring targets.
     #[test]
     fn a_row_at_a_time_shrink_equals_two_whole_passes() {
-        let sizes = [((7, 5), (3, 2)), ((10, 3), (6, 3)), ((4, 9), (4, 4)), ((13, 11), (1, 1)), ((31, 17), (12, 7))];
+        // The last three are large enough, as RGBA, to be shrunk in bands on several threads.
+        let sizes = [
+            ((7, 5), (3, 2)),
+            ((10, 3), (6, 3)),
+            ((4, 9), (4, 4)),
+            ((13, 11), (1, 1)),
+            ((31, 17), (12, 7)),
+            ((455, 367), (300, 241)),
+            ((300, 367), (300, 241)),
+            ((455, 241), (300, 241)),
+        ];
         for (i, (source, target)) in sizes.into_iter().enumerate() {
             let gray = noise((source.0 * source.1) as usize, i as u32);
             assert_eq!(area_shrink::<1>(&gray, source, target), Some(two_pass_shrink::<1>(&gray, source, target)), "{source:?} → {target:?}");
             let rgba = noise((source.0 * source.1 * 4) as usize, i as u32 + 99);
             assert_eq!(area_shrink::<4>(&rgba, source, target), Some(two_pass_shrink::<4>(&rgba, source, target)), "{source:?} → {target:?}");
         }
+    }
+
+    /// Every band is filled once when no helper can be started, when helpers get no work memory,
+    /// and when helpers are started.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_band_no_helper_takes_is_filled_by_the_calling_thread() {
+        use super::share_bands;
+        let fill = |builder: fn() -> std::thread::Builder, helper_memory: bool| {
+            let mut out = vec![0_u8; 40];
+            let buffers = || helper_memory.then_some(());
+            share_bands((3, builder), out.chunks_mut(4), &mut (), buffers, |band, ()| {
+                band.iter_mut().for_each(|v| *v += 1);
+                Some(())
+            })?;
+            Some(out)
+        };
+        // No system has that much room for a stack.
+        let unstartable = || std::thread::Builder::new().stack_size(usize::MAX / 2);
+        assert!(unstartable().spawn(|| ()).is_err());
+        assert_eq!(fill(unstartable, true), Some(vec![1; 40]));
+        assert_eq!(fill(std::thread::Builder::new, false), Some(vec![1; 40]));
+        assert_eq!(fill(std::thread::Builder::new, true), Some(vec![1; 40]));
     }
 
     /// Premultiplying a row at a time as it is averaged gives the same bytes as premultiplying the
