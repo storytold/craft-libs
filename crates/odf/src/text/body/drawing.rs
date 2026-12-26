@@ -59,8 +59,13 @@ pub(in crate::text) fn read_formula(xml: &[u8]) -> Option<(String, bool)> {
     craft_math::mathml::read(&math?)
 }
 
-/// A frame being read: its width and height, picture bytes, alt text and the equation read from
-/// an embedded formula object.
+/// A frame's final height may be supplied by its text box. A native drawing shape already
+/// has its size and placement when its text starts.
+pub(in crate::text) enum FramePlacement {
+    Frame { attrs: Attrs, graphic: Box<crate::text::frames::Graphic>, contour: Option<std::sync::Arc<craft_wordmodel::wrap::WrapPolygon>> },
+    Shape(craft_wordmodel::para::Float),
+}
+
 /// A group being read (ODF 1.3 §10.3.15 `draw:g`): its anchor and page, its style, and its members
 /// so far.
 pub(in crate::text) struct OpenGroup {
@@ -70,6 +75,42 @@ pub(in crate::text) struct OpenGroup {
     pub(in crate::text) z: u32,
     pub(in crate::text) style: Option<String>,
     pub(in crate::text) members: Vec<model::Member>,
+}
+
+/// A linked shape exported as an outline followed by its named transparent text frame.
+pub(super) struct LinkedOutline {
+    pub(super) depth: usize,
+    member: usize,
+    name: String,
+    z: u32,
+}
+
+impl LinkedOutline {
+    /// Restore the single editable member before charging the text frame a second group slot.
+    fn attach_text(&self, members: &mut [model::Member], at: (f32, f32), frame: &mut Inline) -> bool {
+        use craft_wordmodel::para::ShapeKind;
+        let Some([outline]) = members.get_mut(self.member..) else { return false };
+        let Inline::Shape { kind: ShapeKind::Freeform, w, h, blocks, look, float, .. } = &mut outline.inline else { return false };
+        let Inline::Shape { kind: ShapeKind::TextBox, w: fw, h: fh, look: text, blocks: body, float: text_float, .. } = frame else { return false };
+        if (outline.x, outline.y) != at
+            || (*w, *h) != (*fw, *fh)
+            || float.as_deref().map_or(0.0, |f| f.rot) != text_float.as_deref().map_or(0.0, |f| f.rot)
+            || !blocks.is_empty()
+            || text.fill.is_some()
+            || text.line.is_some()
+            || text.chain.as_ref().is_none_or(|chain| chain.name != self.name)
+        {
+            return false;
+        }
+        *blocks = std::mem::take(body);
+        look.chain = text.chain.take();
+        look.vert = text.vert;
+        look.anchor = text.anchor;
+        look.inset = text.inset;
+        look.auto_fit = text.auto_fit;
+        float.get_or_insert_with(Default::default).z = self.z;
+        true
+    }
 }
 
 /// A picture's crop as fractions of its size (left, top, right, bottom) from its `fo:clip`
@@ -94,7 +135,16 @@ impl Body<'_> {
     pub(in crate::text) fn end_frame(&mut self) {
         if let Some((w, h, img, alt, eq, chart, object)) = self.frame.take() {
             let boxed = self.frame_box.take();
-            let mut float = self.frame_float.take();
+            let mut float = self.frame_placement.take().map(|placement| match placement {
+                FramePlacement::Frame { attrs, graphic, contour } => {
+                    let (w, h) = (w.unwrap_or(0.0), h.unwrap_or(0.0));
+                    self.member_start(&attrs, w, h, None);
+                    let mut float = crate::text::frames::place(&attrs, w, h, &graphic, self.text_size());
+                    float.wrap_polygon = contour;
+                    float
+                }
+                FramePlacement::Shape(float) => float,
+            });
             if boxed.is_some()
                 && self.shape_kind.is_some()
                 && let Some(f) = &mut float
@@ -173,10 +223,14 @@ impl Body<'_> {
                     Inline::Image(img)
                 }),
             };
-            if let Some(inline) = inline {
+            if let Some(mut inline) = inline {
                 // A group's member goes into the group, at its place in it.
-                if let Some(((x, y), g)) = self.member_at.take().zip(self.group.as_mut().filter(|_| self.note.is_none())) {
-                    if g.members.len() < craft_wordmodel::para::MAX_GROUP_CHILDREN {
+                if self.note.is_none()
+                    && let Some(((x, y), g)) = self.member_at.take().zip(self.group.as_mut())
+                {
+                    if self.linked_outline.as_ref().is_some_and(|p| p.depth == self.depth && p.attach_text(&mut g.members, (x, y), &mut inline)) {
+                        self.linked_outline = None;
+                    } else if g.members.len() < craft_wordmodel::para::MAX_GROUP_CHILDREN {
                         g.members.push(model::Member { x, y, inline, link: None });
                     }
                 } else {
@@ -338,6 +392,35 @@ impl Body<'_> {
         self.member_at = Some(at);
     }
 
+    pub(in crate::text) fn start_group(&mut self, a: &Attrs) {
+        let outer = self.group_at.is_none();
+        if outer {
+            self.group_at = Some(self.depth);
+        }
+        if self.frame.is_some() || self.note.is_some() || self.del.is_some() || self.in_tc {
+            return;
+        }
+        if outer {
+            self.group = Some(OpenGroup {
+                anchor: get(a, "text:anchor-type").map(String::from),
+                page: get(a, "text:anchor-page-number").map(String::from),
+                z: crate::text::frames::z_of(a),
+                style: get(a, "draw:style-name").map(String::from),
+                members: Vec::new(),
+            });
+        } else if self.linked_outline.is_none()
+            && let Some(group) = &self.group
+            && let Some(name) = get(a, "draw:name").and_then(|n| n.strip_prefix(crate::text::writer::LINKED_OUTLINE))
+        {
+            self.linked_outline = Some(LinkedOutline {
+                depth: self.depth,
+                member: group.members.len(),
+                name: name.chars().take(256).collect(),
+                z: crate::text::frames::z_of(a),
+            });
+        }
+    }
+
     /// The group being read ends: its members, placed from the corner of the box around them,
     /// become one object anchored where the group is.
     pub(in crate::text) fn end_group(&mut self) {
@@ -364,7 +447,10 @@ impl Body<'_> {
             crate::text::frames::float_of(g.anchor.as_deref(), Some(&crate::text::writer::pt(x0)), Some(&crate::text::writer::pt(y0)), &graphic);
         float.page = crate::text::frames::page_of(g.anchor.as_deref(), g.page.as_deref(), &graphic);
         float.z = g.z;
-        let float = (float.wrap != craft_wordmodel::para::Wrap::Inline || float.z != 0).then(|| Box::new(float));
+        if float.wrap == craft_wordmodel::para::Wrap::Inline {
+            float.y = crate::text::frames::inline_raise(&graphic, Some(y0), y1 - y0, self.text_size());
+        }
+        let float = (float.wrap != craft_wordmodel::para::Wrap::Inline || float.z != 0 || float.y != 0.0).then(|| Box::new(float));
         let fit = |v: f32| if v.is_finite() { v.clamp(1.0, MAX_LEN) } else { 1.0 };
         self.push_inline(Inline::Group { w: fit(x1 - x0), h: fit(y1 - y0), float, members, link: None });
     }
@@ -413,7 +499,11 @@ impl Body<'_> {
         });
         self.shape_path = crate::text::shapes::freeform(local(q), a, w, h).map(std::sync::Arc::new);
         self.shape_kind = Some(kind);
-        let frame = (Some((Some(w), Some(h), None, String::new(), None, None, None)), Some(float), std::mem::take(&mut self.frame_look));
+        let frame = (
+            Some((Some(w), Some(h), None, String::new(), None, None, None)),
+            Some(FramePlacement::Shape(float)),
+            std::mem::take(&mut self.frame_look),
+        );
         self.start_note(a);
         if let Some(n) = &mut self.note {
             n.text_box = Some(frame);

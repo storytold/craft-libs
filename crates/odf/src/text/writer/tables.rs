@@ -153,6 +153,7 @@ impl Writer {
     pub(in crate::text) fn table(&mut self, t: &FTable, out: &mut String, depth: usize) {
         // As read, while it is what was read.
         if let Some(xml) = &t.kept
+            && t.rows.iter().flatten().all(|c| self.groups_whole_in(&c.blocks, depth + 1))
             && (self.master.is_none() || self.kept_pages)
             && self.kept_markup(xml, out)
         {
