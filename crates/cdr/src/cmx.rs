@@ -147,7 +147,11 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool)
     }
     let mut warn = Vec::new();
     let (chunks, too_deep) = chunks(bytes, budget, &mut warn, recover, pattern)?;
-    let cont = first_of(&chunks, b"cont").map(|c| c.body).ok_or(Error::Damaged("CMX header"))?;
+    let cont = match first_of(&chunks, b"cont") {
+        Some(c) => c.body,
+        None if too_deep.header => return Err(Error::Limit("header of a pattern")),
+        None => return Err(Error::Damaged("CMX header")),
+    };
     match cont.get(52) {
         Some(b'4') => {}
         Some(b'2') => return Err(Error::Unsupported("CMX files with 16-bit coordinates")),
@@ -168,7 +172,7 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool)
         if pattern && !pages.is_empty() {
             break;
         }
-        if pattern && too_deep.is_some_and(|at| at < c.start) {
+        if pattern && too_deep.page.is_some_and(|at| at < c.start) {
             // The first page lies in a list past the depth limit, so this one is not the first.
             return Err(Error::Limit("first page of a pattern"));
         }
@@ -199,7 +203,7 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool)
             Err(e) => return Err(e),
         }
     }
-    if pattern && pages.is_empty() && too_deep.is_some() {
+    if pattern && pages.is_empty() && too_deep.page.is_some() {
         return Err(Error::Limit("first page of a pattern"));
     }
     pages.sort_by_key(|(start, _)| *start);
@@ -211,18 +215,21 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool)
     Ok(Drawing { version: 0, page_size: None, pages, master: Vec::new(), guides: Vec::new(), warnings: warn, left_out })
 }
 
+/// What the lists past the depth limit hold of a pattern's drawing.
+#[derive(Default)]
+struct TooDeep {
+    /// Where the first page starts, when no page that [`read_drawing`] takes comes before it: a
+    /// page after it is not the first of the file.
+    page: Option<usize>,
+    /// A header (R54), when none comes before it.
+    header: bool,
+}
+
 /// The chunks of the file in order, those inside `LIST` chunks in place (R53). With `recover`, the
 /// reader may resume after stray bytes at a page inside the first chunk id found ([`inner_page`]).
-/// For a `pattern`, also where the first page past the depth limit starts, when no page that
-/// [`read_drawing`] takes comes before it: a page after it is not the first of the file. The lists
-/// past the limit are walked for it by the same rules, and their chunks count toward the limits.
-fn chunks<'a>(
-    b: &'a [u8],
-    budget: &mut Budget,
-    warn: &mut Vec<Warning>,
-    recover: bool,
-    pattern: bool,
-) -> Result<(Vec<Chunk<'a>>, Option<usize>), Error> {
+/// For a `pattern`, also what lies past the depth limit: until the first page and a header are
+/// found, the lists there are walked by the same rules, and their chunks count toward the limits.
+fn chunks<'a>(b: &'a [u8], budget: &mut Budget, warn: &mut Vec<Warning>, recover: bool, pattern: bool) -> Result<(Vec<Chunk<'a>>, TooDeep), Error> {
     let declared = u32_at(b, 4).and_then(|n| (n as usize).checked_add(8)).unwrap_or(b.len());
     if declared > b.len() {
         // The file was cut short of the size its header gives.
@@ -230,9 +237,10 @@ fn chunks<'a>(
     }
     let end = declared.min(b.len());
     let mut out = Vec::new();
-    let mut too_deep = None;
-    // Whether lists past the depth limit are walked for the first page.
+    let mut too_deep = TooDeep::default();
+    // Whether lists past the depth limit are walked for the first page, and for a header.
     let mut seeking = pattern;
+    let mut seeking_header = pattern;
     // Where the chunks start that only a recovery reads ([`rejoins`]).
     let mut extra = BTreeSet::new();
     // The work the recoveries may still spend ([`PROBE_FLOOR`]).
@@ -288,7 +296,7 @@ fn chunks<'a>(
             if id == LIST {
                 if depth >= budget.limits.depth {
                     push(warn, Warning::TooDeep);
-                    if !seeking {
+                    if !seeking && !seeking_header {
                         pos = next;
                         continue;
                     }
@@ -298,13 +306,18 @@ fn chunks<'a>(
                 break;
             }
             let page = id == *b"page";
+            let header = id == *b"cont";
             if depth > budget.limits.depth {
-                // Nothing here is read; only whether a page lies here matters.
+                // Nothing here is read; only whether a page or a header lies here matters.
                 if page && seeking {
                     seeking = false;
-                    too_deep = Some(start);
+                    too_deep.page = Some(start);
                 }
-                if !seeking {
+                if header && seeking_header {
+                    seeking_header = false;
+                    too_deep.header = true;
+                }
+                if !seeking && !seeking_header {
                     break;
                 }
                 pos = next;
@@ -316,6 +329,7 @@ fn chunks<'a>(
                 if page && seeking {
                     seeking = recovered && !matches!(judgement(&chunk, budget), Ok((true, false, _) | (_, false, true)) | Err(Error::Limit(_)));
                 }
+                seeking_header &= !header;
                 out.push(chunk);
             }
             pos = next;

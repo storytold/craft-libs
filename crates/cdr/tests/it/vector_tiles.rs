@@ -223,9 +223,9 @@ fn a_first_page_past_the_depth_limit_does_not_give_its_place_to_the_next() {
     };
     let nested = |inner: Vec<u8>| (0..LISTS).fold(inner, |inner, _| cmx::list(b"pgs ", &[inner]));
     let v = V(700);
-    let read_with = |pages: &[Vec<u8>], limits: Limits| {
-        let mut children = vec![cmx::cont(b'4', 1e-7)];
-        children.extend_from_slice(pages);
+    let cont = cmx::cont(b'4', 1e-7);
+    let read_parts = |header: &[Vec<u8>], pages: &[Vec<u8>], limits: Limits| {
+        let mut children = [header, pages].concat();
         children.extend(cmx::tables());
         let patterns = vec![synth::vpat(9, &cmx::riff(&children))];
         let bytes = drawing(700, v.vector_pattern(1, TILE, PART, false), patterns, vec![shape(v, 72.0, 36.0, AT)]);
@@ -237,6 +237,7 @@ fn a_first_page_past_the_depth_limit_does_not_give_its_place_to_the_next() {
             (color, d.warnings)
         })
     };
+    let read_with = |pages: &[Vec<u8>], limits: Limits| read_parts(std::slice::from_ref(&cont), pages, limits);
     let read_at = |pages: &[Vec<u8>], depth: usize| read_with(pages, Limits { depth, ..Limits::default() }).unwrap();
     let red = Some(Some(Color::Rgb([1.0, 0.0, 0.0])));
     // The limit counts the lists of the pattern's own file.
@@ -264,7 +265,18 @@ fn a_first_page_past_the_depth_limit_does_not_give_its_place_to_the_next() {
     // letters `page` inside another chunk are no page.
     let other = nested(cmx::chunk(b"DISP", b"\0\0\0\0page\0\0\0\0"));
     assert_eq!(read_at(&[other, page(1)], LISTS - 1), (red.clone(), vec![Warning::TooDeep]));
-    assert_eq!(read_at(&[page(1), nested(page(3))], LISTS - 1), (red, vec![Warning::TooDeep]));
+    assert_eq!(read_at(&[page(1), nested(page(3))], LISTS - 1), (red.clone(), vec![Warning::TooDeep]));
+    // A header past the limit stops the pattern at the limit too, whether or not its page lies as
+    // deep. A file without a header is damaged, also when a list without one is past the limit.
+    let headed = |header: &[Vec<u8>], page: Vec<u8>, depth: usize| read_parts(header, &[page], Limits { depth, ..Limits::default() }).unwrap();
+    let deep = [nested(cont.clone())];
+    for page in [nested(page(1)), page(1)] {
+        assert_eq!(headed(&deep, page.clone(), LISTS), (red.clone(), vec![]));
+        assert_eq!(headed(&deep, page, LISTS - 1), (None, vec![Warning::TooDeep]));
+    }
+    assert_eq!(headed(&[], page(1), LISTS), (None, vec![Warning::Damaged]));
+    let other = nested(cmx::chunk(b"DISP", b"\0\0\0\0cont\0\0\0\0"));
+    assert_eq!(headed(&[other], page(1), LISTS - 1), (None, vec![Warning::Damaged]));
 }
 
 /// Only the first page of a pattern's drawing is shown: the objects of the ones after it do not
