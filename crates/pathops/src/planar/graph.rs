@@ -154,6 +154,7 @@ pub(super) fn leaving_angle(edges: &[Edge], h: usize, v: Point, r: f64) -> f64 {
                 continue;
             }
             let mut hi = t;
+            #[expect(clippy::while_float, reason = "each turn halves the stretch, and it ends when no number lies between its ends")]
             while hi > 0.0 {
                 let mid = 0.5 * (lo + hi);
                 if mid <= lo || mid >= hi {

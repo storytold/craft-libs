@@ -102,6 +102,55 @@ fn a_card_columns_bar_and_card_share_the_cards_top_corners() {
     }
 }
 
+/// The saved height of a column's last open group does not make the column scroll, since that group fills the column:
+/// the column needs the same height as one whose last open group was never resized, and in that room each group keeps
+/// its least height. The heights saved for the groups above it still count.
+#[trial]
+fn the_last_open_groups_saved_height_does_not_make_a_column_scroll() {
+    use crate::docking::{ColumnBar, stacked_height};
+    let sizes = DockSizes { strip: 20.0, least: 0.0, ..DockSizes::of(&egui::Context::default()) };
+    let spec = |_: &u8| PanelSpec::new("Panel").limits(crate::contract::SizeLimits::at_least(PANEL_MINIMUM));
+    let least = PANEL_MINIMUM.y + sizes.strip;
+    // The saved heights, the minimized groups and the last open group: at the end, above a minimized group, alone.
+    for (saved, minimized, last) in [
+        ([Some(150.0), None, Some(500.0)], [false, false, false], 2),
+        ([Some(150.0), Some(500.0), Some(500.0)], [false, false, true], 1),
+        ([Some(500.0), Some(500.0), Some(500.0)], [false, true, true], 0),
+    ] {
+        let mut column = Column::new((1..=3).map(|panel| Group::new(vec![panel], 0)).collect());
+        for (group, (height, minimized)) in column.groups.iter_mut().zip(saved.into_iter().zip(minimized)) {
+            (group.height, group.minimized) = (height, minimized);
+        }
+        let mut unsized_last = column.clone();
+        unsized_last.groups[last].height = None;
+        let height = stacked_height(&column, &spec, &sizes);
+        assert_eq!(height, stacked_height(&unsized_last, &spec, &sizes), "the height saved for group {last} does not count");
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCROLLING_COLUMN_WIDTH, height));
+        let plan = super::column_plan(&column, &spec, rect, ColumnBar::Window, &sizes, true, |_, _| None);
+        assert!((plan.heights.iter().sum::<f32>() - height).abs() < 0.01, "the groups fill the body: {:?}", plan.heights);
+        for (at, group) in column.groups.iter().enumerate().filter(|(_, group)| !group.minimized) {
+            let floor = if at == last { least } else { group.height.unwrap_or(least) };
+            assert!(plan.heights[at] >= floor - 0.01, "group {at} keeps {floor}: {:?}", plan.heights);
+        }
+    }
+}
+
+/// A body sized to its groups counts the height saved for the last open group below another open one. A group open alone
+/// has no divider to change its height, so its saved height leaves no blank room.
+#[trial]
+fn a_body_sized_to_its_groups_counts_the_last_groups_saved_height_below_another() {
+    use crate::docking::{stacked_height, stacked_saved_height};
+    let sizes = DockSizes { strip: 20.0, least: 0.0, ..DockSizes::of(&egui::Context::default()) };
+    let spec = |_: &u8| PanelSpec::new("Panel").limits(crate::contract::SizeLimits::at_least(PANEL_MINIMUM));
+    let mut column = Column::new((1..=2).map(|panel| Group::new(vec![panel], 0)).collect());
+    (column.groups[0].height, column.groups[1].height) = (Some(150.0), Some(500.0));
+    assert_eq!(stacked_saved_height(&column, &spec, &sizes), 650.0);
+    column.groups[0].minimized = true;
+    assert_eq!(stacked_saved_height(&column, &spec, &sizes), stacked_height(&column, &spec, &sizes), "above a minimized group");
+    column.groups.remove(0);
+    assert_eq!(stacked_saved_height(&column, &spec, &sizes), PANEL_MINIMUM.y + sizes.strip, "alone");
+}
+
 /// A saved height remains a floor while scrolling, even when another group's compact height competes for room.
 #[trial]
 fn scrolling_columns_preserve_saved_height_floors() {
@@ -111,7 +160,7 @@ fn scrolling_columns_preserve_saved_height_floors() {
         let spec = PanelSpec::new("Panel").limits(crate::contract::SizeLimits::at_least(PANEL_MINIMUM));
         if *panel == 2 { spec.heights(DockHeights::new(380.0).compact(380.0)) } else { spec }
     };
-    for saved_at in [0, 2] {
+    for saved_at in [0, 1] {
         for saved in [Some(400.0), Some(f32::NAN), Some(f32::INFINITY), Some(-1.0), None] {
             let mut column = Column::new(vec![Group::new(vec![1], 0), Group::new(vec![2], 0), Group::new(vec![3], 0)]);
             column.groups[saved_at].height = saved;
@@ -181,4 +230,52 @@ fn scrolling_saved_heights_can_be_resized() {
     plan.move_divider(0, 50.0);
     assert!(plan.heights[0] > shortened, "the divider moves back in the other direction");
     assert!((plan.heights.iter().sum::<f32>() - room.height()).abs() < 0.01, "resizing keeps the total height");
+}
+
+/// In a scrolling column a divider moves down past the minimum of the last group, and the groups get longer than the
+/// body, so a group made shorter can be made taller again. In a column whose groups fit, the last group's minimum stops
+/// it. Room a scrolling body has to spare goes to the last group alone, also beside a group that was never resized.
+#[trial]
+fn a_scrolling_columns_divider_lengthens_the_column() {
+    use crate::docking::{ColumnBar, DockHeights, stacked_height};
+    let sizes = DockSizes { strip: 20.0, least: 0.0, ..DockSizes::of(&egui::Context::default()) };
+    let spec = |panel: &u8| {
+        let spec = PanelSpec::new("Panel").limits(crate::contract::SizeLimits::at_least(PANEL_MINIMUM));
+        if *panel == 1 { spec.heights(DockHeights::new(300.0)) } else { spec }
+    };
+    let mut column = Column::new(vec![Group::new(vec![1], 0), Group::new(vec![2], 0), Group::new(vec![3], 0)]);
+    column.groups[1].height = Some(200.0);
+    let height = stacked_height(&column, &spec, &sizes);
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCROLLING_COLUMN_WIDTH, height));
+    let planned = |room: Rect, scrolls: bool| super::column_plan(&column, &spec, room, ColumnBar::Window, &sizes, scrolls, |_, _| None);
+    let least = planned(room, true).heights;
+    let spare = planned(room.with_max_y(height + 60.0), true).heights;
+    assert_eq!(spare[..2], least[..2], "the groups above the last take no spare room");
+    assert!(spare[2] > least[2], "the last group takes it: {least:?} to {spare:?}");
+    for (scrolls, grows) in [(true, true), (false, false)] {
+        let mut plan = planned(room, scrolls);
+        let before = plan.heights.clone();
+        plan.move_divider(1, 40.0);
+        assert_eq!(plan.heights[1] > before[1], grows, "scrolls {scrolls}: {before:?} to {:?}", plan.heights);
+        assert_eq!(plan.heights[2], before[2], "scrolls {scrolls}: the last group keeps its minimum");
+    }
+    // The divider above it moves within the column's height, so a drag past every minimum and back restores the heights.
+    let mut plan = planned(room, true);
+    plan.move_divider(0, 40.0);
+    assert!(plan.heights[0] > least[0], "the divider moves");
+    plan.move_divider(0, 1000.0);
+    assert!((plan.heights.iter().sum::<f32>() - room.height()).abs() < 0.01, "the total stays: {:?}", plan.heights);
+    plan.move_divider(0, least[0] - plan.heights[0]);
+    assert!(plan.heights.iter().zip(&least).all(|(back, least)| (back - least).abs() < 0.01), "{least:?} to {:?}", plan.heights);
+}
+
+/// A rounding error between a column's room and the height its groups need does not start a scroll; a shortfall that
+/// shows does.
+#[trial]
+fn a_rounding_error_does_not_start_a_scroll() {
+    use crate::docking::column_scrolls;
+    let room = 731.2_f32;
+    assert!(!column_scrolls(room, room));
+    assert!(!column_scrolls(room + 0.001, room), "a rounding error");
+    assert!(column_scrolls(room + 1.0, room), "a point too many");
 }
