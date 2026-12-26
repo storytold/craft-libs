@@ -12,7 +12,7 @@ use cap_primitives::fs::{DirOptions, FollowSymlinks, OpenOptions};
 /// A folder held open. Each name is in the folder that was at the path when it was opened. On
 /// Windows no other program can rename or delete the folder or one above it meanwhile, so its path
 /// without links leads there; elsewhere the names are looked up in the open folder.
-pub(in crate::store) struct Dir {
+pub(crate) struct Dir {
     path: PathBuf,
     /// The path without links.
     #[cfg(windows)]
@@ -24,7 +24,7 @@ pub(in crate::store) struct Dir {
 #[cfg(not(windows))]
 impl Dir {
     /// Opens the folder at `path`, also through a link.
-    pub(super) fn open(path: &Path) -> io::Result<Self> {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
         // The parent of a relative name is the empty path.
         let at = if path.as_os_str().is_empty() { Path::new(".") } else { path };
         let file = cap_primitives::fs::open_ambient_dir(at, cap_primitives::ambient_authority())?;
@@ -32,7 +32,7 @@ impl Dir {
     }
 
     /// Opens the folder `name`, which is an error for a link.
-    pub(super) fn open_dir(&self, name: &Path) -> io::Result<Self> {
+    pub(crate) fn open_dir(&self, name: &Path) -> io::Result<Self> {
         let file = cap_primitives::fs::open_dir_nofollow(&self.file, name)?;
         Ok(Self { path: self.path.join(name), file })
     }
@@ -55,7 +55,7 @@ impl Dir {
     }
 
     /// What `name` is. A link isn't followed.
-    pub(super) fn find(&self, name: &Path) -> io::Result<Metadata> {
+    pub(crate) fn find(&self, name: &Path) -> io::Result<Metadata> {
         cap_primitives::fs::stat(&self.file, name, FollowSymlinks::No)
     }
 
@@ -71,12 +71,12 @@ impl Dir {
         cap_primitives::fs::open(&self.file, name, OpenOptions::new().write(true).create_new(true))
     }
 
-    pub(in crate::store) fn create_dir(&self, name: &Path) -> io::Result<()> {
+    pub(crate) fn create_dir(&self, name: &Path) -> io::Result<()> {
         cap_primitives::fs::create_dir(&self.file, name, &DirOptions::new())
     }
 
     /// Moves `name` to `new` in `to`, and replaces a file there.
-    pub(super) fn rename(&self, name: &Path, to: &Self, new: &Path) -> io::Result<()> {
+    pub(crate) fn rename(&self, name: &Path, to: &Self, new: &Path) -> io::Result<()> {
         cap_primitives::fs::rename(&self.file, name, &to.file, new)
     }
 
@@ -89,12 +89,12 @@ impl Dir {
         cap_primitives::fs::remove_file(&self.file, name)
     }
 
-    pub(super) fn remove_dir(&self, name: &Path) -> io::Result<()> {
+    pub(crate) fn remove_dir(&self, name: &Path) -> io::Result<()> {
         cap_primitives::fs::remove_dir(&self.file, name)
     }
 
     /// Deletes the folder `name` with what is in it.
-    pub(super) fn remove_dir_all(&self, name: &Path) -> io::Result<()> {
+    pub(crate) fn remove_dir_all(&self, name: &Path) -> io::Result<()> {
         cap_primitives::fs::remove_dir_all(&self.file, name)
     }
 
@@ -131,7 +131,7 @@ impl Dir {
 #[cfg(windows)]
 impl Dir {
     /// Opens the folder at `path`, also through a link.
-    pub(super) fn open(path: &Path) -> io::Result<Self> {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
         // The parent of a relative name is the empty path.
         let at = if path.as_os_str().is_empty() { Path::new(".") } else { path };
         // Some file systems give no such path, and the given one is used there.
@@ -141,7 +141,7 @@ impl Dir {
     }
 
     /// Opens the folder `name`, which is an error for a link.
-    pub(super) fn open_dir(&self, name: &Path) -> io::Result<Self> {
+    pub(crate) fn open_dir(&self, name: &Path) -> io::Result<Self> {
         // With `FILE_FLAG_OPEN_REPARSE_POINT` a link itself is opened, which isn't a folder.
         Self::open_with(self.path.join(name), self.real.join(name), 0x0200_0000 | 0x0020_0000)
     }
@@ -166,7 +166,7 @@ impl Dir {
     }
 
     /// What `name` is. A link isn't followed.
-    pub(super) fn find(&self, name: &Path) -> io::Result<Metadata> {
+    pub(crate) fn find(&self, name: &Path) -> io::Result<Metadata> {
         std::fs::symlink_metadata(self.real.join(name)).map(Metadata::from_just_metadata)
     }
 
@@ -181,12 +181,12 @@ impl Dir {
         File::create_new(self.real.join(name))
     }
 
-    pub(in crate::store) fn create_dir(&self, name: &Path) -> io::Result<()> {
+    pub(crate) fn create_dir(&self, name: &Path) -> io::Result<()> {
         std::fs::create_dir(self.real.join(name))
     }
 
     /// Moves `name` to `new` in `to`, and replaces a file there.
-    pub(super) fn rename(&self, name: &Path, to: &Self, new: &Path) -> io::Result<()> {
+    pub(crate) fn rename(&self, name: &Path, to: &Self, new: &Path) -> io::Result<()> {
         std::fs::rename(self.real.join(name), to.real.join(new))
     }
 
@@ -199,12 +199,12 @@ impl Dir {
         std::fs::remove_file(self.real.join(name))
     }
 
-    pub(super) fn remove_dir(&self, name: &Path) -> io::Result<()> {
+    pub(crate) fn remove_dir(&self, name: &Path) -> io::Result<()> {
         std::fs::remove_dir(self.real.join(name))
     }
 
     /// Deletes the folder `name` with what is in it.
-    pub(super) fn remove_dir_all(&self, name: &Path) -> io::Result<()> {
+    pub(crate) fn remove_dir_all(&self, name: &Path) -> io::Result<()> {
         std::fs::remove_dir_all(self.real.join(name))
     }
 

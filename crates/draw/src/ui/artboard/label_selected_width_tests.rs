@@ -3,7 +3,7 @@
 
 use super::{ArtboardEvent, ArtboardItem, ArtboardOverlay};
 use craft_behavior::kurbo::{Point, Rect, Size};
-use craft_behavior::{CanvasView, CursorIcon};
+use craft_behavior::{CanvasView, CursorIcon, EditEvent};
 use craft_ui::canvas::{Canvas, NavigationOptions, PageFrame, Pasteboard};
 use craft_ui::contract::{Show as _, ShowContainer as _};
 use craft_ui::fonts::{deflated_default_definitions, load};
@@ -142,5 +142,70 @@ fn several_selected_boards_move_together_and_have_no_handles() {
     let moves = |event: &ArtboardEvent| matches!(event, ArtboardEvent::Move { indices, .. } if indices[..] == [0, 1]);
     for moved in [drag(&[0, 1], edge), drag(&[0, 1], |fixture| second_name_end(fixture) - Vec2::new(20.0, 0.0))] {
         assert!(!moved.is_empty() && moved.iter().all(moves), "the drag moves both boards and selects nothing else: {moved:?}");
+    }
+}
+
+/// What the overlay reports of a resize of the first of two boards when `change` hits the boards or the selection
+/// between the drag and the release.
+fn resize_through(change: fn(&mut Vec<ArtboardItem>, &mut Vec<usize>)) -> Vec<ArtboardEvent> {
+    let document = Rc::new(RefCell::new((vec![ArtboardItem::new(NAME, BOARD), ArtboardItem::new(SECOND, BOARD_TWO)], vec![0usize])));
+    let shown = Rc::clone(&document);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&events);
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(250.0, 450.0), 1.0);
+        let mut navigation = NavigationOptions::default();
+        navigation.overscroll = true;
+        let (items, boards) = shown.borrow().clone();
+        let pages: Vec<_> = items.iter().map(|item| PageFrame::new(item.rect).name(item.name.clone())).collect();
+        Canvas::new("Document").document(Size::new(500.0, 900.0)).navigation(navigation).view(view).show(ui, |ui, body| {
+            Pasteboard::new("Pasteboard", &pages).show_at(ui, body.rect);
+            log.borrow_mut().extend(ArtboardOverlay::new("Artboards", &items, &boards).show_at(ui, body.rect).events);
+        });
+    });
+    load(fixture.ctx(), deflated_default_definitions());
+    fixture.window(Vec2::new(900.0, 600.0));
+    fixture.settle();
+    fixture.hold(Modifiers::NONE);
+    let name = fixture.texts().iter().find(|text| text.text == SECOND).expect("the second board's name is drawn").rect;
+    let from = Pos2::new(name.left() + 300.0, name.bottom() - 250.0);
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(from + Vec2::new(40.0, 0.0))]);
+    {
+        let (items, boards) = &mut *document.borrow_mut();
+        change(items, boards);
+    }
+    fixture.frame(vec![pointer::moved(from + Vec2::new(60.0, 0.0))]);
+    fixture.frame(vec![pointer::release(from + Vec2::new(60.0, 0.0))]);
+    fixture.frame(Vec::new());
+    let resizes: Vec<_> = events.borrow().iter().filter(|event| matches!(event, ArtboardEvent::Resize { .. })).cloned().collect();
+    assert!(!resizes.is_empty(), "the resize began: {:?}", events.borrow());
+    resizes
+}
+
+fn commits(event: &ArtboardEvent) -> bool {
+    matches!(event, ArtboardEvent::Resize { event: EditEvent::Commit { .. }, .. })
+}
+
+/// A resize that began under one selected board still ends with its commit when the selection grows to two boards, which
+/// have no handles, before the release.
+#[trial]
+fn a_resize_in_progress_ends_when_the_selection_grows() {
+    let resizes = resize_through(|_, selected| selected.push(1));
+    assert!(resizes.last().is_some_and(commits), "the release commits the resize: {resizes:?}");
+}
+
+/// A resize whose board is deleted or locked before the release ends in a cancel, never in a commit at its index.
+#[trial]
+fn a_resize_of_a_board_deleted_or_locked_meanwhile_is_cancelled() {
+    let deleted = resize_through(|items, selected| {
+        items.remove(0);
+        selected.clear();
+    });
+    let locked = resize_through(|items, _| items[0].locked = true);
+    for resizes in [deleted, locked] {
+        assert!(!resizes.iter().any(commits), "nothing commits: {resizes:?}");
+        assert!(matches!(resizes.last(), Some(ArtboardEvent::Resize { event: EditEvent::Cancel { .. }, .. })), "it is cancelled: {resizes:?}");
     }
 }

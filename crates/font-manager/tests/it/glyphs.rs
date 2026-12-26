@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use craft_font_manager::glyphs::{CellInfo, GlyphCell, GlyphSource, GlyphsPanel, GlyphsPanelSettings};
-use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, MemoProps, MemoView, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, Room, trial};
@@ -352,10 +352,113 @@ fn the_footer_stays_inside_the_panel_under_a_grid_that_fills_it() {
     let zoom = fx.by_label("Zoom").expect("the zoom slider");
     let first = fx.by_label(&name(FIRST)).expect("the first cell");
     assert!(first.rect.bottom() <= zoom.rect.top(), "the first cell ends above the footer");
-    // The recent strip and the glyph grid are both list boxes; the glyph grid is the lower one.
+    // The recent row and the glyph grid are both list boxes; the glyph grid is the lower one.
     let grid = fx.by_role(Role::LIST_BOX).into_iter().map(|list| list.rect.bottom()).fold(f32::NEG_INFINITY, f32::max);
     assert!(grid.is_finite(), "the panel shows the glyph grid");
     assert!(grid <= zoom.rect.top(), "the glyph grid ends at {grid}, below the footer's top {}", zoom.rect.top());
+}
+
+/// storytold/photocraft#30333: the recently used row stood under the pickers with smaller cells, and the grid jumped down
+/// when the first glyph was used.
+#[trial]
+fn the_recent_row_stands_over_the_pickers_and_keeps_its_place_and_cell_size() {
+    // Not in the grid, so its label names the recent cell only.
+    const RECENT: char = '€';
+    const USED: char = 'ā';
+    let settings = Rc::new(RefCell::new(GlyphsPanelSettings::default()));
+    let held = Rc::clone(&settings);
+    let families = ["Plain".to_owned()];
+    let (mut family, mut style) = ("Plain".to_owned(), "Regular".to_owned());
+    let mut fx = Fixture::new(move |ui| {
+        let mut settings = held.borrow_mut();
+        GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut *settings))
+            .families(&families)
+            .can_insert(true)
+            .show(ui);
+    });
+    fx.room(egui::vec2(320.0, 420.0)).settle();
+    let rect = |fx: &Fixture, label: &str| fx.by_label(label).unwrap_or_else(|| panic!("missing {label}")).rect;
+    let first = rect(&fx, &name(FIRST));
+
+    settings.borrow_mut().recent = vec![RECENT.to_string()];
+    fx.frame(Vec::new());
+    fx.settle();
+    let (row, cell) = (rect(&fx, "Recently Used"), rect(&fx, &name(RECENT)));
+    assert!(row.contains_rect(cell), "the cell {cell:?} fits in the row {row:?}");
+    assert!(row.bottom() <= rect(&fx, "Font").top(), "the row {row:?} stands over the pickers");
+    assert_eq!(rect(&fx, &name(FIRST)), first, "the first glyph used does not move the grid");
+    assert_eq!(cell.size(), first.size(), "a recent cell is as large as a grid cell at the default zoom");
+
+    settings.borrow_mut().recent = std::iter::once(RECENT).chain('①'..='⑳').map(String::from).collect();
+    fx.frame(Vec::new());
+    fx.settle();
+    assert_eq!(rect(&fx, "Recently Used"), row, "the row takes the same space however many glyphs it holds");
+    assert_eq!(rect(&fx, &name(FIRST)), first, "a full row does not move the grid");
+
+    let in_row = |fx: &Fixture, c: char| fx.by_label(&name(c)).is_some_and(|shown| shown.rect.size() == cell.size() && row.contains_rect(shown.rect));
+    let wheel = |fx: &mut Fixture| {
+        fx.frame(vec![Event::PointerMoved(row.center())]).frame(vec![pointer::wheel_lines(-1.0)]);
+        for _ in 0..4 {
+            fx.advance(0.5);
+            fx.frame(Vec::new());
+        }
+        fx.settle();
+    };
+    wheel(&mut fx);
+    assert!(in_row(&fx, '⑩') && !in_row(&fx, '①'), "a wheel notch shows the next line whole");
+    wheel(&mut fx);
+    wheel(&mut fx);
+    assert!(in_row(&fx, '⑳') && !in_row(&fx, '⑩'), "the last line is reached");
+    let used = fx.by_label(&name(USED)).expect("a cell of the grid");
+    fx.click(&used).key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert_eq!(settings.borrow().recent[0], USED.to_string(), "the glyph is used");
+    assert!(in_row(&fx, RECENT), "the row is back at its start, where the used glyph is");
+
+    let recent = rect(&fx, &name(RECENT));
+    settings.borrow_mut().zoom = 2.0;
+    fx.frame(Vec::new());
+    fx.settle();
+    assert!(rect(&fx, &name(FIRST)).width() > first.width(), "the grid is zoomed");
+    assert_eq!(rect(&fx, &name(RECENT)), recent, "zooming the grid leaves the row alone");
+}
+
+/// A host may show the panel in a memoized view that does not follow the panel's own settings, as PhotoCraft does: the
+/// old recent row stayed until the next input reached the panel, here the release of Enter.
+#[trial]
+fn a_used_glyph_is_in_the_recent_row_of_a_memoized_panel_without_more_input() {
+    #[derive(MemoProps)]
+    struct Host<'a> {
+        version: u64,
+        #[memo_props(covered_by = "version", reason = "the settings are the panel's own, which asks for a run itself")]
+        settings: &'a mut GlyphsPanelSettings,
+    }
+    fn host(host: &mut Host<'_>, ui: &mut egui::Ui) {
+        let (mut family, mut style) = ("Plain".to_owned(), "Regular".to_owned());
+        GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut *host.settings))
+            .can_insert(true)
+            .show(ui);
+    }
+    const USED: char = 'ā';
+    let mut settings = GlyphsPanelSettings::default();
+    settings.recent = vec!['€'.to_string()];
+    let mut fx = Fixture::new(move |ui| {
+        MemoView::new("glyphs", Host { version: 0, settings: &mut settings }, host).show(ui);
+    });
+    fx.room(egui::vec2(320.0, 420.0)).settle();
+    // The row stands over the grid, so its cell of the glyph is found first.
+    let in_row = |fx: &Fixture| {
+        let rect = |label: &str| fx.by_label(label).unwrap_or_else(|| panic!("missing {label}")).rect;
+        rect("Recently Used").contains_rect(rect(&name(USED)))
+    };
+    assert!(!in_row(&fx), "the glyph is in the grid only");
+    let used = fx.by_label(&name(USED)).expect("a cell of the grid");
+    fx.click(&used).frame(vec![Event::PointerGone]).settle();
+    let held = Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    fx.frame(vec![held]);
+    for _ in 0..4 {
+        fx.frame(Vec::new());
+    }
+    assert!(in_row(&fx), "the recent row shows the used glyph");
 }
 
 #[trial]

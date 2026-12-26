@@ -485,7 +485,8 @@ struct AltTrack {
     other_key: bool,
     /// The window lost the focus and has not got it back: an Alt held now went down in another window.
     away: bool,
-    /// The right Alt key is down: text typed with it (AltGr) teaches the layout nothing.
+    /// The right Alt key is down: text typed with it (AltGr) teaches the layout nothing, and on Windows a press with it is a
+    /// Ctrl+Alt press outside typing (`Strip::alt_gr_chord`).
     right: bool,
     /// The pointer buttons held for the Alt rules: the ones egui holds as the pass begins, less the `stale` ones and the
     /// ones the system reports up, then pressed and released by the pass's events, except the events held for the next

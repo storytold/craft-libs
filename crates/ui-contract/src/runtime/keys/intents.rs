@@ -246,17 +246,24 @@ impl Intents {
     /// Takes the next move that `wanted` accepts, including the numeric request fallback of [`take_move`](Self::take_move);
     /// the others stay for a later taker, or for the scroll owner around a focused component when they scroll (9.2 rule 5).
     pub fn take_move_where(&mut self, wanted: impl Fn(NavMove, MoveMods) -> bool) -> Option<(NavMove, MoveMods)> {
-        self.take_keyed_move_where(|mv, mods, _| wanted(mv, mods)).map(|(mv, mods, _)| (mv, mods))
+        self.take_pressed_move_where(|mv, mods, _| wanted(mv, mods)).map(|(mv, mods, ..)| (mv, mods))
     }
 
     /// Takes the next move, as [`take_move`](Self::take_move) does, with whether a Left or Right press gave it: a
     /// component whose text keeps its caret takes those presses and leaves the caret to them, and still acts on the
     /// Forward and Back of an AccessKit Increment or Decrement.
     pub fn take_keyed_move(&mut self) -> Option<(NavMove, MoveMods, bool)> {
-        self.take_keyed_move_where(|_, _, _| true)
+        self.take_pressed_move().map(|(mv, mods, keyed, _)| (mv, mods, keyed))
     }
 
-    fn take_keyed_move_where(&mut self, wanted: impl Fn(NavMove, MoveMods, bool) -> bool) -> Option<(NavMove, MoveMods, bool)> {
+    /// Takes the next move, as [`take_keyed_move`](Self::take_keyed_move) does, with the modifiers of the press that
+    /// caused it: a pass can hold a modifier change after the press, so the pass's own modifiers may differ.
+    #[doc(hidden)]
+    pub fn take_pressed_move(&mut self) -> Option<(NavMove, MoveMods, bool, Mods)> {
+        self.take_pressed_move_where(|_, _, _| true)
+    }
+
+    fn take_pressed_move_where(&mut self, wanted: impl Fn(NavMove, MoveMods, bool) -> bool) -> Option<(NavMove, MoveMods, bool, Mods)> {
         let (at, mv, mods, keyed) = self.items.iter().enumerate().find_map(|(at, (item, taken))| {
             if *taken {
                 return None;
@@ -269,7 +276,8 @@ impl Intents {
         if matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down) {
             self.took_arrows.push(mv);
         }
-        Some((mv, mods, keyed))
+        let pressed = self.sources.get(at).and_then(|source| *source).map_or(Mods::NONE, |source| source.mods);
+        Some((mv, mods, keyed, pressed))
     }
 
     /// The arrow moves `take_move` took this pass: the run step checks that the component holds those keys.
