@@ -2316,6 +2316,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   entries. Settings saved with plain characters still load; those entries show in the panel's font until they are used.
 - `GlyphsPanelOutput::font` and `GlyphCellMenu::font` name the font of the picked cell. A host inserts the glyph in that
   font; one that reads only `activated` inserts a recent glyph in another font than its cell shows.
+- `GlyphsPanelOutput::recent` and `GlyphCellMenu::recent` say that the picked cell is a recent glyph with a font of its
+  own, which keeps it also where it is the panel's.
+- One click on a recent glyph selects it, a double-click or Enter inserts it once. Where the host cannot insert, a used
+  character still becomes recent.
+- One glyph is selected in the panel, in the row or in the grid, and the footer names it. The selection stays on its
+  character when the panel's font changes.
 - Breaking: `GlyphsPanelSettings::recent` holds `RecentGlyph` (character and font) instead of `String`.
   `RecentGlyph::from("…")` is an entry without a font. An older version can't read the new list.
 

@@ -416,6 +416,8 @@ fn a_recent_glyph_is_selected_by_a_click_and_inserted_once_by_a_double_click() {
     fx.click(&arrow).settle();
     assert_eq!(*inserted.borrow(), [GlyphCell::Char('→')], "a double-click inserts the glyph once");
     assert_eq!(glyphs(&settings.borrow()), ["→", "€"], "the glyph moves to the front, without a duplicate");
+    let font = settings.borrow().recent[0].font.clone();
+    assert_eq!(font, Some(GlyphFont::new("Plain", "Regular")), "an entry without a font gets the one it was used in");
 
     // The selection went along: Enter takes the same glyph again, not the one now in its old place.
     assert!(selected(&fx, '→') && !selected(&fx, '€'), "the used glyph stays selected");
@@ -477,8 +479,13 @@ fn a_recent_glyph_keeps_the_font_it_was_picked_from() {
     assert_eq!(recent, Some(RecentGlyph::new(FIRST, GlyphFont::new("Plain", "Regular"))), "a grid cell is kept with the panel's font");
 
     // As a category the recents keep their fonts too: the cell below the row is the grid's.
+    source.0.lock().unwrap().clear();
     settings.borrow_mut().category = "Recently Used".to_owned();
+    // Larger than the row's cells, so the grid needs pictures of its own.
+    settings.borrow_mut().zoom = 2.0;
     fx.frame(Vec::new()).settle();
+    let drawn: std::collections::BTreeSet<String> = source.0.lock().unwrap().iter().cloned().collect();
+    assert!(drawn.contains("One Bold") && drawn.contains("Two Regular"), "the grid draws them in their own fonts: {drawn:?}");
     let row = fx.by_label("€, U+20AC, One Bold").expect("the recent row's cell");
     let role = fx.tree().role_of(row.node).expect("its role");
     let named = |target: &craft_ui::testing::Target| fx.tree().name_of(target.node) == Some("€, U+20AC, One Bold");
@@ -533,6 +540,141 @@ fn enter_takes_no_other_glyph_after_the_font_or_the_category_changed() {
     fx.frame(Vec::new()).settle();
     fx.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(inserted.borrow().len(), before, "the cell in the same place of another category was not selected");
+}
+
+/// `Plain` whose cells start two characters later in the font `Two`.
+struct Shifted;
+
+impl GlyphSource for Shifted {
+    fn cells(&self, family: &str, _: &str, _: &str) -> Vec<GlyphCell> {
+        let first = if family == "Two" { 0x102 } else { 0x100 };
+        (first..first + 200).filter_map(char::from_u32).map(GlyphCell::Char).collect()
+    }
+
+    fn glyph(&self, _: &str, _: &str, _: GlyphCell, _: u32) -> Option<ColorImage> {
+        None
+    }
+}
+
+#[trial]
+fn one_glyph_is_selected_and_stays_so_in_another_font() {
+    let settings = Rc::new(RefCell::new(GlyphsPanelSettings::default()));
+    settings.borrow_mut().recent = ['€', '→'].map(saved).to_vec();
+    let family = Rc::new(RefCell::new("One".to_owned()));
+    let inserted = Rc::new(RefCell::new(Vec::new()));
+    let (held, shown, reported) = (Rc::clone(&settings), Rc::clone(&family), Rc::clone(&inserted));
+    let mut style = "Regular".to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let (mut settings, mut family) = (held.borrow_mut(), shown.borrow_mut());
+        let out = GlyphsPanel::new("Glyphs", &Shifted, Bind::bound(&mut *family), Bind::bound(&mut style), Bind::bound(&mut *settings))
+            .can_insert(true)
+            .show(ui);
+        reported.borrow_mut().extend(out.activated.zip(out.font));
+    });
+    fx.in_room(Room::Window).settle();
+
+    let cell = fx.by_label(&name('ą')).expect("a grid cell");
+    fx.click(&cell).settle();
+    let arrow = fx.by_label(&name('→')).expect("a recent glyph");
+    fx.click(&arrow).settle();
+    assert!(selected(&fx, '→') && !selected(&fx, 'ą'), "a click in the row takes the selection from the grid");
+    // Longer than a double-click.
+    fx.advance(1.0);
+    fx.click(&cell).settle();
+    assert!(selected(&fx, 'ą') && !selected(&fx, '→'), "and a click in the grid takes it back");
+
+    *family.borrow_mut() = "Two".to_owned();
+    fx.frame(Vec::new()).settle();
+    assert!(selected(&fx, 'ą'), "another font has the character in another place");
+    fx.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*inserted.borrow(), [(GlyphCell::Char('ą'), GlyphFont::new("Two", "Regular"))], "Enter takes the selected character");
+}
+
+#[trial]
+fn a_recent_glyphs_menu_and_alternates_name_its_own_font() {
+    let bold = GlyphFont::new("One", "Bold");
+    let label = format!("{}, One Bold", name(FIRST));
+    let mut start = GlyphsPanelSettings::default();
+    start.recent = vec![RecentGlyph::new(FIRST, bold.clone())];
+    start.category = "Recently Used".to_owned();
+    let family = Rc::new(RefCell::new("Plain".to_owned()));
+    let (menus, picks) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
+    let (shown, seen, picked) = (Rc::clone(&family), Rc::clone(&menus), Rc::clone(&picks));
+    let mut style = "Regular".to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let mut family = shown.borrow_mut();
+        let out =
+            GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut *family), Bind::bound(&mut style), Bind::bound(&mut start)).can_insert(true).show(ui);
+        picked.borrow_mut().extend(out.alternate.map(|pick| (pick.glyph, out.font.clone(), out.recent)));
+        if let Some(menu) = out.menu {
+            seen.borrow_mut().push((menu.font.clone(), menu.recent));
+            Menu::context("Glyph", &menu.opener).show(ui, |ui, _| {
+                MenuItem::new("Insert Glyph").show(ui);
+            });
+        }
+    });
+    fx.in_room(Room::Window).settle();
+    // The row's cell and, below it, the grid's.
+    let row = fx.by_label(&label).expect("the row's cell");
+    let role = fx.tree().role_of(row.node).expect("its role");
+    let named = |target: &craft_ui::testing::Target| fx.tree().name_of(target.node) == Some(label.as_str());
+    let cell = fx.by_role(role).into_iter().rfind(named).expect("the grid's cell");
+
+    fx.frame(vec![Event::PointerMoved(cell.center())]).settle();
+    let action = fx.by_label("Show Alternates").expect("the corner action");
+    fx.click(&action).settle();
+    let second = fx.by_label(&name('Ⓑ')).expect("the second alternate");
+    fx.click(&second).settle();
+    assert_eq!(*picks.borrow(), [(GlyphCell::Char('Ⓑ'), Some(bold.clone()), true)], "the alternate is picked in the glyph's own font");
+
+    let at = cell.center();
+    fx.frame(vec![pointer::moved(at), pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]).settle();
+    assert_eq!(menus.borrow().last(), Some(&(bold.clone(), true)), "the menu names the glyph's own font");
+    menus.borrow_mut().clear();
+    *family.borrow_mut() = "Other".to_owned();
+    fx.frame(Vec::new()).settle();
+    assert_eq!(menus.borrow().last(), Some(&(bold, true)), "the open menu keeps the glyph when the panel's font changes");
+}
+
+/// The host's mark names a character only, and the recents can hold it in several fonts.
+#[trial]
+fn a_host_mark_leaves_the_selection_on_the_recent_glyph_in_its_font() {
+    use std::cell::Cell;
+
+    let label = |font: &str| format!("{}, {font} Regular", name('€'));
+    let is_selected = |fx: &Fixture, label: &str| {
+        let role = fx.by_label(label).and_then(|cell| fx.tree().role_of(cell.node)).expect("a cell");
+        let named = |target: &craft_ui::testing::Target| fx.tree().name_of(target.node) == Some(label);
+        let cell = fx.by_role(role).into_iter().rfind(named).expect("the grid's cell");
+        fx.tree().selected_of(cell.node).unwrap_or(false)
+    };
+    let mut settings = GlyphsPanelSettings::default();
+    settings.recent = ["One", "Two"].map(|family| RecentGlyph::new('€', GlyphFont::new(family, "Regular"))).to_vec();
+    settings.category = "Recently Used".to_owned();
+    let family = Rc::new(RefCell::new("One".to_owned()));
+    let mark = Rc::new(Cell::new(None));
+    let (shown, held) = (Rc::clone(&family), Rc::clone(&mark));
+    let mut style = "Regular".to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let mut family = shown.borrow_mut();
+        let panel = GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut *family), Bind::bound(&mut style), Bind::bound(&mut settings));
+        match held.get() {
+            Some(cell) => panel.marked(cell).show(ui),
+            None => panel.show(ui),
+        };
+    });
+    fx.in_room(Room::Window).settle();
+    let (role, two) = (fx.by_label(&label("Two")).and_then(|cell| fx.tree().role_of(cell.node)).expect("a cell"), label("Two"));
+    let named = |target: &craft_ui::testing::Target| fx.tree().name_of(target.node) == Some(two.as_str());
+    let cell = fx.by_role(role).into_iter().rfind(named).expect("the grid's cell");
+    fx.click(&cell).settle();
+
+    mark.set(Some(GlyphCell::Char('€')));
+    fx.frame(Vec::new()).settle();
+    assert!(is_selected(&fx, &two), "a mark on the selected character keeps the entry, also with one in the panel's font");
+    *family.borrow_mut() = "Plain".to_owned();
+    fx.frame(Vec::new()).settle();
+    assert!(is_selected(&fx, &two), "and so does another panel font");
 }
 
 /// storytold/photocraft#30333: the recently used row stood under the pickers with smaller cells, and the grid jumped down
