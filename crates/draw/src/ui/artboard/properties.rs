@@ -94,6 +94,7 @@ impl<'a> ArtboardProperties<'a> {
                             NumberField::new(name.clone(), Bind::given(Some(value)))
                                 .range(range.clone())
                                 .unit_kind(UnitKind::Pixels)
+                                .scrub_by_label()
                                 .show(ui)
                                 .edit
                                 .events
