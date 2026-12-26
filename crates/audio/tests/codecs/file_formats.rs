@@ -132,12 +132,11 @@ fn channels_reach_their_speakers() {
     let opts = EncodeOptions::new(EncodeFormat::Alac).with_bit_depth(BitDepth::Int16).with_layout(ChannelLayout::SURROUND_5_1_SIDE);
     assert_eq!(decode(&encode(&buf, &opts).unwrap(), Some("m4a")).unwrap().1, buf);
 
-    // AAC: the decoded channel each input channel comes back as. 5.1 decodes in WAV order; the
-    // 6.1 and 7.1 streams have no speaker assignment and decode in AAC order (C L R Ls Rs Cs LFE
-    // and C Lc Rc L R Ls Rs LFE).
+    // AAC: the decoded channel each input channel comes back as, in the WAV order of the decoded
+    // layout. 6.1 comes back with the back centre before the surround pair (L R C LFE Cb Ls Rs).
     let wide = ChannelLayout::from_mask(0xFF);
     let cases: [(usize, Option<ChannelLayout>, &[usize]); 3] =
-        [(6, None, &[0, 1, 2, 3, 4, 5]), (7, None, &[2, 0, 1, 4, 5, 6, 3]), (8, Some(wide), &[2, 6, 7, 0, 1, 4, 5, 3])];
+        [(6, None, &[0, 1, 2, 3, 4, 5]), (7, None, &[0, 1, 2, 3, 6, 4, 5]), (8, Some(wide), &[0, 1, 2, 3, 4, 5, 6, 7])];
     for (channels, layout, decoded_from) in cases {
         let buf = tones(48_000, channels, 48_000);
         let mut opts = EncodeOptions::new(EncodeFormat::Aac);
