@@ -20,14 +20,6 @@ const MAX_FORK: u64 = 256 << 20;
 const MAX_TYPES: usize = 1 << 12;
 const MAX_FONTS: usize = 256;
 
-/// The bytes of a fork's header that say where its data and its map start.
-const HEADER: usize = 8;
-
-/// More bytes than a fork's map can use: its type list and a type's references each start at a 16-bit offset, and a type
-/// has at most 65,536 references of 12 bytes. The length the header gives for the map is not checked: a fork whose header
-/// is wrong about it loads the fonts the scan found in it.
-const MAX_MAP: usize = 1 << 20;
-
 fn be16(b: &[u8], at: usize) -> Option<usize> {
     b.get(at..at.checked_add(2)?).and_then(|s| s.try_into().ok()).map(|s| u16::from_be_bytes(s) as usize)
 }
@@ -40,48 +32,38 @@ fn be32(b: &[u8], at: usize) -> Option<usize> {
 /// fork that isn't well formed gives the fonts read before the damage, or none.
 pub(crate) fn sfnt_resources(fork: &[u8]) -> Vec<&[u8]> {
     let mut fonts = Vec::new();
-    if let Some((data, map)) = header(fork)
-        && let Some(map) = fork.get(map..)
-    {
-        let _ = collect(map, data, fork.len(), MAX_FONTS, |at| be32(fork, at), &mut fonts);
-    }
+    let _ = collect(fork.len(), MAX_FONTS, |at, len| fork.get(at..at.saturating_add(len).min(fork.len())), &mut fonts);
     fonts.into_iter().filter_map(|font| fork.get(font)).collect()
 }
 
-/// Where a fork's data and its map start, from its header.
-fn header(fork: &[u8]) -> Option<(usize, usize)> {
-    Some((be32(fork, 0)?, be32(fork, 4)?))
-}
-
-/// Where the first `most` fonts of a fork of `end` bytes are in it, from its `map` and the place `data` its data starts
-/// at. `len_at` reads the length a resource's data starts with.
-fn collect(
-    map: &[u8],
-    data: usize,
-    end: usize,
-    most: usize,
-    mut len_at: impl FnMut(usize) -> Option<usize>,
-    fonts: &mut Vec<Range<usize>>,
-) -> Option<()> {
+/// Where the first `most` fonts of a fork of `end` bytes are in it. `read` gives the bytes of the fork at a place, as many
+/// as asked for or those up to its end. Only the header, the lists of the map and the lengths of these fonts are read. The
+/// length the header gives for the map is not used: a fork whose header is wrong about it still gives its fonts.
+fn collect<B: AsRef<[u8]>>(end: usize, most: usize, mut read: impl FnMut(usize, usize) -> Option<B>, fonts: &mut Vec<Range<usize>>) -> Option<()> {
+    // The header: where the data and the map start.
+    let header = read(0, 8)?;
+    let (data, map) = (be32(header.as_ref(), 0)?, be32(header.as_ref(), 4)?);
     // The map: its type list starts at the offset kept 24 bytes in, and counts from the map.
-    let types = be16(map, 24)?;
+    let list = map.checked_add(be16(read(map.checked_add(24)?, 2)?.as_ref(), 0)?)?;
     // Counts are stored less one, so a list of none is 0xFFFF.
-    let n_types = (be16(map, types)? + 1) & 0xFFFF;
+    let n_types = ((be16(read(list, 2)?.as_ref(), 0)? + 1) & 0xFFFF).min(MAX_TYPES);
+    let types = read(list.checked_add(2)?, n_types * 8)?;
+    let types = types.as_ref();
     let mut total = 0usize;
-    for t in 0..n_types.min(MAX_TYPES) {
-        let at = types + 2 + t * 8;
-        if map.get(at..at.checked_add(4)?)? != b"sfnt" {
+    for at in (0..n_types).map(|t| t * 8) {
+        if types.get(at..at + 4)? != b"sfnt" {
             continue;
         }
-        let count = (be16(map, at + 4)? + 1) & 0xFFFF;
+        let count = (be16(types, at + 4)? + 1) & 0xFFFF;
+        if count == 0 {
+            continue;
+        }
         // Each reference: its data's offset is the low three bytes of the word 4 bytes in.
-        let refs = types + be16(map, at + 6)?;
-        for r in 0..count {
-            let start = data.checked_add(be32(map, refs + r * 12 + 4)? & 0x00FF_FFFF)?;
-            if fonts.len() >= most {
-                return Some(());
-            }
-            let len = len_at(start)?;
+        let wanted = count.min(most - fonts.len());
+        let refs = read(list.checked_add(be16(types, at + 6)?)?, wanted * 12)?;
+        for r in 0..wanted {
+            let start = data.checked_add(be32(refs.as_ref(), r * 12 + 4)? & 0x00FF_FFFF)?;
+            let len = be32(read(start, 4)?.as_ref(), 0)?;
             // References can share data: cap the total too, as every font is copied out.
             total = total.checked_add(len)?;
             if total as u64 > MAX_FORK {
@@ -93,6 +75,9 @@ fn collect(
                 return None;
             }
             fonts.push(font);
+        }
+        if wanted < count {
+            return Some(());
         }
     }
     Some(())
@@ -130,20 +115,12 @@ fn readable(size: u64, max: u64) -> Result<usize, FontFileError> {
 
 /// The fonts at the places `indexes` of the first `end` bytes of `fork`: those [`sfnt_resources`] gives for these bytes.
 fn fonts_in(fork: &mut (impl Read + Seek), end: usize, indexes: &HashSet<u32>) -> io::Result<HashMap<u32, Arc<[u8]>>> {
-    let Some((data, map)) = header(&part(fork, 0..HEADER.min(end))?) else { return Ok(HashMap::new()) };
-    let map = part(fork, map..map.saturating_add(MAX_MAP).min(end))?;
     let mut fonts = Vec::new();
     let mut failed = None;
-    let len_at = |at: usize| match part(fork, at..at.saturating_add(4).min(end)) {
-        Ok(len) => be32(&len, 0),
-        Err(error) => {
-            failed = Some(error);
-            None
-        }
-    };
+    let read = |at: usize, len: usize| part(fork, at..at.saturating_add(len).min(end)).map_err(|error| failed = Some(error)).ok();
     // The fonts after the last one asked for aren't looked at.
     let most = indexes.iter().max().map_or(0, |last| (*last as usize).saturating_add(1)).min(MAX_FONTS);
-    let _ = collect(&map, data, end, most, len_at, &mut fonts);
+    let _ = collect(end, most, read, &mut fonts);
     if let Some(error) = failed {
         return Err(error);
     }
@@ -366,28 +343,60 @@ pub(crate) mod tests {
         fork
     }
 
+    /// The fork [`fork_of`] gives, with its map before its data.
+    fn map_first(fonts: &[Vec<u8>]) -> Vec<u8> {
+        let fork = fork_of(fonts);
+        let (head, rest) = fork.split_at(256);
+        let (data, map) = rest.split_at(be32(head, 8).unwrap());
+        let mut first = Vec::new();
+        for v in [256 + map.len() as u32, 256, data.len() as u32, map.len() as u32] {
+            first.extend_from_slice(&v.to_be_bytes());
+        }
+        first.resize(256, 0);
+        first.extend_from_slice(map);
+        first.extend_from_slice(data);
+        first
+    }
+
     #[test]
     fn a_fork_read_in_parts_gives_the_fonts_a_whole_read_gives() {
         let fonts = [&b"\0\x01\0\0 regular"[..], b"", b"\0\x01\0\0 bold face"].map(<[u8]>::to_vec);
-        let fork = fork_of(&fonts);
         let all: HashSet<u32> = (0..4).collect();
-        let whole = |end: usize| -> HashMap<u32, Arc<[u8]>> { (0..).zip(sfnt_resources(&fork[..end]).into_iter().map(Arc::from)).collect() };
-        assert_eq!(whole(fork.len()).len(), 3);
-        // Damage keeps the same fonts either way: cut short at each byte, or each byte changed.
-        for end in 0..=fork.len() {
-            assert_eq!(fonts_in(&mut io::Cursor::new(&fork), end, &all).unwrap(), whole(end), "the first {end} bytes");
+        for (order, fork) in [("the data first", fork_of(&fonts)), ("the map first", map_first(&fonts))] {
+            let whole = |end: usize| -> HashMap<u32, Arc<[u8]>> { (0..).zip(sfnt_resources(&fork[..end]).into_iter().map(Arc::from)).collect() };
+            assert_eq!(sfnt_resources(&fork), fonts, "{order}");
+            // Damage keeps the same fonts either way: cut short at each byte, or each byte changed.
+            for end in 0..=fork.len() {
+                assert_eq!(fonts_in(&mut io::Cursor::new(&fork), end, &all).unwrap(), whole(end), "{order}: the first {end} bytes");
+            }
+            for at in 0..fork.len() {
+                let mut damaged = fork.clone();
+                damaged[at] ^= 0x81;
+                let expected: Vec<&[u8]> = sfnt_resources(&damaged).into_iter().take(4).collect();
+                let parts = fonts_in(&mut io::Cursor::new(&damaged), damaged.len(), &all).unwrap();
+                let parts: Vec<&[u8]> = (0..4).map_while(|index| parts.get(&index).map(|font| &**font)).collect();
+                assert_eq!(parts, expected, "{order}: byte {at} changed");
+            }
+            // Only the fonts asked for are given.
+            let asked = fonts_in(&mut io::Cursor::new(&fork), fork.len(), &HashSet::from([2, 9])).unwrap();
+            assert_eq!(asked, HashMap::from([(2, Arc::from(fonts[2].as_slice()))]), "{order}");
         }
-        for at in 0..fork.len() {
-            let mut damaged = fork.clone();
-            damaged[at] ^= 0x81;
-            let expected: Vec<&[u8]> = sfnt_resources(&damaged).into_iter().take(4).collect();
-            let parts = fonts_in(&mut io::Cursor::new(&damaged), damaged.len(), &all).unwrap();
-            let parts: Vec<&[u8]> = (0..4).map_while(|index| parts.get(&index).map(|font| &**font)).collect();
-            assert_eq!(parts, expected, "byte {at} changed");
+    }
+
+    #[test]
+    fn a_font_is_read_without_the_others_wherever_the_map_is() {
+        let fonts = [vec![1u8; 1024], vec![2; 1024], vec![3; 1024]];
+        for (order, fork) in [("the data first", fork_of(&fonts)), ("the map first", map_first(&fonts))] {
+            // The header, the lengths of the fonts and the map.
+            let rest = 8 + 3 * 4 + be32(&fork, 12).unwrap() as u64;
+            for (index, font) in (0..).zip(&fonts) {
+                let before = FORK_BYTES.get();
+                let asked = fonts_in(&mut io::Cursor::new(&fork), fork.len(), &HashSet::from([index])).unwrap();
+                let bytes = FORK_BYTES.get() - before;
+                assert_eq!(asked, HashMap::from([(index, Arc::from(font.as_slice()))]), "{order}: font {index}");
+                assert!(bytes <= 1024 + rest, "{order}: font {index} read {bytes} bytes of {}", fork.len());
+            }
         }
-        // Only the fonts asked for are given.
-        let asked = fonts_in(&mut io::Cursor::new(&fork), fork.len(), &HashSet::from([2, 9])).unwrap();
-        assert_eq!(asked, HashMap::from([(2, Arc::from(fonts[2].as_slice()))]));
     }
 
     #[test]
