@@ -449,6 +449,7 @@ fn cell_tile<'s>(
 /// - While the source is not [ready](GlyphSource::ready) the panel shows a spinner and "Loading fonts…" only.
 /// - The font and style lists come from the app ([`families`](GlyphsPanel::families),
 ///   [`styles`](GlyphsPanel::styles)); without a list the name is shown as text.
+///   [`font_lists_enabled(false)`](GlyphsPanel::font_lists_enabled) greys both.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern, Props)]
 pub struct GlyphsPanel<'a> {
@@ -463,6 +464,10 @@ pub struct GlyphsPanel<'a> {
     /// The styles of the family, for the style list.
     #[prop]
     styles: &'a [String],
+    /// Whether the font and style lists take a pick (the default). `false` greys both and leaves the rest of the panel
+    /// as it is.
+    #[prop]
+    font_lists_enabled: bool,
     /// Whether the app has a place to insert a glyph: a double click or Enter inserts.
     #[prop]
     can_insert: bool,
@@ -495,6 +500,7 @@ impl<'a> GlyphsPanel<'a> {
             settings,
             families: &[],
             styles: &[],
+            font_lists_enabled: true,
             can_insert: false,
             marked: None,
             reveal: None,
@@ -512,6 +518,7 @@ impl<'a> GlyphsPanel<'a> {
             settings,
             families,
             styles,
+            font_lists_enabled,
             can_insert,
             marked: marked_cell,
             reveal: reveal_cell,
@@ -578,7 +585,10 @@ impl<'a> GlyphsPanel<'a> {
                     Text::new(face_family.clone()).show(ui);
                 } else {
                     let entries: Vec<Entry<String>> = families.iter().map(|name| Entry::new(name.clone(), name.clone())).collect();
-                    let picker = Select::new(words.font.clone(), Bind::bound(&mut face_family), &entries).id(picker_ids.with("font")).searchable();
+                    let picker = Select::new(words.font.clone(), Bind::bound(&mut face_family), &entries)
+                        .id(picker_ids.with("font"))
+                        .enabled(font_lists_enabled)
+                        .searchable();
                     let picker = if compact { picker.sizing(Sizing::FillWidth) } else { picker };
                     picker.show(ui);
                 }
@@ -586,7 +596,9 @@ impl<'a> GlyphsPanel<'a> {
                     Text::new(face_style.clone()).show(ui);
                 } else {
                     let entries: Vec<Entry<String>> = styles.iter().map(|name| Entry::new(name.clone(), name.clone())).collect();
-                    let picker = Select::new(words.style.clone(), Bind::bound(&mut face_style), &entries).id(picker_ids.with("style"));
+                    let picker = Select::new(words.style.clone(), Bind::bound(&mut face_style), &entries)
+                        .id(picker_ids.with("style"))
+                        .enabled(font_lists_enabled);
                     let picker = if compact { picker.sizing(Sizing::FillWidth) } else { picker };
                     picker.show(ui);
                 }
