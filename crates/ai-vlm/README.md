@@ -44,6 +44,9 @@ assert!(answer.contains("Pens"));
   IPv6-only server is reached with `http://[::1]:port/v1`. For `https://localhost` the generated
   command still binds `127.0.0.1`, so a server started from it must listen there; use
   `https://127.0.0.1:port/v1` with a matching certificate or an app-managed server otherwise.
+  `server_command()` passes no certificate or private-key arguments and starts a plain-HTTP
+  server: for an `https://` endpoint the app must run an SSL-enabled llama.cpp server configured
+  with its own certificate and key, or provide its own TLS endpoint.
 - `ModelManifest`, `Consent`, `download` — the `crates/asr` policy: pinned sizes and SHA-256,
   safe portable file names, HTTPS on the model host only (and every redirect hop), a disclosure
   pinned to the accepted manifest, and a download loop that refuses without consent, holds one

@@ -211,7 +211,10 @@ impl LocalVlm {
     /// address the adapter dials. For an `https://localhost` endpoint the command still binds
     /// `127.0.0.1` while the client dials the hostname, so a server started from this command
     /// must also listen on `127.0.0.1` (an endpoint such as `https://127.0.0.1:port/v1` with a
-    /// matching certificate, or a server the app manages itself, avoids the difference). This
+    /// matching certificate, or a server the app manages itself, avoids the difference). The
+    /// command passes no certificate or private-key arguments and starts a plain-HTTP server, so
+    /// an `https://` endpoint needs an SSL-enabled llama.cpp server configured by the app (or an
+    /// app-managed TLS endpoint) on that loopback address. This
     /// builder does not check readiness: the app must confirm [`LocalVlm::status`] reports
     /// [`ModelState::Ready`] before running the command. The app decides whether to run it; this
     /// crate never does.

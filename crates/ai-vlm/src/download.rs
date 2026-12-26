@@ -176,6 +176,13 @@ pub(crate) const LOCK: &str = ".craft-ai-vlm-install.lock";
 /// cleanup selects only files it owns and leaves an app's own `.other.1.0.part` alone.
 const PART_PREFIX: &str = ".craft-ai-vlm-part.";
 
+/// Windows open flag: open the entry itself, not a reparse point it names.
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+/// Windows attribute set on a reparse point (a symlink or junction).
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
 /// The right to install into one directory, held from the first cache check to the sidecar.
 ///
 /// Without it two accepted manifests with the same file names and different digests can
@@ -229,11 +236,13 @@ fn open_existing_lock(path: &Path) -> Result<std::fs::File, DownloadError> {
     {
         use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
         let file = std::fs::OpenOptions::new().read(true).write(true).create(false).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
-        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        let meta = file.metadata()?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(DownloadError::UnsafeDestination(format!("{} (a reparse point)", path.display())));
+        }
+        if !meta.is_file() {
+            return Err(DownloadError::UnsafeDestination(format!("{} (not a regular file)", path.display())));
         }
         Ok(file)
     }
@@ -311,7 +320,21 @@ fn open_lock_read_only(dir: &Path) -> Result<std::fs::File, DownloadError> {
             Err(error) => Err(error.into()),
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+        let file = std::fs::OpenOptions::new().read(true).create(false).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
+        let meta = file.metadata()?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(DownloadError::UnsafeDestination(format!("{} (a reparse point)", path.display())));
+        }
+        if !meta.is_file() {
+            return Err(DownloadError::UnsafeDestination(format!("{} (not a regular file)", path.display())));
+        }
+        Ok(file)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         match std::fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_file() => {}
