@@ -139,7 +139,7 @@ pub struct ThumbnailSlider<'a> {
     ends: Ends,
     placed: Option<Placed>,
     /// The track's whole automation key. The track is a control of its own inside the group that
-    /// [`Props::automation_key`] names, so it is not keyed from that one; unset, it has no key.
+    /// [`automation_key`](crate::contract::Props::automation_key) names, so it is not keyed from that one; unset, it has no key.
     #[prop(into)]
     track_key: Option<std::sync::Arc<str>>,
 }
