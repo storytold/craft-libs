@@ -12,6 +12,8 @@ use craft_draw::ui::shape_drag::{
 use craft_ui::canvas::Snap;
 use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogId, DialogResult};
+use craft_ui::patterns::form_dialogs::GuideUnits;
+use craft_ui::runtime::env::UnitKind;
 use craft_ui::testing::{Fixture, ToolFixture, trial};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use serde_json::{Value, json};
@@ -578,6 +580,41 @@ fn create_shape_enter_on_a_size_past_its_range_keeps_the_dialog_open_with_its_al
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     let Some(DialogResult::Ok(shape)) = host.borrow_mut().take::<CreateShapeDialog>() else { panic!("the next Enter answers the shape") };
     assert!(shape.geometry.bounds().width() > 400.0, "the answer carries the clamped width");
+}
+
+/// In a pixel field a typed unit converts at the document's resolution, and text that is no number keeps the dialog
+/// open with the last valid width and one alert, whether Tab or Enter gives it up (storytold/photocraft#33982).
+#[trial]
+fn create_shape_converts_a_typed_unit_and_alerts_for_text_that_is_no_number() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::Vec2::new(1200.0, 900.0));
+    let units = GuideUnits::new(UnitKind::Pixels, 800.0, 600.0, 144.0);
+    let options = CreateShapeOptions::initial(ShapeKind::Ellipse, Point::new(10.0, 20.0)).units(units).recalled();
+    host.borrow_mut().open(CreateShapeDialog::new(options));
+    fixture.settle();
+    let width =
+        fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some("Width")).expect("the Width field");
+    let type_width = |fixture: &mut Fixture, text: &str, leave: Key| {
+        fixture.click(&width).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+        fixture.key(leave, Modifiers::NONE).settle();
+    };
+    let state = |host: &Rc<RefCell<DialogHost>>| {
+        host.borrow_mut().get_mut::<CreateShapeDialog>().map(|dialog| (dialog.options().size.0, dialog.take_range_alert().is_some()))
+    };
+
+    for (typed, pixels) in [("1 in", 144.0), ("50%", 400.0)] {
+        type_width(&mut fixture, typed, Key::Tab);
+        assert_eq!(state(&host), Some((pixels, false)), "{typed} converts, with no alert");
+    }
+    for leave in [Key::Tab, Key::Enter] {
+        type_width(&mut fixture, "abc", leave);
+        assert!(host.borrow_mut().take::<CreateShapeDialog>().is_none(), "{leave:?}: no answer while the alert is pending");
+        assert_eq!(state(&host), Some((400.0, true)), "{leave:?}: the last valid width is back, with an alert");
+        assert_eq!(state(&host), Some((400.0, false)), "{leave:?}: the alert is taken once");
+    }
 }
 
 /// The dialog of `kind` at (10, 20) whose Width takes 0.
