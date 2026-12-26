@@ -1044,6 +1044,27 @@ four{\*\bkmkend Outer}{\*\bkmkstart Next}five{\*\bkmkend Next} after.\par}";
 }
 
 #[test]
+fn rtf_import_reads_the_unicode_side_of_a_bookmark_name_pair() {
+    // Handwritten RTF, after the Unicode pair of the RTF specification (`\upr`, `\ud`): the first group holds
+    // the name in the document's code page, the `\ud` group holds it in Unicode (storytold/wordcraft#7267).
+    // The pair stands around the bookmark words, or inside them around the name.
+    let around = |word: &str| format!(r"{{\upr{{\*\{word} ??}}{{\*\ud{{\*\{word} \u26481 ?\u20140 ?}}}}}}");
+    let inside = |word: &str| format!(r"{{\*\{word} {{\upr{{??}}{{\*\ud{{\u26481 ?\u20140 ?}}}}}}}}");
+    let link = r#"{\field{\*\fldinst {\upr{ HYPERLINK \\l "??"}{\*\ud{ HYPERLINK \\l "\u26481 ?\u20140 ?"}}}}{\fldrslt jump}}"#;
+    for (start, end) in [(around("bkmkstart"), around("bkmkend")), (inside("bkmkstart"), inside("bkmkend"))] {
+        let rtf = format!(r"{{\rtf1\ansi\uc1 Before {start}willow{end} after {link}.\par}}");
+        let doc = import(rtf.as_bytes()).unwrap();
+        let paras = doc_paras(&doc);
+        assert_eq!(paras.len(), 1, "{rtf}");
+        assert_eq!(paras[0].text.replace(craft_wordmodel::para::OBJ, ""), "Before willow after jump.", "{rtf}");
+        assert_eq!(bookmark_edges(paras[0]), [(7, '+', "東京"), (13, '-', "東京")], "{rtf}");
+        // The link names the bookmark that was read.
+        let target = paras[0].runs.iter().find_map(|r| r.props.link.clone());
+        assert_eq!(target.as_deref(), Some("#東京"), "{rtf}");
+    }
+}
+
+#[test]
 fn rtf_import_ignores_orphan_and_duplicate_bookmark_ends() {
     // Handwritten RTF. An end before its start keeps the existing point fallback.
     let rtf = br"{\rtf1\ansi

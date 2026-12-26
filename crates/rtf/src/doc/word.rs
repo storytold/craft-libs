@@ -89,6 +89,9 @@ impl Reader {
             return;
         }
         self.note_defshp(w);
+        if first_in_group && self.unicode_pair_word(w) {
+            return;
+        }
         if self.st.dest == Dest::Skip {
             return;
         }

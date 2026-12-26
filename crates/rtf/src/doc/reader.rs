@@ -379,6 +379,10 @@ impl Reader {
             return;
         }
         self.stack.push(self.st.clone());
+        // A group in a Unicode pair holds the text in the document's code page, unless `\ud` starts it.
+        if std::mem::take(&mut self.st.upr) {
+            self.st.dest = Dest::Skip;
+        }
     }
 
     pub(super) fn close(&mut self) {
@@ -449,6 +453,22 @@ impl Reader {
         if self.hf.as_ref().is_some_and(|(d, _, _)| self.depth() < *d) {
             self.end_header_footer();
         }
+    }
+
+    /// A Unicode pair in the text, a field instruction or a bookmark name ([RTF 1.9.1] Unicode RTF):
+    /// `{\upr{…}{\*\ud{…}}}` holds the same content twice, first in the document's code page and then,
+    /// in the `\ud` group, in Unicode. The Unicode one is read in the pair's place and the other is
+    /// left out (storytold/wordcraft#7267).
+    pub(super) fn unicode_pair_word(&mut self, word: &str) -> bool {
+        match word {
+            "upr" if matches!(self.st.dest, Dest::Body | Dest::FldInst | Dest::Bookmark) => self.st.upr = true,
+            "ud" => {
+                let Some(pair) = self.stack.last().filter(|pair| pair.upr) else { return false };
+                self.st.dest = pair.dest;
+            }
+            _ => return false,
+        }
+        true
     }
 
     pub(super) fn capture_bookmark(&mut self, end: bool) {

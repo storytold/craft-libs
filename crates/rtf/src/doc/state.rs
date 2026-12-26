@@ -240,6 +240,8 @@ pub(super) struct St {
     pub(super) widctlpar: Option<bool>,
     /// The document-level `\widowctrl`, which `\pard` leaves alone like the other defaults.
     pub(super) widow_doc: bool,
+    /// This group is a Unicode pair (`\upr`): of the groups in it only the `\ud` one is read.
+    pub(super) upr: bool,
     pub(super) field: Option<usize>,
     /// Inside a group of shapes (`\shpgrp`), whose members are not read as shapes of their own.
     pub(super) in_shpgrp: bool,
@@ -285,6 +287,7 @@ impl Default for St {
             pagebb: false,
             widctlpar: None,
             widow_doc: false,
+            upr: false,
             field: None,
             in_shpgrp: false,
             cp: None,
