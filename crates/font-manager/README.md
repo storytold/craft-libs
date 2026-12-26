@@ -150,6 +150,7 @@ Moving focus away cancels steps that wait for that order, and opening the list c
 step. Either one commits a wheel gesture that an earlier replay began. Every font picker queues its closed-field
 steps: an arrow or a new wheel gesture that arrives while a wheel gesture is open commits that gesture,
 and the remaining steps replay in the next frame, so each gesture and each arrow is a separate edit.
+The wheel steps one family a whole notch, and the smaller turns of a trackpad or a fine wheel add up until they make one.
 A wheel gesture that the device cancels drops its queued notches, and a picker that becomes read-only
 or disabled drops its queued steps.
 

@@ -25,6 +25,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   out as before.
 - Rows that run past a collection's view by half a point or less, as rounding can make them, show no scroll bar.
 
+### craft-font-manager, craft-ui-widgets: a small wheel turn over a font picker or a combo box no longer skips entries
+
+- The wheel over a closed `FontPicker` or `ComboBox` steps one entry a whole notch, as over a `Select`. Each event of a
+  trackpad or a fine wheel used to step one, so a short swipe ran through many fonts. Parts of a notch now add up during
+  a gesture. No call changes.
+- A wheel turn of several lines steps a `ComboBox` by as many options. It stepped one.
+- A `FontPicker` that waits for font information keeps the end of a wheel gesture longer than the 64 frames of input it
+  holds. The gesture was not committed, and the next one joined it.
+
 ### craft-platform: a captured clipboard offer says when the copying app didn't answer
 
 These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_files_from`:
