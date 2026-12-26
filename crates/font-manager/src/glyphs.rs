@@ -322,16 +322,17 @@ struct CellsCache {
     cells: Arc<Vec<GlyphCell>>,
 }
 
-/// The highlighted glyph of the main grid and the host's last mark in the shown cells. Kept for the session, so a
+/// The highlighted glyph of the main grid and the host's last mark. Kept for the session, so a
 /// panel that was closed and opened again shows the same highlight. The grid selects positions, so `glyph` says which
 /// glyph is meant: it stays while the shown list lacks it, and `selection` is then empty.
 #[derive(Clone, Default)]
 struct Marked {
     selection: Selection<usize>,
     glyph: Option<FaceCell>,
-    /// The host's mark that already took the highlight. It stays while the list lacks it, so the same mark does not
-    /// take the highlight again when it is back.
-    host: Option<FaceCell>,
+    host: Option<GlyphCell>,
+    /// Whether `host` has yet to take the highlight: it changed, and no list since had it. A pick in the grid ends
+    /// the wait.
+    waiting: bool,
 }
 
 impl Marked {
@@ -354,9 +355,20 @@ impl Marked {
     /// Takes the glyph the grid's lead is on in `cells`. Without a lead the highlighted glyph is only out of the list.
     fn note(&mut self, cells: &[GlyphCell], face: (&str, &str), revision: u64) {
         if let Some(cell) = self.lead_in(cells)
-            && self.glyph.as_ref().is_none_or(|held| held.cell != cell || !held.holds_in(face, revision))
+            && self.glyph.as_ref().is_none_or(|held| held.cell != cell || !held.same_glyph_in(face, revision))
         {
             self.glyph = Some(FaceCell::new(cell, face, revision));
+            self.waiting = false;
+        }
+    }
+
+    /// Notes the host's mark of the pass. One that changed is to take the highlight, and so is a highlighted glyph id
+    /// that the host marks in another face too.
+    fn hear(&mut self, mark: Option<GlyphCell>, face: (&str, &str), revision: u64) {
+        let lost = self.glyph.as_ref().is_some_and(|held| Some(held.cell) == mark && !held.same_glyph_in(face, revision));
+        if self.host != mark || lost {
+            self.host = mark;
+            self.waiting = mark.is_some();
         }
     }
 
@@ -514,8 +526,8 @@ pub struct GlyphsPanel<'a> {
     /// Whether the app has a place to insert a glyph: a double click or Enter inserts.
     #[prop]
     can_insert: bool,
-    /// The host's cell (the selected character); a change selects it without overriding grid navigation. While the
-    /// list lacks it the change waits for a list that has it.
+    /// The host's cell (the selected character); a change selects it without overriding grid navigation. A change
+    /// the list lacks waits for a list that has it, until a cell is picked in the grid.
     #[prop]
     marked: Option<GlyphCell>,
     /// In this pass only, the grid moves its lead to that cell and scrolls it into view. The host passes it in the
@@ -711,18 +723,13 @@ impl<'a> GlyphsPanel<'a> {
             let index_of = |cell: GlyphCell| cells.iter().position(|c| *c == cell);
             let mut marked = cx.keep::<Marked>().clone();
             let mut moved = marked.follow(&cells, face, revision);
-            if marked.host.as_ref().is_some_and(|host| Some(host.cell) != marked_cell || !host.same_glyph_in(face, revision)) {
-                marked.host = None;
-            }
-            if let Some(cell) = marked_cell
-                && (marked.host.is_none() || reveal_cell == marked_cell)
-                && let Some(at) = index_of(cell)
-            {
+            marked.hear(marked_cell, face, revision);
+            if let Some(at) = marked_cell.filter(|_| marked.waiting || reveal_cell == marked_cell).and_then(index_of) {
+                marked.waiting = false;
                 if marked.selection.lead != Some(at) {
                     marked.selection = Selection::single(at);
                     moved = None;
                 }
-                marked.host = Some(FaceCell::new(cell, face, revision));
             }
             match &empty {
                 Some(text) if cells.is_empty() => {

@@ -174,19 +174,19 @@ fn the_highlight_stays_on_its_glyph_while_the_panel_is_closed_and_in_other_lists
     struct Host {
         open: bool,
         family: String,
+        mark: char,
         settings: GlyphsPanelSettings,
     }
-    let host = Rc::new(RefCell::new(Host { open: true, family: "Plain".to_owned(), settings: GlyphsPanelSettings::default() }));
+    let host = Rc::new(RefCell::new(Host { open: true, family: "Plain".to_owned(), mark: 'ą', settings: GlyphsPanelSettings::default() }));
     let shown = Rc::clone(&host);
     let revision = Arc::new(AtomicU64::new(0));
     let source = Shifted(Arc::clone(&revision));
     let mut style = "Regular".to_owned();
     let mut fx = Fixture::new(move |ui| {
-        let Host { open, family, settings } = &mut *shown.borrow_mut();
+        let Host { open, family, mark, settings } = &mut *shown.borrow_mut();
         if *open {
-            // The host's character never changes, so it takes the highlight only once.
             GlyphsPanel::new("Glyphs", &source, Bind::bound(family), Bind::bound(&mut style), Bind::bound(settings))
-                .marked(GlyphCell::Char('ą'))
+                .marked(GlyphCell::Char(*mark))
                 .show(ui);
         }
     });
@@ -229,7 +229,14 @@ fn the_highlight_stays_on_its_glyph_while_the_panel_is_closed_and_in_other_lists
     assert!(highlighted(&fx).is_empty());
     host.borrow_mut().settings.category = "Entire Font".to_owned();
     fx.frame(Vec::new()).settle();
-    assert_eq!(highlighted(&fx), [name('ă')], "the highlight is back with its glyph");
+    assert_eq!(highlighted(&fx), [name('ă')], "the highlight is back with its glyph, not on the host's unchanged mark");
+
+    host.borrow_mut().settings.category = "Recently Used".to_owned();
+    host.borrow_mut().mark = 'Ć';
+    fx.frame(Vec::new()).settle();
+    host.borrow_mut().settings.category = "Entire Font".to_owned();
+    fx.frame(Vec::new()).settle();
+    assert_eq!(highlighted(&fx), [name('Ć')], "a mark that changed meanwhile takes the highlight");
 
     // A glyph id is another glyph in another font.
     let cell = fx.by_label("7, glyph 7").expect("the glyph without a character");
