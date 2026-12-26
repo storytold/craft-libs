@@ -17,6 +17,7 @@ use zbus::zvariant::{OwnedValue, Value};
 const DEST: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const IFACE: &str = "org.freedesktop.portal.Settings";
+const NOT_FOUND: &str = "org.freedesktop.portal.Error.NotFound";
 const STANDARD: &str = "org.freedesktop.appearance";
 const GNOME: &str = "org.gnome.desktop.interface";
 const KEY: &str = "color-scheme";
@@ -268,6 +269,231 @@ impl GnomeCaret {
         }
     }
 }
+/// Contrast, motion and text size as each source last gave them; `None` is no answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Known {
+    portal_contrast: Option<Contrast>,
+    motion: Option<bool>,
+    gnome_motion: Option<bool>,
+    kde_motion: Option<bool>,
+    portal_text_scale: Option<Option<f32>>,
+    /// GNOME's key as a Cinnamon portal passes it on, after the desktop's own.
+    gnome_text_scale: Option<Option<f32>>,
+    /// The desktop's own schemas, where the portal asked for no more contrast.
+    desktop_contrast: Option<Contrast>,
+    desktop_motion: Option<bool>,
+    desktop_text_scale: Option<Option<f32>>,
+}
+impl Known {
+    /// The portal asking for more contrast wins; otherwise the desktop's own answer, then the portal's.
+    fn contrast(&self) -> Option<Contrast> {
+        if self.portal_contrast == Some(Contrast::High) { self.portal_contrast } else { self.desktop_contrast.or(self.portal_contrast) }
+    }
+    /// The motion keys as one: any asking for reduced motion wins, then any answering at
+    /// all; `None` when none answers.
+    fn reduced_motion(&self) -> Option<bool> {
+        let answers = [self.motion, self.gnome_motion, self.kde_motion, self.desktop_motion];
+        if answers.contains(&Some(true)) { Some(true) } else { answers.into_iter().flatten().next() }
+    }
+    fn text_scale(&self) -> Option<Option<f32>> {
+        self.portal_text_scale.or(self.desktop_text_scale).or(self.gnome_text_scale)
+    }
+    /// Publishes the portal's answers that no answer of the desktop's own schemas changes: more contrast, reduced motion
+    /// and its text size.
+    fn publish_final(&self, shared: &Shared) {
+        if self.portal_contrast == Some(Contrast::High) {
+            shared.publish_contrast(Contrast::High);
+        }
+        if self.reduced_motion() == Some(true) {
+            shared.publish_motion(true);
+        }
+        if let Some(scale) = self.portal_text_scale {
+            shared.publish_text_scale(scale);
+        }
+    }
+}
+/// The settings the portal leaves to the desktop's own schemas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Left {
+    contrast: bool,
+    motion: bool,
+    text_scale: bool,
+}
+/// What `gsettings get schema key` prints, or `None`.
+type Ask = Box<dyn Fn(&'static str, &'static str) -> Pin<Box<dyn Future<Output = Option<String>>>>>;
+/// The current portal session's contrast, motion and text size, and the desktop's own schemas' (`Schemas`). The schemas
+/// send no changes, so they are read at the start and again after each message of `Shared::schemas_due`.
+struct DesktopSettings {
+    schemas: Schemas,
+    ask: Ask,
+    /// Whether the first portal attempt has got as far as the schemas.
+    started: Cell<bool>,
+    known: Cell<Known>,
+    /// Which settings a read of the schemas was taken for, with or without an answer, since the portal last answered them
+    /// itself and, for the contrast, since the portal's last changed.
+    asked: Cell<Left>,
+    /// The tick of the portal's last change or of the start of the read taken last, whichever is later.
+    taken_at: Cell<u64>,
+    clock: Cell<u64>,
+}
+impl DesktopSettings {
+    fn new(schemas: Schemas, ask: Ask) -> Self {
+        Self {
+            schemas,
+            ask,
+            started: Cell::default(),
+            known: Cell::default(),
+            asked: Cell::default(),
+            taken_at: Cell::default(),
+            clock: Cell::default(),
+        }
+    }
+    /// The next tick, later than every one before it.
+    fn tick(&self) -> u64 {
+        let tick = self.clock.get().wrapping_add(1);
+        self.clock.set(tick);
+        tick
+    }
+    /// What the portal's answers in `known` leave to the schemas.
+    fn left(&self, known: &Known) -> Left {
+        Left {
+            contrast: known.portal_contrast != Some(Contrast::High),
+            motion: self.schemas == Schemas::Cinnamon || known.gnome_motion.is_none(),
+            text_scale: known.portal_text_scale.is_none(),
+        }
+    }
+    /// Stores `known` without the schemas' answers that the portal's replace, so none grows old there.
+    fn set(&self, mut known: Known) {
+        let (left, mut asked) = (self.left(&known), self.asked.get());
+        if !left.contrast {
+            (known.desktop_contrast, asked.contrast) = (None, false);
+        }
+        if !left.motion {
+            (known.desktop_motion, asked.motion) = (None, false);
+        }
+        if !left.text_scale {
+            (known.desktop_text_scale, asked.text_scale) = (None, false);
+        }
+        self.known.set(known);
+        self.asked.set(asked);
+    }
+    /// Takes the first reads of a portal session. With `None`, no portal answered, and what one said earlier stands. Asks
+    /// the schemas when they are left a setting they were not asked for yet, or when the portal says something else than
+    /// before, so a session that ends and starts over with the same answers does not ask again each time.
+    async fn begin(&self, portal: Option<Known>) {
+        let before = self.known.get();
+        let Known { desktop_contrast, desktop_motion, desktop_text_scale, .. } = before;
+        let known = Known { desktop_contrast, desktop_motion, desktop_text_scale, ..portal.unwrap_or(before) };
+        if known != before {
+            // A read still running may have seen the older settings.
+            self.taken_at.set(self.tick());
+        }
+        if known.portal_contrast != before.portal_contrast {
+            self.asked.set(Left { contrast: false, ..self.asked.get() });
+        }
+        self.set(known);
+        self.started.set(true);
+        let (left, asked) = (self.left(&known), self.asked.get());
+        if known != before || (left.contrast && !asked.contrast) || (left.motion && !asked.motion) || (left.text_scale && !asked.text_scale) {
+            self.read().await;
+        }
+    }
+    /// Asks the schemas when the first attempt ended before `begin`. A session's answers stay until the next one's.
+    async fn ended(&self, shared: &Shared) {
+        if !self.started.replace(true) {
+            self.read().await;
+            self.publish(shared);
+        }
+    }
+    /// Asks the schemas for what the portal leaves to them. The answers are dropped when the portal changed its own or a
+    /// later read was taken meanwhile. A key without an answer keeps its last one, except a contrast from before the
+    /// portal's last change.
+    async fn read(&self) {
+        if self.schemas == Schemas::Other {
+            return;
+        }
+        let began = self.tick();
+        let left = self.left(&self.known.get());
+        let contrast = async {
+            if !left.contrast {
+                return None;
+            }
+            desktop::high_contrast(self.schemas, &self.ask).await.map(|high| if high { Contrast::High } else { Contrast::Standard })
+        };
+        let motion = async {
+            if !left.motion {
+                return None;
+            }
+            desktop::reduced_motion(self.schemas, &self.ask).await
+        };
+        let text_scale = async {
+            if !left.text_scale {
+                return None;
+            }
+            gsettings_text_scale(&(self.ask)(self.schemas.text_scale_schema()?, TEXT_SCALE_KEY).await?)
+        };
+        let (contrast, (motion, text_scale)) = zip(contrast, zip(motion, text_scale)).await;
+        if self.taken_at.get() > began {
+            return;
+        }
+        self.taken_at.set(began);
+        let asked = self.asked.get();
+        self.asked.set(Left {
+            contrast: asked.contrast || left.contrast,
+            motion: asked.motion || left.motion,
+            text_scale: asked.text_scale || left.text_scale,
+        });
+        let mut known = self.known.get();
+        if !asked.contrast || contrast.is_some() {
+            known.desktop_contrast = contrast;
+        }
+        known.desktop_motion = motion.or(known.desktop_motion);
+        known.desktop_text_scale = text_scale.or(known.desktop_text_scale);
+        self.set(known);
+    }
+    /// Reads the schemas again after each message of `Shared::schemas_due`, once the first portal attempt has asked them.
+    async fn follow(&self, shared: &Shared) {
+        while shared.schemas_due.1.recv().await.is_ok() {
+            if self.started.get() {
+                self.read().await;
+                self.publish(shared);
+            }
+        }
+    }
+    /// Takes the contrast the portal changed to.
+    fn contrast_changed(&self, shared: &Shared, contrast: Contrast) {
+        self.asked.set(Left { contrast: false, ..self.asked.get() });
+        self.portal_changed(shared, |known| known.portal_contrast = Some(contrast));
+    }
+    /// Takes a change of the portal's, publishes it, and has the schemas read again.
+    fn portal_changed(&self, shared: &Shared, change: impl FnOnce(&mut Known)) {
+        let mut known = self.known.get();
+        change(&mut known);
+        self.set(known);
+        self.taken_at.set(self.tick());
+        self.publish(shared);
+        // A full channel already holds a message for a read that has not begun.
+        let _ = shared.schemas_due.0.try_send(());
+    }
+    /// Publishes each setting that has an answer, and that the contrast has none any more. A contrast left to the schemas
+    /// waits until a read of theirs is taken.
+    fn publish(&self, shared: &Shared) {
+        let known = self.known.get();
+        let waits = self.schemas != Schemas::Other && self.left(&known).contrast && !self.asked.get().contrast;
+        if !waits {
+            match known.contrast() {
+                Some(contrast) => shared.publish_contrast(contrast),
+                None => shared.publish_code(&shared.contrast, 0),
+            }
+        }
+        if let Some(reduced) = known.reduced_motion() {
+            shared.publish_motion(reduced);
+        }
+        if let Some(scale) = known.text_scale() {
+            shared.publish_text_scale(scale);
+        }
+    }
+}
 /// The schema whose caret keys the desktop applies: Cinnamon's own, or GNOME's. `None` elsewhere, where GTK's settings
 /// files answer.
 fn caret_schema(shared: &Shared) -> Option<&'static str> {
@@ -290,15 +516,30 @@ async fn bounded<T>(future: impl std::future::Future<Output = T>) -> Option<T> {
     .await
 }
 async fn read_with<T>(connection: &zbus::Connection, namespace: &str, key: &str, answer: impl Fn(&Value<'_>, bool) -> Option<T>) -> Option<T> {
+    read_or_missing(connection, namespace, key, answer).await.flatten()
+}
+/// `Some(None)` when the portal says it has no such key; `None` when the read failed or its answer is malformed.
+async fn read_or_missing<T>(
+    connection: &zbus::Connection,
+    namespace: &str,
+    key: &str,
+    answer: impl Fn(&Value<'_>, bool) -> Option<T>,
+) -> Option<Option<T>> {
+    let mut missing = None;
     for (method, legacy) in [("ReadOne", false), ("Read", true)] {
-        if let Some(Ok(message)) = bounded(connection.call_method(Some(DEST), PATH, Some(IFACE), method, &(namespace, key))).await
-            && let Ok(value) = message.body().deserialize::<OwnedValue>()
-            && let Some(answer) = answer(&value, legacy)
-        {
-            return Some(answer);
+        match bounded(connection.call_method(Some(DEST), PATH, Some(IFACE), method, &(namespace, key))).await {
+            Some(Ok(message)) => {
+                if let Ok(value) = message.body().deserialize::<OwnedValue>()
+                    && let Some(answer) = answer(&value, legacy)
+                {
+                    return Some(Some(answer));
+                }
+            }
+            Some(Err(zbus::Error::MethodError(name, ..))) if name.as_str() == NOT_FOUND => missing = Some(None),
+            _ => {}
         }
     }
-    None
+    missing
 }
 async fn read(connection: &zbus::Connection, namespace: &str, gnome: bool) -> Option<Option<Theme>> {
     read_with(connection, namespace, KEY, |value, legacy| reply(namespace, value, legacy, gnome)).await
@@ -322,8 +563,6 @@ fn owner_rule() -> zbus::Result<zbus::MatchRule<'static>> {
         .arg(0, DEST)?
         .build())
 }
-/// What `gsettings get schema key` prints, or `None`.
-type Ask = Box<dyn Fn(&'static str, &'static str) -> Pin<Box<dyn Future<Output = Option<String>>>>>;
 /// The one-shot reads used when the portal can't answer, each at most once per watcher: the
 /// `gsettings` reads, and the motion settings files under the config folder.
 pub(super) struct Fallbacks {
@@ -331,8 +570,6 @@ pub(super) struct Fallbacks {
     layout_used: bool,
     icons_used: bool,
     motion_used: bool,
-    text_scale_used: bool,
-    desktop_used: bool,
     ask: Ask,
     config_home: Option<PathBuf>,
 }
@@ -345,31 +582,7 @@ fn config_home() -> Option<PathBuf> {
 }
 impl Fallbacks {
     fn from_env() -> Self {
-        Self {
-            theme_used: false,
-            layout_used: false,
-            icons_used: false,
-            motion_used: false,
-            text_scale_used: false,
-            desktop_used: false,
-            ask: ask_gsettings(),
-            config_home: config_home(),
-        }
-    }
-    /// The desktop's own contrast and motion answers (Cinnamon's and GNOME's schemas), where the portal asks for no
-    /// more contrast or has no motion answer of GNOME's.
-    async fn desktop(&mut self, schemas: Schemas, answers: &mut Answers<'_>) {
-        if std::mem::replace(&mut self.desktop_used, true) || schemas == Schemas::Other {
-            return;
-        }
-        if answers.portal_contrast != Some(Contrast::High) {
-            answers.desktop_contrast = desktop::high_contrast(schemas, |schema, key| self.get(schema, key))
-                .await
-                .map(|high| if high { Contrast::High } else { Contrast::Standard });
-        }
-        if schemas == Schemas::Cinnamon || answers.gnome_motion.is_none() {
-            answers.desktop_motion = desktop::reduced_motion(schemas, |schema, key| self.get(schema, key)).await;
-        }
+        Self { theme_used: false, layout_used: false, icons_used: false, motion_used: false, ask: ask_gsettings(), config_home: config_home() }
     }
     /// The settings files' motion answer, for a session with no bus or a portal that knows none
     /// of the three motion keys.
@@ -412,13 +625,6 @@ impl Fallbacks {
         changed.publish_layout(shared, self.layout().await);
         changed.publish_icons(shared, self.icons().await);
     }
-    /// The text size from the desktop's own schema, where the portal passed on none.
-    async fn text_scale(&mut self, schemas: Schemas) -> Option<Option<f32>> {
-        if std::mem::replace(&mut self.text_scale_used, true) {
-            return None;
-        }
-        gsettings_text_scale(&self.get(schemas.text_scale_schema()?, TEXT_SCALE_KEY).await?)
-    }
 }
 /// Asks this system's `gsettings`. From a Flatpak it runs on the host, where the desktop's settings are; the portal is
 /// asked from inside, as it is meant to be.
@@ -431,6 +637,7 @@ fn ask_gsettings() -> Ask {
 }
 pub(super) async fn watch(shared: Arc<Shared>) {
     let gnome_caret = GnomeCaret::default();
+    let desktop = DesktopSettings::new(shared.schemas, ask_gsettings());
     let caret = async {
         if let Some(schema) = caret_schema(&shared) {
             gnome_caret.follow_activation(&shared, || gsettings_caret(schema)).await;
@@ -438,7 +645,7 @@ pub(super) async fn watch(shared: Arc<Shared>) {
             follow_caret_files(&shared, &config_home).await;
         }
     };
-    zip(caret, watch_portal(&shared, &gnome_caret)).await;
+    zip(zip(caret, desktop.follow(&shared)), watch_portal(&shared, &gnome_caret, &desktop)).await;
 }
 /// Publishes the caret blink of the settings files now and each time the app becomes active. The files are read on
 /// another thread, so a slow disk doesn't hold up the portal's changes.
@@ -458,12 +665,13 @@ async fn follow_caret_files(shared: &Shared, config_home: &Path) {
         }
     }
 }
-async fn watch_portal(shared: &Shared, gnome_caret: &GnomeCaret) {
+async fn watch_portal(shared: &Shared, gnome_caret: &GnomeCaret, desktop: &DesktopSettings) {
     let mut retry = Duration::from_secs(5);
     let mut fallbacks = Fallbacks::from_env();
     loop {
         let mut connected = false;
-        let _ = session(shared, gnome_caret, &mut fallbacks, &mut connected).await;
+        let _ = session(shared, gnome_caret, desktop, &mut fallbacks, &mut connected).await;
+        desktop.ended(shared).await;
         // No session bus, no portal and an empty fallback all end here without a publish.
         shared.settle();
         if let Some(schema) = caret_schema(shared) {
@@ -495,23 +703,27 @@ async fn gsettings(path: Option<&std::ffi::OsStr>, sandboxed: bool, schema: &str
     let text = crate::process::capture(&exe, args, TIMEOUT).await?;
     Some(text.trim().trim_matches('\'').to_string())
 }
-async fn session(shared: &Shared, gnome_caret: &GnomeCaret, fallbacks: &mut Fallbacks, connected: &mut bool) -> Option<()> {
+async fn session(
+    shared: &Shared,
+    gnome_caret: &GnomeCaret,
+    desktop: &DesktopSettings,
+    fallbacks: &mut Fallbacks,
+    connected: &mut bool,
+) -> Option<()> {
     let connection = match zbus::connection::Builder::session() {
         Ok(builder) => bounded(builder.method_timeout(TIMEOUT).build()).await.and_then(Result::ok),
         Err(_) => None,
     };
     let Some(connection) = connection else {
         // Contrast, motion and text size first: `wait_first` settles with the theme.
-        let mut answers = Answers::default();
-        fallbacks.desktop(shared.schemas, &mut answers).await;
-        let text_scale = fallbacks.text_scale(shared.schemas).await;
-        publish_first_reads(shared, fallbacks, &answers, text_scale);
+        desktop.begin(None).await;
+        publish_first_reads(shared, fallbacks, desktop);
         let changed = Changed::default();
         fallbacks.theme(shared, &changed).await;
         fallbacks.layout_and_icons(shared, &changed).await;
         return None;
     };
-    watch_connection(shared, gnome_caret, fallbacks, connected, connection).await
+    watch_connection(shared, gnome_caret, desktop, fallbacks, connected, connection).await
 }
 enum Event {
     Setting(zbus::Result<zbus::Message>),
@@ -528,6 +740,10 @@ struct Changed {
     theme: Cell<bool>,
     layout: Cell<bool>,
     icons: Cell<bool>,
+    contrast: Cell<bool>,
+    /// Whether the motion keys were read again after a change of one.
+    motion: Cell<bool>,
+    text_scale: Cell<bool>,
     caret: Cell<Caret>,
 }
 impl Changed {
@@ -543,46 +759,34 @@ impl Changed {
             shared.publish_icons(icons);
         }
     }
+    /// The contrast, motion and text size in `now` that the portal has said changed, else those of its `first` reads.
+    fn or_first(&self, now: Known, first: Known) -> Known {
+        let mut known = first;
+        if self.contrast.get() {
+            known.portal_contrast = now.portal_contrast;
+        }
+        if self.motion.get() {
+            (known.motion, known.gnome_motion, known.kde_motion) = (now.motion, now.gnome_motion, now.kde_motion);
+        }
+        if self.text_scale.get() {
+            known.portal_text_scale = now.portal_text_scale;
+        }
+        known
+    }
 }
 /// The latest valid answer from each source of a setting that combines several namespaces.
 #[derive(Default)]
 struct Answers<'a> {
     standard: Option<Option<Theme>>,
     gnome: Option<Option<Theme>>,
-    motion: Option<bool>,
-    gnome_motion: Option<bool>,
-    kde_motion: Option<bool>,
-    /// The desktop's own schemas, read once (`Fallbacks::desktop`).
-    desktop_motion: Option<bool>,
-    portal_contrast: Option<Contrast>,
-    /// The desktop's own schemas, read once where the portal asked for no more contrast.
-    desktop_contrast: Option<Contrast>,
+    /// Where changes of contrast, motion and text size go; `None` ignores them.
+    desktop: Option<&'a DesktopSettings>,
     /// Where changes of the caret keys of `caret_schema` go; `None` ignores them.
     gnome_caret: Option<&'a GnomeCaret>,
     /// Where changes are noted for the first reads still under way.
     changed: Option<&'a Changed>,
 }
 impl Answers<'_> {
-    /// The motion keys as one: any asking for reduced motion wins, then any answering at
-    /// all; `None` when none answers.
-    fn reduced_motion(&self) -> Option<bool> {
-        let answers = [self.motion, self.gnome_motion, self.kde_motion, self.desktop_motion];
-        if answers.contains(&Some(true)) { Some(true) } else { answers.into_iter().flatten().next() }
-    }
-    /// The portal asking for more contrast wins; otherwise the desktop's own answer, then the portal's.
-    fn contrast(&self) -> Option<Contrast> {
-        if self.portal_contrast == Some(Contrast::High) { self.portal_contrast } else { self.desktop_contrast.or(self.portal_contrast) }
-    }
-    fn publish_motion(&self, shared: &Shared) {
-        if let Some(reduced) = self.reduced_motion() {
-            shared.publish_motion(reduced);
-        }
-    }
-    /// Replaces the three motion answers with a fresh read and publishes them.
-    fn reread_motion(&mut self, shared: &Shared, (motion, gnome_motion, kde_motion): MotionReads) {
-        (self.motion, self.gnome_motion, self.kde_motion) = (motion, gnome_motion, kde_motion);
-        self.publish_motion(shared);
-    }
     /// Notes a change the portal has said, and in `slot` what the first reads need to know of it.
     fn note(&self, slot: impl FnOnce(&Changed)) {
         if let Some(changed) = self.changed {
@@ -607,17 +811,18 @@ impl Answers<'_> {
             }
             (STANDARD, CONTRAST_KEY) => {
                 if let Some(contrast) = decode_contrast(namespace, value) {
-                    self.note(|_| ());
-                    self.portal_contrast = Some(contrast);
-                    if let Some(contrast) = self.contrast() {
-                        shared.publish_contrast(contrast);
+                    self.note(|changed| changed.contrast.set(true));
+                    if let Some(desktop) = self.desktop {
+                        desktop.contrast_changed(shared, contrast);
                     }
                 }
             }
             (_, TEXT_SCALE_KEY) if shared.schemas.text_scale_schema() == Some(namespace) => {
                 if let Some(scale) = decode_text_scale(value) {
-                    self.note(|_| ());
-                    shared.publish_text_scale(scale);
+                    self.note(|changed| changed.text_scale.set(true));
+                    if let Some(desktop) = self.desktop {
+                        desktop.portal_changed(shared, |known| known.portal_text_scale = Some(scale));
+                    }
                 }
             }
             (_, CARET_KEY | CARET_TIME_KEY) if caret_schema(shared) == Some(namespace) => {
@@ -632,12 +837,13 @@ impl Answers<'_> {
             }
             (STANDARD, MOTION_KEY) | (GNOME, ANIMATIONS_KEY) | (KDE, KDE_MOTION_KEY) => {
                 let Some(reduced) = decode_motion(namespace, value) else { return };
-                match namespace {
-                    STANDARD => self.motion = Some(reduced),
-                    GNOME => self.gnome_motion = Some(reduced),
-                    _ => self.kde_motion = Some(reduced),
-                }
-                self.publish_motion(shared);
+                self.note(|changed| changed.motion.set(true));
+                let Some(desktop) = self.desktop else { return };
+                desktop.portal_changed(shared, |known| match namespace {
+                    STANDARD => known.motion = Some(reduced),
+                    GNOME => known.gnome_motion = Some(reduced),
+                    _ => known.kde_motion = Some(reduced),
+                });
             }
             (STANDARD | GNOME, KEY) => {
                 let Some(answer) = decode(namespace, value, shared.gnome) else { return };
@@ -716,17 +922,11 @@ async fn read_caret(connection: &zbus::Connection, shared: &Shared, schema: Opti
     Caret { blink: blink.and_then(|caret| caret.blink), cycle: cycle.and_then(|caret| caret.cycle) }
 }
 /// Publishes the contrast, motion and text scale of the first reads.
-fn publish_first_reads(shared: &Shared, fallbacks: &mut Fallbacks, answers: &Answers<'_>, text_scale: Option<Option<f32>>) {
-    if let Some(contrast) = answers.contrast() {
-        shared.publish_contrast(contrast);
-    }
-    match answers.reduced_motion() {
-        Some(reduced) => shared.publish_motion(reduced),
-        // A portal that knows none of the keys (a bare window manager's) leaves the files to answer.
-        None => fallbacks.motion(shared),
-    }
-    if let Some(scale) = text_scale {
-        shared.publish_text_scale(scale);
+fn publish_first_reads(shared: &Shared, fallbacks: &mut Fallbacks, desktop: &DesktopSettings) {
+    desktop.publish(shared);
+    // A portal that knows none of the keys (a bare window manager's) leaves the files to answer.
+    if desktop.known.get().reduced_motion().is_none() {
+        fallbacks.motion(shared);
     }
 }
 /// Runs both futures until `first` is done. Gives its output, and a future for the output of `second`.
@@ -769,6 +969,7 @@ async fn beside_changes<'a, A>(
 async fn watch_connection(
     shared: &Shared,
     gnome_caret: &GnomeCaret,
+    desktop: &DesktopSettings,
     fallbacks: &mut Fallbacks,
     connected: &mut bool,
     connection: zbus::Connection,
@@ -792,41 +993,36 @@ async fn watch_connection(
     let reads = zip(
         zip(
             zip(read(&connection, STANDARD, shared.gnome), read(&connection, GNOME, shared.gnome)),
-            zip(read_with(&connection, STANDARD, CONTRAST_KEY, contrast_reply), read_motion(&connection)),
+            zip(read_or_missing(&connection, STANDARD, CONTRAST_KEY, contrast_reply), read_motion(&connection)),
         ),
         read_text_scale(&connection, shared.schemas),
     );
     // The caret is asked for at the same time, so a portal slow to start answers both or neither, but
     // the theme never waits for it.
-    let ((((standard, gnome), (portal_contrast, (motion, gnome_motion, kde_motion))), (text_scale, gnome_text_scale)), caret) =
+    let ((((standard, gnome), (contrast, (motion, gnome_motion, kde_motion))), (portal_text_scale, gnome_text_scale)), caret) =
         first_of_two(reads, read_caret(&connection, shared, caret_schema(shared), gnome_caret)).await;
     let changed = Changed::default();
-    let mut answers = Answers {
-        standard,
-        gnome,
-        motion,
-        gnome_motion,
-        kde_motion,
-        portal_contrast,
-        gnome_caret: Some(gnome_caret),
-        changed: Some(&changed),
-        ..Answers::default()
-    };
+    let mut answers = Answers { standard, gnome, desktop: Some(desktop), gnome_caret: Some(gnome_caret), changed: Some(&changed) };
+    let portal_contrast = contrast.flatten();
+    let mut portal = Known { portal_contrast, motion, gnome_motion, kde_motion, portal_text_scale, gnome_text_scale, ..Known::default() };
+    let earlier = desktop.known.get();
+    // The bus is there without the portal too, and then every read fails.
+    let answered = combined(standard, gnome).is_some() || portal != Known::default();
+    if contrast.is_none() {
+        // A read that failed does not say that the key is gone, so what the portal said earlier stands.
+        portal.portal_contrast = earlier.portal_contrast;
+    }
+    portal.publish_final(shared);
+    // With no answer but that the contrast key is missing, only the earlier contrast goes.
+    let first = if answered { portal } else { Known { portal_contrast: portal.portal_contrast, ..earlier } };
     // The desktop's own schemas answer before the theme settles `wait_first`, so the first frame has them too. The
     // caret's reads go on beside them.
-    let schemas = async {
-        fallbacks.desktop(shared.schemas, &mut answers).await;
-        match text_scale {
-            Some(scale) => Some(scale),
-            None => fallbacks.text_scale(shared.schemas).await.or(gnome_text_scale),
-        }
-    };
-    let (text_scale, caret) = first_of_two(schemas, caret).await;
-    publish_first_reads(shared, fallbacks, &answers, text_scale);
+    let ((), caret) = first_of_two(desktop.begin(Some(first)), caret).await;
+    publish_first_reads(shared, fallbacks, desktop);
     // The reads left can take seconds, so changes are followed beside them. The reads finish also when the portal goes
     // away, as each fallback is asked only once. `caret` is always polled beside the other reads: left alone, its timeout
     // could pass with the answer already there.
-    let changes = follow(shared, &connection, &mut settings, &mut owners, &mut answers);
+    let changes = follow(shared, &connection, desktop, &mut settings, &mut owners, &mut answers);
     if let Some(theme) = combined(standard, gnome) {
         shared.publish(theme);
         *connected = true;
@@ -853,9 +1049,16 @@ async fn watch_connection(
         }
     }
     *connected = true;
+    let reads = async {
+        if !answered {
+            // The portal is there, so it has none of the first reads' keys and an earlier portal's go.
+            desktop.begin(Some(changed.or_first(desktop.known.get(), portal))).await;
+            publish_first_reads(shared, fallbacks, desktop);
+        }
+        read_after_theme(shared, fallbacks, &connection, &changed).await;
+    };
     let caret = take_caret(shared, gnome_caret, changed.caret.get().or(caret));
-    let rest = zip(read_after_theme(shared, fallbacks, &connection, &changed), caret);
-    zip(rest, changes).await.1
+    zip(zip(reads, caret), changes).await.1
 }
 /// Takes the caret's first answers of a portal session, on a desktop with a `caret_schema` only.
 async fn take_caret(shared: &Shared, gnome_caret: &GnomeCaret, caret: Caret) {
@@ -880,6 +1083,7 @@ async fn read_after_theme(shared: &Shared, fallbacks: &mut Fallbacks, connection
 async fn follow(
     shared: &Shared,
     connection: &zbus::Connection,
+    desktop: &DesktopSettings,
     settings: &mut [zbus::MessageStream],
     owners: &mut zbus::MessageStream,
     answers: &mut Answers<'_>,
@@ -904,7 +1108,8 @@ async fn follow(
             Event::Motion(reads) => {
                 motion = None;
                 if !motion_due {
-                    answers.reread_motion(shared, reads);
+                    answers.note(|changed| changed.motion.set(true));
+                    desktop.portal_changed(shared, |known| (known.motion, known.gnome_motion, known.kde_motion) = reads);
                 }
                 continue;
             }
@@ -935,15 +1140,15 @@ async fn follow(
 #[cfg(test)]
 mod tests {
     use super::{
-        ANIMATIONS_KEY, Answers, CARET_KEY, CARET_TIME_KEY, Caret, Fallbacks, GNOME, GnomeCaret, KDE, KDE_MOTION_KEY, MOTION_KEY, STANDARD, Schemas,
-        decode, decode_motion,
+        ANIMATIONS_KEY, Answers, Ask, CARET_KEY, CARET_TIME_KEY, CONTRAST_KEY, Caret, DesktopSettings, Fallbacks, GNOME, GnomeCaret, KDE,
+        KDE_MOTION_KEY, Known, MOTION_KEY, STANDARD, Schemas, decode, decode_motion,
     };
     use crate::appearance::is_gnome_session;
-    use crate::appearance::{CaretBlink, Shared, Theme, Watcher};
+    use crate::appearance::{CaretBlink, Contrast, Shared, Theme, Watcher};
     use craft_testkit::deadline::with_deadline;
     use std::cell::Cell;
     use std::sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     };
     use std::time::Duration;
@@ -951,13 +1156,293 @@ mod tests {
     // the answer to the desktop's own schemas (Cinnamon's theme, GNOME's switch), which answer only through `gsettings`.
     #[test]
     fn the_portal_asking_for_more_contrast_wins_and_otherwise_the_desktop_answers() {
-        use crate::appearance::Contrast::{High, Standard};
-        let of = |portal_contrast, desktop_contrast| Answers { portal_contrast, desktop_contrast, ..Answers::default() }.contrast();
+        use Contrast::{High, Standard};
+        let of = |portal_contrast, desktop_contrast| Known { portal_contrast, desktop_contrast, ..Known::default() }.contrast();
         assert_eq!(of(Some(High), Some(Standard)), Some(High));
         assert_eq!(of(Some(Standard), Some(High)), Some(High));
         assert_eq!(of(None, Some(High)), Some(High));
         assert_eq!(of(Some(Standard), None), Some(Standard));
         assert_eq!(of(None, None), None);
+    }
+    const GNOME_SWITCH: (&str, &str) = ("org.gnome.desktop.a11y.interface", "high-contrast");
+    const GNOME_MOTION: (&str, &str) = (GNOME, ANIMATIONS_KEY);
+    const GNOME_TEXT: (&str, &str) = (GNOME, super::TEXT_SCALE_KEY);
+    const CINNAMON_THEME: (&str, &str) = ("org.cinnamon.desktop.interface", "gtk-theme");
+    /// What a pretend `gsettings` prints for each schema and key, and which it was asked for.
+    #[derive(Clone, Default)]
+    struct Schema(Arc<Mutex<Printed>>);
+    #[derive(Default)]
+    struct Printed {
+        says: std::collections::HashMap<(&'static str, &'static str), &'static str>,
+        /// The key whose read never ends, and where to say that it began.
+        hangs: Option<((&'static str, &'static str), async_channel::Sender<()>)>,
+        asked: Vec<(&'static str, &'static str)>,
+    }
+    impl Schema {
+        fn says(&self, key: (&'static str, &'static str), text: &'static str) {
+            self.0.lock().unwrap().says.insert(key, text);
+        }
+        /// `gsettings` fails for `key` from now on.
+        fn fails(&self, key: (&'static str, &'static str)) {
+            self.0.lock().unwrap().says.remove(&key);
+        }
+        /// `gsettings` never answers for `key` from now on. Gives a message when it is asked.
+        fn hangs(&self, key: (&'static str, &'static str)) -> async_channel::Receiver<()> {
+            let (began, begins) = async_channel::unbounded();
+            self.0.lock().unwrap().hangs = Some((key, began));
+            begins
+        }
+        /// The keys asked for since the last call, sorted.
+        fn asked(&self) -> Vec<(&'static str, &'static str)> {
+            let mut asked = std::mem::take(&mut self.0.lock().unwrap().asked);
+            asked.sort_unstable();
+            asked
+        }
+        fn ask(&self) -> Ask {
+            let printed = Arc::clone(&self.0);
+            Box::new(move |schema, key| {
+                let mut printed = printed.lock().unwrap();
+                printed.asked.push((schema, key));
+                if let Some((hung, began)) = &printed.hangs
+                    && *hung == (schema, key)
+                {
+                    let _ = began.try_send(());
+                    return Box::pin(std::future::pending::<Option<String>>());
+                }
+                Box::pin(std::future::ready(printed.says.get(&(schema, key)).map(ToString::to_string)))
+            })
+        }
+    }
+    /// The published contrast: 0 unknown, 1 standard, 2 high.
+    fn contrast(shared: &Shared) -> u8 {
+        shared.contrast.load(Ordering::Acquire)
+    }
+    /// Runs `desktop.follow` until it waits for the next message.
+    fn follow_now(desktop: &DesktopSettings, shared: &Shared) {
+        use futures_lite::future::{block_on, poll_once};
+        assert_eq!(block_on(poll_once(desktop.follow(shared))), None);
+    }
+    // The schemas send no changes, so a theme or switch changed while the app was in the background is seen when the app
+    // becomes active again.
+    #[test]
+    fn the_desktops_own_contrast_is_read_again_when_the_app_becomes_active() -> Result<(), Box<dyn std::error::Error>> {
+        for (schemas, key, plain, high) in
+            [(Schemas::Cinnamon, CINNAMON_THEME, "Mint-Y", "HighContrast"), (Schemas::Gnome, GNOME_SWITCH, "false", "true")]
+        {
+            let schema = Schema::default();
+            schema.says(key, plain);
+            let (woken, wakes) = std::sync::mpsc::channel();
+            let asks = schema.clone();
+            let watcher = Watcher::spawn(
+                true,
+                move || {
+                    let _ = woken.send(());
+                },
+                move |shared| async move {
+                    let desktop = DesktopSettings::new(schemas, asks.ask());
+                    desktop.begin(Some(Known { portal_contrast: Some(Contrast::Standard), ..Known::default() })).await;
+                    desktop.publish(&shared);
+                    desktop.follow(&shared).await;
+                },
+            )
+            .ok_or("worker creation failed")?;
+            let mut wakes = with_deadline(HANG_GUARD, "the first read", move || wakes.recv().map(|()| wakes))?;
+            assert_eq!(watcher.contrast(), Some(Contrast::Standard), "{schemas:?}");
+            for (text, expected) in [(high, Contrast::High), (plain, Contrast::Standard)] {
+                watcher.set_active(false);
+                schema.says(key, text);
+                watcher.set_active(true);
+                wakes = with_deadline(HANG_GUARD, "the read on activation", move || wakes.recv().map(|()| wakes))?;
+                assert_eq!(watcher.contrast(), Some(expected), "{schemas:?} {text}");
+            }
+        }
+        Ok(())
+    }
+    // The portal's 0 is no preference: the desktop's own answer still counts, but not one from before the portal's change.
+    #[test]
+    fn a_contrast_the_portal_changed_outdates_the_desktops_older_answer() {
+        use futures_lite::future::block_on;
+        let shared = Shared::new(false, Box::new(|| {}));
+        let schema = Schema::default();
+        schema.says(GNOME_SWITCH, "true");
+        let desktop = DesktopSettings::new(Schemas::Gnome, schema.ask());
+        block_on(desktop.begin(Some(Known { portal_contrast: Some(Contrast::Standard), ..Known::default() })));
+        desktop.publish(&shared);
+        assert_eq!(contrast(&shared), 2, "no preference leaves the answer to the desktop");
+
+        let mut answers = Answers { desktop: Some(&desktop), ..Answers::default() };
+        schema.says(GNOME_SWITCH, "false");
+        answers.apply(&shared, STANDARD, CONTRAST_KEY, &Value::U32(0));
+        assert_eq!(contrast(&shared), 2, "the change is not shown before the desktop has answered");
+        follow_now(&desktop, &shared);
+        assert_eq!(contrast(&shared), 1);
+
+        answers.apply(&shared, STANDARD, CONTRAST_KEY, &Value::U32(1));
+        assert_eq!(contrast(&shared), 2, "the portal asking for more wins at once");
+        schema.asked();
+        follow_now(&desktop, &shared);
+        assert!(!schema.asked().contains(&GNOME_SWITCH), "and the desktop isn't asked");
+        schema.says(GNOME_SWITCH, "true");
+        answers.apply(&shared, STANDARD, CONTRAST_KEY, &Value::U32(0));
+        assert_eq!(contrast(&shared), 2, "the contrast stands until the desktop has answered");
+        follow_now(&desktop, &shared);
+        assert_eq!(contrast(&shared), 2, "the desktop still asks for more");
+
+        // A read that fails keeps the last answer, unless the portal's own is newer.
+        schema.fails(GNOME_SWITCH);
+        assert!(shared.schemas_due.0.try_send(()).is_ok());
+        follow_now(&desktop, &shared);
+        assert_eq!(contrast(&shared), 2, "a failed read on activation keeps the last answer");
+        answers.apply(&shared, STANDARD, CONTRAST_KEY, &Value::U32(0));
+        follow_now(&desktop, &shared);
+        assert_eq!(contrast(&shared), 1, "the portal's newer answer counts where the desktop has none");
+    }
+    // A portal that starts again without the contrast key takes its earlier answer along: where the desktop has none
+    // either, the contrast is unknown again.
+    #[test]
+    fn a_contrast_nothing_answers_any_more_is_unknown_again() {
+        use futures_lite::future::block_on;
+        for schemas in [Schemas::Gnome, Schemas::Cinnamon, Schemas::Other] {
+            let shared = Shared::new(false, Box::new(|| {}));
+            let desktop = DesktopSettings::new(schemas, Schema::default().ask());
+            block_on(desktop.begin(Some(Known { portal_contrast: Some(Contrast::High), ..Known::default() })));
+            desktop.publish(&shared);
+            assert_eq!(contrast(&shared), 2, "{schemas:?}: the portal asks for more");
+            block_on(desktop.begin(None));
+            desktop.publish(&shared);
+            assert_eq!(contrast(&shared), 2, "{schemas:?}: without a portal, what one said earlier stands");
+            block_on(desktop.begin(Some(Known::default())));
+            desktop.publish(&shared);
+            assert_eq!(contrast(&shared), 0, "{schemas:?}: neither the portal nor the desktop has an answer");
+        }
+    }
+    // A read that began before the portal's change may have seen the older setting, so its answer is dropped.
+    #[test]
+    fn a_read_from_before_the_portals_change_is_dropped() {
+        use futures_lite::future::{block_on, poll_once};
+        let shared = Shared::new(false, Box::new(|| {}));
+        let (send, sent) = async_channel::unbounded::<&'static str>();
+        let ask: Ask = Box::new(move |schema, key| {
+            let sent = sent.clone();
+            Box::pin(async move { if (schema, key) == GNOME_SWITCH { sent.recv().await.ok().map(str::to_owned) } else { None } })
+        });
+        let desktop = DesktopSettings::new(Schemas::Gnome, ask);
+        desktop.started.set(true);
+        assert!(shared.schemas_due.0.try_send(()).is_ok());
+        let mut follow = std::pin::pin!(desktop.follow(&shared));
+        assert_eq!(block_on(poll_once(follow.as_mut())), None);
+
+        desktop.contrast_changed(&shared, Contrast::Standard);
+        assert!(send.try_send("false").is_ok());
+        assert_eq!(block_on(poll_once(follow.as_mut())), None);
+        assert_eq!(contrast(&shared), 0, "the older read's answer is dropped");
+        assert!(send.try_send("true").is_ok());
+        assert_eq!(block_on(poll_once(follow.as_mut())), None);
+        assert_eq!(contrast(&shared), 2, "and the schemas are read again");
+    }
+    // When a new portal session omits contrast, the published contrast stands until the new schema read is taken.
+    #[test]
+    fn the_published_contrast_stands_until_the_new_sessions_read_is_taken() {
+        use futures_lite::future::{block_on, poll_once};
+        let shared = Shared::new(false, Box::new(|| {}));
+        let (send, sent) = async_channel::unbounded::<Option<&'static str>>();
+        let ask: Ask = Box::new(move |schema, key| {
+            let sent = sent.clone();
+            Box::pin(async move { if (schema, key) == GNOME_SWITCH { sent.recv().await.ok().flatten().map(str::to_owned) } else { None } })
+        });
+        let desktop = DesktopSettings::new(Schemas::Gnome, ask);
+        assert!(send.try_send(None).is_ok());
+        block_on(desktop.begin(Some(Known { portal_contrast: Some(Contrast::Standard), ..Known::default() })));
+        desktop.publish(&shared);
+        assert_eq!(contrast(&shared), 1);
+
+        assert!(shared.schemas_due.0.try_send(()).is_ok());
+        let mut follow = std::pin::pin!(desktop.follow(&shared));
+        assert_eq!(block_on(poll_once(follow.as_mut())), None);
+        let mut begin = std::pin::pin!(desktop.begin(Some(Known::default())));
+        assert_eq!(block_on(poll_once(begin.as_mut())), None);
+
+        assert!(send.try_send(Some("false")).is_ok());
+        assert_eq!(block_on(poll_once(follow.as_mut())), None);
+        assert_eq!(contrast(&shared), 1, "the older read is dropped and the new one has not answered");
+
+        assert!(send.try_send(Some("true")).is_ok());
+        assert_eq!(block_on(poll_once(begin.as_mut())), Some(()));
+        desktop.publish(&shared);
+        assert_eq!(contrast(&shared), 2, "the new session's read counts");
+    }
+    // Only what the portal leaves to the schemas is asked for: once at the start, then on each message, never per retry.
+    #[test]
+    fn the_schemas_are_asked_once_and_for_what_the_portal_lacks() {
+        use futures_lite::future::block_on;
+        let shared = Shared::new(false, Box::new(|| {}));
+        let schema = Schema::default();
+        schema.says(GNOME_SWITCH, "true");
+        schema.says(GNOME_MOTION, "false");
+        schema.says(GNOME_TEXT, "1.25");
+        let desktop = DesktopSettings::new(Schemas::Gnome, schema.ask());
+        assert!(shared.schemas_due.0.try_send(()).is_ok());
+        follow_now(&desktop, &shared);
+        assert!(schema.asked().is_empty(), "the portal is asked first");
+        let mut every_key = vec![GNOME_SWITCH, GNOME_MOTION, GNOME_TEXT];
+        every_key.sort_unstable();
+        for retry in [false, true, true] {
+            block_on(desktop.begin(None));
+            block_on(desktop.ended(&shared));
+            assert_eq!(schema.asked(), if retry { vec![] } else { every_key.clone() });
+        }
+        desktop.publish(&shared);
+        let published = |shared: &Shared| (contrast(shared), shared.motion.load(Ordering::Acquire), shared.text_scale.load(Ordering::Acquire));
+        assert_eq!(published(&shared), (2, 2, 1.25_f32.to_bits()));
+
+        schema.says(GNOME_MOTION, "true");
+        schema.says(GNOME_TEXT, "1.5");
+        assert!(shared.schemas_due.0.try_send(()).is_ok());
+        follow_now(&desktop, &shared);
+        assert_eq!(schema.asked(), every_key);
+        assert_eq!(published(&shared), (2, 1, 1.5_f32.to_bits()), "motion and text size are read again too");
+
+        // A portal without a contrast preference leaves the desktop's, and is not asked about twice when it starts again.
+        let portal =
+            Known { portal_contrast: Some(Contrast::Standard), gnome_motion: Some(false), portal_text_scale: Some(Some(1.0)), ..Known::default() };
+        for asks in [vec![GNOME_SWITCH], vec![]] {
+            block_on(desktop.begin(Some(portal)));
+            desktop.publish(&shared);
+            assert_eq!((schema.asked(), published(&shared)), (asks, (2, 1, 1.0_f32.to_bits())));
+        }
+        assert!(shared.schemas_due.0.try_send(()).is_ok());
+        follow_now(&desktop, &shared);
+        assert_eq!(schema.asked(), [GNOME_SWITCH], "the portal has the other two");
+
+        // One that asked for more contrast left the desktop's unread, so the next session without a preference asks, and
+        // so does one whose portal lacks what the last one had. No older answer of the schemas comes back meanwhile.
+        block_on(desktop.begin(Some(Known { portal_contrast: Some(Contrast::High), ..portal })));
+        block_on(desktop.ended(&shared));
+        assert!(schema.asked().is_empty());
+        block_on(desktop.begin(Some(portal)));
+        assert_eq!(schema.asked(), [GNOME_SWITCH]);
+        schema.fails(GNOME_TEXT);
+        schema.says(GNOME_SWITCH, "false");
+        block_on(desktop.begin(Some(Known { portal_contrast: Some(Contrast::High), ..portal })));
+        block_on(desktop.ended(&shared));
+        block_on(desktop.begin(Some(Known::default())));
+        desktop.publish(&shared);
+        assert_eq!(schema.asked(), every_key);
+        assert_eq!(published(&shared), (1, 1, 1.0_f32.to_bits()), "the text size of before the portal had one is gone");
+
+        // Neither a failed reconnect nor an activation before the next session replaces what the portal last asked for.
+        block_on(desktop.begin(Some(Known { motion: Some(true), ..Known::default() })));
+        desktop.publish(&shared);
+        schema.asked();
+        block_on(desktop.ended(&shared));
+        block_on(desktop.begin(None));
+        assert!(shared.schemas_due.0.try_send(()).is_ok());
+        follow_now(&desktop, &shared);
+        assert_eq!((schema.asked(), published(&shared).1), (every_key, 2));
+
+        let other = DesktopSettings::new(Schemas::Other, schema.ask());
+        block_on(other.begin(None));
+        assert!(schema.asked().is_empty(), "another desktop's schemas are never asked");
     }
     // A hang guard only: each wait under it ends at a message the worker sends, so a run that works
     // never reaches the limit.
@@ -1216,6 +1701,9 @@ mod tests {
         held: std::cell::RefCell<Vec<zbus::Message>>,
         shared: Shared,
         wakes: async_channel::Receiver<()>,
+        /// The desktop's own schemas, which answer nothing until a test says so.
+        schema: Schema,
+        desktop: DesktopSettings,
     }
     impl Portal {
         async fn answer(&self, call: &zbus::Message) -> zbus::Result<()> {
@@ -1270,8 +1758,6 @@ mod tests {
             layout_used: true,
             icons_used: true,
             motion_used: true,
-            text_scale_used: true,
-            desktop_used: true,
             ask: Box::new(|_, _| Box::pin(std::future::ready(None))),
             config_home: None,
         }
@@ -1321,15 +1807,21 @@ mod tests {
             );
             shared.gnome = schemas == Schemas::Gnome;
             shared.schemas = schemas;
+            let schema = Schema::default();
+            let desktop = DesktopSettings::new(shared.schemas, schema.ask());
             let holds: &[&str] = if holds_caret { &[CARET_KEY, CARET_TIME_KEY] } else { &[] };
-            let portal = Portal { connection: portal?, has, holds: Cell::new(holds), held: Default::default(), shared, wakes };
+            let portal = Portal { connection: portal?, has, holds: Cell::new(holds), held: Default::default(), shared, wakes, schema, desktop };
             let mut fallbacks = fallbacks();
             let gnome_caret = GnomeCaret::default();
             let mut connected = false;
             let session = async {
-                super::watch_connection(&portal.shared, &gnome_caret, &mut fallbacks, &mut connected, app).await;
+                super::watch_connection(&portal.shared, &gnome_caret, &portal.desktop, &mut fallbacks, &mut connected, app).await;
                 Err(zbus::Error::Failure("the session ended".to_owned()))
             };
+            let session = or(session, async {
+                portal.desktop.follow(&portal.shared).await;
+                Err(zbus::Error::Failure("the schemas are no longer followed".to_owned()))
+            });
             let serve = async {
                 portal.serve().await?;
                 Err(zbus::Error::Failure("the portal ended".to_owned()))
@@ -1646,6 +2138,102 @@ mod tests {
         assert_eq!(icons.as_deref(), Some("New"));
         Ok(())
     }
+    // While a portal session runs, the desktop's own contrast follows an activation and the portal's change signal.
+    #[test]
+    fn a_portal_without_a_contrast_preference_leaves_it_to_the_desktop_while_it_runs() -> Result<(), Box<dyn std::error::Error>> {
+        let has = vec![(STANDARD, super::KEY, Value::U32(1)), (STANDARD, CONTRAST_KEY, Value::U32(0))];
+        with_portal(true, has, false, async |portal| {
+            portal.until(|shared| contrast(shared) == 1).await;
+            portal.schema.says(GNOME_SWITCH, "true");
+            let _ = portal.shared.schemas_due.0.try_send(());
+            portal.until(|shared| contrast(shared) == 2).await;
+            portal.schema.says(GNOME_SWITCH, "false");
+            let change = (STANDARD, CONTRAST_KEY, Value::U32(0));
+            portal.connection.emit_signal(None::<&str>, super::PATH, super::IFACE, "SettingChanged", &change).await?;
+            portal.until(|shared| contrast(shared) == 1).await;
+            Ok(())
+        })?;
+        Ok(())
+    }
+    // What the portal alone decides is published at once, while a read of the desktop's own schemas never ends. The theme
+    // comes after that read, so its absence shows that the read still runs.
+    #[test]
+    fn the_portals_final_answers_do_not_wait_for_the_desktops_own() -> Result<(), Box<dyn std::error::Error>> {
+        let has = vec![
+            (STANDARD, super::KEY, Value::U32(1)),
+            (STANDARD, CONTRAST_KEY, Value::U32(1)),
+            (STANDARD, MOTION_KEY, Value::U32(1)),
+            (GNOME, super::TEXT_SCALE_KEY, Value::F64(1.25)),
+        ];
+        let (published, _) = with_portal(true, has, false, async |portal| {
+            let _ = portal.schema.hangs(GNOME_MOTION).recv().await;
+            let shared = &portal.shared;
+            Ok((contrast(shared), shared.motion.load(Ordering::Acquire), shared.text_scale.load(Ordering::Acquire), shared.get()))
+        })?;
+        assert_eq!(published, (2, 2, 1.25_f32.to_bits(), None), "contrast, reduced motion and the text size, before the theme");
+        Ok(())
+    }
+    // A portal that starts again takes its earlier contrast back only by saying that it has no such key, not by an answer
+    // that can't be read.
+    #[test]
+    fn a_failed_contrast_read_keeps_what_the_portal_said_earlier() -> Result<(), Box<dyn std::error::Error>> {
+        let theme = (STANDARD, super::KEY, Value::U32(1));
+        let malformed = (STANDARD, CONTRAST_KEY, Value::from("high"));
+        for (has, expected) in [(vec![theme.clone(), malformed], 2), (vec![theme], 0)] {
+            let (published, _) = with_portal(true, has, false, async |portal| {
+                let earlier = Known { portal_contrast: Some(Contrast::High), ..Known::default() };
+                portal.desktop.begin(Some(earlier)).await;
+                portal.desktop.publish(&portal.shared);
+                portal.until(|shared| shared.get() == Some(Theme::Dark)).await;
+                Ok(contrast(&portal.shared))
+            })?;
+            assert_eq!(published, expected);
+        }
+        Ok(())
+    }
+    // A missing contrast key takes the earlier contrast back also when the portal answers for nothing else, and leaves the
+    // earlier motion. Without that, the contrast never changes and the test ends at its hang guard.
+    #[test]
+    fn a_portal_that_only_lacks_the_contrast_key_takes_the_earlier_contrast_back() -> Result<(), Box<dyn std::error::Error>> {
+        let ((earlier, motion), _) = with_portal(true, Vec::new(), true, async |portal| {
+            portal.schema.says(GNOME_MOTION, "true");
+            let known = Known { portal_contrast: Some(Contrast::High), motion: Some(true), ..Known::default() };
+            portal.desktop.begin(Some(known)).await;
+            portal.desktop.publish(&portal.shared);
+            let earlier = contrast(&portal.shared);
+            portal.until(|shared| contrast(shared) == 0).await;
+            Ok((earlier, portal.shared.motion.load(Ordering::Acquire)))
+        })?;
+        assert_eq!(earlier, 2, "the earlier portal asked for more contrast");
+        assert_eq!(motion, 2, "the earlier portal still asks for reduced motion");
+        Ok(())
+    }
+    // Once a followed portal turns out to have none of the first reads' keys, an earlier portal's answers go, but not the
+    // contrast and motion this one has said changed since: their first reads are older.
+    #[test]
+    fn changes_during_the_carets_first_reads_outlast_the_older_first_answers() -> Result<(), Box<dyn std::error::Error>> {
+        // The layout is read after an earlier portal's answers go, so its arrival shows that they have.
+        let has = vec![(super::WM, super::LAYOUT_KEY, Value::from("close:"))];
+        let (known, _) = with_portal(true, has, true, async |portal| {
+            let earlier = Known { portal_text_scale: Some(Some(1.5)), ..Known::default() };
+            portal.desktop.begin(Some(earlier)).await;
+            portal.until(|_| portal.held.borrow().len() == 2).await;
+            portal.changes(STANDARD, CONTRAST_KEY, Value::U32(1)).await?;
+            portal.until(|shared| contrast(shared) == 2).await;
+            // The first read of the motion keys is done, so the third call held is the one made for the change.
+            portal.holds.set(&[CARET_KEY, CARET_TIME_KEY, MOTION_KEY]);
+            portal.changes(STANDARD, MOTION_KEY, Value::U32(1)).await?;
+            portal.until(|_| portal.held.borrow().len() == 3).await;
+            let call = portal.held.borrow_mut().remove(2);
+            portal.connection.reply(&call.header(), &Value::U32(1)).await?;
+            portal.until(|shared| shared.motion.load(Ordering::Acquire) == 2).await;
+            portal.release().await?;
+            portal.until(|shared| text(&shared.layout).is_some()).await;
+            Ok(portal.desktop.known.get())
+        })?;
+        assert_eq!(known, Known { portal_contrast: Some(Contrast::High), motion: Some(true), ..Known::default() });
+        Ok(())
+    }
     // With no color scheme, the session ends for the next attempt unless a GNOME desktop's portal has the caret's keys.
     #[test]
     fn a_portal_with_nothing_to_follow_ends_the_session() {
@@ -1738,7 +2326,8 @@ mod tests {
         )
         .ok_or("worker creation failed")?;
         let shared = with_deadline(HANG_GUARD, "the source's shared state", move || sent.recv())?;
-        let mut answers = Answers::default();
+        let desktop = DesktopSettings::new(Schemas::Other, Schema::default().ask());
+        let mut answers = Answers { desktop: Some(&desktop), ..Answers::default() };
         answers.apply(&shared, KDE, "SingleClick", &Value::F64(0.0));
         answers.apply(&shared, KDE, KDE_MOTION_KEY, &Value::from("fast"));
         assert_eq!(watcher.reduced_motion(), None, "no key answered, so nothing is published");

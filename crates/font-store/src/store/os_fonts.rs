@@ -256,7 +256,7 @@ impl OsFontFolder {
     fn list_again<'a>(&self, listed: impl IntoIterator<Item = &'a LedgerFile>) {
         for f in listed {
             // A value whose file is gone is one the failed change left.
-            let free = self.registered(f).is_none_or(|held| same_path(&held, &f.path) || !held.exists());
+            let free = self.registered(f).is_none_or(|held| same_path(&held, &f.path) || held.try_exists().is_ok_and(|there| !there));
             if free
                 && file_sha256(&f.path).as_ref() == Some(&f.sha256)
                 && let Err(e) = self.register(f)
@@ -312,7 +312,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// Whether the file `held` a registry value names is where the copy goes, or the family's copy of
 /// an earlier build, whose name differs for a family an app made: unchanged, or gone.
 fn is_ours(held: &Path, path: &Path, earlier: &[LedgerFile]) -> bool {
-    let unchanged = |f: &LedgerFile| std::fs::symlink_metadata(&f.path).is_err() || file_sha256(&f.path).as_ref() == Some(&f.sha256);
+    let unchanged = |f: &LedgerFile| is_absent(&f.path) || file_sha256(&f.path).as_ref() == Some(&f.sha256);
     same_path(held, path) || earlier.iter().any(|f| f.mechanism == Mechanism::Copy && same_path(held, &f.path) && unchanged(f))
 }
 
@@ -418,7 +418,7 @@ impl LedgerFile {
         let removing = aside(&self.path, "removing");
         match file_sha256(&removing) {
             Some(sha) => self.is_copy(&sha) && std::fs::remove_file(&removing).is_err(),
-            None => removing.is_file(),
+            None => may_be_file(&removing),
         }
     }
 }
@@ -500,7 +500,7 @@ impl Ledger {
                 }
                 if f.mechanism == Mechanism::Present {
                     // The system copy is gone: the next make-available copies the file.
-                    return std::fs::metadata(&f.path).is_ok();
+                    return !std::fs::metadata(&f.path).is_err_and(|e| is_absence(&e));
                 }
                 if f.state == State::Active {
                     return true;
@@ -521,7 +521,7 @@ impl Ledger {
                             return (!f.withdrawing && folder.unregister(f).is_err()) || !deleted;
                         }
                         // It can't be checked, so the earlier copy stays aside for the next change.
-                        None if f.path.is_file() => return true,
+                        None if may_be_file(&f.path) => return true,
                         // The same file is in place already, so only the one aside goes, below.
                         Some(sha) if f.replacing.as_ref() == Some(&sha) => {}
                         _ => {
@@ -539,7 +539,7 @@ impl Ledger {
                     }
                     // A file that can't be read yet may be the copy, as may one that a withdrawal left
                     // and that can't go back yet: the next change tries again.
-                    None if f.path.is_file() || (replaced.is_file() && (f.withdrawing || f.replacing.as_ref() == Some(&f.sha256))) => {
+                    None if may_be_file(&f.path) || (may_be_file(&replaced) && (f.withdrawing || f.replacing.as_ref() == Some(&f.sha256))) => {
                         return true;
                     }
                     _ => return folder.unregister(f).is_err(),
@@ -604,10 +604,26 @@ fn is_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
+/// Whether a failed look at a path says that nothing is there. Any other error, as in a folder that
+/// can't be opened now, leaves that open.
+fn is_absence(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+}
+
+/// Whether nothing is at `path`, not even a dangling link.
+fn is_absent(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| is_absence(&e))
+}
+
+/// Whether a file, and no link, is at `path`, or what is there can't be told.
+fn may_be_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).map_or_else(|e| !is_absence(&e), |m| m.is_file())
+}
+
 /// Puts back a file a crashed deletion left aside.
 fn restore_removing(path: &Path) {
     let removing = aside(path, "removing");
-    if std::fs::symlink_metadata(path).is_err() && removing.is_file() {
+    if is_absent(path) && removing.is_file() {
         let _ = std::fs::rename(&removing, path);
     }
 }
@@ -625,7 +641,7 @@ fn drop_replaced(f: &mut LedgerFile) {
         // withdrawal that stopped moved aside.
         Some(sha) if f.is_copy(&sha) && (sha != f.sha256 || f.path.exists()) => std::fs::remove_file(&replaced).is_err(),
         Some(_) => false,
-        None => replaced.is_file(),
+        None => may_be_file(&replaced),
     };
     if !left {
         f.replacing = None;
@@ -1156,8 +1172,8 @@ impl FontStore {
         if let Err(e) = taken.gone.iter().try_for_each(delete_aside) {
             taken.put_back(folder);
             let mut ledger = before;
-            let absent = |path: &Path| std::fs::symlink_metadata(path).is_err();
-            let deleted = |f: &LedgerFile| taken.gone.iter().any(|g| g.path == f.path) && absent(&f.path) && absent(&aside(&f.path, "removing"));
+            let deleted =
+                |f: &LedgerFile| taken.gone.iter().any(|g| g.path == f.path) && is_absent(&f.path) && is_absent(&aside(&f.path, "removing"));
             for f in ledger.families.iter_mut().filter(|f| f.is(source, name)) {
                 f.files.retain(|f| !deleted(f));
             }
@@ -1325,7 +1341,7 @@ fn delete_aside(f: &LedgerFile) -> Result<(), Error> {
     let removing = aside(&f.path, "removing");
     let deleted = match std::fs::symlink_metadata(&removing) {
         Ok(m) if m.is_file() => std::fs::remove_file(removing),
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        Err(e) if !is_absence(&e) => Err(e),
         _ => Ok(()),
     };
     deleted.map_err(io(format!("removing {}", f.path.display())))
@@ -1344,6 +1360,12 @@ fn take_aside(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Result<bool, 
     if !folder.owns(dir, f) {
         return Ok(false);
     }
+    // In a folder that can't be opened now, the copy may still be there.
+    if let Err(e) = std::fs::symlink_metadata(&f.path)
+        && !is_absence(&e)
+    {
+        return Err(io(what())(e));
+    }
     // The copy itself is aside too. It is replaced or deleted below, so it has to be readable.
     if f.replacing.as_ref() == Some(&f.sha256) && removing.is_file() {
         try_file_sha256(&removing).map_err(io(what()))?;
@@ -1353,7 +1375,7 @@ fn take_aside(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Result<bool, 
         restore_removing(&f.path);
     }
     let _ = std::fs::remove_file(aside(&f.path, "part"));
-    if std::fs::symlink_metadata(&f.path).is_err() {
+    if is_absent(&f.path) {
         return Ok(true);
     }
     std::fs::rename(&f.path, &removing).map_err(io(what()))?;
@@ -1391,7 +1413,7 @@ impl Withdrawal {
         // One that can't be read can't be checked, or loaded again, so none is unloaded.
         for f in &listed {
             if let Err(e) = File::open(&f.path)
-                && e.kind() != std::io::ErrorKind::NotFound
+                && !is_absence(&e)
             {
                 return Err(io(format!("removing {}", f.path.display()))(e));
             }
@@ -1430,7 +1452,7 @@ fn take_back(folder: &OsFontFolder, new: &[LedgerFile], made: &[&LedgerFile], li
     for f in made {
         folder.unload(&f.path);
         let replaced = aside(&f.path, "removing");
-        let there = std::fs::symlink_metadata(&f.path).is_ok();
+        let there = !is_absent(&f.path);
         let undone = match file_sha256(&f.path) {
             // A copy another program changed since isn't the store's anymore.
             Some(sha) if sha != f.sha256 => std::fs::remove_file(&replaced).is_ok() || !replaced.exists(),
