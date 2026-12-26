@@ -45,6 +45,7 @@ mod tests {
     fn exhaust(search: &mut X11Search, title: &str, origin: [i32; 2], from: f64) -> f64 {
         let end = from + 100.0;
         let mut now = from;
+        #[expect(clippy::while_float, reason = "100 turns of 1 second")]
         while now < end {
             if search.is_due(title, origin, now) {
                 search.missed(title.to_owned(), origin, now);

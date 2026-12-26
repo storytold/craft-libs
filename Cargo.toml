@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["vendor/bzip2-rs", "vendor/krilla", "vendor/hayro", "vendor/hayro-interpret", "vendor/hayro-syntax", "vendor/hayro-jbig2", "vendor/hayro-cmap", "vendor/hayro-postscript", "vendor/linesweeper", "vendor/vello_common", "vendor/vello_cpu", "vendor/kurbo", "vendor/skrifa", "vendor/craft-skrifa"]
+exclude = ["vendor/bzip2-rs", "vendor/krilla", "vendor/hayro", "vendor/hayro-interpret", "vendor/hayro-syntax", "vendor/hayro-jbig2", "vendor/hayro-cmap", "vendor/hayro-postscript", "vendor/linesweeper", "vendor/vello_common", "vendor/vello_cpu", "vendor/kurbo", "vendor/skrifa", "vendor/craft-skrifa", "vendor/simplecss", "vendor/usvg"]
 
 [workspace.package]
 version = "0.1.0"
@@ -70,6 +70,8 @@ hayro-syntax = { version = "=0.7.2", default-features = false, features = ["std"
 # Pinned exactly: a young, single-owner crate that parses untrusted files. Moving the pin is a reviewed change
 # (re-run craft-heif's tests and each app's HEIF corpus tests).
 heic-rs = { version = "=0.1.4", default-features = false }
+# rPGP, pinned exactly: every size cap in craft-openpgp was checked against this version's parser.
+pgp = { version = "=0.23.1", default-features = false }
 ttf-parser = "=0.25.1"
 bytemuck = "1"
 kurbo = "0.13"
@@ -355,6 +357,7 @@ unused_workspace_dependencies = "allow"
 cognitive_complexity = "deny"
 too_many_arguments = "deny"
 wildcard_imports = "deny"
+while_float = "deny"
 dbg_macro = "warn"
 todo = "warn"
 
@@ -371,6 +374,8 @@ linesweeper = { path = "vendor/linesweeper" }
 vello_common = { path = "vendor/vello_common" }
 vello_cpu = { path = "vendor/vello_cpu" }
 skrifa = { path = "vendor/skrifa" }
+simplecss = { path = "vendor/simplecss" }
+usvg = { path = "vendor/usvg" }
 kurbo = { path = "vendor/kurbo" }
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
 emath = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
