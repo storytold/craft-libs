@@ -1212,6 +1212,19 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A native dialog (`craft-dialogs`) blocks the other windows of its parent on Windows while it is open. Before, a click on
   a window beside it brought that window in front of the dialog.
 
+### egui pin: on Windows, a Ctrl+Alt shortcut runs on the key pressed
+
+- Repinned egui at `1c9b85024b4dcf0a7f87f98a082b938ee8fb5464` (storytold/egui#147, which carries storytold/egui#125),
+  matching `craft::egui_fork::REV`. With Ctrl and Alt held on Windows, a key press counts as what the key types without
+  them, not as what AltGr types on it: Ctrl+Alt+I runs on the `i` key of a Turkish Q keyboard. Text typed with AltGr
+  arrives as before, and so does Ctrl+Alt with a numpad digit. The winit pin does not change.
+
+### egui pin: double-clicking the first or last letter of a word selects only that word
+
+- Repinned egui at `7bf4bac3795a48b16739fef12becc868c207279d` (storytold/egui#146), matching `craft::egui_fork::REV`. In
+  every text field and selectable label, a double-click on the right half of a word's last letter, or on the left half
+  of its first letter, selects that word. Before, it selected the neighboring word too. The winit pin does not change.
+
 ### craft-ui-contract: floating palettes stay shown on Windows while their window shows a dialog
 
 - On Windows a palette window stays shown while the window that owns it shows a dialog in a layer. The palette takes no
