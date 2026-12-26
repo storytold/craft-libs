@@ -21,6 +21,7 @@ pub(crate) mod tab_menu;
 pub(crate) mod split;
 
 pub(crate) mod drop;
+pub(crate) mod drop_lines;
 pub(crate) mod drop_names;
 pub(crate) mod drop_preview;
 pub(crate) mod drop_session;
@@ -34,6 +35,7 @@ pub(crate) mod hidden;
 pub(crate) mod rail_look;
 pub(crate) mod source_keys;
 pub(crate) mod sources;
+pub(crate) mod undocked_rail;
 
 pub(crate) mod app_modal;
 pub(crate) mod columns;

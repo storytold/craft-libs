@@ -3,7 +3,8 @@
 use craft_behavior::{IconId, Mixed};
 use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{
-    ColorToken, Contrast, CustomVariant, Mode, Rgba, States, ThemeId, Variant, VariantLook, builtins, contrast_ratio, non_text_contrast_min, over,
+    ColorToken, Contrast, CustomVariant, Mode, Rgba, States, ThemeId, Tokens, Variant, VariantLook, builtins, contrast_ratio, non_text_contrast_min,
+    over,
 };
 use craft_ui::buttons::{ActiveLook, Arrangement, Button, ControlPlace, IconButton, SplitButton, SwitchMeaning, SwitchTones, ToggleButton};
 use craft_ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _};
@@ -106,18 +107,133 @@ fn the_edge_shows_in_a_theme_with_translucent_button_edges() {
     }
 }
 
-/// A button whose look has a translucent fill and no edge shows the on look's edge once it is on, and none before.
+/// A look with white at `alpha` for its fill, and no edge.
+fn white_look(tokens: &Tokens, alpha: u8) -> VariantLook {
+    let (fill, text) = (Rgba([255, 255, 255, alpha]), tokens.color.text.normal);
+    VariantLook::new(States::new(fill, fill, fill, fill), States::new(text, text, text, tokens.color.text.disabled))
+}
+
+/// Whether white at `alpha` shows on every ground a button stands on, as the color it makes there.
+fn white_shows(fixture: &Fixture, alpha: u8) -> bool {
+    let surface = Env::of_root(fixture.ctx()).tokens.color.surface;
+    let ratio = |ground| contrast_ratio(over(Rgba([255, 255, 255, alpha]), ground), ground);
+    [surface.panel, surface.raised].into_iter().all(|ground| ratio(ground) >= non_text_contrast_min(Contrast::High))
+}
+
+/// A translucent fill is judged by the color it makes on the panel: a faint one gets an edge on every kind of button, and
+/// one that stands out gets none.
+#[trial]
+fn a_translucent_fill_that_does_not_show_on_the_panel_has_an_edge() {
+    const FAINT: u8 = 40;
+    const STRONG: u8 = 220;
+    fn looks<K: 'static>() -> [(u8, Variant); 2] {
+        [
+            (FAINT, Variant::Custom(CustomVariant::new::<K>("test.faint", |tokens| white_look(tokens, FAINT)))),
+            (STRONG, Variant::Custom(CustomVariant::new::<K>("test.strong", |tokens| white_look(tokens, STRONG)))),
+        ]
+    }
+    /// A kind of button: its name, the two looks for it, and how it shows in one of them.
+    type Kind = (&'static str, [(u8, Variant); 2], fn(&mut Ui, Variant));
+    let kinds: [Kind; 4] = [
+        ("push", looks::<craft_ui::buttons::button::ButtonStyleKey>(), |ui, variant| drop(Button::new(NAME).variant(variant).show(ui))),
+        ("toggle", looks::<craft_ui::buttons::toggle_button::ToggleButtonStyleKey>(), |ui, variant| {
+            drop(ToggleButton::new(NAME, Bind::given(false)).variant(variant).show(ui));
+        }),
+        ("icon", looks::<craft_ui::buttons::icon_button::IconButtonStyleKey>(), |ui, variant| {
+            drop(IconButton::new(IconId::new("copy")).label(NAME).variant(variant).show(ui));
+        }),
+        ("split", looks::<craft_ui::buttons::split_button::SplitButtonStyleKey<u8>>(), |ui, variant| {
+            let entries = [Entry::new(0_u8, "PNG"), Entry::new(1_u8, "SVG")];
+            drop(SplitButton::new(NAME, &entries).variant(variant).show(ui));
+        }),
+    ];
+    for (kind, looks, show) in kinds {
+        for (alpha, variant) in looks {
+            let mut shown = fixture(Mode::Dark, Contrast::High, move |ui| show(ui, variant));
+            assert_eq!(white_shows(&shown, alpha), alpha == STRONG, "white at {alpha} on the panel");
+            let (rects, bounds) = rects(&mut shown);
+            let at = edge(&rects, bounds);
+            assert_eq!(at.is_some(), alpha == FAINT, "{kind}, white at {alpha}: {rects:?}");
+            assert!(at.is_none_or(|at| shows(&shown, Rgba::from(rects[at].stroke.color))), "{kind}: {rects:?}");
+        }
+    }
+}
+
+/// A tint that does not show on the panel, and the overlay over it, lie inside an edge that does: in place of the edge
+/// the variant has none of, or has too faint, and whatever the arrangement.
+#[trial]
+fn a_tint_close_to_the_panel_leaves_the_edge() {
+    let tint = Rgba::rgb(84, 56, 42);
+    for theme in ["craft.artcraft", "craft.vectorcraft-modern"] {
+        for variant in [Variant::PRIMARY, Variant::SECONDARY, Variant::GHOST, FILLED] {
+            for arrangement in [Arrangement::Inline, Arrangement::Stacked] {
+                let who = format!("{theme} {variant:?} {arrangement:?}");
+                let mut tinted = Fixture::new(move |ui| {
+                    let _ = Button::new(NAME).variant(variant).arrangement(arrangement).tint(tint).show(ui);
+                });
+                tinted.theme_id(ThemeId::parse(theme).expect("a theme id")).theme(Mode::Dark, Contrast::High).settle();
+                assert!(!shows(&tinted, tint), "{who}: the tint is close to the panel");
+                let at = tinted.by_label(NAME).expect("the button shows").rect;
+                for hovered in [false, true] {
+                    if hovered {
+                        tinted.frame(vec![moved(at.center())]).advance(1.0).settle();
+                    }
+                    let (rects, bounds) = rects(&mut tinted);
+                    let edge = edge(&rects, bounds).unwrap_or_else(|| panic!("{who}: an edge: {rects:?}"));
+                    let outline = &rects[edge];
+                    assert!(shows(&tinted, Rgba::from(outline.stroke.color)), "{who}: {outline:?}");
+                    let over_edge = &rects[edge + 1..];
+                    assert_inside(over_edge, (outline.rect, outline.corner_radius), outline.stroke.width, &who);
+                    let inside = outline.rect.shrink(outline.stroke.width).expand(0.01);
+                    let mut fills = over_edge.iter().filter(|rect| rect.fill.a() > 0);
+                    assert!(fills.all(|fill| inside.contains_rect(fill.rect)), "{who}: {over_edge:?} in {inside:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A tint is judged by its own color: one that stands out fills the whole button, whose variant alone would get an edge.
+#[trial]
+fn a_tint_that_stands_out_fills_the_button() {
+    let tint = Rgba::rgb(240, 220, 120);
+    let mut tinted = fixture(Mode::Dark, Contrast::High, move |ui| {
+        let _ = Button::new(NAME).variant(Variant::PRIMARY).tint(tint).show(ui);
+    });
+    assert!(shows(&tinted, tint), "the tint stands out from the panel");
+    let (rects, bounds) = rects(&mut tinted);
+    assert_eq!(edge(&rects, bounds), None, "{rects:?}");
+    let face = rects.iter().find(|rect| Rgba::from(rect.fill) == tint).expect("the tint");
+    assert_eq!(face.rect, bounds);
+}
+
+/// A tint close to the panel leaves the bevel that shows the button's bounds, and takes no line over it.
+#[trial]
+fn a_tint_close_to_the_panel_leaves_the_bevel() {
+    let tint = Rgba::rgb(200, 200, 190);
+    let mut tinted = Fixture::new(move |ui| {
+        let _ = Button::new(NAME).tint(tint).show(ui);
+    });
+    tinted.theme_id(ThemeId::parse("craft.classic").expect("a theme id")).theme(Mode::Light, Contrast::High).settle();
+    assert!(!shows(&tinted, tint), "the tint is close to the panel");
+    let bevel = StyleCx::with_root(tinted.ctx(), |cx| cx.surface(SurfaceKind::Raised).edge).thickness(tinted.ctx().pixels_per_point());
+    let (rects, bounds) = rects(&mut tinted);
+    assert_eq!(edge(&rects, bounds), None, "{rects:?}");
+    // The button's own face is the first rectangle; the tint is over it.
+    assert_inside(&rects[1..], (bounds, rects[0].corner_radius), bevel, "Classic");
+}
+
+/// A button whose look has a translucent fill that stands out and no edge shows the on look's edge once it is on, and
+/// none before.
 #[trial]
 fn a_translucent_button_shows_the_on_looks_edge_only_while_on() {
-    const PALE: CustomVariant = CustomVariant::new::<craft_ui::buttons::button::ButtonStyleKey>("test.pale", |tokens| {
-        let (fill, text) = (Rgba([255, 255, 255, 40]), tokens.color.text.normal);
-        VariantLook::new(States::new(fill, fill, fill, fill), States::new(text, text, text, tokens.color.text.disabled))
-    });
+    const PALE: CustomVariant = CustomVariant::new::<craft_ui::buttons::button::ButtonStyleKey>("test.pale", |tokens| white_look(tokens, 220));
     for selected in [true, false] {
         let mut pale = Fixture::new(move |ui| {
             let _ = Button::new(NAME).variant(Variant::Custom(PALE)).popup(PopupKind::Menu).selected(selected).show(ui);
         });
         pale.theme_id(ThemeId::parse("craft.vectorcraft-modern").expect("a theme id")).theme(Mode::Dark, Contrast::High).settle();
+        assert!(white_shows(&pale, 220), "the fill stands out");
         let (rects, bounds) = rects(&mut pale);
         assert_eq!(edge(&rects, bounds).is_some(), selected, "selected {selected}: {rects:?}");
     }

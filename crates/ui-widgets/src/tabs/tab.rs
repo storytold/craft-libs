@@ -116,7 +116,8 @@ fn label_roles(key: &TabStyleKey, strong: bool, title_width: super::TabTitleWidt
         TypeRole::BodyStrong
     } else if text_only || filled {
         key.text_role.unwrap_or(if key.large || semibold_text { TypeRole::BodyStrong } else { TypeRole::Body })
-    } else if key.large {
+    } else if key.large && key.kind != TabKind::Document {
+        // A large document tab is only taller: its title keeps the type of a standard-size tab.
         TypeRole::Body
     } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::PillCaption {
         TypeRole::SectionCaption
@@ -272,7 +273,7 @@ pub struct TabStyle {
     /// How many of the title's first letters the tab shows at its least ([`PanelTabLook::least_letters`]).
     least_letters: usize,
     /// Document tabs in [`DocumentTabLook::Semibold`](super::DocumentTabLook::Semibold): the label and its `*` in the
-    /// role's semibold face, the [`TypeRole::TabTitle`] role for a tab that is not large unless the app's
+    /// role's semibold face, the [`TypeRole::TabTitle`] role unless the app's
     /// [`TabTitleWidth`](super::TabTitleWidth) is `Regular`.
     strong: bool,
     /// The marker dot's diameter.
@@ -342,7 +343,8 @@ pub struct Tab<'a> {
     #[style_key]
     #[prop]
     text_role: Option<TypeRole>,
-    /// Large Tabs: the strip's taller form with the body type; text tabs take the strong body type and stand further apart.
+    /// Large Tabs: the strip's taller form. A document tab keeps its title's type, a panel tab takes the body type;
+    /// text tabs take the strong body type and stand further apart.
     #[style_key]
     #[prop(flag)]
     large: bool,

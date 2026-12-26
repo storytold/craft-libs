@@ -9,13 +9,15 @@ use craft_artcraft_ui::{
     SmallPicture,
 };
 use craft_i18n::{CalendarDate, DateTime};
-use craft_ui::runtime::env::Scale;
+use craft_ui::runtime::env::{Direction, Scale};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::relations::{above, inside};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{ColorImage, Event, Key, Modifiers, Rect, TextureOptions, Vec2, vec2};
 
-use crate::support::{APP, click, find, focused, has, inject_click, key, mira, name, names, press_by_keyboard, press_by_screen_reader, said};
+use crate::support::{
+    APP, click, find, focused, has, inject_click, key, lines_read_left_to_right, mira, name, names, press_by_keyboard, press_by_screen_reader, said,
+};
 
 const GRID: &str = "@mira's pictures";
 const LINK: &str = "Open Library on Website";
@@ -146,6 +148,13 @@ fn each_control_reports_what_it_asks_for() {
 }
 
 #[trial]
+fn on_a_right_to_left_screen_the_heading_keeps_the_sign_in_front_of_the_name() {
+    let mut rig = Rig::new(view(|_| ()));
+    rig.fixture.direction(Direction::Rtl).settle();
+    lines_read_left_to_right(&mut rig.fixture, &[GRID]);
+}
+
+#[trial]
 fn a_folder_is_picked_in_the_show_menu() {
     let mut rig = Rig::new(view(|_| ()));
     click(&mut rig.fixture, "Show");
@@ -195,11 +204,17 @@ fn a_folder_without_a_name_that_can_be_shown_is_called_folder() {
 }
 
 #[trial]
-fn a_nested_folder_stands_in_from_the_one_it_is_in() {
-    let mut rig = Rig::new(view(|_| ()));
-    click(&mut rig.fixture, "Show");
-    let start = |text: &str| rig.fixture.texts().iter().find(|painted| painted.text == text).expect("the folder").rect.left();
-    assert!(start("Sketches") > start("Clients"));
+fn each_level_of_nested_folders_stands_in_by_the_same_step() {
+    for (panel, window) in [(260.0, 280.0), (800.0, 820.0)] {
+        let nested = vec![folder("c", "Clients", 0), folder("n", "Northern Lakes", 1), folder("s", "Sketches", 2)];
+        let mut rig = Rig::new(view(|view| view.folders = LibraryFolders::Ready(nested)));
+        rig.room.set(vec2(panel, 600.0));
+        rig.fixture.window(vec2(window, 700.0)).settle();
+        click(&mut rig.fixture, "Show");
+        let start = |text: &str| rig.fixture.texts().iter().find(|painted| painted.text == text).expect("the folder").rect.left();
+        let steps = [start("Northern Lakes") - start("Clients"), start("Sketches") - start("Northern Lakes")];
+        assert!(steps[0] > 0.0 && (steps[0] - steps[1]).abs() < 0.5, "uneven steps in a panel {panel} wide: {steps:?}");
+    }
 }
 
 #[trial]
