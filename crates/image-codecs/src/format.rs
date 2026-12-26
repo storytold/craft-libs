@@ -39,7 +39,7 @@ pub enum Format {
     Jxl,
     /// Kodak Cineon (`.cin`, the 10-bit film-scan format DPX grew from).
     Cineon,
-    /// DICOM single-frame images (uncompressed): read-only.
+    /// DICOM images (uncompressed; the first frame of several): read-only.
     Dicom,
     /// Amiga IFF/ILBM (`FORM ... ILBM`): planar bitplanes with a palette or 24-bit RGB.
     Iff,
@@ -88,7 +88,7 @@ pub const ASYMMETRIC_EXCEPTIONS: &[(Format, &str)] = &[
     ),
     (
         Format::Dicom,
-        "DICOM single-frame images are imported for medical review; this crate has no DICOM writer, so save an imported frame as TIFF or PNG instead.",
+        "DICOM images are imported for medical review; this crate has no DICOM writer, so save an imported frame as TIFF or PNG instead.",
     ),
     (
         Format::Pcx,

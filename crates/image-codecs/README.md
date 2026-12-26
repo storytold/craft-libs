@@ -207,11 +207,12 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   as `round(v × 1023 / 65535)`, so a frame opened from Cineon keeps its code values; any other
   image takes the encode plan (alpha dropped, CMYK and Lab to RGB) and is quantized to 10 bits.
 
-* **DICOM (read-only).** Single-frame medical images over the uncompressed transfer syntaxes
+* **DICOM (read-only).** Medical images over the uncompressed transfer syntaxes
   (implicit VR little-endian, explicit VR little/big-endian): MONOCHROME1/2 gray (with the
   1 = white inversion) and RGB/YBR_FULL, 8- and 16-bit allocated samples, interleaved or planar,
   scaled from `BitsStored`/`HighBit` and mapped up when `PixelRepresentation` is signed.
   Undefined-length sequences outside the pixel data are skipped, as clinical files contain them.
+  A file with several frames gives the first, with `DecodeWarning::MoreFrames`.
   Compressed transfer syntaxes, sequences over the pixel data and other photometric
   interpretations return `Unsupported`/`Malformed`. There is no DICOM writer
   (`ASYMMETRIC_EXCEPTIONS`).
