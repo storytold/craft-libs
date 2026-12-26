@@ -23,6 +23,7 @@
 #   make_connections = direct transports supported by Make (default: none)
 #
 # Sources per row: docs/machine.md ("What is verified vs unknown").
+# Graphtec CE7000, CE8000, FC9000 and FCX sources: crates/machine/README.md.
 
 # ---------------------------------------------------------------- Silhouette
 
@@ -442,8 +443,11 @@ id = "graphtec-ce7000-40"
 name = "Graphtec CE7000-40"
 vendor = "Graphtec"
 protocol = "gpgl"
+cut_width_mm = 375.0
+cut_length_mm = 50000.0
 media_width_mm = 484.0
 roll_feed = true
+tool_holders = 1
 tools = ["drag-blade", "pen"]
 max_force_gf = 450
 notes = "Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented."
@@ -453,8 +457,11 @@ id = "graphtec-ce7000-60"
 name = "Graphtec CE7000-60"
 vendor = "Graphtec"
 protocol = "gpgl"
+cut_width_mm = 603.0
+cut_length_mm = 50000.0
 media_width_mm = 712.0
 roll_feed = true
+tool_holders = 1
 tools = ["drag-blade", "pen"]
 max_force_gf = 450
 notes = "Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented."
@@ -464,8 +471,11 @@ id = "graphtec-ce7000-130"
 name = "Graphtec CE7000-130"
 vendor = "Graphtec"
 protocol = "gpgl"
+cut_width_mm = 1270.0
+cut_length_mm = 50000.0
 media_width_mm = 1372.0
 roll_feed = true
+tool_holders = 1
 tools = ["drag-blade", "pen"]
 max_force_gf = 450
 notes = "Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented."
@@ -475,11 +485,59 @@ id = "graphtec-ce7000-160"
 name = "Graphtec CE7000-160"
 vendor = "Graphtec"
 protocol = "gpgl"
+cut_width_mm = 1524.0
+cut_length_mm = 50000.0
 media_width_mm = 1626.0
 roll_feed = true
+tool_holders = 1
 tools = ["drag-blade", "pen"]
 max_force_gf = 450
 notes = "Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented."
+
+[[machine]]
+id = "graphtec-ce8000-40"
+name = "Graphtec CE8000-40"
+vendor = "Graphtec"
+protocol = "gpgl"
+support = "experimental"
+cut_width_mm = 375.0
+cut_length_mm = 50000.0
+media_width_mm = 484.0
+roll_feed = true
+tool_holders = 1
+tools = ["drag-blade", "pen"]
+max_force_gf = 450
+notes = "Untested on hardware. Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented."
+
+[[machine]]
+id = "graphtec-ce8000-60"
+name = "Graphtec CE8000-60"
+vendor = "Graphtec"
+protocol = "gpgl"
+support = "experimental"
+cut_width_mm = 603.0
+cut_length_mm = 50000.0
+media_width_mm = 712.0
+roll_feed = true
+tool_holders = 1
+tools = ["drag-blade", "pen"]
+max_force_gf = 450
+notes = "Untested on hardware. Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented."
+
+[[machine]]
+id = "graphtec-ce8000-130"
+name = "Graphtec CE8000-130"
+vendor = "Graphtec"
+protocol = "gpgl"
+support = "experimental"
+cut_width_mm = 1270.0
+cut_length_mm = 50000.0
+media_width_mm = 1372.0
+roll_feed = true
+tool_holders = 1
+tools = ["drag-blade", "pen"]
+max_force_gf = 450
+notes = "Untested on hardware. Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented."
 
 [[machine]]
 id = "graphtec-ce-lite-50"
@@ -491,6 +549,146 @@ cut_length_mm = 3000.0
 roll_feed = true
 tools = ["drag-blade", "pen"]
 notes = "Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented."
+
+# ----------------------------------------------------------- Graphtec FC9000
+
+[[machine]]
+id = "graphtec-fc9000-75"
+name = "Graphtec FC9000-75"
+vendor = "Graphtec"
+protocol = "gpgl"
+support = "experimental"
+cut_width_mm = 762.0
+cut_length_mm = 50000.0
+media_width_mm = 920.0
+roll_feed = true
+tool_holders = 1
+tools = ["drag-blade", "pen"]
+max_force_gf = 600
+notes = "Untested on hardware. Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented. A second pen holder is optional; the GP-GL stream does not select it."
+
+[[machine]]
+id = "graphtec-fc9000-100"
+name = "Graphtec FC9000-100"
+vendor = "Graphtec"
+protocol = "gpgl"
+support = "experimental"
+cut_width_mm = 1067.0
+cut_length_mm = 50000.0
+media_width_mm = 1224.0
+roll_feed = true
+tool_holders = 1
+tools = ["drag-blade", "pen"]
+max_force_gf = 600
+notes = "Untested on hardware. Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented. A second pen holder is optional; the GP-GL stream does not select it."
+
+[[machine]]
+id = "graphtec-fc9000-140"
+name = "Graphtec FC9000-140"
+vendor = "Graphtec"
+protocol = "gpgl"
+support = "experimental"
+cut_width_mm = 1372.0
+cut_length_mm = 50000.0
+media_width_mm = 1529.0
+roll_feed = true
+tool_holders = 1
+tools = ["drag-blade", "pen"]
+max_force_gf = 600
+notes = "Untested on hardware. Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented. A second pen holder is optional; the GP-GL stream does not select it."
+
+[[machine]]
+id = "graphtec-fc9000-160"
+name = "Graphtec FC9000-160"
+vendor = "Graphtec"
+protocol = "gpgl"
+support = "experimental"
+cut_width_mm = 1626.0
+cut_length_mm = 50000.0
+media_width_mm = 1850.0
+roll_feed = true
+tool_holders = 1
+tools = ["drag-blade", "pen"]
+max_force_gf = 600
+notes = "Untested on hardware. Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented. A second pen holder is optional; the GP-GL stream does not select it."
+
+# ----------------------------------------- Graphtec FCX2000 / FCX4000 flatbed
+# Bed axes: cut_length_mm is X (first GP-GL coordinate), cut_width_mm is Y (the Y bar).
+
+[[machine]]
+id = "graphtec-fcx2000-60vc"
+name = "Graphtec FCX2000-60VC"
+vendor = "Graphtec"
+protocol = "gpgl"
+support = "experimental"
+stock_surface = "work-area"
+cut_width_mm = 920.0
+cut_length_mm = 610.0
+media_width_mm = 950.0
+tool_holders = 2
+tools = ["drag-blade", "pen", "score"]
+max_force_gf = 1000
+notes = "Untested on hardware. Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented. Two tools: pick one on the panel, the GP-GL stream does not select it. Leave coordinate rotation off (factory setting): design height runs along X, design width along the Y bar. Force limit is 500 gf on tool 1 and 1000 gf on tool 2."
+
+[[machine]]
+id = "graphtec-fcx2000-120vc"
+name = "Graphtec FCX2000-120VC"
+vendor = "Graphtec"
+protocol = "gpgl"
+support = "experimental"
+stock_surface = "work-area"
+cut_width_mm = 920.0
+cut_length_mm = 1200.0
+media_width_mm = 950.0
+tool_holders = 2
+tools = ["drag-blade", "pen", "score"]
+max_force_gf = 1000
+notes = "Untested on hardware. Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented. Two tools: pick one on the panel, the GP-GL stream does not select it. Leave coordinate rotation off (factory setting): design height runs along X, design width along the Y bar. Force limit is 500 gf on tool 1 and 1000 gf on tool 2."
+
+[[machine]]
+id = "graphtec-fcx2000-180vc"
+name = "Graphtec FCX2000-180VC"
+vendor = "Graphtec"
+protocol = "gpgl"
+support = "experimental"
+stock_surface = "work-area"
+cut_width_mm = 920.0
+cut_length_mm = 1800.0
+media_width_mm = 950.0
+tool_holders = 2
+tools = ["drag-blade", "pen", "score"]
+max_force_gf = 1000
+notes = "Untested on hardware. Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented. Two tools: pick one on the panel, the GP-GL stream does not select it. Leave coordinate rotation off (factory setting): design height runs along X, design width along the Y bar. Force limit is 500 gf on tool 1 and 1000 gf on tool 2."
+
+[[machine]]
+id = "graphtec-fcx4000-50es"
+name = "Graphtec FCX4000-50ES"
+vendor = "Graphtec"
+protocol = "gpgl"
+support = "experimental"
+stock_surface = "work-area"
+cut_width_mm = 488.0
+cut_length_mm = 660.0
+media_width_mm = 536.0
+tool_holders = 2
+tools = ["drag-blade", "pen", "score"]
+max_force_gf = 600
+notes = "Untested on hardware. Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented. Two tools: pick one on the panel, the GP-GL stream does not select it. Leave coordinate rotation off (factory setting): design height runs along X, design width along the Y bar."
+
+[[machine]]
+id = "graphtec-fcx4000-60es"
+name = "Graphtec FCX4000-60ES"
+vendor = "Graphtec"
+protocol = "gpgl"
+support = "experimental"
+stock_surface = "work-area"
+cut_width_mm = 660.0
+cut_length_mm = 976.0
+media_width_mm = 708.0
+tool_holders = 2
+tools = ["drag-blade", "pen", "score"]
+max_force_gf = 600
+notes = "Untested on hardware. Set the panel command mode to GP-GL with 0.1 mm step size. Force and speed on the panel. USB product id not publicly documented. Two tools: pick one on the panel, the GP-GL stream does not select it. Leave coordinate rotation off (factory setting): design height runs along X, design width along the Y bar."
 
 # ------------------------------------------------------------------ Generic
 

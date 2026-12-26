@@ -2,7 +2,7 @@
 //! validation against a machine's `Capabilities`. Every protocol encodes
 //! from a `CutJob`; nothing reaches a protocol without passing `validate`.
 
-use crate::{Capabilities, MachineError, Mat, ProtocolId, ToolKind};
+use crate::{Capabilities, MachineError, Mat, ProtocolId, StockSurface, ToolKind};
 use craft_geom as geom;
 use craft_geom::{FillRule, PathData};
 
@@ -640,10 +640,17 @@ pub fn validate(caps: &Capabilities, job: &CutJob) -> Result<(), MachineError> {
         return limit(format!("design is {right:.2} mm wide; the limit is {max_w:.2} mm"));
     }
     // Roll-fed machines with no documented length stop at the media end.
-    if let Some(max_l) = lengths.into_iter().flatten().reduce(f64::min)
-        && bottom > max_l + EPS
-    {
-        return limit(format!("design is {bottom:.2} mm long; the limit is {max_l:.2} mm"));
+    if let Some(max_l) = lengths.into_iter().flatten().reduce(f64::min) {
+        if bottom > max_l + EPS {
+            return limit(format!("design is {bottom:.2} mm long; the limit is {max_l:.2} mm"));
+        }
+        // A flatbed head cannot leave the bed, so the GP-GL park below the cut has to fit too.
+        if caps.stock_surface == StockSurface::WorkArea && caps.protocol == ProtocolId::Gpgl {
+            let park = bottom + job.end_feed_mm.max(0.0);
+            if park > max_l + EPS {
+                return limit(format!("the end feed parks the head at {park:.2} mm; the limit is {max_l:.2} mm"));
+            }
+        }
     }
     Ok(())
 }
@@ -675,6 +682,10 @@ fn validate_op(caps: &Capabilities, op: &Operation, holders: u8) -> Result<(), M
     }
     if op.holder < 1 || op.holder > holders {
         return limit(format!("tool holder {} outside 1..={holders}", op.holder));
+    }
+    // The plain GP-GL stream carries no tool select, so another holder would be silently ignored.
+    if op.holder > 1 && caps.protocol == ProtocolId::Gpgl {
+        return limit(format!("tool holder {} can't be selected over plain GP-GL: pick the tool on the machine's panel", op.holder));
     }
     for (name, value, range) in [("force", s.force, &caps.force), ("speed", s.speed, &caps.speed)] {
         match (value, range) {
