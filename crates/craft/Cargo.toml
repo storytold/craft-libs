@@ -927,6 +927,7 @@ press-print = ["dep:craft-press-print"]
 preview-policy = ["dep:craft-preview-policy"]
 
 print = ["dep:craft-print"]
+print-color = ["print", "craft-print/color"]
 
 proof = ["dep:craft-proof"]
 
