@@ -1215,9 +1215,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - For a family an app made, installs and removals read the files through the folder they hold open, as they already moved
   them. When a link or another folder took the folder's place before the files were compared, an install could report the
   family as installed. It now gives `OwnFontError::InTheWay`.
-- An install or removal that finds a link in the place of `.staging/` or `.removing/` when it makes its temporary folder
-  there gives `Error::Io`, and no old temporary folder is deleted through the link. An app that linked one of them to
-  another folder has to remove the link.
+- An install that has something to change gives `Error::Io` when a link is in the place of `.staging/`, and a removal does
+  when one is in the place of `.removing/`. A link in the place of `.staging/` that only keeps old files from being
+  cleared away gives no error, and those files stay. No old temporary folder is deleted through a link. An app that
+  linked one of the two folders to another folder has to remove the link.
 - A failed install puts the files it replaced back also when `.staging/` was renamed meanwhile.
 - When a failed removal puts a folder or a link back, it no longer replaces a file or a link made in its place at the same
   moment. What can't go back stays under `.removing/`, and the error names the path.

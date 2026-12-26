@@ -537,6 +537,28 @@ impl Commit {
 
     pub(super) fn undo(self) {}
 
+    /// Moves `backup`, what the new file `dest` replaced, back over it, so that one of them is always
+    /// there. A folder can't take a file's place, and on Windows a link to one can't either: the new
+    /// file moves out first then, and comes back if what it replaced still can't. Neither goes over
+    /// something made there meanwhile.
+    fn restore(&self, backup: &Path, dest: &Path) -> std::io::Result<()> {
+        let back = self.folder.move_in(&self.stage, backup, dest);
+        // `put_back` goes by the path: on Windows the folder held can't leave it.
+        let by_path = cfg!(windows) || matches!(self.folder, Folder::ByPath(_));
+        let blocked = back.is_err()
+            && by_path
+            && find_staged(&self.stage, backup).is_ok_and(|m| !m.is_file())
+            && self.folder.find(dest).is_ok_and(|m| m.is_file());
+        if !blocked {
+            return back;
+        }
+        let aside = backup.with_extension("new");
+        self.folder.move_out(dest, &self.stage, &aside)?;
+        put_back(&self.stage, backup, dest).inspect_err(|_| {
+            let _ = put_back(&self.stage, &aside, dest);
+        })
+    }
+
     fn take_folder(&mut self) -> Folder {
         std::mem::replace(&mut self.folder, Folder::ByPath(PathBuf::new()))
     }
@@ -548,9 +570,8 @@ impl Drop for Commit {
             return;
         }
         for (dest, backup) in self.moved.iter().rev() {
-            // The replaced file moves over the new one, so that one of them is always there.
             let _ = match backup {
-                Some(b) => self.folder.move_in(&self.stage, b, dest),
+                Some(b) => self.restore(b, dest),
                 None => self.folder.remove_file(dest),
             };
         }

@@ -651,6 +651,27 @@ fn an_install_that_fails_puts_files_back_from_a_temporary_folder_that_moved() {
     assert!(names(&family).iter().all(|n| std::fs::read(folder.join(n)).unwrap() == b"damaged"));
 }
 
+/// A folder has the name of a font file, in the folder of an index's family.
+#[test]
+fn an_install_that_is_undone_puts_back_a_folder_it_replaced() {
+    let f = Fixture::new();
+    let family = f.store.dir.join("family");
+    let replaced = family.join("A.ttf");
+    std::fs::create_dir_all(&replaced).unwrap();
+    std::fs::write(replaced.join("mine.txt"), b"mine").unwrap();
+    std::fs::write(family.join("B.ttf"), b"old").unwrap();
+
+    let stage = Stage::new(&f.store.dir).unwrap();
+    let staged = ["A.ttf", "B.ttf"].map(|name| (name.to_string(), stage.write(name, b"new").unwrap()));
+    let commit = Commit::apply(Folder::ByPath(family.clone()), &stage.dir, &staged, &go_on).unwrap();
+    assert!(staged.iter().all(|(name, _)| std::fs::read(family.join(name)).unwrap() == b"new"));
+    commit.undo();
+    drop(stage);
+    assert_eq!(entries(&family), ["A.ttf", "B.ttf"]);
+    assert_eq!(std::fs::read(replaced.join("mine.txt")).unwrap(), b"mine");
+    assert_eq!(std::fs::read(family.join("B.ttf")).unwrap(), b"old");
+}
+
 #[test]
 fn an_old_file_in_use_is_cleaned_up_by_the_next_call() {
     let f = Fixture::new();
