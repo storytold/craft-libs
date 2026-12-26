@@ -206,7 +206,7 @@ pub struct GlyphsPanelOutput {
     /// The panel's response.
     pub response: Response,
     /// Double-click or Enter on a cell (grid or recents) while `can_insert`; the host inserts or applies it. A
-    /// `Char` cell still enters the recents.
+    /// `Char` cell enters the recents with or without `can_insert`.
     pub activated: Option<GlyphCell>,
     /// A pick in a cell's alternates popup.
     pub alternate: Option<AlternatePick>,
@@ -445,7 +445,8 @@ fn cell_tile<'s>(
 ///   only the current category; a cell the source returns no image for stays empty.
 /// - A cell the source says has alternates shows a corner action that opens a popup of them; a pick is reported
 ///   as [`GlyphsPanelOutput::alternate`].
-/// - Where the app cannot insert, the cells still show, Enter and double-click do nothing and the footer says so.
+/// - Where the app cannot insert, the cells still show, Enter and double-click only make the glyph
+///   recent and the footer says so.
 /// - While the source is not [ready](GlyphSource::ready) the panel shows a spinner and "Loading fonts…" only.
 /// - The font and style lists come from the app ([`families`](GlyphsPanel::families),
 ///   [`styles`](GlyphsPanel::styles)); without a list the name is shown as text.
@@ -780,16 +781,17 @@ impl<'a> GlyphsPanel<'a> {
             *cx.memory::<Marked>() = marked;
 
             state.zoom = size as f32;
-            if let Some(cell) = activated
-                && can_insert
-            {
+            if let Some(cell) = activated {
+                // A used glyph is recent also when there is no text to insert it into.
                 if let GlyphCell::Char(c) = cell {
                     let glyph = c.to_string();
                     state.recent.retain(|g| *g != glyph);
                     state.recent.insert(0, glyph);
                     state.recent.truncate(RECENT_LIMIT);
                 }
-                activated_out = Some(cell);
+                if can_insert {
+                    activated_out = Some(cell);
+                }
             }
             *pass.borrow_mut() = Some((state, info));
         });
