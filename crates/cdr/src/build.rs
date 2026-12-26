@@ -1431,9 +1431,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
         for c in std::mem::take(&mut self.font_chunks) {
             match text::font_name(self.ix.data(c), version, records::MAX_NAME) {
                 Some((id, charset, name)) => {
-                    // A name before version 12 in a multibyte set reads its bytes from 0x80 as
-                    // Windows-1252 (see `text::byte_char`).
-                    if version < 1200 && text::multibyte(charset) && !name.is_ascii() {
+                    // A name before version 12 in a multibyte set whose bytes do not decode
+                    // (see `text::multibyte_text`).
+                    if version < 1200 && text::multibyte_page(charset).is_some() && name.contains('\u{FFFD}') {
                         push(self.warn, Warning::UnsupportedObjects);
                     }
                     let name: Arc<str> = name.into();
@@ -1554,6 +1554,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let mut runs: Vec<Run> = Vec::new();
         let mut source: Option<Rc<Outline>> = None;
         let mut units: Vec<u16> = Vec::new();
+        // Bytes in a multibyte character set, decoded together when their run ends so that a lead
+        // byte and its trail byte make one character: the code page and the bytes.
+        let mut pending: Option<(u16, Vec<u8>)> = None;
         let mut last: Option<usize> = None;
         for &(at, unit) in &p.chars {
             let at = if at < p.styles.len() {
@@ -1591,24 +1594,29 @@ impl<'a, 'b> Ctx<'a, 'b> {
             // The low unit of a surrogate pair stays in the run of its high unit, whatever its
             // style, so that the pair decodes as one character.
             let low_of_pair = matches!(unit, text::Unit::Wide(0xdc00..=0xdfff)) && units.last().is_some_and(|u| (0xd800..=0xdbff).contains(u));
+            let page = match unit {
+                text::Unit::Byte(b) if b != b'\r' => text::multibyte_page(charset),
+                _ => None,
+            };
+            if pending.as_ref().is_some_and(|(held, _)| Some(*held) != page) {
+                decode_pending(&mut pending, &mut units, self.warn);
+            }
             if last != Some(at) && !low_of_pair {
                 let look = |i: Option<usize>| i.and_then(|i| looks.get(&i));
                 if !look(last).zip(look(Some(at))).is_some_and(|(a, b)| a.2 == b.2) {
+                    decode_pending(&mut pending, &mut units, self.warn);
                     flush(&mut runs, &mut source, &mut units, look(last).map(|l| &l.0), self.budget, self.warn);
                 }
                 last = Some(at);
             }
-            match unit {
-                text::Unit::Byte(b'\r') | text::Unit::Wide(0x0d) => units.push(u16::from(b'\n')),
-                text::Unit::Byte(b) => {
-                    if b >= 0x80 && text::multibyte(charset) {
-                        push(self.warn, Warning::UnsupportedObjects);
-                    }
-                    units.extend(text::byte_char(charset, b).encode_utf16(&mut [0; 2]).iter());
-                }
-                text::Unit::Wide(u) => units.push(u),
+            match (unit, page) {
+                (text::Unit::Byte(b), Some(page)) => pending.get_or_insert_with(|| (page, Vec::new())).1.push(b),
+                (text::Unit::Byte(b'\r') | text::Unit::Wide(0x0d), _) => units.push(u16::from(b'\n')),
+                (text::Unit::Byte(b), None) => units.extend(text::byte_char(charset, b).encode_utf16(&mut [0; 2]).iter()),
+                (text::Unit::Wide(u), _) => units.push(u),
             }
         }
+        decode_pending(&mut pending, &mut units, self.warn);
         let look = last.and_then(|l| looks.get(&l)).map(|l| &l.0);
         flush(&mut runs, &mut source, &mut units, look, self.budget, self.warn);
         Paragraph { align, runs }
@@ -1953,6 +1961,18 @@ impl<'a, 'b> Ctx<'a, 'b> {
             });
             self.outlines.insert(id, read);
         }
+    }
+}
+
+/// The bytes `pending` holds in a multibyte character set, decoded onto `units`; bytes that do
+/// not decode read as U+FFFD and give the unsupported-objects warning.
+fn decode_pending(pending: &mut Option<(u16, Vec<u8>)>, units: &mut Vec<u16>, warn: &mut Vec<Warning>) {
+    if let Some((page, bytes)) = pending.take() {
+        let (text, malformed) = text::multibyte_text(page, &bytes);
+        if malformed {
+            push(warn, Warning::UnsupportedObjects);
+        }
+        units.extend(text.encode_utf16());
     }
 }
 

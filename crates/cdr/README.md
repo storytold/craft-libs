@@ -36,8 +36,10 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 
 In text, a byte reads in the code page of its font's character set, and a carriage return becomes
 a line break. The symbol set (2) reads its bytes from 0x80 as the private-use characters U+F080 to
-U+F0FF. The multibyte sets (Japanese, Korean and Chinese) are not decoded: their bytes from 0x80
-read as Windows-1252, with the unsupported-objects warning, also in a font name before version 12.
+U+F0FF. The multibyte sets (Japanese, Korean and Chinese) read a run of bytes at a time in their
+code page (Shift-JIS, UHC, GBK or Big5), a lead byte together with its trail byte, also in a font
+name before version 12; bytes that do not decode read as U+FFFD, with the unsupported-objects
+warning.
 A size that is not above 0, in a character style or a paragraph style, is damage. Paragraph spacing
 and the case (all capitals, small capitals) are not read and not reported. Tabs, bullets,
 hyphenation, drop caps, indents, underlines, overlines, strikethrough, superscript and subscript

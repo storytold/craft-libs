@@ -812,8 +812,8 @@ pub fn stlt_text(v: V, fills: &[(u32, u32)], fonts: &[FontRow], aligns: &[(u32, 
 }
 
 /// A `font` record of `v` (R85): `id`, `charset`, regular style flags, 10 bytes, then `name` with
-/// a NUL, in UTF-16LE from version 12 and before it one byte a character in the code page of
-/// `charset`. A character that code page lacks is written as `?`.
+/// a NUL, in UTF-16LE from version 12 and before it in the code page of `charset`: one byte a
+/// character, or a multibyte code page's bytes. A character that code page lacks is written as `?`.
 pub fn font_record(v: V, id: u16, charset: u16, name: &str) -> Node {
     let mut b = id.to_le_bytes().to_vec();
     b.extend(charset.to_le_bytes());
@@ -822,8 +822,27 @@ pub fn font_record(v: V, id: u16, charset: u16, name: &str) -> Node {
     if v.0 >= 1200 {
         b.extend(name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
     } else {
-        let byte = |c: char| (1..=u8::MAX).find(|&x| crate::text::byte_char(charset, x) == c).unwrap_or(b'?');
-        b.extend(name.chars().map(byte).chain([0]));
+        match crate::text::multibyte_page(charset).and_then(craft_codepage::multibyte_encoding_name) {
+            Some(label) => {
+                let encoding = encoding_rs::Encoding::for_label(label.as_bytes()).unwrap_or(encoding_rs::WINDOWS_1252);
+                // `Encoding::encode` would write a character the code page lacks as an HTML
+                // character reference (`&#128512;`), so each character is encoded on its own.
+                for c in name.chars() {
+                    let mut one = [0; 4];
+                    let (bytes, _, unmappable) = encoding.encode(c.encode_utf8(&mut one));
+                    if unmappable {
+                        b.push(b'?');
+                    } else {
+                        b.extend(bytes.iter());
+                    }
+                }
+                b.push(0);
+            }
+            None => {
+                let byte = |c: char| (1..=u8::MAX).find(|&x| crate::text::byte_char(charset, x) == c).unwrap_or(b'?');
+                b.extend(name.chars().map(byte).chain([0]));
+            }
+        }
     }
     chunk(b"font", b)
 }
