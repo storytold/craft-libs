@@ -185,6 +185,7 @@ fn format_label(format: RawFormat) -> &'static str {
         RawFormat::KodakDcs => "kodak_dcs",
         RawFormat::Erf => "erf",
         RawFormat::Mef => "mef",
+        RawFormat::Iiq => "iiq",
         RawFormat::OtherTiff => "other_tiff",
     }
 }

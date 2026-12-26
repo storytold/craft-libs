@@ -12,7 +12,7 @@
 //! start of the first one, where the coding headers a header probe validates sit), a CR3's image
 //! tracks (keeping the raw track's coding headers and quantization maps, and the timed-metadata
 //! track where Canon puts the as-shot white balance), a RAF's CFA strip (keeping its compression
-//! header) and a Panasonic RW2's raw data. Formats whose header probe reads samples (NEF: masked
+//! header), an IIQ RawC sensor block and a Panasonic RW2's raw data. Formats whose header probe reads samples (NEF: masked
 //! columns; ORF: bit depth and CFA phase; PEF: dark borders; ARW6, for its header plan only: the
 //! start of every tile) and anything else get [`HeaderPlan::Whole`], as does a structure that is
 //! incomplete, inconsistent or keeps metadata inside its sample data: the plan never guesses.
@@ -216,7 +216,14 @@ fn plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     if !w.want(0, 16) {
         return w.into_plan().unwrap_or(HeaderPlan::Whole("file too short"));
     }
-    if crate::probe(bytes) == Some(RawFormat::Cr3) {
+    let format = crate::probe(bytes);
+    #[cfg(feature = "iiq")]
+    if format == Some(RawFormat::Iiq) {
+        // A secondary TIFF strip may cover the RawC orientation directory
+        // even without a MakerNote. Only the header planner guards that range.
+        return if preview { HeaderPlan::Whole("IIQ preview needs RawC orientation") } else { iiq_plan(bytes, loaded) };
+    }
+    if format == Some(RawFormat::Cr3) {
         #[cfg(feature = "cr3")]
         return if is_cr3(bytes) { cr3_plan(bytes, loaded, preview) } else { HeaderPlan::Whole("CR3 structure") };
         #[cfg(not(feature = "cr3"))]
@@ -289,10 +296,38 @@ fn finish(len: u64, loaded: &Ranges, holes: &Ranges, meta: &Ranges, ready: impl 
     if missing.is_empty() { ready() } else { HeaderPlan::Need(missing) }
 }
 
+// The RawC directory usually follows the sensor block. Ask for it
+// before walking TIFF so that the Exif MakerNote wrapping the whole
+// RawC never gets materialized. Keep the preview and all other metadata.
+#[cfg(feature = "iiq")]
+fn iiq_plan(bytes: &[u8], loaded: &Ranges) -> HeaderPlan {
+    let mut w = Want::new(bytes, loaded);
+    if !w.want(0, 20) {
+        return w.into_plan().unwrap_or(HeaderPlan::Whole("IIQ header"));
+    }
+    let Some(off) = ByteOrder::Little.read_u32(bytes, 16).map(|v| 8 + u64::from(v)) else { return HeaderPlan::Whole("IIQ directory") };
+    if !w.want(off, off + 8 + 4096 * 16) {
+        return w.into_plan().unwrap_or(HeaderPlan::Whole("IIQ directory"));
+    }
+    let Some((start, end)) = crate::iiq::sensor_range(bytes) else { return HeaderPlan::Whole("IIQ data ranges") };
+    let meta = match walk_tiff(&mut w, 0, bytes, &[], true) {
+        Ok(m) => m,
+        Err(why) => return HeaderPlan::Whole(why),
+    };
+    if let Some(plan) = w.into_plan() {
+        return plan;
+    }
+    let mut holes = Ranges::new();
+    if end - start >= BULK {
+        holes.insert(start + HEAD, end);
+    }
+    finish(bytes.len() as u64, loaded, &holes, &meta, || HeaderPlan::Ready)
+}
+
 fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     let len = bytes.len() as u64;
     let mut w = Want::new(bytes, loaded);
-    let meta = match walk_tiff(&mut w, 0, bytes, &[]) {
+    let meta = match walk_tiff(&mut w, 0, bytes, &[], false) {
         Ok(meta) => meta,
         Err(why) => return HeaderPlan::Whole(why),
     };
@@ -349,7 +384,7 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
 /// reader does — the chain, `SubIFDs`, Exif, GPS and Interop, plus the `extra` pointer tags —
 /// asking for every IFD table and for the values that locate IFDs and image chunks. Returns the IFD
 /// tables and out-of-line values found (absolute ranges); incomplete while `w` needs more.
-fn walk_tiff(w: &mut Want, origin: u64, data: &[u8], extra: &[u16]) -> Result<Ranges, &'static str> {
+fn walk_tiff(w: &mut Want, origin: u64, data: &[u8], extra: &[u16], rawc_checked: bool) -> Result<Ranges, &'static str> {
     let len = data.len() as u64;
     let at = |rel: u64| origin.saturating_add(rel);
     let mut meta = Ranges::new();
@@ -412,7 +447,10 @@ fn walk_tiff(w: &mut Want, origin: u64, data: &[u8], extra: &[u16]) -> Result<Ra
                 }
             };
             let Some(value_end) = start.checked_add(total).filter(|&e| e <= len) else { continue };
-            if total > inline {
+            // RawC is itself the MakerNote at byte 8. Its out-of-line
+            // metadata is accounted for separately by sensor_range.
+            let rawc_note = rawc_checked && tag == t::MAKER_NOTE && start == 8;
+            if total > inline && !rawc_note {
                 spans.push((at(start), at(value_end)));
             }
             let child = matches!(tag, t::SUB_IFDS | t::EXIF_IFD | t::GPS_IFD | t::INTEROP_IFD) || extra.contains(&tag);
@@ -548,7 +586,7 @@ fn raf_plan(bytes: &[u8], loaded: &Ranges) -> HeaderPlan {
     let (Some(start), Some(size)) = (be32(bytes, 100), be32(bytes, 104)) else { return HeaderPlan::Whole("RAF header") };
     let Some(end) = start.checked_add(size).filter(|&e| start > 0 && size > 0 && e <= len) else { return HeaderPlan::Whole("RAF raw container") };
     let Some(container) = bytes.get(start as usize..end as usize) else { return HeaderPlan::Whole("RAF raw container") };
-    let meta = match walk_tiff(&mut w, start, container, &[RAF_RAW_IFD]) {
+    let meta = match walk_tiff(&mut w, start, container, &[RAF_RAW_IFD], false) {
         Ok(meta) => meta,
         Err(why) => return HeaderPlan::Whole(why),
     };
@@ -566,7 +604,7 @@ fn raf_plan(bytes: &[u8], loaded: &Ranges) -> HeaderPlan {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Run a plan to its end, loading from `file` what it asks for; the buffer's unloaded bytes are `fill`.
@@ -726,7 +764,7 @@ mod tests {
         let mut loaded = Ranges::new();
         loaded.insert(0, len as u64);
         let mut w = Want::new(&tiff, &loaded);
-        assert_eq!(walk_tiff(&mut w, 0, &tiff, &[]), Err("too many child IFDs queued to visit"));
+        assert_eq!(walk_tiff(&mut w, 0, &tiff, &[], false), Err("too many child IFDs queued to visit"));
     }
 
     /// A TIFF with many out-of-line values across 512 directories is planned in one sort and
@@ -806,5 +844,23 @@ mod tests {
         SPAN_READ_LIMIT.with(|limit| limit.set(usize::MAX));
         assert!(!matches!(plan, HeaderPlan::Need(_)), "{plan:?}");
         assert!(SPAN_READS.with(std::cell::Cell::get) >= strips - 1, "every strip's range is merged");
+    }
+    #[cfg(feature = "iiq")]
+    #[test]
+    fn preview_cannot_skip_rawc_makernote() {
+        let mut b = b"II*\0\x10\0\0\0IIIICwaR".to_vec();
+        b.extend(3u16.to_le_bytes());
+        for (tag, ty, count, value) in [(273u16, 4u16, 1u32, 1000u32), (279, 4, 1, 262144), (37500, 7, 280000, 8)] {
+            b.extend([tag, ty].into_iter().flat_map(u16::to_le_bytes));
+            b.extend([count, value].into_iter().flat_map(u32::to_le_bytes));
+        }
+        b.resize(300000, 0);
+        let mut loaded = Ranges::new();
+        loaded.insert(0, b.len() as u64);
+        assert!(matches!(preview_plan(&b, &loaded), HeaderPlan::Whole(_)));
+        // The directory is still needed when it isn't wrapped in a MakerNote.
+        b[16..18].copy_from_slice(&2u16.to_le_bytes());
+        b[42..46].fill(0);
+        assert!(matches!(preview_plan(&b, &loaded), HeaderPlan::Whole(_)));
     }
 }
