@@ -2,7 +2,8 @@
 
 use craft_behavior::{Axis, Metrics, PartKey, PressPhase, Sense};
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, PaintUi, PartsCx, Pointer as _, Props as _,
+    Remember as _, Role,
 };
 use craft_ui::docking::{Splitter, divider};
 use craft_ui::runtime::env::{Env, Label};
@@ -31,7 +32,7 @@ pub struct GraphResizeStyle {
 /// graph's height between a short plot and six standard ones. The host hands the height to
 /// [`GraphEditor::plot_height`](super::GraphEditor::plot_height) and [`GraphScale::plot_height`](super::GraphScale::plot_height).
 /// It starts from [`GraphResize::height`] and saves what the grip reports.
-/// AccessKit: a splitter named by the label, its value where it lies, as a docked divider's.
+/// AccessKit: a splitter named by the label, its value the graph's height, which assistive technology can also set.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(canvas_control)]
 pub struct GraphResize<'a> {
@@ -59,12 +60,11 @@ impl<'a> GraphResize<'a> {
         (control * inline_plot(GraphMode::Speed).controls(), control * inline_plot(GraphMode::Value).controls() * MOST)
     }
 
-    /// The grip in `rect`, and where the graph over it begins.
-    fn divider(rect: Rect, height: f32, style: &GraphResizeStyle) -> (divider::Divider, f32) {
-        let (low, high) = Self::range(style.control);
-        let at = rect.center().y;
-        let top = at - height;
-        (divider::Divider::new(Axis::Y, at, rect, (top + low, top + high), rect.height()), top)
+    /// The grip as a divider: its bar lies in `rect`, and its value and range are the graph's heights, not where it lies.
+    fn divider(rect: Rect, height: f32, style: &GraphResizeStyle) -> divider::Divider {
+        let mut grip = divider::Divider::new(Axis::Y, rect.center().y, rect, Self::range(style.control), rect.height());
+        grip.at = height;
+        grip
     }
 }
 
@@ -96,12 +96,12 @@ impl Component for GraphResize<'_> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(height) = cx.value().copied() else { return };
-        divider::declare(cx, rect, GRIP, 0, &Self::divider(rect, height, cx.style).0);
+        divider::declare(cx, rect, GRIP, 0, &Self::divider(rect, height, cx.style));
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(height) = cx.value().copied() else { return };
-        let (grip, top) = Self::divider(cx.rect, height, cx.style);
+        let grip = Self::divider(cx.rect, height, cx.style);
         let (low, high) = Self::range(cx.style.control);
         // from the height the drag began with: the grip itself moves down with the height, a pass later
         match cx.part(GRIP.at(0)).press.phase {
@@ -116,11 +116,15 @@ impl Component for GraphResize<'_> {
             PressPhase::Release { click: false, .. } => cx.commit(),
             _ => {}
         }
+        // a set value aimed at the grip's node does not reach `divider::keys`
+        if let Some(set) = cx.intents().take_set_value_at(GRIP.at(0)).filter(|set| set.is_finite()) {
+            cx.set((set as f32).clamp(low, high));
+        }
         let step = cx.style.control / 4.0;
-        if let Some((_, coord)) = divider::keys(cx, GRIP, &[(0, grip)], step, cx.style.control)
-            && coord - top != height
+        if let Some((_, next)) = divider::keys(cx, GRIP, &[(0, grip)], step, cx.style.control)
+            && next != height
         {
-            cx.set((coord - top).clamp(low, high));
+            cx.set(next);
         }
     }
 
@@ -130,7 +134,7 @@ impl Component for GraphResize<'_> {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let Some(height) = cx.value().copied() else { return };
-        let (grip, _) = Self::divider(cx.rect, height, cx.style);
+        let grip = Self::divider(cx.rect, height, cx.style);
         divider::describe(access, GRIP, 0, &grip, cx.resolved.label, cx.style.control / 4.0);
     }
 

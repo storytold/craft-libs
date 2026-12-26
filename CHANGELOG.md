@@ -4,14 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-timeline: a grip under an inline graph changes its height
-
-- `GraphResize` is the grip: a drag, or the arrow keys once it has the focus, changes the height between a short plot
-  and six standard ones. Escape during a drag puts the height back. `GraphResize::height` turns a stored height into one
-  in that range.
-- `GraphEditor::plot_height` and `GraphScale::plot_height` set the height of an inline graph and of the scale beside it.
-  Without them both stand as high as before. Saving the height is the app's part.
-
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
@@ -64,6 +56,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ThreadJobs` gives each job's thread an explicit stack size, larger than the platform default, so a job that reads a
   document has more room before the app runs out of stack. Apps change nothing. `RUST_MIN_STACK` no longer sets the size of these
   threads.
+
+### craft-timeline: a grip under an inline graph changes its height
+
+- `GraphResize` is the grip: a drag, or the arrow keys once it has the focus, changes the height between a short plot
+  and six standard ones. Escape during a drag puts the height back. `GraphResize::height` turns a stored height into one
+  in that range.
+- `GraphEditor::plot_height` and `GraphScale::plot_height` set the height of an inline graph and of the scale beside it.
+  Without them both stand as high as before. Saving the height is the app's part.
+- The grip is an accessibility splitter whose value is the graph's height, which assistive technology can also set.
 
 ### craft-svg: the nesting limit measures the markup in an entity's value as XML readers do
 

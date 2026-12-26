@@ -11,6 +11,7 @@ use craft_timeline::ui::{
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, format_time};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, secondary};
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers, Rect, vec2};
@@ -346,6 +347,7 @@ struct Heights {
 
 /// The grip under a graph makes it, and the scale beside it, taller and shorter by a drag and by the arrow keys. Each
 /// drag starts from the height the graph has, and the height stays between a short plot and six standard ones.
+/// Assistive technology reads that height and sets it.
 #[trial]
 fn the_grip_under_a_graph_changes_its_height() {
     let seen = Rc::new(RefCell::new(Heights::default()));
@@ -382,6 +384,9 @@ fn the_grip_under_a_graph_changes_its_height() {
     };
     let standard = seen.borrow().standard;
     assert!((height() - standard).abs() < 0.5, "nothing stored is the standard height");
+    let grip = fixture.by_label("Graph Height").expect("the grip");
+    let told = fixture.tree().numeric_of(grip.node).and_then(|numeric| numeric.value);
+    assert_eq!(told, Some(f64::from(height())), "the grip's value is the height, not where it lies");
     for by in [60.0, 20.0] {
         let from = height();
         drag(&mut fixture, by);
@@ -415,6 +420,14 @@ fn the_grip_under_a_graph_changes_its_height() {
     fixture.key(Key::ArrowUp, Modifiers::NONE);
     fixture.settle();
     assert!((height() - from).abs() < 0.5, "and the up arrow shorter");
+    let asked = standard * 1.5;
+    let grip = fixture.by_label("Graph Height").expect("the grip");
+    fixture.access(AccessActionKind::SetValue(f64::from(asked)), &grip).settle();
+    assert_eq!(height(), asked, "a screen reader sets the height");
+    assert_eq!(seen.borrow().saved, asked, "which the host hears too");
+    let grip = fixture.by_label("Graph Height").expect("the grip");
+    fixture.access(AccessActionKind::SetValue(1e9), &grip).settle();
+    assert!(height() > asked && height() <= standard * 6.0 + 0.5, "a set height stays in range: {}", height());
     drag(&mut fixture, -800.0);
     assert!(height() > 0.0 && height() < standard, "no shorter than a short plot: {}", height());
     drag(&mut fixture, 1300.0);
