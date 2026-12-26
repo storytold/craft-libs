@@ -6816,6 +6816,83 @@ fn a_window_gets_the_focus_back_from_a_palette_once_its_owner_is_restored() {
     }
 }
 
+/// A palette opened from a deferred window takes the focus as it is shown again. Its own pass does not run with the main
+/// window's. The egui window that had the focus gets it back once the document window that owns it is restored, but not
+/// when the palette lost the focus by then, nor when the system reports the app inactive before the egui window's own pass
+/// takes the focus back.
+#[trial]
+fn a_palette_in_a_deferred_window_gives_the_focus_back_while_only_the_main_window_runs() {
+    let (window, panel) = (ViewportId::from_hash_of("egui window"), ViewportId::from_hash_of("panel"));
+    for (leaves, moves, asked) in [(false, false, 1), (false, true, 0), (true, false, 0)] {
+        let case = format!("the user leaves the app: {leaves}, focuses another window: {moves}");
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system.clone()));
+        let owner = Cell::new(None);
+        let frame = |main_minimized: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(main_minimized), ..focus(false) });
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                    // The body can run in the main window before the document's window opens.
+                    let document = ui.ctx().viewport_id();
+                    if document != ViewportId::ROOT {
+                        owner.set(Some(document));
+                    }
+                });
+                Palette::new("host", Some(WindowSpec::document())).show(ui, |ui, _| {
+                    let Some(document) = owner.get().filter(|_| ui.ctx().viewport_id() != ViewportId::ROOT) else { return };
+                    let builder = ViewportBuilder::default().with_title("egui window").with_owner(document);
+                    ui.ctx().show_viewport_immediate(window, builder, |_, _| {});
+                });
+                ui.ctx().show_viewport_deferred(panel, ViewportBuilder::default(), |_, _| {});
+            })
+        };
+        // Runs the panel's pass after the main window's, which sent out `last`, and tells whether it shows the palette again.
+        let panel_pass = |last: &Out| {
+            let mut viewports: egui::ViewportIdMap<ViewportInfo> = last.builders.iter().map(|(id, _)| (*id, windows.facts(*id))).collect();
+            viewports.insert(ViewportId::ROOT, focus(false));
+            viewports.insert(panel, ViewportInfo { parent: Some(ViewportId::ROOT), ..focus(false) });
+            let time = Some(windows.ctx.input(|input| input.time));
+            let out = windows.ctx.run_ui(egui::RawInput { viewport_id: panel, viewports, time, ..Default::default() }, |ui| {
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            });
+            let tool = out.viewport_output.values().find(|viewport| viewport.builder.title.as_deref() == Some("tool"));
+            let shown = tool.is_some_and(|tool| tool.commands.contains(&ViewportCommand::Visible(true)));
+            out.drop_without_applying_deltas();
+            shown
+        };
+        let both = |main_minimized: bool| {
+            let out = frame(main_minimized);
+            (panel_pass(&out), out)
+        };
+        windows.focus(window);
+        for _ in 0..4 {
+            both(false);
+        }
+        let tool = builder_titled(&frame(false), "tool").0;
+        for _ in 0..3 {
+            both(true);
+        }
+        let shown = (0..3).any(|_| both(false).0);
+        assert!(shown, "premise: {case}: the main window restored: the palette is shown again");
+        windows.child_info(ViewportInfo { minimized: Some(!leaves), ..ViewportInfo::default() });
+        let last = frame(false);
+        windows.focus(tool);
+        panel_pass(&last);
+        if leaves {
+            system.set_app_active(Some(false));
+        }
+        let first = focus_requests(&frame(false), window);
+        assert_eq!(first, 0, "{case}: the owner is minimized or the app inactive: the egui window does not ask for the focus");
+        if moves {
+            windows.focus(ViewportId::from_hash_of("another window"));
+        }
+        windows.child_info(ViewportInfo { minimized: Some(false), ..ViewportInfo::default() });
+        system.set_app_active(Some(true));
+        let back: usize = (0..3).map(|_| focus_requests(&frame(false), window)).sum();
+        assert_eq!(back, asked, "{case}: how often the egui window asks for the focus");
+    }
+}
+
 /// Two palettes shown again after a restore: the one that takes the focus gives it back once, the other gives none
 /// back when it takes the focus later, and a third window that takes the focus ends the wait for the main window.
 #[trial]

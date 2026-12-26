@@ -524,26 +524,38 @@ pub(super) fn applied_level(ctx: &Context, window: ViewportId) -> egui::WindowLe
     .unwrap_or_default()
 }
 
+/// The windows at the end of a root pass, when it decides the focus returns that wait ([`settle_focus_returns`]).
+#[derive(Clone, Copy)]
+pub(super) struct Settling<'a> {
+    /// The windows open now, the ones that opened in this frame included.
+    pub(super) open: &'a [ViewportId],
+    /// The windows whose own passes ran in the root pass. A deferred window and the windows it shows are not among them.
+    pub(super) ran: &'a [ViewportId],
+}
+
 /// Gives the focus back to the window that had it when the app's state showed `viewport` again, once `viewport`
 /// reports the focus within [`super::FOCUS_HANDOFF_WAIT`] of being shown. A third window that reports the focus first
 /// ends the wait. A return that waits for a minimized window ([`return_focus`]) is decided only at the end of the root
-/// pass, with the windows `open` then, and also ends once `viewport` loses the focus or the app becomes inactive.
-fn hand_focus_back(ctx: &Context, viewport: ViewportId, open: Option<&[ViewportId]>) {
-    let waits = open.is_some();
-    if !PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back.is_some_and(|back| back.waits == waits)) {
+/// pass, which gives `settling`, and also ends once `viewport` loses the focus or the app becomes inactive.
+fn hand_focus_back(ctx: &Context, viewport: ViewportId, settling: Option<Settling<'_>>) {
+    let waits = settling.is_some();
+    let decides = |record: &mut Record| record.focus_back.is_some_and(|back| back.waits == waits);
+    if PerViewport::<Record>::with_existing(ctx, viewport, decides) != Some(true) {
         return;
     }
     let now = crate::runtime::egui::pass::now(ctx);
-    // A child window's own pass reads its facts before the root's listing of it catches up: its recorded facts win.
+    // A child window's own pass reads its facts before the root's listing of it catches up: its recorded facts win. The
+    // focus can have changed since the last pass of a window that did not run in the root pass, so the listing of it wins.
     let mut reported: Vec<(ViewportId, viewports::Facts)> = viewports::reported(ctx)
         .into_iter()
         .map(|(id, listed)| {
-            let own = if id == ViewportId::ROOT { None } else { PerViewport::<Record>::with(ctx, id, |record| record.facts) };
-            (id, own.unwrap_or(listed))
+            let own = id != ViewportId::ROOT && settling.is_none_or(|settling| settling.ran.contains(&id));
+            let recorded = || PerViewport::<Record>::with_existing(ctx, id, |record| record.facts).flatten();
+            (id, own.then(recorded).flatten().unwrap_or(listed))
         })
         .collect();
     // The listing leaves out a window that opened in this frame, which may have the focus already.
-    for id in open.unwrap_or_default() {
+    for id in settling.map(|settling| settling.open).unwrap_or_default() {
         if reported.iter().all(|(listed, _)| listed != id)
             && let Some(facts) = PerViewport::<Record>::with_existing(ctx, *id, |record| record.facts).flatten()
         {
@@ -552,10 +564,11 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId, open: Option<&[ViewportI
     }
     // The system can report the app inactive while the palette still reports the focus.
     let inactive = waits && shared(ctx, |shared| shared.system_active == Some(false));
+    let newest = reported.iter().find(|(id, _)| *id == viewport).map(|(_, facts)| *facts);
     let back = PerViewport::<Record>::with(ctx, viewport, |record| {
         let FocusBack { to, due, .. } = record.focus_back?;
         let elsewhere = reported.iter().any(|(id, facts)| *id != viewport && *id != to && facts.focus_reported);
-        let focused = record.facts.is_some_and(|facts| facts.focus_reported);
+        let focused = newest.or(record.facts).is_some_and(|facts| facts.focus_reported);
         if now > due || elsewhere || inactive || (waits && !focused) {
             record.focus_back = None;
             return None;
@@ -566,7 +579,7 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId, open: Option<&[ViewportI
     // A window that closed gets no focus.
     let Some((_, facts)) = reported.iter().find(|(id, _)| *id == to) else { return };
     // Neither does one blocked by a modal that opened in this frame.
-    if open.is_some_and(|open| crate::runtime::overlay::modal_viewport_among(ctx, to, open).is_some()) {
+    if settling.is_some_and(|settling| crate::runtime::overlay::modal_viewport_among(ctx, to, settling.open).is_some()) {
         return;
     }
     // A return that waits keeps the time of the first decision, so the wait ends.
@@ -586,26 +599,31 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId, open: Option<&[ViewportI
 }
 
 /// The pass of `viewport` runs with its current `facts`: a focus return decided before it ran ([`hand_focus_back`])
-/// gives it the focus now, if the palette still had the focus in its last pass.
+/// gives it the focus now, if the palette still has the focus and the app is not inactive. A palette that did not run in
+/// this root pass, in a deferred window for example, has it if this pass's input says so.
 pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
     let now = crate::runtime::egui::pass::now(ctx);
     let pending = shared(ctx, |shared| {
         let at = shared.focus_return_pending.iter().position(|(to, _, _)| *to == viewport)?;
-        Some(shared.focus_return_pending.remove(at))
+        let pending = shared.focus_return_pending.remove(at);
+        (shared.system_active != Some(false)).then_some(pending)
     });
     let Some((_, from, due)) = pending.filter(|(_, _, due)| now <= *due) else { return };
-    let focused = |record: &mut Record| record.facts.is_some_and(|facts| facts.focus_reported);
-    if PerViewport::<Record>::with_existing(ctx, from, focused) == Some(true) {
+    let ran = shared(ctx, |shared| shared.immediate.iter().any(|(window, _)| *window == from));
+    let listed = viewports::reported(ctx).into_iter().find(|(window, _)| !ran && *window == from).map(|(_, facts)| facts);
+    let newest = listed.or_else(|| PerViewport::<Record>::with_existing(ctx, from, |record| record.facts).flatten());
+    if newest.is_some_and(|facts| facts.focus_reported) {
         return_focus(ctx, viewport, from, facts, due);
     }
 }
 
-/// Decides the focus returns of the palettes among `windows` that wait for a minimized window ([`return_focus`]). Runs at
-/// the end of the root pass, when the windows' own passes of the frame have told whether they are minimized. `open` lists
-/// the windows open then.
-pub(super) fn settle_focus_returns(ctx: &Context, windows: &[ViewportId], open: &[ViewportId]) {
-    for window in windows {
-        hand_focus_back(ctx, *window, Some(open));
+/// Decides the focus returns of the palettes that wait for a minimized window ([`return_focus`]). Runs at the end of the
+/// root pass, when the windows' own passes of the frame have told whether they are minimized. `windows` lists the windows
+/// shown since the last one. A palette in a deferred window is not shown in every frame: the root's input lists it.
+pub(super) fn settle_focus_returns(ctx: &Context, windows: &[ViewportId], settling: Settling<'_>) {
+    let listed = viewports::reported(ctx).into_iter().map(|(window, _)| window).filter(|window| !windows.contains(window));
+    for window in windows.iter().copied().chain(listed) {
+        hand_focus_back(ctx, window, Some(settling));
     }
 }
 
