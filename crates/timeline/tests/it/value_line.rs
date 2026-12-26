@@ -783,12 +783,12 @@ fn a_line_tool_stroke_has_two_points_and_a_select_box_picks_the_keys_it_covers()
     assert!(!held.is_empty() && held.iter().all(|&index| index == 0), "the move names the key's place in the new selection: {:?}", seen.edits);
 }
 
-/// Regression: an audio clip edited on samples starts or ends between two frames, and a Pen click on its line within
-/// half a frame of that end rounded the key to the frame outside the line, where the host hides it: the clip turned
-/// animated with no key to see or remove. The key lands on a frame inside the line.
+/// Regression: an audio clip edited on samples starts or ends between two frames, and a Pen click within half a frame of
+/// that end rounded the key to the frame outside the line, where the host hides it: the clip turned animated with no key
+/// to see or remove. The key lands on a frame inside the line, whether the click is on a clip's line, off it on the
+/// clip's body or name band, or in a track line's band. With a key on that frame already, the click adds nothing.
 #[trial]
 fn a_pen_click_near_a_line_end_between_frames_adds_its_key_on_the_line() {
-    let (mut fixture, model, seen) = panel();
     let rate = FrameRate::FPS_24;
     let frame = rate.tick_of(1);
     // Both ends between frames: 0.4 of a frame and 6.6 frames after the clip's start.
@@ -796,30 +796,58 @@ fn a_pen_click_near_a_line_end_between_frames_adds_its_key_on_the_line() {
     let last = seconds(CLIP_START) + Tick(frame.0 * 33 / 5);
     // Zoomed in to tens of points a frame, so a click lands within a part of one.
     let points_per_second = POINTS_PER_SECOND * 40.0;
-    seen.borrow_mut().tool = TimelineTool::Pen;
-    // A twentieth of a frame inside each end, where the nearest frame lies outside the line.
-    for inside in [first + Tick(frame.0 / 20), last - Tick(frame.0 / 20)] {
-        {
-            let mut model = model.borrow_mut();
-            model.view = TimeView::new(seconds(CLIP_START - 0.05), points_per_second);
-            model.keys.clear();
-            model.points = vec![(first, LEVEL), (last, LEVEL)];
-        }
-        // the zoom eases in: let it finish before the click is aimed
-        fixture.settle().advance(1.0).settle();
-        seen.borrow_mut().edits.clear();
-        let place = Place::of(&fixture);
-        // where the line is drawn, from its first point to its last
-        let line = fixture.by_label("Volume").expect("the clip's line is shown").rect;
-        let share = ((inside - first).seconds() / (last - first).seconds()) as f32;
-        let x = line.left() + share * line.width();
-        fixture.click_at(pos2(x, place.line_y));
-        match sets(&seen.borrow()).as_slice() {
-            [ValueLineEdit::AddKey { at, .. }] => {
-                assert!(*at >= first && *at <= last, "the key is on the line, {first:?} to {last:?}: {at:?}");
-                assert_eq!(rate.snap_nearest(*at), *at, "the key is on a frame: {at:?}");
+    // The first and last frames inside the line, where a case already holds its keys.
+    let taken = [seconds(CLIP_START) + frame, seconds(CLIP_START) + Tick(frame.0 * 6)];
+    for on_track in [false, true] {
+        for occupied in [false, true] {
+            let (mut fixture, model, seen) = panel();
+            seen.borrow_mut().tool = TimelineTool::Pen;
+            {
+                let mut model = model.borrow_mut();
+                model.on_track = on_track;
+                model.view = TimeView::new(seconds(CLIP_START - 0.05), points_per_second);
+                model.keys = if occupied { taken.map(|at| ValueKey::new(at, LEVEL)).to_vec() } else { Vec::new() };
+                model.points = std::iter::once((first, LEVEL))
+                    .chain(model.keys.iter().map(|key| (key.at, key.position)))
+                    .chain(std::iter::once((last, LEVEL)))
+                    .collect();
             }
-            other => panic!("the click at {inside:?} adds one key: {other:?}"),
+            // the zoom eases in: let it finish before the click is aimed
+            fixture.settle().advance(1.0).settle();
+            let clip = fixture.by_label("alpha").expect("the clip is in view").rect;
+            // where the line is drawn, from its first point to its last
+            let line = fixture.by_label(if on_track { "Track volume" } else { "Volume" }).expect("the line is shown").rect;
+            let line_y = line.center().y;
+            // on the line, above it on the body, and (a clip's line) on the clip's name band
+            let mut heights = vec![line_y, (clip.top() + line_y) / 2.0];
+            if !on_track {
+                heights.push(clip.top() + 2.0);
+            }
+            // A twentieth of a frame inside each end, where the nearest frame lies outside the line.
+            for inside in [first + Tick(frame.0 / 20), last - Tick(frame.0 / 20)] {
+                for &y in &heights {
+                    let points = model.borrow().points.clone();
+                    let keys = model.borrow().keys.clone();
+                    seen.borrow_mut().edits.clear();
+                    let share = ((inside - first).seconds() / (last - first).seconds()) as f32;
+                    // apart from the click before, so the two are no double click
+                    fixture.advance(1.0);
+                    fixture.click_at(pos2(line.left() + share * line.width(), y));
+                    let case = format!("track {on_track}, height {y}, click at {inside:?}");
+                    match sets(&seen.borrow()).as_slice() {
+                        [] if occupied => {}
+                        [ValueLineEdit::AddKey { at, .. }] if !occupied => {
+                            assert!(*at >= first && *at <= last, "{case}: the key is on the line, {first:?} to {last:?}: {at:?}");
+                            assert_eq!(rate.snap_nearest(*at), *at, "{case}: the key is on a frame: {at:?}");
+                        }
+                        other => panic!("{case}, occupied {occupied}: {other:?}"),
+                    }
+                    // the next click meets the same line
+                    let mut model = model.borrow_mut();
+                    model.points = points;
+                    model.keys = keys;
+                }
+            }
         }
     }
 }

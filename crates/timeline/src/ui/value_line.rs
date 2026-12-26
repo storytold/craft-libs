@@ -145,7 +145,7 @@ const MIN_BAND_SHARE: f32 = 0.25;
 /// The line: `LINE.at(owner_index(owner))`.
 const LINE: PartKey = PartKey::new("valueLine");
 /// A track's band while keys are being added: `BAND.at(owner_index(owner))`. A click anywhere in it adds a key at the
-/// click's time and height.
+/// click's frame and height; a click within the line's times keeps the key within them.
 const BAND: PartKey = PartKey::new("valueLineBand");
 /// Where a stroke or a select box starts under the Draw, Line and Select tools: `SURFACE.at(owner_index(owner))`. It
 /// stands in place of the line's part.
@@ -421,7 +421,8 @@ fn tiny_volume_paths_keep_endpoints_and_turns() {
 ///   surface takes the line's place: a clip's line spans its points' time, a track's or the strip's its whole band.
 /// - In every tool a key drag moves the key in time and value, a bend drag moves its bend, a secondary click on a key
 ///   or a bend reports its menu, Delete removes the focused key and Escape cancels a drag. Every time the line
-///   reports is frame-snapped; the host rounds to a grid of its own.
+///   reports is frame-snapped; the host rounds to a grid of its own. A click that adds a key within the line's times
+///   keeps it within them; where no frame lies inside the line, the key is at the line's start, between two frames.
 /// - The line ranks `Body, 3`: over the clip body, under the clip edges (`Edge, 0`), the bends (`Edge, 1`) and the keys
 ///   (`Handle, 0`). A secondary click on the line is not the line's: it reaches the clip under it.
 /// - A drag is one gesture (`Begin`, `Update`, `Commit`, or `Cancel` with the edit it began from); an added or a
@@ -501,11 +502,18 @@ impl<'a> ValueLine<'a> {
         ((self.band.bottom() - y) / self.band.height()).clamp(0.0, 1.0)
     }
 
-    /// The key a click at `origin` adds: at its frame-snapped time and its height, at the top for a click above the
-    /// band (a clip's name band, where production's click on an automation clip added its point at the top).
-    pub(super) fn add_at(&self, axis: &TimeAxis, origin: Pos2) -> EditEvent<ValueLineEdit> {
-        let (at, position) = self.point_at(axis, origin);
-        EditEvent::set(Mixed::Same(ValueLineEdit::DeleteKey { at }), ValueLineEdit::AddKey { at, position }, Arc::from(self.name()), None)
+    /// The key a click at `origin` adds: at its frame-snapped time, kept on the line as
+    /// [`added_off_line`](Self::added_off_line) says, and its height, at the top for a click above the band (a clip's
+    /// name band, where production's click on an automation clip added its point at the top). None where a key already
+    /// stands at that time.
+    pub(super) fn add_at(&self, axis: &TimeAxis, origin: Pos2) -> Option<EditEvent<ValueLineEdit>> {
+        let at = self.added_off_line(axis, origin.x);
+        // DeleteKey is only a valid inverse if this edit creates a new key.
+        if self.sorted().binary_search_by_key(&at, |key| key.at).is_ok() {
+            return None;
+        }
+        let position = self.position_of(origin.y);
+        Some(EditEvent::set(Mixed::Same(ValueLineEdit::DeleteKey { at }), ValueLineEdit::AddKey { at, position }, Arc::from(self.name()), None))
     }
 
     /// The frame-snapped time and the position of the screen point `pos`: a stroke's point.
@@ -865,7 +873,7 @@ impl<'a> ValueLine<'a> {
             && start.button == PointerButton::Primary
             && start.clicks < 2
         {
-            let at = axis.format.rate.snap_nearest(axis.tick_at(start.origin.x, self.band.left()));
+            let at = self.added_off_line(axis, start.origin.x);
             // A click near a key can snap to its frame. DeleteKey is only a valid inverse if this edit creates a new key.
             if keys.binary_search_by_key(&at, |key| key.at).is_err() {
                 let position = self.position_of(start.origin.y);
@@ -983,7 +991,7 @@ impl<'a> ValueLine<'a> {
         }
     }
 
-    /// The time a click on the line at `x` adds a key at: the nearest frame, kept on the line. A line end between two
+    /// The time a click at `x` on the line adds a key at: the nearest frame, kept on the line. A line end between two
     /// frames (an audio clip edited on samples) would round a click within half a frame of it to the frame outside the
     /// line, where the host does not draw the key: the key goes to the first or last frame inside the line instead, and
     /// to the line's start where no frame lies inside it.
@@ -1000,6 +1008,16 @@ impl<'a> ValueLine<'a> {
             return first;
         }
         at.max(lo).min(hi)
+    }
+
+    /// [`added_at`](Self::added_at) for a click off the line, on a clip or in a band: only a click within the line's
+    /// times is kept on it, and one before or past the line adds its key at its own frame.
+    fn added_off_line(&self, axis: &TimeAxis, x: f32) -> Tick {
+        let t = axis.tick_at(x, self.band.left());
+        match (self.info.points.first(), self.info.points.last()) {
+            (Some(first), Some(last)) if (first.0..=last.0).contains(&t) => self.added_at(axis, x),
+            _ => axis.format.rate.snap_nearest(t),
+        }
     }
 
     /// The times key `n` may move to: a frame after the key before it and a frame before the key after it, so it never
