@@ -80,11 +80,17 @@ fn whole(units: &Units, name: Label, value: f64, range: RangeInclusive<f64>) -> 
 
 /// A slider row named `label` over `range`, in percent when `percent`; the whole number it reports.
 fn slider(ui: &mut Ui, label: &Label, key: &'static str, value: u8, range: RangeInclusive<f64>, percent: bool) -> Option<u8> {
+    slider_when(ui, label, key, value, range, percent, true)
+}
+
+/// [`slider`], greyed and taking no input unless `enabled`.
+fn slider_when(ui: &mut Ui, label: &Label, key: &'static str, value: u8, range: RangeInclusive<f64>, percent: bool, enabled: bool) -> Option<u8> {
     let mut picked = None;
     row(ui, label, key, |ui| {
         let mut slider = SliderField::new(label.clone(), Bind::given(f64::from(value)), range.clone())
             .step(1.0)
             .id_salt("slider")
+            .enabled(enabled)
             .layout(SliderFieldLayout::Inline);
         if percent {
             slider = slider.unit_kind(UnitKind::Percent);
@@ -321,7 +327,7 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
                     options.colors = v.round().clamp(*COLORS.start(), *COLORS.end()) as u16;
                 }
             });
-            dither_row(ui, words, options, true);
+            dither_row(ui, words, options);
             if let Some(amount) = slider(ui, &words.amount, "amount", options.dither_amount, PERCENT, true) {
                 options.dither_amount = amount;
             }
@@ -369,7 +375,14 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
                 options.embed_profile = on;
             }
         }
-        WebFormat::Wbmp => dither_row(ui, words, options, false),
+        WebFormat::Wbmp => {
+            // The same list as GIF and PNG-8, and the amount, greyed with No Dither (photocraft#26490).
+            dither_row(ui, words, options);
+            let dithered = options.dither != Dither::None;
+            if let Some(amount) = slider_when(ui, &words.amount, "amount", options.dither_amount, PERCENT, true, dithered) {
+                options.dither_amount = amount;
+            }
+        }
         WebFormat::Png24 => {
             if let Some(on) = check(ui, &words.transparency, "transparency", options.transparency) {
                 options.transparency = on;
@@ -581,16 +594,14 @@ fn output_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpti
     });
 }
 
-/// The Dither list; WBMP has no Noise.
-fn dither_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions, noise: bool) {
-    let mut entries = vec![
+/// The Dither list of GIF, PNG-8 and WBMP.
+fn dither_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions) {
+    let entries = [
         Entry::new(Dither::None, words.no_dither.clone()),
         Entry::new(Dither::Diffusion, words.diffusion.clone()),
         Entry::new(Dither::Pattern, words.pattern.clone()),
+        Entry::new(Dither::Noise, words.noise.clone()),
     ];
-    if noise {
-        entries.push(Entry::new(Dither::Noise, words.noise.clone()));
-    }
     row(ui, &words.dither, "dither", |ui| {
         if let Some(dither) = Select::new(words.dither.clone(), Bind::given(options.dither), &entries).show(ui).value().cloned() {
             options.dither = dither;

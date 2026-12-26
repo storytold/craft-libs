@@ -1472,3 +1472,40 @@ fn the_dialog_keeps_its_size_across_views_and_resizes_by_its_edge() {
     let dragged = dialog_rect(&fixture);
     assert!(dragged.width() > one_pane.width() + 60.0, "the right edge widens the dialog: {dragged:?} from {one_pane:?}");
 }
+
+/// Types `text` in the number field named `label` and moves on with Tab.
+fn type_number(fixture: &mut Fixture, label: &str, text: &str) {
+    let field = fixture
+        .by_role(craft_ui::contract::Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some(label))
+        .unwrap_or_else(|| panic!("the {label} field"));
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+}
+
+/// WBMP offers the Dither list of GIF and PNG-8, Noise included, and the Dither amount: 0 to 100, greyed with No
+/// Dither (photocraft#26490).
+#[trial]
+fn wbmp_offers_noise_and_a_dither_amount_greyed_without_dither() {
+    let mut start = SaveForWebOptions::default();
+    start.format = WebFormat::Wbmp;
+    start.dither = Dither::None;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(start));
+    let amount = fixture.by_label("Amount").expect("WBMP shows the Dither amount");
+    assert!(fixture.tree().is_disabled_key(amount.node), "No Dither greys the amount");
+
+    let select = fixture.by_label("Dither").expect("the Dither list");
+    fixture.click(&select).settle();
+    let entry = fixture.by_label("Noise").expect("WBMP offers Noise");
+    fixture.click(&entry).settle();
+    assert_eq!(current(&host).dither, Dither::Noise, "the pick is the setting");
+    let amount = fixture.by_label("Amount").expect("the Dither amount");
+    assert!(!fixture.tree().is_disabled_key(amount.node), "a dither method takes an amount");
+
+    type_number(&mut fixture, "Amount", "150");
+    assert_eq!(current(&host).dither_amount, 100, "the amount stops at 100");
+    type_number(&mut fixture, "Amount", "-5");
+    assert_eq!(current(&host).dither_amount, 0, "and at 0");
+}
