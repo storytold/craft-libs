@@ -71,6 +71,10 @@ pub struct GradientSwatch<'a> {
     /// Samples the gradient instead of [`default_sampler`].
     #[prop]
     sampler: Option<&'a Sampler>,
+    /// Draws a ramp from end to start without changing its stops or the host sampler.
+    /// Two-dimensional tiles keep their existing rendering.
+    #[prop]
+    reverse: bool,
     /// Tells AccessKit that a click opens a dialog.
     #[prop(flag)]
     has_popup: bool,
@@ -88,6 +92,7 @@ impl<'a> GradientSwatch<'a> {
             stops,
             rows: StopRows::Split,
             sampler: None,
+            reverse: false,
             has_popup: false,
             tile: GradientTile::default(),
             clicked: false,
@@ -154,7 +159,13 @@ impl Component for GradientSwatch<'_> {
             self.tile.paint(&ui.content_painter(cx), cx.rect, style.radius, self.stops, sampler, style.edge);
             return;
         }
-        let colors = GradientRamp::colors(self.stops, sampler);
+        let mut colors = GradientRamp::colors(self.stops, sampler);
+        if self.reverse {
+            for (at, _) in &mut colors {
+                *at = 1.0 - *at;
+            }
+            colors.reverse();
+        }
         GradientRamp::paint_chip(&ui.content_painter(cx), cx.rect, style.radius, &colors, style.edge);
     }
 

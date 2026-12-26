@@ -254,6 +254,9 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// Shown instead of the current preset's name.
     #[prop(into)]
     display_name: Option<Label>,
+    /// The accessible value when the painted face uses different text; no override by default.
+    #[prop(into)]
+    access_value: Option<Label>,
     /// A short line under the field's thumbnail (a brush's current size).
     #[prop(into)]
     caption: Option<Label>,
@@ -401,6 +404,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tip: self.tip.as_deref().map(|tip| Box::new(move |ui: &mut Ui, key: &K| tip(ui, key)) as TipFn<'_, K>),
             placeholder: self.placeholder.clone(),
             display_name: self.display_name.clone(),
+            access_value: self.access_value.clone(),
             caption: self.caption.clone(),
             caption_range: self.caption_range.clone(),
             tooltip: self.tooltip.clone(),
@@ -469,6 +473,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tip: None,
             placeholder: None,
             display_name: None,
+            access_value: None,
             caption: None,
             caption_range: None,
             tooltip: None,
@@ -538,6 +543,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tip,
             placeholder,
             display_name,
+            access_value,
             caption,
             caption_range,
             tooltip,
@@ -593,6 +599,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     cell_shape,
                     placeholder: placeholder.clone(),
                     display_name: display_name.clone(),
+                    access_value: access_value.clone(),
                     caption: caption.clone(),
                     caption_range: caption_range.clone(),
                     face_thumb: face_thumb.clone(),
@@ -903,6 +910,7 @@ struct PickerFace<'a, K: Value + Eq + Hash + 'static> {
     cell_shape: CellShape,
     placeholder: Option<Label>,
     display_name: Option<Label>,
+    access_value: Option<Label>,
     caption: Option<Label>,
     caption_range: Option<(RangeInclusive<f64>, usize)>,
     face_thumb: Option<FacePaint>,
@@ -1186,6 +1194,7 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let words = cx.words::<PresetWords>();
         let (text, _) = self.shown(cx.value(), &words, &cx.env);
+        let text = self.access_value.as_ref().map_or(text, |value| cx.env.resolve(value));
         access.value(text.as_str().to_owned()).expanded(self.open != self.toggle);
     }
 
