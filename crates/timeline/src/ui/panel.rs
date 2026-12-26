@@ -30,6 +30,7 @@ use craft_behavior::{
     Axis, ColumnKey, ColumnWidth, CursorIcon, CursorPriority, EditEvent, EditEvents, GestureId, IconId, MarqueeSelect, Metrics, Mixed, PartKey,
     PressPhase, PressState, Proposal, ScrollPos, SelectionChange, Sense,
 };
+use craft_keymap::Mods;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::contract::{
     BarZoom, Bind, BodyCx, BodyLayout, CollectionEvent, CollectionResponse, ColumnEvent, Common, Component, Container, ContainerProps, Cx,
@@ -86,8 +87,9 @@ pub enum TimelineEdit {
     MarkerSpan(EditEvent<MarkerSpan>),
     /// A marker gesture.
     Marker(MarkerEdit),
-    /// A header switch was clicked; `value` is the new state. Alt-click on Solo or Mute (exclusive) arrives with
-    /// `exclusive`.
+    /// A header switch was clicked; `value` is the new state. Alt-click on Solo, Mute or the output switch arrives with
+    /// `exclusive`, Shift-click on any switch but the source patch with `every`, Cmd-click on those with `range`. What
+    /// puts a cancelled click back has none of them: one edit for each track.
     #[non_exhaustive]
     Switch {
         /// The track whose switch was clicked.
@@ -96,8 +98,16 @@ pub enum TimelineEdit {
         switch: TrackSwitch,
         /// The switch's new state.
         value: bool,
-        /// Alt was held: apply to every other track too.
+        /// Alt was held: this track takes `value` and every other track of this kind the opposite. Those are all in the
+        /// pane of the pressed track, whose tracks a cancelled press puts back.
         exclusive: bool,
+        /// Shift was held: every track of this kind takes `value`.
+        every: bool,
+        /// Cmd was held: the host switches the tracks from the one an earlier Cmd-click named to this one (it keeps
+        /// that track; with none, this click names it). A drag from this press reaches no other switch. A cancelled
+        /// press puts back every track of the pressed track's pane, app rows too, and none outside it, so the host's
+        /// range must stay inside that pane.
+        range: bool,
     },
     /// The colour strip's menu.
     #[non_exhaustive]
@@ -574,8 +584,11 @@ struct Memory {
     label_open: bool,
     /// The sweep reader of each switch column that has had one.
     sweeps: Vec<(ColumnKey, SweepApply)>,
-    /// The Mute or Solo state of the pane's tracks from before an Alt sweep showed only one, which Escape puts back.
-    before_show_only: Vec<(TrackId, bool)>,
+    /// The state of a switch on the pane's tracks from before a click with Alt or Shift changed them all, which Escape
+    /// puts back until the release.
+    before_all: Option<(TrackSwitch, Vec<(TrackId, bool)>)>,
+    /// The pane a switch was last pressed in. When it is no longer shown, the press ended without a word.
+    switching: Option<Side>,
     /// The running clip gesture's last reported Update, with the track fields the panel gave it.
     moving: Option<(GestureId, ClipEdit)>,
     /// The clip gestures the panel took over from a track's row, until the row ends them on its side.
@@ -592,6 +605,16 @@ struct Memory {
 }
 
 impl Memory {
+    /// Forgets the switch press of a pane that is gone with all its tracks: neither its release nor its cancel comes,
+    /// and the next press would be taken for a part of it.
+    fn drop_lost_switch(&mut self, shown: impl Fn(Side) -> bool) {
+        if self.switching.is_some_and(|side| !shown(side)) {
+            self.switching = None;
+            self.before_all = None;
+            self.sweeps.clear();
+        }
+    }
+
     /// Whether `event` is a row's end of a gesture whose press the panel took over, which goes on. A row that kept its
     /// press, released before the panel could take it, ends the gesture itself.
     fn passed_on(&mut self, event: &EditEvent<ClipEdit>) -> bool {
@@ -990,8 +1013,9 @@ impl Mapping<'_> {
         }
     }
 
-    /// A switch cell's toggle: its column's sweep reads it, and each step the sweep gives is a switch edit. An Alt sweep
-    /// of Mute or Solo shows only one track, and its undo puts back every track it changed.
+    /// A switch cell's toggle: its column's sweep reads it, and each step the sweep gives is a switch edit. A press with
+    /// Alt on Mute, Solo or the output switch shows only one track, one with Shift gives every track the value and one
+    /// with Cmd asks for a range; the sweep then does no more, and its undo puts back every track the press could reach.
     fn toggle(&self, edit: &EditEvent<ToggleEdit<TrackId>>, edits: &mut Vec<TimelineEdit>, memory: &mut Memory) {
         let column = match edit {
             EditEvent::Set { after: cell, .. } | EditEvent::Update { value: cell, .. } => Some(&cell.column),
@@ -1001,7 +1025,9 @@ impl Mapping<'_> {
         let step = match column {
             Some(column) => {
                 let at = memory.sweeps.iter().position(|(key, _)| key == column).unwrap_or_else(|| {
-                    let sweep = if *column == MUTE || *column == SOLO { SweepApply::show_only() } else { SweepApply::new() };
+                    let sweep = if [MUTE, SOLO, OUTPUT].contains(column) { SweepApply::show_only() } else { SweepApply::new() };
+                    // A source goes to one track only. Shift asks for every track, Cmd for a range of them.
+                    let sweep = if *column == SOURCE_PATCH { sweep } else { sweep.claims(Mods::SHIFT).claims(Mods::CMD) };
                     memory.sweeps.push((column.clone(), sweep));
                     memory.sweeps.len() - 1
                 });
@@ -1013,17 +1039,34 @@ impl Mapping<'_> {
                 None
             }
         };
-        let Some(step) = step else { return };
-        let (toggled, exclusive) = match step {
-            SweepStep::Flip(cell) | SweepStep::Restore(cell) => (cell, false),
-            SweepStep::ShowOnly(cell) => (cell, true),
-            SweepStep::UndoShowOnly(cell) => {
-                // Every track the Alt sweep changed goes back, not only the one it started on.
-                let switch = if cell.column == SOLO { TrackSwitch::Solo } else { TrackSwitch::Muted };
-                for (track, value) in std::mem::take(&mut memory.before_show_only) {
-                    edits.push(TimelineEdit::Switch { track, switch, value, exclusive: false });
+        match edit {
+            // Every track a click with Alt, Shift or Cmd changed goes back, not only the one it started on.
+            EditEvent::Cancel { .. } => {
+                if let Some((switch, before)) = memory.before_all.take() {
+                    edits.extend(before.into_iter().map(|(track, value)| TimelineEdit::Switch {
+                        track,
+                        switch,
+                        value,
+                        exclusive: false,
+                        every: false,
+                        range: false,
+                    }));
+                    return;
                 }
-                return;
+            }
+            EditEvent::Commit { .. } => memory.before_all = None,
+            _ => {}
+        }
+        if matches!(edit, EditEvent::Begin { .. }) {
+            memory.switching = Some(self.side);
+        }
+        let Some(step) = step else { return };
+        let (toggled, exclusive, every, range) = match step {
+            SweepStep::Flip(cell) | SweepStep::Restore(cell) => (cell, false, false, false),
+            SweepStep::ShowOnly(cell) => (cell, true, false, false),
+            SweepStep::Claimed(cell) => {
+                let cmd = cell.mods.cmd;
+                (cell, false, !cmd, cmd)
             }
             _ => return,
         };
@@ -1037,12 +1080,25 @@ impl Mapping<'_> {
             column if *column == SOURCE_PATCH => TrackSwitch::SourcePatch,
             _ => return,
         };
-        if exclusive {
-            let state = |track: &TrackInfo<'_>| if switch == TrackSwitch::Solo { track.solo } else { track.muted };
-            memory.before_show_only = self.pane.iter().filter_map(|track| Some((track.id, state(track)?))).collect();
+        // a one-step click (a key, an assistive press) has no release to wait for
+        if (exclusive || every || range) && !matches!(edit, EditEvent::Set { .. }) {
+            let state = |track: &TrackInfo<'_>| match switch {
+                TrackSwitch::Locked => track.locked,
+                TrackSwitch::Targeted => track.targeted,
+                TrackSwitch::SyncLock => track.sync_lock,
+                TrackSwitch::Enabled => track.enabled,
+                TrackSwitch::Muted => track.muted,
+                TrackSwitch::Solo => track.solo,
+                TrackSwitch::SourcePatch => None,
+            };
+            // Shift reaches the tracks of the pressed track's kind only, so only those go back; an app row shares the
+            // audio pane. The host picks a range's tracks, so the whole pane goes back after one.
+            let kind = self.pane.iter().find(|track| track.id == toggled.key).map(|track| track.kind);
+            let reached = |track: &&TrackInfo<'_>| !every || Some(track.kind) == kind;
+            let before = self.pane.iter().filter(reached).filter_map(|track| Some((track.id, state(track)?))).collect();
+            memory.before_all = Some((switch, before));
         }
-        let exclusive = exclusive && matches!(switch, TrackSwitch::Muted | TrackSwitch::Solo);
-        edits.push(TimelineEdit::Switch { track: toggled.key, switch, value: toggled.on, exclusive });
+        edits.push(TimelineEdit::Switch { track: toggled.key, switch, value: toggled.on, exclusive, every, range });
     }
 
     /// A click on a header button: a secondary click on a button with entries opens them, anchored at the click's
@@ -1351,6 +1407,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     });
                 });
                 let mut memory = std::mem::take(cx.keep::<Memory>());
+                memory.drop_lost_switch(|side| panes.iter().any(|(pane, tracks)| *pane == side && !tracks.is_empty()));
                 let model_keeps = scrolls.each_ref().map(Option::is_some);
                 for (scroll, kept) in scrolls.iter_mut().zip(memory.pane_scrolls) {
                     if scroll.is_none() {
