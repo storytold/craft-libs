@@ -37,13 +37,15 @@ use super::rank::{
 use super::{
     FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
     FontPickerStyle, FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind, HostFontRow, IndicFontPreset,
-    POPUP, SAMPLE_EM, SIMILAR, Sample, SampleText, SearchLead, Typing, chosen_sample, infos_of, ui_language,
+    POPUP, SIMILAR, Sample, SampleText, SearchLead, Typing, chosen_sample, infos_of, ui_language,
 };
 use crate::panel::faces::{self, Owner};
 use crate::panel::specimen::{FontSample, SampleFace};
 
-/// The sample column is this many times as wide as the sample band is high, where the window has room.
-const SAMPLE_WIDTH: f32 = 4.0;
+/// The width of the sample column in ems of the sample, where the window has room.
+const SAMPLE_WIDTH: f32 = 5.7;
+/// The least the sample column narrows to, in ems of the sample.
+const LEAST_SAMPLE_WIDTH: f32 = 1.43;
 /// The star column: a favourite's star, on every family row.
 const STAR: ColumnKey = ColumnKey::new("star");
 /// The column of the name, the disclosure, the check and, at its end, the format badge: as wide as the names the field
@@ -873,7 +875,7 @@ struct ListSize {
     least_name: f32,
     /// The sample column's width where there is room; 0 without samples.
     sample: f32,
-    /// The least the sample column narrows to: as wide as the sample band is high.
+    /// The least the sample column narrows to ([`LEAST_SAMPLE_WIDTH`]).
     least_sample: f32,
     /// How many rows the list holds with nothing typed and no filter on.
     entries: usize,
@@ -908,8 +910,8 @@ impl ListSize {
             star: if plain { 0.0 } else { style.star_column },
             name: style.name_column,
             least_name: style.least_name_column,
-            sample: sample.side * SAMPLE_WIDTH,
-            least_sample: sample.side,
+            sample: sample.points * SAMPLE_WIDTH,
+            least_sample: sample.points * LEAST_SAMPLE_WIDTH,
             entries,
         }
     }
@@ -928,9 +930,12 @@ impl ListSize {
     }
 
     /// The size with the name column `by` points wider where there is room: the list takes the room of the hidden class
-    /// column, so it fills the menu the class column left.
-    fn wider(self, by: f32) -> ListSize {
-        ListSize { name: self.name + by.max(0.0), ..self }
+    /// column, so it fills the menu the class column left. `keep` widens its least width as well, for a menu that takes
+    /// its width from its columns: where the least widths and the class column went past the menu's share of the window,
+    /// the list goes as far without the class column. A menu the user sizes may still narrow to the least of the names.
+    fn wider(self, by: f32, keep: bool) -> ListSize {
+        let by = by.max(0.0);
+        ListSize { name: self.name + by, least_name: self.least_name + if keep { by } else { 0.0 }, ..self }
     }
 
     /// The height of as many whole rows, each `row` points high, as the list holds unfiltered, up to what fits in `room`
@@ -1137,8 +1142,8 @@ impl PickerControls<'_> {
     }
 }
 
-/// The sample of a family row: its text ([`row_text`]) in the regular face of `family` at `size.side × SAMPLE_EM`, in a
-/// band of the thumbnail side `size.side` as the banner's, named "{shown}: {text}" as the font manager names its
+/// The sample of a family row: its text ([`row_text`]) in the regular face of `family` at `size.points`, in a
+/// band `size.side` high, named "{shown}: {text}" as the font manager names its
 /// samples, so the row keeps the family's name to itself; no face for a family the catalog lacks.
 fn sample<'a>(
     at: &impl FacesCx,
@@ -1152,7 +1157,7 @@ fn sample<'a>(
     let text = row_text(at, catalog, infos, family, text, shown);
     let face =
         infos.families.get(family).map_or(SampleFace::Missing, |info| SampleFace::Face { catalog, owner: Owner::Installed, face: &info.regular });
-    FontSample::new(format!("{shown}: {text}"), text, face, size.side * SAMPLE_EM).band(size.side)
+    FontSample::new(format!("{shown}: {text}"), text, face, size.points).band(size.side)
 }
 
 /// The sample of a style row: what its family's row says ([`row_text`]) in the style's own `face`, sized as the family
@@ -1168,7 +1173,7 @@ fn style_sample<'a>(
 ) -> FontSample<'a> {
     let text = row_text(at, catalog, infos, family, text, shown);
     let face = SampleFace::Face { catalog, owner: Owner::Installed, face };
-    FontSample::new(format!("{shown} {style}: {text}"), text, face, size.side * SAMPLE_EM).band(size.side)
+    FontSample::new(format!("{shown} {style}: {text}"), text, face, size.points).band(size.side)
 }
 
 /// What `family`'s sample says ([`FamilyInfos::sample_text`]), chosen from what its regular face draws once the face is
@@ -1199,7 +1204,7 @@ fn host_line<'r>(
             match face.as_ref().filter(|_| size != ThumbSize::None) {
                 Some(font) => {
                     let text = row.name.as_str();
-                    let sample = FontSample::new(format!("{text}: {text}"), text, SampleFace::Font(font), sample.side * SAMPLE_EM)
+                    let sample = FontSample::new(format!("{text}: {text}"), text, SampleFace::Font(font), sample.points)
                         .band(sample.side)
                         .on_white(on_white)
                         .chosen(selected);
@@ -1558,8 +1563,11 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     classes_room = Some(egui::Vec2::new(took.x + ui.spacing().item_spacing.x, took.y));
                 }
                 // A hidden class column leaves its room to the name column, so the list fills the menu's width.
-                let list_size =
-                    if has_filters && hide_classes && !chips { list_size.wider(classes_room.map_or(0.0, |room| room.x)) } else { list_size };
+                let list_size = if has_filters && hide_classes && !chips {
+                    list_size.wider(classes_room.map_or(0.0, |room| room.x), !resizable || sizing)
+                } else {
+                    list_size
+                };
                 let room = ui.available_size();
                 let kept = classes_room.filter(|_| similar_collapse).unwrap_or(egui::Vec2::ZERO);
                 let place = if resizable && !sizing {

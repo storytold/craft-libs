@@ -244,9 +244,8 @@ pub enum FontPreviewSize {
 }
 
 impl FontPreviewSize {
-    /// The thumbnail setting of a row holding the sample; `ThumbSize::None` for no sample. The three largest sizes
-    /// share the large setting, but the picker draws each of them larger than the size before it: Extra Large and
-    /// Huge grow the large thumbnail's side ([`FontPicker`]'s style).
+    /// The nearest thumbnail setting; `ThumbSize::None` for no sample. The three largest sizes share the large setting.
+    /// The picker's rows do not take their heights from it: they grow in steps of a plain row ([`FontPicker`]'s style).
     pub fn thumb(self) -> ThumbSize {
         match self {
             FontPreviewSize::None => ThumbSize::None,
@@ -932,12 +931,13 @@ const WARNING_ICON: &str = "warning_filled";
 const POPUP: &str = "list";
 /// The Show Similar part at the end of a family row, in the `Chips` layout.
 const SIMILAR: TrailingPart = TrailingPart::new(0);
-/// The share of a sample band's height the sample's em takes, in the list's rows and the preview banner.
+/// The share of the preview banner's band the sample's em takes.
 const SAMPLE_EM: f32 = 0.7;
-/// The side of an Extra Large sample, in large thumbnail sides (`size.thumb.lg`).
-const EXTRA_LARGE_SAMPLE: f32 = 1.5;
-/// The side of a Huge sample, in large thumbnail sides (`size.thumb.lg`).
-const HUGE_SAMPLE: f32 = 2.0;
+/// The list's samples from Small to Huge: the row's height in plain rows, the share of it the sample's band takes and
+/// the share the sample's em takes. Capitals are about 0.72 em, so they grow from about 0.4 of the row to 0.6 from Large
+/// on; a larger em would leave the band no room under the baseline for descenders, and `faces::sample_line` would shrink
+/// the sample.
+const LIST_SAMPLES: [(f32, f32, f32); 5] = [(1.0, 0.8, 0.58), (1.0, 1.0, 0.73), (1.3, 1.0, 0.86), (1.7, 1.0, 0.86), (2.6, 1.0, 0.86)];
 /// The widest family names in common use, which the field's width is sized by.
 const NAME_SAMPLE: &str = "Source Sans Pro Semibold Condensed";
 
@@ -1661,9 +1661,9 @@ pub struct FontPickerStyle {
     field: FieldStyle,
     /// The ink of the missing-font warning icon (`status.warn.solid`, darkened or lightened to 3:1 on the field where it is paler), dimmed to `text.disabled` while disabled.
     warning: Stateful<StyleColor>,
-    /// The list's sample height and family row height at each preview size, in the order of [`FontPreviewSize`], none
-    /// first: the thumbnail sides (`size.thumb.*`, Extra Large and Huge in steps of the large one) and the height of a
-    /// list row holding one, at least the caption line that a sample's "Unavailable" note takes.
+    /// The list's sample height, its em and the family row height at each preview size, in the order of
+    /// [`FontPreviewSize`], none first: in steps of a plain list row ([`LIST_SAMPLES`]), which is at least the caption
+    /// line that a sample's "Unavailable" note takes.
     pub(crate) samples: [Sample; 6],
     /// The width of the list's name column: [`NAME_SAMPLE`] in a row's text, the names the field holds, with the
     /// disclosure, the check and the format badge around it.
@@ -1683,10 +1683,11 @@ pub struct FontPickerStyle {
     pub(crate) series: [Srgba; 8],
 }
 
-/// The sample of a family row at one preview size: how high its band is, and how high the row holding it is.
+/// The sample of a family row at one preview size: how high its band is, its em, and how high the row holding it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Sample {
     pub(crate) side: f32,
+    pub(crate) points: f32,
     pub(crate) row: f32,
 }
 
@@ -1730,26 +1731,15 @@ impl Component for FontPicker<'_> {
         let well = craft_theme::Rgba::from(cx.surface(SurfaceKind::Well).fill);
         let warn = cx.color(craft_theme::ensure_contrast(cx.tokens.color.status.warn.solid, well, craft_theme::non_text_contrast_min(cx.contrast())));
         let off = cx.color(cx.tokens.color.text.disabled);
-        let thumb = &cx.tokens.size.thumb;
-        let sample = |size: ThumbSize, side: f32| Sample { side, row: ListRow::row_height(cx, size, false) };
-        let large = sample(ThumbSize::Large, thumb.lg);
-        // Past Large, the sample is `steps` large sides, in a row grown by as much as the sample.
-        let past_large = |steps: f32| {
-            let side = large.side * steps;
-            Sample { side, row: large.row + (side - large.side) }
-        };
-        // A row with a sample is at least the caption line high: the line of the sample's "Unavailable" note
-        // (`FontSample`), which the row would otherwise clip in a theme whose caption line is taller than the row.
+        // A row is at least the caption line high: the line of a sample's "Unavailable" note (`FontSample`), which the
+        // row would otherwise clip in a theme whose caption line is taller than the row.
         let note_line = cx.tokens.typography.get(craft_theme::TypeRole::Caption).line_height;
-        let holds_note = |sample: Sample| Sample { row: sample.row.max(note_line), ..sample };
-        let samples = [
-            sample(ThumbSize::None, 0.0),
-            holds_note(sample(ThumbSize::Small, thumb.sm)),
-            holds_note(sample(ThumbSize::Medium, thumb.md)),
-            holds_note(large),
-            holds_note(past_large(EXTRA_LARGE_SAMPLE)),
-            holds_note(past_large(HUGE_SAMPLE)),
-        ];
+        let plain_row = ListRow::row_height(cx, ThumbSize::None, false).max(note_line).ceil();
+        let mut samples = [Sample { side: 0.0, points: 0.0, row: plain_row }; 6];
+        for (sample, (rows, band, em)) in samples[1..].iter_mut().zip(LIST_SAMPLES) {
+            let row = (plain_row * rows).round();
+            *sample = Sample { side: row * band, points: row * em, row };
+        }
         let warning = Stateful::new(warn).off(States::new(warn, warn, warn, off));
         let control = cx.control();
         // Around the name: the row's padding, the disclosure and the check before it, and the format badge after it.
