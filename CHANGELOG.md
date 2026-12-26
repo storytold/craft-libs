@@ -336,6 +336,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A palette shown again after its app is restored gives no focus back while a native dialog is open or, on Windows, to a
   window that a minimized owner hides. When that owner is restored within half a second and the palette still has the
   focus, the window gets it back.
+- While the system reports the app inactive, neither a popup window that closes nor a palette shown again gives the focus
+  back to a window of the app, which would take it from another app. A palette that the user presses as it is shown again
+  keeps the focus.
 
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 
@@ -475,6 +478,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - The fonts panel and the font sources work out the day a font list was issued with `craft_i18n::DateTime`, which uses
   jiff, because chrono is unmaintained (RUSTSEC-2026-0543). They show the same UTC day as before, and the public API is
   the same.
+
+### craft-metadata: capture dates are checked with jiff instead of chrono
+
+- `DateTime` checks a day and counts its `unix_seconds` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543).
+  It accepts the same dates and returns the same values as before, years after 9999 included, and the public API is the
+  same.
 
 ### craft-drawingml: the days of date formats are worked out with jiff instead of chrono
 
@@ -628,6 +637,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
+
+### craft-text: the Paragraph fields show their names
+
+- Resting the pointer on the icon or the value of the indent and space fields of `ParagraphControls` shows the field's
+  name as its tooltip. The same `ParagraphWords` entry is its accessible name (photocraft#31467).
 
 ### craft-draw: Shift keeps a dragged path segment straight
 
@@ -2407,6 +2421,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   same place whatever the type: the Name field and the Effect, Mode, Attribute and Color dropdowns are that wide, and
   Selected, Artboard and Group leave the room empty. The Objects type and a bar without a switch are laid out as before.
 
+### craft-layers, craft-ui-contract, craft-ui-widgets: a rename can have a length limit
+
+- `LayersPanel::rename_max_utf16_units(units)` limits the text the name field takes, and `rename_max_utf16_units` does
+  so for the rename editor of a `List`, a `Table` or a `TileGrid`. Longer text is cut at a whole character, without a
+  message. A name that is longer already opens and commits whole. Without the call there is no limit, as before.
+- A text field with a UTF-16 limit keeps the selected text, selected, when nothing of the text entered over it fits.
+  A value set through assistive technology none of which fits leaves the field as it was.
+
 ### craft-layers: Tab in the filter bar's dropdowns moves the focus
 
 - `LayerFilterBar`'s type and criterion dropdowns keep Tab for moving the focus after a click on them, also in an app
@@ -2691,6 +2713,17 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - It applies where the canvas's `Permissions::accepts_splits` is on and `DockConfig::drop_edges` has the bottom edge.
 - `DockSpot::Row` (constructor `DockSpot::row`), `docking::frame::row_bands`, `register_row_band` and `RowBand`, and the
   constructor `DockPlacement::split_sized`.
+
+### craft-ui-canvas: an app can snap the rulers' zero point itself
+
+- `Rulers::origin_snap` takes a function (`OriginSnap`) from the point where a corner drag would put the zero point, and
+  the view on screen, to the point to use. The cross hairs, the X and Y readout, the ticks and `RulersOutput::zero` all have that
+  point in the same pass. It is for an app whose snap targets are not in the canvas's `Snap`.
+- Shift counts the ticks it snaps a corner drag to from where the drag began. When Shift was pressed after the canvas's
+  `Snap` had moved the zero point off the ticks, the drag kept that offset.
+- An arrow key on the focused corner of the rulers no longer rounds the coordinate of the zero point it does not move.
+- `Rulers::ticks` gives no ticks for values 2^53 ticks or more from the zero point. The tick numbers overflowed there,
+  which panicked in builds with overflow checks.
 
 ### craft-ui-canvas: the canvas rulers can report a double press on a strip
 
@@ -3018,6 +3051,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+- `TextStylesPanel::renamable` lets the user rename the selected style in its row. `TextStyleCommand::Rename` opens the
+  field, `TextStylesPanel::renamable_panel_rows` adds it to the panel menu, and the new name comes back as
+  `TextStylesPanelOutput::renamed`. It is off by default.
 - `TextStylesPanel::four_button_footer` gives a styles panel a footer of Clear Override, Redefine, New and Delete. Clear
   Override has a circular arrow and New a square plus, and in a Character Styles panel the last three name the character
   style. Style Options and Duplicate stay in the panel menu and the row menu. It is off by default.
