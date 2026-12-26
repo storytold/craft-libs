@@ -191,6 +191,34 @@ fn a_host_run_dialog_files_each_action_and_follows_the_rows_it_is_given() {
     assert!(dialog.candidates().is_empty(), "the resolved row's candidates go with it");
 }
 
+/// A host that can look again for the files where they were (a drive plugged back in) asks for Reload: the button files
+/// `RelinkRequest::Reload` and the dialog stays open for the rows the host gives back. Without it there is no Reload.
+#[trial]
+fn a_host_dialog_with_reload_files_a_reload_and_stays_open() {
+    let (fx, _) = host_rig(vec![row(1, "Clip A", "/old/a.mov")]);
+    assert!(fx.by_label("Reload").is_none(), "no Reload unless the host asks for it");
+
+    let options = RelinkOptions::default().flow(RelinkFlow::Host).reload(true);
+    let dialog = RelinkDialog::new(vec![row(1, "Clip A", "/old/a.mov")], files(&[]), options);
+    let mut stack = DialogStack::default();
+    stack.push(dialog.id(), None);
+    let app = Rc::new(RefCell::new(App { dialog, stack, result: None }));
+    let shown = Rc::clone(&app);
+    let mut fx = Fixture::new(move |ui| {
+        let mut app = shown.borrow_mut();
+        let App { dialog, stack, result } = &mut *app;
+        if let Some(answer) = dialog.show(ui, stack) {
+            *result = Some(answer);
+        }
+    });
+    fx.room(room_of(900.0, 900.0)).settle();
+    let reload = fx.by_label("Reload").expect("Reload is shown");
+    fx.click(&reload).settle();
+    let request = app.borrow_mut().dialog.take_request();
+    assert!(matches!(request, Some(RelinkRequest::Reload)), "Reload files a reload: {request:?}");
+    assert!(app.borrow().result.is_none(), "the dialog stays open after Reload");
+}
+
 /// The sort chosen in one dialog is in its layout after Cancel, and a dialog opened with that layout sorts by it.
 #[trial]
 fn the_table_layout_outlives_a_cancel_and_starts_the_next_dialog() {
