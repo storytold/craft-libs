@@ -147,7 +147,8 @@ pub struct WorkspaceSet<P> {
     #[serde(skip)]
     pub deletes: WorkspaceDeletes,
     /// Names the app keeps for itself beside the built-in workspaces' (a task workspace that is not in the list):
-    /// [`check_name`](Self::check_name) refuses them in any case. A workspace already saved under one still works.
+    /// [`check_name`](Self::check_name) refuses them in any case. A workspace already saved under one still loads,
+    /// selects and deletes. Not stored: the app supplies them again on every start.
     #[serde(skip)]
     pub reserved: Vec<String>,
     /// The layouts the user saved over built-in workspaces, by id; Reset falls back to them before the code layout.
@@ -357,8 +358,8 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
         Ok(())
     }
 
-    /// Whether `name` can be saved: the name with the spaces around it but no line break or tab there, and the id of the saved workspace it
-    /// would replace (any case), if any. The first rule it breaks refuses it: a name with no character but spaces, one
+    /// Whether `name` can be saved: the name with the spaces around it but no line break or tab there, and the id of the
+    /// saved workspace it would replace (any case), if any. The first rule it breaks refuses it: a name with no character but spaces, one
     /// with `&`, `/`, `:` or `\`, one with a period, and a built-in's name, title or id or a
     /// [`reserved`](Self::reserved) name, whatever spaces are around it.
     pub fn check_name<'n>(&self, name: &'n str) -> Result<(&'n str, Option<&str>), WorkspaceError> {
@@ -380,7 +381,7 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
             return Err(WorkspaceError::EmptyName);
         }
         let same = |other: &str| other.to_lowercase() == bare;
-        if self.builtin.iter().any(|w| same(&w.name) || same(w.title()) || same(&w.id)) || self.reserved.iter().any(|name| same(name)) {
+        if self.builtin.iter().any(|w| same(&w.name) || same(w.title()) || same(&w.id)) || self.reserved.iter().any(|name| same(name.trim())) {
             return Err(WorkspaceError::NameTaken);
         }
         let wanted = name.to_lowercase();

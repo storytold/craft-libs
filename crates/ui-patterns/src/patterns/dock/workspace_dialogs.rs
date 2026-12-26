@@ -358,7 +358,10 @@ impl<P: Clone + Eq + Hash + Send + 'static> HoldsOk for HostedNewWorkspace<P> {
     }
 
     fn take_ok(&mut self) -> Option<NewWorkspace> {
-        self.held.as_mut()?.take()
+        let filed = self.held.as_mut()?.take()?;
+        // A new answer ends the last refusal, and what it had yet to select.
+        self.select_name = false;
+        Some(filed)
     }
 
     fn answer_ok(&mut self, answer: Result<(), Label>) {
