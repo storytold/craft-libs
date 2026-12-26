@@ -20,7 +20,7 @@ use wayland_server::protocol::wl_seat::WlSeat;
 use wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource};
 
 use super::x11_receipt::ReceiptTracker;
-use super::{ATTACHED_WAYLAND_CLIENT, State, WAYLAND_DISPLAY, WaylandClipboard};
+use super::{ATTACHED_WAYLAND_CLIENT, State, WAYLAND_DISPLAY, WaylandClipboard, data_control};
 use crate::clipboard::backend::SystemClipboard;
 use crate::clipboard::types::{ClipboardError, GNOME_COPIED_FILES, SVG, TEXT, URI_LIST};
 
@@ -157,6 +157,8 @@ enum Session {
     Both,
     /// Data control alone.
     DataControl,
+    /// The core `wl_data_device_manager` without data control.
+    Core,
     /// Every connection closes before an answer.
     Closes,
     /// Every connection stays open without an answer until the client gives up and closes it.
@@ -181,7 +183,9 @@ fn serve(mut stream: UnixStream, session: Session) {
     let mut display = Display::<Compositor>::new().unwrap();
     let mut handle = display.handle();
     handle.create_global::<Compositor, WlSeat, ()>(5, ());
-    handle.create_global::<Compositor, ExtDataControlManagerV1, ()>(1, ());
+    if session != Session::Core {
+        handle.create_global::<Compositor, ExtDataControlManagerV1, ()>(1, ());
+    }
     if session != Session::DataControl {
         handle.create_global::<Compositor, WlDataDeviceManager, ()>(3, ());
     }
@@ -228,6 +232,41 @@ fn run_in_session(name: &str, session: Session) {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
     assert!(stdout.contains("1 passed"), "the child ran no test: {stdout}");
+}
+
+/// What a clipboard that made no read finds in this process's session: whether the compositor has data control, and
+/// whether reads use the X11 selection.
+fn probed() -> (Option<bool>, bool) {
+    let state = State::new();
+    assert!(!state.reads_x11(), "nothing asked the compositor yet");
+    state.probe_data_control();
+    data_control::wait();
+    assert_eq!(state.data_control, None, "no read has asked");
+    (state.found_data_control(), state.reads_x11())
+}
+
+#[test]
+fn a_probe_finds_a_compositor_without_data_control() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_probe_finds_a_compositor_without_data_control", Session::Core);
+    }
+    assert_eq!(probed(), (Some(false), true));
+}
+
+#[test]
+fn a_probe_finds_a_compositor_with_data_control() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_probe_finds_a_compositor_with_data_control", Session::Both);
+    }
+    assert_eq!(probed(), (Some(true), false), "the X11 selection can hold another copy");
+}
+
+#[test]
+fn a_probe_that_gets_no_answer_finds_nothing() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_probe_that_gets_no_answer_finds_nothing", Session::Closes);
+    }
+    assert_eq!(probed(), (None, false), "the compositor may still have data control");
 }
 
 #[test]
