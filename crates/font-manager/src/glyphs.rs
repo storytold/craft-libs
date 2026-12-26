@@ -46,6 +46,9 @@ craft_ui::words! {
         no_text: "glyphs.noText" = "Edit text to insert glyphs";
         loading: "glyphs.loading" = "Loading fonts…";
         font: "glyphs.font" = "Font";
+        open_type_font: "glyphs.openTypeFont" = "OpenType font";
+        variable_font: "glyphs.variableFont" = "Variable font";
+        online_font: "glyphs.onlineFont" = "Online font";
         category: "glyphs.category" = "Category";
         grid: "glyphs.grid" = "Glyphs";
         count: count "glyphs.count" = "{n} glyph" | "{n} glyphs";
@@ -72,6 +75,36 @@ craft_ui::words! {
         letterlike: "glyphs.categoryLetterlike" = "Letterlike Symbols";
         scripts: "glyphs.categoryScripts" = "Superscripts and Subscripts";
         ornaments: "glyphs.categoryOrnaments" = "Ornaments";
+    }
+}
+
+/// The type of a family's fonts, which the panel's font list shows as an icon before the family's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FontType {
+    /// OpenType fonts without variation axes, whatever their outlines.
+    OpenType,
+    /// Variable fonts.
+    Variable,
+    /// Fonts an online service or the host serves, whatever their files are.
+    Online,
+}
+
+impl FontType {
+    fn icon(self) -> IconId {
+        IconId::new(match self {
+            FontType::OpenType => "font_format_opentype",
+            FontType::Variable => "font_format_variable",
+            FontType::Online => "cloud",
+        })
+    }
+
+    fn name(self, words: &GlyphsWords) -> &Label {
+        match self {
+            FontType::OpenType => &words.open_type_font,
+            FontType::Variable => &words.variable_font,
+            FontType::Online => &words.online_font,
+        }
     }
 }
 
@@ -448,7 +481,8 @@ fn cell_tile<'s>(
 /// - Where the app cannot insert, the cells still show, Enter and double-click do nothing and the footer says so.
 /// - While the source is not [ready](GlyphSource::ready) the panel shows a spinner and "Loading fonts…" only.
 /// - The font and style lists come from the app ([`families`](GlyphsPanel::families),
-///   [`styles`](GlyphsPanel::styles)); without a list the name is shown as text.
+///   [`styles`](GlyphsPanel::styles)); without a list the name is shown as text. With
+///   [`family_types`](GlyphsPanel::family_types) the font list marks each family with its type.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern, Props)]
 pub struct GlyphsPanel<'a> {
@@ -460,6 +494,11 @@ pub struct GlyphsPanel<'a> {
     /// The families the font list offers.
     #[prop]
     families: &'a [String],
+    /// The type of each of the [`families`](GlyphsPanel::families), in their order: its row shows the type's icon and
+    /// says its name. A family with `None` or past the end has no icon: one whose type the app does not know, or whose
+    /// faces are of more than one type.
+    #[prop]
+    family_types: &'a [Option<FontType>],
     /// The styles of the family, for the style list.
     #[prop]
     styles: &'a [String],
@@ -494,6 +533,7 @@ impl<'a> GlyphsPanel<'a> {
             style,
             settings,
             families: &[],
+            family_types: &[],
             styles: &[],
             can_insert: false,
             marked: None,
@@ -511,6 +551,7 @@ impl<'a> GlyphsPanel<'a> {
             mut style,
             settings,
             families,
+            family_types,
             styles,
             can_insert,
             marked: marked_cell,
@@ -577,8 +618,32 @@ impl<'a> GlyphsPanel<'a> {
                 if families.is_empty() {
                     Text::new(face_family.clone()).show(ui);
                 } else {
-                    let entries: Vec<Entry<String>> = families.iter().map(|name| Entry::new(name.clone(), name.clone())).collect();
-                    let picker = Select::new(words.font.clone(), Bind::bound(&mut face_family), &entries).id(picker_ids.with("font")).searchable();
+                    let types = family_types.iter().copied().chain(std::iter::repeat(None));
+                    let entries: Vec<Entry<String>> = families
+                        .iter()
+                        .zip(types)
+                        .map(|(name, font_type)| {
+                            let entry = Entry::new(name.clone(), name.clone());
+                            match font_type {
+                                Some(font_type) => entry.icon(font_type.icon()).description(font_type.name(&words).clone()),
+                                None => entry,
+                            }
+                        })
+                        .collect();
+                    // The closed list shows the family's icon too, so it says the type as its row does.
+                    let type_name = |family: &String| {
+                        let at = families.iter().position(|name| name == family)?;
+                        family_types.get(at).copied().flatten().map(|font_type| font_type.name(&words).clone())
+                    };
+                    let tip = type_name(&face_family);
+                    let picker = Select::new(words.font.clone(), Bind::bound(&mut face_family), &entries)
+                        .id(picker_ids.with("font"))
+                        .searchable()
+                        .described_by(type_name);
+                    let picker = match tip {
+                        Some(tip) => picker.tooltip(tip),
+                        None => picker,
+                    };
                     let picker = if compact { picker.sizing(Sizing::FillWidth) } else { picker };
                     picker.show(ui);
                 }
