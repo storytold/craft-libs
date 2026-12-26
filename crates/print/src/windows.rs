@@ -138,6 +138,49 @@ fn paper_identity(media: &PageMediaSize) -> Option<(&str, &str)> {
     Some((name.namespace_ref()?, &name.local_name))
 }
 
+/// The driver's papers as [`ticket::matching_paper`] reads them.
+fn driver_papers(medias: &[PageMediaSize]) -> Vec<Paper<'_>> {
+    medias
+        .iter()
+        .map(|m| {
+            let (width, height) = media_micrometres(m);
+            Paper { width, height, name: m.display_name(), keyword: paper_identity(m).is_some_and(|(namespace, _)| namespace == NS_PSK) }
+        })
+        .collect()
+}
+
+/// The ways to put the driver's dialog on `paper`, in the order the seed tries them, each as the
+/// tickets it merges: the driver's own option for the paper's size, matched as the job's sheets
+/// are when it is printed, with the paper's orientation, when the driver lists one; then a
+/// custom size with it ([`ticket::dialog_paper_xml`]). Each way comes with the namespace and
+/// name of the driver's option it merges, which [`ticket::seed_is_on`] may confirm the paper by;
+/// `None` for the custom size.
+fn dialog_paper(device: &PrinterDevice, paper: crate::DialogPaper) -> Result<Vec<PaperWay>, Error> {
+    let invalid = || spool_error(format!("the paper to open the printer driver's settings on is not a size a printer takes: {paper:?}"));
+    // Checked before matching: a NaN side would otherwise match on the other side alone.
+    let orientation = ticket::dialog_paper_xml(paper, false).ok_or_else(invalid)?;
+    let capabilities = {
+        let _provider = print_ticket_provider();
+        PrintCapabilities::fetch_xml_for_ticket(device, None)
+    };
+    let medias: Vec<PageMediaSize> = capabilities
+        .ok()
+        .and_then(|xml| PrintCapabilitiesDocument::parse_from_bytes(&xml).ok())
+        .map(|document| PrintCapabilities { document }.page_media_sizes().collect())
+        .unwrap_or_default();
+    let media = ticket::matching_paper(&driver_papers(&medias), paper.width, paper.height).and_then(|i| medias.get(i));
+    let custom = vec![PrintTicket::from_xml(ticket::dialog_paper_xml(paper, true).ok_or_else(invalid)?)];
+    let option = media.and_then(paper_identity).map(|(namespace, name)| (namespace.to_owned(), name.to_owned()));
+    Ok(match media {
+        Some(media) => vec![(vec![media.clone().into(), PrintTicket::from_xml(orientation)], option), (custom, None)],
+        None => vec![(custom, None)],
+    })
+}
+
+/// A way to put the driver's dialog on a paper ([`dialog_paper`]): the tickets it merges, and the
+/// namespace and name of the driver's option among them.
+type PaperWay = (Vec<PrintTicket>, Option<(String, String)>);
+
 fn resolve_paper_form<'a>(
     medias: &'a [PageMediaSize],
     form: &WindowsPaperForm,
@@ -378,10 +421,13 @@ fn chosen_settings(device: &PrinterDevice, job: &Job) -> Result<Option<PrintTick
 /// The settings [`crate::driver_settings_dialog`] opens the driver's dialog on, for the queue
 /// named `printer`: the job's earlier choices in that dialog, without what the job decides,
 /// when they are for this printer and the driver still reads and merges them, else the settings the driver
-/// gives a new job, with the job's copies and collation merged in, validated by the driver and
-/// converted to its DEVMODE.
-pub(crate) fn settings_seed(job: &Job, printer: &str) -> Result<crate::Seed, Error> {
+/// gives a new job, with the job's copies and collation merged in, and `paper` over both
+/// ([`crate::driver_settings_dialog_on`]), validated by the driver and converted to its DEVMODE.
+/// A driver that refuses the paper opens on the settings without it.
+pub(crate) fn settings_seed(job: &Job, printer: &str, paper: Option<crate::DialogPaper>) -> Result<crate::Seed, Error> {
     let device = select_device(PrinterDevice::all().map_err(spool_error)?, Some(printer), None)?;
+    let requested = paper;
+    let paper = paper.map(|paper| dialog_paper(&device, paper)).transpose()?.unwrap_or_default();
     // Earlier settings the driver no longer reads (after a driver update, or restored from an
     // app's own copy) are left out, so the dialog still opens and can replace them.
     let earlier = chosen_settings(&device, job);
@@ -399,32 +445,54 @@ pub(crate) fn settings_seed(job: &Job, printer: &str) -> Result<crate::Seed, Err
     };
     let options = ticket::dialog_xml(job, grey)?;
     let unreadable = |e: &dyn std::fmt::Display| spool_error(format!("the printer driver's settings could not be read: {e}"));
-    let seed = |chosen: Option<PrintTicket>| -> Result<rgb::DevMode, Error> {
+    // The DEVMODE to open the dialog on, and whether the merged ticket is on `requested`.
+    let seed = |chosen: Option<PrintTicket>, paper: Vec<PrintTicket>, option: Option<(&str, &str)>| -> Result<(rgb::DevMode, bool), Error> {
         let _provider = print_ticket_provider();
         let seed = {
             let mut builder = PrintTicketBuilder::new(&device).map_err(|e| unreadable(&e))?;
-            if let Some(chosen) = chosen {
-                builder.merge(chosen).map_err(|e| unreadable(&e))?;
+            for layer in ticket::seed_layers(chosen, PrintTicket::from_xml(options.clone()), paper) {
+                builder.merge(layer).map_err(|e| unreadable(&e))?;
             }
-            builder.merge(PrintTicket::from_xml(options.clone())).map_err(|e| unreadable(&e))?;
             builder.build().map_err(|e| unreadable(&e))?
         };
+        let on_paper =
+            requested.is_some_and(|requested| std::str::from_utf8(seed.get_xml()).is_ok_and(|xml| ticket::seed_is_on(xml, requested, option)));
         let bytes = seed.to_dev_mode(&device).map_err(|e| unreadable(&e))?;
         let whole = crate::whole_dev_mode(bytes).ok_or_else(|| unreadable(&"the driver's settings are shorter than they say"))?;
         let dev_mode = rgb::DevMode::from_bytes(whole).map_err(|e| unreadable(&e))?;
-        Ok(match job.output_color() {
+        let dev_mode = match job.output_color() {
             Some(color) => dev_mode::with_color(&dev_mode, color),
             None => dev_mode,
-        })
+        };
+        Ok((dev_mode, on_paper))
     };
     // Earlier settings the driver reads but then refuses to merge or convert back are left out
-    // the same way; an error with the job's own options alone is returned.
-    let had_earlier = chosen.is_some();
-    match seed(chosen) {
-        Ok(dev_mode) => Ok(crate::Seed { dev_mode, replaces_unreadable }),
-        Err(_) if had_earlier => Ok(crate::Seed { dev_mode: seed(None)?, replaces_unreadable: true }),
-        Err(e) => Err(e),
+    // the same way, then each way to the paper the driver refuses, so the dialog still opens;
+    // an error with the job's own options alone is returned. A way to the paper the driver
+    // accepts but replaces with another paper counts as refused.
+    let attempts = paper
+        .iter()
+        .map(Some)
+        .chain(std::iter::once(None))
+        .flat_map(|on| [(true, on), (false, on)])
+        .filter(|&(earlier, _)| !earlier || chosen.is_some());
+    let mut failed = None;
+    for (earlier, on) in attempts {
+        let (tickets, option) = on.map_or((Vec::new(), None), |(tickets, option)| (tickets.clone(), option.as_ref()));
+        match seed(chosen.clone().filter(|_| earlier), tickets, option.map(|(namespace, name)| (namespace.as_str(), name.as_str()))) {
+            Ok((_, false)) if on.is_some() => {
+                failed = Some(unreadable(&"the driver put another paper in place of the one to open on"));
+            }
+            Ok((dev_mode, _)) => {
+                if on.is_none() && !paper.is_empty() {
+                    log::warn!("the printer's driver refused the paper to open its settings on; they open on its own paper");
+                }
+                return Ok(crate::Seed { dev_mode, replaces_unreadable: replaces_unreadable || (chosen.is_some() && !earlier) });
+            }
+            Err(e) => failed = Some(e),
+        }
     }
+    Err(failed.unwrap_or_else(|| unreadable(&"nothing to open the dialog on")))
 }
 
 /// Some providers change a supported Monochrome selection back to Color when merging options.
@@ -468,14 +536,7 @@ fn driver_ticket(
     let media = if let Some(form) = form {
         Some(resolve_paper_form(&medias, form, device.name(), sheet, job.scaling)?)
     } else {
-        let papers: Vec<Paper<'_>> = medias
-            .iter()
-            .map(|m| {
-                let (width, height) = media_micrometres(m);
-                Paper { width, height, name: m.display_name(), keyword: paper_identity(m).is_some_and(|(namespace, _)| namespace == NS_PSK) }
-            })
-            .collect();
-        ticket::matching_paper(&papers, sheet.0, sheet.1).and_then(|i| medias.get(i))
+        ticket::matching_paper(&driver_papers(&medias), sheet.0, sheet.1).and_then(|i| medias.get(i))
     };
     let wanted = match (media, job.scaling) {
         (Some(m), _) => {
@@ -1047,6 +1108,36 @@ pub(crate) mod tests {
                     assert_eq!(ticket::one_job_sides(xml, false), Some(duplex != Some(crate::Duplex::Off)));
                 }
                 eprintln!("signed A3 landscape={landscape} binding={duplex:?} survived driver validation and DEVMODE conversion");
+            }
+        }
+    }
+
+    /// storytold/photocraft#23986, on a real driver: the dialog's seed is on the paper given, over
+    /// the driver's default and over earlier settings chosen on that default, and the driver's
+    /// settings round-trip unchanged on it (so OK there is no change). Reads the named test queue;
+    /// changes nothing on it.
+    #[trial]
+    #[ignore]
+    fn installed_queue_dialog_seed_is_on_the_given_paper() {
+        let name = std::env::var("CRAFT_PRINT_TEST_PRINTER").unwrap();
+        let default = rgb::default_settings(&name).unwrap();
+        let sorted = |(w, h): (f64, f64)| (w.min(h), w.max(h));
+        let default_paper = sorted(rgb::page(&name, Some(&default)).unwrap().paper);
+        // A5, unless that is the queue's default; then A4.
+        let (w, h) = if (default_paper.0 - 419.53).abs() < 2.0 { (595.28, 841.89) } else { (419.53, 595.28) };
+        let earlier = Job { printer: Some(name.clone()), driver_settings: Some(crate::DriverSettings::new(name.clone(), default)), ..Job::default() };
+        for job in [Job { printer: Some(name.clone()), ..Job::default() }, earlier] {
+            for landscape in [false, true] {
+                let seed = settings_seed(&job, &name, Some(crate::DialogPaper::new(w, h, landscape))).unwrap();
+                let page = rgb::page(&name, Some(&seed.dev_mode)).unwrap().paper;
+                let (sw, sh) = sorted(page);
+                assert!((sw - w).abs() < 2.0 && (sh - h).abs() < 2.0, "seed on {page:?}, asked {w} x {h}");
+                assert_eq!(page.0 > page.1, landscape, "orientation {page:?}");
+                let unchanged =
+                    crate::dialog_via(&mut job.clone(), None, Some(crate::DialogPaper::new(w, h, landscape)), settings_seed, |_, seed| {
+                        Ok(Some(seed.clone()))
+                    });
+                assert_eq!(unchanged, Ok(None), "OK on the paper given is no change");
             }
         }
     }

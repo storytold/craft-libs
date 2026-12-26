@@ -347,7 +347,8 @@ fn canceling_the_drivers_dialog_leaves_the_job_unchanged() {
     let changed = spool::dialog_via(
         &mut job,
         None,
-        |job, printer| {
+        None,
+        |job, printer, _| {
             assert_eq!(printer, "Plotter");
             Ok(spool::Seed { dev_mode: job.driver_settings.as_ref().unwrap().dev_mode().clone(), replaces_unreadable: false })
         },
@@ -366,19 +367,19 @@ fn settings_the_dialog_returns_unchanged_leave_the_job_unchanged() {
     // Some drivers return OK from Cancel with the settings they were given.
     let mut job = Job { printer: Some("Plotter".into()), driver_settings: Some(DriverSettings::new("Plotter", dev_mode(1))), ..Job::default() };
     let before = job.clone();
-    let changed = spool::dialog_via(&mut job, None, |_, _| Ok(seed(3)), |_, seed| Ok(Some(seed.clone())));
+    let changed = spool::dialog_via(&mut job, None, None, |_, _, _| Ok(seed(3)), |_, seed| Ok(Some(seed.clone())));
     assert_eq!(changed, Ok(None));
     assert_eq!(job, before, "the earlier settings stay");
 
     let mut fresh = Job::default();
-    assert_eq!(spool::dialog_via(&mut fresh, Some("Office".into()), |_, _| Ok(seed(3)), |_, seed| Ok(Some(seed.clone()))), Ok(None));
+    assert_eq!(spool::dialog_via(&mut fresh, Some("Office".into()), None, |_, _, _| Ok(seed(3)), |_, seed| Ok(Some(seed.clone()))), Ok(None));
     assert_eq!(fresh, Job::default());
 
     // Earlier settings the driver can no longer read are replaced, even by unchanged ones, so the
     // job can print again.
     let mut unreadable = before.clone();
     let opened = spool::Seed { dev_mode: dev_mode(3), replaces_unreadable: true };
-    let changed = spool::dialog_via(&mut unreadable, None, |_, _| Ok(opened.clone()), |_, seed| Ok(Some(seed.clone())));
+    let changed = spool::dialog_via(&mut unreadable, None, None, |_, _, _| Ok(opened.clone()), |_, seed| Ok(Some(seed.clone())));
     assert!(matches!(changed, Ok(Some(_))));
     assert_eq!(unreadable.driver_settings, Some(DriverSettings::new("Plotter", dev_mode(3))));
 }
@@ -390,7 +391,8 @@ fn the_drivers_dialog_sets_the_jobs_settings_for_its_printer() {
     let changed = spool::dialog_via(
         &mut job,
         Some("Office".into()),
-        |_, _| Ok(seed(1)),
+        None,
+        |_, _, _| Ok(seed(1)),
         |printer, _| {
             opened_on = Some(printer.to_string());
             Ok(Some(dev_mode(2)))
@@ -403,7 +405,7 @@ fn the_drivers_dialog_sets_the_jobs_settings_for_its_printer() {
     assert_eq!(job.copies, 2);
 
     let mut named = Job { printer: Some("Plotter".into()), ..Job::default() };
-    assert!(matches!(spool::dialog_via(&mut named, Some("Office".into()), |_, _| Ok(seed(1)), |_, _| Ok(Some(dev_mode(2)))), Ok(Some(_))));
+    assert!(matches!(spool::dialog_via(&mut named, Some("Office".into()), None, |_, _, _| Ok(seed(1)), |_, _| Ok(Some(dev_mode(2)))), Ok(Some(_))));
     assert_eq!(named.driver_settings, Some(DriverSettings::new("Plotter", dev_mode(2))), "the job's own printer, not the default");
 }
 
@@ -416,7 +418,8 @@ fn a_failed_step_is_named_and_leaves_the_job_unchanged() {
     let result = spool::dialog_via(
         &mut no_printer,
         None,
-        |_, _| Ok(seed(1)),
+        None,
+        |_, _, _| Ok(seed(1)),
         |_, _| {
             asked = true;
             Ok(None)
@@ -433,7 +436,8 @@ fn a_failed_step_is_named_and_leaves_the_job_unchanged() {
     let result = spool::dialog_via(
         &mut unnamed,
         Some("Office".into()),
-        |_, printer| {
+        None,
+        |_, printer, _| {
             looked_up = Some(printer.to_string());
             Err(Error::Spool("the printer is not available".into()))
         },
@@ -446,7 +450,8 @@ fn a_failed_step_is_named_and_leaves_the_job_unchanged() {
     let result = spool::dialog_via(
         &mut unreadable,
         Some("Office".into()),
-        |_, _| Err(Error::Spool("settings unreadable".into())),
+        None,
+        |_, _, _| Err(Error::Spool("settings unreadable".into())),
         |_, _| {
             asked = true;
             Ok(None)
@@ -457,10 +462,97 @@ fn a_failed_step_is_named_and_leaves_the_job_unchanged() {
     assert_eq!(unreadable, job);
 
     let mut no_dialog = job.clone();
-    let result =
-        spool::dialog_via(&mut no_dialog, Some("Office".into()), |_, _| Ok(seed(1)), |_, _| Err(rgb::PrintError::System("no dialog".into())));
+    let result = spool::dialog_via(
+        &mut no_dialog,
+        Some("Office".into()),
+        None,
+        |_, _, _| Ok(seed(1)),
+        |_, _| Err(rgb::PrintError::System("no dialog".into())),
+    );
     assert_eq!(result, Err(Error::Spool("the printer driver's settings dialog could not be shown: no dialog".into())));
     assert_eq!(no_dialog, job);
+}
+
+/// Settings `fill`ed like [`dev_mode`] whose public fields put them on a `width` × `length`
+/// paper (tenths of a millimetre), landscape or portrait, as a driver's DEVMODE does.
+fn on_paper(fill: u8, (width, length): (i16, i16), landscape: bool) -> rgb::DevMode {
+    let mut bytes = dev_mode_bytes(220, 8, 228, fill);
+    // DM_ORIENTATION | DM_PAPERSIZE | DM_PAPERLENGTH | DM_PAPERWIDTH
+    bytes[72..76].copy_from_slice(&0xFu32.to_le_bytes());
+    bytes[76..78].copy_from_slice(&(if landscape { 2i16 } else { 1 }).to_le_bytes());
+    bytes[78..80].copy_from_slice(&0i16.to_le_bytes());
+    bytes[80..82].copy_from_slice(&length.to_le_bytes());
+    bytes[82..84].copy_from_slice(&width.to_le_bytes());
+    rgb::DevMode::from_bytes(bytes).unwrap()
+}
+
+const A4: (i16, i16) = (2100, 2970);
+const PHOTO: (i16, i16) = (1000, 1500);
+
+/// A stand-in driver whose default paper is A4: the seed is on the paper asked for, else on A4.
+fn driver_seed(fill: u8) -> impl FnOnce(&Job, &str, Option<DialogPaper>) -> Result<spool::Seed, Error> {
+    move |_, _, paper| {
+        let on = paper.map_or((A4, false), |p| {
+            let tenths = |points: f64| (points.min(14_400.0) * 254.0 / 72.0).round() as i16;
+            ((tenths(p.width.min(p.height)), tenths(p.width.max(p.height))), p.landscape)
+        });
+        Ok(spool::Seed { dev_mode: on_paper(fill, on.0, on.1), replaces_unreadable: false })
+    }
+}
+
+/// storytold/photocraft#23986: the dialog opens on the paper the app's layout holds, so the
+/// unchanged check is made against it, and the settings it returns keep it.
+#[trial]
+fn the_drivers_dialog_opens_on_the_paper_it_is_given() {
+    let photo = DialogPaper::new(283.464_566_929, 425.196_850_394, false);
+    let mut asked = None;
+    let mut job = Job { printer: Some("Photo".into()), ..Job::default() };
+    let _ = spool::dialog_via(
+        &mut job,
+        None,
+        Some(photo),
+        |_, _, paper| {
+            asked = paper;
+            Ok(seed(1))
+        },
+        |_, _| Ok(None),
+    );
+    assert_eq!(asked, Some(photo), "the seed is made for the paper given");
+
+    // OK on the paper the layout holds (also the driver's default for this queue) changes nothing.
+    let mut kept = Job { printer: Some("Photo".into()), ..Job::default() };
+    let mut opened_on = None;
+    let unchanged = spool::dialog_via(&mut kept, None, Some(photo), driver_seed(1), |_, seed| {
+        opened_on = Some(seed.clone());
+        Ok(Some(seed.clone()))
+    });
+    assert_eq!(unchanged, Ok(None));
+    assert_eq!(opened_on, Some(on_paper(1, PHOTO, false)), "opened on 10 x 15 cm, not the driver's A4");
+    assert_eq!(kept.driver_settings, None);
+
+    // A second visit after 10 x 15 cm was chosen, changing only another option: the settings
+    // returned are still on 10 x 15 cm.
+    let mut second =
+        Job { printer: Some("Photo".into()), driver_settings: Some(DriverSettings::new("Photo", on_paper(1, PHOTO, false))), ..Job::default() };
+    let changed = spool::dialog_via(&mut second, None, Some(photo), driver_seed(1), |_, seed| {
+        let mut quality = seed.as_bytes().to_vec();
+        quality[224] = 7;
+        Ok(Some(rgb::DevMode::from_bytes(quality).unwrap()))
+    });
+    assert!(matches!(changed, Ok(Some(_))));
+    let settings = second.driver_settings.unwrap();
+    assert_eq!(settings.dev_mode().as_bytes()[76..84], on_paper(1, PHOTO, false).as_bytes()[76..84], "still 10 x 15 cm");
+
+    // Back to A4, the driver's default, from a layout on 10 x 15 cm: a change.
+    let mut back = Job { printer: Some("Photo".into()), ..Job::default() };
+    let changed = spool::dialog_via(&mut back, None, Some(photo), driver_seed(1), |_, _| Ok(Some(on_paper(1, A4, false))));
+    assert!(matches!(changed, Ok(Some(_))));
+    assert_eq!(back.driver_settings, Some(DriverSettings::new("Photo", on_paper(1, A4, false))));
+
+    // Without a paper the dialog opens on the driver's, as before.
+    let mut plain = Job { printer: Some("Photo".into()), ..Job::default() };
+    let changed = spool::dialog_via(&mut plain, None, None, driver_seed(1), |_, _| Ok(Some(on_paper(1, A4, false))));
+    assert_eq!(changed, Ok(None), "A4 is what it opened on");
 }
 
 #[cfg(not(windows))]
@@ -544,7 +636,7 @@ fn dialog_settings(color: Option<i16>, duplex: Option<i16>) -> rgb::DevMode {
 #[trial]
 fn the_driver_dialog_returns_its_colour_and_two_sided_choice() {
     let mut job = Job { printer: Some("Office".into()), ..Job::default() };
-    let chosen = spool::dialog_via(&mut job, None, |_, _| Ok(seed(3)), |_, _| Ok(Some(dialog_settings(Some(1), Some(2)))));
+    let chosen = spool::dialog_via(&mut job, None, None, |_, _, _| Ok(seed(3)), |_, _| Ok(Some(dialog_settings(Some(1), Some(2)))));
     assert_eq!(chosen, Ok(Some(DriverChoices { grayscale: Some(true), duplex: Some(Duplex::LongEdge) })));
     assert_eq!(
         job.driver_settings.as_ref().map(DriverSettings::choices),

@@ -242,7 +242,13 @@ The dialog does not open on the job's two-sided choice, so when the job later le
 open, the dialog's settings decide it; grey kept in the dialog does the same once grayscale is
 off. `driver_settings_dialog_choices` returns the color and two-sided choice of the new settings
 (`DriverChoices`, also `DriverSettings::choices`), so an app can show them in its own Grayscale
-and two-sided controls. The driver's other options, vendor options and private
+and two-sided controls. `driver_settings_dialog_on(&mut job, DialogPaper::new(width, height,
+landscape), parent)` (and `driver_settings_dialog_choices_on`) opens the dialog on a paper the
+app's layout holds, in points, either way round, and its orientation, instead of the driver's
+default paper: the driver's own option for that size, matched as the job's sheets are when it
+is printed, else a custom size, merged over the earlier settings and the job's options. The
+settings it returns keep that paper when only other options change, OK on that paper is no
+change, and any other paper is. A driver that refuses the paper opens on its own. The driver's other options, vendor options and private
 settings included, are kept, so a driver that also keeps pages per sheet in its private
 settings can still apply it from there. The dialog's borderless choice is kept too, and on a
 driver that enlarges the page for borderless printing it changes the printed size. The checks

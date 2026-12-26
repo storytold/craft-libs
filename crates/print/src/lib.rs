@@ -332,6 +332,26 @@ pub struct DriverChoices {
     pub duplex: Option<Duplex>,
 }
 
+/// The paper the driver's own dialog opens on ([`driver_settings_dialog_on`]): the paper an app's
+/// layout holds, so the dialog shows it and the settings it returns keep it. Sizes in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct DialogPaper {
+    /// The paper's width, either way round with `height`: the shorter side is its width.
+    pub width: f64,
+    /// The paper's height.
+    pub height: f64,
+    /// Whether the job is laid out across the paper (landscape).
+    pub landscape: bool,
+}
+
+impl DialogPaper {
+    /// A `width` × `height` point paper (either way round), `landscape` or portrait.
+    pub fn new(width: f64, height: f64, landscape: bool) -> Self {
+        Self { width, height, landscape }
+    }
+}
+
 /// The job's [`Job::driver_settings`] when they were chosen for the printer named exactly
 /// `printer`. Settings chosen for a printer of another name are left out, since Windows may
 /// replace settings meant for another printer with defaults.
@@ -710,7 +730,8 @@ pub const HAS_DRIVER_SETTINGS_DIALOG: bool = cfg!(windows);
 /// canceled, or the dialog returned the settings it opened on unchanged (some drivers return OK
 /// from Cancel), and the job is unchanged. The settings are kept in the job only; unlike
 /// [`open_printer_preferences`], craft-print does not save them as the printer's defaults.
-/// [`driver_settings_dialog_choices`] also returns the colour and two-sided choices made in it.
+/// [`driver_settings_dialog_choices`] also returns the colour and two-sided choices made in it,
+/// and [`driver_settings_dialog_on`] opens it on a paper the app gives.
 ///
 /// The paper, orientation and scaling the job's ticket sets are its own, whatever the dialog
 /// shows. An error says which step failed: the printer, reading the driver's settings, or the
@@ -723,32 +744,55 @@ pub fn driver_settings_dialog(job: &mut Job, parent: Option<isize>) -> Result<bo
 /// (`Some`, when the user chose OK and the job's settings changed) for the app to show in its own
 /// Grayscale and two-sided controls; `None` when the job is unchanged.
 pub fn driver_settings_dialog_choices(job: &mut Job, parent: Option<isize>) -> Result<Option<DriverChoices>, Error> {
+    dialog_on(job, None, parent)
+}
+
+/// [`driver_settings_dialog`], opening the dialog on `paper` and its orientation instead of the
+/// paper of the driver's default or of the job's earlier settings, which the dialog would
+/// otherwise show. An app whose layout holds a paper passes it, so the settings the dialog returns
+/// keep that paper when the user changes only other options, and the unchanged check is made
+/// against it: OK on the paper the layout already holds is `Ok(false)`, and any other paper the
+/// user picks is a change, the driver's default paper included. The driver's own option for the
+/// size is used, as when the job is printed, else a custom size; a driver that refuses both opens
+/// on its own paper.
+pub fn driver_settings_dialog_on(job: &mut Job, paper: DialogPaper, parent: Option<isize>) -> Result<bool, Error> {
+    driver_settings_dialog_choices_on(job, paper, parent).map(|chosen| chosen.is_some())
+}
+
+/// [`driver_settings_dialog_on`], returning the choices [`driver_settings_dialog_choices`] does.
+pub fn driver_settings_dialog_choices_on(job: &mut Job, paper: DialogPaper, parent: Option<isize>) -> Result<Option<DriverChoices>, Error> {
+    dialog_on(job, Some(paper), parent)
+}
+
+fn dialog_on(job: &mut Job, paper: Option<DialogPaper>, parent: Option<isize>) -> Result<Option<DriverChoices>, Error> {
     #[cfg(windows)]
     {
-        dialog_via(job, windows::default_printer(), windows::settings_seed, |printer, seed| rgb::settings_dialog(printer, Some(seed), parent))
+        dialog_via(job, windows::default_printer(), paper, windows::settings_seed, |printer, seed| rgb::settings_dialog(printer, Some(seed), parent))
     }
     #[cfg(not(windows))]
     {
-        let _ = (job, parent);
+        let _ = (job, paper, parent);
         Err(Error::Spool("the printer driver's own settings open only on Windows".into()))
     }
 }
 
-/// [`driver_settings_dialog`] with the default printer, the settings the dialog opens on
-/// (`seed`) and the dialog supplied, so tests can stand in for the driver. A job's printer is
-/// used as it is named, an empty name included, as when the job is printed.
+/// [`driver_settings_dialog`] with the default printer, the paper to open on, the settings the
+/// dialog opens on (`seed`, made for that paper) and the dialog supplied, so tests can stand in
+/// for the driver. A job's printer is used as it is named, an empty name included, as when the
+/// job is printed.
 #[cfg(any(test, windows))]
 pub(crate) fn dialog_via(
     job: &mut Job,
     default: Option<String>,
-    seed: impl FnOnce(&Job, &str) -> Result<Seed, Error>,
+    paper: Option<DialogPaper>,
+    seed: impl FnOnce(&Job, &str, Option<DialogPaper>) -> Result<Seed, Error>,
     dialog: impl FnOnce(&str, &rgb::DevMode) -> rgb::Result<Option<rgb::DevMode>>,
 ) -> Result<Option<DriverChoices>, Error> {
     let printer = match &job.printer {
         Some(printer) => printer.clone(),
         None => default.filter(|p| !p.is_empty()).ok_or_else(|| Error::Spool("there is no default printer; choose a printer".into()))?,
     };
-    let seed = seed(job, &printer)?;
+    let seed = seed(job, &printer, paper)?;
     match dialog(&printer, &seed.dev_mode) {
         // Some drivers return OK from Cancel with the settings they were given, so settings that
         // come back unchanged leave the job as it is, unless they replace earlier settings the
