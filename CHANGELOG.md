@@ -2303,6 +2303,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   those reads, each of which can take seconds.
 - An answer that is older than such a change no longer replaces it.
 - While the motion settings are read again after one of them changed, other changes no longer wait for that read.
+- A portal that gives no color scheme and no caret blink stays followed after it sends a change of any setting. Before,
+  the watcher left it and tried again after 5 seconds or more.
 
 ### craft-platform: `owner_only::runs_at_high_integrity` reads the process token
 

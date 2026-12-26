@@ -168,6 +168,8 @@ struct GnomeCaret {
     portal: Cell<Caret>,
     /// Whether a valid change was received in the current portal session.
     saw_change: Cell<bool>,
+    /// Whether a first answer of the current session waits to be published with the other key's.
+    waiting: Cell<bool>,
     known: Cell<Caret>,
     /// The ticks the known switch and time date from. A `gsettings` value dates from the start of its read.
     known_at: Cell<(u64, u64)>,
@@ -207,15 +209,19 @@ impl GnomeCaret {
         self.learn(answer, self.tick());
         if self.saw_change.get() {
             self.publish(shared);
+        } else {
+            self.waiting.set(true);
         }
     }
-    /// Takes the value the portal says `key` changed to.
+    /// Takes the value the portal says `key` changed to. A malformed one changes and publishes nothing.
     fn changed(&self, shared: &Shared, key: &str, value: &Value<'_>) {
         let mut change = Caret::default();
         change.apply(key, value);
-        if change.answered() {
-            self.saw_change.set(true);
+        if !change.answered() {
+            return;
         }
+        self.saw_change.set(true);
+        self.waiting.set(false);
         self.portal.set(change.or(self.portal.get()));
         self.learn(change, self.tick());
         self.publish(shared);
@@ -223,20 +229,26 @@ impl GnomeCaret {
     /// Replaces the portal answers and fills in missing keys.
     async fn answered(&self, shared: &Shared, caret: Caret, gsettings: impl AsyncFn() -> Caret) {
         self.asked.set(true);
+        self.waiting.set(false);
         self.portal.set(caret);
         self.learn(caret, self.tick());
         self.fill(shared, gsettings).await;
     }
     /// Clears session answers and reads the fallback if the first attempt ends without answers. A fallback read still
-    /// running keeps counting, except for a key the session answered after that read began.
+    /// running keeps counting, except for a key the session answered after that read began. A first answer that still
+    /// waited for the other key's is published.
     async fn ended(&self, shared: &Shared, gsettings: impl AsyncFn() -> Caret) {
         self.portal.set(Caret::default());
         self.saw_change.set(false);
+        let waited = self.waiting.replace(false);
         if !self.asked.replace(true) {
             self.fill(shared, gsettings).await;
+        } else if waited {
+            self.publish(shared);
         }
     }
-    /// Reads the fallback for missing keys after the first portal attempt.
+    /// Reads the fallback for missing keys after the first portal attempt. While a first answer waits for the other
+    /// key's, publishes only when that key cannot change the caret: both are known, or the caret is known to be steady.
     async fn fill(&self, shared: &Shared, gsettings: impl AsyncFn() -> Caret) {
         let portal = self.portal.get();
         if self.asked.get() && (portal.blink.is_none() || portal.cycle.is_none()) {
@@ -244,7 +256,10 @@ impl GnomeCaret {
             let answer = gsettings().await;
             self.learn(answer.missing_from(self.portal.get()), started);
         }
-        self.publish(shared);
+        let known = self.known.get();
+        if !self.waiting.get() || matches!((known.blink, known.cycle), (Some(false), _) | (Some(true), Some(_))) {
+            self.publish(shared);
+        }
     }
     /// `gsettings` sends no changes, so what it fills in is asked for again each time the app becomes active.
     async fn follow_activation(&self, shared: &Shared, gsettings: impl AsyncFn() -> Caret) {
@@ -508,7 +523,8 @@ enum Event {
 /// value, so its answer for these is dropped.
 #[derive(Default)]
 struct Changed {
-    /// Shows that the portal has a color scheme, also when its first reads failed.
+    /// Whether any setting followed here has changed, which shows that there is a portal to follow.
+    any: Cell<bool>,
     theme: Cell<bool>,
     layout: Cell<bool>,
     icons: Cell<bool>,
@@ -567,27 +583,31 @@ impl Answers<'_> {
         (self.motion, self.gnome_motion, self.kde_motion) = (motion, gnome_motion, kde_motion);
         self.publish_motion(shared);
     }
+    /// Notes a change the portal has said, and in `slot` what the first reads need to know of it.
+    fn note(&self, slot: impl FnOnce(&Changed)) {
+        if let Some(changed) = self.changed {
+            changed.any.set(true);
+            slot(changed);
+        }
+    }
     /// Apply one `SettingChanged`; malformed values and other settings change nothing.
     fn apply(&mut self, shared: &Shared, namespace: &str, key: &str, value: &Value<'_>) {
         match (namespace, key) {
             (WM, LAYOUT_KEY) => {
                 if let Some(layout) = decode_layout(value) {
-                    if let Some(changed) = self.changed {
-                        changed.layout.set(true);
-                    }
+                    self.note(|changed| changed.layout.set(true));
                     shared.publish_layout(layout);
                 }
             }
             (GNOME, ICONS_KEY) => {
                 if let Some(icons) = decode_icons(value) {
-                    if let Some(changed) = self.changed {
-                        changed.icons.set(true);
-                    }
+                    self.note(|changed| changed.icons.set(true));
                     shared.publish_icons(icons);
                 }
             }
             (STANDARD, CONTRAST_KEY) => {
                 if let Some(contrast) = decode_contrast(namespace, value) {
+                    self.note(|_| ());
                     self.portal_contrast = Some(contrast);
                     if let Some(contrast) = self.contrast() {
                         shared.publish_contrast(contrast);
@@ -596,14 +616,15 @@ impl Answers<'_> {
             }
             (_, TEXT_SCALE_KEY) if shared.schemas.text_scale_schema() == Some(namespace) => {
                 if let Some(scale) = decode_text_scale(value) {
+                    self.note(|_| ());
                     shared.publish_text_scale(scale);
                 }
             }
             (_, CARET_KEY | CARET_TIME_KEY) if caret_schema(shared) == Some(namespace) => {
-                if let Some(changed) = self.changed {
-                    let mut caret = changed.caret.get();
-                    caret.apply(key, value);
-                    changed.caret.set(caret);
+                let mut caret = Caret::default();
+                caret.apply(key, value);
+                if caret.answered() {
+                    self.note(|changed| changed.caret.set(caret.or(changed.caret.get())));
                 }
                 if let Some(gnome_caret) = self.gnome_caret {
                     gnome_caret.changed(shared, key, value);
@@ -620,9 +641,7 @@ impl Answers<'_> {
             }
             (STANDARD | GNOME, KEY) => {
                 let Some(answer) = decode(namespace, value, shared.gnome) else { return };
-                if let Some(changed) = self.changed {
-                    changed.theme.set(true);
-                }
+                self.note(|changed| changed.theme.set(true));
                 if namespace == STANDARD {
                     self.standard = Some(answer);
                 } else {
@@ -825,8 +844,8 @@ async fn watch_connection(
         shared.settle();
     };
     let (((), caret), mut changes) = beside_changes(zip(settle, caret), changes).await;
-    // A change of the color scheme or the caret shows, as an answer does, that there is a portal to follow.
-    let followed = || changed.theme.get() || changed.caret.get().or(caret).answered();
+    // A change of any setting shows, as an answer for the caret does, that there is a portal to follow.
+    let followed = || changed.any.get() || caret.answered();
     if !followed() {
         ((), changes) = beside_changes(fallbacks.layout_and_icons(shared, &changed), changes).await;
         if !followed() {
@@ -905,6 +924,7 @@ async fn follow(
                 // KDE announces a new animation speed only as `reduced-motion`, and its own key has
                 // no value while the speed is at its default, so all three keys are read again
                 // rather than kept at what they last said.
+                answers.note(|_| ());
                 motion_due = true;
             } else {
                 answers.apply(shared, &namespace, &key, &value);
@@ -1149,6 +1169,43 @@ mod tests {
 
         gnome_caret.changed(&shared, CARET_KEY, &Value::Bool(true));
         assert_eq!(caret(&shared), CaretBlink::from_millis(600, 600));
+    }
+    // A time alone would blink a caret whose switch, still being read, may be off.
+    #[test]
+    fn a_first_caret_time_waits_for_the_switch_through_activation_and_a_malformed_change() {
+        use futures_lite::future::{block_on, poll_once};
+
+        let gsettings = async || Caret::default();
+        let time = Caret { blink: None, cycle: Some(1800) };
+        for (attempt, first_attempt) in [("the first attempt", true), ("a retry", false)] {
+            let waiting = || {
+                let shared = Shared::new(false, Box::new(|| {}));
+                let gnome_caret = GnomeCaret::default();
+                if !first_attempt {
+                    block_on(gnome_caret.ended(&shared, gsettings));
+                }
+                gnome_caret.first(&shared, time);
+                assert!(shared.activated.0.try_send(()).is_ok(), "activation is queued");
+                assert_eq!(block_on(poll_once(gnome_caret.follow_activation(&shared, gsettings))), None);
+                assert_eq!(caret(&shared), None, "{attempt}: activation publishes no time alone");
+                gnome_caret.changed(&shared, CARET_KEY, &Value::U32(0));
+                assert_eq!(caret(&shared), None, "{attempt}: a malformed change publishes no time alone");
+                (shared, gnome_caret)
+            };
+            let (shared, gnome_caret) = waiting();
+            block_on(gnome_caret.answered(&shared, Caret { blink: Some(false), cycle: Some(1800) }, gsettings));
+            assert_eq!(caret(&shared), Some(CaretBlink::STEADY), "{attempt}");
+
+            let (shared, gnome_caret) = waiting();
+            block_on(gnome_caret.ended(&shared, gsettings));
+            assert_eq!(caret(&shared), CaretBlink::from_millis(900, 900), "{attempt}: the time counts once no switch can come");
+        }
+
+        let shared = Shared::new(false, Box::new(|| {}));
+        let gnome_caret = GnomeCaret::default();
+        gnome_caret.first(&shared, Caret { blink: Some(false), cycle: None });
+        block_on(gnome_caret.fill(&shared, gsettings));
+        assert_eq!(caret(&shared), Some(CaretBlink::STEADY), "no time can change a steady caret");
     }
     /// A settings portal at the other end of a socket, and what the watcher under test published from it.
     struct Portal {
@@ -1459,6 +1516,52 @@ mod tests {
             Ok(())
         })?;
         assert!(connected, "a session that is followed counts as connected");
+        Ok(())
+    }
+    // Each other setting that changes then keeps the session too. One that ended instead gives an error.
+    #[test]
+    fn any_changed_setting_during_the_last_fallback_reads_keeps_the_session() -> Result<(), Box<dyn std::error::Error>> {
+        type Reached = fn(&Portal) -> bool;
+        let cases: [(&'static str, &'static str, Value<'static>, Reached); 5] = [
+            (super::WM, super::LAYOUT_KEY, Value::from("new:"), |portal| text(&portal.shared.layout).as_deref() == Some("new:")),
+            (GNOME, super::ICONS_KEY, Value::from("New"), |portal| text(&portal.shared.icons).as_deref() == Some("New")),
+            (STANDARD, super::CONTRAST_KEY, Value::U32(1), |portal| portal.shared.contrast.load(Ordering::Acquire) == 2),
+            (GNOME, super::TEXT_SCALE_KEY, Value::F64(1.25), |portal| portal.shared.text_scale.load(Ordering::Acquire) == 1.25f32.to_bits()),
+            // Shows as the key's call, since a change has the motion keys read again.
+            (STANDARD, MOTION_KEY, Value::U32(1), |portal| !portal.held.borrow().is_empty()),
+        ];
+        for (namespace, key, value, reached) in cases {
+            let (began, begun) = async_channel::bounded(1);
+            let (prints, printed) = async_channel::bounded(1);
+            // The fallback read that shows its own end: a changed layout stands over the layout's answer.
+            let changes_layout = key == super::LAYOUT_KEY;
+            let fallbacks = move || Fallbacks {
+                layout_used: changes_layout,
+                icons_used: !changes_layout,
+                ask: Box::new(move |_, _| {
+                    let (began, printed) = (began.clone(), printed.clone());
+                    Box::pin(async move {
+                        let _ = began.try_send(());
+                        printed.recv().await.ok()
+                    })
+                }),
+                ..used_fallbacks()
+            };
+            let (_, connected) = with_portal_and(Schemas::Gnome, Vec::new(), false, fallbacks, async move |portal| {
+                let _ = begun.recv().await;
+                portal.holds.set(&[MOTION_KEY]);
+                portal.changes(namespace, key, value).await?;
+                portal.until(|_| reached(portal)).await;
+                portal.release().await?;
+                let _ = prints.try_send("printed".to_owned());
+                portal.until(|shared| text(if changes_layout { &shared.icons } else { &shared.layout }).is_some()).await;
+                portal.changes(STANDARD, super::KEY, Value::U32(1)).await?;
+                portal.until(|shared| shared.get() == Some(Theme::Dark)).await;
+                Ok(())
+            })
+            .map_err(|error| format!("{key}: {error}"))?;
+            assert!(connected, "{key}: a session that is followed counts as connected");
+        }
         Ok(())
     }
     // A changed motion key has all of them read again. A layout changed while that read is unanswered comes at once, and the
