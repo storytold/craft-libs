@@ -2433,22 +2433,47 @@ pub fn resolve_move(rows: &[RowGeom], sources: &[RowGeom], y: f32, bounds: (f32,
     if !(bounds.0..=bounds.1).contains(&y) {
         return MoveTarget::STAY;
     }
-    let (track_delta, new_track) = match rows.iter().find(|row| row.holds(y)) {
-        Some(row) if row.kind == source.kind => (row.kind_index - source.kind_index, false),
-        Some(_) => (0, false),
-        None if source.side == Side::Caption => (0, false),
-        None => {
-            let shown: Vec<(f32, f32)> = rows.iter().filter(|row| row.kind == source.kind).filter_map(|row| row.span).collect();
-            let before_all = |(top, _): &(f32, f32)| y < *top;
-            let after_all = |(_, bottom): &(f32, f32)| y >= *bottom;
-            let past = !shown.is_empty() && if source.kind == TrackKind::Video { shown.iter().all(before_all) } else { shown.iter().all(after_all) };
-            (0, past)
+    let (track_delta, new_track) = if source.side == Side::Caption {
+        (0, false)
+    } else {
+        match rows.iter().find(|row| row.holds(y)) {
+            Some(row) if row.kind == source.kind && row.side == source.side => (row.kind_index - source.kind_index, false),
+            _ => {
+                // Pointer is in empty space or over another track section (e.g. Caption rows above Video,
+                // or Audio rows below Video). Clamp continuously to the nearest same-kind track or request
+                // a new track past the outer edge of this kind instead of snapping back to `track_delta = 0`.
+                let same: Vec<&RowGeom> = rows.iter().filter(|row| row.kind == source.kind && row.side == source.side && row.span.is_some()).collect();
+                if same.is_empty() {
+                    (0, false)
+                } else {
+                    let before_all = same.iter().all(|row| row.span.is_some_and(|(top, _)| y < top));
+                    let after_all = same.iter().all(|row| row.span.is_some_and(|(_, bottom)| y >= bottom));
+                    if (source.kind == TrackKind::Video && before_all) || (source.kind == TrackKind::Audio && after_all) {
+                        (0, true)
+                    } else {
+                        let nearest = same
+                            .iter()
+                            .min_by(|a, b| {
+                                let dist = |row: &&RowGeom| {
+                                    let (top, bottom) = row.span.unwrap_or((0.0, 0.0));
+                                    if y < top { top - y } else if y > bottom { y - bottom } else { 0.0 }
+                                };
+                                dist(a).total_cmp(&dist(b))
+                            })
+                            .copied();
+                        (nearest.map_or(0, |row| row.kind_index - source.kind_index), false)
+                    }
+                }
+            }
         }
     };
     let reaches_locked = |from: &RowGeom| {
-        let count = rows.iter().filter(|row| row.kind == from.kind).count() as i32;
+        if from.kind != source.kind || from.side != source.side {
+            return false;
+        }
+        let count = rows.iter().filter(|row| row.kind == from.kind && row.side == from.side).count() as i32;
         let target = (from.kind_index + track_delta).clamp(0, (count - 1).max(0));
-        rows.iter().any(|row| row.kind == from.kind && row.kind_index == target && row.locked)
+        rows.iter().any(|row| row.kind == from.kind && row.side == from.side && row.kind_index == target && row.locked)
     };
     if sources.iter().any(|from| from.locked || (track_delta != 0 && reaches_locked(from))) {
         return MoveTarget { track_delta: 0, new_track: false, refused: true };
