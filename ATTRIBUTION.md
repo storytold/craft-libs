@@ -262,6 +262,12 @@ The legacy ZIP Zstandard method-20 mapping and bounded-read regression in `crate
 
 The old GNU sparse-extension traversal, GNU CRC-symlink compatibility and PAX-size precedence fixes and their regression tests in `crates/tar` are ported from RRFZ's Craft Anything PRs #1973 (`8ea2ec66a1bc80f0420f3695baac877a0cb9b9a5`), #1984 (`b226a475f7dce9710e3af7a069386fe7a9720df7`) and #2007 (`d29465c20b0d570ea4973be512a0cb4e212bb60f`). Source is MIT OR Apache-2.0; RRFZ remains the primary Git author of each port. The PAX update adapts to the shared parser's existing `PaxOverrides` structure without changing the source policy.
 
+## Atari Enhanced Simplex pictures
+
+The small bit patterns and color tables in `crates/image-codecs/tests/it/esm.rs`
+are original fixtures generated in the tests under the crate license.
+The header layout follows the [TmS Cranach format description](https://atari-wiki.co.uk/index.php?title=TmS_Cranach_file_format&oldid=16971).
+
 ## Aligned stored ZIP entries
 
 The USDZ alignment requirement and compatibility fixture for `Writer::add_stored_aligned` come from TextureCraft `crates/formats/src/mesh_export/usd.rs`, introduced by bflatastic in `bdbb52c9` and maintained through `9eb20086` (MIT OR Apache-2.0). The shared API and alignment validation are subsequent Dylan M. Taylor work. Scene/material mapping remains in TextureCraft.
