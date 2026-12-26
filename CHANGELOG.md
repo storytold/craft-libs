@@ -16,6 +16,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `FullWindowCanvas::cancel` ends the gesture on a full-window canvas, with the momentary tools the canvas keeps. An app
   that calls `ToolHost::cancel` with the id of a `FullWindowCanvas` should call it instead.
 
+### craft-ui-widgets: a tile grid's scroll bar covers no tile
+
+- The columns of a `TileGrid` with `ColumnRule::Exactly` or `ColumnRule::FillRow` share the width the scroll bar leaves
+  while the grid scrolls. The bar covered the end of the last column, as in the picture library's panel. A grid whose
+  tiles fit takes the whole width, as before, and apps change nothing. Tiles that fit only at the narrower width keep it,
+  with the bar's room empty.
+- `Collection::layout_beside_bar` gives the items step the narrower layout of a collection of your own, and
+  `layout_settled` tells the collection that its rows are placed by it. A collection that does not implement them is laid
+  out as before.
+- Rows that run past a collection's view by half a point or less, as rounding can make them, show no scroll bar.
+
 ### craft-dxf: a table style keeps its true colors
 
 - `TableStyle::read` takes the true colors of a TABLESTYLE for the text (group 420), the fill (421) and the borders
@@ -82,6 +93,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   circles with two more about its center at 3, 6 and 12 pt. It no longer measures pairs of curves that can't hold a
   bridge. The work limit is unchanged.
 - `FaceMerger` merges the faces beside a thin overlap into one outline when other outlines of the art touch.
+- The gap searches (`find_gaps`, `try_find_gaps`, `find_gaps_with_report`) list a gap from the end of an open path that
+  is longer than 0.000001 and 1/10,000 of the gap length searched for, as they did before outlines that touch got a
+  shared anchor. They left out every such gap up to 0.000014 long.
 
 ### craft-font-manager: the date of a font list comes from craft-i18n instead of chrono
 
@@ -198,6 +212,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A container that fills its width, such as a `Field`, a `NamedPresetRow` or a `FooterBar`, narrows or wraps in a `Row`
   sized from its content (`Row::new()` without `fill_width`) when the row is too short. It kept the width its content
   took in the whole room, and the control beside it ran past the room. A `Row` given its width shares it as before.
+- A column after a picture, such as a `PreviewPane`, in an unwrapped `Row` sized from its content has the room that the
+  picture leaves. It was measured as if the picture took the whole row, so its controls were cut or gone, as the Image
+  choice of the Color Range dialog was.
 
 ### craft-ui-patterns: a refused `ui.dialog.set` list leaves a properties dialog as it was
 
@@ -380,6 +397,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `tree::check_text` counts a style sheet of the caller's own too, and `craft_pdf::write::svg` uses it. An embedded SVG
   left out for this counts in `ImageUsage::svg_resource_limit_images`.
 - `paths::import` and `tree` read a style sheet of many at-rules once.
+
+### craft-doc: several layers of a `.pcraft` document from one opened bundle
+
+- With `pcraft-pixels`, `PcraftLayers::open` opens a bundle and reads its manifest once, and `layer_rgba` then reads one
+  layer at a time. One set of `Limits` covers the manifest and every layer read, so an app that combines layers can cap
+  the bytes read for the whole document with `max_total`. `pcraft_layer_rgba` opens the bundle again on every call.
+- `Masks::Enabled` leaves out a layer mask that is turned off without reading its pixels.
+- `PcraftLayers::open_with_cancel` takes one cancellation callback for the opening and every read.
+- Every call that reads a `.pcraft` bundle opens its ZIP archive once. It opened the archive twice before.
 
 ### craft-svg: the checks before parsing read a damaged document type once
 
