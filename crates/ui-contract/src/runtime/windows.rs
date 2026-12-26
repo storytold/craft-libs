@@ -1387,6 +1387,9 @@ pub fn hold_close(ctx: &Context) {
             repaint::request_of(ctx, holder);
         }
     }
+    if !root::windowless(ctx) {
+        let _ = craft_quit::take_quit_asked(ctx);
+    }
     viewports::cancel_close(ctx);
     viewports::raise(ctx, ViewportId::ROOT);
 }

@@ -977,8 +977,10 @@ fn a_held_close_brings_the_root_window_forward() {
         for _ in 0..2 {
             frame();
         }
+        assert!(craft_quit::on_menu_event(&windows.ctx, craft_quit::QUIT_MENU_ID));
         windows.root_info(behind(vec![ViewportEvent::Close]));
         let out = frame();
+        assert!(!craft_quit::take_quit_asked(&windows.ctx), "a held close must retire its Quit reason");
         let sent: Vec<&ViewportCommand> = out.commands.iter().filter(|(id, _)| *id == ViewportId::ROOT).map(|(_, command)| command).collect();
         assert_eq!(held.get(), 1, "{backend:?}: the app held the close once");
         assert!(sent.contains(&&ViewportCommand::CancelClose), "{backend:?}: the window stays open: {sent:?}");

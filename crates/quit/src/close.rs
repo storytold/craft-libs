@@ -73,6 +73,9 @@ pub fn intercept_close(ctx: &Context, unsaved: bool) -> bool {
     if !unsaved || ctx.viewport_id() != ViewportId::ROOT || !ctx.input(|i| i.viewport().close_requested()) {
         return false;
     }
+    if !peer_windows(ctx) {
+        let _ = take_quit_asked(ctx);
+    }
     ctx.send_viewport_cmd(ViewportCommand::CancelClose);
     ctx.send_viewport_cmd(ViewportCommand::Focus);
     true
@@ -363,6 +366,24 @@ mod tests {
         let child_commands = out.viewport_output.get(&child).map(|o| o.commands.as_slice()).unwrap_or_default();
         assert!(root_commands.contains(&ViewportCommand::Close), "root unsaved handling decides whether the app exits");
         assert!(!child_commands.contains(&ViewportCommand::Close), "Quit must not just close the current child");
+    }
+
+    #[test]
+    fn refusing_a_root_quit_does_not_turn_the_next_close_into_quit() {
+        let ctx = Context::default();
+        assert!(on_menu_event(&ctx, QUIT_MENU_ID));
+        for first in [true, false] {
+            let mut input = RawInput::default();
+            input.viewports.entry(ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+            let mut out = ctx.run_ui(input, |ui| {
+                if first {
+                    assert!(intercept_close(ui.ctx(), true));
+                } else {
+                    assert!(!take_quit_asked(ui.ctx()), "closing a document after Cancel must not quit the app");
+                }
+            });
+            out.textures_delta.clear();
+        }
     }
 
     #[test]
