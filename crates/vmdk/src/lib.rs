@@ -17,6 +17,9 @@ use std::sync::{Arc, Mutex};
 /// Default maximum virtual disk size accepted by [`OpenOptions::default`] (128 GiB).
 pub const DEFAULT_MAX_VIRTUAL_SIZE: u64 = 128 * 1024 * 1024 * 1024;
 
+/// Default maximum snapshot chain depth accepted by [`OpenOptions::default`].
+pub const DEFAULT_MAX_CHAIN_DEPTH: usize = 64;
+
 const SECTOR: u64 = 512;
 const GT_ENTRIES: usize = 512;
 const GT_BYTES: usize = GT_ENTRIES * 4;
@@ -33,18 +36,26 @@ const NO_PARENT_CID: u32 = 0xffff_ffff;
 pub struct OpenOptions {
     /// Maximum virtual disk or extent size in bytes.
     pub max_virtual_size: u64,
+    /// Maximum number of layers allowed in a differencing snapshot chain.
+    pub max_chain_depth: usize,
 }
 
 impl Default for OpenOptions {
     fn default() -> Self {
-        Self { max_virtual_size: DEFAULT_MAX_VIRTUAL_SIZE }
+        Self { max_virtual_size: DEFAULT_MAX_VIRTUAL_SIZE, max_chain_depth: DEFAULT_MAX_CHAIN_DEPTH }
     }
 }
 
 impl OpenOptions {
     /// Construct options with an explicit virtual disk size cap.
     pub const fn with_max_virtual_size(max_virtual_size: u64) -> Self {
-        Self { max_virtual_size }
+        Self { max_virtual_size, max_chain_depth: DEFAULT_MAX_CHAIN_DEPTH }
+    }
+
+    /// Set the maximum number of layers allowed in a differencing snapshot chain.
+    pub const fn with_max_chain_depth(mut self, max_chain_depth: usize) -> Self {
+        self.max_chain_depth = max_chain_depth;
+        self
     }
 }
 
@@ -74,8 +85,78 @@ pub enum Error {
     ParentMismatch,
     #[error("VMDK disk chain metadata exceeds memory budget")]
     BudgetExceeded,
+    #[error("VMDK snapshot chain exceeds maximum depth of {limit} layers")]
+    ChainTooDeep { limit: usize },
     #[error(transparent)]
     Io(#[from] io::Error),
+}
+
+fn read_at_offset(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::read_at(file, buf, offset)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::FileExt::seek_read(file, buf, offset)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let mut handle = file;
+        handle.seek(SeekFrom::Start(offset))?;
+        handle.read(buf)
+    }
+}
+
+fn read_exact_at_offset(file: &File, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
+    while !buf.is_empty() {
+        match read_at_offset(file, offset, buf) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "failed to fill whole buffer")),
+            Ok(n) => {
+                offset = offset.checked_add(n as u64).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file offset overflow"))?;
+                buf = &mut buf[n..];
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+struct PositionedFile<'a> {
+    file: &'a File,
+    pos: u64,
+}
+
+impl<'a> PositionedFile<'a> {
+    fn new(file: &'a File) -> Self {
+        Self { file, pos: 0 }
+    }
+}
+
+impl Read for PositionedFile<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = read_at_offset(self.file, self.pos, buf)?;
+        self.pos = self.pos.saturating_add(n as u64);
+        Ok(n)
+    }
+}
+
+impl Seek for PositionedFile<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let next = match pos {
+            SeekFrom::Start(offset) => offset,
+            SeekFrom::Current(delta) => {
+                self.pos.checked_add_signed(delta).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid seek"))?
+            }
+            SeekFrom::End(delta) => {
+                let len = self.file.metadata()?.len();
+                len.checked_add_signed(delta).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid seek"))?
+            }
+        };
+        self.pos = next;
+        Ok(next)
+    }
 }
 
 fn is_windows_reserved_name(name: &str) -> bool {
@@ -95,6 +176,9 @@ fn is_windows_reserved_name(name: &str) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "COM\u{00B9}"
+            | "COM\u{00B2}"
+            | "COM\u{00B3}"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -104,6 +188,9 @@ fn is_windows_reserved_name(name: &str) -> bool {
             | "LPT7"
             | "LPT8"
             | "LPT9"
+            | "LPT\u{00B9}"
+            | "LPT\u{00B2}"
+            | "LPT\u{00B3}"
     )
 }
 
@@ -427,7 +514,7 @@ struct GtCache {
     table: [u32; GT_ENTRIES],
 }
 
-fn validate_chain_header(handle: &mut &File, length: u64, options: OpenOptions) -> Result<(SparseHeader, u64), Error> {
+fn validate_chain_header(handle: &mut PositionedFile<'_>, length: u64, options: OpenOptions) -> Result<(SparseHeader, u64), Error> {
     if length < 3 * SECTOR || !length.is_multiple_of(SECTOR) {
         return Err(Error::MalformedChain);
     }
@@ -491,7 +578,7 @@ struct GrainDirectory {
 }
 
 fn read_and_validate_grain_directory(
-    handle: &mut &File,
+    handle: &mut PositionedFile<'_>,
     header: &SparseHeader,
     file_sectors: u64,
     remaining_budget: &mut usize,
@@ -499,10 +586,11 @@ fn read_and_validate_grain_directory(
     let num_grains = header.capacity.div_ceil(header.grain_size);
     let gd_entries = usize::try_from(num_grains.div_ceil(GT_ENTRIES as u64)).map_err(|_| Error::MalformedChain)?;
     let gd_bytes = gd_entries.checked_mul(4).ok_or(Error::MalformedChain)?;
-    if gd_bytes > *remaining_budget {
+    let retained = gd_bytes.checked_add(GT_BYTES).ok_or(Error::BudgetExceeded)?;
+    if retained > *remaining_budget {
         return Err(Error::BudgetExceeded);
     }
-    *remaining_budget -= gd_bytes;
+    *remaining_budget -= retained;
     let gd_sectors = (gd_bytes as u64).div_ceil(SECTOR);
     let gd_end = header.gd_offset.checked_add(gd_sectors).filter(|&end| end <= file_sectors).ok_or(Error::MalformedChain)?;
 
@@ -547,7 +635,7 @@ fn read_and_validate_grain_directory(
 }
 
 fn validate_grain_tables(
-    handle: &mut &File,
+    handle: &mut PositionedFile<'_>,
     header: &SparseHeader,
     gd: &[u32],
     meta_intervals: &[(u64, u64)],
@@ -620,6 +708,7 @@ pub struct SharedLayer {
     capacity: u64,
     grain_bytes: u64,
     gd: Vec<u32>,
+    depth: usize,
     parent: Option<Arc<Self>>,
 }
 
@@ -644,7 +733,11 @@ impl SharedLayer {
         remaining_budget: &mut usize,
         options: OpenOptions,
     ) -> Result<Arc<Self>, Error> {
-        let mut handle: &File = &file;
+        let depth = parent.as_ref().map_or(1, |p| p.depth.saturating_add(1));
+        if options.max_chain_depth == 0 || depth > options.max_chain_depth {
+            return Err(Error::ChainTooDeep { limit: options.max_chain_depth });
+        }
+        let mut handle = PositionedFile::new(&file);
         let (header, file_sectors) = validate_chain_header(&mut handle, length, options)?;
         let desc_bytes = (header.descriptor_size * SECTOR) as usize;
         let mut desc_raw = vec![0u8; desc_bytes];
@@ -668,6 +761,7 @@ impl SharedLayer {
             capacity,
             grain_bytes: header.grain_size * SECTOR,
             gd,
+            depth,
             parent,
         }))
     }
@@ -677,69 +771,58 @@ impl SharedLayer {
         self.capacity
     }
 
-    fn read_exact_at(&self, mut position: u64, mut out: &mut [u8]) -> io::Result<()> {
-        while !out.is_empty() {
-            let n = self.read_at(position, out)?;
-            if n == 0 {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated VMDK parent"));
+    fn read_at(&self, position: u64, mut dst: &mut [u8]) -> io::Result<usize> {
+        let mut layer = self;
+        loop {
+            if dst.is_empty() || position >= layer.capacity {
+                return Ok(0);
             }
-            position += n as u64;
-            out = &mut out[n..];
-        }
-        Ok(())
-    }
-
-    fn read_at(&self, position: u64, dst: &mut [u8]) -> io::Result<usize> {
-        if dst.is_empty() || position >= self.capacity {
-            return Ok(0);
-        }
-        let grain_idx = position / self.grain_bytes;
-        let in_grain = position % self.grain_bytes;
-        let count = (dst.len() as u64).min(self.capacity - position).min(self.grain_bytes - in_grain) as usize;
-        let gt_idx = (grain_idx / GT_ENTRIES as u64) as usize;
-        let gte_idx = (grain_idx % GT_ENTRIES as u64) as usize;
-        let gt_sector = self.gd[gt_idx];
-        if gt_sector == 0 {
-            if let Some(parent) = &self.parent {
-                parent.read_exact_at(position, &mut dst[..count])?;
-            } else {
-                dst[..count].fill(0);
-            }
-            return Ok(count);
-        }
-        let mut cache = self.io.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.gt_index != Some(gt_idx) {
-            cache.gt_index = None;
-            let mut buf = [0u8; GT_BYTES];
-            let mut handle: &File = &self.file;
-            handle.seek(SeekFrom::Start(u64::from(gt_sector) * SECTOR))?;
-            handle.read_exact(&mut buf)?;
-            for (slot, &chunk) in cache.table.iter_mut().zip(buf.as_chunks::<4>().0) {
-                *slot = u32::from_le_bytes(chunk);
-            }
-            cache.gt_index = Some(gt_idx);
-        }
-        let gte = cache.table[gte_idx];
-        match gte {
-            0 => {
-                drop(cache);
-                if let Some(parent) = &self.parent {
-                    parent.read_exact_at(position, &mut dst[..count])?;
-                } else {
-                    dst[..count].fill(0);
+            let grain_idx = position / layer.grain_bytes;
+            let in_grain = position % layer.grain_bytes;
+            let count = (dst.len() as u64).min(layer.capacity - position).min(layer.grain_bytes - in_grain) as usize;
+            let gt_idx = (grain_idx / GT_ENTRIES as u64) as usize;
+            let gte_idx = (grain_idx % GT_ENTRIES as u64) as usize;
+            let gt_sector = layer.gd[gt_idx];
+            if gt_sector == 0 {
+                if let Some(parent) = &layer.parent {
+                    dst = &mut dst[..count];
+                    layer = parent;
+                    continue;
                 }
-                Ok(count)
-            }
-            1 => {
-                drop(cache);
                 dst[..count].fill(0);
-                Ok(count)
+                return Ok(count);
             }
-            sector => {
-                let mut handle: &File = &self.file;
-                handle.seek(SeekFrom::Start(u64::from(sector) * SECTOR + in_grain))?;
-                handle.read_exact(&mut dst[..count])?;
-                Ok(count)
+            let gte = {
+                let mut cache = layer.io.lock().unwrap_or_else(|e| e.into_inner());
+                if cache.gt_index != Some(gt_idx) {
+                    cache.gt_index = None;
+                    let mut buf = [0u8; GT_BYTES];
+                    read_exact_at_offset(&layer.file, u64::from(gt_sector) * SECTOR, &mut buf)?;
+                    for (slot, &chunk) in cache.table.iter_mut().zip(buf.as_chunks::<4>().0) {
+                        *slot = u32::from_le_bytes(chunk);
+                    }
+                    cache.gt_index = Some(gt_idx);
+                }
+                cache.table[gte_idx]
+            };
+            match gte {
+                0 => {
+                    if let Some(parent) = &layer.parent {
+                        dst = &mut dst[..count];
+                        layer = parent;
+                        continue;
+                    }
+                    dst[..count].fill(0);
+                    return Ok(count);
+                }
+                1 => {
+                    dst[..count].fill(0);
+                    return Ok(count);
+                }
+                sector => {
+                    read_exact_at_offset(&layer.file, u64::from(sector) * SECTOR + in_grain, &mut dst[..count])?;
+                    return Ok(count);
+                }
             }
         }
     }
@@ -1215,6 +1298,35 @@ mod tests {
 
         let mut zero_budget = 0usize;
         assert!(matches!(open_mem_layer(&valid_root, root_id, None, &mut zero_budget), Err(Error::BudgetExceeded)));
+        // Budget must also cover the retained grain-table cache (GT_BYTES = 2048).
+        let mut tiny_budget = 64usize;
+        assert!(matches!(open_mem_layer(&valid_root, root_id, None, &mut tiny_budget), Err(Error::BudgetExceeded)));
+        // Chain depth cap rejects deeper chains before parsing.
+        let mut shared_file = tempfile::tempfile().unwrap();
+        shared_file.write_all(&valid_root).unwrap();
+        let shared = Arc::new(shared_file);
+        let mut depth_budget = 64 * 1024;
+        assert!(matches!(
+            SharedLayer::open_chain_with_options(
+                Arc::clone(&shared),
+                valid_root.len() as u64,
+                root_id,
+                Some(Arc::clone(&root)),
+                &mut depth_budget,
+                OpenOptions::default().with_max_chain_depth(1),
+            ),
+            Err(Error::ChainTooDeep { limit: 1 })
+        ));
+        // Two independent SharedLayers opening the same Arc<File> do not race on a shared cursor.
+        let l1 = SharedLayer::open_chain(Arc::clone(&shared), valid_root.len() as u64, root_id, None, &mut depth_budget).unwrap();
+        let l2 = SharedLayer::open_chain(shared, valid_root.len() as u64, root_id, None, &mut depth_budget).unwrap();
+        let mut d1 = ChainDecoder::new(l1);
+        let mut d2 = ChainDecoder::new(l2);
+        let mut out1 = Vec::new();
+        let mut out2 = Vec::new();
+        d1.read_to_end(&mut out1).unwrap();
+        d2.read_to_end(&mut out2).unwrap();
+        assert_eq!(out1, out2);
     }
 
     #[test]

@@ -17,6 +17,9 @@ mod dynamic;
 /// Default maximum virtual disk size accepted by [`OpenOptions::default`] (128 GiB).
 pub const DEFAULT_MAX_VIRTUAL_SIZE: u64 = 128 * 1024 * 1024 * 1024;
 
+/// Default maximum snapshot chain depth accepted by [`OpenOptions::default`].
+pub const DEFAULT_MAX_CHAIN_DEPTH: usize = 64;
+
 const FOOTER: usize = 512;
 
 /// Limits applied when opening a VHD disk image.
@@ -25,18 +28,26 @@ const FOOTER: usize = 512;
 pub struct OpenOptions {
     /// Maximum virtual disk capacity in bytes.
     pub max_virtual_size: u64,
+    /// Maximum number of layers allowed in a differencing snapshot chain.
+    pub max_chain_depth: usize,
 }
 
 impl Default for OpenOptions {
     fn default() -> Self {
-        Self { max_virtual_size: DEFAULT_MAX_VIRTUAL_SIZE }
+        Self { max_virtual_size: DEFAULT_MAX_VIRTUAL_SIZE, max_chain_depth: DEFAULT_MAX_CHAIN_DEPTH }
     }
 }
 
 impl OpenOptions {
     /// Construct options with an explicit virtual disk size cap.
     pub const fn with_max_virtual_size(max_virtual_size: u64) -> Self {
-        Self { max_virtual_size }
+        Self { max_virtual_size, max_chain_depth: DEFAULT_MAX_CHAIN_DEPTH }
+    }
+
+    /// Set the maximum number of layers allowed in a differencing snapshot chain.
+    pub const fn with_max_chain_depth(mut self, max_chain_depth: usize) -> Self {
+        self.max_chain_depth = max_chain_depth;
+        self
     }
 }
 
@@ -62,8 +73,78 @@ pub enum Error {
     ChildNotDifferencing,
     #[error("VHD snapshot chain exceeds the metadata budget")]
     BudgetExceeded,
+    #[error("VHD snapshot chain exceeds maximum depth of {limit} layers")]
+    ChainTooDeep { limit: usize },
     #[error(transparent)]
     Io(#[from] io::Error),
+}
+
+fn read_at_offset(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::read_at(file, buf, offset)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::FileExt::seek_read(file, buf, offset)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let mut handle = file;
+        handle.seek(SeekFrom::Start(offset))?;
+        handle.read(buf)
+    }
+}
+
+fn read_exact_at_offset(file: &File, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
+    while !buf.is_empty() {
+        match read_at_offset(file, offset, buf) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "failed to fill whole buffer")),
+            Ok(n) => {
+                offset = offset.checked_add(n as u64).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file offset overflow"))?;
+                buf = &mut buf[n..];
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+struct PositionedFile<'a> {
+    file: &'a File,
+    pos: u64,
+}
+
+impl<'a> PositionedFile<'a> {
+    fn new(file: &'a File) -> Self {
+        Self { file, pos: 0 }
+    }
+}
+
+impl Read for PositionedFile<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = read_at_offset(self.file, self.pos, buf)?;
+        self.pos = self.pos.saturating_add(n as u64);
+        Ok(n)
+    }
+}
+
+impl Seek for PositionedFile<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let next = match pos {
+            SeekFrom::Start(offset) => offset,
+            SeekFrom::Current(delta) => {
+                self.pos.checked_add_signed(delta).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid seek"))?
+            }
+            SeekFrom::End(delta) => {
+                let len = self.file.metadata()?.len();
+                len.checked_add_signed(delta).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid seek"))?
+            }
+        };
+        self.pos = next;
+        Ok(next)
+    }
 }
 
 pub(crate) fn be_u32(bytes: &[u8], i: usize) -> u32 {
@@ -167,6 +248,7 @@ pub struct SharedLayer {
     capacity: u64,
     unique_id: [u8; 16],
     data: LayerData,
+    depth: usize,
     parent: Option<Arc<Self>>,
 }
 
@@ -194,7 +276,11 @@ impl SharedLayer {
         remaining_budget: &mut usize,
         options: OpenOptions,
     ) -> Result<Arc<Self>, Error> {
-        let mut handle: &File = &file;
+        let depth = parent.as_ref().map_or(1, |p| p.depth.saturating_add(1));
+        if options.max_chain_depth == 0 || depth > options.max_chain_depth {
+            return Err(Error::ChainTooDeep { limit: options.max_chain_depth });
+        }
+        let mut handle = PositionedFile::new(&file);
         let info = parse_footer(&mut handle, length, options)?;
         if !uuid_matches(info.unique_id, id) {
             return Err(Error::UuidMismatch);
@@ -232,6 +318,7 @@ impl SharedLayer {
             capacity: info.capacity,
             unique_id: info.unique_id,
             data,
+            depth,
             parent,
         }))
     }
@@ -241,78 +328,65 @@ impl SharedLayer {
         self.capacity
     }
 
-    fn read_exact_at(&self, mut position: u64, mut out: &mut [u8]) -> io::Result<()> {
-        while !out.is_empty() {
-            let n = self.read_at(position, out)?;
-            if n == 0 {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated VHD parent"));
+    fn read_at(&self, position: u64, mut dst: &mut [u8]) -> io::Result<usize> {
+        let mut layer = self;
+        loop {
+            if dst.is_empty() || position >= layer.capacity {
+                return Ok(0);
             }
-            position += n as u64;
-            out = &mut out[n..];
-        }
-        Ok(())
-    }
-
-    fn read_sparse_at(&self, offsets: &[u32], bitmap_bytes: usize, block: u64, position: u64, dst: &mut [u8]) -> io::Result<usize> {
-        let block_idx = (position / block) as usize;
-        let in_block = position % block;
-        let max_count = (dst.len() as u64).min(self.capacity - position).min(block - in_block) as usize;
-        let entry = offsets[block_idx];
-        if entry == dynamic::FREE {
-            if let Some(parent) = &self.parent {
-                parent.read_exact_at(position, &mut dst[..max_count])?;
-            } else {
-                dst[..max_count].fill(0);
+            match &layer.data {
+                LayerData::Fixed => {
+                    let count = (dst.len() as u64).min(layer.capacity - position) as usize;
+                    read_exact_at_offset(&layer.file, position, &mut dst[..count])?;
+                    return Ok(count);
+                }
+                LayerData::Sparse { offsets, bitmap_bytes, block } => {
+                    let block = *block;
+                    let bitmap_bytes = *bitmap_bytes;
+                    let block_idx = (position / block) as usize;
+                    let in_block = position % block;
+                    let max_count = (dst.len() as u64).min(layer.capacity - position).min(block - in_block) as usize;
+                    let entry = offsets[block_idx];
+                    if entry == dynamic::FREE {
+                        if let Some(parent) = &layer.parent {
+                            dst = &mut dst[..max_count];
+                            layer = parent;
+                            continue;
+                        }
+                        dst[..max_count].fill(0);
+                        return Ok(max_count);
+                    }
+                    let (present, run) = {
+                        let mut cache = layer.io.lock().unwrap_or_else(|e| e.into_inner());
+                        if cache.block_index != Some(block_idx) {
+                            cache.block_index = None;
+                            read_exact_at_offset(&layer.file, u64::from(entry) * dynamic::SECTOR, &mut cache.bitmap)?;
+                            cache.block_index = Some(block_idx);
+                        }
+                        let first_sector = (in_block / dynamic::SECTOR) as usize;
+                        let present = sector_present(&cache.bitmap, first_sector);
+                        let first_rem = (dynamic::SECTOR - (in_block % dynamic::SECTOR)) as usize;
+                        let mut run = first_rem.min(max_count);
+                        let mut sector = first_sector + 1;
+                        while run < max_count && sector_present(&cache.bitmap, sector) == present {
+                            run = (run + dynamic::SECTOR as usize).min(max_count);
+                            sector += 1;
+                        }
+                        (present, run)
+                    };
+                    if present {
+                        read_exact_at_offset(&layer.file, u64::from(entry) * dynamic::SECTOR + (bitmap_bytes as u64) + in_block, &mut dst[..run])?;
+                        return Ok(run);
+                    }
+                    if let Some(parent) = &layer.parent {
+                        dst = &mut dst[..run];
+                        layer = parent;
+                        continue;
+                    }
+                    dst[..run].fill(0);
+                    return Ok(run);
+                }
             }
-            return Ok(max_count);
-        }
-        let mut cache = self.io.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.block_index != Some(block_idx) {
-            cache.block_index = None;
-            let mut handle: &File = &self.file;
-            handle.seek(SeekFrom::Start(u64::from(entry) * dynamic::SECTOR))?;
-            handle.read_exact(&mut cache.bitmap)?;
-            cache.block_index = Some(block_idx);
-        }
-        let first_sector = (in_block / dynamic::SECTOR) as usize;
-        let present = sector_present(&cache.bitmap, first_sector);
-        let first_rem = (dynamic::SECTOR - (in_block % dynamic::SECTOR)) as usize;
-        let mut run = first_rem.min(max_count);
-        let mut sector = first_sector + 1;
-        while run < max_count && sector_present(&cache.bitmap, sector) == present {
-            run = (run + dynamic::SECTOR as usize).min(max_count);
-            sector += 1;
-        }
-        if present {
-            let mut handle: &File = &self.file;
-            handle.seek(SeekFrom::Start(u64::from(entry) * dynamic::SECTOR + (bitmap_bytes as u64) + in_block))?;
-            handle.read_exact(&mut dst[..run])?;
-            Ok(run)
-        } else {
-            drop(cache);
-            if let Some(parent) = &self.parent {
-                parent.read_exact_at(position, &mut dst[..run])?;
-            } else {
-                dst[..run].fill(0);
-            }
-            Ok(run)
-        }
-    }
-
-    fn read_at(&self, position: u64, dst: &mut [u8]) -> io::Result<usize> {
-        if dst.is_empty() || position >= self.capacity {
-            return Ok(0);
-        }
-        match &self.data {
-            LayerData::Fixed => {
-                let count = (dst.len() as u64).min(self.capacity - position) as usize;
-                let _guard = self.io.lock().unwrap_or_else(|e| e.into_inner());
-                let mut handle: &File = &self.file;
-                handle.seek(SeekFrom::Start(position))?;
-                handle.read_exact(&mut dst[..count])?;
-                Ok(count)
-            }
-            LayerData::Sparse { offsets, bitmap_bytes, block } => self.read_sparse_at(offsets, *bitmap_bytes, *block, position, dst),
         }
     }
 }
@@ -726,9 +800,36 @@ mod tests {
         let wrong_size = build_sparse_vhd(2048, 512, id_child, Some(id_base), &[None, None, None, None]);
         let (f_ws, l_ws) = write_temp_file(tmp.path(), "wrong-size.vhd", &wrong_size);
         assert!(matches!(SharedLayer::open_chain(f_ws, l_ws, id_child, Some(Arc::clone(&base)), &mut budget), Err(Error::GeometryMismatch)));
-        let mut tiny_budget = 4;
-        assert!(matches!(SharedLayer::open_chain(f_diff, l_diff, id_child, Some(base), &mut tiny_budget), Err(Error::BudgetExceeded)));
-        assert_eq!(tiny_budget, 4);
+        let mut tiny_budget = 8; // BAT (8 B) alone fits, but retained 512 B bitmap must also be charged.
+        assert!(matches!(
+            SharedLayer::open_chain(Arc::clone(&f_diff), l_diff, id_child, Some(Arc::clone(&base)), &mut tiny_budget),
+            Err(Error::BudgetExceeded)
+        ));
+        assert_eq!(tiny_budget, 8);
+        // Chain depth cap rejects deeper chains before parsing.
+        assert!(matches!(
+            SharedLayer::open_chain_with_options(
+                f_diff,
+                l_diff,
+                id_child,
+                Some(Arc::clone(&base)),
+                &mut budget,
+                OpenOptions::default().with_max_chain_depth(1),
+            ),
+            Err(Error::ChainTooDeep { limit: 1 })
+        ));
+        // Two independent SharedLayers opening the same Arc<File> do not race on a shared cursor.
+        let second_base = SharedLayer::open_chain(f_base, l_base, id_base, None, &mut budget).unwrap();
+        let mut d1 = ChainDecoder::new(base);
+        let mut d2 = ChainDecoder::new(second_base);
+        let mut b1 = [0u8; 512];
+        let mut b2 = [0u8; 512];
+        d1.read_exact(&mut b1).unwrap();
+        d2.read_exact(&mut b2).unwrap();
+        assert_eq!(b1, [1u8; 512]);
+        assert_eq!(b2, [1u8; 512]);
+        d1.read_exact(&mut b1).unwrap();
+        assert_eq!(b1, [2u8; 512]);
     }
 
     #[test]

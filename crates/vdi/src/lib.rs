@@ -9,10 +9,13 @@
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Default maximum virtual disk size accepted by [`OpenOptions::default`] (128 GiB).
 pub const DEFAULT_MAX_VIRTUAL_SIZE: u64 = 128 * 1024 * 1024 * 1024;
+
+/// Default maximum snapshot chain depth accepted by [`OpenOptions::default`].
+pub const DEFAULT_MAX_CHAIN_DEPTH: usize = 64;
 
 const HEADER: usize = 456;
 const MAP_CAP: u64 = 4 * 1024 * 1024;
@@ -27,18 +30,26 @@ const VDI_VERSION_1_1: u32 = 0x0001_0001;
 pub struct OpenOptions {
     /// Maximum virtual disk capacity in bytes.
     pub max_virtual_size: u64,
+    /// Maximum number of layers allowed in a differencing snapshot chain.
+    pub max_chain_depth: usize,
 }
 
 impl Default for OpenOptions {
     fn default() -> Self {
-        Self { max_virtual_size: DEFAULT_MAX_VIRTUAL_SIZE }
+        Self { max_virtual_size: DEFAULT_MAX_VIRTUAL_SIZE, max_chain_depth: DEFAULT_MAX_CHAIN_DEPTH }
     }
 }
 
 impl OpenOptions {
     /// Construct options with an explicit virtual disk size cap.
     pub const fn with_max_virtual_size(max_virtual_size: u64) -> Self {
-        Self { max_virtual_size }
+        Self { max_virtual_size, max_chain_depth: DEFAULT_MAX_CHAIN_DEPTH }
+    }
+
+    /// Set the maximum number of layers allowed in a differencing snapshot chain.
+    pub const fn with_max_chain_depth(mut self, max_chain_depth: usize) -> Self {
+        self.max_chain_depth = max_chain_depth;
+        self
     }
 }
 
@@ -60,8 +71,78 @@ pub enum Error {
     UuidMismatch,
     #[error("VDI snapshot chain exceeds the metadata budget")]
     BudgetExceeded,
+    #[error("VDI snapshot chain exceeds maximum depth of {limit} layers")]
+    ChainTooDeep { limit: usize },
     #[error(transparent)]
     Io(#[from] io::Error),
+}
+
+fn read_at_offset(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::read_at(file, buf, offset)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::FileExt::seek_read(file, buf, offset)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let mut handle = file;
+        handle.seek(SeekFrom::Start(offset))?;
+        handle.read(buf)
+    }
+}
+
+fn read_exact_at_offset(file: &File, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
+    while !buf.is_empty() {
+        match read_at_offset(file, offset, buf) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "failed to fill whole buffer")),
+            Ok(n) => {
+                offset = offset.checked_add(n as u64).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file offset overflow"))?;
+                buf = &mut buf[n..];
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+struct PositionedFile<'a> {
+    file: &'a File,
+    pos: u64,
+}
+
+impl<'a> PositionedFile<'a> {
+    fn new(file: &'a File) -> Self {
+        Self { file, pos: 0 }
+    }
+}
+
+impl Read for PositionedFile<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = read_at_offset(self.file, self.pos, buf)?;
+        self.pos = self.pos.saturating_add(n as u64);
+        Ok(n)
+    }
+}
+
+impl Seek for PositionedFile<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let next = match pos {
+            SeekFrom::Start(offset) => offset,
+            SeekFrom::Current(delta) => {
+                self.pos.checked_add_signed(delta).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid seek"))?
+            }
+            SeekFrom::End(delta) => {
+                let len = self.file.metadata()?.len();
+                len.checked_add_signed(delta).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid seek"))?
+            }
+        };
+        self.pos = next;
+        Ok(next)
+    }
 }
 
 fn le_u32(bytes: &[u8], offset: usize) -> u32 {
@@ -267,13 +348,13 @@ impl<R: Read + Seek> Read for Decoder<R> {
 /// opened file descriptor and one parsed block map per unique VDI file.
 pub struct SharedLayer {
     file: Arc<File>,
-    io: Mutex<()>,
     map: Vec<u32>,
     block: u64,
     start: u64,
     capacity: u64,
     id: [u8; 16],
     modification: [u8; 16],
+    depth: usize,
     parent: Option<Arc<Self>>,
 }
 
@@ -300,20 +381,24 @@ impl SharedLayer {
         remaining_budget: &mut usize,
         options: OpenOptions,
     ) -> Result<Arc<Self>, Error> {
+        let depth = parent.as_ref().map_or(1, |p| p.depth.saturating_add(1));
+        if options.max_chain_depth == 0 || depth > options.max_chain_depth {
+            return Err(Error::ChainTooDeep { limit: options.max_chain_depth });
+        }
         let parent_meta = parent.as_ref().map(|p| ParentMeta { id: p.id, modification: p.modification, block: p.block, capacity: p.capacity });
-        let parsed = parse_layer(&*file, length, parent_meta.as_ref(), Some(remaining_budget), options)?;
+        let parsed = parse_layer(PositionedFile::new(&file), length, parent_meta.as_ref(), Some(remaining_budget), options)?;
         if parsed.id != id || parsed.modification == [0; 16] {
             return Err(Error::UuidMismatch);
         }
         Ok(Arc::new(Self {
             file,
-            io: Mutex::new(()),
             map: parsed.map,
             block: parsed.block,
             start: parsed.start,
             capacity: parsed.capacity,
             id: parsed.id,
             modification: parsed.modification,
+            depth,
             parent,
         }))
     }
@@ -324,27 +409,29 @@ impl SharedLayer {
     }
 
     fn read_at(&self, position: u64, dst: &mut [u8]) -> io::Result<usize> {
-        let offset = position % self.block;
-        let count = (dst.len() as u64).min(self.capacity - position).min(self.block - offset) as usize;
-        if count == 0 {
-            return Ok(0);
-        }
-        let index = self.map[(position / self.block) as usize];
-        if index == FREE {
-            if let Some(parent) = &self.parent {
-                parent.read_at(position, &mut dst[..count])?;
-            } else {
-                dst[..count].fill(0);
+        let mut layer = self;
+        loop {
+            let offset = position % layer.block;
+            let count = (dst.len() as u64).min(layer.capacity - position).min(layer.block - offset) as usize;
+            if count == 0 {
+                return Ok(0);
             }
-        } else if index == ZERO {
-            dst[..count].fill(0);
-        } else {
-            let _guard = self.io.lock().unwrap_or_else(|e| e.into_inner());
-            let mut handle: &File = &self.file;
-            handle.seek(SeekFrom::Start(self.start + u64::from(index) * self.block + offset))?;
-            handle.read_exact(&mut dst[..count])?;
+            let index = layer.map[(position / layer.block) as usize];
+            if index == FREE {
+                if let Some(parent) = &layer.parent {
+                    layer = parent;
+                    continue;
+                }
+                dst[..count].fill(0);
+                return Ok(count);
+            }
+            if index == ZERO {
+                dst[..count].fill(0);
+                return Ok(count);
+            }
+            read_exact_at_offset(&layer.file, layer.start + u64::from(index) * layer.block + offset, &mut dst[..count])?;
+            return Ok(count);
         }
-        Ok(count)
     }
 }
 
@@ -756,5 +843,27 @@ mod tests {
             assert!(matches!(chain(&data, child, Some(Arc::clone(&parent)), &mut budget), Err(Error::GeometryMismatch)));
         }
         assert!(matches!(chain(&base, root, Some(Arc::clone(&parent)), &mut budget), Err(Error::UnsupportedLinkedOrSnapshot)));
+
+        // Chain depth cap rejects deeper chains before parsing.
+        assert!(matches!(
+            SharedLayer::open_chain_with_options(
+                write_temp(&good),
+                good.len() as u64,
+                child,
+                Some(Arc::clone(&parent)),
+                &mut budget,
+                super::OpenOptions::default().with_max_chain_depth(1),
+            ),
+            Err(Error::ChainTooDeep { limit: 1 })
+        ));
+        // Two independent SharedLayers opening the same Arc<File> do not race on a shared cursor.
+        let shared = write_temp(&base);
+        let first = SharedLayer::open_chain(Arc::clone(&shared), base.len() as u64, root, None, &mut budget).unwrap();
+        let second = SharedLayer::open_chain(shared, base.len() as u64, root, None, &mut budget).unwrap();
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        ChainDecoder::new(first).read_to_end(&mut a).unwrap();
+        ChainDecoder::new(second).read_to_end(&mut b).unwrap();
+        assert_eq!(a, b);
     }
 }

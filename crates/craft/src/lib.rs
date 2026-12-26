@@ -484,12 +484,18 @@ pub use craft_update as update;
 pub use craft_usd as usd;
 #[cfg(feature = "vcard")]
 pub use craft_vcard as vcard;
+#[cfg(feature = "vdi")]
+pub use craft_vdi as vdi;
 #[cfg(feature = "vectorcraft-format")]
 pub use craft_vectorcraft_format as vectorcraft_format;
 #[cfg(feature = "vectordrawable")]
 pub use craft_vectordrawable as vectordrawable;
+#[cfg(feature = "vhd")]
+pub use craft_vhd as vhd;
 #[cfg(feature = "video")]
 pub use craft_video as video;
+#[cfg(feature = "vmdk")]
+pub use craft_vmdk as vmdk;
 #[cfg(feature = "wasm")]
 pub use craft_wasm as wasm;
 #[cfg(feature = "wayland")]

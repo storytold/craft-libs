@@ -281,6 +281,9 @@ craft-artcraft-account = { workspace = true, optional = true }
 craft-artcraft-ui = { workspace = true, optional = true }
 craft-haptics = { workspace = true, optional = true }
 craft-barcode = { workspace = true, optional = true }
+craft-vdi = { workspace = true, optional = true }
+craft-vhd = { workspace = true, optional = true }
+craft-vmdk = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -1119,9 +1122,13 @@ usd = ["dep:craft-usd"]
 
 vcard = ["dep:craft-vcard"]
 
+vdi = ["dep:craft-vdi"]
+
 vectorcraft-format = ["dep:craft-vectorcraft-format"]
 
 vectordrawable = ["dep:craft-vectordrawable"]
+
+vhd = ["dep:craft-vhd"]
 
 video = ["dep:craft-video"]
 video-apv = ["video", "craft-video/apv"]
@@ -1167,6 +1174,8 @@ video-vp8-encode = ["video", "craft-video/vp8-encode"]
 video-vp9 = ["video", "craft-video/vp9"]
 video-vp9-decode = ["video", "craft-video/vp9-decode"]
 video-vp9-encode = ["video", "craft-video/vp9-encode"]
+
+vmdk = ["dep:craft-vmdk"]
 
 wasm = ["dep:craft-wasm"]
 

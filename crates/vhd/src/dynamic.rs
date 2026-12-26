@@ -99,17 +99,19 @@ pub(super) fn parse_dynamic<R: Read + Seek>(
         return Err(Error::Malformed);
     }
     let count_usize = usize::try_from(count).map_err(|_| Error::Malformed)?;
-    let map_bytes = count_usize.saturating_mul(4);
+    let map_bytes = count_usize.checked_mul(4).ok_or(Error::Malformed)?;
+    let bitmap_bytes = block.div_ceil(SECTOR * 8).next_multiple_of(SECTOR);
+    let bitmap_usize = usize::try_from(bitmap_bytes).map_err(|_| Error::Malformed)?;
     if let Some(remaining) = budget {
-        if map_bytes > *remaining {
+        let needed = map_bytes.checked_add(bitmap_usize).ok_or(Error::BudgetExceeded)?;
+        if needed > *remaining {
             return Err(Error::BudgetExceeded);
         }
-        *remaining -= map_bytes;
+        *remaining -= needed;
     }
-    let bitmap_bytes = block.div_ceil(SECTOR * 8).next_multiple_of(SECTOR);
     let extent = bitmap_bytes + block;
     let offsets = read_bat(file, table, table_end, end, count_usize, extent)?;
-    Ok(ParsedDynamic { offsets, bitmap_bytes: bitmap_bytes as usize, block: block as usize })
+    Ok(ParsedDynamic { offsets, bitmap_bytes: bitmap_usize, block: block as usize })
 }
 
 pub(super) struct Dynamic<R> {
