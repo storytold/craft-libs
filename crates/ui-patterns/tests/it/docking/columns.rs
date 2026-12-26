@@ -1948,7 +1948,8 @@ fn a_divider_above_a_shortened_last_group_stays_where_it_is_put() {
         let (unsized_group, above) = (view(10).height(), view(11).height());
         if keyed {
             focus_last_divider(&mut fixture, &shown);
-            fixture.key(egui::Key::Home, Modifiers::NONE).settle();
+            // Home would go on to the divider's limit, where the group of panel 10 gives way too.
+            fixture.key(egui::Key::PageUp, Modifiers::NONE).settle();
             assert!(view(11).height() < above - 1.0, "the key moves the divider: {} for {above}", view(11).height());
         } else {
             let (grip, up) = (last_grip(&shown), Vec2::new(0.0, -100.0));
@@ -1964,6 +1965,36 @@ fn a_divider_above_a_shortened_last_group_stays_where_it_is_put() {
         let saved = saved_height(&hosted, 2);
         assert!(saved.is_some_and(|saved| (saved - view(12).height()).abs() < 1.0), "keyed {keyed}: the last group shows {saved:?}");
     }
+}
+
+/// Home takes that divider to its limit: every group above it gives way to its minimum, the group that was never resized
+/// too, and they stay there while the last group fills the rest.
+#[trial]
+fn home_on_a_divider_above_a_shortened_last_group_takes_every_group_above_to_its_minimum() {
+    let heights = |shown: &ShownViews| {
+        [10, 11, 12].map(|panel: u32| shown.borrow().iter().find(|(shown, _, _)| *shown == panel).expect("the group's view runs").1.height())
+    };
+    // A column too short for its groups scrolls and shows those without a saved height at their minimum.
+    let (mut short, short_shown) = floor_area([None; 3]);
+    short.room(Vec2::new(900.0, 200.0)).settle();
+    let least = heights(&short_shown);
+    let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(300.0), Some(800.0)]);
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    let before = heights(&shown);
+    focus_last_divider(&mut fixture, &shown);
+    fixture.key(egui::Key::Home, Modifiers::NONE).settle();
+    let after = heights(&shown);
+    for group in [0, 1] {
+        assert!(after[group] < before[group] - 1.0, "group {group} gives way: {after:?} for {before:?}");
+        assert!((after[group] - least[group]).abs() < 1.0, "group {group} is at its minimum: {after:?} for {least:?}");
+    }
+    fixture.key(egui::Key::PageUp, Modifiers::NONE).settle();
+    assert_eq!(heights(&shown), after, "the divider is at its limit, so another key up moves nothing");
+    let given = before[0] + before[1] - after[0] - after[1];
+    assert!((after[2] - before[2] - given).abs() < 1.0, "the last group takes what they gave: {after:?} for {before:?}");
+    let saved = [0, 1, 2].map(|group| saved_height(&hosted, group));
+    let shows = |(saved, shown): (&Option<f32>, &f32)| saved.is_some_and(|saved| (saved - shown).abs() < 1.0);
+    assert!(saved.iter().zip(&after).all(shows), "the shown heights are saved: {saved:?} for {after:?}");
 }
 
 /// The same drag, back to where it began before the release, saves no height for the group that was never resized.
