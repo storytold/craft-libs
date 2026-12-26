@@ -40,9 +40,18 @@
 //!   `.visible`, or a pattern, comparison, `contains` or assertion of `ViewportCommand::WindowLevel` or `::Visible`),
 //!   itself or through functions of its file, while none of them names an operating system. Each takes the build host's
 //!   system, and a palette is topmost on Linux and macOS, while on Windows its owner's window carries it. A test that
-//!   opens viewports of egui only passes: egui does the same on every system.
+//!   opens viewports of egui only passes: egui does the same on every system;
+//! - `test/wheel-focus`: a wheel (`wheel(..)`, `wheel_lines(..)`, `Event::MouseWheel`) turned with the pointer over one
+//!   number field after the test typed into another one and did not move the focus. A focused number field takes the wheel
+//!   wherever the pointer is, so it steps instead of the field under the pointer. Fields go by the label the test finds them
+//!   by, also through functions and closures of the file, and a label counts as a number field's when a test of the file
+//!   types a number into it or reads it with `number(..)`. Each fixture has its own focus. A test that reads the focused
+//!   field after the wheel passes, and so does one that presses Tab or Escape, clicks, or calls a function of another file
+//!   that can move the focus. A wheel with Alt, Control or Command passes, and so do an event kept in a local and a file
+//!   that sets `pointer_scoped_field_wheel(..)`. The rule follows one fixture at a time, and takes any later mention of
+//!   the focused field, on any branch, as a read.
 //!
-//! The last four rules go by names, so a helper, a closure or a rect can hide a finding on another one of the same name.
+//! The last five rules go by names, so a helper, a closure or a rect can hide a finding on another one of the same name.
 //!
 //! Test code is what [`check_time_bounds`](crate::check_time_bounds) takes as test code.
 //!
@@ -51,6 +60,7 @@
 //! code, it covers the whole function. `test/marker` reports a marker that has no reason or covers nothing.
 
 mod ui_rules;
+mod wheel_focus;
 mod window_os;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -69,6 +79,7 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{Attribute, BinOp, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Macro, Member, Pat, Signature, Token, Type, UseTree, Visibility};
 
+use self::wheel_focus::WheelFocus;
 use crate::report::{Finding, Report};
 use crate::rules::{PARSE, is_test_attr};
 use crate::time_bounds::{
@@ -97,13 +108,15 @@ pub const NAME_COUNT: &str = "test/name-count";
 pub const VISIBLE_CENTER: &str = "test/visible-center";
 /// Rule id of a test of windows' levels, owners or visibility that runs on the build host's system alone.
 pub const WINDOW_OS: &str = "test/window-os";
+/// Rule id of a wheel over a number field while another one has the focus and takes it.
+pub const WHEEL_FOCUS: &str = "test/wheel-focus";
 /// Rule id of a `// test/..: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
 pub const TEST_MARKER: &str = "test/marker";
 
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 10] = [
+const FORMS: [MarkerForm; 11] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -114,10 +127,11 @@ const FORMS: [MarkerForm; 10] = [
     MarkerForm { prefix: "test/name-count: allow", rule: TEST_MARKER, covers: "test/name-count finding" },
     MarkerForm { prefix: "test/visible-center: allow", rule: TEST_MARKER, covers: "test/visible-center finding" },
     MarkerForm { prefix: "test/window-os: allow", rule: TEST_MARKER, covers: "test/window-os finding" },
+    MarkerForm { prefix: "test/wheel-focus: allow", rule: TEST_MARKER, covers: "test/wheel-focus finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 10] =
-    [TEMP_PATH_TEXT, COMMITTED_TEXT, THREAD_JOBS, CONTROL_CLICK, NO_ASSERTION, SLEEP, SAVE_KEY, NAME_COUNT, VISIBLE_CENTER, WINDOW_OS];
+const RULES: [&str; 11] =
+    [TEMP_PATH_TEXT, COMMITTED_TEXT, THREAD_JOBS, CONTROL_CLICK, NO_ASSERTION, SLEEP, SAVE_KEY, NAME_COUNT, VISIBLE_CENTER, WINDOW_OS, WHEEL_FOCUS];
 
 const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
@@ -300,7 +314,7 @@ struct FileScan {
     /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
     silent: Vec<(Finding, HashSet<String>)>,
     /// The markers of each of [`FORMS`].
-    markers: [Vec<Marker>; 10],
+    markers: [Vec<Marker>; 11],
     functions: Vec<FunctionLines>,
     /// The functions and macros of test code, by name.
     bodies: Vec<(String, Body)>,
@@ -326,10 +340,12 @@ impl FileScan {
             functions: Vec::new(),
             bodies: Vec::new(),
             window_uses: src.contains("Windows::").then(Vec::new),
+            wheel_focus: (src.contains("wheel") || src.contains("MouseWheel")).then(|| WheelFocus::of(tree)),
         };
         walk.visit_file(tree);
-        let Walk { mut findings, silent, functions, bodies, window_uses, .. } = walk;
+        let Walk { mut findings, silent, functions, bodies, window_uses, wheel_focus, .. } = walk;
         findings.extend(window_uses.iter().flat_map(|uses| window_os::check(uses)));
+        findings.extend(wheel_focus.into_iter().flat_map(WheelFocus::findings));
         let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
         Self { path: path.to_owned(), findings, silent, markers, functions, bodies }
     }
@@ -932,6 +948,8 @@ struct Walk<'a> {
     bodies: Vec<(String, Body)>,
     /// What each function does with windows; `None` when the file cannot break `test/window-os`.
     window_uses: Option<Vec<window_os::WindowUse>>,
+    /// What the file's tests do with the wheel; `None` when the file names none.
+    wheel_focus: Option<WheelFocus>,
 }
 
 impl<'ast> Visit<'ast> for Walk<'_> {
@@ -1027,6 +1045,9 @@ impl Walk<'_> {
         self.findings.extend(findings);
         if let Some(name_counters) = &self.facts.ui_rules {
             self.findings.extend(ui_rules::check(block, name_counters));
+        }
+        if let Some(wheel_focus) = &mut self.wheel_focus {
+            wheel_focus.function(sig, block);
         }
         let mut body = Body::default();
         body.visit_block(block);

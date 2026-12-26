@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
     COMMITTED_TEXT, CONTROL_CLICK, NAME_COUNT, NO_ASSERTION, SAVE_KEY, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS,
-    VISIBLE_CENTER, WINDOW_OS, analyze_tests, check_tests,
+    VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
-const RULES: [(&str, &str, &[usize]); 10] = [
+const RULES: [(&str, &str, &[usize]); 11] = [
     (TEMP_PATH_TEXT, "temp-path-text.rs", &[15, 16, 26, 35]),
     (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 37, 38, 43]),
     (THREAD_JOBS, "thread-jobs.rs", &[4, 42, 50, 64, 72]),
@@ -25,6 +25,7 @@ const RULES: [(&str, &str, &[usize]); 10] = [
     (NAME_COUNT, "name-count.rs", &[8, 19, 20, 26, 28, 37, 39, 40, 42]),
     (VISIBLE_CENTER, "visible-center.rs", &[11, 20, 25, 27, 28, 29, 30, 31, 33, 35]),
     (WINDOW_OS, "window-os.rs", &[6, 15, 22, 29, 54, 70, 79, 88, 105, 113, 123]),
+    (WHEEL_FOCUS, "wheel-focus.rs", &[10, 22, 32, 40, 50, 82]),
 ];
 
 fn fixture(dir: &str, name: &str) -> String {
@@ -58,6 +59,13 @@ fn accept_fixtures_give_no_finding() {
     for (_, name, _) in RULES {
         assert_eq!(hits(&fixture("accept", name), &[]), [], "{name}");
     }
+}
+
+#[test]
+fn a_root_that_sends_the_wheel_by_the_pointer_passes() {
+    let src = fixture("accept", "wheel-focus-by-pointer.rs");
+    assert_eq!(hits(&src, &[]), []);
+    assert_eq!(hits(&src.replace(".pointer_scoped_field_wheel(true)", ""), &[]), [(WHEEL_FOCUS, 8)]);
 }
 
 #[test]
