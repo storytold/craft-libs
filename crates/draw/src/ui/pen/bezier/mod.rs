@@ -118,7 +118,8 @@ pub enum BezierTool {
     AutoAddDelete,
     /// The Curvature Pen on finished paths: an anchor drags with the curve reflowing ([`PathEdit::MoveCurvature`]);
     /// a segment gets a smooth anchor that drags the same way ([`PathEdit::InsertCurvature`]); a double-click on an
-    /// anchor toggles smooth and corner ([`PathEdit::ToggleCurvature`]). Empty canvas is left to the pen draft.
+    /// anchor toggles smooth and corner ([`PathEdit::ToggleCurvature`]), and so does a click with ⌥ alone, whose drag
+    /// moves the anchor as a corner. Empty canvas is left to the pen draft.
     /// Arrows move the selected anchors, Enter toggles the picked one.
     Curvature,
 }
@@ -268,7 +269,8 @@ enum Target {
         alone: bool,
     },
     /// The Curvature tool's drag of one anchor, grabbed at `from`.
-    CurvatureMove { path: u64, knot: KnotRef, from: Point },
+    /// `corner`: ⌥ alone was held at the press, so a click toggles the anchor and a drag makes it a corner.
+    CurvatureMove { path: u64, knot: KnotRef, from: Point, corner: bool },
     /// The Curvature tool's insert into `segment` at `t`, dragged from `from`, the point of the curve at `t`.
     CurvatureInsert { path: u64, segment: KnotRef, t: f64, from: Point },
     /// Add Anchor's insert (also Auto Add/Delete's) into `segment` at `t`, dragged from `from`, the point of the curve
@@ -294,7 +296,7 @@ enum Target {
     /// ⌥ with Delete Anchor on an anchor: a click picks the anchor's whole subpath, a drag does nothing.
     /// Reported on the click's release, so a drag selects nothing.
     Pick { path: u64, knot: KnotRef },
-    /// The second click of a double-click on an anchor: a toggle on release, never a drag.
+    /// The second click of a double-click on an anchor, without ⌥ alone: a toggle on release, never a drag.
     Toggle { path: u64, knot: KnotRef },
     /// A press on the empty canvas under Direct Selection: a marquee.
     Marquee,
@@ -1018,10 +1020,11 @@ impl<'a> BezierOverlay<'a> {
             }
             (BezierTool::Curvature, BezierHit::Anchor { path, knot }) => {
                 self.report.select = Some(self.selecting(path, vec![knot], None));
-                if start.clicks == 2 {
+                let corner = mods == Mods::ALT;
+                if start.clicks == 2 && !corner {
                     Target::Toggle { path, knot }
                 } else {
-                    Target::CurvatureMove { path, knot, from: knot_at(path, knot).map_or(Point::ZERO, |k| k.anchor) }
+                    Target::CurvatureMove { path, knot, from: knot_at(path, knot).map_or(Point::ZERO, |k| k.anchor), corner }
                 }
             }
             (BezierTool::Curvature, BezierHit::Segment { path, segment, t }) => {
@@ -1161,8 +1164,8 @@ impl<'a> BezierOverlay<'a> {
                 constrain: constrain && !mods.cmd && !mods.ctrl && !mods.alt && !mods.shift,
             },
             &Target::Convert { path, knot, alone } => PathEdit::Convert { path, knot, out: Some(snapped(view.to_object(pointer))), alone },
-            &Target::CurvatureMove { path, knot, from } => {
-                PathEdit::MoveCurvature { path, anchors: vec![knot], by: snapped(from + locked(delta)) - from }
+            &Target::CurvatureMove { path, knot, from, corner } => {
+                PathEdit::MoveCurvature { path, anchors: vec![knot], by: snapped(from + locked(delta)) - from, corner }
             }
             &Target::CurvatureInsert { path, segment, t, from } => {
                 PathEdit::InsertCurvature { path, segment, t, by: snapped(from + locked(delta)) - from }
@@ -1505,6 +1508,10 @@ impl<'a> BezierOverlay<'a> {
             // The flag means nothing for the click: `None` is a corner either way, today's click.
             Target::Convert { path, knot, .. } => self.set_always(cx, &held.start, PathEdit::Convert { path, knot, out: None, alone: false }),
             Target::Toggle { path, knot } => self.set(cx, &held.start, PathEdit::ToggleCurvature { path, knot }),
+            // A press past the slop is no click, also when its release came before its drag could start.
+            Target::CurvatureMove { path, knot, corner: true, .. } if click => {
+                self.set(cx, &held.start, PathEdit::ToggleCurvature { path, knot });
+            }
             Target::CurvatureInsert { path, segment, t, .. } => {
                 self.set(cx, &held.start, PathEdit::InsertCurvature { path, segment, t, by: Vec2::ZERO });
                 self.report.select = Some(self.inserted(path, segment));
@@ -1591,7 +1598,7 @@ impl<'a> BezierOverlay<'a> {
                     {
                         let anchors = self.selection.anchors.clone();
                         let edit = if self.tool == BezierTool::Curvature {
-                            PathEdit::MoveCurvature { path, anchors, by }
+                            PathEdit::MoveCurvature { path, anchors, by, corner: false }
                         } else {
                             PathEdit::MoveAnchors { path, anchors, by }
                         };

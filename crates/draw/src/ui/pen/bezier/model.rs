@@ -453,6 +453,9 @@ pub enum PathEdit {
         anchors: Vec<KnotRef>,
         /// The move from the press, in document units.
         by: Vec2,
+        /// Whether the smooth ones become corners with retracted handles before the reflow (⌥ alone held at the
+        /// press). A host that applies the edit itself has to do the same, or they stay smooth.
+        corner: bool,
     },
     /// The Curvature tool's press on a segment: insert a smooth anchor into the segment leaving
     /// `segment` at `t` ([`EditSubpath::insert_at`], `t` in
@@ -500,7 +503,7 @@ pub enum PathEdit {
         /// The new anchor's in handle once Alt broke the pair; `None` mirrors `out`.
         in_ctrl: Option<Point>,
     },
-    /// The Curvature tool's double-click or Enter on an anchor: a smooth knot becomes a corner
+    /// The Curvature tool's double-click, click with ⌥ alone, or Enter on an anchor: a smooth knot becomes a corner
     /// with retracted handles and a corner becomes smooth, then the subpath reflows.
     #[non_exhaustive]
     ToggleCurvature {
@@ -577,7 +580,12 @@ impl PathEdit {
 
     /// The Curvature tool's move of `anchors` by `by`, with the curve reflowed.
     pub fn move_curvature(path: u64, anchors: Vec<KnotRef>, by: Vec2) -> Self {
-        PathEdit::MoveCurvature { path, anchors, by }
+        PathEdit::MoveCurvature { path, anchors, by, corner: false }
+    }
+
+    /// [`move_curvature`](Self::move_curvature) with ⌥: the smooth ones of `anchors` become corners.
+    pub fn move_curvature_corner(path: u64, anchors: Vec<KnotRef>, by: Vec2) -> Self {
+        PathEdit::MoveCurvature { path, anchors, by, corner: true }
     }
 
     /// The Curvature tool's insert into the segment leaving `segment` at `t`, moved by `by`.

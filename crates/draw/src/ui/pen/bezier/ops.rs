@@ -132,7 +132,8 @@ impl PathEdit {
     /// - `Convert`: `None` a corner with retracted handles; `Some(out)` a smooth knot with the out
     ///   handle at `out` and the in handle mirrored; `Some(out)` with `alone` moves only the out
     ///   handle to `out`, the in handle stays where it is and the knot becomes a corner.
-    /// - `MoveCurvature`: `MoveAnchors`, then [`EditSubpath::reflow`] on every subpath touched.
+    /// - `MoveCurvature`: `MoveAnchors`, with `corner` the smooth ones made corners with retracted handles, then
+    ///   [`EditSubpath::reflow`] on every subpath touched.
     /// - `InsertCurvature`: [`EditSubpath::insert_at`] (the new knot made smooth, on a straight
     ///   segment too, as Photoshop's Curvature Pen adds a smooth point), the new knot moved by
     ///   `by`, then the subpath reflowed.
@@ -157,7 +158,13 @@ impl PathEdit {
                     return false;
                 }
                 move_knots(path, anchors, *by);
-                if matches!(self, PathEdit::MoveCurvature { .. }) {
+                if let PathEdit::MoveCurvature { corner, .. } = self {
+                    for r in anchors.iter().filter(|_| *corner) {
+                        let k = &mut path.subpaths[r.subpath].knots[r.knot];
+                        if k.smooth {
+                            *k = Knot::corner(k.anchor);
+                        }
+                    }
                     reflow_all(path, anchors);
                 }
             }

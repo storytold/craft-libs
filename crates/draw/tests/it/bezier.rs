@@ -2130,6 +2130,44 @@ fn a_convert_click_on_a_corner_reports_its_edit() {
     assert!(st.seen.contains(&Seen::Set), "{:?}", st.seen);
 }
 
+// The Curvature tool with ⌥ (PhotoCraft #12700): a click toggles the anchor, a drag moves it as a corner in one gesture,
+// and a corner stays one with the handles it has.
+#[trial]
+fn alt_under_curvature_toggles_on_a_click_and_drags_a_corner() {
+    let mut h = two_paths();
+    h.update(|st| st.tool = BezierTool::Curvature);
+    h.fixture.hold(egui::Modifiers::ALT);
+    let knot = |h: &Harness| h.state.borrow().paths[0].subpaths[0].knots[2];
+    let at = h.screen(p(260.0, 60.0));
+
+    // A release far off that shares its frame with the next press is no click and never began a drag.
+    let before = knot(&h);
+    let off = at + vec2(0.0, 40.0);
+    h.press_at(at);
+    h.fixture.frame_held(vec![pointer::release(off), pointer::press(off)]);
+    h.release_at(off);
+    assert_eq!(knot(&h), before, "a jumped press toggles nothing");
+
+    h.press_at(at);
+    h.release_at(at);
+    assert_eq!(knot(&h), Knot::corner(p(260.0, 60.0)), "the click makes a corner");
+    h.press_at(at);
+    h.release_at(at);
+    assert!(knot(&h).smooth, "and the next one makes it smooth again");
+
+    h.state.borrow_mut().seen.clear();
+    h.drag(at, vec2(0.0, 30.0));
+    assert_eq!(knot(&h), Knot::corner(p(260.0, 90.0)));
+    let seen = h.state.borrow().seen.clone();
+    assert_eq!(seen.iter().filter(|s| **s == Seen::Commit).count(), 1, "{seen:?}");
+    assert!(!seen.contains(&Seen::Set), "the drag is no click as well: {seen:?}");
+
+    let bent = Knot::new(p(260.0, 90.0), p(230.0, 50.0), p(300.0, 80.0), false);
+    h.update(|st| st.paths[0].subpaths[0].knots[2] = bent);
+    h.drag(at + vec2(0.0, 30.0), vec2(0.0, -30.0));
+    assert_eq!(knot(&h), Knot::new(p(260.0, 60.0), p(230.0, 20.0), p(300.0, 50.0), false), "a corner keeps its handles");
+}
+
 // Convert Point with ⌥ held at the press on a corner anchor pulls out one handle only: the dragged one follows the
 // pointer, the other stays where it is, and the point is not smooth (PhotoCraft #12740, measured on a closed corner
 // square at 100 %: drag from (300,300) by (+50,+30) gives out (350,330) and in (300,300); here path_b's closed
