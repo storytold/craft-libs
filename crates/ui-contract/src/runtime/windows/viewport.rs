@@ -187,7 +187,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     });
     let (window_state, recreated) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let owner_recreated = os == Os::Windows && record.owner_recreations.is_some_and(|previous| previous != owner_recreations);
-        let recreated = record.patch_builder(&builder, os) || owner_recreated;
+        let recreated = record.patch_builder(&builder, os, owner_recreated);
         record.owner_recreations = owned.then_some(owner_recreations);
         if recreated {
             record.recreations += 1;

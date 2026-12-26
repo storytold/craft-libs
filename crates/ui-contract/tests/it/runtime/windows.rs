@@ -7469,6 +7469,138 @@ fn a_focused_window_the_app_moves_stays_behind_a_raised_one() {
     assert_eq!(opened_under(&windows, &opened, None), [first, second, ViewportId::ROOT], "resized by the user");
 }
 
+/// A focused window that runs its passes apart from the main window's, and another window that is raised over it. Both
+/// lie at the main window's corner, 300 points wide.
+struct RaisedOver {
+    windows: Windows,
+    focused: ViewportId,
+    raised: ViewportId,
+    builder: ViewportBuilder,
+}
+
+impl RaisedOver {
+    fn new(builder: ViewportBuilder) -> Self {
+        let (focused, raised) = (ViewportId::from_hash_of("focused"), ViewportId::from_hash_of("raised"));
+        let over = Self { windows: windows_on(Os::Linux), focused, raised, builder };
+        over.windows.root_info(square(0.0, 600.0));
+        over.windows.child_info(square(0.0, 300.0));
+        let opened = [(focused, over.builder.clone()), (raised, ViewportBuilder::default())];
+        opened_under(&over.windows, &opened, None);
+        over.windows.focus(focused);
+        opened_under(&over.windows, &opened, None);
+        over
+    }
+
+    /// A pass of the main window that sends the focused one `command`.
+    fn main_pass(&self, command: Option<ViewportCommand>) {
+        self.windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_deferred(self.focused, self.builder.clone(), |_, _| {});
+            ui.ctx().show_viewport_immediate(self.raised, ViewportBuilder::default(), |_, _| {});
+            if let Some(command) = command.clone() {
+                ui.ctx().send_viewport_cmd_to(self.focused, command);
+            }
+        });
+    }
+
+    /// A pass of the focused window's own at `time` seconds, which finds it `size` wide with its corner at (`at`, `at`).
+    fn own_pass(&self, time: f64, at: f32, size: f32) {
+        use craft_ui::runtime::frame::{FrameInput, set_input};
+        set_input(&self.windows.ctx, FrameInput::new(RootEnv::new()));
+        let own = ViewportInfo { focused: Some(true), ..square(at, size) };
+        let viewports = [(ViewportId::ROOT, square(0.0, 600.0)), (self.focused, own), (self.raised, square(0.0, 300.0))].into_iter().collect();
+        let input = egui::RawInput { viewport_id: self.focused, viewports, time: Some(time), ..egui::RawInput::default() };
+        self.windows.ctx.run_ui(input, |_| {}).textures_delta.clear();
+    }
+
+    /// Raises the other window over the focused one.
+    fn raise(&self) {
+        assert!(WindowHost::of(&self.windows.ctx).act(self.raised, WindowAction::Raise), "the window is raised");
+        // The first of these passes puts the raise out, so the second is the first that a move could end it in.
+        self.main_pass(None);
+        self.main_pass(None);
+        assert_eq!(self.front(), Some(self.raised), "after the raise");
+    }
+
+    fn front(&self) -> Option<ViewportId> {
+        WindowHost::of(&self.windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0)).first().copied()
+    }
+}
+
+/// A focused window that the app gives a size outside its limits stays behind a window raised over it, whether the window
+/// system keeps it within the limits or gives it that size, and whether a command or its builder set them.
+#[trial]
+fn a_focused_window_sized_past_its_limits_by_the_app_stays_behind_a_raised_one() {
+    let limited = ViewportBuilder::default().with_min_inner_size([280.0, 280.0]).with_max_inner_size([320.0, 320.0]);
+    for (builder, commands, by) in [
+        (limited, vec![], "its builder"),
+        (
+            ViewportBuilder::default(),
+            vec![ViewportCommand::MinInnerSize(Vec2::splat(280.0)), ViewportCommand::MaxInnerSize(Vec2::splat(320.0))],
+            "commands",
+        ),
+    ] {
+        for (asked, limit) in [(250.0, 280.0), (400.0, 320.0)] {
+            for got in [limit, asked] {
+                let over = RaisedOver::new(builder.clone());
+                over.main_pass(None);
+                over.own_pass(1.0, 0.0, 300.0);
+                for command in &commands {
+                    over.main_pass(Some(command.clone()));
+                }
+                over.raise();
+                over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(asked))));
+                over.own_pass(1.1, 0.0, got);
+                assert_eq!(over.front(), Some(over.raised), "sent to {asked} and found at {got}, with limits set by {by}");
+                over.own_pass(1.2, 0.0, 300.0);
+                assert_eq!(over.front(), Some(over.focused), "then resized by the user, with limits set by {by}");
+            }
+        }
+    }
+    // Where the window system does not hold the limits, the window can come to one before it comes to a size past it.
+    let over = RaisedOver::new(ViewportBuilder::default().with_max_inner_size([320.0, 320.0]));
+    over.main_pass(None);
+    over.own_pass(1.0, 0.0, 300.0);
+    over.raise();
+    for size in [320.0, 400.0] {
+        over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(size))));
+    }
+    for (time, size) in [(1.1, 320.0), (1.2, 400.0)] {
+        over.own_pass(time, 0.0, size);
+        assert_eq!(over.front(), Some(over.raised), "sent to its limit and past it, found at {size}");
+    }
+}
+
+/// A focused window that the app sends away and back in separate passes stays behind a window raised over it while it
+/// reports the way there and back. Once it has lain where it was for a while, the user can move it or resize it to the
+/// place it was first sent to, and it comes in front.
+#[trial]
+fn a_focused_window_sent_away_and_back_comes_in_front_when_the_user_takes_it_there() {
+    let corner = |at: f32| ViewportCommand::OuterPosition(Pos2::new(at, at));
+    let inner = |size: f32| ViewportCommand::InnerSize(Vec2::splat(size));
+    for (away, back, (at, size)) in [(corner(10.0), corner(0.0), (10.0, 300.0)), (inner(200.0), inner(300.0), (0.0, 200.0))] {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        let there_and_back = || {
+            over.main_pass(Some(away.clone()));
+            over.main_pass(Some(back.clone()));
+        };
+        there_and_back();
+        // The window's next pass can come late and find it on its way.
+        over.own_pass(1.1, 0.0, 300.0);
+        over.own_pass(2.0, at, size);
+        assert_eq!(over.front(), Some(over.raised), "on its way by {away:?}");
+        over.own_pass(2.1, 0.0, 300.0);
+        assert_eq!(over.front(), Some(over.raised), "back by {back:?}");
+        there_and_back();
+        over.own_pass(3.0, 0.0, 300.0);
+        over.own_pass(4.0, 0.0, 300.0);
+        over.own_pass(4.1, at, size);
+        assert_eq!(over.front(), Some(over.focused), "taken by the user where {away:?} sent it");
+    }
+}
+
 /// A move of the focused window ends only the raises before it: a window raised after it stays in front, also where the
 /// main window's listing of the moved window is older than that window's own pass.
 #[trial]

@@ -256,13 +256,47 @@ pub(crate) enum SentSize {
 }
 
 impl SentSize {
-    /// The size a window of the size `now` gets.
-    pub(crate) fn of(self, now: Vec2) -> Vec2 {
-        match self {
-            SentSize::Exact(size) => size,
-            SentSize::AtLeast(size) => now.max(size),
-            SentSize::AtMost(size) => now.min(size),
-        }
+    /// The sizes a window of the sizes `now` can get: the one where the window system takes an exact size outside the
+    /// window's limits, as Wayland does, and the one where it keeps the window within them, as Windows does. A limit goes
+    /// into `limits`.
+    pub(crate) fn of(self, [free, held]: [Vec2; 2], limits: &mut SizeLimits) -> [Vec2; 2] {
+        let free = match self {
+            SentSize::Exact(size) => return [size, limits.hold(size)],
+            SentSize::AtLeast(size) => {
+                limits.least = size;
+                free.max(size)
+            }
+            SentSize::AtMost(size) => {
+                limits.greatest = size;
+                free.min(size)
+            }
+        };
+        [free, limits.hold(held)]
+    }
+}
+
+/// The inner sizes a window is kept within, in its points.
+#[derive(Clone, Copy)]
+pub(crate) struct SizeLimits {
+    least: Vec2,
+    greatest: Vec2,
+}
+
+impl Default for SizeLimits {
+    fn default() -> Self {
+        Self { least: Vec2::ZERO, greatest: Vec2::INFINITY }
+    }
+}
+
+impl SizeLimits {
+    /// The limits of a window that opens as `builder` says.
+    pub(crate) fn of(builder: &ViewportBuilder) -> Self {
+        let none = Self::default();
+        Self { least: builder.min_inner_size.unwrap_or(none.least), greatest: builder.max_inner_size.unwrap_or(none.greatest) }
+    }
+
+    fn hold(self, size: Vec2) -> Vec2 {
+        size.max(self.least).min(self.greatest)
     }
 }
 
