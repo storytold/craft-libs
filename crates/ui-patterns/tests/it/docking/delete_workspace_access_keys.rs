@@ -7,7 +7,7 @@ use craft_ui::contract::Role;
 use craft_ui::patterns::dock::DeleteWorkspaceDialog;
 use craft_ui::testing::input::{key_press, text};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers};
+use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -21,6 +21,8 @@ fn dialog(os: Os, saved: &[&str]) -> (Fixture, Rc<RefCell<Vec<String>>>) {
     let seen = answers.clone();
     let mut fixture = Fixture::new(move |ui| seen.borrow_mut().extend(DeleteWorkspaceDialog::new(&set).show(ui).accepted));
     fixture.os(os);
+    // Wide enough to show every label whole.
+    fixture.room(Vec2::new(900.0, 700.0));
     fixture.idle(30);
     (fixture, answers)
 }
