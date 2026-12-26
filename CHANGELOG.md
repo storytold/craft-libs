@@ -13,6 +13,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `GridCursor::settling` makes a cursor for a sweep that sizes the grid. `GridCursor::settled_end` tells where its
   cells end in the next pass, `GridCursor::taken` what a cell takes of the flow meanwhile, and `GridCursor::overhang`
   records content that runs past the cell last placed.
+
 ### craft-ui-widgets: a tile grid's scroll bar covers no tile
 
 - The columns of a `TileGrid` with `ColumnRule::Exactly` or `ColumnRule::FillRow` share the width the scroll bar leaves
