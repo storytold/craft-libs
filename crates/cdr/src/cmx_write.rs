@@ -17,7 +17,9 @@ use std::hash::Hash;
 
 use crate::Error;
 use crate::geometry::corner_radii;
-use crate::model::{Blend, Cap, Color, Drawing, Geometry, Join, Layer, LayerKind, Matrix, Object, Outline, Path, Pt, Segment, Shape, SubPath};
+use crate::model::{
+    Arrowheads, Blend, Cap, Color, Drawing, Geometry, Join, Layer, LayerKind, Matrix, Object, Outline, Path, Pt, Segment, Shape, SubPath,
+};
 
 /// The size of a coordinate unit written: 0.1 µm, the unit of every sample file with 32-bit
 /// coordinates (R54).
@@ -103,7 +105,7 @@ pub struct Written {
     /// The drawing held what the file does not hold: hidden layers, groups or shapes, guide and
     /// grid layers, guidelines, master layers, bitmaps and text (left out), opacity below 1 or a blend mode
     /// (written opaque and normal), clipping (written unclipped), locked layers, groups or shapes
-    /// (written unlocked), a fill of tiles (written unfilled), art on a desktop layer (written on a drawing layer), shapes whose paths
+    /// (written unlocked), a fill of tiles (written unfilled), arrowheads (written without them), art on a desktop layer (written on a drawing layer), shapes whose paths
     /// have no segments (left out) or a layer with nothing on it (written, and left out by the
     /// reader).
     pub left_out: bool,
@@ -953,7 +955,7 @@ impl Writer {
     /// A shape as one curve, or as a group of curves when its path holds more than
     /// [`MAX_CURVE_POINTS`] points.
     fn shape(&mut self, s: &Shape, out: &mut Vec<u8>) -> Result<(), Error> {
-        self.left_out |= s.opacity < 1.0 || s.blend != Blend::Normal || s.flags.locked || s.tiles.is_some();
+        self.left_out |= s.opacity < 1.0 || s.blend != Blend::Normal || s.flags.locked || s.tiles.is_some() || s.arrowheads != Arrowheads::default();
         // A path's nodes are at least as many as its segments and starts; a path past what the
         // limits leave is refused before its points are made.
         if let Geometry::Path(p) = &s.geometry {

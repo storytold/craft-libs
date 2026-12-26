@@ -1506,3 +1506,180 @@ fn a_secondary_click_on_the_empty_area_opens_the_lead_menu_only_without_row_menu
         assert!(menu_items(&fixture) > 0, "a secondary click on the row opens its menu ({needs_row})");
     }
 }
+
+/// With `secondary_picks`, a secondary click picks the preset once, whether or not it is the selected one, in both
+/// views, and the context-menu key picks nothing. Without it a secondary click is no pick.
+#[trial]
+fn a_secondary_click_picks_only_with_secondary_picks() {
+    use craft_ui::patterns::presets::PresetRowMenu;
+    const BETA: u32 = 77;
+    for (picks, view) in [(true, PresetView::Grid), (true, PresetView::List), (false, PresetView::Grid), (false, PresetView::List)] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0), PresetRow::item(BETA, "Beta", 0)]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let out = PresetBrowser::new("Tips", Bind::bound(&mut state), &rows)
+                    .view_lock(view)
+                    .selection(Bind::given(Selection::single(ALPHA)))
+                    .row_menu(PresetRowMenu::Off)
+                    .secondary_picks(picks)
+                    .show(ui);
+                seen.borrow_mut().extend(out.events);
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).settle();
+        let picked = |events: &RefCell<Vec<PresetEvent<u32>>>| -> Vec<u32> {
+            events.borrow_mut().drain(..).filter_map(|event| if let PresetEvent::Select { key, .. } = event { Some(key) } else { None }).collect()
+        };
+        for (key, name) in [(BETA, "Beta"), (ALPHA, "Alpha")] {
+            let at = fixture.by_label(name).expect("the preset").rect.center();
+            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            fixture.frame(vec![Event::PointerMoved(at)]);
+            fixture.frame(vec![button(true)]);
+            fixture.frame(vec![button(false)]);
+            fixture.idle(2);
+            let expected = if picks { vec![key] } else { Vec::new() };
+            assert_eq!(picked(&events), expected, "{name}, {view:?}, secondary_picks({picks})");
+        }
+        fixture.key(Key::F10, Modifiers::SHIFT);
+        fixture.idle(2);
+        assert!(picked(&events).is_empty(), "the context-menu key, {view:?}");
+    }
+
+    // Under `Multi` with two presets selected, a secondary click on one of them narrows the selection to it, as a
+    // plain click does, and then picks it.
+    for view in [PresetView::Grid, PresetView::List] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0), PresetRow::item(BETA, "Beta", 0)]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let out = PresetBrowser::new("Tips", Bind::bound(&mut state), &rows)
+                    .view_lock(view)
+                    .select(SelectMode::Multi)
+                    .selection(Bind::given(Selection::new(vec![ALPHA, BETA], Some(BETA), Some(ALPHA))))
+                    .row_menu(PresetRowMenu::Off)
+                    .secondary_picks(true)
+                    .show(ui);
+                seen.borrow_mut().extend(out.events);
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).settle();
+        events.borrow_mut().clear();
+        let at = fixture.by_label("Beta").expect("the preset").rect.center();
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        fixture.frame(vec![Event::PointerMoved(at)]);
+        fixture.frame(vec![button(true)]);
+        fixture.frame(vec![button(false)]);
+        fixture.idle(2);
+        let seen: Vec<String> = events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                PresetEvent::Selection(SelectionChange::Set(keys)) => Some(format!("set {keys:?}")),
+                PresetEvent::Select { key, .. } => Some(format!("select {key}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(seen, [format!("set {:?}", vec![BETA]), format!("select {BETA}")], "Multi, {view:?}");
+    }
+}
+
+/// With `secondary_picks`, a secondary click on a row's mark picks nothing, and neither does one on a row of a browser
+/// that selects nothing.
+#[trial]
+fn a_secondary_click_on_a_mark_or_without_selection_picks_nothing() {
+    use craft_behavior::IconId;
+    use craft_ui::patterns::presets::{PresetMark, PresetRowMenu};
+    for (select, on_mark) in [(SelectMode::Single, true), (SelectMode::Single, false), (SelectMode::None, false)] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0).mark(false).automation_key("k")]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let out = PresetBrowser::new("Tips", Bind::bound(&mut state), &rows)
+                .view_lock(PresetView::List)
+                .select(select)
+                .mark(PresetMark::new(IconId::new("star_filled"), IconId::new("star"), "Favourite {row}"))
+                .row_menu(PresetRowMenu::Off)
+                .secondary_picks(true)
+                .show(ui);
+            seen.borrow_mut().extend(out.events);
+        });
+        fixture.room(vec2(480.0, 320.0)).settle();
+        let tree = fixture.tree();
+        let mark = tree.bounds_of(tree.find_key("k.mark")[0]).expect("the mark has bounds").center();
+        let at = if on_mark { mark } else { fixture.by_label("Alpha").expect("the preset").rect.center() };
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        fixture.frame(vec![Event::PointerMoved(at)]);
+        fixture.frame(vec![button(true)]);
+        fixture.frame(vec![button(false)]);
+        fixture.idle(2);
+        let picked = events.borrow().iter().any(|event| matches!(event, PresetEvent::Select { .. }));
+        assert_eq!(picked, select == SelectMode::Single && !on_mark, "{select:?}, on the mark: {on_mark}");
+    }
+}
+
+/// With `secondary_picks`, a secondary press and release on different columns or presets, within click slop, is no pick.
+#[trial]
+fn a_secondary_click_picks_nothing_after_a_drift_onto_another_column_or_row() {
+    use craft_behavior::IconId;
+    use craft_ui::patterns::presets::{PresetMark, PresetRowMenu};
+    const BETA: u32 = 77;
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0).mark(false).automation_key("k"), PresetRow::item(BETA, "Beta", 0)]),
+    );
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = PresetBrowser::new("Tips", Bind::bound(&mut state), &rows)
+            .view_lock(PresetView::List)
+            .mark(PresetMark::new(IconId::new("star_filled"), IconId::new("star"), "Favourite {row}"))
+            .row_menu(PresetRowMenu::Off)
+            .secondary_picks(true)
+            .show(ui);
+        seen.borrow_mut().extend(out.events);
+    });
+    fixture.room(vec2(480.0, 320.0)).settle();
+    let drift = |fixture: &mut Fixture, from: Pos2, to: Pos2| -> Vec<u32> {
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        events.borrow_mut().clear();
+        fixture.frame(vec![Event::PointerMoved(from)]);
+        fixture.frame(vec![button(from, true)]);
+        fixture.frame(vec![Event::PointerMoved(to)]);
+        fixture.frame(vec![button(to, false)]);
+        fixture.idle(2);
+        events.borrow_mut().drain(..).filter_map(|event| if let PresetEvent::Select { key, .. } = event { Some(key) } else { None }).collect()
+    };
+    let tree = fixture.tree();
+    let mark = tree.bounds_of(tree.find_key("k.mark")[0]).expect("the mark has bounds").center();
+    let alpha = fixture.by_label("Alpha").expect("the preset").rect.center();
+    let beta = fixture.by_label("Beta").expect("the preset").rect.center();
+    // From the mark to its row's name, and from one preset to the next.
+    for (from, to, step, reached) in
+        [(mark, alpha, vec2((alpha.x - mark.x).signum(), 0.0), ALPHA), (alpha, beta, vec2(0.0, (beta.y - alpha.y).signum()), BETA)]
+    {
+        // The last point before the edge: a click one point further picks `reached`.
+        let mut edge = from;
+        while drift(&mut fixture, edge + step, edge + step) != [reached] {
+            edge += step;
+            assert!((edge - from).length() < (to - from).length(), "no edge before {reached}");
+        }
+        assert!(drift(&mut fixture, edge, edge + step).is_empty(), "a drift onto {reached}");
+        // Pressed and released before the edge, with the pointer ending the pass of the release on `reached`: the
+        // request names `reached`, but the click was not on it.
+        let button = |pressed| Event::PointerButton { pos: edge, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        events.borrow_mut().clear();
+        fixture.frame(vec![Event::PointerMoved(edge)]);
+        fixture.frame(vec![button(true)]);
+        fixture.frame(vec![button(false), Event::PointerMoved(edge + step)]);
+        fixture.idle(2);
+        let picked = events.borrow().iter().any(|event| matches!(event, PresetEvent::Select { .. }));
+        assert!(!picked, "a click before {reached} that the pointer carries onto it in the pass of its release");
+    }
+}

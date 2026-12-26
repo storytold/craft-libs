@@ -269,15 +269,16 @@ impl Lengths<'_> {
         self.row_keyed(ui, spec, None)
     }
 
-    /// The kerning field: a number or the name of a presets row (Metrics, Optical). The field fills its grid cell.
+    /// The kerning field: a number or the name of a presets row (Metrics, Optical). The field fills its grid cell. With
+    /// `whole` a typed number commits as the whole number the field shows.
     pub(super) fn kerning(
         &self,
         ui: &mut Ui,
-        label: Label,
-        side: SideLabel,
+        (label, side): (Label, SideLabel),
         value: Option<NamedOr<KerningName>>,
         presets: &[Entry<NumberPick>],
         key: Option<DocKey>,
+        whole: bool,
     ) -> EditEvents<NamedOr<KerningName>> {
         let units = self.units;
         let shown = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -287,6 +288,7 @@ impl Lengths<'_> {
                 .scrub_by_label()
                 .sizing(Sizing::FillWidth);
             let field = self.targeted(field.codec(NumberCodec::new(units.reader(None), 0)));
+            let field = if whole { field.commit_decimals(0) } else { field };
             match key {
                 Some(key) => field.doc_key(key),
                 None => field,
@@ -537,12 +539,14 @@ pub(crate) fn size_menu(units: &Units, unit: DocUnit) -> Vec<Entry<NumberPick>> 
     length_menu(units, unit, &SIZE_PRESETS)
 }
 
-/// The rows of a length field's presets menu: `presets` in points, shown in `unit`.
+/// The rows of a length field's presets menu: `presets` in points, shown in `unit`. In points of another size than the
+/// stored ones (`DocUnit::stored_points`) each row keeps its number and picks what typing it stores.
 pub(crate) fn length_menu(units: &Units, unit: DocUnit, presets: &[f32]) -> Vec<Entry<NumberPick>> {
+    let scale = if unit.kind == UnitKind::Points { shown(units, unit, 1.0) } else { 1.0 };
     presets
         .iter()
         .map(|&p| {
-            let points = f64::from(p);
+            let points = f64::from(p) / scale;
             Entry::new(NumberPick::Number(points), units.text(unit.kind, shown(units, unit, points), 0..=PRESET_DECIMALS))
         })
         .collect()

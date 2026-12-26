@@ -8,12 +8,15 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
-# The facade tests read the manifest of every crate under `crates/`.
+# The facade tests read the manifest and the crate roots of every crate under `crates/`.
 [package.metadata.craft]
 reads-every-member = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+syn = { version = "2", features = ["full"] }
 
 [dependencies]
 craft-behavior = { workspace = true }
@@ -277,6 +280,7 @@ craft-font-marks = { workspace = true, optional = true }
 craft-artcraft-account = { workspace = true, optional = true }
 craft-artcraft-ui = { workspace = true, optional = true }
 craft-haptics = { workspace = true, optional = true }
+craft-barcode = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -369,6 +373,7 @@ android-res = ["dep:craft-android-res"]
 anicraft-format = ["dep:craft-anicraft-format"]
 
 artcraft-account = ["dep:craft-artcraft-account"] # native only: HTTPS through ring, the keychain and a lock file
+artcraft-account-generate = ["artcraft-account", "craft-artcraft-account/generate"]
 
 artcraft-ui = ["dep:craft-artcraft-ui"]
 
@@ -427,6 +432,8 @@ automation = ["dep:craft-automation", "keymap"]
 automation-agents = ["automation", "craft-automation/agents"]
 
 avid-media-composer = ["dep:craft-avid-media-composer"]
+
+barcode = ["dep:craft-barcode"]
 
 ber = ["dep:craft-ber"]
 

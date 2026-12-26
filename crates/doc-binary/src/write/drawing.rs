@@ -68,7 +68,8 @@ impl BlipStore {
         if bytes.len() > picture::MAX_PICTURE {
             return None;
         }
-        let blip = StoredBlip::new(&Blip::of(bytes)?, picture::goal_size(w, h, picture::crop_fractions(crop)));
+        let [(goal_w, _), (goal_h, _)] = picture::goals_and_ratios(w, h, picture::crop_fractions(crop));
+        let blip = StoredBlip::new(&Blip::of(bytes)?, (goal_w, goal_h));
         self.bytes = self.bytes.checked_add(blip.record.len()).filter(|&total| total <= picture::MAX_DATA)?;
         self.blips.push((blip, 1));
         let pib = u32::try_from(self.blips.len()).ok()?;

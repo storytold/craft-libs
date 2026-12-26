@@ -598,10 +598,12 @@ pub struct NewDocumentDialog<'a, S: DocumentSettings = DocumentOptions> {
     /// What the dialog is set up with besides the cards.
     #[prop]
     setup: S::Setup,
-    /// The resolution print presets open at, in pixels per inch, over the setup's.
+    /// The resolution print presets open at, in pixels per inch, over the setup's. A preset marked with
+    /// `DocumentPreset::listed_resolution` keeps its own resolution.
     #[prop(quantity = "resolution in pixels per inch")]
     print_resolution: Option<f64>,
-    /// The resolution screen presets open at, in pixels per inch, over the setup's.
+    /// The resolution screen presets open at, in pixels per inch, over the setup's. A preset marked with
+    /// `DocumentPreset::listed_resolution` keeps its own resolution.
     #[prop(quantity = "resolution in pixels per inch")]
     screen_resolution: Option<f64>,
     /// The unit print presets show their resolution in, over the setup's: pixels per inch or per centimetre. The
@@ -1117,6 +1119,20 @@ impl<S: DocumentSettings> StackDialog for HostedNewDocument<S> {
                 Ok(())
             }
         }
+    }
+
+    /// Sets the fields in turn, each over the settings the ones before it left. A refusal puts back the settings, the
+    /// shown tab and what the dialog remembers beside the settings (the resolution of a custom size) as they were before
+    /// the first.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.options.clone(), self.tab.clone(), self.memory.clone());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.options, self.tab, self.memory) = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
     }
 
     fn id(&self) -> DialogId {

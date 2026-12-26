@@ -189,7 +189,7 @@ pub struct IconButton<'a> {
     #[prop]
     shape: IconButtonShape,
     /// Where the glyph and the marks on it sit in a button wider than it is high: centred unless set, else in the square
-    /// at the reading start or end.
+    /// at the reading start or end, where the tooltip then hangs too.
     #[prop]
     align: HAlign,
     /// The kind of popup the button opens: AccessKit reports it, and [`popup_mark`](Self::popup_mark) shows it.
@@ -465,6 +465,11 @@ impl Component for IconButton<'_> {
             let marker = MarkerStyle { side: cx.style.marker, color: cx.style.marker_color, edge: cx.style.marker_edge };
             paint_marker_on(&draw, glyph, rtl, &marker);
         }
+    }
+
+    /// The tooltip hangs at the glyph, not at the start of a wide button whose glyph is at the other edge.
+    fn tooltip_anchor(&self, cx: &Cx<'_, Self>) -> Option<egui::Rect> {
+        Some(self.slot(cx.rect, cx.style, cx.flow.is_rtl()))
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {

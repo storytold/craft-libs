@@ -19,6 +19,7 @@ mod pcap_ipv6_no_next_header;
 mod pcap_ipv6_version;
 mod pcap_strip_userinfo;
 mod pcap_tcp_ecn;
+mod pcap_timestamps;
 mod pcapng_simple_payload;
 mod regression_pcapng_framing;
 mod regression_tcp_dns_framing;

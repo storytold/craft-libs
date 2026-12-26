@@ -82,6 +82,22 @@ fn scopes_merge_by_the_table_and_follow_the_ui_tree() {
 }
 
 /// The pointer reach is the theme's hit target, read the same from a scope and from the context outside any `Ui`.
+/// A scope with a salt has other ids under another parent; one with a scope id has that id under every parent, with or
+/// without a salt beside it.
+#[trial]
+fn a_scope_id_holds_under_every_parent_and_wins_over_the_salt() {
+    let (salt, own) = (egui::Id::unique("salt"), egui::Id::unique("own"));
+    let shown = |ui: &mut egui::Ui, id_salt: Option<egui::Id>, scope_id: Option<egui::Id>| {
+        with_env(ui, |o| (o.id_salt, o.scope_id) = (id_salt, scope_id), |ui| ui.scope_id())
+    };
+    Frames::new().frame(vec![], |ui| {
+        let outer = shown(ui, Some(salt), None);
+        scoped(ui, |child| assert_ne!(shown(child, Some(salt), None), outer, "a salted id derives from the parent's"));
+        assert_eq!(shown(ui, None, Some(own)), own);
+        scoped(ui, |child| assert_eq!(shown(child, Some(salt), Some(own)), own, "the scope id wins over the salt"));
+    });
+}
+
 #[trial]
 fn the_hit_reach_is_one_read_in_a_scope_and_from_the_context() {
     let mut frames = Frames::new();
@@ -445,6 +461,39 @@ fn geometry_tracking_preserves_the_pre_run_props_key() {
             );
             assert_eq!(shown, Some(32.0 + f32::from(props)));
         });
+    }
+}
+
+/// A view that stops reading a scoped value takes the read out of the record of the view around it in the same run, so
+/// the outer view's next replay adds what its real run would.
+#[trial]
+fn a_nested_view_that_stops_reading_geometry_leaves_the_outer_record() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::contract::overlay::PopupRegion;
+    use craft_ui::testing::{MemoRun, audit_replays, last_frame_memo_runs};
+    use egui::{Ui, Vec2};
+
+    fn inner(reads: &mut bool, ui: &mut Ui) {
+        let _ = ui.allocate_space(Vec2::new(12.0, 10.0));
+        if *reads {
+            let _ = Env::of(ui).get::<PopupRegion>();
+        }
+    }
+
+    fn outer(reads: &mut (bool, ()), ui: &mut Ui) {
+        let _ = MemoView::new("inner", reads.0, inner).show(ui);
+    }
+
+    let mut frames = Frames::new();
+    audit_replays(&frames.ctx, true);
+    for reads in [true, false, true] {
+        for _ in 0..3 {
+            frames.frame(vec![], |ui| {
+                let _ = MemoView::new("outer", (reads, ()), outer).show(ui);
+            });
+        }
+        let runs = last_frame_memo_runs(&frames.ctx);
+        assert!(runs.iter().any(|(_, _, run)| *run == MemoRun::Replayed), "the views settled, so the audit compared them: {runs:?}");
     }
 }
 

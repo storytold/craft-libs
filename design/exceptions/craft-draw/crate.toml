@@ -13,8 +13,8 @@ name = "transform-box-measured-control-bands"
 kind = "marker"
 rule = "props/point-size"
 path = "crates/draw/src/ui/transform/transform_box.rs"
-reason = "The selection control bands are screen distances the host measured and supplies, not a size the transform box chooses."
-count = 1
+reason = "The selection control bands and the handles' reach inside them are screen distances the host measured and supplies, not a size the transform box chooses."
+count = 2
 
 [[exception]]
 name = "transform-box-hit-probe-points"
@@ -22,4 +22,4 @@ kind = "marker"
 rule = "test/literal-size"
 path = "crates/draw/src/ui/transform/transform_box.rs"
 reason = "The hit trials probe screen-space points around the box, some as screen-space offsets from a corner; the numbers are positions and offsets, not sizes."
-count = 4
+count = 5
