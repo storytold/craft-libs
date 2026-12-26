@@ -455,6 +455,11 @@ impl<'a> Font<'a> {
             FontType::Type3(_) => true,
         }
     }
+
+    /// Craft patch (text operators): whether the font's glyphs are content streams.
+    pub(crate) fn is_type3(&self) -> bool {
+        matches!(&self.1, FontType::Type3(_))
+    }
 }
 
 impl CacheKey for Font<'_> {

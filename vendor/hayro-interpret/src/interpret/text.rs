@@ -1,6 +1,6 @@
 use crate::GlyphDrawMode;
 use crate::context::Context;
-use crate::device::Device;
+use crate::device::{Device, TextShow};
 use crate::font::Glyph;
 use crate::interpret::path::get_paint;
 use crate::interpret::state::TextStateFont;
@@ -14,7 +14,9 @@ pub(crate) fn show_text_string<'a>(
     resources: &Resources<'a>,
     text: &object::String<'_>,
 ) {
+    device.begin_text_show(text_show(ctx));
     show_text_run(ctx, |ctx, pass| show_string_pass(ctx, device, resources, text, pass));
+    device.end_text_show();
 }
 
 pub(crate) fn show_text_array<'a>(
@@ -23,6 +25,7 @@ pub(crate) fn show_text_array<'a>(
     resources: &Resources<'a>,
     text: &object::Array<'_>,
 ) {
+    device.begin_text_show(text_show(ctx));
     show_text_run(ctx, |ctx, pass| {
         for item in text.iter::<object::Object<'_>>() {
             match item {
@@ -32,6 +35,34 @@ pub(crate) fn show_text_array<'a>(
             }
         }
     });
+    device.end_text_show();
+}
+
+/// Craft patch (text operators): how text shown in the current state paints.
+fn text_show(ctx: &Context<'_>) -> TextShow {
+    use TextRenderingMode as Mode;
+    let state = ctx.get();
+    let mode = state.text_state.render_mode;
+    // Type 3 procedures paint themselves in every mode but the invisible one (`show_glyph`).
+    let (fill, stroke) = if state.text_state.font.as_ref().is_some_and(|font| font.is_type3()) {
+        (!matches!(mode, Mode::Invisible), false)
+    } else {
+        (
+            matches!(
+                mode,
+                Mode::Fill | Mode::FillStroke | Mode::FillAndClip | Mode::FillAndStrokeAndClip
+            ),
+            matches!(
+                mode,
+                Mode::Stroke | Mode::FillStroke | Mode::StrokeAndClip | Mode::FillAndStrokeAndClip
+            ),
+        )
+    };
+    TextShow {
+        knockout: state.graphics_state.text_knockout,
+        fill: fill.then_some(state.graphics_state.non_stroke_alpha),
+        stroke: stroke.then_some(state.graphics_state.stroke_alpha),
+    }
 }
 
 #[derive(Clone, Copy)]
