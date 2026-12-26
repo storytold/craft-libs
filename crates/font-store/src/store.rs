@@ -154,8 +154,8 @@ pub enum Error {
     }).collect::<Vec<_>>().join("; "))]
     Conflict(Vec<Conflict>),
     /// The ledger of copies in the OS user font folder (`os-fonts.json`) can't be read or
-    /// understood (damaged, or from a newer version). It is kept as it is, and nothing that would
-    /// change it runs.
+    /// understood (damaged, or from a newer version), or a change would make it too large to be read
+    /// again. It is kept as it is, and nothing that would change it runs.
     #[error("the record of fonts copied into your fonts folder (os-fonts.json in the font store) can't be used: {0}")]
     Ledger(String),
     /// A signed index record or key list was refused.

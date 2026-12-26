@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use super::document::{EntityRecord, Record};
 use super::hatch::Hatch;
 use super::text::{MText, decode_line, split_embedded};
-use super::{Color, Groups, Lineweight, Point, Transparency, outside_app, parse_handle};
+use super::{Color, Groups, Lineweight, Point, Transparency, outside_app, own_tags, parse_handle};
 use crate::Tag;
 
 /// The properties every entity has.
@@ -67,7 +67,7 @@ fn entity_groups(tags: &[Tag]) -> Cow<'_, [Tag]> {
     if !after_own_marker || outside_app(groups).any(|(_, t)| t.code == 8) {
         return Cow::Borrowed(groups);
     }
-    let run = tags.get(end + 1..).unwrap_or_default().iter().take_while(|t| ENTITY_CODES.contains(&t.code));
+    let run = outside_app(tags.get(end + 1..).unwrap_or_default()).map(|(_, t)| t).take_while(|t| ENTITY_CODES.contains(&t.code));
     Cow::Owned(groups.iter().chain(run).cloned().collect())
 }
 
@@ -77,7 +77,7 @@ impl Common {
         let (all, e) = (Groups(tags), Groups(&own));
         Common {
             handle: e.handle(5),
-            owner: outside_app(tags).find(|(_, t)| t.code == 330).and_then(|(_, t)| parse_handle(&t.str())),
+            owner: all.handle(330),
             layer: e.name(8).unwrap_or_else(|| "0".into()),
             linetype: e.name(6).filter(|l| !l.eq_ignore_ascii_case("ByLayer")),
             color: Color::of(&e),
@@ -333,7 +333,8 @@ impl Attrib {
     pub fn read(kind: &str, tags: &[Tag]) -> Attrib {
         // A multiline attribute has its text as embedded MTEXT after its own groups.
         let (own, embedded) = split_embedded(tags);
-        let g = Groups(own);
+        let own = own_tags(own);
+        let g = Groups(&own);
         let sub = own.iter().position(|t| t.code == 100 && t.str_ref().is_some_and(|s| s.trim().starts_with("AcDbAttribute"))).unwrap_or(0);
         let rest = own.get(sub..).unwrap_or_default();
         let lock_position = rest.iter().position(|t| t.code == 2).is_some_and(|at| rest.iter().skip(at + 1).any(|t| t.code == 280 && t.i64() != 0));
@@ -585,7 +586,7 @@ pub struct Entity {
 
 fn lwpolyline(tags: &[Tag], g: &Groups<'_>) -> LwPolyline {
     let mut vertices: Vec<LwVertex> = Vec::new();
-    for t in tags {
+    for (_, t) in outside_app(tags) {
         if t.code == 10 {
             vertices.push(LwVertex { x: t.f64(), ..LwVertex::default() });
         } else if let Some(v) = vertices.last_mut() {
@@ -633,7 +634,7 @@ fn mline(tags: &[Tag], g: &Groups<'_>) -> MLine {
     let mut vertices: Vec<MLineVertex> = Vec::new();
     // Which list the 41s or 42s go to: the last one a 74 or 75 started.
     let mut fill = false;
-    for t in tags {
+    for (_, t) in outside_app(tags) {
         if t.code == 11 {
             vertices.push(MLineVertex { location: [t.f64(), 0.0, 0.0], ..MLineVertex::default() });
             continue;
@@ -736,7 +737,7 @@ fn viewport(tags: &[Tag], g: &Groups<'_>) -> Viewport {
         view_height: g.f_or(45, 0.0),
         twist: g.f_or(51, 0.0),
         clip: g.handle(340).filter(|h| *h != 0),
-        frozen_layers: tags.iter().filter(|t| matches!(t.code, 331 | 341)).filter_map(|t| parse_handle(&t.str())).collect(),
+        frozen_layers: outside_app(tags).filter(|(_, t)| matches!(t.code, 331 | 341)).filter_map(|(_, t)| parse_handle(&t.str())).collect(),
     }
 }
 
