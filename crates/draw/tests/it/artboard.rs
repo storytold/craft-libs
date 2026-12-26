@@ -5,7 +5,7 @@ use craft_behavior::{CancelReason, CanvasView, EditEvent};
 use craft_draw::ui::{ArtboardEvent, ArtboardTool};
 use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::primitives::Draw;
-use craft_ui::testing::{ToolFixture, trial};
+use craft_ui::testing::{ToolFixture, pointer, trial};
 use egui::Vec2;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -141,6 +141,23 @@ fn alt_draws_a_board_from_its_centre() {
     let plain = drawn(egui::Modifiers::ALT, egui::Modifiers::NONE);
     assert_eq!((plain.x0, plain.y1), (press.x, press.y));
     assert_eq!(board.size(), plain.size() * 2.0);
+}
+
+/// A pointer that moves on after the release, in the release's own pass, does not move the board the drag reports.
+#[trial]
+fn a_move_after_the_release_in_its_pass_draws_nothing() {
+    let (mut fixture, _, log) = shown(None);
+    let from = fixture.canvas().center();
+    let to = from + Vec2::new(60.0, 40.0);
+    fixture.press_at(from).move_to(to);
+    fixture.fixture().frame(vec![pointer::release(to), pointer::moved(to + Vec2::new(50.0, 20.0))]);
+    let events = log.borrow();
+    match events.as_slice() {
+        [.., ArtboardEvent::Draw(EditEvent::Update { value: shown, .. }), ArtboardEvent::Draw(EditEvent::Commit { after, .. })] => {
+            assert_eq!(shown, after, "the last board of the drag is the committed one");
+        }
+        other => panic!("a drag must end in an Update and a Commit, got {other:?}"),
+    }
 }
 
 /// Over the pasteboard the cursor is the crosshair with the tool's board icon, the hotspot on the crosshair's centre;
