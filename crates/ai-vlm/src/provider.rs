@@ -90,6 +90,10 @@ impl Recognizer for FakeRecognizer {
         if answer.is_empty() {
             return Err(VlmError::Unavailable("the fake recognizer has no answer left".into()));
         }
+        // Same rule as the real adapter: an answer past the limit is refused, not truncated.
+        if answer.chars().count() > MAX_ANSWER_CHARS {
+            return Err(VlmError::BadResponse(format!("the answer is longer than {MAX_ANSWER_CHARS} characters")));
+        }
         let cleaned = clean_text(&answer, MAX_ANSWER_CHARS);
         if cleaned.is_empty() {
             return Err(VlmError::BadResponse("the model returned an empty answer".into()));
@@ -106,6 +110,14 @@ mod tests {
 
     fn request() -> VisionRequest<'static> {
         VisionRequest { image: PNG, media_type: "image/png", prompt: "read the table" }
+    }
+
+    #[test]
+    fn an_answer_past_the_character_limit_is_refused_like_a_real_backend() {
+        let fake = FakeRecognizer::new("x".repeat(MAX_ANSWER_CHARS + 1));
+        assert!(matches!(fake.recognize(&request()), Err(VlmError::BadResponse(_))));
+        let at_limit = FakeRecognizer::new("x".repeat(MAX_ANSWER_CHARS));
+        assert_eq!(at_limit.recognize(&request()).expect("an answer at the limit is accepted").chars().count(), MAX_ANSWER_CHARS);
     }
 
     #[test]

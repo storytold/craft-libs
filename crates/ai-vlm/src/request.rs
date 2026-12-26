@@ -76,8 +76,8 @@ impl<'a> VisionRequest<'a> {
     /// Check the request before a backend allocates, encodes or sends anything.
     ///
     /// The declared media type must match the bytes: an HTML file named `image/png` is refused,
-    /// and so is a PNG claiming to be JPEG. The prompt is trimmed and bounded, and control
-    /// characters other than tab and newline are removed by the caller-facing `clean_prompt`.
+    /// and so is a PNG claiming to be JPEG. The prompt is trimmed and bounded in length;
+    /// control characters are not rewritten here — answers are cleaned by [`clean_text`].
     pub fn validate(&self) -> Result<ValidatedImage<'a>, VlmError> {
         if self.image.is_empty() {
             return Err(VlmError::InvalidRequest("the image is empty".into()));

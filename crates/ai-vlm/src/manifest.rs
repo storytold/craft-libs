@@ -389,7 +389,12 @@ pub fn check_dir(manifest: &ModelManifest, dir: &Path) -> ModelStatus {
         return status(ModelState::Corrupt, format!("the manifest is damaged: {error}"));
     }
     match std::fs::metadata(dir) {
-        Err(_) => return ModelStatus { state: ModelState::Absent, dir: Some(dir.to_path_buf()), problem: None },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return ModelStatus { state: ModelState::Absent, dir: Some(dir.to_path_buf()), problem: None };
+        }
+        // Anything else (permission denied, a parent that is not a directory, an I/O error) is
+        // not "not installed": keep the error so the panel and the caller can name it.
+        Err(error) => return status(ModelState::Incomplete, format!("the model folder cannot be inspected: {error}")),
         Ok(meta) if !meta.is_dir() => return status(ModelState::Corrupt, "the model path is not a directory".into()),
         Ok(_) => {}
     }
@@ -580,6 +585,31 @@ mod tests {
         assert_eq!(check_dir(&manifest, dir.path()).state, ModelState::Ready, "two readiness checks can run together");
         assert!(matches!(crate::download::DirectoryLock::acquire(dir.path()), Err(crate::download::DownloadError::Busy(_))));
         drop(shared);
+    }
+
+    #[test]
+    fn a_model_path_under_a_non_directory_reports_the_error_instead_of_absent() {
+        let manifest = manifest();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, b"x").expect("write");
+        let status = check_dir(&manifest, &file.join("model"));
+        assert_eq!(status.state, ModelState::Incomplete);
+        let problem = status.problem.unwrap_or_default();
+        assert!(problem.contains("cannot be inspected"), "{problem}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reader_created_lock_file_is_writable_by_other_identities() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let manifest = manifest();
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("model.gguf"), b"model bytes").expect("write");
+        assert_eq!(check_dir(&manifest, dir.path()).state, ModelState::Ready);
+        let mode = std::fs::metadata(dir.path().join(crate::download::LOCK)).expect("lock").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o666, "a reader-created lock must not deny a separate installer write access");
     }
 
     #[test]

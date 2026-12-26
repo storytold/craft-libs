@@ -203,7 +203,17 @@ fn open_lock(dir: &Path) -> Result<std::fs::File, DownloadError> {
     // `create_new` is exclusive, so a planted symlink (dangling or not) makes it fail instead
     // of being followed.
     match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
-        Ok(file) => Ok(file),
+        Ok(file) => {
+            // The lock file carries no state; a readiness check may be the first to create it,
+            // and an installer running as another identity still has to open it for writing. The
+            // create honours the umask, so relax the mode best effort.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = file.set_permissions(std::fs::Permissions::from_mode(0o666));
+            }
+            Ok(file)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => open_existing_lock(&path),
         Err(error) => Err(error.into()),
     }
