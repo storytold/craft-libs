@@ -599,8 +599,8 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId, settling: Option<Settlin
 }
 
 /// The pass of `viewport` runs with its current `facts`: a focus return decided before it ran ([`hand_focus_back`])
-/// gives it the focus now, if the palette still has the focus and the app is not inactive. A palette that did not run in
-/// this root pass, in a deferred window for example, has it if this pass's input says so.
+/// gives it the focus now, if the palette still has the focus, no third window took it and the app is not inactive. This
+/// pass's input tells whether a window has the focus that did not run in this root pass, in a deferred window for example.
 pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
     let now = crate::runtime::egui::pass::now(ctx);
     let pending = shared(ctx, |shared| {
@@ -609,10 +609,14 @@ pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, fac
         (shared.system_active != Some(false)).then_some(pending)
     });
     let Some((_, from, due)) = pending.filter(|(_, _, due)| now <= *due) else { return };
-    let ran = shared(ctx, |shared| shared.immediate.iter().any(|(window, _)| *window == from));
-    let listed = viewports::reported(ctx).into_iter().find(|(window, _)| !ran && *window == from).map(|(_, facts)| facts);
-    let newest = listed.or_else(|| PerViewport::<Record>::with_existing(ctx, from, |record| record.facts).flatten());
-    if newest.is_some_and(|facts| facts.focus_reported) {
+    let ran: Vec<ViewportId> = shared(ctx, |shared| shared.immediate.iter().map(|(window, _)| *window).collect());
+    let recorded = |window| PerViewport::<Record>::with_existing(ctx, window, |record| record.facts).flatten();
+    let mut newest: Vec<_> = viewports::reported(ctx).into_iter().filter(|(window, _)| !ran.contains(window)).collect();
+    newest.extend(ran.iter().filter_map(|window| Some((*window, recorded(*window)?))));
+    // Another window can have taken the focus from the palette since the palette's pass.
+    let elsewhere = newest.iter().any(|(window, facts)| ![viewport, from].contains(window) && facts.focus_reported);
+    let palette = newest.iter().find(|(window, _)| *window == from).map(|(_, facts)| *facts).or_else(|| recorded(from));
+    if !elsewhere && palette.is_some_and(|facts| facts.focus_reported) {
         return_focus(ctx, viewport, from, facts, due);
     }
 }
