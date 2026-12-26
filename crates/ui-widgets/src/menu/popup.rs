@@ -651,7 +651,6 @@ impl Component for Menu<'_> {
             typed.push((chord, letter));
         }
         let chords: Vec<Chord> = typed.iter().map(|(chord, _)| *chord).collect();
-        let mut ran = false;
         while let Some(chord) = cx.take_first_claimed(&chords) {
             let Some(&(_, letter)) = typed.iter().find(|(typed, _)| *typed == chord) else { continue };
             let Some((row, shared)) = level.row_of_letter(letter) else { continue };
@@ -661,11 +660,9 @@ impl Component for Menu<'_> {
                 cx.roving_lead(row);
                 crate::runtime::focus::request(&cx.core.ctx, crate::runtime::focus::FocusTarget::Id(row));
             } else {
-                // The row runs and the menu closes: the first press of the frame picks it, later ones are taken and do nothing.
-                if !ran {
-                    level.run(row);
-                    ran = true;
-                }
+                // As before, a later press of the frame names the row to run in place of an earlier one: the earlier
+                // row may be greyed by now and leave its request unread.
+                level.run(row);
             }
         }
     }

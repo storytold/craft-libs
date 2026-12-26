@@ -156,18 +156,21 @@ fn a_shared_letter_moves_between_its_rows_and_an_unlettered_row_has_none() {
     assert_eq!(letter(&fixture, "Color"), Some('O'), "a picked letter leaves the fixed ones alone");
 
     // Nothing is highlighted in a menu the pointer opened: the first L goes to the first row, then on and around.
-    let fired = |fixture: &Fixture| craft_ui::runtime::frame::take_output(fixture.ctx()).fired.len();
+    let fired = |fixture: &Fixture| -> Vec<String> {
+        craft_ui::runtime::frame::take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id.to_string()).collect()
+    };
     for label in ["Light", "Levels", "Light", "Levels"] {
         fixture.type_key(Key::L, "l").settle();
-        assert_eq!(fired(&fixture), 0, "a shared letter runs nothing");
+        assert!(fired(&fixture).is_empty(), "a shared letter runs nothing");
         let row = fixture.by_label(label).unwrap_or_else(|| panic!("no row {label}"));
         assert_eq!(fixture.tree().focused_key(), row.node, "L moves to {label}");
     }
     fixture.type_key(Key::G, "g").settle();
-    assert_eq!(fired(&fixture), 0, "a greyed row's letter runs nothing");
-    assert!(fixture.by_label("Levels").is_some(), "and leaves the menu open");
+    assert!(fired(&fixture).is_empty(), "a greyed row's letter runs nothing");
+    let levels = fixture.by_label("Levels").expect("a greyed row's letter leaves the menu open");
+    assert_eq!(fixture.tree().focused_key(), levels.node, "and leaves the focus on Levels");
     fixture.key(Key::Enter, Modifiers::NONE);
-    assert_eq!(fired(&fixture), 1, "Enter runs the row L is on");
+    assert_eq!(fired(&fixture), ["new.levels"], "Enter runs the row L is on");
 }
 
 /// Two presses of a shared letter in one frame move on by two rows, and two letters in one frame take effect in the
