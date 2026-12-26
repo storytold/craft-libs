@@ -41,6 +41,24 @@ fn two_diff(a: f64, b: f64) -> (f64, f64) {
     two_sum(a, -b)
 }
 
+/// The dot product of two vectors given as a high and a low part each, keeping the low-order
+/// bits of the products and of the sums: a cancellation that leaves a nonzero result in exact
+/// arithmetic is not lost.
+fn dot2(a: [f64; 2], al: [f64; 2], b: [f64; 2], bl: [f64; 2]) -> f64 {
+    let mut sum = 0.0;
+    let mut err = 0.0;
+    for i in 0..2 {
+        let p = a[i] * b[i];
+        let pe = a[i].mul_add(b[i], -p);
+        for t in [p, pe, a[i] * bl[i], al[i] * b[i], al[i] * bl[i]] {
+            let s = sum + t;
+            err += (sum - s) + t;
+            sum = s;
+        }
+    }
+    sum + err
+}
+
 /// Whether `a - b` is exact in `f64`: it is when the low part of the difference is zero.
 /// Opposite signs can subtract exactly, which a sign test would miss.
 fn exact_sub(a: f64, b: f64) -> bool {
@@ -123,6 +141,21 @@ impl EdgeLine {
         (along, across)
     }
 
+    /// The power of two at or above the edge's largest endpoint magnitude: the scale its along
+    /// coordinates are measured in, so the offsets of two points of the edge stay comparable and
+    /// finite even when the absolute offset would overflow `f64`.
+    fn along_scale(&self) -> f64 {
+        scale_for(self.from.x.abs().max(self.from.y.abs()).max(self.to.x.abs()).max(self.to.y.abs()))
+    }
+
+    /// `p`'s offset along the edge from `from`, in units of the edge's own scale.
+    fn along_relative(&self, p: Point) -> f64 {
+        let s = self.along_scale();
+        let (px, py) = (p.x / s, p.y / s);
+        let (fx, fy) = (self.from.x / s, self.from.y / s);
+        self.dir.x * (px - fx) + self.dir.y * (py - fy)
+    }
+
     /// Perpendicular distance from `p` to the infinite line the segment lies on.
     pub fn distance(&self, p: Point) -> f64 {
         self.frame(p).1.abs()
@@ -157,12 +190,17 @@ impl EdgeLine {
 
     /// The point of the infinite line nearest `p`.
     pub fn project(&self, p: Point) -> Point {
-        // Remove the perpendicular offset from the point itself: rebuilding the point from an
-        // end loses a small on-line offset next to a large origin, while the offset measured in
-        // the frame keeps it.
-        let across = self.frame(p).1;
-        if across.is_finite() {
+        let (along, across) = self.frame(p);
+        let magnitude = p.x.abs().max(p.y.abs());
+        if across.is_finite() && magnitude <= self.from.x.abs().max(self.from.y.abs()) + along.abs() {
+            // The point is near the line: remove the perpendicular offset from the point itself,
+            // which keeps a small on-line offset next to a large origin.
             return p - self.normal * across;
+        }
+        if across.is_finite() {
+            // Far from the line: rebuild the point from the edge's start, whose cancellation is
+            // the smaller one.
+            return self.from + self.dir * along;
         }
         // The perpendicular offset overflows: project in coordinates divided by a power of two
         // at or above the largest magnitude, so the offset stays finite there.
@@ -256,17 +294,20 @@ struct Extrema {
 /// own scale; an overflowing difference is taken from the points divided by a power of two at or
 /// above their largest magnitude.
 fn along_order(e: &EdgeLine, p: (f64, f64), q: (f64, f64)) -> f64 {
-    if (p.0 - q.0).is_finite() && (p.1 - q.1).is_finite() {
-        // The difference with the low-order part the subtraction dropped, so a small offset
-        // between two far apart points still orders them.
-        let (dx, ex) = two_diff(p.0, q.0);
-        let (dy, ey) = two_diff(p.1, q.1);
-        return e.dir.x * dx + e.dir.y * dy + (e.dir.x * ex + e.dir.y * ey);
+    // The edge's unnormalized direction and the difference of the two points, each with the
+    // low-order part the subtraction dropped: the products of the rounded direction cancel to
+    // zero where the exact ones do not, so the samples keep their order.
+    let (dx, ex) = two_diff(e.to.x, e.from.x);
+    let (dy, ey) = two_diff(e.to.y, e.from.y);
+    let (px, exx) = two_diff(p.0, q.0);
+    let (py, eyy) = two_diff(p.1, q.1);
+    let value = dot2([dx, dy], [ex, ey], [px, py], [exx, eyy]);
+    if value.is_finite() {
+        return value;
     }
-    let s = scale_for(p.0.abs().max(p.1.abs()).max(q.0.abs()).max(q.1.abs()));
-    let dx = p.0 / s - q.0 / s;
-    let dy = p.1 / s - q.1 / s;
-    e.dir.x * dx + e.dir.y * dy
+    // The products overflowed: scale both by a power of two, which keeps the order.
+    let s = scale_for(dx.abs().max(dy.abs()).max(px.abs()).max(py.abs()));
+    dot2([dx / s, dy / s], [ex / s, ey / s], [px / s, py / s], [exx / s, eyy / s])
 }
 
 impl EdgeDistances {
@@ -402,19 +443,25 @@ pub fn snap_outlines_along(outlines: &[Vec<Point>], edges: &[EdgeLine], tol: f64
 /// a tip-by-tip span would accept a contact that does not exist. Only the outline's own segments
 /// count, which is why subpaths come as separate outlines.
 fn side_reaches(points: &[Point], e: &EdgeLine, contact: f64, lo: f64, hi: f64, shift: f64) -> bool {
+    // The along coordinates are measured in the edge's own scale, so a point far beyond the edge
+    // cannot overflow into the extent and be taken for contact.
+    let scale = e.along_scale();
+    let tol = 1e-6 / scale;
+    let shift = shift / scale;
     let mut previous: Option<(bool, f64)> = None;
     for p in points {
-        let (along, across) = e.frame(*p);
+        let along = e.along_relative(*p);
+        let (_, across) = e.frame(*p);
         let facing = (across - contact).abs() <= 1e-6;
         let a = along + shift;
-        if facing && a >= lo - 1e-6 && a <= hi + 1e-6 {
+        if facing && a >= lo - tol && a <= hi + tol {
             return true;
         }
         if let Some((was_facing, was)) = previous
             && was_facing
             && facing
-            && was.min(a) <= hi + 1e-6
-            && was.max(a) >= lo - 1e-6
+            && was.min(a) <= hi + tol
+            && was.max(a) >= lo - tol
         {
             return true;
         }
@@ -444,7 +491,7 @@ fn snap_points_along(points: &[Point], edges: &[EdgeLine], tol: f64, axis: usize
             across_lo = across_lo.min(across);
             across_hi = across_hi.max(across);
         }
-        let (lo, hi) = (0.0, edge.frame(edge.to).0);
+        let (lo, hi) = (0.0, edge.along_relative(edge.to));
         // An outline the line runs through is already aligned.
         let (gap, side, above) = if across_hi <= 0.0 {
             (-across_hi, across_hi, true)
@@ -515,7 +562,7 @@ fn snap_points(points: &[Point], edges: &[EdgeLine], tol: f64) -> Option<(f64, V
             across_lo = across_lo.min(across);
             across_hi = across_hi.max(across);
         }
-        let (lo, hi) = (0.0, e.frame(e.to).0);
+        let (lo, hi) = (0.0, e.along_relative(e.to));
         // Whichever side the outline is on, the points nearest the line are the ones that land on
         // it. An outline the line runs through is already aligned.
         let (gap, delta, contact) = if across_hi <= 0.0 {
@@ -555,7 +602,7 @@ pub fn outline_contact(outlines: &[Vec<Point>], edges: &[EdgeLine]) -> bool {
                 across_lo = across_lo.min(across);
                 across_hi = across_hi.max(across);
             }
-            let (lo, hi) = (0.0, e.frame(e.to).0);
+            let (lo, hi) = (0.0, e.along_relative(e.to));
             let contact = if across_hi.abs() <= 1e-6 {
                 across_hi
             } else if across_lo.abs() <= 1e-6 {
@@ -1065,6 +1112,21 @@ mod tests {
         let measured = EdgeDistances::measure(&[(-1e16, 1e16, 0.1), (1.0, 0.0, 0.9)], &[e, e]);
         let ext = measured.extrema(0).expect("finite samples");
         assert_eq!((ext.start.0, ext.end.0), (-1e16, 1.0), "far samples stay ordered: {ext:?}");
+        // A perpendicular point keeps its own projection: the offset is not cancelled by the
+        // origin.
+        let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1.0, 1.0)).expect("a diagonal edge");
+        assert_eq!(e.project(Point::new(1e16, -1e16)), Point::new(0.0, 0.0));
+        // Samples whose products cancel keep their order: the unnormalized direction and the
+        // low-order bits of the products decide it.
+        let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(2.0, 7.0)).expect("an edge");
+        let measured = EdgeDistances::measure(&[(0.0, 0.0, 0.1), (-35000000000000008.0, 10000000000000000.0, 0.9)], &[e, e]);
+        let ext = measured.extrema(0).expect("finite samples");
+        assert_eq!((ext.start.0, ext.start.2), (-35000000000000008.0, 0.9), "the samples keep their order: {ext:?}");
+        // A point past the end of a long edge is not contact: the extent is compared in the
+        // edge's own scale, so it cannot overflow into the extent.
+        let e = EdgeLine::new(Point::new(-1e308, 0.0), Point::new(1e308, 0.0)).expect("a huge edge");
+        let past = vec![Point::new(1.5e308, 0.0)];
+        assert!(!outline_contact(&[past], &[e]), "past the end is not contact");
     }
 
     /// A short or long edge keeps a finite nonzero length, and an edge's along coordinate is
