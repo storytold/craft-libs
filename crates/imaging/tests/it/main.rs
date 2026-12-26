@@ -57,6 +57,7 @@ pub(crate) mod raw_develop_ratings;
 pub(crate) mod raw_develop_reset;
 pub(crate) mod raw_develop_save_images;
 pub(crate) mod raw_develop_selection;
+pub(crate) mod raw_develop_strip_default;
 pub(crate) mod raw_develop_sync;
 pub(crate) mod scopes;
 pub(crate) mod select;
