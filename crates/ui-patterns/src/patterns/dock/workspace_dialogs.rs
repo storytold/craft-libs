@@ -7,7 +7,7 @@ pub(crate) mod stories;
 use super::words::WorkspaceDialogWords;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
-use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
+use crate::dialog::{DialogHost, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use crate::display::{Shade, Text};
 use crate::form::{Field, Help};
 use crate::patterns::form_dialogs::form::{read_bind, write_bind};
@@ -20,10 +20,12 @@ use crate::pickers::Select;
 use crate::runtime::access::part_key;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::overlay::CloseReason;
+use crate::runtime::pointer;
 use crate::runtime::words::CommonWords;
 use crate::sections::GroupBox;
 use crate::style::TypeRole;
 use crate::text::TextField;
+use craft_behavior::PointerButton;
 use craft_behavior::dock::{WorkspaceDeletes, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
@@ -160,6 +162,9 @@ pub struct DeleteWorkspaceDialogOutput {
     pub closed: Option<CloseReason>,
     /// The id of the saved workspace to delete, the pass the dialog closed as OK.
     pub accepted: Option<String>,
+    /// Whether that OK was a click with Alt held; false for Enter, with or without Alt. A host that asks before it
+    /// deletes can skip its question then.
+    pub alt_click: bool,
 }
 
 impl Outcome for DeleteWorkspaceDialogOutput {
@@ -250,7 +255,8 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
             });
             can_pick(set, all_saved, value)
         });
-        DeleteWorkspaceDialogOutput { response: shown.response, closed: shown.closed, accepted: shown.accepted }
+        let alt_click = shown.accepted.is_some() && shown.closed == Some(CloseReason::Activated) && released_with_alt(ui.ctx());
+        DeleteWorkspaceDialogOutput { response: shown.response, closed: shown.closed, accepted: shown.accepted, alt_click }
     }
 }
 
@@ -286,6 +292,13 @@ fn can_pick<P>(set: &WorkspaceSet<P>, all_saved: Option<bool>, picked: &str) -> 
         Some(enabled) if picked == ALL_SAVED_WORKSPACES => enabled,
         _ => can_delete(set, picked),
     }
+}
+
+/// Whether the primary button went up in this pass with Alt held. A focused OK that Enter presses closes the dialog as a
+/// click does; the release tells the two apart.
+fn released_with_alt(ctx: &egui::Context) -> bool {
+    let frame = pointer::frame(ctx);
+    frame.release == Some(PointerButton::Primary) && frame.click_mods.alt
 }
 
 /// The `Rejects` message of `field` for `value`.
@@ -396,14 +409,28 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedNewWorkspace<P
     }
 }
 
-/// A [`DeleteWorkspaceDialog`] the [`DialogHost`](crate::dialog::DialogHost) owns, over a copy of the workspace set. It
-/// answers with the id of the picked workspace at OK, or with [`ALL_SAVED_WORKSPACES`].
+/// A [`DeleteWorkspaceDialog`] the [`DialogHost`] owns, over a copy of the workspace set. It
+/// answers with the id of the picked workspace at OK, or with [`ALL_SAVED_WORKSPACES`]. A host that asks before it
+/// deletes reads [`take_alt_click`](Self::take_alt_click) with the answer.
 pub struct HostedDeleteWorkspace<P> {
     id: DialogId,
     set: WorkspaceSet<P>,
     value: String,
     open: bool,
     all_saved: Option<bool>,
+    alt_click: bool,
+}
+
+/// The action [`HostedDeleteWorkspace`] leaves in the host when OK was clicked with Alt held.
+const ALT_CLICK: &str = "altClick";
+
+impl<P> HostedDeleteWorkspace<P> {
+    /// Whether OK of the last Delete Workspace was clicked with Alt held
+    /// ([`DeleteWorkspaceDialogOutput::alt_click`]), once. Read it before every [`DialogHost::take`] of the answer, so
+    /// one that was never taken does not count for the next dialog.
+    pub fn take_alt_click(host: &mut DialogHost) -> bool {
+        host.take_actions(dialog_id(DELETE_KEY)).iter().any(|action| action == ALT_CLICK)
+    }
 }
 
 impl<P: Clone> HostedDeleteWorkspace<P> {
@@ -415,6 +442,7 @@ impl<P: Clone> HostedDeleteWorkspace<P> {
             set: set.clone(),
             open: true,
             all_saved: None,
+            alt_click: false,
         }
     }
 
@@ -440,11 +468,16 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
             dialog = dialog.all_saved(enabled);
         }
         let shown = dialog.show(ui);
+        self.alt_click = shown.alt_click;
         match (shown.accepted, shown.closed) {
             (Some(id), _) => Some(DialogResult::Ok(id)),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
+    }
+
+    fn take_actions(&mut self) -> Vec<serde_json::Value> {
+        if std::mem::take(&mut self.alt_click) { vec![ALT_CLICK.into()] } else { Vec::new() }
     }
 
     fn key(&self) -> Option<&str> {

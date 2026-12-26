@@ -166,6 +166,29 @@ fn the_hosted_delete_workspace_has_the_all_field_only_where_the_entry_is_offered
     assert_eq!(dialog.confirm(&ctx).as_deref(), Some("review"), "off again picks a workspace");
 }
 
+// storytold/photocraft#30181. The focus starts on OK, so Enter with Alt held presses the button too.
+#[trial]
+fn the_hosted_delete_workspace_tells_a_click_with_alt_from_enter() {
+    type Hosted = HostedDeleteWorkspace<u32>;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    for (held, click, alt_click) in [(Modifiers::ALT, true, true), (Modifiers::NONE, true, false), (Modifiers::ALT, false, false)] {
+        host.borrow_mut().open(HostedDeleteWorkspace::new(&workspaces()));
+        fixture.idle(10).hold(held);
+        if click {
+            let ok = fixture.by_label("OK").unwrap();
+            fixture.click(&ok);
+        } else {
+            fixture.key(Key::Enter, Modifiers::NONE);
+        }
+        fixture.hold(Modifiers::NONE).idle(10);
+        let answer = (Hosted::take_alt_click(&mut host.borrow_mut()), host.borrow_mut().take::<Hosted>().and_then(DialogResult::ok));
+        assert_eq!(answer, (alt_click, Some("review".to_owned())), "{held:?}, click: {click}");
+    }
+}
+
 #[trial]
 fn the_hosted_new_workspace_refuses_a_built_in_name_and_answers_through_the_host() {
     type Hosted = HostedNewWorkspace<u32>;
