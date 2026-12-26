@@ -68,8 +68,9 @@ pub trait Codec {
     }
 
     /// Whether `text` holds no value of its own and [`parse`](Self::parse) gives a set one for it: a text part shows
-    /// such a draft invalid, though it commits and holds nothing back. The default never does.
-    fn misreads(&self, _text: &str) -> bool {
+    /// such a draft invalid, though it commits and holds nothing back. `start` is the value the edit started from, the
+    /// one [`parse`](Self::parse) reads relative text against. The default never does.
+    fn misreads(&self, _text: &str, _start: &Self::Value) -> bool {
         false
     }
 
@@ -150,8 +151,8 @@ impl<C: Codec + ?Sized> Codec for &C {
         (**self).is_blank(text)
     }
 
-    fn misreads(&self, text: &str) -> bool {
-        (**self).misreads(text)
+    fn misreads(&self, text: &str, start: &Self::Value) -> bool {
+        (**self).misreads(text, start)
     }
 
     fn rewrites(&self, text: &str) -> bool {
@@ -869,9 +870,9 @@ impl Codec for NumberCodec {
         Ok((value, note))
     }
 
-    /// Relative text ("*2") reads from a start value here, as it does in a field that holds one.
-    fn misreads(&self, text: &str) -> bool {
-        self.unreadable.is_some() && !is_number(&self.read_own(text, Some(1.0)))
+    /// Relative text ("*2") reads from the edit's start value, as the parse does: with none it is no number here.
+    fn misreads(&self, text: &str, start: &Option<f64>) -> bool {
+        self.unreadable.is_some() && !is_number(&self.read_own(text, *start))
     }
 
     /// Zoom typing takes digits of any script the reader reads, `/` (and `:` with [`NumberCodec::colon_ratio`]) and the

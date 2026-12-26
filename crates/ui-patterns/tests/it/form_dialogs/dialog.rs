@@ -2227,6 +2227,26 @@ fn a_quiet_row_answers_out_of_range_and_unreadable_text_at_once() {
     }
 }
 
+// The value that stands in for unreadable text is committed as set, outside the bounds too, with no alert; a quiet
+// whole-only row answers a number past its bounds at once, but still reports a fraction it rounds.
+#[trial]
+fn an_unreadable_value_outside_the_bounds_and_a_quiet_whole_only_row_do_not_hold_the_dialog() {
+    let answer = |row: Param, text: &str| {
+        let (mut fixture, answered, alerts) = opacity_row(row, "en");
+        fixture.settle();
+        let field = fixture.by_label("Opacity").expect("the opacity row has a field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).type_text(text);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        (answered.borrow().as_ref().and_then(|fields| fields.number("opacity")), alerts.get())
+    };
+    let row = || Param::new("opacity", "Opacity", ParamKind::number(Some(1.0), Some(100.0), 50.0, 1.0, 1)).refuse_letters();
+    assert_eq!(answer(row().unreadable_as(0.0), ""), (Some(0.0), 0), "the set value is not held to the bounds");
+    assert_eq!(answer(row().unreadable_as(0.0), "-"), (Some(0.0), 0), "a lone minus is the set value too");
+    assert_eq!(answer(row().whole_only().clamp_quietly(), "400"), (Some(100.0), 0), "a number past the bounds answers at once");
+    assert_eq!(answer(row().whole_only().clamp_quietly(), "20.5"), (None, 1), "a fraction is still reported and held");
+}
+
 // A whole-only popup slider row with no step of its own (a short range would default to a hundredth) still moves by
 // whole units from the arrow keys; a popup row that is not whole-only keeps its fine default step.
 #[trial]

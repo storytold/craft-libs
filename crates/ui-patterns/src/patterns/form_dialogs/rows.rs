@@ -1433,6 +1433,9 @@ impl<'p> Pass<'p> {
             if let Some(value) = option.unreadable_value() {
                 field = field.unreadable_as(value);
             }
+            if option.clamps_quietly() {
+                field = field.clamp_quietly(true);
+            }
             if let Some(key) = &line.automation_key {
                 field = field.automation_key(key.clone());
             }
@@ -1452,7 +1455,8 @@ impl<'p> Pass<'p> {
                 field = field.refuse_typed_decimal(true);
             }
             let shown = number_after_undo(ui, field).show(ui);
-            let alert = shown.out_of_range.filter(|_| !option.clamps_quietly()).map(|mut alert| {
+            // Only a number past the bounds is quiet: a fraction a whole-only row rounds is still reported.
+            let alert = shown.out_of_range.filter(|alert| !option.clamps_quietly() || alert.range.contains(&alert.typed)).map(|mut alert| {
                 if let Some(places) = option.alert_decimals() {
                     alert.decimals = places..=places;
                 }

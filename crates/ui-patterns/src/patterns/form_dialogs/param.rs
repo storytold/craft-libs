@@ -1501,7 +1501,8 @@ impl Param {
     /// Text a plain number row cannot read as a number, empty text included, shows the field invalid while it is typed
     /// and is `value` once the field is left or OK or Enter answers the dialog, which it does not hold back
     /// (`NumberField::unreadable_as`). With [`refuse_letters`](Self::refuse_letters) both `.` and `,` still type;
-    /// a number with the one the locale does not write is unreadable, also before three digits.
+    /// a number with the one the locale does not write is unreadable, also before three digits. `value` is committed
+    /// as it is, also when it lies outside the row's bounds or is not whole: no range hold or alert applies to it.
     #[must_use]
     pub fn unreadable_as(mut self, value: f64) -> Self {
         self.options.get_or_insert_default().unreadable_as = Some(value);
@@ -1509,7 +1510,8 @@ impl Param {
     }
 
     /// A number typed past a plain number row's bounds is held to them without the range alert, so the Enter that
-    /// commits it also answers the dialog.
+    /// commits it also answers the dialog, also in a [`whole_only`](Self::whole_only) row. A fraction that such a row
+    /// rounds is still reported, and the Enter that commits it still waits for the alert.
     #[must_use]
     pub fn clamp_quietly(mut self) -> Self {
         self.options.get_or_insert_default().clamp_quietly = true;

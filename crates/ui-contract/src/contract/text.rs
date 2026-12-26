@@ -440,7 +440,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         state.draft = run.draft.clone();
         state.start = run.is_open().then(|| Arc::new(run.start.clone()) as Arc<dyn Any + Send + Sync>);
         state.invalid = run.error.is_some();
-        state.misread = run.draft.as_deref().is_some_and(|draft| typing.codec().misreads(draft));
+        state.misread = run.draft.as_deref().is_some_and(|draft| typing.codec().misreads(draft, &run.start));
         let mut outcome = TextOutcome::new(rect);
         outcome.draft = run.draft.clone();
         outcome.invalid = state.invalid;

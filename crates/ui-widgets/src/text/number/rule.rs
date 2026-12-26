@@ -568,6 +568,21 @@ impl<V: NumberValue> Codec for Ruled<V> {
             return Ok((V::of_number(number), ParseNote::default()));
         }
         let (read, mut note) = self.read_draft(text, self.in_shown_units(start))?;
+        // The value that stands in for text that is no number is the field's own: it is neither held to the range,
+        // rounded or refused as a typed number would be, so the commit has no alert and holds nothing back.
+        if let Some(fallback) = read
+            && self.inner.misreads(self.unwritten(text), &self.in_shown_units(start))
+        {
+            let mut stored = fallback / self.scale;
+            if self.round_trip_f32 {
+                let rounded = stored as f32;
+                if !rounded.is_finite() {
+                    return Err(NotAValue);
+                }
+                stored = f64::from(rounded);
+            }
+            return Ok((V::of_number(stored), ParseNote::default()));
+        }
         match read {
             Some(typed) => {
                 let number = if self.check_unrounded_range() { f64::from(typed as f32) } else { typed };
@@ -617,14 +632,16 @@ impl<V: NumberValue> Codec for Ruled<V> {
             && !text.trim().is_empty()
             && is_plain(plain)
             && matches!(self.inner.parse_tagged(text, &None), Ok((Some(_), note)) if !note.wrong_decimal)
+            // Text that is no number commits as the field's fallback, but a draft shown invalid proposes nothing.
+            && !self.inner.misreads(text, &None)
     }
 
     fn is_blank(&self, text: &str) -> bool {
         self.unwritten(text).trim().is_empty()
     }
 
-    fn misreads(&self, text: &str) -> bool {
-        self.name_of(text).is_none() && self.inner.misreads(self.unwritten(text))
+    fn misreads(&self, text: &str, start: &V) -> bool {
+        self.name_of(text).is_none() && self.inner.misreads(self.unwritten(text), &self.in_shown_units(start))
     }
 
     /// A waiting entry stays as typed, so the commit after a Tab or a held press still clamps it and reports the range.

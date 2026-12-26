@@ -585,9 +585,16 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Text that is no number shows the field invalid while it is typed and commits as this value, in shown units,
     /// instead of being dropped (`NumberCodec::unreadable_as`). With [`refuse_letters`](Self::refuse_letters) both `.`
     /// and `,` still type. The mark the locale does not write is never a group mark, as with
-    /// [`strict_decimal`](Self::strict_decimal), so a decimal with it is unreadable and not a longer number.
+    /// [`strict_decimal`](Self::strict_decimal), so a decimal with it is unreadable and not a longer number. The value
+    /// is committed as it is, outside the range too: the range, whole-number and positive-only holds apply to typed
+    /// numbers, not to it. A draft of such text proposes nothing while it is typed.
     #[prop]
     unreadable_as: Option<f64>,
+    /// A typed number past the range is held to it for the host, which shows no alert for it: the Enter that commits
+    /// it is not kept back by [`whole_only`](Self::whole_only) either. A fraction in range that `whole_only` rounds
+    /// is still reported and still keeps its Enter. Off by default.
+    #[prop]
+    clamp_quietly: bool,
     /// Show, step and scrub from the bounded number without changing the binding or the gesture's original stored value.
     /// Relative text input still starts from that stored value, before display clamping.
     #[prop]
@@ -819,6 +826,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             numeric_only: false,
             refuse_letters: false,
             unreadable_as: None,
+            clamp_quietly: false,
             clamp_display: false,
             keeps_on_rounding: false,
             truncate_display: None,
@@ -1358,7 +1366,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
         let codec = if let Some(places) = self.truncate_display { codec.truncate_display(places) } else { codec };
         let codec = if self.numeric_only { codec.numeric_only() } else { codec };
-        let codec = match (self.refuse_letters, self.unreadable_as) {
+        let refuses_letters = self.refuse_letters || codec.refuses_letters();
+        let codec = match (refuses_letters, self.unreadable_as) {
             (true, Some(_)) => codec.refuse_letters_but_marks(),
             (true, None) => codec.refuse_letters(),
             (false, _) => codec,
@@ -2361,7 +2370,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         // The Enter that committed a value the host reports is the alert's: the enclosing dialog does not take it as
         // its default button.
-        if self.whole_only && cx.text(&text_part::<V>()).and_then(|outcome| outcome.committed).is_some_and(|note| note.held.is_some()) {
+        // A quiet field's number past the range is held to it with no alert for the Enter to wait on.
+        let reported = |held: f64| !(self.clamp_quietly && !rule.bounds().contains(&held));
+        if self.whole_only && cx.text(&text_part::<V>()).and_then(|outcome| outcome.committed).and_then(|note| note.held).is_some_and(reported) {
             cx.intents().take(Intent::Submit);
         }
     }
