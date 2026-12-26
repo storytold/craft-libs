@@ -4,7 +4,16 @@
 use craft_drawingml::chart::write::sidecar_part;
 pub(crate) use craft_drawingml::chart::write::{chart_xml, chartex_part};
 
-use crate::chart::Chart;
+use crate::chart::{Chart, ChartPart};
+
+/// Only chart-linked parts of the theme-override type, never the presentation's own theme.
+pub(crate) fn theme_override_part(name: &str, content_type: &str) -> bool {
+    content_type == "application/vnd.openxmlformats-officedocument.themeOverride+xml"
+        && craft_opc::normalize(name)
+            .strip_prefix("ppt/theme/themeoverride")
+            .and_then(|suffix| suffix.strip_suffix(".xml"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
 
 /// A fresh name for a kept part: `ppt/<folder>/keptN.<ext>`. The writer generates no `kept…`
 /// names and `n` is unique within the package, so a kept part never lands on (or duplicates) a
@@ -36,13 +45,14 @@ pub fn write_kept(pkg: &mut craft_opc::PackageOut, chart_name: &str, c: &Chart, 
     }
     // Original part name (normalized) → the name written.
     let mut names: HashMap<String, String> = HashMap::new();
-    for p in c.kept.parts.iter().filter(|p| kept_payload(&p.name)) {
+    for p in c.kept.parts.iter().filter(|p| kept_payload(p)) {
         let key = norm(&p.name);
         if names.contains_key(&key) {
             continue;
         }
         *n_kept += 1;
-        let new = kept_name(&p.name, *n_kept);
+        let new =
+            if theme_override_part(&p.name, &p.content_type) { format!("ppt/theme/themeOverride{n_kept}.xml") } else { kept_name(&p.name, *n_kept) };
         let ct = if !p.content_type.is_empty() { p.content_type.clone() } else { crate::mime_for(&p.name).to_string() };
         // An override per part: a kept part never sets the package-wide default for its extension.
         pkg.xml_part(&new, &ct, p.bytes.clone());
@@ -65,12 +75,15 @@ pub fn write_kept(pkg: &mut craft_opc::PackageOut, chart_name: &str, c: &Chart, 
     }
     let mut seen_payloads = std::collections::HashSet::new();
     // The kept parts' own relationships, pointed at the new names.
-    for p in c.kept.parts.iter().filter(|p| kept_payload(&p.name)) {
+    for p in c.kept.parts.iter().filter(|p| kept_payload(p)) {
         let norm_name = norm(&p.name);
         if !seen_payloads.insert(norm_name.clone()) {
             continue;
         }
         let Some(new_source) = names.get(&norm_name) else { continue };
+        if theme_override_part(&p.name, &p.content_type) {
+            continue;
+        }
         let rp = norm(&rels_path(&p.name));
         let Some(rels_part) = parts_by_norm.get(&rp) else { continue };
         let mut out = RelsOut::default();
@@ -88,6 +101,6 @@ pub fn write_kept(pkg: &mut craft_opc::PackageOut, chart_name: &str, c: &Chart, 
 }
 
 /// A kept part to write itself (relationships parts are rewritten from the relationships).
-fn kept_payload(name: &str) -> bool {
-    !name.to_ascii_lowercase().ends_with(".rels") && sidecar_part(name)
+fn kept_payload(p: &ChartPart) -> bool {
+    !p.name.to_ascii_lowercase().ends_with(".rels") && (sidecar_part(&p.name) || theme_override_part(&p.name, &p.content_type))
 }
