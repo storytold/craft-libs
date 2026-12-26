@@ -400,6 +400,38 @@ fn rich_roundtrip() {
     assert_eq!(structure(&imp2.project, imp2.sequences[0], TrackKind::Video), structure(&p, s, TrackKind::Video));
 }
 
+/// filmcraft#6729: the sound of a slowed or reversed clip carries its own Time Remap, so it is retimed like the picture.
+#[trial]
+fn the_sound_of_a_retimed_clip_keeps_its_speed_and_direction() {
+    let r = FrameRate::FPS_29_97;
+    let mut p = Project::new("P");
+    let a = media(&mut p, "/m/a.mov", true, true, r);
+    let s = sequence(&mut p, "Main", r, true);
+    let v1 = clip(&mut p, s, TrackKind::Video, 0, a, 0..30, 60);
+    let a1 = clip(&mut p, s, TrackKind::Audio, 0, a, 0..30, 60);
+    link(&mut p, s, &[v1, a1]);
+    let v2 = clip(&mut p, s, TrackKind::Video, 0, a, 40..70, 60);
+    let a2 = clip(&mut p, s, TrackKind::Audio, 0, a, 40..70, 60);
+    link(&mut p, s, &[v2, a2]);
+    {
+        let q = p.sequence_mut(s).unwrap();
+        for id in [v1, a1] {
+            q.find_item_mut(id).unwrap().1.speed = 0.5;
+        }
+        for id in [v2, a2] {
+            q.find_item_mut(id).unwrap().1.reverse = true;
+        }
+    }
+    let (imp, text, _) = fcp7_roundtrip(&p, s, &xopts());
+    let qs = imp.project.sequence(only_seq(&imp)).unwrap();
+    let audio = &qs.audio_tracks[0].items;
+    assert_eq!((audio[0].speed, audio[0].reverse), (0.5, false), "{text}");
+    assert_eq!((audio[1].speed, audio[1].reverse), (1.0, true), "{text}");
+    let video = &qs.video_tracks[0].items;
+    assert_eq!((video[0].speed, video[0].reverse), (0.5, false), "{text}");
+    assert_eq!((video[1].speed, video[1].reverse), (1.0, true), "{text}");
+}
+
 /// filmcraft#1868: a filter is written by the catalog's stable name, which other applications read back.
 #[trial]
 fn grading_keeps_its_interchange_name() {
