@@ -697,6 +697,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The text a step of this pass put in, in the shown unit, for a field that applies on commit: the next step of
     /// the same pass starts from it, as the draft changes only in the next pass.
     drafted: Option<f64>,
+    /// The resting text the text part ran with this pass (`plain_edit`). `parts` runs once more after an edit moved the
+    /// value, and `options.resting` is then the new value's, which the text part does not show yet.
+    rested: Option<String>,
     /// The inside label's glyph before the text (`EnvView::inside_label`), measured in measure and parts for paint.
     leading: Vec<Adornment>,
     /// The unit, chevrons and any trailing step strip, measured in measure and parts for paint.
@@ -850,6 +853,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             stepped: false,
             step_ran: false,
             drafted: None,
+            rested: None,
             leading: Vec::new(),
             trailing: Vec::new(),
             value_width: 0.0,
@@ -1283,7 +1287,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             return None;
         }
         let text = cx.text(&text_part::<V>())?.layout.as_ref()?.full().trim_end();
-        if self.options.resting.as_deref().is_some_and(|resting| resting.trim_end() == text) {
+        if self.rested.as_deref().or(self.options.resting.as_deref()).is_some_and(|resting| resting.trim_end() == text) {
             return None;
         }
         let (_, after) = self.affixes(&cx.env)?;
@@ -2316,6 +2320,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// field that takes typed text is a text field: like `TextField` it keeps its own Tab stop and its Up and Down
     /// steps in a tool bar or a radio group's body, whose groups are for their own items.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.plain_edit {
+            self.rested.clone_from(&self.options.resting);
+        }
         if self.face == NumberFace::Readout {
             cx.join_roving();
         }

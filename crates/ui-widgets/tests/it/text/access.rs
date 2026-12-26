@@ -294,21 +294,44 @@ fn a_plainly_typed_fields_unit_reads_once_on_every_frame_an_edit_ends() {
     }
 }
 
-/// A plainly typed field's resting text that does not end in its unit, here a derived value's "(-6 dB)", is read as
-/// shown: no second unit follows it.
+/// A plainly typed field's resting text that does not end in its unit, a derived value's "(-6 dB)" or a format's
+/// bare "-6.0", is read as shown: no unit follows it, also on each frame where a scrub or the wheel moves the value
+/// while the text part still shows the reading before.
 #[trial]
 fn a_plainly_typed_fields_derived_reading_gets_no_second_unit() {
     use craft_ui::text::{FieldLook, NumberField};
+    use egui::{Event, vec2};
 
-    let field = Rc::new(Cell::new(egui::Id::NULL));
-    let seen = field.clone();
-    let mut fixture = Fixture::new(move |ui| {
-        let mut shown = Some(-6.0);
-        let out = NumberField::new("Level", Bind::bound(&mut shown)).unit("dB").derived(true).plain_edit(true).look(FieldLook::Inline).show(ui);
-        seen.set(out.response.id);
-    });
-    fixture.settle();
-    let read = fixture.tree().value(field.get()).expect("the field's value");
-    assert_eq!(read.matches("dB").count(), 1, "{read:?}");
-    assert!(read.ends_with(')'), "the derived reading is what rests: {read:?}");
+    for (derived, units) in [(true, 1), (false, 0)] {
+        let value = Rc::new(Cell::new(Some(-6.0)));
+        let field = Rc::new(Cell::new(egui::Id::NULL));
+        let (held, seen) = (value.clone(), field.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut shown = held.get();
+            let number = NumberField::new("Level", Bind::bound(&mut shown)).range(-96.0..=24.0).step(1.0).unit("dB").plain_edit(true);
+            let number = if derived { number.derived(true) } else { number.format(|value| format!("{value:.1}")) };
+            seen.set(number.look(FieldLook::Inline).id_salt("level").show(ui).response.id);
+            held.set(shown);
+        });
+        fixture.settle();
+        let at = fixture.by_label("Level").expect("the field").center();
+        let frame = |fixture: &mut Fixture, step: &str, events: Vec<Event>| {
+            fixture.frame(events);
+            let read = fixture.tree().value(field.get()).unwrap_or_default();
+            assert_eq!(read.matches("dB").count(), units, "derived {derived}, {step}: {read:?}");
+        };
+        frame(&mut fixture, "rest", vec![]);
+        frame(&mut fixture, "down", vec![pointer::moved(at), pointer::press(at)]);
+        frame(&mut fixture, "drag", vec![pointer::moved(at + vec2(10.0, 0.0))]);
+        frame(&mut fixture, "drag on", vec![pointer::moved(at + vec2(20.0, 0.0))]);
+        frame(&mut fixture, "up", vec![pointer::release(at + vec2(20.0, 0.0))]);
+        frame(&mut fixture, "after the scrub", vec![]);
+        let scrubbed = value.get();
+        assert_ne!(scrubbed, Some(-6.0), "derived {derived}: the scrub moved the value");
+        frame(&mut fixture, "over", vec![pointer::moved(at)]);
+        frame(&mut fixture, "wheel", vec![pointer::wheel_lines(1.0)]);
+        frame(&mut fixture, "wheel on", vec![pointer::wheel_lines(1.0)]);
+        frame(&mut fixture, "after the wheel", vec![]);
+        assert_ne!(value.get(), scrubbed, "derived {derived}: the wheel moved the value");
+    }
 }
