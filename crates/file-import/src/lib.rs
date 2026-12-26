@@ -3,6 +3,7 @@
 //! Applications own only the mapping from these generic results into their document models and
 //! product-specific placement options. Format detection, supported import capabilities, reader
 //! selection, unit normalization, and raster codec dispatch live here.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use kurbo::{Affine, BezPath, PathEl, Point};
 

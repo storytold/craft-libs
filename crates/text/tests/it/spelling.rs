@@ -381,3 +381,18 @@ fn automation_reads_a_locked_check_all_layers_as_off_and_cannot_set_it() {
     assert_eq!(dialog.borrow_mut().take_action(), None, "no new search is asked for");
     assert!(dialog.borrow().all_layers_checked(), "the remembered state stays on");
 }
+
+/// A refused list that ticked Check All Layers leaves the box, the misspelling shown and Change To, and asks for no new
+/// search.
+#[trial]
+fn a_refused_list_leaves_the_misspelling_shown_and_asks_for_no_search() {
+    let (mut fixture, dialog) = shown_dialog(CheckSpellingDialog::new(two_documents()));
+    press(&mut fixture, "Ignore");
+    assert!(dialog.borrow_mut().take_action().is_some(), "Ignore reports its word");
+    let before = dialog.borrow().json_fields();
+    let list = [("changeTo", json!("x")), ("allLayers", json!(true)), ("noSuchField", json!(1))].map(|(field, value)| (field.to_owned(), value));
+    let refused = dialog.borrow_mut().set_json_fields(fixture.ctx(), &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(dialog.borrow().json_fields(), before, "the second misspelling is still shown");
+    assert_eq!(dialog.borrow_mut().take_action(), None, "no new search is asked for");
+}
