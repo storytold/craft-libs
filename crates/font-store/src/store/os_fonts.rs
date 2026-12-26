@@ -409,7 +409,7 @@ impl LedgerFile {
     /// something else is in its place. A registered font at that path is another program's.
     fn left_aside(&self) -> bool {
         let meta = std::fs::symlink_metadata;
-        self.withdrawing && meta(&self.path).is_ok() && meta(aside(&self.path, "removing")).is_ok_and(|m| m.is_file())
+        self.withdrawing && meta(&self.path).is_ok() && meta(&aside(&self.path, "removing")).is_ok_and(|m| m.is_file())
     }
 
     /// Deletes the copy that is [`LedgerFile::left_aside`]. `true` while it can't be read or
