@@ -547,10 +547,16 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
                                 _ => g.width,
                             }
                         }
-                        None => match vmetrics {
-                            Some((w1, _)) => w1,
-                            None => estimated_width(&leaf, key_code(code).unwrap_or(0)),
-                        },
+                        None => {
+                            let space = matches!(key, crate::read::composite::Key2::Code(c) if glyph_name(&leaf, c) == b"space");
+                            if draw && !space {
+                                warn_undrawn(ip, &leaf);
+                            }
+                            match vmetrics {
+                                Some((w1, _)) => w1,
+                                None => estimated_width(&leaf, key_code(code).unwrap_or(0)),
+                            }
+                        }
                     }
                 }
             };
@@ -585,6 +591,19 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
 /// memory its place in the list of glyphs takes.
 const GLYPH_STEPS: u64 = 10;
 const GLYPH_JOB_BYTES: usize = 96;
+
+/// Say (once per font name) that a font's letters are missing from the output.
+fn warn_undrawn(ip: &mut Interp, font: &PDict) {
+    if ip.gs.nulldev {
+        return;
+    }
+    let name = font.get_name(b"CIDFontName").or_else(|| font.get_name(b"FontName")).map(|n| crate::read::ops::basic::text_of(&n));
+    let warning = format!("font {}: letters not drawn", String::from_utf8_lossy(name.as_deref().unwrap_or(b"(unnamed)")));
+    // A program can make any number of fonts, so the list is bounded.
+    if ip.warnings.len() < 100 && !ip.warnings.contains(&warning) {
+        ip.warnings.push(warning);
+    }
+}
 
 fn key_code(code: u32) -> Option<u8> {
     u8::try_from(code).ok()
@@ -702,11 +721,14 @@ pub fn cshow(ip: &mut Interp) -> R {
 }
 
 pub fn glyphshow(ip: &mut Interp) -> R {
-    let _ = ip.pop()?;
+    let glyph = ip.pop()?;
     // Advance by an average glyph.
     let font = ip.gs.font.clone().ok_or(PsErr::Ps("invalidfont"))?;
     let (wx, wy) = font_matrix(&font).delta(500.0, 0.0);
     if let Some((cx, cy)) = ip.gs.cur {
+        if crate::read::ops::basic::text_of(&glyph) != b"space" {
+            warn_undrawn(ip, &font);
+        }
         let (dx, dy) = ip.gs.ctm.delta(wx, wy);
         ip.gs.cur = Some((cx + dx, cy + dy));
     }
