@@ -47,11 +47,13 @@ pub struct ArtboardTool {
 }
 
 /// A drag on the pasteboard.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Drag {
     /// A new board, or a marquee.
     run: Option<Run<Rect>>,
     press: Pos2,
+    /// The screen position `at` was read from: the press's, then the last `drag` call's.
+    pos: Pos2,
     start: Point,
     at: Point,
     /// The new board is a square (Shift).
@@ -164,33 +166,36 @@ impl ArtboardTool {
     }
 
     /// The board a drag draws now: past the slop and at least a pixel wide and tall.
-    fn drawn(drag: &Drag, slop: f32, pointer: Pos2) -> Option<Rect> {
+    fn drawn(drag: &Drag, slop: f32) -> Option<Rect> {
         let rect = drag.board();
-        (drag.run.is_some() && pointer.distance(drag.press) > slop && rect.width() >= 1.0 && rect.height() >= 1.0).then_some(rect)
+        (drag.run.is_some() && drag.pos.distance(drag.press) > slop && rect.width() >= 1.0 && rect.height() >= 1.0).then_some(rect)
     }
 
-    /// Takes the running drag to `pointer` and its Shift and Alt, reports the change of the board and returns it.
-    fn follow(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> Option<Rect> {
-        let at = Self::point(pointer, cx)?;
+    /// Takes the running drag's Shift and Alt from `pointer`, not its position, and reports the change of the board.
+    fn hold(&mut self, pointer: &ToolPointer, slop: f32) {
         let square = self.square(pointer);
-        let drag = self.drag.as_mut()?;
-        (drag.at, drag.square, drag.centre) = (at, square, pointer.mods.alt);
-        let rect = Self::drawn(drag, cx.slop, pointer.pos)?;
-        if let Some(run) = drag.run.as_mut() {
+        let Some(drag) = self.drag.as_mut() else { return };
+        (drag.square, drag.centre) = (square, pointer.mods.alt);
+        if let Some(rect) = Self::drawn(drag, slop)
+            && let Some(run) = drag.run.as_mut()
+        {
             self.events.extend(run.follow(rect).into_iter().map(ArtboardEvent::Draw));
         }
-        Some(rect)
     }
 }
 
 impl CanvasTool for ArtboardTool {
-    /// Hands the host the overlay's snap lines of this pass and, while a board is drawn, takes it to the pointer and
-    /// hands over its lines: every pass, also those where the pointer rests and the host calls no `drag`, so a Shift
-    /// or Alt pressed or released there shows at once.
+    /// Hands the host the overlay's snap lines of this pass and, while a board is drawn, takes its Shift and Alt and
+    /// hands over the lines of the board under the pointer: every pass, also those where the pointer rests and the host
+    /// calls no `drag`, so a Shift or Alt pressed or released there shows at once. Only `drag` takes the board to
+    /// another point: the pointer here may already be a hover after this pass's release.
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         cx.add_snapped(std::mem::take(&mut self.overlay_snapped));
         let Some(pointer) = cx.pointer else { return };
-        if let Some(rect) = self.follow(&pointer, cx) {
+        self.hold(&pointer, cx.slop);
+        let Some(at) = Self::point(&pointer, cx) else { return };
+        let Some(drag) = self.drag.as_ref() else { return };
+        if let Some(rect) = Self::drawn(&Drag { at, pos: pointer.pos, ..drag.clone() }, cx.slop) {
             cx.add_aligned(rect);
         }
     }
@@ -220,12 +225,17 @@ impl CanvasTool for ArtboardTool {
             let label = label(&cx.words::<ArtboardToolWords>().new_board);
             Some(Run::new(self.fresh(), label, Rect::from_origin_size(at, (0.0, 0.0))))
         };
-        self.drag = Some(Drag { run, press: pointer.pos, start: at, at, square: self.square(pointer), centre: pointer.mods.alt });
+        let (press, square, centre) = (pointer.pos, self.square(pointer), pointer.mods.alt);
+        self.drag = Some(Drag { run, press, pos: press, start: at, at, square, centre });
         ToolAction::Claimed
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        self.follow(pointer, cx);
+        let Some(at) = Self::point(pointer, cx) else { return };
+        if let Some(drag) = self.drag.as_mut() {
+            (drag.at, drag.pos) = (at, pointer.pos);
+        }
+        self.hold(pointer, cx.slop);
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
