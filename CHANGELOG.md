@@ -2602,6 +2602,18 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - Breaking: `read` takes the third argument. A caller that wants the earlier limit passes
   `Instant::now() + Duration::from_secs(5)`.
 
+### craft-update: an app's one-run environment variables stay out of child processes
+
+- `process::set_child_env` registers a process-wide filter that `craft-update` applies to every `Command` built through
+  `process::command` (including the Windows update helper, the Unix and Flatpak restart helpers, and the file manager)
+  and when the Windows update helper starts the updated app, so an app can strip its own one-run environment variables
+  (storytold/craft-libs#9100). An app sets it once at startup; later calls are ignored, and apps that never call it see
+  no change. The Windows update helper is a separate process: it applies the filter to the updated app only when the
+  app also registers it there before calling `self_update::finish`; variables removed when the helper started stay absent
+  through inheritance.
+  On Flatpak the filter applies to the `flatpak-spawn` restart helper only: the relaunched app gets its environment
+  from `flatpak run`, so a variable set by a persistent Flatpak override still reaches it.
+
 ### craft-shx: the box AutoCAD lays a shape out by (breaking)
 
 - `Glyph::extent` is the box AutoCAD measures an SHX shape by when it wraps and justifies MTEXT, `None` for a shape that

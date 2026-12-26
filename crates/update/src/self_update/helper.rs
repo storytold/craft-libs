@@ -81,15 +81,30 @@ pub(super) fn windows_helper(app: &App, paths: &Paths, release: &Release, pid: u
     std::fs::create_dir_all(&dir).map_err(|e| format!("couldn't schedule the update ({e})"))?;
     let helper = dir.join(program.file_name().ok_or("this program has no file name")?);
     std::fs::copy(&program, &helper).map_err(|e| format!("couldn't schedule the update ({e})"))?;
-    let mut cmd = process::command(&helper);
-    cmd.args(helper_args(pid, exe, finish));
-    clear_pretend_version(&mut cmd, app);
+    let cmd = windows_helper_command(app, &helper, pid, exe, finish);
     let (paths, release) = (paths.clone(), release.clone());
     Ok(Restart::later(move || {
         mark_installed(&paths, &release);
         let started = process::spawn_detached(cmd).map_err(|e| format!("couldn't schedule the update ({e})"));
         unmark_unless_scheduled(&paths, started)
     }))
+}
+
+/// Builds the command that starts the Windows update helper.
+#[cfg(windows)]
+pub(super) fn windows_helper_command(app: &App, helper: &Path, pid: u32, exe: &Path, finish: &Finish) -> std::process::Command {
+    let mut cmd = process::command(helper);
+    cmd.args(helper_args(pid, exe, finish));
+    clear_pretend_version(&mut cmd, app);
+    cmd
+}
+
+/// Builds the command the Windows update helper uses to start the updated app.
+#[cfg(windows)]
+pub(super) fn restart_command(exe: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new(exe);
+    process::apply_child_env(&mut cmd);
+    cmd
 }
 
 /// Finishes an update when this program was started as the update helper; `args` are its
@@ -117,7 +132,7 @@ pub fn finish(app: &App, args: &[OsString]) -> Option<Result<(), String>> {
     let wait = |pid| process::wait_for_exit(pid, std::time::Duration::from_secs(60));
     let start = |exe: &Path| {
         signed_like(app, &me, exe)
-            .and_then(|()| process::spawn_detached(std::process::Command::new(exe)).map_err(|e| format!("couldn't start {} ({e})", exe.display())))
+            .and_then(|()| process::spawn_detached(restart_command(exe)).map_err(|e| format!("couldn't start {} ({e})", exe.display())))
     };
     Some(finish_step(app, &me, &paths, pid, exe, &step, registered, &wait, &start))
 }
