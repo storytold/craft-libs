@@ -337,6 +337,37 @@ fn area_tabs_are_named_show() {
     assert_eq!(rig.names_with(Role::TAB_LIST, ""), ["Show:"]);
 }
 
+/// The table takes its share of a dialog that its footer makes wider than the page: with only a few short entries as
+/// tabs over it, and with a column heading that makes the table the widest part of the page.
+#[trial]
+fn the_table_takes_its_share_of_the_dialog_under_a_few_short_tabs() {
+    let table = |tabs: bool, count: usize, heading: Option<&'static str>| {
+        let rig = Rig::tuned(Platform::Mac, |options| {
+            options.area_tabs = tabs;
+            options.own_areas = true;
+            let tools = Area::new("tools", "Tools", is_tool);
+            let tools = match heading {
+                Some(heading) => tools.heading(heading),
+                None => tools,
+            };
+            options.areas = vec![tools, Area::new("menu", "Menu", |def| !is_tool(def))];
+            options.areas.truncate(count);
+        });
+        assert_eq!(rig.names_with(Role::TAB, "").len(), if tabs { count } else { 0 });
+        (rig.named("Commands", Role::TABLE).rect, rig.fixture.by_role(Role::DIALOG).first().expect("the dialog").rect, rig)
+    };
+    let (beside_select, ..) = table(false, 1, None);
+    let long = "Tool Panel Commands and Their Hidden Tools";
+    for (tabs, count, heading) in [(true, 1, None), (true, 2, None), (false, 1, Some(long))] {
+        let (shown, dialog, rig) = table(tabs, count, heading);
+        assert!(shown.width() > 0.55 * dialog.width(), "{count} areas, tabs {tabs}: the table takes its share: {shown:?} in {dialog:?}");
+        assert!((shown.width() - beside_select.width()).abs() < 1.0, "as under the Show select: {shown:?} against {beside_select:?}");
+        assert!(rig.has("Marquee Tool: M"), "the row has room for its shortcut");
+        let add = rig.find("Add a shortcut to Marquee Tool").rect;
+        assert!(shown.contains_rect(add) && add.width() >= 16.0, "and for its add button: {add:?} in {shown:?}");
+    }
+}
+
 /// With `keep_empty_areas`, Show lists an app's own entry even when it holds no catalog entry, and its table says that
 /// category has no commands yet. Without it the entry is left out, and the dialog opens on the entry that has rows.
 #[trial]

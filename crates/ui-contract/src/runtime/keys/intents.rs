@@ -147,11 +147,24 @@ impl Intents {
         }
     }
 
-    /// Takes keyboard activation and returns the modifiers of the press that caused it.
-    pub(crate) fn take_activation(&mut self) -> Option<Mods> {
+    /// Takes keyboard activation and returns the modifiers of the press that caused it, with the press's place among the
+    /// frame's events.
+    pub(crate) fn take_activation(&mut self) -> Option<(Mods, Option<usize>)> {
         let at = self.items.iter().position(|(item, taken)| !taken && item.same_kind(&Intent::Activate))?;
         self.items[at].1 = true;
-        Some(self.sources.get(at).and_then(|source| *source).map_or(Mods::NONE, |source| source.mods))
+        let source = self.sources.get(at).copied().flatten();
+        Some((source.map_or(Mods::NONE, |source| source.mods), source.map(|source| source.place)))
+    }
+
+    /// Takes the pass's `intent`s up to the first that a press gave, leaving out the auto-repeats of a held key: for an
+    /// intent that toggles something. Returns whether there was such a press.
+    pub(crate) fn take_press(&mut self, ctx: &Context, intent: &Intent) -> bool {
+        while let Some((_, place)) = self.take_where_placed(|held| held == intent) {
+            if !super::is_repeat(ctx, place) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Leaves an intent this pass's taker took to the enclosing scope, in the same pass: the next taker gets it. No
