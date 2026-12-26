@@ -7,16 +7,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use craft_host::{AppInfo, Host};
 use craft_ui::buttons::IconButton;
-use craft_ui::contract::{Bind, Role};
+use craft_ui::contract::{Bind, MemoView, Role};
 use craft_ui::patterns::whats_new::{
     WhatsNew, WhatsNewButton, WhatsNewCommand, WhatsNewDialog, WhatsNewEntry, WhatsNewError, WhatsNewPicture, dot_enabled, set_dot_enabled,
 };
 use craft_ui::runtime::commands::{CommandState, resolve};
-use craft_ui::runtime::env::{Direction, Scale};
+use craft_ui::runtime::env::{Direction, Scale, Words, WordsOverride, with_env};
 use craft_ui::runtime::memory::{SaveKey, saved_value};
 use craft_ui::runtime::open::OpenRequest;
 use craft_ui::testing::{Fixture, Target, trial};
-use egui::{Context, Key, Modifiers, vec2};
+use egui::{Context, Key, Modifiers, Ui, vec2};
 
 const NOTES: &str = "https://example.org/notes";
 const PICTURE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3 2"><rect width="3" height="2" fill="#3b6fd8"/></svg>"##;
@@ -56,15 +56,22 @@ fn rig(whats_new: WhatsNew) -> Rig {
             on.set(to);
         }
     });
-    fixture.window(vec2(900.0, 800.0)).idle(30);
-    Rig { fixture, open, list, setting, shown }
+    fixture.window(vec2(900.0, 800.0));
+    let mut rig = Rig { fixture, open, list, setting, shown };
+    rig.settle();
+    rig
 }
 
 impl Rig {
+    /// Frames until the dialog's fade has ended and its layout stands.
+    fn settle(&mut self) {
+        self.fixture.idle(3).advance(1.0).idle(3);
+    }
+
     /// Opens or closes the dialog and waits for it.
     fn set_open(&mut self, on: bool) {
         self.open.set(on);
-        self.fixture.idle(30);
+        self.settle();
     }
 
     /// How many New badges show.
@@ -173,9 +180,9 @@ fn what_was_seen_and_the_dot_setting_are_stored() {
     assert!(!dot_enabled(last.ctx()) && !marked_state(last.ctx(), &later));
 }
 
-/// Whether the state `list` gives for the command under `ctx` has the dot.
+/// Whether the state `list`, with one entry unread, gives for the command under `ctx` has the dot.
 fn marked_state(ctx: &Context, list: &WhatsNew) -> bool {
-    list.command_state(ctx) != CommandState::new().enabled(true)
+    list.command_state(ctx) == CommandState::new().enabled(true).marked(true).hint("1 new feature")
 }
 
 #[trial]
@@ -197,6 +204,37 @@ fn the_labelled_button_counts_unread_entries_in_words() {
     assert!(fixture.by_label("1 new feature").is_none());
 }
 
+/// A memoized view replays what it showed until something it read changes. The count is read from the saved settings,
+/// which no view is run for, so it follows the state of the button's command, with the dot on or off.
+#[trial]
+fn a_memoized_view_drops_the_count_once_the_entries_are_seen() {
+    for dot in [true, false] {
+        let whats_new = list(&["a"]);
+        let mut fixture = Fixture::new(|ui| {
+            let _ = MemoView::new("start", (), |_: &mut (), ui: &mut Ui| WhatsNewButton::new(&list(&["a"])).labelled().show(ui)).show(ui);
+        });
+        fixture.room(vec2(400.0, 100.0)).idle(2);
+        set_dot_enabled(fixture.ctx(), dot);
+        assert_eq!(marked(&mut fixture, &whats_new), dot);
+        fixture.idle(4);
+        assert!(fixture.by_label("1 new feature").is_some(), "dot on: {dot}");
+        whats_new.mark_seen(fixture.ctx());
+        assert!(!marked(&mut fixture, &whats_new));
+        assert!(fixture.by_label("1 new feature").is_none(), "dot on: {dot}");
+    }
+}
+
+#[trial]
+fn the_count_is_in_the_words_of_the_scope_the_button_stands_in() {
+    let whats_new = list(&["a", "b"]);
+    let words = Arc::new(Words::english().with_plural(|_, n, _, other| (other == "{n} new features").then(|| format!("{n} neue Funktionen"))));
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(ui, |scope| scope.words = Some(WordsOverride::Replace(words.clone())), |ui| WhatsNewButton::new(&whats_new).labelled().show(ui));
+    });
+    fixture.room(vec2(400.0, 100.0)).idle(2);
+    assert!(fixture.by_label("2 neue Funktionen").is_some());
+}
+
 #[trial]
 fn an_app_without_entries_shows_nothing() {
     let mut rig = rig(WhatsNew::default());
@@ -215,7 +253,8 @@ fn an_app_without_entries_shows_nothing() {
 fn show_me_reports_its_entry_and_closes_the_list() {
     let mut rig = rig(list(&["a", "b"]));
     let show_me = rig.labelled("Show Me: Feature b");
-    rig.fixture.click(&show_me).idle(30);
+    rig.fixture.click(&show_me);
+    rig.settle();
     assert_eq!(*rig.shown.borrow(), [Arc::from("b")]);
     assert!(!rig.open.get(), "the list is out of the way of what it shows");
 }
@@ -231,7 +270,8 @@ fn the_keyboard_reaches_show_me() {
         rig.fixture.key(Key::Tab, Modifiers::NONE).idle(2);
     }
     assert_eq!(rig.fixture.tree().focused_key(), show_me, "Tab reaches the button");
-    rig.fixture.key(Key::Space, Modifiers::NONE).idle(30);
+    rig.fixture.key(Key::Space, Modifiers::NONE);
+    rig.settle();
     assert_eq!(*rig.shown.borrow(), [Arc::from("a")]);
 }
 
@@ -308,22 +348,19 @@ fn seen_ids_of_earlier_versions_are_kept_up_to_a_limit() {
 
 #[trial]
 fn the_list_mirrors_and_keeps_its_footer_in_a_small_window() {
-    let ids: Vec<String> = (0..12).map(|at| format!("e{at}")).collect();
-    let many = WhatsNew::new(ids.iter().map(|id| entry(id))).and_then(|list| list.release_notes(NOTES)).expect("distinct ids");
-    for scale in [1.0, 2.0] {
-        let window = vec2(700.0, 600.0) * scale;
-        let mut starts = Vec::new();
-        for direction in [Direction::Ltr, Direction::Rtl] {
-            let mut rig = rig(many.clone());
-            rig.fixture.window(window).scale(Scale::new(scale)).direction(direction).idle(30);
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, window);
-            for label in ["Close", "Release Notes", "Show a dot when there is something new"] {
-                let at = rig.labelled(label).rect;
-                assert!(screen.contains_rect(at), "{label} at {at:?} is in the {scale}x window {direction:?}");
-            }
-            let (name, notes) = (rig.labelled("Feature e0").rect, rig.labelled("Release Notes").rect);
-            starts.push(name.center().x < notes.center().x);
+    let many = list(&["a", "b", "c", "d", "e", "f"]).release_notes(NOTES).expect("an https address");
+    let mut rig = rig(many);
+    for (scale, direction) in [(1.0, Direction::Ltr), (2.0, Direction::Rtl)] {
+        let window = vec2(700.0, 400.0) * scale;
+        rig.fixture.window(window).scale(Scale::new(scale)).direction(direction);
+        rig.settle();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, window);
+        for label in ["Close", "Release Notes", "Show a dot when there is something new"] {
+            let at = rig.labelled(label).rect;
+            assert!(screen.contains_rect(at), "{label} at {at:?} is in the {scale}x window {direction:?}");
         }
-        assert_eq!(starts, [true, false], "the names stand at the reading start at {scale}x");
+        let (name, notes) = (rig.labelled("Feature a").rect, rig.labelled("Release Notes").rect);
+        let at_left = name.center().x < notes.center().x;
+        assert_eq!(at_left, direction == Direction::Ltr, "the names stand at the reading start at {scale}x");
     }
 }

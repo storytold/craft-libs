@@ -93,15 +93,17 @@ fn dot_off_key() -> SaveKey {
     SaveKey::new("craft_ui.whats_new_dot_off")
 }
 
-/// Whether unread entries put a dot on the button: the user's setting, on until they turn it off. The dialog has a
-/// check box for it; an app can show it in its own settings too.
+/// Whether unread entries put a dot on the icon button: the user's setting, on until they turn it off. The dialog has a
+/// check box for it; an app can show it in its own settings too. The labelled button's count does not depend on it.
 pub fn dot_enabled(ctx: &Context) -> bool {
     !saved_value::<bool>(ctx, &dot_off_key())
 }
 
 /// Sets [`dot_enabled`]. It is stored with the app's settings. Call it from inside a frame: before the first one the
-/// settings are not loaded and nothing is stored. A change asks for a frame, for which the app publishes the command's
-/// state again.
+/// settings are not loaded, so a change holds for this run only and the stored value is not read. A call that repeats
+/// the value [`dot_enabled`] gives does nothing: turning the dot on before the first frame, when it is on by default,
+/// leaves the stored value to load with that frame. A change asks for a frame, for which the app publishes the
+/// command's state again.
 pub fn set_dot_enabled(ctx: &Context, on: bool) {
     if on == dot_enabled(ctx) {
         return;
@@ -268,8 +270,9 @@ impl WhatsNew {
     }
 
     /// Marks every entry seen. The dialog does this when it shows; an app calls it in a frame of its first run, when
-    /// every feature is new to the user and none is news. Before the first frame the settings are not loaded and
-    /// nothing is stored. A change asks for a frame, for which the app publishes the command's state again.
+    /// every feature is new to the user and none is news. Before the first frame the settings are not loaded, so a call
+    /// then holds for this run only: nothing is stored, and the stored ids are not read. A change asks for a frame, for
+    /// which the app publishes the command's state again.
     pub fn mark_seen(&self, ctx: &Context) {
         if self.unread(ctx) == 0 {
             return;
@@ -283,9 +286,9 @@ impl WhatsNew {
         ctx.request_repaint();
     }
 
-    /// The state of [`WhatsNewCommand::Open`] for the app to publish each frame: enabled while there are entries, and,
-    /// while some are unread and [`dot_enabled`] is on, marked with a dot whose description gives their number in the
-    /// language of the root scope.
+    /// The state of [`WhatsNewCommand::Open`] for the app to publish each frame: enabled while there are entries. While
+    /// some are unread, its description gives their number in the language of the root scope, and it is marked with a dot
+    /// when [`dot_enabled`] is on.
     ///
     /// Before the first frame the settings are not loaded, so the state has no dot, and it asks for a second frame, for
     /// which the app publishes the state again.
@@ -297,19 +300,18 @@ impl WhatsNew {
             }
             return state;
         }
-        match self.told(ctx) {
-            Some(unread) if dot_enabled(ctx) => state.marked(true).hint(unread),
-            _ => state,
+        match self.told(ctx, &Env::of_root(ctx)) {
+            // The hint stands with the dot off too: a memoized view that shows the labelled button's count runs again
+            // when the state of the button's command changes, and by nothing else the count changes with.
+            Some(unread) => state.marked(dot_enabled(ctx)).hint(unread),
+            None => state,
         }
     }
 
-    /// The number of unread entries in words, `None` while there are none.
-    fn told(&self, ctx: &Context) -> Option<String> {
+    /// The number of unread entries in the words of `env`, `None` while there are none.
+    fn told(&self, ctx: &Context, env: &Env) -> Option<String> {
         let unread = self.unread(ctx) as u64;
-        (unread > 0).then(|| {
-            let env = Env::of_root(ctx);
-            env.words::<WhatsNewWords>().unread.text(unread, &env.format().integer(unread))
-        })
+        (unread > 0).then(|| env.words::<WhatsNewWords>().unread.text(unread, &env.format().integer(unread)))
     }
 }
 
@@ -341,7 +343,7 @@ impl<'a> WhatsNewButton<'a> {
             IconButton::command(IconId::new("bell"), WhatsNewCommand::Open).show(ui);
             return;
         }
-        let unread = self.whats_new.told(ui.ctx());
+        let unread = self.whats_new.told(ui.ctx(), &Env::of(ui));
         Row::new().show(ui, |ui, _| {
             Button::command(WhatsNewCommand::Open).show(ui);
             if let Some(unread) = &unread {
@@ -439,7 +441,7 @@ impl<'a> WhatsNewDialog<'a> {
         let shown = Cell::new(false);
         let out = RefCell::new(WhatsNewOutput::default());
         let result = dialog.show(ui, |ui, cx| {
-            // A sizing or measuring run keeps no memory, so the badges would be lost if it marked the entries seen.
+            // A sizing or measuring run shows the user nothing.
             if !ui.is_sizing_pass() && crate::runtime::measure::effect(ui.ctx(), "whats_new_seen") {
                 shown.set(true);
             }
