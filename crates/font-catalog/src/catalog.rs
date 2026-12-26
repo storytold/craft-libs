@@ -756,7 +756,7 @@ impl FileStamp {
         }
     }
 
-    fn of(meta: &std::fs::Metadata) -> Self {
+    pub(crate) fn of(meta: &std::fs::Metadata) -> Self {
         Self { len: meta.len(), modified: meta.modified().ok() }
     }
 
@@ -973,20 +973,6 @@ pub fn open_font_file(path: &Path) -> std::io::Result<std::fs::File> {
 pub fn read_suitcase_fonts(path: &Path) -> std::io::Result<Vec<Vec<u8>>> {
     let meta = std::fs::metadata(path)?;
     if crate::suitcase::check_suitcase_of(path, &meta)? { crate::suitcase::read_fonts(path, None) } else { Ok(Vec::new()) }
-}
-
-/// The fonts at the places `indexes` of the Mac suitcase at `path`, from one read of its resource fork. Without a limit
-/// (`u64::MAX`), a fork keeps the legacy read of its first 256 MiB; a limit refuses a larger fork, so no font is larger
-/// than `max`.
-fn suitcase_fonts(
-    path: &Path,
-    confinement: Option<&Confinement>,
-    max: u64,
-    indexes: &HashSet<u32>,
-) -> Result<HashMap<u32, Arc<[u8]>>, FontFileError> {
-    let fonts =
-        if max == u64::MAX { crate::suitcase::read_fonts(path, confinement)? } else { crate::suitcase::read_fonts_within(path, max, confinement)? };
-    Ok((0..).zip(fonts).filter(|(index, _)| indexes.contains(index)).map(|(index, font)| (index, font.into())).collect())
 }
 
 /// `bytes`, or an error when they are more than `max`.
@@ -1598,8 +1584,11 @@ impl Catalog {
     }
 
     /// Like [`Catalog::load`], with a byte limit on the actual file, resource fork or shared bytes.
-    /// Reads at most one byte past `max` even if the file has grown or been replaced since the scan.
+    /// Reads at most one byte past `max` of a file even if it has grown or been replaced since the scan.
     /// `u64::MAX` is [`Catalog::load`]: a resource fork past its 256 MiB read cap gives the fonts of that prefix.
+    /// With any other `max`, a Mac suitcase font's resource fork of more than `max` bytes, or of more than 256 MiB, is
+    /// refused before it is read. Only the list of the fork's fonts and the face's own font are read, and a fork that
+    /// changes meanwhile is an error.
     ///
     /// # Errors
     ///
@@ -1619,7 +1608,7 @@ impl Catalog {
         }
         let path = face.path.as_deref().ok_or(FontFileError::Gone)?;
         if crate::suitcase::check_suitcase(path)? {
-            let mut fonts = suitcase_fonts(path, face.confinement(), max, &HashSet::from([face.index]))?;
+            let mut fonts = crate::suitcase::fonts_at(path, face.confinement(), max, &HashSet::from([face.index]))?;
             return Ok(FontData { bytes: fonts.remove(&face.index).ok_or(FontFileError::NotAFont)?, index: 0 });
         }
         self.load_from_file(path, face, max)
@@ -1631,8 +1620,9 @@ impl Catalog {
     }
 
     /// [`Catalog::load_within`] of each of `faces`, in their order. The resource fork of a Mac suitcase font is opened and
-    /// read once for all its faces in `faces`, where loading them one by one reads the whole fork for each, and named
-    /// instances of one of its fonts share their bytes. When that one read fails, each of those faces gets its error.
+    /// read once for all its faces in `faces`, where loading them one by one opens it and reads its list of fonts for
+    /// each, and named instances of one of its fonts share their bytes. When that one read fails, each of those faces
+    /// gets its error.
     /// `max` is the limit for each file, not for all of them together.
     pub fn load_faces_within(&self, faces: &[FaceInfo], max: u64) -> Vec<Result<FontData, FontFileError>> {
         fn file_of(face: &FaceInfo) -> Option<(&Path, Option<&Confinement>)> {
@@ -1650,7 +1640,7 @@ impl Catalog {
             if !crate::suitcase::check_suitcase(path)? {
                 return Ok(None);
             }
-            suitcase_fonts(path, confinement, max, indexes).map(Some)
+            crate::suitcase::fonts_at(path, confinement, max, indexes).map(Some)
         };
         faces
             .iter()
