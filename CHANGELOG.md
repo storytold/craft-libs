@@ -15,6 +15,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   out as before.
 - Rows that run past a collection's view by half a point or less, as rounding can make them, show no scroll bar.
 
+### craft-dxf: a table style keeps its true colors
+
+- `TableStyle::read` takes the true colors of a TABLESTYLE for the text (group 420), the fill (421) and the borders
+  (422 to 427), and `Drawing` writes them after the nearest index. Both had the index alone.
+- `Color::of` and `TableStyle::read` skip a color group whose value is not a number. With a bad true color
+  the index holds; `Color::of` gave black.
+- `Table::read` and `TableStyle::read` leave out application-defined groups (`102 {` to `102 }`), whose codes belong to
+  the application. A group in one could be read as a color, a text or the start of a cell.
+- The documentation of `CellTypeStyle::borders` and `TableStyle::cell_types` gives the order the file has: top, inside
+  horizontal, bottom, left, inside vertical and right, and data, title and header. The values stay where they were. An app
+  that followed the old text should check which border and which cell type it takes.
+
 ### craft-ui-canvas: a rotation gesture turns the view after 5° and about the pointer
 
 - With `NavigationOptions::trackpad_rotate`, a trackpad rotation or a twist of touch fingers turns a `Canvas` view only
@@ -65,6 +77,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
   circles with two more about its center at 3, 6 and 12 pt. It no longer measures pairs of curves that can't hold a
   bridge. The work limit is unchanged.
 - `FaceMerger` merges the faces beside a thin overlap into one outline when other outlines of the art touch.
+
+### craft-font-manager: the date of a font list comes from craft-i18n instead of chrono
+
+- The fonts panel and the font sources work out the day a font list was issued with `craft_i18n::DateTime`, which uses
+  jiff, because chrono is unmaintained (RUSTSEC-2026-0543). They show the same UTC day as before, and the public API is
+  the same.
+
+### craft-cms: black point compensation fits the shadows of version 2 perceptual and saturation tables
+
+- With compensation on, a perceptual or saturation conversion into a version 2 gray, RGB or CMYK profile that has a
+  table for the intent now maps the source's black to the lightness where the table's shadows start. It used the
+  darkest color the device reaches, or device zero for gray and RGB, so shadows came out too light or lost detail.
+  Dark colors convert to slightly different values. Version 4 profiles, matrix profiles, the colorimetric intents and
+  conversions without compensation give the same values as before.
+- `black_point` returns that luminance for such a profile when `input` is false. `BlackPreserving` prints black alone as
+  light as the compensated conversion does, or with all of the black ink when that ink alone can't print as dark. It
+  returns `Unsupported` when the conversion prints a darker black more than 1 L\* lighter than a lighter one, and evens
+  out a smaller reversal. Two profiles with the same tables are never compensated to each other.
 
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
@@ -129,6 +159,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `layout::fits_one_line_narrowed` tells whether a line fits its room with every control at its least width.
 - The name prompt of a `Menu` row opens after the Manage presets button instead of before it.
 
+### craft-ui-patterns, craft-text: a refused `ui.dialog.set` list leaves Save PDF, Export As and Tab Stops as they were
+
+- When one of these dialogs refuses a field of a list, everything the fields before it changed goes back. Save PDF kept
+  the settings of the list's preset and lost the edits made over the opening one, its passwords included. Export As kept
+  the list's path, and wrote the selected row's options into the row the list selected. Tab Stops lost the selection,
+  the positions to be cleared and a position being typed.
+
 ### craft-ui-contract: a field in a `Row` leaves the control beside it its room
 
 - A container that fills its width, such as a `Field`, a `NamedPresetRow` or a `FooterBar`, narrows or wraps in a `Row`
@@ -155,6 +192,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
   or needs a port nothing listens on, no longer loses the number to another program. The craft-automation and
   craft-control tests use it.
+
+### craft-pdf: an ASCII85 string in a CMap may end over two lines
+
+- A CMap with a `<~ ~>` string whose `~` and `>` have a line end or other white space between them is read whole. The
+  string was a syntax error that lost its mapping and the ones after it. Apps change nothing.
 
 ### craft-pdf: a font's own glyphs for Indic conjuncts can be found by text
 
@@ -246,6 +288,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `secret::holds_secret` finds a binary secret key that comes after data of partial length, such as an encrypted
   message.
 
+### craft-openpgp: repeated User IDs and subkeys, and malformed signatures, in Public keys
+
+- When a key holds the same User ID more than once, a revocation on any copy counts, unless a newer certification on
+  any copy takes it back. Before, the address could stay in `PublicKey::addresses` and `KeyRing::for_address`.
+- A User ID or subkey that a key holds more than once is kept once, with the newest self-signature and the revocation
+  found on its copies. Before, the copies took up the room for User IDs and subkeys, and `KeyRing::insert` could leave
+  out a new subkey of the owner.
+- A signing subkey keeps working when its newest binding signature lacks the subkey's signature back to the primary key
+  and another of its binding signatures has it. The newest one still says when the subkey ends and whether it signs.
+  Before, `KeyRing::insert` could take a copy's binding for the newest one, and the subkey's signatures no longer
+  counted.
+- Of a subkey's binding signatures made in the same second, one that doesn't let it sign counts, then the one that ends
+  first, whatever order they come in. Before, it was the last one, and a copy of the key could change it.
+- A signing subkey whose signature back to the primary key uses MD5 no longer signs for the key.
+- `PublicKey::parse`, `parse_autocrypt` and `keys_in_message` leave out a key with a malformed revocation after a User ID
+  or a subkey, as they did for one after the primary key. One of version 2 or 3 is passed over, malformed or not, and so
+  is one after a user attribute or a subkey that can't be read.
+- A key is read, and told as revoked, when a revocation of the whole key checks and another one is malformed. A
+  malformed signature after the primary key that is no revocation is passed over. Before, both left out the key.
+- Each key of a binary block is read by itself. Before, a key could be left out because the one after it can't be read.
+- The documentation says that a revocation made by a Revocation Key (RFC 9580 §5.2.3.23, deprecated) is passed over.
+
 ### craft-svg: a drawing with many gradients opens in time that grows with their number
 
 - `vendor/usvg` is a copy of usvg 0.48.1 that lists the gradients, patterns, clip paths, masks and filters of a drawing
@@ -334,6 +398,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `LibraryAction` asks for. The panel keeps 200 small pictures, or as many as are in view when that is more, and empties
   its state when the account changes.
 - Its words are in the new set `LibraryWords`.
+
+### craft-menu: the Keyboard Shortcuts table keeps its width under a few short tabs
+
+- The table takes its share of a dialog that its buttons make wider than the table, the detail pane and the header.
+  With `Options::area_tabs` and one or two short areas it was as narrow as its column headings, and the shortcuts and
+  the add buttons had no room. Apps change nothing.
 
 ### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
 
@@ -658,6 +728,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   placed by the linked group's matrix. They were left out with the unsupported-objects warning.
 - A linked group that holds no objects, such as a blend, whose steps the file does not store, is still left out with
   that warning. `LeftOut::linked_groups` counts only these.
+
+### craft-cdr: clipping containers emptied by damage or a stream limit are counted
+
+- `LeftOut::emptied_clips` counts a clipping container whose clipped objects were lost before the drawing was built: a
+  list that can't be found or lies in a data stream past a limit, the chunks after an unreadable one, and a compressed
+  list that does not inflate. Such a container read as a plain shape and was not counted. A bitmap or text object that
+  names such a group counts too, with the unsupported-objects warning.
+- A container that lost objects is counted as well when all it keeps is text without characters or 1-bit bitmaps whose
+  pixels are all clear: of a color the object has none of, or left clear by the bitmap's mask. It still reads as an
+  `Object::Clip`.
 
 ### craft-print: a page that fails to print on Windows is named in the error
 
@@ -1012,6 +1092,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - With `HeaderPlace::end_capped(0.0)` the items take one control at every width. The tab strip has the rest of the line,
   where a drag moves the group, and the drag band narrows before any title is cut.
 - Tab and assistive technology reach end-placed items after the tabs.
+
+### craft-ui-panels: the empty room of a dock header's end items drags the group
+
+- With `HeaderPlace::End` beside a tab strip, a drag where the `group_header` items leave their room empty moves the
+  group, and a double press there minimizes it. A press there only focused the group's panel before, such as in the
+  space next to the drag band when the shown panel has no items. It still does. A press on an item, a disabled
+  framework control or a label with a tooltip included, moves and minimizes no group. A disabled egui widget of the
+  app's own is not told from the empty room. Existing `header_place` and `group_header` code needs no edit.
+- A header whose items have a large share, such as `HeaderPlace::end(0.7)`, no longer repaints every other frame at the
+  widths where its shrunk tabs start to fit beside one control.
 
 ### craft-ui-panels: a press on a tool slot closes its open flyout
 

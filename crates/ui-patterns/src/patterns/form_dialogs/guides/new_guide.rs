@@ -525,14 +525,14 @@ impl StackDialog for HostedNewGuideDialog {
     }
 
     /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the values as they
-    /// were before the first, and whether OK takes them: while the Position text does not parse, OK stays refused.
+    /// were before the first, and whether OK takes them: while the Position text does not parse, OK stays refused. When
+    /// the remembered values were not read before, they come in with the first field: an empty list leaves them out, and
+    /// a refusal takes them out again.
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
-        // The values to put back are the remembered ones, as the first set reads them.
-        self.recall(ctx);
-        let before = (self.values, self.ok_enabled);
+        let before = (self.values, self.recalled, self.ok_enabled);
         for (field, value) in fields {
             if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
-                (self.values, self.ok_enabled) = before;
+                (self.values, self.recalled, self.ok_enabled) = before;
                 return Err(refusal);
             }
         }

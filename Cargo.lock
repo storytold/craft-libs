@@ -3065,7 +3065,6 @@ dependencies = [
 name = "craft-font-manager"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "craft-behavior",
  "craft-font-catalog",
  "craft-font-cmap",
