@@ -3719,3 +3719,53 @@ fn a_memoized_picker_announces_an_unavailable_preview_once_per_opening() {
         assert_eq!(announced(&fx), 1, "the list opened again announces it again, once, under {motion:?}");
     }
 }
+
+/// In a form, a caller's preferred width does not raise the picker's least width: at `Proposal::Min`
+/// only its adornments count, as without a requested width, so a tight row keeps its label.
+#[trial]
+fn a_font_pickers_least_width_ignores_its_callers_width_in_a_form() {
+    use craft_behavior::Proposal;
+
+    let least = |chars: Option<u16>| {
+        let catalog = catalog_of(&[INTER_REGULAR]);
+        let seen = Rc::new(Cell::new(0.0f32));
+        let held = Rc::clone(&seen);
+        let mut fx = Fixture::new(move |ui| {
+            let mut family = "Inter".to_owned();
+            let mut picker = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).kind(FontPickerKind::Plain);
+            if let Some(chars) = chars {
+                picker = picker.width_chars(chars);
+            }
+            held.set(picker.measure_in(ui, Proposal::Min).x);
+        });
+        fx.in_room(Room::Window);
+        fx.settle();
+        seen.get()
+    };
+    let plain = least(None);
+    let requested = least(Some(40));
+    assert!((requested - plain).abs() < 0.5, "a requested width leaves the least width at its adornments: {requested} against {plain}");
+}
+#[trial]
+fn a_compact_font_pickers_least_size_keeps_its_short_length() {
+    use craft_behavior::Proposal;
+    let least = |chars: Option<u16>, compact: bool| {
+        let catalog = catalog_of(&[INTER_REGULAR]);
+        let seen = Rc::new(Cell::new((0.0f32, 0.0f32)));
+        let held = Rc::clone(&seen);
+        let mut fx = Fixture::new(move |ui| {
+            let mut family = "Inter".to_owned();
+            let mut picker = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).kind(FontPickerKind::Plain).compact(compact);
+            if let Some(c) = chars {
+                picker = picker.width_chars(c);
+            }
+            let s = picker.measure_in(ui, Proposal::Min);
+            held.set((s.x, s.y));
+        });
+        fx.in_room(Room::Window);
+        fx.settle();
+        seen.get()
+    };
+    assert!((least(Some(40), true).0 - least(None, true).0).abs() < 0.5);
+    assert!((least(Some(40), false).1 - least(None, false).1).abs() < 0.5);
+}
