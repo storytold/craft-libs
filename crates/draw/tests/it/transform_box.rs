@@ -7,8 +7,8 @@ use craft_behavior::geometry::{SnapKind, SnapLine, SnapOptions, SnapSuspend, Sna
 use craft_behavior::kurbo::{Affine, Point, Rect};
 use craft_behavior::{CanvasView, Cursor, CursorBadge, CursorIcon, EditEvent, GesturePhase, PaintedCursor, RulerUnits, Ticks};
 use craft_draw::ui::transform::{
-    BoundsReach, BoxLook, BoxReadout, BoxSnapLines, HandlePlacement, LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox,
-    TransformBoxOutput, TransformEdit, TransformOverlay, TransformReach, TransformSession, TransformSettings,
+    BoundsReach, BoxLook, BoxReadout, BoxSnapLines, HandlePlacement, LineEnd, LineEndDrag, LineEnds, LineLook, LineSide, LineSideDrag, RotateZone,
+    TransformBox, TransformBoxOutput, TransformEdit, TransformOverlay, TransformReach, TransformSession, TransformSettings,
 };
 use craft_keymap::{Mods, Platform};
 use craft_ui::canvas::{Canvas, RulerText, Snap};
@@ -106,6 +106,8 @@ struct Host {
     snap_lines: Vec<SnapLine>,
     /// Every free line end drag the passes reported.
     line_ends: Vec<LineEndDrag>,
+    /// Every drag of a line's side handle the passes reported.
+    line_sides: Vec<LineSideDrag>,
     turns: Vec<Option<f64>>,
     /// The host's value and the box the passes reported from a press.
     snapshots: Vec<(u64, Option<BoxState>)>,
@@ -181,6 +183,7 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
         snapped: 0,
         snap_lines: Vec::new(),
         line_ends: Vec::new(),
+        line_sides: Vec::new(),
         turns: Vec::new(),
         snapshots: Vec::new(),
     }));
@@ -296,6 +299,9 @@ fn absorb(host: &mut Host, output: &TransformBoxOutput, f32_host: bool) {
     host.snap_lines.clone_from(&output.snapped);
     if let Some(drag) = output.line_end {
         host.line_ends.push(drag);
+    }
+    if let Some(drag) = output.line_side {
+        host.line_sides.push(drag);
     }
     host.id = output.edit.response.id;
     host.applied += usize::from(output.apply.is_some());
@@ -1953,6 +1959,30 @@ fn free_line_ends_move_one_end_and_report_the_drag_for_the_host_to_commit() {
     assert_eq!(h.host.borrow().discarded, 0, "Escape cancels the drag and does not close the box");
 }
 
+/// A line's side handles report their own drag, by side, and neither an end's drag nor an edit of the box.
+#[trial]
+fn a_lines_side_handle_reports_its_drag_for_the_host_to_commit() {
+    let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
+    let middle = from.midpoint(to);
+    let across = kurbo_vec(12.0, 18.0);
+    let sides = [middle - across, middle + across];
+    for (handle, side) in sides.into_iter().zip([LineSide::Left, LineSide::Right]) {
+        let mut h = harness(BoxState::from_rect(RECT), |config| {
+            config.reference_point = false;
+            config.zone = RotateZone::Band;
+            config.line = Some(LineLook::new(from, to).ends(LineEnds::Free).with_sides(Some(sides)));
+        });
+        let dragged_to = handle + kurbo_vec(5.0, 9.0);
+        drag(&mut h, handle, dragged_to);
+        let host = h.host.borrow();
+        assert!(host.line_sides.iter().all(|drag| drag.side == side), "{side:?}: {:?}", host.line_sides);
+        assert_eq!(host.line_sides.first().map(|drag| drag.phase), Some(GesturePhase::Begin));
+        let Some(last) = host.line_sides.last() else { panic!("no drag reported") };
+        assert!(last.phase == GesturePhase::Commit && last.at.distance(dragged_to) < 1e-3, "{last:?}, expected {dragged_to:?}");
+        assert!(host.line_ends.is_empty() && host.events.is_empty(), "only the side is dragged");
+    }
+}
+
 /// The reference point snaps to the turned box's nine points and to nothing else, with the canvas's snapping on or
 /// off: 2 units off the guide at 160 it stays put.
 #[trial]
@@ -2360,6 +2390,7 @@ fn pad() -> (Fixture, Rc<RefCell<Pad>>) {
         snapped: 0,
         snap_lines: Vec::new(),
         line_ends: Vec::new(),
+        line_sides: Vec::new(),
         turns: Vec::new(),
         snapshots: Vec::new(),
     };

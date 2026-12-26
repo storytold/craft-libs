@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: a line's side handles change its thickness
+
+- `LineLook::with_sides` puts a handle on each side of a line shown in a `TransformBox`. A drag of one is reported as
+  `TransformBoxOutput::line_side` (`LineSideDrag`) for the host to commit, as a free end's is. With side handles, the
+  line has no round mark at its middle, and its outline no drawn-only squares.
+
 ### craft-ui-widgets: large document tabs are only taller
 
 - `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,
