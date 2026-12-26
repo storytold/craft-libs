@@ -141,6 +141,84 @@ fn a_fitted_strips_frame_zero_head_and_flag_are_drawn_whole() {
     }
 }
 
+/// A monitor strip fitted from frame 0 over `end`, with its ruler; its view, its fit and its playhead held between
+/// passes.
+struct FittedStrip {
+    fixture: Fixture,
+    view: Rc<RefCell<TimeView>>,
+    fitted: Rc<Cell<bool>>,
+    playhead: Rc<Cell<Tick>>,
+}
+
+fn fitted_strip(end: Tick) -> FittedStrip {
+    let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, POINTS_PER_SECOND)));
+    let fitted = Rc::new(Cell::new(true));
+    let (shown, fit) = (view.clone(), fitted.clone());
+    let playhead = Rc::new(Cell::new(Tick::ZERO));
+    let at = playhead.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = shown.borrow_mut();
+        let (mut fitted, mut playhead) = (fit.get(), at.get());
+        let format = TimeFormat::timecode(FrameRate::FPS_30);
+        TimelineView::new("Time", Bind::bound(&mut *view), format, end).strip().fitted(Bind::bound(&mut fitted)).fit_origin(Tick::ZERO).show(
+            ui,
+            |ui, _| {
+                TimelineRuler::new("Time ruler", Bind::bound(&mut playhead)).look(RulerLook::Monitor).show(ui);
+            },
+        );
+        fit.set(fitted);
+        at.set(playhead);
+    });
+    fixture.room(vec2(600.0, 120.0));
+    fixture.settle();
+    FittedStrip { fixture, view, fitted, playhead }
+}
+
+/// Where a scrub of the strip's ruler is held: a few points inside its end.
+fn end_hold(strip: &mut FittedStrip) -> Pos2 {
+    let ruler = strip.fixture.by_label("Time ruler").expect("the ruler").rect;
+    let edge = pos2(ruler.right() - 3.0, ruler.center().y);
+    strip.fixture.drag_hold_at(ruler.center(), edge - ruler.center());
+    edge
+}
+
+/// A scrub held a few points inside the end of a fitted monitor strip moves no view: the strip shows its whole span,
+/// so nothing past its end scrolls in, and the strip stays fitted through the hold and after the release.
+#[trial]
+fn a_scrub_held_at_a_fitted_strips_end_scrolls_nothing() {
+    let mut strip = fitted_strip(secs(20.0));
+    let before = *strip.view.borrow();
+    let edge = end_hold(&mut strip);
+    for frame in 0..30 {
+        // A real hand trembles: the pointer reports, a hair apart.
+        strip.fixture.frame(vec![pointer::moved(edge + vec2(0.0, (frame % 2) as f32 * 0.5))]);
+        let now = *strip.view.borrow();
+        assert!(now == before, "frame {frame}: the fitted strip scrolled from {before:?} to {now:?}");
+        assert!(strip.fitted.get(), "frame {frame}: the strip stays fitted");
+    }
+    assert!(strip.playhead.get() > secs(10.0), "premise: the scrub reached the strip's end half: {:?}", strip.playhead.get());
+    strip.fixture.release_at(edge);
+    assert!(*strip.view.borrow() == before, "the release leaves the fitted view: {:?}", *strip.view.borrow());
+    assert!(strip.fitted.get(), "the strip stays fitted after the release");
+}
+
+/// A strip fitted over a span too long to show whole at the least zoom shows only its start; a scrub held at its end
+/// scrolls on toward the rest of the span, as an unfitted strip's does.
+#[trial]
+fn a_scrub_held_at_the_end_of_a_strip_too_long_to_fit_scrolls_on() {
+    let mut strip = fitted_strip(secs(36_000.0));
+    let before = *strip.view.borrow();
+    let ruler = strip.fixture.by_label("Time ruler").expect("the ruler").rect;
+    assert!(before.time_at(ruler.right(), ruler.left()) < secs(36_000.0), "premise: the fitted strip shows part of its span: {before:?}");
+    let edge = end_hold(&mut strip);
+    for frame in 0..30 {
+        strip.fixture.frame(vec![pointer::moved(edge + vec2(0.0, (frame % 2) as f32 * 0.5))]);
+    }
+    let now = *strip.view.borrow();
+    assert!(now.start > before.start, "the held scrub scrolled the strip on: from {before:?} to {now:?}");
+    strip.fixture.release_at(edge);
+}
+
 #[trial]
 fn split_edit_marks_sit_under_the_tick_labels_video_above_audio() {
     let mut fixture = Fixture::new(|ui| {
