@@ -12,10 +12,12 @@
 //! start of the first one, where the coding headers a header probe validates sit), a CR3's image
 //! tracks (keeping the raw track's coding headers and quantization maps, and the timed-metadata
 //! track where Canon puts the as-shot white balance), a RAF's CFA strip (keeping its compression
-//! header) and a Panasonic RW2's raw data. Formats whose header probe reads samples (NEF: masked
-//! columns; ORF: bit depth and CFA phase; PEF: dark borders; ARW6, for its header plan only: the
-//! start of every tile) and anything else get [`HeaderPlan::Whole`], as does a structure that is
-//! incomplete, inconsistent or keeps metadata inside its sample data: the plan never guesses.
+//! header) and a Panasonic RW2's raw data. A NEF's header probe decodes the top
+//! [`MASK_ROWS`](crate::nef::MASK_ROWS) rows of its raw image (the masked-column test), so the plan keeps the
+//! start of that image's data that can hold them, bounded from above (see [`nef_keep`]). Other formats whose
+//! header probe reads samples (NRW; ORF: bit depth and CFA phase; PEF: dark borders; ARW6, for its header
+//! plan only: the start of every tile) and anything else get [`HeaderPlan::Whole`], as does a structure that
+//! is incomplete, inconsistent or keeps metadata inside its sample data: the plan never guesses.
 
 use std::collections::HashSet;
 
@@ -107,6 +109,18 @@ impl Ranges {
     pub fn contains(&self, start: u64, end: u64) -> bool {
         count_span_reads(self.0.len());
         start >= end || self.0.iter().any(|&(a, b)| a <= start && end <= b)
+    }
+
+    /// Whether some byte is in both: one pass over the two sorted, disjoint span lists.
+    pub(crate) fn intersects(&self, other: &Ranges) -> bool {
+        let (mut i, mut j) = (0, 0);
+        while let (Some(&(a, b)), Some(&(c, d))) = (self.0.get(i), other.0.get(j)) {
+            if a < d && c < b {
+                return true;
+            }
+            if b <= d { i += 1 } else { j += 1 }
+        }
+        false
     }
 
     /// Whether some of `[start, end)` is covered.
@@ -300,13 +314,73 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
         return plan;
     }
     // (the Make is usually in the first kilobytes: a NEF, PEF or ORF is known before the rest is read)
-    if matches!(crate::probe(bytes), Some(RawFormat::Nef | RawFormat::Nrw | RawFormat::Orf | RawFormat::Pef | RawFormat::Erf | RawFormat::Mef)) {
+    if matches!(crate::probe(bytes), Some(RawFormat::Nrw | RawFormat::Orf | RawFormat::Pef | RawFormat::Erf | RawFormat::Mef)) {
         return HeaderPlan::Whole("its header probe reads samples");
     }
     let Ok(tiff) = Tiff::parse(bytes) else { return HeaderPlan::Whole("TIFF structure") };
+    // the image a NEF's header probe decodes the top rows of
+    let nef_raw = if crate::probe(bytes) == Some(RawFormat::Nef) {
+        match nef_raw_ifd(&tiff) {
+            Ok(raw) => Some(raw),
+            Err(why) => return HeaderPlan::Whole(why),
+        }
+    } else {
+        None
+    };
     let mut holes = Ranges::new();
     let mut spans = Vec::new();
+    // the NEF raw bytes the header probe decodes: no hole may cover them (merged once, as `spans`)
+    let mut probed = Vec::new();
     for ifd in tiff.all_ifds() {
+        if let Some(raw) = nef_raw
+            && std::ptr::eq(raw, ifd)
+        {
+            let Ok(info) = ifd.image() else { return HeaderPlan::Whole("NEF raw image") };
+            // (the probe reads the top rows of every tile across: one prefix budget fits strips only)
+            if matches!(info.layout, craft_tiff::image::Layout::Tiles { .. }) {
+                return HeaderPlan::Whole("a tiled NEF");
+            }
+            // (the row bounds below hold for uncompressed and Nikon data; other coding, a lossless JPEG with its
+            // segments before the frame, can put what the probe reads anywhere in the strip)
+            if info.compression != t::compression::NONE && info.compression != t::compression::NIKON {
+                return HeaderPlan::Whole("a NEF neither uncompressed nor Nikon-compressed");
+            }
+            // (the probe reads a shorter image, whose planes start at other strips than the full image's)
+            if info.planar == 2 && info.samples_per_pixel > 1 {
+                return HeaderPlan::Whole("a NEF in separate sample planes");
+            }
+            let chunks = info.chunks(len);
+            if chunks.len() > 1 {
+                // (the Nikon decoder reads its strips as one bit stream from the first strip's start, whatever
+                // rows a strip says it holds)
+                if info.compression == t::compression::NIKON {
+                    return HeaderPlan::Whole("a Nikon-compressed NEF in several strips");
+                }
+                // several strips: keep each strip holding a probed row whole (a strip's padding is its own,
+                // so an average row length says nothing about where the next strip's rows start)
+                for c in &chunks {
+                    let end = c.offset.saturating_add(c.len).min(len);
+                    if u64::from(c.y) > NEF_PROBE_ROWS {
+                        spans.push((c.offset, end));
+                    } else {
+                        probed.push((c.offset, end));
+                    }
+                }
+                continue;
+            }
+            // one strip: keep its first `keep` bytes, skip the rest
+            let total = chunks.iter().fold(0u64, |n, c| n.saturating_add(c.len));
+            let keep = nef_keep(&info, total);
+            for c in &chunks {
+                let end = c.offset.saturating_add(c.len).min(len);
+                let start = c.offset.saturating_add(keep);
+                probed.push((c.offset, start.min(end)));
+                if start < end {
+                    spans.push((start, end));
+                }
+            }
+            continue;
+        }
         let chunks: Vec<(u64, u64)> = match ifd.image() {
             // a preview's strips are read when the preview is wanted: only the raw image is skipped
             Ok(info) if preview && !matches!(info.photometric, t::photometric::CFA | t::photometric::LINEAR_RAW) => continue,
@@ -329,6 +403,15 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
         }));
     }
     holes.extend(spans);
+    // (strips may share bytes: another strip's or image's hole over the probed rows would zero them)
+    let probed = {
+        let mut r = Ranges::new();
+        r.extend(probed);
+        r
+    };
+    if holes.intersects(&probed) {
+        return HeaderPlan::Whole("NEF probe rows shared with skipped data");
+    }
     // A Panasonic RW2 keeps its raw data from `RawDataOffset` to the end, outside any TIFF image.
     if holes.is_empty()
         && bytes.starts_with(b"IIU\0")
@@ -337,12 +420,42 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
         holes.insert(off.saturating_add(HEAD), len);
     }
     finish(len, loaded, &holes, &meta, || match crate::probe(bytes) {
-        Some(RawFormat::Nef | RawFormat::Nrw | RawFormat::Orf | RawFormat::Pef | RawFormat::Erf | RawFormat::Mef) => {
+        Some(RawFormat::Nrw | RawFormat::Orf | RawFormat::Pef | RawFormat::Erf | RawFormat::Mef) => {
             HeaderPlan::Whole("its header probe reads samples")
         }
         Some(f) if f.is_supported() => HeaderPlan::Ready,
         _ => HeaderPlan::Whole("not a supported raw"),
     })
+}
+
+/// Bytes at the start of a NEF's raw image data that hold the rows its header probe decodes
+/// ([`MASK_ROWS`](crate::nef::MASK_ROWS)), with one row to spare and [`HEAD`] for the coding
+/// headers and the bit reader's look-ahead. A row is the data's own bytes a row, which covers every
+/// packed and uncompressed layout (their rows are a fixed stride of the data, a strip's padding
+/// included); data labelled Nikon-compressed (Huffman-coded, or packed without a table) also gets at
+/// least four bytes a sample, past what a Huffman-coded sample can take (a code of at most 12 bits
+/// and at most 16 bits of difference: `crate::huffman::diff`).
+#[cfg(feature = "nef")]
+fn nef_raw_ifd(tiff: &Tiff) -> Result<&craft_tiff::Ifd, &'static str> {
+    crate::nef::raw_ifd(tiff).ok_or("NEF without a CFA image")
+}
+
+/// Without the `nef` feature nothing decodes a NEF, so nothing plans part of one.
+#[cfg(not(feature = "nef"))]
+fn nef_raw_ifd(_: &Tiff) -> Result<&craft_tiff::Ifd, &'static str> {
+    Err("NEF without the nef feature")
+}
+
+#[cfg(feature = "nef")]
+const NEF_PROBE_ROWS: u64 = crate::nef::MASK_ROWS as u64;
+#[cfg(not(feature = "nef"))]
+const NEF_PROBE_ROWS: u64 = 0;
+
+fn nef_keep(info: &craft_tiff::image::ImageInfo, total: u64) -> u64 {
+    let samples = u64::from(info.width).saturating_mul(u64::from(info.samples_per_pixel).max(1));
+    let stride = total.div_ceil(u64::from(info.height).max(1));
+    let row = if info.compression == t::compression::NIKON { samples.saturating_mul(4).max(stride) } else { stride };
+    row.saturating_mul(NEF_PROBE_ROWS + 1).saturating_add(HEAD)
 }
 
 /// Walk the IFDs of the TIFF in `data` (which starts at `origin` in the file) as `craft_tiff`'s
@@ -566,7 +679,7 @@ fn raf_plan(bytes: &[u8], loaded: &Ranges) -> HeaderPlan {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Run a plan to its end, loading from `file` what it asks for; the buffer's unloaded bytes are `fill`.
@@ -590,6 +703,21 @@ mod tests {
             }
         }
         panic!("no answer after 32 rounds");
+    }
+
+    #[test]
+    fn ranges_intersect_when_they_share_a_byte() {
+        let r = |spans: &[(u64, u64)]| {
+            let mut r = Ranges::new();
+            r.extend(spans.iter().copied());
+            r
+        };
+        let a = r(&[(0, 10), (20, 30), (40, 50)]);
+        assert!(!a.intersects(&r(&[(10, 20), (30, 40), (50, 60)])), "touching is not sharing");
+        assert!(a.intersects(&r(&[(10, 21)])));
+        assert!(a.intersects(&r(&[(45, 46)])));
+        assert!(r(&[(5, 100)]).intersects(&a));
+        assert!(!a.intersects(&Ranges::new()));
     }
 
     #[test]
