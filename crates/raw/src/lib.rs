@@ -13,7 +13,9 @@
 //! The samples come out as the file stores them (after a DNG `LinearizationTable`, except when the file
 //! also has an `OpcodeList1`: that list runs on the stored codes first, and applying it is the develop
 //! pipeline's work, so the table is left unapplied and carried on [`RawImage::linearization_table`]).
-//! Black is not subtracted, nothing is scaled, cropped, white balanced or demosaiced, opcode lists and
+//! SuperCCD RAF is the geometric exception: its diagonal colour lattice is interpolated to rectangular
+//! camera RGB during unpacking. Other mosaics remain undemosaiced. Black is not subtracted, nothing
+//! is scaled, cropped or white balanced. Opcode lists and
 //! profile tables are parsed but not applied, and no colour transform is computed from the matrices.
 //! Normalisation, demosaicing, highlight handling, the DNG colour model's arithmetic, lens corrections,
 //! tone and everything after belong to the develop pipeline, which reads the public fields of the types here.
@@ -34,7 +36,7 @@
 //! | `kodak` | Kodak DCS520C TIFF: two-component lossless JPEG with a response curve |
 //! | `nef` | Nikon NEF and NRW: uncompressed, packed, Nikon's Huffman coding (lossless and lossy, 12 and 14 bits), small raw |
 //! | `rw2` | Panasonic RW2, Leica RWL and the older Panasonic / Leica RAW: packed, formats 4 and 6, format 8 prefix-coded strips, 16-bit words |
-//! | `raf` | Fujifilm RAF: uncompressed Bayer and X-Trans, Fujifilm's lossless and lossy compression, lens corrections |
+//! | `raf` | Fujifilm RAF: legacy FinePix and SuperCCD, uncompressed Bayer and X-Trans, Fujifilm's lossless and lossy compression, lens corrections |
 //! | `orf` | Olympus / OM System ORF: uncompressed 16-bit, 12-bit packed and two-field layouts, 16-byte blocks and measured lossless compressed streams |
 //! | `arw` | Sony ARW (and SR2 / SRF containers): uncompressed, ARW2, lossless JPEG tiles, ARW6, the encrypted SR2SubIFD, lens corrections |
 //! | `cr3` | Canon CR3: CRX lossless Bayer and C-RAW (lossy), through craft-metadata's CR3 container |
