@@ -439,6 +439,7 @@ impl KeyCaps {
         let drawn = |key: &Key| self.caps.iter().any(|view| matches!(view.cap, Cap::Key(cap) if cap == *key));
         ui.input(|i| {
             i.events.iter().find_map(|event| {
+                // design: allow[contract/keys](the live keyboard looks up whichever key is pressed: no intent carries it and a claim would take it from its command)
                 let egui::Event::Key { key, physical_key, pressed: true, repeat: false, .. } = event else { return None };
                 Key::from_egui(*key).filter(drawn).or_else(|| physical_key.and_then(Key::from_egui).filter(drawn))
             })
