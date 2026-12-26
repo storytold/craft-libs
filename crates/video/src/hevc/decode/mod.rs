@@ -5,8 +5,10 @@
 //! transform skip, scaling lists, sign data hiding, 35 intra modes with strong intra smoothing,
 //! merge / AMVP / TMVP, weighted prediction, deblocking, SAO, tiles, wavefront parallel processing,
 //! dependent slice segments, short- and long-term reference picture sets. With the `threads`
-//! feature, pictures decode concurrently and are also split inside: wavefront rows and tiles on
-//! several threads, in-loop filters next to the parsing thread otherwise.
+//! feature, pictures decode concurrently and, by default with 4 or more threads, are also split
+//! inside: wavefront rows and tiles on several threads, in-loop filters next to the parsing
+//! thread otherwise (a tiled picture that is not split, or an untiled one of a single CTB row,
+//! gets no filter thread).
 //!
 //! ```no_run
 //! let mut dec = craft_video::hevc::decode::Decoder::new();
