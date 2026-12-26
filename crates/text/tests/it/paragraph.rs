@@ -198,6 +198,40 @@ fn the_rows_between_count_in_the_measured_height_of_the_paragraph_controls() {
     assert!(measured.y >= reach - 0.5, "the measure ({}) reaches Hyphenate's foot ({reach}) in {shown:?}", measured.y);
 }
 
+/// The pointer resting on the icon or on the value of an indent or space field shows the field's name, and a press that
+/// starts typing hides it (photocraft#31467).
+#[trial]
+fn every_paragraph_number_field_shows_its_name_over_its_icon_and_its_value() {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::testing::pointer::moved;
+
+    let values = ParagraphValues { start_indent: Some(12.0), ..ParagraphValues::default() };
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ParagraphControls::new("Paragraph", &values).show(ui);
+    });
+    fixture.room(Vec2::new(402.0, 800.0)).idle(10);
+    let shown = |fixture: &Fixture, name: &str| fixture.texts().iter().any(|run| run.text == name);
+    let names = ["Indent left margin", "Indent right margin", "Indent first line", "Add space before paragraph", "Add space after paragraph"];
+    for name in names {
+        let rect = fixture.by_label(name).unwrap_or_else(|| panic!("{name} is shown")).rect;
+        for (place, at) in [("icon", rect.left_center() + egui::vec2(8.0, 0.0)), ("value", rect.center())] {
+            fixture.frame(vec![moved(egui::pos2(1.0, 799.0))]);
+            fixture.advance(DELAY);
+            fixture.settle();
+            assert!(!shown(&fixture, name), "{name} is not painted without the pointer");
+            fixture.frame(vec![moved(at)]);
+            fixture.advance(DELAY);
+            fixture.settle();
+            assert!(shown(&fixture, name), "{name} shows over its {place}");
+        }
+    }
+    let field = fixture.by_label(names[0]).expect("the left indent field");
+    fixture.click(&field).type_text("5");
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(!shown(&fixture, names[0]), "no tooltip shows while a value is typed");
+}
+
 /// A value typed into a number field and not yet committed belongs to the edit target it was typed for: when the
 /// target changes, the controls drop it, though the new target has the same values, and Enter commits nothing.
 #[trial]
@@ -237,5 +271,36 @@ fn changing_the_edit_target_drops_an_unfinished_value_in_every_paragraph_number_
 
         fixture.key(Key::A, Modifiers::COMMAND).type_text("3+1").key(Key::Enter, Modifiers::NONE).settle();
         assert_eq!(edits.borrow().iter().map(|(at, _)| *at).collect::<Vec<_>>(), [1], "{label}: a value typed for the new target commits to it");
+    }
+}
+
+/// storytold/photocraft#31462: the space fields take negative values and stop a typed value where the indents do.
+#[trial]
+fn the_space_fields_take_negative_values_down_to_the_indent_limit() {
+    use craft_text::ui::character::ParagraphChange;
+    use egui::{Key, Modifiers};
+
+    let values = ParagraphValues { start_indent: Some(0.0), space_before: Some(0.0), space_after: Some(0.0), ..ParagraphValues::default() };
+    let edits: Rc<RefCell<Vec<ParagraphChange>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&edits);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = ParagraphControls::new("Paragraph", &values).show(ui);
+        sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().copied()));
+    });
+    fixture.room(Vec2::new(402.0, 1200.0)).settle();
+    let mut typed = |label: &str, text: &str| {
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        edits.borrow_mut().clear();
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+        match edits.borrow().last() {
+            Some(ParagraphChange::StartIndent(points) | ParagraphChange::SpaceBefore(points) | ParagraphChange::SpaceAfter(points)) => *points,
+            other => panic!("{label} commits {text}: {other:?}"),
+        }
+    };
+    for label in ["Add space before paragraph", "Add space after paragraph"] {
+        assert_eq!(typed(label, "-10"), -10.0, "{label} keeps a negative value as typed");
+        for beyond in ["-5000", "5000"] {
+            assert_eq!(typed(label, beyond), typed("Indent left margin", beyond), "{label} stops {beyond} where the indent does");
+        }
     }
 }

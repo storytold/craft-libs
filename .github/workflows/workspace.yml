@@ -162,12 +162,15 @@ jobs:
         crates/pdf/tests/fonts.json
       # A `lint (<os>)` leg beside each `gate (<os>)` leg, so clippy is off the tests' critical path.
       # The Linux leg also fails when a file's wall-clock bounds in test code outnumber its entry in
-      # design/time-bounds.toml (crates/design-lint/README.md, "Time bounds in tests").
+      # design/time-bounds.toml (crates/design-lint/README.md, "Time bounds in tests"), and when a
+      # job tests a crate of .config/cargo-ci.toml without the gate's profile files.
       lint-command: &lint |
         if [ "$RUNNER_OS" = Linux ]; then
           python3 scripts/test-workspace-concurrency.py
+          python3 scripts/test-wasm-test-targets.py
           python3 scripts/test-workspace-tests.py
           python3 scripts/test-ci-deny-warnings.py
+          python3 scripts/test-workflow-profiles.py
           python3 scripts/test-fetch-test-data.py
           cargo run --locked -q -p craft-design-lint -- time-bounds
         fi

@@ -25,7 +25,14 @@ const RULES: [(&str, &str, &[usize]); 11] = [
     (NAME_COUNT, "name-count.rs", &[8, 19, 20, 26, 28, 37, 39, 40, 42, 52, 54, 58, 66, 68, 73, 75]),
     (VISIBLE_CENTER, "visible-center.rs", &[11, 20, 25, 27, 28, 29, 30, 31, 33, 35, 42, 44, 46, 48, 50, 52]),
     (WINDOW_OS, "window-os.rs", &[6, 15, 22, 29, 54, 70, 79, 88, 105, 113, 123]),
-    (WHEEL_FOCUS, "wheel-focus.rs", &[10, 22, 32, 40, 50, 82, 106, 119, 122, 137, 142, 153, 191]),
+    (
+        WHEEL_FOCUS,
+        "wheel-focus.rs",
+        &[
+            10, 22, 32, 40, 50, 82, 106, 119, 122, 137, 142, 153, 191, 201, 216, 227, 237, 251, 261, 270, 273, 294, 297, 301, 324, 328, 332, 346,
+            351, 356, 372, 383, 393, 396, 417, 436, 441,
+        ],
+    ),
 ];
 
 fn fixture(dir: &str, name: &str) -> String {
@@ -68,6 +75,13 @@ fn a_root_that_sends_the_wheel_by_the_pointer_passes() {
     assert_eq!(hits(&src.replace(".pointer_scoped_field_wheel(true)", ""), &[]), [(WHEEL_FOCUS, 8)]);
     assert_eq!(hits(&src.replace("(true)", "(false)"), &[]), [(WHEEL_FOCUS, 8)]);
     assert_eq!(hits(&src.replace("(true)", "(pointer_scoped)"), &[]), []);
+}
+
+#[test]
+fn a_root_that_sends_the_wheel_by_the_pointer_covers_its_own_tests() {
+    let src = fixture("reject", "wheel-focus-by-pointer.rs");
+    assert_eq!(hits(&src, &[]), [(WHEEL_FOCUS, 19)]);
+    assert_eq!(hits(&src.replace("= scoped()", "= mount(Rig::scoped)"), &[]), [(WHEEL_FOCUS, 19)]);
 }
 
 #[test]

@@ -3103,6 +3103,45 @@ fn a_range_rows_arrow_step_leaves_typed_values_at_its_decimals() {
     assert!(near(number("coarse"), 10.1), "Up moves Coarse by its last decimal: {}", number("coarse"));
 }
 
+/// An arrow step that needs more decimals than the row stores is rounded to them, so no step rounds back to where it
+/// began, and Alt with the wheel moves by the whole step when the row cannot store a tenth of it, in both Range layouts.
+#[trial]
+fn a_range_rows_steps_move_a_value_the_row_can_store() {
+    use craft_ui::value_drag::SliderScale;
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let held = fields.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let row = |key: &'static str, name: &'static str, step: f64| {
+            Param::new(key, name, ParamKind::range(0.0, 1.0, 0.5, SliderScale::Linear)).decimals(1).arrow_step(step)
+        };
+        let rows = vec![
+            row("uneven", "Uneven", 0.15),
+            row("uneven_popup", "Uneven popup", 0.15).popup_slider(),
+            row("tenth", "Tenth", 0.1),
+            row("tenth_popup", "Tenth popup", 0.1).popup_slider(),
+        ];
+        let mut held = held.borrow_mut();
+        ParamDialog::new("stored-steps", "Arrow steps", rows).values(Bind::bound(&mut *held)).show(ui);
+    });
+    fixture.room(Vec2::new(1440.0, 900.0));
+    fixture.settle();
+    let near = |key: &str, expected: f64| {
+        let value = fields.borrow().number(key).expect("a number");
+        assert!((value - expected).abs() < 1e-9, "{key}: {value}, expected {expected}");
+    };
+
+    for (label, key) in [("Uneven", "uneven"), ("Uneven popup", "uneven_popup")] {
+        for expected in [0.4, 0.2, 0.0] {
+            press_in(&mut fixture, label, Key::ArrowDown, Modifiers::NONE);
+            near(key, expected);
+        }
+    }
+    for (label, key) in [("Tenth", "tenth"), ("Tenth popup", "tenth_popup")] {
+        wheel_in(&mut fixture, label, Modifiers::ALT);
+        near(key, 0.6);
+    }
+}
+
 /// A range row with an arrow step and 13 decimals keeps all 13 typed digits in both Range layouts, while the field
 /// shows at most twelve.
 #[trial]
@@ -3615,6 +3654,33 @@ fn range_typed_precision_preserves_native_label_scrubs() {
         assert_ne!(values.number("native"), Some(50.0), "positive control: the native label scrub changes the value");
         assert_eq!(values.number("configured"), values.number("native"), "unit={unit:?}: typing precision preserves the label scrub");
     }
+}
+
+#[trial]
+fn a_number_rows_label_scrubs_in_whole_steps_up_to_its_bound_when_the_row_asks_for_it() {
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let held = fields.clone();
+    let row = |key: &str, label: &'static str| Param::number(key, label, 5.0, 1.0, 0).bounds(Some(2.0), Some(25.0)).whole_only();
+    let params = vec![row("still", "Still"), row("scrubbed", "Scrubbed").scrub_by_label()];
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("label-scrub", "Label scrub", params.clone()).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 800.0)).settle();
+    let mut drag = |label: &str, by: f32| {
+        let caption = fixture
+            .by_role(Role::LABEL)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node).is_some_and(|name| name.trim_end_matches(':') == label))
+            .expect("the row's label");
+        fixture.drag(&caption, vec2(by, 0.0)).settle();
+    };
+    drag("Still", 8.0);
+    drag("Scrubbed", 8.0);
+    let value = fields.borrow().number("scrubbed").expect("the scrubbed value");
+    assert!(value > 5.0 && value < 25.0 && value.fract() == 0.0, "a short drag moves by whole steps: {value}");
+    assert_eq!(fields.borrow().number("still"), Some(5.0));
+    drag("Scrubbed", 300.0);
+    assert_eq!(fields.borrow().number("scrubbed"), Some(25.0), "a long drag stops at the bound");
 }
 
 // Whole-only applies to popup ranges; the native inline range deliberately does not take that row option.

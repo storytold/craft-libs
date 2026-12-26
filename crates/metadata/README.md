@@ -41,7 +41,7 @@ Only well-formed values become typed metadata; the raw property stays in `XmpDat
 EXIF candidates are tried in order: DateTimeOriginal, DateTimeDigitized, then IFD0 DateTime. A clock
 with more than three colon-separated components is rejected as a whole, so the next candidate or the
 XMP supplies the time. ISO 8601 times in XMP need a complete clock. Calendar checks go through
-`chrono`. Invalid GPX point times count as untimed.
+`jiff`. Invalid GPX point times count as untimed.
 
 ## XMP namespaces
 

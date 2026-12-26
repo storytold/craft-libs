@@ -22,6 +22,7 @@ pub(crate) mod tab_menu;
 pub(crate) mod split;
 
 pub(crate) mod drop;
+pub(crate) mod drop_lines;
 pub(crate) mod drop_names;
 pub(crate) mod drop_preview;
 pub(crate) mod drop_session;

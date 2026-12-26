@@ -32,6 +32,9 @@ struct Palette {
     hide_enabled: Cell<bool>,
     /// The builder of the window [`Palette::dialog`], which the app opens with egui itself while this is set.
     dialog: RefCell<Option<ViewportBuilder>>,
+    /// Whether the user switches to another app in each frame, after the main window's pass has asked the system whether the
+    /// app is active.
+    leaves: Cell<bool>,
 }
 
 impl Palette {
@@ -48,7 +51,7 @@ impl Palette {
         let windows = Windows::with(InstallSpec::new(shell, system.clone()));
         let place = Some(Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(200.0, 120.0)));
         windows.child_info(ViewportInfo { focused: Some(true), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
-        let palette = Palette { windows, system, hide_enabled: Cell::new(true), dialog: RefCell::default() };
+        let palette = Palette { windows, system, hide_enabled: Cell::new(true), dialog: RefCell::default(), leaves: Cell::new(false) };
         palette.main_focused(false);
         let out = palette.run(4);
         let id = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("palette")).expect("the palette is open").0;
@@ -84,6 +87,9 @@ impl Palette {
 
     fn frame(&self) -> Out {
         self.windows.frame(vec![], vec![], |ui| {
+            if self.leaves.get() {
+                self.system.set_app_active(Some(false));
+            }
             Floating::palette().show(ui, |ui, _| {
                 let add = Button::new("Add").show(ui);
                 Menu::new("Add menu").opened_by(&add, Trigger::Click).show(ui, |ui, _| {
@@ -292,6 +298,35 @@ fn a_native_dialog_keeps_the_focus_of_a_closed_submenu() {
         assert!(Palette::shows(&closing, object), "premise: modal: {modal}: the menu stays open");
         assert!(!Palette::asks_for_focus(&closing, object), "modal: {modal}: the menu's window leaves the focus to the dialog");
         assert!(!Palette::asks_for_focus(&closing, ViewportId::ROOT), "modal: {modal}: the main window leaves the focus to the dialog");
+    }
+}
+
+/// A submenu closes while its window still reports the focus and the system reports the app inactive: another app may have
+/// the focus, and no window asks for it. Nor does one when the system still reported the app active as the main window's
+/// pass began, and the user left it in that pass. A submenu fades out before its window closes on Linux and macOS, and not
+/// on Windows.
+#[trial]
+fn a_closed_submenu_that_reports_the_focus_takes_none_from_another_app() {
+    for (os, in_pass) in [Os::Windows, Os::Linux, Os::Mac].into_iter().flat_map(|os| [(os, false), (os, true)]) {
+        let case = format!("{os:?}, the user leaves in the pass: {in_pass}");
+        let (palette, object) = Palette::with_object_open(os);
+        let hide = palette.open_hide(object);
+        palette.windows.focus(hide);
+        assert!(Palette::shows(&palette.run(2), hide), "premise: {case}: the submenu is open");
+        palette.leaves.set(in_pass);
+        palette.hide_enabled.set(false);
+        let frame = || {
+            palette.system.set_app_active(Some(in_pass));
+            palette.frame()
+        };
+        let mut frames = vec![frame()];
+        while frames.len() < PAST_THE_WAIT && frames.last().is_some_and(|out| Palette::shows(out, hide)) {
+            frames.push(frame());
+        }
+        assert!(frames.last().is_some_and(|out| !Palette::shows(out, hide)), "premise: {case}: the submenu closed");
+        frames.extend((0..3).map(|_| frame()));
+        let asked = frames.iter().flat_map(|out| &out.commands).filter(|(_, command)| *command == ViewportCommand::Focus).count();
+        assert_eq!(asked, 0, "{case}: how many windows ask for the focus");
     }
 }
 
