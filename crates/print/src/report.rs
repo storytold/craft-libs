@@ -1,6 +1,3 @@
-// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer): the `keyword` accessor of
-// `FallbackReason` (crates/pdfcer-print/src/pdf_direct.rs), and the resolution record and wording.
-// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in this crate's NOTICE.
 //! What a print job did to the resolution it was asked for: every picture drawn for it, at what
 //! resolution and why lower, the sheets that kept their vectors, and how much of each limit the
 //! job used. Platform-neutral data, filled by whatever draws pictures for the job (Print as
