@@ -1066,6 +1066,30 @@ fn a_shift_key_drag_is_free_once_shift_is_let_go() {
     }
 }
 
+/// Shift let go in the same pass as the button changes nothing: the release commits the edit proposed last, the one the
+/// user saw, so the key does not jump.
+#[trial]
+fn a_shift_key_drag_commits_what_it_showed_when_shift_goes_up_with_the_button() {
+    let (mut fixture, _, seen) = panel();
+    let from = Place::of(&fixture).at(3.0);
+    let by = vec2(30.0, -12.0);
+    seen.borrow_mut().edits.clear();
+    fixture.hold(Modifiers::SHIFT);
+    fixture.drag_hold_at(from, by);
+    let proposed = line_events(&seen.borrow()).into_iter().rev().find_map(|(_, event)| match event {
+        EditEvent::Update { value, .. } => Some(value),
+        _ => None,
+    });
+    assert!(
+        matches!(proposed, Some(ValueLineEdit::MoveKey { position, .. }) if position == LEVEL),
+        "premise: Shift holds the key to time: {proposed:?}"
+    );
+    fixture.hold(Modifiers::NONE);
+    fixture.release_at(from + by);
+    fixture.settle();
+    assert_eq!(committed(&seen.borrow()), proposed);
+}
+
 /// Shift pressed while a drag is already running picks the axis from the way the pointer has gone since the press,
 /// with the pointer still, and picks it anew when pressed again after letting go.
 #[trial]
