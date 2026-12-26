@@ -240,10 +240,11 @@ fn case_position_and_roman_alignment_report_their_choice() {
 fn unchecked_rows_take_input_without_an_include_check() {
     let mut character = CharacterValues::default();
     (character.size, character.underline, character.vertical_scale) = (Some(12.0), Some(false), Some(100.0));
+    character.kerning = Some(Kerning::Manual(50.0));
     let values = StyleOptionValues::new("Heading", character);
     let edits = Rc::new(RefCell::new(Vec::new()));
     let sink = edits.clone();
-    let rows = [StyleAttribute::Size, StyleAttribute::Underline, StyleAttribute::VerticalScale];
+    let rows = [StyleAttribute::Size, StyleAttribute::Underline, StyleAttribute::VerticalScale, StyleAttribute::Kerning];
     let mut fixture = Fixture::new(move |ui| {
         let out = TextStyleOptions::new("Style Options", &values, &rows, &[], &[]).unchecked().show(ui);
         sink.borrow_mut().extend(out.edits.into_iter().filter(|edit| matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })));
@@ -263,6 +264,11 @@ fn unchecked_rows_take_input_without_an_include_check() {
     fixture.key(Key::A, Modifiers::COMMAND).type_text("150").key(Key::Enter, Modifiers::NONE).idle(4);
     let scaled = StyleOptionsChange::Character(CharacterChange::VerticalScale(150.0));
     assert_eq!(changes(&edits)[before..], [scaled], "the edit alone includes the scale");
+    let kerning = fixture.by_label("Kerning").expect("the Kerning field");
+    fixture.click(&kerning).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Delete, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).idle(4);
+    let emptied = StyleOptionsChange::Character(CharacterChange::Kerning(Kerning::Metrics));
+    assert_eq!(changes(&edits).last(), Some(&emptied), "an emptied kerning is Metrics");
 }
 
 /// The rows without an include check, with Baseline shift on the line of the scales.
@@ -348,4 +354,41 @@ fn a_language_can_be_picked_while_the_style_sets_none() {
     let picked =
         vec![StyleOptionsChange::include(StyleAttribute::Language, true), StyleOptionsChange::Character(CharacterChange::Language("ar".to_owned()))];
     assert_eq!(std::mem::take(&mut *last.borrow_mut()), picked, "the pick includes the attribute first");
+}
+
+/// The boxes of the OpenType row, column by column, and their tags (photocraft#28093).
+const FEATURES: [[(&str, &str); 5]; 2] = [
+    [("Standard Ligatures", "liga"), ("Contextual Alternates", "calt"), ("Discretionary Ligatures", "dlig"), ("Swash", "swsh"), ("Oldstyle", "onum")],
+    [("Stylistic Alternates", "salt"), ("Titling Alternates", "titl"), ("Ornaments", "ornm"), ("Ordinals", "ordn"), ("Fractions", "frac")],
+];
+
+#[trial]
+fn the_opentype_boxes_stand_in_two_columns_and_report_their_tag() {
+    let on = Rc::new(RefCell::new(Vec::new()));
+    let held = on.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let character = CharacterValues { opentype: held.borrow().clone(), ..CharacterValues::default() };
+        let values = StyleOptionValues::new("Emphasis", character);
+        for event in TextStyleOptions::new("Style Options", &values, &[StyleAttribute::OpenType], &[], &[]).show(ui).edits {
+            let (EditEvent::Set { after, .. } | EditEvent::Commit { after, .. }) = event else { continue };
+            let StyleOptionsChange::Character(CharacterChange::OpenType { tag, on, .. }) = after else { panic!("{after:?}") };
+            held.borrow_mut().retain(|held| *held != tag);
+            if on {
+                held.borrow_mut().push(tag);
+            }
+        }
+    });
+    fixture.idle(10);
+    let rects = FEATURES.map(|column| column.map(|(name, _)| fixture.by_label(name).expect(name).rect));
+    for column in &rects {
+        assert!(column.windows(2).all(|pair| pair[1].top() >= pair[0].bottom()), "{column:?}");
+    }
+    assert!(rects[0].iter().zip(&rects[1]).all(|(a, b)| a.right() <= b.left() && a.y_range().contains(b.center().y)), "{rects:?}");
+    for (name, tag) in FEATURES.into_iter().flatten() {
+        for ticked in [vec![tag], Vec::new()] {
+            let check = fixture.by_label(name).expect(name);
+            fixture.click(&check).idle(4);
+            assert_eq!(*on.borrow(), ticked, "{name}");
+        }
+    }
 }
