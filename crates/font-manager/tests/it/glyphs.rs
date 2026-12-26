@@ -148,8 +148,9 @@ fn a_held_host_mark_leaves_the_keyboard_selection_on_the_active_glyph() {
     assert!(selected(&fx, 'Ą'), "a new host mark selects its glyph");
 }
 
-/// Characters from U+0100 on, or from the second one in Punctuation, and one glyph without a character.
-struct Shifted;
+/// Characters from U+0100 on, or from the second one in Punctuation, and one glyph without a character. The
+/// test sets the revision.
+struct Shifted(Arc<AtomicU64>);
 
 impl GlyphSource for Shifted {
     fn cells(&self, _: &str, _: &str, category: &str) -> Vec<GlyphCell> {
@@ -159,6 +160,10 @@ impl GlyphSource for Shifted {
 
     fn glyph(&self, _: &str, _: &str, _: GlyphCell, _: u32) -> Option<ColorImage> {
         None
+    }
+
+    fn revision(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
     }
 }
 
@@ -173,12 +178,14 @@ fn the_highlight_stays_on_its_glyph_while_the_panel_is_closed_and_in_other_lists
     }
     let host = Rc::new(RefCell::new(Host { open: true, family: "Plain".to_owned(), settings: GlyphsPanelSettings::default() }));
     let shown = Rc::clone(&host);
+    let revision = Arc::new(AtomicU64::new(0));
+    let source = Shifted(Arc::clone(&revision));
     let mut style = "Regular".to_owned();
     let mut fx = Fixture::new(move |ui| {
         let Host { open, family, settings } = &mut *shown.borrow_mut();
         if *open {
             // The host's character never changes, so it takes the highlight only once.
-            GlyphsPanel::new("Glyphs", &Shifted, Bind::bound(family), Bind::bound(&mut style), Bind::bound(settings))
+            GlyphsPanel::new("Glyphs", &source, Bind::bound(family), Bind::bound(&mut style), Bind::bound(settings))
                 .marked(GlyphCell::Char('ą'))
                 .show(ui);
         }
@@ -208,6 +215,13 @@ fn the_highlight_stays_on_its_glyph_while_the_panel_is_closed_and_in_other_lists
     host.borrow_mut().settings.category = "Punctuation".to_owned();
     fx.frame(Vec::new()).settle();
     assert_eq!(highlighted(&fx), [name('ă')], "the glyph has another place in this category");
+    let cell = fx.by_label(&name('ă')).expect("the glyph");
+    fx.click(&cell).settle();
+    host.borrow_mut().settings.category = "Entire Font".to_owned();
+    fx.frame(Vec::new()).settle();
+    fx.key(egui::Key::ArrowRight, egui::Modifiers::NONE).settle();
+    assert_eq!(highlighted(&fx), [name('Ą')], "the arrow keys go on from the glyph");
+    fx.key(egui::Key::ArrowLeft, egui::Modifiers::NONE).settle();
 
     // The list of this category lacks the glyph: it holds the recent glyphs, and there are none.
     host.borrow_mut().settings.category = "Recently Used".to_owned();
@@ -224,6 +238,12 @@ fn the_highlight_stays_on_its_glyph_while_the_panel_is_closed_and_in_other_lists
     host.borrow_mut().family = "Other".to_owned();
     fx.frame(Vec::new()).settle();
     assert!(highlighted(&fx).is_empty(), "the same id in another font is not highlighted");
+    host.borrow_mut().family = "Plain".to_owned();
+    fx.frame(Vec::new()).settle();
+    assert_eq!(highlighted(&fx), ["7, glyph 7"]);
+    revision.store(1, Ordering::Relaxed);
+    fx.frame(Vec::new()).settle();
+    assert!(highlighted(&fx).is_empty(), "nor is it once the source replaced the font");
 }
 
 #[trial]
