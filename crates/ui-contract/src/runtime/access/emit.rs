@@ -339,6 +339,8 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         }
         (described, cut) => described.or(cut).map(str::to_owned),
     };
+    // Isolate marks place text on the screen and say nothing in speech.
+    let description = description.map(|text| without_isolates(&text).into_owned());
     let popup = own.popups.first();
     let expanded = expanded_of(own.flags, access.expanded.or_else(|| popup.filter(|_| !own.popups_by_part).map(|popup| popup.open)));
     let mut relations = access.relations.clone();

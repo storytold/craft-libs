@@ -139,9 +139,11 @@ fn on_a_right_to_left_screen_the_name_keeps_its_sign_in_front() {
     let mut row = AccountRig::new(Shows::Row, signed_in(512));
     row.fixture.direction(Direction::Rtl).settle();
     lines_read_left_to_right(&mut row.fixture, &["@mira", check]);
-    let buy = find(&row.fixture, "Buy Credits on Website").rect.center();
-    row.fixture.frame(vec![pointer::moved(buy)]).advance(2.0).idle(2).settle();
-    reads_left_to_right(&mut row.fixture, &["Sample App uses @mira. Credits bought in another account do not appear here."]);
+    let tip = "Sample App uses @mira. Credits bought in another account do not appear here.";
+    let buy = find(&row.fixture, "Buy Credits on Website");
+    assert_eq!(row.fixture.tree().description_of(buy.node), Some(tip), "a screen reader gets the tip without marks");
+    row.fixture.frame(vec![pointer::moved(buy.rect.center())]).advance(2.0).idle(2).settle();
+    reads_left_to_right(&mut row.fixture, &[tip]);
 }
 
 /// A translated sentence keeps its own direction around the name, and a name in right-to-left letters keeps its own.
