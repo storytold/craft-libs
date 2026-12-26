@@ -1,10 +1,11 @@
 //! The files of one account: a record for each job, the locks, and the stages that could not be
 //! written yet.
 use super::record::{JobId, Privacy, Record, Stage};
+use super::records::ACCOUNT_FILE;
 use crate::error::{Error, ErrorKind};
 use craft_atomic::{AtomicFs, NewFilePermissions, RealFs, RenameRetry, WriteOptions};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, DirBuilder, File, OpenOptions, TryLockError},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -54,6 +55,9 @@ pub(super) struct Disk {
     /// How many of the next requests for the change lock fail, as while another program has the lock file.
     #[cfg(test)]
     pub change_failed: Mutex<u32>,
+    /// How often a call found a lock held and waited for it.
+    #[cfg(test)]
+    pub waits: std::sync::atomic::AtomicU32,
 }
 
 #[derive(Default)]
@@ -131,6 +135,33 @@ fn no_such_job() -> Error {
     Error::new(ErrorKind::Gone, "there is no record of this picture")
 }
 
+fn change_refused(refused: NoLock) -> Error {
+    match refused {
+        NoLock::Held => Error::new(ErrorKind::Storage, "another window is changing the records of pictures"),
+        NoLock::Failed(error) => error,
+    }
+}
+
+/// The job whose record has this file name.
+fn job_of(name: &str) -> Option<JobId> {
+    JobId::parse(name.strip_suffix(".json")?)
+}
+
+/// The name of the file that a staging file with this name was written for, as [`craft_atomic::temp_name`]
+/// gives it. `None` for every other file, and for one that does not become a file of this module.
+fn staged_for(name: &str) -> Option<&str> {
+    let (target, writer) = name.strip_prefix('.')?.strip_suffix(".craft_tmp")?.rsplit_once('.')?;
+    let (process, count) = writer.split_once('-')?;
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let is_ours = target == ACCOUNT_FILE || job_of(target).is_some();
+    (is_ours && is_number(process) && is_number(count)).then_some(target)
+}
+
+/// The file system has no way to flush a folder. That is no failure, as in [`craft_atomic`].
+fn cannot_flush(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput)
+}
+
 impl Disk {
     /// The files in `dir`. Handles to one folder share what is not on disk yet, also when all of
     /// them were dropped in between.
@@ -152,6 +183,8 @@ impl Disk {
             change_waited: Mutex::default(),
             #[cfg(test)]
             change_failed: Mutex::default(),
+            #[cfg(test)]
+            waits: std::sync::atomic::AtomicU32::default(),
         };
         Arc::clone(open.entry(dir.clone()).or_insert_with(|| Arc::new(new())))
     }
@@ -198,18 +231,37 @@ impl Disk {
 
     /// The right to work on one job.
     pub fn lock_job(&self, id: &JobId) -> Result<Held, NoLock> {
+        self.forget_deleted(id);
         self.try_lock(&self.lock_file(id))
     }
 
     /// Whether somebody works on the job now.
     fn is_worked_on(&self, id: &JobId) -> bool {
+        self.has_worker(id).unwrap_or(false)
+    }
+
+    /// Like [`Self::is_worked_on`], with an error when the system does not say it.
+    fn has_worker(&self, id: &JobId) -> io::Result<bool> {
         // The file is not created here, since reading a list changes nothing.
-        File::open(self.lock_file(id)).is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
+        let file = match File::open(self.lock_file(id)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        match file.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
     }
 
     /// Like [`Self::lock_job`], for something the person asked for. It waits a moment, since another
     /// window can hold the lock only to look at the job.
     pub fn lock_job_soon(&self, id: &JobId) -> Result<Held, Error> {
+        self.forget_deleted(id);
+        if !matches!(self.memory().newer.get(id), Some(Some(_))) && self.has_no_files(id) {
+            return Err(no_such_job());
+        }
         self.lock_soon(&self.lock_file(id), &mut LockTime::new()).map_err(|refused| match refused {
             NoLock::Held => Error::new(ErrorKind::InvalidRequest, "another window is working on this picture"),
             NoLock::Failed(error) => error,
@@ -242,7 +294,11 @@ impl Disk {
         let (start, longest) = (Instant::now(), time.next());
         let result = loop {
             match self.try_lock(file) {
-                Err(NoLock::Held) if start.elapsed() < longest => std::thread::sleep(LOCK_POLL),
+                Err(NoLock::Held) if start.elapsed() < longest => {
+                    #[cfg(test)]
+                    self.waits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(LOCK_POLL);
+                }
                 result => break result,
             }
         };
@@ -274,16 +330,47 @@ impl Disk {
 
     /// The newest copy of a record.
     fn current(&self, memory: &Memory, id: &JobId) -> Result<Option<Kept>, Error> {
-        Self::newest(memory, id, self.read_file(id))
+        self.newest(memory, id, self.read_file(id))
+    }
+
+    /// The records that count as deleted here and whose files have a job, since another window may have found
+    /// the picture. A request that costs credits looks at them too.
+    pub fn found_after_deletion(&self) -> Vec<Record> {
+        let memory = self.memory();
+        let deleted = memory.newer.iter().filter(|(_, newer)| newer.is_none());
+        let on_disk = deleted.map(|(id, _)| self.read_file(id)).filter(was_found);
+        on_disk.filter_map(|record| record.ok().flatten()).collect()
     }
 
     /// The newest copy of a record whose file has `on_disk`.
-    fn newest(memory: &Memory, id: &JobId, on_disk: Result<Option<Record>, Error>) -> Result<Option<Kept>, Error> {
+    fn newest(&self, memory: &Memory, id: &JobId, on_disk: Result<Option<Record>, Error>) -> Result<Option<Kept>, Error> {
         Ok(match memory.newer.get(id) {
             Some(None) => None,
+            Some(Some(newer)) if self.was_deleted(newer) || newer.was_erased(&on_disk) => None,
             Some(Some(newer)) => Some(Kept { record: newer.with(on_disk.ok().flatten().as_ref()), unsaved: true }),
             None => on_disk?.map(|record| Kept { record, unsaved: false }),
         })
+    }
+
+    /// Another window deleted the record this change came from, as for a request that was not sent. Then the
+    /// lock file of the job is gone too. Without the record alone, the question about the request stays open.
+    /// A copy with a job is kept, since the paid picture may be known only here.
+    fn was_deleted(&self, newer: &Newer) -> bool {
+        newer.from.is_some() && newer.record.job.is_none() && self.has_no_files(&newer.record.id)
+    }
+
+    fn has_no_files(&self, id: &JobId) -> bool {
+        let is_gone = |file: PathBuf| matches!(fs::exists(file), Ok(false));
+        is_gone(self.record_file(id)) && is_gone(self.lock_file(id))
+    }
+
+    /// Forgets a change of a record that another window deleted. A lock on the job creates its lock file
+    /// again, and [`Self::was_deleted`] could not tell after that.
+    fn forget_deleted(&self, id: &JobId) {
+        let mut memory = self.memory();
+        if matches!(memory.newer.get(id), Some(Some(newer)) if self.was_deleted(newer)) {
+            memory.newer.remove(id);
+        }
     }
 
     pub fn record(&self, id: &JobId) -> Result<Option<Kept>, Error> {
@@ -296,22 +383,32 @@ impl Disk {
         read_soon(|| self.record(id))?.ok_or_else(no_such_job)
     }
 
+    /// The names of the files in the folder. A folder that is not there is empty.
+    fn names(&self) -> Result<Vec<String>, Error> {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(storage("list", &error)),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            names.extend(entry.map_err(|error| storage("list", &error))?.file_name().into_string().ok());
+        }
+        Ok(names)
+    }
+
+    /// The jobs that have a record on the disk or in memory, each one once.
+    fn ids(&self, memory: &Memory) -> Result<BTreeSet<JobId>, Error> {
+        let mut ids: BTreeSet<JobId> = memory.newer.keys().cloned().collect();
+        ids.extend(self.names()?.iter().filter_map(|name| job_of(name)));
+        Ok(ids)
+    }
+
     /// Every record, newest first.
     pub fn records(&self) -> Result<Listed, Error> {
         let memory = self.memory();
-        let mut ids: Vec<JobId> = memory.newer.keys().cloned().collect();
-        let entries = match fs::read_dir(&self.dir) {
-            Ok(entries) => Some(entries),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(storage("list", &error)),
-        };
-        for entry in entries.into_iter().flatten() {
-            let name = entry.map_err(|error| storage("list", &error))?.file_name();
-            let id = name.to_str().and_then(|name| JobId::parse(name.strip_suffix(".json")?));
-            ids.extend(id.filter(|id| !memory.newer.contains_key(id)));
-        }
         let mut listed = Listed { kept: Vec::new(), unreadable: 0, not_read: None, unread: Vec::new() };
-        for id in ids {
+        for id in self.ids(&memory)? {
             match self.current(&memory, &id) {
                 Ok(kept) => listed.kept.extend(kept),
                 Err(error) => {
@@ -379,12 +476,15 @@ impl Disk {
             drop((lock, memory));
             std::thread::sleep(LOCK_POLL);
         };
+        let earlier = memory.newer.get(id).and_then(Option::as_ref);
         let from = match &on_disk {
-            Ok(record) => record.clone(),
+            Ok(Some(record)) => Some(record.clone()),
+            // The paid picture may be known only here, so a later change does not count its record as erased.
+            Ok(None) if earlier.is_some_and(|newer| newer.record.job.is_some()) => None,
             // What the file had is still known from the change before this one.
-            Err(_) => memory.newer.get(id).and_then(|newer| newer.as_ref()?.from.clone()),
+            Ok(None) | Err(_) => earlier.and_then(|newer| newer.from.clone()),
         };
-        let before = Self::newest(&memory, id, on_disk)?.ok_or_else(no_such_job)?;
+        let before = self.newest(&memory, id, on_disk)?.ok_or_else(no_such_job)?;
         let mut record = before.record.clone();
         change(&mut record)?;
         if record == before.record && !before.unsaved {
@@ -455,12 +555,14 @@ impl Disk {
                 return true;
             }
             let Some(newer) = newer else {
-                // Another window may have found the picture of this request meanwhile.
-                if on_disk.is_ok_and(|record| record.is_some_and(|record| record.job.is_some() && !record.removed)) {
+                if was_found(&on_disk) {
                     return false;
                 }
                 return !given || !self.delete_file(id);
             };
+            if self.was_deleted(newer) || newer.was_erased(&on_disk) {
+                return false;
+            }
             self.write(&newer.with(on_disk.ok().flatten().as_ref())).is_err()
         });
         Some(unread)
@@ -525,6 +627,132 @@ impl Disk {
             let _ = fs::remove_file(self.lock_file(id));
         }
         gone
+    }
+
+    /// Deletes every record that does not have to stay and that nobody works on, and what stopped writes
+    /// left. Returns how many jobs still have a record. It waits a little for a file that the system does
+    /// not give now.
+    pub fn erase(&self) -> Result<usize, Error> {
+        // A lock would create the folder.
+        if self.names()?.is_empty() && self.memory().newer.is_empty() {
+            return Ok(0);
+        }
+        let lock = self.lock_change(&mut LockTime::new()).map_err(change_refused)?;
+        let mut erased = self.erase_now(&lock);
+        drop(lock);
+        for _ in 1..READ_TRIES {
+            if erased.is_ok() {
+                break;
+            }
+            std::thread::sleep(LOCK_POLL);
+            // The wait for another window can be long, so it comes only once, above.
+            if let Ok(lock) = self.try_lock(&self.dir.join(CHANGE_LOCK)) {
+                erased = self.erase_now(&lock);
+            }
+        }
+        erased
+    }
+
+    /// Like [`Self::erase`], once, for a caller that holds the change lock.
+    fn erase_now(&self, change: &Held) -> Result<usize, Error> {
+        let (mut left, mut failed) = self.delete_staging(change)?;
+        let mut memory = self.memory();
+        for id in self.ids(&memory)? {
+            let on_disk = self.read_file(&id);
+            if is_not_given(&on_disk) {
+                // Another window may have brought the job further.
+                failed = on_disk.err();
+                continue;
+            }
+            if was_found(&on_disk) && matches!(memory.newer.get(&id), Some(None)) {
+                // From here on it is a record like the others.
+                memory.newer.remove(&id);
+            }
+            let has_to_stay = match self.newest(&memory, &id, on_disk) {
+                Ok(kept) => kept.is_some_and(|kept| kept.record.has_to_stay()),
+                // It was read and cannot be used, so nobody knows whether its picture is done.
+                Err(_) => true,
+            };
+            if has_to_stay {
+                left.insert(id);
+                continue;
+            }
+            // Another call may be asking for the picture of this job, or saving it, and needs the record then.
+            // `lock_job` would wait for `memory`, which is held here.
+            let _job = match self.try_lock(&self.lock_file(&id)) {
+                Ok(lock) => lock,
+                Err(NoLock::Held) => {
+                    left.insert(id);
+                    continue;
+                }
+                Err(NoLock::Failed(error)) => {
+                    failed = Some(error);
+                    continue;
+                }
+            };
+            if let Err(error) = self.remove_if_there(&self.record_file(&id)) {
+                // The record stays as it is, since its job can go on until the next call.
+                failed = Some(storage("delete", &error));
+                continue;
+            }
+            memory.newer.remove(&id);
+            memory.percent.remove(&id);
+            // The lock file means nothing without the record.
+            let _ = fs::remove_file(self.lock_file(&id));
+        }
+        drop(memory);
+        // Also when this try deleted nothing, since an earlier one may have failed only here.
+        if let Err(error) = self.fs.sync_dir(&self.dir)
+            && !cannot_flush(&error)
+        {
+            failed = Some(storage("delete", &error));
+        }
+        failed.map_or(Ok(left.len()), Err)
+    }
+
+    /// Deletes what stopped writes left. When another window changes a file now, a later start does it.
+    pub fn delete_stopped_writes(&self) {
+        // Nothing is locked for an ordinary folder.
+        let is_needed = self.names().is_ok_and(|names| names.iter().any(|name| staged_for(name).is_some()));
+        if is_needed && let Ok(lock) = self.try_lock(&self.dir.join(CHANGE_LOCK)) {
+            let _ = self.delete_staging(&lock);
+        }
+    }
+
+    /// Deletes the staging files that belong to no write. Returns the jobs that somebody works on, whose
+    /// first record may be the one being written, and why a file could not be deleted.
+    ///
+    /// Each write holds the change lock, which the caller has. Only [`Self::create`] does not, and the lock
+    /// of its job is held then.
+    fn delete_staging(&self, _change: &Held) -> Result<(BTreeSet<JobId>, Option<Error>), Error> {
+        let (mut written, mut failed) = (BTreeSet::new(), None);
+        for name in self.names()? {
+            let Some(target) = staged_for(&name) else {
+                continue;
+            };
+            if let Some(id) = job_of(target) {
+                match self.has_worker(&id) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        written.insert(id);
+                        continue;
+                    }
+                    // Without this file its write would fail, and the picture could not start.
+                    Err(error) => {
+                        failed = Some(storage("lock", &error));
+                        continue;
+                    }
+                }
+            }
+            if let Err(error) = self.remove_if_there(&self.dir.join(&name)) {
+                failed = Some(storage("delete", &error));
+            }
+        }
+        Ok((written, failed))
+    }
+
+    fn remove_if_there(&self, file: &Path) -> io::Result<()> {
+        self.fs.remove(file).or_else(|error| if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) })
     }
 
     /// Deletes the records of rows that were removed long ago. The pictures stay.
@@ -594,10 +822,7 @@ impl Disk {
     /// Reads, changes and writes a small file of this folder. `change` gets no bytes when there is no
     /// file or a damaged one.
     pub fn change_file(&self, name: &str, change: impl FnOnce(Option<Vec<u8>>) -> Result<String, Error>) -> Result<(), Error> {
-        let _lock = self.lock_change(&mut LockTime::new()).map_err(|refused| match refused {
-            NoLock::Held => Error::new(ErrorKind::Storage, "another window is changing the records of pictures"),
-            NoLock::Failed(error) => error,
-        })?;
+        let _lock = self.lock_change(&mut LockTime::new()).map_err(change_refused)?;
         let text = change(self.small_file(name)?)?;
         let file = self.dir.join(name);
         private().atomic_write_custom(self.fs(), RenameRetry::platform(), &file, text.as_bytes()).map_err(|error| storage("write", &error))
@@ -614,6 +839,11 @@ impl Disk {
 }
 
 impl Newer {
+    /// Another window erased the file this change came from, and the record can go.
+    fn was_erased(&self, on_disk: &Result<Option<Record>, Error>) -> bool {
+        matches!(on_disk, Ok(None)) && self.from.is_some() && !self.record.has_to_stay()
+    }
+
     /// This record together with what another window wrote into the file since then.
     fn with(&self, on_disk: Option<&Record>) -> Record {
         let newer = &self.record;
@@ -673,6 +903,12 @@ fn is_not_given<T>(read: &Result<T, Error>) -> bool {
     read.as_ref().is_err_and(|error| error.kind == ErrorKind::Storage)
 }
 
+/// The file has a request with its picture. A record that was deleted here has none, so another window
+/// found the picture meanwhile.
+fn was_found(on_disk: &Result<Option<Record>, Error>) -> bool {
+    matches!(on_disk, Ok(Some(record)) if record.job.is_some() && !record.removed)
+}
+
 /// The text of a record's file. A record that is too large to be read again is an error.
 fn text_of(record: &Record) -> io::Result<String> {
     let text = record.to_json();
@@ -712,8 +948,7 @@ fn create_private_folder(disk: &dyn AtomicFs, dir: &Path) -> io::Result<()> {
         let Err(error) = disk.sync_dir(parent) else {
             continue;
         };
-        // The same file systems as in `Disk::create` have no way to do this.
-        if !matches!(error.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) {
+        if !cannot_flush(&error) {
             if created {
                 // The next try creates and flushes it again.
                 let _ = fs::remove_dir(dir);
