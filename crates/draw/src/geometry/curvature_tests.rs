@@ -87,19 +87,23 @@ fn a_straight_run_that_starts_to_bend_has_no_kink() {
     }
 }
 
-// Anchors that come into line where the path runs back on itself: the handles do not jump as the fold becomes exact.
+// Anchors that come into line where the path turns back: the handles do not jump as the fold becomes exact, be the last
+// anchor on that line (no handles at a fold then) or off it.
 #[trial]
 fn an_exact_fold_has_the_handles_of_a_narrow_one() {
-    let xs = [0.0, 100.0, 10.0, 200.0];
-    for closed in [false, true] {
+    for (last, closed) in [(p(200.0, 0.0), false), (p(200.0, 0.0), true), (p(100.0, 1000.0), false)] {
         let handles = |moved: usize, y: f64| {
-            let anchors: Vec<Point> = xs.iter().enumerate().map(|(i, &x)| p(x, if i == moved { y } else { 0.0 })).collect();
+            let mut anchors = [p(0.0, 0.0), p(100.0, 0.0), p(10.0, 0.0), last];
+            anchors[moved].y += y;
             curvature_handles(&anchors, &[], closed)
         };
         let exact = handles(0, 0.0);
-        for (moved, y) in (0..xs.len()).flat_map(|i| [(i, 1e-5), (i, -1e-5)]) {
+        if last.y == 0.0 {
+            assert_eq!(exact[1..3], [(p(100.0, 0.0), p(100.0, 0.0)), (p(10.0, 0.0), p(10.0, 0.0))]);
+        }
+        for (moved, y) in (0..4).flat_map(|i| [(i, 1e-5), (i, -1e-5)]) {
             for (i, (a, b)) in exact.iter().zip(handles(moved, y)).enumerate() {
-                assert!(a.0.distance(b.0) < 0.1 && a.1.distance(b.1) < 0.1, "closed {closed}, anchor {moved} at {y}: {i} {a:?} {b:?}");
+                assert!(a.0.distance(b.0) < 0.1 && a.1.distance(b.1) < 0.1, "{last:?} {closed}, anchor {moved} at {y}: {i} {a:?} {b:?}");
             }
         }
     }

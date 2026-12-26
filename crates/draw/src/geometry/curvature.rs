@@ -80,7 +80,7 @@ fn in_line(anchor: Point, kept: Point, bent: Point) -> Option<Point> {
 /// - `corners[i]` true keeps anchor `i`'s handles on the anchor (a corner point); an index past
 ///   `corners` is smooth.
 /// - Fewer than three anchors give straight segments: every handle on its anchor.
-/// - An anchor where the path runs straight back has both handles on itself.
+/// - An anchor where the path turns back on a line that the anchors around it share has both handles on itself.
 /// - A handle towards a coincident point is on the anchor, never NaN.
 ///
 /// The result has one entry per anchor.
@@ -117,7 +117,7 @@ pub fn curvature_handles(anchors: &[Point], corners: &[bool], closed: bool) -> V
     handles
 }
 
-/// The curve at an anchor: its unit direction and signed curvature.
+/// The curve at an anchor: its unit direction and signed curvature, infinite where it turns back on a line.
 #[derive(Clone, Copy)]
 struct Frame {
     tangent: Vec2,
@@ -170,13 +170,19 @@ impl Arc {
 /// Directions and areas below this share of their lengths count as flat.
 const FLAT: f64 = 1e-9;
 
-/// The frame at `b` when the path runs straight back there. It is the one an ever narrower turn comes to, across the
-/// path and without a radius, which leaves `b` no handles, so the curve does not jump as the anchors come into line.
+/// Whether `a`, `b` and `c` lie on one line.
+fn flat(a: Point, b: Point, c: Point) -> bool {
+    let (u, v) = (a - b, c - b);
+    v.cross(u).abs() <= FLAT * (u.hypot2() * v.hypot2()).sqrt()
+}
+
+/// The frame at `b` of anchors on one line when the path turns back there. It is the one an ever narrower turn comes
+/// to, across the path and without a radius, so the curve does not jump as the anchors come into line. (With an anchor
+/// off the line, the kappa-curve gives the turn its width.)
 fn fold(a: Point, b: Point, c: Point) -> Option<Frame> {
     let (u, v) = (a - b, c - b);
-    let lengths = (u.hypot2() * v.hypot2()).sqrt();
-    let back = u.dot(v) > 0.0 && v.cross(u).abs() <= FLAT * lengths;
-    back.then(|| Frame::new(Vec2::new(-u.y, u.x), 1.0 / (FLAT * FLAT * lengths.sqrt()))).flatten()
+    let tangent = Vec2::new(u.y, -u.x) / u.hypot();
+    (u.dot(v) > 0.0 && tangent.is_finite()).then_some(Frame { tangent, curvature: f64::INFINITY })
 }
 
 /// The curve's frame at every one of three or more `anchors`.
@@ -201,6 +207,7 @@ fn frames(anchors: &[Point], closed: bool) -> Vec<Frame> {
         let run: Vec<Point> = (first..=last).map(at).collect();
         let slot = if closed { 2 } else { k - first };
         if k == i
+            && run.windows(3).all(|w| flat(w[0], w[1], w[2]))
             && let Some(tip) = fold(at(i + n - 1), at(i), at(i + 1))
         {
             return tip;
@@ -339,7 +346,9 @@ fn segment_lengths(chord: Vec2, start: Frame, end: Frame) -> (f64, f64) {
         return (0.0, 0.0);
     }
     // In chords, handles a and b satisfy n0 a² = s0 - b s2 and n1 b² = s1 - a s2.
-    let (n0, n1) = (1.5 * start.curvature * length, 1.5 * end.curvature * length);
+    // (An infinite curvature stays finite here; `alone` below then leaves its end no handle at all.)
+    let bend = |k: f64| (1.5 * k * length).clamp(-1e12, 1e12);
+    let (n0, n1) = (bend(start.curvature), bend(end.curvature));
     let (s0, s1, s2) = (start.tangent.cross(chord) / length, chord.cross(end.tangent) / length, start.tangent.cross(end.tangent));
 
     // The even curve: two thirds of the way to where the tangents meet, shorter at the end that turns less.
@@ -382,8 +391,11 @@ fn segment_lengths(chord: Vec2, start: Frame, end: Frame) -> (f64, f64) {
 
     // No handle is longer than it would be if the other end had none; an end that bends against its chord has no such
     // length, and twice that of the opposite bend fits.
-    let alone = |s: f64, n: f64| ((s.abs() + 1e-4) / n.abs().max(1e-12)).sqrt() * if s * n < 0.0 { 2.0 } else { 1.0 };
-    (a.min(alone(s0, n0)) * length, b.min(alone(s1, n1)) * length)
+    let alone = |s: f64, n: f64, k: f64| {
+        let reach = ((s.abs() + 1e-4) / n.abs().max(1e-12)).sqrt() * if s * n < 0.0 { 2.0 } else { 1.0 };
+        if k.is_finite() { reach } else { 0.0 }
+    };
+    (a.min(alone(s0, n0, start.curvature)) * length, b.min(alone(s1, n1, end.curvature)) * length)
 }
 
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
