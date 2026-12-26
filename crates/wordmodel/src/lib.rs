@@ -111,6 +111,10 @@ pub struct Document {
     pub numbering: Arc<Numbering>,
     pub comments: BTreeMap<u32, Comment>,
     pub revisions: Vec<Revision>,
+    /// DOCX move-range pair stamps, keyed by the revision for an entire move end.
+    /// These assertions describe codec input; the application decides whether to trust them.
+    #[serde(skip)]
+    pub move_stamps: BTreeMap<u32, String>,
     pub settings: Settings,
     pub core: CoreProps,
     /// Bibliography sources (References › Manage Sources).

@@ -58,8 +58,12 @@ pub const NAMESPACES: &[(&str, &str)] = &[
 pub const DECORATIVE_EXT: &str = "{C183D7F6-B498-43B3-948B-1728B52AA6E4}";
 pub const DECORATIVE_NS: &str = "http://schemas.microsoft.com/office/drawing/2017/decorative";
 
-/// Namespaces that only appear in non-body parts, or that the reader reads but never writes.
+pub(crate) const MOVE_STAMP_NS: &str = "urn:craft:docx:move-pair:v1";
+pub(crate) const MOVE_STAMP_ATTR: &str = "cmpMove:pairId";
+
+/// Namespaces outside the standard body declarations.
 const OTHER_NAMESPACES: &[(&str, &str)] = &[
+    ("cmpMove", MOVE_STAMP_NS),
     // A locked canvas, read into a drawing group (wordcraft#5060).
     ("lc", "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas"),
     ("b", "http://schemas.openxmlformats.org/officeDocument/2006/bibliography"),
@@ -620,6 +624,17 @@ pub fn body_ns() -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = NAMESPACES.iter().map(|(p, u)| (format!("xmlns:{p}"), (*u).to_string())).collect();
     v.push(("mc:Ignorable".into(), "w14 w15 wp14 w16du".into()));
     v
+}
+
+pub(crate) fn story_ns(doc: &craft_wordmodel::Document) -> Vec<(String, String)> {
+    let mut ns = body_ns();
+    if !doc.move_stamps.is_empty() {
+        if let Some((_, ignorable)) = ns.iter_mut().find(|(name, _)| name == "mc:Ignorable") {
+            ignorable.push_str(" cmpMove");
+        }
+        ns.push(("xmlns:cmpMove".into(), MOVE_STAMP_NS.into()));
+    }
+    ns
 }
 
 #[cfg(test)]

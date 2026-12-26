@@ -70,7 +70,7 @@ impl Reader<'_> {
                         sc.pending.push(o);
                     }
                 }
-                "w:moveFromRangeStart" | "w:moveFromRangeEnd" | "w:moveToRangeStart" | "w:moveToRangeEnd" => self.move_range(e),
+                "w:moveFromRangeStart" | "w:moveFromRangeEnd" | "w:moveToRangeStart" | "w:moveToRangeEnd" => self.move_range(sc, e),
                 _ => {}
             }
         }
@@ -211,7 +211,7 @@ impl Reader<'_> {
         let mut pb = PB::default();
         let mut para = Paragraph::new();
         let mut mark_moves: [Option<&El>; 2] = [None, None];
-        self.moves.closed_here = [None, None];
+        sc.move_ranges.closed_here = [None, None];
         for o in std::mem::take(&mut sc.pending) {
             pb.push_obj(o, &CharProps::default());
         }
@@ -264,10 +264,10 @@ impl Reader<'_> {
         self.read_inline_children(sc, &mut pb, e, rels, &ctx, depth + 1);
         self.spill_fields(sc, &mut pb);
         if let Some(k) = mark_moves[0] {
-            para.mark.del = Some(self.move_revision(false, k, true));
+            para.mark.del = Some(self.move_revision(sc, false, k, true).0);
         }
         if let Some(k) = mark_moves[1] {
-            para.mark.ins = Some(self.move_revision(true, k, true));
+            para.mark.ins = Some(self.move_revision(sc, true, k, true).0);
         }
         para.text = pb.text;
         para.runs = pb.runs;
