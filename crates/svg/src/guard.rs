@@ -337,9 +337,10 @@ impl Cost {
 
 /// The sum of `own` (given an entity's name and value) over the values that a reference to entity
 /// `name` expands to, references in its value followed: with a value's length, the bytes it expands
-/// to. With it, how many levels of entities that is, `name` the first (none when it isn't
-/// declared). None when the levels go on past [`MAX_NESTING`], `depth` of them being above `name`.
-/// Each value is read once: `memo` holds what the entities already followed come to.
+/// to. With it, how many levels of entities that is, `name` the first. All zero for an entity that
+/// isn't declared and for one of [`PREDEFINED`], whose declared value a reader never uses. None when
+/// the levels go on past [`MAX_NESTING`], `depth` of them being above `name`. Each value is read
+/// once: `memo` holds what the entities already followed come to.
 fn expanded<'a>(
     name: &'a str,
     entities: &HashMap<&'a str, Vec<&'a str>>,
@@ -347,6 +348,9 @@ fn expanded<'a>(
     memo: &mut HashMap<&'a str, (Cost, u32)>,
     depth: u32,
 ) -> Option<(Cost, u32)> {
+    if PREDEFINED.contains(&name) {
+        return Some((Cost::default(), 0));
+    }
     if let Some(&(sum, levels)) = memo.get(name) {
         return (depth + levels <= MAX_NESTING).then_some((sum, levels));
     }
@@ -395,9 +399,6 @@ fn references_come_to<'a>(
 /// [`NAME_STEP`] bytes of each name it has to compare with this one. Names of one length can start
 /// alike, so each of those is read to its end.
 fn lookup_steps(name: &str, count: usize, same_length: usize) -> usize {
-    if PREDEFINED.contains(&name) {
-        return 0;
-    }
     count.saturating_add(same_length.saturating_mul(name.len() / NAME_STEP))
 }
 
@@ -884,30 +885,6 @@ mod tests {
     }
 
     #[test]
-    fn repeated_nested_and_predefined_entities_count_as_a_reader_looks_them_up() {
-        let count = 1usize << 12;
-        let most = MAX_ENTITY_STEPS / count;
-        // One name declared again and again counts each time, as a reader keeps every declaration.
-        let repeated = "<!ENTITY a ''>".repeat(count);
-        assert!(!expansion_too_large(&declaring(&repeated, &"&a;".repeat(most))));
-        assert!(expansion_too_large(&declaring(&repeated, &"&a;".repeat(most + 1))));
-        // Each reference to an entity that holds three others is four, on top of the three in the
-        // declaration, which count like any other text.
-        let nested = format!("{}<!ENTITY a ''><!ENTITY b '&a;&a;&a;'>", empty_entities(count - 2, 7, ""));
-        let times = (most - 3) / 4;
-        assert!(!expansion_too_large(&declaring(&nested, &"&b;".repeat(times))));
-        assert!(expansion_too_large(&declaring(&nested, &"&b;".repeat(times + 1))));
-        // The characters XML names itself add nothing, declared or not.
-        let characters = "&amp;&lt;&gt;&quot;&apos;".repeat(most + 1);
-        assert!(!expansion_too_large(&declaring(&repeated, &characters)));
-        let own = PREDEFINED.map(|name| format!("<!ENTITY {name} ''>")).concat();
-        assert!(!expansion_too_large(&declaring(&format!("{repeated}{own}"), &characters)));
-        // One that refers to itself doesn't end the count, also with no limit on the bytes.
-        let circular = format!("<!ENTITY z '&z;'>{repeated}");
-        assert!(entities_expand_past(&declaring(&circular, &"&a;".repeat(most + 1)), usize::MAX));
-    }
-
-    #[test]
     fn documents_with_one_allowance_share_its_bytes_and_its_steps() {
         // Whether what is left is enough for `svg`, which then takes its part.
         let take = |shared: &mut EntityAllowance, svg: &str| shared.cost(svg).map(|cost| shared.spend(cost)).is_some();
@@ -926,6 +903,63 @@ mod tests {
         let mut shared = EntityAllowance::new(MAX_ENTITY_EXPANSION);
         assert!(!expansion_too_large(&text) && take(&mut shared, &text));
         assert!(!take(&mut shared, &text), "two of them are past the steps of one");
+    }
+
+    #[test]
+    fn references_to_empty_entities_count_by_how_many_entities_are_declared() {
+        // Entities that nothing refers to, and the one or two that the file does.
+        let others = |count: usize, mark: &str| (0..count).map(|i| format!("<!ENTITY {mark}e{i} ''>")).collect::<String>();
+        let count = 1usize << 14;
+        let most = MAX_ENTITY_STEPS / count;
+        for mark in ["", "% "] {
+            let entities = format!("{}<!ENTITY {mark}a ''>", others(count - 1, mark));
+            assert!(reads(&declaring(&entities, "&a;")), "{mark}");
+            assert!(!expansion_too_large(&declaring(&entities, &"&a;".repeat(most))), "{mark}");
+            assert!(expansion_too_large(&declaring(&entities, &"&a;".repeat(most + 1))), "{mark}");
+            // In attribute values as well, and with no limit on the bytes.
+            let quoted = declaring(&entities, &"<g id='&a;'/>".repeat(most + 1));
+            assert!(entities_expand_past(&quoted, usize::MAX), "{mark}");
+        }
+        // One name declared again and again counts each time, as a reader keeps every declaration.
+        let repeated = "<!ENTITY a ''>".repeat(count);
+        assert!(!expansion_too_large(&declaring(&repeated, &"&a;".repeat(most))));
+        assert!(expansion_too_large(&declaring(&repeated, &"&a;".repeat(most + 1))));
+        // Each reference to an entity that holds three others is four, on top of the three in the
+        // declaration, which count like any other text.
+        let nested = format!("{}<!ENTITY a ''><!ENTITY b '&a;&a;&a;'>", others(count - 2, ""));
+        let times = (most - 3) / 4;
+        assert!(!expansion_too_large(&declaring(&nested, &"&b;".repeat(times))));
+        assert!(expansion_too_large(&declaring(&nested, &"&b;".repeat(times + 1))));
+        // A few entities may be referred to that often. The characters XML names itself add
+        // nothing, declared or not.
+        assert!(!expansion_too_large(&declaring("<!ENTITY a ''>", &"&a;".repeat(most + 1))));
+        let characters = "&amp;&lt;&gt;&quot;&apos;".repeat(most + 1);
+        assert!(!expansion_too_large(&declaring(&repeated, &characters)));
+        let own = PREDEFINED.map(|name| format!("<!ENTITY {name} ''>")).concat();
+        assert!(!expansion_too_large(&declaring(&format!("{repeated}{own}"), &characters)));
+        // One that refers to itself doesn't end the count, also with no limit on the bytes.
+        let circular = format!("<!ENTITY z '&z;'>{repeated}");
+        assert!(entities_expand_past(&declaring(&circular, &"&a;".repeat(most + 1)), usize::MAX));
+    }
+
+    #[test]
+    fn the_characters_xml_names_add_nothing_whatever_a_file_declares_for_them() {
+        for name in PREDEFINED {
+            let reference = format!("&{name};");
+            // One whose value names itself, referred to in the text and in another entity's value.
+            let circular = format!("<!ENTITY {name} '{reference}'><!ENTITY a '{reference}'>");
+            let text = declaring(&circular, &reference.repeat(5));
+            assert!(reads(&text), "{name}");
+            assert!(!entities_expand_past(&text, 0) && !entities_expand_past(&text, usize::MAX), "{name}");
+            let inside = declaring(&circular, "&a;");
+            assert!(reads(&inside), "{name}");
+            assert!(!entities_expand_past(&inside, reference.len()) && entities_expand_past(&inside, reference.len() - 1), "{name}");
+            // One whose value has attributes: only the four pairs of quotes in the document type count.
+            let marked = declaring(&format!("<!ENTITY {name} \"<g x='1' y='2' z='3'/>\">"), &reference.repeat(5));
+            assert!(reads(&marked) && !too_wide(&marked, 4, 4 * 4), "{name}");
+        }
+        // Any other entity that refers to itself is still refused, also with no limit on the bytes.
+        assert!(entities_expand_past(&declaring("<!ENTITY z '&z;'>", "&z;"), usize::MAX));
     }
 
     #[test]
