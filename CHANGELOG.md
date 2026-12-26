@@ -299,8 +299,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When the keychain refuses the sign-out, the list is put back, and the account and its refreshes go on as before.
 - `Accounts::locate` answers `Located::Tombstoned` for a row that has a tombstone at its generation or a later one. It
   answered `Located::Active`.
+- `Store::accounts` lists such a row at the generation it had before the sign-out started.
 - `migrate::adopt` stores the token of the session file for such a row when its own is gone, and leaves the accounts in
   use as they are.
+- `migrate::adopt` returns `Error::StaleGeneration` when another application signs an account that is not on the list in
+  or out at the same time. It stored the token of the session file over that change. The file stays for the next call.
 
 ### craft-suite-account: a portable folder and the installed apps keep separate sign-ins
 

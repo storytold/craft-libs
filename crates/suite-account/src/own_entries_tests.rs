@@ -427,10 +427,10 @@ fn a_refresh_does_not_undo_a_sign_out_that_could_not_write_the_list() {
         assert_eq!(token(&store), None, "{place}, earlier: {earlier}");
 
         // A build that does not look at the tombstone of a listed account compares only this number.
-        let left = store.accounts().unwrap().accounts[0].generation;
+        let left = accounts::read(&store.path().unwrap()).unwrap().accounts[0].generation;
         assert_eq!(left, account.generation + 1, "{place}, earlier: {earlier}");
-        // An application can have read the account while it was signed out, so the row on the list has
-        // no generation that a refresh goes through with either.
+        assert_eq!(store.accounts().unwrap().accounts[0].generation, account.generation, "{place}, earlier: {earlier}: what a caller reads");
+        // A refresh with the number in the file is refused too.
         for generation in [account.generation, left] {
             let refreshed = store.update_token(&account.id, generation, &secret("refreshed"), NOW + 10);
             assert!(matches!(refreshed, Err(Error::StaleGeneration { .. })), "{place}, earlier: {earlier}: {refreshed:?}");
@@ -513,6 +513,65 @@ fn a_session_file_does_not_replace_a_sign_in_that_lands_after_a_cut_short_sign_o
     assert!(file.exists(), "the next start looks at it again");
 }
 
+/// Another application signs the account in, or in and out again, after the start of a session file's
+/// sign-in and before it takes the lock. The account has been signed out before, or was never there.
+#[test]
+fn a_session_file_does_not_undo_a_change_to_an_account_with_no_row() {
+    for (signed_out_before, signs_out) in [(false, false), (false, true), (true, false), (true, true)] {
+        let shown = format!("signed out before: {signed_out_before}, signs out: {signs_out}");
+        let computer = Computer::new();
+        let store = computer.installed();
+        if signed_out_before {
+            let id = store.sign_in(&sam(), &secret("first"), NOW).unwrap().id;
+            store.discard(&id).unwrap();
+        }
+
+        let file = session_file(&computer);
+        let adopting = computer.installed();
+        let gate = adopting.arm_race_hook();
+        let session = file.clone();
+        let adopt = std::thread::spawn(move || crate::migrate::adopt(&adopting, &session, NOW + 10));
+        gate.arrived.recv().unwrap();
+        let id = store.sign_in(&sam(), &secret("newer"), NOW + 5).unwrap().id;
+        if signs_out {
+            store.discard(&id).unwrap();
+        }
+        gate.go.send(()).unwrap();
+        let adopted = adopt.join().unwrap();
+        assert!(matches!(adopted, Err(Error::StaleGeneration { .. })), "{shown}: {adopted:?}");
+        assert_eq!(token(&store), (!signs_out).then(|| "newer".to_owned()), "{shown}");
+        assert!(file.exists(), "{shown}");
+    }
+}
+
+/// The sign-out ends while the keychain is asked about the account: one that was on the list, or one
+/// that was signed in only after the list was read.
+#[test]
+fn a_session_file_does_not_undo_a_sign_out_that_ends_while_the_keychain_is_read() {
+    for listed in [true, false] {
+        let computer = Computer::new();
+        let file = session_file(&computer);
+        let entry = accounts::handle(SERVICE, USER);
+        if listed {
+            computer.installed().sign_in(&sam(), &secret("a-session"), NOW).unwrap();
+        } else {
+            computer.keychain.put(&entry, &secret("no row")).unwrap();
+        }
+        let meanwhile = || {
+            let store = computer.installed();
+            let account = store.sign_in(&sam(), &secret("newer"), NOW + 1).unwrap();
+            store.discard(&account.id).unwrap();
+        };
+        let tokens = DuringRead { tokens: computer.keychain.clone(), entry, reads: Cell::new(0), meanwhile: Box::new(meanwhile) };
+        let store = Store::at(Some(computer.installed_dir()), tokens);
+        let adopted = crate::migrate::adopt(&store, &file, NOW + 10);
+        assert!(matches!(adopted, Err(Error::StaleGeneration { .. })), "listed: {listed}: {adopted:?}");
+        assert_eq!(token(&computer.installed()), None, "listed: {listed}");
+        assert_eq!(computer.keychain.count(), 0, "listed: {listed}");
+        assert!(file.exists(), "listed: {listed}");
+    }
+}
+
 /// The application ended before it removed the token. The one in the file can be older.
 #[test]
 fn a_session_file_does_not_replace_a_token_a_sign_out_did_not_get_to() {
@@ -555,26 +614,41 @@ impl TokenStore for RefusesDuringRefresh {
     }
 }
 
+/// A list that is `full` has no room for the tombstone, and none for the refresh either. The refresh is
+/// then refused for the size, and not for the generation.
 #[test]
 fn a_refresh_that_starts_during_a_refused_sign_out_is_stored() {
-    let computer = Computer::new();
-    let store = computer.installed();
-    let account = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap();
+    for full in [false, true] {
+        let computer = Computer::new();
+        let store = computer.installed();
+        let account = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap();
+        if full {
+            fill_the_list(&store, account.generation);
+        }
 
-    let refreshing = computer.installed();
-    let gate = refreshing.arm_race_hook();
-    let (start, started) = channel();
-    let refresh = std::thread::spawn(move || {
-        started.recv().unwrap();
-        let Shared::Session { account, .. } = refreshing.shared() else { panic!("the token is still there") };
-        refreshing.update_token(&account.id, account.generation, &secret("refreshed"), NOW + 10).map(|_| account.generation)
-    });
-    let refusing =
-        Store::at(Some(computer.installed_dir()), RefusesDuringRefresh { tokens: computer.keychain.clone(), start, arrived: gate.arrived });
-    assert!(matches!(refusing.discard(&account.id), Err(Error::Keychain(_))));
-    let _ = gate.go.send(());
-    assert_eq!(refresh.join().unwrap(), Ok(account.generation), "the session is handed out at the generation it goes back to");
-    assert_eq!(token(&store), some("refreshed"));
+        let refreshing = computer.installed();
+        let gate = refreshing.arm_race_hook();
+        let (start, started) = channel();
+        let refresh = std::thread::spawn(move || {
+            started.recv().unwrap();
+            let listed = refreshing.accounts().unwrap().accounts[0].generation;
+            let Shared::Session { account, .. } = refreshing.shared() else { panic!("the token is still there") };
+            let refreshed = refreshing.update_token(&account.id, account.generation, &secret("refreshed"), NOW + 10);
+            (listed, account.generation, refreshed)
+        });
+        let refusing =
+            Store::at(Some(computer.installed_dir()), RefusesDuringRefresh { tokens: computer.keychain.clone(), start, arrived: gate.arrived });
+        assert!(matches!(refusing.discard(&account.id), Err(Error::Keychain(_))), "full: {full}");
+        let _ = gate.go.send(());
+        let (listed, shared, refreshed) = refresh.join().unwrap();
+        assert_eq!((listed, shared), (account.generation, account.generation), "full: {full}: the generation the list goes back to");
+        if full {
+            assert!(matches!(refreshed, Err(Error::Malformed(_))), "{refreshed:?}");
+        } else {
+            assert_eq!(refreshed.map(|account| account.generation), Ok(account.generation + 1));
+            assert_eq!(token(&store), some("refreshed"));
+        }
+    }
 }
 
 /// The person is still signed in then, so the refresh that is under way has to be stored.
@@ -595,27 +669,40 @@ fn a_sign_out_the_keychain_refuses_leaves_the_account_and_its_refresh_as_they_we
     }
 }
 
-/// A list that only fits once the account is gone is no reason to keep the account.
+/// A list that only fits once the account is gone is no reason to keep the account. The next
+/// generation after 9 takes one more byte.
 #[test]
 fn an_account_whose_row_is_too_large_to_write_again_can_be_signed_out() {
-    let computer = Computer::new();
-    let store = computer.installed();
-    let id = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
+    for generation in [0, 9] {
+        let computer = Computer::new();
+        let store = computer.installed();
+        let id = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
+        let list = fill_the_list(&store, generation);
+        assert_eq!(token(&store), some("a-session"), "generation {generation}");
+
+        let refusing = Store::at(Some(computer.installed_dir()), Refusing { tokens: computer.keychain.clone(), puts: true });
+        let refused = refusing.discard(&id);
+        assert!(matches!(refused, Err(Error::Keychain(_))), "generation {generation}: {refused:?}");
+        assert_eq!(store.accounts().unwrap(), list, "generation {generation}: a refused sign-out leaves the row as it was");
+
+        store.discard(&id).unwrap();
+        let after = store.accounts().unwrap();
+        assert!(after.accounts.is_empty(), "generation {generation}");
+        assert_eq!(after.tombstone_generation(&id), Some(generation + 1));
+        assert_eq!(computer.keychain.count(), 0, "generation {generation}");
+    }
+}
+
+/// Makes the list of one account exactly as large as a list can be, with the account at `generation`.
+/// It is stored without line breaks, which every write adds.
+fn fill_the_list(store: &Store<Memory>, generation: u32) -> Accounts {
     let mut list = store.accounts().unwrap();
+    list.accounts[0].generation = generation;
     list.accounts[0].display.clear();
     let room = usize::try_from(accounts::MAX_BYTES).unwrap() - serde_json::to_vec(&list).unwrap().len();
     list.accounts[0].display = "x".repeat(room);
-    // Stored without line breaks, which every write adds.
     std::fs::write(store.path().unwrap(), serde_json::to_vec(&list).unwrap()).unwrap();
-    assert_eq!(token(&store), some("a-session"));
-
-    let refusing = Store::at(Some(computer.installed_dir()), Refusing { tokens: computer.keychain.clone(), puts: true });
-    assert!(matches!(refusing.discard(&id), Err(Error::Keychain(_))));
-    assert_eq!(store.accounts().unwrap(), list, "a refused sign-out leaves the row as it was");
-
-    store.discard(&id).unwrap();
-    assert!(store.accounts().unwrap().accounts.is_empty());
-    assert_eq!(computer.keychain.count(), 0);
+    list
 }
 
 /// The earlier entry was already gone when the portable folder first looked.

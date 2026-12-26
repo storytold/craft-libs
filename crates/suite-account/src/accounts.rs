@@ -83,6 +83,23 @@ pub enum Located<'a> {
     Unknown,
 }
 
+/// The generations a list had for one account when a caller looked at it: see [`Accounts::seen`]. Every
+/// sign-in, refresh and removal that ends changes at least one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Seen {
+    /// The row's, as [`Accounts::settled`] gives it.
+    row: Option<u32>,
+    /// The tombstone's.
+    removed: Option<u32>,
+}
+
+impl Seen {
+    /// The highest generation the account had reached, or 0 when it was never on the list.
+    pub(crate) fn reached(self) -> u32 {
+        self.row.max(self.removed).unwrap_or(0)
+    }
+}
+
 /// The whole file.
 ///
 /// `format` has no `#[serde(default)]` of its own, unlike every other field here. A container-
@@ -152,14 +169,35 @@ impl Accounts {
     ///
     /// While a removal waits for the keychain, the row is at the generation of its tombstone. The list
     /// is put back when the keychain refuses, and the next change then reaches that generation again.
-    /// A caller that is handed the account with its token therefore gets the earlier one. A refresh
-    /// made against it is stale unless the list is put back.
+    /// A caller that is handed the account therefore gets the earlier one. A refresh made against it is
+    /// stale unless the list is put back.
     pub(crate) fn settled(&self, id: &str) -> Option<Account> {
         let mut account = self.get(id)?.clone();
-        if self.is_leaving(id) {
-            account.generation = account.generation.saturating_sub(1);
+        if let Located::Tombstoned(removed) = self.locate(id) {
+            account.generation = removed.saturating_sub(1);
         }
         Some(account)
+    }
+
+    /// Puts every row at the generation [`Accounts::settled`] gives it, and keeps the tombstones. For a
+    /// list that is handed to a caller, never for one that is written.
+    pub(crate) fn settle_removals(&mut self) {
+        let mut removals = BTreeMap::new();
+        for tombstone in &self.tombstones {
+            removals.entry(tombstone.id.as_str()).or_insert(tombstone.generation);
+        }
+        for account in &mut self.accounts {
+            if let Some(&removed) = removals.get(account.id.as_str())
+                && removed >= account.generation
+            {
+                account.generation = removed.saturating_sub(1);
+            }
+        }
+    }
+
+    /// What the list says about `id` now, for a write that goes through only while it says the same.
+    pub(crate) fn seen(&self, id: &str) -> Seen {
+        Seen { row: self.settled(id).map(|account| account.generation), removed: self.tombstone_generation(id) }
     }
 
     /// The active account, when one is named and still on the list.
@@ -519,14 +557,11 @@ pub(crate) fn encode(path: &Path, accounts: &Accounts) -> Result<Vec<u8>, Error>
     capped(path, serde_json::to_vec_pretty(accounts))
 }
 
-/// [`encode`] for a list that [`Accounts::bury`] was called on for `id`, which holds more than the one
-/// that was read. When it is too large, the line breaks go, and then the tombstone. The row's new
-/// generation still makes a refresh from before the removal stale.
-pub(crate) fn encode_leaving(path: &Path, mut accounts: Accounts, id: &str) -> Result<Vec<u8>, Error> {
-    encode(path, &accounts).or_else(|_| capped(path, serde_json::to_vec(&accounts))).or_else(|_| {
-        accounts.tombstones.retain(|t| t.id != id);
-        capped(path, serde_json::to_vec(&accounts))
-    })
+/// [`encode`] for a list that [`Accounts::bury`] was called on, which holds more than the one that was
+/// read. When it is too large, the line breaks go. `None` when it is too large without them too, which
+/// takes a file that has none and is full to the last bytes.
+pub(crate) fn encode_leaving(path: &Path, accounts: &Accounts) -> Option<Vec<u8>> {
+    encode(path, accounts).or_else(|_| capped(path, serde_json::to_vec(accounts))).ok()
 }
 
 /// `json`, unless it is past `MAX_BYTES`.
