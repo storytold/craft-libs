@@ -208,10 +208,9 @@ fn a_kept_base_style_is_never_redefined() {
         }
         fixture.idle(4);
         state.borrow_mut().1.clear();
-        if !overridden {
-            assert_eq!(menu_ran(&mut fixture, &state, "Base", "Redefine Style"), vec![], "the base row's menu: {case}");
-            assert_eq!(menu_ran(&mut fixture, &state, "Quote", "Redefine Style"), vec![TextStyleAction::Redefine(2)], "a row's menu: {case}");
-        }
+        let base = if overridden && !offered { "Base, overridden" } else { "Base" };
+        assert_eq!(menu_ran(&mut fixture, &state, base, "Redefine Style"), vec![], "the base row's menu: {case}");
+        assert_eq!(menu_ran(&mut fixture, &state, "Quote", "Redefine Style"), vec![TextStyleAction::Redefine(2)], "a row's menu: {case}");
     }
 }
 
