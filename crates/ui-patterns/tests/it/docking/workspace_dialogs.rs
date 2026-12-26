@@ -7,8 +7,8 @@ use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, HoldsOk, StackDialog};
 use craft_ui::docking::WorkspaceCommands;
 use craft_ui::patterns::dock::{
-    DeleteWorkspaceDialog, EditWorkspacesAction, EditWorkspacesDialog, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, SwitcherActions,
-    SwitcherKind, WorkspaceSwitcher,
+    DeleteWorkspaceDialog, EditWorkspaces, EditWorkspacesAction, EditWorkspacesDialog, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog,
+    SwitcherActions, SwitcherKind, WorkspaceSwitcher,
 };
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::testing::{Fixture, trial};
@@ -288,6 +288,33 @@ fn edit_workspaces_stays_open_and_reports_rename_delete_and_restore() {
         EditWorkspacesAction::rename("mine", "Mine 2"),
     ];
     assert_eq!(*actions.borrow(), expected, "each action is reported once, with its workspace");
+}
+
+// Two workspaces whose names differ only by the spaces around them: the actions run on the picked one, and a rename
+// keeps the spaces.
+#[trial]
+fn edit_workspaces_tells_names_apart_by_their_spaces() {
+    let mut set = workspaces();
+    set.saved.push(NamedWorkspace::new("spaced", " Mine ", Workspace::default()));
+    let actions: Rc<RefCell<Vec<EditWorkspacesAction>>> = Rc::default();
+    let seen = Rc::clone(&actions);
+    let mut picked = EditWorkspaces::new(" Mine ");
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = EditWorkspacesDialog::new(&set).opened(Bind::given(true)).value(Bind::bound(&mut picked)).show(ui);
+        seen.borrow_mut().extend(shown.action);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let press = |fixture: &mut Fixture, label: &str| {
+        let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        fixture.click(&target).idle(6);
+    };
+    press(&mut fixture, "Delete");
+    press(&mut fixture, "Rename");
+    fixture.key(Key::A, Modifiers::COMMAND).idle(2);
+    fixture.type_text(" Review ").idle(2);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(6);
+    let expected = [EditWorkspacesAction::Delete("spaced".to_owned()), EditWorkspacesAction::rename("spaced", " Review ")];
+    assert_eq!(*actions.borrow(), expected);
 }
 
 // FilmCraft's Edit Workspaces (`WorkspaceRemoval::Switching`): one button that reads Restore Original on a changed

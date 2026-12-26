@@ -252,7 +252,7 @@ fn until_saved_workspaces_keep_only_the_current_edit_and_saved_changes() {
 /// A name is refused for the first rule it breaks and kept as typed (storytold/photocraft#29159); a stored one stays.
 #[test]
 fn a_workspace_name_refuses_some_characters_and_keeps_its_spaces() {
-    let mut set: WorkspaceSet<u32> = WorkspaceSet::new(vec![NamedWorkspace::new("painting", "Painting", Workspace::default())]);
+    let mut set: WorkspaceSet<u32> = WorkspaceSet::new(vec![NamedWorkspace::new("painting", "Painting", Workspace::default())]).reserved(["Kept"]);
     let save = |set: &mut WorkspaceSet<u32>, name: &str| set.save(name, Workspace::default(), WorkspaceChrome::default(), WorkspaceKeeps::NONE);
     for name in ["a&b", "a/b", "a:b", "a\\b", "a.b/c", "a*b&c"] {
         assert_eq!(save(&mut set, name), Err(WorkspaceError::SpecialCharacters), "{name}");
@@ -262,14 +262,17 @@ fn a_workspace_name_refuses_some_characters_and_keeps_its_spaces() {
     }
     assert_eq!(save(&mut set, "   "), Err(WorkspaceError::EmptyName));
     assert_eq!(save(&mut set, " painting "), Err(WorkspaceError::NameTaken));
+    assert_eq!(save(&mut set, " kept "), Err(WorkspaceError::NameTaken));
     assert!(set.saved.is_empty(), "a refused name saves nothing");
 
     let id = save(&mut set, "Mine").unwrap();
-    assert_ne!(save(&mut set, " Mine \n"), Ok(id), "a name with spaces around it is another name");
+    assert_ne!(save(&mut set, "\u{2028} Mine \n"), Ok(id), "a name with spaces around it is another name");
     save(&mut set, "a*?\"<>|").unwrap();
-    set.save_stored("a&b.", Workspace::default(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    for stored in ["a&b.", "Kept"] {
+        set.save_stored(stored, Workspace::default(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    }
     let names: Vec<&str> = set.saved.iter().map(|w| w.name.as_str()).collect();
-    assert_eq!(names, ["Mine", " Mine ", "a*?\"<>|", "a&b."]);
+    assert_eq!(names, ["Mine", " Mine ", "a*?\"<>|", "a&b.", "Kept"]);
 }
 
 /// By default the current workspace can't be deleted and the live layout stays; another saved one can. A set that never

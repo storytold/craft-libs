@@ -626,7 +626,8 @@ impl<'a, P: Clone + Eq + Hash> EditWorkspacesDialog<'a, P> {
         // A binding that holds a value lends its name to the name box for the pass; a kept one leaves the text to the
         // list manager's own memory.
         let mut name = bound.as_mut().and_then(read_bind).map(|value| value.name);
-        let mut list = ListManager::new(words.edit_title.clone(), words.name.clone(), edit_entries(set), &actions[..]).cancel_label(close);
+        let mut list =
+            ListManager::new(words.edit_title.clone(), words.name.clone(), edit_entries(set), &actions[..]).cancel_label(close).exact_names(true);
         if let Some(open) = open {
             list = list.opened(open);
         }
@@ -714,6 +715,7 @@ impl<P: Clone> HostedEditWorkspaces<P> {
         let list = HostedListManager::new(EDIT_KEY, words.edit_title.clone(), words.name.clone(), actions)
             .cancel_label(CommonWords::default().close.clone())
             .automation_key(EDIT_KEY)
+            .exact_names()
             .entries(edit_entries(set));
         HostedEditWorkspaces { list, set: set.clone() }
     }

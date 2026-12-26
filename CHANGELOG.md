@@ -10,12 +10,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   (`WorkspaceError::Period`), so `save` and `rename` do too. New Workspace says why under the name.
 - A name keeps the spaces around it. A name of only spaces is still refused.
 - `WorkspaceSet::save_stored` saves a workspace from old settings under a name `check_name` would refuse today.
-
-### craft-ui-patterns, craft-behavior: an app can judge New Workspace's name itself
-
-- `HostedNewWorkspace::held_ok` keeps OK enabled for any name and files the answer for the app, which accepts it or
-  refuses it with a reason. After a refusal the dialog stays open with the name selected. Without it nothing changes.
-- `WorkspaceSet::reserved` holds names the app keeps for itself; `check_name` refuses them like a built-in's name.
+- `ListManager::exact_names` and `HostedListManager::exact_names` tell names apart by the spaces around them and keep
+  those spaces in a rename. Edit Workspaces uses it.
 
 ### craft-ui-widgets: a tile grid's scroll bar covers no tile
 
@@ -122,6 +118,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `iso8601` writes a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It returns the same text as
   before for every value, and the public API is the same.
+
+### craft-update: release times are read with jiff instead of chrono
+
+- `parse_rfc3339` reads a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It accepts the same texts
+  and returns the same seconds as before, and the public API is the same.
+
 ### craft-cms: black point compensation fits the shadows of version 2 perceptual and saturation tables
 
 - With compensation on, a perceptual or saturation conversion into a version 2 gray, RGB or CMYK profile that has a
@@ -253,6 +255,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   units.
 - What the list asked of the app is dropped with it: a chosen printer, a preset to apply, a contour to edit, a new
   spelling search. A shown refusal of OK stays in Hyperlink and Paragraph.
+
+### craft-behavior: a copy of an `EditHistory` shares the values of its steps
+
+- Cloning an `EditHistory` copies none of the values it keeps for undo and redo. Before, each `ui.dialog.set` list sent to
+  a full-window workspace copied every kept session, up to 100 undo steps with all their strokes, also when the list was
+  taken.
 
 ### craft-testkit: a loopback port a test can close and open again
 
@@ -450,6 +458,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `offset_path` and `try_offset_path` no longer drop a whole island of an inset when its middle lies in the space a
   bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
   and for the space past the butt end of an open path that runs into its own loop.
+
+### craft-ui-patterns, craft-behavior: an app can judge New Workspace's name itself
+
+- `HostedNewWorkspace::held_ok` keeps OK enabled for any name and files the answer for the app, which accepts it or
+  refuses it with a reason. After a refusal the dialog stays open with the name selected. Without it nothing changes.
+- `WorkspaceSet::reserved` holds names the app keeps for itself; `check_name` refuses them like a built-in's name.
 
 ### craft-barcode: Code 128 and QR Code symbols from text
 
@@ -1469,6 +1483,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   window's first focus gain.
 - For tests, `craft_ui::testing::style::report_os_caret_blink` and `SystemReader::report_caret_blink` report a setting,
   and `os_activation_count` and `SystemReader::activation_count` count the activations.
+
+### craft-platform: a text caret on Cinnamon follows the desktop's blink setting
+
+- On Cinnamon `Watcher::caret_blink()` and `SystemReader::caret_blink()` read `cursor-blink` and `cursor-blink-time` of
+  `org.cinnamon.desktop.interface`, through the settings portal and, for a key it has no value for, `gsettings` (on the
+  host from a Flatpak). Before, they read only the user's GTK `settings.ini` files, which do not hold the desktop's
+  setting.
 
 ### craft-automation: the agent link reads and writes its files off the UI thread
 
