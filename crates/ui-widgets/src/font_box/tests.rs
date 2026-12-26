@@ -61,6 +61,29 @@ fn grow_button_steps_the_size_and_reports_it() {
     assert_eq!(size, Some(12.0));
 }
 
+/// Grow and shrink stop at Word's limits, so a click there leaves the size as it is: that is no
+/// change, and the box says so.
+#[test]
+fn grow_and_shrink_at_the_limits_report_no_change() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (mut family, mut size) = ("Inter".to_string(), Some(MAX_SIZE));
+    let (_, full) = run(&ctx, &mut family, &mut size, vec![]);
+    let grow = centre(&full, "Increase Font Size");
+    run(&ctx, &mut family, &mut size, vec![egui::Event::PointerMoved(grow), click(grow, true)]);
+    let (r, _) = run(&ctx, &mut family, &mut size, vec![click(grow, false)]);
+    assert!(!r.size_changed, "grow at the limit changes nothing");
+    assert_eq!(size, Some(MAX_SIZE), "the size stays where it is");
+
+    let (mut family, mut size) = ("Inter".to_string(), Some(MIN_SIZE));
+    let (_, full) = run(&ctx, &mut family, &mut size, vec![]);
+    let shrink = centre(&full, "Decrease Font Size");
+    run(&ctx, &mut family, &mut size, vec![egui::Event::PointerMoved(shrink), click(shrink, true)]);
+    let (r, _) = run(&ctx, &mut family, &mut size, vec![click(shrink, false)]);
+    assert!(!r.size_changed, "shrink at the limit changes nothing");
+    assert_eq!(size, Some(MIN_SIZE), "the size stays where it is");
+}
+
 #[test]
 fn a_mixed_selection_shows_blank_fields_and_changes_nothing_by_itself() {
     let ctx = egui::Context::default();

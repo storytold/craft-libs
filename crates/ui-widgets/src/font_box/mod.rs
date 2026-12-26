@@ -225,12 +225,20 @@ impl<'a> FontBox<'a> {
                 }
                 if self.grow_shrink {
                     if glyph_button(ui, &style, Glyph::Grow, self.labels.grow).clicked() {
-                        *self.size = Some(step(*self.size, self.sizes, true));
-                        out.size_changed = true;
+                        // Grow and shrink clamp at the limits, so a click there leaves the size
+                        // as it is: that is no change, and the field and list paths say so too.
+                        let next = step(*self.size, self.sizes, true);
+                        if Some(next) != *self.size {
+                            *self.size = Some(next);
+                            out.size_changed = true;
+                        }
                     }
                     if glyph_button(ui, &style, Glyph::Shrink, self.labels.shrink).clicked() {
-                        *self.size = Some(step(*self.size, self.sizes, false));
-                        out.size_changed = true;
+                        let next = step(*self.size, self.sizes, false);
+                        if Some(next) != *self.size {
+                            *self.size = Some(next);
+                            out.size_changed = true;
+                        }
                     }
                 }
                 if self.clear && glyph_button(ui, &style, Glyph::Clear, self.labels.clear).clicked() {

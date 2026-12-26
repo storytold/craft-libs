@@ -89,9 +89,17 @@ impl<'a> ZoomBar<'a> {
         self
     }
 
-    fn step(&self, up: bool) -> f64 {
-        let v = *self.percent;
+    /// The percentage one step away, or `None` when the range cannot be stepped within: its ends
+    /// swapped, or a bound that is not a number. Such a range leaves the percentage alone rather
+    /// than clamping into it, which would panic.
+    fn step(&self, up: bool) -> Option<f64> {
         let (lo, hi) = (*self.range.start(), *self.range.end());
+        if !lo.is_finite() || !hi.is_finite() || lo > hi {
+            return None;
+        }
+        // A percentage that is not a number starts from the lower end, as the slider does.
+        let current = *self.percent;
+        let v = if current.is_finite() { current } else { lo };
         let next = if self.stops.is_empty() {
             if up { (v / 10.0).floor() * 10.0 + 10.0 } else { (v / 10.0).ceil() * 10.0 - 10.0 }
         } else if up {
@@ -99,7 +107,7 @@ impl<'a> ZoomBar<'a> {
         } else {
             self.stops.iter().rev().copied().find(|s| *s < v - EPS).unwrap_or(lo)
         };
-        next.clamp(lo, hi)
+        Some(next.clamp(lo, hi))
     }
 
     /// The block's size: both buttons, the slider and the widest percentage (`500%` for a range
@@ -125,7 +133,12 @@ impl<'a> ZoomBar<'a> {
         let percent_name = self.percent_label.unwrap_or(labels.zoom);
         let inner = ui.allocate_ui_with_layout(size, Layout::left_to_right(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = TIGHT;
-            if glyph_button(ui, false, labels.zoom_out, style) {
+            // The button only moves the percentage when the step actually moves it: at the end of
+            // the range the value stays, and that is no change.
+            if glyph_button(ui, false, labels.zoom_out, style)
+                && let Some(down_to) = down_to
+                && down_to != *percent
+            {
                 *percent = down_to;
                 changed = true;
             }
@@ -137,7 +150,10 @@ impl<'a> ZoomBar<'a> {
                 .value_text(0, "%")
                 .show(ui);
             changed |= r.changed();
-            if glyph_button(ui, true, labels.zoom_in, style) {
+            if glyph_button(ui, true, labels.zoom_in, style)
+                && let Some(up_to) = up_to
+                && up_to != *percent
+            {
                 *percent = up_to;
                 changed = true;
             }

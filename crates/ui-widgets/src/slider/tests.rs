@@ -232,6 +232,11 @@ fn the_field_stays_beside_the_track_in_a_vertical_layout() {
 }
 
 fn zoom_frame(ctx: &Context, percent: &mut f64, events: Vec<Event>) -> ZoomBarResponse {
+    zoom_frame_in(ctx, percent, 10.0..=500.0, &[10.0, 25.0, 50.0, 75.0, 100.0, 150.0, 200.0, 500.0], events)
+}
+
+/// A frame of a zoom bar over a given range, with the given stops.
+fn zoom_frame_in(ctx: &Context, percent: &mut f64, range: std::ops::RangeInclusive<f64>, stops: &[f64], events: Vec<Event>) -> ZoomBarResponse {
     let style = ZoomBarStyle {
         slider: SliderStyle::from_visuals(&egui::Visuals::light()),
         icon: Color32::GRAY,
@@ -243,7 +248,7 @@ fn zoom_frame(ctx: &Context, percent: &mut f64, events: Vec<Event>) -> ZoomBarRe
     let mut out = None;
     let mut o = ctx.run_ui(RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 100.0))), events, ..Default::default() }, |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            out = Some(ZoomBar::new(percent, 10.0..=500.0, labels, &style).stops(&[10.0, 25.0, 50.0, 75.0, 100.0, 150.0, 200.0, 500.0]).show(ui));
+            out = Some(ZoomBar::new(percent, range.clone(), labels, &style).stops(stops).show(ui));
         });
     });
     o.textures_delta.clear();
@@ -280,6 +285,44 @@ fn zoom_bar_keeps_its_size_and_steps_through_its_stops() {
         }
         assert_eq!(p, want, "from {from}");
     }
+}
+
+/// A range the bar cannot step within — its ends swapped, or a bound that is not a number — is
+/// drawn without a panic and leaves the percentage where it is.
+#[test]
+fn an_unusable_range_is_drawn_without_panicking() {
+    let ctx = Context::default();
+    for range in [400.0..=10.0, 10.0..=f64::NAN, f64::NAN..=400.0] {
+        let mut p = 100.0;
+        let r = zoom_frame_in(&ctx, &mut p, range.clone(), &[10.0, 100.0, 400.0], vec![]);
+        assert_eq!(p, 100.0, "the percentage stays where it is in {range:?}");
+        assert!(!r.changed, "nothing changed in {range:?}");
+    }
+}
+
+/// At the ends of the range the buttons move the percentage nowhere, and that is no change.
+#[test]
+fn the_zoom_buttons_report_no_change_at_the_ends_of_the_range() {
+    let ctx = Context::default();
+    let mut p = 500.0;
+    let b = zoom_frame_in(&ctx, &mut p, 10.0..=500.0, &[10.0, 25.0, 50.0, 75.0, 100.0, 150.0, 200.0, 500.0], vec![]).response.rect;
+    let y = b.center().y;
+    let plus_x = b.left() + 18.0 + 110.0 + 9.0;
+    for e in [vec![Event::PointerMoved(pos2(plus_x, y)), pointer(pos2(plus_x, y), true)], vec![pointer(pos2(plus_x, y), false)]] {
+        let r = zoom_frame_in(&ctx, &mut p, 10.0..=500.0, &[10.0, 25.0, 50.0, 75.0, 100.0, 150.0, 200.0, 500.0], e);
+        assert!(!r.changed, "+ at the top of the range changes nothing");
+    }
+    assert_eq!(p, 500.0, "the percentage stays at the top");
+
+    let mut p = 10.0;
+    let b = zoom_frame_in(&ctx, &mut p, 10.0..=500.0, &[10.0, 25.0, 50.0, 75.0, 100.0, 150.0, 200.0, 500.0], vec![]).response.rect;
+    let y = b.center().y;
+    let minus_x = b.left() + 9.0;
+    for e in [vec![Event::PointerMoved(pos2(minus_x, y)), pointer(pos2(minus_x, y), true)], vec![pointer(pos2(minus_x, y), false)]] {
+        let r = zoom_frame_in(&ctx, &mut p, 10.0..=500.0, &[10.0, 25.0, 50.0, 75.0, 100.0, 150.0, 200.0, 500.0], e);
+        assert!(!r.changed, "- at the bottom of the range changes nothing");
+    }
+    assert_eq!(p, 10.0, "the percentage stays at the bottom");
 }
 
 #[test]
