@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### More controls of shared widgets have automation keys
+
+- `ThumbnailSlider`: the step buttons of a keyed slider are `<key>.smaller` and `<key>.larger`. The new
+  `ThumbnailSlider::track_key` keys its track.
+- `BarItems`: the More button of a keyed strip is `<key>.more`.
+- `MediaBin` with an automation prefix: each search action is `<prefix>.searchAction.<command>` and the zoom track is
+  `<prefix>.iconSize.track`.
+- Docking: a group's tab strip is `<tab key>.strip`, after the host's `source_key` for the tab of the panel that names
+  the group, and its overflow button is `<tab key>.strip.more`.
+- Timeline: a track header's name in its own column is `<track key>.name`, as the name above the switches already was.
+
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill

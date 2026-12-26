@@ -130,7 +130,7 @@ enum Ends {
 /// button. The value is the factor `TileGrid::zoom` takes; a double click on the slider restores the binding's reset
 /// value, the zoom's default without one. The buttons step `Out` and `In` by the zoom; a `Range` zoom's step is also the slider's arrow and wheel
 /// step, and a `Ladder` zoom's rungs are the slider's marks. The label names the slider.
-#[derive(crate::contract::Component)]
+#[derive(crate::contract::Component, crate::contract::Props)]
 pub struct ThumbnailSlider<'a> {
     #[common]
     common: Common,
@@ -138,12 +138,16 @@ pub struct ThumbnailSlider<'a> {
     zoom: TileZoom,
     ends: Ends,
     placed: Option<Placed>,
+    /// The track's whole automation key. The track is a control of its own inside the group that
+    /// [`Props::automation_key`] names, so it is not keyed from that one; unset, it has no key.
+    #[prop(into)]
+    track_key: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> ThumbnailSlider<'a> {
     /// A slider of the tile size `value` stepping by `zoom`, named `label`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, f64>, zoom: TileZoom) -> Self {
-        ThumbnailSlider { common: Common::new(), value, zoom, ends: Ends::Buttons, placed: None }.label(label)
+        ThumbnailSlider { common: Common::new(), value, zoom, ends: Ends::Buttons, placed: None, track_key: None }.label(label)
     }
 
     /// The slider's track alone, with no step buttons at its ends: a media bin's footer, whose tile size also steps
@@ -237,8 +241,11 @@ impl Component for ThumbnailSlider<'_> {
             return;
         }
         let words = cx.words::<TileWords>();
-        access.node(OUT, Role::BUTTON).name = Name::Text(words.smaller.as_str().to_owned());
-        access.node(IN, Role::BUTTON).name = Name::Text(words.larger.as_str().to_owned());
+        for (part, name, key) in [(OUT, &words.smaller, "smaller"), (IN, &words.larger, "larger")] {
+            let node = access.node(part, Role::BUTTON);
+            node.name = Name::Text(name.as_str().to_owned());
+            node.automation_key(key);
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -251,7 +258,11 @@ impl Component for ThumbnailSlider<'_> {
             ui.face(OUT, smaller);
         }
         let shown = value.map_or(Mixed::Mixed, Mixed::Same);
-        let track = ui.child("slider", placed.track, self.track(shown, cx.label()));
+        let mut track = self.track(shown, cx.label());
+        if let Some(key) = &self.track_key {
+            track = track.automation_key(key.clone());
+        }
+        let track = ui.child("slider", placed.track, track);
         if placed.buttons.is_some() {
             let larger = IconButton::new(IconId::new(LARGER_ICON)).label(words.larger.clone()).enabled(value.is_none_or(|v| v < *range.end()));
             ui.face(IN, larger);

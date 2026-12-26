@@ -1077,3 +1077,16 @@ fn an_insert_gap_at_rest_is_muted() {
     let hovered = strokes(&fixture.frame_shapes());
     assert!(hovered.iter().any(|color| !rest.contains(color)), "the gap under the pointer is drawn in another colour: {rest:?} / {hovered:?}");
 }
+
+/// Each step button of a keyed thumbnail slider is found by a key of its own under the slider's.
+#[craft_ui::testing::trial]
+fn the_step_buttons_of_a_thumbnail_slider_have_their_own_keys() {
+    let mut fixture = Fixture::new(|ui| {
+        craft_ui::tile_grid::ThumbnailSlider::new("Size", Bind::given(1.0), TileZoom::Ladder).automation_key("size").show(ui);
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let buttons: Vec<_> = ["size.smaller", "size.larger"].iter().map(|key| tree.find_key(key)).collect();
+    assert!(buttons.iter().all(|nodes| nodes.len() == 1), "one node each: {buttons:?}");
+    assert!(buttons.iter().flatten().all(|node| tree.role_of(*node) == Some(craft_ui::contract::Role::BUTTON)), "both are buttons");
+}
