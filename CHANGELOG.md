@@ -32,6 +32,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Layout::block_record` and `DimAssoc::dimension` are no longer the record's owner. A record without a subclass marker
   gave its first group 330, and a LAYOUT with a marker but no 330 after it gave its dictionary; that one now gives `None`.
 
+### craft-ui-panels: the empty tab row has the tab menu
+
+- With `DockConfig::tab_context_menu`, a right click on the empty room of a docked group's tab row, right of the last tab,
+  opens the shown tab's menu. It opened nothing.
+
 ### craft-dxf: a table style keeps its true colors
 
 - `TableStyle::read` takes the true colors of a TABLESTYLE for the text (group 420), the fill (421) and the borders

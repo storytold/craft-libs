@@ -176,6 +176,38 @@ fn a_tab_menu_close_row_closes_the_panel() {
     assert!(fixture.by_label(HOST_ROW).is_none(), "the menu closed with the row");
 }
 
+/// Points in the empty room of the docked group's tab row: just right of its last tab, and just left of its panel menu
+/// button, which is the band the group is dragged by.
+fn empty_room(fixture: &Fixture) -> [Pos2; 2] {
+    let last = fixture.by_label("Panel 1").expect("the group's last tab").rect;
+    let button = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .filter(|button| fixture.tree().name_of(button.node) == Some("Panel Menu") && button.rect.left() > last.right())
+        .min_by(|a, b| a.rect.left().total_cmp(&b.rect.left()))
+        .expect("the group's panel menu button");
+    let room = [Pos2::new(last.right() + 8.0, last.center().y), Pos2::new(button.rect.left() - 8.0, last.center().y)];
+    assert!(room[0].x < room[1].x, "the tab row has empty room: {room:?}");
+    room
+}
+
+/// A right click on the empty room right of the last tab opens the shown tab's menu, whose rows act on the shown panel
+/// (storytold/photocraft#27814).
+#[trial]
+fn a_right_click_on_the_empty_tab_row_opens_the_shown_tab_s_menu() {
+    for at in 0..2 {
+        let (mut fixture, workspace, _flyout, _events) = bed(option_on(), Specs::default(), false, false);
+        let empty = empty_room(&fixture)[at];
+        right_click(&mut fixture, empty);
+        assert!(fixture.by_label(HOST_ROW).is_some(), "the tab menu opens at {empty:?}");
+        let close = fixture.by_label("Close").expect("the tab menu's Close row");
+        fixture.click(&close).idle(3);
+        let mut panels: Vec<usize> = workspace.borrow().layout().panels().into_iter().copied().collect();
+        panels.sort_unstable();
+        assert_eq!(panels, vec![1, 2], "Close closes the shown panel");
+    }
+}
+
 /// The tab menu of a tab that is not the shown one is that tab's: its Close row closes the right-clicked panel, and
 /// the group's shown panel stays.
 #[trial]
@@ -277,6 +309,10 @@ fn a_tab_under_the_canvas_opens_the_tab_menu_without_collapse_to_icons() {
 #[trial]
 fn without_the_option_a_tab_right_click_still_opens_the_group_menu() {
     let (mut fixture, _workspace, _flyout, _events) = bed(DockConfig::default().group_order_items(true), Specs::default(), false, false);
+    for empty in empty_room(&fixture) {
+        right_click(&mut fixture, empty);
+        assert!(fixture.by_label("Close Tab Group").is_none(), "the empty tab row opens no menu at {empty:?}");
+    }
     let tab = fixture.by_label("Panel 0").expect("the docked group's tab");
     right_click(&mut fixture, tab.center());
     assert!(fixture.by_label("Float").is_some(), "today's tab right click opens the group menu");
