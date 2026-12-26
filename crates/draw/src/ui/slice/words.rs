@@ -35,6 +35,8 @@ craft_ui::words! {
         hide_auto: "slice.hideAuto" = "Hide Auto Slices";
         /// The name of the bar's command strips.
         commands: "slice.commands" = "Slice commands";
+        /// The name of the bar's stacking order strip.
+        stacking: "slice.stacking" = "Slice stacking order";
         options_title: "slice.optionsTitle" = "Slice Options";
         kind: "slice.kind" = "Slice Type";
         image: "slice.image" = "Image";

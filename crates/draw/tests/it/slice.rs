@@ -5,10 +5,11 @@ use craft_behavior::geometry::Constraint;
 use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{CanvasView, EditEvent};
 use craft_draw::ui::slice::{
-    DivideBy, DivideSlices, DivideSlicesDialog, SliceCommand, SliceEvent, SliceItem, SliceMode, SliceOptions, SliceOptionsDialog, SliceOrigin,
-    SliceOverlay, SliceRefusal, SliceTool, SliceToolSettings,
+    DivideBy, DivideSlices, DivideSlicesDialog, SliceBar, SliceCommand, SliceEvent, SliceItem, SliceMode, SliceOptions, SliceOptionsDialog,
+    SliceOrigin, SliceOverlay, SliceRefusal, SliceTool, SliceToolSettings,
 };
-use craft_ui::contract::{CommandSet, Role, Show as _};
+use craft_ui::bars::{Bar, BarKind};
+use craft_ui::contract::{CommandSet, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, HoldsOk};
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::runtime::frame::take_output;
@@ -206,6 +207,57 @@ fn delete_takes_the_key_for_the_selected_slice() {
             assert_eq!(ran, reaches_the_app, "{name}, {key:?}: the app's {app:?} runs only when the tool leaves the key");
         }
     }
+}
+
+const STACKING: [SliceCommand; 4] = [SliceCommand::BringToFront, SliceCommand::BringForward, SliceCommand::SendBackward, SliceCommand::SendToBack];
+
+/// The stacking commands follow where the selected user slices sit: Bring to front and Bring forward need a selected
+/// slice below an unselected one, Send backward and Send to back one above an unselected one. The stacks are the
+/// measured documents, bottom first: A, B, C and P, Q, R.
+#[trial]
+fn the_stacking_commands_follow_the_selection_in_the_stack() {
+    // A case: its name, the stack bottom first (`true` selected), and whether [front, forward, backward, back] are on.
+    let cases: [(&str, &[bool], [bool; 4]); 6] = [
+        ("C alone, the topmost", &[false, false, true], [false, false, true, true]),
+        ("A and B, A the bottommost", &[true, true, false], [true, true, false, false]),
+        ("A, B and C", &[true, true, true], [false, false, false, false]),
+        ("Q alone, in the middle", &[false, true, false], [true, true, true, true]),
+        ("no user slice (an auto slice)", &[false, false, false], [false, false, false, false]),
+        ("the only user slice", &[true], [false, false, false, false]),
+    ];
+    for (name, stack, expected) in cases {
+        let on = STACKING.map(|command| command.enabled_in_stack(stack, false));
+        assert_eq!(on, expected, "{name}: front, forward, backward, back");
+        let locked = STACKING.map(|command| command.enabled_in_stack(stack, true));
+        assert_eq!(locked, [false; 4], "{name}: Lock Slices turns every one off");
+    }
+    for command in STACKING {
+        assert!(command.stacking(), "{command:?} is a stacking command");
+        assert!(!command.enabled(Some(SliceOrigin::Auto), false, true), "{command:?} is off on an auto slice");
+        assert!(!command.enabled(Some(SliceOrigin::Layer), false, true), "{command:?} is off on a layer slice");
+    }
+    assert!(!SliceCommand::Promote.enabled_in_stack(&[false, true, false], false), "the stack gates only the stacking commands");
+}
+
+/// Slice Select's bar starts with the four stacking buttons, each read by its tooltip, before Promote.
+#[trial]
+fn the_select_bar_starts_with_the_stacking_buttons() {
+    let settings = Rc::new(RefCell::new(SliceToolSettings::new(Constraint::Free)));
+    let shown = Rc::clone(&settings);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut settings = shown.borrow_mut();
+        let _ = Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            SliceBar::new(SliceMode::Select, &mut settings).show(ui);
+        });
+    });
+    fixture.room(Vec2::new(1400.0, 120.0));
+    fixture.idle(4);
+    let tree = fixture.tree();
+    let names: Vec<String> =
+        fixture.by_role(Role::BUTTON).iter().map(|target| access::name(tree, target.node).unwrap_or_default().to_owned()).collect();
+    let expected = ["Bring to front", "Bring forward", "Send backward", "Send to back", "Promote"];
+    assert!(names.len() >= expected.len(), "{names:?}");
+    assert_eq!(names[..expected.len()], expected, "the stacking buttons come first, named by their tooltips: {names:?}");
 }
 
 /// The names a screen reader reads for the nodes of `role` in the shown Divide Slice dialog, in tree order.
