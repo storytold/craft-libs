@@ -788,6 +788,8 @@ pub(crate) struct RowOptions {
     alert_decimals: Option<usize>,
     /// A plain number row's range alert names its bounds without the unit ([`Param::alert_without_unit`]).
     alert_without_unit: bool,
+    /// OK over the row's emptied text raises the invalid-entry alert ([`Param::alert_when_empty`]).
+    alert_when_empty: bool,
     /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
     keep_decimals: bool,
     /// An uncaptioned read-only row is the dialog's content, not a note ([`Param::content_line`]).
@@ -1624,6 +1626,20 @@ impl Param {
         self
     }
 
+    /// OK over this row's emptied text keeps the dialog open: the row has its value from before the edit back, and the
+    /// host gets the "Invalid numeric entry" alert
+    /// ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)). It applies to OK clicked
+    /// or pressed with Enter, and to an extra button that accepts the values (one that closes the dialog without being
+    /// a Cancel), which gets no answer then either; a field left in another way (Tab, a press elsewhere, Cancel) puts
+    /// its value back silently, as every row does without this. Range rows take it, with or without a popup slider. A
+    /// close guard set through [`ParamDialog::shaped`](super::ParamDialog::shaped) replaces the one this uses: when it
+    /// lets the pick close the dialog, the dialog answers with the restored values and raises no alert.
+    #[must_use]
+    pub fn alert_when_empty(mut self) -> Self {
+        self.options.get_or_insert_default().alert_when_empty = true;
+        self
+    }
+
     /// The row takes whole numbers only (`NumberField::whole_only`): a typed number with a fraction commits rounded to
     /// the nearest whole number with the range alert
     /// ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)), and the Enter that
@@ -1935,12 +1951,14 @@ impl Param {
     /// scrub add to the current value, keeping exact endpoints and rounding interior values when the row sets decimals.
     /// On a slider row Alt with an arrow key moves by a tenth of the step where the field shows it.
     /// On a [`popup_slider`](Param::popup_slider) row Alt with an arrow key opens
-    /// or closes the slider. Alt with the wheel uses a tenth of the step, rounded to any decimals the row sets.
+    /// or closes the slider. Alt with the wheel uses a tenth of the step, rounded to any decimals the row sets, or the
+    /// whole step when that tenth is less than the row's last decimal place.
     /// The slider's track still uses the step grid. Typed values commit when the field does, as they do on a row with
     /// a step. An arrow step replaces a step that [`step`](Param::step) set,
     /// and a later `step` replaces it. A step that is not finite and positive leaves the row as it was; other kinds are
-    /// unchanged. If the arrow step is smaller than the value of the row's last stored decimal place, the row uses
-    /// that decimal place as the step.
+    /// unchanged. An arrow step that needs more decimals than the row sets is rounded to them, and is at least the
+    /// row's last decimal place: 0.15 on a row that keeps one decimal moves by 0.2. On a `length` row it is not
+    /// rounded, only held to at least that place.
     #[must_use]
     pub fn arrow_step(mut self, step: f64) -> Self {
         if matches!(self.kind, ParamKind::Range { .. }) && step.is_finite() && step > 0.0 {
@@ -2480,10 +2498,13 @@ impl RowOptions {
     }
 
     /// The step a range row's slider and field use: the one [`Param::step`] or [`Param::arrow_step`] set (an arrow step
-    /// no finer than the row's last decimal), else the one its decimals imply, or `None` for the controls' own.
+    /// as [`stored_step`] gives it, or no finer than the last decimal on a length row), else the one its decimals
+    /// imply, or `None` for the controls' own.
     pub(crate) fn range_step(&self) -> Option<f64> {
         match (self.arrow_step, self.range_step, self.range_decimals) {
-            (true, Some(step), Some(places)) => Some(step.max(10f64.powf(-f64::from(places)))),
+            // A length row steps in its shown unit, where a whole step can need more decimals than the row stores.
+            (true, Some(step), Some(places)) if self.length().is_some() => Some(step.max(10f64.powf(-f64::from(places)))),
+            (true, Some(step), Some(places)) => Some(stored_step(step, places)),
             _ => self.range_step.or_else(|| {
                 let step = 10f64.powi(-i32::try_from(self.range_decimals?).unwrap_or(i32::MAX));
                 // Too many decimals leave no step to move by.
@@ -2514,6 +2535,10 @@ impl RowOptions {
 
     pub(crate) fn alert_without_unit(&self) -> bool {
         self.alert_without_unit
+    }
+
+    pub(crate) fn alert_when_empty(&self) -> bool {
+        self.alert_when_empty
     }
 
     /// Whether an int row has a Random button.
@@ -2697,6 +2722,15 @@ pub(crate) fn edited_rows(params: &[Param], before: &DialogFields, after: &Dialo
         })
         .map(|param| param.key.clone())
         .collect()
+}
+
+/// An arrow step of `step` on a row that stores `places` decimals: the nearest whole number of its last decimal, at
+/// least one. The multiples of any other step round to the row's decimals, and a move between two that round alike goes
+/// nowhere (a step of 0.15 at one decimal from 0.5 to 0.45).
+fn stored_step(step: f64, places: u32) -> f64 {
+    let scale = 10f64.powi(i32::try_from(places).unwrap_or(i32::MAX));
+    let steps = step * scale;
+    if steps.is_finite() { steps.round().max(1.0) / scale } else { step }
 }
 
 /// Replaces the decoration stored for the option `id`.

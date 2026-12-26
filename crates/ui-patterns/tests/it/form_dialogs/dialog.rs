@@ -2001,6 +2001,112 @@ fn enter_on_a_value_past_a_rows_range_alerts_and_keeps_the_dialog_open() {
     );
 }
 
+/// Warp Text (photocraft#32429): a range row that alerts when empty beside one that does not.
+fn bend(fields: &mut DialogFields) -> ParamDialog<'_> {
+    let range = || ParamKind::range(-100.0, 100.0, 50.0, craft_ui::value_drag::SliderScale::Linear);
+    let params = vec![
+        Param::new("bend", "Bend", range()).alert_when_empty(),
+        Param::new("pop", "Pop", range()).popup_slider().alert_when_empty(),
+        Param::new("plain", "Plain", range()),
+    ];
+    ParamDialog::new("bend", "Warp Text", params).values(Bind::bound(fields))
+}
+
+// OK over the emptied text of a row that alerts when empty, clicked or by Enter, puts the value back, raises the alert
+// and keeps the dialog open; the next OK answers. Tab, Cancel and a row without the option raise none.
+#[trial]
+fn ok_over_an_emptied_row_alerts_and_keeps_the_dialog_open() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let open = |fixture: &mut Fixture| {
+        host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "bend", DialogFields::new(), bend));
+        fixture.idle(6);
+    };
+    // A digit is typed first: what comes back is the value from before the edit, not the typed one.
+    let empty = |fixture: &mut Fixture, label: &str| {
+        let field = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some(label))
+            .unwrap_or_else(|| panic!("the {label} field"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+        fixture.key(Key::Backspace, Modifiers::NONE).idle(2);
+    };
+    let click = |fixture: &mut Fixture, label: &str| {
+        let button = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} button"));
+        fixture.click(&button).settle();
+    };
+    let ok = |fixture: &mut Fixture, by_enter: bool| {
+        if by_enter {
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+        } else {
+            click(fixture, "OK");
+        }
+    };
+    let alert = || on_dialog(&host, |dialog| dialog.take_range_alert().is_some());
+    let answer = || host.borrow_mut().take_keyed::<HostedParamDialog>();
+
+    for (way, by_enter) in [("a click", false), ("Enter", true)] {
+        open(&mut fixture);
+        empty(&mut fixture, "Bend");
+        ok(&mut fixture, by_enter);
+        assert!(answer().is_none(), "OK by {way} answers nothing");
+        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("bend")).flatten(), Some(50.0), "{way}: the old value is back");
+        assert_eq!((alert(), alert()), (Some(true), Some(false)), "{way}: one alert on the open dialog");
+        ok(&mut fixture, by_enter);
+        assert!(matches!(answer(), Some((DialogResult::Ok(_), _))), "the next OK by {way} answers");
+
+        open(&mut fixture);
+        empty(&mut fixture, "Pop");
+        ok(&mut fixture, by_enter);
+        assert!(answer().is_none(), "OK by {way} over a popup slider row answers nothing");
+        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("pop")).flatten(), Some(50.0), "{way}: the popup row's old value is back");
+        assert_eq!((alert(), alert()), (Some(true), Some(false)), "{way}: one alert for the popup row");
+        ok(&mut fixture, by_enter);
+        assert!(matches!(answer(), Some((DialogResult::Ok(_), _))), "the next OK by {way} answers over the popup row");
+
+        open(&mut fixture);
+        empty(&mut fixture, "Plain");
+        ok(&mut fixture, by_enter);
+        assert!(matches!(answer(), Some((DialogResult::Ok(_), _))), "OK by {way} over a row without the option answers");
+    }
+
+    open(&mut fixture);
+    empty(&mut fixture, "Bend");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(alert(), Some(false), "Tab raises none");
+    empty(&mut fixture, "Bend");
+    click(&mut fixture, "Cancel");
+    assert!(matches!(answer(), Some((DialogResult::Cancel, _))), "Cancel closes the dialog");
+}
+
+/// `bend` with a close guard of the caller's that lets every pick close the dialog.
+fn bend_guarded(fields: &mut DialogFields) -> ParamDialog<'_> {
+    bend(fields).shaped(|dialog| dialog.close_guard(|_, _| true))
+}
+
+// A close guard set through `shaped` replaces the refusal: the OK it lets close answers with the restored value, and
+// no alert is raised for the closed dialog.
+#[trial]
+fn a_replacement_close_guard_lets_ok_over_an_emptied_row_answer() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "bend", DialogFields::new(), bend_guarded));
+    fixture.idle(6);
+    let field =
+        fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Bend")).expect("the Bend field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+    fixture.key(Key::Backspace, Modifiers::NONE).idle(2);
+    let button = fixture.by_label("OK").expect("the OK button");
+    fixture.click(&button).settle();
+    let answer = host.borrow_mut().take_keyed::<HostedParamDialog>();
+    let Some((DialogResult::Ok(result), _)) = answer else { panic!("the guard let OK close the dialog with its answer") };
+    assert_eq!(result.fields.number("bend"), Some(50.0), "the answer holds the old value");
+    assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), None, "the closed dialog holds no alert");
+}
+
 /// An empty value past 2^53, which an f64 would round.
 const BIG: i64 = 9_007_199_254_740_993;
 
@@ -3101,6 +3207,45 @@ fn a_range_rows_arrow_step_leaves_typed_values_at_its_decimals() {
     type_into(&mut fixture, "Coarse", "10");
     press_in(&mut fixture, "Coarse", Key::ArrowUp, Modifiers::NONE);
     assert!(near(number("coarse"), 10.1), "Up moves Coarse by its last decimal: {}", number("coarse"));
+}
+
+/// An arrow step that needs more decimals than the row stores is rounded to them, so no step rounds back to where it
+/// began, and Alt with the wheel moves by the whole step when the row cannot store a tenth of it, in both Range layouts.
+#[trial]
+fn a_range_rows_steps_move_a_value_the_row_can_store() {
+    use craft_ui::value_drag::SliderScale;
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let held = fields.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let row = |key: &'static str, name: &'static str, step: f64| {
+            Param::new(key, name, ParamKind::range(0.0, 1.0, 0.5, SliderScale::Linear)).decimals(1).arrow_step(step)
+        };
+        let rows = vec![
+            row("uneven", "Uneven", 0.15),
+            row("uneven_popup", "Uneven popup", 0.15).popup_slider(),
+            row("tenth", "Tenth", 0.1),
+            row("tenth_popup", "Tenth popup", 0.1).popup_slider(),
+        ];
+        let mut held = held.borrow_mut();
+        ParamDialog::new("stored-steps", "Arrow steps", rows).values(Bind::bound(&mut *held)).show(ui);
+    });
+    fixture.room(Vec2::new(1440.0, 900.0));
+    fixture.settle();
+    let near = |key: &str, expected: f64| {
+        let value = fields.borrow().number(key).expect("a number");
+        assert!((value - expected).abs() < 1e-9, "{key}: {value}, expected {expected}");
+    };
+
+    for (label, key) in [("Uneven", "uneven"), ("Uneven popup", "uneven_popup")] {
+        for expected in [0.4, 0.2, 0.0] {
+            press_in(&mut fixture, label, Key::ArrowDown, Modifiers::NONE);
+            near(key, expected);
+        }
+    }
+    for (label, key) in [("Tenth", "tenth"), ("Tenth popup", "tenth_popup")] {
+        wheel_in(&mut fixture, label, Modifiers::ALT);
+        near(key, 0.6);
+    }
 }
 
 /// A range row with an arrow step and 13 decimals keeps all 13 typed digits in both Range layouts, while the field

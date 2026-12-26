@@ -241,7 +241,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         // (`focus::host_canvas`): Page Up and Down, Home and End page it as they do while it has the focus. What the
         // canvas takes is its alone, as while it has the focus: the app's shortcuts do not run with it too. It takes the
         // arrows with the modifiers it acts on (`KeyUse::nudge_mods`); the others are the app's, as is a page key or an
-        // arrow bound to a command that runs now (`canvas_key_runs`).
+        // arrow that belongs to a bound command (`canvas_key_runs`).
         let nudges = |press: &Press| {
             canvas.as_ref().is_none_or(|canvas| canvas.stop.keys.nudge_mods.contains(press.mods) && !canvas_key_runs(ctx, canvas, press))
         };
@@ -398,6 +398,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.scalar_rows = scalar_rows;
         stage.scalar_rows.clear();
         stage.routed = routed;
+        stage.routed_text_field =
+            target.as_ref().filter(|rec| rec.stop.keys.owner == OwnerClass::Text && !rec.stop.keys.is_document_editor()).map(|rec| rec.stop.id);
         stage.escape_places = batch.escapes.iter().filter(|escape| !escape.repeat).map(|escape| escape.place).collect();
         stage.events = batch.events;
         stage.key_plain = batch.presses.iter().map(|press| (press.place, !press.mods.alt && !press.mods.ctrl && !press.mods.cmd)).collect();
@@ -475,18 +477,25 @@ fn remap_mods(mods: &[(usize, Mods)], kept: &[bool]) -> Vec<(usize, Mods)> {
 }
 
 /// Whether `press`, a page key (Page Up or Down, Home, End) or an arrow with Cmd, Ctrl or Alt, of the window's document
-/// canvas `canvas`, focused or the unfocused window's key target, runs the command the window's keymap binds it to
-/// (`commands::runs_now`): that app shortcut goes ahead of the canvas's page scroll (Q370) and of its nudge. A plain
-/// arrow and one with Shift alone are the canvas's steps whatever is bound to them. A canvas's editor part keeps its keys
-/// as its input.
+/// canvas `canvas`, focused or the unfocused window's key target, belongs to the command the window's keymap binds it to:
+/// that app shortcut goes ahead of the canvas's page scroll (Q370) and of its nudge. A page key does when its command runs
+/// now (`commands::runs_now`). An arrow does when its binding applies to the canvas (`commands::binds_on_canvas`), also
+/// while the command is disabled, so a repeated Zoom Out nudges nothing at the smallest zoom; another panel's binding
+/// leaves the arrow a nudge. A plain arrow and one with Shift alone are the canvas's steps whatever is bound to them. A
+/// canvas's editor part keeps its keys as its input.
 fn canvas_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
     let keys = &canvas.stop.keys;
-    let candidate = matches!(press.key, Key::PageUp | Key::PageDown | Key::Home | Key::End)
-        || (is_arrow(press.key) && (press.mods.cmd || press.mods.ctrl || press.mods.alt));
-    keys.chrome_key
-        && !keys.is_document_editor()
-        && candidate
-        && commands::runs_now(ctx, crate::runtime::egui::pass::current_viewport(ctx), &Chord { mods: press.mods, key: press.key })
+    if !keys.chrome_key || keys.is_document_editor() {
+        return false;
+    }
+    let (viewport, chord) = (crate::runtime::egui::pass::current_viewport(ctx), Chord { mods: press.mods, key: press.key });
+    match press.key {
+        Key::PageUp | Key::PageDown | Key::Home | Key::End => commands::runs_now(ctx, viewport, &chord),
+        key if is_arrow(key) && (press.mods.cmd || press.mods.ctrl || press.mods.alt) => {
+            commands::binds_on_canvas(ctx, viewport, canvas.stop.id, &chord)
+        }
+        _ => false,
+    }
 }
 
 pub(super) fn push(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, intent: Intent, horizontal: bool) {
@@ -1483,8 +1492,14 @@ fn route_access(
         ActionKind::Focus if node.focusable && !stopless => {}
         ActionKind::Expand | ActionKind::Collapse if node.expanded.is_some() => {
             if node.expanded == Some(matches!(request.kind(), ActionKind::Collapse)) {
+                // The request on a part with no stop that says its click opens and closes (`SubNode::expands_by_click`)
+                // becomes a click in its owner's inputs step, if the owner takes a click this pass.
+                let clicked = node.part.filter(|_| node.expands_by_click && (!node.focusable || stopless));
+                if let Some(part) = clicked {
+                    routed.entry(owner).or_default().expand_clicks.push(part);
+                }
                 // A submenu never toggles on a click. Give it the direction, as for a chevron with no stop.
-                if node.submenu || (node.part.is_some() && !node.focusable) {
+                if node.submenu || clicked.is_some() || (node.part.is_some() && !node.focusable) {
                     push(routed, owner, Intent::Access(request.request(node.part)), false);
                     return;
                 }

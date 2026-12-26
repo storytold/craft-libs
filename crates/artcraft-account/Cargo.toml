@@ -11,6 +11,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+# Opens lock files without following a link, and with `generate` writes the records and the pictures.
+craft-atomic = { workspace = true }
 # Reads the size of a downloaded picture from its header. PNG, JPEG, GIF and WebP need no feature for that.
 craft-image-codecs = { path = "../image-codecs", default-features = false }
 craft-suite-account = { workspace = true }
@@ -21,8 +23,7 @@ serde_json = { workspace = true }
 # client ended the TLS handshake only while it wrote the request, which is too late for `last_look`.
 ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
 
-# With `generate` only: durable files for the records and the pictures, the identifier of a request, and folder names.
-craft-atomic = { workspace = true, optional = true }
+# With `generate` only: the identifier of a request, and folder names.
 getrandom = { version = "0.3", optional = true }
 sha2 = { version = "0.10", optional = true }
 
@@ -37,4 +38,4 @@ tempfile = "3"
 
 [features]
 # Making pictures with ArtCraft's image models for credits (`generate`).
-generate = ["dep:craft-atomic", "dep:getrandom", "dep:sha2", "dep:time", "jiff/tz-system", "jiff/tzdb-zoneinfo"]
+generate = ["dep:getrandom", "dep:sha2", "dep:time", "jiff/tz-system", "jiff/tzdb-zoneinfo"]

@@ -240,6 +240,30 @@ fn circles_ellipses_and_arcs_are_curves_in_their_place() {
 }
 
 #[test]
+fn a_three_point_arc_that_ends_where_it_starts_is_a_whole_circle() {
+    // From (400, 250) through (600, 250) and back: those two points are a diameter.
+    let points = [400, 250, 600, 250, 400, 250];
+    let closed = |close: i16| el(4, 14, &be(&[&points[..], &[close]].concat()));
+    let items = read(&cgm(&[], &[extent()], &[solid(), el(4, 13, &be(&points)), closed(0), closed(1)])).picture.items;
+    let [arc, pie, chord] = &items[..] else { panic!("three circles: {items:?}") };
+    let circle = Rect::from_points(pt(400.0, 150.0), pt(600.0, 350.0));
+    for item in [arc, pie, chord] {
+        assert!(near(bounds(item), circle, 0.05), "{item:?}");
+    }
+    assert!(matches!(arc, Item::Path { fill: None, stroke: Some(_), .. }), "{arc:?}");
+    assert!(matches!(chord, Item::Path { fill: Some(_), .. }), "{chord:?}");
+    // A pie has one radius, from its center to where the arc starts, and the circle is closed
+    // where it starts.
+    let Item::Path { segs, fill: Some(_), .. } = pie else { panic!("a filled circle: {pie:?}") };
+    let [Seg::Move(cx, cy), Seg::Line(x, y), Seg::Move(x0, y0), .., Seg::Cubic(..), Seg::Close] = &segs[..] else {
+        panic!("a radius and a circle: {segs:?}")
+    };
+    let center = pt(500.0, 250.0);
+    assert!((f64::from(*cx) - center.x).abs() < 1e-3 && (f64::from(*cy) - center.y).abs() < 1e-3, "{segs:?}");
+    assert_eq!((x, y), (x0, y0));
+}
+
+#[test]
 fn edges_outline_shapes_and_polygon_sets_skip_their_hidden_edges() {
     let bytes = cgm(
         &[],
@@ -354,6 +378,56 @@ fn text_follows_the_orientation_of_the_vdc_extent() {
     };
     assert!(det(extent()) > 0.0);
     assert!(det(el(2, 6, &be(&[0, 500, 1000, 0]))) < 0.0);
+}
+
+#[test]
+fn characters_widen_by_the_ratio_of_the_base_vector_to_the_up_vector() {
+    // The up vector, the base vector and the expansion factor (fixed point), then the width.
+    for (orientation, expansion, width) in [([0, 1, 2, 0], [1, 0], 2.0), ([0, 100, 50, 0], [1, 0], 0.5), ([0, 50, 100, 0], [3, 0], 6.0)] {
+        let text = el(4, 4, &[be(&[100, 200, 1]), s("A")].concat());
+        let c = read(&cgm(&[], &[extent()], &[el(5, 16, &be(&orientation)), el(5, 12, &be(&expansion)), text]));
+        let [Item::Text(t)] = &c.picture.items[..] else { panic!("one string: {:?}", c.picture.items) };
+        assert!((t.transform[0] - width).abs() < 1e-9, "{orientation:?}: {:?}", t.transform);
+        // Their height stays the character height.
+        assert!((t.transform[3] - 1.0).abs() < 1e-9, "{orientation:?}: {:?}", t.transform);
+    }
+}
+
+#[test]
+fn characters_widen_by_vectors_of_any_length() {
+    let real = |v: &[f64]| v.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<_>>();
+    // VDC and real numbers of 64 bits.
+    let float64 = be(&[0, 12, 52]);
+    let descriptor = [el(1, 3, &be(&[1])), el(1, 5, &float64)];
+    let picture = [el(3, 2, &float64), el(2, 6, &real(&[0.0, 0.0, 1000.0, 500.0]))];
+    // Powers of two: the base vector's length, the up vector's, the expansion factor and the width.
+    for (base, up, expansion, width) in [(600, -476, -1074, 2), (600, -470, -1074, -4), (-500, 600, 1023, -77), (-1074, -1074, 0, 0)] {
+        // The smallest number is 2^-1074, which powi reaches in two steps.
+        let two = |e: i32| 2f64.powi(e / 2) * 2f64.powi(e - e / 2);
+        let text = el(4, 4, &[real(&[100.0, 200.0]), be(&[1]), s("A")].concat());
+        let body = [el(5, 16, &real(&[0.0, two(up), two(base), 0.0])), el(5, 12, &real(&[two(expansion)])), text];
+        let c = read(&cgm(&descriptor, &picture, &body));
+        assert_eq!(c.notes.damaged_elements, 0, "base 2^{base}, up 2^{up}");
+        let [Item::Text(t)] = &c.picture.items[..] else { panic!("one string: {:?}", c.picture.items) };
+        assert!((t.transform[0] / two(width) - 1.0).abs() < 1e-9, "base 2^{base}, up 2^{up}: {:?}", t.transform);
+    }
+}
+
+#[test]
+fn font_names_are_read_in_the_encoding_begin_metafile_gives() {
+    // BEGIN METAFILE's string starts with ESC 2/5 2/15 4/9 for UTF-8 and 4/12 for UTF-16.
+    let family = |id: &[u8], name: &[u8]| {
+        let string = |bytes: &[u8]| [vec![bytes.len() as u8], bytes.to_vec()].concat();
+        let rest = cgm(&[el(1, 13, &string(name))], &[extent()], &[el(4, 4, &[be(&[100, 200, 1]), s("A")].concat())]);
+        let c = read(&[&el(0, 1, &string(id))[..], &rest[el(0, 1, &s("test")).len()..]].concat());
+        assert_eq!(c.notes, Default::default());
+        let [Item::Text(t)] = &c.picture.items[..] else { panic!("one string: {:?}", c.picture.items) };
+        t.font.family.clone()
+    };
+    let utf16: Vec<u8> = "Größe".encode_utf16().flat_map(u16::to_be_bytes).collect();
+    assert_eq!(family(b"\x1B%/Itest", "Größe".as_bytes()), "Größe");
+    assert_eq!(family(b"\x1B%/Ltest", &utf16), "Größe");
+    assert_eq!(family(b"test", b"Gr\xF6\xDFe"), "Größe");
 }
 
 #[test]
@@ -1128,6 +1202,39 @@ fn a_cell_array_at_another_precision_scales_to_the_color_value_extent() {
 }
 
 #[test]
+fn cells_of_the_transparent_cell_color_are_clear() {
+    let head = |local: i16| be(&[0, 0, 200, 100, 200, 0, 2, 1, local, 1]);
+    let cells = |picture: &[Vec<u8>], body: &[Vec<u8>]| {
+        let items = read(&cgm(&[], picture, body)).picture.items;
+        let [Item::Bitmap { rgba, .. }] = &items[..] else { panic!("one bitmap: {items:?}") };
+        rgba.clone()
+    };
+    // TRANSPARENT CELL COLOUR: an indicator, then a color.
+    let clear = |on: i16, color: &[u8]| el(3, 20, &[be(&[on]), color.to_vec()].concat());
+    let red_green = el(4, 9, &[head(8), vec![255, 0, 0, 0, 255, 0]].concat());
+    let picture = [extent(), direct()];
+    assert_eq!(cells(&picture, &[clear(1, &[255, 0, 0]), red_green.clone()]), [0, 0, 0, 0, 0, 255, 0, 255]);
+    // The indicator turns it off again.
+    assert_eq!(cells(&picture, &[clear(1, &[255, 0, 0]), clear(0, &[255, 0, 0]), red_green]), [255, 0, 0, 255, 0, 255, 0, 255]);
+    // An indicator that is neither leaves the color as it was.
+    let green_red = el(4, 9, &[head(8), vec![0, 255, 0, 255, 0, 0]].concat());
+    assert_eq!(cells(&picture, &[clear(1, &[255, 0, 0]), clear(2, &[0, 255, 0]), green_red]), [0, 255, 0, 255, 0, 0, 0, 0]);
+    // Cells of 1-bit components (red, then white) are compared as the colors they are.
+    let narrow = el(4, 9, &[head(1), vec![0b1001_1100, 0]].concat());
+    assert_eq!(cells(&picture, &[clear(1, &[255, 0, 0]), narrow]), [0, 0, 0, 0, 255, 255, 255, 255]);
+    // At 16 bits, the color one step off is another color, though both are (128, 0, 0) in RGBA.
+    let deep = |r: u16| [r.to_be_bytes().to_vec(), vec![0; 4]].concat();
+    let steps = el(4, 9, &[head(16), deep(0x8000), deep(0x8001)].concat());
+    let items = read(&cgm(&[el(1, 7, &be(&[16]))], &picture, &[clear(1, &deep(0x8000)), steps])).picture.items;
+    let [Item::Bitmap { rgba, .. }] = &items[..] else { panic!("one bitmap: {items:?}") };
+    assert_eq!(rgba[..], [0, 0, 0, 0, 128, 0, 0, 255]);
+    // Indexed cells are compared by index: entry 9 is red too, and stays.
+    let table = el(5, 34, &[9, 255, 0, 0]);
+    let indexed = el(4, 9, &[head(8), vec![2, 9]].concat());
+    assert_eq!(cells(&[extent()], &[table, clear(1, &[2]), indexed]), [0, 0, 0, 0, 255, 0, 0, 255]);
+}
+
+#[test]
 fn text_set_in_a_way_the_reader_cannot_follow_is_noted() {
     let text = el(4, 4, &[be(&[100, 100, 1]), s("x")].concat());
     let alignment = |h: i16, v: i16| read(&cgm(&[], &[extent()], &[el(5, 18, &be(&[h, v, 0, 0, 0, 0])), text.clone()])).notes.text_alignment;
@@ -1355,6 +1462,8 @@ fn damaged_files_never_panic() {
             el(4, 5, &[be(&[100, 50, 20, 20, 1]), s("box")].concat()),
             el(3, 5, &be(&[0, 0, 500, 250])),
             el(3, 6, &be(&[1])),
+            // A transparent cell color.
+            el(3, 20, &[be(&[1]), vec![255, 0, 0]].concat()),
             // Cell arrays: packed, run-length and indexed.
             el(4, 9, &[corners.clone(), be(&[2, 2, 8, 1]), vec![1; 12]].concat()),
             el(4, 9, &[corners.clone(), be(&[2, 2, 8, 0]), run([255, 0, 0]), run([0, 255, 0]), run([0, 0, 255]), run([255, 255, 255])].concat()),

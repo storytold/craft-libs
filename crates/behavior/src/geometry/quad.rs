@@ -960,6 +960,34 @@ impl Parts {
     }
 }
 
+/// How the options bar reads a box beyond its corners: the same box can be read with any V skew, and as itself or as its
+/// half turn with both sides negative. The host keeps one beside the box: a typed field sets it
+/// ([`BoxState::with_parts`]), a drag takes it from the corners ([`BoxState::reading_after`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Reading {
+    /// The V skew, in degrees.
+    pub skew_v: f64,
+    /// Whether W and H are read with the opposite signs and the angle half a turn on.
+    pub half_turn: bool,
+    /// Whether a typed angle or skew set it: the box keeps the V skew while it is only moved, scaled or turned, and
+    /// the half turn while it is only moved.
+    pub typed: bool,
+}
+
+impl Reading {
+    /// Read with the V skew `skew_v` in degrees, and as the half turn with both sides negative when `half_turn`.
+    pub const fn new(skew_v: f64, half_turn: bool) -> Self {
+        Reading { skew_v, half_turn, typed: false }
+    }
+
+    /// The reading with [`typed`](Self::typed) as given.
+    #[must_use]
+    pub const fn as_typed(self, typed: bool) -> Self {
+        Reading { typed, ..self }
+    }
+}
+
 /// [`Parts`] in radians with the raw signs: `sy` is negative for a box flipped relative to its
 /// rotation, whatever the bar shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1093,9 +1121,138 @@ impl BoxState {
         Parts { w, h, angle: angle.to_degrees(), skew_h: f.skew_h.to_degrees(), skew_v }
     }
 
+    /// [`parts`](Self::parts) as `reading` has it: with its V skew, and for a half turn with W and H negated and the
+    /// angle half a turn on, from -180 up to 180.
+    pub fn parts_read(&self, rect: Rect, reading: Reading) -> Parts {
+        let mut parts = self.parts(rect, reading.skew_v);
+        if reading.half_turn {
+            (parts.w, parts.h) = (-parts.w, -parts.h);
+            parts.angle = (parts.angle + 360.0).rem_euclid(360.0) - 180.0;
+        }
+        parts
+    }
+
+    /// The reading of a leaned or distorted box that its corners alone give, as measured in the reference application
+    /// (storytold/photocraft#28330). It reads the longer of the top and bottom and the longer of the left and right:
+    ///
+    /// - The first exactly level: angle 0, W and H signed, the lean of the other is the H skew.
+    /// - Otherwise the other exactly upright: angle 0, W and H signed, the slope of the first is the V skew.
+    /// - Otherwise the angle is the first one's direction, W is positive and there is no V skew.
+    pub fn corner_reading(&self, rect: Rect) -> Reading {
+        let Some([u, s]) = self.sides() else { return Reading::default() };
+        // Level or upright but for the rounding a turn leaves.
+        let along = |across: f64, along: f64| across.abs() <= along.abs() * 1e-9 + self.rounding();
+        let slope = (u.y / u.x).atan().to_degrees();
+        let (skew_v, positive) = if along(u.y, u.x) {
+            (0.0, u.x > 0.0)
+        } else if along(s.x, s.y) && slope.abs() <= SKEW_LIMIT {
+            (slope, u.x > 0.0)
+        } else {
+            (0.0, true)
+        };
+        Reading::new(skew_v, (self.parts(rect, skew_v).w > 0.0) != positive)
+    }
+
+    /// How to read this box after a drag took it from `before`, which was read as `held`.
+    ///
+    /// A leaned or distorted box is read from its [corners](Self::corner_reading), whatever led to it. Two things keep
+    /// what the host had: a box with square corners, whose angle shows as it was turned, and a box leaned by typed
+    /// fields that the drag only moved, scaled or turned. Of the last, a box only moved keeps the whole reading; one
+    /// turned or scaled keeps the V skew and the typed mark but not the half turn.
+    pub fn reading_after(&self, before: &BoxState, held: Reading, rect: Rect) -> Reading {
+        let by = self.quad[0] - before.quad[0];
+        let rounding = self.rounding() + before.rounding();
+        // Asked of the corners, since a box with a side of no length has no lean to compare: moved or just collapsed, it
+        // keeps its skew.
+        let only_moved = self.quad.iter().zip(before.quad).all(|(now, was)| (*now - was - by).hypot() <= rounding);
+        let leaned_as_before = only_moved || self.sides().is_none() || self.leans_like(before) || self.is_scaled_from(before);
+        if self.is_square_cornered() {
+            return if leaned_as_before { Reading { half_turn: false, ..held } } else { Reading::default() };
+        }
+        if only_moved {
+            return held;
+        }
+        if leaned_as_before && held.typed {
+            // Turned or scaled, a flip included: the corners say whether the sides are mirrored, so no half turn is kept.
+            return Reading { half_turn: false, ..held };
+        }
+        self.corner_reading(rect)
+    }
+
+    /// Whether the box is a rectangle, turned or not: a box that is neither leaned nor distorted. One with a side of no
+    /// length counts as one.
+    pub fn is_square_cornered(&self) -> bool {
+        let Some([u, s]) = self.sides() else { return true };
+        self.is_parallelogram() && u.dot(s).abs() <= u.hypot() * s.hypot() * 1e-9 + self.rounding() * (u.hypot() + s.hypot())
+    }
+
+    /// Whether the sides both boxes are read from meet at the same angle and both are distorted alike, so that moving,
+    /// turning and scaling along those sides takes one to the other.
+    fn leans_like(&self, other: &BoxState) -> bool {
+        let lean = |b: &BoxState| {
+            let [u, s] = b.sides()?;
+            Some(Vec2::new(u.dot(s), u.cross(s)) / (u.hypot() * s.hypot()))
+        };
+        let (Some(now), Some(was)) = (self.distortion(), other.distortion()) else { return false };
+        if (now - was).hypot() > 1e-9 {
+            return false;
+        }
+        let (Some(a), Some(b)) = (lean(self), lean(other)) else { return false };
+        // A side scaled past nothing points the other way.
+        (a - b).hypot().min((a + b).hypot()) <= 1e-9
+    }
+
+    /// Whether scaling `before` along its own axes gives this box: its corners are an upright rectangle in the unit square
+    /// of `before`. A distorted box scaled from an opposite side keeps its perspective, so its
+    /// [`distortion`](Self::distortion) changes. About its reference point it scales along the mean directions of its sides
+    /// instead, which [`is_scaled_along_sides_from`](Self::is_scaled_along_sides_from) tells.
+    fn is_scaled_from(&self, before: &BoxState) -> bool {
+        if self.is_scaled_along_sides_from(before) {
+            return true;
+        }
+        let Some(inverse) = Homography::unit_to_quad(before.quad).and_then(|h| h.inverse()) else { return false };
+        let [a, b, c, d] = self.quad.map(|corner| inverse.apply(corner));
+        [a.y - b.y, d.y - c.y, a.x - d.x, b.x - c.x].iter().all(|off| off.abs() <= 1e-7)
+    }
+
+    /// Whether [`scaled_along_sides`] about the reference point of `before` takes it to this box, also with its corners
+    /// swapped by a flip about its centre.
+    fn is_scaled_along_sides_from(&self, before: &BoxState) -> bool {
+        let Some(inverse) = sides_frame(&before.quad, before.pivot).map(|frame| frame.inverse()) else { return false };
+        let local = |quad: [Point; 4]| quad.map(|corner| (inverse * corner).to_vec2());
+        let (now, [a, b, c, d]) = (local(self.quad), local(before.quad));
+        [[a, b, c, d], [b, a, d, c], [d, c, b, a], [c, d, a, b]].iter().any(|was| {
+            let factor = |axis: fn(&Vec2) -> f64| {
+                let (dot, square) = now.iter().zip(was).fold((0.0, 0.0), |(d, s), (n, w)| (d + axis(n) * axis(w), s + axis(w) * axis(w)));
+                dot / square
+            };
+            let (ku, kv) = (factor(|v| v.x), factor(|v| v.y));
+            now.iter().zip(was).all(|(n, w)| (n.x - w.x * ku).abs() <= 1e-7 && (n.y - w.y * kv).abs() <= 1e-7)
+        })
+    }
+
+    /// Where the bottom right corner is, counted in the top and the left side from the top left corner: (1, 1) in a
+    /// parallelogram, and unchanged when the box is moved, scaled or turned. `None` when those sides give no measure.
+    fn distortion(&self) -> Option<Vec2> {
+        if self.is_parallelogram() {
+            return Some(Vec2::new(1.0, 1.0));
+        }
+        let [across, to, down] = [1, 2, 3].map(|corner| self.quad[corner] - self.quad[0]);
+        let area = across.cross(down);
+        (area.abs() > 1e-9 * across.hypot() * down.hypot()).then(|| Vec2::new(to.cross(down), across.cross(to)) / area)
+    }
+
+    /// The two sides the box is read from, along its width and along its height; `None` when either has no length.
+    fn sides(&self) -> Option<[Vec2; 2]> {
+        let (bottom, right) = self.sides_read();
+        let sides = self.columns_of(Rect::new(0.0, 0.0, 1.0, 1.0), bottom, right)?;
+        sides.iter().all(|side| side.hypot() > 1e-9).then_some(sides)
+    }
+
     /// The box with the options bar's fields set to `to`: W and H scale it along its own axes (a distorted box along the
     /// mean directions of its sides, see [`scaled_about_pivot`](Self::scaled_about_pivot)), the
-    /// angle turns it and the skews lean it, each about the reference point, which stays put.
+    /// angle turns it and the skews lean it, each about the reference point, which stays put. A W or H of the
+    /// other sign mirrors the box in place, whatever its angle.
     /// `skew_v` is the V skew the box reads with now ([`parts`](Self::parts)); fields equal to the
     /// current reading change nothing. Skews stop at ±[`SKEW_LIMIT`].
     pub fn with_parts(&self, rect: Rect, skew_v: f64, mut to: Parts) -> Self {
@@ -1115,9 +1272,8 @@ impl BoxState {
         }
         if to.w != now.w || to.h != now.h {
             s = s.scaled_about_pivot(ratio(to.w, now.w), ratio(to.h, now.h));
-            // The same where taking the half turn out left the angle the box reads with.
-            let same_sides = (to.w < 0.0) == (now.w < 0.0) && (to.h < 0.0) == (now.h < 0.0);
-            if distorted && same_sides && to.angle == now.angle && to.skew_h == now.skew_h && to.skew_v == skew_v {
+            // The same where taking the half turn out left the angle the box reads with, a flip included.
+            if distorted && to.angle == now.angle && to.skew_h == now.skew_h && to.skew_v == skew_v {
                 return s;
             }
         }
@@ -1125,7 +1281,14 @@ impl BoxState {
         // as an angle, so their turn is measured from the reading before the scale.
         let scaled = s.parts(rect, skew_v);
         let flat = lacks_length(rect.width()) || lacks_length(rect.height()) || scaled.w == 0.0 || s.frame_maps().is_none();
-        let angle = if flat { now.angle } else { scaled.angle };
+        // Beyond a quarter turn a mirrored side reads as the other one mirrored, half a turn on: the same box.
+        let other_mirrored = to.w * scaled.w < 0.0 && to.h * scaled.h < 0.0;
+        let angle = match (flat, other_mirrored) {
+            (true, _) => now.angle,
+            (false, true) if scaled.angle > 0.0 => scaled.angle - 180.0,
+            (false, true) => scaled.angle + 180.0,
+            (false, false) => scaled.angle,
+        };
         if to.angle != angle {
             s = s.turned_about_pivot((to.angle - angle).to_radians());
         }
