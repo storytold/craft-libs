@@ -549,7 +549,7 @@ impl<'a> CurvesPanel<'a> {
                 .selection(selection)
                 .fine_grid(display.fine_grid)
                 .baseline(display.baseline)
-                .intersections(context.is_dialog() && display.intersections)
+                .intersections(display.intersections)
                 .field_scale(field_levels);
             if pencil {
                 editor = editor.pencil();
