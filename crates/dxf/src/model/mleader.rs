@@ -9,7 +9,7 @@
 //! From CADCraft's `cadcraft-io` `dxf_mleader.rs` (5a6aa9b6).
 
 use super::text::decode_contents;
-use super::{Point, parse_handle};
+use super::{Point, outside_app, parse_handle, subclass_at};
 use crate::Tag;
 
 /// Most leader roots one multileader keeps.
@@ -157,11 +157,8 @@ impl MLeader {
     /// are left out.
     pub fn read(tags: &[Tag]) -> MLeader {
         let is = |t: &Tag, s: &str| t.str_ref().is_some_and(|v| v.trim_start().starts_with(s));
-        let start = tags
-            .iter()
-            .position(|t| t.code == 100 && t.str_ref().is_some_and(|s| s.trim() == "AcDbMLeader"))
-            .or_else(|| tags.iter().rposition(|t| t.code == 100))
-            .map_or(0, |i| i + 1);
+        let start =
+            subclass_at(tags, "AcDbMLeader").or_else(|| outside_app(tags).filter(|(_, t)| t.code == 100).last().map(|(i, _)| i)).map_or(0, |i| i + 1);
         let mut m = MLeader::default();
         let mut pts = Points::default();
         let mut lvl = Level::Entity;
@@ -177,7 +174,7 @@ impl MLeader {
             pts.landing = P::default();
             pts.direction = P::default();
         };
-        for t in tags.get(start..).unwrap_or(&[]) {
+        for (_, t) in outside_app(tags.get(start..).unwrap_or(&[])) {
             let (c, f) = (t.code, t.f64());
             match lvl {
                 Level::Entity => match c {
