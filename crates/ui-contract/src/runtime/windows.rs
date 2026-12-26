@@ -228,9 +228,10 @@ pub(crate) struct Shared {
     /// ([`FOCUS_HANDOFF_WAIT`]), with that window when its report of the focus ends the wait. It does not when the popup
     /// window had not reported the focus itself: the opener's report can be older than the loss to the popup window.
     focus_handoff: Option<(Option<ViewportId>, f64)>,
-    /// The windows whose popup windows closed in this frame before the focus on its way to them arrived
-    /// ([`viewport::settle_owed_focus`]).
-    focus_owed: Vec<ViewportId>,
+    /// The windows whose popup windows closed before the end of the root pass could settle where the focus goes
+    /// ([`viewport::settle_owed_focus`]), each with its popup window if that one reported the focus: it closed while the
+    /// system reported the app inactive. The focus was still on its way to one that did not.
+    focus_owed: Vec<(ViewportId, Option<ViewportId>)>,
     /// The popup windows that opened to take the OS focus, each with the pass time until which the focus may still be
     /// moving between it and its opener ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window closes or is no longer
     /// shown, or its wait is over. A focus the window reports does not end the wait: the window can lose it again. The
@@ -312,8 +313,9 @@ struct FocusBack {
     to: ViewportId,
     /// The pass time until which it may ([`FOCUS_HANDOFF_WAIT`]).
     due: f64,
-    /// Whether the palette took the focus already, and the return waits for a minimized window that hides `to`
-    /// ([`viewport::settle_focus_returns`]). Such a return ends once the palette no longer has the focus.
+    /// Whether the palette took the focus already, and the return waits for a minimized window that hides `to` or for a new
+    /// report of the app's activity ([`viewport::settle_focus_returns`]). Such a return ends once the palette no longer
+    /// has the focus.
     waits: bool,
 }
 

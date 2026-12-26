@@ -98,6 +98,9 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A palette shown again after its app is restored gives no focus back while a native dialog is open or, on Windows, to a
   window that a minimized owner hides. When that owner is restored within half a second and the palette still has the
   focus, the window gets it back.
+- While the system reports the app inactive, neither a popup window that closes nor a palette shown again gives the focus
+  back to a window of the app, which would take it from another app. A palette that the user presses as it is shown again
+  keeps the focus.
 
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 

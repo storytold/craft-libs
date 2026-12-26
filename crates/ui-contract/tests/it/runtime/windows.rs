@@ -6816,6 +6816,41 @@ fn a_window_gets_the_focus_back_from_a_palette_once_its_owner_is_restored() {
     }
 }
 
+/// A palette shown again after a restore reports the focus while the system reports the app inactive: the main window does
+/// not ask for a focus that another app may have, nor once the app is active again, which the user did by choosing the
+/// palette. While the app stays active, it asks unless the user pressed the palette.
+#[trial]
+fn a_palette_gives_no_focus_back_while_the_app_is_inactive() {
+    for (left, pressed, asked) in [(true, false, 0), (false, false, 1), (false, true, 0)] {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system.clone()));
+        let frame = |minimized: bool, root_focused: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(minimized), focused: Some(root_focused), ..ViewportInfo::default() });
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            })
+        };
+        system.set_app_active(Some(true));
+        let tool = builder_titled(&after_frames(4, || frame(false, true)), "tool").0;
+        after_frames(3, || frame(true, false));
+        let shown = (0..3).any(|_| frame(false, true).commands.contains(&(tool, ViewportCommand::Visible(true))));
+        assert!(shown, "premise: the main window restored: the palette is shown again");
+        windows.focus(tool);
+        if left {
+            system.set_app_active(Some(false));
+            let away: usize = (0..2).map(|_| focus_requests(&frame(false, false), ViewportId::ROOT)).sum();
+            assert_eq!(away, 0, "the app is inactive: the main window does not ask for the focus");
+        }
+        system.set_app_active(Some(true));
+        if pressed {
+            let at = Pos2::new(10.0, 10.0);
+            windows.send(tool, vec![moved(at), press(at), release(at)]);
+        }
+        let back: usize = (0..4).map(|_| focus_requests(&frame(false, false), ViewportId::ROOT)).sum();
+        assert_eq!(back, asked, "left the app: {left}, pressed the palette: {pressed}: how often the main window asks for the focus");
+    }
+}
+
 /// Two palettes shown again after a restore: the one that takes the focus gives it back once, the other gives none
 /// back when it takes the focus later, and a third window that takes the focus ends the wait for the main window.
 #[trial]
