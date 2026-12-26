@@ -716,13 +716,63 @@ impl NumberCodec {
     }
 
     /// The numbers [`range_samples`](Self::range_samples) writes: both ends of the range and the number one shown
-    /// place just inside each. A caller that writes numbers its own way sizes from these.
+    /// place just inside each. An end too large to hold that place adds a number of the range with a longer
+    /// text, whose fraction it can hold. A caller that writes numbers its own way sizes from these.
     pub fn range_numbers(&self, range: &RangeInclusive<f64>) -> impl Iterator<Item = f64> + use<> {
         let (low, high) = (*range.start(), *range.end());
         let decimals = if self.round_trip_f32 { self.decimals } else { self.truncate_display.unwrap_or(self.decimals) };
         let place = 10f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX));
-        let inside = |end: f64, other: f64| (decimals > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
-        [Some(low), Some(high), inside(low, high), inside(high, low)].into_iter().flatten()
+        let holds = |end: f64, other: f64| decimals > 0 && (other - end).abs() >= place;
+        let inside = |end: f64, other: f64| holds(end, other).then(|| end + place.copysign(other - end));
+        let longest = |end: f64, other: f64| if holds(end, other) { self.longest_inside(end, other, place) } else { None };
+        [Some(low), Some(high), inside(low, high), inside(high, low), longest(low, high), longest(high, low)].into_iter().flatten()
+    }
+
+    /// The number with the longest text just inside `end` of the range to `other`, where one shown `place` rounds away
+    /// at `end`; `None` where it does not. Numbers get further apart as they grow, so a power of ten nearer to zero can
+    /// have more decimals beside it than `end`: each one in the range counts too, down to the first that holds `place`.
+    fn longest_inside(&self, end: f64, other: f64, place: f64) -> Option<f64> {
+        let single = self.round_trip_f32;
+        if !end.is_finite() || (single && !(end as f32).is_finite()) {
+            return None;
+        }
+        // The numbers from this one on are whole.
+        let whole: f64 = if single { 16_777_216.0 } else { 9_007_199_254_740_992.0 };
+        let digits = end.abs().min(whole).log10().floor() as i32;
+        let powers = (0..=digits)
+            .rev()
+            .map(|digits| 10f64.powi(digits).copysign(end))
+            .filter(|power| power.abs() < end.abs() && (end.min(other)..=end.max(other)).contains(power));
+        let loses = |from: f64, to: f64| {
+            let next = from + place.copysign(to - from);
+            next == from || (single && next as f32 == from as f32)
+        };
+        std::iter::once((end, other))
+            .chain(powers.map(|power| (power, end)))
+            .take_while(|&(from, to)| loses(from, to))
+            .filter_map(|(from, to)| self.longest_beside(from, to))
+            .max_by_key(|number| self.length(*number))
+    }
+
+    /// The number with the longest text among the nearest ones to `from` on the side of `to`, up to `to`. The text of
+    /// any one of them can end in zeros that are not written.
+    fn longest_beside(&self, from: f64, to: f64) -> Option<f64> {
+        const NEAREST: usize = 8;
+        let step = |number: f64| match (self.round_trip_f32, to > from) {
+            (true, true) => f64::from((number as f32).next_up()),
+            (true, false) => f64::from((number as f32).next_down()),
+            (false, true) => number.next_up(),
+            (false, false) => number.next_down(),
+        };
+        std::iter::successors(Some(step(from)), |number| Some(step(*number)))
+            .take(NEAREST)
+            .take_while(|number| (from.min(to)..=from.max(to)).contains(number))
+            .max_by_key(|number| self.length(*number))
+    }
+
+    /// The characters the codec writes `number` with.
+    fn length(&self, number: f64) -> usize {
+        self.format(&Some(number)).chars().count()
     }
 
     /// The codec's normal precision, before any display-only truncation.
@@ -985,6 +1035,39 @@ mod tests {
         let samples: Vec<_> = signed.range_samples(&(-0.001..=0.001)).collect();
         assert_eq!(samples, ["-0.001", "+0.001", "0", "0"]);
         assert_eq!(signed.format(&Some(-0.0009)), "0");
+    }
+
+    /// A range whose ends are too large to hold one place of the last decimal is still sized for the fractions its
+    /// numbers show.
+    #[test]
+    fn a_range_past_the_last_place_is_sized_for_its_fractions() {
+        let length = |text: &str| text.chars().count();
+        let twelve = NumberCodec::new(Reader::new(), 12);
+        let single = NumberCodec::new(Reader::new(), 3).round_trip_f32(true);
+        let large = 100_000.0..=200_000.0;
+        let below = -200_000.0..=-100_000.0;
+        for (codec, range, shown) in [
+            (twelve.clone(), &large, 123_456.125),
+            (twelve.clone(), &large, 123_456.123_456_789_01),
+            (twelve.clone(), &below, -123_456.123_456_789_01),
+            (twelve.clone().truncate_display(11), &large, 123_456.123_456_789_01),
+            (single.clone(), &large, 123_456.125),
+            // Numbers further from zero show fewer decimals, so the longest text is not beside an end.
+            (single.clone(), &(-1_000_000.0..=1_000_000.0), -123_456.125),
+            (twelve.clone(), &(800_000_000_000_000.0..=1_200_000_000_000_000.0), 1_000_000_000_000_000.125),
+            // The number next to either end ends in a zero at eleven places, which is not written.
+            (NumberCodec::new(Reader::new(), 11), &(100_000_000.0..=120_000_000.0), 110_000_000.123_456_78),
+        ] {
+            let (widest, text) = (codec.widest(range), codec.format(&Some(shown)));
+            assert!(length(&widest) >= length(&text), "{range:?} is sized by {widest}, shorter than {text}");
+            assert!(codec.range_numbers(range).all(|number| range.contains(&number)), "{range:?}: a sample lies outside it");
+        }
+        // A caller's own format can write the place the codec's text rounds away.
+        assert!(single.range_numbers(&large).any(|number| number == 100_000.001), "the number one place inside the low end stays");
+        let whole = 1e16..=2e16;
+        assert_eq!(length(&twelve.widest(&whole)), 17, "numbers this large hold no fraction");
+        let open: Vec<_> = twelve.range_numbers(&(f64::NEG_INFINITY..=f64::INFINITY)).collect();
+        assert!(open.iter().all(|number| number.is_infinite()), "an open end has no number beside it: {open:?}");
     }
 
     #[test]
