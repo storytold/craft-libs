@@ -2674,6 +2674,20 @@ even when the embedding binary disables defaults.
   one. They used to report `After` the layer passed on the way down.
 - `LayerPosition` is `PlainData`.
 
+### craft-doc-binary: floating pictures keep their place in saved .doc files
+
+`write` gives a floating picture in the text, a table cell, a header or a footer a drawing anchor:
+its position, alignment, text wrapping, wrap distances, rotation, flips, crop, stacking order and
+whether it is hidden are saved. An image shown several times is stored once. In a footnote or
+endnote, where the format has no drawing, a floating picture is still written in line.
+
+- A file whose text and floating pictures would take more than 1 GiB is refused with
+  `DocbinError::Limit`, since `read` can't open it.
+- A picture sized as a share of the page or margin is saved at its current size.
+- `read` keeps the first 10,000 floating objects of a story with more. It used to lose them all.
+- `read` keeps a hidden shape or picture hidden (`Float::hidden`), in a group too. It used to show
+  it. `write` also keeps a picture in line with the text hidden.
+
 ### craft-layers: an app's hint on a layer row's lock
 
 - New `LayerInfo::lock_hint`, `None` by default, so existing rows are unchanged. With a text, the row's lock indicator

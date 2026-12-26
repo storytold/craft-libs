@@ -4,14 +4,15 @@
 //! with the WordDocument stream (the FIB, the text as one Unicode piece, the formatting pages and
 //! the section properties), the 1Table stream (stylesheet, fonts, piece table, document
 //! properties, the PLCs locating sections, headers, notes, fields and bookmarks, the lists), a
-//! Data stream with the pictures, and the summary information.
+//! Data stream with the in-line pictures, and the summary information.
 //!
 //! Kept: text, character and paragraph formatting, styles, lists, tables (one level; nested
 //! tables become paragraphs of their cell), sections with headers and footers, footnotes and
-//! endnotes, fields and hyperlinks, bookmarks, inline pictures, tracked insertions and deletions,
-//! and the document properties. Floating pictures are written in line; shapes, charts, text
-//! boxes and comments are left out, each kind logged once per save.
+//! endnotes, fields and hyperlinks, bookmarks, pictures in line and floating, tracked insertions
+//! and deletions, and the document properties. A note's floating pictures are written in line;
+//! shapes, charts, text boxes and comments are left out, each kind logged once per save.
 
+mod drawing;
 mod fkp;
 mod grpprl;
 mod lists;
@@ -29,6 +30,7 @@ use craft_wordmodel::section::SectionProps;
 
 use crate::DocbinError;
 use crate::fib::pair;
+use drawing::Subdocument;
 use grpprl::{CharCtx, Grpprl};
 use story::{Lookup, PARA, Text};
 
@@ -84,6 +86,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocbinError> {
     if t.units.len() > MAX_CP {
         return Err(DocbinError::Limit(format!("the document has {} characters, more than a .doc holds", t.units.len())));
     }
+    check_stream(t.blips.bytes())?;
     log_dropped(&t.dropped);
 
     // ---- WordDocument stream: FIB, text, formatting pages, section properties.
@@ -123,6 +126,8 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocbinError> {
         word.extend_from_slice(&(g.len() as u16).to_le_bytes());
         word.extend_from_slice(&g.0);
     }
+    let blip_store = t.blips.write(&mut word);
+    check_stream(word.len())?;
     let cb_mac = word.len() as u32;
 
     // ---- Table stream.
@@ -163,7 +168,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocbinError> {
         .collect();
     tbl.put(pair::PLCF_SED, &fkp::plc(&sed_cps, &seds.iter().map(|x| &x[..]).collect::<Vec<_>>()));
     if ccp_hdd > 0 {
-        let mut cps = hdd_stories;
+        let mut cps = hdd_stories.clone();
         cps.push(ccp_hdd - 1);
         cps.push(ccp_hdd);
         tbl.put(pair::PLCF_HDD, &fkp::plc(&cps, &[]));
@@ -182,6 +187,16 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocbinError> {
         cps.push(len);
         tbl.put(i, &fkp::plc(&cps, &f.iter().map(|f| &f.fld[..]).collect::<Vec<_>>()));
     }
+    // Floating pictures: their anchors in the text, and the drawings they belong to.
+    let (main, headers) = (Subdocument { start: 0, len: ccp_text }, Subdocument { start: hdd_start, len: ccp_hdd });
+    drawing::place_from_page(&mut t.floating, doc.settings.gutter_at_top, |cp| match cp.checked_sub(hdd_start) {
+        Some(at) => section_of_header(&hdd_stories, at).and_then(|i| sections.get(i)).map(|(_, s)| s),
+        None => sections.iter().find(|(end, _)| cp < *end).map(|(_, s)| s),
+    });
+    let drawings = drawing::write(&t.floating, &blip_store, main, headers);
+    tbl.put(pair::PLC_SPA_MOM, &drawings.main_anchors);
+    tbl.put(pair::PLC_SPA_HDR, &drawings.header_anchors);
+    tbl.put(pair::DGG_INFO, &drawings.content);
     // Bookmarks in the main text (with an end): names, starts with the index of their end, ends.
     let mut marks: Vec<(String, u32, u32)> =
         t.bookmarks.iter().filter_map(|(n, a, b)| b.filter(|&b| b <= ccp_text && *a <= b).map(|b| (n.clone(), *a, b))).take(0x3FFF).collect();
@@ -236,21 +251,31 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocbinError> {
     }
     // The font table last: every font the text and styles name is in it now.
     tbl.put(pair::STTBF_FFN, &styles::font_table(&t.look.fonts));
+    check_stream(tbl.bytes.len())?;
 
     // ---- FIB.
-    let has_pic = !t.pictures.data.is_empty();
-    let fib = fib(cb_mac, [ccp_text, ccp_ftn, ccp_hdd, ccp_edn], &tbl.pairs, has_pic);
+    let has_data = !t.pictures.data.is_empty();
+    let fib = fib(cb_mac, [ccp_text, ccp_ftn, ccp_hdd, ccp_edn], &tbl.pairs, has_data || !t.floating.is_empty());
     if let Some(head) = word.get_mut(..FIB_LEN) {
         head.copy_from_slice(&fib);
     }
 
     // ---- The compound file.
     let mut streams: Vec<(&str, Vec<u8>)> = vec![("WordDocument", word), ("1Table", tbl.bytes)];
-    if has_pic {
+    if has_data {
         streams.push(("Data", std::mem::take(&mut t.pictures.data)));
     }
     streams.push(("\u{5}SummaryInformation", summary::stream(&doc.core)));
     compound(&streams)
+}
+
+/// The WordDocument stream holds the text and the floating pictures' images, the Table stream their
+/// places and texts: a stream longer than the reader accepts would save a file that doesn't open again.
+fn check_stream(len: usize) -> Result<(), DocbinError> {
+    if len as u64 > crate::MAX_STREAM {
+        return Err(DocbinError::Limit(format!("the text or floating pictures take {len} bytes, more than a .doc holds")));
+    }
+    Ok(())
 }
 
 /// The Table stream being built, and the FIB pair (fc, lcb) of each structure in it.
@@ -292,6 +317,10 @@ fn notes(t: &mut Text<'_>, doc: &Document, kind: NoteKind) -> (u32, Vec<u32>) {
     (t.cp() - start, starts)
 }
 
+/// The header document's stories: the note separators', then each section's headers and footers.
+const SEPARATOR_STORIES: usize = 6;
+const STORIES_PER_SECTION: usize = 6;
+
 /// Write the header document: the six (empty) note separator stories, then six stories per
 /// section (even header, header, even footer, footer, first-page header, first-page footer),
 /// each ended by a guard paragraph mark. The story start CPs (relative); nothing is written
@@ -304,7 +333,7 @@ fn headers(t: &mut Text<'_>, doc: &Document, sections: &[(u32, SectionProps)]) -
         return Vec::new();
     }
     let start = t.cp();
-    let mut cps = vec![0u32; 6];
+    let mut cps = vec![0u32; SEPARATOR_STORIES];
     for (_, s) in sections {
         for id in [s.headers.even, s.headers.default, s.footers.even, s.footers.default, s.headers.first, s.footers.first] {
             cps.push(t.cp() - start);
@@ -323,13 +352,19 @@ fn headers(t: &mut Text<'_>, doc: &Document, sections: &[(u32, SectionProps)]) -
     cps
 }
 
+/// The section whose header or footer has the character at `at`, from the [`headers`] story starts.
+fn section_of_header(starts: &[u32], at: u32) -> Option<usize> {
+    let story = starts.partition_point(|&start| start <= at).checked_sub(1)?;
+    Some(story.checked_sub(SEPARATOR_STORIES)? / STORIES_PER_SECTION)
+}
+
 /// Log, once per save, each kind of content the file leaves out.
 fn log_dropped(d: &story::Dropped) {
     for (n, what) in [
         (d.shapes, "shapes, charts and text boxes are left out"),
         (d.comments, "comments are left out"),
         (d.nested_tables, "tables inside table cells become paragraphs of their cell"),
-        (d.floating_pictures, "floating pictures are placed in line with the text"),
+        (d.floating_pictures, "floating pictures in notes are placed in line with the text"),
         (d.pictures, "pictures in formats a .doc can't hold are left out"),
         (d.equations, "equations are written as their linear text"),
     ] {
