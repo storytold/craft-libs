@@ -217,8 +217,8 @@ impl Collection for FindingsList<'_> {
         SpanLayout::sized(source, width, self.items.row_height.of(cx))
     }
 
-    fn dress<'r>(&self, row: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {
-        row.rows(self.items.row_height)
+    fn dress<'r>(&self, row: Self::Item<'r>, state: &RowState) -> Self::Item<'r> {
+        row.rows(self.items.row_height).ruled_between(state)
     }
 }
 

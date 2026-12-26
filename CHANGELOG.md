@@ -2619,6 +2619,12 @@ even when the embedding binary disables defaults.
 - A maximize asked for while a macOS window enters fullscreen is kept when it leaves fullscreen
   ([winit#70](https://github.com/storytold/winit/pull/70)).
 
+### craft-ui-widgets: an app can rule every list row
+
+- `list::RowRules::All`, set at the root (`RootEnv::values`), draws the divider rule between the rows of every list,
+  tree and table, over a filled toggle cell too. The options of a pick list take none. The default,
+  `RowRules::Layers`, keeps rules to the layer form (`ListRow::layer`), as before.
+
 ### craft-ipc: large replies arrive whole on macOS
 
 - On macOS and the BSDs the server puts each accepted local socket in blocking mode, so a reply or a bulk frame larger

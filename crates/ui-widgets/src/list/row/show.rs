@@ -7,7 +7,7 @@ use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
 use super::style::{FillKey, ListRowStyle, RowForm, disabled_ink_on, fill_ink_of, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
 use super::thumb::{RowThumb, ThumbTarget, target_at};
 use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key, progress_key};
-use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
+use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk, RowRules};
 use crate::buttons::ControlPlace;
 use crate::contract::{
     Access, Bind, Component, Cx, DragPreview, Focus as _, MAX_EXTENT, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role,
@@ -719,6 +719,10 @@ impl Component for ListRow<'_> {
         }
         let show_icon = self.shows_icon(sizes);
         self.paint_toggles(ui, cx, &placed);
+        if !self.layer && !self.option && self.divider_below && self.ruled_below && cx.env.get::<RowRules>() == RowRules::All {
+            // After the toggles, so a filled toggle cell does not cover the rule.
+            ui.draw().edge_rule(RuleKind::Divider, rect, RectSide::Bottom);
+        }
         let ink = cx.resolve(&style.text.color);
         self.paint_marks(&ui.draw(), cx, &placed, ink);
         let label_hue = self.hued(ui, cx, HueTarget::Label);
