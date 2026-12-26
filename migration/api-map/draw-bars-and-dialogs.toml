@@ -605,14 +605,14 @@ name = "PathOptionsPopover"
 old = "craft_draw::ui::pen::PathOptionsPopover"
 new = "craft_draw::ui::pen::PathOptionsPopover"
 status = "same"
-note = "A pattern: `new(label, Bind<PathOptionsSettings>)`, `default_color`, `show(ui, &mut open)`."
+note = "A pattern: `new(label, Bind<PathOptionsSettings>)`, `default_color`, `rubber_band`, `curve_fit`, `show(ui, &mut open)`."
 
 [[type]]
 name = "PathOptionsPopoverResponse"
 old = "craft_draw::ui::pen::PathOptionsPopoverResponse"
 new = ""
 status = "removed"
-note = "The output is `PathOptionsOutput { response, edit, pick_color }`."
+note = "The output is `PathOptionsOutput { response, edit, pick_color, .. }`."
 
 [[type]]
 name = "PathOptionsOutput"
