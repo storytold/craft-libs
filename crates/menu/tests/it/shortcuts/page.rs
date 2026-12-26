@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use craft_host::target::Os;
 use craft_keymap::{Binding, CommandRef, Keymap, Overrides, Platform, Policy};
-use craft_menu::shortcuts::{BindingEdit, DialogState, Options, ShortcutEdit, ShortcutsPage};
+use craft_menu::shortcuts::{Area, BindingEdit, DialogState, Options, ShortcutEdit, ShortcutsPage};
 use craft_ui::testing::input::key_reached;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
@@ -120,6 +120,50 @@ fn a_filtered_shortcut_cell_gives_the_recorder_the_same_room_as_the_full_list() 
     let full = width(false);
     let filtered = width(true);
     assert!((full - filtered).abs() < 1.0, "the prompt took {full} points before filtering and {filtered} after");
+}
+
+/// A page has no Show control, so it stays on its area while the app's rule hides every command there, and lists them
+/// again when the rule lets them in.
+#[trial]
+fn a_page_stays_on_its_area_while_the_area_lists_nothing() {
+    thread_local!(static HIDDEN: Cell<bool> = const { Cell::new(false) });
+    HIDDEN.set(false);
+    let mut rig = PageRig::new(fixture::keymap(Platform::Windows));
+    {
+        let mut shared = rig.shared.borrow_mut();
+        shared.options.own_areas = true;
+        shared.options.areas =
+            vec![Area::new("panels", "Panels", |def| !def.scope.is_app() && !HIDDEN.get()), Area::new("menus", "Menus", |def| !def.paths.is_empty())];
+        shared.state = DialogState::new();
+    }
+    rig.fixture.settle();
+    let listed = |rig: &PageRig, label: &str| rig.fixture.by_label(label).is_some();
+    assert!(listed(&rig, "Loop: L") && !listed(&rig, "Save: Ctrl+S"), "the page opens on the first area");
+    HIDDEN.set(true);
+    rig.fixture.settle();
+    assert!(!listed(&rig, "Loop: L") && !listed(&rig, "Save: Ctrl+S"), "the area lists nothing, and no other area shows");
+    HIDDEN.set(false);
+    rig.fixture.settle();
+    assert!(listed(&rig, "Loop: L"), "the area's command is back");
+}
+
+/// A page that opened while no area had a command has no area to stay on: it takes the first one that gets a command.
+#[trial]
+fn a_page_opened_on_no_area_takes_the_first_one() {
+    thread_local!(static LISTED: Cell<bool> = const { Cell::new(false) });
+    LISTED.set(false);
+    let mut rig = PageRig::new(fixture::keymap(Platform::Windows));
+    {
+        let mut shared = rig.shared.borrow_mut();
+        shared.options.own_areas = true;
+        shared.options.areas = vec![Area::new("panels", "Panels", |def| !def.scope.is_app() && LISTED.get())];
+        shared.state = DialogState::new();
+    }
+    rig.fixture.settle();
+    LISTED.set(true);
+    rig.fixture.settle();
+    assert!(rig.fixture.by_label("Loop: L").is_some(), "the area's command shows");
+    assert!(rig.fixture.by_label("Save: Ctrl+S").is_none(), "and no command of another area");
 }
 
 #[trial]

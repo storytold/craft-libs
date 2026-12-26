@@ -11,7 +11,7 @@ use craft_ui::display::{Divider, Shade, Text};
 use craft_ui::layout::{RowAlign, levelled_unit};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::popover::Popover;
-use craft_ui::primitives::IconSpec;
+use craft_ui::primitives::{HAlign, IconSpec};
 use craft_ui::runtime::env::{Env, EnvValue, Label, with_env};
 use craft_ui::runtime::memory::key_salt;
 use craft_ui::style::TypeRole;
@@ -67,7 +67,6 @@ impl<'a> RibbonGroup<'a> {
             (true, true) => room.launcher_side,
             (true, false) => line,
         };
-        let mut title = Rect::NOTHING;
         let shown = Stack::new().gap(Gap::None).sizing(Sizing::FillHeight).show(ui, |ui, _| {
             // A look that sets the row height (`RibbonLook::row`) packs its columns as close as its rows: a tight gap
             // apart, as the old ribbon packed them.
@@ -88,28 +87,38 @@ impl<'a> RibbonGroup<'a> {
             // The title centred across the group's width as the old ribbon centred it, the launcher's square included:
             // the row keeps the launcher's room on both sides of the title, so a group as narrow as its title still
             // centres it clear of the launcher.
-            title = Row::new()
-                .gap(Gap::None)
-                .fill_width()
-                .align(RowAlign::Center)
-                .show(ui, |ui, _| {
-                    craft_ui::layout::place_in_flow(ui, Vec2::new(side, line));
-                    Text::new(self.title.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-                    craft_ui::layout::place_in_flow(ui, Vec2::new(side, 0.0));
-                })
-                .output
-                .rect;
+            // The launcher covers the whole line, under the title so its hover and press fills never hide the text.
+            let title_row = ui.available_rect_before_wrap();
+            let launcher_at = Rect::from_min_size(title_row.min, Vec2::new(title_row.width(), line));
+            Row::new().gap(Gap::None).fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+                if let Some(command) = &self.launcher {
+                    let words = Env::of(ui).words::<GroupWords>();
+                    let name = words.launcher.fill(&[("title", self.title.as_str())]);
+                    with_env(
+                        ui,
+                        |overrides| {
+                            overrides.values.set(RibbonLook::default());
+                        },
+                        |ui| {
+                            IconButton::command(room.launcher.clone(), command.clone()).label(name).align(HAlign::End).show_at(ui, launcher_at);
+                        },
+                    );
+                }
+                craft_ui::layout::place_in_flow(ui, Vec2::new(side, line));
+                Text::new(self.title.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                craft_ui::layout::place_in_flow(ui, Vec2::new(side, 0.0));
+            });
         });
         let group = shown.output.rect;
         // The launcher shares the title metric without increasing the title line. Without titles, its reserved strip
         // keeps the bottom square free of content.
         if let Some(command) = &self.launcher
             && group.is_finite()
-            && (room.icons.untitled || title.is_finite())
+            && room.icons.untitled
         {
             let rtl = Env::of(ui).direction.is_rtl();
             let x = if rtl { group.min.x } else { group.max.x - side };
-            let y = if room.icons.untitled { group.max.y - side } else { title.center().y - side / 2.0 };
+            let y = group.max.y - side;
             let at = Rect::from_min_size(Pos2::new(x, y), Vec2::splat(side));
             let words = Env::of(ui).words::<GroupWords>();
             let name = words.launcher.fill(&[("title", self.title.as_str())]);
