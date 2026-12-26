@@ -142,7 +142,7 @@ fn recorded_decoder() -> (Option<Decode>, Decoded) {
     let decoded = Decoded::default();
     let record = decoded.clone();
     let read: Decode = Box::new(move |bytes| {
-        record.lock().unwrap().push(bytes.to_vec());
+        record.lock().unwrap_or_else(PoisonError::into_inner).push(bytes.to_vec());
         decode(bytes)
     });
     (Some(read), decoded)
