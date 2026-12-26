@@ -49,7 +49,7 @@ arw = []
 ## Canon CR3: CRX lossless Bayer and C-RAW, through craft-metadata's CR3 container parser.
 cr3 = ["dep:craft-metadata"]
 ## Canon CRW (CIFF) through craft-crw, the one CRW decoder.
-crw = ["dep:craft-crw", "dep:chrono"]
+crw = ["dep:craft-crw", "dep:jiff"]
 
 [dependencies]
 craft-tiff = { workspace = true }
@@ -59,8 +59,8 @@ craft-metadata = { workspace = true, optional = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 rayon = { workspace = true }
-# The plausibility check of a CRW's capture time (AGENTS.md: time goes through chrono).
-chrono = { workspace = true, optional = true }
+# The plausibility check of a CRW's capture time.
+jiff = { workspace = true, optional = true }
 # Deflate DNG tiles (Adobe compression 8).
 miniz_oxide = { version = "0.9", optional = true }
 # Lossy DNG tiles (compression 34892): 8-bit baseline JPEG. craft-jpeg covers the JPEG processes baseline
