@@ -200,19 +200,28 @@ fn pair_power(layout: &[SpeakerPos], height: bool, az: f32, weight: f32, pow: &m
     }
 }
 
-/// Point-source gains for a direction on `layout`: pairwise constant power on the layer
-/// nearest in elevation. A height direction on a layout without heights folds to the bed at
-/// -3 dB, and an ear-level direction on a layout with only heights goes to the heights at full
-/// level, as in [`surround_gains`]. Writes `out[..layout.len()]`.
+/// Point-source gains for a direction on `layout`: pairwise constant power on the layer (bed or
+/// height) with the speaker nearest in elevation; a tie goes to the bed, so with heights at 45
+/// degrees the bed takes everything up to 22.5. A direction above 1 degree on a layout without
+/// heights folds to the bed at -3 dB, and any direction on a layout with only heights goes to
+/// the heights at full level. Writes `out[..layout.len()]` and leaves the rest of `out` alone.
 pub fn direction_gains(layout: &[SpeakerPos], az: f32, el: f32, out: &mut [f32]) {
     let mut pow = [0.0f32; MAX_SPEAKERS];
-    let height = fin(el, 0.0) > 1.0;
+    let el = fin(el, 0.0);
+    // Elevation distance to the nearest speaker of a layer, infinite when the layer is empty.
+    let distance = |height: bool| {
+        let layer = layout.iter().take(MAX_SPEAKERS).filter(|s| !s.lfe && (s.el > 1.0) == height);
+        layer.map(|s| (fin(s.el, 0.0) - el).abs()).fold(f32::INFINITY, f32::min)
+    };
+    let (bed, top) = (distance(false), distance(true));
+    // Without heights, a raised direction still counts as height so that it folds down.
+    let height = top < bed || (top.is_infinite() && el > 1.0);
     if height && !pair_power(layout, true, az, 1.0, &mut pow) {
         pair_power(layout, false, az, 0.5, &mut pow);
     } else if !height && !pair_power(layout, false, az, 1.0, &mut pow) {
         pair_power(layout, true, az, 1.0, &mut pow);
     }
-    for (o, p) in out.iter_mut().zip(pow.iter()) {
+    for (o, p) in out.iter_mut().zip(pow.iter()).take(layout.len()) {
         *o = p.max(0.0).sqrt();
     }
 }
@@ -408,6 +417,35 @@ mod tests {
         assert!((g[1] - 1.0).abs() < 1e-5, "{g:?}");
         let power: f32 = g.iter().map(|v| v * v).sum();
         assert!((power - 1.0).abs() < 1e-5, "{g:?}");
+    }
+
+    #[test]
+    fn direction_gains_height_only_and_bed_fallback() {
+        let height = [SpeakerPos { az: 0.0, el: 45.0, lfe: false }];
+        let mut out = [7.0; 2];
+        direction_gains(&height, 0.0, 0.0, &mut out);
+        assert_eq!(out, [1.0, 7.0]);
+        let bed = [SpeakerPos { az: 0.0, el: 0.0, lfe: false }];
+        let mut out = [0.0];
+        direction_gains(&bed, 0.0, 45.0, &mut out);
+        assert!((out[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn direction_gains_selects_nearest_elevation_layer() {
+        let layout = layout_714();
+        let mut out = [0.0; 12];
+        for elevation in [2.0, 22.0, 22.5] {
+            direction_gains(&layout, 0.0, elevation, &mut out);
+            assert!(out[..8].iter().any(|gain| *gain > 0.0) && out[8..].iter().all(|gain| *gain == 0.0), "{elevation}: {out:?}");
+        }
+        direction_gains(&layout, 0.0, 23.0, &mut out);
+        assert!(out[..8].iter().all(|gain| *gain == 0.0) && out[8..].iter().any(|gain| *gain > 0.0), "{out:?}");
+        // A tie goes to the bed also when the layout lists the height speaker first.
+        let height_first = [SpeakerPos { az: 0.0, el: 45.0, lfe: false }, SpeakerPos { az: 0.0, el: 0.0, lfe: false }];
+        let mut out = [0.0; 2];
+        direction_gains(&height_first, 0.0, 22.5, &mut out);
+        assert!(out[0] == 0.0 && out[1] > 0.0, "{out:?}");
     }
 
     #[test]

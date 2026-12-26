@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-audio-dsp: a point source goes to the surround layer nearest in elevation
+
+- `pan::direction_gains` used the height speakers for every elevation above 1 degree. It now uses the layer with the
+  speaker nearest in elevation, and the bed on a tie: with heights at 45 degrees, the bed takes everything up to 22.5
+  degrees. Existing point-source routes between 1 and 22.5 degrees can sound different. `surround_gains` is unchanged.
+- It now writes only `out[..layout.len()]`, as documented; it used to zero up to 16 entries.
+
 ### craft-ui-contract, craft-behavior: a content-sized `Grid` with a fill column keeps to its room
 
 - A `Grid` without `fill_width` that has a `Content` column and a fill column measured wider than its room by its
