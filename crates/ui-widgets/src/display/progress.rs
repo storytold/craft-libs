@@ -87,6 +87,7 @@ fn dashes(width: f32, thickness: f32) -> Vec<(f32, f32)> {
     let end = STILL_START + SEGMENT;
     let mut spans = Vec::new();
     let mut at = STILL_START;
+    #[expect(clippy::while_float, reason = "a dash and its gap are three times as long as the bar is thick")]
     while at < end {
         spans.push((at, (at + dash).min(end)));
         at += dash + gap;

@@ -429,6 +429,23 @@ fn star_of(shape: &CreatedShape) -> Option<(Rect, f64)> {
     }
 }
 
+/// A list that sets another unit and a size in it, then a field the dialog refuses, leaves the size and its unit: the
+/// size is put back as it was, not read in the unit of the list.
+#[trial]
+fn a_refused_list_leaves_the_size_and_its_unit() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = open_create(&mut host, ShapeKind::Star);
+    assert_eq!(host.set_json_field(&ctx, id, "width", json!(250)), Ok(()));
+    let before = fields(&host, id);
+    let list = [("widthUnit", json!("inches")), ("width", json!(2)), ("noSuchField", json!(1))].map(|(field, value)| (field.to_owned(), value));
+    let refused = host.set_json_fields(&ctx, id, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(fields(&host, id), before, "the fields before it are back");
+    assert_eq!(host.set_json_fields(&ctx, id, &list[..2]), Ok(()), "the list without it is taken");
+    assert_eq!(fields(&host, id)["width"], json!(2.0));
+}
+
 /// OK remembers width, height, From Center and the star ratio for the kind, and the next open of that kind starts
 /// from them (before any pass, as automation meets it); Cancel remembers nothing; the unit picked for a field is not
 /// remembered; another kind keeps its own memory.
