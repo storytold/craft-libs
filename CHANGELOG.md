@@ -1457,7 +1457,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   with `flyout` refuses the clear. A change of the open flyout that the check refuses, a click on another tab of the
   flyout too, reports no `DockEvent::FlyoutChanged`; the area used to report it although the value stayed.
 - When the panel of the closed flyout leaves the column and the value names the panel that takes its place, that panel's
-  flyout opens. The closed flyout stays closed when its own panel moves to another place in the column.
+  flyout opens, also after a panic that ends the run before the popup shows it. The closed flyout stays closed when its
+  own panel moves to another place in the column. In a `DockArea` it also stays closed when its panel moves to another
+  docked column, and when its column takes another place in the dock because a column before it is removed, inserted,
+  hidden or shown again.
+- The content of a panel that the check of an `IconicColumn`'s binding refuses or replaces no longer runs for one pass:
+  the flyouts follow the value the check leaves.
+- `docking::forget_column_flyouts` drops what an `IconicColumn` keeps of its flyouts while it is hidden, and
+  `docking::forget_flyouts` drops it for every column of a dock. An app that shows such columns itself calls one of them
+  when it removes a column or the dock for good. A `DockArea` does so for its floating windows and its docked columns.
 - A rename of a page's name on a `Pasteboard` reports a cancel when `overlay::end_popups` or `overlay::close_popups`
   closes its field. It used to stay open without a field: the name was not shown and could not be renamed again.
 - `PopupHandle::ended` tells a component that keeps the open state of its popups in a value of its own that
