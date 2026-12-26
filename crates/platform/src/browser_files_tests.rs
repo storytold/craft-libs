@@ -171,6 +171,7 @@ fn a_save_goes_to_the_embedding_page_with_save_as_and_records_its_file() -> Resu
     }
     let hosted_pickers = picker_calls.get();
     let hosted_downloads = downloads.get();
+    crate::browser::reset_pacer();
     assert_eq!(files.write(Path::new(name), bytes, WriteIntent::Copy), Ok(false), "Copy uses the download route");
     assert_eq!(downloads.get(), hosted_downloads + 1, "the browser downloaded the copy exactly once");
 
@@ -180,6 +181,7 @@ fn a_save_goes_to_the_embedding_page_with_save_as_and_records_its_file() -> Resu
     // The mock throws AbortError synchronously, so save answers before returning.
     let cancelled = unhosted.take_answer(cancelled);
     Reflect::set(&window, &picker_key, &JsValue::UNDEFINED)?;
+    crate::browser::reset_pacer();
     let downloaded = unhosted.save(request, bytes.to_vec());
     let downloaded = unhosted.take_answer(downloaded);
 
