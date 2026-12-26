@@ -810,12 +810,30 @@ fn trim_front(items: &mut Vec<CItem>, mut t: Tick) {
                 CItem::Clip(c) => {
                     c.len -= t;
                     c.start += t;
+                    if let Some(gain) = &mut c.gain {
+                        gain_from(gain, t);
+                    }
                 }
                 CItem::Transition(_) => {}
             }
             t = Tick::ZERO;
         }
     }
+}
+
+/// Count a gain line's points from `t` into it, starting with the level it has there.
+fn gain_from(gain: &mut Gain, t: Tick) {
+    let Gain::Varying { linear, points } = gain else { return };
+    for point in points.iter_mut() {
+        point.0 = Tick(point.0.0.saturating_sub(t.0));
+    }
+    let before = points.iter().position(|p| p.0 > Tick::ZERO).unwrap_or(points.len());
+    let Some(&(from, level)) = before.checked_sub(1).and_then(|last| points.get(last)) else { return };
+    let level = match points.get(before) {
+        Some(&(to, next)) if *linear => level + (next - level) * (-(from.0 as f64) / (to.0 as f64 - from.0 as f64)),
+        _ => level,
+    };
+    points.splice(..before, [(Tick::ZERO, level)]);
 }
 
 /// Make the items exactly `len` long (an operation group / selector is as long as itself).

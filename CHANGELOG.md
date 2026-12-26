@@ -2510,6 +2510,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   `wl_data_device` a deferred read has the 30 seconds of the other deferred types, and reads as nothing when the
   source stops sending.
 
+### craft-aaf: a gain line keeps its place when a slot's origin cuts into its clip
+
+- When an AAF slot starts partway into its first clip, the points of that clip's gain line are now counted from where
+  the clip starts playing. They used to come late by the length that was cut off.
+
 ### craft-platform: app-owned clipboard types and a copy with the app's snapshot
 
 - `clipboard::ClipFormat` names a format an app or the suite owns, with its MIME type, a macOS pasteboard type and a
