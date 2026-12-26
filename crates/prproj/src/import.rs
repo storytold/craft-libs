@@ -645,8 +645,10 @@ impl<'d> Imp<'d, '_, '_> {
             return;
         }
         let catalog = self.b.catalog;
-        let def =
-            catalog.effect_by_name("Lumetri Color").or_else(|| catalog.effect("lumetri")).filter(|d| !d.intrinsic && d.kind == EffectKind::Video);
+        let def = catalog
+            .effect_by_name_of_kind("Lumetri Color", EffectKind::Video)
+            .or_else(|| catalog.effect("lumetri"))
+            .filter(|d| !d.intrinsic && d.kind == EffectKind::Video);
         let Some(def) = def else {
             if self.missing_effects.insert("Lumetri Color") {
                 self.warn("Lumetri Color is not among the application's effects; its settings were not imported");

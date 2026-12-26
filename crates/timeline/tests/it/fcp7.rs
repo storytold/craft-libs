@@ -1051,3 +1051,29 @@ fn a_clip_whose_transitions_leave_no_length_is_reported_as_skipped() {
     assert!(s.video_tracks[0].items.iter().all(|c| c.name != "take 2"), "{rep}");
     assert!(rep.warnings().any(|e| e.message.contains("take 2") && e.message.to_ascii_lowercase().contains("skipped")), "{rep}");
 }
+
+/// A transition and a clip filter with one name each import as their own kind (storytold/craft-libs#9353).
+#[trial]
+fn transition_and_filter_of_one_name_import_as_their_kinds() {
+    let doc = format!(
+        r#"<xmeml version="4"><sequence id="s"><name>S</name>{RATE}<media><video><track>
+          <clipitem id="c1"><name>A</name>{RATE}<start>0</start><end>48</end><in>0</in><out>48</out>
+            <file id="f1"><name>a.mov</name><pathurl>file:///a.mov</pathurl>{RATE}<duration>1000</duration>
+              <media><video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video></media>
+            </file>
+            <filter><effect><name>Swirl</name><effectid>Swirl</effectid><effecttype>filter</effecttype><mediatype>video</mediatype></effect></filter>
+          </clipitem>
+          <transitionitem>{RATE}<start>36</start><end>60</end><alignment>center</alignment>
+            <effect><name>Swirl</name><effectid>Swirl</effectid><effecttype>transition</effecttype><mediatype>video</mediatype></effect>
+          </transitionitem>
+          <clipitem id="c2"><name>B</name>{RATE}<start>48</start><end>96</end><in>0</in><out>48</out><file id="f1"/></clipitem>
+        </track></video></media></sequence></xmeml>"#
+    );
+    let mut report = Report::default();
+    let opts = craft_timeline::ImportOptions { catalog: &CollidingCatalog, ..iopts(None) };
+    let imp = craft_timeline::fcp7::import(&doc, &opts, &mut report).unwrap();
+    assert!(!report.has_warnings(), "{report}");
+    let seq = imp.project.sequence(only_seq(&imp)).unwrap();
+    assert_eq!(seq.video_tracks[0].transitions[0].effect.effect, "swirl_transition");
+    assert!(seq.video_tracks[0].items[0].effect("swirl_effect").is_some());
+}
