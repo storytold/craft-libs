@@ -927,3 +927,28 @@ fn rc4_cryptoapi_filepass_fields_are_checked() {
         assert!(damaged(read_pw(&with_filepass(&good[..cut]), "pw")), "cut at {cut}");
     }
 }
+
+/// One worksheet made of `sheet_records`.
+fn one_sheet(sheet_records: &[u8]) -> Workbook {
+    let xf = rec(0x00E0, &cat(&[&u16s(&[0, 0, 0]), &[0; 14]]));
+    let globals = |pos: u32| cat(&[&bof(0x0005), &xf, &rec(0x0085, &cat(&[&pos.to_le_bytes(), &[0, 0, 6, 0], b"Sheet1"])), &eof()]);
+    let sheet = cat(&[&bof(0x0010), sheet_records, &eof()]);
+    let stream = cat(&[&globals(globals(0).len() as u32), &sheet]);
+    read_xls(&compound("Workbook", &stream)).unwrap().0
+}
+
+#[test]
+fn a_formula_under_the_biff3_or_biff4_record_id_reads_as_the_biff8_one() {
+    // The BIFF3 and BIFF4 FORMULA ids (0x0206, 0x0406) with BIFF8's layout: the same cells as under 0x0006.
+    let under = |id: u16| {
+        let mut f = formula(2, 1, num(7.0), &ptg_int(7));
+        f[..2].copy_from_slice(&id.to_le_bytes());
+        one_sheet(&f)
+    };
+    let standard = under(0x0006);
+    assert_eq!(ftext(&standard, "B3").as_deref(), Some("7"));
+    for id in [0x0206, 0x0406] {
+        let wb = under(id);
+        assert_eq!(wb.sheets[0].cells, standard.sheets[0].cells, "record id {id:#06x}");
+    }
+}
