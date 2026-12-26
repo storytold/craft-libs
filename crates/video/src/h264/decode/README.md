@@ -128,6 +128,10 @@ policy can raise it with `Decoder::set_max_picture_luma_samples`.
 SPS NAL units and the second PPS NAL units. A record that carries a picture slice is an error and
 starts no picture.
 
+`decode` checks the framing of a whole length-prefixed sample before it handles any of its NAL
+units, so a sample cut short is an error and starts no picture. It then walks the units again
+instead of listing them.
+
 ## Tests
 
 `cargo test -p craft-video --features h264-decode,threads` (fixtures are generated on first use into `target/fixtures/h264/`

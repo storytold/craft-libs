@@ -6,6 +6,7 @@
 //! jobs of later pictures block per row on the reference data they need, so several pictures decode
 //! concurrently (frame-level parallelism).
 
+use crate::access_unit::nal_units;
 use crate::h264::decode::dpb::{Dpb, Output, OutputMeta, RefMark};
 use crate::h264::decode::error::{Error, Result, ensure, invalid, unsupported};
 use crate::h264::decode::params::{Pps, Sps};
@@ -15,7 +16,7 @@ use crate::h264::decode::slice::{NalHeader, Poc, PocState, SliceHeader, SliceTyp
 use crate::h264::decode::slicedec::{PicState, SliceDecoder};
 use crate::h264::decode::transform::LevelScale;
 use crate::h264::decode::{ChromaFormat, ColorInfo, DecodedPicture, Picture};
-use craft_media::bitstream::{BitReader, annexb_nals, length_prefixed_nals, unescape_rbsp};
+use craft_media::bitstream::{BitReader, unescape_rbsp};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -319,10 +320,7 @@ impl Decoder {
     /// Decode `data` and convert the pictures ready for output with `out` (`None` leaves one out,
     /// see [`Decoder::report_left_out`]).
     fn decode_with<P>(&mut self, data: &[u8], pts: i64, out: impl Fn(&Output<FrameRef>) -> Option<P>) -> Result<Vec<P>> {
-        let nals = match self.nal_length_size {
-            Some(n) => length_prefixed_nals(data, n)?,
-            None => annexb_nals(data),
-        };
+        let nals = nal_units(data, self.nal_length_size)?;
         self.call_pictures = 0;
         let mut result = Ok(());
         for nal in nals {

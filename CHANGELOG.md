@@ -2820,6 +2820,15 @@ even when the embedding binary disables defaults.
   waited until it timed out. The glow renderer is unchanged, and `ui.screenshot` in craft-automation still reports a
   minimized window as an error. The winit pin does not change.
 
+### craft-media, craft-video: a length-prefixed sample's NAL units one at a time
+
+- `bitstream::length_prefixed_nal_units` walks the NAL units of an AVCC/HVCC sample one at a time, by the rules of
+  `length_prefixed_nals`, without listing them. A list takes 16 bytes a unit, so for a damaged sample of empty units
+  (a run of zeros) it is up to 16 times the sample's size. `length_prefixed_nals` collects the walk and returns what
+  it returned before.
+- The H.264 and HEVC decoders walk a length-prefixed sample instead of listing its NAL units: once to check its
+  framing, so a sample cut short is still an error that starts no picture, then again to decode it.
+
 ### craft-color, craft-media-source: one reading of the H.273 matrix and primaries codes
 
 - `Matrix::nearest_from_code` and `Primaries::nearest_from_code` give the value to decode a picture's ITU-T H.273
