@@ -17,6 +17,8 @@ candle = ["dep:candle-core", "dep:candle-nn"]
 # The HTTPS transport for model downloads. The consent gate and the download loop work without
 # it, against a caller-supplied Transport, so tests never touch the network.
 download = ["dep:ureq"]
+# Microphone capture through cpal (native only). The recognizer stays independent of the device.
+capture = ["dep:cpal"]
 
 [dependencies]
 craft-time.workspace = true
@@ -30,6 +32,7 @@ candle-nn = { version = "0.11.1", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = { version = "3", optional = true }
+cpal = { git = "https://github.com/storytold/cpal", rev = "ec472292dccc9969d9dfe407adc605b5e61f1e04", optional = true }
 
 [dev-dependencies]
 craft-testkit = { workspace = true }
