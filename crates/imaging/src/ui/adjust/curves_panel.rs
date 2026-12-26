@@ -12,7 +12,7 @@ use craft_behavior::{EditEvent, EditEvents, IconId, Mixed, Proposal};
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Srgba;
 use craft_ui::buttons::{IconButton, ToggleButton};
-use craft_ui::choice::Checkbox;
+use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{
     Bind, BodyCx, CanvasGesture, CommandSet as _, Commands as _, Entry, FieldLayout, LabelKind, NoValue, Outcome, Pattern, Props, Remember as _,
     Sampler as _, Show as _, ShowContainer as _, SideLabel, clicked,
@@ -30,6 +30,16 @@ use super::{AdjustContext, AdjustWords, ToneChannel, ToneChannelCommands, ToneCh
 use crate::ui::curve::graph::CurveGraph;
 use crate::ui::curve::{Curve, CurveChannel, CurveEditor, CurveEditorOutput, CurveRules};
 use crate::ui::histogram::{ChannelColor, HistogramData};
+
+craft_ui::words! {
+    /// Labels for the Curves dialog's display units.
+    struct CurvesDisplayWords {
+        amount: "adjust.curveAmount" = "Show amount of:";
+        light: "adjust.curveLight" = "Light (0-255)";
+        light_scale: template "adjust.curveLightScale" = "Light (0-{max})";
+        ink: "adjust.curveInk" = "Pigment/Ink %";
+    }
+}
 
 /// The levels of a Curves value (8-bit tones) and the most points Photoshop allows.
 const RULES: CurveRules = CurveRules::new(255.0, 16);
@@ -147,6 +157,7 @@ struct Shown {
 /// View state only: never an adjustment value or a cross-session setting.
 #[derive(Clone, Copy, Debug)]
 struct DisplayOptions {
+    ink: bool,
     fine_grid: bool,
     overlays: bool,
     histogram: bool,
@@ -156,7 +167,7 @@ struct DisplayOptions {
 
 impl Default for DisplayOptions {
     fn default() -> Self {
-        Self { fine_grid: false, overlays: true, histogram: true, baseline: true, intersections: true }
+        Self { ink: false, fine_grid: false, overlays: true, histogram: true, baseline: true, intersections: true }
     }
 }
 
@@ -192,6 +203,20 @@ fn display_options(ui: &mut Ui, id: Id, display: &mut DisplayOptions, words: &Ad
         display_check(ui, cx, "baseline", words.baseline.clone(), &mut display.baseline, true);
         display_check(ui, cx, "intersection", words.intersection_line.clone(), &mut display.intersections, !pencil);
     });
+}
+
+fn editor_for_display(mut editor: CurveEditor<'_>, context: AdjustContext, pencil: bool, ink: bool) -> CurveEditor<'_> {
+    if pencil {
+        editor = editor.pencil();
+    }
+    if ink {
+        editor = editor.ink_percent();
+    }
+    // The dialog reads out the curve under the pointer; Properties keeps its fields.
+    if context.is_dialog() {
+        editor = editor.hover_readout();
+    }
+    editor
 }
 
 /// Keep the existing square graph's minimum. At narrow widths the options follow it rather than
@@ -476,6 +501,7 @@ impl<'a> CurvesPanel<'a> {
             };
             let state = cx.keep::<Shown>().clone();
             let mut display = if context.is_dialog() { state.display } else { DisplayOptions::default() };
+            let ink = display.ink;
             let stored = read_shown(&mut channel_bind, cx).unwrap_or(state.channel);
             let mut commanded = stored;
             if context.is_dialog() {
@@ -492,7 +518,13 @@ impl<'a> CurvesPanel<'a> {
             let tone = channels.as_slice().get(channel);
             let color = tone.map_or(ChannelColor::Channel(DataChannel::Luma), ToneChannel::color);
             let name = tone.map_or(Label::Empty, |c| c.label(&words));
-            let data = histograms.get(channel).filter(|_| display.histogram).map(|counts| HistogramData::tone(counts, color));
+            let data = histograms.get(channel).filter(|_| display.histogram).map(|counts| {
+                let mut counts = *counts;
+                if ink {
+                    counts.reverse();
+                }
+                HistogramData::tone(&counts, color)
+            });
             let overlays = if display.overlays { overlays_for(&channels, channel, &value.curves) } else { &[] };
             let composite = channels.is_composite(channel) && !channels.is_isolated();
             let key = modifier_words(os, if pencil { Mods::SHIFT } else { Mods::CMD });
@@ -537,6 +569,23 @@ impl<'a> CurvesPanel<'a> {
                 };
             });
 
+            if context.is_dialog() {
+                let env = Env::of(ui);
+                let units = env.words::<CurvesDisplayWords>();
+                let light = match field_levels {
+                    Some(top) if top != 255 => Label::from(units.light_scale.fill(&[("max", env.format().integer(top.max(1)).as_str())])),
+                    _ => units.light.clone(),
+                };
+                let amount = RadioGroup::new(units.amount.clone(), Bind::given(ink)).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        Text::new(units.amount.clone()).shade(Shade::Muted).role(TypeRole::Label).show(ui);
+                        Radio::new(false).label(light.clone()).show(ui);
+                        Radio::new(true).label(units.ink.clone()).show(ui);
+                    });
+                });
+                display.ink = amount.output.value().copied().unwrap_or(ink);
+            }
+
             let selection = if picked == channel { select.or(kept_selection) } else { None };
             let sample = sampler.as_deref();
             let mut editor = CurveEditor::new(name, Bind::given(curve.clone()))
@@ -551,18 +600,12 @@ impl<'a> CurvesPanel<'a> {
                 .baseline(display.baseline)
                 .intersections(context.is_dialog() && display.intersections)
                 .field_scale(field_levels);
-            if pencil {
-                editor = editor.pencil();
-            }
+            editor = editor_for_display(editor, context, pencil, ink);
             if tab_steps {
                 editor = editor.tab_steps();
             }
             if end_delete_deselects {
                 editor = editor.end_delete_deselects();
-            }
-            // The dialog reads out the curve under the pointer; Properties keeps its fields.
-            if context.is_dialog() {
-                editor = editor.hover_readout();
             }
             if let Some(data) = &data {
                 editor = editor.histogram(data);

@@ -8,13 +8,15 @@ use crate::ui::histogram::HistogramData;
 use craft_behavior::{EditEvent, EditEvents, Mixed};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, BodyCx, EditResponse, Outcome, Pattern, Props, Remember as _, Show as _, ShowContainer as _, Sizing, WordSetCx as _};
+use craft_ui::dialog::Alert;
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::style::TypeRole;
-use craft_ui::text::{NumberField, SelectableText};
-use egui::Ui;
+use craft_ui::text::{NumberField, RangeAlert, SelectableText};
+use egui::{Id, Ui};
 
 type CurveRowsFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 
@@ -67,6 +69,10 @@ struct Memory {
     selected: Option<usize>,
     /// The curve a field gesture began with and the point it edits.
     field: Option<(Curve, usize)>,
+    /// A numeric edit was clamped. Keep its notice open until it is acknowledged.
+    range_alert: Option<(Label, RangeAlert, Id)>,
+    /// Restore focus after the alert's modal scope has closed.
+    alert_return: Option<Id>,
 }
 
 /// Edits one tone curve: `CurveEditor::new("Curve", Bind::bound(&mut curve)).show(ui)` returns a
@@ -142,6 +148,9 @@ pub struct CurveEditor<'a> {
     /// The fields and accessible values in percent of the levels.
     #[prop(flag)]
     percent: bool,
+    /// Shows ink-oriented ramps and whole-percent point fields.
+    #[prop(flag)]
+    ink_percent: bool,
     /// The top of the fields' and accessible values' scale, when it is not the curve's levels.
     field_levels: Option<u32>,
     /// A line under the editor.
@@ -196,6 +205,7 @@ impl<'a> CurveEditor<'a> {
             intersections: false,
             fields: true,
             percent: false,
+            ink_percent: false,
             field_levels: None,
             hint: None,
             pencil: false,
@@ -246,6 +256,7 @@ impl<'a> CurveEditor<'a> {
             intersections,
             fields,
             percent,
+            ink_percent,
             field_levels,
             hint,
             pencil,
@@ -259,7 +270,8 @@ impl<'a> CurveEditor<'a> {
             mut between,
             hover_readout,
         } = self;
-        let words = craft_ui::runtime::env::Env::of(ui).words::<CurveWords>();
+        let percent = percent || ink_percent;
+        let words = Env::of(ui).words::<CurveWords>();
         let rules = CurveRules::new(levels as f32, max_points.max(2));
         // The readout samples the curve as the graph draws it.
         let reading_sampler = sampler.clone().filter(|_| hover_readout);
@@ -307,6 +319,9 @@ impl<'a> CurveEditor<'a> {
             if percent {
                 graph = graph.percent();
             }
+            if ink_percent {
+                graph = graph.ink_ramps();
+            }
             if tab_steps {
                 graph = graph.tab_steps();
             }
@@ -330,7 +345,7 @@ impl<'a> CurveEditor<'a> {
                 // Pencil mode has no point fields: its row is the readout alone, there only while the pointer is over
                 // the graph.
                 if !pencil || reading.is_some() {
-                    let row = FieldsRow { words: &words, rules, now: &now, at, reading, percent, field_levels, corners };
+                    let row = FieldsRow { words: &words, rules, now: &now, at, reading, percent, ink_percent, field_levels, corners };
                     let lifted = row.show(ui, root, &mut curve);
                     if edit.events.is_empty() {
                         edit.events = lifted;
@@ -340,6 +355,21 @@ impl<'a> CurveEditor<'a> {
             root.memory::<Memory>().selected = selected;
             if let Some(hint) = &hint {
                 Text::new(hint.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            }
+            if let Some(field) = root.memory::<Memory>().alert_return
+                && focus::request(ui.ctx(), FocusTarget::Id(field))
+            {
+                root.memory::<Memory>().alert_return = None;
+            }
+            if let Some((title, alert, field)) = root.memory::<Memory>().range_alert.clone() {
+                let mut open = true;
+                let notice = Alert::range(title, &alert, &Env::of(ui)).opened(Bind::bound(&mut open)).show(ui);
+                if notice.closed.is_some() {
+                    let memory = root.memory::<Memory>();
+                    memory.range_alert = None;
+                    memory.alert_return = Some(field);
+                    ui.ctx().request_repaint();
+                }
             }
             out = Some((edit, selected));
         });
@@ -359,6 +389,7 @@ struct FieldsRow<'p> {
     /// The input under the pointer and the curve's output there, shown instead of fields.
     reading: Option<[f32; 2]>,
     percent: bool,
+    ink_percent: bool,
     /// The top of the fields' scale, when it is not the curve's levels (`percent` takes precedence).
     field_levels: Option<u32>,
     corners: bool,
@@ -399,15 +430,24 @@ impl FieldsRow<'_> {
 
     /// The range of the `axis` field. The input stays strictly between the neighbours' inputs, so the field never shows
     /// what the curve can't take.
-    fn range(&self, axis: usize) -> std::ops::RangeInclusive<f64> {
+    fn range(&self, axis: usize) -> Option<std::ops::RangeInclusive<f64>> {
         let points = self.now.points().unwrap_or_default();
         match (axis, self.at) {
             (0, Some(i)) => {
                 let lo = i.checked_sub(1).map_or(0.0, |j| points[j][0] + 1.0);
                 let hi = points.get(i + 1).map_or(self.rules.levels, |p| p[0] - 1.0);
-                self.to_field(lo)..=self.to_field(hi.max(lo))
+                if self.ink_percent {
+                    let allowed = if i > 0 && i + 1 < points.len() { 2..=98 } else { 0..=100 };
+                    // The legal levels need not contain a whole percent (e.g. between two close neighbours).
+                    let fits = |&percent: &i32| (lo..=hi).contains(&self.to_level(f64::from(percent)));
+                    let from = allowed.clone().find(fits)?;
+                    let to = allowed.rev().find(fits)?;
+                    Some(f64::from(from)..=f64::from(to))
+                } else {
+                    Some(self.to_field(lo)..=self.to_field(hi.max(lo)))
+                }
             }
-            _ => 0.0..=self.to_field(self.rules.levels),
+            _ => Some(0.0..=self.to_field(self.rules.levels)),
         }
     }
 
@@ -431,11 +471,14 @@ impl FieldsRow<'_> {
                 }
                 let value = Some(self.to_field(self.at.map_or(0.0, |i| points[i][axis])));
                 let step = self.step();
+                let range = self.range(axis);
                 let mut field = NumberField::new(name.clone(), Bind::given(Mixed::Same(value)))
-                    .range(self.range(axis))
                     .step(step)
                     .commit_decimals(0)
-                    .enabled(self.at.is_some());
+                    .enabled(self.at.is_some() && range.is_some());
+                if let Some(range) = range {
+                    field = field.range(range);
+                }
                 // A shown value sits off the multiples of a coarser step, and the next multiple can round back to the
                 // same level: the press adds the step to the value as it is.
                 if step > 1.0 {
@@ -447,9 +490,18 @@ impl FieldsRow<'_> {
                 if self.percent {
                     field = field.unit(self.words.percent_unit.clone());
                 }
+                if self.ink_percent {
+                    field = field.whole_only(true);
+                }
                 let mut field = Some(field);
-                let shown = Field::new(name).sizing(Sizing::Content).show(ui, |ui, _| field.take().map(|field| field.show(ui)));
+                let shown = Field::new(name.clone()).sizing(Sizing::Content).show(ui, |ui, _| field.take().map(|field| field.show(ui)));
                 if let Some(Some(output)) = shown.inner {
+                    if self.ink_percent
+                        && let Some(mut alert) = output.out_of_range
+                    {
+                        alert.unit = None;
+                        root.memory::<Memory>().range_alert = Some((name, alert, output.edit.response.id));
+                    }
                     reports.push((axis, output.edit));
                 }
             }
