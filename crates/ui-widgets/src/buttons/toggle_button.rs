@@ -280,6 +280,11 @@ impl Component for ToggleButton<'_> {
         }
     }
 
+    /// A toggle that binds no value flips what its host keeps.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, _: Option<craft_behavior::PartRef>) -> bool {
+        true
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         cx.join_roving();
         if self.escape_disarms && cx.value().copied() == Some(true) && cx.take_claimed(ESCAPE[0]) {

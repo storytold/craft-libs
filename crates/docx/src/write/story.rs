@@ -8,7 +8,7 @@ use craft_wordmodel::section::{LineNumberRestart, NoteProps, SectionProps, Secti
 use craft_wordmodel::table::Table;
 use craft_wordmodel::{Block, Blocks, InlineObject, Paragraph, RevisionKind};
 
-use super::props::{ChangeAttrs, borders, empty_change, open_change, ppr_inner, rpr, rpr_inner, tblpr, tcpr, trpr};
+use super::props::{ChangeAttrs, empty_change, open_change, page_borders, ppr_inner, rpr, rpr_inner, tblpr, tcpr, trpr};
 use super::{PartRels, Writer};
 use crate::package::rt;
 use crate::units::{emu, n, twips};
@@ -26,7 +26,7 @@ pub(super) use drawing::spin_attrs;
 pub(super) use section::note_pr_inner;
 pub(crate) use toc::written_toc_span;
 
-const MAX_DEPTH: usize = 24;
+pub(super) const MAX_DEPTH: usize = 24;
 
 enum Piece<'a> {
     Text(String),

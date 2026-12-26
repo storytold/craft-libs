@@ -1195,6 +1195,20 @@ impl StackDialog for HostedExportAs {
         Ok(())
     }
 
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the options, the
+    /// path, the rows and the assets as they were before the first: no value sets a path back to none, and an option
+    /// set again would reach the row the list selected.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.options.clone(), self.path.clone(), self.rows.clone(), self.assets.clone());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.options, self.path, self.rows, self.assets) = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn id(&self) -> DialogId {
         self.id
     }
