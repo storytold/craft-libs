@@ -14,6 +14,7 @@ use crate::docking::stack::{StackSection, StackSections, section_heights};
 use crate::docking::tree::FrameRules;
 use crate::docking::{
     Arrangement, CardInset, close_requests, cross_window, end_replaced_drags, float_drop, float_follow_ups, forget_flyouts, native, open_requests,
+    place_flyouts,
 };
 use crate::docking::{
     ColumnArrow, ColumnBar, DividerKind, DockColumn, DockCommandNames, DockCommandWords, DockCommands, DockConfig, DockDropTarget, DockDropped,
@@ -697,6 +698,62 @@ fn window_dock(dock: Id, window: u64) -> Id {
     dock.with(("floating", window))
 }
 
+/// Where the docked column `at` of the dock on `edge` stands among the area's columns.
+fn docked_place(edge: DockEdge, at: usize) -> (&'static str, DockEdge, usize) {
+    ("docked", edge, at)
+}
+
+/// The id of the area's column at `place`: a [`docked_place`], or a window's.
+fn column_id(dock: Id, place: impl Hash + Debug) -> Id {
+    dock.with(("column", place))
+}
+
+/// The id of the icons of the column `column`, while it is collapsed.
+fn iconic_id(column: Id) -> Id {
+    column.with("iconic column")
+}
+
+/// The columns of the dock on `edge` under `node`.
+fn docked_columns<P>(node: &Node<P>, edge: DockEdge) -> &[Column<P>] {
+    match node {
+        Node::Dock { side, columns, .. } if *side == edge => columns,
+        Node::Split { first, second, .. } => {
+            let found = docked_columns(first, edge);
+            if found.is_empty() { docked_columns(second, edge) } else { found }
+        }
+        _ => &[],
+    }
+}
+
+/// The edge and the index of the docked column of `layout` that holds `panel`.
+fn docked_at<P: Hash>(layout: &Layout<P>, panel: PanelKey) -> Option<(DockEdge, usize)> {
+    let root = layout.root.as_ref()?;
+    [DockEdge::Start, DockEdge::End].into_iter().find_map(|edge| {
+        let holds = |column: &Column<P>| column.panels().any(|held| PanelKey::of(held) == panel);
+        docked_columns(root, edge).iter().position(holds).map(|at| (edge, at))
+    })
+}
+
+/// Moves what the docked iconic columns of the area `dock` keep of their flyouts to where the columns show in this pass.
+/// A docked column's id counts the columns that show before it, so the record of a flyout follows its panel in `shown`,
+/// the layout the area shows. It stays where it is while the panel is only hidden, and goes once `held`, the whole layout,
+/// has no docked column with the panel.
+fn place_docked_flyouts<P: Hash>(ctx: &Context, dock: Id, open: Option<&P>, held: &Layout<P>, shown: &Layout<P>, revealing: [bool; 2]) {
+    let start = revealed_dock_registry(dock, DockEdge::Start);
+    let end = revealed_dock_registry(dock, DockEdge::End);
+    place_flyouts(ctx, &[dock, start, end], open.map(PanelKey::of), |from, panel| match docked_at(shown, panel) {
+        Some((edge, at)) => {
+            let registry = match edge {
+                DockEdge::Start if revealing[0] => start,
+                DockEdge::End if revealing[1] => end,
+                _ => dock,
+            };
+            Some((registry, iconic_id(column_id(registry, docked_place(edge, at)))))
+        }
+        None => docked_at(held, panel).map(|_| from),
+    });
+}
+
 /// The ids of the floating windows the area's workspace held when it last showed, kept in the session memory under the
 /// area's id, so a panic in the area's run does not lose them.
 #[derive(Clone, Default)]
@@ -1229,9 +1286,9 @@ struct ColumnAt<P> {
     bare: bool,
 }
 
-/// A column that scrolls, or whose saved heights are taller than it, while the pointer drags the divider between two of
-/// its groups: a fact the column's next pass reads. A pass that does not show the column drops it, so a drag that ends
-/// while the column is hidden saves nothing when it shows again.
+/// A column while the pointer drags the divider between two of its groups, where it scrolls, its saved heights are taller
+/// than it, or it shows a group that was never resized: a fact the column's next pass reads. A pass that does not show the
+/// column drops it, so a drag that ends while the column is hidden saves nothing when it shows again.
 #[derive(Clone, Debug, PartialEq)]
 struct Divided<P> {
     /// The column's component id.
@@ -1240,7 +1297,12 @@ struct Divided<P> {
     generation: u64,
     /// The column's height, which the drag does not make shorter; 0 until the column scrolls.
     height: f32,
-    /// The saved heights of its groups when the drag began (`stacked_saved_height`), which size a floating window.
+    /// The column scrolled, or its saved heights were taller than it, in a pass of the drag.
+    tight: bool,
+    /// The drag changed the height of a group.
+    moves: bool,
+    /// The saved heights of its groups (`stacked_saved_height`) before the first pass that was `tight`, which size a
+    /// floating window.
     saved: f32,
     /// The shown heights of the groups that were never resized (`DockColumnOutput::dividing`).
     unsized_groups: Vec<(P, f32)>,
@@ -1372,6 +1434,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                 id,
                 ctx: &ctx,
                 current: &current,
+                holds: error.is_none(),
                 config: &config,
                 specs: &model.specs,
                 unnamed: &model.unnamed,
@@ -1566,6 +1629,8 @@ struct Input<'i, P> {
     id: Id,
     ctx: &'i Context,
     current: &'i Arc<Workspace<P>>,
+    /// Whether `current` is the host's workspace: one the area cannot show gives its place to an empty one.
+    holds: bool,
     config: &'i DockConfig,
     specs: &'i HashMap<P, PanelSpec>,
     unnamed: &'i PanelSpec,
@@ -1670,6 +1735,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         id,
         ctx,
         current,
+        holds,
         config,
         specs,
         unnamed,
@@ -1702,11 +1768,18 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         view
     });
     let layout: &Layout<P> = &view.layout;
+    // In body-only mode revealed docks use the area's registry and claim no width.
+    let overlay_shell = shell.as_ref().filter(|shell| shell.body_mode() != BodyMode::Only);
+    let revealing = hide::reveal_edges(overlay_shell, config.overlay_edge_reveals);
+    let open = open_of(&mut flyout, body, &memory);
+    // A workspace the area cannot show still holds its columns.
+    if holds {
+        place_docked_flyouts(ctx, id, open.as_ref(), current.layout(), layout, revealing);
+    }
     let windows = hide::Prune::floating(hide, shell.as_ref(), config.overlay_edge_reveals);
     let floats = |panel: &P| windows.shows(panel, &protected);
     let space = float_space(ctx, bounds, &sizes, config, specs, &floats);
     let last_focused = memory.focused.clone();
-    let open = open_of(&mut flyout, body, &memory);
     let flyout_bind = flyout.as_mut().map(|bind| bind.reborrow());
     let scene = Scene {
         dock: id,
@@ -1770,10 +1843,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
 
     let key = GeometryKey { view: scene.view, sizes, config };
     let docks = derived(ctx, id.with("geometry"), &key, || DockGeometry::of(&scene, layout));
-    let revealed = hide::reveal_edges(shell.as_ref(), config.overlay_edge_reveals);
-    // In body-only mode revealed docks lie over the canvas already (`FrameRules::docks_over`), so they claim no width.
-    let claim: [Option<f32>; 2] = if let Some(shell) = shell.as_ref().filter(|shell| revealed.contains(&true) && shell.body_mode() != BodyMode::Only)
-    {
+    let claim: [Option<f32>; 2] = if let Some(shell) = overlay_shell.filter(|_| revealing.contains(&true)) {
         let rest = shell.clone().with_edge_reveal(RevealEdge::Start, false).with_edge_reveal(RevealEdge::End, false);
         // Only the docks' widths are read, so the floating windows stay where the layout keeps them.
         let rest_prune = PruneKey::new(model, hide, Some(&rest), maximized.map(PanelKey::of), false, Vec2::ZERO);
@@ -1784,7 +1854,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         });
         std::array::from_fn(|index| {
             let edge = [DockEdge::Start, DockEdge::End][index];
-            revealed[index].then(|| resting.dock(edge).0.iter().map(|(width, _)| *width).sum())
+            revealing[index].then(|| resting.dock(edge).0.iter().map(|(width, _)| *width).sum())
         })
     } else {
         [None; 2]
@@ -3096,7 +3166,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 self.report.placed.push(Placed { panel: first.clone(), rect: cell });
             }
             let card = plan.cards.get(at).copied().flatten();
-            let place = ("docked", plan.edge, at);
+            let place = docked_place(plan.edge, at);
             let at = ColumnAt { cell, edge: plan.edge, bar: ColumnBar::Own, within: plan.within, open: plan.open.clone(), card, bare: false };
             self.shown_column(ui, &name, column, at, place);
         }
@@ -3106,7 +3176,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// version, else run in this pass. `place` names the column among the area's: its dock edge and index, or its
     /// window, so the ids inside stay while its tabs move.
     fn shown_column(&mut self, ui: &mut Ui, name: &Label, column: &Column<P>, at: ColumnAt<P>, place: impl Hash + Debug) {
-        let id = self.dock.with(("column", place));
+        let id = column_id(self.dock, place);
         let (Some(key), Some(first)) = (self.column_key(ui.ctx(), column, &at), column.panels().next().cloned()) else {
             self.column(ui, name, column, at, id);
             return;
@@ -3844,7 +3914,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     None => open,
                 };
                 let shown = IconicColumn::new(name.clone(), dock, column, open, &spec)
-                    .id(placement_id.with("iconic column"))
+                    .id(iconic_id(placement_id))
                     .edge(edge)
                     .opens(opens)
                     .bar(bar)
@@ -3987,23 +4057,22 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let least_of = |column: &Column<P>| if bare { cell.height() } else { stacked_height(column, &spec, &scene.sizes) + around };
             let least = least_of(column);
             // A drag of the divider above the last group makes a scrolling column shorter, which at the end of its
-            // scroll would move the divider away from the pointer: the column gets no shorter until the release. When its
-            // groups then fit, it keeps its height in the pass of the release too, which saves the heights of `Divided`.
+            // scroll would move the divider away from the pointer: the column gets no shorter until the release. It keeps
+            // its height in the pass of the release too, which can bring the drag's last move and saves the heights of
+            // `Divided`.
             let ctx = ui.ctx().clone();
             let shows = |divided: &&Divided<P>| divided.column == column_id && divided.generation == scene.generation;
             let divided = Facts::<Divided<P>>::with_last_pass(&ctx, |facts| facts.iter().find(shows).cloned());
             // Read during a divider drag alone: a pass that reads it runs again at every press and release.
             let pressed = || !crate::runtime::pointer::press_state(&ctx).buttons.is_empty();
-            let fits = !column_scrolls(least, cell.height());
-            let is_unsized = |column: &Column<P>, panel: &P| column.groups.iter().any(|group| group.height.is_none() && group.panels.contains(panel));
-            let saves = |divided: &Divided<P>| divided.unsized_groups.iter().any(|(panel, _)| is_unsized(column, panel));
-            let holds = divided.as_ref().filter(|divided| pressed() || (fits && saves(divided)));
-            let height = holds.map_or(least, |divided| divided.height.max(least));
-            let saved = holds.map_or_else(|| stacked_saved_height(column, &spec, &scene.sizes), |divided| divided.saved);
+            let height = divided.as_ref().map_or(least, |divided| divided.height.max(least));
+            let was_tight = divided.as_ref().filter(|divided| divided.tight);
+            let saved = was_tight.map_or_else(|| stacked_saved_height(column, &spec, &scene.sizes), |divided| divided.saved);
+            let was_tight = was_tight.is_some();
             let scrolls = column_scrolls(height, cell.height());
             // The window grew past the height the drag holds, or the column did not scroll when it began: the groups that
             // were never resized keep the heights the drag showed, and only the release saves them.
-            let held = holds.filter(|_| !scrolls).map(|divided| {
+            let held = divided.as_ref().filter(|_| !scrolls).map(|divided| {
                 let mut held = column.clone();
                 for group in held.groups.iter_mut().filter(|group| group.height.is_none()) {
                     group.height = divided.unsized_groups.iter().find(|(panel, _)| group.panels.contains(panel)).map(|(_, height)| *height);
@@ -4038,24 +4107,35 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     }
                 }
                 // The saved heights are taller than the column, which shows its last group shorter than the height saved for
-                // it instead of scrolling. A move there saves the height that group shows, so it is a drag to hold too.
+                // it instead of scrolling. A move there saves the height that group shows.
                 let shortened = !scrolls && !output.resized.is_empty() && column_scrolls(saved + around, cell.height());
                 // The column drew its held heights as saved ones, so it does not report those groups: the drag's record has
                 // them, also when a key moves a divider in the pass of the release.
                 let holding = held.is_some();
-                let scrolled = scrolls || holds.is_some_and(|divided| divided.height > 0.0);
-                let dividing = output.dividing.take().filter(|_| scrolls || holding || shortened);
+                let scrolled = scrolls || divided.as_ref().is_some_and(|divided| divided.height > 0.0);
+                let tight = scrolls || shortened || was_tight;
+                // A group that was never resized shares the room anew once the move saves the heights around it, so a move
+                // is held wherever the column shows one.
+                let dividing = output.dividing.take().filter(|shown| tight || holding || !shown.is_empty());
+                let moves = !output.resized.is_empty() || divided.as_ref().is_some_and(|divided| divided.moves);
+                // The pass of the release kept what the drag held: the next one lets the column take its own.
+                if divided.is_some() && !pressed() {
+                    crate::runtime::frame::request_repaint(&ctx);
+                }
                 let ended = match dividing.map(|shown| held.map_or(shown, |(_, unsized_groups)| unsized_groups)) {
                     Some(unsized_groups) if pressed() => {
                         let generation = scene.generation;
                         let height = if scrolled { height } else { 0.0 };
-                        Facts::register(&ctx, Divided { column: column_id, generation, height, saved, unsized_groups });
+                        Facts::register(&ctx, Divided { column: column_id, generation, height, tight, moves, saved, unsized_groups });
                         None
                     }
-                    // A key moved the divider, which is a whole move of its own.
+                    // A key moved the divider, which is a whole move of its own, or the drag's last move came with its
+                    // release.
                     Some(unsized_groups) => Some(unsized_groups),
                     None => divided.map(|divided| divided.unsized_groups),
                 };
+                // A drag along the divider in a column with room for its groups moved nothing, so it saves nothing.
+                let ended = ended.filter(|_| tight || moves);
                 // The move ended. Where the groups fit, they would share the free room with the groups that were never
                 // resized. The heights of those that would change are saved, so they and the divider stay where the move
                 // showed them. A saved height changes how the others share the room, so the groups are laid out again after
@@ -4088,7 +4168,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 // not the one to save.
                 let sized_to_groups = || column.panels().all(|panel| spec(panel).float_fits_content) || scene.sizes.stepped(column, &spec).is_some();
                 if in_window
-                    && (scrolls || holding || column_scrolls(saved, cell.height()))
+                    && (scrolls || was_tight || column_scrolls(saved, cell.height()))
                     && !output.resized.is_empty()
                     && sized_to_groups()
                     && let Some(last) = column.groups.iter().rfind(|group| !group.minimized)

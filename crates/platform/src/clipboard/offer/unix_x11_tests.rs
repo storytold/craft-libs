@@ -1938,7 +1938,38 @@ fn a_captured_read_without_time_for_an_offered_format_times_out() {
     assert_eq!(super::read_x11_format(&mut state, svg, false, SVG_NAME, 1), Err(ClipboardError::TimedOut));
     assert_eq!(super::x11_files(&mut state, uris, false, 1), Err(ClipboardError::TimedOut));
     assert_eq!(super::x11_files(&mut state, gnome, false, 1), Err(ClipboardError::TimedOut));
-    assert_eq!(super::found_in_time(&state, Some(7)), Ok(Some(7)), "content that arrived is kept");
+}
+
+#[test]
+fn a_captured_read_that_gets_no_answer_before_its_deadline_times_out() {
+    const LATER: Duration = Duration::from_secs(3600);
+    let mut state = super::State::new();
+    state.read_end = Some(Instant::now() + LATER);
+    // Connections that failed at a time still to come aren't opened again, so nothing answers this read.
+    let failed = || Instant::now() + 2 * LATER;
+    assert!(state.x11.get(Asker::User, failed, || Err("no display".into()), |_| "X11").is_none());
+    assert!(state.content.get(Asker::User, failed, || Err("no display".into()), |_| "X11").is_none());
+    assert_eq!(super::x11_formats(&mut state), Err(ClipboardError::TimedOut), "an offer nobody listed isn't an empty one");
+    let formats = [SVG_NAME.to_owned()];
+    assert_eq!(super::read_x11_format(&mut state, &formats, false, SVG_NAME, 1), Err(ClipboardError::TimedOut));
+    assert_eq!(super::read_x11_format(&mut state, &[], true, SVG_NAME, 1), Ok(None));
+    assert_eq!(state.content_targets(), (Vec::new(), false), "an ordinary read takes it for an empty clipboard");
+    assert_eq!(state.read_content(SVG_NAME, 1), Ok(None));
+}
+
+#[test]
+fn a_list_that_was_refused_is_not_one_that_got_no_answer() {
+    let (shared, probe) = probe();
+    let end = || shared.clock.get() + Duration::from_secs(30);
+    shared.answers.set(Owner::Refuses);
+    assert_eq!(probe.listed_until(end()), Some((Vec::new(), false)));
+    shared.owner.set(None);
+    assert_eq!(probe.listed_until(end()), Some((Vec::new(), false)), "nobody owns the clipboard");
+    shared.owner.set(Some(OWNER));
+    shared.answers.set(Owner::Silent);
+    let start = shared.clock.get();
+    assert_eq!(probe.listed_until(end()), None);
+    assert_eq!(shared.clock.get(), start + ANSWER_WAIT, "it gives up long before the read's deadline");
 }
 
 #[test]
@@ -1957,13 +1988,13 @@ fn target_discovery_respects_the_remaining_ordered_read_budget() {
     let start = shared.clock.get();
     shared.answers.set(Owner::Silent);
     let end = start + Duration::from_millis(80);
-    assert_eq!(probe.offered_and_cut_until(end), (Vec::new(), false));
+    assert_eq!(probe.listed_until(end), None);
     assert_eq!(shared.clock.get(), end);
     shared.answers.set(Owner::Answers);
     shared.holds(&[SVG]);
-    assert_eq!(probe.offered_and_cut_until(end + ANSWER_WAIT), (vec!["image/svg+xml".to_owned()], false));
+    assert_eq!(probe.listed_until(end + ANSWER_WAIT), Some((vec!["image/svg+xml".to_owned()], false)));
     let requests = shared.requests().len();
-    assert_eq!(probe.offered_and_cut_until(start), (Vec::new(), false));
+    assert_eq!(probe.listed_until(start), None);
     assert_eq!(shared.requests().len(), requests, "expired discovery must not send a request");
 }
 

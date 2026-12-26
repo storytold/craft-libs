@@ -139,6 +139,26 @@ fn a_repaired_child_takes_its_second_read_from_the_shared_entity_allowance() {
 }
 
 #[test]
+fn a_repaired_child_takes_its_second_read_from_the_shared_attribute_work_and_nodes() {
+    let rect = "<rect width='4' height='4' fill='red'/>";
+    let child = drawing(&format!("{}<image width='1' height='1' href='data:image/png;base64,A'/>", rect.repeat(5)));
+    let root = drawing(&format!("{rect}{}", image(&url(child.as_bytes()))));
+    let work = crate::guard::document_attribute_work(&child, usize::MAX, usize::MAX).unwrap();
+    // The document, `svg`, the rectangles and the image.
+    let nodes = 8;
+    for (limits, embedded, refused) in [
+        (Limits { attribute_work: work * 2, xml_nodes: nodes * 2, ..Default::default() }, 1, 0),
+        (Limits { attribute_work: work * 2 - 1, ..Default::default() }, 0, 1),
+        (Limits { xml_nodes: nodes * 2 - 1, ..Default::default() }, 0, 1),
+    ] {
+        let (usage, _) = parse_count(&root, limits);
+        assert_eq!(usage.embedded_svg_count, embedded, "{limits:?}");
+        assert_eq!((usage.svg_limit_images, usage.svg_resource_limit_images), (refused, refused), "{limits:?}");
+        assert_eq!(usage.invalid_svg_images, 0, "{limits:?}");
+    }
+}
+
+#[test]
 fn validated_original_xml_guards_precede_normalization_and_conversion() {
     let normal = drawing("<image href='data:image/png;base64,A'/>");
     let entity = format!("<!DOCTYPE svg [<!ENTITY a 'data:image/png;base64,A'>]>{}", drawing("<image width='1' height='1' href='&a;'/>"));

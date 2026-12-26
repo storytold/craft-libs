@@ -6,7 +6,7 @@
 use pgp::composed::{Deserializable, SignedKeyDetails, SignedPublicKey, SignedPublicSubKey};
 use pgp::crypto::hash::HashAlgorithm;
 use pgp::crypto::public_key::PublicKeyAlgorithm;
-use pgp::packet::{KeyFlags, Packet, PacketParser, RevocationCode, Signature, SignatureType, SignatureVersion, SubpacketData};
+use pgp::packet::{KeyFlags, Packet, PacketParser, RevocationCode, Signature, SignatureType, SignatureVersion, Subpacket, SubpacketData};
 use pgp::ser::Serialize;
 use pgp::types::{KeyDetails, KeyVersion, PublicParams, SignedUser, Tag};
 
@@ -292,7 +292,8 @@ impl PublicKey {
     /// Every Public key in `bytes`: armoured (`-----BEGIN PGP PUBLIC KEY BLOCK-----`, as many
     /// blocks as there are) or binary, at most 16 in all. A key whose self-signatures don't
     /// check, of a version before 4, or larger than a key anybody sends, is left out. So is one
-    /// with a malformed revocation, unless another revocation that checks revokes the whole key.
+    /// with a malformed revocation, or with one after a packet that ends the key (a trust packet, or
+    /// a User ID after a subkey), unless another revocation that checks revokes the whole key.
     /// [`Error::Unreadable`] when no key at all could be read.
     pub fn parse(bytes: &[u8]) -> Result<Vec<PublicKey>, Error> {
         Self::parse_with(bytes, &mut Budget::new(MAX_CHECKS_PER_CALL))
@@ -326,13 +327,14 @@ impl PublicKey {
         // Each key is read by itself, so that nothing wrong with one of them touches another.
         let read = |block: &[u8]| {
             let key = crate::guard(|| SignedPublicKey::from_bytes(block))?.ok()?;
-            Some((key, crate::guard(|| malformed_revocation(block)).unwrap_or(true)))
+            let left_out = crate::guard(|| revocation_left_out(block, &key.primary_key)).unwrap_or(true);
+            Some((key, left_out))
         };
-        let checked = |(key, malformed): (SignedPublicKey, bool)| {
+        let checked = |(key, left_out): (SignedPublicKey, bool)| {
             let key = crate::guard(|| PublicKey::checked(key, total)).flatten()?;
-            // Without a revocation that can't be read, a key would look better than it is, unless
-            // another one that can be read revokes all of it.
-            (!malformed || key.revoked()).then_some(key)
+            // Without a revocation that isn't read, a key would look better than it is, unless
+            // another one that is read revokes all of it.
+            (!left_out || key.revoked()).then_some(key)
         };
         key_blocks(bytes).into_iter().filter_map(read).take(room).filter_map(checked).collect()
     }
@@ -342,7 +344,8 @@ impl PublicKey {
     /// nothing certifies it, it is too large, its version is before 4, or a budget ran out
     /// before all of it was checked. What is kept of it is what checked and is used: for the
     /// key, each User ID and each subkey, its newest self-signature and its strongest
-    /// revocation; nothing that anybody but the key's owner could have added. A subkey whose newest
+    /// revocation; nothing that anybody but the key's owner could have added, but the issuer that
+    /// each signature names ([`trimmed`]). A subkey whose newest
     /// self-signature lacks its signature back to the primary key also keeps another one that has
     /// it. A User ID or subkey that is there more than once is kept once, with what the signatures
     /// on all its copies say.
@@ -362,7 +365,7 @@ impl PublicKey {
         let mut key_revocation: Option<&Signature> = None;
         for sig in key.details.revocation_signatures.iter().chain(&key.details.direct_signatures) {
             if sig.typ() == Some(SignatureType::KeyRevocation)
-                && usable(sig)
+                && usable_revocation(sig)
                 && is_self(sig, primary)
                 && spend(&mut revocations, total)
                 && sig.verify_key(primary).is_ok()
@@ -388,6 +391,7 @@ impl PublicKey {
         if let Some(sig) = direct {
             consider(sig, &mut newest);
         }
+        let keep = |sig: &Signature| trimmed(sig, primary, None);
         let (mut addresses, mut address_until, mut users) = (Vec::new(), Vec::new(), Vec::new());
         for (id, user, signatures) in each_once(key.details.users.iter(), |u| u.id.id(), |u| &u.signatures) {
             // Every check of a User ID hashes all of it: a longer one than anybody's is left
@@ -399,23 +403,23 @@ impl PublicKey {
             let mut user_revocation: Option<&Signature> = None;
             for sig in signatures {
                 let Some(typ) = sig.typ() else { continue };
-                if !usable(sig) || !is_self(sig, primary) {
+                if !is_self(sig, primary) {
                     continue;
                 }
                 if typ == SignatureType::CertRevocation {
-                    if spend(&mut revocations, total) && sig.verify_certification(primary, Tag::UserId, &user.id).is_ok() {
+                    if usable_revocation(sig) && spend(&mut revocations, total) && sig.verify_certification(primary, Tag::UserId, &user.id).is_ok() {
                         consider(sig, &mut user_revocation);
                     }
                     continue;
                 }
                 let certification =
                     matches!(typ, SignatureType::CertGeneric | SignatureType::CertPersona | SignatureType::CertCasual | SignatureType::CertPositive);
-                if certification && spend(&mut local, total) && sig.verify_certification(primary, Tag::UserId, &user.id).is_ok() {
+                if certification && usable(sig) && spend(&mut local, total) && sig.verify_certification(primary, Tag::UserId, &user.id).is_ok() {
                     consider(sig, &mut certified);
                 }
             }
             if certified.is_some() || user_revocation.is_some() {
-                users.push(SignedUser::new(user.id.clone(), certified.into_iter().chain(user_revocation).cloned().collect()));
+                users.push(SignedUser::new(user.id.clone(), certified.into_iter().chain(user_revocation).map(keep).collect()));
             }
             let Some(cert) = certified else { continue };
             consider(cert, &mut newest);
@@ -423,9 +427,17 @@ impl PublicKey {
             // certification after its revocation takes it back (one at the same second doesn't).
             let revoked = user_revocation.is_some_and(|r| created(r) >= created(cert));
             let address = mime::address(&String::from_utf8_lossy(id));
-            if !revoked && !address.is_empty() && !addresses.contains(&address) {
-                addresses.push(address);
-                address_until.push(signature_until(cert));
+            if revoked || address.is_empty() {
+                continue;
+            }
+            // Two User IDs may hold one address: it is the key's for as long as either says so.
+            let until = signature_until(cert);
+            match addresses.iter().position(|a| *a == address).and_then(|i| address_until.get_mut(i)) {
+                Some(held) => *held = later(*held, until),
+                None => {
+                    addresses.push(address);
+                    address_until.push(until);
+                }
             }
         }
         let newest = newest?;
@@ -448,13 +460,15 @@ impl PublicKey {
             let mut bindings: Vec<&Signature> = Vec::new();
             let mut sub_revocation: Option<&Signature> = None;
             for sig in signatures {
-                if !usable(sig) || !is_self(sig, primary) {
+                if !is_self(sig, primary) {
                     continue;
                 }
                 let checks = |budget: &mut Budget, total: &mut Budget| spend(budget, total) && sig.verify_subkey_binding(primary, &sub.key).is_ok();
                 match sig.typ() {
-                    Some(SignatureType::SubkeyRevocation) if checks(&mut revocations, total) => sub_revocation = stronger(sub_revocation, sig),
-                    Some(SignatureType::SubkeyBinding) if checks(&mut local, total) => bindings.push(sig),
+                    Some(SignatureType::SubkeyRevocation) if usable_revocation(sig) && checks(&mut revocations, total) => {
+                        sub_revocation = stronger(sub_revocation, sig);
+                    }
+                    Some(SignatureType::SubkeyBinding) if usable(sig) && checks(&mut local, total) => bindings.push(sig),
                     _ => {}
                 }
             }
@@ -469,7 +483,7 @@ impl PublicKey {
             bindings.sort_by_cached_key(|binding| rank(binding));
             let Some(latest) = bindings.first().copied() else {
                 // Its revocation is kept: it counts for a copy of the key that binds the subkey.
-                subkeys.extend(sub_revocation.map(|sig| SignedPublicSubKey::new(sub.key.clone(), vec![sig.clone()])));
+                subkeys.extend(sub_revocation.map(|sig| SignedPublicSubKey::new(sub.key.clone(), vec![keep(sig)])));
                 continue;
             };
             // A subkey that signs must sign back that it belongs to this key (§5.2.1): else
@@ -487,7 +501,13 @@ impl PublicKey {
                 backed => (latest, backed),
             };
             let place = subkeys.len();
-            let kept = std::iter::once(binding).chain(other).chain(sub_revocation).cloned().collect();
+            let back = backed.and_then(Signature::embedded_signature).map(|back| trimmed(back, &sub.key, None));
+            // (The one with the signature back is the other, when there is one.)
+            let kept = match other {
+                Some(other) => [Some(keep(binding)), Some(trimmed(other, primary, back)), sub_revocation.map(keep)],
+                None => [Some(trimmed(binding, primary, back)), None, sub_revocation.map(keep)],
+            };
+            let kept = kept.into_iter().flatten().collect();
             subkeys.push(SignedPublicSubKey::new(sub.key.clone(), kept));
             if !signs(binding) {
                 continue;
@@ -510,7 +530,8 @@ impl PublicKey {
         if revocations.starved || local.starved || total.starved {
             return None;
         }
-        let details = SignedKeyDetails::new(key_revocation.into_iter().cloned().collect(), direct.into_iter().cloned().collect(), users, Vec::new());
+        let details =
+            SignedKeyDetails::new(key_revocation.map(keep).into_iter().collect(), direct.map(keep).into_iter().collect(), users, Vec::new());
         let kept = SignedPublicKey::new(key.primary_key.clone(), details, subkeys);
         Some(PublicKey { fingerprint: Fingerprint::of(&key.fingerprint()), key: kept, addresses, address_until, signing })
     }
@@ -603,38 +624,75 @@ fn key_blocks(bytes: &[u8]) -> Vec<&[u8]> {
     starts.iter().copied().zip(ends).filter_map(|(start, end)| bytes.get(start..end)).collect()
 }
 
-/// Whether the Public key whose packets start `block` has a malformed signature that says it is a
-/// revocation. rPGP leaves one after a User ID or a subkey out of the key it reads, so they are
-/// looked for in the packets, up to where rPGP ends the key. One after a user attribute or a
-/// subkey that can't be read says nothing of what is kept, and is passed over. So is a signature
-/// cut short: that is no more than one taken away.
-fn malformed_revocation(block: &[u8]) -> bool {
+/// Checks whether the parsed public key omits a revocation from `block`. The scan looks for
+/// malformed revocations and, after the key ends, usable revocations that name `primary` as
+/// their issuer. A trust packet or an out-of-order packet can end the key (RFC 9580 §10.1).
+/// The scan skips revocations after a user attribute or an unreadable subkey, except for
+/// whole-key revocations after the key ends. It also skips a signature packet cut short at
+/// the end of the block.
+fn revocation_left_out(block: &[u8], primary: &impl KeyDetails) -> bool {
     use SignatureType::{CertRevocation, KeyRevocation, SubkeyRevocation};
-    let (mut subkeys, mut counts) = (false, true);
-    for ((tag, at), packet) in walk(block, MAX_PACKETS, false).0.into_iter().zip(PacketParser::new(block)).skip(1) {
-        let revokes = || matches!(signature_type(block, at), Some(KeyRevocation | SubkeyRevocation | CertRevocation));
+    let (mut subkeys, mut counts, mut ended) = (false, true, false);
+    let (found, end) = walk(block, MAX_PACKETS, false);
+    let last = found.last().copied();
+    for ((tag, at), packet) in found.into_iter().zip(PacketParser::new(block)).skip(1) {
+        let revokes = || match signature_type(block, at) {
+            Some(KeyRevocation) => counts || ended,
+            Some(SubkeyRevocation | CertRevocation) => counts,
+            _ => false,
+        };
+        let unread = |sig: &Signature| malformed(sig) || (ended && usable_revocation(sig) && is_self(sig, primary));
         match (tag, packet) {
-            (SIGNATURE, Ok(Packet::Signature(sig))) if counts && malformed(&sig) && revokes() => return true,
+            (SIGNATURE, Ok(Packet::Signature(sig))) if revokes() && unread(&sig) => return true,
+            // A complete signature packet with an unreadable body counts. A packet cut short at the end of the block is skipped.
+            (SIGNATURE, Err(_)) if (end <= block.len() || last != Some((tag, at))) && revokes() => return true,
             // All but a signature are passed over wherever they are (§4.3 for those from 40 on).
             (SIGNATURE | MARKER | PADDING | 40.., _) => {}
-            (USER_ID, _) if !subkeys => counts = true,
-            (USER_ATTRIBUTE, _) if !subkeys => counts = false,
+            (USER_ID | USER_ATTRIBUTE, _) => (ended, counts) = (ended || subkeys, tag == USER_ID),
             (PUBLIC_SUBKEY, packet) => (subkeys, counts) = (true, packet.is_ok()),
-            _ => return false,
+            _ => ended = true,
         }
     }
     false
 }
 
-/// The type of the version 4 or 6 signature whose packet starts at `at`: the octet after its
-/// version (RFC 9580 §5.2.3). rPGP doesn't tell that of a malformed one. In versions 2 and 3 that
-/// octet is a length, always 5 (§5.2.2), which is no revocation: one of those versions is passed
-/// over malformed as it is well formed ([`usable`]).
+/// The type of the signature whose packet starts at `at`, which rPGP doesn't tell of a malformed
+/// one: the octet after its version, or in versions 2 and 3 the one after the length that follows
+/// the version (RFC 9580 §5.2.2, §5.2.3).
 fn signature_type(bytes: &[u8], at: usize) -> Option<SignatureType> {
     let tag = *bytes.get(at)?;
     let mut body = at.saturating_add(1);
-    let _ = if tag & 0x40 != 0 { new_length(bytes, &mut body) } else { old_length(tag, bytes, &mut body) };
-    bytes.get(body.saturating_add(1)).map(|typ| SignatureType::from(*typ))
+    let length = if tag & 0x40 != 0 { new_length(bytes, &mut body) } else { old_length(tag, bytes, &mut body) };
+    let end = match length {
+        Length::Fixed(length) => body.saturating_add(length).min(bytes.len()),
+        _ => bytes.len(),
+    };
+    let body = bytes.get(body..end)?;
+    let before = if matches!(body.first()?, 2 | 3) { 2 } else { 1 };
+    body.get(before).map(|typ| SignatureType::from(*typ))
+}
+
+/// The later of two times something ends, `None` being never.
+fn later(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    a.zip(b).map(|(a, b)| a.max(b))
+}
+
+/// `sig`, a signature by `signer`, as it is kept. Its unhashed area isn't signed, so anybody can
+/// fill it in a copy of the key: of what is there, only what names `signer` as the issuer stays,
+/// and `back`, a subkey's signature back to the primary key, when the hashed area has none.
+fn trimmed(sig: &Signature, signer: &impl KeyDetails, back: Option<Signature>) -> Signature {
+    let (Some(config), Some(hash), Some(signature)) = (sig.config(), sig.signed_hash_value(), sig.signature()) else {
+        return sig.clone();
+    };
+    let unhashed = |wanted: &dyn Fn(&SubpacketData) -> bool| config.unhashed_subpackets.iter().find(|p| wanted(&p.data)).cloned();
+    let key_id = unhashed(&|data| matches!(data, SubpacketData::IssuerKeyId(id) if *id == signer.legacy_key_id()));
+    let fingerprint = unhashed(&|data| matches!(data, SubpacketData::IssuerFingerprint(fp) if *fp == signer.fingerprint()));
+    let back = back
+        .filter(|_| !config.hashed_subpackets.iter().any(|p| matches!(p.data, SubpacketData::EmbeddedSignature(_))))
+        .and_then(|back| Subpacket::regular(SubpacketData::EmbeddedSignature(Box::new(back))).ok());
+    let mut config = config.clone();
+    config.unhashed_subpackets = key_id.into_iter().chain(fingerprint).chain(back).collect();
+    Signature::from_config(config, hash, signature.clone()).unwrap_or_else(|_| sig.clone())
 }
 
 /// The earlier of two optional times.
@@ -667,7 +725,13 @@ fn created(sig: &Signature) -> u32 {
 /// self-signatures are still on many keys, and rPGP checks SHA-1 for collision attacks), and
 /// of version 4 or 6.
 pub(crate) fn usable(sig: &Signature) -> bool {
-    sig.hash_alg().is_some_and(|h| h != HashAlgorithm::Md5) && matches!(sig.version(), SignatureVersion::V4 | SignatureVersion::V6)
+    usable_revocation(sig) && matches!(sig.version(), SignatureVersion::V4 | SignatureVersion::V6)
+}
+
+/// [`usable`] for a revocation, which may be of version 2 or 3 too (RFC 9580 §5.2.2: no longer made,
+/// and still read): a key without it would look better than it is.
+pub(crate) fn usable_revocation(sig: &Signature) -> bool {
+    sig.hash_alg().is_some_and(|h| h != HashAlgorithm::Md5)
 }
 
 /// Whether `sig` is of a version that is read and still has no fields: rPGP gives one with bytes
@@ -844,11 +908,21 @@ fn merge(old: &SignedPublicKey, new: &SignedPublicKey) -> SignedPublicKey {
     merged
 }
 
-/// `key` with nothing but its revocations: what a merge must keep when all of it can't be.
-fn revocations_only(key: &SignedPublicKey) -> SignedPublicKey {
+/// Keeps the revocations in `key`. If `keep_certifications` is true, it also keeps the
+/// certifications that take back a User ID revocation.
+fn revocations_only(key: &SignedPublicKey, keep_certifications: bool) -> SignedPublicKey {
+    use SignatureType::{CertCasual, CertGeneric, CertPersona, CertPositive, CertRevocation};
     let mut only = key.clone();
     only.details.direct_signatures.clear();
-    only.details.users.clear();
+    only.details.users.retain_mut(|user| {
+        let Some(newest) = user.signatures.iter().filter(|s| s.typ() == Some(CertRevocation)).map(created).max() else { return false };
+        user.signatures.retain(|s| match s.typ() {
+            Some(CertRevocation) => true,
+            Some(CertCasual | CertGeneric | CertPersona | CertPositive) => keep_certifications && created(s) > newest,
+            _ => false,
+        });
+        true
+    });
     only.details.user_attributes.clear();
     for sub in &mut only.public_subkeys {
         sub.signatures.retain(|s| s.typ() == Some(SignatureType::SubkeyRevocation));
@@ -869,17 +943,21 @@ impl KeyRing {
         KeyRing::default()
     }
 
-    /// Adds `key`. A key already here with the same fingerprint is merged with it: every User
-    /// ID, subkey and self-signature of both is kept and checked again, so that a copy that
-    /// lacks a revocation never undoes it and a copy that brings one always counts. Whether
-    /// the ring changed.
+    /// Adds `key` and returns whether the ring changed. If the ring holds a key with the same
+    /// fingerprint, this method merges the copies and checks the result. If the check fails or
+    /// the result exceeds the size limit of [`PublicKey::parse`], it retries with the incoming
+    /// revocations and the certifications that take them back. If that attempt fails either
+    /// condition, it retries with the incoming revocations alone and accepts any checked size.
     pub fn insert(&mut self, key: PublicKey) -> bool {
         let Some(old) = self.keys.iter_mut().find(|k| k.fingerprint == key.fingerprint) else {
             self.keys.push(key);
             return true;
         };
         let recheck = |merged: SignedPublicKey| crate::guard(|| PublicKey::checked(merged, &mut Budget::new(MAX_CHECKS_PER_CALL))).flatten();
-        let merged = recheck(merge(&old.key, &key.key)).or_else(|| recheck(merge(&old.key, &revocations_only(&key.key))));
+        let within_limit = |merged| recheck(merged).filter(|merged| merged.to_bytes().len() <= MAX_KEY_BYTES);
+        let merged = within_limit(merge(&old.key, &key.key))
+            .or_else(|| within_limit(merge(&old.key, &revocations_only(&key.key, true))))
+            .or_else(|| recheck(merge(&old.key, &revocations_only(&key.key, false))));
         match merged {
             Some(merged) if merged.to_bytes() != old.to_bytes() => {
                 *old = merged;

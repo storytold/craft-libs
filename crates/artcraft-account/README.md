@@ -170,6 +170,12 @@ match generator.submit(approval, &cancel)? {
 - `download_again` and `make_private` cost no credits.
 - `Folders::in_suite` keeps the records in `generated/<app>` in the suite folder. They hold the descriptions, and on
   Unix only the person can read them. The pictures go into a folder for each account under the one the app names.
+- `Records::erase` deletes the descriptions of an account, for example after signing out, and returns how many records
+  stay. Those are the pictures that are not done yet, for which `Records::remove` is refused, the pictures that a
+  window works on at this moment, and the damaged records. The pictures and the saved permission stay. An app calls
+  this and does not delete the files itself. A picture that could not be saved or marked private cannot be tried again
+  without its record. `Generator::unfinished` lists the jobs with work left, so an app can tell the person before it
+  deletes the records.
 - A made picture has up to 128 MiB and 100 megapixels.
 - `submit`, `models` and all other calls send nothing while the log records whole web addresses.
 

@@ -10,15 +10,9 @@
 "test/thread-jobs" = 1
 
 ["crates/ipc/tests/it/connection_limits.rs"]
-"test/sleep" = 7
-
-["crates/ipc/tests/it/fetch.rs"]
-"test/sleep" = 2
+"test/sleep" = 4
 
 ["crates/ipc/tests/it/protocol.rs"]
-"test/sleep" = 1
-
-["crates/ipc/tests/it/security.rs"]
 "test/sleep" = 1
 
 ["crates/platform/src/clipboard/offer/tests.rs"]
@@ -29,6 +23,3 @@
 
 ["crates/ui-patterns/tests/it/form_dialogs/save_for_web.rs"]
 "test/control-click" = 1
-
-["crates/video/src/mpeg2/vlc.rs"]
-"test/no-assertion" = 1

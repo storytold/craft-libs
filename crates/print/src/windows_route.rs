@@ -1,9 +1,41 @@
-//! Which Windows print path a job takes ([`WindowsRoute`]), and how a failed job on the GDI path
-//! is reported. The module compiles under `cfg(any(windows, test))`, so these rules are tested on
-//! every platform; `windows.rs` holds the calls into the spooler.
+//! Which Windows print path a job takes ([`WindowsRoute`]), how a failed page is named, and how a
+//! failed job on the GDI path is reported. The module compiles under `cfg(any(windows, test))`, so
+//! these rules are tested on every platform; `windows.rs` holds the calls into the spooler.
 
 use crate::WindowsRoute;
+use crate::sheets::Repeat;
 use crate::submission::{Failure, JobId, NativeStatus, Receipt};
+
+/// How an error names page `index` (counted from 0) of the file sent to Windows: the number, from
+/// 1, of the page in the caller's document of `pages` pages, and the text that goes before the
+/// message. The text names the copy when craft-print arranged the copies in the file (`repeat`),
+/// and is empty otherwise. A blank back added between copies has the number of the page it is the
+/// back of, and the text says that it is the back.
+pub(crate) fn document_page(index: u32, pages: usize, repeat: Option<Repeat>) -> (u32, String) {
+    let Some(repeat) = repeat else { return (index.saturating_add(1), String::new()) };
+    let (page, copy) = repeat.source(pages, index as usize);
+    let number = u32::try_from(page.saturating_add(1).min(pages)).unwrap_or(u32::MAX);
+    let place = format!("Copy {} of {}", copy + 1, repeat.copies);
+    if page < pages { (number, format!("{place}: ")) } else { (number, format!("{place}, the blank back of page {number}: ")) }
+}
+
+/// The page, counted from 0, that winprint prints after it reports `processed` of `total` pages, or
+/// `None` once it has reported them all. It reports 0 pages before the first one, so an error that
+/// comes between two reports is an error of this page.
+pub(crate) fn page_after(processed: u32, total: u32) -> Option<u32> {
+    (processed < total).then_some(processed)
+}
+
+/// The text that goes before an error that has no page number itself, for the page `printing`
+/// ([`page_after`]) that was being printed when it came: "Page 2: ", after the copy as in
+/// [`document_page`]. Empty when no page was being printed.
+pub(crate) fn unnumbered_page(printing: Option<u32>, pages: usize, repeat: Option<Repeat>) -> String {
+    let Some(index) = printing else { return String::new() };
+    let (number, place) = document_page(index, pages, repeat);
+    // The place of a blank back already has the number of its page.
+    let blank_back = repeat.is_some_and(|r| r.source(pages, index as usize).0 >= pages);
+    if blank_back { place } else { format!("{place}Page {number}: ") }
+}
 
 /// The path a Windows job takes to the driver, settled before anything is sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +114,56 @@ pub(crate) mod tests {
         for xps_driver in [Some(true), Some(false), None] {
             assert_eq!(route(WindowsRoute::Xps, xps_driver), Ok(Route::Xps), "{xps_driver:?}");
         }
+    }
+
+    #[trial]
+    fn a_page_of_arranged_copies_is_named_by_its_page_in_the_document_and_its_copy() {
+        let named = |pages: usize, repeat: Repeat, total: u32| -> Vec<(u32, String)> {
+            (0..total).map(|index| document_page(index, pages, Some(repeat))).collect()
+        };
+        let copy = |page: u32, copy: &str| (page, format!("Copy {copy}: "));
+        let blank = |page: u32, copy: &str| (page, format!("Copy {copy}, the blank back of page {page}: "));
+
+        // Three pages, two copies: 1 2 3 1 2 3, and 1 1 2 2 3 3 uncollated.
+        let collated = Repeat { copies: 2, two_sided: false, collate: true };
+        assert_eq!(
+            named(3, collated, 6),
+            [copy(1, "1 of 2"), copy(2, "1 of 2"), copy(3, "1 of 2"), copy(1, "2 of 2"), copy(2, "2 of 2"), copy(3, "2 of 2")]
+        );
+        assert_eq!(
+            named(3, Repeat { collate: false, ..collated }, 6),
+            [copy(1, "1 of 2"), copy(1, "2 of 2"), copy(2, "1 of 2"), copy(2, "2 of 2"), copy(3, "1 of 2"), copy(3, "2 of 2")]
+        );
+
+        // Two-sided, the odd last page has a blank back in every copy but the last.
+        let two_sided = Repeat { two_sided: true, ..collated };
+        assert_eq!(
+            named(3, two_sided, 7),
+            [copy(1, "1 of 2"), copy(2, "1 of 2"), copy(3, "1 of 2"), blank(3, "1 of 2"), copy(1, "2 of 2"), copy(2, "2 of 2"), copy(3, "2 of 2")]
+        );
+        assert_eq!(
+            named(3, Repeat { collate: false, ..two_sided }, 7),
+            [copy(1, "1 of 2"), copy(2, "1 of 2"), copy(1, "2 of 2"), copy(2, "2 of 2"), copy(3, "1 of 2"), blank(3, "1 of 2"), copy(3, "2 of 2")]
+        );
+    }
+
+    #[trial]
+    fn a_page_of_a_job_without_arranged_copies_keeps_its_number() {
+        assert_eq!(document_page(0, 3, None), (1, String::new()));
+        assert_eq!(document_page(2, 3, None), (3, String::new()));
+    }
+
+    #[trial]
+    fn an_error_without_a_page_number_gets_the_page_that_was_being_printed() {
+        assert_eq!(page_after(0, 2), Some(0));
+        assert_eq!(page_after(1, 2), Some(1));
+        assert_eq!(page_after(2, 2), None, "every page has been printed");
+
+        let repeat = Some(Repeat { copies: 2, two_sided: true, collate: true });
+        assert_eq!(unnumbered_page(Some(1), 3, None), "Page 2: ");
+        assert_eq!(unnumbered_page(Some(3), 3, repeat), "Copy 1 of 2, the blank back of page 3: ");
+        assert_eq!(unnumbered_page(Some(4), 3, repeat), "Copy 2 of 2: Page 1: ");
+        assert_eq!(unnumbered_page(None, 3, repeat), "");
     }
 
     #[trial]

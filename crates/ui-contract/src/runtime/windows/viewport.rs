@@ -364,7 +364,11 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         }
         viewports::set_visible(ctx, viewport, true);
     }
-    let appeared = PerViewport::<Record>::with(ctx, viewport, |record| {
+    // A dialog opened from another window of the app comes in front of it as it appears. No window has an owner the
+    // window system keeps it above, and a window that appears is not always put in front of the one it was opened
+    // from: Windows left such a dialog hidden behind its opener. The end of the root pass raises it ([`raise_appeared`]).
+    let raises_on_appearance = spec.kind == WindowKind::Dialog && owner != ViewportId::ROOT && super::mounted(ctx, owner);
+    PerViewport::<Record>::with(ctx, viewport, |record| {
         let leveled = record.stood_at.replace(standing.level) != Some(standing.level);
         if record.stood_away.is_some_and(|(stood, _)| stood != away) {
             record.stood_away = Some((away, Some(frame)));
@@ -376,16 +380,38 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             Some(since) if !reveal && !leveled && !recreated => Some(since),
             _ => Some(frame),
         };
-        before.is_none() && record.in_front_since.is_some()
+        let appeared = before.is_none();
+        record.pending_appearance_raise = record.in_front_since.is_some() && raises_on_appearance && (appeared || record.pending_appearance_raise);
     });
-    // A dialog opened from another window of the app comes in front of it as it appears. No window has an owner the
-    // window system keeps it above, and a window that appears is not always put in front of the one it was opened
-    // from: Windows left such a dialog hidden behind its opener.
-    if appeared && spec.kind == WindowKind::Dialog && owner != ViewportId::ROOT && super::mounted(ctx, owner) {
-        act(ctx, viewport, WindowAction::Raise);
-    }
     // After the visibility above, so a window that stays hidden is not looked for and one just shown is.
     super::native::own_on_x11(ctx, viewport);
+}
+
+/// Raises the dialogs among `windows`, the windows mounts showed in this frame, that appeared since their last raise in
+/// front of the windows they were opened from. `open` are the app's open windows. Runs at the end of the root pass, when
+/// each window has reported its focus. The raise waits while a native dialog is open or the app is away, so it does not
+/// put the dialog over the native dialog or another app. What one frame's output tells several windows reaches them in
+/// no set order, so a dialog opened from one that is raised in this frame is raised in the next.
+pub(super) fn raise_appeared(ctx: &Context, windows: &[ViewportId], open: &[ViewportId]) {
+    let mut due = windows.to_vec();
+    due.retain(|window| PerViewport::<Record>::with(ctx, *window, |record| record.pending_appearance_raise));
+    if due.is_empty() || crate::runtime::frame::external_modal_open(ctx) || super::app_elsewhere(ctx, open) {
+        return;
+    }
+    // An earlier pass of this frame may have raised an opener.
+    let raised: Vec<ViewportId> = shared(ctx, |shared| shared.raised.iter().filter(|raised| raised.fresh).map(|raised| raised.window).collect());
+    let opener_first = |window: &ViewportId| {
+        let openers = owner_chain(ctx, *window, |record| record.owner);
+        openers.iter().any(|opener| due.contains(opener) || raised.contains(opener))
+    };
+    let (later, now): (Vec<ViewportId>, Vec<ViewportId>) = due.iter().copied().partition(opener_first);
+    for window in now {
+        PerViewport::<Record>::with(ctx, window, |record| record.pending_appearance_raise = false);
+        act(ctx, window, WindowAction::Raise);
+    }
+    if !later.is_empty() {
+        ctx.request_repaint();
+    }
 }
 
 /// Whether `viewport`, shown from `owner`'s window, stands in this frame as a window of an app without the focus, where
@@ -557,10 +583,15 @@ pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, fac
     }
 }
 
-/// Gives the focus back to `to`, whose current facts are `facts`, from the palette `from` if no modal blocks it.
+/// Gives the focus back to `to`, whose current facts are `facts`, from the palette `from` if no modal blocks it and no
+/// native dialog holds the input.
 fn return_focus(ctx: &Context, to: ViewportId, from: ViewportId, facts: &viewports::Facts) {
-    // A window minimized again gets no focus: the focus would restore it.
-    if facts.minimized {
+    // A window minimized again, or hidden by a minimized one, gets no focus: the focus would restore it.
+    if facts.minimized || minimized_with_owner(ctx, crate::runtime::egui::root::target(ctx, to)) {
+        return;
+    }
+    // The palette can report a focus it lost to a native dialog: the focus would bring `to` over the dialog.
+    if crate::runtime::frame::external_modal_open(ctx) {
         return;
     }
     // A Wayland window asks for the user's attention instead of taking the focus: the focus is not given back there.
@@ -716,11 +747,17 @@ fn hides_with_minimized_owner(ctx: &Context, viewport: ViewportId) -> bool {
     out_of_sight(ctx, viewport, &minimized, &mut egui::ViewportIdSet::default())
 }
 
-/// Whether `window` is minimized or a minimized opener or OS owner hides it ([`out_of_sight`]), by the windows' recorded
-/// facts. Only Windows hides the windows a minimized one owns.
+/// Whether `window` is minimized or a minimized opener or OS owner hides it ([`out_of_sight`]). Only Windows hides the
+/// windows a minimized one owns. A window's recorded facts tell it once its own pass ran in this frame. Until then a
+/// window counts as minimized when those facts or the integration's report of it say so.
 fn minimized_with_owner(ctx: &Context, window: ViewportId) -> bool {
-    let minimized =
-        |window| PerViewport::<Record>::with_existing(ctx, window, |record| record.facts.is_some_and(|facts| facts.minimized)).unwrap_or(false);
+    let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
+    let reported = viewports::reported(ctx);
+    let minimized = |window: ViewportId| {
+        let recorded = |record: &mut Record| (record.facts.is_some_and(|facts| facts.minimized), record.facts_frame == Some(frame));
+        let (minimized, current) = PerViewport::<Record>::with_existing(ctx, window, recorded).unwrap_or_default();
+        minimized || (!current && reported.iter().any(|(id, facts)| *id == window && facts.minimized))
+    };
     minimized(window) || (os_of(ctx) == Os::Windows && out_of_sight(ctx, window, &minimized, &mut egui::ViewportIdSet::default()))
 }
 

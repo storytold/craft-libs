@@ -65,8 +65,11 @@ pub use dock_column::{
 };
 pub use flyout::{Flyout, FlyoutOutput, FlyoutShown, FlyoutStyle, GroupAt};
 #[doc(hidden)]
-pub use iconic::forget_flyouts;
-pub use iconic::{FlyoutResize, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicColumnStyle, IconicMode, IconicSizes};
+pub use iconic::place_flyouts;
+pub use iconic::{
+    FlyoutResize, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicColumnStyle, IconicMode, IconicSizes, forget_column_flyouts,
+    forget_flyouts,
+};
 pub use window_menu::{WindowMenuRows, WindowMenuRowsOutput};
 
 use crate::contract::{

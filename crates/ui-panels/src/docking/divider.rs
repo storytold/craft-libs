@@ -9,7 +9,7 @@ use crate::runtime::access::SubNode;
 use crate::runtime::env::EnvValue;
 use craft_behavior::dock::DockEdge;
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps, step_value};
-use craft_behavior::{Axis, CursorIcon, Flow, HitLevel, HitPriority, HitShape, NavMove, PartKey, PointerButton, PressPhase, Sense};
+use craft_behavior::{Axis, CursorIcon, Flow, HitLevel, HitPriority, HitShape, NavMove, PartKey, PointerButton, PressPhase, PressState, Sense};
 use egui::{Pos2, Rect};
 
 /// The distance a rail's scroll bar clears the divider at its end edge, in points.
@@ -84,12 +84,14 @@ pub enum Drag {
     Start(f32),
     /// The pointer is at this coordinate along the divider's axis, in reading order.
     To(f32),
-    /// The pointer was released.
+    /// The pointer was released. The drag's last move can come in this pass too: [`pointer_coord`] then has the
+    /// coordinate to move the divider to before the container commits its gesture.
     Release,
 }
 
 impl Drag {
     /// The coordinate the divider is dragged to this pass: the start's and each later move's; `None` for a release.
+    /// [`drag_coord`] also has the last move that comes in the pass of the release.
     pub fn coord(self) -> Option<f32> {
         match self {
             Drag::Start(coord) | Drag::To(coord) => Some(coord),
@@ -166,6 +168,22 @@ pub fn declare_focusing_excluding<'a, C: Component>(
 /// What the pointer did to the divider `key.at(index)` this pass.
 pub fn pointer<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64, divider: &Divider) -> Option<Drag> {
     drag(cx.part(key.at(index)).press.phase, cx.rect, cx.flow.is_rtl(), divider)
+}
+
+/// The coordinate the pointer drags the divider `key.at(index)` to this pass ([`drag_coord`]).
+pub fn pointer_coord<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64, divider: &Divider) -> Option<f32> {
+    drag_coord(cx.part(key.at(index)).press, cx.rect, cx.flow.is_rtl(), divider)
+}
+
+/// The coordinate along `divider`'s axis that the press of its part drags it to this pass, for a container `rect` that
+/// is mirrored for right-to-left: where the drag starts, each later move, and in the pass of the release where the
+/// button went up, when the drag's last move came in that pass too. `None` for any other release and for a press that
+/// never moved past slop. A body reads the press from `BodyCx::part_press`.
+pub fn drag_coord(press: PressState, rect: Rect, rtl: bool, divider: &Divider) -> Option<f32> {
+    match (drag(press.phase, rect, rtl, divider)?, press.phase) {
+        (Drag::Release, PressPhase::Release { pos, .. }) => press.final_move().then(|| divider.along(rect, rtl, pos)),
+        (moved, _) => moved.coord(),
+    }
 }
 
 /// What the press phase of a divider's part says the pointer did to `divider`, for a container `rect` that is

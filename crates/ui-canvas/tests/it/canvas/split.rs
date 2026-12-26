@@ -480,6 +480,20 @@ fn bodies_shorter_than_the_room_keep_the_full_height_pass_after_pass() {
     }
 }
 
+/// The last move of a quick drag can come in the frame of its release: the line goes to where the button went up.
+#[trial]
+fn a_divider_takes_the_move_that_comes_with_the_release() {
+    let mut fixture = Fixture::story(&Story::new("tiled", tiled));
+    fixture.room(ROOM).settle();
+    let (from, by) = (rect_of(&fixture, DIVIDER, 0).center(), Vec2::new(-40.0, 0.0));
+    fixture.drag_hold_at(from, by / 2.0);
+    let held = rect_of(&fixture, DIVIDER, 0).center().x;
+    assert!((held - from.x + 20.0).abs() <= 1.0, "the drag is half way: {held} from {from:?}");
+    fixture.frame(vec![pointer::moved(from + by), pointer::release(from + by), pointer::moved(from)]).settle();
+    let landed = rect_of(&fixture, DIVIDER, 0).center().x;
+    assert!((landed - from.x + 40.0).abs() <= 1.0, "the line is where the button went up: {landed} from {from:?}");
+}
+
 #[trial]
 fn grid_and_stacked_splits_lay_out_and_drag_their_dividers() {
     // Tile with five documents: three columns, two rows, filled column by column, the last column one cell.

@@ -3,10 +3,10 @@
 //! that the host ends.
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
-use super::{CELL, FlyoutRecords, GRIP};
+use super::{CELL, FlyoutRecord, FlyoutRecords, GRIP, OpenFlyout, forget_column_flyouts, forget_flyouts, place_flyouts};
 use crate::buttons::{Button, IconButton};
 use crate::contract::overlay::{self, OpenFilter};
-use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, SizeLimits, clicked};
+use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, SizeLimits, Validity, clicked};
 use crate::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use crate::docking::group::GRIP_ABOVE;
 use crate::docking::{
@@ -16,7 +16,7 @@ use crate::docking::{
 use crate::popover::Popover;
 use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
 use crate::runtime::drag;
-use crate::runtime::env::{Direction, with_env};
+use crate::runtime::env::{Direction, Message, with_env};
 use crate::runtime::focus::{FocusTarget, request};
 use crate::runtime::frame::take_output;
 use crate::sections::Panel;
@@ -462,8 +462,9 @@ fn a_flyout_the_host_ends_stays_closed_while_the_column_refuses_the_clear() {
 /// A column of `panels` in a host that ends the popups after each panic it catches: whether the column is `hidden`, is a
 /// `rail` or takes no edits (`locked`, by `disabled` or read-only), the panel whose flyout content `fails`, whether the
 /// rows of an icon's menu fail (`menu_fails`), whether a panel's spec fails once in the rest of the run that finds a
-/// flyout ended, after which the column takes edits (`spec_fails`), the panels whose content ran and how many panics were
-/// caught.
+/// flyout ended, after which the column takes edits (`spec_fails`), whether one fails once after the column took its value
+/// and before a flyout shows (`fails_late`), the panels whose content ran, how many panics were caught and whether the
+/// column `took` its value.
 #[derive(Clone, Default)]
 struct Ending {
     panels: Rc<RefCell<Vec<u8>>>,
@@ -475,8 +476,23 @@ struct Ending {
     fails: Rc<Cell<Option<u8>>>,
     menu_fails: Rc<Cell<bool>>,
     spec_fails: Rc<Cell<bool>>,
+    fails_late: Rc<Cell<bool>>,
     ran: Rc<RefCell<Vec<u8>>>,
     caught: Rc<Cell<usize>>,
+    took: TookValue,
+}
+
+/// Whether the column of an [`Ending`] took its value in this run.
+#[derive(Clone, Default, crate::contract::MemoProps)]
+#[memo_props(every_pass = "a handle to a flag that the column's check writes during the pass")]
+struct TookValue(Rc<Cell<bool>>);
+
+/// A check that takes every value. The column asks it about an empty value as it takes its own.
+fn notes_the_column(took: &TookValue, open: &Option<u8>) -> Validity<Option<u8>> {
+    if open.is_none() {
+        took.0.set(true);
+    }
+    Validity::Ok
 }
 
 /// Whether a column's record names a panel whose flyout the host closed.
@@ -527,8 +543,13 @@ impl Ending {
                 self.locked.set(false);
                 resume_unwind(Box::new("the panel's spec fails"));
             }
+            if self.fails_late.get() && self.took.0.get() {
+                self.fails_late.set(false);
+                resume_unwind(Box::new("the panel's spec fails before the flyout shows"));
+            }
             named(panel)
         };
+        self.took.0.set(false);
         let locked = self.locked.get();
         with_env(
             ui,
@@ -537,7 +558,8 @@ impl Ending {
                 overrides.enabled = Some(!(locked && self.disabled));
             },
             |ui| {
-                IconicColumn::new("Panels", global("iconic column", "ending"), column, Bind::bound(open), &spec)
+                let open = Bind::bound(open).check_with(self.took.clone(), notes_the_column);
+                IconicColumn::new("Panels", global("iconic column", "ending"), column, open, &spec)
                     .within(screen())
                     .mode(if self.rail.get() { IconicMode::Rail } else { IconicMode::Flyouts })
                     .icon_menu(&rows)
@@ -732,6 +754,124 @@ fn a_neighbor_that_takes_the_cell_of_an_ended_flyout_opens_its_own() {
         assert_eq!((host.caught.get(), host.open.get()), (1, Some(2)), "locked {locked}: the value goes on naming the neighbor");
         assert!(host.ran.borrow().contains(&2), "locked {locked}: the neighbor's flyout shows");
     }
+}
+
+/// A panel takes the cell of the open flyout, and the run ends in a panic before the popup shows the new panel: the value
+/// goes on naming that panel, and its flyout opens.
+#[trial]
+fn a_neighbor_whose_flyout_a_panic_kept_from_showing_opens_it() {
+    let host = Ending::new(vec![0, 1, 2], false);
+    let mut fixture = host.fixture();
+    host.ran.borrow_mut().clear();
+    host.panels.replace(vec![0, 2]);
+    host.open.set(Some(2));
+    host.fails_late.set(true);
+    fixture.idle(1);
+    assert_eq!(host.caught.get(), 1, "the run fails after the column took the value");
+    assert!(!host.ran.borrow().contains(&2), "and before the neighbor's flyout shows");
+    fixture.idle(6);
+    assert_eq!((host.caught.get(), host.open.get()), (1, Some(2)), "the value goes on naming the neighbor");
+    assert!(host.ran.borrow().contains(&2), "and its flyout shows");
+}
+
+/// A click on the icon of a panel that the binding's check refuses, or for which it gives the panel whose flyout is open,
+/// leaves that flyout open, and the clicked panel's content runs in no pass.
+#[trial]
+fn the_content_of_a_panel_the_check_refuses_or_replaces_never_runs() {
+    type Check = fn(&Option<u8>) -> Validity<Option<u8>>;
+    let refuses: Check = |open| if *open == Some(1) { Validity::Refuse(Message::new("The flyout stays as it is")) } else { Validity::Ok };
+    let replaces: Check = |open| if *open == Some(1) { Validity::Fix(Some(0)) } else { Validity::Ok };
+    for (name, check) in [("refuses", refuses), ("replaces", replaces)] {
+        let open = Rc::new(Cell::new(Some(0)));
+        let ran: Rc<RefCell<Vec<u8>>> = Rc::default();
+        let (seen, runs) = (Rc::clone(&open), Rc::clone(&ran));
+        let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
+        let mut fixture = Fixture::new(move |ui| {
+            let column = Column::new(vec![Group::new(vec![0, 1], 0)]);
+            let mut now = seen.get();
+            IconicColumn::new("Panels", global("iconic column", "checked"), &column, Bind::bound(&mut now).check(check), &spec)
+                .within(screen())
+                .show_flyouts_at(ui, place, |group, at, ui, _| {
+                    runs.borrow_mut().extend(group.active_panel());
+                    let GroupAt::Show(rect) = at else { return None };
+                    Panel::new("Flyout").show_at(ui, rect, |_, _| ());
+                    None
+                });
+            seen.set(now);
+        });
+        fixture.room(SCREEN).settle();
+        assert!(ran.borrow().contains(&0), "{name}: the bound value shows the flyout");
+        ran.borrow_mut().clear();
+        let icon = fixture.by_label("Swatches").expect("the Swatches icon").rect.center();
+        fixture.click_at(icon).settle();
+        assert_eq!(open.get(), Some(0), "{name}: the value names the first panel");
+        assert!(!ran.borrow().contains(&1), "{name}: the clicked panel's content does not run: {:?}", ran.borrow());
+        assert!(ran.borrow().contains(&0), "{name}: the first panel's flyout stays open");
+    }
+}
+
+/// `forget_column_flyouts` drops the record of one column, and `forget_flyouts` those of every column of a dock.
+#[trial]
+fn forgetting_a_column_leaves_the_records_of_the_others() {
+    let fixture = Fixture::new(|_| ());
+    let ctx = fixture.ctx();
+    let dock = global("iconic column", "forgotten");
+    let (first, second) = (dock.with("first"), dock.with("second"));
+    let record = FlyoutRecord { open: None, ended: Some(PanelKey::of(&1_u8)) };
+    FlyoutRecords::write(ctx, (dock, first), record);
+    FlyoutRecords::write(ctx, (dock, second), record);
+    forget_column_flyouts(ctx, first);
+    assert_eq!(FlyoutRecords::read(ctx, first), FlyoutRecord::default(), "the column's record goes");
+    assert_eq!(FlyoutRecords::read(ctx, second), record, "the other column of the dock keeps its own");
+    forget_flyouts(ctx, dock);
+    assert_eq!(FlyoutRecords::read(ctx, second), FlyoutRecord::default(), "the dock's columns lose theirs together");
+}
+
+/// A popup shows another flyout than the one a moved record names it for: that record no longer names the popup.
+#[trial]
+fn reusing_a_popup_clears_the_moved_flyouts_open_record() {
+    let fixture = Fixture::new(|_| ());
+    let ctx = fixture.ctx();
+    let dock = global("iconic column", "reused popup");
+    let (column, moved) = (dock.with("column"), dock.with("moved"));
+    let ended = dock.with("ended");
+    let old = OpenFlyout { column, cell: 0, panel: PanelKey::of(&1_u8) };
+    FlyoutRecords::write(ctx, (dock, moved), FlyoutRecord { open: Some(old), ended: None });
+    FlyoutRecords::write(ctx, (dock, ended), FlyoutRecord { open: Some(old), ended: Some(old.panel) });
+
+    let new = OpenFlyout { panel: PanelKey::of(&2_u8), ..old };
+    FlyoutRecords::note_open(ctx, dock, new);
+
+    assert!(FlyoutRecords::with(ctx, |records| !records.0.contains_key(&moved)));
+    assert_eq!(FlyoutRecords::read(ctx, ended), FlyoutRecord { open: None, ended: Some(old.panel) });
+    assert_eq!(FlyoutRecords::read(ctx, column).open, Some(new));
+}
+
+/// `place_flyouts` moves a record to another dock, drops one without a place and one that the value names no longer, and
+/// leaves those of the other docks.
+#[trial]
+fn placing_flyouts_moves_records_between_docks() {
+    let fixture = Fixture::new(|_| ());
+    let ctx = fixture.ctx();
+    let dock = global("iconic column", "placed flyouts");
+    let (revealed, other) = (dock.with("revealed"), dock.with("other"));
+    let (from, to, missing, outside) = (dock.with("from"), revealed.with("to"), revealed.with("missing"), other.with("outside"));
+    let panel = PanelKey::of(&1_u8);
+    let record = FlyoutRecord { open: None, ended: Some(panel) };
+    FlyoutRecords::write(ctx, (dock, from), record);
+    FlyoutRecords::write(ctx, (revealed, missing), record);
+    // It stays with the column that the first record moves to.
+    FlyoutRecords::write(ctx, (revealed, to), FlyoutRecord { ended: Some(PanelKey::of(&2_u8)), ..record });
+    FlyoutRecords::write(ctx, (other, outside), record);
+
+    place_flyouts(ctx, &[dock, revealed], Some(panel), |(_, column), _| (column != missing).then_some((revealed, to)));
+
+    FlyoutRecords::with(ctx, |records| {
+        assert_eq!(records.0.get(&to), Some(&(revealed, record)));
+        assert_eq!(records.0.get(&outside), Some(&(other, record)));
+        assert!(!records.0.contains_key(&from));
+        assert!(!records.0.contains_key(&missing));
+    });
 }
 
 /// The panel whose flyout the host closed moves to another cell before the column runs again: its flyout stays closed.

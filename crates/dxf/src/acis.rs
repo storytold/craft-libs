@@ -239,10 +239,10 @@ pub enum Surface {
 /// (kept in the ACDSDATA section, see [`binary_data`]); `None` past [`MAX_BYTES`].
 pub fn text_data(region: &EntityRecord<'_>) -> Option<String> {
     let g = region.groups();
-    let marked = g.0.iter().any(|t| t.code == 100 && t.str_ref().is_some_and(|s| s.trim() == "AcDbModelerGeometry"));
+    let marked = model::outside_app(g.0).any(|(_, t)| t.code == 100 && t.str_ref().is_some_and(|s| s.trim() == "AcDbModelerGeometry"));
     let tags = if marked { g.subclass("AcDbModelerGeometry").0 } else { g.0 };
     let mut text = String::new();
-    for t in tags {
+    for (_, t) in model::outside_app(tags) {
         match t.code {
             1 => {
                 if !text.is_empty() {

@@ -107,6 +107,41 @@ fn paths_that_cross_at_an_anchor_leave_one_anchor_there() {
     }
 }
 
+/// vectorcraft#14836: what is left of the circle and of the rectangle when the Shape Builder erases
+/// the area both cover has one anchor at each crossing, whichever map its faces come from.
+#[test]
+fn what_an_erase_leaves_of_two_paths_has_one_anchor_at_each_crossing() {
+    let circle = shapes::ellipse(Rect::new(50.0, 50.0, 150.0, 150.0));
+    let rectangle = shapes::rectangle(Rect::new(100.0, 30.0, 180.0, 170.0));
+    let stack = [Shape::new(circle.clone(), NZ, 0), Shape::new(rectangle.clone(), NZ, 1)];
+    let half = area(&circle, NZ) / 2.0;
+    for (map, faces) in [("the planar map", shape_builder(&stack, true).regions), ("the arrangement", regions(&stack))] {
+        let both: Vec<&Region> = faces.iter().filter(|r| r.sources == [0, 1]).collect();
+        assert_eq!(both.len(), 1, "{map}: {faces:?}");
+        for (shape, anchors, want) in [(0, 3, half), (1, 7, area(&rectangle, NZ) - half)] {
+            let kept: Vec<&Region> = faces.iter().filter(|r| r.sources == [shape]).collect();
+            let left = FaceMerger::new(&stack).merge_rest(shape, &kept, &both);
+            assert_eq!(left.anchor_count(), anchors, "{map}, input {shape}: {left:?}\nfrom {kept:?}");
+            assert!(close(area(&left, NZ), want, 1e-6), "{map}, input {shape}: {left:?}");
+        }
+    }
+}
+
+/// A cut that takes 0.5 pt off the rounded bottom of a shape stays a cut 100,000 pt from the origin,
+/// where the allowance for rounding is wider than that. The cut's line runs on from the curve almost
+/// smoothly.
+#[test]
+fn a_shallow_cut_far_from_the_origin_is_kept() {
+    let (left, right, reach) = (99_000.0, 101_000.0, 2000.0 / 3.0);
+    let depth = -50.0 / 3.0;
+    let bowl = curved(&[[left, 50.0, left, 50.0, left + reach, depth], [right, 50.0, right - reach, depth, right, 50.0]]);
+    let cutter = shapes::rectangle(Rect::new(left, -10.0, right, 0.5));
+    let cut = boolean(&bowl, NZ, &cutter, NZ, BoolOp::Difference);
+    let bounds = cut.to_bezpath().bounding_box();
+    assert!((bounds.y0 - 0.5).abs() < 0.01, "{bounds:?}: {cut:?}");
+    assert_eq!(cut.anchor_count(), 4, "{cut:?}");
+}
+
 /// vectorcraft#14836: circles that cross anywhere leave one anchor at each crossing, in the same
 /// place in every face, so no gap opens between the faces.
 #[test]

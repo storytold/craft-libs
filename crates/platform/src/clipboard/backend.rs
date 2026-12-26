@@ -463,12 +463,15 @@ impl SystemClipboard {
     }
 
     /// Reads the SVG, text and file list of one captured offer on the paste worker.
-    /// Each field uses its ordinary format limits. A stale offer fails the whole read.
+    /// Each field uses its ordinary format limits. A stale offer fails the whole read, and so does a format on offer
+    /// whose transfer fails or gets no answer, so that the paste doesn't use another format in its place unnoticed.
+    /// An empty SVG counts as absent.
     pub fn read_paste_from(&mut self, captured: &SystemClipboardOffer, text_limit: u64, file_limit: usize) -> Result<SystemPaste, ClipboardError> {
         #[cfg(any(windows, target_os = "macos"))]
         return self.with_captured_offer(captured, |clipboard| {
             let text = clipboard.read(&[TEXT], text_limit)?.and_then(|text| String::from_utf8(text.data).ok());
-            let svg = clipboard.read(&[SVG], text_limit)?.map(|svg| svg.data);
+            // `read` fails for an empty SVG, which would lose the text and the files.
+            let svg = offer::read_encoded(&mut clipboard.offer, SVG, text_limit, &mut None)?.filter(|svg| !svg.is_empty());
             let files = if svg.is_none() { clipboard.read_files(file_limit)? } else { None };
             Ok(SystemPaste { svg, text, files })
         });

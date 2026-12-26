@@ -102,7 +102,8 @@ impl HelpEntry {
         self.action.as_ref()
     }
 
-    /// The description words: searched (word index, description tier), never shown.
+    /// The description words: searched (word index, description tier), never shown. Words of one or two characters are
+    /// searched only when they have Han, kana or Hangul letters.
     #[must_use]
     pub fn with_words(mut self, words: impl Into<String>) -> Self {
         self.words = Some(words.into());

@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use craft_font_catalog::{Catalog, Limits, Source};
+use craft_font_catalog::{Catalog, FaceInfo, FontFileError, Limits, Source};
 use craft_settings::store::{CONFIG_FILE, MAX_CONFIG_BYTES};
 use craft_settings::{LoadReport, Probe, ReadOnlyReason, SettingsStore};
 use tempfile::TempDir;
@@ -627,6 +627,92 @@ fn an_unrecognized_font_does_not_retry_when_the_catalog_is_unchanged() {
     assert!(!index.update(&catalog));
 }
 
+/// A link that takes a font's place leads to a file of the same size and modification time, so only the check of the
+/// opened file tells that it is outside the confined folder.
+#[cfg(unix)]
+#[test]
+fn a_font_in_a_confined_folder_is_not_read_through_a_link_out_of_it() {
+    let dir = TempDir::new().unwrap();
+    let (picked, elsewhere) = (dir.path().join("picked"), dir.path().join("elsewhere"));
+    std::fs::create_dir_all(&picked).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let (path, outside, away) = (picked.join("serif.ttf"), elsewhere.join("serif.ttf"), elsewhere.join("away.ttf"));
+    let (inside_bytes, outside_bytes) = (font("Mark Serif", "Regular", 1), font("Mark Serif", "Regular", 2));
+    assert_eq!(inside_bytes.len(), outside_bytes.len());
+    for (file, bytes) in [(&path, &inside_bytes), (&outside, &outside_bytes)] {
+        std::fs::write(file, bytes).unwrap();
+        std::fs::File::options().write(true).open(file).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    }
+    let catalog = Catalog::of_files(vec![path.clone()]);
+    catalog.set_confined_dirs(vec![picked]);
+    assert_eq!(catalog.faces().len(), 1);
+
+    std::fs::rename(&path, &away).unwrap();
+    std::os::unix::fs::symlink(&outside, &path).unwrap();
+    assert!(catalog.faces()[0].is_file_current(), "the size and time do not tell the two files apart");
+    let mut index = FaceIndex::new();
+    assert!(index.update(&catalog));
+    assert_eq!(index.faces().count(), 0, "the linked font has no id");
+    assert!(!index.update(&catalog), "the link does not rebuild the index");
+
+    // Added by its path, the linked font is read; the face of the confined folder takes nothing from that read.
+    let linked = id_of(&outside_bytes, "MarkSerif-Regular");
+    catalog.add_file(&path, Source::Document, &Limits::default()).unwrap();
+    assert!(index.update(&catalog));
+    assert_eq!(index.face(linked).unwrap().source, Source::Document);
+    catalog.remove_added(Source::Document);
+    assert!(index.update(&catalog));
+    assert_eq!(index.faces().count(), 0, "the linked font's id went with the added font");
+
+    std::fs::remove_file(&path).unwrap();
+    std::fs::rename(&away, &path).unwrap();
+    assert!(index.update(&catalog));
+    assert!(index.face(id_of(&inside_bytes, "MarkSerif-Regular")).is_some());
+    assert!(!index.update(&catalog));
+}
+
+/// The file is the same one, so its id is known, but it is no longer in the confined folder.
+#[cfg(unix)]
+#[test]
+fn a_cached_confined_font_is_unavailable_when_its_folder_moves_outside() {
+    let dir = TempDir::new().unwrap();
+    let picked = dir.path().join("picked");
+    let subfolder = picked.join("fonts");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&subfolder).unwrap();
+    let path = subfolder.join("serif.ttf");
+    let bytes = font("Mark Serif", "Regular", 1);
+    let id = id_of(&bytes, "MarkSerif-Regular");
+    std::fs::write(&path, bytes).unwrap();
+    let key = FileKey::at(&path).unwrap();
+    let catalog = Catalog::of_files(vec![path.clone()]);
+    catalog.set_confined_dirs(vec![picked]);
+    let mut index = FaceIndex::new();
+    assert!(index.update(&catalog));
+    assert!(index.face(id).is_some());
+
+    std::fs::rename(&subfolder, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &subfolder).unwrap();
+    assert_eq!(FileKey::at(&path), Some(key));
+    assert!(index.face(id).unwrap().is_file_current());
+    let added = font("Mark Sans", "Regular", 2);
+    let added_id = id_of(&added, "MarkSans-Regular");
+    catalog.add_bytes(added, Source::Document, &Limits::default()).unwrap();
+    assert!(index.update(&catalog));
+    assert!(index.face(added_id).is_some());
+    assert!(index.face(id).is_none());
+
+    std::fs::remove_file(&subfolder).unwrap();
+    std::fs::rename(&outside, &subfolder).unwrap();
+    assert!(index.update(&catalog));
+    assert!(index.face(id).is_some());
+}
+
+/// The error of a read that a later one may not have.
+fn timed_out() -> FontFileError {
+    std::io::Error::from(std::io::ErrorKind::TimedOut).into()
+}
+
 #[test]
 fn a_font_that_opens_but_fails_to_read_is_retried_less_and_less_often() {
     let dir = TempDir::new().unwrap();
@@ -638,7 +724,7 @@ fn a_font_that_opens_but_fails_to_read_is_retried_less_and_less_often() {
 
     // It fails once: the next call reads it.
     let mut index = FaceIndex::new();
-    let mut fails = |_: u32, _: &FileKey| Err(std::io::ErrorKind::TimedOut.into());
+    let mut fails = |_: &FaceInfo, _: &FileKey| Err(timed_out());
     assert!(index.update_with(&catalog, &mut fails));
     assert!(index.face(id).is_none());
     assert!(index.update(&catalog));
@@ -672,9 +758,9 @@ fn a_failing_font_waits_while_another_font_comes_back() {
 
     let mut index = FaceIndex::new();
     let mut read = Vec::new();
-    let mut fails = |_: u32, key: &FileKey| {
+    let mut fails = |_: &FaceInfo, key: &FileKey| {
         read.push(key.path.clone());
-        Err(std::io::ErrorKind::TimedOut.into())
+        Err(timed_out())
     };
     // The serif font fails at calls 1, 2 and 4, so its next try is call 8.
     let tried: Vec<u32> = (1..=5).filter(|_| index.update_with(&catalog, &mut fails)).collect();
@@ -698,7 +784,7 @@ fn a_failed_suitcase_read_is_made_once_for_all_its_faces() {
     let reads_of = |key: &FileKey| {
         let (mut file, mut reads) = (FileFaces::default(), 0);
         for face in faces.iter() {
-            assert!(file.id(face, key, &mut reads, &mut |_, _| Err(std::io::ErrorKind::TimedOut.into())).is_none());
+            assert!(file.id(face, key, &mut reads, &mut |_, _| Err(timed_out())).is_none());
         }
         reads
     };

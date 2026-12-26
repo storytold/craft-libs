@@ -322,6 +322,11 @@ pub(crate) struct Cost {
 impl Cost {
     const UNLIMITED: Cost = Cost { size: usize::MAX, steps: usize::MAX };
 
+    /// The bytes the references expand to, for a cost of [`EntityAllowance::cost`].
+    pub(crate) fn bytes(self) -> usize {
+        self.size
+    }
+
     fn plus(self, other: Cost) -> Cost {
         Cost { size: self.size.saturating_add(other.size), steps: self.steps.saturating_add(other.steps) }
     }
@@ -492,26 +497,35 @@ pub const MAX_ATTRIBUTE_WORK: usize = 1 << 28;
 /// reference to it. Also true when an entity's name is longer than 256 bytes, as its value isn't
 /// read.
 pub fn too_wide(svg: &str, most: usize, most_work: usize) -> bool {
+    document_attribute_work(svg, most, most_work).is_none()
+}
+
+/// What all elements of `svg` cost: the sum of each element's attribute count squared. None when
+/// [`too_wide`] is true.
+pub(crate) fn document_attribute_work(svg: &str, most: usize, most_work: usize) -> Option<usize> {
     let mut work = 0usize;
     let over = |attrs: usize, _closed: bool| {
         work = work.saturating_add(attrs.saturating_mul(attrs));
         attrs > most || work > most_work
     };
     if any_element(svg.as_bytes(), over) {
-        return true;
+        return None;
     }
     if !svg.contains("<!ENTITY") {
-        return false;
+        return Some(work);
     }
     let entities = declared(svg);
     if has_overlong_name(&entities) {
-        return true;
+        return None;
     }
     // Namespace entities, the usual ones, add nothing where they are referenced.
     let entities = leading_to_attributes(entities);
+    if entities.is_empty() {
+        return Some(work);
+    }
     let own = |_: &str, value: &str| Cost { size: attribute_work(value), steps: 0 };
     let (total, most) = (Cost { size: work, steps: 0 }, Cost { size: most_work, steps: usize::MAX });
-    !entities.is_empty() && references_come_to(svg, &entities, &own, total, most).is_none()
+    references_come_to(svg, &entities, &own, total, most).map(|cost| cost.size)
 }
 
 /// The `entities` whose values have attributes, and those that refer to one of them, directly or

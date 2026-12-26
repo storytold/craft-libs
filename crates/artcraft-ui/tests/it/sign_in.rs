@@ -7,13 +7,14 @@ use craft_artcraft_ui::{
 };
 use craft_ui::contract::Role;
 use craft_ui::dialog::DialogResult;
+use craft_ui::runtime::env::Direction;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::trial;
 use egui::{Key, vec2};
 
 use crate::support::{
     APP, DialogRig, OPENER, click, find, focused, has, inject_click, key, name, names, press_by_keyboard, press_by_screen_reader,
-    quiet_look_has_plain_text, said,
+    quiet_look_has_plain_text, reads_left_to_right, said,
 };
 
 const SPELLED: &str = "B, C, D, F, G, H, J, K";
@@ -330,6 +331,13 @@ fn a_new_account_and_another_page_name_are_explained() {
     let all = names(&rig.fixture);
     assert!(all.contains("This copy of Sample App will use the new account."), "{all}");
     assert!(all.contains("The page calls this app Sample Page."), "{all}");
+}
+
+#[trial]
+fn is_this_you_keeps_the_sign_in_front_of_the_name_on_a_right_to_left_screen() {
+    let mut rig = DialogRig::open(IdentityDialog::new(name("mira")));
+    rig.fixture.direction(Direction::Rtl).settle();
+    reads_left_to_right(&mut rig.fixture, &["@mira"]);
 }
 
 #[trial]

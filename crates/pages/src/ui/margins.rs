@@ -496,18 +496,29 @@ impl Component for MarginHandles<'_> {
                 *cx.press_slot::<Anchor>() = Some(Anchor(edges));
                 cx.begin();
             }
+            let to = |cx: &mut Cx<'_, Self>, coord: f32| {
+                let anchor = cx.press_slot::<Anchor>().map_or(edges, |anchor| anchor.0);
+                (anchor, dragged_margin(visible, f64::from(coord - origin) / scale, &self.rules(anchor, snap)))
+            };
             // The drag's start moves the edge as each later move does, in the same pass.
             match dragged {
                 Some(Drag::Start(coord) | Drag::To(coord)) => {
-                    let anchor = cx.press_slot::<Anchor>().map_or(edges, |anchor| anchor.0);
-                    let change = dragged_margin(visible, f64::from(coord - origin) / scale, &self.rules(anchor, snap));
+                    let (anchor, change) = to(cx, coord);
                     cx.propose(anchor.with(change));
                     if let PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } = press.phase {
                         let name = visible.name(&words).clone();
                         readout(cx, pos, &[(name, self.shown(&units, change.points))]);
                     }
                 }
-                Some(Drag::Release) => cx.commit(),
+                Some(Drag::Release) => {
+                    if cx.gesture().is_some()
+                        && let Some(coord) = divider::pointer_coord(cx, EDGE, visible.index(), &divider)
+                    {
+                        let (anchor, change) = to(cx, coord);
+                        cx.propose(anchor.with(change));
+                    }
+                    cx.commit();
+                }
                 _ => {}
             }
             if let Some(value) = cx.intents().take_set_value_at(EDGE.at(visible.index())) {

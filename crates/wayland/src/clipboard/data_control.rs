@@ -18,7 +18,7 @@ use super::{READ_STALL_TIMEOUT, ReadError, read_pipe};
 
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_device_v1::{self as device, ExtDataControlDeviceV1},
     ext_data_control_manager_v1::ExtDataControlManagerV1,
@@ -199,29 +199,44 @@ fn failed(error: impl std::fmt::Display) -> ReadError {
     ReadError::Failed(error.to_string())
 }
 
-/// A connection of its own to `WAYLAND_DISPLAY`; `None` when that names no compositor that answers by `end`.
-pub(super) fn connect_display(end: Instant) -> Result<Option<Connection>, ReadError> {
-    let Some(display) = std::env::var_os("WAYLAND_DISPLAY") else { return Ok(None) };
+/// How connecting to the compositor ended.
+pub(super) enum Reached {
+    Connected(Connection),
+    /// A compositor listens there, but took no connection: its listen queue is full, or the time ran out.
+    Busy,
+    /// `WAYLAND_DISPLAY` is unset, or nothing listens where it points.
+    Absent,
+}
+
+/// A connection of its own to `WAYLAND_DISPLAY`, made by `end`.
+pub(super) fn connect_display(end: Instant) -> Result<Reached, ReadError> {
+    let Some(display) = std::env::var_os("WAYLAND_DISPLAY") else { return Ok(Reached::Absent) };
     let mut path = PathBuf::from(display);
     if !path.is_absolute() {
-        let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute()) else { return Ok(None) };
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute());
+        let Some(runtime) = runtime else { return Ok(Reached::Absent) };
         path = runtime.join(path);
     }
-    let address = SocketAddrUnix::new(&path).map_err(failed)?;
+    connect_socket(&path, end)
+}
+
+fn connect_socket(path: &Path, end: Instant) -> Result<Reached, ReadError> {
+    let address = SocketAddrUnix::new(path).map_err(failed)?;
     let fd = socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::NONBLOCK | SocketFlags::CLOEXEC, None).map_err(failed)?;
     match connect(&fd, &address) {
         Ok(()) => {}
         Err(Errno::INPROGRESS) => {
             if poll_socket(&fd, PollFlags::OUT, end)?.is_empty() {
-                return Ok(None);
+                return Ok(Reached::Busy);
             }
             rustix::net::sockopt::socket_error(&fd).map_err(failed)?.map_err(failed)?;
         }
-        // A full Unix listen queue is unavailable for this one-shot read.
-        Err(Errno::AGAIN | Errno::CONNREFUSED | Errno::NOENT) => return Ok(None),
+        // A Unix socket gives this for a full listen queue.
+        Err(Errno::AGAIN) => return Ok(Reached::Busy),
+        Err(Errno::CONNREFUSED | Errno::NOENT) => return Ok(Reached::Absent),
         Err(error) => return Err(failed(error)),
     }
-    Connection::from_socket(UnixStream::from(fd)).map(Some).map_err(failed)
+    Connection::from_socket(UnixStream::from(fd)).map(Reached::Connected).map_err(failed)
 }
 
 fn flush(queue: &EventQueue<ReadState>, end: Instant) -> Result<bool, ReadError> {
@@ -267,7 +282,7 @@ fn sync(queue: &mut EventQueue<ReadState>, state: &mut ReadState, display: &WlDi
 }
 
 pub(super) fn read_marked(mime: &str, marker: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ReadError> {
-    let Some(connection) = connect_display(end)? else { return Ok(None) };
+    let Reached::Connected(connection) = connect_display(end)? else { return Ok(None) };
     read_connection(&connection, mime, marker, limit, end)
 }
 
@@ -323,6 +338,26 @@ mod tests {
         assert_eq!(marked_type(&offers, &1), Some("application/example"));
         assert_eq!(marked_type(&offers, &2), None);
         assert_eq!(marked_type(&offers, &3), None);
+    }
+
+    #[test]
+    fn a_compositor_whose_listen_queue_is_full_is_not_an_absent_one() {
+        let path = std::env::temp_dir().join(format!("craft-wayland-full-queue-{}", std::process::id()));
+        let reach = || connect_socket(&path, Instant::now() + Duration::from_secs(3600)).unwrap();
+        assert!(matches!(reach(), Reached::Absent), "nothing listens there");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // With a backlog of 0, Linux queues one connection that nobody accepted and turns the next one away.
+        rustix::net::listen(&listener, 0).unwrap();
+        let queued = reach();
+        let refused = reach();
+        drop(listener);
+        let closed = reach();
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(queued, Reached::Connected(_)));
+        assert!(matches!(refused, Reached::Busy));
+        assert!(matches!(closed, Reached::Absent), "the compositor is gone");
+        assert!(crate::clipboard::WaylandClipboard::start_reached("test-full-queue", refused).is_err());
+        assert!(matches!(crate::clipboard::WaylandClipboard::start_reached("test-no-compositor", closed), Ok(None)));
     }
 
     #[test]

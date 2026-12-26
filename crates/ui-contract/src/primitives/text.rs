@@ -659,7 +659,7 @@ impl TextRun<'_> {
     /// The width of the run at its readable least, using the whole layout already found by `least`.
     fn compute_least_width(&self, ctx: &Context, env: &TextEnv<'_>, whole: f32) -> f32 {
         let full = self.full_text_cow();
-        let ends: Vec<usize> = full.char_indices().map(|(at, _)| at).chain([full.len()]).collect();
+        let ends = shown_ends(&full, 0..full.len());
         if ends.len() - 1 <= Self::READABLE_CHARACTERS + 1 {
             return whole;
         }
@@ -669,7 +669,7 @@ impl TextRun<'_> {
         // name whole after the ellipsis when the name is too short to cut.
         let least = if self.wrap == Wrap::ElidePath {
             let (name, separator) = path_name(&full);
-            let name_ends: Vec<usize> = full[name.clone()].char_indices().map(|(at, _)| name.start + at).chain([name.end]).collect();
+            let name_ends = shown_ends(&full, name.clone());
             match separator {
                 _ if name_ends.len() - 1 > Self::READABLE_CHARACTERS + 1 => {
                     width(&cut_pieces(&full, &name_ends, name, Wrap::Elide, Self::READABLE_CHARACTERS))
@@ -771,8 +771,7 @@ impl TextRun<'_> {
     /// The cut of `kept` (bytes of `full`) at `wrap`'s place that keeps the most characters within `max_width`, found
     /// by bisection over the character count; at least the ellipsis alone.
     fn fit(layout: &dyn Fn(&[Piece]) -> Cut, full: &str, kept: Range<usize>, wrap: Wrap, max_width: f32) -> Cut {
-        let text = full.get(kept.clone()).unwrap_or_default();
-        let ends: Vec<usize> = text.char_indices().map(|(at, _)| kept.start + at).chain([kept.end]).collect();
+        let ends = shown_ends(full, kept.clone());
         let total = ends.len() - 1;
         let cut = |count: usize| cut_pieces(full, &ends, kept.clone(), wrap, count);
         let (mut lo, mut hi) = (0, total.saturating_sub(1));
@@ -928,6 +927,16 @@ fn path_name(full: &str) -> (Range<usize>, Option<usize>) {
     (separator.map_or(0, |at| at + 1)..end, separator)
 }
 
+fn is_direction_mark(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// The start of each visible character in `kept`, followed by the end of `kept`.
+fn shown_ends(full: &str, kept: Range<usize>) -> Vec<usize> {
+    let text = full.get(kept.clone()).unwrap_or_default();
+    text.char_indices().filter(|(_, c)| !is_direction_mark(*c)).map(|(at, _)| kept.start + at).chain([kept.end]).collect()
+}
+
 /// The pieces of `kept` (bytes of `full`; `ends` holds where each of its characters starts, then its end) cut at
 /// `wrap`'s place to keep `count` characters and one ellipsis, less the white space before the ellipsis.
 fn cut_pieces(full: &str, ends: &[usize], kept: Range<usize>, wrap: Wrap, count: usize) -> Vec<Piece> {
@@ -937,8 +946,20 @@ fn cut_pieces(full: &str, ends: &[usize], kept: Range<usize>, wrap: Wrap, count:
         Wrap::ElideMiddle => (count - count / 4, count / 4),
         _ => (count, 0),
     };
-    let head_end = kept.start + full.get(kept.start..ends[head]).unwrap_or_default().trim_end().len();
-    let mut pieces = vec![Piece::Keep(kept.start..head_end), Piece::Ellipsis, Piece::Keep(ends[total - tail]..kept.end)];
+    let head_end = if head == 0 {
+        kept.start
+    } else {
+        let prefix = full.get(kept.start..ends[head]).unwrap_or_default();
+        let before_marks = prefix.trim_end_matches(|c| is_direction_mark(c) && !matches!(c, '\u{2069}' | '\u{202C}'));
+        let trimmed = before_marks.trim_end();
+        kept.start + if trimmed.len() < before_marks.len() { trimmed.len() } else { prefix.len() }
+    };
+    let tail_start = if tail == 0 {
+        kept.end
+    } else {
+        kept.start + full.get(kept.start..ends[total - tail]).unwrap_or_default().trim_end_matches(is_direction_mark).len()
+    };
+    let mut pieces = vec![Piece::Keep(kept.start..head_end), Piece::Ellipsis, Piece::Keep(tail_start..kept.end)];
     pieces.retain(|piece| !matches!(piece, Piece::Keep(range) if range.is_empty()));
     pieces
 }
@@ -1147,8 +1168,8 @@ impl ReadingMeasure {
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod memo_tests {
     use super::{
-        Arc, BUDGET_BYTES, Context, Cow, Direction, HAlign, Span, StackFacts, StyleColor, TextEnv, TextRun, TypeRole, UNUSED_PASSES, UiTokens, Wrap,
-        with_memo,
+        Arc, BUDGET_BYTES, Context, Cow, Direction, HAlign, Piece, Span, StackFacts, StyleColor, TextEnv, TextRun, TypeRole, UNUSED_PASSES, UiTokens,
+        Wrap, cut_pieces, shown_ends, with_memo,
     };
     use crate::testing::trial;
     use craft_theme::{Appearance, Contrast, Mode, Size, TextSize, builtins, resolve};
@@ -1189,6 +1210,66 @@ pub(crate) mod memo_tests {
         // This counter counts every text_layout::layout call, including an egui galley-cache hit.
         // One unbounded whole layout and one cut layout are required.
         assert_eq!(crate::runtime::measure::last_pass_text_layouts(&ctx), 2);
+    }
+
+    /// The marks that set a name's direction do not count as characters it keeps at its least.
+    #[trial]
+    fn direction_marks_do_not_narrow_the_readable_least() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let ctx = Context::default();
+        ctx.set_fonts(crate::fonts::deflated_default_definitions());
+        pass(&ctx, |ctx| {
+            // The run's least width and what it shows in it, without the marks.
+            let least = |text: &str, wrap: Wrap| {
+                let mut run = TextRun::new(text);
+                run.wrap = wrap;
+                let room = run.least(ctx, &env).width;
+                (room, craft_i18n::strip_isolates(run.layout(ctx, &env, room).galley.text()))
+            };
+            let pixel = 1.0 / ctx.pixels_per_point();
+            for (text, wrap) in [("@mira", Wrap::Elide), ("@mirabelle", Wrap::Elide), ("pictures/mirabelle", Wrap::ElidePath)] {
+                let ((plain, shown), (marked, marked_shown)) = (least(text, wrap), least(&format!("\u{2068}{text}\u{2069}"), wrap));
+                assert_eq!(marked_shown, shown, "{text}: with marks, and without");
+                assert!((plain - marked).abs() < pixel, "{text}: {marked} with marks, {plain} without");
+            }
+            let short = TextRun::new("\u{2068}@mira\u{2069}").elide().least(ctx, &env);
+            assert!(short.width >= short.whole.size().x, "a short name is never cut");
+            // The cut shown at that width counts the characters the same way: the narrow last one keeps its place.
+            assert_eq!(least("\u{2068}abcWWWWWi\u{2069}", Wrap::ElideMiddle).1, "abc\u{2026}i");
+        });
+    }
+
+    /// What each of `pieces`, cut from `full`, shows.
+    fn shown_pieces<'a>(full: &'a str, pieces: &[Piece]) -> Vec<&'a str> {
+        let shown = |piece: &Piece| match piece {
+            Piece::Keep(range) => &full[range.clone()],
+            Piece::Ellipsis => "\u{2026}",
+        };
+        pieces.iter().map(shown).collect()
+    }
+
+    #[trial]
+    fn start_elision_keeps_the_direction_marks_before_the_suffix() {
+        for (full, expected) in [("WWWW \u{2066}@abc\u{2069}", "\u{2066}@abc\u{2069}"), ("\u{202E}AAAA\u{202C} file", "file")] {
+            let kept = 0..full.len();
+            let ends = shown_ends(full, kept.clone());
+            let pieces = cut_pieces(full, &ends, kept, Wrap::ElideStart, 4);
+            assert_eq!(shown_pieces(full, &pieces), ["\u{2026}", expected]);
+        }
+    }
+
+    #[trial]
+    fn end_elision_trims_whitespace_before_direction_marks() {
+        for (full, count, expected) in [
+            ("abc \u{2068}filename\u{2069}", 4, "abc"),
+            ("abc \u{2067}\u{05D0}\u{05D1} \u{2069}filename", 7, "abc \u{2067}\u{05D0}\u{05D1} \u{2069}"),
+        ] {
+            let kept = 0..full.len();
+            let ends = shown_ends(full, kept.clone());
+            let pieces = cut_pieces(full, &ends, kept, Wrap::Elide, count);
+            assert_eq!(shown_pieces(full, &pieces), [expected, "\u{2026}"]);
+        }
     }
 
     #[trial]

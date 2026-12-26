@@ -4,9 +4,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['crates/theme/**', 'crates/theme-store/**', 'crates/atomic/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'vendor/skrifa/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/theme.yml']
+    # craft-host, craft-platform, craft-quit and craft-settings have web-only code that craft-theme-editor builds on.
+    paths: ['crates/theme/**', 'crates/theme-store/**', 'crates/theme-editor/**', 'crates/atomic/**', 'crates/host/**', 'crates/platform/**', 'crates/quit/**', 'crates/settings/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'vendor/skrifa/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/theme.yml']
   pull_request:
-    paths: ['crates/theme/**', 'crates/theme-store/**', 'crates/atomic/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'vendor/skrifa/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/theme.yml']
+    paths: ['crates/theme/**', 'crates/theme-store/**', 'crates/theme-editor/**', 'crates/atomic/**', 'crates/host/**', 'crates/platform/**', 'crates/quit/**', 'crates/settings/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'vendor/skrifa/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/theme.yml']
 
 concurrency:
   # A pull request and main each have one group, so a newer push cancels the queued or running run
@@ -47,3 +48,4 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       - run: cargo test -p craft-theme-store --all-features --locked
       - run: cargo check -p craft-theme-store --all-features --locked --target wasm32-unknown-unknown
+      - run: cargo check -p craft-theme-editor --all-features --locked --target wasm32-unknown-unknown

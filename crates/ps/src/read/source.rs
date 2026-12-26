@@ -46,7 +46,7 @@ pub enum Kind {
     Bytes(Rc<Vec<u8>>),
     /// A window onto a string's storage, read in place (`token`, executing a string).
     Shared {
-        buf: Rc<std::cell::RefCell<Vec<u8>>>,
+        buf: Rc<crate::read::obj::Storage<u8>>,
         off: usize,
         len: usize,
     },
