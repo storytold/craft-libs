@@ -299,10 +299,14 @@ pub struct PreviewPane<'a> {
     #[prop(quantity = "aspect ratio")]
     aspect: Option<f32>,
     /// A small picture of the first page beside its caption, as a document dialog shows it, not a well across the
-    /// dialog: the pane is a fixed sample-sized box and the view is fitted.
+    /// dialog: the pane is a page-shaped box, as wide as `thumbnail_width` (the sample size when that is unset), and
+    /// the view is fitted.
     #[prop]
     thumbnail: bool,
-    /// Optional width of a document thumbnail, bounded by the available window.
+    /// Optional width of a document thumbnail. The pane is this wide but capped by both dimensions of the content
+    /// area (45% of its width, and the width of a page-shaped box as tall as 35% of its height), so it can be
+    /// narrower than asked. The caps limit the width only: unless the pane is `fixed` or `sized`, it is still at
+    /// least the plot height tall. A zero, negative or non-finite width is ignored and the pane uses the sample size.
     #[prop(quantity = "points, from the host's document thumbnail preference")]
     thumbnail_width: Option<f32>,
     /// The view after this pass, when the user changed it.
