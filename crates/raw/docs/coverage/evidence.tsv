@@ -595,4 +595,4 @@ Canon	EOS 10D	verified	corpus: crates/raw/tests/it/corpus.rs (xtask RAW_SAMPLES;
 Canon	EOS 300D (EOS Digital Rebel, EOS Kiss Digital)	verified	corpus: crates/raw/tests/it/corpus.rs (xtask RAW_SAMPLES; 3 files)
 Canon	PowerShot G1	verified	corpus: crates/raw/tests/it/corpus.rs (xtask RAW_SAMPLES)
 Canon	PowerShot G6	verified	corpus: crates/raw/tests/it/corpus.rs (xtask RAW_SAMPLES)
-Canon	PowerShot G5	preview	CRW entropy anomaly (craft-libs crates/crw/clean-room/02-crw-format.md section 4); embedded JPEG
+Canon	PowerShot G5	verified	crates/crw/tests/samples.json (sensor hash and camera JPEG check in crates/crw/clean-room/05-g5.md)
