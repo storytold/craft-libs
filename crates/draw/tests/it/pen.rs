@@ -172,6 +172,46 @@ fn pen_arrows_nudge_the_last_anchor_and_handles_inside_the_drawing_gesture() {
     assert_eq!(p.kinds().into_iter().filter(|kind| *kind == "commit").count(), 1);
 }
 
+/// The Curvature Pen's arrow keys move the anchor pressed last with its handles, and nothing is solved again; after
+/// Backspace the last anchor is theirs, and an anchor of the path the draft carries on is never moved.
+#[trial]
+fn curvature_arrows_nudge_the_pressed_anchor_without_solving_the_curve_again() {
+    let mut p = pen();
+    p.fixture.tool_mut().mode(PenMode::Curvature);
+    for (x, y) in [(60.0, 160.0), (120.0, 60.0), (200.0, 160.0), (280.0, 60.0), (120.0, 60.0)] {
+        p.click_doc(x, y);
+    }
+    let mut want = p.draft();
+    assert_eq!(want.knots.len(), 4, "the last click took an anchor");
+    p.fixture.fixture().key(egui::Key::ArrowDown, Modifiers::NONE);
+    p.fixture.fixture().key(egui::Key::ArrowDown, Modifiers::SHIFT);
+    p.sync();
+    let by = DocVec::new(0.0, 11.0);
+    let nudge = |knot: &mut Knot, by: DocVec| {
+        knot.anchor += by;
+        knot.in_ctrl += by;
+        knot.out_ctrl += by;
+    };
+    nudge(&mut want.knots[1], by);
+    assert_eq!(p.draft(), want);
+    p.click_doc(120.0, 71.0);
+    assert_eq!(p.draft(), want, "a click on an anchor solves nothing either");
+
+    p.fixture.fixture().key(egui::Key::Backspace, Modifiers::NONE);
+    p.sync();
+    let mut want = p.draft();
+    assert_eq!(want.knots.len(), 3);
+    p.fixture.fixture().key(egui::Key::ArrowRight, Modifiers::NONE);
+    p.sync();
+    nudge(&mut want.knots[2], DocVec::new(1.0, 0.0));
+    assert_eq!(p.draft(), want, "the last anchor after Backspace");
+
+    p.fixture.tool_mut().kept(3);
+    p.fixture.fixture().key(egui::Key::ArrowRight, Modifiers::NONE);
+    p.sync();
+    assert_eq!(p.draft(), want, "a carried anchor stays");
+}
+
 #[trial]
 fn pen_arrows_leave_empty_foreign_and_pressed_drafts_alone() {
     let mut p = pen();
@@ -1107,6 +1147,64 @@ fn three_curvature_clicks_give_three_anchors() {
             assert!(pen.kinds().iter().filter(|kind| **kind == "update").count() > updates, "{what}: an Update");
         }
     }
+}
+
+// ---- Curvature Pen: Delete on the selected anchor (storytold/photocraft#12696) ----
+
+/// Five anchors of a wave: A, B, C, D, E.
+const WAVE: [(f64, f64); 5] = [(50.0, 140.0), (125.0, 65.0), (200.0, 140.0), (275.0, 65.0), (350.0, 140.0)];
+
+/// A Curvature Pen with the anchors of `points` clicked in drawing order.
+fn curvature_drawn(points: &[(f64, f64)]) -> Pen {
+    let mut pen = pen();
+    pen.fixture.tool_mut().mode(PenMode::Curvature);
+    for &(x, y) in points {
+        pen.click_doc(x, y);
+    }
+    pen
+}
+
+impl Pen {
+    fn delete_key(&mut self, key: egui::Key) {
+        self.fixture.fixture().key(key, Modifiers::NONE);
+        self.sync();
+    }
+}
+
+/// A click on an anchor of the draft shows it filled in place of the last one, and Delete and Backspace remove it: the
+/// curve is the one drawn through the anchors left, in the same open gesture. The next key takes the last anchor.
+#[trial]
+fn delete_removes_the_clicked_curvature_anchor_and_solves_the_curve_again() {
+    for key in [egui::Key::Delete, egui::Key::Backspace] {
+        let mut pen = curvature_drawn(&WAVE);
+        let five = pen.draft();
+        let marks = |pen: &mut Pen| {
+            let at = [WAVE[2], WAVE[4]].map(|(x, y)| pen.at(x, y));
+            let shapes = pen.fixture.fixture().frame_shapes();
+            at.map(|at| colours_at(&shapes, at))
+        };
+        let [open, filled] = marks(&mut pen);
+        assert_ne!(open, filled, "the last anchor is the selected one");
+        pen.click_doc(WAVE[2].0, WAVE[2].1);
+        assert_eq!(pen.draft(), five, "a click on an anchor only selects it");
+        assert_eq!(marks(&mut pen), [filled, open], "the clicked anchor shows as the selected one");
+
+        pen.delete_key(key);
+        assert_eq!(pen.draft(), curvature_drawn(&[WAVE[0], WAVE[1], WAVE[3], WAVE[4]]).draft(), "{key:?}: C is gone");
+        assert!(pen.kinds().ends_with(&["update"]), "{key:?}: the draft stays open: {:?}", pen.kinds());
+        pen.delete_key(key);
+        assert_eq!(pen.draft(), curvature_drawn(&[WAVE[0], WAVE[1], WAVE[3]]).draft(), "{key:?}: then the last anchor");
+    }
+}
+
+/// The host's Undo takes back the last anchor whichever is selected.
+#[trial]
+fn remove_last_takes_back_the_last_anchor_with_another_one_selected() {
+    let mut pen = curvature_drawn(&WAVE);
+    pen.click_doc(WAVE[2].0, WAVE[2].1);
+    assert!(pen.fixture.tool_mut().remove_last());
+    pen.sync();
+    assert_eq!(pen.draft(), curvature_drawn(&WAVE[..4]).draft());
 }
 
 // ---- The Rubber Band preview of the Curvature mode (storytold/photocraft#12756) ----
