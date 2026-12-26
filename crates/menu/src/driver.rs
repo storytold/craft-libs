@@ -193,9 +193,11 @@ impl Dispatch {
         event
     }
 
-    pub(crate) fn windowless_shortcuts(&self) -> bool {
+    /// Only a shortcut that would otherwise reach a window as a key becomes a click here.
+    pub(crate) fn converts_to_click(&self, command: &CommandRef, shortcut: Option<&Chord>, layout: bool, mods: Mods) -> bool {
         let gate = self.lock().gate;
-        gate.no_window && !gate.recording_shortcut
+        let event = |gate| chosen_event(command, shortcut, layout, Some(mods), gate);
+        gate.no_window && matches!(event(gate.no_window(false)), Event::Key(_)) && matches!(event(gate), Event::Click(_))
     }
 
     fn lock(&self) -> MutexGuard<'_, Shared> {

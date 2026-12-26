@@ -46,7 +46,7 @@ pub(super) fn run() {
         assert_eq!(got.r#type(), event.r#type());
         got
     };
-    let key_down = |chars: &str, code: u16, flags: NSEventModifierFlags| {
+    let key_down = |chars: &str, code: u16, flags: NSEventModifierFlags, repeat: bool| {
         let s = NSString::from_str(chars);
         NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
             NSEventType::KeyDown,
@@ -57,7 +57,7 @@ pub(super) fn run() {
             None,
             &s,
             &s,
-            false,
+            repeat,
             code,
         )
         .expect("a key event")
@@ -82,6 +82,9 @@ pub(super) fn run() {
     let bar = |documents: usize| {
         let mut bar = sample::sample(false, true);
         if let Some(view) = bar.menus.iter_mut().find(|m| m.role == MenuRole::View) {
+            let mut assigned = Item::new("view.layout", "Layout").shortcut(sample::chord("Cmd+L"));
+            assigned.layout_shortcut = true;
+            view.children.push(Node::Item(assigned));
             view.children.push(Node::Item(Item::new("view.rulers", "Rulers").shortcut(sample::chord("Cmd+R"))));
             view.children
                 .push(Node::Item(Item::new("layer.mergeVisible", "Merge Visible").alternate(Alternate::new(Mods::ALT, "layer.stampVisible"))));
@@ -141,7 +144,7 @@ pub(super) fn run() {
     assert!(new_enabled(&main_menu()), "New is enabled again");
 
     // A key equivalent: ⌘R reaches egui as the key press ⌘R, once, and is no click.
-    let press = dequeue(&key_down("r", 15, NSEventModifierFlags::Command));
+    let press = dequeue(&key_down("r", 15, NSEventModifierFlags::Command, false));
     assert!(main_menu().performKeyEquivalent(&press), "⌘R is View › Rulers' key equivalent");
     let (seen, clicks) = pass(&mut menu, &mut frames);
     let keys: Vec<_> = seen
@@ -151,6 +154,15 @@ pub(super) fn run() {
     // AppKit took only the key-down, and egui-winit passes on no key-up of it: the menu adds the release.
     assert_eq!(keys, [(egui::Key::R, true, true), (egui::Key::R, false, true)], "the key press and its release");
     assert!(clicks.is_empty(), "a key equivalent is no click: {clicks:?}");
+
+    // A repeat of a converted shortcut is suppressed. Layout shortcuts already ran as clicks.
+    menu.set_gate(Gate::default().no_window(true));
+    for (chars, code, expected) in [("r", 15, vec![]), ("l", 37, vec![CommandRef::new("view.layout")])] {
+        let press = dequeue(&key_down(chars, code, NSEventModifierFlags::Command, true));
+        assert!(main_menu().performKeyEquivalent(&press));
+        assert_eq!(pass(&mut menu, &mut frames).1, expected, "repeating ⌘{chars} without a window");
+    }
+    menu.set_gate(Gate::default());
 
     // A click: View › Rulers chosen with the mouse comes back as a click, and no key press reaches egui.
     let view = submenu(&main_menu(), "View");
@@ -162,11 +174,17 @@ pub(super) fn run() {
     assert_eq!(clicks, [CommandRef::new("view.rulers")], "the click");
 
     // ↩ inside the open menu is a key-down without ⌘: still a click.
-    dequeue(&key_down("\r", 36, NSEventModifierFlags::empty()));
+    dequeue(&key_down("\r", 36, NSEventModifierFlags::empty(), false));
     view.performActionForItemAtIndex(rulers);
     let (seen, clicks) = pass(&mut menu, &mut frames);
     assert!(!seen.iter().any(|e| matches!(e, egui::Event::Key { .. })), "↩ in the menu is a click: {seen:?}");
     assert_eq!(clicks, [CommandRef::new("view.rulers")], "↩ on Rulers");
+
+    menu.set_gate(Gate::default().no_window(true));
+    dequeue(&key_down("\r", 36, NSEventModifierFlags::empty(), true));
+    view.performActionForItemAtIndex(rulers);
+    assert_eq!(pass(&mut menu, &mut frames).1, [CommandRef::new("view.rulers")], "a repeating Return is still a click");
+    menu.set_gate(Gate::default());
 
     // A row with an alternate: a plain click runs the row's command, a click with ⌥ held runs the alternate.
     let merge = index(&view, "Merge Visible");
