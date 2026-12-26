@@ -686,6 +686,7 @@ pub(crate) struct Scale {
     pub max: f64,
     step: Option<f64>,
     kind: SliderScale,
+    reversed: bool,
     /// The decimals typed values keep, where the control knows them ([`Scale::places`]).
     typed: Option<usize>,
     /// How a value is rounded before the host gets it, where the control knows it.
@@ -763,7 +764,17 @@ impl Scale {
         };
         debug_assert!(fits, "a slider's {kind:?} scale does not fit {min}..={max}");
         let step = step.filter(|step| step.is_finite() && *step > 0.0);
-        Scale { min, max, step, kind: if fits { kind } else { SliderScale::Linear }, typed: None, committed: None, stored: None }
+        Scale { min, max, step, kind: if fits { kind } else { SliderScale::Linear }, reversed: false, typed: None, committed: None, stored: None }
+    }
+
+    /// Reverse only the presentation mapping, retaining ascending model values and steps.
+    pub fn reversed(mut self, on: bool) -> Self {
+        self.reversed = on;
+        self
+    }
+
+    fn unreversed(&self) -> Self {
+        Self { reversed: false, ..*self }
     }
 
     /// The scale of values that keep `typed` decimals when typed, and that are rounded as `committed` says and then, in
@@ -779,10 +790,10 @@ impl Scale {
     /// Where `value` lies along the track, 0 at the start edge and 1 at the end edge.
     pub fn position(&self, value: f64) -> f64 {
         if self.span() <= 0.0 {
-            return 0.0;
+            return if self.reversed { 1.0 } else { 0.0 };
         }
         let linear = ((value - self.min) / self.span()).clamp(0.0, 1.0);
-        match self.kind {
+        let position = match self.kind {
             SliderScale::Linear => linear,
             SliderScale::Power(k) => linear.powf(1.0 / f64::from(k)),
             SliderScale::Log => ((value.max(self.min) / self.min).ln() / (self.max / self.min).ln()).clamp(0.0, 1.0),
@@ -792,12 +803,14 @@ impl Scale {
                 let projected = position(value, self.min, self.max);
                 if projected.is_finite() { projected.clamp(0.0, 1.0) } else { (value - self.min) / self.span() }
             }
-        }
+        };
+        if self.reversed { 1.0 - position } else { position }
     }
 
     /// The value at `position` along the track, unsnapped: the inverse of [`Scale::position`].
     pub fn at_position(&self, position: f64) -> f64 {
         let t = position.clamp(0.0, 1.0);
+        let t = if self.reversed { 1.0 - t } else { t };
         match self.kind {
             SliderScale::Linear => self.min + t * self.span(),
             SliderScale::Power(k) => self.min + t.powf(f64::from(k)) * self.span(),
@@ -858,7 +871,14 @@ impl Scale {
     /// values; a positional scale takes its own small step.
     fn steps(&self, value: f64, (low, high): (f64, f64), notch: Option<f64>) -> ValueSteps {
         if self.by_position() {
-            return ValueSteps::new(self.position(value), self.position(low), self.position(high), self.small_position(), LARGE_POSITION);
+            let ascending = self.unreversed();
+            return ValueSteps::new(
+                ascending.position(value),
+                ascending.position(low),
+                ascending.position(high),
+                self.small_position(),
+                LARGE_POSITION,
+            );
         }
         let small = self.small();
         let steps = ValueSteps::new(value, f64::NEG_INFINITY, f64::INFINITY, small, small * LARGE_STEPS);
@@ -881,7 +901,7 @@ impl Scale {
 
     /// The value nearest a result of [`Scale::steps`], on the stops and between `low` and `high`.
     fn nearest(&self, next: f64, (low, high): (f64, f64)) -> f64 {
-        let value = if self.by_position() { self.at_position(next) } else { next };
+        let value = if self.by_position() { self.unreversed().at_position(next) } else { next };
         self.snap(value.clamp(low, high)).clamp(low, high)
     }
 

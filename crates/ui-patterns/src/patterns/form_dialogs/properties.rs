@@ -477,7 +477,7 @@ impl<'a> PropertiesDialog<'a> {
             if let Some(canvas) = canvas {
                 form.keep_view_open(canvas);
             }
-            let mut show_group = |ui: &mut Ui, params: &[Param], group_read_only: bool| {
+            let mut show_group = |ui: &mut Ui, params: &[Param], group_read_only: bool, tab: Option<usize>| {
                 let mut group = ParamRows::new(title.clone(), params, Bind::bound(&mut *fields))
                     .read_only(group_read_only)
                     .after_slider(AfterSlider::FocusNumber);
@@ -488,6 +488,7 @@ impl<'a> PropertiesDialog<'a> {
                     group = group.drawn_colors(drawn);
                 }
                 let next = group.show(ui);
+                let next = if let Some(tab) = tab { next.on_tab(tab) } else { next };
                 let mut results = rows.borrow_mut();
                 let earlier = results.take();
                 *results = Some(match earlier {
@@ -497,14 +498,14 @@ impl<'a> PropertiesDialog<'a> {
             };
             let shared_scope = |scope: &mut crate::runtime::env::Overrides| scope.id_salt = Some(unique("properties.shared"));
             if shared_rows == SharedRows::Above && !shared.is_empty() {
-                with_env(ui, shared_scope, |ui| show_group(ui, &shared, read_only));
+                with_env(ui, shared_scope, |ui| show_group(ui, &shared, read_only, None));
             }
             let mut show_rows = |ui: &mut Ui, current: usize| {
                 if let Some(params) = per_tab.get(current) {
-                    show_group(ui, params, read_only || tabs[current].read_only);
+                    show_group(ui, params, read_only || tabs[current].read_only, Some(current));
                 }
                 if shared_rows == SharedRows::Below && !shared.is_empty() {
-                    with_env(ui, shared_scope, |ui| show_group(ui, &shared, read_only));
+                    with_env(ui, shared_scope, |ui| show_group(ui, &shared, read_only, None));
                 }
             };
             let titles = Titles(&tabs);

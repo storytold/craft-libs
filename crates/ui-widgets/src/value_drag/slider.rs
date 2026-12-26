@@ -130,6 +130,9 @@ pub struct Slider<'a> {
     /// How positions along the track map to values.
     #[prop]
     scale: SliderScale,
+    /// Reverse the track presentation without changing numeric keyboard steps.
+    #[prop]
+    reversed: bool,
     /// The axis the track runs along: `Y` runs it bottom to top (not mirrored by right-to-left), the thumb travels
     /// vertically and Up and Page Up raise the value.
     #[style_key]
@@ -303,6 +306,7 @@ impl<'a> Slider<'a> {
             step: None,
             stepper: None,
             scale: SliderScale::Linear,
+            reversed: false,
             axis: craft_behavior::flow::Axis::X,
             fill: SliderFill::Start,
             hue: None,
@@ -411,7 +415,7 @@ impl<'a> Slider<'a> {
     }
 
     fn track_scale(&self) -> Scale {
-        Scale::new(&self.range, self.step, self.scale).places(self.typed_decimals, self.committed, self.stored_decimals)
+        Scale::new(&self.range, self.step, self.scale).places(self.typed_decimals, self.committed, self.stored_decimals).reversed(self.reversed)
     }
 
     fn key_value(&self, from: Option<f64>, scale: &Scale, movement: NavMove, mods: MoveMods, mac: bool) -> Option<f64> {
@@ -933,6 +937,7 @@ impl Component for Slider<'_> {
             let reach = along.reach(position);
             let span = match self.fill {
                 SliderFill::None => None,
+                SliderFill::Start if self.reversed => Some((reach, along.reach(1.0))),
                 SliderFill::Start => Some((0.0, reach)),
                 SliderFill::From(origin) => {
                     let origin = along.reach(scale.position(scale.place(origin)));
