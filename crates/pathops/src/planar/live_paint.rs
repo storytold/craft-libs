@@ -1,5 +1,6 @@
 use super::index::segment_footprint;
 use super::map::build;
+use super::touch::{Turning, can_be_parallel, gap_contact};
 use super::*;
 use std::hash::{Hash, Hasher};
 
@@ -190,7 +191,7 @@ impl Track {
 }
 
 /// Do two boxes (lines' boxes included, which have no area) touch or overlap?
-fn boxes_meet(a: kurbo::Rect, b: kurbo::Rect) -> bool {
+pub(super) fn boxes_meet(a: kurbo::Rect, b: kurbo::Rect) -> bool {
     a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
 }
 
@@ -707,10 +708,11 @@ fn repeated_closed_segments_can_match_after_a_different_start() {
 
 /// The subpaths of `shapes` as [`find_gaps`] searches them, a grid of their segments when any of
 /// them is open (holding at most `entries` cell listings), and the distance within which two points
-/// count as one.
+/// count as one: at least [`gap_contact`] of the finest sweep, as the map joins outlines nearer
+/// than that.
 fn gap_tracks(shapes: &[Shape], max_gap: f64, entries: usize) -> (Vec<Track>, Option<SegGrid>, f64) {
     let tracks: Vec<Track> = shapes.iter().flat_map(|s| &s.path.subpaths).filter_map(Track::new).collect();
-    let eps = (max_gap * 1e-4).max(1e-6);
+    let eps = (max_gap * 1e-4).max(gap_contact(1e-6));
     // The finest grid cells are as wide as the gap, or 1/4096 of the art where that is wider.
     let grid = tracks.iter().any(|t| !t.closed).then(|| {
         let bounds = tracks.iter().map(|t| t.bounds).reduce(|a, b| a.union(b)).unwrap_or_default();
@@ -940,13 +942,18 @@ enum Near {
 }
 
 /// How near two pieces of segments that do not cross come, as [`nearest_pair`] measures it (512
-/// units of `left`), or exactly for two lines when `exact_lines` is set (1 unit).
+/// units of `left`, or the few that [`stay_apart`] takes to rule it out), or exactly for two lines when
+/// `exact_lines` is set (1 unit).
 fn near_approach(s: PathSeg, t: PathSeg, (max_gap, eps): (f64, f64), exact_lines: bool, left: &mut usize) -> Result<Near, TooManyPieces> {
     let (reported, pair) = if let (true, PathSeg::Line(a), PathSeg::Line(b)) = (exact_lines, s, t) {
         gap_work(left, 1)?;
         let pair = nearest_of_lines(a, b);
         (pair[0].distance(pair[1]), pair)
     } else {
+        if let Some(work) = stay_apart(s, t, max_gap) {
+            gap_work(left, work)?;
+            return Ok(Near::Far);
+        }
         gap_work(left, 512)?;
         nearest_pair(s, t)
     };
@@ -958,6 +965,75 @@ fn near_approach(s: PathSeg, t: PathSeg, (max_gap, eps): (f64, f64), exact_lines
     } else {
         Near::Far
     })
+}
+
+/// How many pairs of boxes round halves of `s` and `t` it takes to show them to be farther apart
+/// than `max_gap`. `None` when 32 don't show it.
+fn stay_apart(s: PathSeg, t: PathSeg, max_gap: f64) -> Option<usize> {
+    let mut pending = vec![(s, t)];
+    let mut looked = 0;
+    while let Some((s, t)) = pending.pop() {
+        looked += 1;
+        let (a, b) = (s.bounding_box(), t.bounding_box());
+        let across = kurbo::Vec2::new((a.x0 - b.x1).max(b.x0 - a.x1).max(0.0), (a.y0 - b.y1).max(b.y0 - a.y1).max(0.0));
+        if across.hypot() > max_gap {
+            continue;
+        }
+        if looked + pending.len() >= 32 {
+            return None;
+        }
+        if a.width().max(a.height()) >= b.width().max(b.height()) {
+            pending.extend([(s.subsegment(0.0..0.5), t), (s.subsegment(0.5..1.0), t)]);
+        } else {
+            pending.extend([(s, t.subsegment(0.0..0.5)), (s, t.subsegment(0.5..1.0))]);
+        }
+    }
+    Some(looked)
+}
+
+/// Can the nearest points of two pieces of the closed contours `a` and `b`, which touch each other,
+/// be a place where [`stays_nearest`] holds? The way across is square to both contours there, so
+/// the pieces run parallel somewhere and lie side by side, or one of them ends in a corner of its
+/// contour within `max_gap` of the other. Halves of a piece that can't hold such a place can't either.
+fn can_stay_nearest((a, b): (&Track, &Track), &(s, t, sa, sb): &Apart, max_gap: f64) -> bool {
+    // As wide as the angles that `ends_in_corner` takes for smooth, on both contours.
+    let slack = 4.0 * SMOOTH_ANGLE;
+    let (along_s, along_t) = (Turning::of(&s), Turning::of(&t));
+    let square = Turning::across(s.bounding_box(), t.bounding_box());
+    if can_be_parallel(along_s, along_t, slack) && can_be_parallel(square, along_s, slack) && can_be_parallel(square, along_t, slack) {
+        return true;
+    }
+    [(a, s, sa, t), (b, t, sb, s)].into_iter().any(|(o, piece, (k, from, to), other)| {
+        let near = other.bounding_box().inflate(max_gap, max_gap);
+        [(from, piece.start()), (to, piece.end())]
+            .into_iter()
+            .any(|(at, p)| boxes_meet(near, kurbo::Rect::from_points(p, p)) && ends_in_corner(o, k, at))
+    })
+}
+
+/// The widest angle, in radians, between two segments that join smoothly.
+const SMOOTH_ANGLE: f64 = 1e-3;
+
+/// Does closed contour `o` turn at parameter `t` of its segment `k`: at a joint of two segments, or
+/// where the segment has no direction of its own?
+fn ends_in_corner(o: &Track, k: usize, t: f64) -> bool {
+    use kurbo::ParamCurveDeriv;
+    let n = o.segs.len();
+    let Some(s) = o.segs.get(k) else { return false };
+    if t > 0.0 && t < 1.0 {
+        let c = s.to_cubic();
+        let handles = (c.p1 - c.p0).hypot() + (c.p2 - c.p1).hypot() + (c.p3 - c.p2).hypot();
+        return c.deriv().eval(t).to_vec2().hypot() <= 1e-6 * handles;
+    }
+    let (before, after) = if t <= 0.0 { (o.segs.get((k + n - 1) % n), Some(s)) } else { (Some(s), o.segs.get((k + 1) % n)) };
+    // The way in or out of the joint, past handles that lie on it.
+    let way = |s: &PathSeg, out: bool| {
+        let c = s.to_cubic();
+        let ways = if out { [c.p1 - c.p0, c.p2 - c.p0, c.p3 - c.p0] } else { [c.p3 - c.p2, c.p3 - c.p1, c.p3 - c.p0] };
+        ways.into_iter().find(|v| v.hypot() > 1e-9 * (c.p3 - c.p0).hypot())
+    };
+    let (Some(u), Some(v)) = (before.and_then(|s| way(s, false)), after.and_then(|s| way(s, true))) else { return true };
+    u.cross(v).abs().atan2(u.dot(v)) > SMOOTH_ANGLE
 }
 
 /// The nearest points of two lines that do not cross: an end of one and its nearest point on the
@@ -1086,11 +1162,11 @@ impl Hash for SegmentOrder<'_> {
     }
 }
 
-fn coordinate_bits(value: f64) -> u64 {
+pub(super) fn coordinate_bits(value: f64) -> u64 {
     if value == 0.0 { 0 } else { value.to_bits() }
 }
 
-fn segment_key(segment: &PathSeg) -> (usize, [u64; 8]) {
+pub(super) fn segment_key(segment: &PathSeg) -> (usize, [u64; 8]) {
     let points: &[Point] = match segment {
         PathSeg::Line(line) => &[line.p0, line.p1],
         PathSeg::Quad(quad) => &[quad.p0, quad.p1, quad.p2],
@@ -1167,7 +1243,7 @@ fn pair_gap(
     let mut approaches = Approaches::new();
     for pieces in apart {
         gap_work(left, 1)?;
-        touch |= queue_approach(pieces, 0, (limits, exact_lines), &mut approaches, left)?;
+        touch |= queue_approach((a, b), pieces, 0, (limits, exact_lines), &mut approaches, left)?;
     }
     while let Some((_, (pair, pieces, depth))) = approaches.pop_first() {
         gap_work(left, 1)?;
@@ -1183,7 +1259,7 @@ fn pair_gap(
             return Ok(Some(pair));
         }
         if depth < RETRY_DEPTH && !matches!((s, t), (PathSeg::Line(_), PathSeg::Line(_))) {
-            retry_approach(pieces, depth + 1, (limits, exact_lines), &mut approaches, left)?;
+            retry_approach((a, b), pieces, depth + 1, (limits, exact_lines), &mut approaches, left)?;
         }
     }
     Ok(None)
@@ -1212,14 +1288,20 @@ fn touching_banks_stay_narrow(a: &[PathSeg], b: &[PathSeg], limit: f64) -> bool 
     shared
 }
 
-/// Measures a pair and queues its gap, or reports that the pieces touch.
+/// Measures a pair of pieces of `contours` and queues its gap, or reports that the pieces touch.
+/// With `exact_lines`, which is set for contours that touch elsewhere, a pair that
+/// [`can_stay_nearest`] rules out is not measured.
 fn queue_approach(
+    contours: (&Track, &Track),
     pieces @ (s, t, (ks, s0, _), (kt, t0, _)): Apart,
     depth: u32,
     (limits, exact_lines): ((f64, f64), bool),
     approaches: &mut Approaches,
     left: &mut usize,
 ) -> Result<bool, TooManyPieces> {
+    if exact_lines && !matches!((s, t), (PathSeg::Line(_), PathSeg::Line(_))) && !can_stay_nearest(contours, &pieces, limits.0) {
+        return Ok(false);
+    }
     match near_approach(s, t, limits, exact_lines, left)? {
         Near::Touch => Ok(true),
         Near::Gap(distance, pair) => {
@@ -1232,6 +1314,7 @@ fn queue_approach(
 
 /// Queues the approaches of the nearby half pairs of a rejected pair.
 fn retry_approach(
+    contours: (&Track, &Track),
     (s, t, sa, sb): Apart,
     depth: u32,
     measure @ ((max_gap, _), _): ((f64, f64), bool),
@@ -1244,7 +1327,7 @@ fn retry_approach(
         for (tp, sb) in halve_piece(t, sb) {
             gap_work(left, 1)?;
             if boxes_meet(window, tp.bounding_box()) {
-                queue_approach((sp, tp, sa, sb), depth, measure, approaches, left)?;
+                queue_approach(contours, (sp, tp, sa, sb), depth, measure, approaches, left)?;
             }
         }
     }

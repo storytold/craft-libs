@@ -64,6 +64,8 @@ pub use dock_column::{
     group_rects, scale_widths, stacked, stacked_height, width_bounds,
 };
 pub use flyout::{Flyout, FlyoutOutput, FlyoutShown, FlyoutStyle, GroupAt};
+#[doc(hidden)]
+pub use iconic::forget_flyouts;
 pub use iconic::{FlyoutResize, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicColumnStyle, IconicMode, IconicSizes};
 pub use window_menu::{WindowMenuRows, WindowMenuRowsOutput};
 
@@ -263,6 +265,9 @@ pub struct PanelDrag {
     pub from: PanelKey,
     /// The size of that group where the drag started: a float of the panel takes it.
     pub source: Option<Vec2>,
+    /// The size under its chrome of the window a float of a toolbar opens ([`FloatSpace::fitted`]), which it takes
+    /// instead of `source` and of the panel's own float size; `None` for a panel whose window takes the size it is given.
+    pub fitted: Option<Vec2>,
     /// The arrangement the drag started on, when it started in a dock area.
     pub(crate) started: Option<drop::Arrangement>,
 }

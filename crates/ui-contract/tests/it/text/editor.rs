@@ -4,15 +4,16 @@
 
 use craft_behavior::{EditCommand, EditorInput, Granularity, PartKey, Sense, SurroundingUnit, TextPos};
 use craft_host::target::ShellInfo;
-use craft_ui::contract::{CommandSet, Common, Component, Cx, EditorHandle, EditorStep, PaintUi, PartsCx, Props as _, Role, Show as _};
+use craft_ui::contract::{CommandSet, Common, Component, Cx, EditorHandle, EditorStep, PaintUi, PartsCx, Props as _, Role, Show as _, Tracked};
 use craft_ui::primitives::{EditorLine, EditorPurpose, EditorRun, EditorState, EditorSurrounding, ImeStamp};
 use craft_ui::runtime::InstallSpec;
+use craft_ui::runtime::commands::{CommandInput, CommandRef, CommandState, CommandStates, EditCommands};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::runtime::frame::{FrameInput, discard_pass};
+use craft_ui::runtime::frame::{FrameInput, discard_pass, take_output};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::focus::key_release;
-use craft_ui::testing::input::key_press;
+use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::pointer::{click, moved, press, release};
 use craft_ui::testing::text::ImeSeen;
 use craft_ui::testing::windows::FakeSystem;
@@ -121,6 +122,10 @@ impl Component for Probe<'_> {
         } else {
             state.composing = doc.composing.get();
         }
+        if let Some(history) = &doc.history {
+            state.can_undo = !history.undo.borrow().is_empty();
+            state.can_redo = !history.redo.borrow().is_empty();
+        }
         if let Some(epoch) = doc.epoch.get() {
             state = state.surrounding(epoch, EditorSurrounding::text(shown, shown.len(), shown.len()));
         }
@@ -163,6 +168,41 @@ struct Doc {
     /// The probe refuses an input method's byte-counted deletion, as a word processor refuses one inside an equation:
     /// it drops the commit right after it (the refused deletion's replacement) and asks for an interrupt.
     refuses_bytes: Cell<bool>,
+    /// The probe keeps its own undo history and reports it; a paste inserts `PASTED`.
+    history: Option<History>,
+}
+
+/// What a paste puts into a probe with a history.
+const PASTED: &str = "pasted";
+
+/// The texts a probe goes back to with Undo and forward to with Redo.
+#[derive(Default)]
+struct History {
+    undo: RefCell<Vec<String>>,
+    redo: RefCell<Vec<String>>,
+}
+
+impl History {
+    /// Applies `input` to `text`.
+    fn apply(&self, text: &RefCell<String>, input: &EditorInput) {
+        let step = |from: &RefCell<Vec<String>>, to: &RefCell<Vec<String>>| {
+            if let Some(next) = from.borrow_mut().pop() {
+                to.borrow_mut().push(text.replace(next));
+            }
+        };
+        let insert = |typed: &str| {
+            self.undo.borrow_mut().push(text.borrow().clone());
+            self.redo.borrow_mut().clear();
+            text.borrow_mut().push_str(typed);
+        };
+        match input {
+            EditorInput::Text(typed) => insert(typed),
+            EditorInput::Edit(EditCommand::Paste) => insert(PASTED),
+            EditorInput::Edit(EditCommand::Undo) => step(&self.undo, &self.redo),
+            EditorInput::Edit(EditCommand::Redo) => step(&self.redo, &self.undo),
+            _ => {}
+        }
+    }
 }
 
 impl Doc {
@@ -176,6 +216,10 @@ impl Doc {
         let mut by_ime = false;
         let mut drop_replacement = false;
         for input in inputs {
+            if let Some(history) = &self.history {
+                history.apply(&self.text, input);
+                continue;
+            }
             match input {
                 EditorInput::DeleteSurrounding { unit: SurroundingUnit::Bytes, .. } if self.refuses_bytes.get() => {
                     drop_replacement = true;
@@ -1289,4 +1333,236 @@ fn tab_never_focuses_a_disabled_editor_s_widget() {
     frames.frame(Vec::new(), &mut show);
     let focused = craft_ui::testing::focus::egui_focused(&frames.ctx);
     assert!(focused == Some(app) || focused == Some(button.get()), "the arrow never reaches the disabled editor {:?}: {focused:?}", editor.get());
+}
+
+/// The rig of a focused prose editor that holds "a", with the app's Undo and Redo enabled; `history` gives the editor
+/// its own steps.
+fn undo_rig(history: Option<History>) -> Rig {
+    let mut rig = Rig::with(EditorPurpose::Text, Some(Doc { history, ..Doc::new("a", None) }), false);
+    let mut states = CommandStates::new();
+    for command in [EditCommands::Undo, EditCommands::Redo] {
+        states.set(command, CommandState::new().enabled(true));
+    }
+    rig.frames.commands(CommandInput::new().states(&Tracked::new(states)));
+    rig.focus();
+    take_output(&rig.frames.ctx);
+    rig
+}
+
+/// Sends `events` in one frame and returns the ids of the app commands that ran, with the editor's text after it.
+fn in_one_frame(rig: &mut Rig, events: Vec<Event>) -> (Vec<String>, String) {
+    rig.frame(events);
+    for _ in 0..4 {
+        rig.frame(Vec::new());
+    }
+    let fired = take_output(&rig.frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
+    let text = rig.doc().text.borrow().clone();
+    (fired, text)
+}
+
+fn undo() -> Event {
+    key_press(Key::Z, Modifiers::COMMAND)
+}
+
+fn redo() -> Event {
+    key_press(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)
+}
+
+/// An Undo that arrives in the frame of the edit before it, typed, pasted or committed by an input method, takes that
+/// edit back in an editor that had no step before the frame, and a Redo in the frame of the Undo before it puts the
+/// edit back. The app's enabled Undo and Redo do not run.
+#[trial]
+fn undo_and_redo_in_the_frame_of_the_edit_are_the_editors() {
+    let preedit = Event::Ime(ImeEvent::Preedit { text: "k".to_owned(), active_range_chars: None });
+    let edits = [
+        ("typing", vec![Event::Text("b".into())], "ab"),
+        ("a paste", vec![Event::Paste("clip".into())], "apasted"),
+        ("a composition", vec![preedit, Event::Ime(ImeEvent::Commit("k".to_owned()))], "ak"),
+    ];
+    for (how, edit, edited) in edits {
+        for (after, text) in [(vec![undo()], "a"), (vec![undo(), redo()], edited), (vec![undo(), redo(), undo()], "a")] {
+            let mut rig = undo_rig(Some(History::default()));
+            let steps = after.len();
+            let events = edit.iter().cloned().chain(after).collect();
+            assert_eq!(in_one_frame(&mut rig, events), (Vec::new(), text.to_owned()), "{how} and {steps} history keys in one frame");
+        }
+    }
+}
+
+/// With no edit before it in the frame and no step of its own, an editor passes Undo and Redo on to the app, as does an
+/// editor that keeps no history, whatever was typed before them in the frame; the typing after them is not lost.
+#[trial]
+fn undo_and_redo_an_editor_has_no_step_for_run_the_app_commands_once() {
+    let [undo_id, redo_id] = [EditCommands::Undo, EditCommands::Redo].map(|command| CommandRef::from(command).id);
+    let mut rig = undo_rig(Some(History::default()));
+    assert_eq!(in_one_frame(&mut rig, vec![undo()]), (vec![undo_id.clone()], "a".to_owned()), "an empty history leaves Undo to the app");
+    assert_eq!(in_one_frame(&mut rig, vec![redo()]), (vec![redo_id.clone()], "a".to_owned()), "an empty history leaves Redo to the app");
+
+    let mut rig = undo_rig(None);
+    let events = vec![Event::Text("b".into()), undo(), Event::Text("c".into()), redo()];
+    assert_eq!(in_one_frame(&mut rig, events), (vec![undo_id, redo_id], "abc".to_owned()), "an editor with no history leaves both to the app");
+}
+
+/// Two Undo presses that reach the editor in one frame take two steps, also when the first one waited behind typing.
+#[trial]
+fn each_undo_press_of_a_frame_takes_its_own_step() {
+    let undo_id = CommandRef::from(EditCommands::Undo).id;
+    for (sent, frames) in [
+        ("one frame", vec![vec![Event::Text("c".into()), undo(), undo()]]),
+        ("two frames", vec![vec![Event::Text("c".into()), undo()], vec![undo()]]),
+    ] {
+        let mut rig = undo_rig(Some(History::default()));
+        assert_eq!(in_one_frame(&mut rig, vec![Event::Text("b".into())]), (Vec::new(), "ab".to_owned()), "the first step");
+        for events in frames {
+            rig.frame(events);
+        }
+        assert_eq!(in_one_frame(&mut rig, Vec::new()), (Vec::new(), "a".to_owned()), "both typed texts are taken back, sent in {sent}");
+    }
+    let mut rig = undo_rig(None);
+    assert_eq!(in_one_frame(&mut rig, vec![undo(), undo()]).0, vec![undo_id.clone(), undo_id], "the app gets both presses too");
+}
+
+/// Of the Undo or Redo presses of one frame, the editor takes as many as it has steps, and the app's command runs for
+/// each press after the last step.
+#[trial]
+fn undo_and_redo_presses_past_the_last_step_of_the_editor_run_the_app_commands() {
+    let [undo_id, redo_id] = [EditCommands::Undo, EditCommands::Redo].map(|command| CommandRef::from(command).id);
+    let presses = |count: usize, press: fn() -> Event| {
+        std::iter::repeat_with(move || [press(), key_release(Key::Z, Modifiers::COMMAND)]).take(count).flatten().collect::<Vec<_>>()
+    };
+    let mut rig = undo_rig(Some(History::default()));
+    let typed = std::iter::once(Event::Text("b".into())).chain(presses(2, undo)).collect();
+    assert_eq!(in_one_frame(&mut rig, typed), (vec![undo_id.clone()], "a".to_owned()), "the second Undo after typing is the app's");
+    let redone = in_one_frame(&mut rig, presses(2, redo));
+    assert_eq!(redone, (vec![redo_id.clone()], "ab".to_owned()), "the second Redo is the app's");
+
+    assert_eq!(in_one_frame(&mut rig, vec![Event::Text("c".into())]), (Vec::new(), "abc".to_owned()), "a second step");
+    let undone = in_one_frame(&mut rig, presses(3, undo));
+    assert_eq!(undone, (vec![undo_id], "a".to_owned()), "the third Undo of two steps is the app's");
+    let redone = in_one_frame(&mut rig, presses(3, redo));
+    assert_eq!(redone, (vec![redo_id], "abc".to_owned()), "the third Redo of two steps is the app's");
+}
+
+/// The auto-repeats of a held Undo that arrive in one slow frame take their steps in that frame, so none is left to run
+/// after the key is released. A desktop window sends them as presses with no release between them and no repeat mark.
+#[trial]
+fn the_repeats_of_a_held_undo_in_one_frame_run_in_that_frame() {
+    for (how, repeat) in [("marked", key_repeat(Key::Z, Modifiers::COMMAND)), ("unmarked", undo())] {
+        let mut rig = undo_rig(Some(History::default()));
+        for typed in ["b", "c", "d"] {
+            in_one_frame(&mut rig, vec![Event::Text(typed.into())]);
+        }
+        rig.frame(vec![undo(), repeat.clone(), repeat]);
+        assert_eq!(*rig.doc().text.borrow(), "a", "the press and both {how} repeats take a step in the frame they arrive in");
+    }
+}
+
+/// A key pressed after an Undo in the frame of a commit is not the key that confirmed the commit: it waits with the Undo
+/// and reaches the editor. An Enter that arrives a frame after the commit still confirms it.
+#[trial]
+fn a_key_after_an_undo_in_the_frame_of_a_commit_reaches_the_editor() {
+    let mut rig = undo_rig(None);
+    rig.take();
+    in_one_frame(&mut rig, vec![commit("k"), undo(), key_press(Key::Backspace, Modifiers::NONE)]);
+    let inputs = rig.take();
+    let expected = [EditorInput::ImeCommit, EditorInput::Text("k".into()), EditorInput::delete(false, Granularity::Unit)];
+    assert_eq!(inputs, expected, "the Backspace after the Undo is kept");
+
+    rig.frame(vec![commit("k"), undo()]);
+    rig.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+    rig.frame(Vec::new());
+    let inputs = rig.take();
+    assert_eq!(inputs, [EditorInput::ImeCommit, EditorInput::Text("k".into())], "the Enter that confirmed the commit is no newline");
+}
+
+/// The same holds for a commit that began in an earlier frame: one that waited behind an Undo, one the editor already
+/// has, and one that ends a composition running since. A new Undo after it parts the Backspace from it, so the editor
+/// gets the Backspace. A composition that starts after that Undo guards its own confirming key again.
+#[trial]
+fn a_key_after_a_new_undo_in_the_frame_after_a_commit_reaches_the_editor() {
+    let delete = EditorInput::delete(false, Granularity::Unit);
+    let backspace = || key_press(Key::Backspace, Modifiers::NONE);
+    let release = || key_release(Key::Z, Modifiers::COMMAND);
+    for (how, first, second) in [
+        ("held", vec![Event::Text("b".into()), undo(), commit("k")], vec![release(), undo(), backspace()]),
+        ("delivered", vec![commit("k")], vec![undo(), backspace()]),
+        ("composed", vec![preedit("k")], vec![commit("k"), undo(), backspace()]),
+        // An empty commit with nothing marked ends no composition, so it guards no key.
+        ("delivered, with an empty commit after the Undo,", vec![commit("k")], vec![undo(), commit(""), backspace()]),
+    ] {
+        let mut rig = undo_rig(Some(History::default()));
+        rig.take();
+        rig.frame(first);
+        assert_eq!(in_one_frame(&mut rig, second), (Vec::new(), "a".to_owned()), "the Undo takes the {how} commit back");
+        let inputs = rig.take();
+        assert_eq!(inputs.last(), Some(&delete), "the Backspace after the Undo of a {how} commit is kept: {inputs:?}");
+    }
+
+    let mut rig = undo_rig(Some(History::default()));
+    rig.frame(vec![Event::Text("b".into()), undo(), commit("k")]);
+    in_one_frame(&mut rig, vec![release(), undo(), preedit("m"), key_press(Key::Enter, Modifiers::NONE)]);
+    let inputs = rig.take();
+    assert!(!inputs.iter().any(|input| matches!(input, EditorInput::Newline { .. })), "the Enter of the new composition is no newline: {inputs:?}");
+}
+
+/// An Undo behind typing waits a frame, and a composition or a commit after it waits with it. The Enter that confirms the
+/// composition and arrives in that next frame is still no newline.
+#[trial]
+fn the_enter_that_confirms_a_composition_held_behind_an_undo_is_no_newline() {
+    let newline = |input: &EditorInput| matches!(input, EditorInput::Newline { .. });
+    for (held, composed) in [("commit", commit("k")), ("composition", preedit("k"))] {
+        let mut rig = undo_rig(Some(History::default()));
+        rig.frame(vec![Event::Text("b".into()), undo(), composed]);
+        rig.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+        rig.frame(Vec::new());
+        let inputs = rig.take();
+        assert!(!inputs.iter().any(newline), "the Enter a frame after the held {held} is no newline: {inputs:?}");
+        assert!(inputs.contains(&EditorInput::Edit(EditCommand::Undo)), "the Undo before the {held} ran: {inputs:?}");
+    }
+
+    // A composition the input method canceled while it waited needs no confirming key.
+    let mut rig = undo_rig(Some(History::default()));
+    rig.frame(vec![Event::Text("b".into()), undo(), preedit("k"), preedit("")]);
+    rig.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+    rig.frame(Vec::new());
+    let inputs = rig.take();
+    assert!(inputs.iter().any(newline), "the Enter after a canceled composition is a newline: {inputs:?}");
+}
+
+/// A commit guards the keys of the frame after it arrived, also when it waits behind an Undo for one frame, or behind two
+/// for two frames. An Enter that arrives in the second frame after it is a newline.
+#[trial]
+fn an_enter_two_frames_after_a_commit_held_behind_an_undo_is_a_newline() {
+    let typed = |text: &str| Event::Text(text.into());
+    let one = vec![typed("b"), undo(), commit("k")];
+    let two = vec![typed("b"), undo(), typed("c"), undo(), commit("k")];
+    for (waits, events) in [("one frame", one), ("two frames", two)] {
+        let mut rig = undo_rig(Some(History::default()));
+        rig.frame(events);
+        rig.frame(Vec::new());
+        rig.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+        rig.frame(Vec::new());
+        let inputs = rig.take();
+        let at = |wanted: fn(&EditorInput) -> bool| inputs.iter().position(wanted);
+        let committed = at(|input| matches!(input, EditorInput::ImeCommit));
+        let newline = at(|input| matches!(input, EditorInput::Newline { .. }));
+        assert!(committed.is_some() && committed < newline, "the Enter after a commit that waited {waits} is a newline: {inputs:?}");
+    }
+}
+
+/// The completion of a reset and a commit after it wait behind an Undo together. The commit is not one of the interrupted
+/// composition's, so it guards the Enter of the frame after it arrived.
+#[trial]
+fn the_enter_that_confirms_a_commit_held_with_the_reset_completion_is_no_newline() {
+    let mut rig = undo_rig(None);
+    rig.frame(vec![preedit("x")]);
+    let resets = rig.click_resets(AT.center());
+    let [reset] = resets[..] else { panic!("a press in the text interrupts the composition with one reset: {resets:?}") };
+    rig.take();
+    rig.frame(vec![Event::Text("b".into()), undo(), Event::ImeResetCompleted { request_id: reset }, commit("k")]);
+    rig.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+    rig.frame(Vec::new());
+    let inputs = rig.take();
+    let expected = [EditorInput::Text("b".into()), EditorInput::ImeCommit, EditorInput::Text("k".into())];
+    assert_eq!(inputs, expected, "the commit lands and the Enter that confirmed it is no newline");
 }
