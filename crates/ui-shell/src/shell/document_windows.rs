@@ -242,18 +242,7 @@ pub fn hide_root(ctx: &Context) {
 /// for next, `Some(false)` for previous. Reported once per frame, whichever window's pass reads it first: every
 /// document window is drawn inside the root's pass, so a press must not move one window for each of them.
 pub fn window_cycle_pressed(ctx: &Context) -> Option<bool> {
-    let mac = Os::current().is_mac();
-    let pressed = ctx.input(|input| {
-        input.events.iter().find_map(|event| match event {
-            egui::Event::Key { key: egui::Key::Backtick, pressed: true, modifiers, .. } if mac && modifiers.command && !modifiers.alt => {
-                Some(!modifiers.shift)
-            }
-            egui::Event::Key { key: egui::Key::F6, pressed: true, modifiers, .. } if !mac && modifiers.ctrl && !modifiers.alt => {
-                Some(!modifiers.shift)
-            }
-            _ => None,
-        })
-    })?;
+    let pressed = crate::runtime::egui::input::window_cycle_press(ctx)?;
     let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
     let first = memory::with::<RootState, _>(ctx, |state| state.cycled.replace(frame) != Some(frame));
     first.then_some(pressed)

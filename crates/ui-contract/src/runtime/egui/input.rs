@@ -1671,6 +1671,19 @@ fn scale_wheel(events: &mut [Event], speed: crate::runtime::env::WheelSpeed) {
     }
 }
 
+/// The first press of a window-cycle key in the running pass's input (⌘` and ⇧⌘` on macOS, Ctrl+F6 and Ctrl+Shift+F6
+/// elsewhere): `Some(true)` for the next window, `Some(false)` for the previous one.
+pub fn window_cycle_press(ctx: &Context) -> Option<bool> {
+    let mac = Os::current().is_mac();
+    ctx.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            Event::Key { key: Key::Backtick, pressed: true, modifiers, .. } if mac && modifiers.command && !modifiers.alt => Some(!modifiers.shift),
+            Event::Key { key: Key::F6, pressed: true, modifiers, .. } if !mac && modifiers.ctrl && !modifiers.alt => Some(!modifiers.shift),
+            _ => None,
+        })
+    })
+}
+
 /// The widget egui holds a drag on.
 pub(crate) fn dragged(ctx: &Context) -> Option<Id> {
     ctx.dragged_id()
