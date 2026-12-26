@@ -747,6 +747,36 @@ fn a_source_update_the_host_drops_says_so_and_can_be_repeated() {
 
 const NOT_STARTED: &str = "the background job couldn't start";
 
+/// The font sources show the UTC day the font list was issued, whatever this computer's time zone: both seconds at a
+/// midnight, a leap day, both sides of the year 9999, and nothing for a day past the last one written.
+#[trial]
+fn the_font_list_is_dated_by_its_utc_day() {
+    let mut rig = setup("issued-date");
+    let panel = Rc::clone(&rig.panel);
+    rig.fx = Fixture::new(move |ui| {
+        FontSources::new(&mut panel.borrow_mut()).show(ui);
+    });
+    rig.fx.in_room(Room::Window).host(host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs))).settle();
+    for (issued, date) in [
+        (0, "1970-01-01"),
+        (1_709_164_800, "2024-02-29"),
+        (1_767_225_599, "2025-12-31"),
+        (1_767_225_600, "2026-01-01"),
+        (253_402_300_799, "9999-12-31"),
+        (253_402_300_800, "+10000-01-01"),
+        (8_210_266_876_799, "+262142-12-31"),
+        (8_210_266_876_800, ""),
+        (i64::MAX.cast_unsigned(), ""),
+        (u64::MAX, ""),
+    ] {
+        rig.panel.borrow_mut().set_index(Ok(index().with_issued(Some(issued))));
+        rig.fx.settle();
+        let expected = format!("Font list from {date}");
+        let shown = rig.shown_texts().into_iter().find(|text| text.starts_with("Font list from"));
+        assert_eq!(shown.as_deref().map(str::trim_end), Some(expected.trim_end()), "issued at {issued}");
+    }
+}
+
 #[trial]
 fn host_settings_update_preserves_panel_state_and_persists() {
     let sections = Arc::new(MemorySections::default());

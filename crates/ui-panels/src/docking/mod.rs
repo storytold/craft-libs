@@ -263,6 +263,9 @@ pub struct PanelDrag {
     pub from: PanelKey,
     /// The size of that group where the drag started: a float of the panel takes it.
     pub source: Option<Vec2>,
+    /// The size under its chrome of the window a float of a toolbar opens ([`FloatSpace::fitted`]), which it takes
+    /// instead of `source` and of the panel's own float size; `None` for a panel whose window takes the size it is given.
+    pub fitted: Option<Vec2>,
     /// The arrangement the drag started on, when it started in a dock area.
     pub(crate) started: Option<drop::Arrangement>,
 }

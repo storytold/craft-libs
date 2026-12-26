@@ -3,8 +3,9 @@
 use crate::contract::SizeLimits;
 use crate::docking::{DockGrid, DockHeights, DockSizes, PanelSpec};
 use craft_behavior::Flow;
-use craft_behavior::dock::{Column, DockEdge};
+use craft_behavior::dock::{Action, Column, DockEdge, Layout};
 use egui::{Pos2, Rect};
+use std::hash::Hash;
 
 /// The width bounds of an expanded column: no narrower than `least` or the widest minimum of its panels, no wider
 /// than the narrowest maximum.
@@ -61,8 +62,56 @@ impl DockSizes {
     /// steps or whose panels declare none, which sizes as any other. Every dock reads a panel's grid through here.
     pub fn stepped<P>(&self, column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec) -> Option<(DockGrid, u16)> {
         let steps = column.steps?;
-        let grid = column.panels().find_map(|panel| spec(panel).grid.map(|grid| grid.resolved(self)).filter(|grid| grid.valid()))?;
+        let grid = column.panels().find_map(|panel| self.grid(panel, spec))?;
         Some((grid, grid.clamp(steps)))
+    }
+
+    /// The valid grid `panel` declares, in these sizes.
+    fn grid<P>(&self, panel: &P, spec: &dyn Fn(&P) -> PanelSpec) -> Option<DockGrid> {
+        spec(panel).grid.map(|grid| grid.resolved(self)).filter(|grid| grid.valid())
+    }
+
+    /// The action that gives steps to the toolbar column that a move of `moved`, from `before` to `after`, left
+    /// without them; `moved` is the panel the move names. The column gets one step. In a floating window exactly as wide
+    /// as a higher count of steps it gets that count: a dock area opens such a window for a toolbar that is too tall for
+    /// the area at one step. The steps are those of the grid the window shows with, of its first panel that is `shown`:
+    /// a panel the area hides stays in the column. Where none is shown they are those of its first panel: a revealed dock
+    /// hides again as the drop that took a toolbar out of it is applied.
+    ///
+    /// A toolbar column is one whose panels all declare a valid [`DockGrid`]. Only a column holds steps, so a toolbar
+    /// that leaves a frame of the tree (the bottom of the window), or a column it shared with a panel without a grid,
+    /// brings none. A toolbar column a host set without steps keeps the width it was given: when it moves, when another
+    /// toolbar joins it, and in the column a toolbar that leaves it gets. Apply the action after the move; a dock area
+    /// does so for its own moves.
+    pub fn missing_steps<P: Clone + Eq + Hash>(
+        &self,
+        before: &Layout<P>,
+        after: &Layout<P>,
+        moved: &P,
+        spec: &dyn Fn(&P) -> PanelSpec,
+        shown: &dyn Fn(&P) -> bool,
+    ) -> Option<Action<P>> {
+        // The toolbar column without steps that `panel` is in.
+        let unstepped = |layout: &Layout<P>, panel: &P| {
+            let column = layout.place(panel).and_then(|place| layout.column(&place).cloned())?;
+            (column.steps.is_none() && column.panels().all(|panel| self.grid(panel, spec).is_some())).then_some(column)
+        };
+        if before.same_arrangement(after) {
+            return None;
+        }
+        let made = unstepped(after, moved)?;
+        let kept = made.panels().any(|panel| unstepped(before, panel).is_some());
+        if kept {
+            return None;
+        }
+        let window = after.floating.iter().find(|window| window.contains(moved)).map(|window| window.rect.width());
+        let first = made.panels().find(|panel| shown(panel)).or_else(|| made.panels().next());
+        let grid = first.and_then(|panel| self.grid(panel, spec));
+        let steps = window.zip(grid).and_then(|(width, grid)| {
+            let steps = grid.steps_within(width);
+            ((grid.width(steps) - width).abs() <= 0.5).then_some(steps)
+        });
+        Some(Action::set_column_steps(moved.clone(), steps.unwrap_or(1)))
     }
 }
 
