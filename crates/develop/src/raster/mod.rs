@@ -57,6 +57,54 @@ pub type Rgb32f = Image<[f32; 3]>;
 pub type Rgba8 = Image<[u8; 4]>;
 pub type Plane = Image<f32>;
 
+/// Read-only, packed, row-major pixels: exactly `width * height` of them, with no row stride
+/// padding. [`ImageRef::new`] checks that shape; [`Image::as_view`] borrows a whole image.
+#[derive(Clone, Copy, Debug)]
+pub struct ImageRef<'a, T> {
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) data: &'a [T],
+}
+
+pub type PlaneRef<'a> = ImageRef<'a, f32>;
+
+impl<T> Image<T> {
+    pub fn as_view(&self) -> ImageRef<'_, T> {
+        ImageRef { width: self.width, height: self.height, data: &self.data }
+    }
+}
+
+impl<'a, T> ImageRef<'a, T> {
+    /// Construct a packed row-major view if `data.len() == width * height` without overflow.
+    pub fn new(width: usize, height: usize, data: &'a [T]) -> Option<Self> {
+        (width.checked_mul(height) == Some(data.len())).then_some(Self { width, height, data })
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    pub fn data(&self) -> &'a [T] {
+        self.data
+    }
+
+    pub(crate) fn row(&self, y: usize) -> &[T] {
+        debug_assert_eq!(self.width.checked_mul(self.height), Some(self.data.len()));
+        &self.data[y * self.width..(y + 1) * self.width]
+    }
+
+    pub(crate) fn into_image(self) -> Image<T>
+    where
+        T: Clone,
+    {
+        Image { width: self.width, height: self.height, data: self.data.to_vec() }
+    }
+}
+
 impl<T: Copy + Default> Image<T> {
     pub fn new(width: usize, height: usize) -> Self {
         Self { width, height, data: vec![T::default(); width * height] }
