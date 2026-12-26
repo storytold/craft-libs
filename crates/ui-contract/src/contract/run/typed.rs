@@ -307,8 +307,8 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     fn shown_state(&mut self) -> &mut steps::ShownState {
-        let id = self.cx.core.id;
-        &mut self.cx.core.memory.shown::<steps::Shown<ValueOf<C>>>(id).state
+        let core = &mut self.cx.core;
+        core.memory.window_shown(steps::ShownState::slot(core.memory.ctx(), core.id))
     }
 
     fn value_text(&self) -> Option<String> {
@@ -350,7 +350,8 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     fn parts(&mut self, rect: Rect, flow: Flow, content_rect: Rect, parts: &mut PartsStep, input: &MeasureIn<'_>, rtl: bool) {
         self.parts_value = self.cx.shown.clone();
         let id = self.cx.core.id;
-        let last = self.cx.core.memory.shown::<steps::Shown<ValueOf<C>>>(id).state.last_state;
+        let state = self.shown_state();
+        let last = (state.hover.over, state.focus_visible);
         let measure = steps::measure_cx::<C>(input, self.cx.style, self.cx.core.resolved, self.cx.shown.as_deref());
         let geometry = self.hooks.geometry(self.comp, &measure, (rect, content_rect), rtl);
         let mut pcx = PartsCx {
@@ -695,7 +696,8 @@ fn unshown<C: Container>(comp: &mut C, ui: &Ui) -> Option<C::Output> {
     // of its memory lasts while that component shows.
     match props.owner {
         Some(owner) if !sizing => crate::contract::overlay::forget_layer(ui.ctx(), id, owner),
-        None if !sizing && crate::runtime::memory::owner_pass(ui.ctx(), id).is_some() => {
+        // The last registration may belong to a same-id layer still open in another window.
+        None if !sizing && crate::runtime::memory::owner_viewport(ui.ctx(), id) == Some(crate::runtime::egui::pass::current_viewport(ui.ctx())) => {
             crate::contract::overlay::forget_layer(ui.ctx(), id, id);
             crate::runtime::memory::end_shown(ui.ctx(), id);
         }

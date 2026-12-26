@@ -16,6 +16,7 @@ struct Hovered<'a> {
     #[common]
     common: Common,
     seen: &'a Cell<f32>,
+    history: Option<&'a Cell<(bool, bool, bool)>>,
 }
 
 impl Component for Hovered<'_> {
@@ -31,8 +32,19 @@ impl Component for Hovered<'_> {
         Sense::CLICK
     }
 
+    fn parts(&mut self, _: egui::Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        if let Some(history) = self.history {
+            history.set((cx.hovered(), false, false));
+        }
+    }
+
     fn paint(&mut self, _: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        use craft_ui::contract::Pointer as _;
         self.seen.set(cx.state().t.hover);
+        if let Some(history) = self.history {
+            let hover = cx.hover();
+            history.set((history.get().0, hover.entered, hover.left));
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -46,7 +58,7 @@ fn state_easing_reaches_its_end_value_and_stops_requesting_repaints() {
     let seen = Cell::new(0.0);
     let mut frames = Frames::new();
     let mut show = |ui: &mut egui::Ui| {
-        Hovered { common: Common::new(), seen: &seen }.show(ui);
+        Hovered { common: Common::new(), seen: &seen, history: None }.show(ui);
     };
     frames.idle(3, &mut show);
     assert_eq!(frames.repaint_delay(), None, "a resting component asks for nothing");
@@ -143,7 +155,7 @@ fn reduced_motion_snaps_travel_and_loops_and_runs_fades() {
     let mut frames = Frames::new();
     frames.root(RootEnv::default().motion(MotionMode::Reduced));
     let mut show = |ui: &mut egui::Ui| {
-        Hovered { common: Common::new(), seen: &hover }.show(ui);
+        Hovered { common: Common::new(), seen: &hover, history: None }.show(ui);
         Animator { common: Common::new(), open: open.get(), arrived: arrived.get(), seen: &seen }.show(ui);
     };
     frames.idle(3, &mut show);
@@ -293,10 +305,11 @@ fn a_component_hovered_in_one_of_two_windows_eases_there_only() {
     use craft_ui::contract::Props as _;
     let windows = craft_ui_test_kit::windows::Windows::new();
     let (root, child) = (Cell::new(f32::NAN), Cell::new(f32::NAN));
+    let (root_history, child_history) = (Cell::default(), Cell::default());
     let mut show = |ui: &mut egui::Ui| {
-        Hovered { common: Common::new(), seen: &root }.id(egui::Id::unique("strip")).show(ui);
+        Hovered { common: Common::new(), seen: &root, history: Some(&root_history) }.id(egui::Id::unique("strip")).show(ui);
         ui.ctx().show_viewport_immediate(egui::ViewportId::from_hash_of("child"), egui::ViewportBuilder::default(), |cui, _| {
-            Hovered { common: Common::new(), seen: &child }.id(egui::Id::unique("strip")).show(cui);
+            Hovered { common: Common::new(), seen: &child, history: Some(&child_history) }.id(egui::Id::unique("strip")).show(cui);
         });
     };
     windows.frame(vec![], vec![], &mut show);
@@ -305,6 +318,8 @@ fn a_component_hovered_in_one_of_two_windows_eases_there_only() {
         windows.frame(vec![], vec![], &mut show);
     }
     assert_eq!((root.get(), child.get()), (ON, 0.0), "the hovered window reached full hover, the other stayed at rest");
+    assert_eq!(root_history.get(), (true, false, false), "a steady hover enters only once");
+    assert_eq!(child_history.get(), (false, false, false), "the pointer never left a control it never entered");
 }
 
 /// Show the child before the parent's staged value is committed. Both runs use the same component id.
@@ -374,4 +389,26 @@ fn nested_window_keeps_its_hover_and_starts_fresh_after_close() {
     draw(true, false, vec![]);
     assert_eq!(child.get(), [0.0; 3], "a closed viewport keeps no state, named or keyed animation");
     assert!(parent.get()[1] > 0.0 && parent.get()[1] < ON, "the original window keeps easing");
+}
+
+#[trial]
+fn a_capture_of_a_child_window_keeps_its_named_and_keyed_motion() {
+    use craft_ui::contract::Props as _;
+    use craft_ui::runtime::memory::fork_into;
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut capture = Frames::new();
+    let shown = Cell::new([0.0; 3]);
+    let show = |ui: &mut egui::Ui, open| {
+        NestedStrip { common: Common::new(), child: None, open, seen: &shown }.id(egui::Id::unique("strip")).show(ui);
+    };
+    windows.frame(vec![], vec![], |ui| {
+        show(ui, false);
+        ui.ctx().show_viewport_immediate(egui::ViewportId::from_hash_of("child"), egui::ViewportBuilder::default(), |child, _| {
+            show(child, true);
+            fork_into(child.ctx(), &capture.ctx).unwrap();
+        });
+    });
+    capture.frame(vec![], |ui| show(ui, false));
+    let [_, named, keyed] = shown.get();
+    assert!(named > 0.0 && keyed > 0.0, "the capture fades from the child's values: {named}, {keyed}");
 }

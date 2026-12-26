@@ -129,6 +129,7 @@ struct Entry {
     value: Box<dyn Any + Send + Sync>,
     write_back: fn(Box<dyn Any + Send + Sync>, &mut Map, Id) -> Option<Removed>,
     remove: Remover,
+    viewport: Option<ViewportId>,
     /// A press entry whose press ended is dropped at write-back instead of kept.
     ended: Option<fn(&(dyn Any + Send + Sync)) -> bool>,
     /// The slot was in context data when the stage took it: the registry holds its record.
@@ -270,6 +271,8 @@ struct SlotRecord {
 pub(crate) struct Registry {
     owners: FastMap<Id, OwnerRecord>,
     owner_batches: FastMap<u64, RetainedOwners>,
+    /// Only a fork made in a child window needs its slot addresses mapped onto the capture's root.
+    slot_sources: FastMap<ViewportId, ViewportId>,
     /// Keyed by `(slot id, tier, type)`.
     slots: FastMap<(Id, u8, TypeId), SlotRecord>,
     /// Evicted slots, moved out inside the end hook; the first pipeline run of the next pass drops them.
@@ -585,7 +588,22 @@ fn forget_tier(ctx: &Context, id: Id, tier: u8) {
 /// on the destination's clock, even when the owner never draws there; otherwise their normal eviction cannot run.
 /// The destination's other runtime services stay its own, and any cached run of a replaced owner is invalidated.
 fn adopt_copied_slots(from: &Context, to: &Context, facts: frame::PassFacts) {
-    let copied = pass_state::with::<Registry, _>(from, |reg| reg.slots.clone());
+    let (mut copied, mut sources) = pass_state::with::<Registry, _>(from, |reg| (reg.slots.clone(), reg.slot_sources.clone()));
+    let (source, target) = (pass::current_viewport(from), facts.viewport);
+    if source != target {
+        // Swap the two namespaces. The destination can still open a child under the original id.
+        let a = sources.remove(&source).unwrap_or(source);
+        let b = sources.remove(&target).unwrap_or(target);
+        sources.insert(target, a);
+        sources.insert(source, b);
+        for slot in copied.values_mut() {
+            if slot.viewport == Some(source) {
+                slot.viewport = Some(target);
+            } else if slot.viewport == Some(target) {
+                slot.viewport = Some(source);
+            }
+        }
+    }
     // Appearance is a property of the destination's frames, not the source's. Keep the remembered values,
     // but let each base report its first appearance when first drawn in the fork.
     store::locked(to, |data| {
@@ -603,11 +621,18 @@ fn adopt_copied_slots(from: &Context, to: &Context, facts: frame::PassFacts) {
             end_lives(reg, replaced.into_keys());
         }
         reg.owner_batches.clear();
+        reg.slot_sources = sources;
         reg.slots = copied;
         for owner in owners {
             reg.owners.insert(owner, OwnerRecord { stamp, batch: None });
         }
     });
+}
+
+/// The running window's address in the copied data. Eviction still follows its actual viewport.
+pub(crate) fn slot_viewport(ctx: &Context) -> ViewportId {
+    let viewport = pass::current_viewport(ctx);
+    pass_state::with::<Registry, _>(ctx, |reg| reg.slot_sources.get(&viewport).copied().unwrap_or(viewport))
 }
 
 /// Registers a slot written straight into context data, so it goes with its owner's shown entries.
@@ -828,7 +853,7 @@ impl MemoryStage {
     }
 
     #[allow(clippy::unreachable, reason = "the entry key holds the lifetime and the type, so the downcast cannot fail")]
-    fn slot<const TIER: u8, T: Slot>(&mut self, id: Id) -> &mut T {
+    fn slot<const TIER: u8, T: Slot>(&mut self, id: Id, viewport: Option<ViewportId>) -> &mut T {
         fn create<const TIER: u8, T: Slot>(ctx: &Context, peek: bool, id: Id) -> Entry {
             let (value, recorded): (Box<dyn Any + Send + Sync>, bool) = if peek {
                 (Box::new(store::peek_clone::<Wrapped<TIER, T>>(ctx, id).unwrap_or_default()), false)
@@ -844,12 +869,14 @@ impl MemoryStage {
                 value,
                 write_back: write_back::<TIER, T>,
                 remove: remove_slot::<TIER, T>,
+                viewport: None,
                 ended: None,
                 recorded,
                 persist: None,
             }
         }
         let entry = self.entry((TIER, TypeId::of::<T>(), id), create::<TIER, T>);
+        entry.viewport = viewport;
         match entry.value.downcast_mut::<Wrapped<TIER, T>>() {
             Some(wrapped) => &mut wrapped.0,
             None => unreachable!("an entry's value has the type its key names"),
@@ -858,19 +885,24 @@ impl MemoryStage {
 
     #[doc(hidden)]
     pub fn shown<T: Slot>(&mut self, id: Id) -> &mut T {
-        self.slot::<SHOWN, T>(id)
+        self.slot::<SHOWN, T>(id, None)
+    }
+
+    /// A shown slot that ends with the window as well as with its owner.
+    pub(crate) fn window_shown<T: Slot>(&mut self, id: Id) -> &mut T {
+        self.slot::<SHOWN, T>(id, Some(pass::current_viewport(&self.ctx)))
     }
 
     pub(crate) fn session<T: Slot>(&mut self, id: Id) -> &mut T {
-        self.slot::<SESSION, T>(id)
+        self.slot::<SESSION, T>(id, None)
     }
 
     pub(crate) fn press<T: Slot>(&mut self, id: Id) -> &mut Option<T> {
-        self.slot::<PRESS, Option<T>>(id);
+        self.slot::<PRESS, Option<T>>(id, None);
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.key == (PRESS, TypeId::of::<Option<T>>(), id)) {
             entry.ended = Some(press_ended::<T>);
         }
-        self.slot::<PRESS, Option<T>>(id)
+        self.slot::<PRESS, Option<T>>(id, None)
     }
 
     #[doc(hidden)]
@@ -879,7 +911,7 @@ impl MemoryStage {
         let entry_key = (SAVED, TypeId::of::<T>(), id);
         if !self.entries.iter().any(|entry| entry.key == entry_key) {
             load_saved::<T>(&self.ctx, key);
-            self.slot::<SAVED, T>(id);
+            self.slot::<SAVED, T>(id, None);
             // A peek stage writes nothing back, so it never stores.
             let host = if self.peek_only { None } else { Env::host_of(&self.ctx) };
             if let Some(host) = host
@@ -889,7 +921,7 @@ impl MemoryStage {
                 entry.persist = Some(Persist { key: key.clone(), host, before, form: saved_form::<T>, store: store_saved::<T> });
             }
         }
-        self.slot::<SAVED, T>(id)
+        self.slot::<SAVED, T>(id, None)
     }
 
     /// The shown slot of `id`, moved out: it is read once. `None` when nothing was written under it.
@@ -949,7 +981,7 @@ impl MemoryStage {
         persist_changed(&self.entries);
         // A stage writes back a few slots: the lists stay inline.
         let mut ended: SmallVec<[SlotKey; 2]> = SmallVec::new();
-        let mut records: SmallVec<[(SlotKey, Remover); 4]> = SmallVec::new();
+        let mut records: SmallVec<[(SlotKey, Remover, Option<ViewportId>); 4]> = SmallVec::new();
         // One data lock for every slot; the values they replace and the ended presses drop outside it.
         let mut replaced: SmallVec<[Removed; 2]> = SmallVec::new();
         let mut dropped: SmallVec<[Box<dyn Any + Send + Sync>; 2]> = SmallVec::new();
@@ -963,13 +995,13 @@ impl MemoryStage {
                     continue;
                 }
                 if retags || !entry.recorded {
-                    records.push(((id, tier, ty), entry.remove));
+                    records.push(((id, tier, ty), entry.remove, entry.viewport));
                 }
                 replaced.extend((entry.write_back)(entry.value, data, id));
             }
             for base in touched {
                 if store::mark_seen(data, base, |old| Seen::shown(old, frame)) || retags {
-                    records.push(((base, SHOWN, TypeId::of::<Seen>()), take_raw::<Seen>));
+                    records.push(((base, SHOWN, TypeId::of::<Seen>()), take_raw::<Seen>, None));
                 }
             }
         });
@@ -978,8 +1010,8 @@ impl MemoryStage {
                 for key in &ended {
                     reg.slots.remove(key);
                 }
-                for (key, remove) in records {
-                    record(reg, key, owner, remove);
+                for (key, remove, viewport) in records {
+                    record(reg, key, owner, remove, viewport);
                 }
             });
         }
@@ -1258,7 +1290,7 @@ fn one_slot<const TIER: u8, T: Slot, R>(ctx: &Context, owner: Id, id: Id, f: imp
         ];
         pass_state::with::<Registry, _>(ctx, |reg| {
             for (key, remove) in records.into_iter().flatten() {
-                record(reg, key, owner, remove);
+                record(reg, key, owner, remove, None);
             }
         });
     }
@@ -1282,7 +1314,7 @@ pub fn hand_to<T: Slot>(ctx: &Context, component: Id, value: T) {
 
 /// Records the slot `key` under `owner`, unless the registry records it there already: a retagging stage writes back
 /// the same slots under the same owner on every pass.
-fn record(reg: &mut Registry, key: SlotKey, owner: Id, remove: Remover) {
+fn record(reg: &mut Registry, key: SlotKey, owner: Id, remove: Remover, viewport: Option<ViewportId>) {
     if reg.slots.get(&key).is_some_and(|held| held.owner == owner) {
         return;
     }
@@ -1290,7 +1322,7 @@ fn record(reg: &mut Registry, key: SlotKey, owner: Id, remove: Remover) {
     {
         reg.written += 1;
     }
-    reg.slots.insert(key, SlotRecord { owner, viewport: None, remove });
+    reg.slots.insert(key, SlotRecord { owner, viewport, remove });
 }
 
 /// Runs `f` on the shown slot of `id`, owned by the component shown under `owner`: the slot is read, changed and
@@ -1334,7 +1366,8 @@ impl std::error::Error for ForkError {}
 /// own runtime: its pass state, focus, overlays, commands, windows and the rest of the services its install made, so
 /// a pass of `to` neither reads nor moves `from`'s, and `to` may run a pass inside one of `from`'s. A runtime service
 /// `to` has none of yet starts fresh in `to` on first use. Remembered values are preserved, but owners
-/// get a destination-local eviction grace and each base starts its own appearance history.
+/// get a destination-local eviction grace and each base starts its own appearance history. When called
+/// from a child window, that window's animations and pointer history follow it to the capture's root.
 ///
 /// Copying egui's memory alone (`to.memory_mut(|m| *m = from.memory(Clone::clone))`) shares the runtime's state
 /// between the two: its services are handles, and a copy of a handle reaches the same state.

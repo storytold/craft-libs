@@ -278,7 +278,7 @@ pub(crate) fn end_pass(ctx: &Context) {
 /// The slot of `base`'s `anim` name in the running viewport: a component shown in two windows under one id (a tab
 /// strip in each document window) moves in each on its own instead of chasing the other window's target.
 fn anim_slot(ctx: &Context, base: Id, name: &'static str) -> Id {
-    memory::sub(base, ("anim", name, pass::current_viewport(ctx)))
+    memory::sub(base, ("anim", name, memory::slot_viewport(ctx)))
 }
 
 /// Whether the open tween of the layer `base` still shows it: it opens, shows, or fades out. Reads without driving.
@@ -327,7 +327,7 @@ fn advance_tween<T: Interpolate>(policy: &MotionPolicy, tween: &mut Tween<T>, ta
 /// The slot of the keyed presence `name` of the component `base` in the window being drawn: each window drives its
 /// own keys, as each keeps its own `anim_slot`.
 fn keyed_slot_of(ctx: &Context, base: Id, name: &'static str) -> Id {
-    memory::sub(base, ("presence_keyed", name, pass::current_viewport(ctx)))
+    memory::sub(base, ("presence_keyed", name, memory::slot_viewport(ctx)))
 }
 
 /// The keys of the keyed presence `name` of the component `base` that are not among `listed`, closing from where
@@ -377,7 +377,7 @@ impl Driver<'_> {
     pub(crate) fn state_anims(&self, targets: [bool; 3], specs: [MotionSpec; 3]) -> [f32; 3] {
         let ctx = self.stage.ctx();
         let now = frame::clock(ctx);
-        let id = memory::sub(self.base, ("state_anims", pass::current_viewport(ctx)));
+        let id = memory::sub(self.base, ("state_anims", memory::slot_viewport(ctx)));
         let targets = targets.map(|on| f32::from(u8::from(on)));
         let mut tweens = store::peek_clone::<[Tween<f32>; 3]>(ctx, id).unwrap_or_else(|| {
             if !self.stage.is_peek() {

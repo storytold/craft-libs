@@ -106,18 +106,13 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
         State::Rest
     };
     let clicked = crate::runtime::egui::response::pointer_clicked(&core.response);
-    let face = core.face_mode;
-    let shown = p.shown_state();
-    let was = shown.last_state.0;
-    shown.last_state = (hovered, visible);
-    // The click is held while the pointer stays over the control and dropped in the pass it leaves. A pass that sees
-    // no click (a second pass of a frame gets no input) keeps what the first pass held.
-    shown.clicked_over = hovered && (clicked || shown.clicked_over);
-    let report = Hover { over: hovered, entered: hovered && !was, left: was && !hovered, clicked: shown.clicked_over };
-    // A face shows a look, not a stay of the pointer: it keeps no report.
-    if !face {
-        let core = p.core();
-        *core.memory.shown::<Hover>(super::ShownState::hover_slot(core.id)) = report;
+    if !core.face_mode {
+        let shown = p.shown_state();
+        let was = shown.hover.over;
+        // Hold a click until the pointer leaves, including through passes that repeat a frame without input.
+        let clicked = hovered && (clicked || shown.hover.clicked);
+        shown.hover = Hover { over: hovered, entered: hovered && !was, left: was && !hovered, clicked };
+        shown.focus_visible = visible;
     }
     // An open control (`Flags::OPEN`) shows the press it counts as.
     let open = flags.contains(Flags::OPEN) && core_live;
