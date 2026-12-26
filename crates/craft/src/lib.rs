@@ -201,6 +201,8 @@ pub use craft_gif as gif;
 pub use craft_gpu as gpu;
 #[cfg(feature = "gpu-device")]
 pub use craft_gpu_device as gpu_device;
+#[cfg(feature = "gpu-link")]
+pub use craft_gpu_link as gpu_link;
 #[cfg(feature = "gpu-null")]
 pub use craft_gpu_null as gpu_null;
 #[cfg(feature = "gpu-providers")]

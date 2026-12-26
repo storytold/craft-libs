@@ -40,6 +40,7 @@ log = "0.4"
 # internal: add a crate here as `craft-<name> = { path = "crates/<name>" }` once another member depends on it
 craft-plist = { path = "crates/plist" }
 craft-gpu-device = { path = "crates/gpu-device" }
+craft-gpu-link = { path = "crates/gpu-link" }
 craft-wasm = { path = "crates/wasm" }
 craft-gpu-yuv = { path = "crates/gpu-yuv" }
 craft-platform = { path = "crates/platform" }

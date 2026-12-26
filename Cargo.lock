@@ -1879,6 +1879,7 @@ dependencies = [
  "craft-gif",
  "craft-gpu",
  "craft-gpu-device",
+ "craft-gpu-link",
  "craft-gpu-null",
  "craft-gpu-providers",
  "craft-gpu-wgpu",
@@ -3275,6 +3276,17 @@ version = "0.1.0"
 dependencies = [
  "craft-gpu",
  "log",
+ "pollster 0.4.0",
+ "serde",
+ "serde_json",
+ "wgpu",
+]
+
+[[package]]
+name = "craft-gpu-link"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
  "pollster 0.4.0",
  "serde",
  "serde_json",

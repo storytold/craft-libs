@@ -266,6 +266,7 @@ craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
 craft-preview-policy = { workspace = true, optional = true }
 craft-font-features = { workspace = true, optional = true }
+craft-gpu-link = { workspace = true, optional = true }
 craft-insv = { workspace = true, optional = true }
 craft-objects = { workspace = true, optional = true }
 craft-font-info = { workspace = true, optional = true }
@@ -640,6 +641,9 @@ gpu-device-native-gles = ["gpu-device", "craft-gpu-device/native-gles"]
 gpu-device-native-metal = ["gpu-device", "craft-gpu-device/native-metal"]
 gpu-device-native-vulkan = ["gpu-device", "craft-gpu-device/native-vulkan"]
 gpu-device-serde = ["gpu-device", "craft-gpu-device/serde"]
+
+gpu-link = ["dep:craft-gpu-link"]
+gpu-link-host = ["gpu-link", "craft-gpu-link/host"]
 
 gpu-null = ["dep:craft-gpu-null"]
 
