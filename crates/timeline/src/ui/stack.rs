@@ -78,6 +78,9 @@ const HEADER: PartKey = PartKey::new("header");
 const NAME_PART: PartKey = PartKey::new("name");
 /// The detail line of a two-line header, part of the header for its height command.
 const HEADER_DETAIL: PartKey = PartKey::new("headerDetail");
+/// How far under the first line the detail line's press area starts. The line between the two is the centre of the
+/// switches' cells, which stand the row's height: a click aimed there, by automation say, is the switch's.
+const DETAIL_PRESS_INSET: f32 = 1.0;
 const EDGE_BOTTOM: PartKey = PartKey::new("heightBottom");
 const EDGE_TOP: PartKey = PartKey::new("heightTop");
 /// A switch's face, at its place in `SWITCHES`. The collection's toggle cell beneath takes the presses.
@@ -1624,7 +1627,8 @@ impl Component for TrackRow<'_> {
             // Under the labelled layout the detail line under the switches is the header's too.
             let detail = self.label_detail(line, cx.style.pad, cx.flow.is_rtl()).filter(|_| labelled);
             // Two areas, never their bounding box: that would cover the switches on the first line and take their clicks.
-            for (part, area) in [(HEADER, Some(name)), (HEADER_DETAIL, detail)] {
+            let under = detail.map(|detail| if self.two_lines { detail.with_min_y(detail.min.y + DETAIL_PRESS_INSET) } else { detail });
+            for (part, area) in [(HEADER, Some(name)), (HEADER_DETAIL, under)] {
                 if let Some(area) = area {
                     cx.part(part, area).sense(Sense::CLICK).pointer_only("the host's track height command").tooltip(expand_hint.clone());
                 }
