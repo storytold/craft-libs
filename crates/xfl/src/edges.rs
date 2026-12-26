@@ -213,48 +213,66 @@ pub fn collect_fill_segments(edges: &[Edge]) -> BTreeMap<u32, Vec<Segment>> {
 /// Each step takes the first unused segment that starts where the last one ended. A per-vertex
 /// cursor walks that vertex's list: a segment's used flag only ever goes from false to true, so
 /// the cursor advances past used entries and never moves back.
+///
+/// Chains start on the gap side first. `unmatched` counts, for each vertex, the non-degenerate
+/// segments leaving it minus those arriving at it. A vertex above zero is where an open outline
+/// starts. The first pass starts chains only from segments leaving such a vertex, so a walk runs
+/// round the outline and stops at the gap, and closing bridges only the gap. The second pass
+/// starts a chain from any unused segment. A chain that stays open uses up one from its start
+/// vertex, so that vertex's count goes down by one.
 pub fn fill_region_loops(segments: &[Segment]) -> (Vec<Vec<Segment>>, usize) {
     let mut by_start: HashMap<(i64, i64), (Vec<usize>, usize)> = HashMap::new();
+    let mut unmatched: HashMap<(i64, i64), i64> = HashMap::new();
     for (i, s) in segments.iter().enumerate() {
         if !is_degenerate(s) {
             by_start.entry(key(s.from)).or_default().0.push(i);
+            *unmatched.entry(key(s.from)).or_default() += 1;
+            *unmatched.entry(key(s.to)).or_default() -= 1;
         }
     }
     let mut used = vec![false; segments.len()];
     let mut loops = Vec::new();
     let mut gaps = 0;
-    for first in 0..segments.len() {
-        let Some(&start) = segments.get(first) else { continue };
-        if used.get(first).copied().unwrap_or(true) || is_degenerate(&start) {
-            continue;
-        }
-        let mut chain = Vec::new();
-        let mut at = first;
-        let mut closed = false;
-        while let Some(s) = segments.get(at).copied() {
-            if let Some(u) = used.get_mut(at) {
-                *u = true;
+    for gaps_first in [true, false] {
+        for first in 0..segments.len() {
+            let Some(&start) = segments.get(first) else { continue };
+            if used.get(first).copied().unwrap_or(true) || is_degenerate(&start) {
+                continue;
             }
-            chain.push(s);
-            if key(s.to) == key(start.from) {
-                closed = true;
-                break;
+            if gaps_first && unmatched.get(&key(start.from)).copied().unwrap_or(0) <= 0 {
+                continue;
             }
-            let next = by_start.get_mut(&key(s.to)).and_then(|(list, head)| {
-                while list.get(*head).is_some_and(|&j| used.get(j).copied().unwrap_or(true)) {
-                    *head += 1;
+            let mut chain = Vec::new();
+            let mut at = first;
+            let mut closed = false;
+            while let Some(s) = segments.get(at).copied() {
+                if let Some(u) = used.get_mut(at) {
+                    *u = true;
                 }
-                list.get(*head).copied()
-            });
-            match next {
-                Some(j) => at = j,
-                None => break,
+                chain.push(s);
+                if key(s.to) == key(start.from) {
+                    closed = true;
+                    break;
+                }
+                let next = by_start.get_mut(&key(s.to)).and_then(|(list, head)| {
+                    while list.get(*head).is_some_and(|&j| used.get(j).copied().unwrap_or(true)) {
+                        *head += 1;
+                    }
+                    list.get(*head).copied()
+                });
+                match next {
+                    Some(j) => at = j,
+                    None => break,
+                }
             }
+            if !closed {
+                gaps += 1;
+                if let Some(n) = unmatched.get_mut(&key(start.from)) {
+                    *n -= 1;
+                }
+            }
+            loops.push(chain);
         }
-        if !closed {
-            gaps += 1;
-        }
-        loops.push(chain);
     }
     (loops, gaps)
 }
@@ -397,43 +415,53 @@ mod tests {
         segs
     }
 
-    /// Chaining with a successor search that rescans each vertex's list from the front. The cursor
-    /// in [`fill_region_loops`] has to produce the same loops, in the same order, with the same gaps.
+    /// Chaining with a successor search that rescans each vertex's list from the front, and the
+    /// same two start passes as [`fill_region_loops`]. The cursor there has to produce the same
+    /// loops, in the same order, with the same gaps.
     fn loops_scan(segments: &[Segment]) -> (Vec<Vec<Segment>>, usize) {
         let mut by_start: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        let mut unmatched: HashMap<(i64, i64), i64> = HashMap::new();
         for (i, s) in segments.iter().enumerate() {
             if !is_degenerate(s) {
                 by_start.entry(key(s.from)).or_default().push(i);
+                *unmatched.entry(key(s.from)).or_default() += 1;
+                *unmatched.entry(key(s.to)).or_default() -= 1;
             }
         }
         let mut used = vec![false; segments.len()];
         let mut loops = Vec::new();
         let mut gaps = 0;
-        for first in 0..segments.len() {
-            if used[first] || is_degenerate(&segments[first]) {
-                continue;
-            }
-            let start = segments[first];
-            let mut chain = Vec::new();
-            let mut at = first;
-            let mut closed = false;
-            loop {
-                used[at] = true;
-                chain.push(segments[at]);
-                if key(segments[at].to) == key(start.from) {
-                    closed = true;
-                    break;
+        for gaps_first in [true, false] {
+            for first in 0..segments.len() {
+                if used[first] || is_degenerate(&segments[first]) {
+                    continue;
                 }
-                let next = by_start.get(&key(segments[at].to)).and_then(|v| v.iter().copied().find(|&j| !used[j]));
-                match next {
-                    Some(j) => at = j,
-                    None => break,
+                let start = segments[first];
+                if gaps_first && unmatched.get(&key(start.from)).copied().unwrap_or(0) <= 0 {
+                    continue;
                 }
+                let mut chain = Vec::new();
+                let mut at = first;
+                let mut closed = false;
+                loop {
+                    used[at] = true;
+                    chain.push(segments[at]);
+                    if key(segments[at].to) == key(start.from) {
+                        closed = true;
+                        break;
+                    }
+                    let next = by_start.get(&key(segments[at].to)).and_then(|v| v.iter().copied().find(|&j| !used[j]));
+                    match next {
+                        Some(j) => at = j,
+                        None => break,
+                    }
+                }
+                if !closed {
+                    gaps += 1;
+                    *unmatched.entry(key(start.from)).or_default() -= 1;
+                }
+                loops.push(chain);
             }
-            if !closed {
-                gaps += 1;
-            }
-            loops.push(chain);
         }
         (loops, gaps)
     }
@@ -520,6 +548,38 @@ mod tests {
         closed.extend(polyline(&[(10.0, 10.0), (0.0, 0.0)]));
         assert_eq!(fill_region_loops(&closed).1, 0, "a chain that returns to its start is not a gap");
         assert_eq!(fill_region_loops(&[zero]), (Vec::new(), 0), "zero-length segments alone make no loop");
+    }
+
+    /// A square listed from its right side, with its left side stopping 1 px short of the bottom-left
+    /// corner. The chain must start on the bottom side, beside the gap, so the one loop holds all
+    /// four segments in chain order and the only bridge is the gap itself.
+    #[test]
+    fn a_small_gap_is_bridged_from_the_gap_side() {
+        let right_top_left = polyline(&[(10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 1.0)]);
+        let bottom = polyline(&[(0.0, 0.0), (10.0, 0.0)]);
+        let mut segs = right_top_left.clone();
+        segs.extend(bottom.iter().copied());
+        let (loops, gaps) = fill_region_loops(&segs);
+        assert_eq!(gaps, 1, "only the 1 px gap is open");
+        assert_eq!(loops.len(), 1, "the walk runs round the whole outline");
+        let mut chain_order = bottom.clone();
+        chain_order.extend(right_top_left.iter().copied());
+        assert_eq!(loops, vec![chain_order], "chain starts on the far side of the gap");
+        assert_eq!((loops, gaps), loops_scan(&segs));
+    }
+
+    /// Two open shapes facing each other across a gap: each outline is its own loop, and neither
+    /// chain bridges to the other.
+    #[test]
+    fn two_shapes_facing_open_sides_stay_apart() {
+        let a = polyline(&[(10.0, 0.0), (0.0, 0.0), (0.0, 10.0), (10.0, 10.0)]);
+        let b = polyline(&[(20.0, 0.0), (30.0, 0.0), (30.0, 10.0), (20.0, 10.0)]);
+        let mut segs = a.clone();
+        segs.extend(b.iter().copied());
+        let (loops, gaps) = fill_region_loops(&segs);
+        assert_eq!(gaps, 2, "each open outline counts as one gap");
+        assert_eq!(loops, vec![a, b]);
+        assert_eq!(fill_region_loops(&segs), loops_scan(&segs));
     }
 
     /// Ends that round equal are not enough to drop a segment: the control point gives the curve

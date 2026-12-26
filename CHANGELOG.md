@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-xfl: a fill outline with a gap is traced from beside the gap
+
+- `fill_region_loops` starts chains at a vertex more segments leave than arrive at before other starts, so a loop
+  with a small gap in its outline runs round the whole outline and closing it bridges only the gap. Before, a chain
+  begun elsewhere stopped at the gap and closing it could cut across the shape, leaving part of the fill missing.
+
 ### craft-ui-canvas: a rotation gesture turns the view after 5° and about the pointer
 
 - With `NavigationOptions::trackpad_rotate`, a trackpad rotation or a twist of touch fingers turns a `Canvas` view only
