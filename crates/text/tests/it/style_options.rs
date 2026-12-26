@@ -6,7 +6,8 @@ use std::rc::Rc;
 
 use craft_behavior::EditEvent;
 use craft_text::ui::character::{
-    BaselinePosition, Caps, CharacterChange, CharacterValues, Kerning, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions,
+    BaselinePosition, Caps, CharacterChange, CharacterValues, Kerning, Leading, StyleAttribute, StyleOptionValues, StyleOptionsChange,
+    TextStyleOptions,
 };
 use craft_ui::contract::Bind;
 use craft_ui::patterns::form_dialogs::FormDialog;
@@ -233,4 +234,207 @@ fn case_position_and_roman_alignment_report_their_choice() {
         fixture.click(&check).idle(4);
         assert_eq!(state.borrow().1, Some(CharacterChange::UprightRoman(upright)));
     }
+}
+
+/// The rows without an include check, with Baseline shift on the line of the scales.
+const ADVANCED: [StyleAttribute; 4] =
+    [StyleAttribute::VerticalScale, StyleAttribute::HorizontalScale, StyleAttribute::BaselineShift, StyleAttribute::Language];
+
+/// The [`ADVANCED`] rows of a style that sets none of them, although text without it is at 100 % and in English, and the
+/// changes since the last one was taken. A change is not taken over, as in an app that refuses it.
+fn advanced(included: Vec<StyleAttribute>) -> (Fixture, Rc<RefCell<Vec<StyleOptionsChange>>>) {
+    advanced_rows(included, false)
+}
+
+/// As [`advanced`], with unset attributes `blank`.
+fn advanced_rows(included: Vec<StyleAttribute>, blank: bool) -> (Fixture, Rc<RefCell<Vec<StyleOptionsChange>>>) {
+    let last = Rc::new(RefCell::new(Vec::new()));
+    let held = last.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut character = CharacterValues::default();
+        (character.vertical_scale, character.horizontal_scale) = (Some(100.0), Some(100.0));
+        (character.baseline_shift, character.language) = (Some(0.0), Some("en".to_owned()));
+        let mut values = StyleOptionValues::new("Emphasis", character);
+        values.included = included.clone();
+        let languages = [("ar", "Arabic"), ("en", "English")].map(|(tag, name)| (tag.to_owned(), name.to_owned()));
+        let editor = TextStyleOptions::new("Style Options", &values, &ADVANCED, &[], &[]).languages(&languages);
+        let out = if blank { editor.blank_unset() } else { editor }.show(ui);
+        for event in out.edits {
+            if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
+                held.borrow_mut().push(after);
+            }
+        }
+    });
+    fixture.host(region_host("en-US"));
+    fixture.idle(10);
+    (fixture, last)
+}
+
+#[trial]
+fn the_scales_and_baseline_shift_stand_in_one_line_above_language() {
+    let (fixture, _) = advanced(Vec::new());
+    let rect = |label: &str| -> Rect { fixture.by_label(label).expect(label).rect };
+    let line = ["Vertical scale", "Horizontal scale", "Baseline shift"].map(rect);
+    assert!(line.windows(2).all(|pair| pair[0].right() <= pair[1].left() && pair[0].y_range().contains(pair[1].center().y)), "{line:?}");
+    assert!(line.iter().all(|field| field.bottom() <= rect("Language").top()), "{line:?}");
+    assert!(fixture.by_label("Include Vertical scale").is_none(), "a scale has no check");
+    let gaps = [line[1].left() - line[0].right(), line[2].left() - line[1].right()];
+    assert!((gaps[0] - gaps[1]).abs() < 1.0, "each field starts after the room of a check, as Baseline shift does: {gaps:?} {line:?}");
+}
+
+#[trial]
+fn a_scale_the_style_does_not_set_takes_a_whole_percentage() {
+    let (mut fixture, last) = advanced(Vec::new());
+    for (label, change) in
+        [("Vertical scale", CharacterChange::VerticalScale as fn(f32) -> CharacterChange), ("Horizontal scale", CharacterChange::HorizontalScale)]
+    {
+        for (typed, scale) in [("150.4", 150.0), ("0.5", 1.0), ("0", 0.0), ("5000", 1000.0), ("-5", 0.0)] {
+            let field = fixture.by_label(label).expect(label);
+            fixture.click(&field).idle(2);
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).idle(4);
+            let (attribute, scale) = match label {
+                "Vertical scale" => (StyleAttribute::VerticalScale, change(scale)),
+                _ => (StyleAttribute::HorizontalScale, change(scale)),
+            };
+            let expected = vec![StyleOptionsChange::include(attribute, true), StyleOptionsChange::Character(scale)];
+            assert_eq!(std::mem::take(&mut *last.borrow_mut()), expected, "{label}: {typed}");
+        }
+    }
+}
+
+#[trial]
+fn emptying_a_scale_leaves_it_out_and_passing_a_blank_one_changes_nothing() {
+    for (included, change) in
+        [(vec![StyleAttribute::VerticalScale], vec![StyleOptionsChange::include(StyleAttribute::VerticalScale, false)]), (Vec::new(), Vec::new())]
+    {
+        let (mut fixture, last) = advanced(included.clone());
+        let field = fixture.by_label("Vertical scale").expect("the field");
+        fixture.click(&field).idle(2);
+        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Delete, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).idle(4);
+        assert_eq!(std::mem::take(&mut *last.borrow_mut()), change, "{included:?}");
+    }
+}
+
+#[trial]
+fn a_language_can_be_picked_while_the_style_sets_none() {
+    let (mut fixture, last) = advanced(Vec::new());
+    let select = fixture.by_label("Language").expect("the list");
+    fixture.click(&select).idle(6);
+    let row = fixture.by_label("Arabic").expect("the row");
+    fixture.click(&row).idle(6);
+    let picked =
+        vec![StyleOptionsChange::include(StyleAttribute::Language, true), StyleOptionsChange::Character(CharacterChange::Language("ar".to_owned()))];
+    assert_eq!(std::mem::take(&mut *last.borrow_mut()), picked, "the pick includes the attribute first");
+}
+
+/// The rows of [`blank`].
+const BASIC: [StyleAttribute; 8] = [
+    StyleAttribute::Font,
+    StyleAttribute::Size,
+    StyleAttribute::Leading,
+    StyleAttribute::Kerning,
+    StyleAttribute::Tracking,
+    StyleAttribute::Case,
+    StyleAttribute::Color,
+    StyleAttribute::Underline,
+];
+
+/// The [`BASIC`] rows with unset attributes blank, over a style that defines `included` while its text inherits all the
+/// others, and the changes made. A change is not taken over.
+fn blank(included: &[StyleAttribute]) -> (Fixture, Rc<RefCell<Vec<StyleOptionsChange>>>) {
+    let mut character = CharacterValues { size: Some(12.0), tracking: Some(25.0), underline: Some(true), ..Default::default() };
+    character.family = Some("Hack".to_owned());
+    character.style = included.contains(&StyleAttribute::Font).then(|| "Bold".to_owned());
+    (character.leading, character.kerning, character.caps) = (Some(Leading::Fixed(18.0)), Some(Kerning::Manual(35.0)), Some(Caps::AllCaps));
+    character.color = Some(craft_theme::Rgba([255, 0, 0, 255]));
+    let mut values = StyleOptionValues::new("Emphasis", character);
+    values.included = included.to_vec();
+    let found = Rc::new(RefCell::new(Vec::new()));
+    let sink = found.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let (families, styles) = (["Hack".to_owned()], ["Bold".to_owned()]);
+        for event in TextStyleOptions::new("Style Options", &values, &BASIC, &families, &styles).blank_unset().show(ui).edits {
+            if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
+                sink.borrow_mut().push(after);
+            }
+        }
+    });
+    fixture.host(region_host("en-US"));
+    fixture.idle(10);
+    (fixture, found)
+}
+
+#[trial]
+fn what_a_style_leaves_out_looks_unset_and_what_it_defines_shows() {
+    let read = |included: &[StyleAttribute], label: &str| {
+        let (fixture, _) = blank(included);
+        let node = fixture.by_label(label).expect(label).node;
+        fixture.tree().value_of(node).unwrap_or_default().to_owned()
+    };
+    for (label, unset) in [("Font size", ""), ("Leading", ""), ("Kerning", ""), ("Tracking", ""), ("Case", "Normal"), ("Text color", "Not set")] {
+        assert_eq!(read(&[], label), unset, "{label} of a style without it");
+        assert_ne!(read(&BASIC, label), unset, "{label} of a style with it");
+    }
+    let (fixture, _) = blank(&[]);
+    assert!(fixture.by_label("Include Font size").is_none(), "no row has a check");
+    assert!(
+        !fixture.texts().iter().any(|run| ["Hack", "Bold", "Mixed", "\u{2014}"].contains(&run.text.as_str())),
+        "no inherited value or stand-in shows"
+    );
+}
+
+#[trial]
+fn typing_sets_a_blank_field_and_emptying_one_leaves_it_out() {
+    use StyleAttribute::{Kerning as KerningRow, Leading as LeadingRow, Size, Tracking};
+    let auto = StyleOptionsChange::Character(CharacterChange::Leading(Leading::Auto));
+    for (included, label, typed, change) in [
+        (vec![], "Font size", "20", Some(StyleOptionsChange::Character(CharacterChange::Size(20.0)))),
+        (vec![], "Font size", "", None),
+        (vec![Size], "Font size", "", Some(StyleOptionsChange::include(Size, false))),
+        (vec![], "Tracking", "50", Some(StyleOptionsChange::Character(CharacterChange::Tracking(50.0)))),
+        (vec![Tracking], "Tracking", "", Some(StyleOptionsChange::include(Tracking, false))),
+        (vec![], "Kerning", "", None),
+        (vec![KerningRow], "Kerning", "", Some(StyleOptionsChange::Character(CharacterChange::Kerning(Kerning::Metrics)))),
+        (vec![], "Leading", "30", Some(StyleOptionsChange::Character(CharacterChange::Leading(Leading::Fixed(30.0))))),
+        (vec![], "Leading", "", Some(auto.clone())),
+        (vec![LeadingRow], "Leading", "", Some(auto)),
+    ] {
+        let (mut fixture, found) = blank(&included);
+        let field = fixture.by_label(label).expect(label);
+        fixture.click(&field).idle(2);
+        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Delete, Modifiers::NONE);
+        if !typed.is_empty() {
+            fixture.type_text(typed);
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).idle(4);
+        assert_eq!(*found.borrow(), Vec::from_iter(change), "{label} {typed:?} over {included:?}");
+    }
+}
+
+#[trial]
+fn a_blank_scale_and_language_are_set_by_the_edit_alone() {
+    let (mut fixture, found) = advanced_rows(Vec::new(), true);
+    let rect = |label: &str| -> Rect { fixture.by_label(label).expect(label).rect };
+    let line = ["Vertical scale", "Horizontal scale", "Baseline shift"].map(rect);
+    let gaps = [line[1].left() - line[0].right(), line[2].left() - line[1].right()];
+    assert!((gaps[0] - gaps[1]).abs() < 1.0, "no field keeps room for a check: {gaps:?} {line:?}");
+    fixture.click(&fixture.by_label("Vertical scale").expect("the field")).idle(2);
+    fixture.type_text("150").key(Key::Tab, Modifiers::NONE).idle(4);
+    fixture.click(&fixture.by_label("Language").expect("the list")).idle(6);
+    fixture.click(&fixture.by_label("Arabic").expect("the row")).idle(6);
+    let set = [CharacterChange::VerticalScale(150.0), CharacterChange::Language("ar".to_owned())].map(StyleOptionsChange::Character);
+    assert_eq!(*found.borrow(), set);
+}
+
+#[trial]
+fn normal_can_be_picked_and_a_switch_ticked_while_the_style_sets_neither() {
+    let (mut fixture, found) = blank(&[]);
+    let list = fixture.by_label("Case").expect("the list");
+    fixture.click(&list).idle(6);
+    let row = fixture.by_label("Normal").expect("the row");
+    fixture.click(&row).idle(6);
+    let switch = fixture.by_label("Underline").expect("the switch");
+    fixture.click(&switch).idle(4);
+    let picked = [CharacterChange::Caps(Caps::Normal), CharacterChange::Underline(true)].map(StyleOptionsChange::Character);
+    assert_eq!(*found.borrow(), picked);
 }
