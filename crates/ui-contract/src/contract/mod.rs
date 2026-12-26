@@ -613,6 +613,14 @@ pub trait Component: Meta + Sized {
         None
     }
 
+    /// Whether what a click on `part` opens and closes is open now, for a part whose node says
+    /// `SubNode::expands_by_click`; `None` when the click no longer opens and closes anything. The node said `shown`,
+    /// which the default gives back, and the app can have changed it since. An Expand of an open part, or a Collapse of
+    /// a closed one, then clicks nothing. The pipeline asks before `update`, for such a request only.
+    fn part_expanded(&self, _part: craft_behavior::PartRef, shown: bool) -> Option<bool> {
+        Some(shown)
+    }
+
     /// Value, range, relations, sub-nodes and custom actions beyond role, label and flags.
     fn access(&self, _access: &mut Access, _cx: &Cx<'_, Self>) {}
 

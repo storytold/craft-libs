@@ -1150,7 +1150,7 @@ impl<'a> BezierOverlay<'a> {
     /// The edit of a press at `origin` dragged to `pointer`: the whole move from the press.
     fn edit(view: &ObjectView, snap: Option<&Snap>, tool: BezierTool, target: &Target, origin: Pos2, pointer: Pos2, mods: Mods) -> Option<PathEdit> {
         let delta = view.to_object(pointer) - view.to_object(origin);
-        // ⇧ keeps an anchor move on the axis within the axis band and on the diagonal past it, as the Line tool does.
+        // ⇧ keeps an anchor or segment move on the axis within the axis band and on the diagonal past it, as the Line tool does.
         let locked = |delta: Vec2| if mods.shift { axis_or_diagonal(Point::ZERO, Point::ZERO + delta).to_vec2() } else { delta };
         let snapped = |p: Point| view.snapped(snap, p, mods);
         // Direct Selection's anchor drag snaps to guides only (photocraft#19821), not to layers, the document's bounds or
@@ -1176,7 +1176,7 @@ impl<'a> BezierOverlay<'a> {
                 path,
                 segment,
                 t,
-                by: snapped(from + delta) - from,
+                by: snapped(from + locked(delta)) - from,
                 constrain: constrain && !mods.cmd && !mods.ctrl && !mods.alt && !mods.shift,
             },
             &Target::Convert { path, knot, alone } => PathEdit::Convert { path, knot, out: Some(snapped(view.to_object(pointer))), alone },

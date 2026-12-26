@@ -4,15 +4,20 @@
 use craft_behavior::CanvasView;
 use craft_behavior::geometry::CropBox;
 use craft_behavior::kurbo::{Point, Rect, Size};
-use craft_draw::ui::crop::{CropDocKey, CropDocument, CropEvent, CropInput, CropRatio, CropSession, CropSettings, CropTool};
+use craft_draw::ui::crop::{
+    CropBar, CropDocKey, CropDocument, CropEvent, CropInput, CropPresetChoice, CropRatio, CropSession, CropSettings, CropTool,
+};
+use craft_ui::bars::{Bar, BarKind};
 use craft_ui::canvas::{Canvas, NavigationOptions, Snap, ToolHost, tool_pass};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::env::{Env, Units};
 use craft_ui::testing::{Fixture, Frames, pointer, trial};
-use egui::{Key, Modifiers, Pos2, Vec2};
+use egui::{Event, Key, Modifiers, Pos2, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
+
+use super::crop_bar::type_into;
 
 const SIZE: Size = Size::new(400.0, 300.0);
 
@@ -386,6 +391,492 @@ fn the_default_frame_fits_the_ratio_and_follows_the_selection() {
         assert_eq!(tool.frame(), Some(upright(50.0, 0.0, 350.0, 300.0)), "the ratio fits the canvas, not the selection");
         assert!(!tool.session().from_selection() && !tool.shows_selection_entry(&ratio) && tool.session().pending());
     }
+}
+
+/// The selection of [`selected`]: off centre, and of no preset's ratio.
+const SELECTION: Rect = Rect::new(100.0, 50.0, 300.0, 200.0);
+
+/// Image mode with `ratio` stored, on a document with [`SELECTION`], after the tool was picked.
+fn selected(ratio: CropRatio) -> Rig {
+    selected_with(ratio, [0.0; 2])
+}
+
+/// As [`selected`], with `ratio_fields` stored as well.
+fn selected_with(ratio: CropRatio, ratio_fields: [f64; 2]) -> Rig {
+    let mut settings = CropSettings { ratio, ratio_fields, ..CropSettings::default() };
+    if ratio == CropRatio::Size {
+        settings.choose(CropPresetChoice::SizePreset(0), &document(1), &[]);
+    }
+    let mut rig = Rig::new(settings);
+    // Another document: the rig's first pass had no selection.
+    rig.host.borrow_mut().document = document(2).selection(Some(SELECTION));
+    rig.run();
+    rig.host.borrow_mut().events.clear();
+    rig
+}
+
+fn escape(rig: &mut Rig) {
+    rig.fixture.key(Key::Escape, Modifiers::NONE);
+    rig.run();
+}
+
+/// The stored options name no ratio and no size any more.
+fn cleared(rig: &Rig) -> bool {
+    let host = rig.host.borrow();
+    host.settings.ratio_value(&host.document, &units()).is_none() && host.settings.target(&host.document, &units()).is_none()
+}
+
+#[trial]
+fn a_stored_ratio_or_size_does_not_shape_the_selections_frame() {
+    for ratio in [CropRatio::sides(1.0, 1.0), CropRatio::Original, CropRatio::Size] {
+        let mut rig = selected(ratio);
+        assert_eq!(rig.frame(), Some(CropBox::upright(SELECTION)), "{ratio:?}");
+        {
+            let host = rig.host.borrow();
+            assert!(host.tool.shows_selection_entry(&host.settings), "{ratio:?}: the list shows Selection");
+        }
+        assert!(!cleared(&rig), "{ratio:?}: picking the tool keeps the stored value");
+
+        // Enter crops to the frame as it is, not resampled, and the stored value goes.
+        rig.fixture.key(Key::Enter, Modifiers::NONE);
+        rig.run();
+        let host = rig.host.borrow();
+        let commit = host.events.iter().find_map(|event| if let CropEvent::Apply(commit) = event { Some(*commit) } else { None });
+        let commit = commit.expect("Enter applies the selection's frame");
+        assert_eq!((commit.frame, commit.target), (CropBox::upright(SELECTION), None), "{ratio:?}");
+        drop(host);
+        assert!(cleared(&rig), "{ratio:?}");
+
+        // The first edit clears it too, and is held to no ratio.
+        let mut rig = selected(ratio);
+        let from = rig.at(300.0, 125.0);
+        rig.fixture.drag_at(from, Vec2::new(30.0, 0.0));
+        rig.run();
+        let frame = rig.frame().expect("a frame").rect;
+        assert!(frame.width() > SELECTION.width() + 1.0, "{ratio:?}: the edge moved: {frame:?}");
+        assert!((frame.height() - SELECTION.height()).abs() < 1e-6, "{ratio:?}: the height stays: {frame:?}");
+        assert!(cleared(&rig), "{ratio:?}");
+    }
+
+    // Without a selection the ratio shapes the frame as before; Classic Mode still fits it into the selection.
+    let rig = Rig::new(CropSettings { ratio: CropRatio::sides(1.0, 1.0), ..CropSettings::default() });
+    let frame = rig.frame().expect("a frame").rect;
+    assert!((frame.width() - frame.height()).abs() < 1e-6 && !cleared(&rig), "{frame:?}");
+    let mut rig = selected(CropRatio::sides(1.0, 1.0));
+    rig.host.borrow_mut().settings.shield.classic_mode = true;
+    rig.run();
+    let frame = rig.frame().expect("a frame").rect;
+    assert!((frame.width() - frame.height()).abs() < 1e-6, "the mode switch fits the untouched frame anew: {frame:?}");
+}
+
+/// The options bar over `rig`'s tool and settings, refitting the frame as an app does.
+fn bar_of(rig: &Rig) -> Fixture {
+    let host = Rc::clone(&rig.host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut guard = host.borrow_mut();
+        let Host { tool, settings, document, .. } = &mut *guard;
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let chosen = tool.shows_selection_entry(settings);
+            let out = CropBar::new(settings, document).selection_entry(chosen).selection_chosen(chosen).show(ui);
+            if let Some(change) = out.ratio {
+                if change.cancelled {
+                    tool.cancel_refit(settings, document);
+                } else {
+                    tool.refit(settings, document, &units(), change.editing);
+                }
+            }
+        });
+    });
+    // Room for every cell, so none goes to the bar's overflow menu.
+    fixture.room(Vec2::new(2400.0, 700.0)).settle();
+    fixture
+}
+
+#[trial]
+fn fields_typed_one_after_the_other_over_the_selections_frame_both_count() {
+    // The last one stores the very half that is typed.
+    for (ratio, fields) in [(CropRatio::sides(1.0, 1.0), [1.0, 1.0]), (CropRatio::Size, [0.0; 2]), (CropRatio::Free, [3.0, 0.0])] {
+        let mut rig = selected_with(ratio, fields);
+        let mut bar = bar_of(&rig);
+        type_into(&mut bar, "Width", "3");
+        rig.run();
+        bar.settle();
+        assert!(!rig.host.borrow().tool.session().pending(), "{ratio:?}: half a ratio or size fits nothing");
+        type_into(&mut bar, "Height", "2");
+        rig.run();
+        let host = rig.host.borrow();
+        let value = host.settings.ratio_value(&host.document, &units()).expect("both fields count");
+        assert!((value - 1.5).abs() < 1e-6, "{ratio:?}: {value}");
+        assert!(host.tool.session().pending(), "{ratio:?}: the pair starts the crop");
+    }
+
+    // Classic Mode: a half-typed pair stays on the fields, so the second one completes it.
+    for fields in [[0.0; 2], [3.0, 0.0]] {
+        let mut rig = selected_with(CropRatio::Free, fields);
+        rig.host.borrow_mut().settings.shield.classic_mode = true;
+        rig.run();
+        let mut bar = bar_of(&rig);
+        type_into(&mut bar, "Width", "3");
+        rig.run();
+        bar.settle();
+        assert!(!rig.host.borrow().tool.session().pending(), "classic {fields:?}: half a ratio fits nothing");
+        type_into(&mut bar, "Height", "2");
+        rig.run();
+        let host = rig.host.borrow();
+        let value = host.settings.ratio_value(&host.document, &units()).expect("both fields count");
+        assert!((value - 1.5).abs() < 1e-6, "classic {fields:?}: {value}");
+        assert!(host.tool.session().pending(), "classic {fields:?}: the pair starts the crop");
+    }
+}
+
+#[trial]
+fn picking_size_over_the_selections_frame_leaves_the_list_on_that_entry() {
+    let mut rig = selected(CropRatio::Free);
+    let mut bar = bar_of(&rig);
+    let list = bar.by_label("Crop ratio").expect("the preset list");
+    bar.click(&list).settle();
+    let size = bar.by_label("W x H x Resolution").expect("the size entry");
+    bar.click(&size).settle();
+    rig.run();
+    let host = rig.host.borrow();
+    assert_eq!(host.settings.ratio, CropRatio::Size);
+    assert!(!host.tool.shows_selection_entry(&host.settings), "the pick is not refused before a value is typed");
+}
+
+#[trial]
+fn the_swap_button_between_the_empty_fields_keeps_the_stored_ratio_and_size() {
+    for ratio in [CropRatio::sides(4.0, 5.0), CropRatio::Size] {
+        let rig = selected(ratio);
+        let stored = rig.host.borrow().settings.clone();
+        let mut bar = bar_of(&rig);
+        let swap = bar.by_label("Swaps height and width").expect("the swap button");
+        bar.click(&swap).settle();
+        assert_eq!(rig.host.borrow().settings, stored, "{ratio:?}");
+    }
+}
+
+/// Presses on the bar's Width field and scrubs it, with the button still down.
+fn scrub_width(bar: &mut Fixture) {
+    let from = bar.by_label("Width").expect("the width field").center();
+    bar.frame(vec![pointer::moved(from)]);
+    bar.frame(vec![pointer::press(from)]);
+    for step in 1..=4 {
+        bar.frame(vec![pointer::moved(from + Vec2::new(8.0 * step as f32, 0.0))]);
+    }
+}
+
+#[trial]
+fn escape_while_scrubbing_a_ratio_field_over_the_selection_brings_the_stored_ratio_back() {
+    for ratio in [CropRatio::sides(1.0, 1.0), CropRatio::sides(16.0, 9.0)] {
+        let mut rig = selected(ratio);
+        let stored = rig.host.borrow().settings.clone();
+        let mut bar = bar_of(&rig);
+        scrub_width(&mut bar);
+        {
+            let host = rig.host.borrow();
+            assert_ne!(host.settings.ratio_fields, stored.ratio_fields, "{ratio:?}: the scrub changed the ratio");
+            assert!(!host.tool.shows_selection_entry(&host.settings), "{ratio:?}: the scrubbed ratio shows");
+        }
+        bar.key(Key::Escape, Modifiers::NONE).settle();
+        rig.run();
+        let host = rig.host.borrow();
+        assert_eq!(host.settings, stored, "{ratio:?}: the stored ratio is back");
+        assert!(host.tool.shows_selection_entry(&host.settings), "{ratio:?}: the list shows Selection again");
+        assert_eq!(host.tool.frame(), Some(CropBox::upright(SELECTION)), "{ratio:?}: the frame is not fitted to the ratio");
+        assert!(!host.tool.session().pending(), "{ratio:?}: the selection's frame is untouched");
+    }
+}
+
+#[trial]
+fn escape_on_a_scrub_over_the_selection_keeps_the_boxs_redo_steps() {
+    let mut rig = selected(CropRatio::Free);
+    let from = rig.at(300.0, 125.0);
+    rig.fixture.drag_at(from, Vec2::new(30.0, 0.0));
+    rig.run();
+    let edited = rig.frame();
+    assert!(rig.host.borrow_mut().tool.undo());
+    rig.run();
+    let mut bar = bar_of(&rig);
+    scrub_width(&mut bar);
+    assert!(rig.host.borrow().settings.ratio_fields[0] > 0.0, "the scrub changed the ratio");
+    bar.key(Key::Escape, Modifiers::NONE).settle();
+    rig.run();
+    let mut host = rig.host.borrow_mut();
+    assert!(host.tool.shows_selection_entry(&host.settings));
+    assert!(host.tool.redo(), "the undone edit is still there");
+    assert_eq!(host.tool.frame(), edited);
+}
+
+/// Presses the primary button at `from` over the selection's frame and drags to `to`, with the button still down.
+fn start_drag(rig: &mut Rig, from: Pos2, to: Pos2) {
+    rig.fixture.frame(vec![pointer::moved(from)]);
+    rig.fixture.frame(vec![pointer::press(from)]);
+    for step in 1..=4 {
+        rig.fixture.frame(vec![pointer::moved(from + (to - from) * (step as f32 / 4.0))]);
+    }
+}
+
+#[trial]
+fn a_drag_on_the_selections_frame_that_ends_untouched_keeps_the_stored_ratio_and_size() {
+    for ratio in [CropRatio::sides(1.0, 1.0), CropRatio::Size] {
+        for escape in [true, false] {
+            let mut rig = selected(ratio);
+            let (from, to) = (rig.at(300.0, 125.0), rig.at(330.0, 125.0));
+            start_drag(&mut rig, from, to);
+            assert!(rig.host.borrow().tool.dragging(), "{ratio:?}");
+            assert!(cleared(&rig), "{ratio:?}: the drag is held to no stored value");
+            let end = if escape {
+                rig.fixture.key(Key::Escape, Modifiers::NONE);
+                to
+            } else {
+                // Back to where it began.
+                rig.fixture.frame(vec![pointer::moved(from)]);
+                from
+            };
+            rig.fixture.frame(vec![pointer::release(end)]);
+            rig.run();
+            let host = rig.host.borrow();
+            assert_eq!(host.tool.frame(), Some(CropBox::upright(SELECTION)), "{ratio:?} escape {escape}");
+            assert!(host.tool.shows_selection_entry(&host.settings), "{ratio:?} escape {escape}");
+            drop(host);
+            assert!(!cleared(&rig), "{ratio:?} escape {escape}: the stored value is back");
+        }
+    }
+
+    // A crop the app refuses gives the frame back, and with it the stored value.
+    let mut rig = selected(CropRatio::Size);
+    rig.fixture.key(Key::Enter, Modifiers::NONE);
+    rig.run();
+    assert!(cleared(&rig));
+    rig.host.borrow_mut().tool.applied(false);
+    rig.run();
+    assert!(!cleared(&rig), "a refused crop");
+
+    // An accepted one does not.
+    let mut rig = selected(CropRatio::Size);
+    rig.fixture.key(Key::Enter, Modifiers::NONE);
+    rig.run();
+    assert!(cleared(&rig));
+    rig.host.borrow_mut().tool.applied(true);
+    // The app has cropped the document to the selection.
+    rig.host.borrow_mut().document = sized(2, SELECTION.width(), SELECTION.height());
+    rig.run();
+    assert!(cleared(&rig), "an accepted crop");
+}
+
+#[trial]
+fn a_cancelled_edit_of_the_selections_frame_brings_the_stored_ratio_and_size_back() {
+    let edited = |ratio| {
+        let mut rig = selected(ratio);
+        let stored = rig.host.borrow().settings.clone();
+        let from = rig.at(300.0, 125.0);
+        rig.fixture.drag_at(from, Vec2::new(30.0, 0.0));
+        rig.run();
+        assert!(rig.host.borrow().tool.session().pending() && cleared(&rig), "{ratio:?}");
+        (rig, stored)
+    };
+    for ratio in [CropRatio::sides(1.0, 1.0), CropRatio::Size] {
+        let (mut rig, stored) = edited(ratio);
+        assert!(rig.host.borrow_mut().tool.undo());
+        rig.run();
+        assert_eq!(rig.host.borrow().settings, stored, "{ratio:?}: Undo");
+
+        // Redo and the check mark in one pass: the redone frame is not resampled.
+        {
+            let mut host = rig.host.borrow_mut();
+            let Host { tool, settings, document, .. } = &mut *host;
+            assert!(tool.redo());
+            let Some(CropEvent::Apply(commit)) = tool.apply(settings, document, &units()) else { panic!("{ratio:?}: the frame is pending") };
+            assert_eq!(commit.target, None, "{ratio:?}");
+            tool.applied(false);
+        }
+        rig.run();
+        assert!(cleared(&rig), "{ratio:?}: the redone frame is pending");
+        escape(&mut rig);
+        assert_eq!(rig.host.borrow().settings, stored, "{ratio:?}: Escape");
+
+        // Another document drops the crop, and its frame takes the stored value.
+        let (mut rig, stored) = edited(ratio);
+        rig.host.borrow_mut().document = document(3);
+        rig.run();
+        assert_eq!(rig.host.borrow().settings, stored, "{ratio:?}: another document");
+        assert_ne!(rig.frame(), Some(CropBox::upright(SIZE.to_rect())), "{ratio:?}: fitted to it");
+
+        // A free choice made since stays.
+        let (mut rig, _) = edited(ratio);
+        {
+            let mut host = rig.host.borrow_mut();
+            let Host { tool, settings, document, .. } = &mut *host;
+            settings.choose(CropPresetChoice::Free, document, &[]);
+            tool.refit(settings, document, &units(), false);
+            assert!(tool.undo() && tool.session().is_default());
+        }
+        rig.run();
+        assert!(cleared(&rig), "{ratio:?}: the choice stays");
+
+        // A crop accepted at once, before a pass reported the clear, keeps it.
+        let mut rig = selected(ratio);
+        {
+            let mut host = rig.host.borrow_mut();
+            let Host { tool, settings, document, .. } = &mut *host;
+            assert!(tool.apply(settings, document, &units()).is_some());
+            tool.applied(true);
+        }
+        rig.run();
+        assert!(cleared(&rig), "{ratio:?}: an accepted crop");
+    }
+}
+
+#[trial]
+fn leaving_before_the_clear_is_reported_does_not_resample_to_the_stored_size() {
+    for eraser in [false, true] {
+        let rig = selected(CropRatio::Size);
+        let mut host = rig.host.borrow_mut();
+        let Host { tool, settings, document, .. } = &mut *host;
+        assert!(tool.crop_to(upright(120.0, 60.0, 280.0, 190.0)).is_some());
+        if eraser {
+            assert_eq!(tool.leave(settings, document, &units(), true), None);
+        }
+        let Some(CropEvent::Apply(commit)) = tool.leave(settings, document, &units(), false) else { panic!("the frame is pending") };
+        assert_eq!(commit.target, None, "eraser end first: {eraser}");
+    }
+}
+
+#[trial]
+fn crop_to_over_the_selections_frame_does_not_bring_the_stored_size_back() {
+    let mut rig = selected(CropRatio::Size);
+    assert!(rig.host.borrow_mut().tool.crop_to(upright(120.0, 60.0, 280.0, 190.0)).is_some());
+    rig.run();
+    assert!(cleared(&rig));
+    let mut host = rig.host.borrow_mut();
+    let Host { tool, settings, document, .. } = &mut *host;
+    let Some(CropEvent::Apply(commit)) = tool.apply(settings, document, &units()) else { panic!("the frame is pending") };
+    assert_eq!(commit.target, None);
+}
+
+#[trial]
+fn a_nudge_and_a_tool_key_in_one_pass_keep_the_stored_size_cleared() {
+    let mut rig = selected(CropRatio::Size);
+    let stored = rig.host.borrow().settings.clone();
+    // The tool keys are claimed from the pass before: an edit makes the crop pending, and an Undo between two passes
+    // brings back the selection's untouched frame, with the stored size back in the settings.
+    let from = rig.at(300.0, 125.0);
+    rig.fixture.drag_at(from, Vec2::new(30.0, 0.0));
+    rig.run();
+    assert!(rig.host.borrow().tool.session().pending());
+    rig.focus_canvas();
+    assert!(rig.host.borrow_mut().tool.undo());
+    rig.host.borrow_mut().settings = stored;
+    assert!(!cleared(&rig));
+    let guide = rig.host.borrow().settings.guide;
+    let key = |key| Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    rig.fixture.frame(vec![key(Key::ArrowRight), key(Key::O)]);
+    rig.run();
+    let host = rig.host.borrow();
+    assert_ne!(host.settings.guide, guide, "O cycled the overlay");
+    drop(host);
+    assert!(cleared(&rig), "the later event builds on the cleared settings");
+}
+
+#[trial]
+fn enter_in_the_first_pass_after_leaving_classic_mode_crops_the_selection_itself() {
+    let mut rig = Rig::new(square());
+    rig.host.borrow_mut().document = document(2).selection(Some(SELECTION));
+    rig.run();
+    let fitted = rig.frame().expect("a frame").rect;
+    assert!((fitted.width() - fitted.height()).abs() < 1e-6, "Classic Mode fits the selection to the ratio: {fitted:?}");
+    rig.host.borrow_mut().events.clear();
+    rig.host.borrow_mut().settings.shield.classic_mode = false;
+    // No pass between the switch and the key.
+    rig.fixture.key(Key::Enter, Modifiers::NONE);
+    rig.run();
+    let host = rig.host.borrow();
+    let commit = host.events.iter().find_map(|event| if let CropEvent::Apply(commit) = event { Some(*commit) } else { None });
+    let commit = commit.expect("Enter applies the selection's frame");
+    assert_eq!((commit.frame, commit.target), (CropBox::upright(SELECTION), None));
+}
+
+#[trial]
+fn switching_classic_mode_after_an_undo_keeps_the_boxs_redo_steps() {
+    // No ratio is stored, so both modes make the same frame.
+    let mut rig = selected(CropRatio::Free);
+    let from = rig.at(300.0, 125.0);
+    rig.fixture.drag_at(from, Vec2::new(30.0, 0.0));
+    rig.run();
+    assert!(rig.host.borrow_mut().tool.undo());
+    rig.run();
+    assert_eq!(rig.frame(), Some(CropBox::upright(SELECTION)));
+    rig.host.borrow_mut().settings.shield.classic_mode = true;
+    rig.run();
+    let host = rig.host.borrow();
+    assert_eq!(host.tool.frame(), Some(CropBox::upright(SELECTION)));
+    assert!(host.tool.session().can_redo());
+}
+
+#[trial]
+fn picking_the_free_ratio_over_the_selections_frame_drops_the_stored_one() {
+    let mut rig = selected(CropRatio::sides(1.0, 1.0));
+    let mut bar = bar_of(&rig);
+    let list = bar.by_label("Crop ratio").expect("the preset list");
+    bar.click(&list).settle();
+    let free = bar.by_label("Ratio").expect("the free ratio's entry");
+    bar.click(&free).settle();
+    rig.run();
+    assert!(cleared(&rig));
+}
+
+#[trial]
+fn a_nudge_and_enter_in_one_pass_do_not_resample_to_the_stored_size() {
+    let mut rig = selected(CropRatio::Size);
+    rig.focus_canvas();
+    let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    rig.fixture.frame(vec![key(Key::ArrowRight), key(Key::Enter)]);
+    rig.run();
+    let host = rig.host.borrow();
+    let commit = host.events.iter().find_map(|event| if let CropEvent::Apply(commit) = event { Some(*commit) } else { None });
+    let commit = commit.expect("Enter applies the nudged frame");
+    assert!(commit.frame.rect.x0 != SELECTION.x0, "the nudge came first: {:?}", commit.frame);
+    assert_eq!(commit.target, None);
+}
+
+#[trial]
+fn escape_steps_from_the_edited_frame_to_the_selection_to_the_canvas() {
+    let mut rig = selected(CropRatio::sides(1.0, 1.0));
+    let from = rig.at(300.0, 125.0);
+    rig.fixture.drag_at(from, Vec2::new(30.0, 0.0));
+    rig.run();
+    assert!(rig.host.borrow().tool.session().pending());
+    escape(&mut rig);
+    {
+        let host = rig.host.borrow();
+        assert_eq!(host.tool.frame(), Some(CropBox::upright(SELECTION)), "back to the selection's frame");
+        assert!(host.tool.shows_selection_entry(&host.settings) && !host.tool.session().dismissed());
+    }
+
+    escape(&mut rig);
+    // The stored ratio came back with the selection's frame, and shapes the canvas's.
+    let canvas = upright(50.0, 0.0, 350.0, 300.0);
+    {
+        let mut host = rig.host.borrow_mut();
+        let Host { tool, settings, document, .. } = &mut *host;
+        assert_eq!(tool.frame(), Some(canvas), "the selection is given up for the canvas");
+        assert!(!tool.shows_selection_entry(settings) && !tool.session().dismissed());
+        assert_eq!(tool.apply(settings, document, &units()), None, "Enter no longer crops to the selection");
+    }
+
+    // The same when nothing was edited.
+    let mut rig = selected(CropRatio::sides(1.0, 1.0));
+    escape(&mut rig);
+    assert_eq!(rig.frame(), Some(upright(50.0, 0.0, 350.0, 300.0)));
+    assert!(!cleared(&rig));
+    // Picking the tool again frames the selection again.
+    {
+        let mut host = rig.host.borrow_mut();
+        let Host { tool, settings, document, .. } = &mut *host;
+        assert_eq!(tool.leave(settings, document, &units(), false), None);
+    }
+    rig.run();
+    assert_eq!(rig.frame(), Some(CropBox::upright(SELECTION)));
 }
 
 /// Chooses `settings` as the options bar does and gives the canvas the keyboard.

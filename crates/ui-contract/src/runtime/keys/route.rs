@@ -1483,8 +1483,14 @@ fn route_access(
         ActionKind::Focus if node.focusable && !stopless => {}
         ActionKind::Expand | ActionKind::Collapse if node.expanded.is_some() => {
             if node.expanded == Some(matches!(request.kind(), ActionKind::Collapse)) {
+                // The request on a part with no stop that says its click opens and closes (`SubNode::expands_by_click`)
+                // becomes a click in its owner's inputs step, if the owner takes a click this pass.
+                let clicked = node.part.filter(|_| node.expands_by_click && (!node.focusable || stopless));
+                if let Some(part) = clicked {
+                    routed.entry(owner).or_default().expand_clicks.push(part);
+                }
                 // A submenu never toggles on a click. Give it the direction, as for a chevron with no stop.
-                if node.submenu || (node.part.is_some() && !node.focusable) {
+                if node.submenu || clicked.is_some() || (node.part.is_some() && !node.focusable) {
                     push(routed, owner, Intent::Access(request.request(node.part)), false);
                     return;
                 }

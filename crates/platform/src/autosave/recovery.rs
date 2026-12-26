@@ -59,8 +59,8 @@ pub fn recovery_dir(
 /// update is still offered. Returns the folder this process uses: `legacy` only when `dir`
 /// doesn't exist and nothing can be moving (the move failed, or its lock can't be made). Two
 /// launches at once are kept apart by `recovery-migration.lock` beside `dir`, waiting at most 5 s;
-/// entries move through `.moving` and `.held` names so a half-done move is finished by the next
-/// launch.
+/// with a link in place of that file, nothing moves and `dir` is returned. Entries move through
+/// `.moving` and `.held` names so a half-done move is finished by the next launch.
 // pc: apps/photocraft/src/app_dirs.rs:133 adopt_legacy_recovery, :138 adopt_legacy_recovery_waiting (MIGRATION_LOCK :115, MIGRATION_WAIT :118)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn adopt_legacy_recovery(legacy: &Path, dir: &Path) -> PathBuf {
@@ -144,7 +144,7 @@ impl RecoveryStore {
         // predecessor's PID and counter.
         let instance = format!("instance-{nanos:x}-{pid:x}-{n:x}.lock");
         let path = dir.join(&instance);
-        let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
+        let lock = craft_atomic::open_lock_file(&path)?;
         if let Err(e) = lock.try_lock() {
             let _ = std::fs::remove_file(&path);
             return Err(match e {
@@ -267,7 +267,12 @@ impl RecoveryStore {
             return false;
         }
         let path = self.dir.join(instance);
-        let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else { return false };
+        // Opening a named pipe to write waits for a reader.
+        if !path.is_file() {
+            return false;
+        }
+        // Opened only to write, as `open` does: a run can hold a lock file that can't be read.
+        let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) else { return false };
         match file.try_lock() {
             Err(std::fs::TryLockError::WouldBlock) => true,
             Ok(()) => {

@@ -1550,6 +1550,166 @@ fn a_box_made_flat_again_by_an_undo_opens_again() {
     }
 }
 
+fn same_box(got: &BoxState, want: &BoxState) -> bool {
+    got.pivot.distance(want.pivot) < 1e-6 && got.quad.iter().zip(&want.quad).all(|(got, want)| got.distance(*want) < 1e-6)
+}
+
+/// `state` with every corner `k` times as far from the reference point.
+fn scaled_evenly(state: &BoxState, k: f64) -> BoxState {
+    BoxState::new(state.quad.map(|corner| state.pivot + (corner - state.pivot) * k), state.pivot)
+}
+
+/// A flat box that the app turns opens turned, and one that it scales opens with its other side scaled.
+#[trial]
+fn a_flat_box_turned_or_scaled_by_the_host_opens_as_the_app_left_it() {
+    for (flat, other) in [("Width", "Height"), ("Height", "Width")] {
+        let mut h = harness();
+        h.host.borrow_mut().linked = false;
+        h.fixture.idle(1);
+        h.type_into("Angle", "30");
+        h.type_into(flat, "0");
+        let turned = h.row().state.turned_about_pivot(40f64.to_radians()).moved(Vec2::new(13.3, -7.1));
+        h.host.borrow_mut().row.state = turned;
+        h.fixture.idle(1);
+        assert!(close(h.number("Angle"), 70.0) && close(h.number(other), 100.0), "{flat}: {} at {}", h.number(other), h.number("Angle"));
+        let scaled = scaled_evenly(&turned, 2.0);
+        h.host.borrow_mut().row.state = scaled;
+        h.fixture.idle(1);
+        assert!(close(h.number("Angle"), 70.0) && close(h.number(other), 200.0), "{flat}: {} at {}", h.number(other), h.number("Angle"));
+        h.type_into(flat, "50");
+        let (w, height) = if flat == "Width" { (0.5, 2.0) } else { (2.0, 0.5) };
+        let want = BoxState::from_rect(START).scaled_about_pivot(w, height).turned_about_pivot(70f64.to_radians()).moved(Vec2::new(13.3, -7.1));
+        assert!(same_box(&h.row().state, &want), "{flat}: {:?} for {want:?}", h.row().state);
+    }
+}
+
+/// A flat perspective box that the app scales evenly opens with its shape at that size.
+#[trial]
+fn a_flat_perspective_box_scaled_by_the_host_opens_at_that_size() {
+    let quad = [Point::new(50.0, 0.0), Point::new(150.0, 0.0), Point::new(200.0, 100.0), Point::new(0.0, 100.0)];
+    let start = BoxState::new(quad, Point::new(60.0, 50.0));
+    let mut h = harness_of(TransformRow::new(start, 0.0), plain());
+    h.host.borrow_mut().linked = false;
+    h.fixture.idle(1);
+    assert!(close(h.number("Width"), 100.0), "W reads the bottom: {}", h.number("Width"));
+    h.type_into("Width", "0");
+    let scaled = scaled_evenly(&h.row().state, 2.0);
+    h.host.borrow_mut().row.state = scaled;
+    h.fixture.idle(1);
+    h.type_into("Width", "200");
+    let want = scaled_evenly(&start, 2.0);
+    assert!(same_box(&h.row().state, &want), "{:?} for {want:?}", h.row().state);
+}
+
+/// A reference point that the app moves along a flat box leaves the open box where it was, and W opens it about the new
+/// point.
+#[trial]
+fn a_flat_box_whose_reference_point_the_host_moves_opens_about_it() {
+    let mut h = harness();
+    h.host.borrow_mut().linked = false;
+    h.fixture.idle(1);
+    h.type_into("Angle", "30");
+    let open = h.row().state;
+    h.type_into("Width", "0");
+    let flat = h.row().state;
+    let pivot = flat.quad[0].lerp(flat.quad[3], 0.25);
+    h.host.borrow_mut().row.state = BoxState::new(flat.quad, pivot);
+    h.fixture.idle(1);
+    assert!(close(h.number("Angle"), 30.0), "{}", h.number("Angle"));
+    h.type_into("Width", "100");
+    assert!(same_box(&h.row().state, &BoxState::new(open.quad, pivot)), "{:?}", h.row().state);
+}
+
+/// Every flat box that edits left opens as it was when the app's Undo or Redo shows it again, not only the last one.
+#[trial]
+fn each_earlier_flat_box_opens_as_it_was_after_an_undo() {
+    for linked in [true, false] {
+        let mut h = harness();
+        h.host.borrow_mut().linked = linked;
+        h.fixture.idle(1);
+        h.type_into("Width", "0");
+        let first = h.row();
+        h.type_into("Width", "50");
+        h.type_into("X position", "130");
+        h.type_into("Angle", "30");
+        h.type_into("Width", "0");
+        let second = h.row();
+        for (row, angle) in [(first, 0.0), (second, 30.0), (first, 0.0)] {
+            h.host.borrow_mut().row = row;
+            h.fixture.idle(1);
+            assert!(close(h.number("Width"), 0.0) && close(h.number("Angle"), angle), "linked {linked}: {} for {angle}", h.number("Angle"));
+        }
+        h.type_into("Width", "25");
+        let parts = h.parts();
+        let height = if linked { 0.25 } else { 1.0 };
+        assert!(close(parts.w, 0.25) && close(parts.h, height) && close(parts.angle, 0.0), "linked {linked}: {parts:?}");
+    }
+}
+
+/// The app shows the flat box that an ended gesture left for some passes, and its Undo then goes back to an earlier flat
+/// box: that one opens as it was.
+#[trial]
+fn an_undo_some_passes_after_the_app_ended_a_gesture_finds_the_earlier_flat_box() {
+    let mut h = harness();
+    h.type_into("Width", "0");
+    let flat = h.row();
+    h.type_into("Width", "1");
+    h.type_into("X position", "130");
+    h.type_into("Angle", "30");
+    wheel_ended_by_the_app(&mut h, &[-1.0], 0.0, None);
+    h.fixture.idle(3);
+    let left = h.row();
+    assert!(close(h.number("Angle"), 30.0), "the box the gesture left: {}", h.number("Angle"));
+    for (row, angle) in [(flat, 0.0), (left, 30.0), (flat, 0.0)] {
+        h.host.borrow_mut().row = row;
+        h.fixture.idle(3);
+        assert!(close(h.number("Angle"), angle), "{} for {angle}", h.number("Angle"));
+    }
+    h.type_into("Width", "25");
+    let parts = h.parts();
+    assert!(close(parts.w, 0.25) && close(parts.h, 0.25) && close(parts.angle, 0.0), "{parts:?}");
+}
+
+/// A negative W or H mirrors a box turned beyond a quarter turn in place, as it does a less turned one: the fields keep
+/// the typed sign and the angle, and a positive value brings the box back.
+#[trial]
+fn a_negative_length_mirrors_a_box_in_place_at_any_angle() {
+    for angle in ["30", "90", "100", "-135"] {
+        for (label, w, height) in [("Width", -1.0, 1.0), ("Height", 1.0, -1.0)] {
+            let mut h = harness();
+            h.type_into("Angle", angle);
+            let before = h.row().state;
+            h.type_into(label, "-100");
+            let mirrored = before.scaled_about_pivot(w, height);
+            assert!(same_box(&h.row().state, &mirrored), "{label} at {angle}: {:?} for {mirrored:?}", h.row().state);
+            let shown = [h.number("Width"), h.number("Height")];
+            assert!(close(shown[0], 100.0 * w) && close(shown[1], 100.0 * height), "{label} at {angle}: {shown:?}");
+            assert!(close(h.number("Angle"), angle.parse().expect("an angle")), "{label} at {angle}: {}", h.number("Angle"));
+            // Turned to where the signs read as typed anyway, and back.
+            h.type_into("Angle", "10");
+            h.type_into("Angle", angle);
+            assert!(close(h.number(label), -100.0) && same_box(&h.row().state, &mirrored), "{label} at {angle}, turned: {}", h.number(label));
+            h.type_into(label, "100");
+            assert!(same_box(&h.row().state, &before), "{label} at {angle}, back: {:?}", h.row().state);
+        }
+    }
+}
+
+/// The side that opens mirrored with the typed one mirrors the box in place too, beyond a quarter turn.
+#[trial]
+fn a_flat_box_opens_mirrored_in_place_beyond_a_quarter_turn() {
+    let pixels = RulerText::new(RulerUnits::new(1.0, Ticks::decimal(true)), UnitKind::Pixels);
+    let config = Config { size_unit: SizeUnit::length(pixels, pixels), length_decimals: Some(|_| 8), ..plain() };
+    let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config);
+    h.type_into("Angle", "100");
+    let before = h.row().state;
+    h.type_into("Width", "-0.00000001");
+    h.type_into("Height", "50");
+    let want = before.scaled_about_pivot(-0.5, 0.5);
+    assert!(same_box(&h.row().state, &want), "{:?} for {want:?}", h.row().state);
+    assert!(close(h.number("Width"), -100.0) && close(h.number("Angle"), 100.0), "{} at {}", h.number("Width"), h.number("Angle"));
+}
+
 /// A length too small to scale the box back up from is applied as it is, typed or stepped to from 0, and the box still
 /// opens from the size it had.
 #[trial]
