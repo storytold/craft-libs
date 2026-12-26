@@ -4,14 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-browse: a file let go inside its own bin stays there, also in a sorted list
-
-- With a column sort, the `MediaBin` List view moved a file out to the shown bin when it was let go over its own row or
-  another file of its bin. It now stays, and a file dragged among an open bin's files goes into that bin. While
-  searching, a drag released over a row moves nothing. In any order, a nested bin let go on its own row or a row inside
-  it now stays where it is, and a drop leaves out an item that lies inside another dragged bin, so it is no longer taken
-  out of that bin. No call changes.
-
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
@@ -576,6 +568,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - New crate, `craft`'s `barcode` feature. `code128` gives the dark bars of an ASCII text and `qr` the dark modules of a
   QR Code, both on a grid of modules with the quiet zone included, so an app draws them as its own shapes at any size.
   Text a symbol cannot carry is an error that says why.
+
+### craft-browse: a file let go inside its own bin stays there, also in a sorted list
+
+- With a column sort, the `MediaBin` List view moved a file out to the shown bin when it was let go over its own row or
+  another file of its bin. It now stays, and a file dragged among an open bin's files goes into that bin. While
+  searching, a drag released over a row moves nothing. In any order, a nested bin let go on its own row or a row inside
+  it now stays where it is, and a drop leaves out an item that lies inside another dragged bin, so it is no longer taken
+  out of that bin. No call changes.
 
 ### craft-artcraft-account: an app can erase the picture records of an account
 
