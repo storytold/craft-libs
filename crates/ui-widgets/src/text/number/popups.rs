@@ -1,16 +1,17 @@
 //! The presets list and the popup slider of a number field.
 
 use super::value::{NumberPick, NumberValue};
-use super::{NumberField, PopupSliderEscape, PopupSliderPlace, RestoreSliderFocus, SLIDER, round_to, whole_bounds, whole_step};
+use super::{NumberField, OffsetPrecision, PopupSliderEscape, PopupSliderPlace, RestoreSliderFocus, SLIDER, round_to, whole_bounds, whole_step};
 use crate::contract::overlay::{Anchor, Dismiss, Place, PopupHandle};
 use crate::contract::{
-    Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Pad, Props as _, Remember as _, Show as _, ShowCollection as _,
-    WordSetCx as _,
+    Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Pad, Pointer as _, Props as _, Remember as _, Show as _,
+    ShowCollection as _, WordSetCx as _,
 };
 use crate::list::{List, ListRow};
 use crate::pickers::hover_preview;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
+use crate::value_drag::track::Committed;
 use crate::value_drag::{Slider, SliderScale};
 use craft_behavior::overlay::{Align, MinWidth, Side};
 use craft_behavior::{CancelReason, DisplayOrder, EditEvent, EditEvents, GesturePhase, ItemSource, Mixed, Selection};
@@ -29,7 +30,8 @@ struct SliderTarget {
     key: Option<egui::IdSalt>,
 }
 
-/// Whether a keep-last slider has an adopted gesture still running in its number field.
+/// Whether the popup slider has a gesture still running in its number field: one adopted from a keep-last slider, or
+/// the one a restoring slider's proposals make.
 #[derive(Clone, Default)]
 struct AdoptedSliderGesture(bool);
 
@@ -134,27 +136,58 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         began_open
     }
 
-    pub(super) fn show_slider(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>, range: &RangeInclusive<f64>) {
-        let popup = cx.popup("slider");
-        if self.retire_old_slider(cx, popup) {
-            return;
+    /// Takes up what the last pass kept of the slider: its running gesture and the steps of its session. Returns whether
+    /// the slider opened since then.
+    fn resume_slider(&mut self, cx: &mut Cx<'_, Self>, open: bool) -> bool {
+        // The slider's gesture can end in a pass in which the slider itself reports nothing. A restoring slider notes
+        // its gesture again in each pass it runs on, and a gesture never outlives an open slider.
+        let gesture = cx.memory::<AdoptedSliderGesture>();
+        self.slid = gesture.0;
+        if !open || self.popup_slider_escape == PopupSliderEscape::Restore {
+            gesture.0 = false;
         }
+        let arrow_held = cx.part_if_declared(SLIDER).is_some_and(|arrow| arrow.press.phase.button_down());
         // A session is one opening of the slider: a snapshot never outlives it, however the slider closed.
-        let open = popup.is_open(cx);
-        let held = cx.value().cloned();
         let session = cx.memory::<SliderStep<V>>();
         let opening = open && !session.open;
-        if opening {
-            *session = SliderStep { open: true, gesture_from: None, before: None };
-        } else if !open {
-            *session = SliderStep::default();
+        if opening || !open {
+            *session = SliderStep { open, ..SliderStep::default() };
         }
+        session.arrow_held = arrow_held;
         // Without the option nothing is saved, and a value saved while it was on is dropped, so turning it back on
         // later does not bring an older step back.
         if !self.popup_slider_escape_undoes_step {
             session.gesture_from = None;
             session.before = None;
         }
+        opening
+    }
+
+    /// Closes the popup of a slider the field no longer has and commits a running drag of the slider or of its arrow,
+    /// which sees no release any more. A wheel run or a typed edit of the field goes on. A slider shown again later
+    /// starts closed.
+    pub(super) fn end_removed_slider(&mut self, cx: &mut Cx<'_, Self>) {
+        // A press on the arrow of an open slider closes the popup and still drags the value.
+        let session = cx.recall::<SliderStep<V>>();
+        if !session.open && !session.arrow_held {
+            return;
+        }
+        self.slid = std::mem::take(&mut cx.memory::<AdoptedSliderGesture>().0);
+        if (self.slid || session.arrow_held) && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
+            cx.commit_and_block_held_scrub();
+        }
+        *cx.memory::<SliderStep<V>>() = SliderStep::default();
+        cx.popup("slider").close_and_refresh(cx);
+    }
+
+    pub(super) fn show_slider(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>, range: &RangeInclusive<f64>) {
+        let popup = cx.popup("slider");
+        if self.retire_old_slider(cx, popup) {
+            return;
+        }
+        let open = popup.is_open(cx);
+        let held = cx.value().cloned();
+        let opening = self.resume_slider(cx, open);
         let start = cx.value().and_then(NumberValue::number).unwrap_or_else(|| self.settle_stored((range.start() + range.end()) / 2.0));
         let mut shown = start;
         let name = cx.label();
@@ -165,7 +198,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             let start = self.to_shown(*range.start());
             let end = self.to_shown(*range.end());
             (rule.low, rule.high) = (start.min(end).max(rule.low), start.max(end).min(rule.high));
-            let (first, last) = whole_bounds(rule.low, rule.high);
+            let (first, last) = whole_bounds(rule.low, rule.high, scale);
             if first > last {
                 if !open || opening {
                     // An outside close can dispose of the popup before this pass sees the lost bounds.
@@ -212,6 +245,18 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             if let Some(decimals) = self.display_max_decimals.or(self.typing_decimals).filter(|_| shows_decimals) {
                 slider = slider.text_decimals(decimals.min(12));
             }
+            // The typed decimals count the shown unit, not the slider's.
+            if let Some(decimals) = self.typed_places().filter(|_| self.lengths.is_none() && self.scale == 1.0) {
+                slider = slider.typed_decimals(decimals);
+            }
+            // A restoring slider's value is rounded to the commit decimals of the shown unit and held to the field's range,
+            // and then rounded to the decimals the host keeps.
+            if let Some(places) = places.filter(|_| restores) {
+                slider = slider.committed(Committed { places, scale, low: rule.low, high: rule.high });
+            }
+            if let OffsetPrecision::Stored(Some(decimals)) = self.offset_precision {
+                slider = slider.stored_decimals(decimals);
+            }
             let slider = match grid {
                 Some(grid) => slider.pointer_model_step(grid),
                 None => slider,
@@ -247,6 +292,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         } else {
             ui.show(popup, overlay, slider)
         };
+        self.slid |= edit.as_ref().is_some_and(|edit| !edit.events.is_empty());
         let closes_on_enter = self.popup_slider_close_on_enter && ui.closing(popup) == Some(CloseReason::Enter);
         if closes_on_enter {
             // The field has already updated this pass. Return focus and select its text on the next pass.
@@ -339,6 +385,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             return;
         }
         Self::settle_slider_close(ui, cx, popup);
+        let running = matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update));
+        cx.memory::<AdoptedSliderGesture>().0 = self.slid && running && popup.is_open(cx);
     }
 
     fn finish_slider_without_bounds(&mut self, cx: &mut Cx<'_, Self>, restores: bool, overlay_escape: bool, cancellation: Option<CancelReason>) {
@@ -520,6 +568,8 @@ fn note_slider_steps<V: NumberValue>(session: &mut SliderStep<V>, held: Option<V
 struct SliderStep<V> {
     /// Whether the slider was open in the last pass, so a fresh opening starts with no snapshot.
     open: bool,
+    /// Whether the slider's arrow was held in the last pass: its drag is the field's own scrub.
+    arrow_held: bool,
     /// The field's value when the running drag began, until it finishes.
     gesture_from: Option<Option<V>>,
     /// `Some` once a step finished in this session; inside, the field's value before it, a number as the slider read
@@ -529,6 +579,6 @@ struct SliderStep<V> {
 
 impl<V> Default for SliderStep<V> {
     fn default() -> Self {
-        SliderStep { open: false, gesture_from: None, before: None }
+        SliderStep { open: false, arrow_held: false, gesture_from: None, before: None }
     }
 }

@@ -25,6 +25,7 @@
 //! Layering: depends on `craft-geom` (points), `craft-plotter` and
 //! `craft-gcode` (protocols), `serde` + `toml` (the machine table), and
 //! optionally `serialport` / `nusb`.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod capabilities;
 mod driver;
