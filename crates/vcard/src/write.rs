@@ -58,10 +58,10 @@ fn phone_type(label: &str) -> Option<&'static str> {
 
 /// One labelled property. `kind` is the type the property always has (`INTERNET`), `known` the
 /// type its label stands for; a label without one goes into an `X-ABLabel` of the same group.
-fn labeled(out: &mut String, groups: &mut u32, name: &str, kind: Option<&str>, known: Option<&str>, label: &str, value: &str) {
-    let types: Vec<&str> = kind.into_iter().chain(known).collect();
+fn labeled(out: &mut String, groups: &mut u32, name: &str, type_opts: [Option<&str>; 2], label: &str, value: &str, preferred: bool) {
+    let types: Vec<&str> = type_opts.into_iter().flatten().chain(preferred.then_some("PREF")).collect();
     let params = if types.is_empty() { String::new() } else { format!(";TYPE={}", types.join(",")) };
-    let custom = if known.is_some() { String::new() } else { field(label) };
+    let custom = if type_opts[1].is_some() { String::new() } else { field(label) };
     if custom.is_empty() {
         fold(out, &format!("{name}{params}:{value}"));
     } else {
@@ -88,13 +88,13 @@ fn card(out: &mut String, c: &Contact) {
     for email in &c.emails {
         let value = field(&email.value);
         if !value.is_empty() {
-            labeled(out, &mut groups, "EMAIL", Some("INTERNET"), place_type(&email.label), &email.label, &value);
+            labeled(out, &mut groups, "EMAIL", [Some("INTERNET"), place_type(&email.label)], &email.label, &value, email.preferred);
         }
     }
     for phone in &c.phones {
         let value = field(&phone.value);
         if !value.is_empty() {
-            labeled(out, &mut groups, "TEL", None, phone_type(&phone.label), &phone.label, &value);
+            labeled(out, &mut groups, "TEL", [None, phone_type(&phone.label)], &phone.label, &value, phone.preferred);
         }
     }
     for address in c.addresses.iter().filter(|a| !a.is_empty()) {
@@ -107,7 +107,7 @@ fn card(out: &mut String, c: &Contact) {
             field(&address.postal_code),
             field(&address.country)
         );
-        labeled(out, &mut groups, "ADR", None, place_type(&address.label), &address.label, &value);
+        labeled(out, &mut groups, "ADR", [None, place_type(&address.label)], &address.label, &value, false);
     }
     for site in &c.websites {
         optional(out, "URL", site);

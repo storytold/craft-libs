@@ -130,13 +130,15 @@ impl Card {
             "EMAIL" if self.emails.len() < MAX_ITEMS => {
                 let value = without_scheme(&one(line), "mailto:");
                 if !value.is_empty() {
-                    self.emails.push((line.group.clone(), Labeled::new(place_label(&line.types()), value)));
+                    self.emails
+                        .push((line.group.clone(), Labeled { label: place_label(&line.types()).to_owned(), value, preferred: preferred(line) }));
                 }
             }
             "TEL" if self.phones.len() < MAX_ITEMS => {
                 let value = without_scheme(&one(line), "tel:");
                 if !value.is_empty() {
-                    self.phones.push((line.group.clone(), Labeled::new(phone_label(&line.types()), value)));
+                    self.phones
+                        .push((line.group.clone(), Labeled { label: phone_label(&line.types()).to_owned(), value, preferred: preferred(line) }));
                 }
             }
             "ADR" if self.addresses.len() < MAX_ITEMS => {
@@ -208,8 +210,10 @@ impl Card {
         let Card { order, mut contact, emails, phones, addresses, labels, .. } = self;
         // A label given to a group says more than the property's type.
         let label = |group: &str, own: String| labels.get(group).filter(|_| !group.is_empty()).cloned().unwrap_or(own);
-        contact.emails = emails.into_iter().map(|(group, e)| Labeled { label: label(&group, e.label), value: e.value }).collect();
-        contact.phones = phones.into_iter().map(|(group, p)| Labeled { label: label(&group, p.label), value: p.value }).collect();
+        contact.emails =
+            emails.into_iter().map(|(group, e)| Labeled { label: label(&group, e.label), value: e.value, preferred: e.preferred }).collect();
+        contact.phones =
+            phones.into_iter().map(|(group, p)| Labeled { label: label(&group, p.label), value: p.value, preferred: p.preferred }).collect();
         contact.addresses = addresses.into_iter().map(|(group, a)| PostalAddress { label: label(&group, a.label.clone()), ..a }).collect();
         // Keys alone make no contact: a card of nothing but keys is skipped as an empty one is.
         let keys = std::mem::take(&mut contact.keys);
@@ -284,6 +288,11 @@ fn parse_iso(s: &str) -> Option<NaiveDate> {
     NaiveDate::from_ymd_opt(year, digits.get(4..6)?.parse().ok()?, digits.get(6..8)?.parse().ok()?)
 }
 
+/// `TYPE=PREF` (3.0) or `PREF=1` (4.0); `PREF=2` is not preferred.
+fn preferred(line: &ContentLine) -> bool {
+    line.types().iter().any(|t| t == "PREF") || line.param("PREF") == Some("1")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,7 +345,10 @@ END:VCARD\r\n";
                 company: "Beispiel Werke, GmbH".into(),
                 department: "Entwicklung".into(),
                 title: "Geschäftsführer".into(),
-                emails: vec![Labeled::new("", "juergen.mueller@example.org"), Labeled::new("home", "jm@privat.example.org")],
+                emails: vec![
+                    Labeled { label: "".into(), value: "juergen.mueller@example.org".into(), preferred: true },
+                    Labeled::new("home", "jm@privat.example.org")
+                ],
                 phones: vec![
                     Labeled::new("work", "+49 30 5550100"),
                     Labeled::new("mobile", "+49 170 5550101"),
@@ -404,9 +416,12 @@ END:VCARD\r\n";
                 company: "Example Research, Inc.".into(),
                 department: "Field Lab, Unit 7".into(),
                 title: "Lead Scientist".into(),
-                emails: vec![Labeled::new("work", "nadia.okafor@example.org"), Labeled::new("Family", "nadia@family.example.org")],
+                emails: vec![
+                    Labeled { label: "work".into(), value: "nadia.okafor@example.org".into(), preferred: true },
+                    Labeled::new("Family", "nadia@family.example.org")
+                ],
                 phones: vec![
-                    Labeled::new("mobile", "+1 (555) 010-0142"),
+                    Labeled { label: "mobile".into(), value: "+1 (555) 010-0142".into(), preferred: true },
                     Labeled::new("other", "+1 555 010 0143"),
                     Labeled::new("fax", "+1 555 010 0144")
                 ],
@@ -464,8 +479,14 @@ END:VCARD\r\n";
                 display_name: "Mei Tanaka".into(),
                 first: "Mei".into(),
                 last: "Tanaka".into(),
-                emails: vec![Labeled::new("work", "mei.tanaka@example.org"), Labeled::new("home", "mei@home.example.org")],
-                phones: vec![Labeled::new("mobile", "+81-90-5550-0101"), Labeled::new("work", "+81-3-5550-0102;ext=12")],
+                emails: vec![
+                    Labeled { label: "work".into(), value: "mei.tanaka@example.org".into(), preferred: true },
+                    Labeled::new("home", "mei@home.example.org")
+                ],
+                phones: vec![
+                    Labeled { label: "mobile".into(), value: "+81-90-5550-0101".into(), preferred: true },
+                    Labeled::new("work", "+81-3-5550-0102;ext=12")
+                ],
                 addresses: vec![PostalAddress {
                     label: "home".into(),
                     street: "1-2-3 Sakura".into(),
