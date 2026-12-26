@@ -170,6 +170,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   or needs a port nothing listens on, no longer loses the number to another program. The craft-automation and
   craft-control tests use it.
 
+### craft-pdf: an ASCII85 string in a CMap may end over two lines
+
+- A CMap with a `<~ ~>` string whose `~` and `>` have a line end or other white space between them is read whole. The
+  string was a syntax error that lost its mapping and the ones after it. Apps change nothing.
+
 ### craft-pdf: a font's own glyphs for Indic conjuncts can be found by text
 
 - `fonts::indic_clusters` (feature `fonts`) finds the code of the glyph a shaped PDF has for a whole consonant cluster:
