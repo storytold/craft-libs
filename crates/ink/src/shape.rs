@@ -601,7 +601,16 @@ fn self_intersecting(corners: &[[f32; 2]]) -> bool {
 
 /// Whether the open segments a-b and c-d cross in their interiors.
 fn segments_cross(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
-    let cross = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+    // The cross product is a difference of two products of coordinates: at 1e6-point coordinates
+    // those products exceed an f32 ulp, and a small non-zero orientation rounds to zero, which
+    // the contact test below reads as a vertex sitting on the edge. Widen before subtracting and
+    // multiplying, and keep the sign test in f64 too.
+    let cross = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| {
+        let (px, py) = (f64::from(p[0]), f64::from(p[1]));
+        let (qx, qy) = (f64::from(q[0]), f64::from(q[1]));
+        let (rx, ry) = (f64::from(r[0]), f64::from(r[1]));
+        (qx - px) * (ry - py) - (qy - py) * (rx - px)
+    };
     let on =
         |p: [f32; 2], q: [f32; 2], r: [f32; 2]| r[0] >= p[0].min(q[0]) && r[0] <= p[0].max(q[0]) && r[1] >= p[1].min(q[1]) && r[1] <= p[1].max(q[1]);
     let (o1, o2, o3, o4) = (cross(a, b, c), cross(a, b, d), cross(c, d, a), cross(c, d, b));
@@ -1566,6 +1575,16 @@ mod tests {
         assert!(matches!(recognise(&[[0.0, 0.0], [100.0, 0.0], [50.0, 100.0], [0.0, 0.0]]), Some(InkShape::Polygon(_))));
         let pentagon = [[50.0, 0.0], [100.0, 40.0], [80.0, 100.0], [20.0, 100.0], [0.0, 40.0], [50.0, 0.0]];
         assert!(matches!(recognise(&pentagon), Some(InkShape::Polygon(_))), "{:?}", recognise(&pentagon));
+    }
+
+    #[test]
+    fn a_near_collinear_vertex_is_not_contact() {
+        // At 1e6-point coordinates the two products in the cross product exceed an f32 ulp, so a
+        // small non-zero orientation rounds to zero and the contact branch reads the vertex as
+        // sitting on the edge. The orientation test must stay in f64.
+        let (a, b) = ([0.0, 0.0], [1_000_001.0, 1_000_000.0]);
+        let (c, d) = ([500_000.0, 499_999.5], [500_000.0, 499_998.0]);
+        assert!(!segments_cross(a, b, c, d), "c is just off the edge, not on it");
     }
 
     #[test]
