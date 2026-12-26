@@ -1402,6 +1402,101 @@ fn a_container_that_lost_what_it_clips_is_counted() {
     assert_eq!(d.left_out, LeftOut { text: 2, other: 1, emptied_clips: 2, ..LeftOut::default() });
 }
 
+/// A container whose clipped objects come after a chunk that can't be read, in the clipped group or
+/// in a list inside it, or are in a compressed list that does not inflate, reads as a plain shape and
+/// is counted; one that keeps an object read before the loss is not.
+#[test]
+fn a_container_whose_clipped_objects_were_lost_to_damage_is_counted() {
+    let v = V(1100);
+    let lost = || vec![chunk(b"lost", vec![0; 4]), clip_rect(v, 10.0, &[], [0.0, 0.0])];
+    let mut guide = vec![0; 12];
+    guide.extend(90_000_000i32.to_le_bytes());
+    guide.extend([v.coord(36.0), v.coord(0.0)].concat());
+    let mut after_a_guideline = vec![synth::object(v, 0x16, &[(16000, guide)], None)];
+    after_a_guideline.extend(lost());
+    let compressed = chunk(b"LIST", [b"cmpr".to_vec(), vec![0; 16]].concat());
+    let cases = [
+        ("in the clipped group", lost(), 0),
+        ("in a group", vec![list(b"grp ", lost())], 0),
+        ("in a list of another form", vec![list(b"misc", lost())], 0),
+        ("in a linked group", vec![synth::linked_group(v, 15, None, None, after_a_guideline)], 1),
+        ("a compressed list", vec![compressed], 0),
+    ];
+    let read_with = |members| {
+        let file = clip_drawing(1100, vec![(0x77, members)], vec![clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0])]);
+        read(&overrun(file), Limits::default()).unwrap()
+    };
+    for (what, members, guides) in cases {
+        let d = read_with(members);
+        let layer = &d.pages[0].layers[0];
+        assert!(matches!(layer.objects.as_slice(), [Object::Shape(_)]), "{what}: {:?}", layer.objects);
+        assert_eq!((d.warnings.clone(), layer.guides.len()), (vec![Warning::Damaged], guides), "{what}");
+        assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() }, "{what}");
+    }
+    let d = read_with(vec![clip_rect(v, 10.0, &[], [0.0, 0.0]), chunk(b"lost", vec![0; 4])]);
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Clip { .. }]));
+    assert_eq!((d.warnings, d.left_out), (vec![Warning::Damaged], LeftOut::default()));
+    // A linked group that the loss left empty counts by kind too, in a container and outside one.
+    let linked = || synth::linked_group(v, 15, None, None, vec![list(b"grp ", lost())]);
+    let d = read_with(vec![linked()]);
+    assert_eq!(d.left_out, LeftOut { linked_groups: 1, emptied_clips: 1, ..LeftOut::default() });
+    let d = read(&overrun(clip_drawing(1100, Vec::new(), vec![linked()])), Limits::default()).unwrap();
+    assert_eq!(d.warnings, vec![Warning::Damaged, Warning::UnsupportedObjects]);
+    assert_eq!(d.left_out, LeftOut { linked_groups: 1, ..LeftOut::default() });
+}
+
+/// A container whose clipped object's redirect record leads to no stream is counted; one whose
+/// clipped group lost only its flags held no object, and is not.
+#[test]
+fn a_container_whose_clipped_object_has_no_stream_is_counted() {
+    let v = V(1700);
+    let cases = [("an object", clip_rect(v, 10.0, &[], [0.0, 0.0]), b"LIST", 1), ("the group's flags", chunk(b"flgs", vec![0; 12]), b"flgs", 0)];
+    for (what, member, id, emptied) in cases {
+        let container = clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
+        let mut body = vec![chunk(b"vrsn", 1700u16.to_le_bytes().to_vec())];
+        body.extend(clip_content(1700, vec![(0x77, vec![member])], vec![container]));
+        let mut members = synth::package16_members(1700, &body, false, &[*b"obj "]);
+        let root = &mut members[0].data;
+        let group = root.windows(4).position(|w| w == b"spnd").unwrap();
+        // A record's stream number comes after its id and its size.
+        let record = [id.as_slice(), &16u32.to_le_bytes()].concat();
+        let at = group + root[group..].windows(8).position(|w| w == record).unwrap() + 8;
+        root[at..at + 4].copy_from_slice(&99u32.to_le_bytes());
+        let d = read(&synth::zip(&members, b""), Limits::default()).unwrap();
+        assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]), "{what}: {:?}", d.pages[0].layers[0].objects);
+        assert_eq!(d.warnings, vec![Warning::Damaged], "{what}");
+        assert_eq!(d.left_out, LeftOut { emptied_clips: emptied, ..LeftOut::default() }, "{what}");
+    }
+}
+
+/// A container that lost an object and keeps only text without characters is counted, and keeps the
+/// text; one that lost nothing, or keeps text that shows, is not.
+#[test]
+fn a_container_left_with_only_empty_text_is_counted() {
+    use synth::{TxPara, TxText};
+    let v = V(1100);
+    let text = |characters: &str| {
+        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x30, characters)] };
+        synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t)
+    };
+    let unread = || synth::object(v, 0x31, &[(30, vec![0; 8])], None);
+    let cases = [
+        ("empty text and an object not read", vec![text(""), unread()], 1, 1),
+        ("a group of empty text and an object not read", vec![list(b"grp ", vec![text("")]), unread()], 1, 1),
+        ("empty text alone", vec![text("")], 0, 0),
+        ("text that shows and an object not read", vec![text("inside"), unread()], 1, 0),
+    ];
+    for (what, members, other, emptied) in cases {
+        let container = clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
+        let file = text_drawing_with(1100, vec![synth::clpt(vec![(0x77, members)])], vec![container]);
+        let d = read(&file, Limits::default()).unwrap();
+        let objects = &d.pages[0].layers[0].objects;
+        let [Object::Clip { objects: clipped, .. }] = objects.as_slice() else { panic!("{what}: {objects:?}") };
+        assert_eq!(clipped.len(), 1, "{what}: {clipped:?}");
+        assert_eq!(d.left_out, LeftOut { other, emptied_clips: emptied, ..LeftOut::default() }, "{what}");
+    }
+}
+
 /// A container whose clipped group holds only text the reader leaves out, however it fails (no
 /// `txsm` chunk, a chunk cut short, a paragraph text without its frame, text past the limit), reads
 /// as a plain shape and is counted, with the text; readable text keeps its container.
