@@ -37,6 +37,7 @@ pub(crate) mod layer_style_gradient_picker;
 pub(crate) mod layer_style_inner_shadow_copy;
 pub(crate) mod layer_style_name_field;
 pub(crate) mod layer_style_opacity_alert;
+pub(crate) mod layer_style_overlay_plus_copy;
 pub(crate) mod layer_style_pattern;
 pub(crate) mod layer_style_pattern_angle;
 pub(crate) mod layer_style_pattern_drag;
