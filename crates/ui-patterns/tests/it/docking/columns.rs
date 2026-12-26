@@ -1,17 +1,20 @@
 //! Dock columns: room sharing between groups, and a dock side's total width shared between its columns.
 
-use craft_behavior::Axis;
-use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace, node_at};
+use craft_behavior::dock::{
+    Action, Column, DockEdge, DockPlacement, Floating, Group, Layout, Node, Permissions, SplitSize, StackEntry, Target, Workspace, node_at,
+};
+use craft_behavior::{Axis, CancelReason, EditEvent, EditPolicy, Mixed};
 use craft_theme::{AppSizes, SizeValue};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, BodyCx, Pad, PlainData, Role, Show as _, ShowContainer as _, SizeLimits, Tracked};
+use craft_ui::contract::{Bind, BodyCx, Pad, PlainData, Role, Show as _, ShowContainer as _, SizeLimits, Tracked, Validity};
 use craft_ui::display::Text;
 use craft_ui::docking::{
-    ColumnCards, DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupAt, GroupSize, IconicMode, PanelSpec, PanelSpecs, group_heights,
+    ColumnCards, DividerKind, DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupAt, GroupSize, IconicMode, PanelSpec, PanelSpecs,
+    SourceKind, group_heights,
 };
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::dock::DockArea;
-use craft_ui::runtime::env::{Direction, RootEnv};
+use craft_ui::runtime::env::{Direction, Message, RootEnv};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Modifiers, PointerButton, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -2132,6 +2135,369 @@ fn a_key_in_the_pass_of_a_release_keeps_the_heights_the_drag_showed() {
     assert!(above.is_some_and(|height| height < 200.0), "the key takes the group above the divider to its minimum: {above:?}");
     let saved = saved_height(&hosted, 0);
     assert!(saved.is_some_and(|height| (height - unsized_group).abs() < 1.0), "the drag's height is saved: {saved:?} for {unsized_group}");
+}
+
+type SharedWorkspace = Arc<Workspace<u32>>;
+
+/// A dock area over [`FloorSpecs`] that writes its own workspace, and what it reported.
+struct RecordedArea {
+    fixture: Fixture,
+    shown: ShownViews,
+    workspace: Rc<RefCell<SharedWorkspace>>,
+    /// The events of `DockAreaOutput::edit`, in order.
+    edits: Rc<RefCell<Vec<EditEvent<SharedWorkspace>>>>,
+    /// The inner edge of the dock column in the last pass.
+    edge: Rc<Cell<Option<Rect>>>,
+}
+
+fn recorded_area(start: &SharedWorkspace, policy: EditPolicy) -> RecordedArea {
+    checked_area(start, policy, |_| Validity::Ok)
+}
+
+/// The check of a binding on the workspace.
+type WorkspaceCheck = fn(&SharedWorkspace) -> Validity<SharedWorkspace>;
+
+fn checked_area(start: &SharedWorkspace, policy: EditPolicy, check: WorkspaceCheck) -> RecordedArea {
+    hosted_area(start, Some(policy), check)
+}
+
+/// A [`RecordedArea`] bound with `policy` and `check`, or with no policy over a given workspace, whose edits the host
+/// applies.
+fn hosted_area(start: &SharedWorkspace, policy: Option<EditPolicy>, check: WorkspaceCheck) -> RecordedArea {
+    let workspace = Rc::new(RefCell::new(Arc::clone(start)));
+    let shown = ShownViews::default();
+    let edits: Rc<RefCell<Vec<EditEvent<SharedWorkspace>>>> = Rc::default();
+    let edge: Rc<Cell<Option<Rect>>> = Rc::default();
+    let (held, recorded, column_edge) = (Rc::clone(&workspace), Rc::clone(&edits), Rc::clone(&edge));
+    let mut panels = FloorViews { shown: Rc::clone(&shown), apart: false };
+    let specs = Tracked::new(FloorSpecs);
+    let mut fixture = Fixture::new(move |ui| {
+        panels.shown.borrow_mut().clear();
+        let mut workspace = held.borrow().clone();
+        let bind = match policy {
+            Some(policy) => Bind::bound(&mut workspace).policy(policy).check(check),
+            None => Bind::given(Arc::clone(&workspace)),
+        };
+        let out = DockArea::new("Recorded edits", bind, &specs, &mut panels, DockConfig::default()).show(ui);
+        if policy.is_none() {
+            for event in &out.edit {
+                event.apply(&mut workspace);
+            }
+        }
+        *held.borrow_mut() = workspace;
+        recorded.borrow_mut().extend(out.edit);
+        let is_edge = |kind: &SourceKind<u32>| matches!(kind, SourceKind::Divider(DividerKind::ColumnEdge(_)));
+        column_edge.set(out.sources.iter().find(|source| is_edge(&source.kind)).map(|source| source.rect));
+    });
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    RecordedArea { fixture, shown, workspace, edits, edge }
+}
+
+impl RecordedArea {
+    /// The `before` and `after` of the only gesture recorded since the last call: one `Begin`, its updates and one `Commit`.
+    fn gesture(&self, name: &str) -> (SharedWorkspace, SharedWorkspace) {
+        let events = std::mem::take(&mut *self.edits.borrow_mut());
+        let [EditEvent::Begin { id, .. }, updates @ .., EditEvent::Commit { id: ended, before: Mixed::Same(before), after, .. }] = events.as_slice()
+        else {
+            panic!("{name}: one gesture from its begin to its commit: {events:?}")
+        };
+        assert_eq!(ended, id, "{name}: the commit ends the gesture that began");
+        assert!(updates.len() > 1, "{name}: the drag proposes a size as it moves");
+        assert!(updates.iter().all(|event| matches!(event, EditEvent::Update { id: update, .. } if update == id)), "{name}: {updates:?}");
+        (Arc::clone(before), Arc::clone(after))
+    }
+}
+
+/// A drag of a divider in a dock column or an accordion is one gesture of the area's edit, also for a host that takes
+/// the commit alone: the commit holds the sizes the release saves, and its `before` is the workspace the drag began
+/// with, whose sizes the user had not set.
+#[trial]
+fn a_column_divider_drag_is_one_gesture() {
+    let start = floor_workspace([None, Some(500.0), None]);
+    let sections = Arc::new(Workspace::new(Layout::new(Some(Node::stack(vec![StackEntry::new(10), StackEntry::new(12)])), Vec::new())));
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        for divider in ["groups", "column edge", "sections"] {
+            let name = format!("{divider}, {policy:?}");
+            let start = if divider == "sections" { &sections } else { &start };
+            let mut area = recorded_area(start, policy);
+            let (grip, by) = match divider {
+                "groups" => (last_grip(&area.shown), Vec2::new(0.0, -250.0)),
+                "column edge" => (area.edge.get().expect("the column shows its edge").center(), Vec2::new(-40.0, 0.0)),
+                _ => {
+                    let dividers = area.fixture.by_role(Role::SPLITTER);
+                    (dividers.first().expect("the accordion shows its divider").rect.center(), Vec2::new(0.0, 40.0))
+                }
+            };
+            area.fixture.drag_hold_at(grip, by).release_at(grip + by).settle();
+            let (before, after) = area.gesture(&name);
+            assert_eq!(before, *start, "{name}: the commit goes back to the drag's start");
+            assert_ne!(after, before, "{name}: the drag changes the workspace");
+            assert_eq!(after, *area.workspace.borrow(), "{name}: the commit holds what the release saved");
+            if divider == "groups" {
+                let heights: Vec<_> = end_columns(after.layout())[0].groups.iter().map(|group| group.height).collect();
+                assert!(heights[1].is_some_and(|height| height < 400.0), "{name}: the group above the divider shrinks: {heights:?}");
+                assert!(heights[0].is_some(), "{name}: the commit holds the height the release saves: {heights:?}");
+            }
+        }
+    }
+}
+
+/// A key moves a divider in one edit, with the heights the area saves with it.
+#[trial]
+fn a_key_on_a_column_divider_is_one_edit() {
+    let start = floor_workspace([None, Some(500.0), None]);
+    let mut area = recorded_area(&start, EditPolicy::WriteThrough);
+    focus_last_divider(&mut area.fixture, &area.shown);
+    area.fixture.key(egui::Key::Home, Modifiers::NONE).settle();
+    let events = area.edits.borrow();
+    let [EditEvent::Set { before, after, .. }] = events.as_slice() else { panic!("one edit: {events:?}") };
+    assert_eq!(*before, Mixed::Same(Arc::clone(&start)));
+    assert_eq!(*after, *area.workspace.borrow());
+    assert!(end_columns(after.layout())[0].groups[0].height.is_some(), "the height the move saves is in the edit");
+}
+
+/// A drag whose commit the binding's check refuses ends with the sizes it began with.
+#[trial]
+fn a_refused_column_divider_drag_goes_back() {
+    let start = floor_workspace([None, Some(500.0), None]);
+    let check = |workspace: &SharedWorkspace| {
+        let kept = end_columns(workspace.layout())[0].groups[1].height == Some(500.0);
+        if kept { Validity::Ok } else { Validity::Refuse(Message::new("The group keeps its height")) }
+    };
+    let mut area = checked_area(&start, EditPolicy::WriteThrough, check);
+    let (grip, up) = (last_grip(&area.shown), Vec2::new(0.0, -100.0));
+    area.fixture.drag_hold_at(grip, up);
+    assert_ne!(*area.workspace.borrow(), start, "the drag shows as it moves");
+    area.fixture.release_at(grip + up).settle();
+    let events = area.edits.borrow();
+    let last = events.last().expect("the drag was reported");
+    assert!(matches!(last, EditEvent::Cancel { reason: CancelReason::Refused, before: Some(_), .. }), "{events:?}");
+    assert_eq!(*area.workspace.borrow(), start);
+}
+
+/// A divider key reports no edit when the binding's check refuses the move or restores the starting size.
+#[trial]
+fn a_column_divider_key_reports_no_edit_when_the_check_keeps_the_height() {
+    let start = floor_workspace([None, Some(500.0), None]);
+    let checks: [(&str, WorkspaceCheck); 2] = [
+        ("refused", |workspace| {
+            let kept = end_columns(workspace.layout())[0].groups[1].height == Some(500.0);
+            if kept { Validity::Ok } else { Validity::Refuse(Message::new("The group keeps its height")) }
+        }),
+        ("fixed to the starting height", |_| Validity::Fix(floor_workspace([None, Some(500.0), None]))),
+    ];
+    for (name, check) in checks {
+        let mut area = checked_area(&start, EditPolicy::WriteThrough, check);
+        focus_last_divider(&mut area.fixture, &area.shown);
+        area.fixture.key(egui::Key::Home, Modifiers::NONE).settle();
+        assert_eq!(*area.workspace.borrow(), start, "{name}: the workspace keeps its starting value");
+        assert!(area.edits.borrow().is_empty(), "{name}: no edit was reported: {:?}", area.edits.borrow());
+    }
+}
+
+/// The width the user gave the dock column of [`floor_workspace`].
+fn dock_width(workspace: &SharedWorkspace) -> Option<f32> {
+    end_columns(workspace.layout())[0].width
+}
+
+fn with_dock_width(workspace: &SharedWorkspace, width: f32) -> SharedWorkspace {
+    let mut sized = Arc::clone(workspace);
+    Arc::make_mut(&mut sized).apply(Action::resize_column(11, width), false, |_| Permissions::ALL).expect("the column takes the width");
+    sized
+}
+
+/// The check that keeps the dock column at most `most` wide.
+fn at_most(workspace: &SharedWorkspace, most: f32) -> Validity<SharedWorkspace> {
+    if dock_width(workspace).is_some_and(|width| width > most) { Validity::Fix(with_dock_width(workspace, most)) } else { Validity::Ok }
+}
+
+/// A binding's check may give a divider drag another size than the pointer proposed. The drag goes on at that size and
+/// ends with one commit of it, or without one when the check never lets the size leave the drag's start.
+#[trial]
+fn a_check_that_holds_a_column_edge_keeps_its_drag() {
+    let start = with_dock_width(&floor_workspace([None, Some(500.0), None]), 280.0);
+    let by = Vec2::new(-80.0, 0.0);
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let mut area = checked_area(&start, policy, |workspace| at_most(workspace, 320.0));
+        let grip = area.edge.get().expect("the column shows its edge").center();
+        area.fixture.drag_hold_at(grip, by).release_at(grip + by).settle();
+        let (before, after) = area.gesture("a check that stops the edge on its way");
+        assert_eq!(before, start, "{policy:?}");
+        assert_eq!(dock_width(&after), Some(320.0), "{policy:?}");
+        assert_eq!(after, *area.workspace.borrow(), "{policy:?}");
+
+        let mut area = checked_area(&start, policy, |workspace| at_most(workspace, 280.0));
+        let grip = area.edge.get().expect("the column shows its edge").center();
+        area.fixture.drag_hold_at(grip, by).release_at(grip + by).settle();
+        let events = area.edits.borrow();
+        let last = events.last().expect("the drag was reported");
+        assert!(matches!(last, EditEvent::Cancel { reason: CancelReason::Unchanged, .. }), "{policy:?}: nothing to undo: {events:?}");
+        assert_eq!(*area.workspace.borrow(), start, "{policy:?}");
+    }
+}
+
+/// The binding's check runs once on the commit of a divider drag: the binding holds the value the commit reports, also
+/// where the check would change its own answer again. The commit goes back to the drag's start, without what the check
+/// changed beside the width.
+#[trial]
+fn a_column_divider_commit_is_checked_once() {
+    let start = with_dock_width(&floor_workspace([None, Some(500.0), None]), 280.0);
+    let by = Vec2::new(-40.0, 0.0);
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let mut area = checked_area(&start, policy, |workspace| match dock_width(workspace) {
+            Some(width) => {
+                let mut fixed = with_dock_width(workspace, width + 5.0);
+                let height = Action::resize_group(10, Some(120.0));
+                Arc::make_mut(&mut fixed).apply(height, false, |_| Permissions::ALL).expect("the group takes the height");
+                Validity::Fix(fixed)
+            }
+            None => Validity::Ok,
+        });
+        let grip = area.edge.get().expect("the column shows its edge").center();
+        area.fixture.drag_hold_at(grip, by).release_at(grip + by).settle();
+        let (before, after) = area.gesture("a check that adds to the width");
+        assert_eq!(before, start, "{policy:?}: an undo takes back what the check changed too");
+        assert_eq!(dock_width(&after), dock_width(&area.workspace.borrow()), "{policy:?}: the binding holds the commit");
+    }
+}
+
+/// A host that takes back what a divider drag did, as an undo to an earlier step of the drag does, ends the drag. The
+/// divider sets nothing more until the button is up, and the next drag is a gesture of its own.
+#[trial]
+fn a_column_divider_drag_the_host_takes_back_stays_ended() {
+    let start = floor_workspace([None, Some(500.0), None]);
+    let up = Vec2::new(0.0, -100.0);
+    for (host, policy) in [("bound with WriteThrough", Some(EditPolicy::WriteThrough)), ("given", None)] {
+        for (restore, previous_pass) in [("restore the start of the last pass", true), ("restore the drag's start", false)] {
+            let name = format!("{host}, {restore}");
+            let mut area = hosted_area(&start, policy, |_| Validity::Ok);
+            let grip = last_grip(&area.shown);
+            area.fixture.drag_hold_at(grip, up);
+            let earlier = Arc::clone(&area.workspace.borrow());
+            area.fixture.frame(vec![pointer::moved(grip + up * 1.5)]);
+            assert_ne!(*area.workspace.borrow(), earlier, "{name}: the drag goes on");
+            let restored = if previous_pass { earlier } else { Arc::clone(&start) };
+            *area.workspace.borrow_mut() = Arc::clone(&restored);
+            area.fixture.frame(vec![pointer::moved(grip + up * 0.5)]).idle(2);
+            assert_eq!(*area.workspace.borrow(), restored, "{name}: the held divider leaves the host's sizes");
+            area.fixture.release_at(grip + up * 0.5).settle();
+            assert_eq!(*area.workspace.borrow(), restored, "{name}: the release saves nothing");
+            {
+                let events = area.edits.borrow();
+                let last = events.last().unwrap_or_else(|| panic!("{name}: expected a drag event"));
+                let ended = matches!(last, EditEvent::Cancel { reason: CancelReason::HostChanged, before: None, .. });
+                assert!(ended, "{name}: no gesture follows the end of the drag: {events:?}");
+            }
+
+            area.edits.borrow_mut().clear();
+            let grip = last_grip(&area.shown);
+            area.fixture.drag_hold_at(grip, up).release_at(grip + up).settle();
+            area.gesture(&format!("{name}: the next drag"));
+        }
+    }
+}
+
+/// The commit of a divider drag keeps what the host changed meanwhile on both sides, so an undo takes back the drag
+/// alone. A drag in an arrangement that another one replaced, or whose group or whole column the host moved or whose group
+/// it gave another height, ends without an undo of the host's change.
+#[trial]
+fn a_column_divider_drag_keeps_the_hosts_edits() {
+    let start = floor_workspace([None, Some(500.0), None]);
+    let up = Vec2::new(0.0, -100.0);
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let mut area = recorded_area(&start, policy);
+        let grip = last_grip(&area.shown);
+        area.fixture.drag_hold_at(grip, up);
+        let minimize = Action::set_minimized(10, true);
+        Arc::make_mut(&mut *area.workspace.borrow_mut()).apply(minimize.clone(), false, |_| Permissions::ALL).expect("the group minimizes");
+        area.fixture.release_at(grip + up).settle();
+        let (before, after) = area.gesture("a minimized group");
+        let mut minimized = Workspace::clone(&start);
+        minimized.apply(minimize, false, |_| Permissions::ALL).expect("the group minimizes");
+        assert_eq!(*before, minimized, "{policy:?}: the drag's sizes go back and the group stays minimized");
+        let groups = &end_columns(after.layout())[0].groups;
+        assert!(groups[0].minimized, "{policy:?}: the commit keeps the group minimized");
+        assert!(groups[1].height.is_some_and(|height| height < 450.0), "{policy:?}: the commit keeps the drag: {groups:?}");
+    }
+
+    let host_changed =
+        |event: &EditEvent<SharedWorkspace>| matches!(event, EditEvent::Cancel { reason: CancelReason::HostChanged, before: None, .. });
+    let away = Action::move_panel(11, Target::at(10, DockPlacement::tab(None)));
+    for change in [away, Action::resize_group(11, Some(450.0)), Action::resize_group(11, Some(500.0))] {
+        let mut area = recorded_area(&start, EditPolicy::WriteThrough);
+        let grip = last_grip(&area.shown);
+        area.fixture.drag_hold_at(grip, up);
+        let applied = Arc::make_mut(&mut *area.workspace.borrow_mut()).apply(change.clone(), false, |_| Permissions::ALL);
+        assert!(applied.is_ok(), "{change:?}: {applied:?}");
+        area.fixture.release_at(grip + up).settle();
+        let events = area.edits.borrow();
+        assert!(events.iter().any(host_changed), "{change:?}: the drag ends: {events:?}");
+    }
+
+    // The whole column moves, so its groups still hold the panels they held.
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let mut area = recorded_area(&start, policy);
+        let grip = last_grip(&area.shown);
+        area.fixture.drag_hold_at(grip, up);
+        let to_start = Action::move_column(11, Target::new_dock(DockEdge::Start));
+        Arc::make_mut(&mut *area.workspace.borrow_mut()).apply(to_start, false, |_| Permissions::ALL).expect("the column moves");
+        let moved = Arc::clone(&area.workspace.borrow());
+        area.fixture.release_at(grip + up).settle();
+        let events = area.edits.borrow();
+        assert!(events.last().is_some_and(host_changed), "{policy:?}: the drag ends with the move: {events:?}");
+        assert_eq!(*area.workspace.borrow(), moved, "{policy:?}: the moved column keeps the host's sizes");
+    }
+
+    let mut area = recorded_area(&start, EditPolicy::WriteThrough);
+    let grip = last_grip(&area.shown);
+    area.fixture.drag_hold_at(grip, up);
+    let other = floor_workspace([None, Some(250.0), None]);
+    Arc::make_mut(&mut *area.workspace.borrow_mut()).replace(Arc::unwrap_or_clone(Arc::clone(&other)));
+    area.fixture.release_at(grip + up).settle();
+    let events = area.edits.borrow();
+    let last = events.last().expect("the drag was reported");
+    assert!(host_changed(last), "the drag ends: {events:?}");
+    assert_eq!(*area.workspace.borrow(), other, "the new arrangement is as the host gave it");
+}
+
+/// A dock command that runs during a divider drag is an edit of its own: the drag commits what it did before it, so an
+/// undo history that closes the open gesture on a `Set` keeps both.
+#[trial]
+fn a_dock_command_during_a_column_divider_drag_follows_its_commit() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, fire};
+
+    let start = floor_workspace([None, Some(500.0), None]);
+    let mut area = recorded_area(&start, EditPolicy::WriteThrough);
+    let grip = last_grip(&area.shown);
+    let by = Vec2::new(0.0, -100.0);
+    area.fixture.drag_hold_at(grip, by);
+    assert!(area.edits.borrow().iter().any(|event| matches!(event, EditEvent::Begin { .. })), "the drag began");
+
+    assert!(fire(area.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "a panel can close");
+    area.fixture.idle(2);
+    let panels = |workspace: &SharedWorkspace| workspace.layout().panels().len();
+    assert_eq!(panels(&area.workspace.borrow()), 3, "a panel closed while the divider was held");
+    area.fixture.release_at(grip + by).settle();
+
+    let events = area.edits.borrow();
+    let mut open = None;
+    let mut closed_panel = false;
+    for event in events.iter() {
+        match event {
+            EditEvent::Begin { id, .. } => {
+                assert!(open.replace(*id).is_none(), "another gesture began before the open gesture ended: {events:?}");
+            }
+            EditEvent::Commit { id, .. } | EditEvent::Cancel { id, .. } => assert_eq!(open.take(), Some(*id), "{events:?}"),
+            EditEvent::Set { before, after, .. } => {
+                assert!(open.is_none(), "a Set arrived before the open gesture ended: {events:?}");
+                closed_panel |= matches!(before, Mixed::Same(before) if panels(before) > panels(after));
+            }
+            _ => {}
+        }
+    }
+    assert!(open.is_none(), "every gesture ended: {events:?}");
+    assert!(closed_panel, "the dock command recorded a Set: {events:?}");
 }
 
 /// The scrolling sizing path reaches host views too, including those drawn apart from the dock tree.

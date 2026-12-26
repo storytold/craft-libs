@@ -913,6 +913,23 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
   a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
 
+### craft-ui-patterns, craft-behavior: a divider drag in a dock column is one undo step
+
+- `DockAreaOutput::edit` reports a drag of the divider between two groups of a column, of a column's or flyout's edge, or
+  between two accordion sections as one gesture: `Begin`, an `Update` per move and a `Commit`. It sent a `Set` in each
+  pass of the drag, so a host that records an undo step per edit got many for one drag. The `Commit` holds the heights
+  the area saves at the release. A key that moves a divider is still one `Set`, or while a pointer button is held one
+  gesture that ends at the release.
+- A host that takes only commits (`EditPolicy::OnCommit`) now takes such a drag at its release. When a dock action
+  such as closing a panel runs during the drag, the gesture ends before that action, at the sizes the drag has reached,
+  while the button is still held.
+- When a change of the host ends such a drag, these dividers set no size until the button is released.
+- The events of dividers and in-app window moves hold the values the binding's check gave, and a `Set` the check refuses
+  is not reported. The check runs once on each of them. It ran again as the binding was written, and the events held the
+  values before the check. If the check restores the value the edit began with, the edit is not reported as a change.
+- `Workspace::restore_sizes` sets the sizes of resize actions back to another workspace's, a size the user never set
+  included. It does not restore the size of a split or the width of a floating window.
+
 ### craft-ui-panels, craft-ui-patterns: a dock divider stays where it is put
 
 - A divider of a dock column, an iconic column, `StackSections`, `SplitViews`, `ColumnBar` or `MarginHandles` goes to

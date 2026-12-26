@@ -222,6 +222,22 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         Ok(())
     }
 
+    /// Sets the sizes that the resize actions in `resized` changed back to those `from` holds, and keeps every other
+    /// edit: a group's height, its flyout's height, width and top, a docked column's width, a column's steps and collapsed
+    /// width, and an accordion section's height, but not the size of a split or the width of a floating window. Unlike an
+    /// action, it also brings back a size the user never set. It skips other actions, and a panel that either workspace
+    /// holds in no such place. The group or column that holds the action's panel gets the size, also where that panel
+    /// moved since `from`. An edit: it keeps the generation.
+    pub fn restore_sizes(&mut self, from: &Self, resized: &[Action<P>]) {
+        let mut restored = false;
+        for action in resized {
+            restored |= self.layout.restore_size(&from.layout, action).is_some();
+        }
+        if restored {
+            self.touch();
+        }
+    }
+
     /// Whether `panel` is in the layout or is the key of a hidden or floated record.
     fn holds(&self, panel: &P) -> bool {
         self.layout.contains(panel) || self.hidden.iter().chain(&self.floated).any(|(held, _)| held == panel)
