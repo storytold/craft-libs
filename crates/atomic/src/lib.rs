@@ -43,6 +43,8 @@
 //! Windows) before it is flushed. An extended attribute that cannot be read or copied whole, or
 //! passes a bound, refuses the save and leaves the original as it was. Saving through a symbolic
 //! link keeps the link and replaces the file it names, so the attributes kept are that file's.
+//! On macOS a stage an SMB share marks hidden for its leading dot (`UF_HIDDEN`) is unhidden before
+//! the rename, unless the replaced file was hidden too.
 //!
 //! ### Other Writers of the Same File
 //! Two processes that check and replace one file can interleave: both check, then both rename,
@@ -836,7 +838,13 @@ fn stage(
             })
             .and_then(|()| if private_again { owner_only(fs, &file).map_err(|e| permissions_error(e, path)) } else { Ok(()) })
             .and_then(|()| keep_attributes(&file, replaced.filter(|(_, m)| m.is_file())).map_err(|e| attributes_error(e, path)))
-            .and_then(|()| fs.sync(&file).map_err(|e| write_error(e, path, dir, existed)));
+            .and_then(|()| {
+                #[cfg(target_os = "macos")]
+                if refused.is_none() {
+                    unhide_stage(&file, &tmp, keep);
+                }
+                fs.sync(&file).map_err(|e| write_error(e, path, dir, existed))
+            });
         #[allow(
             clippy::drop_non_drop,
             reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
@@ -1485,6 +1493,31 @@ fn keep_attributes(stage: &File, replaced: Option<(&Path, &std::fs::Metadata)>) 
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (stage, meta);
     Ok(())
+}
+
+/// Clear the hidden flag (`UF_HIDDEN`) a Mac's SMB client gives every new file whose name starts
+/// with a dot, as a stage's does: the rename carries it over, and the saved document would vanish
+/// from Finder and from Windows Explorer as if deleted. A replaced file that was itself hidden stays
+/// hidden. Best effort: a volume without the flag has nothing to clear, and the save goes ahead.
+#[cfg(target_os = "macos")]
+fn unhide_stage(stage: &File, path: &Path, replaced: Option<&std::fs::Metadata>) {
+    use nix::sys::stat::FileFlag;
+    use std::os::macos::fs::MetadataExt;
+    let hidden = |m: &std::fs::Metadata| FileFlag::from_bits_retain(m.st_flags()).contains(FileFlag::UF_HIDDEN);
+    let Ok(meta) = stage.metadata() else { return };
+    if !hidden(&meta) || replaced.is_some_and(hidden) {
+        return;
+    }
+    // `chflags` works by path (nix has no `fchflags`): it runs only while the name is still the
+    // open stage, not a link swapped in. A swap between that check and the call is the race left.
+    // `chflags` sets every flag, not just the hidden bit, and follows links, so a file swapped in
+    // there (one the saver owns) would get the stage's flags minus `UF_HIDDEN`, which can clear
+    // flags such as `UF_IMMUTABLE`. It is accepted because it needs write access to the folder and
+    // a win over a random stage name in a narrow window.
+    let same = std::fs::symlink_metadata(path).is_ok_and(|p| p.st_dev() == meta.st_dev() && p.st_ino() == meta.st_ino());
+    if same {
+        let _ = nix::unistd::chflags(path, FileFlag::from_bits_retain(meta.st_flags()).difference(FileFlag::UF_HIDDEN));
+    }
 }
 
 /// The longest list of extended attribute names read from a replaced file.

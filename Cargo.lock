@@ -2218,6 +2218,7 @@ dependencies = [
 name = "craft-atomic"
 version = "0.1.0"
 dependencies = [
+ "nix 0.32.0",
  "rustix 1.1.6",
  "sha2 0.10.9",
  "winapi-util",
