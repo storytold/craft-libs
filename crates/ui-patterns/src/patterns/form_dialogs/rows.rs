@@ -86,6 +86,9 @@ pub struct ParamRowsOutput {
     pub listing: Option<ListingRequest>,
     /// A typed value a row clamped to its range, in the pass it committed: the host shows the range alert.
     pub out_of_range: Option<RangeAlert>,
+    /// A row that asks for it ([`Param::alert_when_empty`]) was left with its text emptied, in that pass; the row keeps
+    /// its value. The dialog raises the alert when OK is what ended the edit.
+    pub(crate) emptied: Option<RangeAlert>,
     /// The pass's edits of the whole values, lifted from the rows' controls: a gesture as begin, update, commit or
     /// cancel with the control's gesture id, a one-step change as a set; empty when nothing changed.
     pub events: EditEvents<DialogFields>,
@@ -117,6 +120,7 @@ impl ParamRowsOutput {
             eyedropper,
             listing,
             out_of_range,
+            emptied,
             events,
             unparsed,
             help_link,
@@ -134,6 +138,7 @@ impl ParamRowsOutput {
         self.eyedropper = eyedropper.or(self.eyedropper);
         self.listing = listing.or(self.listing);
         self.out_of_range = out_of_range.or(self.out_of_range);
+        self.emptied = emptied.or(self.emptied);
         self.events.extend(events);
         self.unparsed |= unparsed;
         self.help_link = help_link.or(self.help_link);
@@ -457,6 +462,7 @@ impl<'a> ParamRows<'a> {
             eyedropper,
             listing,
             out_of_range,
+            emptied: pass.emptied.filter(|_| !read_only),
             events: pass.events,
             unparsed: pass.unparsed,
             help_link,
@@ -506,6 +512,8 @@ struct Pass<'p> {
     listing: Option<ListingRequest>,
     /// The range alert of the number row that clamped a typed value; one a pass is the most a user can cause.
     out_of_range: Option<RangeAlert>,
+    /// What a row that alerts when empty was left with ([`ParamRowsOutput::emptied`]).
+    emptied: Option<RangeAlert>,
     /// The id a custom row's button asked the host to act on.
     action: Option<String>,
     /// An eyedropper row is armed.
@@ -748,6 +756,7 @@ impl<'p> Pass<'p> {
             eyedropper: None,
             listing: None,
             out_of_range: None,
+            emptied: None,
             action: None,
             sampling: false,
             patterns,
@@ -796,6 +805,7 @@ impl<'p> Pass<'p> {
         self.eyedropper = None;
         self.listing = None;
         self.out_of_range = None;
+        self.emptied = None;
         self.action = None;
         self.sampling = false;
         self.shown_rows = 0;
@@ -1195,6 +1205,13 @@ impl<'p> Pass<'p> {
         }
     }
 
+    /// Keeps a row's emptied entry for the output, when the row asks for it ([`Param::alert_when_empty`]).
+    fn note_emptied(&mut self, line: &Line<'_>, emptied: Option<RangeAlert>) {
+        if line.param.option().alert_when_empty() && emptied.is_some() {
+            self.emptied = emptied;
+        }
+    }
+
     /// A range row: inline beside its label in the row's field, or stacked under its own caption across the form.
     fn range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, scale: SliderScale) {
         let value = self.work.number(line.key).unwrap_or(*range.start());
@@ -1265,6 +1282,7 @@ impl<'p> Pass<'p> {
             self.unparsed |= shown.edit.unparsed;
             self.note(&shown.edit.events, |v| Some(line.param.range_value(v)));
             self.alert(shown.out_of_range);
+            self.note_emptied(line, shown.emptied);
             if let Some(v) = value {
                 self.work.set(line.key, line.param.range_value(v));
             }
@@ -1403,6 +1421,7 @@ impl<'p> Pass<'p> {
                     Text::new(symbol.clone()).show(ui);
                 }
                 self.alert(shown.out_of_range);
+                self.note_emptied(line, shown.emptied);
                 self.unparsed |= shown.edit.unparsed;
                 // A whole shown value keeps the precision the stored unit needs, so the row's decimals do not round it again.
                 let stored = |v: f64| line.param.range_value_at(v, places);

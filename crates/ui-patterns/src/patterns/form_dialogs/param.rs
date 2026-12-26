@@ -782,6 +782,8 @@ pub(crate) struct RowOptions {
     alert_decimals: Option<usize>,
     /// A plain number row's range alert names its bounds without the unit ([`Param::alert_without_unit`]).
     alert_without_unit: bool,
+    /// OK over the row's emptied text raises the invalid-entry alert ([`Param::alert_when_empty`]).
+    alert_when_empty: bool,
     /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
     keep_decimals: bool,
     /// An uncaptioned read-only row is the dialog's content, not a note ([`Param::content_line`]).
@@ -1515,6 +1517,18 @@ impl Param {
     #[must_use]
     pub fn alert_without_unit(mut self) -> Self {
         self.options.get_or_insert_default().alert_without_unit = true;
+        self
+    }
+
+    /// OK over this row's emptied text keeps the dialog open: the row has its value from before the edit back, and the
+    /// host gets the "Invalid numeric entry" alert
+    /// ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)). It applies to OK clicked
+    /// or pressed with Enter; a field left in another way (Tab, a press elsewhere, Cancel) puts its value back
+    /// silently, as every row does without this. Range rows take it, with or without a popup slider. A close guard set
+    /// through [`ParamDialog::shaped`](super::ParamDialog::shaped) replaces the one this uses.
+    #[must_use]
+    pub fn alert_when_empty(mut self) -> Self {
+        self.options.get_or_insert_default().alert_when_empty = true;
         self
     }
 
@@ -2382,6 +2396,10 @@ impl RowOptions {
 
     pub(crate) fn alert_without_unit(&self) -> bool {
         self.alert_without_unit
+    }
+
+    pub(crate) fn alert_when_empty(&self) -> bool {
+        self.alert_when_empty
     }
 
     /// Whether an int row has a Random button.

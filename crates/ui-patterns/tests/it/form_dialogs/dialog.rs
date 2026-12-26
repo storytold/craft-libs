@@ -2001,6 +2001,70 @@ fn enter_on_a_value_past_a_rows_range_alerts_and_keeps_the_dialog_open() {
     );
 }
 
+/// Warp Text (photocraft#32429): a range row that alerts when empty beside one that does not.
+fn bend(fields: &mut DialogFields) -> ParamDialog<'_> {
+    let range = || ParamKind::range(-100.0, 100.0, 50.0, craft_ui::value_drag::SliderScale::Linear);
+    let params = vec![Param::new("bend", "Bend", range()).alert_when_empty(), Param::new("plain", "Plain", range())];
+    ParamDialog::new("bend", "Warp Text", params).values(Bind::bound(fields))
+}
+
+// OK over the emptied text of a row that alerts when empty, clicked or by Enter, puts the value back, raises the alert
+// and keeps the dialog open; the next OK answers. Tab, Cancel and a row without the option raise none.
+#[trial]
+fn ok_over_an_emptied_row_alerts_and_keeps_the_dialog_open() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let open = |fixture: &mut Fixture| {
+        host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "bend", DialogFields::new(), bend));
+        fixture.idle(6);
+    };
+    // A digit is typed first: what comes back is the value from before the edit, not the typed one.
+    let empty = |fixture: &mut Fixture, label: &str| {
+        let field = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some(label))
+            .unwrap_or_else(|| panic!("the {label} field"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+        fixture.key(Key::Backspace, Modifiers::NONE).idle(2);
+    };
+    let click = |fixture: &mut Fixture, label: &str| {
+        let button = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} button"));
+        fixture.click(&button).settle();
+    };
+    let enter = |fixture: &mut Fixture, _: &str| {
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+    };
+    let alert = || on_dialog(&host, |dialog| dialog.take_range_alert().is_some());
+    let answer = || host.borrow_mut().take_keyed::<HostedParamDialog>();
+
+    let ways: [(&str, &dyn Fn(&mut Fixture, &str)); 2] = [("a click", &click), ("Enter", &enter)];
+    for (way, ok) in ways {
+        open(&mut fixture);
+        empty(&mut fixture, "Bend");
+        ok(&mut fixture, "OK");
+        assert!(answer().is_none(), "OK by {way} answers nothing");
+        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("bend")).flatten(), Some(50.0), "{way}: the old value is back");
+        assert_eq!((alert(), alert()), (Some(true), Some(false)), "{way}: one alert on the open dialog");
+        ok(&mut fixture, "OK");
+        assert!(matches!(answer(), Some((DialogResult::Ok(_), _))), "the next OK by {way} answers");
+
+        open(&mut fixture);
+        empty(&mut fixture, "Plain");
+        ok(&mut fixture, "OK");
+        assert!(matches!(answer(), Some((DialogResult::Ok(_), _))), "OK by {way} over a row without the option answers");
+    }
+
+    open(&mut fixture);
+    empty(&mut fixture, "Bend");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(alert(), Some(false), "Tab raises none");
+    empty(&mut fixture, "Bend");
+    click(&mut fixture, "Cancel");
+    assert!(matches!(answer(), Some((DialogResult::Cancel, _))), "Cancel closes the dialog");
+}
+
 /// An empty value past 2^53, which an f64 would round.
 const BIG: i64 = 9_007_199_254_740_993;
 
