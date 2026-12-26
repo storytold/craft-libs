@@ -1530,6 +1530,17 @@ fn latest_facts(ctx: &Context, open: &[ViewportId]) -> Vec<viewports::Facts> {
     facts.into_iter().filter(|(window, _)| !windowless || *window != ViewportId::ROOT).map(|(_, facts)| facts).collect()
 }
 
+/// The facts of `viewport`'s window: those of its own pass if it ran in this frame, else those `listed`, the root's input,
+/// gives. The list can be frames behind a window's own pass, and until that pass runs in this frame the window's record can
+/// still hold the previous root input. `None` for a window that neither tells of.
+fn newest_facts(ctx: &Context, viewport: ViewportId, listed: &[(ViewportId, viewports::Facts)]) -> Option<viewports::Facts> {
+    let frame = pass::root_frame_nr(ctx);
+    let (ran, recorded) =
+        PerViewport::<Record>::with_existing(ctx, viewport, |record| (record.facts_frame == Some(frame), record.facts)).unwrap_or_default();
+    let listing = || listed.iter().find(|(window, _)| *window == viewport).map(|(_, facts)| *facts);
+    if ran { recorded } else { listing().or(recorded) }
+}
+
 /// Whether the focus of a modal's window, or a restore that can bring it, has to wait: a native dialog holds the input
 /// (`FrameInput::external_modal`) or the system reports the app inactive.
 fn modal_focus_blocked(ctx: &Context) -> bool {
@@ -1550,9 +1561,9 @@ fn restore_modal_owners(ctx: &Context, modal: ViewportId) {
         shared(ctx, |shared| shared.modal_restore = Some((modal, frame)));
         return;
     }
-    let reported = viewports::reported(ctx);
+    let listed = viewports::reported(ctx);
     for owner in viewport::os_owners(ctx, modal).into_iter().rev() {
-        if reported.iter().any(|(id, facts)| *id == owner && facts.minimized) {
+        if newest_facts(ctx, owner, &listed).is_some_and(|facts| facts.minimized) {
             viewports::command(ctx, owner, egui::ViewportCommand::Minimized(false));
         }
     }
@@ -2221,14 +2232,14 @@ fn focus_modal(ctx: &Context, modal: ViewportId, windows: &[ViewportId]) {
     shared(ctx, |shared| shared.modal_focus = None);
     let frame = pass::root_frame_nr(ctx);
     let listed = viewports::reported(ctx);
-    let focused = |viewport: ViewportId| {
-        let (ran, recorded) = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
-            (record.facts_frame == Some(frame), record.facts.is_some_and(|facts| facts.focus_reported))
-        })
-        .unwrap_or_default();
-        // Before a window runs in this frame, its record can still reflect the previous root input.
-        if ran { recorded } else { listed.iter().find(|(window, _)| *window == viewport).map_or(recorded, |(_, facts)| facts.focus_reported) }
-    };
+    let focused = |viewport: ViewportId| newest_facts(ctx, viewport, &listed).is_some_and(|facts| facts.focus_reported);
+    // `windows` has none that the app opened with egui itself in this frame: the root's input lists it from the next one on.
+    let mut windows = windows.to_vec();
+    PerViewport::<Record>::each_viewport(ctx, |viewport, record| {
+        if record.kind.is_none() && record.facts_frame == Some(frame) && viewport != ViewportId::ROOT && !windows.contains(&viewport) {
+            windows.push(viewport);
+        }
+    });
     if !focused(modal) && windows.iter().any(|viewport| focused(*viewport) && blocked(*viewport)) {
         act(ctx, modal, WindowAction::Focus);
     }

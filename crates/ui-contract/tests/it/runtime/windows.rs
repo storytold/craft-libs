@@ -1731,6 +1731,29 @@ fn an_app_modal_takes_the_keyboard_from_an_egui_window() {
     }
 }
 
+/// A blocked window that the app opens with egui itself in the frame in which a native dialog closes has the focus from its
+/// first pass on, before the root's input lists it. The main window, which shows the app's modal, still asks for the focus
+/// once.
+#[trial]
+fn an_app_modal_takes_the_keyboard_from_an_egui_window_opened_as_a_native_dialog_closes() {
+    let windows = on_x11();
+    windows.root_info(focus(false));
+    windows.child_info(focus(true));
+    let requests = |opened: bool| {
+        let out = windows.frame(vec![], vec![], |ui| {
+            if opened {
+                ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |_, _| {});
+            }
+        });
+        focus_requests(&out, ViewportId::ROOT)
+    };
+    windows.app_modal(Some(ViewportId::ROOT));
+    windows.external_modal(true);
+    assert_eq!((0..PAST_THE_WAIT).map(|_| requests(false)).sum::<usize>(), 0, "the native dialog is open");
+    windows.external_modal(false);
+    assert_eq!((0..PAST_THE_WAIT).map(|_| requests(true)).sum::<usize>(), 1, "the main window takes the focus once");
+}
+
 /// A blocked window still reports the focus. The modal's window takes the keyboard once if the system reports the app
 /// active, and waits while the system reports it inactive.
 #[trial]
@@ -5674,6 +5697,7 @@ fn a_press_blocked_by_a_windows_palettes_modal_restores_its_minimized_owner() {
 
 /// A refused close restores the minimized document that owns the Windows palette holding the modal once the app has
 /// focus, no native dialog holds the input, and the system no longer reports the app inactive. The same modal must remain on top.
+/// It does so too while the root's input still lists the document as not minimized, behind the document's own pass.
 #[trial]
 fn a_refused_close_restores_the_modal_palettes_owner_when_the_app_can_take_focus() {
     let modal = Some("palette modal");
@@ -5681,8 +5705,9 @@ fn a_refused_close_restores_the_modal_palettes_owner_when_the_app_can_take_focus
     // `before`: the modal until the frame of the refused close.
     let cases = [(modal, modal, false), (modal, None, false), (modal, modal, true), (modal, None, true), (modal, other, false)];
     let cases = cases.into_iter().chain([(None, modal, false), (other, modal, false)]);
-    for ((before, after, away), dialog) in cases.flat_map(|case| [(case, true), (case, false)]) {
-        let case = format!("native dialog: {dialog}, before: {before:?}, after: {after:?}, away: {away}");
+    let cases = cases.flat_map(|case| [(case, true), (case, false)]).flat_map(|(case, dialog)| [(case, dialog, false), (case, dialog, true)]);
+    for ((before, after, away), dialog, lags) in cases {
+        let case = format!("native dialog: {dialog}, before: {before:?}, after: {after:?}, away: {away}, the listing lags: {lags}");
         let os = Os::Windows;
         let system = Arc::new(FakeSystem::new());
         let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), system.clone()));
@@ -5706,6 +5731,9 @@ fn a_refused_close_restores_the_modal_palettes_owner_when_the_app_can_take_focus
         let tool = builder_titled(&first, "tool").0;
         windows.focus(tool);
         windows.child_info(ViewportInfo { minimized: Some(true), ..windows.facts(owner) });
+        if lags {
+            windows.child_listed(Some(ViewportInfo { minimized: Some(false), ..windows.facts(owner) }));
+        }
         after_frames(4, || frame(before));
 
         let restores = |out: &Out| out.commands.iter().filter(|(id, command)| *id == owner && *command == ViewportCommand::Minimized(false)).count();
