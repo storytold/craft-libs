@@ -9,8 +9,8 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, NAME_COUNT, NO_ASSERTION, SAVE_KEY, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS,
-    VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, SAVE_KEY, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER,
+    THREAD_JOBS, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -110,6 +110,115 @@ fn a_save_key_outside_tests_is_checked() {
     let src = "pub fn place() -> SaveKey {\n    SaveKey::new(\"place\")\n}\n\npub fn kept() -> SaveKey {\n    // test/save-key: allow(the caller expects the panic)\n    SaveKey::new(\"kept\")\n}\n";
     let found: Vec<_> = analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect();
     assert_eq!(found, [(SAVE_KEY, 2)]);
+}
+
+/// The rule and line of every finding in the file at `path`, which is not test code.
+fn hits_at(path: &str, src: &str) -> Vec<(&'static str, usize)> {
+    analyze_tests(src, Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+}
+
+const OWN: &str = "crates/font-store/src/store/own.rs";
+
+#[test]
+fn a_file_of_a_held_folder_is_used_through_the_folder() {
+    let expected = [30, 33, 37, 38, 46, 47, 56, 58, 65, 76].map(|line| (HELD_FOLDER, line));
+    assert_eq!(hits_at(OWN, &fixture("reject", "held-folder.rs")), expected);
+    assert_eq!(hits_at("crates/font-store/src/store.rs", &fixture("reject", "held-folder.rs")), expected);
+    assert_eq!(hits_at(OWN, &fixture("accept", "held-folder.rs")), []);
+}
+
+/// The module that implements the held folder needs the paths, tests change the disk behind the store, and other crates
+/// have other types of these names.
+#[test]
+fn held_folders_are_checked_in_the_font_store_alone() {
+    let src = fixture("reject", "held-folder.rs");
+    let others = ["crates/font-store/src/store/folder.rs", "crates/font-store/src/store/folder/dir.rs", "crates/cloud-local/src/lib.rs"];
+    for path in others {
+        assert_eq!(hits_at(path, &src), [], "{path}");
+    }
+    let in_test = analyze_tests(&src, Path::new("crates/font-store/src/store/own/tests.rs"), true, &|_| true);
+    assert!(in_test.iter().all(|f| f.rule != HELD_FOLDER), "{in_test:?}");
+}
+
+#[test]
+fn a_held_folder_ends_with_its_scope_or_a_drop() {
+    let function = |body: &str| format!("fn f(folder: &Path) -> io::Result<()> {{\n{body}\n}}\n");
+    let read = "std::fs::read(folder.join(\"a\"))?;";
+    assert_eq!(hits_at(OWN, &function(&format!("let held = Folder::hold(folder)?;\n{read}"))), [(HELD_FOLDER, 3)]);
+    assert_eq!(hits_at(OWN, &function(&format!("let held = Folder::hold(folder)?;\ndrop(held);\n{read}"))), []);
+    assert_eq!(hits_at(OWN, &function(&format!("{{\nlet held = Folder::hold(folder)?;\n}}\n{read}"))), []);
+    assert_eq!(hits_at(OWN, &function(&format!("let held = Folder::hold(folder)?;\n{{\nlet inner = held;\n}}\n{read}"))), []);
+    assert_eq!(hits_at(OWN, &function(&format!("let held = Folder::hold(folder)?;\n{{\nlet inner = &held;\n}}\n{read}"))), [(HELD_FOLDER, 6)]);
+    assert_eq!(hits_at(OWN, &function(&format!("let held = Folder::hold(folder)?;\n#[cfg(test)]\n{{\n{read}\n}}"))), []);
+    // The folder that `keep` gives back is the one that was held.
+    let kept = "let mut held = Folder::hold(folder)?;\nheld = Commit::apply(held)?.keep();";
+    assert_eq!(hits_at(OWN, &function(&format!("{kept}\n{read}"))), [(HELD_FOLDER, 4)]);
+    // Another path in the same local.
+    let moved = "let mut folder = folder.to_path_buf();\nlet held = Folder::hold(&folder)?;\nfolder = other();";
+    assert_eq!(hits_at(OWN, &function(&format!("{moved}\n{read}"))), []);
+    // Another folder in the same holder.
+    let reopened = "let mut held = Folder::hold(folder)?;\nheld = Folder::hold(&other)?;";
+    let reads = format!("{read}\nstd::fs::read(other.join(\"a\"))?;");
+    assert_eq!(hits_at(OWN, &function(&format!("{reopened}\n{reads}"))), [(HELD_FOLDER, 5)]);
+    let by_path = "let mut held = Folder::hold(folder)?;\nheld = Folder::ByPath(folder.to_owned());";
+    assert_eq!(hits_at(OWN, &function(&format!("{by_path}\n{read}"))), []);
+}
+
+#[test]
+fn a_held_folder_is_followed_on_each_branch() {
+    let hits = |body: &str| hits_at(OWN, &format!("fn f(held: Folder) -> io::Result<()> {{\n{body}\n}}\n"));
+    let read = "std::fs::read(held.path().join(\"a\"))?;";
+    assert_eq!(hits(&format!("if done() {{ drop(held); return Ok(()); }}\n{read}")), [(HELD_FOLDER, 3)]);
+    assert_eq!(hits(&format!("if done() {{ drop(held); }} else {{\n{read}\n}}")), [(HELD_FOLDER, 3)]);
+    // `Folder::ByPath` holds nothing open.
+    assert_eq!(hits(&format!("if let Folder::ByPath(_) = &held {{ {read} }}\n{read}")), [(HELD_FOLDER, 3)]);
+    assert_eq!(hits(&format!("if matches!(held, Folder::ByPath(_)) {{ {read} }}")), []);
+    assert_eq!(hits(&format!("match held {{\nFolder::ByPath(_) => {{ {read} }}\n_ => {{ {read} }}\n}}")), [(HELD_FOLDER, 4)]);
+    // Either folder can be the one held.
+    let either =
+        "let one = if first() { Folder::hold(&a)? } else { Folder::hold(&b)? };\nstd::fs::read(a.join(\"a\"))?;\nstd::fs::read(b.join(\"a\"))?;";
+    assert_eq!(hits(either), [(HELD_FOLDER, 3), (HELD_FOLDER, 4)]);
+    let later = "let one;\nif first() { one = Folder::hold(&a)?; } else { one = Folder::hold(&b)?; }\n";
+    assert_eq!(hits(&format!("{later}std::fs::read(a.join(\"a\"))?;")), [(HELD_FOLDER, 4)]);
+    assert_eq!(hits(&format!("{later}std::mem::drop(one);\nstd::fs::read(a.join(\"a\"))?;")), []);
+    // A branch starts with the values from before the other one, and a closure that is not called drops nothing.
+    let moved = "let mut path = held.path().to_owned();\nif first() { path = other(); } else {\nstd::fs::read(path.join(\"a\"))?;\n}";
+    assert_eq!(hits(moved), [(HELD_FOLDER, 4)]);
+    assert_eq!(hits(&format!("let close = || drop(held);\n{read}")), [(HELD_FOLDER, 3)]);
+}
+
+#[test]
+fn a_joined_name_can_have_several_parts() {
+    let hits = |name: &str| {
+        let body = format!("let held = Folder::hold(root.join(\"family\"))?;\nstd::fs::read(root.join(\"{name}\"))?;");
+        hits_at(OWN, &format!("fn f(root: &Path) -> io::Result<()> {{\n{body}\n}}\n"))
+    };
+    assert_eq!(hits("family/font.ttf"), [(HELD_FOLDER, 3)]);
+    assert_eq!(hits("family2/font.ttf"), []);
+}
+
+#[test]
+fn a_file_opened_by_another_name_of_its_type_is_read() {
+    let src = "use std::fs::File as StdFile;\nfn f(held: &Dir) {\n    StdFile::open(held.path().join(\"a\"));\n}\n";
+    assert_eq!(hits_at(OWN, src), [(HELD_FOLDER, 3)]);
+}
+
+/// A name that a file gives two meanings is not read as either of them.
+#[test]
+fn held_folder_names_with_two_meanings_pass() {
+    let undo = "impl Commit {\n    fn undo(&self) {\n        std::fs::remove_file(self.folder.path().join(\"a\"));\n    }\n}\n";
+    let commit = "struct Commit {\n    folder: Folder,\n}\n";
+    assert_eq!(hits_at(OWN, &format!("{commit}{undo}")), [(HELD_FOLDER, 6)]);
+    assert_eq!(hits_at(OWN, &format!("{commit}struct Entry {{\n    folder: DirEntry,\n}}\n{undo}")), []);
+    let modules = "mod a {\n    use std::fs;\n}\nmod b {\n    use cap_primitives::fs;\n    fn f(held: &Dir) {\n        fs::open(&held.file, held.path().join(\"a\"));\n    }\n}\n";
+    assert_eq!(hits_at(OWN, modules), []);
+}
+
+#[test]
+fn a_held_folder_marker_needs_a_reason() {
+    let src = |marker: &str| format!("fn f(held: &Dir) {{\n    {marker}\n    std::fs::read(held.path().join(\"a\"));\n}}\n");
+    assert_eq!(hits_at(OWN, &src("// test/held-folder: allow(the system reads fonts by path)")), []);
+    assert_eq!(hits_at(OWN, &src("// test/held-folder: allow()")), [(TEST_MARKER, 2), (HELD_FOLDER, 3)]);
 }
 
 #[test]
