@@ -207,6 +207,9 @@ pub struct Select<'a, T: Value + 'static> {
     /// the panels then (`RootEnv::tab_toggles_chrome`). Off by default.
     #[prop(flag)]
     tab_moves_on: bool,
+    /// Tab reaches the closed field after the other fields of its dialog (`KeyUse::tab_last`). Off by default.
+    #[prop]
+    tab_last: bool,
     /// The search field's name; "{label} Search" without it.
     #[prop(into)]
     search_label: Option<Label>,
@@ -334,6 +337,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             searchable: false,
             enter_submits: false,
             tab_moves_on: false,
+            tab_last: false,
             search_label: None,
             no_matches: None,
             search_kept: None,
@@ -509,7 +513,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
 
     fn keys(&self) -> crate::runtime::focus::KeyUse {
         let keys = if self.enter_submits { Self::KEYS.with_activate(crate::runtime::focus::ActivateKeys::Space) } else { Self::KEYS };
-        if self.tab_moves_on { keys.with_tab_moves_on() } else { keys }
+        let keys = if self.tab_moves_on { keys.with_tab_moves_on() } else { keys };
+        if self.tab_last { keys.with_tab_last() } else { keys }
     }
     type Style = SelectStyle;
     type Output = EditResponse<T>;

@@ -101,6 +101,10 @@ pub struct UnitSelect<'a> {
     /// ([`NumberCodec::refuse_letters_but_units`]): "12 cm" still types, a `q` never reaches the text. Off by default.
     #[prop]
     refuse_letters: bool,
+    /// Tab goes from the number to the next field of the dialog, and reaches the unit select after the dialog's other
+    /// fields ([`Select::tab_last`]). Off by default: the unit select follows its number.
+    #[prop]
+    unit_tab_last: bool,
     /// The unit child's event of this pass, kept from `paint` to `finish`.
     unit_event: EditEvents<UnitKind>,
     /// The number child's range alert of this pass, kept from `paint` to `finish`.
@@ -122,6 +126,7 @@ impl<'a> UnitSelect<'a> {
             edit_target: None,
             refuse_typed_decimal: false,
             refuse_letters: false,
+            unit_tab_last: false,
             unit_event: EditEvents::new(),
             out_of_range: None,
         }
@@ -219,7 +224,7 @@ impl Component for UnitSelect<'_> {
         let number = ui.child("number", place(number_rect), self.number(group.clone(), shown, kind.map(|kind| (kind, &units))));
         cx.adopt(&number, &start, |value, mine| *mine = *value);
         self.out_of_range = number.out_of_range;
-        let select = sized(Select::new(self.select_name(&group), self.unit.reborrowed(), self.units), cx.resolved);
+        let select = sized(Select::new(self.select_name(&group), self.unit.reborrowed(), self.units).tab_last(self.unit_tab_last), cx.resolved);
         self.unit_event = ui.child("unit", place(select_rect), select).events;
     }
 
