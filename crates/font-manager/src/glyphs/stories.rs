@@ -10,7 +10,7 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider as _};
 
-use super::{CATEGORIES, CellInfo, GlyphCell, GlyphSource, GlyphsPanel, GlyphsPanelSettings};
+use super::{CATEGORIES, CellInfo, FontType, GlyphCell, GlyphSource, GlyphsPanel, GlyphsPanelSettings};
 
 const UBUNTU: &[u8] = epaint_default_fonts::UBUNTU_LIGHT;
 const HACK: &[u8] = epaint_default_fonts::HACK_REGULAR;
@@ -38,6 +38,7 @@ fn show_panel(ui: &mut Ui, data: &mut StoryData, editing: bool, marked: Option<G
     let mut panel = GlyphsPanel::new("Glyphs", &FaceGlyphs, Bind::bound(family), Bind::bound(style), Bind::bound(settings))
         .can_insert(editing)
         .families(&families)
+        .family_types(&[Some(FontType::OpenType), Some(FontType::OpenType)])
         .styles(&styles);
     if let Some(cell) = marked {
         panel = panel.marked(cell);

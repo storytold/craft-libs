@@ -48,6 +48,7 @@ craft_ui::words! {
         font: "glyphs.font" = "Font";
         open_type_font: "glyphs.openTypeFont" = "OpenType font";
         variable_font: "glyphs.variableFont" = "Variable font";
+        online_font: "glyphs.onlineFont" = "Online font";
         category: "glyphs.category" = "Category";
         grid: "glyphs.grid" = "Glyphs";
         count: count "glyphs.count" = "{n} glyph" | "{n} glyphs";
@@ -85,6 +86,8 @@ pub enum FontType {
     OpenType,
     /// Variable fonts.
     Variable,
+    /// Fonts an online service or the host serves, whatever their files are.
+    Online,
 }
 
 impl FontType {
@@ -92,6 +95,7 @@ impl FontType {
         IconId::new(match self {
             FontType::OpenType => "font_format_opentype",
             FontType::Variable => "font_format_variable",
+            FontType::Online => "cloud",
         })
     }
 
@@ -99,6 +103,7 @@ impl FontType {
         match self {
             FontType::OpenType => &words.open_type_font,
             FontType::Variable => &words.variable_font,
+            FontType::Online => &words.online_font,
         }
     }
 }
@@ -476,7 +481,8 @@ fn cell_tile<'s>(
 /// - Where the app cannot insert, the cells still show, Enter and double-click do nothing and the footer says so.
 /// - While the source is not [ready](GlyphSource::ready) the panel shows a spinner and "Loading fonts…" only.
 /// - The font and style lists come from the app ([`families`](GlyphsPanel::families),
-///   [`styles`](GlyphsPanel::styles)); without a list the name is shown as text.
+///   [`styles`](GlyphsPanel::styles)); without a list the name is shown as text. With
+///   [`family_types`](GlyphsPanel::family_types) the font list marks each family with its type.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern, Props)]
 pub struct GlyphsPanel<'a> {
@@ -489,7 +495,8 @@ pub struct GlyphsPanel<'a> {
     #[prop]
     families: &'a [String],
     /// The type of each of the [`families`](GlyphsPanel::families), in their order: its row shows the type's icon and
-    /// says its name. A family with `None` or past the end has no icon.
+    /// says its name. A family with `None` or past the end has no icon: one whose type the app does not know, or whose
+    /// faces are of more than one type.
     #[prop]
     family_types: &'a [Option<FontType>],
     /// The styles of the family, for the style list.
@@ -624,10 +631,17 @@ impl<'a> GlyphsPanel<'a> {
                         })
                         .collect();
                     // The closed list shows the family's icon too, so it says the type as its row does.
-                    let held_type = families.iter().position(|name| *name == face_family).and_then(|at| *family_types.get(at)?);
-                    let picker = Select::new(words.font.clone(), Bind::bound(&mut face_family), &entries).id(picker_ids.with("font")).searchable();
-                    let picker = match held_type {
-                        Some(font_type) => picker.description(font_type.name(&words).as_str()),
+                    let type_name = |family: &String| {
+                        let at = families.iter().position(|name| name == family)?;
+                        family_types.get(at).copied().flatten().map(|font_type| font_type.name(&words).clone())
+                    };
+                    let tip = type_name(&face_family);
+                    let picker = Select::new(words.font.clone(), Bind::bound(&mut face_family), &entries)
+                        .id(picker_ids.with("font"))
+                        .searchable()
+                        .described_by(type_name);
+                    let picker = match tip {
+                        Some(tip) => picker.tooltip(tip),
                         None => picker,
                     };
                     let picker = if compact { picker.sizing(Sizing::FillWidth) } else { picker };

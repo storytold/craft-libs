@@ -11,7 +11,7 @@ use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, Room, trial};
-use egui::{ColorImage, Event};
+use egui::{ColorImage, Event, Shape};
 
 /// The first cell, which has alternates.
 const FIRST: char = 'Ā';
@@ -465,9 +465,9 @@ fn opening_and_resizing_build_the_tiles_in_view_however_many_glyphs_the_font_has
 
 /// storytold/photocraft#30334: the font list shows and says each family's type.
 #[trial]
-fn the_font_list_says_each_familys_type() {
-    let families = ["Still", "Sliding", "Unknown"].map(str::to_owned);
-    let types = [Some(FontType::OpenType), Some(FontType::Variable)];
+fn the_font_list_shows_and_says_each_familys_type() {
+    let families = ["Still", "Unknown", "Sliding", "Served"].map(str::to_owned);
+    let types = [Some(FontType::OpenType), None, Some(FontType::Variable), Some(FontType::Online)];
     let (mut family, mut style, mut settings) = ("Sliding".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
     let mut fx = Fixture::new(move |ui| {
         GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings))
@@ -481,10 +481,19 @@ fn the_font_list_says_each_familys_type() {
         let node = fx.by_label(label).unwrap_or_else(|| panic!("missing {label}")).node;
         fx.tree().description_of(node).unwrap_or_default().to_string()
     };
-    assert!(says(&fx, "Font").contains("Variable font"), "the closed list says the shown family's type");
+    assert_eq!(says(&fx, "Font"), "Variable font", "the closed list says the shown family's type");
     let font = fx.by_label("Font").expect("the Font picker");
     fx.click(&font).settle();
-    assert!(says(&fx, "Still").contains("OpenType font"));
-    assert!(says(&fx, "Sliding").contains("Variable font"));
-    assert!(!says(&fx, "Unknown").contains("font"), "a family without a type has no mark");
+    assert_eq!(says(&fx, "Still"), "OpenType font");
+    assert_eq!(says(&fx, "Sliding"), "Variable font");
+    assert_eq!(says(&fx, "Served"), "Online font");
+    assert!(!says(&fx, "Unknown").contains("font"), "a family without a type says none");
+    // What a row draws beside its text.
+    let shapes = fx.frame_shapes();
+    let marks = |label: &str| {
+        let row = fx.by_label(label).expect("the row").rect;
+        shapes.iter().filter(|shape| !matches!(shape, Shape::Text(_)) && row.contains(shape.visual_bounding_rect().center())).count()
+    };
+    assert!(marks("Still") > marks("Unknown"), "only a family with a type shows an icon");
+    assert!(marks("Served") > marks("Unknown"), "only a family with a type shows an icon");
 }

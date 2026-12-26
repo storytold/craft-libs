@@ -2849,9 +2849,9 @@ phosphor = "graph"
 [[icon]]
 name = "font_format_opentype"
 directional = false
-phosphor = "font-format-opentype"  # drawn in Phosphor's style: a font list's type mark, no match in any set
+phosphor = "font-format-opentype"  # drawn in Phosphor's style: a font list's type mark (`font_variable` is the font picker's filter)
 
 [[icon]]
 name = "font_format_variable"
 directional = false
-phosphor = "font-format-variable"  # drawn in Phosphor's style: a font list's type mark, no match in any set
+phosphor = "font-format-variable"  # drawn in Phosphor's style: a font list's type mark (`font_variable` is the font picker's filter)
