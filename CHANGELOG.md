@@ -7,8 +7,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-xfl: a fill outline with a gap is traced from beside the gap
 
 - `fill_region_loops` starts chains at a vertex more segments leave than arrive at before other starts, so a loop
-  with a small gap in its outline runs round the whole outline and closing it bridges only the gap. Before, a chain
-  begun elsewhere stopped at the gap and closing it could cut across the shape, leaving part of the fill missing.
+  with one small gap in its outline runs round the whole outline and closing it bridges only the gap. Before, a chain
+  begun elsewhere stopped at the gap and closing it could cut across the shape, leaving part of the fill missing, and
+  the leftover piece counted as a second gap; the gap count for such an outline is now one, and open outlines chain
+  before closed ones, so loop order changes where an outline is open. Closed outlines are unchanged.
 
 ### craft-ui-canvas: a rotation gesture turns the view after 5° and about the pointer
 

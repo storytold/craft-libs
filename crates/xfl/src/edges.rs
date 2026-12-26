@@ -219,7 +219,8 @@ pub fn collect_fill_segments(edges: &[Edge]) -> BTreeMap<u32, Vec<Segment>> {
 /// starts. The first pass starts chains only from segments leaving such a vertex, so a walk runs
 /// round the outline and stops at the gap, and closing bridges only the gap. The second pass
 /// starts a chain from any unused segment. A chain that stays open uses up one from its start
-/// vertex, so that vertex's count goes down by one.
+/// vertex, so that vertex's count goes down by one. An outline with more than one gap is still chained piece by
+/// piece, so closing each piece can still cut across the shape.
 pub fn fill_region_loops(segments: &[Segment]) -> (Vec<Vec<Segment>>, usize) {
     let mut by_start: HashMap<(i64, i64), (Vec<usize>, usize)> = HashMap::new();
     let mut unmatched: HashMap<(i64, i64), i64> = HashMap::new();
@@ -568,17 +569,25 @@ mod tests {
         assert_eq!((loops, gaps), loops_scan(&segs));
     }
 
-    /// Two open shapes facing each other across a gap: each outline is its own loop, and neither
-    /// chain bridges to the other.
+    /// Two open shapes facing each other across a gap, each listed from halfway round: each outline
+    /// is its own loop, and neither chain bridges to the other or splits at its own gap.
     #[test]
     fn two_shapes_facing_open_sides_stay_apart() {
-        let a = polyline(&[(10.0, 0.0), (0.0, 0.0), (0.0, 10.0), (10.0, 10.0)]);
-        let b = polyline(&[(20.0, 0.0), (30.0, 0.0), (30.0, 10.0), (20.0, 10.0)]);
+        let a = polyline(&[(0.0, 0.0), (0.0, 10.0), (10.0, 10.0)]);
+        let b = polyline(&[(30.0, 0.0), (30.0, 10.0), (20.0, 10.0)]);
+        let a_first = polyline(&[(10.0, 0.0), (0.0, 0.0)]);
+        let b_first = polyline(&[(20.0, 0.0), (30.0, 0.0)]);
         let mut segs = a.clone();
         segs.extend(b.iter().copied());
+        segs.extend(a_first.iter().copied());
+        segs.extend(b_first.iter().copied());
         let (loops, gaps) = fill_region_loops(&segs);
         assert_eq!(gaps, 2, "each open outline counts as one gap");
-        assert_eq!(loops, vec![a, b]);
+        let mut a_loop = a_first.clone();
+        a_loop.extend(a.iter().copied());
+        let mut b_loop = b_first.clone();
+        b_loop.extend(b.iter().copied());
+        assert_eq!(loops, vec![a_loop, b_loop]);
         assert_eq!(fill_region_loops(&segs), loops_scan(&segs));
     }
 
