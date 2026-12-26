@@ -332,10 +332,9 @@ impl Component for Link {
             if let Some(kind) = self.popup {
                 node.has_popup(kind);
             }
-            // Expand and Collapse act only on the row that holds the link's Tab stop, so only that row reports the
-            // open state; a click on any row opens the popup.
-            if let Some(open) = self.expanded.filter(|_| piece == 0) {
-                node.expanded(open);
+            // A click on any row opens and closes the popup, and so do Expand and Collapse there.
+            if let Some(open) = self.expanded {
+                node.expanded(open).expands_by_click();
             }
             piece += 1;
         }

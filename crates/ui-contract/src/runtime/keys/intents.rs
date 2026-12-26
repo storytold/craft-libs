@@ -60,6 +60,8 @@ pub struct Intents {
     set_value: Option<(Option<PartRef>, f64)>,
     /// The node an AccessKit Click named: the component's own (`None`) or a part's.
     access_click: Option<Option<PartRef>>,
+    /// The parts AccessKit's Expand and Collapse click (`SubNode::expands_by_click`).
+    expand_clicks: Vec<PartRef>,
     whole_reset: bool,
 }
 
@@ -78,6 +80,23 @@ impl Intents {
             self.access_click = None;
         }
         on
+    }
+
+    /// Turns each Expand and Collapse that clicks a part (`SubNode::expands_by_click`) into an AccessKit Click on the
+    /// part, in its place among the intents, where `clicks` says the part takes a click this pass; takes the others.
+    pub(crate) fn settle_expand_clicks(&mut self, clicks: impl Fn(PartRef) -> bool) {
+        for (item, taken) in &mut self.items {
+            let Intent::Access(request) = item else { continue };
+            let Some(part) = request.target.filter(|part| self.expand_clicks.contains(part)) else { continue };
+            if !matches!(request.action, AccessAction::Expand | AccessAction::Collapse) {
+                continue;
+            }
+            if clicks(part) {
+                request.action = AccessAction::Click;
+            } else {
+                *taken = true;
+            }
+        }
     }
 
     /// Queues an intent for this pass, as the key stage does for its own.
@@ -479,6 +498,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         chords: routed.chords,
         set_value: routed.set_value,
         access_click: routed.access_click,
+        expand_clicks: routed.expand_clicks,
         whole_reset: routed.whole_reset,
     }
 }

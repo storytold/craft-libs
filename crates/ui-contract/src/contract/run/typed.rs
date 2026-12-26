@@ -1094,6 +1094,7 @@ pub(crate) fn member_show<C: Show>(
     core.member_of = Some(node.owner);
     core.node = node.reported;
     core.intents = crate::runtime::keys::intents_of(&ctx, Some(id), rtl);
+    steps::expand_clicks(&mut core);
     let mut cx = Cx::<C> {
         core: &mut core,
         style: &style,
