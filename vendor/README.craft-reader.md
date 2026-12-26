@@ -376,6 +376,14 @@ resource that is a device space reports the default substituted for it too
 (`named_color_space_and_default` in hayro-interpret `interpret/mod.rs`). Tests:
 `crates/pdf/tests/image_default_spaces.rs`.
 
+Alpha is shape, marked `Craft patch (alpha is shape)` in hayro-interpret `types.rs`,
+`x_object.rs`, `context.rs`, `pattern.rs` and `interpret/state.rs`: `RasterImage::alpha_is_shape`
+returns the alpha source parameter (`AIS` of a graphics state parameter dictionary, ISO 32000-2
+§11.6.4.3) of one draw of an image. When it is `true`, the image's soft mask is a shape rather than
+an opacity. The cell of a tiling pattern starts with the value at the start of the content that set
+the pattern (§8.7.3.1). The renderers here do not read it. Tests:
+`crates/pdf/tests/image_alpha_is_shape.rs`.
+
 A rendering speedup from the [PdfCraft revision 0b670caf4a090e9d83a7f41a84b4cb2144a2d33e ledger](https://github.com/storytold/pdfcraft/blob/0b670caf4a090e9d83a7f41a84b4cb2144a2d33e/vendor/README.md),
 hayro-interpret (35) with hayro (19), PdfCraft #3296, marked `PdfCraft patch (#3296)` because
 the plate-mode code uses (35) for #2770's own numbers. `EncodedShadingPattern::extent` is the

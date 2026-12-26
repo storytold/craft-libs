@@ -287,6 +287,14 @@ impl Lengths<'_> {
         self.row_keyed(ui, spec, None)
     }
 
+    /// As [`row`](Self::row) with `look`, keeping the first report of a pass in `alerts`.
+    pub(super) fn reported_row(&self, ui: &mut Ui, spec: LengthRow<'_>, look: RowLook, alerts: &mut RowAlerts) -> EditEvents<Option<f64>> {
+        let Some(out) = self.row_output(ui, spec, None, None, RowMode::Panel, look) else { return EditEvents::default() };
+        alerts.out_of_range = alerts.out_of_range.take().or(out.out_of_range);
+        alerts.invalid_entry = alerts.invalid_entry.take().or(out.invalid_entry);
+        out.edit.events
+    }
+
     /// The kerning field: a number or the name of a presets row (Metrics, Optical). The field fills its grid cell. With
     /// `whole` a typed number commits as the whole number the field shows. The report is the one of a typed number that
     /// was clamped to the range.
