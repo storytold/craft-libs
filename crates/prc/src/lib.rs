@@ -32,7 +32,7 @@ mod testw;
 mod tree;
 mod write;
 
-pub use bits::{BitReader, MAX_DECODED_ELEMENTS, MAX_SCHEMA_STEPS};
+pub use bits::{BitReader, Budget, MAX_DECODED_ELEMENTS, MAX_SCHEMA_STEPS};
 pub use container::{FileStructure, MAX_FILE_STRUCTURES, MAX_INFLATED_BYTES, PRC_READER_VERSION, PrcFile, PrcHeader, SectionKind, UniqueId};
 pub use error::PrcError;
 pub use geometry::Matrix;

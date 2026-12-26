@@ -16,9 +16,25 @@ pub const MAX_DECODED_ELEMENTS: usize = 1 << 24;
 /// one PRC stream run together.
 pub const MAX_SCHEMA_STEPS: u64 = 1 << 22;
 
-/// What the readers of one stream may still spend, carried from each reader to the next.
+/// What the readers of one PRC stream may still spend, carried from each reader to the next.
+///
+/// A caller that decodes several of a stream's file structures passes one budget to each, so
+/// together they spend at most one stream's allowance ([`MAX_DECODED_ELEMENTS`] array elements
+/// and [`MAX_SCHEMA_STEPS`] schema steps) rather than one per structure.
+///
+/// # Examples
+/// ```
+/// use craft_prc::{Budget, PrcFile};
+/// # fn all(prc: &PrcFile) -> Result<(), craft_prc::PrcError> {
+/// let mut budget = Budget::default();
+/// for fs in &prc.file_structures {
+///     let _tessellations = fs.tessellations_within(&mut budget)?;
+/// }
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Budget {
+pub struct Budget {
     /// Array elements still to decode.
     pub(crate) elements: usize,
     /// Schema-program steps still to run.
@@ -26,8 +42,15 @@ pub(crate) struct Budget {
 }
 
 impl Budget {
-    /// A whole stream's allowance.
-    pub(crate) const FULL: Self = Self { elements: MAX_DECODED_ELEMENTS, steps: MAX_SCHEMA_STEPS };
+    /// A whole stream's allowance: [`MAX_DECODED_ELEMENTS`] and [`MAX_SCHEMA_STEPS`].
+    pub const FULL: Self = Self { elements: MAX_DECODED_ELEMENTS, steps: MAX_SCHEMA_STEPS };
+}
+
+impl Default for Budget {
+    /// [`Budget::FULL`].
+    fn default() -> Self {
+        Self::FULL
+    }
 }
 
 /// A cursor over one inflated section.
