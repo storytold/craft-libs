@@ -15,6 +15,7 @@ use egui::{Context, ViewportCommand, ViewportId};
 
 /// Whether the app has one main window or a peer window for each document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WindowModel {
     /// Desktop: every document in a window of its own, the root viewport a hidden host.
     Peers,
@@ -40,6 +41,7 @@ impl WindowModel {
 
 /// What the last window closing does in the peer model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LastWindow {
     /// macOS: the app keeps running with its menu bar until a document is created or opened.
     KeepRunning,
