@@ -366,6 +366,9 @@ pub(super) struct Ruled<V> {
     /// The unit written before and after the number in the text itself (the status zoom's "100%", the inline look's
     /// "720 pt"): shown, typed over and read back with the number.
     pub(super) affixes: Option<(String, String)>,
+    /// Whether the unit is written around the number. Off, the text is the number alone and a unit the user types
+    /// is still read ([`Ruled::bare`]).
+    pub(super) write_unit: bool,
     /// How many shown units make one stored unit (1 for a field that shows what it holds).
     pub(super) scale: f64,
     pub(super) value: PhantomData<fn() -> V>,
@@ -398,6 +401,7 @@ impl<V> Clone for Ruled<V> {
             outside_waits: self.outside_waits,
             names: self.names.clone(),
             affixes: self.affixes.clone(),
+            write_unit: self.write_unit,
             scale: self.scale,
             value: PhantomData,
         }
@@ -405,6 +409,14 @@ impl<V> Clone for Ruled<V> {
 }
 
 impl<V: NumberValue> Ruled<V> {
+    /// The same rules without the unit written around the number: the text an edit of a plainly typed field starts
+    /// from (`NumberField::plain_edit`). The unit is still known, so one typed by hand ("-3 dB") is read as it is in a
+    /// field that writes it.
+    pub(super) fn bare(mut self) -> Self {
+        self.write_unit = false;
+        self
+    }
+
     /// The texts the field is sized for: both ends of the range and the number one place of the last decimal just
     /// inside each, at most four, each written with its unit; for a name or an open range, the value alone. These are
     /// the candidates [`NumberCodec::widest`] weighs by character count, kept apart so a field can weigh them by the
@@ -470,7 +482,7 @@ impl<V: NumberValue> Ruled<V> {
     /// `text` with the unit written around it; empty text stays empty.
     fn written(&self, text: String) -> String {
         match &self.affixes {
-            Some((before, after)) if !text.is_empty() => format!("{before}{text}{after}"),
+            Some((before, after)) if self.write_unit && !text.is_empty() => format!("{before}{text}{after}"),
             _ => text,
         }
     }

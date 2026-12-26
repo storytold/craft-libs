@@ -618,6 +618,12 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// a mixed value still reads as mixed. Without `derived` it changes nothing.
     #[prop(into)]
     derived_word: Option<Label>,
+    /// The field is typed as a plain number. At rest it shows the number with the unit its run holds (the inline
+    /// look's "-6.0 dB"); an edit starts from the number alone ("-6.0"), so text typed after it reads as a sum
+    /// ("-6.0+2"). A unit typed by hand is still read. A derived value, a floor text and a caller's
+    /// [`format`](Self::format) keep their own resting text.
+    #[prop]
+    plain_edit: bool,
     /// The field writes exactly this many decimals, zeros included ("1.00"), when it has no codec of its own.
     #[prop]
     fixed_decimals: Option<usize>,
@@ -691,6 +697,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The text a step of this pass put in, in the shown unit, for a field that applies on commit: the next step of
     /// the same pass starts from it, as the draft changes only in the next pass.
     drafted: Option<f64>,
+    /// The resting text the text part ran with this pass (`plain_edit`). `parts` runs once more after an edit moved the
+    /// value, and `options.resting` is then the new value's, which the text part does not show yet.
+    rested: Option<String>,
     /// The inside label's glyph before the text (`EnvView::inside_label`), measured in measure and parts for paint.
     leading: Vec<Adornment>,
     /// The unit, chevrons and any trailing step strip, measured in measure and parts for paint.
@@ -803,6 +812,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             mixed_word: false,
             derived: false,
             derived_word: None,
+            plain_edit: false,
             commit_decimals: None,
             typing_decimals: None,
             offset_precision: OffsetPrecision::Shown,
@@ -843,6 +853,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             stepped: false,
             step_ran: false,
             drafted: None,
+            rested: None,
             leading: Vec::new(),
             trailing: Vec::new(),
             value_width: 0.0,
@@ -1265,6 +1276,26 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.shown_unit(&cx.env.units(), cx.value()).filter(|_| cx.value().is_some_and(|value| !non_finite(Some(value))))
     }
 
+    /// The unit a plainly typed field (`plain_edit`) leaves out of its text while it is edited, for its value to read
+    /// after `number`, the number the text reads as. It is chosen from the text the text part shows in this pass, which
+    /// the value reads, not from focus or the draft: a pass that ends an edit still shows the edit text. `None` with no
+    /// finite number, for the resting text, which carries what it has to say, and for a text that does not end in a
+    /// number (in any script's digits) or ends with the field's own unit: a unit typed by hand, in any spelling the
+    /// reader takes ("3 MM", "3 in", "3 m2"), is read as typed.
+    fn bare_edit_unit(&self, cx: &Cx<'_, Self>, number: Option<f64>) -> Option<String> {
+        if !self.plain_edit || !number.is_some_and(f64::is_finite) {
+            return None;
+        }
+        let text = cx.text(&text_part::<V>())?.layout.as_ref()?.full().trim_end();
+        if self.rested.as_deref().or(self.options.resting.as_deref()).is_some_and(|resting| resting.trim_end() == text) {
+            return None;
+        }
+        let (_, after) = self.affixes(&cx.env)?;
+        let unit = after.trim();
+        let bare = text.ends_with(|c: char| c.is_numeric() || matches!(c, '.' | ',' | ')')) && !text.to_lowercase().ends_with(&unit.to_lowercase());
+        (!unit.is_empty() && bare).then(|| unit.to_owned())
+    }
+
     /// `stored` in the shown unit.
     fn to_shown(&self, stored: f64) -> f64 {
         stored * self.scale
@@ -1453,6 +1484,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             outside_waits: self.outside_waits,
             names,
             affixes: self.affixes(env),
+            write_unit: true,
             scale: self.scale,
             value: PhantomData,
         }
@@ -1839,10 +1871,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// Puts the stored number `next` in the text part's draft as the field writes it, for a focused field that applies
-    /// on commit, and keeps the number with the text (`SteppedDraft`).
+    /// on commit, and keeps the number with the text (`SteppedDraft`). A plainly typed field (`plain_edit`) puts the
+    /// number alone, as its edit starts.
     fn put_draft(&mut self, cx: &mut Cx<'_, Self>, next: f64) {
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
-        let text = self.ruled(&cx.env, false, names).format(&V::of_number(next));
+        let ruled = self.ruled(&cx.env, false, names);
+        let ruled = if self.plain_edit { ruled.bare() } else { ruled };
+        let text = ruled.format(&V::of_number(next));
         self.drafted = Some(self.to_shown(next));
         cx.memory::<SteppedDraft>().0 = Some((text.clone(), next));
         cx.set_draft(Some(text));
@@ -2126,6 +2161,16 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // A floor text, a derived value's reading and a caller's format show until the field is edited; the text part
         // keeps the plain number for the edit to start from.
         self.options.resting = shown.filter(|value| self.rests_apart(value, &cx.env)).map(|value| self.rest_text(value, &ruled, &cx.env));
+        // A field typed as a plain number rests on the number with its unit, and its text part writes the number
+        // alone: the edit starts from it.
+        let ruled = if self.plain_edit {
+            if self.options.resting.is_none() {
+                self.options.resting = shown.map(|value| ruled.format(value)).filter(|text| !text.is_empty());
+            }
+            ruled.bare()
+        } else {
+            ruled
+        };
         let mut options = self.options.clone();
         if options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {
@@ -2275,6 +2320,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// field that takes typed text is a text field: like `TextField` it keeps its own Tab stop and its Up and Down
     /// steps in a tool bar or a radio group's body, whose groups are for their own items.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.plain_edit {
+            self.rested.clone_from(&self.options.resting);
+        }
         if self.face == NumberFace::Readout {
             cx.join_roving();
         }
@@ -2389,6 +2437,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         access.numeric(numeric.step(if access_step.is_finite() && access_step > 0.0 { access_step } else { rule.step }));
         if let Some(unit) = self.painted_unit(cx) {
             access.unit(cx.env.resolve(&unit).as_str());
+        } else if let Some(unit) = self.bare_edit_unit(cx, number) {
+            access.unit(unit);
         }
         for (key, shown) in [(PRESETS, self.presets.is_some()), (SLIDER, self.popup_slider.is_some())] {
             if shown {

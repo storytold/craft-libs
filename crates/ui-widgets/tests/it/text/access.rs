@@ -1,7 +1,7 @@
 //! Text AccessKit and the field's visible states: value, `SetValue`, selection, INVALID, selectable text.
 
 use craft_ui::contract::{Bind, Props as _, Show as _};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::text::TextField;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -156,5 +156,182 @@ fn a_number_field_reads_its_unit_after_its_number() {
         } else {
             assert_eq!(read, tree.run_texts(id).concat(), "a field that draws no unit reads its text alone");
         }
+    }
+}
+
+/// A plainly typed field (`plain_edit`) edits the number alone, and its value still reads the unit once: at rest, where
+/// the shown text carries it, with its edit menu opening and open, while it is edited, after a step puts a draft in, and
+/// with the unit typed by hand.
+#[trial]
+fn a_plainly_typed_field_reads_its_unit_once_while_it_is_edited() {
+    // a unit typed by hand, in any case, is read as typed, not twice; a typed sum and digits of another script get
+    // the unit
+    reads_its_unit_once_while_edited("dB", &["-3", "-3 dB", "-3 DB", "-3+1", "-\u{663}"]);
+    // a custom unit that ends in a digit or a parenthesis is still a unit typed by hand
+    reads_its_unit_once_while_edited("m2", &["3", "3 m2"]);
+    reads_its_unit_once_while_edited("dB(A)", &["3", "3 dB(A)"]);
+}
+
+fn reads_its_unit_once_while_edited(unit: &'static str, typed: &[&str]) {
+    use craft_ui::text::{FieldLook, NumberField};
+    use egui::{Key, Modifiers};
+
+    let field = Rc::new(Cell::new(egui::Id::NULL));
+    let seen = field.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = Some(-6.0);
+        let out = NumberField::new("Level", Bind::bound(&mut shown))
+            .range(-96.0..=24.0)
+            .step(1.0)
+            .unit(unit)
+            .plain_edit(true)
+            .applies_on_commit()
+            .look(FieldLook::Inline)
+            .id_salt("level")
+            .show(ui);
+        seen.set(out.response.id);
+    });
+    fixture.settle();
+    let read = |fixture: &Fixture| fixture.tree().value(field.get()).unwrap_or_default().to_owned();
+    assert_eq!(read(&fixture).matches(unit).count(), 1, "at rest: {:?}", read(&fixture));
+    let target = fixture.by_label("Level").expect("the field");
+    // the edit menu takes the focus, and the field shows the number alone under it
+    let at = target.center();
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    // the frame that opens the menu, where the text part still shows the number with its unit
+    assert_eq!(read(&fixture).matches(unit).count(), 1, "menu opening: {:?}", read(&fixture));
+    fixture.settle();
+    assert!(fixture.by_label("Select All").is_some(), "the edit menu is open");
+    assert_eq!(read(&fixture).matches(unit).count(), 1, "menu open: {:?}", read(&fixture));
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    fixture.click(&target).settle();
+    assert_eq!(read(&fixture).matches(unit).count(), 1, "edited: {:?}", read(&fixture));
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let stepped = read(&fixture);
+    assert_eq!(stepped.matches(unit).count(), 1, "stepped: {stepped:?}");
+    assert!(stepped.contains('5'), "the value reads the stepped number: {stepped:?}");
+    for typed in typed {
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        let read = read(&fixture);
+        assert_eq!(read.to_lowercase().matches(&unit.to_lowercase()).count(), 1, "{unit:?} field, {typed:?} typed: {read:?}");
+    }
+}
+
+/// A plainly typed field (`plain_edit`) reads its unit once on every frame of an edit and of each way it ends. A pass
+/// that ends an edit still shows the edit text, after the focus or the draft has gone, so single frames are read.
+#[trial]
+fn a_plainly_typed_fields_unit_reads_once_on_every_frame_an_edit_ends() {
+    use craft_ui::text::{FieldLook, NumberField};
+    use egui::{Event, Key, Modifiers};
+
+    let key = |key| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }).to_vec();
+    for commits in [false, true] {
+        for typed in ["", "-3", "-3 dB", "+2"] {
+            for end in ["Enter", "Escape", "Tab", "ArrowUp", "ArrowDown", "press elsewhere", "menu, Escape", "menu, Select All"] {
+                let value = Rc::new(Cell::new(Some(-6.0)));
+                let field = Rc::new(Cell::new(egui::Id::NULL));
+                let (held, seen) = (value.clone(), field.clone());
+                let mut fixture = Fixture::new(move |ui| {
+                    let mut shown = held.get();
+                    let number = NumberField::new("Level", Bind::bound(&mut shown))
+                        .range(-96.0..=24.0)
+                        .step(1.0)
+                        .unit("dB")
+                        .plain_edit(true)
+                        .look(FieldLook::Inline)
+                        .id_salt("level");
+                    let number = if commits { number.applies_on_commit() } else { number };
+                    seen.set(number.show(ui).response.id);
+                    held.set(shown);
+                    TextField::new("Other", Bind::given(String::new())).id_salt("other").show(ui);
+                });
+                fixture.settle();
+                let level = fixture.by_label("Level").expect("the field").center();
+                let other = fixture.by_label("Other").expect("the other field").center();
+                let frame = |fixture: &mut Fixture, step: &str, events: Vec<Event>| {
+                    fixture.frame(events);
+                    let read = fixture.tree().value(field.get()).unwrap_or_default();
+                    assert_eq!(read.matches("dB").count(), 1, "commits {commits}, {typed:?} typed, {end}, {step}: {read:?}");
+                };
+                frame(&mut fixture, "down", vec![pointer::moved(level), pointer::press(level)]);
+                frame(&mut fixture, "up", vec![pointer::release(level)]);
+                frame(&mut fixture, "edited", vec![]);
+                if !typed.is_empty() {
+                    frame(&mut fixture, "typed", vec![Event::Text(typed.to_owned())]);
+                    frame(&mut fixture, "after typing", vec![]);
+                }
+                match end {
+                    "Enter" => frame(&mut fixture, end, key(Key::Enter)),
+                    "Escape" => frame(&mut fixture, end, key(Key::Escape)),
+                    "Tab" => frame(&mut fixture, end, key(Key::Tab)),
+                    "ArrowUp" => frame(&mut fixture, end, key(Key::ArrowUp)),
+                    "ArrowDown" => frame(&mut fixture, end, key(Key::ArrowDown)),
+                    "press elsewhere" => {
+                        frame(&mut fixture, "move away", vec![pointer::moved(other)]);
+                        frame(&mut fixture, "press elsewhere", vec![pointer::press(other)]);
+                        frame(&mut fixture, "release elsewhere", vec![pointer::release(other)]);
+                    }
+                    _ => {
+                        frame(&mut fixture, "menu press", vec![pointer::secondary(level, true)]);
+                        frame(&mut fixture, "menu release", vec![pointer::secondary(level, false)]);
+                        frame(&mut fixture, "menu open", vec![]);
+                        if end == "menu, Escape" {
+                            frame(&mut fixture, "menu closing", key(Key::Escape));
+                        } else {
+                            let all = fixture.by_label("Select All").expect("the edit menu is open").center();
+                            frame(&mut fixture, "to the item", vec![pointer::moved(all)]);
+                            frame(&mut fixture, "item press", vec![pointer::press(all)]);
+                            frame(&mut fixture, "item release", vec![pointer::release(all)]);
+                        }
+                    }
+                }
+                for _ in 0..3 {
+                    frame(&mut fixture, "after", vec![]);
+                }
+            }
+        }
+    }
+}
+
+/// A plainly typed field's resting text that does not end in its unit, a derived value's "(-6 dB)" or a format's
+/// bare "-6.0", is read as shown: no unit follows it, also on each frame where a scrub or the wheel moves the value
+/// while the text part still shows the reading before.
+#[trial]
+fn a_plainly_typed_fields_derived_reading_gets_no_second_unit() {
+    use craft_ui::text::{FieldLook, NumberField};
+    use egui::{Event, vec2};
+
+    for (derived, units) in [(true, 1), (false, 0)] {
+        let value = Rc::new(Cell::new(Some(-6.0)));
+        let field = Rc::new(Cell::new(egui::Id::NULL));
+        let (held, seen) = (value.clone(), field.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut shown = held.get();
+            let number = NumberField::new("Level", Bind::bound(&mut shown)).range(-96.0..=24.0).step(1.0).unit("dB").plain_edit(true);
+            let number = if derived { number.derived(true) } else { number.format(|value| format!("{value:.1}")) };
+            seen.set(number.look(FieldLook::Inline).id_salt("level").show(ui).response.id);
+            held.set(shown);
+        });
+        fixture.settle();
+        let at = fixture.by_label("Level").expect("the field").center();
+        let frame = |fixture: &mut Fixture, step: &str, events: Vec<Event>| {
+            fixture.frame(events);
+            let read = fixture.tree().value(field.get()).unwrap_or_default();
+            assert_eq!(read.matches("dB").count(), units, "derived {derived}, {step}: {read:?}");
+        };
+        frame(&mut fixture, "rest", vec![]);
+        frame(&mut fixture, "down", vec![pointer::moved(at), pointer::press(at)]);
+        frame(&mut fixture, "drag", vec![pointer::moved(at + vec2(10.0, 0.0))]);
+        frame(&mut fixture, "drag on", vec![pointer::moved(at + vec2(20.0, 0.0))]);
+        frame(&mut fixture, "up", vec![pointer::release(at + vec2(20.0, 0.0))]);
+        frame(&mut fixture, "after the scrub", vec![]);
+        let scrubbed = value.get();
+        assert_ne!(scrubbed, Some(-6.0), "derived {derived}: the scrub moved the value");
+        frame(&mut fixture, "over", vec![pointer::moved(at)]);
+        frame(&mut fixture, "wheel", vec![pointer::wheel_lines(1.0)]);
+        frame(&mut fixture, "wheel on", vec![pointer::wheel_lines(1.0)]);
+        frame(&mut fixture, "after the wheel", vec![]);
+        assert_ne!(value.get(), scrubbed, "derived {derived}: the wheel moved the value");
     }
 }
