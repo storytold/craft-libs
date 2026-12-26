@@ -513,6 +513,7 @@ pub struct Windows {
     root_info: RefCell<ViewportInfo>,
     root: RefCell<RootEnv>,
     app_modal: Cell<Option<ViewportId>>,
+    external_modal: Cell<bool>,
     window_input: Cell<WindowInput>,
     commands: RefCell<CommandInput>,
 }
@@ -557,6 +558,7 @@ impl Windows {
             root_info: RefCell::new(ViewportInfo::default()),
             root: RefCell::new(RootEnv::default()),
             app_modal: Cell::new(None),
+            external_modal: Cell::new(false),
             window_input: Cell::new(WindowInput::Live),
             commands: RefCell::new(CommandInput::new()),
         }
@@ -637,6 +639,11 @@ impl Windows {
     /// The window in which the app's own egui code shows a modal (`FrameInput::app_modal`), from the next frame on.
     pub fn app_modal(&self, viewport: Option<ViewportId>) {
         self.app_modal.set(viewport);
+    }
+
+    /// Whether a native dialog outside the app holds the input (`FrameInput::external_modal`), from the next frame on.
+    pub fn external_modal(&self, open: bool) {
+        self.external_modal.set(open);
     }
 
     /// The window-input policy every following frame's input gives, as a host's `FrameInput::window_input` does.
@@ -728,6 +735,7 @@ impl Windows {
                 &self.ctx,
                 FrameInput::new(self.root.borrow().clone())
                     .app_modal(self.app_modal.get())
+                    .external_modal(self.external_modal.get())
                     .window_input(self.window_input.get())
                     .commands(self.commands.borrow().clone()),
             );
