@@ -10,8 +10,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the defaults: a Nextcloud folder of more than about 4,500 files. Depth and attribute limits stay fixed.
   `parse_multistatus` keeps the `MAX_*` limits.
 - `for_each_response` reads a multistatus one `d:response` at a time, so a listing of any length needs about one
-  response in memory beyond the document's bytes, instead of a whole tree. `max_nodes` then bounds what is inside each
-  response, not how many responses there are. Responses handed out before an error are to be discarded.
+  response in memory beyond the document's bytes, instead of a whole tree. Anything else under the root, such as the
+  indentation between responses, stays until the end. `max_nodes` then bounds what is inside each response, not how many
+  responses there are. Responses handed out before an error are to be discarded.
 
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
