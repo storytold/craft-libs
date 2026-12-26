@@ -63,8 +63,17 @@ pub(super) struct Plan<'a> {
     pub(super) parts: Vec<Part<'a>>,
 }
 
+/// Reads a PNG's pixels for a [`Plan`]. `None` when it can't.
+pub(super) type ReadPng<'a> = dyn Fn(&[u8]) -> Option<ClipboardImage> + 'a;
+
 impl<'a> Plan<'a> {
+    /// The plan of `flavors`, with the app's PNG decoder.
     pub(super) fn new(flavors: impl IntoIterator<Item = &'a Flavor> + Clone, decode: Option<&Decode>) -> Self {
+        Self::with_reader(flavors, decode.map(|decode| decode as &ReadPng<'_>))
+    }
+
+    /// The plan of `flavors`, with `decode` to read a PNG.
+    pub(super) fn with_reader(flavors: impl IntoIterator<Item = &'a Flavor> + Clone, decode: Option<&ReadPng<'_>>) -> Self {
         // A flavour with no bytes is not offered (a clipboard can't hold an empty block); empty text is, as the copy of
         // nothing.
         let offered = || flavors.clone().into_iter().enumerate().filter(|(_, flavor)| !flavor.data.is_empty() || flavor.mime == TEXT);

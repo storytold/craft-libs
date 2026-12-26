@@ -134,6 +134,84 @@ fn a_part_is_made_when_its_type_is_asked_for_and_once() {
     assert_eq!(*made.lock().unwrap(), [PNG]);
 }
 
+/// The PNGs a decoder was given, in order.
+type Decoded = Arc<Mutex<Vec<Vec<u8>>>>;
+
+/// The tests' decoder, and the record of what it was given.
+fn recorded_decoder() -> (Option<Decode>, Decoded) {
+    let decoded = Decoded::default();
+    let record = decoded.clone();
+    let read: Decode = Box::new(move |bytes| {
+        record.lock().unwrap_or_else(PoisonError::into_inner).push(bytes.to_vec());
+        decode(bytes)
+    });
+    (Some(read), decoded)
+}
+
+// A receiver asks for the PNG and the TIFF one after the other, in either order. A PNG the decoder can't read is
+// remembered too while the parts after it are tried.
+#[test]
+fn each_png_is_decoded_once_for_all_types() {
+    let given = |data: &[u8]| Flavor::new(PNG, data.to_vec());
+    for flavors in [vec![given(&png())], vec![given(b"broken"), given(b"cut"), given(&png())]] {
+        let written = written(&flavors, decoder(true));
+        let copied = |name: &str| written.iter().find(|(held, _)| held == name).map(|(_, data)| data.clone());
+        for names in [["public.png", "public.tiff"], ["public.tiff", "public.png"]] {
+            let (decode, decoded) = recorded_decoder();
+            let (drag, _) = drag_of(&flavors, decode);
+            for name in names {
+                assert_eq!(drag.data(name), copied(name), "{name} of {names:?}");
+            }
+            let all: Vec<_> = flavors.iter().map(|flavor| flavor.data.clone()).collect();
+            assert_eq!(*decoded.lock().unwrap(), all, "{names:?}");
+        }
+    }
+}
+
+// After the drag the system can hold the offer for long, so it holds no pixels then: the TIFF is made from the PNG again.
+#[test]
+fn released_pixels_are_made_again_for_a_late_request() {
+    let flavors = [Flavor::new(PNG, png())];
+    let written = written(&flavors, decoder(true));
+    let (decode, decoded) = recorded_decoder();
+    let (drag, _) = drag_of(&flavors, decode);
+    assert_eq!(drag.data("public.png"), Some(png()));
+    drag.release_pixels();
+    assert_eq!(drag.data("public.png"), Some(png()));
+    assert_eq!(decoded.lock().unwrap().len(), 1, "that the PNG can be read is still known");
+    let tiff = written.iter().find(|(name, _)| name == "public.tiff").map(|(_, data)| data.clone());
+    assert!(tiff.is_some());
+    assert_eq!(drag.data("public.tiff"), tiff);
+    assert_eq!(decoded.lock().unwrap().len(), 2);
+}
+
+// The drag can end on the UI thread while another thread reads a PNG. The end does not wait for the decoder, and the
+// pixels that come out of it later are not kept.
+#[test]
+fn a_drag_can_end_while_a_png_is_decoded() {
+    let reach = Arc::new(OnceLock::<Weak<PasteboardDrag>>::new());
+    let could_end = Arc::new(Mutex::new(Vec::new()));
+    let ending: Decode = {
+        let (reach, could_end) = (reach.clone(), could_end.clone());
+        Box::new(move |bytes| {
+            let drag = reach.get()?.upgrade()?;
+            let can = drag.can_release_pixels();
+            could_end.lock().unwrap().push(can);
+            if can {
+                drag.release_pixels();
+            }
+            decode(bytes)
+        })
+    };
+    let (drag, _) = drag_of(&[Flavor::new(PNG, png())], Some(ending));
+    let drag = Arc::new(drag);
+    assert!(reach.set(Arc::downgrade(&drag)).is_ok());
+    assert_eq!(drag.data("public.png"), Some(png()));
+    assert_eq!(*could_end.lock().unwrap(), [true]);
+    assert!(drag.data("public.tiff").is_some());
+    assert_eq!(*could_end.lock().unwrap(), [true, true], "the TIFF reads the PNG again");
+}
+
 // A part that makes nothing, panics, or makes an app type over its limit answers with no data and leaves the others.
 #[test]
 fn a_part_that_fails_gives_no_data() {
