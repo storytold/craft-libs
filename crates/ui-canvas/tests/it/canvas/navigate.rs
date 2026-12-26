@@ -2910,6 +2910,37 @@ fn middle_pan_reaches_the_release_position_on_background_and_content() {
     }
 }
 
+/// A press in one frame, then one frame that moves past the slop and releases, pans like a held drag.
+#[trial]
+fn a_middle_move_past_the_slop_and_release_in_one_frame_pans_background_and_content() {
+    for over_content in [false, true] {
+        let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+        let shown = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut given = shown.get();
+            given.rect = ui.available_rect_before_wrap();
+            let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(given).show(ui, |ui, body| {
+                if over_content {
+                    ui.interact(body.rect, egui::Id::unique("app content"), egui::Sense::click_and_drag());
+                }
+            });
+            shown.set(canvas.output.view.unwrap_or(given));
+        });
+        fixture.settle();
+        let at = view.get().rect.center();
+        middle(&mut fixture, at, true);
+        let end = at + Vec2::new(60.0, 20.0);
+        fixture.frame(vec![
+            pointer::moved(end),
+            egui::Event::PointerButton { pos: end, button: egui::PointerButton::Middle, pressed: false, modifiers: Modifiers::NONE },
+        ]);
+        let expected = Point::new(1940.0, 1980.0);
+        assert_eq!(view.get().center, expected, "the flick pans by the whole move (content: {over_content})");
+        fixture.idle(2);
+        assert_eq!(view.get().center, expected, "the displacement is applied once (content: {over_content})");
+    }
+}
+
 #[trial]
 fn middle_content_pan_belongs_to_the_innermost_canvas_and_respects_slop() {
     let initial = CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0);

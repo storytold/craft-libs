@@ -1199,7 +1199,17 @@ impl<'a> Canvas<'a> {
             motion.middle_content = None;
             return (Vec2::ZERO, false);
         }
-        let released = release.and_then(|at| motion.middle_content.take()?.last_drag_pos.map(|last| at - last)).unwrap_or_default();
+        let released = release
+            .and_then(|at| {
+                let content = motion.middle_content.take()?;
+                let held = content.hit_owners.iter().any(|id| crate::runtime::pointer::pressed_part(ctx, *id).is_some());
+                match content.last_drag_pos {
+                    Some(last) => Some(at - last),
+                    // The move past the slop can arrive in the release pass, as the background arena reports it.
+                    None => (at.distance(content.origin) >= input.slop && !held).then_some(at - content.origin),
+                }
+            })
+            .unwrap_or_default();
         let scale = ctx.layer_transform_to_global(cx.response.layer_id).map_or(1.0, |map| map.scaling);
         if !input.buttons.contains(Buttons::MIDDLE) {
             motion.middle_content = None;
