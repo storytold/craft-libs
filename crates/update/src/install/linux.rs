@@ -265,10 +265,12 @@ fn install_flatpak_bundle_via(
     root.queue.alone(&cancelled(stop), &mut turn(phase, JobPhase::Installing), install).unwrap_or(Err(CANCELLED.into()))
 }
 
-/// Opt-in OCI migration; only an absent ref permits bundle fallback.
-#[cfg(feature = "oci_migration")]
+/// Moves a per-user Flatpak bundle install onto the ArtCraft remote ([`crate::repo`]), when
+/// the remote has exactly `expected`. `Ok(false)`: not moved, and nothing changed, so the
+/// downloaded bundle goes in as before. A system-wide install needs root to add the remote and
+/// goes through [`update_system_flatpak`] instead, once its bundle is downloaded.
 pub fn migrate_bundle_to_oci(app: &App, installed: &Installed, expected: &super::version::Version, stop: &Stop) -> Result<bool, String> {
-    if installed.source != InstallSource::Flatpak || installed.externally_managed || !app.repo.starts_with("storytold/") {
+    if installed.source != InstallSource::Flatpak || installed.externally_managed || installed.installation.as_deref() != Some("user") {
         return Ok(false);
     }
     // Only bundle-created origins qualify; never redirect another repository's install.
@@ -276,12 +278,15 @@ pub fn migrate_bundle_to_oci(app: &App, installed: &Installed, expected: &super:
         return Ok(false);
     }
     let id = installed.package.as_deref().ok_or("Flatpak installation has no package ID")?;
-    let scope = match installed.installation.as_deref() {
-        Some("user") => "--user".to_string(),
-        Some("system") => "--system".to_string(),
-        Some(name) => format!("--installation={name}"),
-        None => return Err("Flatpak installation scope is unknown".into()),
-    };
+    migrate_user_bundle(app, id, expected, stop)
+}
+
+/// [`migrate_bundle_to_oci`] for the per-user install of `id`, known to come from a bundle.
+pub fn migrate_user_bundle(app: &App, id: &str, expected: &super::version::Version, stop: &Stop) -> Result<bool, String> {
+    if !app.repo.starts_with("storytold/") || !crate::repo::allowed("flatpak") {
+        return Ok(false);
+    }
+    let scope = "--user";
     // `cancellable` is false for steps that must not stop part-way: killing flatpak-spawn
     // doesn't wait for the host transaction, and `--reinstall` removes the old ref first.
     let flatpak = |args: &[&str], cancellable: bool| -> Result<String, String> {
@@ -292,7 +297,7 @@ pub fn migrate_bundle_to_oci(app: &App, installed: &Installed, expected: &super:
         } else {
             process::command("flatpak")
         };
-        cmd.arg(&scope).args(args);
+        cmd.arg(scope).args(args);
         if cancellable {
             stop.check()?; // paused or cancelled: start no further command
         }
@@ -304,51 +309,128 @@ pub fn migrate_bundle_to_oci(app: &App, installed: &Installed, expected: &super:
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     };
     let run = |args: &[&str]| flatpak(args, true);
+    // Only an install from a bundle moves: one already on a repository stays where it is, and
+    // an app that isn't installed has nothing to move.
+    if !run(&["info", "--show-origin", id]).is_ok_and(|origin| origin.trim().ends_with("-origin")) {
+        return Ok(false);
+    }
     let reference = run(&["info", "--show-ref", id])?;
     let reference = reference.trim();
     if !reference.starts_with(&format!("app/{id}/")) || !reference.ends_with("/stable") {
         return Ok(false);
     }
     let remotes = run(&["remotes", "--show-disabled", "--columns=name,url"])?;
-    let remote = remotes.lines().find_map(|line| {
+    let found = remotes.lines().find_map(|line| {
         let (name, _) = line.split_once('\t')?;
         crate::packages::is_artcraft_remote(name, line).then(|| name.to_string())
     });
-    let remote = match remote {
+    let added = found.is_none();
+    let remote = match found {
         Some(remote) => remote,
         None => {
-            if remotes.lines().any(|line| line.split('\t').next() == Some("artcraft-oci")) {
+            if remotes.lines().any(|line| line.split('\t').next() == Some(crate::repo::FLATPAK_REMOTE)) {
                 return Err("The artcraft-oci remote points to a different repository".into());
             }
-            // Another app's migration may add the remote first; the URL is checked below.
-            run(&["remote-add", "--if-not-exists", "artcraft-oci", "https://getartcraft.com/artcraft-oci.flatpakrepo"])?;
+            // From the built-in descriptor, so the key it trusts isn't fetched. Another app's
+            // migration may add the remote first; the URL is checked below.
+            let descriptor = tempfile::Builder::new().suffix(".flatpakrepo").tempfile().map_err(|e| e.to_string())?;
+            std::fs::write(descriptor.path(), crate::repo::FLATPAKREPO).map_err(|e| e.to_string())?;
+            let descriptor = descriptor.path().to_string_lossy().into_owned();
+            run(&["remote-add", "--if-not-exists", "--from", crate::repo::FLATPAK_REMOTE, &descriptor])?;
             let remotes = run(&["remotes", "--show-disabled", "--columns=name,url"])?;
-            if !crate::packages::is_artcraft_remote("artcraft-oci", &remotes) {
+            if !crate::packages::is_artcraft_remote(crate::repo::FLATPAK_REMOTE, &remotes) {
                 return Err("The ArtCraft OCI descriptor configured an unexpected repository".into());
             }
-            "artcraft-oci".to_string()
+            crate::repo::FLATPAK_REMOTE.to_string()
         }
     };
-    // The Version column comes from the remote's AppStream catalog, which Flatpak only fetches
-    // on demand; without a refresh a new remote lists refs with empty versions.
-    run(&["update", "--appstream", &remote])?;
-    let refs = run(&["remote-ls", "--app", "--columns=ref,version", &remote])?;
-    if !crate::packages::oci_ref_available(reference, expected, &refs)? {
-        return Ok(false);
-    }
-    stop.check()?;
-    if let Err(e) = flatpak(&["install", "--reinstall", "-y", "--noninteractive", &remote, reference], false) {
-        // The bundle origin has no repository to restore from, so point at the bundle itself.
-        if flatpak(&["info", id], false).is_err() {
-            return Err(format!("{e}. {} is no longer installed; reinstall it from the .flatpak bundle at {}", app.name, app.releases_url()));
+    let switch = || -> Result<bool, String> {
+        // The Version column comes from the remote's AppStream catalog, which Flatpak only
+        // fetches on demand; without a refresh a new remote lists refs with empty versions.
+        run(&["update", "--appstream", &remote])?;
+        let refs = run(&["remote-ls", "--app", "--columns=ref,version", &remote])?;
+        if !crate::packages::oci_ref_available(reference, expected, &refs)? {
+            return Ok(false);
         }
-        return Err(e);
+        stop.check()?;
+        if let Err(e) = flatpak(&["install", "--reinstall", "-y", "--noninteractive", &remote, reference], false) {
+            // The bundle origin has no repository to restore from, so point at the bundle itself.
+            if flatpak(&["info", id], false).is_err() {
+                return Err(format!("{e}. {} is no longer installed; reinstall it from the .flatpak bundle at {}", app.name, app.releases_url()));
+            }
+            return Err(e);
+        }
+        let origin = run(&["info", "--show-origin", id])?;
+        if origin.trim() != remote {
+            return Err("Flatpak did not switch the installed app to the ArtCraft OCI remote".into());
+        }
+        Ok(true)
+    };
+    let moved = switch();
+    if added && !matches!(moved, Ok(true)) {
+        // Nothing moved: take back the remote this added, so the installation is as it was.
+        // Flatpak refuses while anything is installed from it (another app's migration).
+        if let Err(e) = flatpak(&["remote-delete", &remote], false) {
+            log::info!("kept the {remote} remote: {e}");
+        }
     }
-    let origin = run(&["info", "--show-origin", id])?;
-    if origin.trim() != remote {
-        return Err("Flatpak did not switch the installed app to the ArtCraft OCI remote".into());
-    }
-    Ok(true)
+    moved
+}
+
+/// Puts a downloaded bundle's release in place on the system-wide (`--system`) or a named
+/// (`--installation=…`) installation of `id`, and moves the app onto the ArtCraft remote when
+/// that has `version` ([`crate::repo::SYSTEM_FLATPAK_SCRIPT`]). Flatpak's system helper won't add
+/// the remote, so the whole step runs as root through `pkexec`: one password prompt, whichever
+/// way it goes. `Ok(true)`: the app now updates from the remote; `Ok(false)`: the bundle went in.
+pub fn update_system_flatpak(
+    installation: &str,
+    id: &str,
+    version: &Version,
+    bundle: &Path,
+    stop: &Stop,
+    phase: &mut dyn FnMut(JobPhase),
+) -> Result<bool, String> {
+    let reference = process::capture_flatpak(&["info", installation, "--show-ref", id], Duration::from_secs(10)).unwrap_or_default();
+    let sandbox = process::in_sandbox();
+    let (program, flatpak): (PathBuf, PathBuf) = if sandbox {
+        ("flatpak-spawn".into(), "/usr/bin/flatpak".into())
+    } else {
+        (
+            pkexec().ok_or("installing system-wide needs polkit (pkexec), which isn't installed")?,
+            system_tool("flatpak").ok_or("this system has no flatpak to install a bundle with")?,
+        )
+    };
+    // An empty version makes the script install the bundle without trying the remote.
+    let version = if crate::repo::allowed("flatpak") { version.to_string() } else { String::new() };
+    let script = system_flatpak_args(sandbox, &flatpak, installation, reference.trim(), &version, bundle, id);
+    let run = || {
+        log::info!("{id}: moving the {installation} install onto the ArtCraft remote, or else installing {}", bundle.display());
+        let output = process::command(&program).args(&script).output().map_err(|e| format!("couldn't start Flatpak ({e})"))?;
+        flatpak_bundle_error(&output)?;
+        let migrated = String::from_utf8_lossy(&output.stdout).lines().any(|line| line == "ARTCRAFT-MIGRATED");
+        log::info!("{id}: {}", if migrated { "now updates from the ArtCraft remote" } else { "bundle installed" });
+        Ok(migrated)
+    };
+    SYSTEM.queue.alone(&cancelled(stop), &mut turn(phase, JobPhase::Installing), run).unwrap_or(Err(CANCELLED.into()))
+}
+
+/// The arguments after the program (`flatpak-spawn` in the sandbox, `pkexec` outside) that run
+/// [`crate::repo::SYSTEM_FLATPAK_SCRIPT`] as root.
+pub(crate) fn system_flatpak_args(
+    sandbox: bool,
+    flatpak: &Path,
+    installation: &str,
+    reference: &str,
+    version: &str,
+    bundle: &Path,
+    id: &str,
+) -> Vec<OsString> {
+    let host: &[&str] = if sandbox { &["--host", "pkexec"] } else { &[] };
+    host.iter()
+        .map(OsString::from)
+        .chain(["/bin/sh", "-c", crate::repo::SYSTEM_FLATPAK_SCRIPT, "sh", crate::repo::SYSTEM_FLATPAK_SCRIPT].map(OsString::from))
+        .chain([flatpak.as_os_str().to_owned(), installation.into(), reference.into(), version.into(), bundle.as_os_str().to_owned(), id.into()])
+        .collect()
 }
 
 /// Updates an installed Flatpak from its remote repository (such as FlatPark).
@@ -427,12 +509,39 @@ pub fn install_package_via(
 ) -> Result<(), String> {
     let f = file.as_os_str();
     if let Some(command) = install_command(kind) {
-        return as_root(root, command, f, stop, phase, JobPhase::Installing);
+        let command = repo_install_command(kind, &self_hold(kind, bundle), command);
+        let command: Vec<&str> = command.iter().map(String::as_str).collect();
+        return as_root(root, &command, f, stop, phase, JobPhase::Installing);
     }
     match kind {
         PackageKind::Flatpak => install_flatpak_bundle_via(root, file, bundle, false, stop, phase),
         other => Err(format!("{} isn't a system package", other.label())),
     }
+}
+
+/// The hold for a package Craft installs itself (an app updating itself): only a stable release
+/// updates itself, so a hold Craft made earlier is released.
+fn self_hold(kind: PackageKind, bundle: Option<&str>) -> crate::repo::Hold {
+    let package = match kind {
+        // Release Arch packages carry the bundle id; deb and rpm carry the app id.
+        PackageKind::ArchPkg => bundle.map(str::to_string),
+        _ => bundle.and_then(|id| id.strip_prefix("ai.storyteller.")).map(str::to_string),
+    };
+    crate::repo::Hold { package: package.unwrap_or_default(), keep: false }
+}
+
+/// `command` with its program as an absolute path, followed in the same root call by adding the
+/// ArtCraft repository for `kind` ([`crate::repo`]), so the system's own updates keep the app
+/// current from then on, with `hold` applied. A program not found in the system directories stays
+/// as it is, for the root call to report.
+pub fn repo_install_command(kind: PackageKind, hold: &crate::repo::Hold, command: &[&str]) -> Vec<String> {
+    let mut command: Vec<String> = command.iter().map(|arg| (*arg).to_string()).collect();
+    if let Some(program) = command.first_mut()
+        && let Some(path) = system_tool(program)
+    {
+        *program = path.to_string_lossy().into_owned();
+    }
+    crate::repo::wrap(kind, hold, command)
 }
 
 /// Removes the app's system package with the tools of the package manager that installed it.

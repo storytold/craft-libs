@@ -1347,3 +1347,154 @@ fn only_a_dismissed_password_prompt_counts_as_a_cancel() {
     assert_ne!(refused, CANCELLED);
     assert!(refused.contains("polkit authentication agent"), "{refused}");
 }
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_package_install_adds_the_repository_in_the_same_root_call() {
+    let queue = crate::queue::Queue::new();
+    let calls = std::sync::Mutex::new(Vec::new());
+    let run = |args: &[&std::ffi::OsStr]| {
+        calls.lock().unwrap().push(args.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>());
+        Ok(())
+    };
+    let root = linux::Root { queue: &queue, run: &run, flatpak: &process::flatpak_command_c };
+    for (kind, format) in [(PackageKind::Deb, "deb"), (PackageKind::Rpm, "rpm"), (PackageKind::ArchPkg, "arch")] {
+        linux::install_package_via(&root, kind, Path::new("/tmp/app.pkg"), None, &Stop::default(), &mut |_| {}).unwrap();
+        let call = calls.lock().unwrap().pop().unwrap();
+        assert_eq!(&call[..7], ["/bin/sh", "-c", crate::repo::SETUP_SCRIPT, "sh", format, "free", ""]);
+        let program = std::path::Path::new(&call[7]).file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(Some(program.as_str()), linux::install_command(kind).unwrap().first().copied(), "{call:?}");
+        assert_eq!(call.last().map(String::as_str), Some("/tmp/app.pkg"));
+    }
+}
+
+/// Runs a repo script with `args`, `PATH` first searching `bin`. Returns its exit code and output.
+#[cfg(target_os = "linux")]
+fn run_repo_script(script: &str, args: &[&str]) -> (Option<i32>, String) {
+    // No private session bus: the stand-ins need none, and the test machine may have no dbus-run-session.
+    let output = std::process::Command::new("/bin/sh").arg("-c").arg(script).arg("sh").args(args).env("ARTCRAFT_NO_BUS", "1").output().unwrap();
+    (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_failed_install_keeps_its_status_and_adds_no_repository() {
+    // A failing install returns before any repository step, so this touches nothing.
+    for format in ["deb", "rpm", "arch"] {
+        let (code, _) = run_repo_script(crate::repo::SETUP_SCRIPT, &[format, "free", "", "/bin/sh", "-c", "exit 7"]);
+        assert_eq!(code, Some(7), "{format}");
+    }
+}
+
+/// A stand-in `flatpak` for the system migration script: `remotes` and `remote-ls` print the
+/// given text, `info --show-origin` names the remote installed from last (`install --reinstall -y
+/// --noninteractive <remote> <ref>`), and every call is logged.
+#[cfg(target_os = "linux")]
+fn fake_system_flatpak(dir: &Path, remotes: &str, listing: &str, remote_install_fails: bool) -> PathBuf {
+    let script = dir.join("flatpak");
+    let log = dir.join("calls");
+    let origin = dir.join("origin");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+echo "$*" >> "{log}"
+shift
+case "$1" in
+remotes) printf '{remotes}' ;;
+remote-ls) printf '{listing}' ;;
+install) case "$*" in
+    *--bundle*) echo bundle > "{origin}" ;;
+    *) {fail}; echo "$5" > "{origin}" ;;
+    esac ;;
+info) cat "{origin}" ;;
+esac
+"#,
+            log = log.display(),
+            origin = origin.display(),
+            fail = if remote_install_fails { "exit 1" } else { "true" },
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    script
+}
+
+#[cfg(target_os = "linux")]
+fn system_migration(remotes: &str, listing: &str, remote_install_fails: bool) -> (String, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let flatpak = fake_system_flatpak(dir.path(), remotes, listing, remote_install_fails);
+    let reference = "app/ai.storyteller.texturecraft/x86_64/stable";
+    let flatpak = flatpak.to_string_lossy();
+    let (code, out) = run_repo_script(
+        crate::repo::SYSTEM_FLATPAK_SCRIPT,
+        &[crate::repo::SYSTEM_FLATPAK_SCRIPT, &flatpak, "--system", reference, "0.7.4", "/x.flatpak", "ai.storyteller.texturecraft"],
+    );
+    let calls_so_far = std::fs::read_to_string(dir.path().join("calls")).unwrap_or_default();
+    assert_eq!(code, Some(0), "{calls_so_far}");
+    let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap().lines().map(str::to_string).collect();
+    (out.trim().to_string(), calls)
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_system_bundle_moves_onto_the_remote_only_when_it_has_the_version() {
+    let here = "app/ai.storyteller.texturecraft/x86_64/stable\\t0.7.4\\n";
+    let (out, calls) = system_migration("flathub\\thttps://dl.flathub.org/repo/\\n", here, false);
+    assert_eq!(out, "ARTCRAFT-MIGRATED", "{calls:?}");
+    assert!(calls.iter().any(|c| c.starts_with("--system remote-add --if-not-exists --from artcraft-oci ")), "{calls:?}");
+    assert!(calls.iter().any(|c| c == "--system install --reinstall -y --noninteractive artcraft-oci app/ai.storyteller.texturecraft/x86_64/stable"));
+    assert!(!calls.iter().any(|c| c.contains("--bundle")));
+
+    // The remote lags behind the release: the remote it added is taken back, and the bundle goes in.
+    let (out, calls) = system_migration("", "app/ai.storyteller.texturecraft/x86_64/stable\\t0.7.3\\n", false);
+    assert_eq!(out, "ARTCRAFT-BUNDLE");
+    assert!(calls.iter().any(|c| c == "--system remote-delete artcraft-oci"), "{calls:?}");
+    assert!(calls.last().unwrap().ends_with("--reinstall --bundle /x.flatpak"), "{calls:?}");
+
+    // A remote someone added under another name is used as it is.
+    let (out, calls) = system_migration("mine\\toci+https://getartcraft.com/\\n", here, false);
+    assert_eq!(out, "ARTCRAFT-MIGRATED", "{calls:?}");
+    assert!(!calls.iter().any(|c| c.contains("remote-add")));
+    assert!(calls.iter().any(|c| c.ends_with("install --reinstall -y --noninteractive mine app/ai.storyteller.texturecraft/x86_64/stable")));
+
+    // The name is taken by another repository: it's left alone, and the bundle goes in.
+    let (out, calls) = system_migration("artcraft-oci\\thttps://example.com/repo/\\n", here, false);
+    assert_eq!(out, "ARTCRAFT-BUNDLE");
+    assert!(!calls.iter().any(|c| c.contains("remote-add") || c.contains("remote-ls")));
+
+    // Pulling from the remote fails (a signature that doesn't verify): the bundle goes in.
+    let (out, _) = system_migration("", here, true);
+    assert_eq!(out, "ARTCRAFT-BUNDLE");
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn the_system_flatpak_step_runs_as_root_on_the_host() {
+    let args =
+        linux::system_flatpak_args(true, Path::new("/usr/bin/flatpak"), "--system", "app/a/x86_64/stable", "1.2.3", Path::new("/b.flatpak"), "a");
+    let args: Vec<_> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    assert_eq!(&args[..4], ["--host", "pkexec", "/bin/sh", "-c"]);
+    assert_eq!(&args[5..7], ["sh", crate::repo::SYSTEM_FLATPAK_SCRIPT]);
+    assert_eq!(&args[7..], ["/usr/bin/flatpak", "--system", "app/a/x86_64/stable", "1.2.3", "/b.flatpak", "a"]);
+    let args = linux::system_flatpak_args(false, Path::new("/usr/bin/flatpak"), "--installation=extra", "r", "1", Path::new("/b"), "a");
+    assert_eq!(args[0], "/bin/sh");
+    assert_eq!(args[..6], ["/bin/sh", "-c", crate::repo::SYSTEM_FLATPAK_SCRIPT, "sh", crate::repo::SYSTEM_FLATPAK_SCRIPT, "/usr/bin/flatpak"]);
+    assert_eq!(args[6], "--installation=extra");
+}
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn with_the_move_switched_off_a_system_bundle_goes_in_without_touching_remotes() {
+    let dir = tempfile::tempdir().unwrap();
+    let flatpak = fake_system_flatpak(dir.path(), "", "app/ai.storyteller.texturecraft/x86_64/stable\\t0.7.4\\n", false);
+    let flatpak = flatpak.to_string_lossy();
+    let script = crate::repo::SYSTEM_FLATPAK_SCRIPT;
+    let (code, out) = run_repo_script(
+        script,
+        &[script, &flatpak, "--system", "app/ai.storyteller.texturecraft/x86_64/stable", "", "/x.flatpak", "ai.storyteller.texturecraft"],
+    );
+    assert_eq!((code, out.trim()), (Some(0), "ARTCRAFT-BUNDLE"));
+    let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+    assert_eq!(calls.lines().collect::<Vec<_>>(), ["--system install -y --noninteractive --reinstall --bundle /x.flatpak"]);
+}

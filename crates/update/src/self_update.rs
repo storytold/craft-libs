@@ -266,7 +266,9 @@ pub fn prepare_update_with_options(
             }
             #[cfg(target_os = "linux")]
             Install::Package(kind, exe) => {
-                let result = install::linux::install_package(*kind, &file, None, stop, phase);
+                // Its id names the package, so a hold the launcher made for a picked version is
+                // released: an app updates itself only when it follows stable releases.
+                let result = install::linux::install_package(*kind, &file, Some(&app.bundle_id()), stop, phase);
                 after_install(paths, &file, recorded, &result);
                 result?;
                 Ok(relaunch_after_exit(app, pid, &[exe.as_os_str()]))
@@ -280,7 +282,23 @@ pub fn prepare_update_with_options(
                     // would install a second one beside it.
                     None => return Err(format!("this copy of {} can't update itself; download the new version instead", app.name)),
                 };
-                let result = install::linux::update_flatpak_bundle(&file, &app.bundle_id(), system, stop, phase);
+                let id = app.bundle_id();
+                // A stable release moves the bundle install onto the ArtCraft remote when it has
+                // this version (crate::repo); anything else installs the downloaded bundle.
+                let version = release.version.as_ref().filter(|_| !release.prerelease);
+                let result = match (system, version) {
+                    (true, Some(version)) => install::linux::update_system_flatpak("--system", &id, version, &file, stop, phase).map(drop),
+                    (false, Some(version)) => match install::linux::migrate_user_bundle(app, &id, version, stop) {
+                        Ok(true) => Ok(()),
+                        moved => {
+                            if let Err(e) = moved {
+                                log::warn!("{id}: staying on its bundle this time: {e}");
+                            }
+                            install::linux::update_flatpak_bundle(&file, &id, false, stop, phase)
+                        }
+                    },
+                    (system, None) => install::linux::update_flatpak_bundle(&file, &id, system, stop, phase),
+                };
                 after_install(paths, &file, recorded, &result);
                 result?;
                 relaunch_flatpak_after_exit(app)

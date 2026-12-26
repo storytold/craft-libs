@@ -34,6 +34,8 @@ pub const MAX_AGE: i64 = 24 * 3600;
 pub struct SignedCatalog {
     /// When the website build generated this catalog (Unix seconds).
     pub generated_at: Option<i64>,
+    /// Which Linux installs may move onto the ArtCraft package repositories ([`crate::repo::Switch`]).
+    pub linux_repositories: crate::repo::Switch,
     apps: BTreeMap<String, CatalogEntry>,
 }
 
@@ -53,6 +55,8 @@ struct Document {
     launcher: Option<RawApp>,
     #[serde(default)]
     apps: Vec<RawApp>,
+    #[serde(default)]
+    linux_repositories: crate::repo::Switch,
 }
 
 #[derive(Deserialize, Default)]
@@ -115,7 +119,10 @@ impl SignedCatalog {
     pub fn fetch_from(http: &Http, catalog_url: &str, signature_url: &str) -> Result<Self, String> {
         let catalog = http.get_bytes(catalog_url, MAX_CATALOG_BYTES)?.ok_or("catalog not published")?;
         let signature = http.get_bytes(signature_url, MAX_SIGNATURE_BYTES)?.ok_or("catalog signature not published")?;
-        Self::verify(&catalog, &signature)
+        let catalog = Self::verify(&catalog, &signature)?;
+        // The signed catalog is where the repository moves can be turned off without a release.
+        crate::repo::set_switch(catalog.linux_repositories);
+        Ok(catalog)
     }
 
     /// Verifies `signature` over `bytes` with the pinned Ed25519 key, then parses the TOML.
@@ -156,7 +163,7 @@ impl SignedCatalog {
                 CatalogEntry { repo: app.repo, stable: channels.stable, prerelease: channels.prerelease, nightly: channels.nightly },
             );
         }
-        Ok(Self { generated_at, apps })
+        Ok(Self { generated_at, linux_repositories: doc.linux_repositories, apps })
     }
 
     /// The latest release for `app` at `now` (stable, or the higher of stable/prerelease when
@@ -343,6 +350,19 @@ prerelease = true
 
         let by_repo = catalog.latest_for_repo("storytold/craft-launcher", false, NOW).unwrap();
         assert_eq!(by_repo.tag, "v0.20.4");
+    }
+
+    #[trial]
+    fn the_signed_catalog_carries_the_repository_switch() {
+        let toml = sample_toml();
+        let (key, sig) = sign(&toml);
+        let catalog = SignedCatalog::verify_with_key(toml.as_bytes(), sig.as_bytes(), &key.verifying_key()).unwrap();
+        assert!(catalog.linux_repositories.allows("deb"), "no table: every move is allowed");
+        let toml = format!("{toml}\n[linux_repositories]\nmove = false\n");
+        let (key, sig) = sign(&toml);
+        let catalog = SignedCatalog::verify_with_key(toml.as_bytes(), sig.as_bytes(), &key.verifying_key()).unwrap();
+        assert!(!catalog.linux_repositories.allows("flatpak"));
+        assert!(catalog.latest_for(App::by_id("photocraft").unwrap(), false, NOW).is_some(), "the releases still read");
     }
 
     #[trial]
