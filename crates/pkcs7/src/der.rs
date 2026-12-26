@@ -390,7 +390,10 @@ impl Time {
         Time::from_unix(self.unix() + s)
     }
 
-    /// UTCTime before 2050, GeneralizedTime from then on (RFC 5280 §4.1.2.5).
+    /// UTCTime from 1950 to 2049, GeneralizedTime for the other years (RFC 5280 §4.1.2.5).
+    ///
+    /// GeneralizedTime has four digits for the year, so the years this can write end at 9999. A later year is not
+    /// checked, and the value written for it is not a valid GeneralizedTime.
     pub fn encode(&self) -> Vec<u8> {
         if (1950..2050).contains(&self.year) {
             let s = format!("{:02}{:02}{:02}{:02}{:02}{:02}Z", self.year % 100, self.month, self.day, self.hour, self.minute, self.second);
@@ -746,8 +749,6 @@ mod tests {
         for text in ["261002093005", "261002093005+0200", "261002093005-0530", "2610020930+0000"] {
             assert!(read(tag::UTC_TIME, text).is_err(), "accepted {text}");
         }
-        // A year after 9999 is written with all its digits.
-        assert_eq!(at((10_000, 2, 29), (0, 0, 0)).encode(), tlv(tag::GENERALIZED_TIME, b"100000229000000Z"));
     }
 
     #[test]
