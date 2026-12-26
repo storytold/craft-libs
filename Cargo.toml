@@ -286,7 +286,8 @@ craft-ui-canvas = { path = "crates/ui-canvas" }
 craft-ui-contract = { path = "crates/ui-contract" }
 craft-ui-panels = { path = "crates/ui-panels" }
 craft-ui-patterns = { path = "crates/ui-patterns" }
-craft-ui-shell = { path = "crates/ui-shell" }
+# Without `default_fonts`: the facade turns it on with `app`, and an app that installs its own fonts can leave it off.
+craft-ui-shell = { path = "crates/ui-shell", default-features = false }
 craft-ui-test-kit = { path = "crates/ui-test-kit" }
 craft-ui-widgets = { path = "crates/ui-widgets" }
 craft-ui-macros = { path = "crates/ui-macros" }
