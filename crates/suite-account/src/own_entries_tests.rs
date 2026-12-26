@@ -838,6 +838,9 @@ fn an_account_of_a_full_list_can_be_forgotten() {
         assert!(left.tombstones.is_empty(), "generation {generation}");
         let refreshed = store.update_token(&id, generation, &secret("refreshed"), NOW + 10);
         assert!(matches!(refreshed, Err(Error::StaleGeneration { .. })), "generation {generation}: {refreshed:?}");
+
+        let again = store.sign_in(&sam(), &secret("another-session"), NOW + 20).unwrap();
+        assert_eq!(again.added, if generation == 0 { NOW } else { NOW + 20 }, "generation {generation}");
     }
 }
 
@@ -930,16 +933,23 @@ fn a_service_goes_on_using_a_forgotten_account_whose_last_use_has_no_room() {
     assert_eq!(order, [(sam.id.as_str(), 0), (lee.id.as_str(), 0), (pat.id.as_str(), 0)], "the last one used is the first");
 
     // The list with the tombstone is what a call that is cut short leaves.
-    let mut leaving = before;
-    let too_much = serde_json::to_vec(&leaving).unwrap().len() - usize::try_from(accounts::MAX_BYTES).unwrap();
-    let filled = &mut leaving.accounts.last_mut().unwrap().display;
-    filled.truncate(filled.len() - too_much);
-    leaving.bury(&sam.id, 9).unwrap();
+    // An earlier build drops the account in use at each service when it writes the list next.
     let path = store.path().unwrap();
-    assert!(accounts::encode_whole(&path, &leaving).is_none());
-    let leaving: Accounts = serde_json::from_slice(&accounts::encode_leaving(&path, &leaving, &sam.id).unwrap()).unwrap();
-    assert_eq!(in_use(&leaving), sam.id);
-    assert_eq!(leaving.accounts[0].last_used, 0);
+    for recorded in [false, true] {
+        let mut leaving = before.clone();
+        if recorded {
+            leaving.active_by_service.insert(SERVICE.to_owned(), sam.id.clone());
+        }
+        let too_much = serde_json::to_vec(&leaving).unwrap().len() - usize::try_from(accounts::MAX_BYTES).unwrap();
+        let filled = &mut leaving.accounts.last_mut().unwrap().display;
+        filled.truncate(filled.len() - too_much);
+        leaving.bury(&sam.id, 9).unwrap();
+        assert!(accounts::encode_whole(&path, &leaving).is_none(), "recorded: {recorded}");
+        let mut left: Accounts = serde_json::from_slice(&accounts::encode_leaving(&path, &leaving, &sam.id).unwrap()).unwrap();
+        left.active_by_service.clear();
+        assert_eq!(in_use(&left), sam.id, "recorded: {recorded}");
+        assert_eq!(left.get(&sam.id).unwrap().last_used, 0, "recorded: {recorded}");
+    }
 }
 
 /// Another program wrote the rows without all their fields, so not even the smallest form of the list

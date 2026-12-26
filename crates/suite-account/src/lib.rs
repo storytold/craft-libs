@@ -575,9 +575,8 @@ impl<S: TokenStore> Store<S> {
                 return Err(Error::StaleGeneration { id: id.clone(), expected: seen.reached(), current: current.reached() });
             }
             let existing = list.get(&id).cloned();
-            // A sign-out that was cut short can have left the row without its time.
-            let has_time = |a: &&Account| a.added != 0 || !list.is_leaving(&id);
-            let added = existing.as_ref().filter(has_time).map_or(now, |a| a.added);
+            // In a full list, `forget` or a sign-out that was cut short can have left the row without its time.
+            let added = existing.as_ref().map(|a| a.added).filter(|&added| added != 0).unwrap_or(now);
             // A fresh generation, continuing past whatever this handle last reached, whether that
             // was an active row (a sign-in replacing it) or a tombstone (a removal, per RFC-0025
             // lifecycle guarantee 2: generations are monotonic across removal and re-add, never
@@ -857,8 +856,8 @@ impl<S: TokenStore> Store<S> {
     ///
     /// In a list so close to the size limit that a longer generation does not fit, the row is without its
     /// name, address, link and the time it was added until the next sign-in. When the time of its last use
-    /// does not fit either and decided the account its service uses, no account of the service has one,
-    /// and the row used last is the first of them.
+    /// does not fit either and is the latest at its service, no account of the service has one, and the
+    /// row used last is the first of them.
     pub fn forget(&self, id: &str) -> Result<(), Error> {
         let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
         let path = paths::file(dir);

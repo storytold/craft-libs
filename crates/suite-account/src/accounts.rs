@@ -222,7 +222,13 @@ impl Accounts {
         let service = base(service);
         let here = |account: &&Account| base(&account.service) == service;
         let chosen = self.active_by_service.get(service).and_then(|id| self.get(id)).filter(here);
-        chosen.or_else(|| self.current().filter(here)).or_else(|| self.accounts.iter().rev().filter(here).max_by_key(|a| a.last_used))
+        chosen.or_else(|| self.current().filter(here)).or_else(|| self.last_used_at(service))
+    }
+
+    /// The most recently used account at a service, the first on the list among equals. `service` is as
+    /// [`base`] gives it.
+    fn last_used_at(&self, service: &str) -> Option<&Account> {
+        self.accounts.iter().rev().filter(|a| base(&a.service) == service).max_by_key(|a| a.last_used)
     }
 
     /// Records the account each service uses now, so that a change to one service's rows leaves
@@ -393,15 +399,16 @@ impl Accounts {
 
     /// The list for a write that has no room for the `last_used` of `id`, with that time at 0.
     ///
-    /// Where the time decided that the account's service uses it, the other accounts there have none
-    /// either, and the order of the rows says which one was used last. No row takes more room than it did.
+    /// Where the account is the one its service used last, the other accounts there have no time either,
+    /// and the order of the rows says which one was used last. That holds too when `active` or
+    /// [`Accounts::active_by_service`] names the account, because an earlier build can change the one and
+    /// drop the other; see [`Accounts::place_first`]. No row takes more room than it did.
     fn without_last_use(&self, id: &str) -> Accounts {
         let mut list = self.clone();
         let Some(row) = list.accounts.iter_mut().find(|a| a.id == id) else { return list };
         row.last_used = 0;
         let service = normalise(&row.service);
-        let in_use = |list: &Accounts| list.current_for_service(&service).map(|a| a.id.clone());
-        if in_use(&list) == in_use(self) {
+        if list.last_used_at(&service).map(|a| &a.id) == self.last_used_at(&service).map(|a| &a.id) {
             return list;
         }
         let mut latest_first: Vec<&Account> = self.accounts.iter().filter(|a| base(&a.service) == service).collect();
