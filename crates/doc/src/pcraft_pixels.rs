@@ -244,7 +244,7 @@ struct Bundle<'a> {
 impl<'a> Bundle<'a> {
     fn open(bytes: &'a [u8], budget: &mut Budget) -> Result<Self, Error> {
         let zip = match recognize(bytes, budget)? {
-            Document::PhotoCraft(zip) => zip,
+            Document::Photo(zip) => zip,
             other => return Err(Error::Unsupported(format!("layer pixels are read from .pcraft bundles, not .{}", other.kind().extension()))),
         };
         let doc = pcraft::document::<DocP>(&zip, budget)?;
@@ -317,7 +317,7 @@ pub fn pcraft_icc_profile_with_cancel(bytes: &[u8], limits: &Limits, cancelled: 
 
 fn read_icc_profile(bytes: &[u8], budget: &mut Budget) -> Result<Option<Vec<u8>>, Error> {
     let zip = match recognize(bytes, budget)? {
-        Document::PhotoCraft(zip) => zip,
+        Document::Photo(zip) => zip,
         other => return Err(Error::Unsupported(format!("ICC payloads are read from .pcraft bundles, not .{}", other.kind().extension()))),
     };
     let head = pcraft::document_with_items::<ProfileHead>(&zip, budget)?;

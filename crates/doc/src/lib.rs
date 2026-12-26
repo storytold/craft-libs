@@ -318,17 +318,17 @@ pub fn sniff(head: &[u8]) -> Option<Kind> {
 
 /// A recognized document: its kind, and for a bundle the archive that recognizing it opened.
 enum Document<'a> {
-    PhotoCraft(Zip<'a>),
-    VectorCraft,
-    EffectCraft,
+    Photo(Zip<'a>),
+    Vector,
+    Effect,
 }
 
 impl Document<'_> {
     fn kind(&self) -> Kind {
         match self {
-            Document::PhotoCraft(_) => Kind::PhotoCraft,
-            Document::VectorCraft => Kind::VectorCraft,
-            Document::EffectCraft => Kind::EffectCraft,
+            Document::Photo(_) => Kind::PhotoCraft,
+            Document::Vector => Kind::VectorCraft,
+            Document::Effect => Kind::EffectCraft,
         }
     }
 }
@@ -337,11 +337,11 @@ impl Document<'_> {
 /// not open gives the error that opening it gave.
 fn recognize<'a>(bytes: &'a [u8], budget: &Budget) -> Result<Document<'a>, Error> {
     if let Some(zip) = pcraft::open(bytes, budget.control)? {
-        Ok(Document::PhotoCraft(zip))
+        Ok(Document::Photo(zip))
     } else if vectorcraft::sniff_checked(bytes, budget.control)? {
-        Ok(Document::VectorCraft)
+        Ok(Document::Vector)
     } else if ecproj::sniff_checked(bytes, budget.control)? {
-        Ok(Document::EffectCraft)
+        Ok(Document::Effect)
     } else {
         Err(Error::Unrecognized)
     }
@@ -372,9 +372,9 @@ fn read_info(bytes: &[u8], budget: &mut Budget) -> Result<Info, Error> {
     let document = recognize(bytes, budget)?;
     let kind = document.kind();
     let (version, generator) = match document {
-        Document::PhotoCraft(zip) => pcraft::info(&zip, budget)?,
-        Document::VectorCraft => vectorcraft::info(bytes, budget)?,
-        Document::EffectCraft => ecproj::info(bytes, budget)?,
+        Document::Photo(zip) => pcraft::info(&zip, budget)?,
+        Document::Vector => vectorcraft::info(bytes, budget)?,
+        Document::Effect => ecproj::info(bytes, budget)?,
     };
     Ok(Info { kind, version, generator, supported: version <= kind.supported_version() })
 }
@@ -395,9 +395,9 @@ pub fn renditions_with_cancel(bytes: &[u8], limits: &Limits, cancelled: &dyn Fn(
 
 fn read_renditions(bytes: &[u8], wanted: Option<RenditionKind>, budget: &mut Budget) -> Result<Vec<Rendition>, Error> {
     match recognize(bytes, budget)? {
-        Document::PhotoCraft(zip) => pcraft::renditions(&zip, wanted, budget),
-        Document::VectorCraft => vectorcraft::renditions(bytes, wanted, budget),
-        Document::EffectCraft => ecproj::renditions(bytes, budget),
+        Document::Photo(zip) => pcraft::renditions(&zip, wanted, budget),
+        Document::Vector => vectorcraft::renditions(bytes, wanted, budget),
+        Document::Effect => ecproj::renditions(bytes, budget),
     }
 }
 
@@ -429,9 +429,9 @@ pub fn outline_with_cancel(bytes: &[u8], limits: &Limits, cancelled: &dyn Fn() -
 
 fn read_outline(bytes: &[u8], budget: &mut Budget) -> Result<Outline, Error> {
     match recognize(bytes, budget)? {
-        Document::PhotoCraft(zip) => pcraft::outline(&zip, budget),
-        Document::VectorCraft => vectorcraft::outline(bytes, budget),
-        Document::EffectCraft => ecproj::outline(bytes, budget),
+        Document::Photo(zip) => pcraft::outline(&zip, budget),
+        Document::Vector => vectorcraft::outline(bytes, budget),
+        Document::Effect => ecproj::outline(bytes, budget),
     }
 }
 
@@ -472,7 +472,7 @@ pub fn pcraft_document_with_cancel<D: DeserializeOwned>(bytes: &[u8], limits: &L
 
 fn read_pcraft_document<D: DeserializeOwned>(bytes: &[u8], budget: &mut Budget) -> Result<D, Error> {
     match recognize(bytes, budget)? {
-        Document::PhotoCraft(zip) => pcraft::document_with_items(&zip, budget),
+        Document::Photo(zip) => pcraft::document_with_items(&zip, budget),
         other => Err(Error::Unsupported(format!("document metadata is read from .pcraft bundles, not .{}", other.kind().extension()))),
     }
 }
