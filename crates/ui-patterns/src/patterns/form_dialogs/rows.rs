@@ -26,7 +26,7 @@ use crate::layout_components::{Row, Stack};
 
 use crate::pickers::{Select, UnitSelect};
 
-use crate::runtime::env::{Env, Label, Message, UnitKind, Units, with_env};
+use crate::runtime::env::{Env, Label, LengthUnits, Message, UnitKind, Units, with_env};
 
 use crate::sections::{HeaderStrength, Section};
 use crate::style::{SurfaceKind, TypeRole};
@@ -1053,7 +1053,11 @@ impl<'p> Pass<'p> {
         let bare = bare || (self.beside_run && plain(&param.label).as_str().is_empty());
         let mut line = self.make_line(param, compact || self.beside_run, nested, bare);
         let held = self.work.get(line.key).cloned();
-        let held_unit = param.option().typed_unit_key().map(|unit| (unit.to_owned(), self.work.get(unit).cloned()));
+        let held_unit = param.option().typed_unit_key().map(|unit| HeldUnit {
+            key: unit.to_owned(),
+            value: self.work.get(unit).cloned(),
+            mixed: self.work.is_mixed(unit),
+        });
         // A disabled row shows its `disabled_value` over the values, which keep its own.
         let own = param.shown_disabled().filter(|_| !line.enabled).map(|shown| {
             line.mixed = false;
@@ -1143,8 +1147,8 @@ impl<'p> Pass<'p> {
 
     /// Lifts the events the row's control noted to edits of the whole values: each carries the values around the
     /// row's own, which stood at `held` before the row. A row that keeps a typed unit may have changed it with its
-    /// value: `unit` is that key and what it held before the row, which the values before each edit carry.
-    fn lift(&mut self, key: &str, held: Option<FieldValue>, unit: Option<(String, Option<FieldValue>)>) {
+    /// value: `unit` is what that unit held before the row, which the values before each edit carry.
+    fn lift(&mut self, key: &str, held: Option<FieldValue>, unit: Option<HeldUnit>) {
         let events = std::mem::take(&mut self.pending);
         if events.is_empty() {
             return;
@@ -1162,8 +1166,8 @@ impl<'p> Pass<'p> {
             fields
         });
         self.events.extend(lifted.into_iter().map(|mut event| {
-            if let Some((unit_key, was)) = &unit {
-                unit_before(&mut event, unit_key, was.as_ref());
+            if let Some(unit) = &unit {
+                unit_before(&mut event, unit);
             }
             event
         }));
@@ -1426,8 +1430,23 @@ impl<'p> Pass<'p> {
         let value = self.work.number(line.key).unwrap_or(0.0);
         let option = line.param.option();
         let default = line.param.default_value().and_then(number_of).map(Some);
+        let lengths = option.length_in(&self.work);
+        // The row's step and unit label are for its lengths' own unit, not for a kept typed unit shown in its place.
+        // A field without a conversion shows the stored unit.
+        let units = self.units;
+        let in_field = |lengths: LengthUnits| {
+            if lengths.shown == lengths.stored || units.length_scale(lengths).is_some() { lengths.shown } else { lengths.stored }
+        };
+        let typed_unit = lengths.zip(option.length()).map(|(now, own)| (in_field(now), in_field(own))).filter(|(now, own)| now != own);
+        let step = match typed_unit {
+            // A whole-only row steps by one where the unit's own step is a fraction.
+            Some((unit, _)) if option.whole_only() => unit.step().max(1.0),
+            Some((unit, _)) => unit.step(),
+            None => step,
+        };
+        let unit_label = line.param.unit_label_text().filter(|_| typed_unit.is_none());
         line.show(ui, |ui| {
-            let mut field = match (option.length_in(&self.work), option.codec()) {
+            let mut field = match (lengths, option.codec()) {
                 (Some(lengths), Some(codec)) => NumberField::length(line.name.clone(), line.bind(Some(value), default), lengths).codec(codec.clone()),
                 (Some(lengths), None) => NumberField::length(line.name.clone(), line.bind(Some(value), default), lengths),
                 (None, codec) => {
@@ -1444,7 +1463,7 @@ impl<'p> Pass<'p> {
             if let Some(key) = &line.automation_key {
                 field = field.automation_key(key.clone());
             }
-            if let Some(text) = line.param.unit_label_text() {
+            if let Some(text) = unit_label {
                 field = field.unit(text.clone());
             }
             if let Some(range) = range.clone() {
@@ -2357,18 +2376,26 @@ fn lifted_edit(step: Lifted, before: &DialogFields, after: &DialogFields, label:
     }
 }
 
-/// Puts the unit `key` back to `was` (absent when `None`) in the values before `event`'s edit.
-fn unit_before(event: &mut EditEvent<DialogFields>, key: &str, was: Option<&FieldValue>) {
+/// The kept typed unit of a row as it stood before the row.
+struct HeldUnit {
+    key: String,
+    value: Option<FieldValue>,
+    mixed: bool,
+}
+
+/// Puts the unit back to what `held` says (its value, mixed or absent) in the values before `event`'s edit.
+fn unit_before(event: &mut EditEvent<DialogFields>, held: &HeldUnit) {
     let before = match event {
         EditEvent::Begin { before, .. } | EditEvent::Commit { before, .. } | EditEvent::Set { before, .. } => Some(before),
         EditEvent::Cancel { before, .. } => before.as_mut(),
         _ => None,
     };
     if let Some(Mixed::Same(fields)) = before {
-        match was {
-            Some(was) => fields.set(key, was.clone()),
+        match &held.value {
+            Some(was) => fields.set(&held.key, was.clone()),
+            None if held.mixed => fields.set_mixed(&held.key),
             None => {
-                fields.remove(key);
+                fields.remove(&held.key);
             }
         }
     }

@@ -2221,6 +2221,15 @@ fn a_kept_typed_unit_needs_a_length_and_no_codec() {
         assert!(set_param_field(&params, &mut fields, field, json!("inches")).is_err(), "{field} is no unit field");
     }
     set_param_field(&params, &mut fields, "late.unit", json!("inches")).expect("a length row takes its unit");
+    // Units of the row's own come first.
+    let units = || vec![NumberUnit::new("cm", UnitKind::Centimetres, "Centimeters", 72.0 / 2.54)];
+    let menu = Param::number_with_units("menu", "Menu", 1.0, 1.0, 2, units()).length(lengths).keep_typed_unit();
+    let shared = Param::number_in_units("shared", "Shared", 1.0, 1.0, 2, "units", units()).length(lengths).keep_typed_unit();
+    assert_eq!((menu.unit_key(), shared.unit_key()), (Some("menu.unit"), None));
+    let params = vec![menu, shared];
+    for field in ["menu.unit", "shared.unit"] {
+        assert!(set_param_field(&params, &mut fields, field, json!("inches")).is_err(), "inches is no unit of {field}");
+    }
 
     let row = Param::number("width", "Width", 50.5, 1.0, 2).length(lengths).keep_typed_unit();
     let values = Rc::new(RefCell::new(DialogFields::new()));
@@ -2238,6 +2247,46 @@ fn a_kept_typed_unit_needs_a_length_and_no_codec() {
     assert_eq!(before.text("width.unit"), None, "the unit before the edit is the one the row held");
     assert_eq!(after.text("width.unit"), Some("inches"));
     assert_eq!(before.number("width"), Some(50.5));
+
+    // A mixed unit is still marked mixed before the edit.
+    let row = Param::number("width", "Width", 50.5, 1.0, 2).length(lengths).keep_typed_unit();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set_mixed("width.unit");
+    let (mut fixture, log) = logged_rows(vec![row], &values, false);
+    let field = fixture.by_label("Width").expect("the length row");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("2in").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!values.borrow().is_mixed("width.unit"), "the typed unit answers the mark");
+    let marked = log.borrow().iter().find_map(|event| match event {
+        EditEvent::Commit { before: craft_behavior::Mixed::Same(before), .. }
+        | EditEvent::Set { before: craft_behavior::Mixed::Same(before), .. } => Some(before.is_mixed("width.unit")),
+        _ => None,
+    });
+    assert_eq!(marked, Some(true));
+}
+
+/// The row's step and unit label go with its own unit: a kept typed unit steps by its own step, by one on a whole-only
+/// row, after its symbol.
+#[trial]
+fn a_kept_typed_unit_steps_by_its_own_step() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0);
+    for (whole, inches) in [(false, 2.1), (true, 3.0)] {
+        let row = Param::number("width", "Width", 10.0, 5.0, 2).length(lengths).unit_label("dots").keep_typed_unit();
+        let row = if whole { row.whole_only() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_label("Width").expect("the length row");
+        fixture.click(&field).settle();
+        let width = || values.borrow().number("width").expect("a value");
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert!((width() - 15.0).abs() < 1e-6, "the row's own step in its own unit, whole {whole}: {}", width());
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("2in").key(Key::Enter, Modifiers::NONE).settle();
+        let field = fixture.by_label("Width").expect("the length row");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert!((width() - inches * 72.0).abs() < 1e-6, "the inch's step, whole {whole}: {}", width());
+        assert!(!fixture.texts().iter().any(|run| run.text == "dots"), "inches are not labelled with the row's own unit");
+    }
 }
 
 // A popup-slider range row reads typed text with the row's codec when it has one (photocraft#19646).
