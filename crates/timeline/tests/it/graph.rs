@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use craft_behavior::Selection;
 use craft_timeline::ui::{
-    GraphCurve, GraphEditor, GraphKey, GraphKeyDrag, GraphKeyMove, GraphLayout, GraphRange, HandleMove, KeyframeId, KeyframeInterpolation,
+    GraphCurve, GraphEditor, GraphKey, GraphKeyDrag, GraphKeyMove, GraphLayout, GraphMode, GraphRange, HandleMove, KeyframeId, KeyframeInterpolation,
     TimelineView,
 };
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, format_time};
@@ -37,6 +37,10 @@ struct Model {
     curves: Vec<GraphCurve>,
     view: TimeView,
     twice: bool,
+    live: bool,
+    hold_range: bool,
+    /// The host puts the first key's outgoing handle where each update of a drag has it.
+    follows: bool,
 }
 
 fn graph(layout: GraphLayout) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
@@ -48,6 +52,9 @@ fn graph(layout: GraphLayout) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>
         curves: vec![GraphCurve::new(1, "Curve", vec![(secs(2.0), 30.0), (secs(6.0), 70.0)], vec![first, second])],
         view: TimeView::new(Tick::ZERO, 50.0),
         twice: false,
+        live: false,
+        hold_range: false,
+        follows: false,
     }));
     let seen = Rc::new(RefCell::new(Seen::default()));
     let (shown, captured) = (model.clone(), seen.clone());
@@ -56,12 +63,17 @@ fn graph(layout: GraphLayout) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>
         if model.twice && ui.ctx().current_pass_index() == 0 {
             ui.ctx().request_discard("exercise the second pass");
         }
-        let Model { range, curves, view, .. } = &mut *model;
+        let Model { range, curves, view, live, hold_range, follows, .. } = &mut *model;
         let selection = Selection::single(KeyframeId::new(1));
         let area = Rect::from_min_size(ui.max_rect().min, vec2(600.0, 180.0));
         let out = TimelineView::new("Timeline", Bind::bound(view), format(), secs(10.0))
             .show(ui, |ui, _| {
-                GraphEditor::new("Graph", Bind::bound(range), curves, &selection).layout(layout).automation_key("graph").show_at(ui, area)
+                GraphEditor::new("Graph", Bind::bound(range), curves, &selection)
+                    .layout(layout)
+                    .live(*live)
+                    .hold_range(*hold_range)
+                    .automation_key("graph")
+                    .show_at(ui, area)
             })
             .inner;
         if let Some(out) = out {
@@ -72,6 +84,9 @@ fn graph(layout: GraphLayout) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>
             }
             if let Some(value) = out.handle_moved.as_ref().and_then(|event| event.value()) {
                 seen.handles.push(*value);
+                if *follows {
+                    curves[0].keys[0].out_handle = Some((value.time, value.value));
+                }
             }
             if let Some(key) = out.context {
                 seen.contexts.push(key);
@@ -269,6 +284,272 @@ fn a_flat_curve_stands_mid_graph() {
         (from_top - from_bottom).abs() < area.height() / 4.0,
         "a flat curve stands mid-graph: {from_top} from the top, {from_bottom} from the bottom"
     );
+}
+
+/// [`graph`] inline, whose host puts each update of a drag into the curves.
+fn live_graph() -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
+    let (mut fixture, model, seen) = graph(GraphLayout::Inline);
+    model.borrow_mut().live = true;
+    fixture.settle();
+    (fixture, model, seen)
+}
+
+/// The value a second the outgoing handle of the first key points along.
+fn slope(handle: &HandleMove) -> f64 {
+    (handle.value - 30.0) / (handle.time - secs(2.0)).seconds()
+}
+
+/// A live graph's handle follows the pointer in time and in value. Past the neighbour it ends there and still points at
+/// the pointer.
+#[trial]
+fn a_live_handle_moves_in_time_and_value_and_ends_at_its_neighbour() {
+    let (mut fixture, _, seen) = live_graph();
+    let handle = target(&fixture, " outgoing handle");
+    fixture.drag(&handle, vec2(50.0, -30.0));
+    let near = *seen.borrow().handles.last().expect("handle drag");
+    assert!(near.time > secs(3.0) && near.time < secs(6.0) && near.value > 30.0, "{near:?}");
+
+    let (mut fixture, _, seen) = live_graph();
+    let key = target(&fixture, "").center();
+    let handle = target(&fixture, " outgoing handle");
+    let past = key + 3.0 * (handle.center() + vec2(50.0, -30.0) - key);
+    fixture.drag(&handle, past - handle.center());
+    let far = *seen.borrow().handles.last().expect("handle drag");
+    assert_eq!((far.time, far.influence), (secs(6.0), 1.0));
+    assert!((slope(&far) - slope(&near)).abs() < 1e-3 * slope(&near), "the same direction: {far:?} {near:?}");
+}
+
+/// Once a live handle drag ends, by its release or by Escape, the range widens to the curve it left.
+#[trial]
+fn after_a_live_handle_drag_the_range_widens_to_the_curve() {
+    for escape in [false, true] {
+        let (mut fixture, model, _) = live_graph();
+        let range = model.borrow().range;
+        let at = target(&fixture, " outgoing handle").center();
+        let changing = model.clone();
+        fixture.drag_at_pausing(at, vec2(30.0, -20.0), |fixture| {
+            changing.borrow_mut().curves[0].samples.insert(1, (secs(4.0), 900.0));
+            fixture.frame(Vec::new());
+            assert_eq!(changing.borrow().range, range, "the range keeps still during the drag");
+            if escape {
+                fixture.key(Key::Escape, Modifiers::NONE);
+            }
+        });
+        fixture.frame(Vec::new());
+        fixture.frame(Vec::new());
+        assert!(model.borrow().range.high > 900.0, "escape: {escape}, {:?}", model.borrow().range);
+    }
+}
+
+/// A live speed graph's handle has the pointer's value also past the neighbour, and a pointer that rests changes nothing.
+#[trial]
+fn a_level_handle_past_its_neighbour_stays_at_the_pointer() {
+    let (mut fixture, model, seen) = live_graph();
+    {
+        let mut model = model.borrow_mut();
+        (model.range.mode, model.follows) = (GraphMode::Speed, true);
+    }
+    fixture.settle();
+    let at = target(&fixture, " outgoing handle").center();
+    // the neighbour is 200 points from the key and the handle's rest 50
+    fixture.drag_at_pausing(at, vec2(350.0, -30.0), |fixture| {
+        let far = *seen.borrow().handles.last().expect("handle drag");
+        assert_eq!((far.time, far.influence), (secs(6.0), 1.0));
+        for _ in 0..3 {
+            fixture.frame(Vec::new());
+            assert_eq!(*seen.borrow().handles.last().expect("handle drag"), far, "the pointer rests");
+        }
+        let dot = target(fixture, " outgoing handle").center();
+        assert!((dot.y - (at.y - 30.0)).abs() < 1.0, "the handle stands as high as the pointer: {dot:?}, grabbed at {at:?}");
+    });
+}
+
+/// A live handle stays on its own side of its key, whether or not the curve has a key to end at there.
+#[trial]
+fn a_live_handle_never_crosses_its_key() {
+    for alone in [false, true] {
+        let (mut fixture, model, seen) = live_graph();
+        if alone {
+            model.borrow_mut().curves[0].keys.truncate(1);
+            fixture.settle();
+        }
+        let handle = target(&fixture, " outgoing handle");
+        fixture.drag(&handle, vec2(-90.0, 0.0));
+        let last = *seen.borrow().handles.last().expect("handle drag");
+        assert!(last.time > secs(2.0) && last.time < secs(2.1), "alone: {alone}, {last:?}");
+    }
+}
+
+/// A live handle shorter than a hundredth of its segment is held as it is when it is grabbed.
+#[trial]
+fn grabbing_a_short_live_handle_leaves_it_where_it_is() {
+    let (mut fixture, model, seen) = live_graph();
+    // half a point long at this zoom
+    let short = (secs(2.01), 31.0);
+    model.borrow_mut().curves[0].keys[0].out_handle = Some(short);
+    fixture.settle();
+    let at = target(&fixture, " outgoing handle").center();
+    // the press moves far enough to start a drag and comes back
+    fixture.drag_at_pausing(at, vec2(20.0, 0.0), |fixture| {
+        fixture.frame(vec![moved(at)]);
+        let last = *seen.borrow().handles.last().expect("handle drag");
+        assert!((last.time - short.0).0.abs() <= 1 && (last.value - short.1).abs() < 1e-6, "{last:?}");
+    });
+}
+
+const BOTH: Modifiers = Modifiers { alt: true, shift: true, ctrl: false, mac_cmd: false, command: false };
+
+/// Alt breaks the pair and Shift asks for one line for as long as they are held, before the drag or during it: let go,
+/// the drag goes on as it would without them. With both, the one pressed first says which handles move.
+#[trial]
+fn alt_and_shift_count_while_they_are_held_in_a_live_handle_drag() {
+    let (none, alt, shift) = (Modifiers::NONE, Modifiers::ALT, Modifiers::SHIFT);
+    let (free, alone, joined) = ((false, false), (true, false), (false, true));
+    for steps in [
+        vec![(alt, alone), (none, free), (shift, joined), (none, free)],
+        vec![(alt, alone), (BOTH, alone), (alt, alone), (none, free)],
+        vec![(shift, joined), (BOTH, joined), (shift, joined), (none, free)],
+        vec![(alt, alone), (BOTH, alone), (shift, joined), (BOTH, joined), (alt, alone)],
+        vec![(BOTH, alone)],
+    ] {
+        for before in [0, 1, 2] {
+            let (mut fixture, _, seen) = live_graph();
+            let at = target(&fixture, " outgoing handle").center();
+            for (held, _) in steps.iter().take(before) {
+                fixture.hold(*held);
+                fixture.frame(vec![moved(at)]);
+            }
+            fixture.drag_at_pausing(at, vec2(30.0, -40.0), |fixture| {
+                for (step, (held, asks)) in steps.iter().enumerate().skip(before.saturating_sub(1)) {
+                    fixture.hold(*held);
+                    fixture.frame(vec![moved(at + vec2(31.0, -41.0))]);
+                    let last = *seen.borrow().handles.last().expect("handle drag");
+                    assert_eq!((last.broken, last.rejoin), *asks, "step {step} of {steps:?}, {before} before the drag");
+                    assert!(last.value > 30.0 && last.time > secs(3.0), "Shift holds no axis: {last:?}");
+                }
+            });
+            let (last, asks) = (*seen.borrow().handles.last().expect("handle drag"), steps[steps.len() - 1].1);
+            assert_eq!((last.broken, last.rejoin), asks, "the release keeps what the drag showed: {steps:?}");
+            fixture.hold(none);
+            fixture.frame(Vec::new());
+            fixture.drag(&target(&fixture, " outgoing handle"), vec2(30.0, -20.0));
+            let next = *seen.borrow().handles.last().expect("handle drag");
+            assert_eq!((next.broken, next.rejoin), free, "the next drag starts without them");
+        }
+    }
+}
+
+/// The key and the button are let go at about the same time: a key up in the pass of the release takes nothing back.
+#[trial]
+fn a_key_let_go_with_the_button_still_counts() {
+    let (mut fixture, _, seen) = live_graph();
+    let at = target(&fixture, " outgoing handle").center();
+    fixture.hold(Modifiers::ALT);
+    fixture.drag_at_pausing(at, vec2(30.0, -40.0), |fixture| {
+        fixture.hold(Modifiers::NONE);
+    });
+    assert!(seen.borrow().handles.last().expect("handle drag").broken);
+}
+
+/// Shift holds a handle level while the pointer is near its key's height, and lets it go past that. Alt pressed after it
+/// takes the hold away, and pressed before it keeps it.
+#[trial]
+fn shift_holds_a_live_handle_level_until_it_is_pulled_away() {
+    for (first, then, holds) in [
+        (Modifiers::NONE, Modifiers::NONE, false),
+        (Modifiers::SHIFT, Modifiers::SHIFT, true),
+        (Modifiers::ALT, Modifiers::ALT, false),
+        (Modifiers::ALT, BOTH, true),
+        (Modifiers::SHIFT, BOTH, false),
+    ] {
+        let (mut fixture, _, seen) = live_graph();
+        let at = target(&fixture, " outgoing handle").center();
+        fixture.drag_at_pausing(at, vec2(30.0, -40.0), |fixture| {
+            let mut value = |held, by: f32| {
+                fixture.hold(held);
+                fixture.frame(vec![moved(at + vec2(30.0, by))]);
+                seen.borrow().handles.last().expect("handle drag").value
+            };
+            value(first, -40.0);
+            for near in [-3.0, 3.0] {
+                assert_eq!(value(then, near) == 30.0, holds, "{first:?} then {then:?}, {near} points off");
+            }
+            assert!(value(then, -40.0) > 30.0 && value(then, 40.0) < 30.0, "{first:?} then {then:?}: pulled away it follows");
+        });
+    }
+}
+
+/// The host of a live graph moves the key itself: the key stands at the pointer, not twice as far, and reads its value.
+/// The range keeps still until the drag ends, however far the curve goes.
+#[trial]
+fn a_live_key_drag_follows_the_host_and_holds_the_range() {
+    let (mut fixture, model, seen) = live_graph();
+    fixture.root_value(GraphKeyDrag::Preview);
+    fixture.settle();
+    let start = target(&fixture, "").center();
+    let range = model.borrow().range;
+    let lift = vec2(0.0, -30.0);
+    let changing = model.clone();
+    fixture.drag_at_pausing(start, lift, |fixture| {
+        let moved = seen.borrow().keys.last().expect("key drag").delta_value;
+        assert!(moved > 0.0);
+        let raised = 30.0 + moved;
+        {
+            let curve = &mut changing.borrow_mut().curves[0];
+            curve.keys[0].value = raised;
+            curve.samples = vec![(secs(2.0), raised), (secs(4.0), 900.0), (secs(6.0), 70.0)];
+        }
+        fixture.frame(Vec::new());
+        let at = target(fixture, "").center();
+        assert!(at.distance(start + lift) < 1.0, "the key stands at the pointer: {at:?}, not {:?}", start + lift);
+        assert_eq!(readouts(fixture).len(), 1, "and reads its value");
+        let drawn = |at: egui::Pos2| fixture.shape_bounds().iter().any(|b| b.width() <= 16.0 && b.center().distance(at) < 2.0);
+        assert!(drawn(start + lift) && !drawn(start + 2.0 * lift), "it is painted there, not moved a second time");
+        assert_eq!(changing.borrow().range, range, "the range keeps still");
+    });
+    fixture.frame(Vec::new());
+    fixture.frame(Vec::new());
+    assert!(model.borrow().range.high > 900.0, "after the drag it shows the whole curve");
+}
+
+/// A graph whose range is held shows it as it is while its curves change, and widens once it is let go.
+#[trial]
+fn a_held_range_does_not_follow_the_curves() {
+    let (mut fixture, model, _) = graph(GraphLayout::Inline);
+    let before = target(&fixture, "").center();
+    let range = model.borrow().range;
+    {
+        let mut model = model.borrow_mut();
+        model.hold_range = true;
+        model.curves[0].samples.push((secs(4.0), 900.0));
+    }
+    fixture.frame(Vec::new());
+    assert_eq!((target(&fixture, "").center(), model.borrow().range), (before, range));
+    model.borrow_mut().hold_range = false;
+    fixture.frame(Vec::new());
+    fixture.frame(Vec::new());
+    assert!(model.borrow().range.high > 900.0);
+}
+
+/// Without `live` a handle drag is what it was: Alt counts as it was at the grab, Shift keeps to one axis, and no pair is
+/// asked back into line. With it, Shift holds no axis and asks for one line.
+#[trial]
+fn only_a_live_graph_follows_alt_and_shift_during_a_handle_drag() {
+    for live in [false, true] {
+        let (mut fixture, model, seen) = graph(GraphLayout::Full);
+        model.borrow_mut().live = live;
+        fixture.settle();
+        let at = target(&fixture, " outgoing handle").center();
+        fixture.hold(Modifiers::ALT);
+        fixture.drag_at_pausing(at, vec2(40.0, -20.0), |fixture| {
+            fixture.hold(Modifiers::SHIFT);
+            fixture.frame(vec![moved(at + vec2(41.0, -20.0))]);
+        });
+        let last = *seen.borrow().handles.last().expect("handle drag");
+        assert_eq!((last.broken, last.rejoin), (!live, live), "live: {live}, {last:?}");
+        assert!(last.time > secs(3.0), "{last:?}");
+        assert_eq!(last.value > 30.0, live, "Shift holds the value without live only: {last:?}");
+    }
 }
 
 #[trial]
