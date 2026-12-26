@@ -94,8 +94,8 @@ const FOCUS_HANDOFF_WAIT: f64 = 0.5;
 const HIDDEN_FOCUS_WAIT: f64 = 1.0;
 
 /// Seconds between activity polls while a palette or lifted layer is topmost, or while the system reports an app
-/// inactive with a window that still reports focus and with a shown palette, or a dialog's raise, a modal's restore or a
-/// lifted window's focus that waits for the app to be active ([`follow_activity`]).
+/// inactive with a window that still reports focus and with a shown palette, or a dialog's raise, a modal's restore or
+/// focus, or a lifted window's focus that waits for the app to be active ([`follow_activity`]).
 const ACTIVE_POLL_SECONDS: f64 = 2.0;
 
 /// Install-time inputs and the cross-window records of one context.
@@ -184,8 +184,8 @@ pub(crate) struct Shared {
     /// ([`focus_modal`]).
     modal_focus: Option<f64>,
     /// The modal's window whose minimized Windows owners are restored once no native dialog is open and the app is not
-    /// away, if the same modal is still the app's top modal.
-    modal_restore: Option<ViewportId>,
+    /// away, if the same modal is still the app's top modal, and the root frame that asked for it.
+    modal_restore: Option<(ViewportId, u64)>,
     /// The frame when the last root pass's top modal opened.
     modal_opened: Option<u64>,
     /// The root window's X11 window, which owns the floating document windows there.
@@ -463,7 +463,7 @@ pub(crate) struct Record {
     /// got the focus while a native dialog is open or the system reports the app inactive does not count until its
     /// opener is asked.
     lift_focused: bool,
-    /// The lifted window was covered while a native dialog was open and still needs to come in front again.
+    /// The lifted window was covered while a native dialog was open or the system reported the app inactive, and still needs to come in front again.
     lift_restack_owed: bool,
     /// The window an Escape nothing in this one takes goes to: the one it was opened from, where its spec says so
     /// (`WindowSpec::hands_on_cancel`).
@@ -1497,6 +1497,19 @@ pub(crate) fn app_away(ctx: &Context) -> bool {
     shared(ctx, |shared| shared.app.away)
 }
 
+/// Whether a raise or a restore that waited for a native dialog to close still waits, because another app may be in
+/// front: the system reports this one inactive, or each of its windows, those it opened with egui itself included, now
+/// reports that it has no focus. An unknown focus counts as focused, as it does for [`AppState::away`]: a platform that
+/// never reports the focus would hold them forever.
+fn app_elsewhere(ctx: &Context) -> bool {
+    // A window whose pass ran in this frame may know more than the root's input.
+    let frame = pass::root_frame_nr(ctx);
+    let recorded = |record: &mut Record| record.facts.filter(|_| record.facts_frame == Some(frame));
+    let latest = |viewport, facts| PerViewport::<Record>::with_existing(ctx, viewport, recorded).flatten().unwrap_or(facts);
+    shared(ctx, |shared| shared.system_active == Some(false))
+        || !viewports::reported(ctx).into_iter().any(|(viewport, facts)| latest(viewport, facts).focused)
+}
+
 /// Sends restore commands to the modal window's minimized Windows owners, outermost first. The backend processes
 /// commands per window in its own order.
 /// When a restored owner takes focus, the modal blocks it and the owner's pass in [`begin`] sends `Focus` to the modal's
@@ -1507,7 +1520,8 @@ fn restore_modal_owners(ctx: &Context, modal: ViewportId) {
         return;
     }
     if crate::runtime::frame::external_modal_open(ctx) {
-        shared(ctx, |shared| shared.modal_restore = Some(modal));
+        let frame = pass::root_frame_nr(ctx);
+        shared(ctx, |shared| shared.modal_restore = Some((modal, frame)));
         return;
     }
     let reported = viewports::reported(ctx);
@@ -2046,13 +2060,13 @@ fn follow_activity(ctx: &Context) -> bool {
     // The system tells whether the app is active where it can: an app it reports inactive is away whatever its windows
     // last reported, so a focus loss the app never received (one dropped while the computer slept) does not keep the
     // palettes above other apps. While a shown palette or lifted layer is topmost, or while the system and the windows
-    // disagree on an app with shown palettes, or with a dialog's raise, a modal's restore or a lifted window's focus that
-    // waits for the app to be active, the system is asked again every ACTIVE_POLL_SECONDS, since such a lost change starts
-    // no pass of its own.
+    // disagree on an app with shown palettes, or with a dialog's raise, a modal's restore or focus, or a lifted window's
+    // focus that waits for the app to be active, the system is asked again every ACTIVE_POLL_SECONDS, since such a lost
+    // change starts no pass of its own.
     let active = shared(ctx, |shared| shared.system_active);
     let waits_for_activation = || {
         let raise = |window: &ViewportId| PerViewport::<Record>::with(ctx, *window, |record| record.pending_appearance_raise);
-        shared(ctx, |shared| shared.modal_restore.is_some()) || windows.iter().any(raise) || lift::owes_focus(ctx)
+        shared(ctx, |shared| shared.modal_restore.is_some() || shared.modal_focus.is_some()) || windows.iter().any(raise) || lift::waits(ctx)
     };
     let inactive = active == Some(false);
     if let Some(due) = handoff.filter(|_| unfocused) {
@@ -2064,7 +2078,9 @@ fn follow_activity(ctx: &Context) -> bool {
         Some(true) => !away && (palettes.contains(&egui::WindowLevel::AlwaysOnTop) || lift::has_topmost_window(ctx)),
         // A window still reports focus while the system reports the app inactive: the focus change that would start the
         // pass after the app is activated again may never arrive either.
-        Some(false) => !unfocused && (!palettes.is_empty() || waits_for_activation()),
+        // `unfocused` leaves out the windows the app opened with egui itself and the lifted ones.
+        Some(false) if unfocused => viewports::reported(ctx).iter().any(|(_, facts)| facts.focus_reported) && waits_for_activation(),
+        Some(false) => !palettes.is_empty() || waits_for_activation(),
         None => false,
     };
     if poll {
@@ -2111,8 +2127,9 @@ fn follow_activity(ctx: &Context) -> bool {
         if modal_changed || opened > previous_opened {
             shared.modal_focus = app.modal.map(|_| now + MODAL_FOCUS_WAIT);
         }
+        // A restore asked for in this frame is for the new modal, not the one that was on top before.
         if modal_changed || opened != previous_opened {
-            shared.modal_restore = None;
+            shared.modal_restore = shared.modal_restore.filter(|(owed, asked)| Some(*owed) == app.modal && *asked == frame);
         }
         let (step, raise) = match shared.raise {
             _ if modal_changed || app.away || app.minimized => (Raise::Waiting, None),
@@ -2135,8 +2152,8 @@ fn follow_activity(ctx: &Context) -> bool {
         act(ctx, modal, WindowAction::Raise);
     }
     if !native_dialog
-        && !away
-        && let Some(owed) = shared(ctx, |shared| shared.modal_restore.take())
+        && !app_elsewhere(ctx)
+        && let Some((owed, _)) = shared(ctx, |shared| shared.modal_restore.take())
     {
         restore_modal_owners(ctx, owed);
     }
@@ -2155,8 +2172,8 @@ fn follow_activity(ctx: &Context) -> bool {
 /// (`FrameInput::external_modal`), a blocked window can still report a focus it lost to the dialog, and the modal's
 /// window would come over the dialog: the decision waits until the dialog is closed. So does the focus a blocked window
 /// passes on meanwhile ([`focus_blocking_modal`]).
-/// The windows include those the app opened with egui itself. When the system reports the app inactive, the focus is
-/// in another app even if a blocked window still reports it.
+/// The windows include those the app opened with egui itself. While the system reports the app inactive, the focus is
+/// in another app even if a blocked window still reports it, and the decision waits as well.
 fn focus_modal(ctx: &Context, modal: ViewportId, windows: &[ViewportId]) {
     let Some(due) = shared(ctx, |shared| shared.modal_focus) else { return };
     let blocked = |viewport: ViewportId| overlay::modal_viewport(ctx, viewport) == Some(modal);
@@ -2167,13 +2184,10 @@ fn focus_modal(ctx: &Context, modal: ViewportId, windows: &[ViewportId]) {
         }
         return;
     }
-    if crate::runtime::frame::external_modal_open(ctx) {
+    if crate::runtime::frame::external_modal_open(ctx) || shared(ctx, |shared| shared.system_active == Some(false)) {
         return;
     }
     shared(ctx, |shared| shared.modal_focus = None);
-    if shared(ctx, |shared| shared.system_active == Some(false)) {
-        return;
-    }
     let focused = |viewport: ViewportId| {
         PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported)).unwrap_or(false)
     };

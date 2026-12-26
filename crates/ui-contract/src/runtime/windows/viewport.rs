@@ -370,8 +370,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     // native dialog closes and the app is back, so it does not put the dialog over another app.
     let raises_on_appearance = spec.kind == WindowKind::Dialog && owner != ViewportId::ROOT && super::mounted(ctx, owner);
     let native_dialog = crate::runtime::frame::external_modal_open(ctx);
-    // The system's report is of this frame, and `state` of the last root pass.
-    let elsewhere = state.away || shared(ctx, |shared| shared.system_active == Some(false));
+    let elsewhere = raises_on_appearance && !native_dialog && super::app_elsewhere(ctx);
     let raise = PerViewport::<Record>::with(ctx, viewport, |record| {
         let leveled = record.stood_at.replace(standing.level) != Some(standing.level);
         if record.stood_away.is_some_and(|(stood, _)| stood != away) {

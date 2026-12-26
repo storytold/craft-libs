@@ -338,10 +338,11 @@ pub(super) fn has_topmost_window(ctx: &Context) -> bool {
     any_shown(ctx, |record| !record.is_hidden() && record.stood_at == Some(egui::WindowLevel::AlwaysOnTop))
 }
 
-/// Whether the window of a lifted layer shown in this root frame has a focus that its owner has not been asked to take
-/// back.
-pub(super) fn owes_focus(ctx: &Context) -> bool {
-    any_shown(ctx, |record| !record.lift_focused && record.facts.is_some_and(|facts| facts.focus_reported))
+/// Whether the window of a lifted layer shown in this root frame still has to come in front, or has a focus that its
+/// owner has not been asked to take back.
+pub(super) fn waits(ctx: &Context) -> bool {
+    let owes_focus = |record: &Record| !record.lift_focused && record.facts.is_some_and(|facts| facts.focus_reported);
+    any_shown(ctx, |record| record.lift_restack_owed || owes_focus(record))
 }
 
 /// Whether `test` holds for the window of a lifted layer shown in this root frame.
@@ -735,20 +736,19 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     if open.opacity < 1.0 && on_screen {
         areas::clip_layer_out(ctx, open.layer, open.rect);
     }
-    let native_dialog = crate::runtime::frame::external_modal_open(ctx);
+    // The system's report is of this frame, and `away` of the last root pass.
+    let waits = crate::runtime::frame::external_modal_open(ctx) || shared(ctx, |shared| shared.system_active == Some(false));
     // Coming in front of its own app's windows would put it in front of the active app's as well.
     let restack = PerViewport::<Record>::with(ctx, window, |record| {
         if opens {
             record.lift_restack_owed = false;
         }
-        if away || record.lowered || !(covered || record.lift_restack_owed) {
+        // `covered` lasts one frame, so a restack that has to wait is owed.
+        record.lift_restack_owed |= covered && waits;
+        if away || waits || record.lowered || !(covered || record.lift_restack_owed) {
             return None;
         }
-        // Coming in front also waits while a native dialog holds the input.
-        record.lift_restack_owed = native_dialog;
-        if native_dialog {
-            return None;
-        }
+        record.lift_restack_owed = false;
         record.in_front_since = Some(frame);
         Some(record.stood_at.unwrap_or(egui::WindowLevel::AlwaysOnTop))
     });
@@ -766,14 +766,13 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     // an owner that had the focus takes it back, in the same frame where the window appears in it. The focus would bring
     // the owner over a native dialog or another app. A focus the window gets meanwhile goes back once the dialog is
     // closed and the system no longer reports the app inactive.
-    let focus_waits = native_dialog || shared(ctx, |shared| shared.system_active == Some(false));
     let (focused, before) = PerViewport::<Record>::with(ctx, window, |record| {
         let focused = record.facts.is_some_and(|facts| facts.focus_reported);
         let before = record.lift_focused;
-        record.lift_focused = focused && (before || !focus_waits);
+        record.lift_focused = focused && (before || !waits);
         (focused, before)
     });
-    if !facts.minimized && !focus_waits && ((focused && !before) || (opens && os_of(ctx) == Os::Mac && facts.focus_reported)) {
+    if !facts.minimized && !waits && ((focused && !before) || (opens && os_of(ctx) == Os::Mac && facts.focus_reported)) {
         act(ctx, owner, WindowAction::Focus);
     }
 }
