@@ -203,8 +203,8 @@ fn the_hit_sink_reports_the_windows_background_from_each_pass() {
 
 /// The root window of an app on Windows that draws its own frame and hands the runtime its native window
 /// (`embed::before_ui`), so the hit sink is installed: the platform's hit test finds a corner resize 3 points inside the
-/// window's corner and the move area on the title bar, so the OS starts both at the press. A drag on the corner then
-/// sends no resize of the app's.
+/// window's corners, the top right one over the Close button, and the move area on the title bar, so the OS starts both
+/// at the press. A drag on the corner then sends no resize of the app's.
 #[trial]
 fn with_the_hit_sink_the_window_region_answers_the_platforms_hit_test() {
     use craft_host::target::{Caps, Os, ShellInfo, WindowChrome, WindowInfo, WindowKind};
@@ -248,6 +248,11 @@ fn with_the_hit_sink_the_window_region_answers_the_platforms_hit_test() {
     let regions = host.caption_regions(ViewportId::ROOT).expect("the window registered its parts");
     let corner = window.get().max - vec2(3.0, 3.0);
     assert_eq!(regions.hit(corner), Some(WindowHit::Resize(ResizeEdge::BottomRight)), "the corner is a resize for the platform: {regions:?}");
+    let top_right = pos2(window.get().max.x - 3.0, window.get().min.y + 3.0);
+    let close = regions.buttons.iter().find(|(button, _)| *button == Caption::Close).map(|(_, rect)| *rect).expect("the bar has a Close button");
+    assert!(close.contains(top_right), "Close reaches into the top right corner: {close:?}");
+    assert_eq!(regions.hit(top_right), Some(WindowHit::Resize(ResizeEdge::TopRight)), "the corner wins over the Close button in it: {regions:?}");
+    assert_eq!(regions.hit(close.center()), Some(WindowHit::Caption(Caption::Close)), "Close keeps the rest of its area");
     let band = bar.get().center();
     assert_eq!(regions.hit(band), Some(WindowHit::Move), "the title bar is the move area for the platform: {regions:?}");
     let mut sent = frame(vec![moved(corner)]);
