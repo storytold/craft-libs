@@ -1,7 +1,8 @@
 //! Number formats: Excel format codes (`#,##0`, `0.0%`, `_-* # ##0 "₽"_-;…`, `General`) as chart
 //! axes and data labels show them, in the chart's language (digit grouping and decimal mark).
 
-use chrono::{Datelike, Days, NaiveDate};
+use jiff::Span;
+use jiff::civil::Date;
 
 /// Digit grouping and decimal mark for a language tag (`ru-RU`, `de-DE`, `en-US`).
 fn marks(lang: Option<&str>) -> (char, char) {
@@ -810,24 +811,27 @@ const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "Jun
 const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 /// The serial date `n` (not negative) as (year, month, day, weekday with 0 = Sunday), or `None`
-/// when it is past what chrono can hold. In the 1900 system serial 0 is "1 January 1900" minus a
-/// day, and serial 60 is the 29 February 1900 that Excel counts though it never existed; from 61
-/// on the serial is the real calendar's. Excel's weekday before 1 March 1900 is one day behind
-/// the real calendar, so the weekday of every serial comes from the same shifted date.
+/// when it is past 31 December 9999, the last day jiff holds. In the 1900 system serial 0 is
+/// "1 January 1900" minus a day, and serial 60 is the 29 February 1900 that Excel counts though it
+/// never existed; from 61 on the serial is the real calendar's. Excel's weekday before 1 March 1900
+/// is one day behind the real calendar, so the weekday of every serial comes from the same shifted
+/// date.
 fn serial_date(n: i64, date_1904: bool) -> Option<(i64, i64, i64, usize)> {
-    let days = Days::new(u64::try_from(n).ok()?);
+    if n < 0 {
+        return None;
+    }
     // Serial 0 is 1 January 1904, or 30 December 1899 so that serial 1 is 31 December 1899 and
     // 61 is 1 March 1900.
-    let epoch = if date_1904 { NaiveDate::from_ymd_opt(1904, 1, 1)? } else { NaiveDate::from_ymd_opt(1899, 12, 30)? };
-    let real = epoch.checked_add_days(days)?;
-    let wd = real.weekday().num_days_from_sunday() as usize;
+    let epoch = if date_1904 { Date::constant(1904, 1, 1) } else { Date::constant(1899, 12, 30) };
+    let real = epoch.checked_add(Span::new().try_days(n).ok()?).ok()?;
+    let wd = usize::try_from(real.weekday().to_sunday_zero_offset()).ok()?;
     if !date_1904 {
         match n {
             0 => return Some((1900, 1, 0, wd)),
             60 => return Some((1900, 2, 29, wd)),
             // Before the fake day Excel's dates are one day ahead of the real calendar's.
             1..=59 => {
-                let shown = real.checked_add_days(Days::new(1))?;
+                let shown = real.tomorrow().ok()?;
                 return Some((i64::from(shown.year()), i64::from(shown.month()), i64::from(shown.day()), wd));
             }
             _ => {}
@@ -1304,31 +1308,73 @@ mod tests {
     fn serial_dates_match_a_day_by_day_walk_of_the_calendar() {
         // 1900 system: serial 1..=59 are 1 January..28 February 1900, 60 is Excel's fake 29
         // February, 61 is 1 March 1900 and the walk goes on to 31 December 9999.
-        let mut day = NaiveDate::from_ymd_opt(1900, 1, 1).unwrap();
+        let mut day = Date::constant(1900, 1, 1);
         for n in 1..=2_958_465_i64 {
             let got = serial_date(n, false).unwrap();
             if n == 60 {
                 assert_eq!((got.0, got.1, got.2), (1900, 2, 29));
-                day = NaiveDate::from_ymd_opt(1900, 3, 1).unwrap();
+                day = Date::constant(1900, 3, 1);
             } else {
                 assert_eq!((got.0, got.1, got.2), (i64::from(day.year()), i64::from(day.month()), i64::from(day.day())), "1900: {n}");
-                day = day.succ_opt().unwrap_or(day);
+                day = day.tomorrow().unwrap_or(day);
             }
             // Excel's weekday: serial 1 is a Sunday, whatever the real calendar says before March 1900.
             assert_eq!(got.3, ((n - 1) % 7) as usize, "1900 weekday: {n}");
         }
         assert_eq!(serial_date(0, false), Some((1900, 1, 0, 6)));
         // 1904 system: serial 0 is 1 January 1904, a Friday; the last day is 31 December 9999.
-        let mut day = NaiveDate::from_ymd_opt(1904, 1, 1).unwrap();
+        let mut day = Date::constant(1904, 1, 1);
         for n in 0..=2_957_003_i64 {
             let got = serial_date(n, true).unwrap();
             assert_eq!((got.0, got.1, got.2), (i64::from(day.year()), i64::from(day.month()), i64::from(day.day())), "1904: {n}");
             assert_eq!(got.3, ((n + 5) % 7) as usize, "1904 weekday: {n}");
-            day = day.succ_opt().unwrap_or(day);
+            day = day.tomorrow().unwrap_or(day);
         }
         assert_eq!(serial_date(2_957_003, true).map(|s| (s.0, s.1, s.2)), Some((9999, 12, 31)));
         assert_eq!(serial_date(-1, true), None);
         assert_eq!(serial_date(-1, false), None);
+    }
+
+    /// Fixed days, which do not come from the calendar that `serial_date` uses.
+    #[test]
+    fn serial_dates_and_weekdays_are_these_fixed_days() {
+        for (date_1904, serial, date) in [
+            (false, 0, (1900, 1, 0, 6)),
+            (false, 1, (1900, 1, 1, 0)),
+            (false, 31, (1900, 1, 31, 2)),
+            (false, 32, (1900, 2, 1, 3)),
+            (false, 59, (1900, 2, 28, 2)),
+            (false, 60, (1900, 2, 29, 3)),
+            (false, 61, (1900, 3, 1, 4)),
+            (false, 25_569, (1970, 1, 1, 4)),
+            (false, 36_585, (2000, 2, 29, 2)),
+            (false, 73_110, (2100, 3, 1, 1)),
+            (false, 2_958_465, (9999, 12, 31, 5)),
+            (true, 0, (1904, 1, 1, 5)),
+            // The 1904 system has the calendar's 29 February 1904 at the same serial as the 1900 system's extra day.
+            (true, 59, (1904, 2, 29, 1)),
+            (true, 60, (1904, 3, 1, 2)),
+            (true, 24_107, (1970, 1, 1, 4)),
+            (true, 2_957_003, (9999, 12, 31, 5)),
+        ] {
+            assert_eq!(serial_date(serial, date_1904), Some(date), "{serial}, 1904: {date_1904}");
+        }
+        for (date_1904, last) in [(false, 2_958_465), (true, 2_957_003)] {
+            for serial in [last + 1, i64::from(i32::MAX), i64::MAX, -1, i64::MIN] {
+                assert_eq!(serial_date(serial, date_1904), None, "{serial}, 1904: {date_1904}");
+            }
+        }
+    }
+
+    #[test]
+    fn serials_past_the_last_day_show_hashes_in_every_date_format() {
+        for value in [2_958_466.0, 1e8, 1e18, 1e300] {
+            for code in ["m/d/yyyy", "yy", "dddd", "h:mm:ss"] {
+                for date_1904 in [false, true] {
+                    assert_eq!(format_dated(code, value, None, date_1904), "########", "{code} {value}, 1904: {date_1904}");
+                }
+            }
+        }
     }
 
     #[test]

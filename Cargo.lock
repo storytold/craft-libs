@@ -2760,9 +2760,9 @@ dependencies = [
 name = "craft-drawingml"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "craft-testkit",
  "craft-xml",
+ "jiff",
  "kurbo",
  "log",
  "serde",
