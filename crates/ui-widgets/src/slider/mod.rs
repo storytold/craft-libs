@@ -175,7 +175,12 @@ impl<'a> Slider<'a> {
     fn snap(&self, v: f64) -> f64 {
         let (lo, hi) = (*self.range.start(), *self.range.end());
         let v = match self.step {
-            Some(s) => (v / s).round() * s,
+            // A step below the value's resolution makes the quotient overflow: keep the value as it
+            // is instead of turning it into infinity and clamping to the end of the range.
+            Some(s) => {
+                let snapped = (v / s).round() * s;
+                if snapped.is_finite() { snapped } else { v }
+            }
             None => v,
         };
         if hi >= lo { v.clamp(lo, hi) } else { lo }

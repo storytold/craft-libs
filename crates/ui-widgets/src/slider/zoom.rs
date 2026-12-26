@@ -4,7 +4,7 @@
 
 use egui::{Align2, Color32, CornerRadius, FontId, Layout, Response, Sense, Stroke, Ui, pos2, vec2};
 
-use super::{Scale, Slider, SliderStyle};
+use super::{HEIGHT, Scale, Slider, SliderStyle, THUMB_RADIUS};
 
 /// Colours of a [`ZoomBar`]: its slider's plus the `−`/`+` glyphs, their hover fill and the text.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,17 +148,20 @@ impl<'a> ZoomBar<'a> {
                 *percent = down_to;
                 changed = true;
             }
-            let r = ui
-                .add_enabled_ui(usable, |ui| {
-                    Slider::new(percent, range, labels.zoom, &style.slider)
-                        .width(slider_width)
-                        .scale(Scale::Logarithmic)
-                        .step(1.0)
-                        .mark(100.0)
-                        .value_text(0, "%")
-                        .show(ui)
-                })
-                .inner;
+            let r = if usable {
+                Slider::new(percent, range, labels.zoom, &style.slider)
+                    .width(slider_width)
+                    .scale(Scale::Logarithmic)
+                    .step(1.0)
+                    .mark(100.0)
+                    .value_text(0, "%")
+                    .show(ui)
+            } else {
+                // No slider for a range it cannot move in: `Slider::show_row` normalises a
+                // non-finite percentage to the range's start even while disabled, which would
+                // rewrite the caller's value. Keep the slider's room so the block keeps its size.
+                ui.allocate_exact_size(vec2(slider_width.max(2.0 * THUMB_RADIUS + 4.0), HEIGHT), Sense::hover()).1
+            };
             changed |= r.changed();
             if glyph_button(ui, true, labels.zoom_in, style)
                 && let Some(up_to) = up_to

@@ -168,6 +168,17 @@ fn non_finite_values_and_empty_ranges_are_harmless() {
     assert_eq!(v, 5.0, "showing never changes a value nobody touched");
 }
 
+/// A step below the value's own resolution cannot snap: the clicked value is kept instead of
+/// turning the quotient into infinity and clamping to the end of the range.
+#[test]
+fn a_step_below_the_values_resolution_keeps_the_value() {
+    let mut t = SliderTest::new(205.0);
+    t.step = Some(1e-308);
+    let (x0, x1, y) = t.track();
+    t.click(x0 + (x1 - x0) * 0.5, y);
+    assert!((t.value - 205.0).abs() < 1.0, "the midpoint is kept: {}", t.value);
+}
+
 #[test]
 fn assistive_technology_sees_a_labelled_slider() {
     let mut t = SliderTest::new(100.0);
@@ -288,23 +299,25 @@ fn zoom_bar_keeps_its_size_and_steps_through_its_stops() {
 }
 
 /// A range the bar cannot step within — its ends swapped, or a bound that is not a number — is
-/// drawn without a panic and leaves the percentage where it is, even when the track or a button is
-/// clicked: the slider is inert for such a range, so it cannot write the clamped value back.
+/// drawn without a panic and leaves the percentage exactly as it was, whatever it was: a click on
+/// the track or on `+` writes nothing either, and no slider is drawn that could normalise it.
 #[test]
 fn an_unusable_range_is_drawn_without_panicking() {
     let ctx = Context::default();
     for range in [400.0..=10.0, 10.0..=f64::NAN, f64::NAN..=400.0] {
-        let mut p = 100.0;
-        let b = zoom_frame_in(&ctx, &mut p, range.clone(), &[10.0, 100.0, 400.0], vec![]).response.rect;
-        assert_eq!(p, 100.0, "the percentage stays where it is in {range:?}");
-        let y = b.center().y;
-        let track = pos2(b.left() + 18.0 + 55.0, y);
-        let plus = pos2(b.left() + 18.0 + 110.0 + 9.0, y);
-        for at in [track, plus] {
-            for e in [vec![Event::PointerMoved(at), pointer(at, true)], vec![pointer(at, false)]] {
-                let r = zoom_frame_in(&ctx, &mut p, range.clone(), &[10.0, 100.0, 400.0], e);
-                assert_eq!(p, 100.0, "a click at {at:?} leaves the percentage alone in {range:?}");
-                assert!(!r.changed, "a click at {at:?} reports no change in {range:?}");
+        for start in [100.0, f64::NAN, f64::INFINITY] {
+            let mut p = start;
+            let b = zoom_frame_in(&ctx, &mut p, range.clone(), &[10.0, 100.0, 400.0], vec![]).response.rect;
+            assert_eq!(p.to_bits(), start.to_bits(), "the percentage stays {start} in {range:?}");
+            let y = b.center().y;
+            let track = pos2(b.left() + 18.0 + 55.0, y);
+            let plus = pos2(b.left() + 18.0 + 110.0 + 9.0, y);
+            for at in [track, plus] {
+                for e in [vec![Event::PointerMoved(at), pointer(at, true)], vec![pointer(at, false)]] {
+                    let r = zoom_frame_in(&ctx, &mut p, range.clone(), &[10.0, 100.0, 400.0], e);
+                    assert_eq!(p.to_bits(), start.to_bits(), "a click at {at:?} leaves {start} alone in {range:?}");
+                    assert!(!r.changed, "a click at {at:?} reports no change in {range:?}");
+                }
             }
         }
     }

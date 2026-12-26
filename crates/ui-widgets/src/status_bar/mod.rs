@@ -79,6 +79,11 @@ impl<'a> StatusBar<'a> {
         row.scope_builder(egui::UiBuilder::new().max_rect(rest).layout(Layout::left_to_right(Align::Center)), |ui| {
             ui.shrink_clip_rect(rest);
             ui.spacing_mut().item_spacing = vec2(GAP * 3.0, 0.0);
+            // No room left by the right-hand controls: the zone is disabled, not just clipped. A
+            // control that kept keyboard focus would otherwise still take Enter while invisible.
+            if rest.width() <= 0.0 {
+                ui.disable();
+            }
             left(ui);
         });
         response
@@ -161,6 +166,35 @@ mod tests {
         full.textures_delta.clear();
         let r = left_rect.expect("the left zone is laid out");
         assert!(r.width() >= 0.0 && r.height() >= 0.0, "{r:?}");
+    }
+
+    /// A left zone with no room left by the right-hand controls is disabled, so a control in it
+    /// cannot take keyboard activation while invisible; with room, it stays enabled.
+    #[test]
+    fn a_left_zone_with_no_room_is_disabled() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let style = StatusBarStyle::from_visuals(&egui::Visuals::light());
+        let left_enabled = |width: f32| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 40.0))), ..Default::default() };
+            let mut full = ctx.run_ui(input, |ui| {
+                StatusBar::new(&style).show(
+                    ui,
+                    |ui| {
+                        item(ui, &style, "Ready");
+                    },
+                    |ui| {
+                        ui.allocate_exact_size(vec2(200.0, 10.0), Sense::hover());
+                    },
+                );
+            });
+            full.textures_delta.clear();
+            let update = full.platform_output.accesskit_update.expect("accesskit is on");
+            let node = update.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Ready")).expect("the left item is laid out");
+            !node.is_disabled()
+        };
+        assert!(!left_enabled(60.0), "a left zone the right-hand controls left no room for is disabled");
+        assert!(left_enabled(400.0), "a left zone with room stays enabled");
     }
 
     /// Both zones paint and take input only inside the bar and inside the parent's clip: right-hand

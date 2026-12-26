@@ -278,6 +278,32 @@ fn a_caption_never_reaches_into_its_launcher() {
     assert!(fit::caption_slots(band, f32::NAN).1.is_none());
 }
 
+/// The caption is clipped to the room its launcher left: a caption wider than that slot never
+/// paints over the launcher square.
+#[test]
+fn a_caption_is_clipped_to_the_room_left_by_its_launcher() {
+    let ctx = egui::Context::default();
+    let s = RibbonStyle::from_visuals(&egui::Visuals::light());
+    let band = Rect::from_min_size(egui::Pos2::ZERO, vec2(80.0, fit::LABEL_BAND));
+    let caption = "A group caption far wider than the band";
+    let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+        caption_row(ui, &s, band, caption, Some("Dialog"), egui::Id::new("launcher"));
+    });
+    full.textures_delta.clear();
+    let (text_area, launcher) = fit::caption_slots(band, LAUNCHER_W);
+    let launcher = launcher.expect("a launcher has its room");
+    let clip = full
+        .shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == caption => Some(cs.clip_rect),
+            _ => None,
+        })
+        .expect("the caption is painted");
+    assert!(clip.right() <= launcher.left() + 0.01, "the caption's clip {clip:?} stays left of the launcher {launcher:?}");
+    assert!(clip.right() <= text_area.right() + 0.01, "and inside the text area {text_area:?}");
+}
+
 #[test]
 fn a_group_is_at_least_as_wide_as_its_caption_and_its_launcher() {
     // The content is wider than the caption: the caption does not shrink it.

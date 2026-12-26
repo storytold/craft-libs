@@ -184,9 +184,10 @@ impl<'a> FontBox<'a> {
         let id = ui.scope_id().with("craft_font_box").with(ui.next_auto_id());
         let enabled = self.enabled;
         let hint = if enabled { None } else { self.hint };
-        if !enabled {
-            // Becoming disabled abandons whatever was being typed: egui takes focus from a disabled
-            // field, and neither that nor the next frame may commit the abandoned text.
+        if !enabled || !ui.is_enabled() {
+            // Becoming disabled — on its own or with its parent `Ui` — abandons whatever was being
+            // typed: egui takes focus from a disabled field, and neither that nor the next frame may
+            // commit the abandoned text.
             ui.data_mut(|d| {
                 for field in ["family", "size"] {
                     d.remove::<String>(id.with(field).with("buf"));
@@ -270,7 +271,13 @@ pub fn parse_size(text: &str) -> Option<f32> {
 /// (Word's behaviour). A mixed size starts from 11.
 pub fn step(size: Option<f32>, sizes: &[f32], up: bool) -> f32 {
     let v = size.unwrap_or(11.0);
-    let next = if up { sizes.iter().copied().find(|s| *s > v + 0.01) } else { sizes.iter().rev().copied().find(|s| *s < v - 0.01) };
+    // The nearest preset in the asked-for direction, whatever order the caller keeps the list in:
+    // the smallest above the size when growing, the largest below it when shrinking.
+    let next = if up {
+        sizes.iter().copied().filter(|s| *s > v + 0.01).reduce(f32::min)
+    } else {
+        sizes.iter().copied().filter(|s| *s < v - 0.01).reduce(f32::max)
+    };
     next.unwrap_or(if up { v.floor() + 1.0 } else { v.ceil() - 1.0 }).clamp(MIN_SIZE, MAX_SIZE)
 }
 

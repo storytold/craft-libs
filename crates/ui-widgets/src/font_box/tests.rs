@@ -28,6 +28,14 @@ fn grow_and_shrink_walk_the_preset_list_then_single_points() {
     assert_eq!(step(None, DEFAULT_SIZES, true), 12.0, "a mixed size starts from 11");
 }
 
+/// The next preset is the nearest one in the asked-for direction, not the first one listed.
+#[test]
+fn grow_and_shrink_pick_the_nearest_preset_whatever_the_order() {
+    let sizes = [24.0, 18.0, 12.0];
+    assert_eq!(step(Some(14.0), &sizes, true), 18.0, "the smallest preset above 14");
+    assert_eq!(step(Some(20.0), &sizes, false), 18.0, "the largest preset below 20");
+}
+
 fn run(ctx: &egui::Context, family: &mut String, size: &mut Option<f32>, events: Vec<egui::Event>) -> (FontBoxResponse, egui::FullOutput) {
     let style = FontBoxStyle::from_visuals(&egui::Visuals::light());
     let families = vec!["Inter".to_string(), "Georgia".to_string(), "Menlo".to_string()];
@@ -200,6 +208,44 @@ fn disabling_the_box_discards_pending_text() {
     for _ in 0..2 {
         let (r, _) = frame(vec![], false);
         assert!(!r.family_changed, "a disabled box reports no change");
+    }
+    drop(frame);
+    assert_eq!(family, "Inter", "the abandoned text never reached the caller");
+}
+
+/// A parent `Ui` disabled while a family is being typed abandons the pending text as well: the
+/// control is disabled either way, so the focus the disable takes from the field is not a commit.
+#[test]
+fn a_parent_disabled_ui_discards_pending_text() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = FontBoxStyle::from_visuals(&egui::Visuals::light());
+    let families = vec!["Inter".to_string(), "Georgia".to_string()];
+    let labels =
+        FontBoxLabels { font: "Font", size: "Font Size", grow: "Increase Font Size", shrink: "Decrease Font Size", clear: "Clear Formatting" };
+    let (mut family, mut size) = ("Inter".to_string(), Some(11.0));
+    let mut frame = |events: Vec<egui::Event>, parent_enabled: bool| {
+        let input =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 400.0))), events, ..Default::default() };
+        let mut out = FontBoxResponse::default();
+        let mut full = ctx.run_ui(input, |ui| {
+            if !parent_enabled {
+                ui.disable();
+            }
+            out = FontBox::new(&mut family, &mut size, &families, &style, labels).show(ui);
+        });
+        full.textures_delta.clear();
+        (out, full)
+    };
+    let (_, full) = frame(vec![], true);
+    let chevron = centre(&full, "Font");
+    let field = egui::pos2(chevron.x - 30.0, chevron.y);
+    frame(vec![egui::Event::PointerMoved(field), click(field, true)], true);
+    frame(vec![click(field, false)], true);
+    frame(vec![egui::Event::Text("Georgia".into())], true);
+    for _ in 0..2 {
+        let (r, _) = frame(vec![], false);
+        assert!(!r.family_changed, "a disabled parent reports no change");
     }
     drop(frame);
     assert_eq!(family, "Inter", "the abandoned text never reached the caller");

@@ -378,7 +378,10 @@ impl<'a> RibbonGroup<'a> {
             // the pop-up past that.
             let footer = if captions { s.label_band } else { 0.0 };
             let frame = egui::Frame::popup(ui.style()).total_margin().sum().y;
-            let viewport = (ui.ctx().content_rect().height() - frame - footer).max(0.0);
+            // The footer is the next item in this vertical layout, so the item spacing between it
+            // and the scroll area comes off the height as well.
+            let gap = if captions { ui.spacing().item_spacing.y } else { 0.0 };
+            let viewport = (ui.ctx().content_rect().height() - frame - footer - gap).max(0.0);
             let content = egui::ScrollArea::both()
                 .max_width(max_width)
                 .max_height(viewport)
@@ -411,7 +414,9 @@ impl<'a> RibbonGroup<'a> {
 /// the band's trailing edge. Returns whether the launcher was clicked.
 fn caption_row(ui: &mut Ui, s: &RibbonStyle, band: Rect, caption: &str, launcher: Option<&str>, id: egui::Id) -> bool {
     let (text_area, square) = fit::caption_slots(band, if launcher.is_some() { LAUNCHER_W } else { 0.0 });
-    ui.painter().text(text_area.center(), Align2::CENTER_CENTER, caption, FontId::proportional(s.caption_font), s.caption);
+    // Clipped to its own slot: a caption wider than the room the launcher left would otherwise
+    // paint over the launcher square.
+    ui.painter().with_clip_rect(text_area).text(text_area.center(), Align2::CENTER_CENTER, caption, FontId::proportional(s.caption_font), s.caption);
     let (Some(tip), Some(lr)) = (launcher, square) else { return false };
     let resp = ui.interact(lr, id, Sense::click());
     if resp.hovered() {
