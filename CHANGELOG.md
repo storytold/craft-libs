@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-browse: a file let go inside its own bin stays there, also in a sorted list
+
+- With a column sort, the `MediaBin` List view moved a file out to the shown bin when it was let go over its own row or
+  another file of its bin. It now stays, and a file dragged among an open bin's files goes into that bin. While
+  searching, a drag released over the list moves nothing. No call changes.
+
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes

@@ -181,6 +181,120 @@ fn a_foreign_drop_off_the_bins_goes_into_the_shown_bin() {
     }
 }
 
+/// The root holds bin 1 and the items 30 and 31; bin 1 holds the items 10 and 11.
+struct Folder;
+
+impl BinModel<u32> for Folder {
+    fn children(&self, parent: Option<&u32>, out: &mut Vec<BinEntry<u32>>) {
+        match parent {
+            None => out.extend([BinEntry::Bin(1), BinEntry::Item(30), BinEntry::Item(31)]),
+            Some(1) => out.extend([BinEntry::Item(10), BinEntry::Item(11)]),
+            _ => {}
+        }
+    }
+
+    fn item(&self, key: &u32, item: &mut BinItem) {
+        item.name = match key {
+            1 => "Footage",
+            10 => "Beach.mov",
+            11 => "Dune.mov",
+            30 => "Title.png",
+            _ => "Voice.wav",
+        }
+        .to_owned();
+    }
+
+    fn cell(&self, _: &u32, _: &ColumnKey) -> String {
+        String::new()
+    }
+
+    fn is_bin(&self, key: &u32) -> bool {
+        *key == 1
+    }
+
+    fn parent(&self, key: &u32) -> Option<u32> {
+        matches!(key, 10 | 11).then_some(1)
+    }
+
+    fn count(&self, _: &u32) -> usize {
+        2
+    }
+}
+
+/// Drags the row `from` of the List view, bin 1 open and `selected` selected, to the row `to` (`None`: the empty
+/// background) and `by` from its centre, under `state`'s sort and search, and gives the drops reported.
+fn folder_drag(mut state: BinState<u32>, selected: &[u32], from: &str, to: Option<&str>, by: egui::Vec2) -> Vec<(Vec<u32>, Option<u32>)> {
+    let seen: Rc<RefCell<Vec<BinEvent<u32>>>> = Rc::default();
+    let events = seen.clone();
+    let mut selection = Selection::<u32>::default();
+    selection.items = selected.to_vec();
+    state.expanded.set(&1, true);
+    let mut fixture = Fixture::new(move |ui| {
+        let bin = MediaBin::new("Project", Bind::bound(&mut state), &Folder).selection(Bind::bound(&mut selection));
+        events.borrow_mut().extend(bin.show(ui).events);
+    });
+    fixture.room(vec2(600.0, 700.0)).settle();
+    let start = fixture.by_label(from).expect("the dragged row").center();
+    let end = match to {
+        Some(to) => fixture.by_label(to).expect("the row dropped on").center(),
+        None => start + vec2(0.0, 300.0),
+    } + by;
+    fixture.drag_at(start, end - start).settle();
+    let seen = seen.borrow();
+    seen.iter()
+        .filter_map(|event| match event {
+            BinEvent::Drop { items, into, .. } => Some((items.clone(), *into)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The List view in User Order and sorted by name.
+fn orders() -> [BinState<u32>; 2] {
+    let mut sorted = BinState::<u32>::default();
+    sorted.settings.sort = Some(ColumnSort::new(ColumnKey::new("name"), false));
+    [BinState::default(), sorted]
+}
+
+/// A file of an open bin let go where it is, or over another file of that bin, stays in the bin, in User Order and
+/// sorted; so does a search result let go where it is.
+#[trial]
+fn a_file_let_go_within_its_bin_stays_in_it() {
+    for state in orders() {
+        let sorted = state.settings.sort.is_some();
+        for (to, by, place) in [("Beach.mov", vec2(20.0, 6.0), "itself"), ("Dune.mov", vec2(0.0, 0.0), "the file under it")] {
+            let drops = folder_drag(state.clone(), &[], "Beach.mov", Some(to), by);
+            assert!(drops.is_empty(), "sorted {sorted}: let go on {place}: {drops:?}");
+        }
+    }
+    let searching = BinState::<u32> { search: "Beach".to_owned(), ..Default::default() };
+    let drops = folder_drag(searching, &[], "Beach.mov", Some("Beach.mov"), vec2(20.0, 6.0));
+    assert!(drops.is_empty(), "a search result let go on itself: {drops:?}");
+}
+
+/// Dragged out of its bin, onto a file beside it or the empty background, a file leaves; dragged among a bin's files, a
+/// file from outside goes into that bin.
+#[trial]
+fn a_file_moves_where_it_is_let_go() {
+    for state in orders() {
+        let sorted = state.settings.sort.is_some();
+        for (to, place) in [(Some("Voice.wav"), "a file outside"), (None, "the empty background")] {
+            let drops = folder_drag(state.clone(), &[], "Beach.mov", to, vec2(0.0, 0.0));
+            assert!(matches!(drops.as_slice(), [(items, None)] if items == &[10]), "sorted {sorted}: let go on {place}: {drops:?}");
+        }
+        let drops = folder_drag(state.clone(), &[], "Voice.wav", Some("Dune.mov"), vec2(0.0, 0.0));
+        assert!(matches!(drops.as_slice(), [(items, Some(1))] if items == &[31]), "sorted {sorted}: let go among the bin's files: {drops:?}");
+    }
+}
+
+/// In a sorted list, a selection dragged by a file that already is where it is let go still brings the others there.
+#[trial]
+fn a_sorted_selection_from_two_bins_gathers_where_it_is_let_go() {
+    let [_, sorted] = orders();
+    let drops = folder_drag(sorted, &[10, 30], "Title.png", Some("Voice.wav"), vec2(0.0, 0.0));
+    assert!(matches!(drops.as_slice(), [(items, None)] if items == &[10]), "{drops:?}");
+}
+
 /// A drag in the Icon view begun in the space beside the first tile selects the tiles its rectangle sweeps, and only
 /// those.
 #[trial]

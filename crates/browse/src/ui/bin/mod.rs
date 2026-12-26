@@ -578,7 +578,8 @@ type ItemKeyFn<'a, K> = Box<dyn Fn(&K) -> String + 'a>;
 ///   (`Drop { into: Some(bin) }`), the view background takes drops into the shown bin (`into: None`). A
 ///   drop reports nothing for items already in the target bin, and none into a bin that is, or lies
 ///   inside, one of the dragged items. In User Order a drag of the List view's own rows reorders them,
-///   and a drag onto a bin row's middle moves them into the bin.
+///   and a drag onto a bin row's middle moves them into the bin. Sorted, a drag of those rows moves them
+///   into the bin they are let go in; while searching it moves nothing.
 /// - **Keys.** [`MediaBinCommand`] holds the zoom and stacking keys; Enter or a double click opens a bin
 ///   or activates an item; F2 renames; Delete and Backspace remove.
 /// - **Footer** (`footer.rs`): the view switch, the zoom slider, Sort Icons (Icon and Freeform), the
