@@ -59,6 +59,9 @@ pub struct SonyField<T> {
     /// reported, not silently replaced by the other copy. The raw IFD's copy is the one the TIFF reader that decodes
     /// the image parsed (its first occurrence, within the reader's limits).
     pub value: Option<T>,
+    /// Where the value in use was read. An applied table whose layout `value` can't hold (the ILCE-7RM6's APS-C crop
+    /// mode and the APS-C bodies: 11 samples, CA 22) has its source here and no `value`; its copy below stays
+    /// refused.
     pub source: Option<SonySource>,
     pub raw_ifd: SonyCopy,
     pub sr2: SonyCopy,
@@ -181,6 +184,15 @@ pub struct SonyLensGeometry {
     pub linear_ycbcr: bool,
     /// Both the image crop and the reference are 3:2 within 0.5 %, the only framing validated.
     pub native_3_2: bool,
+}
+
+impl<T> SonyComponent<T> {
+    /// Records that the raw IFD's table was converted, also when it is one [`SonyField::value`] can't hold.
+    #[cfg(feature = "arw")]
+    pub(crate) fn mark_applied_from_raw_ifd(&mut self) {
+        self.status = SonyLensStatus::Applied;
+        self.table.source = Some(SonySource::RawIfd);
+    }
 }
 
 impl<T> SonyField<T> {

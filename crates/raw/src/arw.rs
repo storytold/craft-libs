@@ -646,7 +646,7 @@ fn rm6_lateral_ca(
     if map.is_some()
         && let Some(record) = sony_lens.as_mut()
     {
-        record.chromatic_aberration.status = crate::lens_metadata::SonyLensStatus::Applied;
+        record.chromatic_aberration.mark_applied_from_raw_ifd();
     }
     map
 }
@@ -853,7 +853,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         && let Some(record) = sony_lens.as_mut()
     {
         // distortion only: its lateral CA is the pre-demosaic map below, not warp planes (see `arw_lens_rm6::lens_opcodes`)
-        record.distortion.status = crate::lens_metadata::SonyLensStatus::Applied;
+        record.distortion.mark_applied_from_raw_ifd();
     }
     let lateral_ca = rm6_lateral_ca(raw, &model, lens.as_deref(), (crop, reference), linear_rgb, &mut sony_lens);
     let img = RawImage {
@@ -1037,7 +1037,9 @@ mod tests {
     /// another body's tables don't (see [`crate::arw_lens_rm6`]), nor does a frame that isn't 3:2.
     #[test]
     fn lens_tables_reach_opcode_list3() {
+        use crate::lens_metadata::{SonyCopy, SonyFieldError, SonyLensStatus, SonySource};
         use craft_tiff::{IfdBuilder, ImageData, TiffWriter, Value};
+        let rejected = |count| SonyCopy::Rejected(SonyFieldError::CountPrefix(count));
         let file_lens = |model: &str, ca: bool, height: u32, reference_height: u32, lens: &str| {
             let mut raw = IfdBuilder::new();
             raw.set_child(t::EXIF_IFD, IfdBuilder::new().with(t::LENS_MODEL, Value::Ascii(lens.into())));
@@ -1100,6 +1102,27 @@ mod tests {
             let mixed_aspect = decoded(&file_lens("ILCE-7RM6", true, 64, 50, "FE 24-70mm F2.8 GM II"), mode);
             assert_eq!(mixed_aspect.crop, Rect::new(0, 0, 96, 64));
             assert!(mixed_aspect.opcodes.lateral_ca.is_none(), "{mode:?}");
+            // The APS-C bodies and the ILCE-7RM6's APS-C crop mode: 11 (CA: 22) samples in arrays of the same length. The
+            // record can't hold that layout, but it names the raw IFD's table as the source of a correction in use. The
+            // lateral CA map is the ILCE-7RM6's alone, so the other bodies' CA table has no source.
+            for (model, map) in [("ILCE-6700", false), ("ZV-E10", false), ("ILCE-7RM6", true)] {
+                let mut apsc = file(model, true);
+                for (full_frame, count) in [([16i16, 0, 2, 7], 11i16), ([32, 242, 234, 224], 22)] {
+                    let start: Vec<u8> = full_frame.iter().flat_map(|v| v.to_le_bytes()).collect();
+                    let at = apsc.windows(start.len()).position(|w| w == start).unwrap();
+                    apsc[at..at + 2].copy_from_slice(&count.to_le_bytes());
+                }
+                let apsc = decoded(&apsc, mode);
+                let map_knots = apsc.opcodes.lateral_ca.as_ref().map(|m| m.red.len());
+                assert_eq!((apsc.opcodes.list3.len(), map_knots), (1, map.then_some(11)), "{mode:?} {model}");
+                let record = apsc.lens_metadata.sony.as_ref().unwrap();
+                let (ca, distortion) = (&record.chromatic_aberration, &record.distortion);
+                assert_eq!((ca.table.raw_ifd, distortion.table.raw_ifd), (rejected(22), rejected(11)), "{mode:?} {model}");
+                let used = (SonyLensStatus::Applied, Some(SonySource::RawIfd));
+                assert_eq!((distortion.status, distortion.table.source), used, "{mode:?} {model}");
+                assert_eq!(ca.status == SonyLensStatus::Applied, map, "{mode:?} {model}");
+                assert_eq!(ca.table.source, map.then_some(SonySource::RawIfd), "{mode:?} {model}");
+            }
         }
         // the headers-only probe reads the same map
         assert_eq!(decoded(&file("ILCE-7RM6", true), Mode::Header).opcodes, decoded(&file("ILCE-7RM6", true), Mode::Full).opcodes);

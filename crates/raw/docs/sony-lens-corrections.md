@@ -60,7 +60,9 @@ existing behavior is unchanged. Newly imported photos use LightCraft's existing 
 - **Only the 16-sample (CA: 2 × 16) layout is interpreted.** Many bodies store 11 (CA: 22) samples padded into the
   same 17 (33) values: older compacts and bodies such as the DSC-RX100 III and ILCE-3500, and the ILCE-7M4's APS-C
   captures (its full-frame captures carry 16). Those tables are refused as `CountPrefix(11)` and stay
-  uninterpreted. An all-zero table is kept: it is a valid no-op, not a sign of an unsupported lens.
+  uninterpreted, except where the separate ILCE-7RM6 converter reads them: the component is then `Applied` and its
+  table's `source` names the raw IFD, without a `value`. An all-zero table is kept: it is a valid no-op, not a sign of
+  an unsupported lens.
 - **Framing evidence travels with the tables:** the stored frame (padding included), Sony's crop tags and the DNG
   default crop as recorded, the image crop, the reference rectangle the distortion conversion is centred on and
   normalized to (the default crop when present, else the image crop), compression, whether the data is linear
