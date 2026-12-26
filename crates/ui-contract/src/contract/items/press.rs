@@ -3,7 +3,9 @@
 use super::drag::{LabelPress, SlowClick};
 use super::lead::PickBy;
 use super::{ItemsHooks, Placement, RowPress, SECTION, section_part};
-use crate::contract::collection::{ActivateOn, CollectionEvent, CollectionProps, ContextMenuRequest, LeadSource, OpenChange, RowPressed, SelectMode};
+use crate::contract::collection::{
+    ActivateOn, CollectionEvent, CollectionProps, ContextMenuRequest, DragSelection, LeadSource, OpenChange, RowPressed, SelectMode,
+};
 use crate::contract::{Collection, Cx, ItemOpener, ItemOutput};
 use crate::runtime::egui::response;
 use crate::runtime::env::ArenaId;
@@ -152,7 +154,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     // selection, or in a single selection without `allow_empty`, picks on release when it ends as a click,
                     // so a drag carries the row without firing a click-pick on press. A later click of a multi-click on
                     // a held row keeps the selection the earlier click left (`keeps_pick`). Opt-in drag policies act at
-                    // DragStart, leaving these click rules intact.
+                    // DragStart, leaving these click rules intact. The exception is a collection with a current item
+                    // that does not keep its pick beside it (unless `DragSelection::Preserve` keeps the selection
+                    // across a drag of an unselected row): a plain press moves the lead there at once (below), and a
+                    // host following the lead to its current item may re-derive the bound selection from that item
+                    // before the release, which would leave a deferred pick reporting no change.
                     let holds = match Self::select_mode(comp) {
                         SelectMode::Multi => true,
                         SelectMode::Single => props.allow_empty,
@@ -180,6 +186,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         None if again => {}
                         None if hold => self.drags.collapse = Some(key.clone()),
                         None if keep => {}
+                        None if plain
+                            && props.drag_selection != DragSelection::Preserve
+                            && !props.picks_beside_current
+                            && props.current.is_some()
+                            && !self.holds(at) =>
+                        {
+                            self.click_pick(comp, at, false, false, mods)
+                        }
                         None if plain => self.drags.pick = Some(key.clone()),
                         None if primary => self.click_pick(comp, at, mods.shift, mods.cmd, mods),
                         None => self.pick_by(comp, at, mods.shift, mods.cmd, PickBy::Pointer(mods)),
