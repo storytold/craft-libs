@@ -1847,8 +1847,9 @@ impl Param {
     ///
     /// Both bounds must be finite and contain the full slider track; otherwise the row is unchanged. Other kinds
     /// are unchanged. Values beyond the track remain editable in the number field, while the slider's thumb rests
-    /// at its nearer end until the slider is edited. A row without a step of its own keeps the step its track implies:
-    /// a hundredth on a track 10 wide or less, else 1.
+    /// at its nearer end until the slider is edited. On a row with an [`arrow_step`](Self::arrow_step), a slider edit
+    /// whose rounding to the row's decimals passes the track's end stores that end. A row without a step of its own
+    /// keeps the step its track implies: a hundredth on a track 10 wide or less, else 1.
     #[must_use]
     pub fn numeric_range(mut self, range: RangeInclusive<f64>) -> Self {
         if let ParamKind::Range { min, max, .. } = &self.kind
@@ -2195,6 +2196,23 @@ impl Param {
             return FieldValue::Int(value as i64);
         }
         FieldValue::Number(value)
+    }
+
+    /// [`range_value_at`](Self::range_value_at) for a value the row's slider gave: rounding a value on the track of an
+    /// arrow-step row stops at the track's end, also where the number field takes a wider range.
+    pub(crate) fn slid_value_at(&self, value: f64, places: Option<u32>) -> FieldValue {
+        let stored = self.range_value_at(value, places);
+        let ParamKind::Range { min, max, .. } = self.kind else { return stored };
+        let track = min.min(max)..=min.max(max);
+        if !self.options.as_deref().is_some_and(|option| option.arrow_step) || !track.contains(&value) {
+            return stored;
+        }
+        let rounded = match stored {
+            FieldValue::Number(number) => number,
+            FieldValue::Int(int) => int as f64,
+            _ => return stored,
+        };
+        if track.contains(&rounded) { stored } else { FieldValue::Number(rounded.clamp(*track.start(), *track.end())) }
     }
 
     /// The row's options, or the defaults.

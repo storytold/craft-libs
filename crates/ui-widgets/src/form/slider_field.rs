@@ -264,6 +264,8 @@ pub struct SliderField<'a> {
     blank_when_disabled: bool,
     /// The number field's size from this pass's measure, which runs before `paint`.
     field_size: Vec2,
+    /// How many of this pass's events are the slider's, which `finish` reports.
+    slid_events: usize,
     /// The field's range alert of this pass, which `finish` reports.
     out_of_range: Option<RangeAlert>,
     /// The field refused a typed entry that is not a number this pass, which `finish` reports.
@@ -281,6 +283,10 @@ pub struct SliderField<'a> {
 pub struct SliderFieldOutput {
     /// The edit response of the value.
     pub edit: EditResponse<f64>,
+    /// How many events at the end of `edit.events` the slider made. The ones before them come from the number field, as
+    /// when a press on the slider commits a typed number in the same pass, or from a key that a
+    /// [`ScalarKeyPolicy`] handles.
+    pub slid_events: usize,
     /// A value typed into the field outside the range and clamped, in the pass it committed; never for a slider drag
     /// or a step.
     pub out_of_range: Option<RangeAlert>,
@@ -369,6 +375,7 @@ impl<'a> SliderField<'a> {
             edit_target: None,
             blank_when_disabled: false,
             field_size: Vec2::ZERO,
+            slid_events: 0,
             out_of_range: None,
             rejected: false,
             invalid: false,
@@ -932,6 +939,7 @@ impl Component for SliderField<'_> {
             });
             frame::request_repaint(&cx.core.ctx);
         }
+        self.slid_events = dragged.events.len();
         self.out_of_range = typed.out_of_range.clone();
         self.rejected = typed.rejected;
         self.invalid = typed.invalid;
@@ -956,8 +964,10 @@ impl Component for SliderField<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> SliderFieldOutput {
+        let edit = cx.edit_response();
         SliderFieldOutput {
-            edit: cx.edit_response(),
+            slid_events: self.slid_events.min(edit.events.len()),
+            edit,
             out_of_range: self.out_of_range,
             rejected: self.rejected,
             invalid: self.invalid,
