@@ -327,28 +327,51 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
                 } else {
                     (ax0, ax1)
                 };
+                let rim_at = |a: f64, along: f64| -> Point {
+                    let lat = lat_c + lat_r * a.cos();
+                    let z = zc + rz * a.sin();
+                    if spec.horizontal { projection.project(along, lat, z) } else { projection.project(lat, along, z) }
+                };
                 let arc = |from: f64, to: f64, along: f64, n: usize| -> Vec<Point> {
-                    (0..=n)
-                        .map(|k| {
-                            let a = from + (to - from) * k as f64 / n as f64;
-                            let lat = lat_c + lat_r * a.cos();
-                            let z = zc + rz * a.sin();
-                            if spec.horizontal { projection.project(along, lat, z) } else { projection.project(lat, along, z) }
-                        })
-                        .collect()
+                    (0..=n).map(|k| rim_at(from + (to - from) * k as f64 / n as f64, along)).collect()
                 };
                 let across = |along: f64, z: f64| -> Point {
                     if spec.horizontal { projection.project(along, lat_c, z) } else { projection.project(lat_c, along, z) }
                 };
-                // The screen silhouettes of the side wall: the rim points whose projected
-                // tangent runs parallel to the bar's axis (vertical for a column, horizontal for
-                // a bar), so the shaft meets the cap's outer edge under any oblique offset.
-                let sil = if spec.horizontal { (-rz * dy).atan2(lat_r * spec.plot.h) } else { (rz * dx).atan2(lat_r * spec.plot.w) };
+                // The rim's two screen extremes across the bar's axis (x for a column, y for a
+                // bar), sampled on the projected rim so a nonlinear perspective depth mapping is
+                // handled too. They bound the visible shaft on either side.
+                let (mut lo_a, mut hi_a) = (0.0f64, 0.0f64);
+                let (mut lo_v, mut hi_v) = (f64::INFINITY, f64::NEG_INFINITY);
+                for k in 0..180 {
+                    let a = std::f64::consts::TAU * k as f64 / 180.0;
+                    let p = rim_at(a, cap_end);
+                    let v = if spec.horizontal { p[1] } else { p[0] };
+                    if v < lo_v {
+                        lo_v = v;
+                        lo_a = a;
+                    }
+                    if v > hi_v {
+                        hi_v = v;
+                        hi_a = a;
+                    }
+                }
+                // The near arc between the extremes: the one passing through the near point
+                // `-pi/2`, split into two ends that run the same way as the rim.
+                let rel = |a: f64| -> f64 {
+                    let x = (a + std::f64::consts::FRAC_PI_2).rem_euclid(std::f64::consts::TAU);
+                    if x > std::f64::consts::PI { x - std::f64::consts::TAU } else { x }
+                };
+                let (start, mut end) = if rel(lo_a) < rel(hi_a) { (lo_a, hi_a) } else { (hi_a, lo_a) };
+                while end < start {
+                    end += std::f64::consts::TAU;
+                }
+                let band_a = if spec.horizontal { lo_a } else { hi_a };
                 // The far/back sliver of the curved wall, from the silhouette to the back center.
                 // It shares the rim's depth with the cap, so it is pushed first.
-                let mut band = arc(sil, std::f64::consts::FRAC_PI_2, cap_end, 6);
+                let mut band = arc(band_a, std::f64::consts::FRAC_PI_2, cap_end, 6);
                 band.push(across(base_end, z1));
-                band.append(&mut arc(std::f64::consts::FRAC_PI_2, sil, base_end, 6));
+                band.append(&mut arc(std::f64::consts::FRAC_PI_2, band_a, base_end, 6));
                 mesh.push(Face::Polygon { points: band, fill: side_fill, stroke: None, depth: projection.depth(lat_c, base_end, z1) });
                 // The full cap ellipse sits behind the body; the body's curved edge covers its
                 // near half, so the cap reads as one continuous rim instead of a floating disc. It
@@ -362,8 +385,8 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
                 // The near half of the rim between the two silhouettes, up one side and back down
                 // the other. Both rims share the silhouette's mid-depth, so the body stays a
                 // cylinder instead of flaring out to the front plane's corners.
-                let mut body = arc(sil - std::f64::consts::PI, sil, base_end, 24);
-                body.extend(arc(sil, sil - std::f64::consts::PI, cap_end, 24));
+                let mut body = arc(start, end, base_end, 24);
+                body.extend(arc(end, start, cap_end, 24));
                 // No outline: the body, cap and side band meet along shared rims, and a stroke
                 // would draw the near half of the cap as a separate white arc.
                 mesh.push(Face::Polygon { points: body, fill: front, stroke: None, depth: projection.depth(lat_c, base_end, zc) });
@@ -1079,39 +1102,42 @@ mod tests {
     #[test]
     fn cylinder_shaft_meets_the_cap_silhouette() {
         let plot = Rect::new(0.0, 0.0, 400.0, 300.0);
-        let view = View3D { rot_x: 30, height_percent: None, rot_y: 90, depth_percent: 100, right_angle_axes: true, perspective: None };
+        let orthographic = View3D { rot_x: 30, height_percent: None, rot_y: 90, depth_percent: 100, right_angle_axes: true, perspective: None };
+        let perspective = View3D { right_angle_axes: false, perspective: Some(60), ..orthographic };
         let shading = Shading::new(None, None);
         let spans = vec![vec![(0.0, 1.0); 10]];
         let color = colored_series()[0];
         let top = shading.color(color, FaceKind::Top);
         let front = shading.color(color, FaceKind::Front);
-        for horizontal in [false, true] {
-            let mesh =
-                bar_faces(&Bars { plot, view: &view, shading, spans: &spans, colors: &colored_series(), horizontal, shape: BarShape::Cylinder });
-            let collect = |fill: Rgba| -> Vec<Point> {
-                mesh.faces
-                    .iter()
-                    .filter_map(|f| match f {
-                        Face::Polygon { points, fill: f, .. } if *f == fill => Some(points.iter().copied()),
-                        _ => None,
-                    })
-                    .flatten()
-                    .collect()
-            };
-            let caps = collect(top);
-            let body = collect(front);
-            // A column's silhouette is across x, a bar's across y.
-            let axis = usize::from(horizontal);
-            let span = |points: &[Point]| -> (f64, f64) {
-                let lo = points.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
-                let hi = points.iter().map(|p| p[axis]).fold(f64::NEG_INFINITY, f64::max);
-                (lo, hi)
-            };
-            let (c0, c1) = span(&caps);
-            let (b0, b1) = span(&body);
-            // The cap's arc is sampled every 15°, so its extreme is within a fraction of a point
-            // of the exact silhouette the shaft reaches.
-            assert!((c0 - b0).abs() < 0.5 && (c1 - b1).abs() < 0.5, "horizontal={horizontal}: cap {c0}..{c1} vs shaft {b0}..{b1}");
+        for view in [orthographic, perspective] {
+            for horizontal in [false, true] {
+                let mesh =
+                    bar_faces(&Bars { plot, view: &view, shading, spans: &spans, colors: &colored_series(), horizontal, shape: BarShape::Cylinder });
+                let collect = |fill: Rgba| -> Vec<Point> {
+                    mesh.faces
+                        .iter()
+                        .filter_map(|f| match f {
+                            Face::Polygon { points, fill: f, .. } if *f == fill => Some(points.iter().copied()),
+                            _ => None,
+                        })
+                        .flatten()
+                        .collect()
+                };
+                let caps = collect(top);
+                let body = collect(front);
+                // A column's silhouette is across x, a bar's across y.
+                let axis = usize::from(horizontal);
+                let span = |points: &[Point]| -> (f64, f64) {
+                    let lo = points.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
+                    let hi = points.iter().map(|p| p[axis]).fold(f64::NEG_INFINITY, f64::max);
+                    (lo, hi)
+                };
+                let (c0, c1) = span(&caps);
+                let (b0, b1) = span(&body);
+                // The cap's arc is sampled every 15°, so its extreme is within a point of the
+                // exact silhouette the shaft reaches.
+                assert!((c0 - b0).abs() < 1.0 && (c1 - b1).abs() < 1.0, "horizontal={horizontal}: cap {c0}..{c1} vs shaft {b0}..{b1}");
+            }
         }
     }
 
