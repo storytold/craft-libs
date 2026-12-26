@@ -3989,6 +3989,43 @@ fn a_right_click_in_the_rename_field_opens_its_edit_menu_and_keeps_the_rename() 
     assert_eq!(committed, ["Back"], "Select All selected the typed name, which the typing replaced");
 }
 
+/// The edit menu of a rename field closes (Escape) while the focus is elsewhere: the rename ends with a blur cancel
+/// with no input after the close, in the pass that follows the menu's last one.
+#[trial]
+fn a_rename_ends_by_itself_when_its_edit_menu_closes_with_the_focus_elsewhere() {
+    use craft_behavior::CancelReason;
+    use craft_ui::testing::pointer;
+    let (mut fixture, seen) = rig(|_| None);
+    let row = fixture.by_label(NAMES[0]).expect("the first row shows").rect.center();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    fixture.type_text("Cover").settle();
+    fixture.advance(1.0);
+    fixture.frame(vec![pointer::moved(row), pointer::secondary(row, true)]);
+    fixture.frame(vec![pointer::secondary(row, false)]).settle();
+    assert!(fixture.by_label("Select All").is_some(), "the edit menu opens over the field");
+    fixture.ctx().memory_mut(|memory| {
+        if let Some(focused) = memory.focused() {
+            memory.surrender_focus(focused);
+        }
+    });
+    fixture.settle();
+    assert!(fixture.by_label("Select All").is_some(), "the menu stays open while the focus is elsewhere");
+    fixture.advance(1.0);
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+    let mut passes = 0;
+    while fixture.repaint_delay().is_some() && passes < 64 {
+        fixture.advance(0.05);
+        fixture.idle(1);
+        passes += 1;
+    }
+    let blurred = |seen: &Events| {
+        seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Rename(EditEvent::Cancel { reason: CancelReason::Blur, .. })))
+    };
+    assert!(fixture.by_label("Select All").is_none(), "the menu is gone after {passes} passes");
+    assert!(blurred(&seen), "the rename ended without further input, after {passes} passes: {:?}", seen.borrow());
+}
+
 /// With `rename_selects_name`, the rename field selects a name without its extension, so typing keeps the extension; a
 /// name with no dot, or with only a leading one, is selected whole. Without it, the whole name is selected.
 #[trial]
