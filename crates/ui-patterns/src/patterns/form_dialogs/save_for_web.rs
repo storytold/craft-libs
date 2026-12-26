@@ -39,6 +39,8 @@ mod options;
 mod panes;
 
 #[cfg(feature = "suite")]
+pub(crate) mod caption_tests;
+#[cfg(feature = "suite")]
 pub(crate) mod stories;
 
 pub use panes::{BrowserPreview, WebPane};
@@ -186,20 +188,42 @@ craft_ui::words! {
         pause: "saveForWeb.pause" = "Pause";
         /// `{frame}` of `{total}` animation frames.
         frame: template "saveForWeb.frame" = "{frame} / {total}";
-        /// `{name}`, `{width}` and `{height}`: the Original pane's second caption line.
+        /// `{name}`, `{width}` and `{height}`. The dialog no longer writes it and keeps it for hosts that set it: the
+        /// Original pane's lines are `original_named` and its size (`size_k`).
         original_caption: template "saveForWeb.originalCaption" = "{name}  ·  {width} × {height} px";
         /// `{format}` and `{size}`: an encoded pane's first caption line ("JPG  48.2K").
         encoded_caption: template "saveForWeb.encodedCaption" = "{format}  {size}";
         /// `{seconds}` and `{speed}`: an encoded pane's second caption line.
         download: template "saveForWeb.download" = "{seconds} sec @ {speed}";
-        /// `{count}`: appended to the second line for indexed formats.
+        /// `{count}`. The dialog no longer writes it and keeps it for hosts that set it: the colour count is
+        /// `colors_summary`.
         color_count: template "saveForWeb.colorCount" = "  ·  {count} colors";
+        /// `{name}`: the Original pane's first caption line.
+        original_named: template "saveForWeb.originalNamed" = "Original: \"{name}\"";
+        /// `{n}`: a size from 1 K up in K of 1024 bytes ("2.505K").
+        size_k: template "saveForWeb.sizeK" = "{n}K";
+        /// Between the parts of an encoded pane's second caption line.
+        summary_join: "saveForWeb.summaryJoin" = "  ·  ";
+        /// `{n}`: the diffusion dither amount in the settings summary of an indexed format.
+        dither_summary: template "saveForWeb.ditherSummary" = "{n}% dither";
+        /// `{name}`: the palette method in the settings summary of an indexed format.
+        palette_summary: template "saveForWeb.paletteSummary" = "{name} palette";
+        /// `{count}`: the palette's colour count in the settings summary of an indexed format.
+        colors_summary: template "saveForWeb.colorsSummary" = "{count} colors";
+        /// `{count}` and `{lossy}`: the colour count and the Lossy amount in the settings summary of a lossy GIF.
+        colors_lossy_summary: template "saveForWeb.colorsLossySummary" = "{count} colors, {lossy} lossy";
+        /// `{lossy}`: the Lossy amount in the settings summary of a lossy GIF whose colour count is not known.
+        lossy_summary: template "saveForWeb.lossySummary" = "{lossy} lossy";
+        /// `{n}`: the JPEG quality in the settings summary.
+        quality_summary: template "saveForWeb.qualitySummary" = "{n} quality";
         /// Appended to the first line when the pane shows a reduced proxy.
         proxy: "saveForWeb.proxy" = "  ·  Proxy preview";
         /// `{name}` and `{number}`: the name of the 4-Up variant panes after the first.
         optimized_variant: template "saveForWeb.optimizedVariant" = "{name} {number}";
         /// `{pane}`, `{first}` and `{second}`: the accessible name of a pane.
         pane_name: template "saveForWeb.paneName" = "{pane}: {first}, {second}";
+        /// `{first}` and `{second}`: the Original pane's accessible name, its two caption lines.
+        original_pane_name: template "saveForWeb.originalPaneName" = "{first}, {second}";
         /// The pane waits for the app's encode.
         pane_pending: "saveForWeb.panePending" = "Encoding";
         slices: "saveForWeb.slices" = "Slices";

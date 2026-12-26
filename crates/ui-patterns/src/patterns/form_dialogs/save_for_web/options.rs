@@ -388,7 +388,7 @@ fn quality_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpt
 }
 
 /// The word of the palette method `table`.
-fn color_table_name(words: &SaveForWebWords, table: ColorTable) -> Label {
+pub(super) fn color_table_name(words: &SaveForWebWords, table: ColorTable) -> Label {
     match table {
         ColorTable::Perceptual => words.perceptual.clone(),
         ColorTable::Selective => words.selective.clone(),

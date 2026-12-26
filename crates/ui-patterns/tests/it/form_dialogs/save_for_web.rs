@@ -26,8 +26,8 @@ const AFTER_PLAY: f64 = 3.0 * FRAME;
 
 const IMAGE: PixelSize = PixelSize::new(200, 100);
 
-/// The Original pane's accessible name for `IMAGE` named `poster.psd`.
-const ORIGINAL_PANE: &str = "Original: Original, poster.psd  ·  200 × 100 px";
+/// The Original pane's accessible name for `IMAGE` named `poster.psd`: 200 x 100 x 3 bytes are 58.6 K.
+const ORIGINAL_PANE: &str = "Original: \"poster.psd\", 58.6K";
 
 fn texture() -> SizedTexture {
     SizedTexture::new(egui::TextureId::Managed(1), Vec2::new(200.0, 100.0))
@@ -1225,10 +1225,11 @@ fn a_palette_answer_in_a_measured_frame_shifts_the_entry_once() {
     assert_eq!(table_events(&host), vec![shift], "the answer shifts the opened entry's colour once");
 }
 
-/// The rects of the preview panes the view shows, found by their accessible names (`{pane}: {first}, {second}`).
+/// The rects of the preview panes the view shows, found by their accessible names (`{pane}: {first}, {second}`; the
+/// Original's first caption line alone also starts with `Original: ` but has no second part).
 fn pane_rects(fixture: &Fixture) -> Vec<Rect> {
     let tree = fixture.tree();
-    let is_pane = |name: &str| (name.starts_with("Original") || name.starts_with("Optimized")) && name.contains(": ");
+    let is_pane = |name: &str| (name.starts_with("Original") || name.starts_with("Optimized")) && name.contains(": ") && name.contains(", ");
     tree.keys().into_iter().filter(|key| tree.name_of(*key).is_some_and(is_pane)).filter_map(|key| fixture.target(key)).map(|t| t.rect).collect()
 }
 
@@ -1368,8 +1369,8 @@ fn four_up_gives_the_comparison_the_width_the_settings_leave() {
     assert!(format.left() > comparison.right() && format.right() < dialog.right(), "the Format control stays beside the comparison: {format:?}");
 }
 
-/// The last caption line of the Original pane for `IMAGE`.
-const ORIGINAL_CAPTION: &str = "poster.psd  ·  200 × 100 px";
+/// The last caption line of the Original pane for `IMAGE`: its uncompressed size.
+const ORIGINAL_CAPTION: &str = "58.6K";
 
 /// Turns the wheel by `dy` in several frames with the pointer at `pos`.
 fn wheel_at(fixture: &mut Fixture, pos: Pos2, dy: f32) {
