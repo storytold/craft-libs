@@ -1013,13 +1013,19 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
     /// point. A context request opens the tab menu when the dock gave one, and the group menu otherwise; the button
     /// always opens the group menu. Its rows are built only while it is open.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
+        let behind_id = sub(cx.core.id, MENU_BEHIND);
         if self.menu.is_none() && self.tab_menu.is_empty() {
+            // Every row was withdrawn: the request of a tab behind the shown one ends with them, so rows that come back
+            // open no menu for that tab without a new request.
+            if cx.core.memory.recall::<MenuBehind>(behind_id).0.is_some() {
+                cx.core.memory.shown::<MenuBehind>(behind_id).0 = None;
+                cx.popup("panel_menu").close(cx);
+            }
             return;
         }
         let popup = cx.popup("panel_menu");
         let at_id = sub(cx.core.id, MENU_AT);
         let hidden_id = sub(cx.core.id, SHOW_HIDDEN);
-        let behind_id = sub(cx.core.id, MENU_BEHIND);
         if !popup.is_open(cx) {
             cx.core.memory.shown::<MenuAt>(at_id).0 = None;
             cx.core.memory.shown::<MenuBehind>(behind_id).0 = None;
@@ -1037,8 +1043,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         let behind = at.and(cx.core.memory.shown::<MenuBehind>(behind_id).0);
         // The panel came to the front, left the group or lost its rows while its menu was open: no other panel's rows
         // take its place under the pointer.
-        if behind.is_some_and(|key| self.behind_menu.is_none() || key == self.active || !self.panels.as_slice().iter().any(|panel| panel.key == key))
-        {
+        if behind.is_some_and(|key| !self.opens_behind() || key == self.active || !self.panels.as_slice().iter().any(|panel| panel.key == key)) {
             popup.close(cx);
             return;
         }

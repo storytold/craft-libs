@@ -3048,8 +3048,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         for panel in output.closed.into_iter().filter_map(|key| scene.panel(key)) {
             self.report.actions.push(Action::close(panel.clone()).into());
         }
-        if let Some(item) = output.item {
-            self.pick(output.item_panel.and_then(|key| scene.panel(key)).unwrap_or(shown), item);
+        // A row of a tab behind the shown one acts on that panel; when it is gone, the pick is dropped rather than
+        // handed to the shown panel.
+        let target = match output.item_panel {
+            Some(key) => scene.panel(key),
+            None => Some(shown),
+        };
+        if let (Some(item), Some(target)) = (output.item, target) {
+            self.pick(target, item);
         }
         self.run_shown(shown, output.commands, source, &space);
         // A double click on the grip or the empty tab strip runs Minimize, so the host's hold stops it too.
