@@ -301,7 +301,9 @@ fn add_custom_styles(doc: &mut Document, named: &[super::styles::NamedStyle], od
             contextual_spacing: look.contextual,
             bidi: look.rtl.filter(|r| *r),
             // The document's nine levels; ODF's tenth is the last of them.
-            outline_level: def.outline.map(|o| o.clamp(1, 9) - 1),
+            // Body text (9, as Word's TOC Heading) where the style states none: not its parent's
+            // level, nor that level's number (storytold/wordcraft#11175).
+            outline_level: def.outline.map(|o| o.clamp(1, 9) - 1).or(def.body_text.then_some(9)),
             ..Default::default()
         };
         let name = super::writer::generating_style(name).map_or_else(|| def.name.clone(), |(_, n)| n);

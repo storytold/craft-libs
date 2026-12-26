@@ -436,3 +436,21 @@ fn a_style_with_a_heading_numbered_by_its_own_level_stays_on_the_outline() {
     let xml = saved(r#"<text:h text:style-name="Low" text:outline-level="3">a</text:h>"#);
     assert!(style_of(&xml, "Low").contains(r#"style:list-style-name="""#), "{xml}");
 }
+
+/// A style based on a numbered heading that states no outline level (LibreOffice's Contents
+/// Heading) is body text: no number from its parent, and the chapters after it keep theirs.
+#[test]
+fn an_empty_outline_level_keeps_a_style_based_on_a_heading_out_of_the_outline() {
+    let styles = format!(
+        r#"<style:style style:name="Heading_20_1" style:display-name="Heading 1" style:family="paragraph" style:default-outline-level="1"/><style:style style:name="Contents_20_Heading" style:display-name="Contents Heading" style:family="paragraph" style:parent-style-name="Heading_20_1" style:default-outline-level=""/>{NUMBERED}"#
+    );
+    let body = r#"<text:p text:style-name="Contents_20_Heading">Contents</text:p><text:h text:style-name="Heading_20_1" text:outline-level="1">Scope</text:h><text:h text:style-name="Heading_20_1" text:outline-level="1">Method</text:h>"#;
+    let d = in_custom_style(&styles, body);
+    let want = vec![None, Some(0), Some(0)];
+    assert_eq!(number_levels(&d), want);
+    let title = d.body[0].as_para().unwrap().props.clone();
+    assert_eq!(d.styles.resolve_para(&title).outline_level, None, "not a heading");
+    // Written and read back, it is still body text.
+    let saved = crate::text::tests::export_model(&d).unwrap();
+    assert_eq!(number_levels(&import(&saved).unwrap()), want);
+}

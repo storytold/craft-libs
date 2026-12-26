@@ -185,7 +185,12 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
             })
             .unwrap_or_default();
         let parent = odf_parent(doc, st.based_on.as_deref());
-        let outline = pp.outline_level.filter(|l| *l < 9).map(|l| outline_attrs(doc, l + 1, pp, on_outline.contains(&id))).unwrap_or_default();
+        // Body text states its empty level, or the style would take its parent's (a heading's).
+        let outline = match pp.outline_level {
+            Some(l) if l < 9 => outline_attrs(doc, l + 1, pp, on_outline.contains(&id)),
+            Some(_) => " style:default-outline-level=\"\"".into(),
+            None => String::new(),
+        };
         s.push_str(&format!(
             "<style:style style:name=\"{}\" style:display-name=\"{}\" style:family=\"paragraph\" style:parent-style-name=\"{parent}\"{outline}><style:paragraph-properties{attrs}>{tabs}</style:paragraph-properties><style:text-properties{}/></style:style>",
             super::writer::odf_name(&id),
