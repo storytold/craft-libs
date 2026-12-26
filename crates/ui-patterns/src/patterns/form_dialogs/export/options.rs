@@ -398,7 +398,7 @@ impl<'a> FormatOptionsDialog<'a> {
         FormatOptionsDialog { kind, open: None, initial: None, estimate: None, tiff: TiffDocument::default(), values: None, opening: None }
     }
 
-    /// Offers the TIFF rows of a document: Discard Layers when it has `layered`, Save Transparency when it is
+    /// Offers the TIFF rows of a document: Discard Layers when it has `layered`, Save Transparency enabled when it is
     /// `transparent`, and the layered-file note with Don't show again when `layer_note` is set (while the layers are
     /// kept). Without this call the dialog offers every row.
     pub fn tiff_document(mut self, layered: bool, transparent: bool, layer_note: bool) -> Self {
@@ -683,7 +683,7 @@ fn params(words: &FormatOptionsWords, start: FormatOptions, tiff: TiffDocument) 
 
 /// The TIFF rows of `document`: for a layered one the note, Discard Layers and Don't show again (the note and Don't
 /// show again only when the app asks about layers, and only while the layers are kept), then Compression and Save Image
-/// Pyramid, and Save Transparency for a transparent one.
+/// Pyramid, and Save Transparency (disabled on an opaque document).
 fn tiff_params(words: &FormatOptionsWords, options: TiffOptions, document: TiffDocument) -> Vec<Param> {
     let mut rows = Vec::new();
     if document.layered {
@@ -712,9 +712,8 @@ fn tiff_params(words: &FormatOptionsWords, options: TiffOptions, document: TiffD
         .collect();
     rows.push(Param::new(COMPRESSION, words.compression.clone(), ParamKind::radio(compressions, Some(options.compression.id().to_owned()))));
     rows.push(Param::new(PYRAMID, words.pyramid.clone(), ParamKind::bool(options.pyramid)));
-    if document.transparent {
-        rows.push(Param::new(TRANSPARENCY, words.transparency.clone(), ParamKind::bool(options.transparency)));
-    }
+    let transparency = Param::new(TRANSPARENCY, words.transparency.clone(), ParamKind::bool(document.transparent && options.transparency));
+    rows.push(if document.transparent { transparency } else { transparency.disabled() });
     rows
 }
 
