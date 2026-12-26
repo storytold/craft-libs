@@ -1897,6 +1897,10 @@ const CT_XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheet
 
 /// A package holding one inline chart (3 × 1.5 in) with its workbook and colour style parts.
 fn chart_docx() -> Vec<u8> {
+    chart_docx_with_part(CHART_XML)
+}
+
+fn chart_docx_with_part(chart: &str) -> Vec<u8> {
     let body = r#"<w:p><w:r><w:t>Sales</w:t></w:r><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="2743200" cy="1371600"/><wp:docPr id="1" name="Chart 1"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId7"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
     let chart_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/package" Target="../embeddings/Microsoft_Excel_Worksheet.xlsx"/><Relationship Id="rId2" Type="http://schemas.microsoft.com/office/2011/relationships/chartColorStyle" Target="colors1.xml"/></Relationships>"#;
     let types = format!(
@@ -1907,7 +1911,7 @@ fn chart_docx() -> Vec<u8> {
         &[("rId7", "chart", "charts/chart1.xml")],
         &[
             ("[Content_Types].xml", &types),
-            ("word/charts/chart1.xml", CHART_XML),
+            ("word/charts/chart1.xml", chart),
             ("word/charts/_rels/chart1.xml.rels", chart_rels),
             ("word/charts/colors1.xml", COLORS_XML),
             ("word/embeddings/Microsoft_Excel_Worksheet.xlsx", WORKBOOK),
@@ -2010,6 +2014,31 @@ fn chart_round_trips_with_its_parts() {
     let again = unzip(&craft_docx::write(&back).unwrap());
     let ids = attr_values(&text(&again, "word/document.xml"), "c:chart", "r:id");
     check_chart(&again, &ids[0]);
+}
+
+#[test]
+fn an_imported_chart_keeps_its_crossing_and_tick_label_position_on_save() {
+    let chart = CHART_XML
+        .replace("<c:barChart>", r#"<c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/>"#)
+        .replace(
+            "</c:barChart>",
+            r#"<c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:axPos val="r"/><c:tickLblPos val="high"/><c:crossAx val="2"/><c:crosses val="autoZero"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="maxMin"/><c:max val="10"/><c:min val="0"/></c:scaling><c:axPos val="b"/><c:crossAx val="1"/><c:crossesAt val="4.25"/></c:valAx>"#,
+        );
+    let mut saved = chart_docx_with_part(&chart);
+    for _ in 0..2 {
+        let doc = craft_docx::read(&saved).unwrap();
+        let graphics = graphics(&doc);
+        let [InlineObject::Graphic { graphic, .. }] = graphics.as_slice() else { panic!("{graphics:?}") };
+        assert!(!graphic.items.is_empty() && graphic.source.is_some() && graphic.chart.is_none());
+
+        saved = craft_docx::write(&doc).unwrap();
+        let files = unzip(&saved);
+        let ids = attr_values(&text(&files, "word/document.xml"), "c:chart", "r:id");
+        let [id] = ids.as_slice() else { panic!("{ids:?}") };
+        let (kind, target) = rel(&text(&files, "word/_rels/document.xml.rels"), id);
+        assert!(kind.ends_with("/chart"));
+        assert_eq!(text(&files, &part_at("word", &target)), chart);
+    }
 }
 
 // ---- Office 2016 charts (cx:chart) written back with their fallback picture (#997) ----
