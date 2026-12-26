@@ -953,3 +953,40 @@ fn a_gradient_or_pattern_page_background_keeps_its_fallback_in_odt() {
         "a pattern's tile picture is written as the page's bitmap: {styles}"
     );
 }
+
+/// A DOCX-style one-bit pattern tile is exported as a coloured bitmap: its set bits take the
+/// pattern's `fore` colour and the rest its `back` (Word's tile palette itself is black/white).
+#[test]
+fn a_one_bit_pattern_tile_is_exported_with_the_patterns_colours() {
+    use craft_wordmodel::PagePattern;
+    // An 8 x 8 one-bit BMP as Word writes a pattern tile: palette index 0 black, 1 white, rows
+    // bottom-up, the leftmost pixel the high bit; every other column is set here.
+    let mut tile = vec![0u8; 94];
+    tile[..2].copy_from_slice(b"BM");
+    tile[10..14].copy_from_slice(&62u32.to_le_bytes());
+    tile[14..18].copy_from_slice(&40u32.to_le_bytes());
+    tile[18..22].copy_from_slice(&8u32.to_le_bytes());
+    tile[22..26].copy_from_slice(&8u32.to_le_bytes());
+    tile[26..28].copy_from_slice(&1u16.to_le_bytes());
+    tile[28..30].copy_from_slice(&1u16.to_le_bytes());
+    tile[54..62].copy_from_slice(&[0, 0, 0, 0, 255, 255, 255, 0]);
+    for r in 0..8 {
+        tile[62 + r * 4] = 0xAA;
+    }
+    let (fore, back) = (Rgb(0x33, 0x66, 0x99), Rgb(0xEE, 0xE8, 0xD8));
+    let mut d = Document::new();
+    let media = d.add_media(tile, "bmp");
+    d.settings.page_pattern = Some(PagePattern { preset: "Fancy weave".into(), fore, back, transparency: 0.0, media });
+    let saved = export(&d).unwrap();
+    let styles = crate::text::tests::entry(&saved, "styles.xml");
+    assert!(styles.contains(r#"draw:fill="bitmap""#) && styles.contains(r#"xlink:href="Pictures/page-background.bmp""#), "{styles}");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&saved)).unwrap();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut archive.by_name("Pictures/page-background.bmp").unwrap(), &mut bytes).unwrap();
+    assert_eq!(&bytes[..2], b"BM", "the tile is still a bitmap");
+    assert_eq!(u16::from_le_bytes([bytes[28], bytes[29]]), 24, "and a coloured one: {:?}", &bytes[..54]);
+    let pixels = &bytes[54..];
+    assert!(pixels.chunks_exact(3).any(|p| p == [fore.2, fore.1, fore.0]), "set bits carry fore: {pixels:?}");
+    assert!(pixels.chunks_exact(3).any(|p| p == [back.2, back.1, back.0]), "clear bits carry back: {pixels:?}");
+    assert!(!pixels.chunks_exact(3).any(|p| p == [0, 0, 0] || p == [255, 255, 255]), "no palette black or white is left: {pixels:?}");
+}

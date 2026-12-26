@@ -449,6 +449,21 @@ fn a_retained_extra_does_not_keep_a_relationship_id() {
     assert!(r.settings.page_picture.is_some(), "the picture still resolves through the new relationship");
 }
 
+/// A child attribute `push_child` would refuse — an oversized value or a name it cannot write —
+/// does not use up the extras' attribute limit: the valid attributes after it are still kept.
+#[test]
+fn refused_child_attributes_do_not_use_up_the_extras_limit() {
+    let big = "x".repeat(craft_wordmodel::MAX_FILL_EXTRA_VALUE + 1);
+    let attrs: String = (0..craft_wordmodel::MAX_FILL_EXTRA_ATTRS).map(|i| format!(r#" o:k{i}="{big}""#)).collect();
+    let markup = format!(
+        r#"<w:background><v:background><v:fill type="solid"><v:extrusion{attrs} v:ext="view" on="f"/></v:fill></v:background></w:background>"#
+    );
+    let d = read_markup(&markup);
+    let child = d.settings.page_fill_extra.children.iter().find(|c| c.name == "v:extrusion").expect("the child is kept");
+    assert!(child.attrs.contains(&("v:ext".to_string(), "view".to_string())), "a valid attribute after oversized ones is kept: {:?}", child.attrs);
+    assert_eq!(child.attrs.len(), 2, "only the writable, in-limit attributes are kept: {:?}", child.attrs);
+}
+
 /// The writer's own `method="none"` gives way only to a `method` extra `write_fill` really writes:
 /// one past the extras' attribute limit or with an oversized value is not written, so the
 /// generated default stays instead of the VML default `sigma` applying.

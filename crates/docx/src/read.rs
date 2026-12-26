@@ -30,8 +30,8 @@ use craft_wordmodel::section::NumFormat;
 use craft_wordmodel::styles::{PartFormat, Style, StyleKind, StyleSheet, TablePart, TableStyleParts};
 use craft_wordmodel::wordart::{GradStop, MAX_STOPS};
 use craft_wordmodel::{
-    Block, Blocks, Comment, Document, InlineObject, MAX_FILL_EXTRA_ATTRS, MAX_FILL_EXTRA_CHILDREN, MissingPicture, MissingPictureReason, PagePicture,
-    Paragraph, PartKind, Revision, RevisionKind, Zoom, ZoomFit, para_block,
+    Block, Blocks, Comment, Document, InlineObject, MAX_FILL_EXTRA_ATTRS, MAX_FILL_EXTRA_CHILDREN, MAX_FILL_EXTRA_VALUE, MissingPicture,
+    MissingPictureReason, PageFillExtra, PagePicture, Paragraph, PartKind, Revision, RevisionKind, Zoom, ZoomFit, para_block,
 };
 
 use crate::DocxError;
@@ -511,10 +511,16 @@ fn read_page_background(r: &mut Reader<'_>, root: &El, rels: &Rels) {
         }
     }
     // `push_child` takes only the attributes it can keep, within the child limit; a child's
-    // relationship attributes go the way of the fill's own.
+    // relationship attributes go the way of the fill's own, and an attribute `push_child` would
+    // refuse (a name it cannot write, an oversized value) does not use up the limit.
     for child in fill.els().take(MAX_FILL_EXTRA_CHILDREN) {
-        let attrs: Vec<(String, String)> =
-            child.attrs.iter().filter(|(k, _)| !crate::xml::is_rel_attr(&child.name, k)).take(MAX_FILL_EXTRA_ATTRS).cloned().collect();
+        let attrs: Vec<(String, String)> = child
+            .attrs
+            .iter()
+            .filter(|(k, v)| !crate::xml::is_rel_attr(&child.name, k) && PageFillExtra::writable_name(k) && v.len() <= MAX_FILL_EXTRA_VALUE)
+            .take(MAX_FILL_EXTRA_ATTRS)
+            .cloned()
+            .collect();
         extra.push_child(&child.name, &attrs);
     }
     let kind = fill.attr("type").unwrap_or("").trim();

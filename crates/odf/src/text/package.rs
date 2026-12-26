@@ -1539,27 +1539,79 @@ fn fill_image_name(name: &str) -> String {
     if out.is_empty() { "PageBackground".to_string() } else { out }
 }
 
+/// A pattern's tile as a coloured 24-bit BMP when `data` is a one-bit BMP (the 8x8 tile Word
+/// stores): its set bits are the pattern's `fore`, the rest its `back`. `None` for any other
+/// picture, which is written as it is.
+fn coloured_pattern_tile(data: &[u8], fore: craft_wordmodel::props::Rgb, back: craft_wordmodel::props::Rgb) -> Option<Vec<u8>> {
+    // `BM`, a 40-byte DIB header, depth 1, a bottom-up image of 1..=256 pixels each way.
+    if data.len() < 62 || &data[..2] != b"BM" || u16::from_le_bytes([data[28], data[29]]) != 1 {
+        return None;
+    }
+    let u32_at = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let (width, height) = (u32_at(18)? as usize, u32_at(22)? as usize);
+    if !(1..=256).contains(&width) || !(1..=256).contains(&height) {
+        return None;
+    }
+    let (offset, stride) = (u32_at(10)? as usize, width.div_ceil(32) * 4);
+    if data.len() < offset.checked_add(stride.checked_mul(height)?)? {
+        return None;
+    }
+    // 24 bits a pixel, bottom-up, rows padded to four bytes like the source's.
+    let row = (width * 3).div_ceil(4) * 4;
+    let mut out = Vec::with_capacity(54 + row * height);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&((54 + row * height) as u32).to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&54u32.to_le_bytes());
+    for v in [40u32, width as u32, height as u32] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    for v in [0u32, (row * height) as u32, 2835, 2835, 0, 0] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for r in 0..height {
+        let src = &data[offset + r * stride..offset + r * stride + width.div_ceil(8)];
+        let at = out.len();
+        for x in 0..width {
+            // The leftmost pixel is the high bit; a set bit is palette index 1, the fore colour.
+            let c = if src[x / 8] >> (7 - x % 8) & 1 == 1 { fore } else { back };
+            out.extend_from_slice(&[c.2, c.1, c.0]);
+        }
+        out.resize(at + row, 0);
+    }
+    Some(out)
+}
+
 /// `styles` with the page background picture (Design › Page Color › Fill Effects › Picture) in
 /// each page layout (§17.3 `style:background-image`, first in `style:page-layout-properties`, and
 /// modern ODF 1.2/1.3 §16.42 `draw:fill="bitmap"` with `draw:fill-image`), the picture written
 /// into the package by `w`: tiled, stretched, or centred at its own size (§20.249 `style:repeat`).
 fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String {
     // The picture the page shows: its own, or a pattern's tile (Word keeps a pattern as its 8x8
-    // tile picture, which the page layout carried as its bitmap before patterns were modelled).
-    let (media, fill_type, title) = match (doc.settings.page_picture.as_ref(), doc.settings.page_pattern.as_ref()) {
-        (Some(pic), _) => (pic.media.as_str(), pic.fill_type.as_str(), pic.title.as_str()),
-        (None, Some(pat)) if !pat.media.is_empty() => (pat.media.as_str(), "tile", pat.preset.as_str()),
+    // one-bit tile picture, which the page layout carried as its bitmap before patterns were
+    // modelled); a one-bit tile is recoloured with the pattern's own two colours.
+    let mut recoloured: Option<Vec<u8>> = None;
+    let (raw, fill_type, title) = match (doc.settings.page_picture.as_ref(), doc.settings.page_pattern.as_ref()) {
+        (Some(pic), _) => (doc.media.get(&pic.media), pic.fill_type.as_str(), pic.title.as_str()),
+        (None, Some(pat)) if !pat.media.is_empty() => {
+            let raw = doc.media.get(&pat.media);
+            recoloured = raw.and_then(|data| coloured_pattern_tile(data, pat.fore, pat.back));
+            (raw, "tile", pat.preset.as_str())
+        }
         _ => return styles,
     };
-    let Some(data) = doc.media.get(media) else { return styles };
+    let Some(raw) = raw else { return styles };
+    let data: &[u8] = recoloured.as_deref().unwrap_or(raw);
     let Some(ext) = model::sniff_image(data) else { return styles };
     let kept = doc.kept.of("odt");
     // A kept package file holding these bytes is this picture already: its path is reused, so
     // saving what was opened doesn't add a copy on every save.
-    let same_kept = |path: &str| kept.is_some_and(|k| k.files.get(path).is_some_and(|b| b.as_slice() == data.as_slice()));
+    let same_kept = |path: &str| kept.is_some_and(|k| k.files.get(path).is_some_and(|b| b.as_slice() == data));
     let mut name = format!("Pictures/page-background.{ext}");
     let mut pic_n = 1;
-    while (w.reserved.contains(&name) && !same_kept(&name)) || w.pictures.iter().any(|(n, d, _)| n == &name && d.as_slice() != data.as_slice()) {
+    while (w.reserved.contains(&name) && !same_kept(&name)) || w.pictures.iter().any(|(n, d, _)| n == &name && d.as_slice() != data) {
         name = format!("Pictures/page-background-{pic_n}.{ext}");
         pic_n += 1;
     }
@@ -1586,7 +1638,7 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
     // The definition under this name is this picture when its path is ours, or a kept file with
     // the same bytes: then the file's name is reused instead of a copy being added.
     let same_picture =
-        |href: &str, w: &Writer| href == name || same_kept(href) || w.pictures.iter().any(|(n, d, _)| n == href && d.as_slice() == data.as_slice());
+        |href: &str, w: &Writer| href == name || same_kept(href) || w.pictures.iter().any(|(n, d, _)| n == href && d.as_slice() == data);
     let mut n = 1;
     while let Some(href) = fill_images.get(&fill_name) {
         let href = href.clone();
@@ -1598,7 +1650,7 @@ fn page_background(doc: &Document, w: &mut Writer, mut styles: String) -> String
         n += 1;
     }
     if !w.pictures.iter().any(|(n, _, _)| *n == name) {
-        w.pictures.push((name.clone(), data.clone(), model::mime_of(ext).to_string()));
+        w.pictures.push((name.clone(), std::sync::Arc::new(data.to_vec()), model::mime_of(ext).to_string()));
     }
     let fill_image_def =
         format!("<draw:fill-image draw:name=\"{}\" xlink:href=\"{}\" xlink:type=\"simple\" xlink:actuate=\"onLoad\"/>", x(&fill_name), x(&name));
