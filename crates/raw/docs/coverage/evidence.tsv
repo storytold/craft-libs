@@ -428,19 +428,19 @@ Pentax	K-3 II († see note)	verified	corpus: crates/raw/tests/it/body_corpus.rs
 Pentax	K-7	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned sensor hash, camera-JPEG check)
 Samsung	TL500 (EX1)	verified	corpus: crates/raw/tests/it/corpus.rs (xtask RAW_SAMPLES)
 Sony	A100 (DSLR-A100)	preview	issue #702 fixed (#774): opens from its embedded JPEG; its raw (no CFA image IFD) is not decoded
-Sony	A200 (DSLR-A200)	preview	issue #535: preview-only on the raw.pixls.us sample
-Sony	A230 (DSLR-A230)	preview	issue #535: preview-only on the raw.pixls.us sample
-Sony	A290 (DSLR-A290)	preview	issue #535: preview-only on the raw.pixls.us sample
+Sony	A200 (DSLR-A200)	verified	raw.pixls.us CC0 2271 (type 3, docs/arw-type3.md)
+Sony	A230 (DSLR-A230)	verified	raw.pixls.us CC0 2448 (type 3, docs/arw-type3.md)
+Sony	A290 (DSLR-A290)	verified	raw.pixls.us CC0 2730 (type 3, docs/arw-type3.md)
 Sony	A300 (DSLR-A300)	preview	issue #535: preview-only on the raw.pixls.us sample
 Sony	A3000 (ILCE-3000)	verified	issue #535: raw.pixls.us bulk check of all 100 Sony bodies (decodes; BL/WL/crop/WB vs ExifTool)
 Sony	A33 (SLT-A33)	verified	issue #535: raw.pixls.us bulk check of all 100 Sony bodies (decodes; BL/WL/crop/WB vs ExifTool)
 Sony	A330 (DSLR A330)	preview	issue #535: preview-only on the raw.pixls.us sample
 Sony	A35 (SLT-A35)	verified	issue #535: raw.pixls.us bulk check of all 100 Sony bodies (decodes; BL/WL/crop/WB vs ExifTool)
-Sony	A350 (DSLR-A350)	preview	issue #535: preview-only on the raw.pixls.us sample
+Sony	A350 (DSLR-A350)	verified	raw.pixls.us CC0 2053 (type 3, docs/arw-type3.md)
 Sony	A3500 (ILCE-3500)	verified	issue #535: raw.pixls.us bulk check of all 100 Sony bodies (decodes; BL/WL/crop/WB vs ExifTool)
 Sony	A37 (SLT-A37)	verified	issue #535: raw.pixls.us bulk check of all 100 Sony bodies (decodes; BL/WL/crop/WB vs ExifTool)
-Sony	A380 (DSLR-A380)	preview	issue #535: preview-only on the raw.pixls.us sample
-Sony	A390 (DSLR-A390)	preview	issue #535: preview-only on the raw.pixls.us sample
+Sony	A380 (DSLR-A380)	verified	raw.pixls.us CC0 5346 (type 3, docs/arw-type3.md)
+Sony	A390 (DSLR-A390)	verified	raw.pixls.us CC0 2497 (type 3, docs/arw-type3.md)
 Sony	A450 (DSLR-A450)	verified	issue #535: raw.pixls.us bulk check of all 100 Sony bodies (decodes; BL/WL/crop/WB vs ExifTool)
 Sony	A500 (DSLR-A500)	verified	issue #535: raw.pixls.us bulk check of all 100 Sony bodies (decodes; BL/WL/crop/WB vs ExifTool)
 Sony	A5000 (ILCE-5000)	verified	issue #535: raw.pixls.us bulk check of all 100 Sony bodies (decodes; BL/WL/crop/WB vs ExifTool)

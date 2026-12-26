@@ -1279,14 +1279,14 @@ Sony	A7R VI (ILCE-7RM6) (** see note)	ARW	2025	unverified	ARW decoder (uncompres
 Sony	A99 (SLT-A99V)	ARW	2012	verified	issue #535: raw.pixls.us bulk check of all 100 Sony bodies
 Sony	A99 II (ILCA-99M2)	ARW	2015	verified	issue #535: raw.pixls.us bulk check of all 100 Sony bodies (decodes; BL/WL/crop/WB vs ExifTool)
 Sony	A100 (DSLR-A100)	ARW	2005	unsupported	issue #702: regression, refused as not a readable photo
-Sony	A200 (DSLR-A200)	ARW	2007	preview	issue #535: preview-only on the raw.pixls.us sample
-Sony	A230 (DSLR-A230)	ARW	2008	preview	issue #535: preview-only on the raw.pixls.us sample
-Sony	A290 (DSLR-A290)	ARW	2010	preview	issue #535: preview-only on the raw.pixls.us sample
+Sony	A200 (DSLR-A200)	ARW	2007	verified	raw.pixls.us CC0 2271 (type 3, docs/arw-type3.md)
+Sony	A230 (DSLR-A230)	ARW	2008	verified	raw.pixls.us CC0 2448 (type 3, docs/arw-type3.md)
+Sony	A290 (DSLR-A290)	ARW	2010	verified	raw.pixls.us CC0 2730 (type 3, docs/arw-type3.md)
 Sony	A300 (DSLR-A300)	ARW	2007	preview	issue #535: preview-only on the raw.pixls.us sample
 Sony	A330 (DSLR A330)	ARW	2008	preview	issue #535: preview-only on the raw.pixls.us sample
-Sony	A350 (DSLR-A350)	ARW	2007	preview	issue #535: preview-only on the raw.pixls.us sample
-Sony	A380 (DSLR-A380)	ARW	2008	preview	issue #535: preview-only on the raw.pixls.us sample
-Sony	A390 (DSLR-A390)	ARW	2010	preview	issue #535: preview-only on the raw.pixls.us sample
+Sony	A350 (DSLR-A350)	ARW	2007	verified	raw.pixls.us CC0 2053 (type 3, docs/arw-type3.md)
+Sony	A380 (DSLR-A380)	ARW	2008	verified	raw.pixls.us CC0 5346 (type 3, docs/arw-type3.md)
+Sony	A390 (DSLR-A390)	ARW	2010	verified	raw.pixls.us CC0 2497 (type 3, docs/arw-type3.md)
 Sony	A450 (DSLR-A450)	ARW	2010	verified	issue #535: raw.pixls.us bulk check of all 100 Sony bodies (decodes; BL/WL/crop/WB vs ExifTool)
 Sony	A500 (DSLR-A500)	ARW	2008	verified	issue #535: raw.pixls.us bulk check of all 100 Sony bodies (decodes; BL/WL/crop/WB vs ExifTool)
 Sony	A550 (DSLR-A550)	ARW	2008	verified	issue #535: raw.pixls.us bulk check of all 100 Sony bodies (decodes; BL/WL/crop/WB vs ExifTool)
