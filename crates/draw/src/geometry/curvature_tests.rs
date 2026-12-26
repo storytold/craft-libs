@@ -101,6 +101,28 @@ fn a_straight_run_that_starts_to_bend_has_no_kink() {
     }
 }
 
+// Anchors that come into line where the path turns back: the handles do not jump as the fold becomes exact, be the last
+// anchor on that line (no handles at a fold then) or off it.
+#[trial]
+fn an_exact_fold_has_the_handles_of_a_narrow_one() {
+    for (last, closed) in [(p(200.0, 0.0), false), (p(200.0, 0.0), true), (p(100.0, 1000.0), false)] {
+        let handles = |moved: usize, y: f64| {
+            let mut anchors = [p(0.0, 0.0), p(100.0, 0.0), p(10.0, 0.0), last];
+            anchors[moved].y += y;
+            curvature_handles(&anchors, &[], closed)
+        };
+        let exact = handles(0, 0.0);
+        if last.y == 0.0 {
+            assert_eq!(exact[1..3], [(p(100.0, 0.0), p(100.0, 0.0)), (p(10.0, 0.0), p(10.0, 0.0))]);
+        }
+        for (moved, y) in (0..4).flat_map(|i| [(i, 1e-5), (i, -1e-5)]) {
+            for (i, (a, b)) in exact.iter().zip(handles(moved, y)).enumerate() {
+                assert!(a.0.distance(b.0) < 0.1 && a.1.distance(b.1) < 0.1, "{last:?} {closed}, anchor {moved} at {y}: {i} {a:?} {b:?}");
+            }
+        }
+    }
+}
+
 // Coincident, collinear and doubled-back anchors give finite handles no longer than their segment.
 #[trial]
 fn degenerate_anchors_give_finite_handles() {
@@ -155,4 +177,19 @@ fn a_carried_run_keeps_the_kept_knots_and_bends_knot_0_in_line_when_closed() {
     let toward = flat[1].0;
     let want = anchor + (anchor - toward) / anchor.distance(toward) * anchor.distance(bent);
     assert!(closed[0].0.distance(want) < 1e-9, "{:?} vs {want:?}", closed[0].0);
+}
+
+// Whether anchors lie on one line does not depend on the scale of the coordinates, so a drawing in huge units has the
+// handles of the same drawing in small ones.
+#[trial]
+fn the_handles_do_not_depend_on_the_scale_of_the_coordinates() {
+    let shape = [p(100.0, 0.0), p(0.0, 0.0), p(10.0, 0.001), p(50.0, 70.0)];
+    let unit = curvature_handles(&shape, &[], false);
+    for scale in [1e-90, 1e77] {
+        let scaled = shape.map(|a| p(a.x * scale, a.y * scale));
+        for (i, (want, got)) in unit.iter().zip(curvature_handles(&scaled, &[], false)).enumerate() {
+            let back = |h: Point| p(h.x / scale, h.y / scale);
+            assert!(want.0.distance(back(got.0)) < 1e-3 && want.1.distance(back(got.1)) < 1e-3, "scale {scale}, anchor {i}: {want:?} {got:?}");
+        }
+    }
 }
