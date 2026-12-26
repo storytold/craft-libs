@@ -258,9 +258,8 @@ impl RecoveryDialog {
                 let heading = words.recovery_sessions.text(n, &env.format().integer(n));
                 prompt = session_list(prompt, heading, rows, &mut picked);
             }
-        } else {
-            prompt =
-                apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked, true);
+        } else if self.offers_apply_to_all() {
+            prompt = apply_to_all(prompt, words.unsaved_apply_to_all.clone(), hosted.then_some(&mut self.apply_to_all), &mut ticked, true);
         }
         if hosted {
             prompt = prompt.opened(Bind::bound(&mut self.open));
