@@ -4825,7 +4825,8 @@ fn holds_sizes<P: Clone + Eq + Hash>(workspace: &Workspace<P>, from: &Workspace<
 impl<P: Clone + Eq + Hash> Resizing<P> {
     /// Whether the area shows another arrangement than the one the drag began in: a replacement
     /// ([`Workspace::replace`]), another workspace after passes that did not show the area, or a host's edit that moved
-    /// what the drag sizes or gave it another size, so the commit has no start to go back to.
+    /// what the drag sizes, its whole column to another dock or window included, or gave it another size, so the commit has
+    /// no start to go back to.
     fn replaced(&self, ctx: &Context, current: &Arc<Workspace<P>>) -> bool {
         if self.start.generation() != current.generation() {
             return true;
@@ -4834,7 +4835,10 @@ impl<P: Clone + Eq + Hash> Resizing<P> {
             return false;
         }
         let changed = |action: &Action<P>| {
-            let moved = |panel| panels_beside(current, panel) != panels_beside(&self.start, panel);
+            let moved = |panel| {
+                panels_beside(current, panel) != panels_beside(&self.start, panel)
+                    || hide::dock_side(current.layout(), panel) != hide::dock_side(self.start.layout(), panel)
+            };
             let action = std::slice::from_ref(action);
             let at_start = || !self.written && holds_sizes(current, &self.start, action);
             sized_panel(&action[0]).is_some_and(moved) || !(holds_sizes(current, &self.reached, action) || at_start())

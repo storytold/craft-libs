@@ -223,11 +223,11 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
     }
 
     /// Sets the sizes that the resize actions in `resized` changed back to those `from` holds, and keeps every other
-    /// edit: a group's height, its flyout's height, width and top, a column's width, steps and collapsed width, and an
-    /// accordion section's height. Unlike an action, it also brings back a size the user never set. It skips other
-    /// actions, the width of a floating window, and a panel that either workspace holds in no such place. The group or
-    /// column that holds the action's panel gets the size, also where that panel moved since `from`. An edit: it keeps
-    /// the generation.
+    /// edit: a group's height, its flyout's height, width and top, a docked column's width, a column's steps and collapsed
+    /// width, and an accordion section's height, but not the size of a split or the width of a floating window. Unlike an
+    /// action, it also brings back a size the user never set. It skips other actions, and a panel that either workspace
+    /// holds in no such place. The group or column that holds the action's panel gets the size, also where that panel
+    /// moved since `from`. An edit: it keeps the generation.
     pub fn restore_sizes(&mut self, from: &Self, resized: &[Action<P>]) {
         let mut restored = false;
         for action in resized {

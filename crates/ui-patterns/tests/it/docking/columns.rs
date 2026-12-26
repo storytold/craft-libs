@@ -2366,8 +2366,8 @@ fn a_column_divider_drag_the_host_takes_back_stays_ended() {
 }
 
 /// The commit of a divider drag keeps what the host changed meanwhile on both sides, so an undo takes back the drag
-/// alone. A drag in an arrangement that another one replaced, or whose group the host moved or gave another height, ends
-/// without an undo of the host's change.
+/// alone. A drag in an arrangement that another one replaced, or whose group or whole column the host moved or whose group
+/// it gave another height, ends without an undo of the host's change.
 #[trial]
 fn a_column_divider_drag_keeps_the_hosts_edits() {
     let start = floor_workspace([None, Some(500.0), None]);
@@ -2400,6 +2400,20 @@ fn a_column_divider_drag_keeps_the_hosts_edits() {
         area.fixture.release_at(grip + up).settle();
         let events = area.edits.borrow();
         assert!(events.iter().any(host_changed), "{change:?}: the drag ends: {events:?}");
+    }
+
+    // The whole column moves, so its groups still hold the panels they held.
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let mut area = recorded_area(&start, policy);
+        let grip = last_grip(&area.shown);
+        area.fixture.drag_hold_at(grip, up);
+        let to_start = Action::move_column(11, Target::new_dock(DockEdge::Start));
+        Arc::make_mut(&mut *area.workspace.borrow_mut()).apply(to_start, false, |_| Permissions::ALL).expect("the column moves");
+        let moved = Arc::clone(&area.workspace.borrow());
+        area.fixture.release_at(grip + up).settle();
+        let events = area.edits.borrow();
+        assert!(events.last().is_some_and(host_changed), "{policy:?}: the drag ends with the move: {events:?}");
+        assert_eq!(*area.workspace.borrow(), moved, "{policy:?}: the moved column keeps the host's sizes");
     }
 
     let mut area = recorded_area(&start, EditPolicy::WriteThrough);
