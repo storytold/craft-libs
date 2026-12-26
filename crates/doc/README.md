@@ -161,11 +161,37 @@ craft-doc = { git = "https://github.com/storytold/craft-libs", rev = "<commit>",
   in parsed surfaces, rendered caches and masks throughout the layer tree count against
   `max_items`, including other layers. Video frames and other unrecognized members are skipped.
 
+To read several layers of one document, open it once with `PcraftLayers`:
+
+```rust
+use craft_doc::{Limits, Masks, PcraftLayers};
+
+let mut layers = PcraftLayers::open(&bytes, &Limits::default())?;
+for i in visible {
+    let Some(pixels) = layers.layer_rgba(&[i], Masks::Enabled)? else { continue };
+    // ...
+}
+```
+
+- `PcraftLayers::open` reads the ZIP directory and the manifest. `layer_rgba` then reads only the
+  tiles of the layer it is given and of that layer's mask. With `Masks::All`, and while `max_total`
+  allows it, it returns what `pcraft_layer_rgba` returns.
+- The reader indexes the archive's entries by name when it looks up the first tile, and keeps the
+  index for later reads.
+- One set of limits covers the reader: the manifest is counted once against `max_total`, and
+  every layer read adds to it. Set `max_total` to the bytes that reading the whole document may
+  use. A read that fails keeps what it used counted.
+- `Masks::Enabled` skips a mask that is turned off: its pixels are neither read nor counted, and
+  `LayerPixels::mask` is `None`. `Masks::All` reads every mask, as `pcraft_layer_rgba` does.
+- Tiles are not kept from one `layer_rgba` call to the next.
+- `PcraftLayers::open_with_cancel` takes a cancellation callback that covers the opening and every
+  read. After a read has given `Error::Cancelled`, the later ones give it too.
+
 `tests/pixels.rs` builds bundles with tiles compressed by `ruzstd` and runs with
-`cargo test -p craft-doc --all-features`: 8, 16 and 32-bit tiles, the default pixel, negative
-tile coordinates, a mask, layers in groups and layers without pixels, text, shape and smart
-object copies, bitmap and indexed documents, a CMYK document, a zstd bomb, a tile shared by many
-references, and the limits.
+`cargo test -p craft-doc --all-features`: 8-bit tiles, the default pixel, a tile outside the
+canvas, a tile that decodes to one byte too many, masks, layers in groups and layers without
+pixels, a CMYK layer, the limits, cancellation, truncated and damaged bundles, and several layers
+read through one `PcraftLayers`.
 
 ## PhotoCraft ICC payload
 
@@ -182,8 +208,9 @@ at most an 8 MiB window, and no bytes after the frame. Structural manifest items
 arrays opened, plus commas outside strings) count against `max_items` before metadata is read,
 including skipped fields, with PhotoCraft's structural ceiling of 4,194,304. This is different
 from the layer-pixel reader's counting of parsed layer and tile-reference lists. An absent
-profile does not bypass manifest limits. Limits apply per call; a consumer reading
-several layers and a profile must also bound its combined work and retained memory.
+profile does not bypass manifest limits. Limits apply per call, and a `PcraftLayers` reader
+counts as one call; a consumer reading several layers and a profile must also bound its combined
+work and retained memory.
 
 `pcraft_layer_rgba_with_cancel` and `pcraft_icc_profile_with_cancel` accept a cancellation
 callback and return `Error::Cancelled` when it requests a stop at a checkpoint. The existing

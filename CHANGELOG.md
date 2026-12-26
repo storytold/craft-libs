@@ -4,12 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-platform: a theme changed just after an app starts shows at once on Linux
+### craft-ui-widgets: a tile grid's scroll bar covers no tile
 
-- `appearance::Watcher` applies changes from the settings portal while it still reads the window layout, the icon theme
-  and the caret blink for the first time. With a portal or `gsettings` slow to answer, a change made then waited for
-  those reads, each of which can take seconds.
-- An answer that is older than such a change no longer replaces it.
+- The columns of a `TileGrid` with `ColumnRule::Exactly` or `ColumnRule::FillRow` share the width the scroll bar leaves
+  while the grid scrolls. The bar covered the end of the last column, as in the picture library's panel. A grid whose
+  tiles fit takes the whole width, as before, and apps change nothing. Tiles that fit only at the narrower width keep it,
+  with the bar's room empty.
+- `Collection::layout_beside_bar` gives the items step the narrower layout of a collection of your own, and
+  `layout_settled` tells the collection that its rows are placed by it. A collection that does not implement them is laid
+  out as before.
+- Rows that run past a collection's view by half a point or less, as rounding can make them, show no scroll bar.
 
 ### craft-dxf: a table style keeps its true colors
 
@@ -77,6 +81,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   circles with two more about its center at 3, 6 and 12 pt. It no longer measures pairs of curves that can't hold a
   bridge. The work limit is unchanged.
 - `FaceMerger` merges the faces beside a thin overlap into one outline when other outlines of the art touch.
+- The gap searches (`find_gaps`, `try_find_gaps`, `find_gaps_with_report`) list a gap from the end of an open path that
+  is longer than 0.000001 and 1/10,000 of the gap length searched for, as they did before outlines that touch got a
+  shared anchor. They left out every such gap up to 0.000014 long.
 
 ### craft-font-manager: the date of a font list comes from craft-i18n instead of chrono
 
@@ -193,6 +200,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A container that fills its width, such as a `Field`, a `NamedPresetRow` or a `FooterBar`, narrows or wraps in a `Row`
   sized from its content (`Row::new()` without `fill_width`) when the row is too short. It kept the width its content
   took in the whole room, and the control beside it ran past the room. A `Row` given its width shares it as before.
+- A column after a picture, such as a `PreviewPane`, in an unwrapped `Row` sized from its content has the room that the
+  picture leaves. It was measured as if the picture took the whole row, so its controls were cut or gone, as the Image
+  choice of the Color Range dialog was.
 
 ### craft-ui-patterns: a refused `ui.dialog.set` list leaves a properties dialog as it was
 
@@ -374,6 +384,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `tree::check_text` counts a style sheet of the caller's own too, and `craft_pdf::write::svg` uses it. An embedded SVG
   left out for this counts in `ImageUsage::svg_resource_limit_images`.
 - `paths::import` and `tree` read a style sheet of many at-rules once.
+
+### craft-doc: several layers of a `.pcraft` document from one opened bundle
+
+- With `pcraft-pixels`, `PcraftLayers::open` opens a bundle and reads its manifest once, and `layer_rgba` then reads one
+  layer at a time. One set of `Limits` covers the manifest and every layer read, so an app that combines layers can cap
+  the bytes read for the whole document with `max_total`. `pcraft_layer_rgba` opens the bundle again on every call.
+- `Masks::Enabled` leaves out a layer mask that is turned off without reading its pixels.
+- `PcraftLayers::open_with_cancel` takes one cancellation callback for the opening and every read.
+- Every call that reads a `.pcraft` bundle opens its ZIP archive once. It opened the archive twice before.
 
 ### craft-svg: the checks before parsing read a damaged document type once
 
@@ -2213,6 +2232,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `SystemReader::read()` answer it. The mode used to come from the window alone, which reports no change while the app
   fixes it to light or dark: an app that went back to System could show the mode from before.
 - A change that `SystemReader::report_theme` tells still counts at once, and stands until the next read.
+
+### craft-platform: a theme changed just after an app starts shows at once on Linux
+
+- `appearance::Watcher` applies changes from the settings portal while it still reads the window layout, the icon theme
+  and the caret blink for the first time. With a portal or `gsettings` slow to answer, a change made then waited for
+  those reads, each of which can take seconds.
+- An answer that is older than such a change no longer replaces it.
+- While the motion settings are read again after one of them changed, other changes no longer wait for that read.
 
 ### craft-platform: `owner_only::runs_at_high_integrity` reads the process token
 
