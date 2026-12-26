@@ -31,8 +31,8 @@ pub(crate) const MAX_RETAINED_VALUE_BYTES: usize = 64 << 20;
 const MAX_RETAINED_NAME_BYTES: usize = 64 << 20;
 /// Longest part of an element or type name quoted in a warning (characters).
 const MAX_WARNING_NAME: usize = 64;
-/// Most warnings kept, apart from the one that each spent budget adds and the one that says why
-/// decoding stopped. One damaged record can stand in many places, each of which reports it.
+/// Most warnings kept, apart from the one that each spent budget or full list of configurations
+/// adds and the one that says why decoding stopped. One damaged record can stand in many places, each of which reports it.
 pub(crate) const MAX_WARNINGS: usize = 1000;
 pub(crate) const WARNINGS_OMITTED: &str = "too many warnings; the rest were omitted";
 /// Base budget for the string bytes decoded from all pools of a file; larger pools allow at most

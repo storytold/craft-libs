@@ -49,6 +49,7 @@ impl Default for Limits {
 const VALUE_BUDGET_WARNING: &str = "resource value budget reached; remaining values were omitted";
 const NAME_BUDGET_WARNING: &str = "resource name budget reached; types, configurations and entries whose names do not fit were omitted";
 const BAG_BUDGET_WARNING: &str = "resource bag budget reached; remaining bag items were omitted";
+const CONFIG_LIMIT_WARNING: &str = "too many configurations for one resource type; the rest were left out of its list";
 
 /// What is left of each budget while a table is decoded. Many slots can point at one entry, and
 /// every entry copies its names, so the copies can take far more memory than the file does.
@@ -58,6 +59,7 @@ struct Budgets {
     names_warned: bool,
     bag_items: usize,
     bags_warned: bool,
+    configs_warned: bool,
     pools: PoolBudget,
 }
 
@@ -69,6 +71,7 @@ impl Budgets {
             names_warned: false,
             bag_items: max_bag_bytes / BAG_ITEM_BYTES,
             bags_warned: false,
+            configs_warned: false,
             pools: PoolBudget::new(),
         }
     }
@@ -79,6 +82,15 @@ impl Budgets {
         if !self.names_warned {
             self.names_warned = true;
             table.warnings.push(NAME_BUDGET_WARNING.into());
+        }
+    }
+
+    /// Report once that a configuration was left out because its type lists [`MAX_CONFIGS`] already.
+    fn configs_full(&mut self, table: &mut Table) {
+        table.truncated = true;
+        if !self.configs_warned {
+            self.configs_warned = true;
+            table.warnings.push(CONFIG_LIMIT_WARNING.into());
         }
     }
 
@@ -117,7 +129,7 @@ impl Configs {
             return;
         }
         if self.0.len() >= MAX_CONFIGS {
-            table.truncated = true;
+            budgets.configs_full(table);
             return;
         }
         match budgets.names.copy(&config.0) {
@@ -1258,8 +1270,9 @@ mod tests {
         assert!(!full.truncated, "{:?}", full.warnings);
         assert_eq!(full.packages[0].types[0].configs.len(), MAX_CONFIGS);
 
-        let partial = with(&[max + 1]);
+        let partial = with(&[max + 1, max + 2, max + 3]);
         assert!(partial.truncated);
+        assert_eq!(partial.warnings, [CONFIG_LIMIT_WARNING]);
         assert_eq!(partial.packages[0].types[0].configs, full.packages[0].types[0].configs);
     }
 
