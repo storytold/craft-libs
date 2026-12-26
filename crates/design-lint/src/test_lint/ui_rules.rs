@@ -18,16 +18,14 @@ use crate::time_bounds::bound_name;
 
 /// The `test/save-key` findings of a file, test code or not.
 pub(super) fn save_keys(tree: &syn::File) -> Vec<Finding> {
-    let mut keys = SaveKeys { caught: HashSet::new(), catches: false, findings: Vec::new() };
+    let mut keys = SaveKeys { catches: false, findings: Vec::new() };
     keys.visit_file(tree);
     keys.findings
 }
 
 struct SaveKeys {
-    /// The names in the arguments of the function's calls of `catch_unwind` or a helper such as `panics(..)`, which run a
+    /// Whether the walk is in the arguments of a call of `catch_unwind` or a helper such as `panics(..)`, which run a
     /// closure that may panic.
-    caught: HashSet<String>,
-    /// Whether the walk is in the arguments of such a call.
     catches: bool,
     findings: Vec<Finding>,
 }
@@ -44,42 +42,163 @@ fn call_name(e: &ExprCall) -> Option<String> {
     }
 }
 
-/// The names in the arguments of the calls that [`expects_panic`] names.
-fn caught_names(block: &Block) -> HashSet<String> {
-    struct Caught(HashSet<String>);
-    impl<'ast> Visit<'ast> for Caught {
+fn is_closure(local: &syn::Local) -> bool {
+    matches!(&local.init, Some(init) if matches!(peel(&init.expr), Expr::Closure(_)))
+}
+
+/// Whether the statements after a closure's `let` give it to a call that [`expects_panic`] names, and call it nowhere
+/// else.
+fn only_caught(name: &str, rest: &[Stmt]) -> bool {
+    // Two closures between the call and the key, since every level reads the statements again.
+    let (caught, called) = closure_uses(name, rest, 2);
+    caught && !called
+}
+
+/// Whether the statements after a closure's `let` give it to a call that [`expects_panic`] names, and whether they call it
+/// elsewhere. A closure that calls it counts by its own uses.
+fn closure_uses(name: &str, rest: &[Stmt], depth: usize) -> (bool, bool) {
+    struct Uses<'n> {
+        name: &'n str,
+        depth: usize,
+        /// Whether a pattern around the walk gives the name to another value.
+        hidden: bool,
+        caught: bool,
+        called: bool,
+    }
+    impl Uses<'_> {
+        fn bound_by(&self, pat: &Pat) -> bool {
+            bound_names(pat).contains(self.name)
+        }
+
+        /// Runs a walk in which `hides` or a pattern of the walk itself can hide the name.
+        fn scope(&mut self, hides: bool, walk: impl FnOnce(&mut Self)) {
+            let outer = self.hidden;
+            self.hidden |= hides;
+            walk(self);
+            self.hidden = outer;
+        }
+
+        /// Reads statements up to one that gives the name to another local.
+        fn read(&mut self, mut stmts: &[Stmt]) {
+            while let Some((stmt, rest)) = stmts.split_first() {
+                match stmt {
+                    Stmt::Local(local) if is_closure(local) || self.renamed_by(local) => self.wrapper(local, rest),
+                    stmt => self.visit_stmt(stmt),
+                }
+                if matches!(stmt, Stmt::Local(local) if self.bound_by(&local.pat)) {
+                    break;
+                }
+                stmts = rest;
+            }
+        }
+
+        /// Whether a `let` gives the closure another name, as in `let run = bad;` or `let run = AssertUnwindSafe(bad);`.
+        fn renamed_by(&self, local: &syn::Local) -> bool {
+            let Some(init) = &local.init else { return false };
+            let value = match peel(&init.expr) {
+                Expr::Call(c) if c.args.len() == 1 && !call_name(c).is_some_and(|name| expects_panic(&name)) => peel(&c.args[0]),
+                value => value,
+            };
+            !self.hidden && matches!(value, Expr::Path(p) if p.path.is_ident(self.name))
+        }
+
+        /// Reads `let run = || bad();`, which calls `bad` where `run` is called, as in `catch_unwind(run)`, or a `let` that
+        /// [`Self::renamed_by`] accepts.
+        fn wrapper(&mut self, local: &syn::Local, rest: &[Stmt]) {
+            let renamed = self.renamed_by(local);
+            let called = std::mem::take(&mut self.called);
+            self.visit_local(local);
+            if (std::mem::replace(&mut self.called, called) || renamed)
+                && let (Some(name), Some(depth)) = (bound_name(&local.pat), self.depth.checked_sub(1))
+            {
+                let (caught, called) = closure_uses(&name, rest, depth);
+                self.caught |= caught;
+                self.called |= called;
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Uses<'_> {
+        // An item cannot use a local of the function around it.
+        fn visit_item(&mut self, _: &'ast Item) {}
+
+        fn visit_block(&mut self, block: &'ast Block) {
+            self.read(&block.stmts);
+        }
+
+        fn visit_expr_closure(&mut self, e: &'ast ExprClosure) {
+            let hides = e.inputs.iter().any(|pat| self.bound_by(pat));
+            self.scope(hides, |uses| visit::visit_expr_closure(uses, e));
+        }
+
+        fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+            self.scope(self.bound_by(&arm.pat), |uses| visit::visit_arm(uses, arm));
+        }
+
+        fn visit_expr_for_loop(&mut self, e: &'ast syn::ExprForLoop) {
+            self.visit_expr(&e.expr);
+            self.scope(self.bound_by(&e.pat), |uses| uses.visit_block(&e.body));
+        }
+
+        fn visit_expr_let(&mut self, e: &'ast syn::ExprLet) {
+            visit::visit_expr_let(self, e);
+            self.hidden |= self.bound_by(&e.pat);
+        }
+
+        fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
+            self.scope(false, |uses| {
+                uses.visit_expr(&e.cond);
+                uses.visit_block(&e.then_branch);
+            });
+            if let Some((_, other)) = &e.else_branch {
+                self.visit_expr(other);
+            }
+        }
+
+        fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
+            self.scope(false, |uses| visit::visit_expr_while(uses, e));
+        }
+
         fn visit_expr_call(&mut self, e: &'ast ExprCall) {
             if call_name(e).is_some_and(|name| expects_panic(&name)) {
-                self.0.extend(Words::of(e.args.to_token_stream()).idents);
+                self.caught |= !self.hidden && Words::of(e.args.to_token_stream()).has(self.name);
+                return;
             }
+            self.called |= !self.hidden && matches!(peel(&e.func), Expr::Path(p) if p.path.is_ident(self.name));
             visit::visit_expr_call(self, e);
         }
 
         fn visit_macro(&mut self, mac: &'ast Macro) {
+            if mac.path.segments.last().is_some_and(|s| expects_panic(&s.ident.to_string())) {
+                self.caught |= !self.hidden && Words::of(mac.tokens.clone()).has(self.name);
+                return;
+            }
             for arg in macro_args(mac) {
-                Caught::visit_expr(self, &arg);
+                Uses::visit_expr(self, &arg);
             }
         }
     }
-    let mut caught = Caught(HashSet::new());
-    caught.visit_block(block);
-    caught.0
+    let mut uses = Uses { name, depth, hidden: false, caught: false, called: false };
+    uses.read(rest);
+    (uses.caught, uses.called)
 }
 
 impl<'ast> Visit<'ast> for SaveKeys {
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
         if !f.attrs.iter().any(|a| a.path().is_ident("should_panic")) {
-            let outer = std::mem::replace(&mut self.caught, caught_names(&f.block));
             visit::visit_item_fn(self, f);
-            self.caught = outer;
         }
     }
 
-    fn visit_local(&mut self, local: &'ast syn::Local) {
-        // `let bad = || SaveKey::new("place"); assert!(catch_unwind(bad).is_err());`
-        let caught = bound_name(&local.pat).is_some_and(|name| self.caught.contains(&name));
-        if !(caught && matches!(&local.init, Some(init) if matches!(peel(&init.expr), Expr::Closure(_)))) {
-            visit::visit_local(self, local);
+    fn visit_block(&mut self, block: &'ast Block) {
+        let mut stmts = block.stmts.as_slice();
+        while let Some((stmt, rest)) = stmts.split_first() {
+            // `let bad = || SaveKey::new("place"); assert!(catch_unwind(bad).is_err());`
+            let caught = matches!(stmt, Stmt::Local(local)
+                if is_closure(local) && bound_name(&local.pat).is_some_and(|name| only_caught(&name, rest)));
+            if !caught {
+                self.visit_stmt(stmt);
+            }
+            stmts = rest;
         }
     }
 
@@ -188,8 +307,15 @@ pub(super) fn name_counters(tree: &syn::File) -> HashSet<String> {
 
 /// The `test/name-count` and `test/visible-center` findings of one function in test code.
 pub(super) fn check(block: &Block, name_counters: &HashSet<String>) -> Vec<Finding> {
-    let mut body =
-        Body { name_counters, locals: Locals::new(), findings: Vec::new(), centers: Vec::new(), conditions: Vec::new(), aimed: HashSet::new() };
+    let mut body = Body {
+        name_counters,
+        locals: Locals::new(),
+        findings: Vec::new(),
+        centers: Vec::new(),
+        conditions: Vec::new(),
+        aimed: HashSet::new(),
+        only_reads: false,
+    };
     body.visit_block(block);
     let Body { mut findings, centers, conditions, aimed, .. } = body;
     for center in centers {
@@ -221,8 +347,12 @@ struct Body<'a> {
     centers: Vec<Center>,
     /// The conditions that the function asserts, each without its `&&`.
     conditions: Vec<Rc<Expr>>,
-    /// The rects whose center the function uses outside its assertions, such as to click there, and the targets it clicks.
+    /// The rects whose center the function uses besides asserting or printing it, such as to click there, and the targets it
+    /// clicks.
     aimed: HashSet<String>,
+    /// Whether the walk is in the operand of an assertion or in a printed value, where a center is used only when a pointer
+    /// action takes it.
+    only_reads: bool,
 }
 
 impl<'ast> Visit<'ast> for Body<'_> {
@@ -263,22 +393,34 @@ impl<'ast> Visit<'ast> for Body<'_> {
     }
 
     fn visit_expr_call(&mut self, e: &'ast ExprCall) {
-        if let Expr::Path(p) = &*e.func
-            && let Some(name) = p.path.segments.last()
-        {
-            self.aims(&name.ident.to_string(), e.args.iter());
-        }
-        visit::visit_expr_call(self, e);
+        let acts = call_name(e).is_some_and(|name| self.aims(&name, e.args.iter()));
+        self.walk(self.only_reads && !acts, |body| visit::visit_expr_call(body, e));
     }
 
-    // `if let Some(clip) = ..` binds until the block around it ends.
+    // `if let Some(clip) = ..` binds in the rest of its condition and in its branch.
     fn visit_expr_let(&mut self, e: &'ast syn::ExprLet) {
         visit::visit_expr_let(self, e);
         shadow(&mut self.locals, &e.pat);
     }
 
+    fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
+        let outer = self.locals.clone();
+        self.visit_expr(&e.cond);
+        self.visit_block(&e.then_branch);
+        self.locals = outer;
+        if let Some((_, other)) = &e.else_branch {
+            self.visit_expr(other);
+        }
+    }
+
+    fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
+        let outer = self.locals.clone();
+        visit::visit_expr_while(self, e);
+        self.locals = outer;
+    }
+
     fn visit_expr_method_call(&mut self, e: &'ast ExprMethodCall) {
-        if e.method == "center" && e.args.is_empty() {
+        if e.method == "center" && e.args.is_empty() && !self.only_reads {
             self.aimed.insert(target(&e.receiver));
         }
         // `let seen = clip.contains(row.center());` checks the center and does not use it.
@@ -290,8 +432,14 @@ impl<'ast> Visit<'ast> for Body<'_> {
             self.visit_expr(&center.receiver);
             return;
         }
-        self.aims(&e.method.to_string(), e.args.iter());
-        visit::visit_expr_method_call(self, e);
+        let acts = self.aims(&e.method.to_string(), e.args.iter());
+        self.walk(self.only_reads && !acts, |body| visit::visit_expr_method_call(body, e));
+    }
+
+    // `dbg!(row.center());` prints the center, and `click_at(dbg!(row.center()))` also uses it.
+    fn visit_stmt_macro(&mut self, stmt: &'ast syn::StmtMacro) {
+        let prints = stmt.semi_token.is_some() && stmt.mac.path.segments.last().is_some_and(|s| s.ident == "dbg");
+        self.walk(self.only_reads || prints, |body| visit::visit_stmt_macro(body, stmt));
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
@@ -302,6 +450,7 @@ impl<'ast> Visit<'ast> for Body<'_> {
                 if let Some(condition) = args.first() {
                     let locals = self.locals.clone();
                     self.asserted(condition, &locals, DEPTH);
+                    self.walk(true, |body| Body::visit_expr(body, condition));
                 }
             }
             "assert_eq" | "debug_assert_eq" | "prop_assert_eq" => {
@@ -314,20 +463,49 @@ impl<'ast> Visit<'ast> for Body<'_> {
                         (false, true) => self.asserted(left, &locals, DEPTH),
                         _ => self.conditions.push(Rc::new(syn::parse_quote!((#left, #right)))),
                     }
+                    self.walk(true, |body| [left, right].into_iter().for_each(|side| Body::visit_expr(body, side)));
                 }
             }
-            _ => args.iter().for_each(|arg| Body::visit_expr(self, arg)),
+            _ => self.walk(self.only_reads || prints(&name), |body| args.iter().for_each(|arg| Body::visit_expr(body, arg))),
         }
     }
 }
 
+/// Whether a macro of this name only prints or logs its values. The text of a `format!` can be a command that clicks.
+fn prints(name: &str) -> bool {
+    let text = ["print", "println", "eprint", "eprintln"];
+    let panics = ["panic", "unreachable", "todo", "unimplemented"];
+    let logs = ["trace", "debug", "info", "warn", "error", "log"];
+    text.contains(&name) || panics.contains(&name) || logs.contains(&name)
+}
+
 impl Body<'_> {
-    /// Notes the targets that a call named for a pointer action takes, as in `fixture.click(&row)`.
-    fn aims<'e>(&mut self, name: &str, args: impl Iterator<Item = &'e Expr>) {
-        let acts = name.split('_').any(|word| matches!(word, "click" | "clicks" | "press" | "drag" | "hover" | "point" | "moved" | "tap"));
+    /// Runs a walk with [`Self::only_reads`] set to `only_reads`.
+    fn walk(&mut self, only_reads: bool, walk: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.only_reads, only_reads);
+        walk(self);
+        self.only_reads = outer;
+    }
+
+    /// Notes the targets that a call named for a pointer action takes, as in `fixture.click(&row)`, and returns whether the
+    /// name is one.
+    fn aims<'e>(&mut self, name: &str, args: impl Iterator<Item = &'e Expr>) -> bool {
+        let words = ["click", "clicks", "press", "release", "drag", "hover", "move", "moved", "tap", "PointerMoved"];
+        // `is_valid_point(row.center())` and `transform_point(row.center())` only read the center.
+        let acts = match name.split('_').next() {
+            Some("is" | "has") => false,
+            Some("point") => true,
+            // An assertion can read `hover_fill(&row)`, while `click_at(..)` and `drag_to(..)` act there too.
+            _ if self.only_reads => {
+                let last = name.split('_').rfind(|word| !matches!(*word, "at" | "to" | "in" | "on" | "by" | "with"));
+                last.is_some_and(|word| words.contains(&word))
+            }
+            _ => name.split('_').any(|word| words.contains(&word)),
+        };
         if acts {
             self.aimed.extend(args.map(target));
         }
+        acts
     }
 
     /// Reads one condition that an assertion needs to be true.
@@ -455,16 +633,25 @@ fn bind(locals: &mut Locals, local: &syn::Local) {
     }
 }
 
-/// Forgets the locals whose names a pattern binds.
-fn shadow(locals: &mut Locals, pat: &Pat) {
-    struct Names<'l>(&'l mut Locals);
-    impl<'ast> Visit<'ast> for Names<'_> {
+/// The names that a pattern binds.
+fn bound_names(pat: &Pat) -> HashSet<String> {
+    struct Names(HashSet<String>);
+    impl<'ast> Visit<'ast> for Names {
         fn visit_pat_ident(&mut self, p: &'ast syn::PatIdent) {
-            self.0.remove(&p.ident.to_string());
+            self.0.insert(p.ident.to_string());
             visit::visit_pat_ident(self, p);
         }
     }
-    Names(locals).visit_pat(pat);
+    let mut names = Names(HashSet::new());
+    names.visit_pat(pat);
+    names.0
+}
+
+/// Forgets the locals whose names a pattern binds.
+fn shadow(locals: &mut Locals, pat: &Pat) {
+    for name in bound_names(pat) {
+        locals.remove(&name);
+    }
 }
 
 /// The value of a block, with the block's own locals added to `locals`.
@@ -542,7 +729,7 @@ fn picks_by_name(expr: &Expr, locals: &Locals) -> bool {
         match at {
             Expr::MethodCall(m) => match (m.method.to_string().as_str(), m.args.first()) {
                 ("into_iter" | "iter" | "copied" | "cloned", None) => {}
-                (step @ ("filter" | "filter_map"), Some(Expr::Closure(closure))) => steps.push((step == "filter", peel(&closure.body))),
+                (step @ ("filter" | "filter_map"), Some(Expr::Closure(closure))) => steps.push((step == "filter", closure)),
                 ("keys", None) => break "name_of",
                 _ => return false,
             },
@@ -560,21 +747,39 @@ fn picks_by_name(expr: &Expr, locals: &Locals) -> bool {
     };
     // The steps from the last one: `filter(name == ..)`, or `filter_map(name)` with a `filter` on the names after it.
     match steps.as_slice() {
-        [(true, condition)] => compares_name(condition, name),
-        [(true, _), (false, read)] => reads_name(read, name),
+        [(true, condition)] => {
+            let node = condition.inputs.iter().flat_map(bound_names).collect();
+            compares_name(peel(&condition.body), name, &node)
+        }
+        [(true, _), (false, read)] => reads_name(&read.body, name),
         _ => false,
     }
 }
 
-fn compares_name(condition: &Expr, name: &str) -> bool {
+/// Whether a condition on a node looks at its name alone. `node` has the names that the filter's closure gives the node.
+fn compares_name(condition: &Expr, name: &str, node: &HashSet<String>) -> bool {
     match condition {
         Expr::Binary(b) if matches!(b.op, BinOp::Eq(_)) => reads_name(&b.left, name) || reads_name(&b.right, name),
         Expr::MethodCall(m) if m.method == "is_some_and" => {
-            let one = matches!(m.args.first(), Some(Expr::Closure(c)) if !matches!(peel(&c.body), Expr::Binary(b) if matches!(b.op, BinOp::And(_))));
-            one && reads_name(&m.receiver, name)
+            let Some(Expr::Closure(c)) = m.args.first() else { return false };
+            // `|node| node == "Save"` gives the node's name to the label.
+            let label: HashSet<String> = c.inputs.iter().flat_map(bound_names).collect();
+            one_condition(&c.body, &(node - &label)) && reads_name(&m.receiver, name)
         }
         _ => false,
     }
+}
+
+/// Whether the body of a closure that takes a node's name puts one condition on it. An `&&` in its result adds another,
+/// and so does reading the node: `|name| { let label = node.role() == Role::LABEL; label && name == "Set" }`.
+fn one_condition(body: &Expr, node: &HashSet<String>) -> bool {
+    let mut result = peel(body);
+    while let Expr::Block(b) = result
+        && let Some(Stmt::Expr(last, None)) = b.block.stmts.last()
+    {
+        result = peel(last);
+    }
+    !matches!(result, Expr::Binary(b) if matches!(b.op, BinOp::And(_))) && Words::of(body.to_token_stream()).idents.is_disjoint(node)
 }
 
 /// Whether an expression is a node's name, read with the method `name`: `tree.name_of(key)` or `node.label()`.

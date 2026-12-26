@@ -114,6 +114,22 @@ pub enum FontFileError {
     Gone,
 }
 
+impl FontFileError {
+    /// The same error once more, for another face of the file one failed read was for.
+    fn again(&self) -> Self {
+        match self {
+            Self::Io(error) => Self::Io(match error.raw_os_error() {
+                Some(code) => std::io::Error::from_raw_os_error(code),
+                None => std::io::Error::new(error.kind(), error.to_string()),
+            }),
+            Self::TooLarge { size, max } => Self::TooLarge { size: *size, max: *max },
+            Self::NotAFont => Self::NotAFont,
+            Self::TooManyFaces { max } => Self::TooManyFaces { max: *max },
+            Self::Gone => Self::Gone,
+        }
+    }
+}
+
 /// Limits on fonts added from files or bytes ([`Catalog::add_bytes`], [`Catalog::add_file`]),
 /// which may come from documents or downloads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -740,7 +756,7 @@ impl FileStamp {
         }
     }
 
-    fn of(meta: &std::fs::Metadata) -> Self {
+    pub(crate) fn of(meta: &std::fs::Metadata) -> Self {
         Self { len: meta.len(), modified: meta.modified().ok() }
     }
 
@@ -950,12 +966,21 @@ pub fn open_font_file(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Up to 256 fonts from the Mac suitcase at `path`, from one read of its resource fork: [`FaceInfo::index`] is a face's
-/// place in the list. [`Catalog::load`] reads the whole fork for each face. Empty when the file isn't a suitcase, and
-/// off macOS. A fork past the 256 MiB read cap gives the fonts of that prefix. An error when the file or its fork can't
-/// be read now, which a later call may be able to.
+/// place in the list. Empty when the file isn't a suitcase, and off macOS. A fork past the 256 MiB read cap gives the
+/// fonts of that prefix. An error when the file or its fork can't be read now, which a later call may be able to.
+/// It isn't checked against confined folders: [`FaceInfo::read_suitcase_fonts`] reads the suitcase of a cataloged face with
+/// that check, and [`Catalog::load_faces_within`] loads the cataloged faces of one.
 pub fn read_suitcase_fonts(path: &Path) -> std::io::Result<Vec<Vec<u8>>> {
     let meta = std::fs::metadata(path)?;
     if crate::suitcase::check_suitcase_of(path, &meta)? { crate::suitcase::read_fonts(path, None) } else { Ok(Vec::new()) }
+}
+
+/// `bytes`, or an error when they are more than `max`.
+fn within(bytes: Arc<[u8]>, max: u64) -> Result<Arc<[u8]>, FontFileError> {
+    match bytes.len() as u64 {
+        size if size > max => Err(FontFileError::TooLarge { size, max }),
+        _ => Ok(bytes),
+    }
 }
 
 impl Catalog {
@@ -1559,17 +1584,16 @@ impl Catalog {
     }
 
     /// Like [`Catalog::load`], with a byte limit on the actual file, resource fork or shared bytes.
-    /// Reads at most one byte past `max` even if the file has grown or been replaced since the scan.
+    /// Reads at most one byte past `max` of a file even if it has grown or been replaced since the scan.
     /// `u64::MAX` is [`Catalog::load`]: a resource fork past its 256 MiB read cap gives the fonts of that prefix.
+    /// With any other `max`, a Mac suitcase font's resource fork of more than `max` bytes, or of more than 256 MiB, is
+    /// refused before it is read. Only the list of the fork's fonts and the face's own font are read, and a fork that
+    /// changes meanwhile is an error.
     ///
     /// # Errors
     ///
     /// [`Catalog::load`]'s, and [`FontFileError::TooLarge`] when the face's bytes are more than `max`.
     pub fn load_within(&self, face: &FaceInfo, max: u64) -> Result<FontData, FontFileError> {
-        let within = |bytes: Arc<[u8]>| match bytes.len() as u64 {
-            size if size > max => Err(FontFileError::TooLarge { size, max }),
-            _ => Ok(bytes),
-        };
         if let Some(blob) = face.blob {
             let mut added = lock(&self.added);
             let bytes = match added.blobs.get_mut(&blob).ok_or(FontFileError::Gone)? {
@@ -1580,20 +1604,60 @@ impl Catalog {
                     held
                 }),
             };
-            return Ok(FontData { bytes: within(bytes)?, index: face.index });
+            return Ok(FontData { bytes: within(bytes, max)?, index: face.index });
         }
         let path = face.path.as_deref().ok_or(FontFileError::Gone)?;
         if crate::suitcase::check_suitcase(path)? {
-            // Without a limit, a fork keeps the legacy read of its first 256 MiB; a limit refuses a larger fork.
-            let fonts = if max == u64::MAX {
-                crate::suitcase::read_fonts(path, face.confinement())?
-            } else {
-                crate::suitcase::read_fonts_within(path, max, face.confinement())?
-            };
-            let font = fonts.into_iter().nth(face.index as usize).ok_or(FontFileError::NotAFont)?;
-            return Ok(FontData { bytes: within(font.into())?, index: 0 });
+            let mut fonts = crate::suitcase::fonts_at(path, face.confinement(), max, &HashSet::from([face.index]))?;
+            return Ok(FontData { bytes: fonts.remove(&face.index).ok_or(FontFileError::NotAFont)?, index: 0 });
         }
-        Ok(FontData { bytes: within(self.file_bytes(path, face, max.min(MAX_LOAD))?)?, index: face.index })
+        self.load_from_file(path, face, max)
+    }
+
+    /// [`Catalog::load_within`] of `face`, whose file at `path` isn't a suitcase.
+    fn load_from_file(&self, path: &Path, face: &FaceInfo, max: u64) -> Result<FontData, FontFileError> {
+        Ok(FontData { bytes: within(self.file_bytes(path, face, max.min(MAX_LOAD))?, max)?, index: face.index })
+    }
+
+    /// [`Catalog::load_within`] of each of `faces`, in their order. The resource fork of a Mac suitcase font is opened and
+    /// read once for all its faces in `faces`, where loading them one by one opens it and reads its list of fonts for
+    /// each, and named instances of one of its fonts share their bytes. When that one read fails, each of those faces
+    /// gets its error.
+    /// `max` is the limit for each file, not for all of them together.
+    pub fn load_faces_within(&self, faces: &[FaceInfo], max: u64) -> Vec<Result<FontData, FontFileError>> {
+        fn file_of(face: &FaceInfo) -> Option<(&Path, Option<&Confinement>)> {
+            Some((face.path.as_deref().filter(|_| face.blob.is_none())?, face.confinement()))
+        }
+        let mut asked: HashMap<_, HashSet<u32>> = HashMap::new();
+        for face in faces {
+            if let Some(file) = file_of(face) {
+                asked.entry(file).or_default().insert(face.index);
+            }
+        }
+        // Each file's fonts when it is a suitcase, else `None`.
+        let mut suitcases = HashMap::new();
+        let read = |path: &Path, confinement: Option<&Confinement>, indexes: &HashSet<u32>| {
+            if !crate::suitcase::check_suitcase(path)? {
+                return Ok(None);
+            }
+            crate::suitcase::fonts_at(path, confinement, max, indexes).map(Some)
+        };
+        faces
+            .iter()
+            .map(|face| {
+                let Some((file, indexes)) = file_of(face).and_then(|file| Some((file, asked.get(&file)?))) else {
+                    return self.load_within(face, max);
+                };
+                match suitcases.entry(file).or_insert_with(|| read(file.0, file.1, indexes)) {
+                    Ok(Some(fonts)) => {
+                        let bytes = Arc::clone(fonts.get(&face.index).ok_or(FontFileError::NotAFont)?);
+                        Ok(FontData { bytes, index: 0 })
+                    }
+                    Ok(None) => self.load_from_file(file.0, face, max),
+                    Err(error) => Err(error.again()),
+                }
+            })
+            .collect()
     }
 
     /// `face` as a single font in bytes of its own, for a caller that keeps only a part of it (a subset). For a face of
@@ -1679,9 +1743,11 @@ impl Catalog {
     pub fn load_family(&self, family: &str) -> Arc<[LoadedFace]> {
         let Some(name) = self.family(family) else { return Arc::from([]) };
         let cell = Arc::clone(lock(&self.loaded).entry(name.to_ascii_lowercase()).or_default());
-        Arc::clone(
-            cell.get_or_init(|| self.styles(&name).into_iter().filter_map(|info| Some(LoadedFace { data: self.load(&info).ok()?, info })).collect()),
-        )
+        Arc::clone(cell.get_or_init(|| {
+            let faces = self.styles(&name);
+            let data = self.load_faces_within(&faces, u64::MAX);
+            faces.into_iter().zip(data).filter_map(|(info, data)| Some(LoadedFace { data: data.ok()?, info })).collect()
+        }))
     }
 
     /// Add the faces of a font file's `bytes` (a font or a collection) for this session, as

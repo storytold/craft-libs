@@ -718,6 +718,65 @@ fn injected_source_changes_and_restricted_updates_are_refused() {
     assert!(rig.present(ONLY_THE_USER));
 }
 
+/// An update of the sources whose job the host drops unrun, as when its thread can't start, says why until one succeeds.
+#[trial]
+fn a_source_update_the_host_drops_says_so_and_can_be_repeated() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("dropped-source-update", Arc::new(MemorySections::default()), deferred.clone());
+    // The start-up copy's runner.
+    deferred.runner()();
+    rig.allow();
+    let panel = Rc::clone(&rig.panel);
+    rig.fx = Fixture::new(move |ui| {
+        FontSources::new(&mut panel.borrow_mut()).show(ui);
+    });
+    rig.fx.in_room(Room::Window).host(host_with(Arc::new(MemorySections::default()), deferred.clone())).settle();
+
+    rig.click("Update sources");
+    drop(deferred.runner());
+    rig.fx.settle();
+    assert!(rig.present(NOT_STARTED), "{:?}", rig.shown_texts());
+    assert!(!rig.panel.borrow().fetching_sources());
+
+    rig.click("Update sources");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(!rig.present(NOT_STARTED));
+    assert!(!rig.panel.borrow().fetching_sources());
+}
+
+const NOT_STARTED: &str = "the background job couldn't start";
+
+/// The font sources show the UTC day the font list was issued, whatever this computer's time zone: both seconds at a
+/// midnight, a leap day, both sides of the year 9999, and nothing for a day past the last one written.
+#[trial]
+fn the_font_list_is_dated_by_its_utc_day() {
+    let mut rig = setup("issued-date");
+    let panel = Rc::clone(&rig.panel);
+    rig.fx = Fixture::new(move |ui| {
+        FontSources::new(&mut panel.borrow_mut()).show(ui);
+    });
+    rig.fx.in_room(Room::Window).host(host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs))).settle();
+    for (issued, date) in [
+        (0, "1970-01-01"),
+        (1_709_164_800, "2024-02-29"),
+        (1_767_225_599, "2025-12-31"),
+        (1_767_225_600, "2026-01-01"),
+        (253_402_300_799, "9999-12-31"),
+        (253_402_300_800, "+10000-01-01"),
+        (8_210_266_876_799, "+262142-12-31"),
+        (8_210_266_876_800, ""),
+        (i64::MAX.cast_unsigned(), ""),
+        (u64::MAX, ""),
+    ] {
+        rig.panel.borrow_mut().set_index(Ok(index().with_issued(Some(issued))));
+        rig.fx.settle();
+        let expected = format!("Font list from {date}");
+        let shown = rig.shown_texts().into_iter().find(|text| text.starts_with("Font list from"));
+        assert_eq!(shown.as_deref().map(str::trim_end), Some(expected.trim_end()), "issued at {issued}");
+    }
+}
+
 #[trial]
 fn host_settings_update_preserves_panel_state_and_persists() {
     let sections = Arc::new(MemorySections::default());
@@ -773,6 +832,168 @@ fn queued_installs_run_one_runner_in_request_order() {
     assert!(rig.store.calls().is_empty(), "nothing runs before the runner does");
     spawned.remove(0)();
     assert_eq!(rig.store.calls(), [Call::Install("Amiri".into()), Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
+}
+
+/// A host that drops the panel's runner while `refuse` is set, as when a thread can't start, and else keeps it for the
+/// test.
+#[derive(Default)]
+struct Refusing {
+    refuse: AtomicBool,
+    jobs: Deferred,
+}
+
+impl Jobs for Refusing {
+    fn spawn(&self, name: &str, job: Task) {
+        if name == FACE_JOBS || !self.refuse.load(Ordering::SeqCst) {
+            self.jobs.spawn(name, job);
+        }
+    }
+}
+
+/// An install whose runner the host can't start fails with a Retry, and the retry runs.
+#[trial]
+fn an_install_the_host_cannot_start_fails_and_can_be_retried() {
+    let jobs = Arc::new(Refusing::default());
+    let mut rig = setup_jobs("refused-runner", Arc::new(MemorySections::default()), jobs.clone());
+    // The start-up copy's runner.
+    jobs.jobs.runner()();
+    rig.allow();
+    rig.type_into("Search", "Hack");
+
+    jobs.refuse.store(true, Ordering::SeqCst);
+    rig.click("Install");
+    assert!(rig.present("Retry"), "the refused install failed: {:?}", rig.shown_texts());
+    assert!(!rig.panel.borrow().is_busy(), "nothing is left queued");
+    assert!(rig.store.calls().is_empty());
+
+    jobs.refuse.store(false, Ordering::SeqCst);
+    rig.click("Retry");
+    assert!(rig.panel.borrow().is_busy(), "the retry is queued");
+    jobs.jobs.runner()();
+    rig.fx.settle();
+    assert!(rig.has_installed("Hack"));
+    assert!(!rig.present("Retry"));
+}
+
+/// A runner dropped after it was accepted ends every install that waited for it, and a later request starts another.
+#[trial]
+fn dropping_the_runner_fails_every_waiting_install() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("dropped-runner", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    // Amiri's, then Hack's.
+    rig.click("Install");
+    rig.click("Install");
+    drop(deferred.runner());
+    rig.fx.settle();
+    assert!(!rig.panel.borrow().is_busy(), "neither install is left queued");
+    assert!(rig.store.calls().is_empty());
+
+    rig.type_into("Search", "Hack");
+    rig.click("Retry");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.has_installed("Hack"));
+    assert_eq!(rig.store.calls(), [Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
+}
+
+/// An install that panics fails with a Retry, and the installs after it still run.
+#[trial]
+fn an_install_that_panics_leaves_the_queue_running() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("panicking-install", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.store.fail_next_with(|| panic!("the install panics"));
+    // Amiri's, which panics, then Hack's.
+    rig.click("Install");
+    rig.click("Install");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.has_installed("Hack"), "the install after it ran");
+    assert!(!rig.panel.borrow().is_busy(), "the install that panicked has ended");
+    rig.type_into("Search", "Amiri");
+    assert!(rig.present("Retry"), "Amiri's install failed: {:?}", rig.shown_texts());
+}
+
+/// A panic after the store wrote the family's files still lists the family.
+#[trial]
+fn an_install_that_panics_after_writing_its_files_lists_the_family() {
+    let mut rig = setup("panic-after-write");
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    rig.store.after_next_install(|| panic!("the install panics"));
+    rig.click("Install");
+    assert!(rig.has_installed("Hack"));
+    assert!(!rig.panel.borrow().is_busy());
+}
+
+/// A panic while the installed family is copied to the system fonts leaves it installed, with the copy to try again.
+#[trial]
+fn a_copy_that_panics_leaves_the_family_installed() {
+    let mut rig = setup("panic-in-copy");
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    rig.store.before_next_copy(|| panic!("the copy panics"));
+    rig.click("Install");
+    assert!(rig.has_installed("Hack"));
+    assert!(!rig.present("Retry"), "the install itself did not fail");
+    rig.open("Hack");
+    assert!(rig.present(COPY_STOPPED), "{:?}", rig.shown_texts());
+    rig.click("Make available to all apps");
+    assert!(rig.present("Available to all apps"));
+    assert!(!rig.present(COPY_STOPPED));
+}
+
+const COPY_STOPPED: &str = "Couldn't copy to your system's fonts folder: the background job stopped unexpectedly";
+
+/// A family's switch whose runner the host can't start reports it with the family until the switch succeeds.
+#[trial]
+fn a_switch_the_host_cannot_start_reports_it_with_the_family() {
+    let jobs = Arc::new(Refusing::default());
+    let mut rig = setup_jobs("refused-switch", Arc::new(MemorySections::default()), jobs.clone());
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    rig.click("Install");
+    jobs.jobs.runner()();
+    rig.fx.settle();
+    rig.open("Hack");
+
+    jobs.refuse.store(true, Ordering::SeqCst);
+    rig.click("Keep in Craft apps only");
+    let failure = "Couldn't save where this family should be available: the background job couldn't start";
+    assert!(rig.present(failure), "{:?}", rig.shown_texts());
+    assert!(!rig.panel.borrow().is_busy());
+
+    jobs.refuse.store(false, Ordering::SeqCst);
+    rig.click("Keep in Craft apps only");
+    jobs.jobs.runner()();
+    rig.fx.settle();
+    assert!(rig.present("Kept in Craft apps only"));
+    assert!(!rig.present(failure));
+}
+
+/// A download that panics after its Cancel ends as canceled, with no failure to retry.
+#[trial]
+fn a_canceled_install_that_panics_offers_install_again() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("panic-after-cancel", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    let (download, hold) = rig.stop();
+    rig.store.fail_next_with(move || {
+        hold();
+        panic!("the download panics");
+    });
+    rig.click("Install");
+    let runner = rig.run(deferred.runner());
+    download.wait(&runner);
+    rig.click("Cancel");
+    download.release();
+    runner.join();
+    rig.fx.settle();
+    assert_eq!(canceled_announcements(&rig.fx), 1);
+    assert!(rig.present("Install"));
+    assert!(!rig.present("Retry"));
 }
 
 impl Rig {
@@ -1451,6 +1672,8 @@ struct FakeService {
     no_ascii: AtomicBool,
     /// Answers every subset with HTTP 500.
     failing: AtomicBool,
+    /// Panics for every subset.
+    panics: AtomicBool,
     /// After a failure, fails every request until the user asks again, as the client's pause does.
     pauses: AtomicBool,
     paused: AtomicBool,
@@ -1468,6 +1691,7 @@ impl Fetch for FakeService {
             return Err(FetchError::Cancelled);
         }
         self.answered.lock().unwrap_or_else(PoisonError::into_inner).push(url.to_owned());
+        assert!(!self.panics.load(Ordering::SeqCst), "the fetch fails");
         if self.no_samples.load(Ordering::SeqCst) && url.contains("/sample-") {
             return Err(FetchError::Failed("HTTP 404".into()));
         }
@@ -1762,6 +1986,60 @@ fn a_failing_preview_service_is_named_and_previews_are_offered() {
     assert!(rig.offers("Family 01", "Preview"), "the card offers the whole-family preview");
     rig.open("Family 01");
     rig.named(Role::BUTTON, "Preview");
+}
+
+/// A preview whose load panicked offers the whole-family preview and is not asked for again with time, which would add
+/// to the app's crash log each time. It is asked for again once the previews setting changes.
+#[trial]
+fn a_preview_whose_load_panicked_is_not_asked_for_again_with_time() {
+    let service = Arc::new(FakeService::default());
+    service.panics.store(true, Ordering::SeqCst);
+    let mut rig = service_rig("previews-panic", &service, latin_index());
+    rig.set_previews(true);
+    rig.load();
+    assert!(!service.urls().is_empty());
+    assert!(rig.offers("Family 01", "Preview"), "the card offers the whole-family preview");
+
+    service.panics.store(false, Ordering::SeqCst);
+    rig.fx.advance(60.0);
+    rig.load();
+    assert!(service.urls().is_empty(), "time alone asks for nothing");
+
+    rig.set_previews(false);
+    rig.set_previews(true);
+    rig.load();
+    // The rows around the screen are asked for too.
+    let (shown, samples) = (rig.numbers(), FakeService::numbers(&service.urls(), "sample-"));
+    assert!(!shown.is_empty() && shown.iter().all(|n| samples.contains(n)), "{shown:?} {samples:?}");
+}
+
+/// A failure that waits for the panel while the user sets another preview service says nothing about the new one.
+#[trial]
+fn a_failure_from_before_a_change_of_the_service_is_ignored() {
+    const OTHER: &str = "http://127.0.0.1:8";
+    let service = Arc::new(FakeService::default());
+    service.panics.store(true, Ordering::SeqCst);
+    service.held.store(true, Ordering::SeqCst);
+    let root = root("previews-service-change");
+    std::fs::create_dir_all(root.join("store")).unwrap();
+    let store = Arc::new(FakeStore::new(root.join("store"), HashMap::new()));
+    let previews = service.previews(&store).with_cache(None).with_workers(1);
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(latin_index()))).with_previews(previews);
+    let mut rig = show_reporting(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)), service.reports.clone());
+    rig.set_previews(true);
+
+    // No pass runs meanwhile. The one worker starts a request once the result of the one before it waits in the pool.
+    service.held.store(false, Ordering::SeqCst);
+    rig.reports.wait_until(|| service.started() >= 2);
+    let urls = service.urls();
+    let failed = urls.first().and_then(|url| url.strip_prefix(SERVICE)).unwrap();
+
+    service.panics.store(false, Ordering::SeqCst);
+    rig.store.set_preview_service(Some(OTHER)).unwrap();
+    rig.panel.borrow_mut().reload_preview_settings();
+    rig.load();
+    let urls = service.urls();
+    assert!(urls.contains(&format!("{OTHER}{failed}")), "the new service is asked for it: {urls:?}");
 }
 
 /// A variable upright file with three named instances and a static italic.
@@ -2129,6 +2407,26 @@ fn a_notice_is_read_only_when_asked_while_downloads_are_off() {
     rig.fx.settle();
     assert!(rig.fx.texts().iter().any(|painted| painted.text.contains("Copyright Noticed")), "reopening reads the notice automatically");
     assert!(!rig.present(ONLY_THE_USER));
+}
+
+/// A read of a NOTICE that the host drops unrun, as when its thread can't start, fails with a Retry.
+#[trial]
+fn a_notice_read_the_host_drops_can_be_retried() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = notice_rig("notice-dropped", deferred.clone());
+    // The start-up copy's runner.
+    deferred.runner()();
+    rig.allow();
+    rig.open("Noticed");
+    drop(deferred.runner());
+    rig.fx.settle();
+    assert!(rig.present(NOT_STARTED), "{:?}", rig.shown_texts());
+
+    rig.click("Retry");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.fx.texts().iter().any(|painted| painted.text.contains("Copyright Noticed")));
+    assert!(!rig.present(NOT_STARTED));
 }
 
 #[trial]

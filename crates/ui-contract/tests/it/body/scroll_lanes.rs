@@ -321,6 +321,29 @@ fn a_body_with_strips_keeps_its_horizontal_bar_below_them() {
     }
 }
 
+/// An unfaded scroll paints its content without a gradient over it at either end, and still scrolls by a bar as wide as
+/// the one of a scroll with fades.
+#[trial]
+fn an_unfaded_scroll_paints_no_gradient_over_its_content() {
+    let gradients = |body: &mut Body| {
+        let view = Rect::from_min_size(ORIGIN, VIEW);
+        let shapes = body.fixture.frame_shapes();
+        shapes.iter().filter(|shape| matches!(shape, egui::Shape::Mesh(_)) && view.intersects(shape.visual_bounding_rect())).count()
+    };
+    let (mut faded, mut plain) = (Body::new(Setup::new(Scroll::both())), Body::new(Setup::new(Scroll::both().unfaded())));
+    for step in ["at the start", "scrolled on"] {
+        assert!(gradients(&mut faded) > 0, "{step}: a scroll fades by default");
+        assert_eq!(gradients(&mut plain), 0, "{step}: an unfaded one does not");
+        assert_eq!(plain.bar(BAR_Y), faded.bar(BAR_Y), "{step}: the bar is the same");
+        for body in [&mut faded, &mut plain] {
+            let thumb = body.part(BAR_Y.at(THUMB)).expect("the thumb shows");
+            let before = scroll_position(body.fixture.ctx(), body.id).y;
+            body.fixture.drag_at(thumb.center(), vec2(0.0, 20.0)).settle();
+            assert!(scroll_position(body.fixture.ctx(), body.id).y > before, "{step}: a drag on the thumb scrolls");
+        }
+    }
+}
+
 /// A body too short for its strips and the horizontal bar shows the strips alone, and content short enough to need no
 /// strips keeps the bar.
 #[trial]

@@ -418,9 +418,11 @@ pub(super) fn freeform(path: &str, vb: Option<[f32; 4]>, modifiers: &str, equati
                 };
                 // The short way round: a quarter.
                 let mut a1 = a1;
+                #[expect(clippy::while_float, reason = "both angles are within half a turn of 0")]
                 while a1 - a0 > std::f64::consts::PI {
                     a1 -= std::f64::consts::TAU;
                 }
+                #[expect(clippy::while_float, reason = "both angles are within half a turn of 0")]
                 while a0 - a1 > std::f64::consts::PI {
                     a1 += std::f64::consts::TAU;
                 }
