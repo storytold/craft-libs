@@ -117,11 +117,19 @@ fn a_menu_alt_with_a_letter_opened_takes_a_row_letter_after_alt_is_released() {
 
 /// Rows with fixed letters: Light and Levels hold L together, Lookup has none, and Color, which has no fixed letter,
 /// picks one no fixed row holds. A shared letter moves between its rows and runs none until Enter; a letter one enabled
-/// row holds runs it at once.
+/// row holds runs it at once. A translated row without a letter does not take its English one, and the title "File"
+/// keeps its letter: the fixed letters are the rows'.
 #[trial]
 fn a_shared_letter_moves_between_its_rows_and_an_unlettered_row_has_none() {
-    const FIXED: &[(&str, Option<char>)] =
-        &[("new.light", Some('L')), ("new.levels", Some('L')), ("new.lookup", None), ("new.curves", Some('C')), ("new.grain", Some('G'))];
+    const FIXED: &[(&str, Option<char>)] = &[
+        ("new.light", Some('L')),
+        ("new.levels", Some('L')),
+        ("new.lookup", None),
+        ("new.curves", Some('C')),
+        ("new.grain", Some('G')),
+        ("new.paste", None),
+        ("File", None),
+    ];
     let rows = vec![
         Item::new("new.light", "Light").into(),
         Item::new("new.color", "Color").into(),
@@ -129,6 +137,7 @@ fn a_shared_letter_moves_between_its_rows_and_an_unlettered_row_has_none() {
         Item::new("new.levels", "Levels").into(),
         Item::new("new.lookup", "Lookup").into(),
         Item::new("new.curves", "Curves").into(),
+        Item::new("new.paste", "粘贴").english("Paste").into(),
     ];
     let bar = Tracked::new(MenuBar::new(vec![Menu::new("File", rows)]));
     let mut fixture = Fixture::new(move |ui| {
@@ -142,7 +151,7 @@ fn a_shared_letter_moves_between_its_rows_and_an_unlettered_row_has_none() {
     let title = fixture.by_label("File").expect("File title");
     fixture.click(&title).settle();
     assert_eq!((letter(&fixture, "Light"), letter(&fixture, "Levels")), (Some('L'), Some('L')));
-    assert_eq!(letter(&fixture, "Lookup"), None);
+    assert_eq!((letter(&fixture, "Lookup"), letter(&fixture, "粘贴"), letter(&fixture, "File")), (None, None, Some('F')));
     assert_eq!(letter(&fixture, "Curves"), Some('C'));
     assert_eq!(letter(&fixture, "Color"), Some('O'), "a picked letter leaves the fixed ones alone");
 

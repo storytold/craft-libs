@@ -212,9 +212,6 @@ impl<'a> Rows<'a> {
                     Some((letter, _)) if self.cjk => Shown { label: with_key(&escaped, letter), hidden: None },
                     Some((letter, _)) => Shown { label: escaped, hidden: Some(Own::Letter(letter)) },
                     None => {
-                        if let Some(own) = self.fixed_letter(key(sibling), text) {
-                            return Shown { label: escaped, hidden: Some(own) };
-                        }
                         let label = match self.preferred_letter(key(sibling)) {
                             Some(letter) => marked(&escaped, letter),
                             None => escaped,
@@ -230,12 +227,19 @@ impl<'a> Rows<'a> {
         self.preferred.iter().find(|(k, _)| *k == key).map(|(_, c)| *c)
     }
 
-    /// The fixed letter of the row `key` labelled `text`, none for a row without one or whose label lacks it.
-    fn fixed_letter(&self, key: &str, text: &str) -> Option<Own> {
-        match self.fixed.iter().find(|(k, _)| *k == key)?.1 {
-            Some(letter) => text.chars().any(|c| c.eq_ignore_ascii_case(&letter)).then_some(Own::Shared(letter)),
-            None => Some(Own::Unlettered),
-        }
+    /// The text of the row `node`, labelled `title` where given, with its fixed letter: none for a row without one or
+    /// whose label lacks it. It comes before the English letter of a translated label.
+    fn fixed_row(&self, node: &Node, title: Option<&str>) -> Option<Shown> {
+        let (key, text) = match node {
+            Node::Item(item) => (item.command.id.as_str(), title.unwrap_or(item.label.as_str())),
+            Node::Submenu { label, .. } => (label.as_str(), label.as_str()),
+            _ => return None,
+        };
+        let own = match self.fixed.iter().find(|(k, _)| *k == key)?.1 {
+            Some(letter) => text.chars().any(|c| c.eq_ignore_ascii_case(&letter)).then_some(Own::Shared(letter))?,
+            None => Own::Unlettered,
+        };
+        Some(Shown { label: text.replace('&', "&&"), hidden: Some(own) })
     }
 
     /// The label a node shows as the menu's sibling, for the preferred letters and the English labels.
@@ -267,7 +271,18 @@ impl<'a> Rows<'a> {
                 },
             )
             .into_iter();
-        nodes.iter().map(|node| if takes_no_letter(node) { Shown::default() } else { labels.next().unwrap_or_default() }).collect()
+        let mut titles = titles.iter().copied().chain(std::iter::repeat(None));
+        nodes
+            .iter()
+            .map(|node| {
+                let title = titles.next().flatten();
+                if takes_no_letter(node) {
+                    return Shown::default();
+                }
+                let label = labels.next().unwrap_or_default();
+                self.fixed_row(node, title).unwrap_or(label)
+            })
+            .collect()
     }
 
     /// The text of `nodes` and of every submenu below them, with shortcuts written for `platform`.
