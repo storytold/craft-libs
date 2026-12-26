@@ -48,6 +48,17 @@ struct El {
     page_break_after: bool,
     /// Li: a paragraph of this item was already emitted.
     used: bool,
+    /// Word's markup for notes, when the element is part of it.
+    note: Option<NoteEl>,
+}
+
+/// The elements Word collects a document's footnotes or endnotes in, after its text.
+#[derive(Clone, Debug, PartialEq)]
+enum NoteEl {
+    /// `mso-element: footnote-list` (or `endnote-list`): the notes, after a separator line.
+    List,
+    /// `mso-element: footnote` (or `endnote`): the note its `id` names.
+    Body(String),
 }
 
 struct TableB {
@@ -182,6 +193,12 @@ pub(super) struct Builder<'r> {
     para_cont: bool,
     /// Pending page break from preceding elements with page-break-after or unconsumed break.
     pending_page_break: bool,
+    /// The notes read so far ([`NoteEl::Body`]): the id of each and its content. The references
+    /// in the text, which come first, are [`Inline::Note`]s whose `custom` holds the id until
+    /// [`Builder::finish`] gives each its note.
+    notes: Vec<(String, Vec<FBlock>)>,
+    /// A note reference was read.
+    note_refs: bool,
     /// Whether the current paragraph's first / last text was read with preserved white space
     /// (CSS `white-space: pre…`): those edge spaces are kept when the paragraph ends.
     pre_lead: Option<bool>,
@@ -580,6 +597,51 @@ fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
 }
 
+/// The note an `a` element is the mark of in Word's markup: `mso-footnote-id` (or
+/// `mso-endnote-id`) in its style names the note, on the reference in the text and on the mark
+/// that starts the note alike. The id, and whether it is an endnote.
+pub(super) fn note_mark(attrs: &[(String, String)]) -> Option<(String, bool)> {
+    // The last declaration decides, as for `mso-element`.
+    decls(attr(attrs, "style")?)
+        .filter_map(|(k, v)| {
+            let endnote = match k.as_str() {
+                "mso-footnote-id" => false,
+                "mso-endnote-id" => true,
+                _ => return None,
+            };
+            Some((v.trim().to_string(), endnote))
+        })
+        .last()
+        .filter(|(id, _)| !id.is_empty())
+}
+
+/// Give each note reference in `blocks` (an [`Inline::Note`] whose `custom` is a key of `at`)
+/// its note from `notes`, once.
+fn place_notes(blocks: &mut [FBlock], notes: &mut [(String, Vec<FBlock>)], at: &std::collections::HashMap<String, usize>, placed: &mut [bool]) {
+    for b in blocks {
+        match b {
+            FBlock::Para(p) => {
+                for i in &mut p.inlines {
+                    let Inline::Note { custom, blocks, .. } = i else { continue };
+                    let id = std::mem::take(custom);
+                    if let Some(&k) = at.get(&id)
+                        && let (Some((_, note)), Some(done)) = (notes.get_mut(k), placed.get_mut(k))
+                        && !*done
+                    {
+                        *blocks = std::mem::take(note);
+                        *done = true;
+                    }
+                }
+            }
+            FBlock::Table(t) => {
+                for c in t.rows.iter_mut().flatten() {
+                    place_notes(&mut c.blocks, notes, at, placed);
+                }
+            }
+        }
+    }
+}
+
 impl<'r> Builder<'r> {
     pub(super) fn new(images: ImageLoader<'r>, page: bool) -> Builder<'r> {
         Builder {
@@ -591,6 +653,8 @@ impl<'r> Builder<'r> {
             para: None,
             para_cont: false,
             pending_page_break: false,
+            notes: Vec::new(),
+            note_refs: false,
             pre_lead: None,
             pre_tail: false,
             meta: Meta::default(),
@@ -713,6 +777,23 @@ impl<'r> Builder<'r> {
             self.para = Some(p);
         }
         self.para.get_or_insert_with(Para::default)
+    }
+
+    /// Whether what is read now is a note's content ([`NoteEl::Body`]).
+    fn in_note(&self) -> bool {
+        self.stack.iter().any(|e| matches!(e.note, Some(NoteEl::Body(_))))
+    }
+
+    /// The mark of note `id` ([`note_mark`]) was read. In the text it is the reference: the note
+    /// goes there. The one that starts the note itself is the note's own number, which a note
+    /// has without being told.
+    pub(super) fn note_mark(&mut self, id: String, endnote: bool) {
+        if self.in_head() || self.in_note() {
+            return;
+        }
+        let fmt = self.fmt();
+        self.note_refs = true;
+        self.start_para().inlines.push(Inline::Note { endnote, custom: id, blocks: Vec::new(), fmt });
     }
 
     fn container(&mut self) -> &mut Vec<FBlock> {
@@ -923,6 +1004,10 @@ impl<'r> Builder<'r> {
         if e.kind != ElKind::Inline {
             self.flush();
         }
+        if let Some(NoteEl::Body(id)) = &e.note {
+            let blocks = if self.containers.len() > 1 { self.containers.pop().unwrap_or_default() } else { Vec::new() };
+            self.notes.push((id.clone(), blocks));
+        }
         match e.kind {
             ElKind::Cell => {
                 self.flush();
@@ -1114,6 +1199,8 @@ impl<'r> Builder<'r> {
                     self.start_para().push_text("\n", &fmt);
                 }
             }
+            // The line Word draws above its notes is the page's, not content.
+            "hr" if self.stack.iter().rev().find_map(|e| e.note.as_ref()) == Some(&NoteEl::List) => {}
             "hr" => {
                 self.flush();
                 self.container().push(FBlock::Para(Para::new(Kind::Rule)));
@@ -1419,6 +1506,18 @@ impl<'r> Builder<'r> {
         let spacing =
             if (kind != ElKind::Inline || self.page) && !matches!(name, "body" | "html") { block_spacing(&css) } else { Spacing::default() };
         let auto_margins = self.page && (name == "p" || matches!(kind, ElKind::Heading(_)));
+        let note = if name == "div" && !self.in_note() {
+            match decls(&css).filter(|(k, _)| k == "mso-element").last().map(|(_, v)| v.trim().to_ascii_lowercase()).as_deref() {
+                Some("footnote-list" | "endnote-list") => Some(NoteEl::List),
+                Some("footnote" | "endnote") => attr(attrs, "id").filter(|id| !id.is_empty()).map(|id| NoteEl::Body(id.to_string())),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if matches!(note, Some(NoteEl::Body(_))) {
+            self.containers.push(Vec::new());
+        }
         self.stack.push(El {
             name: name.to_string(),
             kind,
@@ -1431,6 +1530,7 @@ impl<'r> Builder<'r> {
             page_break,
             page_break_after,
             used: false,
+            note,
         });
     }
 
@@ -1476,7 +1576,18 @@ impl<'r> Builder<'r> {
             let c = self.containers.pop().unwrap_or_default();
             self.container().extend(c);
         }
-        let blocks = self.containers.pop().unwrap_or_default();
+        let mut blocks = self.containers.pop().unwrap_or_default();
+        if self.note_refs || !self.notes.is_empty() {
+            let mut notes = std::mem::take(&mut self.notes);
+            let mut at = std::collections::HashMap::new();
+            for (k, (id, _)) in notes.iter().enumerate() {
+                at.entry(id.clone()).or_insert(k);
+            }
+            let mut placed = vec![false; notes.len()];
+            place_notes(&mut blocks, &mut notes, &at, &mut placed);
+            // A note nothing refers to stays text where it was, after the document's.
+            blocks.extend(notes.into_iter().zip(placed).filter(|(_, done)| !done).flat_map(|((_, note), _)| note));
+        }
         if let Some(t) = self.title.take() {
             self.meta.title = t;
         }
