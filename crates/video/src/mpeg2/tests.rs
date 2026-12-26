@@ -169,3 +169,48 @@ fn access_unit_scan() {
     assert!(au.sequence_header && au.is_intra() && !au.is_disposable());
     assert_eq!(au.pictures[0].1.unwrap().picture_structure, 3);
 }
+
+/// `s` with `extra` (whole start-code units) between its sequence extension and its picture.
+fn with_sequence_extras(s: &[u8], extra: &[u8]) -> Vec<u8> {
+    let at = start_codes(s).iter().find(|c| c.1 == headers::PICTURE_START).unwrap().0;
+    [&s[..at], extra, &s[at..]].concat()
+}
+
+/// A sequence display extension with a colour description (BT.709) and a display size.
+fn display_extension() -> Vec<u8> {
+    let mut w = W::new();
+    w.start(0xB5);
+    w.put(2, 4); // sequence_display_extension_id
+    w.put(5, 3); // video_format: unspecified
+    w.put(1, 1); // colour_description
+    for code in [1, 1, 1] {
+        w.put(code, 8);
+    }
+    w.put(24, 14);
+    w.put(1, 1);
+    w.put(16, 14);
+    w.align();
+    w.out
+}
+
+fn user_data() -> Vec<u8> {
+    let mut w = W::new();
+    w.start(0xB2);
+    w.out.extend_from_slice(b"user data");
+    w.out
+}
+
+#[test]
+fn a_sequence_display_extension_after_user_data_is_read() {
+    // H.262 §6.2.2.2 lets user data come before the sequence display extension
+    let s = intra_stream(160);
+    let read = |s: &[u8]| {
+        let mut d = Decoder::new();
+        let mut pics = d.decode(s, 0).unwrap();
+        pics.extend(d.flush());
+        (probe(s).unwrap(), pics.first().map(|p| p.info.clone()))
+    };
+    let first = read(&with_sequence_extras(&s, &[display_extension(), user_data()].concat()));
+    assert!(first.0.colour.is_some() && first.1.as_ref().is_some_and(|i| i.colour == first.0.colour), "{first:?}");
+    assert_eq!(read(&with_sequence_extras(&s, &[user_data(), display_extension()].concat())), first);
+}

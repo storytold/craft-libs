@@ -282,7 +282,7 @@ fn reduce_sar((n, d): (u32, u32)) -> (u32, u32) {
     (n / g, d / g)
 }
 
-/// Parse the first sequence header (and its extensions) in `data`.
+/// Parse the first sequence header (and its extensions, with any user data among them) in `data`.
 pub fn probe(data: &[u8]) -> Option<SequenceInfo> {
     let codes = start_codes(data);
     let mut seq: Option<(SequenceHeader, Option<SequenceExtension>, Option<DisplayExtension>)> = None;
@@ -300,6 +300,8 @@ pub fn probe(data: &[u8]) -> Option<SequenceInfo> {
                     }
                 }
             }
+            // user data may come before the sequence display extension (H.262 §6.2.2.2)
+            headers::USER_DATA => {}
             _ if seq.is_some() => break,
             _ => {}
         }
@@ -529,7 +531,8 @@ impl Decoder {
             let end = codes.get(k + 1).map_or(data.len(), |c| c.0);
             let range = (pos + 4).min(end)..end;
             let payload = &data[range.clone()];
-            if code != EXTENSION {
+            // the sequence's extensions may come after user data (H.262 §6.2.2.2)
+            if code != EXTENSION && code != headers::USER_DATA {
                 self.apply_sequence();
             }
             match code {
