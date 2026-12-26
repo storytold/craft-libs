@@ -1290,6 +1290,8 @@ struct Pass<'s, P> {
     /// The view the groups shown now scroll in, while a column whose groups are taller than it shows them: it cuts the
     /// host views of those groups shown apart from the tree.
     scroll_clip: Option<Rect>,
+    /// The double arrow of the flyout's group shown last was pressed; [`Pass::column`] takes it for the group's column.
+    flyout_collapsed: bool,
 }
 
 impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
@@ -1768,6 +1770,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         apart_depth: crate::runtime::open_depth(ctx),
         revealing_dock: false,
         scroll_clip: None,
+        flyout_collapsed: false,
     };
 
     let key = GeometryKey { view: scene.view, sizes, config };
@@ -3036,6 +3039,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // Escape's, so no layout action is made.
         if output.collapse {
             body.request_close_as(CloseReason::Activated);
+            self.flyout_collapsed = true;
         }
         // The Float button of a flyout's group: the shown panel floats at the flyout's rect, a toolbar at its steps' size
         // from the flyout's corner as far as the float area has room, and the flyout closes once the panel is out of its
@@ -3854,6 +3858,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let footer = scene.rail_footer.filter(|panel| mode == IconicMode::Rail && column.panels().any(|item| item == *panel));
             let pass = RefCell::new(&mut *self);
             let draw = |ui: &mut Ui, rect: Rect, open: Option<P>| {
+                let collapsed = Cell::new(false);
                 let open = Bind::given(open);
                 // A rail opens no flyout, so it asks nothing of the host's check.
                 let flyout_check = scene.flyout_check.as_ref().filter(|_| column.iconic && mode == IconicMode::Flyouts);
@@ -3873,7 +3878,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .framed(scene.config.flush_docks && !in_window)
                     .pointer_keeps_focus(scene.config.flyout_pointer_keeps_focus)
                     .icon_menu(&icon_rows)
-                    .icon_command_enabled(&icon_runs);
+                    .icon_command_enabled(&icon_runs)
+                    .collapse_pressed(&collapsed);
                 let shown = if scene.config.tab_context_menu && !in_window { shown.icon_menu_after(&icon_after) } else { shown };
                 // The rail look is a docked rail's, as `framed` and the rail mode are: a floating window's icons keep
                 // the look around the dock.
@@ -3885,7 +3891,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     Some(place) => shown.card(place),
                     None => shown,
                 };
-                shown.show_flyouts_at(ui, rect, |group, at, ui, body| pass.borrow_mut().group_of(ui, body, group, at, in_window, Some(edge)))
+                shown.show_flyouts_at(ui, rect, |group, at, ui, body| {
+                    let mut pass = pass.borrow_mut();
+                    let height = pass.group_of(ui, body, group, at, in_window, Some(edge));
+                    if std::mem::take(&mut pass.flyout_collapsed) {
+                        collapsed.set(true);
+                    }
+                    height
+                })
             };
             let icons = IconicSizes::of_scope(ui).icons_height(column);
             let shown = match footer {

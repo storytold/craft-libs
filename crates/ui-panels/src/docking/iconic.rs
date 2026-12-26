@@ -31,6 +31,7 @@ use craft_behavior::overlay::Side;
 use craft_behavior::{Axis, CursorIcon, DockSide, Metrics, PartKey, PressPhase, Sense, Value};
 use craft_theme::ControlSize;
 use egui::{Id, IdMap, Pos2, Rect, Response, Ui, UiBuilder, Vec2};
+use std::cell::Cell;
 use std::fmt::Debug;
 use std::hash::Hash;
 
@@ -50,7 +51,7 @@ const ICON_MENU_AT: &str = "icon_menu_at";
 const ICON_MENU_ASKED: &str = "icon_menu_asked";
 /// Whether the column has shown since the host closed a flyout of it; gone once the column was hidden for half a second.
 const ENDED_SHOWN: &str = "ended_shown";
-/// The panel whose icon opened the flyout, which the flyout's scope gives the focus back to.
+/// The panel whose icon opened the flyout and took the focus, which the flyout's scope gives back to it.
 const OPENED_FROM: &str = "opened_from";
 
 #[derive(Clone, Copy, Default)]
@@ -411,6 +412,11 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// icon's menu (`CollapseToIcons`, `AutoCollapse`). Every command runs without one.
     #[prop]
     icon_command_enabled: Option<IconRunsFn<'a, P>>,
+    /// Set by the view in the pass the double arrow of the open flyout's group was pressed
+    /// ([`DockGroupOutput::collapse`](super::DockGroupOutput::collapse)): the flyout's close then leaves the focus on the
+    /// icon of the panel it showed.
+    #[prop]
+    collapse_pressed: Option<&'a Cell<bool>>,
     /// The row picked in an icon's menu this pass, with the icon's panel.
     icon_picked: Option<(P, GroupItem)>,
 }
@@ -493,6 +499,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             icon_menu: None,
             icon_menu_after: None,
             icon_command_enabled: None,
+            collapse_pressed: None,
             icon_picked: None,
         }
         .label(label)
@@ -933,7 +940,12 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             None
         };
         if toggled {
-            let opened = chosen.as_ref().and_then(Option::as_ref).map(PanelKey::of);
+            // A click on a wide column's name leaves the focus where it was, so there is no icon to give it back to.
+            let opened = chosen.as_ref().and_then(Option::as_ref).filter(|_| {
+                let at = opens.iter().position(|open| *open);
+                at.is_some_and(|at| cx.part_activated(CELL.at(at as u64)).is_some())
+            });
+            let opened = opened.map(PanelKey::of);
             cx.core.memory.shown::<OpenedFrom>(sub(cx.core.id, OPENED_FROM)).0 = opened;
         }
         if let Some(chosen) = chosen
@@ -1101,10 +1113,11 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             let shown = flyout.show_popup(ui, popup.at(at), Anchor::Point(top_left), |ui, body, place| view(&group, place, ui, body));
             let Some(shown) = shown else { continue };
             dismissed |= shown.dismissed;
-            // The flyout's scope gives the focus back to the icon that opened it, as after Escape. Once the user picked
-            // another tab in it, the shown panel's icon is another one.
+            // The flyout's scope gives the focus back to the icon that opened it, as after Escape. The column gives it to
+            // the shown panel's icon where that is another one: the user picked another tab, or no icon opened it.
             let opened = cx.core.memory.shown::<OpenedFrom>(sub(cx.core.id, OPENED_FROM)).0;
-            if shown.collapsed && opened != group.active_panel().map(PanelKey::of) {
+            let collapsed = shown.dismissed && self.collapse_pressed.is_some_and(Cell::take);
+            if collapsed && opened != group.active_panel().map(PanelKey::of) {
                 focus::request(&cx.core.ctx, FocusTarget::Part(cx.core.id, CELL.at(at as u64)));
             }
             if let Some(change) = shown.placed
