@@ -69,7 +69,8 @@ fn read_bounded(reader: impl std::io::Read, limit: u64) -> Result<Vec<u8>, HttpE
 impl UreqClient {
     /// The agent for one request. A loopback endpoint gets no environment proxy and does not
     /// follow redirects: either would let a request the caller is told stayed on this machine
-    /// reach another host. Remote endpoints keep the environment's proxy and redirects.
+    /// reach another host. Remote endpoints keep the environment's proxy and redirects, and the
+    /// agent itself refuses a plaintext URL so the token and image cannot go out unencrypted.
     fn agent(url: &str) -> ureq::Agent {
         let builder = ureq::Agent::config_builder()
             .timeout_connect(Some(std::time::Duration::from_secs(15)))
@@ -78,7 +79,7 @@ impl UreqClient {
             .timeout_recv_response(Some(std::time::Duration::from_secs(300)))
             .timeout_recv_body(Some(std::time::Duration::from_secs(300)))
             .proxy(proxy_for(url, ureq::Proxy::try_from_env()));
-        let builder = if crate::openai::is_loopback(url) { builder.max_redirects(0) } else { builder };
+        let builder = if crate::openai::is_loopback(url) { builder.max_redirects(0) } else { builder.https_only(true) };
         builder.build().into()
     }
 }
@@ -123,6 +124,9 @@ mod tests {
         let loopback = UreqClient::agent("http://127.0.0.1:8080/v1/chat/completions");
         assert!(loopback.config().proxy().is_none());
         assert_eq!(loopback.config().max_redirects(), 0);
+        // A remote agent refuses a plaintext URL at the transport level as well.
+        let remote = UreqClient::agent("https://api.example.com/v1/chat/completions");
+        assert!(remote.config().https_only());
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "http"))]

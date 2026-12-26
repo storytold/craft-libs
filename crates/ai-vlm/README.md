@@ -29,12 +29,15 @@ assert!(answer.contains("Pens"));
   and prompts over 16 Ki characters are refused before a backend sees them.
 - `OpenAiVision` — an OpenAI-compatible `/chat/completions` endpoint with the image as a
   `data:` URL. It covers OpenAI, Azure, Ollama, LM Studio and llama.cpp's server, and uses an
-  injectable `HttpClient` so tests never touch a socket. Replies over 4 MiB, empty answers and
+  injectable `HttpClient` so tests never touch a socket. A remote endpoint must be `https://`;
+  plain `http://` is accepted only on loopback. Replies over 4 MiB, empty answers and
   completions cut off at `max_tokens` are refused.
 - `LocalVlm` (feature `local`) — the local Qwen3-VL GGUF path. A pinned manifest
   (`qwen3_vl_2b()`), a model folder, a re-hashing installed-state check before every request,
   and a loopback-only llama.cpp server adapter. It never spawns the server or downloads at
-  startup; `server_command(port)` shows the command a model panel can run.
+  startup; `server_command(port)` shows the command a model panel can run, binding the
+  endpoint's loopback host and listing the language model (`-m`) then its `mmproj` projector
+  (`--mmproj`), the only file roles construction accepts.
 - `ModelManifest`, `Consent`, `download` — the `crates/asr` policy: pinned sizes and SHA-256,
   safe portable file names, HTTPS on the model host only (and every redirect hop), a disclosure
   pinned to the accepted manifest, and a download loop that refuses without consent, holds one
@@ -65,7 +68,8 @@ request.
 
 - Default: `http`, the OpenAI-compatible transport and its ureq client.
 - `local`: the Qwen3-VL GGUF policy and loopback server adapter (implies `http`).
-- `download`: the verified HTTPS download transport for model files (implies `http`).
+- `download`: the verified HTTPS download transport for model files, `download::HttpTransport`
+  (implies `http`); without it the chat client is available but no raw model-host fetcher is.
 - No feature downloads, loads a model, probes the network or reads the filesystem at startup.
 
 ## Limits

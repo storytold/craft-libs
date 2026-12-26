@@ -6,13 +6,16 @@
 //!   built-in table-OCR and handwriting-math prompts, and a deterministic [`FakeRecognizer`].
 //! - [`request`]: bounded image input. Length, magic, declared media type and the header's
 //!   dimensions must agree before any backend encodes or sends a byte.
-//! - [`openai`]: an OpenAI-compatible vision endpoint (OpenAI, Azure, Ollama, LM Studio,
-//!   llama.cpp's server). The image travels as a `data:` URL; nothing is fetched at startup.
+//! - `openai` (feature `http`, not on wasm32): an OpenAI-compatible vision endpoint (OpenAI,
+//!   Azure, Ollama, LM Studio, llama.cpp's server). The image travels as a `data:` URL; nothing
+//!   is fetched at startup. A remote endpoint must be `https://`; plain `http://` is only
+//!   allowed on loopback.
 //! - `local` (feature `local`): the local Qwen3-VL GGUF policy — a pinned manifest, a model
 //!   folder, an installed-state check before every request, and a loopback-only server adapter.
 //! - [`manifest`], [`consent`], [`download`]: a hostile-input-safe model manifest, the
-//!   disclosure and explicit accept a download needs, and a verified download loop. Weights are
-//!   never committed or shipped.
+//!   disclosure and explicit accept a download needs, and a verified download loop. The built-in
+//!   HTTPS transport, `download::HttpTransport`, needs feature `download`. Weights are never
+//!   committed or shipped.
 //!
 //! Consumers implement nothing but a prompt parse: table OCR reads the JSON the
 //! [`TABLE_PROMPT`] asks for; handwriting math hands the [`MATH_PROMPT`] answer to an equation

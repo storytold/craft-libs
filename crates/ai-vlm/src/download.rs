@@ -125,7 +125,7 @@ impl<W: Write> Write for LimitedWriter<W> {
 /// The hidden file a directory's install lock is taken on. A manifest file name can never be
 /// this (a name starts with a letter), and the file itself carries no state: the lock is held
 /// by the operating system, which releases it if the holder exits.
-const LOCK: &str = ".craft-ai-vlm-install.lock";
+pub(crate) const LOCK: &str = ".craft-ai-vlm-install.lock";
 
 /// The right to install into one directory, held from the first cache check to the sidecar.
 ///
@@ -137,12 +137,12 @@ const LOCK: &str = ".craft-ai-vlm-install.lock";
 /// lease to expire and no reclamation to race: a holder that crashes, is killed or is suspended
 /// cannot be mistaken for a dead one. A second call is refused with [`DownloadError::Busy`]
 /// rather than waited on, so an unattended install never blocks.
-struct DirectoryLock {
+pub(crate) struct DirectoryLock {
     file: std::fs::File,
 }
 
 impl DirectoryLock {
-    fn acquire(dir: &Path) -> Result<Self, DownloadError> {
+    pub(crate) fn acquire(dir: &Path) -> Result<Self, DownloadError> {
         let path = dir.join(LOCK);
         // `create_new` is exclusive, so a planted symlink (dangling or not) makes it fail
         // instead of being followed; an existing lock file was checked not to be a symlink.
@@ -190,6 +190,28 @@ fn create_temp(dir: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::Fil
     Err(last)
 }
 
+/// Remove temporary files an interrupted install left behind for this manifest's files and its
+/// sidecar. Called with the directory lock held, so no live install owns them: a process killed
+/// mid-transfer releases the lock but leaves its `.{name}.{pid}.{attempt}.part` file, and the
+/// next install would otherwise write a fresh one beside it and never reclaim the space.
+fn remove_stale_parts(dir: &Path, manifest: &ModelManifest) {
+    let prefixes: Vec<String> = manifest
+        .files
+        .iter()
+        .filter_map(|file| file.safe_name())
+        .chain(std::iter::once(crate::manifest::SIDECAR))
+        .map(|name| format!(".{name}."))
+        .collect();
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.ends_with(".part") && prefixes.iter().any(|prefix| name.starts_with(prefix)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Download every missing file of `manifest` into `dir`, reporting `(done, total)` bytes, then
 /// write the provenance sidecar. The consent gate runs before any filesystem or transport work.
 pub fn download_with<T: Transport>(
@@ -211,6 +233,7 @@ pub fn download_with<T: Transport>(
     // successful return leaves the directory consistent with the sidecar it published. The binding
     // has to live to the end of the function, not be dropped here.
     let _lock = DirectoryLock::acquire(dir)?;
+    remove_stale_parts(dir, manifest);
     let total = manifest.total_bytes();
     let mut done = 0u64;
     for file in &manifest.files {
@@ -297,15 +320,16 @@ pub fn write_sidecar(dir: &Path, manifest: &ModelManifest) -> Result<(), std::io
 }
 
 /// The most redirects one download follows.
-#[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "download"))]
 const MAX_REDIRECTS: usize = 5;
 
-/// The HTTPS transport for model files, behind the `http` feature.
-#[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
+/// The HTTPS transport for model files, behind the `download` feature: an app that only enables
+/// `http` (or `ai-vlm` on the facade) gets the chat client, not a raw model-host fetcher.
+#[cfg(all(not(target_arch = "wasm32"), feature = "download"))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HttpTransport;
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "download"))]
 impl HttpTransport {
     /// The transport's agent: finite connect, header and body deadlines, and redirects handled by
     /// [`HttpTransport::redirect_target`] so the URL policy applies to every hop.
@@ -336,7 +360,7 @@ impl HttpTransport {
 /// Resolve a `Location` header against the URL that was requested. Only an absolute HTTPS URL or
 /// a path relative to the same origin is produced; the caller applies the URL policy to the
 /// result.
-#[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "download"))]
 fn resolve_redirect(current: &str, location: &str) -> Option<String> {
     let location = location.trim();
     if location.is_empty() {
@@ -359,9 +383,14 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
     if location.starts_with('/') {
         return Some(format!("{scheme}://{authority}{location}"));
     }
-    // A query or fragment reference keeps the current path and file name.
-    if location.starts_with('?') || location.starts_with('#') {
+    // A query reference replaces the current query; a fragment reference keeps the current path
+    // and query (RFC 3986 §5.3) and only replaces the fragment.
+    if location.starts_with('?') {
         return Some(format!("{scheme}://{authority}{path_only}{location}"));
+    }
+    if location.starts_with('#') {
+        let base = path.split('#').next().unwrap_or(path_only);
+        return Some(format!("{scheme}://{authority}{base}{location}"));
     }
     let directory = match path_only.rfind('/') {
         Some(index) => &path_only[..=index],
@@ -370,7 +399,7 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}{directory}{location}"))
 }
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "download"))]
 impl Transport for HttpTransport {
     fn fetch(&self, url: &str, sink: &mut dyn Write) -> Result<(), TransportError> {
         if !crate::manifest::model_url_allowed(url) {
@@ -566,7 +595,27 @@ mod tests {
         assert!(model.join(crate::manifest::SIDECAR).is_file());
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), feature = "http"))]
+    #[test]
+    fn a_stale_part_file_from_an_interrupted_install_is_removed_and_unrelated_files_are_kept() {
+        let body = b"weights";
+        let manifest = manifest(body);
+        let transport = FakeTransport { body: body.to_vec(), calls: std::cell::Cell::new(0) };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let model = dir.path().join("model");
+        std::fs::create_dir_all(&model).expect("mkdir");
+        let stale = model.join(".m.gguf.99999.0.part");
+        let unrelated = model.join(".other.1.0.part");
+        std::fs::write(&stale, b"half a model").expect("stale");
+        std::fs::write(&unrelated, b"not ours").expect("unrelated");
+        let mut consent = Consent::new();
+        consent.accept(&manifest).expect("accept");
+        download_with(&consent, &manifest, &model, &transport, &mut |_, _| {}).expect("install");
+        assert!(!stale.exists(), "the stale part file was not reclaimed");
+        assert!(unrelated.is_file(), "a file that is not one of this manifest's part files was removed");
+        assert_eq!(std::fs::read(model.join("m.gguf")).expect("installed"), body);
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "download"))]
     #[test]
     fn a_redirect_target_must_pass_the_same_url_policy_as_the_first_request() {
         let base = "https://huggingface.co/o/m/resolve/r1/m.gguf";
@@ -581,6 +630,11 @@ mod tests {
         assert_eq!(
             HttpTransport::redirect_target("https://huggingface.co/o/m/resolve/r1/m.gguf?x=1", "?download=1").expect("allowed"),
             "https://huggingface.co/o/m/resolve/r1/m.gguf?download=1"
+        );
+        // A fragment-only reference keeps the current path and query string.
+        assert_eq!(
+            HttpTransport::redirect_target("https://huggingface.co/o/m/resolve/r1/m.gguf?token=abc#old", "#part").expect("allowed"),
+            "https://huggingface.co/o/m/resolve/r1/m.gguf?token=abc#part"
         );
         // A same-origin path whose query mentions another URL is still a relative location.
         assert_eq!(

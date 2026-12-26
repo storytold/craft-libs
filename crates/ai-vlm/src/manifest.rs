@@ -364,6 +364,15 @@ pub fn check_dir(manifest: &ModelManifest, dir: &Path) -> ModelStatus {
         Ok(meta) if !meta.is_dir() => return status(ModelState::Corrupt, "the model path is not a directory".into()),
         Ok(_) => {}
     }
+    // Serialize with an installer: while it replaces files the folder can hold one new file and
+    // one old one, and a check that hashed both would report Ready for a folder matching neither
+    // manifest. The lock is held until every file is hashed.
+    let _lock = match crate::download::DirectoryLock::acquire(dir) {
+        Ok(lock) => Some(lock),
+        Err(crate::download::DownloadError::Busy(_)) => return status(ModelState::Incomplete, "a model install is in progress".into()),
+        // A read-only or exotic folder cannot host the lock file; the hashes below still decide.
+        Err(_) => None,
+    };
     let mut missing = 0usize;
     for file in &manifest.files {
         match verify_file(dir, file) {
@@ -428,6 +437,20 @@ mod tests {
         let mut bad = manifest();
         bad.files.push(bad.files[0].clone());
         assert!(matches!(bad.validate(), Err(ManifestError::Duplicate { .. })));
+    }
+
+    #[test]
+    fn check_dir_during_an_install_is_not_ready() {
+        let manifest = manifest();
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("model.gguf"), b"model bytes").expect("write");
+        assert_eq!(check_dir(&manifest, dir.path()).state, ModelState::Ready);
+        let held = crate::download::DirectoryLock::acquire(dir.path()).expect("an install takes the lock");
+        let status = check_dir(&manifest, dir.path());
+        assert_eq!(status.state, ModelState::Incomplete);
+        assert!(status.problem.unwrap_or_default().contains("install"), "the status names the install");
+        drop(held);
+        assert_eq!(check_dir(&manifest, dir.path()).state, ModelState::Ready);
     }
 
     #[test]

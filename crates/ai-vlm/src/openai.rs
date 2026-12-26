@@ -3,7 +3,8 @@
 //!
 //! The image travels as a `data:` URL inside the message, never as a path the remote side would
 //! have to read. The endpoint and token are the caller's; nothing is discovered or fetched at
-//! startup.
+//! startup. A remote endpoint must be `https://` (the request carries the token and image);
+//! plain `http://` is accepted only on loopback.
 
 use std::sync::Arc;
 
@@ -58,6 +59,11 @@ impl OpenAiVision {
         let lower = endpoint.to_ascii_lowercase();
         if !(lower.starts_with("http://") || lower.starts_with("https://")) {
             return Err(VlmError::InvalidRequest("the endpoint must start with http:// or https://".into()));
+        }
+        // The request carries the bearer token and the image bytes: a remote endpoint must be
+        // encrypted, and plain HTTP is only for a server on this machine.
+        if lower.starts_with("http://") && !is_loopback(endpoint) {
+            return Err(VlmError::InvalidRequest("a remote endpoint must use https://; http:// is only allowed on loopback".into()));
         }
         // Append the route to the path, before any query string: an Azure endpoint carries
         // `?api-version=…` and the route has to sit in front of it.
@@ -256,6 +262,19 @@ mod tests {
         let error = adapter.recognize(&VisionRequest { image: b"<html>", media_type: "image/png", prompt: "read" }).expect_err("refused");
         assert!(matches!(error, VlmError::InvalidRequest(_)));
         assert!(client.calls.lock().expect("calls").is_empty());
+    }
+
+    #[test]
+    fn a_remote_cleartext_endpoint_is_refused_before_any_request_is_sent() {
+        let client = Arc::new(FakeHttp { reply: reply("x"), ..Default::default() });
+        let adapter = OpenAiVision::with_client("http://api.example.com/v1", Some("secret".into()), "qwen-vl", client.clone());
+        let error = adapter.recognize(&VisionRequest { image: PNG, media_type: "image/png", prompt: "read" }).expect_err("cleartext");
+        assert!(matches!(error, VlmError::InvalidRequest(_)), "{error}");
+        assert!(client.calls.lock().expect("calls").is_empty(), "no token or image was sent in cleartext");
+        // A loopback server may still speak plain HTTP: the bytes never leave this machine.
+        let local = OpenAiVision::with_client("http://127.0.0.1:8080/v1", None, "qwen-vl", client);
+        assert!(local.is_local());
+        local.recognize(&VisionRequest { image: PNG, media_type: "image/png", prompt: "read" }).expect("loopback http works");
     }
 
     #[test]

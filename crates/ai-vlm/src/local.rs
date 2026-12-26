@@ -20,6 +20,31 @@ use crate::openai::{OpenAiVision, is_loopback};
 use crate::provider::Recognizer;
 use crate::request::VisionRequest;
 
+/// `server_command` passes `files[0]` to `-m` and `files[1]` to `--mmproj`, so the manifest must
+/// name the language model first and its `mmproj` projector second.
+fn check_file_roles(manifest: &ModelManifest) -> Result<(), VlmError> {
+    let is_projector = |name: &str| name.to_ascii_lowercase().starts_with("mmproj");
+    let (Some(model), Some(projector)) = (manifest.files.first(), manifest.files.get(1)) else {
+        return Err(VlmError::Manifest("a local manifest needs a language model and an mmproj projector".into()));
+    };
+    if manifest.files.len() != 2 || is_projector(&model.name) || !is_projector(&projector.name) {
+        return Err(VlmError::Manifest("a local manifest must list exactly the language model first and its mmproj projector second".into()));
+    }
+    Ok(())
+}
+
+/// The host `llama-server --host` has to bind for an endpoint: the loopback address the adapter
+/// connects to, with `localhost` mapped to IPv4 `127.0.0.1`.
+fn loopback_bind_host(endpoint: &str) -> String {
+    let endpoint = endpoint.trim();
+    let rest = endpoint.split_once("://").map_or(endpoint, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let host =
+        if let Some(rest) = host_port.strip_prefix('[') { rest.split(']').next().unwrap_or("") } else { host_port.split(':').next().unwrap_or("") };
+    if host.is_empty() || host.eq_ignore_ascii_case("localhost") { "127.0.0.1".into() } else { host.to_string() }
+}
+
 /// A local Qwen3-VL runtime on loopback, pinned to one manifest and one folder.
 pub struct LocalVlm {
     manifest: ModelManifest,
@@ -35,10 +60,11 @@ impl LocalVlm {
     /// The endpoint must be loopback: a "local" adapter that sends the image to a remote host
     /// would break the promise the UI makes. The manifest is validated here ([`ModelManifest::validate`]),
     /// so a custom manifest with an unsafe id or file name is refused before it can reach
-    /// [`LocalVlm::server_command`]. `client` is the app's transport; when it is the built-in
-    /// [`UreqClient`](crate::UreqClient), loopback requests bypass environment proxies and
-    /// redirects, and an app-supplied transport is responsible for doing the same.
-    /// Construction performs no network request.
+    /// [`LocalVlm::server_command`], and its file roles are checked: exactly two files, the
+    /// language model first (`-m`) and the `mmproj` projector second (`--mmproj`). `client` is the
+    /// app's transport; when it is the built-in [`UreqClient`](crate::UreqClient), loopback
+    /// requests bypass environment proxies and redirects, and an app-supplied transport is
+    /// responsible for doing the same. Construction performs no network request.
     pub fn new(
         manifest: ModelManifest,
         model_root: &Path,
@@ -47,6 +73,7 @@ impl LocalVlm {
         client: Arc<dyn HttpClient>,
     ) -> Result<Self, VlmError> {
         manifest.validate().map_err(|error| VlmError::Manifest(error.to_string()))?;
+        check_file_roles(&manifest)?;
         let endpoint = endpoint.into();
         if !is_loopback(&endpoint) {
             return Err(VlmError::NotLocal(endpoint));
@@ -88,10 +115,13 @@ impl LocalVlm {
 
     /// The llama.cpp command line for the pair in `self.dir`, for a model panel to show or copy.
     ///
-    /// The manifest was validated by [`LocalVlm::new`], so every path is one safe file name
-    /// inside the model folder. This builder does not check readiness: the app must confirm
-    /// [`LocalVlm::status`] reports [`ModelState::Ready`] before running the command. The app
-    /// decides whether to run it; this crate never does.
+    /// The manifest was validated by [`LocalVlm::new`] — `files[0]` is the language model passed
+    /// to `-m`, `files[1]` the `mmproj` projector passed to `--mmproj` — so every path is one
+    /// safe file name inside the model folder. `--host` is the loopback address of the endpoint
+    /// this adapter connects to (an IPv6 endpoint such as `http://[::1]:8080/v1` binds `::1`).
+    /// This builder does not check readiness: the app must confirm [`LocalVlm::status`] reports
+    /// [`ModelState::Ready`] before running the command. The app decides whether to run it; this
+    /// crate never does.
     pub fn server_command(&self, port: u16) -> Vec<String> {
         let mut args = vec!["llama-server".to_string()];
         if let Some(model) = self.manifest.files.first().and_then(|file| file.safe_name().map(|name| self.dir.join(name))) {
@@ -103,7 +133,7 @@ impl LocalVlm {
             args.push(projector.display().to_string());
         }
         args.push("--host".into());
-        args.push("127.0.0.1".into());
+        args.push(loopback_bind_host(&self.endpoint));
         args.push("--port".into());
         args.push(port.to_string());
         args
@@ -204,13 +234,43 @@ mod tests {
     }
 
     #[test]
+    fn a_manifest_with_its_files_swapped_is_refused_at_construction() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut manifest = crate::manifest::qwen3_vl_2b();
+        manifest.files.swap(0, 1);
+        let error = match LocalVlm::new(manifest, root.path(), "http://127.0.0.1:8080/v1", "m", Arc::new(Never)) {
+            Ok(_) => panic!("accepted swapped model and projector"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, VlmError::Manifest(_)), "{error}");
+    }
+
+    #[test]
     fn the_server_command_names_both_files_and_loopback() {
         let root = tempfile::tempdir().expect("tempdir");
         let local = LocalVlm::qwen3_vl_2b(root.path(), "http://127.0.0.1:8080/v1", Arc::new(Never)).expect("local");
         let command = local.server_command(8080);
         assert_eq!(command[0], "llama-server");
-        assert!(command.iter().any(|arg| arg.ends_with("Qwen3VL-2B-Instruct-Q4_K_M.gguf")));
-        assert!(command.iter().any(|arg| arg.ends_with("mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf")));
+        assert_eq!(command[1], "-m");
+        assert!(command[2].ends_with("Qwen3VL-2B-Instruct-Q4_K_M.gguf"));
+        assert_eq!(command[3], "--mmproj");
+        assert!(command[4].ends_with("mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf"));
+        assert_eq!(command[5], "--host");
+        assert_eq!(command[6], "127.0.0.1");
         assert_eq!(command[command.len() - 1], "8080");
+    }
+
+    #[test]
+    fn the_server_command_binds_the_loopback_host_the_endpoint_uses() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let host_for = |endpoint: &str| {
+            let local = LocalVlm::qwen3_vl_2b(root.path(), endpoint, Arc::new(Never)).expect("local");
+            let command = local.server_command(8080);
+            let index = command.iter().position(|arg| arg == "--host").expect("--host");
+            command[index + 1].clone()
+        };
+        assert_eq!(host_for("http://[::1]:8080/v1"), "::1");
+        assert_eq!(host_for("http://127.0.0.2:8080/v1"), "127.0.0.2");
+        assert_eq!(host_for("http://localhost:8080/v1"), "127.0.0.1");
     }
 }
