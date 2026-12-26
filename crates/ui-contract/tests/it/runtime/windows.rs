@@ -28,7 +28,7 @@ use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, part_rect_of_node, press, release, trackpad, wheel};
 use craft_ui::testing::style::os_activation_count;
-use craft_ui::testing::windows::{FakeSystem, NoWindows};
+use craft_ui::testing::windows::{FakeSystem, NoWindows, own_windows_on_x11};
 use craft_ui::testing::{Fixture, Frames, MemoRun, forget_measurements, last_frame_memo_runs, trial};
 use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
@@ -8341,6 +8341,175 @@ fn a_palette_opened_without_the_focus_lies_over_its_owner_on_windows() {
     after_frames(3, || frame(true));
     let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
     assert_eq!(under, [palette, ViewportId::ROOT], "the owned palette lies over the main window that had the focus");
+}
+
+/// The facts of a window of `size` at the desktop's corner, at scale 1: the search for its X11 window needs its place in
+/// pixels.
+fn x11_info(size: f32, focused: bool) -> ViewportInfo {
+    let rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(size)));
+    ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() }
+}
+
+/// A document window that belongs to the main window, at the palette level.
+fn floating_document() -> WindowSpec {
+    WindowSpec::document().level(WindowLevel::Palette).owned(true)
+}
+
+/// A main window on X11 with ordinary document windows and one titled "floating", which the window manager keeps above
+/// the main window once it is marked as belonging to it. All of them overlap.
+struct DocumentsOnX11 {
+    windows: Windows,
+    documents: &'static [&'static str],
+    /// The windows by title.
+    titled: Vec<(&'static str, ViewportId)>,
+}
+
+impl DocumentsOnX11 {
+    /// The floating window and `documents`, open and not marked.
+    fn open(documents: &'static [&'static str]) -> Self {
+        let shell = ShellInfo::default().os(Os::Linux).backend(Backend::X11).caps(Caps::native(Os::Linux));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        windows.root_info(x11_info(600.0, false));
+        windows.child_info(x11_info(300.0, false));
+        let mut bed = DocumentsOnX11 { windows, documents, titled: vec![("main", ViewportId::ROOT)] };
+        let first = bed.frame();
+        bed.titled.extend(documents.iter().chain(&["floating"]).map(|title| (*title, builder_titled(&first, title).0)));
+        bed
+    }
+
+    fn frame(&self) -> Out {
+        self.windows.frame(vec![], vec![], |ui| {
+            let ordinary = self.documents.iter().map(|title| (*title, WindowSpec::document()));
+            for (title, spec) in ordinary.chain([("floating", floating_document())]) {
+                Palette::new(title, Some(spec)).show(ui, |ui, _| {
+                    ui.allocate_exact_size(Vec2::splat(300.0), egui::Sense::hover());
+                });
+            }
+        })
+    }
+
+    fn window(&self, title: &str) -> ViewportId {
+        self.titled.iter().find(|(held, _)| *held == title).expect("the window is open").1
+    }
+
+    /// Focuses the windows titled `titles`, one after the other.
+    fn focus(&self, titles: &[&str]) {
+        for title in titles {
+            let window = self.window(title);
+            self.windows.focus(window);
+            self.windows.root_info(x11_info(600.0, window == ViewportId::ROOT));
+            after_frames(3, || self.frame());
+        }
+    }
+
+    /// The window manager takes the marks from now on.
+    fn mark(&self) {
+        own_windows_on_x11(&self.windows.ctx);
+        let out = after_frames(3, || self.frame());
+        let level = builder_titled(&out, "floating").1.window_level;
+        assert_eq!(level, Some(egui::WindowLevel::Normal), "a marked window stands among the ordinary ones");
+    }
+
+    /// The titles of the windows under a point all of them lie at, the topmost first.
+    fn under(&self) -> Vec<&'static str> {
+        let shared = self.windows.facts(self.window("floating")).outer_rect.expect("the child windows report one place");
+        let under = WindowHost::of(&self.windows.ctx).viewports_at(shared.center());
+        let title = |viewport: ViewportId| self.titled.iter().find(|(_, held)| *held == viewport).expect("a window of the bed").0;
+        under.into_iter().map(title).collect()
+    }
+}
+
+/// On X11 a floating document window marked as belonging to the main window comes to the front with it and lies over it,
+/// whichever of the two takes the focus. An ordinary document window comes to the front alone.
+#[trial]
+fn a_document_window_marked_on_x11_comes_to_the_front_with_the_main_window() {
+    let bed = DocumentsOnX11::open(&["document"]);
+    bed.mark();
+    bed.focus(&["document"]);
+    assert_eq!(bed.under(), ["document", "floating", "main"], "with the focus in the ordinary document window");
+    bed.focus(&["floating"]);
+    assert_eq!(bed.under(), ["floating", "main", "document"], "with the focus in the floating window");
+    bed.focus(&["document", "main"]);
+    assert_eq!(bed.under(), ["floating", "main", "document"], "with the focus in the main window");
+}
+
+/// The mark on X11 comes some time after the window opened. It moves neither the window in front nor its owner, and a
+/// window behind its owner then lies over it.
+#[trial]
+fn a_mark_on_x11_leaves_the_window_in_front_where_it_is() {
+    let bed = DocumentsOnX11::open(&["document"]);
+    bed.focus(&["main", "document", "floating"]);
+    bed.mark();
+    assert_eq!(bed.under(), ["floating", "document", "main"], "the main window stays behind the document window");
+
+    let bed = DocumentsOnX11::open(&["document"]);
+    bed.focus(&["floating", "document", "main"]);
+    bed.mark();
+    assert_eq!(bed.under(), ["floating", "main", "document"], "the marked window lies over the main window in front");
+}
+
+/// On X11 a window raised over the focused one, which was marked as belonging to the main window while it had the focus,
+/// does not bring the main window in front of the windows between the two.
+#[trial]
+fn a_raise_over_a_window_marked_on_x11_leaves_its_owner_where_it_is() {
+    let bed = DocumentsOnX11::open(&["document", "other"]);
+    bed.focus(&["main", "document", "floating"]);
+    bed.mark();
+    assert!(WindowHost::of(&bed.windows.ctx).act(bed.window("other"), WindowAction::Raise), "the window is raised");
+    after_frames(3, || bed.frame());
+    assert_eq!(bed.under(), ["other", "floating", "document", "main"], "only the raised window moved");
+}
+
+/// A window kept above the main window lies over it before either had the focus, also where it is the larger one.
+#[trial]
+fn an_owned_window_larger_than_its_owner_lies_over_it_before_either_had_the_focus() {
+    for os in [Os::Windows, Os::Linux] {
+        let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        if os == Os::Linux {
+            own_windows_on_x11(&windows.ctx);
+        }
+        windows.root_info(x11_info(300.0, false));
+        windows.child_info(x11_info(500.0, false));
+        windows.focus(ViewportId::from_hash_of("another app's window"));
+        let out = after_frames(4, || {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("floating", Some(floating_document())).show(ui, |ui, _| {
+                    ui.allocate_exact_size(Vec2::splat(500.0), egui::Sense::hover());
+                });
+            })
+        });
+        let floating = builder_titled(&out, "floating").0;
+        let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
+        assert_eq!(under, [floating, ViewportId::ROOT], "on {os:?}");
+    }
+}
+
+/// Of two windows kept above one smaller main window, the smaller lies in front before any of the three had the focus.
+#[trial]
+fn the_smaller_of_two_windows_over_one_owner_lies_in_front_before_either_had_the_focus() {
+    // Each of the two windows is the smaller one once, so no other order between them passes.
+    for (left, right, smaller) in [(400.0, 500.0, "left"), (500.0, 400.0, "right")] {
+        let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        windows.root_info(x11_info(300.0, false));
+        windows.focus(ViewportId::from_hash_of("another app's window"));
+        let out = after_frames(4, || {
+            windows.frame(vec![], vec![], |ui| {
+                for (title, size) in [("left", left), ("right", right)] {
+                    // The window's own pass reads the facts given here.
+                    windows.child_info(x11_info(size, false));
+                    Palette::new(title, Some(floating_document())).show(ui, |ui, _| {
+                        ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+                    });
+                }
+            })
+        });
+        let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
+        assert_eq!(under.len(), 3, "all three windows lie there");
+        assert_eq!(under[0], builder_titled(&out, smaller).0, "the smaller window of {left} and {right}");
+        assert_eq!(under[2], ViewportId::ROOT, "the main window lies behind both");
+    }
 }
 
 /// Of overlapping windows the one at the highest level the window system has them at lies in front, whatever sets the

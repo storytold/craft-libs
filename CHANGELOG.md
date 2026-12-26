@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a window kept above its owner is listed before it in every case
+
+- `WindowHost::viewport_at`, `viewports_at` and `viewports_under` list a window that the window system keeps above its
+  owner before that owner also while neither has had the focus. The smaller of the two came first, so a drag for the
+  front window could drop in a main window behind a larger document window.
+- On X11, raising a window over a focused document window that belongs to the main window leaves the main window where it
+  is in that order. It could be listed before a document window that lies over it.
+- For tests, `craft_ui::testing::windows::own_windows_on_x11` marks the app's floating document windows as belonging to
+  the main window with no X server.
+
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes

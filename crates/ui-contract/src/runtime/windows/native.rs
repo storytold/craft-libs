@@ -11,7 +11,7 @@ use super::{HandOff, Record, SEARCH_EVERY, shared};
 use crate::runtime::egui::{pass, repaint, viewports};
 use crate::runtime::frame::{PerViewport, Stored};
 use craft_host::target::{Caps, DoubleClick, Os, WindowState};
-use craft_window::native::{NativeWindow, X11Search};
+use craft_window::native::{NativeWindow, X11Search, X11Window};
 use craft_window::policy::Frame;
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 use std::sync::Arc;
@@ -355,13 +355,49 @@ pub fn route_root(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) 
     }
 }
 
+/// The root window on X11, or a window marked as belonging to it ([`own_on_x11`]).
+#[derive(Clone, Copy)]
+pub(super) enum OnX11 {
+    /// A window of the X server.
+    Server(X11Window),
+    /// A window of a test without an X server, where each mark is taken.
+    #[cfg(feature = "testing")]
+    Scripted,
+}
+
+impl OnX11 {
+    /// Marks the window [`X11Window::own_titled`] finds as belonging to this one, and returns it.
+    fn own_titled(self, title: &str, client_origin: [i32; 2]) -> Option<Self> {
+        match self {
+            OnX11::Server(window) => window.own_titled(title, client_origin).map(OnX11::Server),
+            #[cfg(feature = "testing")]
+            OnX11::Scripted => Some(self),
+        }
+    }
+
+    /// Takes back the mark of [`Self::own_titled`].
+    pub(super) fn disown(self) {
+        match self {
+            OnX11::Server(window) => window.disown(),
+            #[cfg(feature = "testing")]
+            OnX11::Scripted => {}
+        }
+    }
+}
+
 /// Keeps the X11 window that owns the app's floating windows, the root window `window` names.
 #[doc(hidden)]
-pub fn note_x11_root(ctx: &Context, window: impl FnOnce() -> Option<craft_window::native::X11Window>) {
+pub fn note_x11_root(ctx: &Context, window: impl FnOnce() -> Option<X11Window>) {
     if shared(ctx, |shared| shared.x11_root.is_none()) {
-        let window = window();
+        let window = window().map(OnX11::Server);
         shared(ctx, |shared| shared.x11_root = window);
     }
+}
+
+/// Makes the root window one of X11 that every window takes as its owner, as [`note_x11_root`] does with an X server.
+#[cfg(feature = "testing")]
+pub(crate) fn script_x11_root(ctx: &Context) {
+    shared(ctx, |shared| shared.x11_root = Some(OnX11::Scripted));
 }
 
 /// Marks the owned document window or lifted modal `viewport` as belonging to the root window on X11, where egui's owner

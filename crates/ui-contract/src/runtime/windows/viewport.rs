@@ -771,7 +771,9 @@ pub(super) fn os_owners(ctx: &Context, window: ViewportId) -> Vec<ViewportId> {
 /// closed window own none. On X11 a window marked as belonging to the root window has that one, and elsewhere no window
 /// has any.
 pub(super) fn owners_below(ctx: &Context, window: ViewportId) -> Vec<ViewportId> {
-    let (os, windowless, open) = (os_of(ctx), super::windowless_root(ctx), viewports::reported(ctx));
+    let (os, windowless) = (os_of(ctx), super::windowless_root(ctx));
+    // Only on Windows do the owners that builders name count.
+    let open = if os == Os::Windows { viewports::reported(ctx) } else { Vec::new() };
     let has_window = |owner: &ViewportId| if *owner == ViewportId::ROOT { !windowless } else { open.iter().any(|(id, _)| id == owner) };
     owner_chain(ctx, window, |record| {
         let built = || record.built?.owner.filter(|owner| os == Os::Windows && has_window(owner));

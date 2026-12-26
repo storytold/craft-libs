@@ -638,7 +638,8 @@ impl WindowHost {
     /// The shown windows under the desktop point `at`, the topmost first (the order of [`Self::viewport_at`]). A
     /// minimized window, a window the app's state hides and a window waiting for its first pass are not listed, and
     /// neither is one that only shows a layer of another window above the palettes, nor one that passes the pointer to
-    /// the windows behind it (a tooltip's).
+    /// the windows behind it (a tooltip's). Where the sizes tell the order, a window that the window system keeps above
+    /// its owner counts as no larger than that owner, which it lies over.
     pub fn viewports_at(&self, at: Pos2) -> Vec<ViewportId> {
         self.stacked_at(DesktopPoint { at, scale: None })
     }
@@ -719,11 +720,20 @@ impl WindowHost {
         };
         // A root over the desktop is see-through between its bars, so it gives way to every window there.
         let behind = |viewport: &ViewportId| super::lies_over_desktop(&self.ctx, *viewport);
-        under.sort_by(|(a_id, a), (b_id, b)| {
-            let by_height = behind(a_id).cmp(&behind(b_id)).then_with(|| height(b_id).cmp(&height(a_id)));
-            by_height.then_with(|| area(a_id, a).total_cmp(&area(b_id, b)))
+        // The sizes order the windows that never came to the front. There a window counts as no larger than its owners, and
+        // lies over one it ties with. Of two windows over one owner the smaller comes first.
+        let size = |viewport: &ViewportId, facts: &WindowFacts| {
+            let (owners, own) = (owners(viewport), area(viewport, facts));
+            let areas = owners.iter().filter_map(|owner| self.facts(*owner).map(|facts| area(owner, &facts)));
+            (areas.fold(own, f32::min), owners.len(), own)
+        };
+        let mut placed: Vec<_> =
+            under.iter().map(|(viewport, facts)| (*viewport, behind(viewport), height(viewport), size(viewport, facts))).collect();
+        placed.sort_by(|(_, a_behind, a_height, (a_least, a_depth, a_own)), (_, b_behind, b_height, (b_least, b_depth, b_own))| {
+            let by_height = a_behind.cmp(b_behind).then_with(|| b_height.cmp(a_height));
+            by_height.then_with(|| a_least.total_cmp(b_least)).then_with(|| b_depth.cmp(a_depth)).then_with(|| a_own.total_cmp(b_own))
         });
-        under.into_iter().map(|(viewport, _)| viewport).collect()
+        placed.into_iter().map(|(viewport, ..)| viewport).collect()
     }
 
     /// Who draws the running viewport's frame, and the caption buttons it shows. An inset frame whose window was
