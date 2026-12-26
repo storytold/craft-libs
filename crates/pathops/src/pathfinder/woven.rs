@@ -139,9 +139,12 @@ fn positive(precision: f64) -> f64 {
 /// is raised. The other operations take each shape as a whole in its place in the stack, and so do
 /// all of them when the shapes and areas together are more than one sweep takes.
 ///
-/// Divide with an open path divides as without weaves, then splits each piece by the areas. With
-/// more than [`SHAPE_BUILDER_MAX_SEGMENTS`](crate::SHAPE_BUILDER_MAX_SEGMENTS) segments of pieces and
-/// areas to go through, it divides as without weaves.
+/// Divide with an open path divides as without weaves, then splits each piece by the areas. It divides
+/// as without weaves when [`try_pathfinder_with`](super::try_pathfinder_with) reports
+/// [`TooManyPieces`](crate::TooManyPieces), or with more than
+/// [`SHAPE_BUILDER_MAX_SEGMENTS`](crate::SHAPE_BUILDER_MAX_SEGMENTS) segments of pieces and areas to go
+/// through. A sixteenth of the number of areas counts as segments for each piece that several shapes
+/// cover.
 pub fn pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64) -> Vec<Shape> {
     let precision = positive(precision);
     let plain = || super::pathfinder_with(op, shapes, precision);
@@ -151,7 +154,7 @@ pub fn pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], pr
     );
     let Some(woven) = Woven::new(shapes.len(), weaves).filter(|_| by_front) else { return plain() };
     if op == PathfinderOp::Divide && crate::has_open_path(shapes) {
-        return divide_with_open_paths(&woven, shapes, precision).unwrap_or_else(plain);
+        return divide_with_open_paths(&woven, shapes, precision);
     }
     let Some(arr) = woven.arrangement(shapes, precision) else { return plain() };
     match op {
@@ -274,9 +277,17 @@ fn segments(p: &PathData) -> usize {
 }
 
 /// Divide of `shapes` with open paths among them: the pieces that the paths cut, each split where
-/// another shape is in front. `None` when that is too much to go through, or a piece can't be split.
-fn divide_with_open_paths(woven: &Woven, shapes: &[Shape], precision: f64) -> Option<Vec<Shape>> {
-    let pieces = crate::planar::builder_capped(shapes, false, 0.0, precision, true).0.regions;
+/// another shape is in front. They are the pieces of the plain Divide when the paths are too many to
+/// cut with, or [`split_by_areas`] gives none.
+fn divide_with_open_paths(woven: &Woven, shapes: &[Shape], precision: f64) -> Vec<Shape> {
+    let (map, capped) = crate::planar::builder_capped(shapes, false, 0.0, precision, true);
+    let split = if capped { None } else { split_by_areas(woven, shapes, &map.regions, precision) };
+    split.unwrap_or_else(|| keyed(map.regions, shapes))
+}
+
+/// `pieces` of `shapes`, each split where another shape is in front. `None` when that is too much to
+/// go through, or a piece can't be split.
+fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision: f64) -> Option<Vec<Shape>> {
     let overlap = |a: Rect, b: Rect| a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
     let areas: Vec<Option<(Rect, usize)>> = (0..woven.areas.len())
         .map(|a| {
@@ -296,11 +307,14 @@ fn divide_with_open_paths(woven: &Woven, shapes: &[Shape], precision: f64) -> Op
             vec![]
         } else {
             work = work.saturating_add(areas.len() / 16);
+            if work > crate::SHAPE_BUILDER_MAX_SEGMENTS {
+                return None;
+            }
             areas.iter().enumerate().filter(|(_, a)| reaches(a)).map(|(i, _)| i).collect()
         };
         if near.is_empty() {
             let key = cover.last().and_then(|&i| shapes.get(i)).map(|s| s.key);
-            out.extend(key.map(|k| Shape::new(piece.path, FillRule::NonZero, k)));
+            out.extend(key.map(|k| Shape::new(piece.path.clone(), FillRule::NonZero, k)));
             continue;
         }
         work = near.iter().filter_map(|&a| areas.get(a).copied().flatten()).fold(work + segments(&piece.path), |t, (_, n)| t.saturating_add(n));
@@ -308,7 +322,7 @@ fn divide_with_open_paths(woven: &Woven, shapes: &[Shape], precision: f64) -> Op
             return None;
         }
         let inputs: Vec<Shape> =
-            std::iter::once(Shape::new(piece.path, FillRule::NonZero, 0)).chain(near.iter().filter_map(|&a| woven.input(a))).collect();
+            std::iter::once(Shape::new(piece.path.clone(), FillRule::NonZero, 0)).chain(near.iter().filter_map(|&a| woven.input(a))).collect();
         let arr = arrangement(&inputs, precision)?;
         // The first input is the piece, and the others are the areas of `near`.
         let classes = Classes::new(&arr, |inputs| {
