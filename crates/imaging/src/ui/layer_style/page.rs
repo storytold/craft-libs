@@ -7,7 +7,7 @@ use craft_theme::variant::Tone;
 use craft_theme::{Srgba, TypeRole};
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
-use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing, WrapWidth, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui::layout::RowAlign;
@@ -328,8 +328,16 @@ fn text_of(value: Option<&StyleValue>) -> Option<&str> {
 }
 
 /// A `Select` over `entries` inside a field named `label`; its edit.
-fn pick(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<String>]) -> Option<EditResponse<String>> {
-    pick_with(ui, salt, label, current, entries)
+fn pick(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<String>], content: bool) -> Option<EditResponse<String>> {
+    if content {
+        Field::new(label.clone())
+            .id_salt(salt)
+            .sizing(Sizing::Content)
+            .show(ui, |ui, _| Select::new(label.clone(), Bind::given(current.to_owned()), entries).show(ui))
+            .inner
+    } else {
+        pick_with(ui, salt, label, current, entries)
+    }
 }
 
 /// [`pick`], with the row under the pointer in the open list proposed as the value when `preview` is on.
@@ -350,8 +358,20 @@ fn field_rows(ui: &mut Ui, input: &PageInput<'_>, fields: &[EffectField], shown:
         if gradient {
             let beside = beside.filter(|check| input.spec.shows(&check.key, shown));
             gradient_row(ui, input, field, beside, shown, out);
+        } else if matches!(field.kind, FieldKind::Blend | FieldKind::Choice(_)) {
+            if let Some(check) = fields.next_if(|next| matches!(next.kind, FieldKind::InlineCheck)) {
+                // Keep the select's scope stable when a preview changes the check's visibility.
+                Row::new().id_salt(field.key.as_ref()).fill_width().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
+                    field_row(ui, input, field, shown, out, true);
+                    if input.spec.shows(&check.key, shown) {
+                        field_row(ui, input, check, shown, out, false);
+                    }
+                });
+            } else {
+                field_row(ui, input, field, shown, out, false);
+            }
         } else {
-            field_row(ui, input, field, shown, out);
+            field_row(ui, input, field, shown, out, false);
         }
     }
 }
@@ -404,11 +424,15 @@ fn gradient_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, beside:
     }
 }
 
-fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &StyleParams, out: &mut PageOutput) {
+fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &StyleParams, out: &mut PageOutput, shares_row: bool) {
     let (words, key) = (input.words, field.key.as_ref());
     let label = field_label(input, field);
     let id = input.instance.id;
     let param = |value: StyleValue| StyleOp::Param { id, key: key.to_owned(), value };
+    let select_field = || {
+        let field = Field::new(label.clone()).id_salt(key);
+        if shares_row { field.sizing(Sizing::Content) } else { field }
+    };
     match &field.kind {
         FieldKind::Slider { min, max, unit } => {
             let mut bind = Bind::given(shown.number(key).unwrap_or(*min));
@@ -515,8 +539,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 ui,
                 |scope| scope.wheel = Some(WheelScope::Free),
                 |ui| {
-                    Field::new(label.clone())
-                        .id_salt(key)
+                    select_field()
                         .show(ui, |ui, cx| {
                             let entries = with_current(ui, cx, input.blend_modes, current);
                             let response = Select::new(label.clone(), Bind::given(current.to_owned()), &entries).preview().show(ui);
@@ -537,7 +560,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 .iter()
                 .map(|c| Entry::new(c.value.to_string(), words.choice(&c.value).cloned().unwrap_or_else(|| Label::from(c.label.to_string()))))
                 .collect();
-            if let Some(response) = pick(ui, key, &label, current, &entries) {
+            if let Some(response) = pick(ui, key, &label, current, &entries, shares_row) {
                 push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
         }
@@ -612,7 +635,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             for (value, text) in METHODS.into_iter().zip([&words.perceptual, &words.linear, &words.classic, &words.smooth]) {
                 entries.push(Entry::new(value.to_owned(), text.clone()));
             }
-            if let Some(response) = pick(ui, key, &label, current, &entries) {
+            if let Some(response) = pick(ui, key, &label, current, &entries, false) {
                 push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
         }
@@ -693,7 +716,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 out.contour_action = field.action;
             }
         }
-        FieldKind::Check => {
+        FieldKind::Check | FieldKind::InlineCheck => {
             let check = Checkbox::new(Bind::given(shown.bool(key).unwrap_or(false))).label(label.clone()).id_salt(key).show(ui);
             push_edit(&mut out.edit, style_edit(&check, input.style, |v| param(StyleValue::Bool(*v))));
         }
@@ -767,7 +790,7 @@ fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s E
         FieldKind::Slider { .. } | FieldKind::Angle | FieldKind::AngleRange { .. } | FieldKind::GradientAngle { .. } => {
             wrong(&field.key, |v| matches!(v, StyleValue::Number(_)))
         }
-        FieldKind::Check => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
+        FieldKind::Check | FieldKind::InlineCheck => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
         FieldKind::Color => wrong(&field.key, |v| matches!(v, StyleValue::Color(_))),
         FieldKind::Gradient => wrong(&field.key, |v| matches!(v, StyleValue::Gradient(_))),
         FieldKind::Blend | FieldKind::Choice(_) | FieldKind::Radio(_) | FieldKind::GradientMethod | FieldKind::Pattern => {
