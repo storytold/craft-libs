@@ -253,8 +253,8 @@ pub enum GlyphsCommand {
     Alternates,
 }
 
-/// The one way to paint a glyph cell (thumbnail cache, inset, tint): the panel's grid, recents and popup, and an
-/// app's own glyph cells. The painter owns a clone of `ctx` and copies of `family` and `style`, so it borrows only
+/// Paints an app's own glyph cell as the panel's recents and popup do (thumbnail cache, inset, tint). The panel's grid
+/// also applies its [glyph scale](GlyphsPanelSettings::glyph_scale). The painter owns a clone of `ctx` and copies of `family` and `style`, so it borrows only
 /// `source`.
 pub fn glyph_painter<'s>(
     ctx: &egui::Context,
@@ -469,8 +469,8 @@ fn cell_tile<'s>(
 ///
 /// - Keys: the grid is one Tab stop; arrows move the focused cell, Page Up/Down a screen, Home/End to the ends,
 ///   Enter inserts. Hovering a cell shows its character and code point as a tooltip.
-/// - A cell is drawn from [`GlyphSource::glyph`] at the zoom size, cached per face and cell. The grid shows
-///   only the current category; a cell the source returns no image for stays empty.
+/// - A cell is drawn from [`GlyphSource::glyph`] at the zoom size times the glyph scale, cached per face and
+///   cell. The grid shows only the current category; a cell the source returns no image for stays empty.
 /// - A cell the source says has alternates shows a corner action that opens a popup of them; a pick is reported
 ///   as [`GlyphsPanelOutput::alternate`].
 /// - Where the app cannot insert, the cells still show, Enter and double-click do nothing and the footer says so.
@@ -571,7 +571,7 @@ impl<'a> GlyphsPanel<'a> {
                 return;
             };
             let mut zoom_value = f64::from(state.zoom);
-            Row::new().show(ui, |ui, _| {
+            Row::new().fill_width().wrap(true).show(ui, |ui, _| {
                 Text::new(info.clone()).show(ui);
                 ThumbnailSlider::new(words.zoom.clone(), Bind::bound(&mut zoom_value), ZOOM).show(ui);
                 let scale = f64::from(state.glyph_scale);

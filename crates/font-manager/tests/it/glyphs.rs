@@ -414,9 +414,12 @@ fn the_scale_buttons_resize_only_the_glyphs_of_the_grid() {
     fx.room(room).settle();
     let press = |fx: &mut Fixture, label: &str| {
         let button = fx.by_label(label).unwrap_or_else(|| panic!("no button {label}"));
-        assert!(button.rect.right() <= room.x, "{label} is inside the panel");
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, room).contains_rect(button.rect), "{label} is inside the panel: {}", button.rect);
         fx.click(&button).settle();
     };
+    // A selected glyph makes the footer's text its longest.
+    let first = fx.by_label(&name(FIRST)).expect("the first cell");
+    fx.click(&first).settle();
     // A cell of a later row moves when the columns change.
     let later = |fx: &Fixture| fx.by_label(&name('Ċ')).expect("a cell of a later row").rect;
 
