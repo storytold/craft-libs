@@ -120,7 +120,14 @@ impl BitWriter {
     }
 
     /// The packed bytes, or `None` when a non-finite double was written.
-    pub(crate) fn finish(self) -> Option<Vec<u8>> {
+    ///
+    /// The stream always ends with at least one zero bit after its last value:
+    /// Acrobat reads a bit past the end of a section and shows an empty model
+    /// tree when the stream ends on a byte boundary.
+    pub(crate) fn finish(mut self) -> Option<Vec<u8>> {
+        if self.len.is_multiple_of(8) {
+            self.bytes.push(0);
+        }
         (!self.non_finite).then_some(self.bytes)
     }
 }
@@ -147,6 +154,20 @@ mod tests {
         assert_eq!(r.string().unwrap(), None);
         for v in values {
             assert_eq!(r.double().unwrap(), v);
+        }
+    }
+
+    #[test]
+    fn every_stream_ends_with_a_zero_bit_after_its_last_value() {
+        for n in 1..=24 {
+            let mut w = BitWriter::default();
+            w.put(u64::MAX, n);
+            let bytes = w.finish().unwrap();
+            let mut r = BitReader::new(&bytes);
+            for _ in 0..n {
+                assert!(r.bit().unwrap());
+            }
+            assert_eq!(r.bit().ok(), Some(false), "{n} bits");
         }
     }
 
