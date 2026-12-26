@@ -304,12 +304,13 @@ impl<'a> ParagraphControls<'a> {
                 let (event, _) = lengths.row(ui, first);
                 edits.extend(number_change(event, ParagraphChange::FirstLineIndent));
             });
+            // These two also take negative values, unlike the Format Text controls (SPACE_RANGE).
             Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
                 let before = LengthRow {
                     label: words.space_before.clone(),
                     side: mark(GlyphLabel::text("↑¶"), None, FieldLayout::Inside),
                     value: values.space_before,
-                    range: SPACE_RANGE,
+                    range: INDENT_RANGE,
                     presets: &[],
                     disabled: None,
                 };
@@ -319,7 +320,7 @@ impl<'a> ParagraphControls<'a> {
                     label: words.space_after.clone(),
                     side: mark(GlyphLabel::text("¶↓"), None, FieldLayout::Inside),
                     value: values.space_after,
-                    range: SPACE_RANGE,
+                    range: INDENT_RANGE,
                     presets: &[],
                     disabled: None,
                 };

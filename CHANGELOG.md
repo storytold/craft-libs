@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-text: the paragraph controls take negative space before and after
+
+- The two space fields of `ParagraphControls` go down to -1296 pt, as the indent fields do. The `FormatText` controls
+  keep their range from 0 (storytold/photocraft#31462).
+
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
