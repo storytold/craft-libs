@@ -69,13 +69,49 @@ fn delete_workspace_answers_the_picked_saved_workspace_and_refuses_the_current_o
     fixture.idle(30);
     let list = fixture.by_label("Workspace").expect("the dialog lists the saved workspaces");
     fixture.click(&list).idle(10);
-    assert!(disabled(&fixture, "Mine"), "the current workspace is listed disabled");
+    assert!(disabled(&fixture, "Mine (Active)"), "the current workspace is listed disabled");
     assert!(!disabled(&fixture, "Review"), "the others can be picked");
     let review = fixture.by_label("Review").unwrap();
     fixture.click(&review).idle(10);
     let ok = fixture.by_label("OK").unwrap();
     fixture.click(&ok).idle(10);
     assert_eq!(*answers.borrow(), ["review"], "the pick starts on the first saved workspace that is not current");
+}
+
+// Saved out of order: the list goes by name, ignoring case, the current row says it is active, and the pick starts on
+// the first row that can be deleted.
+#[trial]
+fn delete_workspace_lists_by_name_and_marks_the_active_one() {
+    use craft_ui::contract::Role;
+    let mut set: WorkspaceSet<u32> = WorkspaceSet::new(vec![NamedWorkspace::new("essentials", "Essentials", Workspace::default())]);
+    for name in ["Review B", "review c", "Audit", "Zed"] {
+        set.save(name, Workspace::default(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    }
+    let first = set.saved.iter().find(|saved| saved.name == "Audit").map(|saved| saved.id.clone()).unwrap();
+    let answers: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = answers.clone();
+    let opened = set.clone();
+    let mut fixture = Fixture::new(move |ui| seen.borrow_mut().extend(DeleteWorkspaceDialog::new(&opened).show(ui).accepted));
+    fixture.idle(30);
+    let ok = fixture.by_label("OK").unwrap();
+    fixture.click(&ok).idle(10);
+    assert_eq!(*answers.borrow(), [first], "the pick starts on the first row that can be deleted");
+
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = DeleteWorkspaceDialog::new(&set).show(ui);
+    });
+    fixture.idle(30);
+    let list = fixture.by_label("Workspace").expect("the dialog lists the saved workspaces");
+    fixture.click(&list).idle(10);
+    let tree = fixture.tree();
+    let mut rows: Vec<(f32, String)> = fixture
+        .by_role(Role::LIST_BOX_OPTION)
+        .into_iter()
+        .filter_map(|row| tree.name_of(row.node).map(|name| (row.rect.top(), name.to_owned())))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let names: Vec<&str> = rows.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names, ["Audit", "Review B", "review c", "Zed (Active)"]);
 }
 
 /// What Delete Workspace over a set that deletes its current workspace answers when `pick` is picked and OK pressed.
@@ -100,7 +136,7 @@ fn delete_answers(pick: &str) -> Vec<String> {
 #[trial]
 fn delete_workspace_answers_the_current_one_where_the_set_deletes_it() {
     assert_eq!(delete_answers("Review"), ["review"], "a saved workspace");
-    assert_eq!(delete_answers("Mine"), ["mine"], "the current workspace");
+    assert_eq!(delete_answers("Mine (Active)"), ["mine"], "the current workspace");
 }
 
 #[trial]
