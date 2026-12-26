@@ -13,6 +13,9 @@ use super::{
 /// The most decoded `/JBIG2Globals` a document keeps for its images to share (see
 /// `Document::jbig2_globals`): two streams at [`MAX_JBIG2_GLOBALS`].
 const JBIG2_GLOBALS_HELD: usize = 2 * MAX_JBIG2_GLOBALS;
+/// Longest filter name a decoder accepts is `RunLengthDecode` (15 bytes); a longer name is not a
+/// known filter, and is not worth copying again for every stream occurrence.
+const MAX_FILTER_NAME: usize = 32;
 
 impl Document {
     pub fn bytes(&self) -> &Arc<Vec<u8>> {
@@ -378,20 +381,37 @@ impl Document {
         held
     }
 
-    /// `s` with the `/DecodeParms` its filters use made direct, so [`Stream::decoded`] reads them:
-    /// an indirect dictionary resolved, and of an array (itself perhaps indirect), the entries at
-    /// the filters' places (`/Crypt` counts, ISO 32000-2 §7.4.1) resolved, the rest dropped. Of
-    /// each dictionary only the entries the decoders read are kept, numbers and flags given by
-    /// reference (`/Predictor 7 0 R`) resolved; `/JBIG2Globals` stays a reference. A `/Crypt`
-    /// entry, which no decoder reads ([`Stream::filters`] leaves it out), is null. `s` itself
-    /// when none of those is indirect, or when the other filters are more than any decoder takes
-    /// ([`crate::filters::MAX_CHAIN`]). Only small values are copied, so a file can't have a
-    /// large object copied once for each key and filter.
+    /// `s` with `/Filter` given by reference made direct, so [`Stream::decoded`] and the other
+    /// filter readers see a filter name or an array of names: an indirect name or array, and the
+    /// entries of an array given by reference, are resolved. Only names are copied, and only when
+    /// the chain fits a decoder ([`crate::filters::MAX_CHAIN`], not counting `/Crypt` entries);
+    /// otherwise `s` is kept as it is so an unreadable filter chain still fails to decode rather
+    /// than reading as unfiltered. `s` itself when `/Filter` has no reference in it.
+    pub fn with_direct_filters<'s>(&self, s: &'s Stream) -> Cow<'s, Stream> {
+        let Some(made) = self.direct_filter(s) else { return Cow::Borrowed(s) };
+        let mut out = s.clone();
+        out.dict.set(b"Filter".to_vec(), made);
+        Cow::Owned(out)
+    }
+
+    /// `s` with `/Filter` and the `/DecodeParms` its filters use made direct, so
+    /// [`Stream::decoded`] reads them: `/Filter` as [`Document::with_direct_filters`] gives it,
+    /// and for `/DecodeParms` an indirect dictionary resolved, and of an array (itself perhaps
+    /// indirect), the entries at the filters' places (`/Crypt` counts, ISO 32000-2 §7.4.1)
+    /// resolved, the rest dropped. Of each dictionary only the entries the decoders read are
+    /// kept, numbers and flags given by reference (`/Predictor 7 0 R`) resolved; `/JBIG2Globals`
+    /// stays a reference. A `/Crypt` entry, which no decoder reads ([`Stream::filters`] leaves it
+    /// out), is null. `s` itself when none of those is indirect, or when the other filters are
+    /// more than any decoder takes ([`crate::filters::MAX_CHAIN`]). Only small values are
+    /// copied, so a file can't have a large object copied once for each key and filter.
     pub fn with_direct_parms<'s>(&self, s: &'s Stream) -> Cow<'s, Stream> {
-        let Some(made) = self.direct_parms(s) else { return Cow::Borrowed(s) };
-        let mut s = s.clone();
-        s.dict.set(b"DecodeParms".to_vec(), made);
-        Cow::Owned(s)
+        let filtered = self.with_direct_filters(s);
+        let filter_changed = matches!(filtered, Cow::Owned(_));
+        let made = s.dict.get(b"DecodeParms").and_then(|p| self.direct_parms_for(filtered.dict.get(b"Filter"), p, filter_changed));
+        let Some(made) = made else { return filtered };
+        let mut out = filtered.into_owned();
+        out.dict.set(b"DecodeParms".to_vec(), made);
+        Cow::Owned(out)
     }
 
     /// [`Document::with_direct_parms`] for decoding alone: where that copies `s`'s whole
@@ -400,20 +420,84 @@ impl Document {
     /// named again and again, as a page's `/Contents` may list one, doesn't have its dictionary
     /// copied each time.
     pub fn decoding_view<'s>(&self, s: &'s Stream) -> Cow<'s, Stream> {
-        let Some(made) = self.direct_parms(s) else { return Cow::Borrowed(s) };
-        let mut dict = Dict::new();
-        if let Some(f) = s.dict.get(b"Filter") {
-            dict.set(b"Filter".to_vec(), f.clone());
+        self.minimal_view(s, self.direct_filter(s), false)
+    }
+
+    /// [`Document::decoding_view`] plus `Width`, `Height` and `BitsPerComponent` for image budgets:
+    /// decoding, pixel accounting and filter tests all read the same small view without copying
+    /// the stream's other dictionary entries.
+    pub(crate) fn image_budget_view<'s>(&self, s: &'s Stream) -> Cow<'s, Stream> {
+        self.minimal_view(s, self.direct_filter(s), true)
+    }
+
+    /// The small decoding dictionary for `s`, with `filter` (the result of [`direct_filter`])
+    /// already resolved: only paired `/DecodeParms` entries are built, never a copy of a whole
+    /// input parameter array.
+    fn minimal_view<'s>(&self, s: &'s Stream, filter: Option<Object>, with_size: bool) -> Cow<'s, Stream> {
+        let filter_changed = filter.is_some();
+        let filter_entry = filter.or_else(|| s.dict.get(b"Filter").cloned());
+        let made_parms = s.dict.get(b"DecodeParms").and_then(|p| self.direct_parms_for(filter_entry.as_ref(), p, filter_changed));
+        if !filter_changed && made_parms.is_none() {
+            return Cow::Borrowed(s);
         }
-        dict.set(b"DecodeParms".to_vec(), made);
+        let mut dict = Dict::new();
+        if let Some(f) = filter_entry {
+            dict.set(b"Filter".to_vec(), f);
+        }
+        if let Some(p) = made_parms {
+            dict.set(b"DecodeParms".to_vec(), p);
+        }
+        if with_size {
+            for key in [b"Width".as_slice(), b"Height", b"BitsPerComponent"] {
+                if let Some(n) = s.dict.int(key) {
+                    dict.set(key.to_vec(), Object::Int(n));
+                }
+            }
+        }
         Cow::Owned(Stream { dict, raw: s.raw.clone() })
     }
 
-    /// The `/DecodeParms` [`Document::with_direct_parms`] gives `s`, or `None` when it keeps `s`.
-    fn direct_parms(&self, s: &Stream) -> Option<Object> {
-        let p = s.dict.get(b"DecodeParms")?;
+    /// `s`'s `/Filter` made direct when one or more of its parts are given by reference, or
+    /// `None` when `/Filter` is already direct or cannot form a chain a decoder accepts.
+    fn direct_filter(&self, s: &Stream) -> Option<Object> {
+        let filter = s.dict.get(b"Filter")?;
+        let indirect = match filter {
+            Object::Ref(_) => true,
+            Object::Array(items) => items.iter().any(|f| matches!(f, Object::Ref(_))),
+            _ => false,
+        };
+        if !indirect {
+            return None;
+        }
+        // `held` borrows a direct array rather than cloning it before the length check.
+        let held = self.held(filter);
+        match &*held {
+            Object::Name(name) if name.len() <= MAX_FILTER_NAME => Some(Object::Name(name.clone())),
+            Object::Name(_) => None,
+            Object::Array(items) if items.len() <= crate::filters::MAX_CHAIN + 1 => {
+                let mut names: Vec<Vec<u8>> = Vec::with_capacity(items.len());
+                for item in items {
+                    let entry = self.held(item);
+                    let name = entry.as_name()?;
+                    if name.len() > MAX_FILTER_NAME {
+                        return None;
+                    }
+                    names.push(name.to_vec());
+                }
+                if names.iter().filter(|name| name.as_slice() != b"Crypt").count() > crate::filters::MAX_CHAIN {
+                    return None;
+                }
+                Some(Object::Array(names.into_iter().map(Object::Name).collect()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The `/DecodeParms` view for `filter` and parameters `p` given by reference (borrowing
+    /// `p` instead of cloning a caller's array).
+    fn direct_parms_for(&self, filter: Option<&Object>, p: &Object, force: bool) -> Option<Object> {
         let crypt = |f: &Object| matches!(f.as_name(), Some(b"Crypt"));
-        let filters: Vec<bool> = match s.dict.get(b"Filter") {
+        let filters: Vec<bool> = match filter {
             Some(Object::Array(a)) => a.iter().map(crypt).collect(),
             Some(f) => vec![crypt(f)],
             None => Vec::new(),
@@ -446,7 +530,7 @@ impl Document {
             }
             _ => one(p, &mut changed),
         };
-        changed.then_some(made)
+        (changed || force).then_some(made)
     }
 
     /// `o`, or the object it refers to, without copying either.
@@ -467,6 +551,8 @@ impl Document {
     /// defaults of ISO 32000-2 Table 11 for what that leaves out. `None` for another image, and for
     /// one whose `/Filter` isn't a name or an array of names.
     pub fn fax_params(&self, s: &Stream) -> Option<crate::filters::CcittParams> {
+        let direct = self.with_direct_filters(s);
+        let s = &*direct;
         let chain = s.readable_filters().ok()?;
         if !matches!(chain.last(), Some((crate::filters::Filter::CcittFax, _))) {
             return None;
