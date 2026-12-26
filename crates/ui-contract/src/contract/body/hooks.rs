@@ -2368,7 +2368,7 @@ impl BodyHooks<'_> {
         let mut bars = Vec2::ZERO;
         let mut end = |ui: &mut Ui, bcx: &mut BodyCx<'_>| comp.fill_body_end(ui, bcx);
         self.body_size = match props.transform {
-            Some(transform) => self.run_transformed(&run, ui, (transform, core.root_sense, plan.rect, body_rect), &mut bcx, &mut bars, &mut end),
+            Some(transform) => self.run_transformed(&run, ui, (transform, core.widget_sense, plan.rect, body_rect), &mut bcx, &mut bars, &mut end),
             None => self.run_body(&run, ui, body_rect, &mut bcx, &mut bars, &mut end),
         };
         plan.close = plan.close.or(bcx.close_requested());
@@ -2383,7 +2383,7 @@ impl BodyHooks<'_> {
         &mut self,
         run: &BodyRun<'_>,
         ui: &mut Ui,
-        (transform, root_sense, rect, body_rect): (craft_behavior::CanvasTransform, craft_behavior::Sense, Rect, Rect),
+        (transform, widget_sense, rect, body_rect): (craft_behavior::CanvasTransform, craft_behavior::Sense, Rect, Rect),
         bcx: &mut BodyCx<'_>,
         bars: &mut Vec2,
         end: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>),
@@ -2401,7 +2401,7 @@ impl BodyHooks<'_> {
         if self.props.arena {
             crate::primitives::sensing::set_layer(run.ctx, ArenaId::new(run.id), layer);
         }
-        let forward = areas::Forward { root: run.id, sense: response::to_egui(root_sense), rect: rect.intersect(ui.clip_rect()) };
+        let forward = areas::Forward { root: run.id, sense: response::to_egui(widget_sense), rect: rect.intersect(ui.clip_rect()) };
         let body_layer =
             areas::BodyLayer { parent, layer, transform: tf, at: body_rect.min, clip: body_rect.intersect(ui.clip_rect()), forward: Some(forward) };
         areas::show_body_layer(run.ctx, body_layer, |area_ui| self.run_body(run, area_ui, body_rect, bcx, bars, end))

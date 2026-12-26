@@ -267,6 +267,13 @@ impl PartBuilder<'_> {
         self
     }
 
+    /// The part takes its presses through an egui widget of its own when its component takes none itself, so the component
+    /// keeps no press from a plain egui widget beside the part.
+    pub(crate) fn own_widget(self) -> Self {
+        self.decl.own_widget = true;
+        self
+    }
+
     /// The part's look is the plain state layer: the paint step fills its rect with `StyleCx::state_layer` in the
     /// part's state, under the component's paint, with control corners.
     pub fn state_layer(self) -> Self {
@@ -542,10 +549,12 @@ impl<C: Component> PartsCx<'_, C> {
             .sense(Sense::CLICK | Sense::CONTEXT_CLICK)
             .access_click(!thumb_covers_centre(rect, thumb, axis))
             .priority(HitPriority::new(HitLevel::Body, 0))
+            .own_widget()
             .pointer_only("Page Up and Page Down scroll the region");
         self.part(key.at(THUMB), thumb)
             .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
             .priority(HitPriority::new(HitLevel::Body, 1))
+            .own_widget()
             .pointer_only("Page Up and Page Down scroll the region");
         let ends = span.resize_ends.as_ref().map(|_| {
             let length = if axis == Axis::X { thumb.width() } else { thumb.height() };
@@ -570,6 +579,7 @@ impl<C: Component> PartsCx<'_, C> {
                     .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
                     .priority(HitPriority::new(HitLevel::Body, 2))
                     .exact_hit()
+                    .own_widget()
                     .cursor(cursor)
                     .drag_cursor(cursor)
                     .pointer_only("Page Up and Page Down scroll the region");

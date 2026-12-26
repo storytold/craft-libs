@@ -604,7 +604,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // A docked bar's gutter cuts the rows, so the bar takes the presses on it.
         let docked = bar_look(&env.tokens, env.view(), true).thickness;
         let shown_rect = if comp.items().docked_bar { in_rows(self.clear_of_bar(rect, docked, rtl)) } else { rows_rect };
-        let forward = areas::Forward { root: id, sense: response::to_egui(cx.core.root_sense), rect: cx.core.rect.intersect(ui.clip_rect()) };
+        let forward = areas::Forward { root: id, sense: response::to_egui(cx.core.widget_sense), rect: cx.core.rect.intersect(ui.clip_rect()) };
         let placed = known.placed.clone();
         let pixels = crate::runtime::egui::scale::pixels_per_point(&ctx);
         let tolerance = craft_behavior::layout_memory::measure_tolerance(pixels);

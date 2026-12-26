@@ -13,7 +13,7 @@ use craft_ui::bars::{
 };
 use craft_ui::buttons::{Button, IconButton, Link};
 use craft_ui::choice::{Checkbox, Segmented};
-use craft_ui::contract::{Bind, Entry, Pad, Props as _, Role, Show as _, ShowContainer as _, Sizing, clicked};
+use craft_ui::contract::{Bind, Entry, Pad, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::Field;
 use craft_ui::layout::RowUnitCount;
@@ -31,7 +31,7 @@ use craft_ui::testing::pointer::{moved, secondary};
 use craft_ui::testing::{Fixture, shrink_least_runs, trial};
 use craft_ui::text::TextField;
 use egui::{Event, Key, Modifiers, Rect, Vec2};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -617,6 +617,110 @@ fn filling_bar_members_keep_their_natural_width_and_the_bar_scrolls() {
     }
     assert!(!button_whole[0], "the members fit the narrow bar unscrolled");
     assert!(button_whole.contains(&true), "the bar does not scroll to show its last member whole: {button_whole:?}");
+}
+
+/// A tool bar `width` wide with ten plain egui buttons, and what the presses on it did.
+struct EguiKeys {
+    fixture: Fixture,
+    /// The rect of each button and how often it was clicked.
+    keys: Rc<RefCell<Vec<(Rect, u32)>>>,
+    bar: Rc<Cell<Rect>>,
+}
+
+fn egui_keys(width: f32) -> EguiKeys {
+    let keys = Rc::new(RefCell::new(vec![(Rect::NOTHING, 0); 10]));
+    let bar = Rc::new(Cell::new(Rect::NOTHING));
+    let (seen, shown) = (Rc::clone(&keys), Rc::clone(&bar));
+    let mut fixture = Fixture::new(move |ui| {
+        let out = Bar::new("Tools", BarKind::Tool).show(ui, |ui, _| {
+            for (at, key) in seen.borrow_mut().iter_mut().enumerate() {
+                let response = ui.add(egui::Button::new(at.to_string()).min_size(Vec2::new(20.0, 12.0)).small());
+                *key = (response.rect, key.1 + u32::from(response.clicked()));
+            }
+        });
+        shown.set(out.response.rect);
+    });
+    // The bar's own height, so its scroll bar shows.
+    fixture.room(Vec2::new(width, 28.0)).settle();
+    EguiKeys { fixture, keys, bar }
+}
+
+/// A press just above a plain egui button in a tool bar reaches the button, as it does in egui alone, whether the bar's
+/// row fits or scrolls; a drag of the scroll bar still scrolls the row, and a press on it reaches no button.
+#[trial]
+fn a_bar_leaves_a_press_beside_an_egui_button_to_the_button() {
+    for (width, scrolls) in [(600.0, false), (120.0, true)] {
+        let EguiKeys { mut fixture, keys, bar } = egui_keys(width);
+        let clicks = |keys: &RefCell<Vec<(Rect, u32)>>| keys.borrow().iter().map(|key| key.1).collect::<Vec<_>>();
+        let (first, last) = (keys.borrow()[1].0, keys.borrow()[9].0);
+        assert_eq!(last.max.x > width, scrolls, "the row at {width}: {last:?}");
+        fixture.click_at(egui::pos2(first.center().x, first.min.y - 2.0));
+        let mut expected = vec![0; 10];
+        expected[1] = 1;
+        assert_eq!(clicks(&keys), expected, "a near miss at {width}");
+        if scrolls {
+            let thumb = egui::pos2(bar.get().min.x + 20.0, bar.get().max.y - 2.0);
+            fixture.drag_at(thumb, Vec2::new(40.0, 0.0)).settle();
+            assert!(keys.borrow()[1].0.min.x < first.min.x, "the bar's thumb scrolls the row: {:?}", keys.borrow()[1].0);
+            assert_eq!(clicks(&keys), expected, "the press on the scroll bar reaches no button");
+        }
+    }
+}
+
+/// A drag that starts on a container's scroll bar, on its thumb or its track, reaches no egui widget behind the
+/// container; a click just outside the container does, though the bar is close.
+#[trial]
+fn a_scroll_bar_keeps_its_own_presses_from_an_egui_widget_behind_the_container() {
+    let behind = Rc::new(Cell::new((0, 0)));
+    let seen = Rc::clone(&behind);
+    let container = Rect::from_min_size(egui::pos2(20.0, 20.0), Vec2::new(200.0, 150.0));
+    let mut fixture = Fixture::new(move |ui| {
+        let response = ui.interact(ui.max_rect(), ui.scope_id().with("behind"), egui::Sense::click_and_drag());
+        let (drags, clicks) = seen.get();
+        seen.set((drags + u32::from(response.drag_started()), clicks + u32::from(response.clicked())));
+        Stack::new().label("Rows").fill().scroll(Scroll::vertical()).show_at(ui, container, |ui, _| {
+            for row in 0..40 {
+                ui.label(format!("Row {row}"));
+            }
+        });
+    });
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+    let on_bar = container.max.x - 4.0;
+    for (part, y) in [("thumb", container.min.y + 10.0), ("track", container.max.y - 6.0)] {
+        fixture.advance(1.0).drag_at(egui::pos2(on_bar, y), Vec2::new(0.0, 30.0)).settle();
+        assert_eq!(behind.get(), (0, 0), "a drag from the {part}");
+    }
+    fixture.advance(1.0).click_at(egui::pos2(container.max.x + 1.0, container.max.y - 6.0)).settle();
+    assert_eq!(behind.get(), (0, 1), "a click beside the container");
+}
+
+/// A container shown through a transform: its scroll bar scrolls it, and a press just beside a plain egui button in it
+/// reaches the button.
+#[trial]
+fn a_scroll_bar_of_a_transformed_container_takes_its_own_presses_only() {
+    let container = Rect::from_min_size(egui::pos2(20.0, 20.0), Vec2::new(200.0, 150.0));
+    for scroll in [Scroll::vertical(), Scroll::vertical().overlay().at_rest()] {
+        let id = egui::Id::unique("transformed rows");
+        let button = Rc::new(Cell::new((Rect::NOTHING, 0)));
+        let seen = Rc::clone(&button);
+        let mut fixture = Fixture::new(move |ui| {
+            let transform = craft_behavior::CanvasTransform::new(1.0, Vec2::ZERO);
+            Stack::new().label("Rows").fill().scroll(scroll).transform(transform).id(id).show_at(ui, container, |ui, _| {
+                let response = ui.add(egui::Button::new("Go").min_size(Vec2::new(20.0, 12.0)).small());
+                seen.set((response.rect, seen.get().1 + u32::from(response.clicked())));
+                for row in 0..40 {
+                    ui.label(format!("Row {row}"));
+                }
+            });
+        });
+        fixture.room(Vec2::new(400.0, 300.0)).settle();
+        let rect = button.get().0;
+        fixture.click_at(egui::pos2(rect.max.x + 2.0, rect.center().y)).settle();
+        assert_eq!(button.get().1, 1, "{scroll:?}: a press beside the button");
+        fixture.advance(1.0).drag_at(egui::pos2(container.max.x - 3.0, container.min.y + 10.0), Vec2::new(0.0, 30.0)).settle();
+        assert!(craft_ui::contract::scroll_position(fixture.ctx(), id).y > 0.0, "{scroll:?}: a drag of the thumb");
+        assert_eq!(button.get().1, 1, "{scroll:?}: the press on the bar reaches no button");
+    }
 }
 
 /// The rects of `count` buttons in a tool bar `width` wide that wraps or scrolls.
