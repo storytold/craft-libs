@@ -27,7 +27,7 @@ use crate::runtime::memory::{Remember as _, sub};
 use crate::sections::FooterBar;
 use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use crate::tabs::{PanelTabLook, Tab, TabKind, TabStrip, TornOff};
-use craft_behavior::{CursorIcon, CursorPriority, DockSide, IconId, Metrics, PartKey, PressPhase, Proposal, Sense, keyed};
+use craft_behavior::{CursorIcon, CursorPriority, DockSide, IconId, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense, keyed};
 use craft_theme::{ControlSize, Tokens};
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 use std::borrow::Cow;
@@ -408,6 +408,8 @@ struct Reported {
     closed_documents: Vec<(PanelKey, u64)>,
     moved_documents: Vec<(PanelKey, u64, usize)>,
     menu: Option<ContextMenuRequest<PanelKey>>,
+    /// Where a right click on the header's empty room asked for the shown panel's tab menu.
+    empty_menu: Option<Pos2>,
     item: Option<GroupItem>,
     commands: Vec<DockCommands>,
     toggle_minimized: bool,
@@ -483,7 +485,8 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     #[prop(func = "FnMut() -> Vec<PanelRow>")]
     menu: Option<MenuRows<'a>>,
     /// The rows a context request on a tab opens instead of the group menu, when it has any: the tab menu, named by
-    /// `DockConfig::tab_context_menu` at the dock. The panel menu button still opens the group menu.
+    /// `DockConfig::tab_context_menu` at the dock. A right click on the header's empty room, right of the last tab, opens
+    /// them too. The panel menu button still opens the group menu.
     #[prop]
     tab_menu: Vec<PanelRow>,
     /// Whether the panel menu button shows beside the tabs; a context request on a tab opens the menu either way.
@@ -827,7 +830,10 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         let float_room = self.float_room(cx);
         let width = (slot.width() - menu_room - float_room).clamp(0.0, self.band_widths(cx.tokens).0);
         let (band, rest) = flow.take_start(width);
-        let sense = if self.movable { Sense::CLICK | Sense::DRAG } else { Sense::CLICK };
+        let mut sense = if self.movable { Sense::CLICK | Sense::DRAG } else { Sense::CLICK };
+        if !self.tab_menu.is_empty() {
+            sense |= Sense::CONTEXT_CLICK;
+        }
         let grip = cx.header_part(HeaderEdge::End, GRIP, band);
         // A titled header's stop is the shown panel's title (`TitleTab`), a centered heading's too: its band only drags.
         // Its keys are the panel menu's Minimize, Move Group and Float Tab Group rows, or the host's dock commands.
@@ -1017,9 +1023,17 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         }
         self.reported.float |= cx.part_activated(FLOAT).is_some();
         if let Some(grip) = cx.part_if_declared(GRIP).map(|grip| grip.press) {
-            self.reported.toggle_minimized |= grip.double_pressed();
-            if self.movable && matches!(grip.phase, PressPhase::DragStart { .. }) {
-                self.start_drag(cx);
+            // The band is empty room of the tab row: a right click on it opens the shown panel's tab menu, and only the
+            // primary button drags and minimizes the group.
+            if grip.phase.start().is_some_and(|start| start.button == PointerButton::Secondary) {
+                if let PressPhase::Release { pos, click: true, .. } = grip.phase {
+                    self.reported.empty_menu = Some(pos);
+                }
+            } else {
+                self.reported.toggle_minimized |= grip.double_pressed();
+                if self.movable && matches!(grip.phase, PressPhase::DragStart { .. }) {
+                    self.start_drag(cx);
+                }
             }
         }
         let Some(dock) = self.dock else { return };
@@ -1040,14 +1054,14 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         }
     }
 
-    /// A drag that started on the strip's empty room in the header starts here, and a context request on a tab is kept
-    /// for the next pass's `update` to open the group menu: the header runs after `update`.
+    /// A drag that started on the strip's empty room in the header starts here, and a context request on a tab or the
+    /// empty room is kept for the next pass's `update` to open the group menu: the header runs after `update`.
     fn finish(mut self, mut cx: Cx<'_, Self>) -> DockGroupOutput {
         if self.reported.empty_drag && self.movable {
             self.start_drag(&mut cx);
         }
-        if let Some(request) = &self.reported.menu {
-            cx.memory::<MenuAsked>().0 = Some(request.at);
+        if let Some(at) = self.reported.menu.as_ref().map(|request| request.at).or(self.reported.empty_menu) {
+            cx.memory::<MenuAsked>().0 = Some(at);
             // The next pass must run the group, so its `update` opens the menu: a host whose columns are memoized on
             // their panels' versions would otherwise replay the group and keep the request unread.
             crate::runtime::frame::request_repaint(&cx.core.ctx);
@@ -1520,6 +1534,8 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 // The strip's empty room is a handle the group is dragged by; a double click on it minimizes the group.
                 TabEvent::EmptyDrag => reported.empty_drag = true,
                 TabEvent::EmptyDouble => reported.toggle_minimized = true,
+                // Only the tab menu opens there: without it the empty room has none.
+                TabEvent::EmptyMenu(at) => reported.empty_menu = shown.map(|_| at),
                 // The tab's drag records the arrangement it started on and the group's size, which only the group reads:
                 // the tab row's measuring runs see no size.
                 TabEvent::DragStarted => {
@@ -1558,6 +1574,8 @@ enum TabEvent {
     EmptyDrag,
     /// A double click on the strip's empty room.
     EmptyDouble,
+    /// A right click on the strip's empty room, at this point.
+    EmptyMenu(Pos2),
     /// A tab's drag started.
     DragStarted,
     /// A document's tab was dragged to `index` among its panel's documents.
@@ -1874,6 +1892,13 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
                 }
             }
             crate::contract::CollectionEvent::Picked { key, .. } => row.sent.send(TabEvent::Picked(key)),
+            // The collection calls all room beside its tabs empty, the overflow button and a tab that peeks out too.
+            crate::contract::CollectionEvent::EmptyContextMenu { at } => {
+                let taken = strip.overflow.iter().map(|(rect, _)| rect).chain(strip.peek.iter().map(|(_, rect)| rect)).any(|rect| rect.contains(at));
+                if !taken {
+                    row.sent.send(TabEvent::EmptyMenu(at));
+                }
+            }
             crate::contract::CollectionEvent::Reorder(edit) => {
                 let done = matches!(edit, craft_behavior::EditEvent::Set { .. } | craft_behavior::EditEvent::Commit { .. });
                 if let (Some(moved), true) = (edit.value(), done) {
