@@ -5,6 +5,7 @@
 use std::cmp::Ordering;
 
 use craft_behavior::IconId;
+use craft_docpath::names::natural_cmp;
 use craft_theme::{LabelColor, Srgba};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::choice::{Checkbox, Rating};
@@ -136,7 +137,7 @@ pub enum RawSortBy {
     Added,
     /// When each was taken.
     CaptureDate,
-    /// The file name.
+    /// The file name, runs of digits compared by value and case ignored.
     FileName,
     /// The file's extension, then its name.
     FileType,
@@ -144,7 +145,7 @@ pub enum RawSortBy {
     PixelDimensions,
     /// Width over height.
     AspectRatio,
-    /// The stars.
+    /// The stars; a rejected photo ranks below an unrated one.
     Rating,
     /// The colour label, in menu order; unlabelled last.
     Label,
@@ -189,6 +190,21 @@ impl RawSortBy {
         }
     }
 
+    /// Whether `item` has the value this sort compares.
+    fn has_value(self, item: &RawFilmItem) -> bool {
+        match self {
+            RawSortBy::Added | RawSortBy::FileName | RawSortBy::FileType | RawSortBy::Rating => true,
+            RawSortBy::Label => item.label.is_some(),
+            RawSortBy::CaptureDate => item.meta.captured.is_some(),
+            RawSortBy::PixelDimensions => item.meta.pixels.is_some(),
+            RawSortBy::AspectRatio => item.meta.pixels.is_some_and(|[_, h]| h > 0),
+            RawSortBy::Aperture => item.meta.aperture.is_some(),
+            RawSortBy::FocalLength => item.meta.focal_length.is_some(),
+            RawSortBy::ShutterSpeed => item.meta.shutter.is_some(),
+            RawSortBy::Iso => item.meta.iso.is_some(),
+        }
+    }
+
     /// `a` against `b` by this sort; a raw without the data comes after one with it.
     fn compare(self, a: &RawFilmItem, b: &RawFilmItem) -> Ordering {
         fn known<T: PartialOrd>(a: Option<T>, b: Option<T>) -> Ordering {
@@ -204,11 +220,11 @@ impl RawSortBy {
         match self {
             RawSortBy::Added => Ordering::Equal,
             RawSortBy::CaptureDate => known(a.meta.captured.as_deref(), b.meta.captured.as_deref()),
-            RawSortBy::FileName => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-            RawSortBy::FileType => extension(&a.name).cmp(&extension(&b.name)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            RawSortBy::FileName => natural_cmp(&a.name, &b.name),
+            RawSortBy::FileType => extension(&a.name).cmp(&extension(&b.name)).then_with(|| natural_cmp(&a.name, &b.name)),
             RawSortBy::PixelDimensions => known(area(a), area(b)),
             RawSortBy::AspectRatio => known(aspect(a), aspect(b)),
-            RawSortBy::Rating => a.rating.cmp(&b.rating),
+            RawSortBy::Rating => rating_rank(a).cmp(&rating_rank(b)),
             RawSortBy::Label => known(a.label, b.label),
             RawSortBy::Aperture => known(a.meta.aperture, b.meta.aperture),
             RawSortBy::FocalLength => known(a.meta.focal_length, b.meta.focal_length),
@@ -234,6 +250,11 @@ impl RawSortBy {
             RawSortBy::Iso => words.sort_iso.clone(),
         }
     }
+}
+
+/// A photo's place in the rating sort: rejected, then unrated, then one to five stars.
+fn rating_rank(item: &RawFilmItem) -> u8 {
+    if item.rejected { 0 } else { item.rating.saturating_add(1) }
 }
 
 /// The file type of `name`: its extension, lower case; empty without one.
@@ -371,14 +392,27 @@ impl Default for RawBrowse {
 }
 
 impl RawBrowse {
-    /// The indexes of `items` the filter shows, in the sort's order (ties keep the order they were opened in).
+    /// The indexes of `items` the filter shows, in the sort's order. Reverse Order turns the sort around; photos that
+    /// compare equal keep the order they were opened in, and a photo without the sort's data still comes last. With no
+    /// sort, Reverse Order reverses the order opened in.
     pub fn order(&self, items: &[RawFilmItem]) -> Vec<usize> {
         let sort = if self.sort.has_data(items) { self.sort } else { RawSortBy::Added };
         let mut order: Vec<usize> = (0..items.len()).filter(|&i| self.filter.shows(&items[i])).collect();
-        order.sort_by(|&a, &b| sort.compare(&items[a], &items[b]));
-        if self.reverse {
-            order.reverse();
+        if sort == RawSortBy::Added {
+            if self.reverse {
+                order.reverse();
+            }
+            return order;
         }
+        // Stable, and only the comparison of two values is reversed.
+        order.sort_by(|&a, &b| {
+            let (a, b) = (&items[a], &items[b]);
+            match (sort.has_value(a), sort.has_value(b)) {
+                (true, true) if self.reverse => sort.compare(a, b).reverse(),
+                (true, true) => sort.compare(a, b),
+                (a, b) => b.cmp(&a),
+            }
+        });
         order
     }
 }
