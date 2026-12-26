@@ -2260,6 +2260,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Breaking: `craft_flow::Fmt` and `craft_flow::FlowOpts` gain public fields, so a consumer that
   names every field of either no longer compiles. This needs a minor release (0.1.x to 0.2.0); see
   [the versioning policy](docs/versioning.md).
+- Breaking: `craft_flow::Dropped` gains the case `Styles`, which an RTF import reports when
+  contextual spacing needs more styles than it adds. A `match` that names every case needs an arm
+  for it. No Craft app matches on `Dropped`.
 
 ### craft-develop: a Highlights/Shadows detail radius that follows a wide source's pixel scale
 

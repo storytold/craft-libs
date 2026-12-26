@@ -417,6 +417,194 @@ fn paragraph_spacing_and_indents() {
 }
 
 #[test]
+fn contextual_space_is_read_on_paragraphs_and_styles() {
+    let rtf = br"{\rtf1\ansi{\stylesheet{\s1\contextualspace Styled;}{\s2\sbasedon1 Derived;}{\s3\sbasedon2\contextualspace0 Explicit off;}}
+\pard\s1\sa600 One\par
+\pard\s1\sa600 Two\par
+\pard\s1\sa600\contextualspace0 Three\par
+\pard\sa600\contextualspace Direct\par
+\pard\sa600\contextualspace0 Off\par
+\pard\sa600\contextualspace\pard Plain\par
+\pard\s2 Inherited\par
+\pard\s3 Disabled\par}";
+    let d = import(rtf).unwrap();
+    let paras = doc_paras(&d);
+    assert_eq!(paras[0].props.contextual_spacing, Some(true), "style definition carries \\contextualspace");
+    assert_eq!(paras[1].props.contextual_spacing, Some(true), "the style carries it to each paragraph");
+    assert_eq!(paras[2].props.contextual_spacing, Some(false), "a paragraph can turn the style's setting off");
+    assert_eq!(paras[3].props.contextual_spacing, Some(true), "a paragraph can set it directly");
+    assert_eq!(paras[4].props.contextual_spacing, Some(false), "a paragraph can turn it off directly");
+    assert_eq!(paras[5].props.contextual_spacing, None, "\\pard resets it");
+    assert_eq!(paras[6].props.contextual_spacing, Some(true), "follow the base style");
+    assert_eq!(paras[7].props.contextual_spacing, Some(false), "the nearest explicit value wins");
+}
+
+#[test]
+fn custom_paragraph_styles_keep_distinct_source_identity() {
+    let rtf = br"{\rtf1\ansi{\stylesheet{\s0 Normal;}{\s1 North;}{\s2 South;}{\s3 heading 1;}}
+\pard\s1\sa600\sl-400\contextualspace First\par
+\pard\s2\sa600\sl-400\contextualspace Second\par
+\pard\s1\sa600\sl-400 Only one side\par
+\pard\s1\sa600\sl-400\contextualspace Both same\par
+\pard\s3\sa600\sl-400\contextualspace Heading\par
+\pard\sa600\sl-400\contextualspace Normal\par}";
+    let d = import(rtf).unwrap();
+    let paras = doc_paras(&d);
+    let north = paras[0].props.style.as_deref().expect("custom North style kept");
+    let south = paras[1].props.style.as_deref().expect("custom South style kept");
+    assert_ne!(north, south, "two custom styles do not collapse to one identity");
+    assert_eq!(paras[2].props.style.as_deref(), Some(north), "same custom style keeps the same id");
+    assert_eq!(paras[3].props.style.as_deref(), Some(north));
+    assert!(d.styles.get(north).is_some_and(|s| s.name == "North" && s.kind == craft_wordmodel::styles::StyleKind::Paragraph));
+    assert!(d.styles.get(south).is_some_and(|s| s.name == "South"));
+    assert_ne!(north, "Normal");
+    assert_eq!(paras[4].props.style.as_deref(), Some("Heading1"));
+    assert_eq!(paras[5].props.style, None, "plain Normal paragraphs keep the default");
+}
+
+#[test]
+fn custom_paragraph_style_ids_stay_unique_and_builtin_styles_stay() {
+    let rtf = br"{\rtf1\ansi{\stylesheet{\s0 Normal;}{\s2 North1;}{\s12 North;}{\s3 My Outline;}{\s4 My List;}{\s5 Quote;}{\s6 Intense Quote;}{\s7 List Paragraph;}{\s8 ListParagraph;}{\s9 Unused;}{\cs1 Emphasis;}{\ts1 Grid;}}
+\pard\s2\contextualspace A\par
+\pard\s12 B\par
+\pard\s3\outlinelevel0 H\par
+\pard\s4\ls1\ilvl0 L\par
+\pard\s5 Q\par
+\pard\s6\contextualspace IQ\par
+\pard\s7\contextualspace One\par
+\pard\s8 Two\par}";
+    let d = import(rtf).unwrap();
+    let paras = doc_paras(&d);
+    let north1 = paras[0].props.style.as_deref().expect("North1 style kept");
+    let north = paras[1].props.style.as_deref().expect("North style kept");
+    assert_ne!(north1, north, "style numbers keep same-cleaned-name styles apart: {north1} vs {north}");
+    assert!(d.styles.get(north1).is_some_and(|s| s.name == "North1" && s.kind == craft_wordmodel::styles::StyleKind::Paragraph));
+    assert!(d.styles.get(north).is_some_and(|s| s.name == "North" && s.kind == craft_wordmodel::styles::StyleKind::Paragraph));
+    assert_eq!(paras[2].props.style.as_deref(), Some("Heading1"), "outline paragraph keeps built-in heading style");
+    assert_eq!(paras[3].props.style.as_deref(), Some("ListParagraph"), "list paragraph keeps built-in list style");
+    assert_eq!(paras[4].props.style.as_deref(), Some("Quote"));
+    let quote = d.styles.resolve_para(&paras[4].props);
+    let intense = d.styles.resolve_para(&paras[5].props);
+    assert_ne!(quote.style, intense.style);
+    assert_eq!((intense.indent_left, intense.space_before), (quote.indent_left, quote.space_before));
+    assert_ne!(paras[6].props.style, paras[7].props.style, "a built-in name and id can denote distinct source styles");
+    for name in ["Emphasis", "Grid", "Unused"] {
+        assert!(
+            !d.styles.styles.iter().any(|s| s.name == name && s.kind == craft_wordmodel::styles::StyleKind::Paragraph),
+            "unreferenced or non-paragraph style {name} should not be added"
+        );
+    }
+}
+
+#[test]
+fn unrelated_rtf_style_names_do_not_activate_builtin_spacing() {
+    let d = import(br"{\rtf1\ansi{\stylesheet{\s1 Caption;}{\s2 Intense Quote;}{\s3\contextualspace Unused;}}\pard\s1 A\par\pard\s2 B\par}").unwrap();
+    let p = doc_paras(&d);
+    assert_eq!(p[0].props.style, None);
+    assert_eq!(p[1].props.style.as_deref(), Some("Quote"));
+}
+
+#[test]
+fn an_alias_style_is_followed_by_the_style_that_follows_its_built_in_one() {
+    // What Enter starts at the end of a heading, whichever source style made it a heading.
+    let rtf = br"{\rtf1\ansi{\stylesheet{\s1 heading 1;}{\s2 Chapter;}}
+\pard\s1\contextualspace First\par
+\pard\s2\outlinelevel0 Second\par}";
+    let d = import(rtf).unwrap();
+    let [first, second] = doc_paras(&d)[..] else { panic!("two paragraphs") };
+    assert_ne!(first.props.style, second.props.style);
+    let next = |p: &Paragraph| p.props.style.as_deref().and_then(|id| d.styles.get(id)).and_then(|s| s.next.clone());
+    assert!(next(first).is_some());
+    assert_eq!(next(second), next(first));
+}
+
+#[test]
+fn a_plain_flow_keeps_the_space_between_styles_it_cannot_tell_apart() {
+    let rtf = br"{\rtf1\ansi{\stylesheet{\s1 North;}{\s2\contextualspace South;}}
+\pard\s1\sa600\contextualspace First\par
+\pard\s2\sa600 Second\par}";
+    let d = model::to_doc(&parse(rtf).unwrap());
+    let [first, second] = doc_paras(&d)[..] else { panic!("two paragraphs") };
+    let drops_space = |p: &Paragraph| d.styles.resolve_para(&p.props).contextual_spacing;
+    assert!(first.props.style != second.props.style || !(drops_space(first) || drops_space(second)));
+}
+
+#[test]
+fn past_the_cap_on_added_styles_a_paragraph_reads_as_without_contextual_spacing() {
+    // Two more styles than the import adds, each on a paragraph of its own, then a paragraph
+    // without a style and the first style again.
+    let n = parse::MAX_ADDED_STYLES + 2;
+    let sheet: String = (1..=n).map(|i| format!("{{\\s{i} Style {i};}}")).collect();
+    let body: String = (1..=n).chain([0, 1]).map(|i| format!("\\pard\\s{i}\\sa600\\contextualspace Text\\par\n")).collect();
+    let rtf = format!("{{\\rtf1\\ansi{{\\stylesheet{sheet}}}\n{body}}}");
+    let without = import(rtf.replace("\\contextualspace", "").as_bytes()).unwrap();
+    assert!(!model::Dropped::Styles.reported(), "nothing is left out");
+    let d = import(rtf.as_bytes()).unwrap();
+    assert_eq!(d.styles.styles.len(), without.styles.styles.len() + parse::MAX_ADDED_STYLES);
+    let props = |d: &Document| doc_paras(d).iter().map(|p| p.props.clone()).collect::<Vec<_>>();
+    let (props, plain) = (props(&d), props(&without));
+    assert_eq!(props[n - 2..=n], plain[n - 2..=n]);
+    assert_eq!(props[n + 1], props[0], "a style that was added stays in use");
+    assert!(model::Dropped::Styles.reported(), "the rest is logged");
+}
+
+/// An import of `body` after a file has used all but `left` of the styles that an import adds.
+fn import_near_the_cap(left: usize, body: &str) -> Document {
+    let n = parse::MAX_ADDED_STYLES - left;
+    let sheet: String = (1..=n).map(|i| format!("{{\\s{i} Style {i};}}")).collect();
+    let used: String = (1..=n).map(|i| format!("\\pard\\s{i}\\contextualspace Text\\par\n")).collect();
+    let rtf = format!("{{\\rtf1\\ansi{{\\stylesheet{sheet}{{\\s4001 heading 1;}}{{\\s4002 Chapter;}}{{\\s4003 Title;}}}}\n{used}{body}}}");
+    import(rtf.as_bytes()).unwrap()
+}
+
+#[test]
+fn past_the_cap_on_added_styles_an_explicit_off_stays() {
+    // The built-in title style has contextual spacing on: only the paragraphs' own setting keeps
+    // the space between them.
+    let d = import_near_the_cap(0, r"\pard\s4003\contextualspace0 One\par\pard\s4003\contextualspace0 Two\par");
+    let [.., one, two] = doc_paras(&d)[..] else { panic!("two titles") };
+    for p in [one, two] {
+        assert_eq!(p.props.style.as_deref(), Some("Title"));
+        assert!(!d.styles.resolve_para(&p.props).contextual_spacing);
+    }
+}
+
+#[test]
+fn the_cap_on_added_styles_reached_inside_a_paragraph_covers_that_paragraph() {
+    // Headings of two styles. The old formatting of the first, or a text box in it, takes the last
+    // style, so both have the built-in one, and neither may take the space between them. Nor may the
+    // old formatting of the first, which comes back when the change is rejected.
+    let text_box = r"{\shp{\*\shpinst{\sp{\sn shapeType}{\sv 202}}{\shptxt \pard\s4002 Boxed\par}}}";
+    let changed = format!(r"{{\*\oldpprops \pard\s4001\contextualspace}}{text_box}");
+    for inside in [r"{\*\oldpprops \pard\s4002}", text_box, &changed] {
+        let body = format!(r"\pard\s4001\contextualspace{inside}One\par\pard\s4002\outlinelevel0\contextualspace Two\par");
+        let d = import_near_the_cap(1, &body);
+        let [.., one, two] = doc_paras(&d)[..] else { panic!("two headings") };
+        for p in [one, two] {
+            assert_eq!(p.props.style.as_deref(), Some("Heading1"), "{inside}");
+            assert!(!d.styles.resolve_para(&p.props).contextual_spacing, "{inside}: {}", p.text);
+        }
+        if let Some(change) = &one.props.fmt_change {
+            assert!(!d.styles.resolve_para(&change.old).contextual_spacing, "{inside}: old formatting");
+        }
+    }
+}
+
+#[test]
+fn the_cap_on_added_styles_is_logged_only_when_something_is_left_out() {
+    // After the last style that fits: paragraphs that need none and don't ask for contextual spacing.
+    import_near_the_cap(0, r"\pard Text\par\pard\contextualspace0 Off\par");
+    assert!(!model::Dropped::Styles.reported(), "nothing is left out");
+    // List items of two styles don't ask for it either, but the built-in list style has it on. The
+    // second item gets no style of its own, which takes the space between them.
+    let d = import_near_the_cap(0, r"\pard\s1\ls1\ilvl0 One\par\pard\s2\ls1\ilvl0 Two\par");
+    let [.., one, two] = doc_paras(&d)[..] else { panic!("two list items") };
+    assert_eq!(one.props.style, two.props.style);
+    assert!(d.styles.resolve_para(&one.props).contextual_spacing);
+    assert!(model::Dropped::Styles.reported(), "the second item's style is left out");
+}
+
+#[test]
 fn default_font_is_deff_or_font_zero() {
     // Text that never selects a font is in the default font: \deff, else font 0.
     let d = import(br"{\rtf1\ansi{\fonttbl{\f0\fnil Times New Roman Cyr;}{\f1 Arial;}}\plain x\par}").unwrap();

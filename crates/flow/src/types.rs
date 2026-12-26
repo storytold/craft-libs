@@ -66,6 +66,8 @@ pub enum Dropped {
     Spaces,
     /// Markdown table rows and columns past the table limits or the document's cell budget.
     TableCells,
+    /// Paragraph styles past the number an RTF import adds for contextual spacing.
+    Styles,
 }
 
 impl Dropped {
@@ -86,6 +88,9 @@ impl Dropped {
                 craft_wordmodel::table::MAX_ROWS,
                 MAX_TABLE_CELLS
             ),
+            Dropped::Styles => {
+                "import: contextual spacing needs more styles than an import adds; paragraphs of the other styles are read without it".to_string()
+            }
         }
     }
 

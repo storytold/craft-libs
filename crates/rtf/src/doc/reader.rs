@@ -47,6 +47,8 @@ pub(super) struct Reader {
     pub(super) colors: Vec<Option<Rgb>>,
     pub(super) color_cur: (u8, u8, u8, bool),
     pub(super) styles: HashMap<i32, String>,
+    /// Whether any paragraph actually requests same-style spacing suppression.
+    pub(super) contextual_spacing: bool,
     /// Each style's own character formatting, as its `\stylesheet` entry writes it.
     pub(super) style_defs: HashMap<i32, StyleDef>,
     pub(super) style_cur: i32,
@@ -425,7 +427,7 @@ impl Reader {
             && prev.dest == Dest::Body
         {
             if para {
-                prev.chg_p.old = Some(Box::new(self.para_props(&self.st)));
+                prev.chg_p.old = Some(Box::new(self.para_props()));
             } else {
                 prev.chg_c.old = Some(Box::new(std::mem::take(&mut self.st.old_words)));
                 if let Some(a) = self.st.old_rev.0 {
@@ -535,7 +537,7 @@ impl Reader {
     pub(super) fn end_para(&mut self, in_cell: bool) {
         self.para_seq += 1;
         let read = std::mem::take(&mut self.para);
-        let props = self.para_props(&self.st);
+        let props = self.para_props();
         let mut p = Para { inlines: read.inlines, mark_ins: read.mark_ins, mark_del: read.mark_del, ..props };
         // Bookmark ends show nothing: an empty paragraph that only closes bookmarks is still a rule.
         if p.kind == Kind::Normal && p.inlines.iter().all(|i| matches!(i, Inline::AnchorEnd(_))) && self.rule_pending {
