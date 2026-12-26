@@ -357,30 +357,61 @@ impl<'a> EdgeSnap<'a> {
 pub(crate) fn snapped_handle(rect: Rect, handle: [i8; 2], point: Point, snap: &EdgeSnap<'_>) -> Point {
     // The resize moves the handle by whole pixels, so that is where a guide's extent is judged.
     let from = handle_point(rect, handle);
-    let land_x = |x: f64| from.x + (x - from.x).round();
-    let land_y = |y: f64| from.y + (y - from.y).round();
+    let land = move |p: Point| Point::new(from.x + (p.x - from.x).round(), from.y + (p.y - from.y).round());
+    snapped_handle_to(rect, handle, point, snap, land)
+}
+
+/// [`snapped_handle`] where `land` gives the point the handle really lands on after the resize, for a drag that keeps a
+/// rectangle's proportions: a corner's two axes then land together, not each rounded on its own. Guide extents are
+/// judged at that landed point.
+pub(crate) fn snapped_handle_to(rect: Rect, handle: [i8; 2], point: Point, snap: &EdgeSnap<'_>, land: impl Fn(Point) -> Point) -> Point {
     let rect = rect.abs();
-    let ys = |y: f64| if handle[1] == 0 { (rect.y0, rect.y1) } else { (land_y(y), land_y(y)) };
-    let xs = |x: f64| if handle[0] == 0 { (rect.x0, rect.x1) } else { (land_x(x), land_x(x)) };
+    let ys = |landed: Point| if handle[1] == 0 { (rect.y0, rect.y1) } else { (landed.y, landed.y) };
+    let xs = |landed: Point| if handle[0] == 0 { (rect.x0, rect.x1) } else { (landed.x, landed.x) };
     // A corner keeps the crossing the pointer itself finds, where both guides still reach where the resize lands: looked
     // up from the landed y, a guide whose extent ends a fraction of a pixel short of it is missed.
     if handle[0] != 0 && handle[1] != 0 {
         let x = (snap.at)(Axis::Y, point.x, (point.y, point.y));
         let y = (snap.at)(Axis::X, point.y, (x, x));
-        if land_x(x) != land_x(point.x)
-            && land_y(y) != land_y(point.y)
-            && (snap.holds)(Axis::Y, point.x, (point.y, point.y), ys(y))
-            && (snap.holds)(Axis::X, point.y, (x, x), xs(x))
+        let landed = land(Point::new(x, y));
+        let raw = land(point);
+        if landed.x != raw.x
+            && landed.y != raw.y
+            && (snap.holds)(Axis::Y, point.x, (point.y, point.y), ys(landed))
+            && (snap.holds)(Axis::X, point.y, (x, x), xs(landed))
         {
             return Point::new(x, y);
         }
     }
-    snap_both(
-        point.y,
-        |y| (snap.at)(Axis::Y, point.x, ys(y)),
-        |x| (snap.at)(Axis::X, point.y, xs(x)),
-        |y| (snap.holds)(Axis::Y, point.x, ys(point.y), ys(y)),
-    )
+    let x_at = |y: f64| {
+        let mut x = point.x;
+        for _ in 0..3 {
+            let next = (snap.at)(Axis::Y, point.x, ys(land(Point::new(x, y))));
+            if next == x {
+                return next;
+            }
+            x = next;
+        }
+        point.x
+    };
+    let y_at = |x: f64| {
+        let mut y = point.y;
+        for _ in 0..3 {
+            let next = (snap.at)(Axis::X, point.y, xs(land(Point::new(x, y))));
+            if next == y {
+                return next;
+            }
+            y = next;
+        }
+        point.y
+    };
+    let x0 = x_at(point.y);
+    let x_holds = |y: f64| {
+        let start = land(Point::new(x0, point.y));
+        let moved = land(Point::new(x0, y));
+        (snap.holds)(Axis::Y, point.x, ys(start), ys(moved))
+    };
+    snap_both(point.y, x_at, y_at, x_holds)
 }
 
 /// The offset a rectangle dragged by `by` moves with after snapping: each pair of edges snaps per axis through `snap`

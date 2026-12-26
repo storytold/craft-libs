@@ -54,9 +54,14 @@ fn targets() -> Arc<SnapTargets> {
 
 /// A canvas at zoom 2 over `snap`, and the snap its body read in the last pass.
 fn rig(snap: Snap) -> (ToolFixture<Recorder>, Rc<RefCell<Option<Snap>>>) {
+    rig_at_zoom(snap, 2.0)
+}
+
+/// A canvas at `zoom` over `snap`, and the snap its body read in the last pass.
+fn rig_at_zoom(snap: Snap, zoom: f64) -> (ToolFixture<Recorder>, Rc<RefCell<Option<Snap>>>) {
     let seen = Rc::new(RefCell::new(None));
     let body = Rc::clone(&seen);
-    let view = |room: Rect| CanvasView::new(room, Point::new(150.0, 150.0), 2.0);
+    let view = move |room: Rect| CanvasView::new(room, Point::new(150.0, 150.0), zoom);
     let fixture = ToolFixture::with_snap("Document", Recorder::default(), view, snap, move |_, cx| {
         *body.borrow_mut() = canvas_snap(&cx.env);
     });
@@ -193,11 +198,16 @@ fn whole_pixels_round_snapped_points_but_not_box_offsets() {
 
 /// A canvas's snap over `targets`, rounding to whole pixels.
 fn pixel_snap(targets: impl IntoIterator<Item = SnapTarget>) -> Snap {
+    pixel_snap_at_zoom(targets, 2.0)
+}
+
+/// A canvas's snap over `targets` at `zoom`, rounding to whole pixels.
+fn pixel_snap_at_zoom(targets: impl IntoIterator<Item = SnapTarget>, zoom: f64) -> Snap {
     let mut set = SnapTargets::new();
     for target in targets {
         set.add(target);
     }
-    let (mut fixture, seen) = rig(Snap::new(Arc::new(set), SnapOptions::default()).whole_pixels(true));
+    let (mut fixture, seen) = rig_at_zoom(Snap::new(Arc::new(set), SnapOptions::default()).whole_pixels(true), zoom);
     fixture.fixture().frame(Vec::new());
     seen.borrow().clone().expect("the canvas publishes its snap to its body")
 }
@@ -243,4 +253,27 @@ fn a_point_rounded_to_whole_pixels_stays_in_the_extents_of_the_guides_that_hold_
         assert!(lines.iter().all(|line| line.along == held) && !lines.is_empty(), "{lines:?}");
         assert_eq!(apply(&snap, Point::new(102.0, 99.6)), landed, "a point without lines lands the same");
     }
+}
+
+/// A guide in reach of the original point is not lost when rounding the snapped point takes it out of that guide's
+/// tolerance.
+#[trial]
+fn a_guide_in_reach_of_the_original_point_survives_rounding() {
+    let snap =
+        pixel_snap([SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide).pulls_within((0.0, 103.7)), SnapTarget::new(Axis::X, 103.6, SnapKind::Guide)]);
+    let (at, lines) = snap.point(Point::new(102.0, 100.4), Mods::NONE, GestureSnap::default());
+    assert_eq!(at, Point::new(102.0, 104.0));
+    assert!(lines.iter().all(|line| line.along == Axis::X) && !lines.is_empty(), "{lines:?}");
+}
+
+/// A whole-pixel point keeps the crossing the rounded point finds when dropping a guide from the raw point leaves
+/// only a single guide that reaches the landing.
+#[trial]
+fn a_whole_pixel_point_prefers_the_rounded_crossing_to_a_single_guide() {
+    let guide = |along: Axis, position: f64, extent: (f64, f64)| SnapTarget::new(along, position, SnapKind::Guide).pulls_within(extent);
+    let snap = pixel_snap_at_zoom([guide(Axis::X, 8.2, (6.8, 14.2)), guide(Axis::Y, 7.2, (8.1, 14.2)), guide(Axis::Y, 7.7, (6.7, 11.4))], 3.5);
+    let (at, lines) = snap.point(Point::new(7.4, 8.3), Mods::NONE, GestureSnap::default());
+    assert_eq!(at, Point::new(8.0, 8.0));
+    assert!(lines.iter().any(|line| line.along == Axis::Y && line.position == 7.7), "{lines:?}");
+    assert!(lines.iter().any(|line| line.along == Axis::X && line.position == 8.2), "{lines:?}");
 }
