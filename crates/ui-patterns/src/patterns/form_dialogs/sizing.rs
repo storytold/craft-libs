@@ -1,8 +1,8 @@
 //! The size dialogs `ImageSize` and `CanvasSize`: the rows, the readouts and the dialog around them that the two share,
 //! and the `Resample` and `CanvasExtension` choices.
 
-use super::FormDialog;
 use super::size_model::{LinkedSize, MAX_DOCUMENT_SIDE};
+use super::{FormCx, FormDialog};
 use crate::contract::{Bind, Bracket, Entry, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, Sizing};
 use crate::dialog::{DialogResult, FieldRefusal, HeldAnswer};
 use crate::display::Text;
@@ -37,6 +37,8 @@ craft_ui::words! {
         /// `{size}` is the new file size, `{old}` the one the dialog opened with.
         size_was: template "sizing.sizeWas" = "{size} (was {old})";
         dimensions: "sizing.dimensions" = "Dimensions";
+        /// The name of the menu before the dimensions that picks the unit they read in.
+        dimensions_unit: "sizing.dimensionsUnit" = "Dimensions unit";
         /// `{width}` and `{height}` are the sides with their unit.
         dimensions_value: template "sizing.dimensionsValue" = "{width} × {height}";
         current_size: "sizing.currentSize" = "Current Size";
@@ -287,25 +289,28 @@ fn set_size_json(size: &mut LinkedSize, field: &str, value: &serde_json::Value) 
 
 /// A size dialog on `FormDialog`: `rows` edits the values and `answer` makes the result from them at OK. OK, Cancel
 /// and Alt-for-Reset follow `ParamDialog`; OK is refused while the pixel size is empty or over the limit. With `held`,
-/// OK files the values there for the host and the form shows the host's refusal ([`FormDialog::held`]).
+/// OK files the values there for the host and the form shows the host's refusal ([`FormDialog::held`]). `kept` adds
+/// what the rows keep in the form's own memory to Reset ([`FormDialog::on_reset`], [`FormDialog::kept_edited`]).
+#[allow(clippy::too_many_arguments, reason = "the dialogs' shared shell, called from two places")]
 pub(super) fn show_form<'a, S: SizeForm + Default, R>(
     ui: &mut Ui,
     title: Label,
     open: Option<Bind<'a, bool>>,
     values: Bind<'a, S>,
     (held, initial_focus): (Option<&'a mut HeldAnswer<S>>, Initial),
-    mut rows: impl FnMut(&mut Ui, &mut S),
+    kept: impl FnOnce(FormDialog<'a, S>) -> FormDialog<'a, S>,
+    mut rows: impl FnMut(&mut Ui, &mut FormCx<'_, '_>, &mut S),
     answer: impl Fn(&S) -> R,
 ) -> SizingOutput<R> {
-    let mut dialog = FormDialog::new(title.clone(), values).outer_gesture(true).initial_focus(initial_focus);
+    let mut dialog = kept(FormDialog::new(title.clone(), values).outer_gesture(true).initial_focus(initial_focus));
     if let Some(held) = held {
         dialog = dialog.held(held);
     }
     if let Some(open) = open {
         dialog = dialog.opened(open);
     }
-    let shown = dialog.show(ui, |ui, _, state| {
-        FieldGroup::new(title.clone()).show(ui, |ui, _| rows(ui, state));
+    let shown = dialog.show(ui, |ui, form, state| {
+        FieldGroup::new(title.clone()).show(ui, |ui, _| rows(ui, form, state));
         size_valid(state.pixels())
     });
     SizingOutput { response: shown.response, closed: shown.closed, result: shown.accepted.map(|state| answer(&state)) }
@@ -409,10 +414,30 @@ impl Kit {
         self.units.file_size(bytes.max(0.0).round() as u64)
     }
 
-    /// `size` as "width × height" with the pixel unit.
-    pub(super) fn dimensions(&self, size: PixelSize) -> String {
-        let (width, height) = (self.units.pixels(f64::from(size.width)), self.units.pixels(f64::from(size.height)));
+    /// The pixel size `size` edits as "width × height" in `unit`, with the unit's digits: Percent of the opening size,
+    /// a length through the resolution being edited and the model's points per inch. A unit that is not a pixel or
+    /// length unit reads pixels.
+    pub(super) fn dimensions(&self, size: &LinkedSize, unit: UnitKind) -> String {
+        let (now, original) = (size.pixels(), size.original());
+        let side = |pixels: u32, extent: u32| {
+            let pixels = f64::from(pixels);
+            match unit.from_pixels(pixels, f64::from(extent), size.pixels_per_inch(), size.points_in_an_inch()) {
+                Some(n) => self.units.show(unit, n),
+                None => self.units.pixels(pixels),
+            }
+        };
+        let (width, height) = (side(now.width, original.width), side(now.height, original.height));
         self.words.dimensions_value.fill(&[("width", width.as_str()), ("height", height.as_str())])
+    }
+
+    /// The units the Dimensions line's menu offers, in its order: Image Size's length units.
+    pub(super) fn dimension_units(&self) -> &'static [UnitKind] {
+        &IMAGE_LENGTH_UNITS
+    }
+
+    /// The unit's name as a list of units shows it.
+    pub(super) fn unit_name(&self, kind: UnitKind) -> Label {
+        self.units.name(kind)
     }
 
     /// `pixels` in the pixel unit.
