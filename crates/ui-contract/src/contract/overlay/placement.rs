@@ -5,7 +5,7 @@ use super::opener::{Opener, Opening, opener_anchor};
 use super::place::{Anchor, FloatPlace, OverlayFit, Place, ViewportShare};
 use super::props::Overlay;
 use crate::runtime::egui::areas::{self};
-use crate::runtime::env::{Env, PopupRegion};
+use crate::runtime::env::{Env, EnvView, PopupRegion};
 use crate::runtime::memory::MemoryStage;
 use crate::runtime::overlay::{self};
 use craft_behavior::OwnerClass;
@@ -112,7 +112,7 @@ fn shown_memory(ctx: &Context, id: Id, overlay: &Overlay, exiting: bool) -> Opti
 /// The region a layer opened in `env` is contained in: for a modal or floating window layer the region of the
 /// embedded shell it is opened in (`AppShell::embedded`), for a popup the env's [`PopupRegion`]; `None` for a window's
 /// own layers and for toasts and tooltips, which may reach past it.
-pub(crate) fn region_for(env: &Env, overlay: &Overlay) -> Option<Rect> {
+pub(crate) fn region_for(env: &EnvView<'_>, overlay: &Overlay) -> Option<Rect> {
     match overlay.rank {
         crate::runtime::overlay::Rank::Popup => env.get::<PopupRegion>().0,
         rank if rank.is_modal() || matches!(rank, crate::runtime::overlay::Rank::Window) => {
@@ -130,7 +130,7 @@ pub fn layer_room(ctx: &Context) -> Rect {
 
 /// The screen rect a layer of `overlay` opened in `env` keeps inside: the layer room ([`layer_room`]), or the part
 /// of it a contained layer's region leaves.
-pub(crate) fn screen_for(ctx: &Context, env: &Env, overlay: &Overlay) -> Rect {
+pub(crate) fn screen_for(ctx: &Context, env: &EnvView<'_>, overlay: &Overlay) -> Rect {
     let safe = layer_room(ctx);
     region_for(env, overlay).map_or(safe, |region| region.intersect(safe))
 }
@@ -144,7 +144,7 @@ pub(crate) fn fits_by_panel(ctx: &Context, env: &Env, overlay: &Overlay, (layer,
     let to_screen = areas::layer_to_screen(ctx, layer);
     let (panel, overlay) = (to_screen * panel, overlay.in_screen(to_screen));
     // The rect the host places the layer in.
-    let bounds = off_edge(&overlay, within_bounds(&overlay, screen_for(ctx, env, &overlay)), panel, env.tokens.space.pad.regular);
+    let bounds = off_edge(&overlay, within_bounds(&overlay, screen_for(ctx, &env.view(), &overlay)), panel, env.tokens.space.pad.regular);
     let popup = egui::Vec2::new(env.tokens.size.popup_min, 3.0 * env.tokens.size.control.md);
     let least = overlay.size_limits.min.max(overlay.sized_by_body().size.unwrap_or_default()).max(popup);
     if matches!(side, Side::Below | Side::Above) {
@@ -160,7 +160,7 @@ impl Overlay {
     /// keeps its cap.
     pub(crate) fn opened_in(&self, env: &Env) -> Overlay {
         let shell = self.rank.is_modal() || matches!(self.rank, crate::runtime::overlay::Rank::Window);
-        let mut overlay = if shell && region_for(env, self).is_some() { self.in_region() } else { self.clone() };
+        let mut overlay = if shell && region_for(&env.view(), self).is_some() { self.in_region() } else { self.clone() };
         // Read the caller's current place before the host restores saved placement. A saved move alone must not
         // lift the opening cap, and public field updates must behave like the place builder.
         if matches!(self.place, Place::Float(FloatPlace { pos: Some(_), .. })) {
@@ -265,7 +265,7 @@ pub(crate) fn measuring_room(
     // The caller's bounds are in the owner's layer space, as an anchor rect is.
     let mapped = overlay.in_screen(own_to_screen);
     let overlay = &*mapped;
-    let bounds = screen_for(ctx, env, overlay);
+    let bounds = screen_for(ctx, &env.view(), overlay);
     let resolved = resolve_anchor(ctx, (id, exiting), overlay, own, own_to_screen);
     let mut pointer_at = memory.pointer_at;
     let anchor = resolved_anchor(ctx, overlay, resolved, bounds, inset, &mut pointer_at);

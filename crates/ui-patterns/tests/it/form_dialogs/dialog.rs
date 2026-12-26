@@ -3564,6 +3564,33 @@ fn range_typed_precision_preserves_native_label_scrubs() {
     }
 }
 
+#[trial]
+fn a_number_rows_label_scrubs_in_whole_steps_up_to_its_bound_when_the_row_asks_for_it() {
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let held = fields.clone();
+    let row = |key: &str, label: &'static str| Param::number(key, label, 5.0, 1.0, 0).bounds(Some(2.0), Some(25.0)).whole_only();
+    let params = vec![row("still", "Still"), row("scrubbed", "Scrubbed").scrub_by_label()];
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("label-scrub", "Label scrub", params.clone()).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 800.0)).settle();
+    let mut drag = |label: &str, by: f32| {
+        let caption = fixture
+            .by_role(Role::LABEL)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node).is_some_and(|name| name.trim_end_matches(':') == label))
+            .expect("the row's label");
+        fixture.drag(&caption, vec2(by, 0.0)).settle();
+    };
+    drag("Still", 8.0);
+    drag("Scrubbed", 8.0);
+    let value = fields.borrow().number("scrubbed").expect("the scrubbed value");
+    assert!(value > 5.0 && value < 25.0 && value.fract() == 0.0, "a short drag moves by whole steps: {value}");
+    assert_eq!(fields.borrow().number("still"), Some(5.0));
+    drag("Scrubbed", 300.0);
+    assert_eq!(fields.borrow().number("scrubbed"), Some(25.0), "a long drag stops at the bound");
+}
+
 // Whole-only applies to popup ranges; the native inline range deliberately does not take that row option.
 fn typing_precision_endpoint_value(typed: bool, popup: bool, negative: bool, arrow_step: bool) -> f64 {
     use craft_ui::value_drag::SliderScale;

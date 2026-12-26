@@ -509,8 +509,9 @@ pub enum PathEdit {
         /// The toggled anchor.
         knot: KnotRef,
     },
-    /// Direct Selection's ⌥ drag on a segment: a copy of subpath `subpath` goes last in the path and moves, with
-    /// its handles, by `by`; the source stays. Photoshop names the step "Drag Path".
+    /// An ⌥ drag on a segment, or on an anchor under Add Anchor: a copy of subpath `subpath` goes last in the path and
+    /// moves, with its handles, by `by`; the source stays. The reference application names the step "Drag Path" for a
+    /// segment and "Duplicate Paths" for an anchor (`grabbed`).
     #[non_exhaustive]
     DuplicateSubpath {
         /// The path's host key.
@@ -519,6 +520,8 @@ pub enum PathEdit {
         subpath: usize,
         /// The copy's move, in document units.
         by: Vec2,
+        /// The anchor of the source the drag began on; `None` for a drag on a segment.
+        grabbed: Option<KnotRef>,
     },
 }
 
@@ -610,7 +613,7 @@ impl PathEdit {
 
     /// A copy of `subpath` of the path keyed `path`, appended and moved by `by`.
     pub fn duplicate_subpath(path: u64, subpath: usize, by: Vec2) -> Self {
-        PathEdit::DuplicateSubpath { path, subpath, by }
+        PathEdit::DuplicateSubpath { path, subpath, by, grabbed: None }
     }
 
     /// The edit's path.

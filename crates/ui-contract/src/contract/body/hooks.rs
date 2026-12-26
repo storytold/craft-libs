@@ -1145,7 +1145,7 @@ impl BodyHooks<'_> {
                 // (`host_in`), so the container fills it, as one with `Overlay::size` does.
                 let placement = overlay_of(props).map_or_else(Placement::default, |overlay| {
                     let overlay = overlay.sized_by_body();
-                    let screen = crate::contract::overlay::screen_for(&ctx, env, &overlay);
+                    let screen = crate::contract::overlay::screen_for(&ctx, &env.view(), &overlay);
                     shown_placement(&ctx, id, save.as_ref(), &overlay, None, screen, &env.tokens)
                 });
                 // A layer the user sized takes that size, at its saved position or where its anchor places it. A
