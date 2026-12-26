@@ -54,6 +54,39 @@ fn loopback_bind_host(endpoint: &str) -> String {
     if host.is_empty() || host.eq_ignore_ascii_case("localhost") { "127.0.0.1".into() } else { host.to_string() }
 }
 
+/// Replace a `localhost` host with the literal `127.0.0.1` the server command binds, so the
+/// client and the command dial the same address: `localhost` may resolve to `::1`, where another
+/// process could be listening.
+fn canonical_loopback_endpoint(endpoint: &str) -> String {
+    let endpoint = endpoint.trim();
+    let Some((scheme, rest)) = endpoint.split_once("://") else { return endpoint.to_string() };
+    let (authority, path) = match rest.find(['/', '?', '#']) {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, ""),
+    };
+    let (userinfo, host_port) = match authority.rsplit_once('@') {
+        Some((userinfo, host)) => (Some(userinfo), host),
+        None => (None, authority),
+    };
+    let (host, port) = if let Some(rest) = host_port.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((host, port)) => (host, port.strip_prefix(':')),
+            None => return endpoint.to_string(),
+        }
+    } else {
+        match host_port.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (host_port, None),
+        }
+    };
+    if !host.eq_ignore_ascii_case("localhost") {
+        return endpoint.to_string();
+    }
+    let userinfo = userinfo.map(|userinfo| format!("{userinfo}@")).unwrap_or_default();
+    let port = port.map(|port| format!(":{port}")).unwrap_or_default();
+    format!("{scheme}://{userinfo}127.0.0.1{port}{path}")
+}
+
 /// A local Qwen3-VL runtime on loopback, pinned to one manifest and one folder.
 ///
 /// The endpoint is trusted but not authenticated: requests carry no token, so any local process
@@ -76,10 +109,14 @@ impl LocalVlm {
     /// would break the promise the UI makes. The manifest is validated here ([`ModelManifest::validate`]),
     /// so a custom manifest with an unsafe id or file name is refused before it can reach
     /// [`LocalVlm::server_command`], and its file roles are checked: exactly two files, the
-    /// language model first (`-m`) and the `mmproj` projector second (`--mmproj`). `client` is the
-    /// app's transport; when it is the built-in [`UreqClient`](crate::UreqClient), loopback
-    /// requests bypass environment proxies and redirects, and an app-supplied transport is
-    /// responsible for doing the same. Construction performs no network request.
+    /// language model first (`-m`) and the `mmproj` projector second (`--mmproj`). A relative
+    /// `model_root` is resolved to an absolute path once, so [`LocalVlm::dir`] and
+    /// [`LocalVlm::server_command`] name the same folder from any working directory, and a
+    /// `localhost` endpoint is rewritten to `127.0.0.1` so the client dials the address the
+    /// command binds. `client` is the app's transport; when it is the built-in
+    /// [`UreqClient`](crate::UreqClient), loopback requests bypass environment proxies and
+    /// redirects, and an app-supplied transport is responsible for doing the same. Construction
+    /// performs no network request.
     pub fn new(
         manifest: ModelManifest,
         model_root: &Path,
@@ -94,13 +131,17 @@ impl LocalVlm {
         if model_root.to_str().is_none() {
             return Err(VlmError::InvalidRequest("the model root path is not valid UTF-8".into()));
         }
-        let endpoint = endpoint.into();
+        // Resolve a relative root once: the status check and the printed command must name the
+        // same folder, whatever working directory the app later launches the server from.
+        let model_root =
+            std::path::absolute(model_root).map_err(|error| VlmError::InvalidRequest(format!("the model root path cannot be resolved: {error}")))?;
+        let endpoint = canonical_loopback_endpoint(&endpoint.into());
         if !is_loopback(&endpoint) {
             return Err(VlmError::NotLocal(endpoint));
         }
         let model = model.into();
         Ok(Self {
-            dir: model_dir(model_root, &manifest),
+            dir: model_dir(&model_root, &manifest),
             manifest,
             vision: OpenAiVision::with_client(endpoint.clone(), None, model.clone(), client),
             endpoint,
@@ -251,6 +292,25 @@ mod tests {
         let local = LocalVlm::qwen3_vl_2b(dir.path(), "http://127.0.0.1:8080/v1", Arc::new(Never)).expect("local");
         let invalid = VisionRequest { image: PNG, media_type: "image/png", prompt: "   " };
         assert!(matches!(local.recognize(&invalid), Err(VlmError::InvalidRequest(_))));
+    }
+
+    #[test]
+    fn a_localhost_endpoint_becomes_the_literal_address_the_command_binds() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let local = LocalVlm::qwen3_vl_2b(root.path(), "http://localhost:8080/v1", Arc::new(Never)).expect("local");
+        assert_eq!(local.endpoint(), "http://127.0.0.1:8080/v1");
+        let command = local.server_command(8080);
+        let index = command.iter().position(|arg| arg == "--host").expect("--host");
+        assert_eq!(command[index + 1], "127.0.0.1");
+    }
+
+    #[test]
+    fn a_relative_model_root_is_resolved_once_for_dir_and_command() {
+        let local = LocalVlm::qwen3_vl_2b(Path::new("models-relative"), "http://127.0.0.1:8080/v1", Arc::new(Never)).expect("local");
+        assert!(local.dir().is_absolute(), "{}", local.dir().display());
+        let command = local.server_command(8080);
+        assert!(command[2].starts_with('/') || command[2].as_bytes().get(1) == Some(&b':'), "{}", command[2]);
+        assert_eq!(Path::new(&command[2]).parent(), Some(local.dir()));
     }
 
     #[cfg(unix)]

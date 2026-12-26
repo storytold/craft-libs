@@ -339,7 +339,23 @@ fn hex(bytes: &[u8]) -> String {
 /// [`VerifyError::Changed`] without hashing the extra data.
 pub fn verify_path(path: &Path, file: &ModelFile) -> Result<(), VerifyError> {
     let name = file.name.clone();
-    let handle = std::fs::File::open(path).map_err(|_| VerifyError::Missing { name: name.clone() })?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Opening a FIFO for reading blocks until a writer appears; `O_NONBLOCK` makes the open
+        // return at once so the `is_file` check below rejects it instead of hanging the check
+        // (and the directory lock it holds). Harmless for a regular file.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let handle = options.open(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            VerifyError::Missing { name: name.clone() }
+        } else {
+            VerifyError::Io { name: name.clone(), problem: error.to_string() }
+        }
+    })?;
     let meta = handle.metadata().map_err(|error| VerifyError::Io { name: name.clone(), problem: error.to_string() })?;
     if !meta.is_file() {
         return Err(VerifyError::NotAFile { name });
@@ -460,6 +476,28 @@ mod tests {
         assert_eq!(len, 5, "the reader is bounded by the take limit");
         let (len, _) = sha256_reader(std::io::Cursor::new(source).take(10u64.saturating_add(1))).expect("reader");
         assert_eq!(len, 10);
+    }
+
+    #[test]
+    fn a_model_file_longer_than_its_manifest_entry_is_refused_by_verify_path() {
+        let manifest = manifest();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("model.gguf");
+        let mut longer = b"model bytes".to_vec();
+        longer.push(b'!');
+        std::fs::write(&path, longer).expect("write");
+        assert!(matches!(verify_path(&path, &manifest.files[0]), Err(VerifyError::Size { .. })));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_at_a_model_path_is_refused_without_blocking() {
+        let manifest = manifest();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("model.gguf");
+        let made = std::process::Command::new("mkfifo").arg(&path).status().expect("mkfifo runs");
+        assert!(made.success());
+        assert!(matches!(verify_path(&path, &manifest.files[0]), Err(VerifyError::NotAFile { .. })));
     }
 
     #[test]
