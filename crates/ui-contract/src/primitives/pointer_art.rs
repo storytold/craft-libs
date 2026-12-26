@@ -33,7 +33,7 @@ pub enum DrawingCursorLook {
     #[default]
     Themed,
     /// Every pointer in black and white, none in an accent: black selection arrow, white direct-selection arrow and
-    /// hand, a cross with an open centre, and the precise painting crosshair, tool icons, drawn strokes and the I-beam,
+    /// hand, a cross and the cross turned 45° with an open centre, and the precise painting crosshair, tool icons, drawn strokes and the I-beam,
     /// type and path-text pointers in black on a white halo; the other pointers in white on a black halo. Badges take
     /// their pointer's colours; a brush ring toned by its backdrop keeps its tone, its badge in the ring's colour over an
     /// opaque halo.
@@ -75,7 +75,10 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
 fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit: Option<Fit>, badge_fit: Option<Fit>) -> Art {
     let overlay = &env.tokens.color.overlay;
     let monochrome = env.values.get::<DrawingCursorLook>() == DrawingCursorLook::Monochrome;
-    let cross = matches!(cursor, PaintedCursor::Crosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. });
+    let cross = matches!(
+        cursor,
+        PaintedCursor::Crosshair | PaintedCursor::DiagonalCrosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. }
+    );
     let black = cross
         || matches!(
             cursor,
@@ -147,6 +150,7 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
             }
         }
         PaintedCursor::Crosshair => crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
+        PaintedCursor::DiagonalCrosshair => diagonal_crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
         PaintedCursor::PreciseCrosshair => precise_crosshair(&pen, edge, ink),
         PaintedCursor::FourDots => {
             // At most a third of the arm, so a thick stroke token still leaves the hotspot and the gaps open.
@@ -590,6 +594,21 @@ pub(crate) fn crosshair(pen: &Pen, arm: f32, width: f32, color: Color32) {
     }
     let arm = pen.fit.map_or(arm, |fit| fit.arm(arm));
     pen.lines(width, color, &[Line::Segment(v([-arm, 0.0]), v([arm, 0.0])), Line::Segment(v([0.0, -arm]), v([0.0, arm]))]);
+}
+
+/// A crosshair turned 45°, with arms of `arm` points along the diagonals; with an open centre, the open cross turned.
+fn diagonal_crosshair(pen: &Pen, arm: f32, width: f32, color: Color32) {
+    if pen.open_cross {
+        // The open cross's arms, turned: two points from the hotspot out to nine.
+        let diagonal = Vec2::splat(std::f32::consts::FRAC_1_SQRT_2);
+        let anti = Vec2::new(diagonal.x, -diagonal.y);
+        let (width, arm) = pen.fit.map_or((1.2, 9.0), |fit| (pen.thin, fit.arm(9.0)));
+        pen.lines(width, pen.fill, &[diagonal, -diagonal, anti, -anti].map(|axis| Line::Segment(axis * 2.0, axis * arm)));
+        return;
+    }
+    let arm = pen.fit.map_or(arm, |fit| fit.arm(arm));
+    let d = arm * std::f32::consts::FRAC_1_SQRT_2;
+    pen.lines(width, color, &[Line::Segment(v([-d, -d]), v([d, d])), Line::Segment(v([-d, d]), v([d, -d]))]);
 }
 
 /// The four crosshair arms of a small tip whose farthest point lies `extent` points from the pointer: each starts
