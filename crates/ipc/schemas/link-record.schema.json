@@ -22,7 +22,7 @@
       "required": ["kind", "moniker"],
       "additionalProperties": true,
       "properties": {
-        "kind": { "enum": ["still", "vector", "sequence", "comp"] },
+        "kind": { "enum": ["still", "vector", "sequence", "comp", "workbook", "sheet", "table"] },
         "moniker": {
           "type": "string",
           "description": "craft://app/doc/kind/id. The id is 1 to 512 bytes. Each byte is an unreserved character (A-Z a-z 0-9 . _ ~ -) or a percent escape of two hex digits, and the bytes the escapes decode to must be valid UTF-8. The first pattern checks the shape and the byte count (one character or one escape is one byte). The second checks the UTF-8.",
