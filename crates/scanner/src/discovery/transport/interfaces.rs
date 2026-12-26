@@ -65,9 +65,14 @@ fn packet(socket: &UdpSocket, bytes: &mut [u8], control: &mut [u8], peer_port: u
     let (mut link, mut destination) = (None, None);
     for ancillary in msg.cmsgs()? {
         match ancillary {
-            #[cfg(any(target_os = "android", target_os = "linux", target_vendor = "apple"))]
+            #[cfg(any(target_os = "android", target_os = "linux"))]
             ControlMessageOwned::Ipv4PacketInfo(info) => {
                 link = u32::try_from(info.ipi_ifindex).ok();
+                destination = Some(Ipv4Addr::from(u32::from_be(info.ipi_addr.s_addr)));
+            }
+            #[cfg(target_vendor = "apple")]
+            ControlMessageOwned::Ipv4PacketInfo(info) => {
+                link = Some(info.ipi_ifindex);
                 destination = Some(Ipv4Addr::from(u32::from_be(info.ipi_addr.s_addr)));
             }
             #[cfg(any(target_os = "freebsd", target_os = "dragonfly", target_os = "openbsd"))]
