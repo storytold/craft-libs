@@ -583,7 +583,7 @@ impl<'a> GlyphsPanel<'a> {
                 for (icon, word, step, usable) in steps {
                     let next = GLYPH_SCALE.step(scale, step);
                     let button = IconButton::new(IconId::new(icon)).label(word.clone()).tooltip(word.clone()).enabled(usable && next != scale);
-                    if button.show(ui).clicked() {
+                    if button.show(ui).clicks > 0 {
                         state.glyph_scale = next as f32;
                     }
                 }
