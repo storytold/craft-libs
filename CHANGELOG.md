@@ -75,6 +75,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   The user can turn the dot off in the list.
 - `HelpMenu::whats_new(true)` adds What's New… to the Help menu. It runs `help.whatsNew`, as the button does.
 
+### craft-ui-widgets: the caption of a mixed `Swatch` takes the place of its mark
+
+- A filled `Swatch` whose values differ shows its caption in place of the dash or question mark, as a ring does. The two
+  were drawn over each other. A blank caption leaves the mark. A swatch too narrow for any character of
+  its caption, such as a `SwatchShape::Bar`, leaves the caption out and keeps the mark. It drew an ellipsis. Its
+  accessible name still starts with the caption.
+- With `MixedMark::QuestionOnWhite`, the caption and the global, spot and inverted marks of the white well are dark in every
+  theme. In a dark theme they were white on white.
+
 ### craft-ui-widgets: large document tabs are only taller
 
 - `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,
