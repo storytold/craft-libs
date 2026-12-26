@@ -639,23 +639,29 @@ fn sizing_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, words: &SaveImagesWor
     whole(ui, &words.resolution, &mut draft.resolution, 1.0..=999.0, true, "resolution");
 }
 
-/// Output Sharpening: Sharpen For and Amount.
+/// Output Sharpening: Sharpen For and Amount. Both lists are disabled, keeping their values, while Sharpen For is off.
 fn sharpening_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, words: &SaveImagesWords) {
     Row::new().id_salt("sharpen").show(ui, |ui, _| {
         check(ui, &words.sharpen_for, &mut draft.sharpen, true, "sharpen");
         let media = [
-            (SharpenFor::Screen, words.sharpen_screen.clone()),
-            (SharpenFor::MattePaper, words.sharpen_matte.clone()),
-            (SharpenFor::GlossyPaper, words.sharpen_glossy.clone()),
+            Entry::new(SharpenFor::Screen, words.sharpen_screen.clone()),
+            Entry::new(SharpenFor::GlossyPaper, words.sharpen_glossy.clone()),
+            Entry::new(SharpenFor::MattePaper, words.sharpen_matte.clone()),
         ];
-        choose(ui, &words.sharpen_for, &mut draft.sharpen_for, &media, "medium");
+        let list = Select::new(words.sharpen_for.clone(), Bind::given(draft.sharpen_for), &media).id_salt("medium").enabled(draft.sharpen);
+        if let Some(picked) = list.show(ui).value() {
+            draft.sharpen_for = *picked;
+        }
     });
     let amounts = [
-        (SharpenAmount::Low, words.amount_low.clone()),
-        (SharpenAmount::Standard, words.amount_standard.clone()),
-        (SharpenAmount::High, words.amount_high.clone()),
+        Entry::new(SharpenAmount::Low, words.amount_low.clone()),
+        Entry::new(SharpenAmount::Standard, words.amount_standard.clone()),
+        Entry::new(SharpenAmount::High, words.amount_high.clone()),
     ];
-    choose(ui, &words.amount, &mut draft.amount, &amounts, "amount");
+    let list = Select::new(words.amount.clone(), Bind::given(draft.amount), &amounts).id_salt("amount").enabled(draft.sharpen);
+    if let Some(picked) = list.show(ui).value() {
+        draft.amount = *picked;
+    }
 }
 
 /// The Save Image submenu of the filmstrip's right-click menu: Save Image…, Save as DNG and Save as JPEG.
