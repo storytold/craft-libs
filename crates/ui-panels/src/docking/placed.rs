@@ -3,7 +3,7 @@
 
 use super::frame::{maximize, split_below};
 use super::tree::{self, FrameRules};
-use super::{ColumnBar, DockSizes, HidePanels, PanelSpec, column_cells, group_rects, stacked_height};
+use super::{ColumnBar, DockSizes, HidePanels, PanelSpec, column_cells, column_scrolls, group_rects, stacked_height};
 use craft_behavior::Flow;
 use craft_behavior::dock::{Column, Layout, Node, SplitSize, node_at, tree_panels};
 use egui::Rect;
@@ -168,7 +168,7 @@ fn column_rects<P: PartialEq>(
     }
     // A column whose groups are taller than it scrolls them, so where they show depends on its scroll.
     let insets = if card { 2.0 * placing.sizes.card } else { 0.0 };
-    if stacked_height(column, placing.spec, &placing.sizes) + bar.height(&placing.sizes) + insets > cell.height() {
+    if column_scrolls(stacked_height(column, placing.spec, &placing.sizes) + bar.height(&placing.sizes) + insets, cell.height()) {
         return None;
     }
     let groups = column.groups.iter().zip(group_rects(column, placing.spec, cell, bar, &placing.sizes));
