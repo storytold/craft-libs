@@ -58,6 +58,10 @@ impl CanvasTool for Driven {
         self.tool.takes_every_move()
     }
 
+    fn autoscrolls(&self) -> bool {
+        self.tool.autoscrolls()
+    }
+
     fn command_form(&self) -> ToolPath {
         ToolPath::Command("the Artboard tool")
     }
@@ -126,6 +130,54 @@ fn placing_puts_a_board_at_a_click_and_a_drag_still_draws() {
         !events.iter().any(|event| matches!(event, ArtboardEvent::HandOffClick { .. })),
         "a drag back to its start within a frame is no click: {events:?}"
     );
+
+    // Diagonally, so the drag draws a board on its way: the run it began is closed, not left open.
+    fixture.press_at(at);
+    fixture.fixture().frame(vec![pointer::moved(at + Vec2::new(60.0, 40.0)), pointer::moved(at)]);
+    fixture.release_at(at);
+    let events: Vec<ArtboardEvent> = log.borrow_mut().drain(..).collect();
+    assert!(matches!(events.first(), Some(ArtboardEvent::Draw(EditEvent::Begin { .. }))), "the excursion began a board: {events:?}");
+    assert!(matches!(events.last(), Some(ArtboardEvent::Draw(EditEvent::Cancel { .. }))), "the board is cancelled at the release: {events:?}");
+    assert!(!events.iter().any(|event| matches!(event, ArtboardEvent::HandOffClick { .. })), "no click: {events:?}");
+}
+
+/// The host takes every move of a pasteboard press, so a press in the band at the canvas edge that only jitters inside
+/// the click slop does not ask the app to scroll; a drag past the slop does.
+#[trial]
+fn a_click_near_the_canvas_edge_does_not_scroll_the_view() {
+    use craft_ui::canvas::{Canvas, ToolHost, tool_pass};
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::runtime::access::Role;
+    use craft_ui::testing::Fixture;
+
+    let driven = Driven { tool: ArtboardTool::new(), placing: Rc::new(Cell::new(None)), log: Rc::new(RefCell::new(Vec::new())) };
+    let tool = Rc::new(RefCell::new(driven));
+    let scrolls = Rc::new(Cell::new(0_usize));
+    let (hosted, seen) = (Rc::clone(&tool), Rc::clone(&scrolls));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+        let mut reply = None;
+        let _ = Canvas::new("Document").view(view).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *hosted.borrow_mut()));
+            }
+        });
+        seen.set(seen.get() + usize::from(reply.unwrap_or_default().past_edge.is_some()));
+    });
+    fixture.settle();
+    let canvas = fixture.by_role(Role::CANVAS)[0].rect;
+    // Inside the edge band, off the corner.
+    let at = egui::Pos2::new(canvas.right() - 8.0, canvas.center().y);
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+    fixture.frame(vec![pointer::moved(at + Vec2::new(1.0, 0.0))]).frame(vec![pointer::moved(at)]);
+    assert_eq!(scrolls.get(), 0, "a press that stays inside the click slop never scrolls");
+    fixture.frame(vec![pointer::release(at)]).frame(Vec::new());
+
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+    fixture.frame(vec![pointer::moved(at + Vec2::new(20.0, 0.0))]);
+    assert!(scrolls.get() > 0, "a drag past the slop into the band scrolls");
+    fixture.frame(vec![pointer::release(at + Vec2::new(20.0, 0.0))]).frame(Vec::new());
 }
 
 /// Over the pasteboard the cursor is the crosshair with the tool's board icon, the hotspot on the crosshair's centre;

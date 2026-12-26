@@ -238,6 +238,11 @@ impl CanvasTool for ArtboardTool {
                 }
             }
             _ => {
+                // A pointer that left the press and came back inside the slop is no board: close the run it may have
+                // begun on the way (a run that never began closes with nothing).
+                if let (true, Some(run)) = (drag.left, drag.run) {
+                    self.events.extend(run.cancel(CancelReason::Dismissed).map(ArtboardEvent::Draw));
+                }
                 // A click with no drag: place a board while placing, else the product's rule.
                 if let (Some(size), true) = (self.placing, on_board_press) {
                     self.events.push(ArtboardEvent::Place { rect: Rect::from_origin_size(drag.start.round(), size) });
@@ -255,6 +260,13 @@ impl CanvasTool for ArtboardTool {
     /// frame is still no click; the host's click distance alone would miss it.
     fn takes_every_move(&self) -> bool {
         self.drag.is_some()
+    }
+
+    /// The view scrolls for a pointer in the edge band only once the pointer has left its press: the host delivers the
+    /// moves inside the click slop as drags (`takes_every_move`), and a click near the canvas edge must not shift the
+    /// document. The host asks after `drag`, so `left` is up to date.
+    fn autoscrolls(&self) -> bool {
+        self.drag.as_ref().is_none_or(|drag| drag.left)
     }
 
     fn cancel(&mut self, reason: CancelReason, _cx: &mut ToolContext<'_>) {
