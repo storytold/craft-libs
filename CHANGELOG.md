@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets, craft-text: a press elsewhere lets go of letters in a strict number field with no report
+
+- A `NumberField` with `strict_decimal` and `cancel_rejected_submit` reports text that is no number in
+  `NumberOutput::invalid_entry` only when Enter refused it. A press on another control reported it too, though Tab did
+  not. A field with `invalid_entries` still reports both.
+- `TextOutcome::refused` tells a component that Enter met such text and the part let go of it.
+- The type bar's size field puts the size back and reports letters on Enter only in points. In another unit the text stays
+  in the field, marked invalid, as before (photocraft#28396).
+
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested

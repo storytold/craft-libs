@@ -2465,8 +2465,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // An entry with a wrong decimal mark has one report, the invalid entry, whatever the range did to its number.
         // A strict field whose Enter over text that is no number lets it go (`cancel_rejected_submit`) reports that
         // entry too, with the number it went back to (not a number while it holds none: blank or mixed); focus that
-        // leaves such text lets it go silently, as before.
-        let refused = self.strict_decimal && self.options.cancel_rejected_submit && edit.rejected && !edit.text_lost_focus;
+        // leaves such text, with Tab or a press elsewhere, lets it go silently.
+        let refused = self.strict_decimal && text.is_some_and(|outcome| outcome.refused);
         // A field that reports every invalid entry also reports the focus that leaves text that is no number.
         let unreadable = self.invalid_entries && edit.rejected;
         let invalid_entry = committed

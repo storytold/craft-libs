@@ -330,6 +330,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         }
         let draft_text = run.draft.clone().unwrap_or_default();
         let (mut submitted, mut escaped, mut rejected, mut submit_rejected) = (false, false, false, false);
+        let mut submit_refused = false;
         let mut ended_edit = false;
         let mut committed_note = None;
         let submit_mods = std::mem::take(&mut state.submit_mods);
@@ -410,6 +411,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     state.access_edits = state.access_start.take();
                     events.push(TextEvent::Cancel(CancelReason::Refused));
                     rejected = true;
+                    submit_refused = true;
                     ended_edit = true;
                 }
                 (Ended::Rejected, _) => {
@@ -445,6 +447,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         outcome.invalid = state.invalid;
         outcome.committed = committed_note;
         outcome.rejected = submit_rejected;
+        outcome.refused = submit_refused;
         let submit_mods = if submitted { submit_mods } else { Mods::NONE };
         Resolved { events, outcome, end: RunEnd { submitted, ended_edit, submit_mods, escaped, rejected, rewritten, refused } }
     })
