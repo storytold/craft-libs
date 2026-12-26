@@ -606,6 +606,25 @@ test binary again as a child process with that variable set.
 
 The tests use channel handshakes and contain no sleeps or time limits.
 
+## port
+
+`port` is native only. A test that needs a port number nothing listens on, or that closes a listener
+and binds its number again, takes a `ReservedPort` instead of binding port 0 and dropping the
+listener. With port 0 the system can give the number to another program in between.
+
+```rust
+let reserved = craft_testkit::port::ReservedPort::new()?;
+let listener = reserved.listen()?; // or pass `reserved.port()` to the server under test
+drop(listener);
+let again = reserved.listen()?;
+```
+
+- The number is from 20000 to 26999, below the ports that Linux, macOS and Windows hand out by
+  default.
+- Until it is dropped, a `ReservedPort` holds the UDP port of the same number, so no other
+  reservation in any process gets the number. Declare it before the servers that use it.
+- A program that binds a fixed port in the range during the test is not kept out.
+
 ## prop
 
 The `prop` feature adds the `prop` module and the `proptest` dependency. The module is not built for

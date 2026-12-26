@@ -67,11 +67,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         let ctx = ui.ctx().clone();
         let (striped, tree) = (comp.items().striped, matches!(layout.nav(), craft_behavior::NavShape::Tree));
+        let height_key = layout.height_cache_key();
         loop {
             // The rows measured ahead: those up to the revealed row, or every row in view above the body.
             let last = match target {
                 Revealing::Row(at) => {
-                    self.aim_reveal(layout, at, view.height());
+                    let center = comp.center_reveal() && comp.reveal().is_some_and(|key| *key == self.source.key(at));
+                    self.aim_reveal(layout, at, view.height(), center);
                     Some(at)
                 }
                 Revealing::Tail(top, bottom) => {
@@ -92,7 +94,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     .collect()
             });
             let unmeasured: Vec<usize> = rows::measured_heights(&ctx, id, |height| {
-                candidates.into_iter().filter(|&(_, hash)| height(rows::measured_id(id, hash)).is_none()).map(|(row, _)| row).collect()
+                candidates.into_iter().filter(|&(_, hash)| height(rows::measured_id(id, hash, height_key)).is_none()).map(|(row, _)| row).collect()
             });
             if unmeasured.is_empty() {
                 // The revealed row is the anchor: rows that came or went before it this pass (an undo that put a row
@@ -124,7 +126,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 });
                 // After the measure, which took the row's place among the keys of its hash.
                 let item_hash = super::members::item_hash(&ctx, id, &self.source.key(row));
-                let height_id = rows::measured_id(id, item_hash);
+                let height_id = rows::measured_id(id, item_hash, height_key);
                 #[cfg(feature = "testing")]
                 crate::runtime::measure::count_row_measure(&ctx, height_id);
                 rows::record_measure(&ctx, id, height_id, Vec2::new(rect.width(), size.y));
@@ -139,11 +141,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// Moves the offset so that row `at` shows wholly in a view `view` high, from the nearer edge, by the layout's
-    /// extents.
-    fn aim_reveal(&mut self, layout: &C::ItemLayout, at: usize, view: f32) {
+    /// Moves the offset so that row `at` shows wholly in a view `view` high, centred if requested, otherwise from the nearer edge.
+    fn aim_reveal(&mut self, layout: &C::ItemLayout, at: usize, view: f32, center: bool) {
         let rect = layout.rect(at, ScrollPos { x: 0.0, y: self.offset });
-        if rect.min.y < 0.0 {
+        if center && rect.height() <= view {
+            self.offset += f64::from(rect.center().y - view * 0.5);
+            self.follows_end = false;
+        } else if rect.min.y < 0.0 {
             self.offset += f64::from(rect.min.y);
             self.follows_end = false;
         } else if rect.max.y > view {

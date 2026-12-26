@@ -83,8 +83,8 @@ pub struct TypeBarOutput {
     /// are the size field's own, in the unit the bar shows.
     pub size_out_of_range: Option<RangeAlert>,
     /// The size field took text with the other decimal mark ("12,5" where the decimal mark is the dot) and kept the
-    /// number in front of it, in the pass it committed: the host raises the invalid-entry alert (`Alert::restored`)
-    /// over the field's range, in the unit it shows.
+    /// number in front of it, in the pass it committed, or Enter over text that is no number ("abc") put the size
+    /// back: the host raises the invalid-entry alert (`Alert::restored`) over the field's range, in the unit it shows.
     pub size_invalid_entry: Option<RangeAlert>,
     /// The Warp Text button was pressed.
     pub warp: bool,
@@ -252,7 +252,7 @@ impl<'a> TypeBar<'a> {
             // it, in the unit the field shows (PhotoCraft #12053). The two counts are separate: the report's can be
             // higher (0.0833 px at 600 ppi), and must not lengthen every size the field paints.
             let side = mark(GlyphLabel::text("tT"), None, FieldLayout::Inside);
-            let decimals = fraction_decimals(&units, unit, BAR_SIZE_RANGE);
+            let decimals = fraction_decimals(&units, unit, BAR_SIZE_RANGE, character.size.map(f64::from));
             let report = report_decimals(&units, unit, BAR_SIZE_RANGE);
             let size = LengthRow {
                 label: bar_words.size.clone(),

@@ -389,6 +389,10 @@ pub(crate) struct SvgIcon {
     pack: Option<Arc<crate::style::IconPack>>,
     mirrored: bool,
     stroke: f32,
+    /// What a one-ink drawing of the icon shows: its silhouette, or the marks [`marks`](SvgIcon::marks) leaves.
+    one_ink: svg_set::Layer,
+    /// Whether an app icon's fill (`AppIcons::with_fills`) paints under it.
+    filled: bool,
 }
 
 impl SvgIcon {
@@ -404,7 +408,20 @@ impl SvgIcon {
         };
         let mirrored = direction == Direction::Rtl && svg_set::directional(entry, icons) && mirror == Mirror::Auto;
         let pack = matches!(entry, svg_set::Entry::Pack { .. }).then(|| icons.pack.clone()).flatten();
-        Some(SvgIcon { entry, set: icons.set, pack, mirrored, stroke: stroke(tokens, side) })
+        let stroke = stroke(tokens, side);
+        Some(SvgIcon { entry, set: icons.set, pack, mirrored, stroke, one_ink: svg_set::Layer::Silhouette, filled: true })
+    }
+
+    /// The icon without its white parts or its fill, to draw in one ink over the whole icon in a second one; `None` for an
+    /// icon with no white part, or whose white is its ink.
+    pub(crate) fn marks(&self) -> Option<SvgIcon> {
+        let one_ink = svg_set::marks_of(self.entry, self.pack.as_deref())?;
+        Some(SvgIcon { one_ink, filled: false, ..self.clone() })
+    }
+
+    /// The icon without the fill under it, so a translucent ink shows what is behind the icon.
+    pub(crate) fn unfilled(self) -> SvgIcon {
+        SvgIcon { filled: false, ..self }
     }
 
     /// The icon for a square `factor` times the side it was made for: its stroke stays the same share of the side.
@@ -440,9 +457,10 @@ impl SvgIcon {
         (px, stroke_px)
     }
 
-    /// The icon's silhouette in white for a square of `side` points at `ppp`, its alpha from the drawing.
+    /// The icon's silhouette, less its white parts for the icon of [`marks`](SvgIcon::marks), in white for a square of
+    /// `side` points at `ppp`, its alpha from the drawing.
     pub(crate) fn mask(&self, side: f32, ppp: f32) -> egui::ColorImage {
-        self.layer(side, ppp, svg_set::Layer::Silhouette)
+        self.layer(side, ppp, self.one_ink)
     }
 
     /// The icon's `layer` for a square of `side` points at `ppp`.
@@ -452,15 +470,16 @@ impl SvgIcon {
     }
 
     /// Paints every layer of the icon in `color` centred in `square`, on whole pixels: a one-ink silhouette (a
-    /// cursor's icon). The icon keeps its side in pixels wherever `square` starts, so it can reach past a `square`
-    /// with fractional bounds by up to a pixel.
+    /// cursor's icon), or its marks for the icon of [`marks`](SvgIcon::marks). The icon keeps its side in pixels
+    /// wherever `square` starts, so it can reach past a `square` with fractional bounds by up to a pixel.
     pub(crate) fn paint(&self, painter: &Painter, square: Rect, color: Color32) {
         self.paint_in(painter, square, LayerInks::Single(color), false);
     }
 
     /// Paints the icon centred in `square`, on whole pixels inside it. Layered app icons paint consecutive colour runs
     /// in document order; single-ink, catalog and pack icons paint one silhouette. Empty runs paint no quad.
-    /// An app icon's fill (`AppIcons::with_fills`) paints underneath in its own colour whatever the inks.
+    /// An app icon's fill (`AppIcons::with_fills`) paints underneath in its own colour whatever the inks, except under the
+    /// icon of `marks` or `unfilled`.
     pub(crate) fn paint_layers(&self, painter: &Painter, square: Rect, inks: LayerInks) {
         self.paint_in(painter, square, inks, true);
     }
@@ -473,7 +492,9 @@ impl SvgIcon {
         let (rect, px) = if fit { snapped(square, ppp) } else { centred(square, ppp) };
         let full = (square.width() * ppp).round().max(1.0) as u32;
         let (px, stroke_px) = self.pixels_of(px, full, ppp);
-        if let Some((svg, [r, g, b, a])) = svg_set::fill_of(self.entry) {
+        if self.filled
+            && let Some((svg, [r, g, b, a])) = svg_set::fill_of(self.entry)
+        {
             // The fill's key type keeps its texture apart from the layers'.
             let key = (self.entry, self.set, px, stroke_px, self.mirrored, true);
             if let Some(tex) = TextureCache::packed_if(ctx, key, || Some(svg_set::rasterise_fill(svg, px))) {
@@ -493,7 +514,7 @@ impl SvgIcon {
             crate::runtime::egui::textures::paint(painter, tex.id, rect, tex.uv(), color, egui::CornerRadius::ZERO);
         };
         match inks {
-            LayerInks::Single(color) => paint(svg_set::Layer::Silhouette, color),
+            LayerInks::Single(color) => paint(self.one_ink, color),
             LayerInks::Layered { ink, .. } if matches!(self.entry, svg_set::Entry::Catalog(_) | svg_set::Entry::Pack { .. }) => {
                 paint(svg_set::Layer::Silhouette, ink)
             }

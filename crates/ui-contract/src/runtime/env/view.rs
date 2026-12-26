@@ -29,6 +29,11 @@ impl<'a> EnvView<'a> {
         self.scoped.view_scale
     }
 
+    /// The roving group of the innermost body with `ContainerProps.roving` around the scope.
+    pub(crate) fn roving(&self) -> Option<egui::Id> {
+        self.scoped.roving
+    }
+
     /// The footer a `FooterSlot` under this scope places, if a container offers one.
     pub(crate) fn footer_slot(&self) -> Option<super::FooterSlotOf> {
         self.scoped.footer_slot
@@ -99,7 +104,8 @@ impl<'a> EnvView<'a> {
         self.scoped.surface
     }
 
-    /// The flow direction: layout order, arrow keys and roving.
+    /// The flow direction of the place the component is in: layout order, arrow keys and roving. A component that keeps
+    /// its own axis left to right (`Props::ltr_axis`) reads its own order from its `flow`.
     pub fn direction(&self) -> Direction {
         self.scoped.direction
     }
@@ -113,6 +119,11 @@ impl<'a> EnvView<'a> {
     /// set.
     pub fn mode(&self) -> Mode {
         self.scoped.token_inputs.mode
+    }
+
+    /// The contrast mode the scope's tokens were resolved in, including a system preference or a local override.
+    pub fn contrast(&self) -> craft_theme::Contrast {
+        self.scoped.token_inputs.contrast
     }
 
     /// The motion mode in effect.
@@ -179,9 +190,8 @@ impl<'a> EnvView<'a> {
 
     /// A clone of the innermost app value, else `T::root()`.
     pub fn get<T: EnvValue>(&self) -> T {
-        let ty = std::any::TypeId::of::<T>();
-        if super::AppValues::read_types().contains(&ty) {
-            crate::runtime::replay::note_env_value(&self.scoped.owner, ty);
+        if T::KEYED_WHEN_READ {
+            crate::runtime::replay::note_env_value(&self.scoped.owner, std::any::TypeId::of::<T>());
         }
         self.scoped.values.get::<T>()
     }

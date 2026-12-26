@@ -16,6 +16,7 @@ use crate::runtime::motion::{self, Presence};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{self, ViewportOpen, WindowSpec};
 use craft_behavior::ScopeKind;
+use craft_behavior::overlay::MinWidth;
 use egui::{Id, Pos2, Rect, Ui, Vec2};
 
 /// The host a mount chose, and whether it shows the container fading out.
@@ -33,11 +34,12 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
         let presence = if at.ui.is_sizing_pass() {
             Presence { t: 1.0, visible: open, exiting: false }
         } else {
-            motion::layer_presence(ctx, sub(at.id, "presence"), props.owner.unwrap_or(at.id), at.env.motion, open, overlay.motion)
+            let policy = overlay::layer_motion(ctx, overlay, at.env.motion);
+            motion::layer_presence(ctx, sub(at.id, "presence"), props.owner.unwrap_or(at.id), policy, open, overlay.motion)
         };
         (presence.visible.then_some(presence.t), !open)
     };
-    let closed = || Mounted { host: Box::new(ClosedHost), exiting: false };
+    let closed = || Mounted { host: Box::new(ClosedHost { ended: None }), exiting: false };
     let full_window = |focus: FocusPolicy| match layer(&Overlay::full_window(focus)) {
         (Some(fade), exiting) => Mounted { host: Box::new(FullWindowHost { focus, exiting, fade, dismissed: None }), exiting },
         (None, _) => closed(),
@@ -100,7 +102,10 @@ fn opens_dialog(mount: &Mount) -> bool {
 
 /// A closed layer-like container: nothing shows and no layer is recorded. The layer forgets what it remembered while
 /// shown, so a container closed through its binding, with no exit fade, also closes the popups opened from its body.
-struct ClosedHost;
+struct ClosedHost {
+    /// The close a container that was open until this run has yet to write.
+    ended: Option<CloseReason>,
+}
 
 impl Host for ClosedHost {
     fn run(&mut self, id: Id, parent: &mut Ui, _: &Env, _: &mut HostPass<'_>) {
@@ -108,6 +113,15 @@ impl Host for ClosedHost {
             overlay::forget_layer(parent.ctx(), id, id);
         }
     }
+
+    fn unopened(&self) -> Option<CloseReason> {
+        self.ended
+    }
+}
+
+/// The host of an open container that closes for `why` with nothing of it shown again (`overlay::end_popups`).
+pub(super) fn ended(why: CloseReason) -> Box<dyn Host> {
+    Box::new(ClosedHost { ended: Some(why) })
 }
 
 /// The container fills the room of the `Ui` it is shown in: the window's content rect for the window's root `Ui`.
@@ -159,10 +173,11 @@ impl Host for PaneHost {
                     _ => builder,
                 };
                 let mut ui = crate::runtime::egui::alloc::child(parent, builder);
+                ui.set_clip_rect(ui.clip_rect().intersect(rect));
                 // A layout room of its own, as a docked pane's.
                 let room = env.new_room();
                 Env::run_in(&mut ui, room.clone(), |ui| pass(ui, Some(ShowAt::Flow), Some(&room)));
-                crate::runtime::egui::alloc::advance_past(parent, ui.min_rect());
+                crate::runtime::egui::alloc::advance_past(parent, ui.min_rect().intersect(rect));
             } else {
                 pass(parent, Some(ShowAt::Rect(rect)), None);
             }
@@ -248,6 +263,9 @@ impl Host for LayerHost {
             overlay = mapped;
         }
         let screen = overlay::screen_for(&ctx, env, &overlay);
+        if self.overlay.resize_from_start && !self.overlay.movable && crate::runtime::overlay::appears(&ctx, id, self.exiting) {
+            crate::contract::body::forget_drop(&ctx, id);
+        }
         let mut placement = shown_placement(&ctx, id, self.save.as_ref(), &overlay, self.moving, screen, &env.tokens);
         // An anchored resizable layer has no position to seed: its default size is held as its minimum until the
         // user resizes it.
@@ -262,7 +280,26 @@ impl Host for LayerHost {
                 placement.size = Some(overlay.size_limits.min.into());
             }
         }
+        // A layer that resizes from its start edge stands where the user left it for the rest of the opening, which no
+        // longer fits it to the room its anchor leaves: it shows within the screen on every side, so its free grips stay
+        // in reach whichever edge the reading order frees, and keeps its saved size.
+        if self.overlay.resize_from_start
+            && let (Some(pos), Some(size)) = (placement.pos, placement.size)
+        {
+            let min = Pos2::from(pos).max(screen.min);
+            let max = (Pos2::from(pos) + Vec2::from(size)).min(screen.max);
+            // A least size larger than the room left from there moves the shown rect inward, within the screen; one
+            // larger than the screen gives way to it.
+            let size = (max - min).max(overlay.size_limits.min).min(screen.size());
+            placement.pos = Some(min.min(screen.max - size).max(screen.min).into());
+            placement.size = Some(size.into());
+        }
         if let Some(pos) = placement.pos {
+            // A float takes the width of an anchor below which it hangs (`Overlay::least_width`). One moved off its
+            // opener's panel keeps the least width it had there.
+            if overlay.min_width == MinWidth::Anchor && overlay.opener.as_ref().is_some_and(|first| first.active(&ctx, None).0.on_panel) {
+                overlay.min_width = MinWidth::Points(overlay::anchor_floor(&ctx, id, &overlay, self.exiting));
+            }
             overlay.place = Place::Float(FloatPlace::at(Pos2::from(pos)));
         }
         // The opening height holds a layer sized from its content; one the user or the caller sized keeps that size.
@@ -274,7 +311,7 @@ impl Host for LayerHost {
         // Without an opener, an anchor given as a rect or point is in the parent's layer, and `Response` is the
         // parent's cursor.
         let own = Rect::from_min_max(parent.cursor().min, parent.cursor().min);
-        let anchor = overlay::resolve_anchor(&ctx, id, &overlay, own, to_screen);
+        let anchor = overlay::resolve_anchor(&ctx, (id, self.exiting), &overlay, own, to_screen);
         // The layer is placed by the size the container takes in this pass: its placed rect or the size the user gave
         // it, else what it measured.
         let size = at.map_or(sized.unwrap_or(self.size), |shown| match shown {

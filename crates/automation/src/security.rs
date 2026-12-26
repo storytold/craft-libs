@@ -424,8 +424,9 @@ pub fn given_server_token(supplied: Option<&str>, token_file: Option<&Path>) -> 
 /// validated. A missing one is created with a generated token (parent directories created,
 /// `create_new`, mode 0600 on Unix, the user and SYSTEM only on Windows, the token and a
 /// newline); losing that create race to another process reads the winner's file instead. On
-/// Windows a create that does not finish in time fails (`I/O: <path>: cannot create the control
-/// token file for its owner only: <why>`), and a file it left at the path is not read as a winner's.
+/// Windows a create that the system ends with a timeout (a network drive that gave up) fails
+/// (`I/O: <path>: cannot create the control token file for its owner only: <why>`), and a file it
+/// left at the path is not read as a winner's. The file operations have no time limit of their own.
 pub fn server_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<String, AutomationError> {
     server_token_with(supplied, token_file, create_token_file)
 }

@@ -429,6 +429,55 @@ fn star_of(shape: &CreatedShape) -> Option<(Rect, f64)> {
     }
 }
 
+/// A list that sets another unit and a size in it, then a field the dialog refuses, leaves the size and its unit: the
+/// size is put back as it was, not read in the unit of the list.
+#[trial]
+fn a_refused_list_leaves_the_size_and_its_unit() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = open_create(&mut host, ShapeKind::Star);
+    assert_eq!(host.set_json_field(&ctx, id, "width", json!(250)), Ok(()));
+    let before = fields(&host, id);
+    let list = [("widthUnit", json!("inches")), ("width", json!(2)), ("noSuchField", json!(1))].map(|(field, value)| (field.to_owned(), value));
+    let refused = host.set_json_fields(&ctx, id, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(fields(&host, id), before, "the fields before it are back");
+    assert_eq!(host.set_json_fields(&ctx, id, &list[..2]), Ok(()), "the list without it is taken");
+    assert_eq!(fields(&host, id)["width"], json!(2.0));
+}
+
+/// Before the first pass an empty list and a refused one leave Create Shape on its opening values: neither brings in
+/// the remembered ones. The next list the dialog takes still starts from them.
+#[trial]
+fn an_empty_or_refused_list_leaves_the_remembered_shape_out() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = open_create(&mut host, ShapeKind::Star);
+    let opening = fields(&host, id);
+    assert_eq!(host.set_json_field(&ctx, id, "height", json!(80)), Ok(()));
+    confirm(&mut host, &ctx).expect("OK answers the shape and remembers its height");
+
+    let id = open_create(&mut host, ShapeKind::Star);
+    assert_eq!(host.set_json_fields(&ctx, id, &[]), Ok(()), "an empty list is taken");
+    assert_eq!(fields(&host, id), opening, "the empty list changed nothing");
+    let list = [("width", json!(250)), ("noSuchField", json!(1))].map(|(field, value)| (field.to_owned(), value));
+    // Refused at its first field, and after one it took.
+    for refused_list in [&list[1..], &list[..]] {
+        let refused = host.set_json_fields(&ctx, id, refused_list);
+        assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+        assert_eq!(fields(&host, id), opening, "the refused list changed nothing");
+    }
+    assert_eq!(host.set_json_fields(&ctx, id, &list[..1]), Ok(()), "the list without it is taken");
+    let taken = fields(&host, id);
+    assert_eq!((&taken["width"], &taken["height"]), (&json!(250.0), &json!(80.0)), "the width is set over the remembered height");
+
+    // Once they are in, a refused list does not bring them in again over a set value.
+    assert_eq!(host.set_json_field(&ctx, id, "height", json!(60)), Ok(()));
+    assert!(host.set_json_fields(&ctx, id, &list).is_err());
+    assert_eq!(host.set_json_field(&ctx, id, "fromCenter", json!(true)), Ok(()));
+    assert_eq!(fields(&host, id)["height"], json!(60.0), "the set height stays");
+}
+
 /// OK remembers width, height, From Center and the star ratio for the kind, and the next open of that kind starts
 /// from them (before any pass, as automation meets it); Cancel remembers nothing; the unit picked for a field is not
 /// remembered; another kind keeps its own memory.

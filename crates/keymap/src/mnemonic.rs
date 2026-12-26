@@ -6,8 +6,9 @@
 
 use craft_i18n::Folder;
 
-/// The label without its `&` marker, and the letter the first marker names. `&&` is a literal ampersand, a
-/// marker before something other than an ASCII letter or digit names no letter, and later markers are dropped.
+/// The label without its `&` marker, and the letter the first marker names. `&&` is a literal ampersand, and so is
+/// an `&` before white space or at the end (`Noise & Tone`); a marker before something else that is not an ASCII
+/// letter or digit names no letter, and later markers are dropped.
 pub fn marked(label: &str, folder: &Folder) -> (String, Option<char>) {
     let (text, mark) = marked_at(label, folder);
     (text, mark.map(|(letter, _)| letter))
@@ -32,7 +33,18 @@ pub fn marked_at(label: &str, folder: &Folder) -> (String, Option<(char, usize)>
             at += 1;
             continue;
         }
-        let Some(next) = chars.next() else { break };
+        // An `&` at the end or before white space marks nothing a reader could mean: it is the word "and" in a name
+        // ("Noise & Tone"), and shows as written.
+        let Some(next) = chars.next() else {
+            text.push(c);
+            break;
+        };
+        if next.is_whitespace() {
+            text.push(c);
+            text.push(next);
+            at += 2;
+            continue;
+        }
         if mark.is_none()
             && next != '&'
             && let Some(key) = letter(next, turkic)

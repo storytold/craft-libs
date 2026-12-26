@@ -322,6 +322,10 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// top of the presets, for a value that is a default the user rarely comes back to.
     #[prop]
     reveal_current: bool,
+    /// Scrolls this preset into view in the open popover, once: give it for one pass (a preset just made). A preset
+    /// inside a closed group or left out by the search does not show.
+    #[prop]
+    reveal: Option<K>,
     /// The one open-state binding: a host `true` opens the popover this pass and every close writes `false`; unbound,
     /// the picker keeps its own open state.
     #[prop]
@@ -347,7 +351,8 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     #[prop]
     reset_part: Option<bool>,
     /// The size a resizable popover opens with while no size is saved, and the popover hangs centred under its field
-    /// instead of from the field's start edge.
+    /// instead of from the field's start edge. Its end edge resizes it too: the start edge stays put while the user
+    /// resizes, and the next opening centres it again at the new size.
     #[prop(quantity = "points")]
     centered_size: Option<Vec2>,
     /// How the closed field takes its width, over the form's (a field that fills its cell where the form fills its
@@ -416,6 +421,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             caption_place: self.caption_place,
             max_rows: self.max_rows,
             reveal_current: self.reveal_current,
+            reveal: self.reveal.clone(),
             opened: self.opened.as_mut().map(|open| open.reborrowed()),
             at: self.at,
             width: self.width,
@@ -483,6 +489,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             caption_place: None,
             max_rows: None,
             reveal_current: true,
+            reveal: None,
             opened: None,
             at: None,
             width: None,
@@ -551,6 +558,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             caption_place,
             max_rows,
             reveal_current,
+            reveal,
             mut opened,
             at,
             width,
@@ -636,23 +644,37 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 fresh.filter.clear();
                 let _ = state.reborrow().write(cx, &EditEvent::set(Mixed::Same(held), fresh, Arc::clone(&name), None));
             }
-            let reveal = current.clone().filter(|_| opening && reveal_current);
+            let reveal = reveal.clone().or_else(|| current.clone().filter(|_| opening && reveal_current));
             let popover = Popover::new(label.clone(), Bind::bound(&mut open));
             // Hanging from its field, the popover is the field's dropdown: as tall as its presets up to the dropdown's
             // share of the window, as a select's list, and it scrolls beyond. Where its fixed parts (a head, the
             // toolbar, a band, the footer) take that share, the share gives way to them and a row of presets, so a
             // rename or a reveal has its row to show and focus.
             let floor = session.floor;
+            // The most a resize may keep the popover from shrinking to: the room the layer room leaves on the roomier side
+            // of its field, where the popover hangs.
+            let field_room = face_edit.as_ref().map(|edit| {
+                let (screen, field) = (crate::contract::overlay::layer_room(ui.ctx()), edit.response.rect);
+                (screen.bottom() - field.bottom()).max(field.top() - screen.top()).max(0.0)
+            });
             let popover = match (&face_edit, at) {
                 (Some(edit), _) => popover.opened_by(&edit.response).overlay(|overlay| {
                     let overlay = overlay.fit(crate::contract::Overlay::dropdown().fit);
                     let overlay = match (centered_size, overlay.place.clone()) {
-                        (Some(size), Place::Anchored { anchor, .. }) => {
-                            overlay.place(Place::anchored(anchor, Side::Below, Align::Center)).opening_size(size)
-                        }
+                        (Some(size), Place::Anchored { anchor, .. }) => overlay
+                            .place(Place::anchored(anchor, Side::Below, Align::Center))
+                            .opening_size(size)
+                            .resize_from_start(resizable.is_some()),
                         _ => overlay,
                     };
                     match floor {
+                        // A resize keeps that row in view too: the user cannot drag the popover shorter than the floor,
+                        // where the window has room for it.
+                        Some(floor) if resizable.is_some() => {
+                            let least = overlay.size_limits.min;
+                            let floor = field_room.map_or(floor, |room| floor.min(room));
+                            overlay.cap_floor(floor).min_size(Vec2::new(least.x, least.y.max(floor)))
+                        }
                         Some(floor) => overlay.cap_floor(floor),
                         None => overlay,
                     }

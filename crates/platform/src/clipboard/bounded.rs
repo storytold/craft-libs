@@ -1,7 +1,7 @@
 //! A time limit on the reads that call into a system library which can wait on a silent clipboard owner.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -11,10 +11,11 @@ use super::types::ClipboardError;
 ///
 /// A read that outlives its limit returns [`ClipboardError::TimedOut`] and keeps running on its worker. Until it
 /// ends, every further read through the same `Bounded` returns [`ClipboardError::TimedOut`] at once, so a silent owner
-/// costs the limit once, not on every paste.
+/// costs the limit once, not on every paste. Reads still inside their limit run side by side.
 #[derive(Clone, Default)]
 pub struct Bounded {
-    running: Arc<AtomicBool>,
+    /// How many reads outlived their limit and still run.
+    stuck: Arc<AtomicUsize>,
 }
 
 impl Bounded {
@@ -25,22 +26,30 @@ impl Bounded {
         limit: Duration,
         job: impl FnOnce() -> Result<T, ClipboardError> + Send + 'static,
     ) -> Result<T, ClipboardError> {
-        if self.running.swap(true, Ordering::AcqRel) {
+        if self.stuck.load(Ordering::Acquire) > 0 {
             return Err(ClipboardError::TimedOut);
         }
         let (send, receive) = mpsc::channel();
-        let running = Arc::clone(&self.running);
+        // Set by whichever of the worker and the caller ends first; the second of them takes the read off `stuck`.
+        let ended = Arc::new(AtomicBool::new(false));
+        let (stuck, worker_ended) = (Arc::clone(&self.stuck), Arc::clone(&ended));
         let spawned = std::thread::Builder::new().name("clipboard-read".into()).spawn(move || {
             let result = job();
-            // Cleared before the send, so a caller that gets the result can read again at once.
-            running.store(false, Ordering::Release);
             let _ = send.send(result);
+            if worker_ended.swap(true, Ordering::AcqRel) {
+                stuck.fetch_sub(1, Ordering::AcqRel);
+            }
         });
         if let Err(error) = spawned {
-            self.running.store(false, Ordering::Release);
             return Err(ClipboardError::Other(error.to_string()));
         }
-        receive.recv_timeout(limit).unwrap_or(Err(ClipboardError::TimedOut))
+        receive.recv_timeout(limit).unwrap_or_else(|_| {
+            self.stuck.fetch_add(1, Ordering::AcqRel);
+            if ended.swap(true, Ordering::AcqRel) {
+                self.stuck.fetch_sub(1, Ordering::AcqRel);
+            }
+            Err(ClipboardError::TimedOut)
+        })
     }
 }
 
@@ -73,6 +82,26 @@ mod tests {
             }
         };
         assert_eq!(value, Ok(3));
+    }
+
+    // Two pastes at once: the second read runs while the first is still inside its limit, and both give their results.
+    #[test]
+    fn a_read_still_inside_its_limit_does_not_fail_another() {
+        let bounded = Bounded::default();
+        let (started, starts) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        let other = bounded.clone();
+        let first = std::thread::spawn(move || {
+            other.run(Duration::MAX, move || {
+                started.send(()).unwrap();
+                held.recv().unwrap();
+                Ok(1)
+            })
+        });
+        starts.recv().unwrap();
+        assert_eq!(bounded.run(Duration::MAX, || Ok(2)), Ok(2));
+        release.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), Ok(1));
     }
 
     #[test]

@@ -1,16 +1,20 @@
 //! Reader for `.cmx` exchange files with 32-bit coordinates: the RIFF form `CMX1` (R53), its
-//! header (R54), the color, pen, line type, dash, outline and arrowhead tables (R55 to R59) and the
-//! instructions of each page (R60): pages, layers, groups and curves (R61, R62) with uniform fills
-//! and outlines (R63). Text, images, rectangles, ellipses, clipping paths, other fills and lenses
-//! are left out with a warning.
+//! header (R54), the color, pen, line type, dash, outline and arrowhead tables (R55 to R59, R106)
+//! and the instructions of each page (R60): pages, layers, groups and curves (R61, R62) with uniform
+//! fills and outlines (R63) and their arrowheads. Text, images, rectangles, ellipses, clipping
+//! paths, other fills and lenses are left out with a warning.
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
+use crate::arrows::{cmx_head, has_ends};
+use crate::bitmap::Fault;
 use crate::bytes::{Rd, u32_at};
 use crate::geometry::path_of;
 use crate::layout::{self, Profile};
 use crate::limits::Budget;
-use crate::model::{Cap, Color, Drawing, Geometry, Join, Layer, LayerKind, LeftOut, Matrix, Object, Outline, Page, Pt, Shape};
+use crate::model::{Arrowhead, Arrowheads, Cap, Color, Drawing, Geometry, Join, Layer, LayerKind, LeftOut, Matrix, Object, Outline, Page, Pt, Shape};
 use crate::records::{name, property_color};
 use crate::riff::{LIST, push};
 use crate::{Error, Warning};
@@ -31,7 +35,9 @@ const STEP_COST: usize = 64;
 /// spend four times the length of the RIFF form, cut at the file's length, when that is more. Past it, the reader resumes at the
 /// first chunk id found.
 const PROBE_FLOOR: usize = 1 << 20;
-/// The chunks the reader uses (R53 to R60).
+/// The chunks the reader uses (R53 to R60). The arrowheads, `rarw` (R106), are not among them: when
+/// their length runs past the list, the tables and pages after them are worth more, so the reader
+/// looks for the next chunk as it does after a chunk it passes over.
 const READ_IDS: [[u8; 4]; 9] = [*b"LIST", *b"cont", *b"page", *b"rclr", *b"rpen", *b"rott", *b"rdot", *b"rotl", *b"rota"];
 /// The most UTF-16 units read of a layer's name; [`name`] keeps 256 of them.
 const MAX_NAME_UNITS: usize = 4096;
@@ -75,9 +81,9 @@ fn first_of<'c, 'a>(chunks: &'c [Chunk<'a>], id: &[u8; 4]) -> Option<&'c Chunk<'
     chunks.iter().find(|c| c.id == *id && !c.recovered).or_else(|| chunks.iter().find(|c| c.id == *id))
 }
 
-/// The tables that page instructions refer to by 1-based index (R55 to R59).
+/// The tables that page instructions refer to by 1-based index (R55 to R59, R106).
 #[derive(Default)]
-struct Tables {
+struct Tables<'a> {
     colors: Vec<Option<Color>>,
     /// Outline widths in points.
     pens: Vec<Option<f64>>,
@@ -86,7 +92,13 @@ struct Tables {
     dashes: Vec<Vec<u16>>,
     /// Line type, screen, color, arrowheads, pen and dashes.
     outlines: Vec<Option<[u16; 6]>>,
+    /// The start and end arrowheads of each pair, 1-based in `heads`, 0 for none.
     arrowheads: Vec<(u16, u16)>,
+    /// The field lists of the arrowheads, up to the last one that a pair names.
+    heads: Vec<&'a [u8]>,
+    /// The arrowheads decoded on first use, by their number; `None` for one that draws nothing,
+    /// that can't be read or that the file does not hold.
+    heads_read: RefCell<HashMap<u16, Option<Arc<Arrowhead>>>>,
     /// Missing entries are not reported as damage: a page is read only to judge its instructions
     /// ([`page_reads`]).
     quiet: bool,
@@ -497,9 +509,22 @@ fn entries<'a>(d: &'a [u8], budget: &mut Budget) -> Result<Vec<&'a [u8]>, Error>
     Ok(out)
 }
 
-impl Tables {
+/// The first `most` arrowheads of the `rarw` chunk `d`, which are field lists one after the other
+/// without a count (R106). Each counts toward the chunk limit.
+fn head_entries<'a>(mut d: &'a [u8], most: usize, budget: &mut Budget) -> Result<Vec<&'a [u8]>, Error> {
+    let mut out = Vec::new();
+    while out.len() < most && !d.is_empty() {
+        budget.take_chunk()?;
+        let (entry, rest) = d.split_at(list_end(d, 0));
+        out.push(entry);
+        d = rest;
+    }
+    Ok(out)
+}
+
+impl<'a> Tables<'a> {
     /// The first chunk of each table; a table that is missing is empty.
-    fn read(chunks: &[Chunk], unit: f64, budget: &mut Budget, warn: &mut Vec<Warning>) -> Result<Tables, Error> {
+    fn read(chunks: &[Chunk<'a>], unit: f64, budget: &mut Budget, warn: &mut Vec<Warning>) -> Result<Tables<'a>, Error> {
         let first = |id: &[u8; 4]| first_of(chunks, id).map_or(&[][..], |c| c.body);
         // A color record of field 10 holds a property list as a `.cdr` fill does (R56).
         let record = layout::for_version(1300);
@@ -537,7 +562,47 @@ impl Tables {
             budget.take_chunk()?;
             t.arrowheads.push(pair);
         }
+        let named = t.arrowheads.iter().map(|(start, end)| usize::from(*start.max(end))).max().unwrap_or(0);
+        t.heads = head_entries(first(b"rarw"), named, budget)?;
         Ok(t)
+    }
+
+    /// The arrowheads of `rota` entry `index`; 0 is none (R59).
+    fn pair(&self, index: u16, budget: &mut Budget, warn: &mut Vec<Warning>) -> Arrowheads {
+        let Some(at) = usize::from(index).checked_sub(1) else { return Arrowheads::default() };
+        let Some(&(start, end)) = self.arrowheads.get(at) else {
+            push(warn, Warning::Damaged);
+            return Arrowheads::default();
+        };
+        Arrowheads { start: self.head(start, budget, warn), end: self.head(end, budget, warn) }
+    }
+
+    /// Arrowhead `number` (1-based; 0 is none), decoded once however many shapes show it. One that
+    /// the file does not hold or that can't be read is left out, with a warning.
+    fn head(&self, number: u16, budget: &mut Budget, warn: &mut Vec<Warning>) -> Option<Arc<Arrowhead>> {
+        let at = usize::from(number).checked_sub(1)?;
+        let known = self.heads_read.borrow().get(&number).cloned();
+        if let Some(read) = known {
+            return read;
+        }
+        let entry = self.heads.get(at).map(|e| field(e, 1).ok_or(Fault::Damaged).and_then(|f| cmx_head(f, budget)));
+        let read = match entry {
+            Some(Ok(head)) => head.map(Arc::new),
+            Some(Err(Fault::Limit)) => {
+                push(warn, Warning::TooDeep);
+                None
+            }
+            Some(Err(_)) => {
+                push(warn, Warning::Damaged);
+                None
+            }
+            None => {
+                push(warn, Warning::Arrowheads);
+                None
+            }
+        };
+        self.heads_read.borrow_mut().insert(number, read.clone());
+        read
     }
 
     /// Entry `index` (1-based) of `list`, or `None` with a warning when there is none.
@@ -553,8 +618,9 @@ impl Tables {
         self.get(&self.colors, index, warn).unwrap_or(Color::Rgb([0.0; 3]))
     }
 
-    /// The outline of `rotl` entry `index`, or `None` when its line type draws none (R57, R58).
-    fn outline(&self, index: u16, budget: &mut Budget, warn: &mut Vec<Warning>) -> Option<Outline> {
+    /// The outline of `rotl` entry `index` and the arrowhead pair it names, or `None` when its line
+    /// type draws none (R57, R58).
+    fn outline(&self, index: u16, budget: &mut Budget, warn: &mut Vec<Warning>) -> Option<(Outline, u16)> {
         let [line, _screen, color, arrows, pen, dash] = self.get(&self.outlines, index, warn)?;
         let (flags, caps_join) = self.get(&self.line_types, line, warn).unwrap_or((2, 0));
         if flags & 1 != 0 {
@@ -571,10 +637,7 @@ impl Tables {
                 None => push(warn, Warning::Damaged),
             }
         }
-        if usize::from(arrows).checked_sub(1).and_then(|i| self.arrowheads.get(i)).is_some_and(|(s, e)| *s != 0 || *e != 0) {
-            push(warn, Warning::Arrowheads);
-        }
-        Some(Outline {
+        let outline = Outline {
             width,
             color: self.color(color, warn),
             cap: match caps_join & 0x0f {
@@ -590,7 +653,8 @@ impl Tables {
             dashes,
             behind_fill: flags & 8 != 0,
             scale_with: flags & 16 != 0,
-        })
+        };
+        Some((outline, arrows))
     }
 }
 
@@ -655,7 +719,7 @@ fn close_group(lists: &mut Vec<Vec<Object>>) {
 
 /// The reading of one page chunk.
 struct PageRead<'t, 'b> {
-    tables: &'t Tables,
+    tables: &'t Tables<'t>,
     unit: f64,
     budget: &'b mut Budget,
     warn: &'b mut Vec<Warning>,
@@ -672,7 +736,7 @@ struct PageRead<'t, 'b> {
 }
 
 impl<'t, 'b> PageRead<'t, 'b> {
-    fn new(tables: &'t Tables, unit: f64, budget: &'b mut Budget, warn: &'b mut Vec<Warning>) -> Self {
+    fn new(tables: &'t Tables<'t>, unit: f64, budget: &'b mut Budget, warn: &'b mut Vec<Warning>) -> Self {
         PageRead {
             tables,
             unit,
@@ -906,12 +970,18 @@ impl<'t, 'b> PageRead<'t, 'b> {
             return None;
         }
         let (fill, outline) = self.attributes(field(body, 1).unwrap_or_default());
-        Some(Shape::new(Geometry::Path(path), Matrix::IDENTITY, fill, outline))
+        let geometry = Geometry::Path(path);
+        let arrowheads = match &outline {
+            Some((_, pair)) if has_ends(&geometry) => self.tables.pair(*pair, self.budget, self.warn),
+            _ => Arrowheads::default(),
+        };
+        Some(Shape { arrowheads, ..Shape::new(geometry, Matrix::IDENTITY, fill, outline.map(|(o, _)| o)) })
     }
 
     /// Rendering attributes (R63): a mask (1 fill, 2 outline, 4 lens), then a field list for the
-    /// fill and one for the outline when the mask names them.
-    fn attributes(&mut self, a: &[u8]) -> (Option<Color>, Option<Outline>) {
+    /// fill and one for the outline when the mask names them. The outline comes with the arrowhead
+    /// pair it names.
+    fn attributes(&mut self, a: &[u8]) -> (Option<Color>, Option<(Outline, u16)>) {
         let Some(&mask) = a.first() else { return (None, None) };
         let mut pos = 1;
         let mut fill = None;

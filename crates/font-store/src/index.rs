@@ -497,6 +497,29 @@ pub struct SourceProblem {
     pub name: String,
     /// What went wrong.
     pub error: String,
+    /// Which kind of problem it is, so a host can word it in the user's language.
+    pub kind: ProblemKind,
+}
+
+/// What a [`SourceProblem`] is about. A host words each kind in its own language and falls back
+/// to [`SourceProblem::error`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ProblemKind {
+    /// A source's index couldn't be loaded.
+    #[default]
+    Source,
+    /// The signed record of the latest font list couldn't be fetched (offline, or the sources
+    /// are down). The list in use is the last accepted one, dated [`Index::issued`].
+    Unreachable,
+    /// A signature, its key or the record's contents failed the check. The list in use is kept.
+    NotVerified,
+    /// The record is older than the list in use, so it was refused as a rollback.
+    Rollback,
+    /// The newest list is in a format this app doesn't read: the app needs an update.
+    NeedsNewerApp,
+    /// The newer list couldn't be downloaded in full, or the saved one is incomplete.
+    Incomplete,
 }
 
 pub(crate) type Part = (FontSource, Vec<Language>, Vec<Script>, BTreeMap<String, Sample>, Vec<Family>);
@@ -508,6 +531,7 @@ pub(crate) type Part = (FontSource, Vec<Language>, Vec<Script>, BTreeMap<String,
 pub struct Index {
     sources: Vec<FontSource>,
     problems: Vec<SourceProblem>,
+    issued: Option<u64>,
     languages: Vec<Language>,
     scripts: Vec<Script>,
     samples: BTreeMap<String, Sample>,
@@ -593,6 +617,19 @@ impl Index {
         self
     }
 
+    /// The index dated `issued`, in Unix seconds: when the signed record of its built-in sources
+    /// was issued.
+    pub fn with_issued(mut self, issued: Option<u64>) -> Self {
+        self.issued = issued;
+        self
+    }
+
+    /// When the signed record of the built-in sources was issued, in Unix seconds; `None` for
+    /// the bundled sources when this build has no signed record of them, and for other indexes.
+    pub fn issued(&self) -> Option<u64> {
+        self.issued
+    }
+
     /// Marks every source as changed since the user added it.
     pub fn mark_changed(&mut self) {
         for s in &mut self.sources {
@@ -613,6 +650,7 @@ impl Index {
                     source: source.user_url.clone().unwrap_or_else(|| source.id.clone()),
                     name: source.name.clone(),
                     error: format!("another source already has the ID {}", source.id),
+                    kind: ProblemKind::Source,
                 });
                 continue;
             }
@@ -661,6 +699,7 @@ impl Index {
         Index {
             sources,
             problems,
+            issued: None,
             languages: languages.into_values().collect(),
             scripts: scripts.into_values().collect(),
             samples,

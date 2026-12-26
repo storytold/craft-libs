@@ -9,6 +9,27 @@
 mod vertical_forms;
 
 #[cfg(feature = "interpret")]
+#[test]
+fn stitching_functions_use_the_declared_bounds_for_encoding() {
+    use craft_pdf::interpret::Function;
+    use craft_pdf::syntax::object::{FromBytes, Object};
+
+    let object = Object::from_bytes(
+        b"<< /FunctionType 3 /Domain [0 1] /Bounds [0.75] /Encode [1 0 1 0]
+            /Functions [
+                << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>
+                << /FunctionType 2 /Domain [0 1] /C0 [0.25] /C1 [1] /N 1 >>
+            ] /Range [0.125 1] >>",
+    )
+    .unwrap();
+    let function = Function::new(&object).unwrap();
+    for (input, expected) in [(0., 1.), (0.375, 0.5), (0.75, 1.), (0.875, 0.625), (1., 0.25)] {
+        let output = function.eval([input].into_iter().collect()).unwrap();
+        assert_eq!(output.as_slice(), &[expected], "input {input}");
+    }
+}
+
+#[cfg(feature = "interpret")]
 mod device {
     use craft_pdf::interpret::{
         BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,

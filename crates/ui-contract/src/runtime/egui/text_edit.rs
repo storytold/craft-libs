@@ -155,6 +155,9 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         font_id.size = size;
     }
     let had_focus = ui.memory(|memory| memory.has_focus(id));
+    // Tab, Shift+Tab or F6 moved the focus in this pass, to this widget's `holder` or away from every stop.
+    let keyed_to = (!had_focus && crate::runtime::focus::move_this_pass(ui.ctx()) == crate::runtime::focus::FocusMove::Keys)
+        .then(|| super::focus::holder(ui.ctx()));
     let entered = had_focus && ui.input(|input| input.key_pressed(egui::Key::Enter));
     // A masked text shows dots and a disabled one the disabled colour: neither is coloured.
     let colors = colors.filter(|_| !password && enabled);
@@ -269,6 +272,9 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     }
     #[cfg(feature = "testing")]
     crate::runtime::measure::count_text_edit_run(ui.ctx());
+    // Composing text is no step of the field's history until it is committed, however long it rests; the widget records
+    // every text it is shown.
+    let history = preedit.is_some().then(|| read_state(ui.ctx(), id, TextEditState::undoer).unwrap_or_default());
     let mut edits = Vec::new();
     let output = {
         let ui = &mut super::alloc::child(ui, egui::UiBuilder::new().max_rect(placed));
@@ -339,6 +345,12 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         }
         shown
     };
+    if let Some(history) = history
+        && let Some(mut state) = TextEditState::load(ui.ctx(), id)
+    {
+        state.set_undoer(history);
+        state.store(ui.ctx(), id);
+    }
     // A press on a cut line placed the caret by the line the user saw.
     if elided.get() && (output.response.is_pointer_button_down_on() || output.response.clicked()) {
         let full = if password { "\u{2022}".repeat(text.chars().count()) } else { text.clone() };
@@ -362,6 +374,17 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         let text_rect = egui::Rect::from_min_size(output.galley_pos, output.galley.rect.size());
         let content = placed.union(output.response.rect).union(text_rect);
         super::widgets::note_scroll_region(ui.ctx(), rect.intersect(ui.clip_rect()), content);
+    }
+    // egui's text edit takes the focus again on the release of its click. A key that moved the focus in the pass of that
+    // release came after the press, so the focus stays where the key put it.
+    if let Some(to) = keyed_to
+        && output.response.clicked()
+        && !ui.input(|input| input.pointer.any_pressed())
+    {
+        match to {
+            Some((holder, keys)) => super::focus::focus_with_filter(ui.ctx(), holder, keys),
+            None => super::focus::surrender(ui.ctx(), id),
+        }
     }
     // The widget's key focus, whether or not the window has the system's: switching to another app is no focus move,
     // so the typing run, caret and selection carry on (egui's `Response::has_focus` is false while the window is in
@@ -752,6 +775,15 @@ pub(crate) fn seed_history(ctx: &Context, id: Id, text: &str) {
     state.set_undoer(Default::default());
     let mut undoer = state.undoer();
     undoer.add_undo(&(range, text.to_owned()));
+    state.set_undoer(undoer);
+    state.store(ctx, id);
+}
+
+/// Makes `text`, the widget's text, with its selection an undo step now, before the widget would after a rest.
+pub(crate) fn add_undo(ctx: &Context, id: Id, text: &str) {
+    let Some(mut state) = TextEditState::load(ctx, id) else { return };
+    let mut undoer = state.undoer();
+    undoer.add_undo(&(state.cursor.char_range().unwrap_or_default(), text.to_owned()));
     state.set_undoer(undoer);
     state.store(ctx, id);
 }

@@ -254,13 +254,21 @@ impl Embed {
     /// `cargo::warning` and an empty table, or an [`Error`] when required. The table is written
     /// in every case, so on an error the build fails only on the message the caller prints.
     pub fn write(&self, out_file: impl AsRef<Path>) -> Result<Vec<ManifestEntry>, Error> {
-        let env = Env { dir: std::env::var_os(DIR_VAR), required: std::env::var_os(REQUIRED_VAR), out_dir: std::env::var_os("OUT_DIR") };
         let mut cargo = Vec::new();
-        let result = self.run(&env, out_file.as_ref(), &mut cargo);
+        let result = self.write_collecting(out_file, &mut cargo);
         for line in cargo {
             println!("{line}");
         }
         result
+    }
+
+    /// Write the face table with the same settings as [`Self::write`], appending the `cargo::`
+    /// lines to `cargo` for a caller outside a build script. No lines are printed. Instructions
+    /// and warnings collected before an error are kept, and an absolute output path can be used
+    /// without Cargo's `OUT_DIR`.
+    pub fn write_collecting(&self, out_file: impl AsRef<Path>, cargo: &mut Vec<String>) -> Result<Vec<ManifestEntry>, Error> {
+        let env = Env { dir: std::env::var_os(DIR_VAR), required: std::env::var_os(REQUIRED_VAR), out_dir: std::env::var_os("OUT_DIR") };
+        self.run(&env, out_file.as_ref(), cargo)
     }
 
     pub(crate) fn run(&self, env: &Env, out_file: &Path, cargo: &mut Vec<String>) -> Result<Vec<ManifestEntry>, Error> {
