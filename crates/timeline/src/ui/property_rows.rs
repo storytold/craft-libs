@@ -415,6 +415,14 @@ impl<'a> PropertyRows<'a> {
                         gathered.keys.delta = gathered.keys.delta.take().or(Some(close));
                     }
                 }
+                // A row with no lane that takes a press (a heading, a group, a plain row, a row that is off) gets a lane
+                // without keys over its lane cell: a drag from there sweeps the marquee over the other rows' lanes, and
+                // a click there clears the key selection, as one on any empty lane does.
+                let lane_of_its_own = row.enabled && matches!(row.kind, RowKind::Property { .. });
+                if let Some(lane) = lane.filter(|_| !lane_of_its_own && !matches!(row.kind, RowKind::Detail)) {
+                    let sweep = KeyframeLane::new(row.label.clone(), &[], selection).group(&group).id_salt(("propertyRows.sweep", row.key.0));
+                    gathered.take(sweep.show_at(ui, lane));
+                }
             }
             ui.set_clip_rect(previous_clip);
             if let Some(marquee) = gathered.marquee.take() {

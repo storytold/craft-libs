@@ -476,6 +476,11 @@ impl Component for KeyframeLane<'_> {
                     out.marquee_ended = true;
                 }
             }
+            // A sweep the lane holds with no press of its own ended while the lane was not shown, its release or cancel
+            // heard by nothing: it ends here unseen, and the selection keeps what the sweep last gave it.
+            PressPhase::Idle | PressPhase::Hover => {
+                cx.press_slot::<Sweep>().take();
+            }
             PressPhase::Release { click: true, start, .. }
                 if start.button == PointerButton::Primary && out.select.is_none() && !(mods.shift || mods.cmd) && !selection.items.is_empty() =>
             {

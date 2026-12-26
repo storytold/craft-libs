@@ -25,18 +25,19 @@ fn format() -> TimeFormat {
     TimeFormat::timecode(FrameRate::FPS_24)
 }
 
-/// One row of a fixture: its key, name, keys as (id, seconds), the range its keys may move in and whether it is on.
+/// One row of a fixture: its key, name, keys as (id, seconds), the range its keys may move in, whether it is on and
+/// what it is.
 struct Spec {
     key: u64,
     label: &'static str,
     keys: Vec<(u64, f64)>,
     bounds: Option<(f64, f64)>,
     enabled: bool,
-    detail: bool,
+    kind: RowKind<'static>,
 }
 
 fn spec(key: u64, label: &'static str, keys: &[(u64, f64)]) -> Spec {
-    Spec { key, label, keys: keys.to_vec(), bounds: None, enabled: true, detail: false }
+    Spec { key, label, keys: keys.to_vec(), bounds: None, enabled: true, kind: RowKind::property(Some(true), None, None, false) }
 }
 
 /// What a fixture's rows reported.
@@ -108,8 +109,7 @@ fn rows_with(specs: Vec<Spec>, selected: &[u64], detail_height: f32, off: Rc<std
             .iter()
             .zip(&marks)
             .map(|(spec, keys)| {
-                let kind = if spec.detail { RowKind::Detail } else { RowKind::property(Some(true), None, None, false) };
-                let row = PropertyRowInfo::new(RowKey::new(spec.key), kind, spec.label.to_owned())
+                let row = PropertyRowInfo::new(RowKey::new(spec.key), spec.kind.clone(), spec.label.to_owned())
                     .keys(keys)
                     .enabled(spec.enabled && off.get() != Some(spec.key));
                 match spec.bounds {
@@ -335,12 +335,57 @@ fn a_disabled_row_refuses_its_cells_and_lane_and_leaves_the_group() {
     assert!(seen.borrow().gesture.is_empty(), "the off row's lane starts no gesture: {:?}", seen.borrow().gesture);
 }
 
+/// A drag that starts in the empty lane space beside a heading, a group or a row that is off, rows whose own lane
+/// takes no press, sweeps the marquee over the rows that are on and selects the keys it covers
+/// (storytold/filmcraft#6546).
+#[trial]
+fn a_marquee_started_beside_a_heading_a_group_or_a_row_that_is_off_selects_the_keys_it_covers() {
+    let mut heading = spec(1, "Video Effects", &[]);
+    heading.kind = RowKind::Heading;
+    let mut group = spec(1, "Opacity", &[]);
+    group.kind = RowKind::group(true, Some(true), None, true);
+    let mut off = spec(1, "Scale Width", &[]);
+    off.enabled = false;
+    for first in [heading, group, off] {
+        let start = first.label;
+        let rows = vec![first, spec(2, "Position", &[(21, 2.0), (22, 4.0)]), spec(3, "Scale", &[(31, 2.0), (32, 8.0)])];
+        let (mut fixture, seen) = rows_in(rows, &[], 0.0);
+        let (from, to) = {
+            let seen = seen.borrow();
+            (seen.key_at(1, 1.0), seen.key_at(3, 4.5))
+        };
+        fixture.drag_at(from, to - from);
+        assert_eq!(seen.borrow().selected(), vec![21, 22, 31], "a sweep from beside {start} selects the keys it covers in the rows that are on");
+    }
+}
+
+/// A marquee begun beside a row that is off ends at its release, also when the row turns on before the release and off
+/// again after it: a later click on a key selects that key alone, with no old marquee taking the selection back.
+#[trial]
+fn a_marquee_begun_beside_a_row_that_turns_on_and_off_again_ends_at_its_release() {
+    let off = Rc::new(std::cell::Cell::new(Some(1)));
+    let rows = vec![spec(1, "Scale Width", &[]), spec(2, "Position", &[(21, 2.0), (22, 4.0)]), spec(3, "Scale", &[(31, 2.0), (32, 8.0)])];
+    let (mut fixture, seen) = rows_with(rows, &[], 0.0, off.clone());
+    let (from, to, other) = {
+        let seen = seen.borrow();
+        (seen.key_at(1, 1.0), seen.key_at(3, 4.5), seen.key_at(3, 8.0))
+    };
+    fixture.drag_hold_at(from, to - from);
+    off.set(None);
+    fixture.frame(vec![pointer::moved(to)]);
+    fixture.release_at(to);
+    off.set(Some(1));
+    fixture.settle();
+    fixture.click_at(other).settle();
+    assert_eq!(seen.borrow().selected(), vec![32], "the click selects its key alone");
+}
+
 /// A detail row crosses both columns, is as tall as its content, and the rows under it follow it down.
 #[trial]
 fn a_detail_row_spans_both_columns_and_rows_below_follow_it() {
     const CONTENT: f32 = 90.0;
     let mut detail = spec(2, "Graph", &[]);
-    detail.detail = true;
+    detail.kind = RowKind::Detail;
     let (_fixture, seen) = rows_in(vec![spec(1, "Position", &[(11, 2.0)]), detail, spec(3, "Scale", &[(31, 2.0)])], &[], CONTENT);
     let seen = seen.borrow();
     let rect_of = |key: u64| seen.rows.iter().find(|(row, _, _)| *row == RowKey::new(key)).map(|(_, rect, _)| *rect).expect("the row is shown");
