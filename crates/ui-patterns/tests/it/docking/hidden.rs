@@ -5,7 +5,7 @@ use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, Perm
 use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::{OpenFilter, any_open};
 use craft_ui::contract::{Bind, BodyCx, PlainData, Show as _, Tracked};
-use craft_ui::docking::{DockConfig, DockPanels, HidePanels, PanelDrag, PanelKey, PanelSpec, PanelSpecs};
+use craft_ui::docking::{DockConfig, DockPanels, GroupAt, HidePanels, PanelDrag, PanelKey, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag;
 use craft_ui::runtime::env::{BodyMode, RevealEdge, ShellCx, ShellEntry, WindowKey};
@@ -318,4 +318,86 @@ fn a_release_over_a_revealed_dock_never_lands_in_the_covered_canvas() {
             place => panic!("{name}: the toolbar landed at {place:?}, not in the revealed dock"),
         }
     }
+}
+
+/// Panels named by number, the canvas as a document canvas.
+#[derive(PlainData)]
+struct CanvasSpecs;
+
+impl PanelSpecs<usize> for CanvasSpecs {
+    fn spec(&self, panel: &usize) -> PanelSpec {
+        let spec = PanelSpec::new(format!("Panel {panel}"));
+        if *panel == CANVAS { spec.canvas() } else { spec }
+    }
+
+    fn permissions(&self, panel: &usize) -> Permissions {
+        Specs.permissions(panel)
+    }
+}
+
+/// Buttons that fill the bodies of the canvas and the row under it.
+struct RowPanels(Rc<RefCell<Vec<usize>>>);
+
+impl DockPanels<usize> for RowPanels {
+    fn body(&mut self, panel: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        let rect = ui.max_rect();
+        if Button::new(format!("Body {panel}")).show_at(ui, rect).clicked() {
+            self.0.borrow_mut().push(*panel);
+        }
+    }
+
+    // As an app's canvas does, which then shows after the docked tree.
+    fn group_view_apart(&self, panels: &[usize], _: usize) -> bool {
+        panels == [CANVAS]
+    }
+
+    fn group_view(&mut self, panels: &[usize], _: usize, ui: &mut Ui, at: GroupAt, cx: &mut BodyCx<'_>) -> Option<f32> {
+        let GroupAt::Show(rect) = at else { return None };
+        if panels != [CANVAS] {
+            return None;
+        }
+        self.body(&CANVAS, ui, cx);
+        Some(rect.height())
+    }
+}
+
+/// storytold/photocraft#28305: Shift+Tab in body-only mode shows the docks and the row under the canvas over it: the
+/// canvas keeps the whole body, the row stands between the docks and takes the pointer, and its edge still resizes it.
+#[trial]
+fn shift_tab_in_body_only_mode_lays_the_row_under_the_canvas_over_it_between_the_docks() {
+    let size = Vec2::new(900.0, 500.0);
+    let room = Rect::from_min_size(Pos2::ZERO, size);
+    let dock = |edge, panel| Node::dock(edge, vec![Column::new(vec![Group::new(vec![panel], 0)])]);
+    let middle = Node::split(Axis::Y, SplitSize::FixedSecond(140.0), Node::tabs(vec![CANVAS], 0), Node::tabs(vec![NAVIGATOR], 0));
+    let inner = Node::split(Axis::X, SplitSize::Ratio(0.7), middle, dock(DockEdge::End, LAYERS));
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.2), dock(DockEdge::Start, TOOLBAR), inner);
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let held = Rc::clone(&workspace);
+    let specs = Tracked::new(CanvasSpecs);
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&clicks);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panels = RowPanels(Rc::clone(&seen));
+        DockArea::new("Rows", Bind::bound(&mut *held.borrow_mut()), &specs, &mut panels, DockConfig::default()).show(ui);
+    });
+    let hidden = ShellCx::detached(WindowKey::main(), BodyMode::Only, room);
+    fixture.room(size).root_value(ShellEntry(Some(hidden.clone()))).settle();
+    let rect = |fixture: &Fixture, panel: usize| fixture.by_label(&format!("Body {panel}")).map(|node| node.rect);
+    let alone = rect(&fixture, CANVAS).expect("the canvas shows");
+    assert_eq!(rect(&fixture, NAVIGATOR), None, "body-only mode hides the row");
+
+    fixture.root_value(ShellEntry(Some(hidden.with_dock_flipped(true)))).settle();
+    assert_eq!(rect(&fixture, CANVAS), Some(alone), "the canvas keeps its place under the panels");
+    let [start, row, end] = [TOOLBAR, NAVIGATOR, LAYERS].map(|panel| rect(&fixture, panel).expect("the panel shows"));
+    assert!(start.right() <= row.left() && row.right() <= end.left(), "the row stands between the docks: {start} {row} {end}");
+    assert!(alone.contains_rect(row), "over the canvas: {row} in {alone}");
+    fixture.click_at(row.center()).settle();
+    assert_eq!(clicks.borrow().as_slice(), &[NAVIGATOR], "a click on the row does not reach the canvas");
+
+    let edge = fixture.by_label("Panel 5").expect("the row's tab").rect;
+    let from = Pos2::new(row.center().x, 500.0 - 140.0);
+    assert!(edge.top() >= from.y - 1.0, "the row's group starts at its edge: {edge}");
+    fixture.drag_hold_at(from, Vec2::new(0.0, -60.0));
+    fixture.release_at(from - Vec2::new(0.0, 60.0)).settle();
+    assert!(rect(&fixture, NAVIGATOR).expect("the row stays").height() > row.height() + 30.0, "its edge resizes it over the canvas");
 }

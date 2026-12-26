@@ -220,6 +220,8 @@ pub enum PreviewError {
     NotFound,
     /// The response isn't a WOFF2 font with outlines.
     NotAFont,
+    /// No thread of the pool could start, and why. Nothing was read or sent; the next request tries again.
+    NotStarted(String),
 }
 
 impl std::fmt::Display for PreviewError {
@@ -230,6 +232,7 @@ impl std::fmt::Display for PreviewError {
             PreviewError::Failed(e) => f.write_str(e),
             PreviewError::NotFound => f.write_str("the service has no such preview"),
             PreviewError::NotAFont => f.write_str("the preview is not a font, or a damaged one"),
+            PreviewError::NotStarted(e) => write!(f, "the thread that loads previews couldn't start: {e}"),
         }
     }
 }
@@ -252,11 +255,19 @@ pub use crate::service::PreviewStore;
 pub trait Fetch: Send + Sync {
     /// GETs `url`, built from the preview-service setting, at most `max` bytes, stopping soon after `cancel` is set.
     fn get(&self, url: &str, max: u64, cancel: &Cancel) -> Result<Vec<u8>, FetchError>;
+
+    /// Ends a pause of the requests to the preview service at `service` after a network failure. Nothing by default, for
+    /// a stand-in without a pause.
+    fn retry_service(&self, _service: &str) {}
 }
 
 impl Fetch for Client {
     fn get(&self, url: &str, max: u64, cancel: &Cancel) -> Result<Vec<u8>, FetchError> {
         Client::get_from_service(self, url, max, cancel, &mut |_| {})
+    }
+
+    fn retry_service(&self, service: &str) {
+        self.clear_service_down(service);
     }
 }
 
@@ -424,19 +435,28 @@ fn is_entry_name(name: &str) -> bool {
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// Starts a thread with this name that runs the closure.
+type Spawn = fn(String, Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
+
+fn spawn_thread(name: String, run: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    std::thread::Builder::new().name(name).spawn(run).map(|_| ())
+}
+
 /// Fetches subsets on [`WORKERS`] threads of its own, separate from the panel's jobs, highest
 /// priority first. Results wait in [`Previews::poll`]; a cancelled request delivers nothing.
 ///
 /// Each request reads the disk cache first. Only on a miss, and only while previews are enabled
 /// and a service is set, does it go to the network; the response is decoded, checked and cached.
 /// Without a service, requests come back as [`PreviewError::NoService`] at once and nothing is
-/// read or fetched.
+/// read or fetched. When no thread can start, they come back as [`PreviewError::NotStarted`], and
+/// the next request tries to start the threads again.
 pub struct Previews {
     installer: Arc<dyn PreviewStore>,
     fetcher: Arc<dyn Fetch>,
     cache: Option<Arc<DiskCache>>,
     wake: Option<Wake>,
     workers: usize,
+    spawn: Spawn,
     shared: Arc<Shared>,
     tx: Sender<Preview>,
     rx: Receiver<Preview>,
@@ -454,6 +474,7 @@ struct State {
     /// Being fetched: the job's id and its cancel flag.
     running: HashMap<PreviewKey, (u64, Cancel)>,
     next: u64,
+    /// At least one worker thread started.
     started: bool,
     stop: bool,
 }
@@ -489,6 +510,7 @@ impl Previews {
             cache,
             wake: None,
             workers: WORKERS,
+            spawn: spawn_thread,
             shared: Arc::new(Shared { state: Mutex::new(State::default()), ready: Condvar::new() }),
             tx,
             rx,
@@ -513,7 +535,8 @@ impl Previews {
         self
     }
 
-    /// Calls `wake` from a worker thread after each result, such as egui's `request_repaint`.
+    /// Calls `wake` after each result, such as egui's `request_repaint`: from a worker thread, or inside
+    /// [`request`](Self::request) when no thread could start.
     pub fn on_ready(mut self, wake: impl Fn() + Send + Sync + 'static) -> Previews {
         self.wake = Some(Arc::new(wake));
         self
@@ -525,21 +548,49 @@ impl Previews {
         self.installer.preview_service().is_some() && self.installer.previews_enabled()
     }
 
+    /// Starts afresh for a user who asks again: cancels every request, drops the failures not polled yet and ends the
+    /// pause of the service's requests after a network failure. The next request reaches the service. Previews already
+    /// fetched stay for [`poll`](Self::poll).
+    pub fn retry_service(&self) {
+        self.retain(|_| false);
+        // Nothing is sent for a cancelled request, so what is here is all there is from before.
+        let fetched: Vec<Preview> = self.poll().into_iter().filter(|preview| preview.font.is_ok()).collect();
+        let waiting = !fetched.is_empty();
+        for preview in fetched {
+            let _ = self.tx.send(preview);
+        }
+        if let Some(wake) = self.wake.as_ref().filter(|_| waiting) {
+            wake();
+        }
+        if let Some(service) = self.installer.preview_service() {
+            self.fetcher.retry_service(&service);
+        }
+    }
+
     /// The disk cache, if there is one.
     pub fn cache(&self) -> Option<&DiskCache> {
         self.cache.as_deref()
     }
 
     /// Queues `key` at `priority` (higher first; the same priority in the order asked). A key
-    /// already queued takes the new priority; one being fetched is left alone.
+    /// already queued takes the new priority; one being fetched is left alone. Without a thread to
+    /// load it, `key` comes back as [`PreviewError::NotStarted`].
     pub fn request(&self, key: PreviewKey, priority: u32) {
         let mut state = self.lock();
         if state.is_running(&key) {
             return;
         }
         if !state.started {
+            if let Err(e) = self.start() {
+                // Sent under the lock, as a worker does.
+                let _ = self.tx.send(Preview { key, font: Err(PreviewError::NotStarted(e.to_string())) });
+                drop(state);
+                if let Some(wake) = &self.wake {
+                    wake();
+                }
+                return;
+            }
             state.started = true;
-            self.start();
         }
         let seq = state.next;
         state.next += 1;
@@ -588,7 +639,10 @@ impl Previews {
         self.shared.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn start(&self) {
+    /// Starts the workers. A pool short of threads still works, more slowly; the first error when none started.
+    fn start(&self) -> std::io::Result<()> {
+        let mut started = false;
+        let mut failed = None;
         for i in 0..self.workers {
             let worker = Worker {
                 installer: Arc::clone(&self.installer),
@@ -598,9 +652,12 @@ impl Previews {
                 shared: Arc::clone(&self.shared),
                 tx: self.tx.clone(),
             };
-            // A pool short of threads still works, more slowly; with none, requests stay queued.
-            let _ = std::thread::Builder::new().name(format!("font-previews-{i}")).spawn(move || worker.run());
+            match (self.spawn)(format!("font-previews-{i}"), Box::new(move || worker.run())) {
+                Ok(()) => started = true,
+                Err(e) => failed = failed.or(Some(e)),
+            }
         }
+        failed.filter(|_| !started).map_or(Ok(()), Err)
     }
 }
 
@@ -694,4 +751,59 @@ impl Worker {
 fn decode(woff2: &[u8]) -> Result<Vec<u8>, PreviewError> {
     let font = crate::decode_woff2(woff2).map_err(|_| PreviewError::NotAFont)?;
     if is_font(&font) { Ok(font) } else { Err(PreviewError::NotAFont) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A store without a preview service: a worker answers each request with [`PreviewError::NoService`] at once.
+    struct NoService;
+
+    impl PreviewStore for NoService {}
+
+    fn key(n: u8) -> PreviewKey {
+        PreviewKey::new(&format!("{n:064x}"), Instance::List, Subset::Ascii).unwrap()
+    }
+
+    /// A pool that starts its threads with `spawn`, and what receives a message for each of its wakes.
+    fn pool(spawn: Spawn) -> (Previews, Receiver<()>) {
+        let (woken, wakes) = channel();
+        let mut previews = Previews::new(Arc::new(NoService)).on_ready(move || _ = woken.send(()));
+        previews.spawn = spawn;
+        (previews, wakes)
+    }
+
+    /// The keys and errors that wait in the pool.
+    fn errors(previews: &Previews) -> Vec<(PreviewKey, PreviewError)> {
+        previews.poll().into_iter().filter_map(|preview| Some((preview.key, preview.font.err()?))).collect()
+    }
+
+    #[test]
+    fn a_pool_whose_threads_cannot_start_fails_the_request_and_tries_again_on_the_next() {
+        let (mut previews, wakes) = pool(|_, _| Err(std::io::Error::other("no thread")));
+        for n in [1, 2] {
+            previews.request(key(n), 1);
+            assert_eq!(errors(&previews), [(key(n), PreviewError::NotStarted("no thread".into()))]);
+            assert_eq!(previews.pending(), 0, "the request does not stay queued");
+            assert_eq!(wakes.try_iter().count(), 1);
+        }
+
+        previews.spawn = spawn_thread;
+        previews.request(key(1), 1);
+        wakes.recv().unwrap();
+        assert_eq!(errors(&previews), [(key(1), PreviewError::NoService)], "a worker took the request");
+    }
+
+    #[test]
+    fn a_pool_whose_first_thread_cannot_start_loads_every_request_with_the_others() {
+        let (previews, wakes) =
+            pool(|name, run| if name == "font-previews-0" { Err(std::io::Error::other("no thread")) } else { spawn_thread(name, run) });
+        let previews = previews.with_workers(2);
+        for n in [1, 2] {
+            previews.request(key(n), 1);
+            wakes.recv().unwrap();
+            assert_eq!(errors(&previews), [(key(n), PreviewError::NoService)]);
+        }
+    }
 }

@@ -392,13 +392,13 @@ impl Component for CylinderWarp<'_> {
                 _ => resize_cursor(view, DocVec::new(1.0, 0.0)),
             };
             cx.part(HANDLE.at(index as u64), HitShape::circle(view.to_screen(at), cx.style.reach))
-                .sense(Sense::DRAG | Sense::TAKE_FOCUS)
+                .sense(Sense::DRAG | Sense::TAKE_FOCUS | Sense::PASSES_MIDDLE)
                 .priority(HitPriority::new(HitLevel::Handle, 0))
                 .cursor(cursor)
                 .focusable();
         }
         cx.part(BODY, HitShape::Rect(cx.content_rect))
-            .sense(Sense::DRAG | Sense::TAKE_FOCUS)
+            .sense(Sense::DRAG | Sense::TAKE_FOCUS | Sense::PASSES_MIDDLE)
             .priority(HitPriority::new(HitLevel::Body, 0))
             .keyboard_via(HANDLE);
         cx.roving(Roving::new(NavShape::Flat).page(Some(1)));

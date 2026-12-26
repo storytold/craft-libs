@@ -51,7 +51,8 @@ impl Outcome for FlyoutOutput {
 }
 
 /// A popup beside an iconic column, on the side of the canvas, whose top left the caller places. Escape closes it; with
-/// Auto-Collapse Iconic Panels a press outside it and the focus leaving it close it too. Its body is measured at the
+/// Auto-Collapse Iconic Panels a press outside it and the focus leaving it close it too, and a primary press that
+/// closes it reaches nothing below (a secondary or middle press goes on to the widget there). Its body is measured at the
 /// flyout's width first: the flyout is as tall as the body measures, at most the height of `within`, and at least its
 /// `size`'s height, and the body then shows in the rect that takes. A flyout that fits below its top stays there; one
 /// taller than the room below its top moves up by what it overflows and no further, its bottom on `within`'s (the
@@ -90,12 +91,20 @@ pub struct Flyout {
     sized: bool,
     /// The flyout stands as a docked column does: [`docked`](Flyout::docked).
     docked: bool,
+    /// Where the key focus goes when a pointer opens the flyout. Off (the default): every opening moves the focus to
+    /// the first control of the panel's body, not a text field, so the app's shortcuts keep working. On: a press or
+    /// click on the icon that opens it leaves the focus where it was (on the icon), so the flyout stands beside what
+    /// the user works on and a bare Tab is not a move inside it; the keyboard, an accessibility action and the app
+    /// opening it still move the focus to the body's first control ([`Initial::FirstUnlessPointed`]).
+    #[prop(must_use)]
+    pointer_keeps_focus: bool,
     placed: Option<PlacementChange>,
 }
 
 impl Flyout {
     /// A flyout at least `size` that opens on the side `opens` of its column, in reading order (`Side::Start` or
-    /// `Side::End`), closing on a press outside it and when the focus leaves it if `auto_collapse`.
+    /// `Side::End`), closing on a press outside it and when the focus leaves it if `auto_collapse`. The primary press
+    /// that closes it reaches nothing below; without `auto_collapse` a press outside goes on to the widget there.
     pub fn new(opens: Side, size: Vec2, auto_collapse: bool) -> Self {
         // The group inside marks the body, so the flyout's first focus goes to the panel's body, not to a button in the
         // group's header.
@@ -111,6 +120,7 @@ impl Flyout {
             growth: None,
             sized: false,
             docked: false,
+            pointer_keeps_focus: false,
             placed: None,
         }
     }
@@ -135,16 +145,18 @@ impl Flyout {
         let least = if bounded { self.least.min(self.within.size().max(Vec2::ZERO)) } else { self.least };
         // A float place as well as the caller's position: the placement pins no edge, so the edge set alone decides
         // the grips. The host's binding opens and closes the flyout, so a command leaves it open. The flyout opens with
-        // the focus on its panel's first control, not in a text field, so the app's shortcuts keep working.
+        // the focus on its panel's first control, not in a text field, so the app's shortcuts keep working; with
+        // `pointer_keeps_focus` a pointer that opens it leaves the focus where it was.
+        let initial = if self.pointer_keeps_focus { Initial::FirstUnlessPointed } else { Initial::Control };
         let overlay = Overlay::popover()
-            .focus(FocusPolicy::POPUP.initial(Initial::Control))
+            .focus(FocusPolicy::POPUP.initial(initial))
             .place(Place::Float(FloatPlace::at(top_left)))
             .placed_at(top_left)
             .size_limits(SizeLimits::at_least(least))
             .resize_edges(free.union(ResizeEdges::TOP).union(ResizeEdges::BOTTOM))
             .dismiss(
                 Dismiss::new()
-                    .outside(if self.auto_collapse { Outside::Close } else { Outside::Keep })
+                    .outside(if self.auto_collapse { Outside::Absorb } else { Outside::Keep })
                     .focus_left(self.auto_collapse)
                     .commands(false),
             )
