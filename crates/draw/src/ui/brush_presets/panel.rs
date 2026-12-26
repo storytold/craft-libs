@@ -4,7 +4,7 @@ use std::hash::Hash;
 
 use craft_behavior::{EditEvents, IconId, Selection};
 use craft_ui::buttons::IconButton;
-use craft_ui::contract::{Bind, EditResponse, MemoProps, Outcome, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, EditResponse, MemoProps, Outcome, Props as _, SelectMode, Show as _, ShowContainer as _, clicked};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFooterEvent, PresetFooterOptions, PresetReorder, PresetSource, PresetState};
 use craft_ui::primitives::IconSpec;
@@ -14,7 +14,7 @@ use craft_ui::sections::FooterAction;
 use craft_ui::text::RangeAlert;
 use craft_ui::tile_grid::TileZoom;
 use craft_ui::value_drag::SliderScale;
-use egui::{Response, Ui};
+use egui::{Id, Response, Ui};
 
 use super::picker::BrushPick;
 use super::settings::BrushPickerSettings;
@@ -30,11 +30,19 @@ pub(super) const BRUSH_THUMBS: TileZoom =
 
 /// The Brushes panel: a Size field over a [`PresetBrowser`] of the brush presets, with Import as the footer's one
 /// action.
+///
+/// The selection starts at the preset the host names ([`selected`](Self::selected)) and is the panel's own: Ctrl or Cmd
+/// clicks and Shift clicks select several presets and load none. Delete reports each selected preset; on a group, the
+/// Delete keys and the row menu's Delete Group report that group alone.
 #[must_use = "show the panel with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 #[pattern(probe(BrushesPanel<'static, u32>))]
 pub struct BrushesPanel<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> {
     label: Label,
+    /// The id of the panel's preset browser, which `PresetBrowser::rekey_selection` names; one of its own when none is
+    /// given.
+    #[prop]
+    browser_id: Option<Id>,
     source: &'a PresetSource<'a, K>,
     state: Bind<'a, PresetState<K>>,
     diameter: Bind<'a, f64>,
@@ -112,6 +120,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
     ) -> Self {
         BrushesPanel {
             label: label.into(),
+            browser_id: None,
             source,
             state,
             diameter,
@@ -133,6 +142,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
     pub fn show(self, ui: &mut Ui) -> BrushesPanelOutput<K> {
         let BrushesPanel {
             label,
+            browser_id,
             source,
             mut state,
             mut diameter,
@@ -182,6 +192,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
                 .toolbar(true)
                 .group_search(true)
                 .view_selection(true)
+                .select(SelectMode::Multi)
+                // Select All with the panel focused stays the app's (a document's pixels).
+                .select_all(false)
                 .select_groups(select_groups)
                 .toggle_picked_groups(true)
                 .reorder(PresetReorder::items_and_groups())
@@ -190,6 +203,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
                 .label_double_click_rename(label_double_click_rename)
                 .footer(footer)
                 .row_menu_needs_row(true);
+            if let Some(id) = browser_id {
+                browser = browser.browser_id(id);
+            }
             if let Some(key) = selected.clone() {
                 browser = browser.selection(Bind::given(Selection::single(key)));
             }

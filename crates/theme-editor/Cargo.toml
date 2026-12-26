@@ -19,7 +19,7 @@ harness = false
 
 [features]
 default = []
-# Unsaved drafts across runs: the recovery folder, or the settings store on the web. The timer reads
+# Unsaved drafts across runs: the recovery folder, or browser storage on the web. The timer reads
 # craft-host's clock: on wasm32-unknown-unknown the binary turns on craft-host's `js` (craft-platform's
 # `browser` does), or the clock stands still and drafts are written only by `Drafts::flush`.
 drafts = ["dep:craft-platform", "dep:craft-settings", "dep:serde", "dep:serde_json"]
@@ -43,7 +43,7 @@ serde_json = { workspace = true, optional = true }
 craft-theme-editor = { path = ".", features = ["drafts", "testing"] }
 # The trial harness, as in craft-theme-store.
 craft-ui = { workspace = true, features = ["suite"] }
-# `MemoryFiles`, whose writes can be made to fail, for the settings-store trials.
+# `MemoryFiles`, whose writes can be made to fail, for the settings-store trials, and `MemoryItems` for the browser ones.
 craft-settings = { workspace = true, features = ["testing"] }
 serde_json = { workspace = true }
 tempfile = "3"

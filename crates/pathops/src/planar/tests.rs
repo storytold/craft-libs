@@ -1025,8 +1025,10 @@ fn gap_search_work_grows_by_the_same_amount_for_each_curve_through_a_gap_end() {
     assert!(loose >= 2 * 200 * 200, "each of the 400 ends reads every curve: {loose}");
     let shapes = with(3_000);
     let (found, [closed_3000, _]) = gap_search_work(&shapes, 0.05);
-    // Each curve adds its own work at `a`, and the far end of the gap a unit for listing it.
-    assert_eq!(closed_3000 - closed_200, 2_800 * (units + 1), "the same work for each curve");
+    // Each curve adds its own work at `a`, and the far end of the gap, which no curve comes near,
+    // a fraction of a unit for reading the cells that list it.
+    let added = closed_3000 - closed_200;
+    assert!((2_800 * units..2_800 * units + 2_800 / 8).contains(&added), "the same work for each curve: {added}, {units} each");
     assert!(closed_200 + 19_800 * (units + 1) < 1 << 20, "20,000 curves fit the closed-contour budget");
     assert_eq!(found, Err(TooManyPieces), "the loose-end search reports its limit");
     assert_eq!(try_find_gaps(&shapes, 0.05), Err(TooManyPieces));
@@ -1107,6 +1109,22 @@ fn gap_search_grid_charges_each_segment_of_the_finest_cells_once() {
     let (_, [listings, levels, _, read]) = gap_grid(&lines, 1.0, 1 << 20, Point::ZERO);
     assert_eq!(levels, 1, "{listings} listings in {levels} levels");
     assert_eq!(read, 200);
+}
+
+/// An open path that runs 1,000 times along a 250 pt line takes cells 4 pt wide when the grid may
+/// hold 70,000 listings, so the cells near a row of short lines above it list all of its segments
+/// though none is within range. A lookup there costs a small part of a unit for each one it reads,
+/// and so does the whole search, which finds the 99 gaps along the row.
+#[test]
+fn gap_search_grid_charges_little_for_segments_of_wider_cells_out_of_range() {
+    let retraced: Vec<(f64, f64)> = (0..=1_000).map(|i| (if i % 2 == 0 { 0.0 } else { 250.0 }, 0.0)).collect();
+    let mut shapes = vec![open(&retraced, 0)];
+    shapes.extend((0..100u32).map(|i| line((1.0 + 2.0 * f64::from(i), 9.5), (2.5 + 2.0 * f64::from(i), 9.5), 1)));
+    let (found, [listings, levels, loose, read]) = gap_grid(&shapes, 1.0, 70_000, Point::new(100.0, 3.0));
+    assert!(listings <= 70_000 && levels > 1, "{listings} listings in {levels} levels");
+    assert_eq!(found.map(|g| g.len()), Ok(99), "{loose} units of loose-end work");
+    assert!((1_000 / 64..1_000 / 8).contains(&read), "{read} units to read 1,000 segments 3 pt away");
+    assert!(loose < 200 * 1_000 / 4, "{loose} units for 200 ends and 1,000 segments");
 }
 
 /// 100 open diagonals from just under (1, 1) to (2, 2) measure one cell wide and high after
@@ -2179,6 +2197,509 @@ fn many_lines_stay_quick() {
     assert!(faces.len() > 500, "{}", faces.len());
     let work = work_done() - started;
     assert!(work <= 150_000, "{work} reads");
+}
+
+/// Three circles of radius 37.3, each `apart` from the next, and the middle of the pocket they
+/// enclose.
+fn three_circles(apart: f64) -> (Vec<Shape>, Point) {
+    let (r, side) = (37.3, 2.0 * 37.3 + apart);
+    let height = side * 0.75_f64.sqrt();
+    let (x, y) = (211.7, 198.4);
+    let s = vec![circle(x, y, r, 0), circle(x + side, y, r, 1), circle(x + side / 2.0, y + height, r, 2)];
+    (s, Point::new(x + side / 2.0, y + height / 3.0))
+}
+
+#[test]
+fn circles_touching_at_points_enclose_a_region_at_every_gap() {
+    // The triangle between the centers without a sixth of each circle.
+    let pocket = 37.3_f64.powi(2) * (3.0_f64.sqrt() - std::f64::consts::FRAC_PI_2);
+    for apart in [0.0, 2e-6, 1.2e-5] {
+        let (s, middle) = three_circles(apart);
+        for gap in [0.0, 0.05, 3.0, 6.0, 12.0] {
+            let (built, report) = shape_builder_with_gap_report(&s, false, gap);
+            assert!(!report.is_limited(), "{apart} apart, gap {gap}");
+            assert!(report.gaps.is_empty(), "the shared anchors close the pocket: {:?}", report.gaps);
+            for faces in [&built.regions, &live_paint_with_gaps(&s, gap).0] {
+                assert_eq!(faces.len(), 4, "{apart} apart, gap {gap}");
+                let hit = at(faces, middle.x, middle.y);
+                assert_eq!(hit.len(), 1);
+                assert!(hit[0].sources.is_empty());
+                assert!((area(hit[0]).abs() - pocket).abs() < 1.0, "{} vs {pocket}", area(hit[0]));
+            }
+        }
+    }
+}
+
+#[test]
+fn circles_touching_inside_a_shape_part_the_area_between_them() {
+    let (circles, middle) = three_circles(2e-6);
+    let mut s = vec![rect(0.0, 0.0, 600.0, 600.0, 3)];
+    s.extend(circles);
+    let regions = shape_builder(&s, false).regions;
+    assert_eq!(regions.len(), 5, "the circles, the pocket and what is left of the rectangle");
+    let pocket = at(&regions, middle.x, middle.y);
+    let circle = at(&regions, 211.7, 198.4);
+    assert_eq!((pocket.len(), circle.len()), (1, 1));
+    assert_eq!(pocket[0].sources, [0]);
+    assert!(area(pocket[0]).abs() < 300.0, "{}", area(pocket[0]));
+    // It merges as itself, without the rest of the rectangle.
+    let merged = crate::FaceMerger::new(&s).merge(&[pocket[0], circle[0]]);
+    let want = area(pocket[0]).abs() + area(circle[0]).abs();
+    assert!((merged.to_bezpath().area().abs() - want).abs() < 0.1, "{} vs {want}", merged.to_bezpath().area());
+}
+
+#[test]
+fn curves_touching_between_their_anchors_and_corners_on_an_edge_close_a_pocket() {
+    // A wedge whose tip stands on the bar under it, and a disk on that bar, each with a post that
+    // closes the pocket at its right. The bar's closing edge, which no element of its path draws,
+    // and its first one take the contact.
+    let posts = [rect(60.0, -40.0, 70.0, 10.0, 2), rect(30.0, -20.0, 70.0, 10.0, 2)];
+    let corners = [(-100.0, 0.0), (-100.0, 50.0), (100.0, 50.0), (100.0, 0.0)];
+    for first in [0, 3] {
+        let mut corners = corners;
+        corners.rotate_left(first);
+        let bar = Shape::new(PathData::single(poly(&corners, true)), FillRule::NonZero, 0);
+        for apart in [0.0, 2e-6, 1.2e-5] {
+            let wedge = Shape::new(PathData::single(poly(&[(3.0, -apart), (80.0, -30.0), (-40.0, -60.0)], true)), FillRule::NonZero, 1);
+            let mut disk = circle(0.0, 0.0, 40.0, 1);
+            disk.path.transform(kurbo::Affine::translate((3.0, -40.0 - apart)) * kurbo::Affine::rotate(0.4));
+            // The disk turned by 0.4 is lowest between two anchors.
+            let low = disk.path.to_bezpath().segments().map(|s| s.bounding_box().y1).fold(f64::MIN, f64::max);
+            disk.path.transform(kurbo::Affine::translate((0.0, -apart - low)));
+            for (art, post, inside) in [(wedge, &posts[0], (50.0, -5.0)), (disk, &posts[1], (25.0, -3.0))] {
+                let s = [bar.clone(), art, post.clone()];
+                for gap in [0.0, 12.0] {
+                    let (built, report) = shape_builder_with_gap_report(&s, false, gap);
+                    assert!(!report.is_limited());
+                    let hit = at(&built.regions, inside.0, inside.1);
+                    assert_eq!(hit.len(), 1, "bar from corner {first}, {apart} apart, gap {gap}");
+                    assert!(hit[0].sources.is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn gap_detection_bridges_the_shortest_gaps_a_shared_anchor_leaves() {
+    // The wedge's tip is over the bar: too far for one anchor, or as far as one still reaches.
+    for (over, joined) in [(2e-5, false), (2e-4, false), (1.55e-5, true)] {
+        let bar = rect(-100.0, 0.0, 100.0, 50.0, 0);
+        let wedge = Shape::new(PathData::single(poly(&[(3.0, -over), (80.0, -30.0), (-40.0, -60.0)], true)), FillRule::NonZero, 1);
+        let s = [bar, wedge, rect(60.0, -40.0, 70.0, 10.0, 2)];
+        assert_eq!(at(&shape_builder(&s, false).regions, 50.0, -5.0).len(), usize::from(joined), "{over}");
+        assert_eq!(at(&shape_builder_with_gap(&s, false, 0.05).regions, 50.0, -5.0).len(), 1, "{over}");
+    }
+}
+
+#[test]
+fn gap_detection_bridges_loose_ends_the_map_would_join() {
+    // A square open by less and by more than the 1.6e-5 within which the map gives outlines one
+    // anchor, drawn as one path and as two.
+    for side in [1.0, 100.0] {
+        for apart in [1.1e-6, 5e-6, 1.3e-5, 1.55e-5, 2e-5] {
+            let (from, to) = ((apart, 0.0), (0.0, 0.0));
+            let one = vec![open(&[from, (side, 0.0), (side, side), (0.0, side), to], 0)];
+            let two = vec![open(&[from, (side, 0.0), (side, side)], 0), open(&[(side, side), (0.0, side), to], 1)];
+            for s in [one, two] {
+                let bridge = [Point::new(from.0, from.1), Point::new(to.0, to.1)];
+                let (faces, _, gaps) = live_paint_with_gaps(&s, 0.01);
+                assert_eq!(gaps, [bridge], "side {side}, {apart} apart");
+                assert_eq!(faces.len(), 1, "side {side}, {apart} apart: {faces:?}");
+                assert!((area(&faces[0]).abs() - side * side).abs() < 1e-3 * side, "{}", area(&faces[0]));
+                assert_eq!(try_find_gaps(&s, 1.1 * apart), Ok(vec![bridge]), "side {side}, {apart} apart");
+            }
+        }
+        // Ends 0.000001 apart or less are one point.
+        let shut = open(&[(9e-7, 0.0), (side, 0.0), (side, side), (0.0, side), (0.0, 0.0)], 0);
+        assert_eq!(find_gaps(&[shut], 0.005), Vec::<[Point; 2]>::new());
+    }
+}
+
+#[test]
+fn nearly_equal_curves_leave_the_gap_search_its_budget() {
+    let s = [circle(0.0, 0.0, 40.0, 0), circle(0.0, 0.0, 40.0002, 1), rect(60.0, 0.0, 70.0, 10.0, 2), rect(71.0, 0.0, 80.0, 10.0, 3)];
+    let (gaps, [closed, _]) = gap_search_work(&s, 3.0);
+    assert_eq!(gaps.map(|g| g.len()), Ok(1), "the gap between the rectangles");
+    assert!(closed <= 100_000, "{closed}");
+}
+
+#[test]
+fn merging_round_a_small_pocket_leaves_it_out() {
+    let circles = [circle(100.0, 100.0, 10.0, 1), circle(120.0, 100.0, 10.0, 2), circle(110.0, 100.0 + 300.0_f64.sqrt(), 10.0, 3)];
+    let mut s = vec![rect(0.0, 0.0, 600.0, 600.0, 0)];
+    s.extend(circles);
+    let regions = shape_builder(&s, false).regions;
+    let rest = at(&regions, 300.0, 300.0);
+    assert_eq!((regions.len(), rest.len()), (5, 1));
+    // The pocket is 16 square points in 2,588 points of outline.
+    let merged = crate::FaceMerger::new(&s).merge(&rest);
+    let left = merged.to_bezpath().area().abs() - area(rest[0]).abs();
+    assert!(left.abs() < 0.1, "{left}");
+}
+
+#[test]
+fn a_corner_on_an_edge_inside_a_shape_parts_the_area_there() {
+    // An arch whose two tips stand on the bar, in front of a rectangle that covers both.
+    let points = [(-5.0, 0.0), (-4.0, -3.0), (4.0, -3.0), (5.0, 0.0), (6.0, -6.0), (-6.0, -6.0)];
+    let arch = Shape::new(PathData::single(poly(&points, true)), FillRule::NonZero, 2);
+    let s = [rect(-300.0, -300.0, 300.0, 300.0, 0), rect(-100.0, 0.0, 100.0, 50.0, 1), arch];
+    let regions = shape_builder(&s, false).regions;
+    let (inside, rest) = (at(&regions, 0.0, -1.0), at(&regions, 0.0, -100.0));
+    assert_eq!((inside.len(), rest.len(), regions.len()), (1, 1, 4));
+    // The area between the tips and the rest of the rectangle merge each as itself.
+    let merger = crate::FaceMerger::new(&s);
+    for face in [inside, rest] {
+        let merged = merger.merge(&face).to_bezpath().area().abs();
+        assert!((merged - area(face[0]).abs()).abs() < 0.1, "{merged} vs {}", area(face[0]));
+    }
+}
+
+#[test]
+fn a_loop_of_one_curve_touches_as_other_outlines_do() {
+    let mut b = BezPath::new();
+    b.move_to((0.0, -30.0));
+    b.curve_to((40.0, 10.0), (-40.0, 10.0), (0.0, -30.0));
+    b.close_path();
+    let mut looped = Shape::new(PathData::from_bezpath(&b), FillRule::NonZero, 1);
+    let low = b.bounding_box().y1;
+    looped.path.transform(kurbo::Affine::translate((0.0, -1e-5 - low)));
+    // The rectangle over the bar covers the top of the loop and closes the area at its right.
+    let closer = Shape::new(
+        PathData::single(poly(&[(-1.0, -28.0), (30.0, -28.0), (30.0, 5.0), (25.0, 5.0), (25.0, -25.0), (-1.0, -25.0)], true)),
+        FillRule::NonZero,
+        2,
+    );
+    let regions = shape_builder(&[rect(-100.0, 0.0, 100.0, 50.0, 0), looped, closer], false).regions;
+    let pocket = at(&regions, 20.0, -1.0);
+    assert_eq!(pocket.len(), 1);
+    assert!(pocket[0].sources.is_empty());
+}
+
+#[test]
+fn joining_touches_keeps_every_contact() {
+    use super::touch::join_touches;
+    let wedge = |x: f64, y: f64| {
+        let mut b = BezPath::new();
+        b.move_to((x, y));
+        b.line_to((x + 5.0, y - 30.0));
+        b.line_to((x - 5.0, y - 30.0));
+        b.close_path();
+        b
+    };
+    let anchor = |b: &BezPath, p: Point| b.segments().any(|s| s.start() == p);
+    // Three tips in a row, the one in the middle last: all go to one point.
+    let mut tips = [wedge(0.0, 0.0), wedge(2.4e-5, 0.0), wedge(1.2e-5, 0.0)];
+    assert!(join_touches(tips.iter_mut(), 1e-6));
+    let to = tips[0].segments().next().unwrap().start();
+    assert!(tips.iter().all(|t| anchor(t, to)), "{tips:?}");
+    // One tip stands on the bar and one dips into it: the bar goes to both.
+    let bar = rect(-100.0, 0.0, 100.0, 50.0, 0).path.to_bezpath();
+    let mut s = [bar.clone(), wedge(50.0, 0.0), wedge(70.0, 1.2e-5)];
+    assert!(join_touches(s.iter_mut(), 1e-6));
+    assert!(anchor(&s[0], Point::new(50.0, 0.0)) && anchor(&s[0], Point::new(70.0, 1.2e-5)), "{:?}", s[0]);
+    // So it does where a segment too short to touch anything else ends on it.
+    let mut short = BezPath::new();
+    short.move_to((50.0, 0.0));
+    short.line_to((50.0, -1e-4));
+    let mut s = [bar.clone(), short, wedge(70.0, 1.2e-5)];
+    assert!(join_touches(s.iter_mut(), 1e-6));
+    assert!(anchor(&s[0], Point::new(50.0, 0.0)), "{:?}", s[0]);
+    // The sweep joins the exact one itself.
+    assert!(!join_touches([bar, wedge(50.0, 0.0)].iter_mut(), 1e-6));
+}
+
+#[test]
+fn joining_two_outlines_moves_no_anchor_past_the_tolerance() {
+    use super::touch::join_touches;
+    // The tip is 1.527e-5 from the slanted edge, and the edge's end as far along from there: the
+    // two anchors are 2.16e-5 apart.
+    let (tip, end) = (Point::ZERO, Point::new(2.16e-5, 0.0));
+    let outline = |points: &[Point]| {
+        let mut b = BezPath::new();
+        b.move_to(points[0]);
+        points[1..].iter().for_each(|&p| b.line_to(p));
+        b.close_path();
+        b
+    };
+    let wedge = outline(&[tip, Point::new(5.0, -30.0), Point::new(-5.0, -30.0)]);
+    let mut s = [wedge.clone(), outline(&[end, Point::new(-30.0, 30.0), Point::new(30.0, 30.0)])];
+    assert!(join_touches(s.iter_mut(), 1e-6));
+    let anchor = |b: &BezPath, p: Point| b.segments().any(|s| s.start() == p);
+    assert!(anchor(&s[1], end), "the end of the edge stays: {:?}", s[1]);
+    assert!(anchor(&s[0], tip) && anchor(&s[1], tip), "the edge has an anchor at the tip: {s:?}");
+    // The tip stands in a notch, beside both of its edges and more than the tolerance from its
+    // corner. Cutting both edges there would leave a piece of outline that runs to the corner and
+    // back. In the second notch the places beside the tip are 2.05e-5 along the edges from the
+    // corner, in the third 1.53e-5 along one and 1.85e-5 along the other.
+    for (down, right, left) in [(2.16e-5, 30.0, 30.0), (2.5e-5, 21.0, 21.0), (2.16e-5, 30.0, 18.0)] {
+        let (corner, up) = (Point::new(0.0, down), down - 30.0);
+        let notch = [corner, Point::new(right, up), Point::new(30.0, 30.0), Point::new(-30.0, 30.0), Point::new(-left, up)];
+        let mut s = [wedge.clone(), outline(&notch)];
+        assert!(join_touches(s.iter_mut(), 1e-6));
+        assert!(anchor(&s[0], tip) && anchor(&s[1], tip) && !anchor(&s[1], corner), "{s:?}");
+        assert_eq!(s[1].segments().count(), notch.len());
+    }
+}
+
+#[test]
+fn far_out_outlines_touch_where_the_map_joins_them() {
+    use super::index::SHEAR;
+    use super::touch::{join_touches, outlines_touch};
+    // The curve stays well below its handles, which set the map's tolerance. The corner of the
+    // square lies farther out in the sweep's frame than in the document.
+    let mut arch = BezPath::new();
+    arch.move_to((0.0, 0.0));
+    arch.curve_to((0.0, 1e10), (1e9, 1e10), (1e9, 0.0));
+    arch.close_path();
+    let arch = Shape::new(PathData::from_bezpath(&arch), FillRule::NonZero, 0);
+    for (art, apart) in [(arch, 2e-3), (rect(0.0, 0.0, 1e10, 1e10, 0), 2.33e-3)] {
+        for (apart, touch) in [(apart, true), (3e-3, false)] {
+            let wedge = poly(&[(3.0, -apart), (8.0, -30.0), (-2.0, -30.0)], true);
+            let s = [art.clone(), Shape::new(PathData::single(wedge), FillRule::NonZero, 1)];
+            let mut paths: Vec<BezPath> = s.iter().map(|s| SHEAR * s.path.to_bezpath()).collect();
+            let eps = eps_for(&paths).unwrap();
+            assert_eq!((join_touches(&mut paths, eps), outlines_touch(&s)), (touch, touch), "{apart} apart");
+        }
+    }
+}
+
+#[test]
+fn outlines_touch_where_leveled_heights_bring_them_together() {
+    use super::index::SHEAR;
+    use super::touch::{join_touches, outlines_touch};
+    // The tip is 1.65e-5 from the bar. The corner of a rectangle far off lies 9e-7 nearer to the
+    // bar's height in the sweep's frame, and the tip goes to that height there.
+    let tip = Shape::new(PathData::single(poly(&[(3.0, 1.65e-5), (80.0, 30.0), (-40.0, 60.0)], true)), FillRule::NonZero, 2);
+    let mut s = vec![rect(-300.0, -300.0, 300.0, 300.0, 0), rect(-100.0, -50.0, 100.0, 0.0, 1), tip, rect(60.0, -10.0, 70.0, 40.0, 3)];
+    let joined = |s: &[Shape]| {
+        let mut paths: Vec<BezPath> = s.iter().map(|s| SHEAR * s.path.to_bezpath()).collect();
+        let eps = eps_for(&paths).unwrap();
+        snap_horizontals(&mut paths.iter_mut().collect::<Vec<_>>(), eps);
+        join_touches(&mut paths, eps)
+    };
+    assert_eq!((joined(&s), outlines_touch(&s)), (false, false));
+    s.push(rect(1000.0, 3.0 / 32.0 + 1.56e-5 - 1000.0 / 32.0, 1001.0, 10.0, 4));
+    assert_eq!((joined(&s), outlines_touch(&s)), (true, true));
+    // The pocket the tip closes merges as itself.
+    let regions = shape_builder(&s, false).regions;
+    let pocket = at(&regions, 50.0, 5.0);
+    assert_eq!(pocket.len(), 1);
+    let merged = crate::FaceMerger::new(&s).merge(&pocket).to_bezpath().area().abs();
+    let want = area(pocket[0]).abs();
+    assert!(want < 1000.0 && (merged - want).abs() < 0.1, "{merged} vs {want}");
+}
+
+#[test]
+fn the_gap_search_leaves_the_map_only_contacts_it_joins() {
+    use super::index::SHEAR;
+    use super::touch::{gap_contact, touch_tolerance};
+    // The sweep's frame lengthens a distance, and leveling heights there adds up to a step.
+    for degrees in 0..360 {
+        let apart = kurbo::Vec2::from_angle(f64::from(degrees).to_radians()) * gap_contact(1.0);
+        let there = (SHEAR * apart.to_point()).to_vec2();
+        for step in [-1.0, 1.0] {
+            let far = (there + kurbo::Vec2::new(0.0, step)).hypot();
+            assert!(far <= touch_tolerance(1.0), "{far} at {degrees} degrees");
+        }
+    }
+}
+
+#[test]
+fn straight_curves_along_each_other_cost_the_touch_search_little() {
+    use super::touch::{Reach, contacts};
+    let straight = |p: Point, q: Point| PathSeg::Cubic(CubicBez::new(p, p.lerp(q, 1.0 / 3.0), p.lerp(q, 2.0 / 3.0), q));
+    let whole = straight(Point::ZERO, Point::new(100.0, 37.0));
+    let part = straight(Point::new(10.0, 3.7), Point::new(90.0, 33.3));
+    let search = |a: PathSeg, b: PathSeg| {
+        let mut left = 1 << 20;
+        let found = contacts(&[a, b], Reach { smooth: (-4e-6, 1.6e-5), corner: (1e-8, 1.6e-5) }, &mut left).unwrap();
+        (found.iter().map(|c| c.held).collect::<Vec<_>>(), (1 << 20) - left)
+    };
+    let (held, work) = search(whole, part);
+    assert_eq!(held, [true, true], "the ends of the short one");
+    assert!(work <= 100, "{work}");
+    // So does one beside a curve that touches it in the middle.
+    let beside = |x: f64, off: f64| Point::new(x, x * 0.41 + off);
+    let bow = PathSeg::Cubic(CubicBez::new(beside(20.0, 8.0), beside(40.0, -8.0 / 3.0), beside(60.0, -8.0 / 3.0), beside(80.0, 8.0)));
+    let (held, work) = search(straight(Point::ZERO, Point::new(100.0, 41.0)), bow);
+    assert_eq!(held, [false], "the place in the middle");
+    assert!(work <= 400, "{work}");
+}
+
+#[test]
+fn shared_anchors_leave_the_sweep_its_budget() {
+    use super::touch::join_within;
+    use crate::budget::sweep_fits_within;
+    // The tip dips into the bar, which gets an anchor there: one more segment.
+    let mut tip = BezPath::new();
+    tip.move_to((70.0, 1.2e-5));
+    tip.line_to((75.0, -30.0));
+    tip.line_to((65.0, -30.0));
+    tip.close_path();
+    let inputs = [(rect(-100.0, 0.0, 100.0, 50.0, 0).path.to_bezpath(), 0), (tip, 1)];
+    let pairs = (0..100).find(|&cap| sweep_fits_within(inputs.iter().map(|p| &p.0), cap)).unwrap();
+    let mut over = inputs.clone();
+    join_within(&mut over, 1e-6, pairs);
+    assert_eq!(over, inputs, "the joined paths hold more than {pairs} pairs");
+    let mut within = inputs.clone();
+    join_within(&mut within, 1e-6, 100);
+    assert_eq!(within[0].0.segments().count(), inputs[0].0.segments().count() + 1, "{:?}", within[0]);
+}
+
+#[test]
+fn a_short_segment_that_ends_on_an_anchor_is_found_in_either_order() {
+    use super::touch::{Reach, contacts};
+    let long = PathSeg::Line(kurbo::Line::new((0.0, 0.0), (10.0, 0.0)));
+    let short = PathSeg::Line(kurbo::Line::new((0.0, 1e-4), (0.0, 5e-9)));
+    let reach = Reach { smooth: (-4e-6, 1.6e-5), corner: (1e-8, 1.6e-5) };
+    for segs in [[long, short], [short, long]] {
+        let found = contacts(&segs, reach, &mut 1000).unwrap();
+        assert_eq!(found.iter().map(|c| c.held).collect::<Vec<_>>(), [true], "{segs:?}");
+    }
+}
+
+#[test]
+fn touching_outlines_elsewhere_leave_a_merge_over_a_sliver_in_one_piece() {
+    // Two outlines whose 0.009 wide arms lie on each other between their squares. Both have that
+    // part twice, and the slivers of the second one touch neither of the merged faces.
+    let lower = [(0.0, 0.0), (10.0, 0.0), (10.0, 9.991), (1000.0, 9.991), (1000.0, 10.0), (0.0, 10.0)];
+    let upper = [(0.0, 9.991), (1000.0, 9.991), (1000.0, 10.0), (10.0, 10.0), (10.0, 20.0), (0.0, 20.0)];
+    let outline = |p: &[(f64, f64)], key| Shape::new(PathData::single(poly(p, true)), FillRule::NonZero, key);
+    let twice = |p: &[(f64, f64)], key| {
+        let lower_down = p.iter().map(|&(x, y)| (x, y + 100.0)).collect::<Vec<_>>();
+        Shape::new(PathData::new(vec![poly(p, true), poly(&lower_down, true)]), FillRule::NonZero, key)
+    };
+    let mut s = vec![twice(&lower, 0), twice(&upper, 1)];
+    let merged = |s: &[Shape]| {
+        let regions = shape_builder(s, false).regions;
+        let faces = [at(&regions, 5.0, 5.0), at(&regions, 5.0, 15.0)].concat();
+        assert_eq!(faces.len(), 2);
+        crate::FaceMerger::new(s).merge(&faces).subpaths.len()
+    };
+    assert_eq!(merged(&s), 1);
+    // A tip on a bar far from them.
+    s.push(rect(0.0, 500.0, 100.0, 550.0, 2));
+    s.push(outline(&[(50.0, 499.99999), (60.0, 450.0), (40.0, 450.0)], 3));
+    assert!(outlines_touch(&s));
+    assert_eq!(merged(&s), 1);
+}
+
+#[test]
+fn curves_that_go_on_from_each_other_cost_the_touch_search_little() {
+    use super::touch::{Reach, contacts};
+    let circles = |n: u32| {
+        let s = (0..n)
+            .flat_map(|k| circle(100.0 * f64::from(k % 20), 100.0 * f64::from(k / 20), 40.0, 0).path.to_bezpath().segments().collect::<Vec<_>>());
+        s.collect::<Vec<PathSeg>>()
+    };
+    let segs = circles(400);
+    let mut left = 1 << 24;
+    let found = contacts(&segs, Reach { smooth: (-4e-6, 1.6e-5), corner: (1e-8, 1.6e-5) }, &mut left).unwrap();
+    assert!(found.is_empty());
+    let each = ((1 << 24) - left) / segs.len();
+    assert!(each <= 128, "{each} for each segment");
+}
+
+#[test]
+fn contacts_are_single_points_within_reach() {
+    use super::touch::{Reach, contacts};
+    const TOUCH_WORK: usize = 1 << 20;
+    let reach = Reach { smooth: (-4e-6, 1.6e-5), corner: (1e-8, 1.6e-5) };
+    let find = |s: &[Shape], mut left: usize| {
+        let segs: Vec<PathSeg> = s.iter().flat_map(|s| s.path.to_bezpath().segments().collect::<Vec<_>>()).collect();
+        contacts(&segs, reach, &mut left).map(|c| (c.len(), TOUCH_WORK - left))
+    };
+    let turned = |x: f64, r: f64| {
+        let mut c = circle(0.0, 0.0, r, 0);
+        c.path.transform(kurbo::Affine::translate((x, 0.0)) * kurbo::Affine::rotate(0.4));
+        c
+    };
+    // A circle and its mirror image, their outermost points `gap` apart.
+    let widest = turned(0.0, 40.0).path.to_bezpath().bounding_box().x1;
+    let beside = |gap: f64| {
+        let mut mirrored = turned(0.0, 40.0);
+        mirrored.path.transform(kurbo::Affine::translate((2.0 * widest + gap, 0.0)) * kurbo::Affine::FLIP_X);
+        [turned(0.0, 40.0), mirrored]
+    };
+    assert_eq!(find(&beside(1e-5), TOUCH_WORK).map(|f| f.0), Ok(1));
+    assert_eq!(find(&beside(1e-4), TOUCH_WORK).map(|f| f.0), Ok(0), "too far apart");
+    assert_eq!(find(&beside(-1e-3), TOUCH_WORK).map(|f| f.0), Ok(0), "they cross");
+    // A shallow wave whose trough touches a line has a crest beside it too, which lies apart.
+    let mut wave = BezPath::new();
+    wave.move_to((0.0, -1.867));
+    wave.curve_to((33.333, 4.667), (66.667, -2.217), (100.0, 0.817));
+    let low = wave.segments().next().unwrap().subsegment(0.5..1.0).bounding_box().y0;
+    let over = |gap: f64| {
+        let mut w = Shape::new(PathData::from_bezpath(&wave), FillRule::NonZero, 0);
+        w.path.transform(kurbo::Affine::translate((0.0, gap - low)));
+        [w, line((-10.0, 0.0), (110.0, 0.0), 1)]
+    };
+    assert_eq!(find(&over(1e-5), TOUCH_WORK).map(|f| f.0), Ok(1));
+    assert_eq!(find(&over(1e-3), TOUCH_WORK).map(|f| f.0), Ok(0));
+    // Short pieces of large circles touch between their ends.
+    let arc = |up: f64| {
+        let mut b = BezPath::new();
+        b.move_to((-0.5, up * 2.5e-5));
+        b.quad_to((0.0, -up * 2.5e-5), (0.5, up * 2.5e-5));
+        Shape::new(PathData::from_bezpath(&b), FillRule::NonZero, 0)
+    };
+    assert_eq!(find(&[arc(1.0), arc(-1.0)], TOUCH_WORK).map(|f| f.0), Ok(1));
+    // So do shorter ones 1.4e-5 apart there, whose ends are 1.76e-5 apart.
+    let shorter = |up: f64, end: f64, handle: f64| {
+        let mut b = BezPath::new();
+        b.move_to((-0.135, up * end));
+        b.quad_to((0.0, up * handle), (0.135, up * end));
+        Shape::new(PathData::from_bezpath(&b), FillRule::NonZero, 0)
+    };
+    let pair = |end: f64, handle: f64| [shorter(1.0, end, handle), shorter(-1.0, end, handle)];
+    assert_eq!(find(&pair(8.8e-6, 5.2e-6), TOUCH_WORK).map(|f| f.0), Ok(1));
+    // Ends 1.58e-5 apart are within reach, and the place between them is no contact of its own.
+    assert_eq!(find(&pair(7.91125e-6, 6.08875e-6), TOUCH_WORK).map(|f| f.0), Ok(2), "the two ends");
+    // Copies of one circle 1e-5 apart all the way round touch nowhere in particular.
+    let rings = [turned(0.0, 40.0), turned(0.0, 40.00001)];
+    let (_, work) = find(&rings, TOUCH_WORK).unwrap();
+    assert!(work < 200_000, "{work}");
+    assert_eq!(find(&rings, 100), Err(TooManyPieces));
+}
+
+/// A ring of twelve circles that overlap their neighbors, and two circles about its center: one
+/// through the inner parts of the twelve, one through the outer.
+fn ring_of_circles(scale: f64) -> Vec<Shape> {
+    let mut s: Vec<Shape> = (0_u32..12)
+        .map(|i| {
+            let a = f64::from(i) * std::f64::consts::FRAC_PI_6;
+            circle(200.0 + 60.0 * scale * a.cos(), 200.0 + 60.0 * scale * a.sin(), 25.0 * scale, u64::from(i))
+        })
+        .collect();
+    s.push(circle(200.0, 200.0, 45.0 * scale, 12));
+    s.push(circle(200.0, 200.0, 75.0 * scale, 13));
+    s
+}
+
+#[test]
+fn a_ring_of_overlapping_circles_merges_at_every_gap() {
+    let s = ring_of_circles(1.0);
+    for gap in [3.0, 6.0, 12.0] {
+        let (built, report) = shape_builder_with_gap_report(&s, false, gap);
+        assert!(!report.is_limited(), "gap {gap}");
+        // Everything within the outer circle of the two.
+        let inner: Vec<&Region> = built.regions.iter().filter(|r| r.sources.contains(&13)).collect();
+        assert!(inner.len() > 12, "{}", inner.len());
+        let merged = crate::FaceMerger::with_gap_report(&s, &report).merge(&inner);
+        let want = s[13].path.to_bezpath().area().abs();
+        assert!((merged.to_bezpath().area().abs() - want).abs() < 1.0, "gap {gap}: {} vs {want}", merged.to_bezpath().area());
+    }
+}
+
+#[test]
+fn contours_that_cross_cleanly_cost_the_gap_search_little() {
+    for (scale, gap) in [(1.0, 0.5), (1.0, 3.0), (1.0, 12.0), (0.5, 12.0)] {
+        let (gaps, [closed, _]) = gap_search_work(&ring_of_circles(scale), gap);
+        assert!(gaps.is_ok(), "scale {scale}, gap {gap}");
+        // Each of the 91 pairs of circles measured whole, 16 pairs of quarters at 512, costs 750,000.
+        assert!(closed <= 600_000, "scale {scale}, gap {gap}: {closed}");
+    }
 }
 
 #[test]
