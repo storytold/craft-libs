@@ -490,6 +490,8 @@ struct Report<P> {
     events: Vec<DockEvent<P>>,
     pressed: Option<P>,
     picked: Option<P>,
+    /// The changes of the open flyout the iconic columns reported, which passed the host's check in the column's run
+    /// ([`Scene::flyout_check`]).
     flyout: Vec<EditEvent<Option<P>>>,
     placed: Vec<Placed<P>>,
     /// The OS windows the floating windows showed in, by their first panel.
@@ -1804,47 +1806,52 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         edit.push(event);
     }
 
+    // The panel the area itself proposes for the open flyout, which the host's check has yet to judge.
+    let mut proposed: Option<Option<P>> = None;
     let last = memory.in_flyout.take();
     if last == open && last.as_ref().is_some_and(|panel| !current.layout().opens_in_flyout(panel)) {
-        let label = Arc::from(body.words::<DockWords>().panels.as_str());
-        // First: a flyout opened in this pass stays open.
-        report.flyout.insert(0, EditEvent::set(Mixed::Same(last), None, label, None));
+        proposed = Some(None);
     }
 
     // The collapsed column shows the panel named by its flyout binding. Activating a tab in
     // the underlying layout alone leaves the flyout displaying the previously opened panel.
-    if report.flyout.is_empty()
+    if proposed.is_none()
+        && report.flyout.is_empty()
         && let (Some(open_panel), Some(picked)) = (&open, &report.picked)
         && open_panel != picked
         && current.layout().place(open_panel).and_then(|at| current.layout().group(&at)).is_some_and(|group| group.panels.contains(picked))
     {
+        proposed = Some(Some(picked.clone()));
+    }
+    // A change the host's check refuses is not written, so no event tells of it; a value it fixes is written and told as
+    // fixed.
+    let proposed = proposed.and_then(|value| match flyout.as_mut().map(|bind| bind.reborrow().validity(&value)) {
+        Some(Validity::Refuse(_)) => None,
+        Some(Validity::Fix(fixed)) => Some(fixed),
+        _ => Some(value),
+    });
+    if let Some(value) = proposed {
         let label = Arc::from(body.words::<DockWords>().panels.as_str());
-        report.flyout.push(EditEvent::set(Mixed::Same(open.clone()), Some(picked.clone()), label, None));
+        // First: a flyout opened in this pass stays open.
+        report.flyout.insert(0, EditEvent::set(Mixed::Same(open.clone()), value, label, None));
     }
     let mut shown = open;
     for event in report.flyout.drain(..) {
-        let mut value = event.value().cloned();
         match flyout.as_mut() {
+            // Every change here has passed the check. The value it gave in place of another is no new proposal, and the
+            // check may refuse it.
             Some(bind) => {
-                let mut bind = bind.reborrow();
-                // A change the host's check refuses is not written, so no event tells of it; a value it fixes is written
-                // and told as fixed.
-                match value.as_ref().map(|value| bind.validity(value)) {
-                    Some(Validity::Refuse(_)) => continue,
-                    Some(Validity::Fix(fixed)) => value = Some(fixed),
-                    _ => {}
-                }
-                bind.write(body, &event);
+                bind.reborrowed().check(|_| Validity::Ok).reborrow().write(body, &event);
             }
             None => {
-                if let Some(value) = &value {
+                if let Some(value) = event.value() {
                     memory.open.clone_from(value);
                 }
             }
         }
-        if let Some(value) = value.filter(|value| *value != shown) {
+        if let Some(value) = event.value().filter(|value| **value != shown) {
             report.events.push(DockEvent::FlyoutChanged { panel: value.clone() });
-            shown = value;
+            shown = value.clone();
         }
     }
     memory.in_flyout = shown.filter(|panel| current.layout().opens_in_flyout(panel));

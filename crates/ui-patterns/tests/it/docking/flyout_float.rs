@@ -242,12 +242,14 @@ fn a_flyout_stays_closed_when_its_column_expands_and_collapses_again() {
     assert!(matches!(events.borrow().as_slice(), [DockEvent::FlyoutChanged { panel: None, .. }]), "one close: {:?}", events.borrow());
 }
 
-/// A host that binds the open flyout, [`PANEL`]'s at first, with a check that refuses the value `refused`, shows no
-/// dock while `hidden`, and calls `end_popups` after the next pass when `ends` is set.
+/// A host that binds the open flyout, [`PANEL`]'s at first, with a check that refuses the value `refused` and puts the
+/// second panel of `fixed` in place of the first, shows no dock while `hidden`, and calls `end_popups` after the next
+/// pass when `ends` is set.
 #[derive(Clone, Default)]
 struct Checked {
     open: Rc<Cell<Option<usize>>>,
     refused: Rc<Cell<Option<Option<usize>>>>,
+    fixed: Rc<Cell<Option<(usize, usize)>>>,
     hidden: Rc<Cell<bool>>,
     ends: Rc<Cell<bool>>,
     events: Events,
@@ -265,8 +267,10 @@ impl Checked {
                 return;
             }
             let mut open = host.open.get();
-            let flyout = Bind::bound(&mut open).check_with(host.refused.get(), |refused, open| {
-                if *refused == Some(*open) { Validity::Refuse(Message::new("The flyout stays as it is")) } else { Validity::Ok }
+            let flyout = Bind::bound(&mut open).check_with((host.refused.get(), host.fixed.get()), |(refused, fixed), open| match fixed {
+                _ if *refused == Some(*open) => Validity::Refuse(Message::new("The flyout stays as it is")),
+                Some((from, to)) if *open == Some(*from) => Validity::Fix(Some(*to)),
+                _ => Validity::Ok,
             });
             let out = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Body, DockConfig::default()).flyout(flyout).show(ui);
             host.events.borrow_mut().extend(out.events);
@@ -323,6 +327,26 @@ fn a_tab_the_hosts_check_refuses_reports_no_change_of_the_flyout() {
     let tab = rect_of(&fixture, Role::TAB, &format!("Panel {OTHER}"));
     fixture.click_at(tab.center()).settle();
     assert_eq!(host.open.get(), Some(OTHER), "a click the check takes switches the flyout");
+}
+
+/// A click on the icon of a panel for which the check of the host's binding gives another one opens the flyout of that
+/// one, although the check refuses that panel as a proposal of its own.
+#[trial]
+fn a_panel_the_hosts_check_gives_for_an_icon_is_not_checked_again() {
+    let host = Checked::default();
+    let mut fixture = host.fixture(&[PANEL, OTHER]);
+    host.open.set(None);
+    fixture.settle();
+    assert!(fixture.by_label("Inside").is_none(), "the flyout closes with the value");
+    host.fixed.set(Some((OTHER, PANEL)));
+    host.refused.set(Some(Some(PANEL)));
+    host.events.borrow_mut().clear();
+    let icon = fixture.by_label(&format!("Panel {OTHER}")).expect("the iconic column's icon").rect.center();
+    fixture.click_at(icon).settle();
+    assert_eq!(host.open.get(), Some(PANEL), "the binding takes the panel its check gave");
+    assert!(fixture.by_label("Inside").is_some(), "its flyout shows");
+    let events = host.events.borrow();
+    assert!(matches!(events.as_slice(), [DockEvent::FlyoutChanged { panel: Some(PANEL), .. }]), "one change to that panel: {events:?}");
 }
 
 /// A host that refuses the float keeps the panel in its column, and its flyout stays open.
