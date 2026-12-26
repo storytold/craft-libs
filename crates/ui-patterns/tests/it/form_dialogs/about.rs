@@ -467,14 +467,39 @@ fn the_listed_about_is_a_wide_dialog() {
 #[trial]
 fn the_column_abouts_credit_tabs_are_wider_than_its_about_tab() {
     let width = |tab: AboutTab| {
+        let licenses = [AboutLicense::new("MIT License", "Permission is hereby granted")];
         let mut fixture = Fixture::new(move |ui| {
-            let _ = AboutDialog::new(&INFO, &CREDITS).layout(AboutLayout::Column).tab(Bind::given(tab)).show(ui);
+            let _ = AboutDialog::new(&INFO, &CREDITS).layout(AboutLayout::Column).licenses(&licenses).tab(Bind::given(tab)).show(ui);
         });
         fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        if tab == AboutTab::Licenses {
+            assert!(fixture.texts().iter().any(|run| run.text.contains("Permission is hereby granted")), "Licenses tab renders license text");
+        }
         fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect.width()
     };
     let about = width(AboutTab::About);
-    for tab in [AboutTab::Contributors, AboutTab::Models] {
+    for tab in [AboutTab::Contributors, AboutTab::Models, AboutTab::Licenses] {
+        let credits = width(tab);
+        assert!(credits > about + 200.0, "{tab:?} is a wide dialog: {credits} against About's {about}");
+    }
+}
+
+/// The centred layout keeps its About tab narrow and opens its credit tables as wide as the listed layout's.
+#[trial]
+fn the_centred_abouts_credit_tabs_are_wider_than_its_about_tab() {
+    let width = |tab: AboutTab| {
+        let licenses = [AboutLicense::new("MIT License", "Permission is hereby granted")];
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = AboutDialog::new(&INFO, &CREDITS).layout(AboutLayout::Centred).licenses(&licenses).tab(Bind::given(tab)).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        if tab == AboutTab::Licenses {
+            assert!(fixture.texts().iter().any(|run| run.text.contains("Permission is hereby granted")), "Licenses tab renders license text");
+        }
+        fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect.width()
+    };
+    let about = width(AboutTab::About);
+    for tab in [AboutTab::Contributors, AboutTab::Models, AboutTab::Licenses] {
         let credits = width(tab);
         assert!(credits > about + 200.0, "{tab:?} is a wide dialog: {credits} against About's {about}");
     }
@@ -893,4 +918,98 @@ fn about_stays_inside_a_small_window_on_contributors_and_comes_back_to_the_middl
     fixture.settle();
     let back = dialog(&fixture);
     assert!((back.center().y - screen.center().y).abs() < 1.0, "back on About the dialog is centred again: {back:?} in {screen:?}");
+}
+
+/// Contributors' Name column and Models' Company column open wide enough for their content instead of collapsing
+/// into a narrow fill column, and the About dialog itself resizes by its edge.
+#[trial]
+fn credits_columns_open_readable_and_about_dialog_resizes() {
+    let credits = Credits::new(
+        vec![Contributor::new("very-long-contributor-name").counts(12, 345).lines(12345, 6789).active("2026-10-01", "2026-11-30")],
+        vec![ModelCredit::new("Anthropic", "Claude Opus", "5.5").work(4712, 682467, 200000)],
+        15000,
+    );
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&INFO, &credits).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let contributors = fixture.by_label("Contributors").expect("the Contributors tab");
+    fixture.click(&contributors).idle(30);
+    let table = fixture.by_label("Table").expect("the View control offers Table");
+    fixture.click(&table).idle(30);
+    let name_col =
+        fixture.by_role(Role::COLUMN_HEADER).into_iter().find(|cell| fixture.tree().name_of(cell.node) == Some("Name")).expect("the Name column");
+    assert!(name_col.rect.width() > 120.0, "Name column opens wide enough for @very-long-contributor-name: {}", name_col.rect.width());
+
+    let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+    let right_edge = egui::pos2(dialog.right() - 1.0, dialog.center().y);
+    fixture.drag_at(right_edge, Vec2::new(120.0, 0.0)).idle(10);
+    let resized = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+    assert!(resized.width() > dialog.width() + 60.0, "About dialog resizes by its right edge: {} -> {}", dialog.width(), resized.width());
+
+    let models = fixture.by_label("Models").expect("the Models tab");
+    fixture.click(&models).idle(30);
+    let company_col = fixture
+        .by_role(Role::COLUMN_HEADER)
+        .into_iter()
+        .find(|cell| fixture.tree().name_of(cell.node) == Some("Company"))
+        .expect("the Company column");
+    assert!(company_col.rect.width() > 70.0, "Company column opens wide enough for Anthropic: {}", company_col.rect.width());
+}
+
+/// Enlarging About and then shrinking the window clamps the saved size so the dialog stays inside the window.
+#[trial]
+fn enlarged_about_clamps_to_shrunk_window() {
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&INFO, &CREDITS).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+    let right_edge = egui::pos2(dialog.right() - 1.0, dialog.center().y);
+    fixture.drag_at(right_edge, Vec2::new(300.0, 0.0)).idle(10);
+    let enlarged = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+    assert!(
+        enlarged.width() > dialog.width() + 200.0 && enlarged.width() > 620.0,
+        "About dialog enlarged: {} -> {}",
+        dialog.width(),
+        enlarged.width()
+    );
+
+    let small = Vec2::new(620.0, 480.0);
+    fixture.window(small).idle(10);
+    let clamped = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, small);
+    assert!(screen.contains_rect(clamped), "clamped About stays inside shrunk window: {clamped:?} in {screen:?}");
+}
+
+/// In a narrow window with long credit cells, the table area stays scrollable and the footer button stays inside the
+/// dialog and reachable.
+#[trial]
+fn narrow_window_with_long_credit_cells_scrolls_and_reaches_footer() {
+    let people: Vec<_> = (0..18)
+        .map(|i| {
+            Contributor::new(format!("very-long-contributor-name-{i:02}"))
+                .real_name(format!("Very Long Contributor Display Name Number {i:02}"))
+                .counts(10 + i, 100 + i)
+                .lines(5000 + i, 1000 + i)
+                .active("2026-01-01", "2026-12-01")
+        })
+        .collect();
+    let long_credits = Credits::new(people, Vec::new(), 25000);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&INFO, &long_credits).tab(Bind::given(AboutTab::Contributors)).show(ui);
+    });
+    let narrow = Vec2::new(420.0, 340.0);
+    fixture.window(narrow).idle(30);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, narrow);
+    let dlg = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+    assert!(screen.contains_rect(dlg), "narrow About stays inside window: {dlg:?} in {screen:?}");
+
+    let table = fixture.by_label("Table").expect("the View control offers Table");
+    fixture.click(&table).idle(30);
+    let dlg_after = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+    assert!(screen.contains_rect(dlg_after), "narrow Table stays inside window: {dlg_after:?} in {screen:?}");
+    let ok = fixture.by_label("OK").expect("the footer OK button");
+    assert!(dlg_after.contains_rect(ok.rect), "footer OK stays inside narrow dialog: {:?} in {dlg_after:?}", ok.rect);
+    fixture.click(&ok).idle(10);
 }
