@@ -24,7 +24,7 @@ pub(super) struct WheelFocus {
     taken: Vec<(String, Turn)>,
     /// The labels that the file's tests type a number into or read one from.
     fields: HashSet<String>,
-    /// Whether a test of the file sets `pointer_scoped_field_wheel(..)`, with which the wheel goes by the pointer.
+    /// Whether a function of the file sets `pointer_scoped_field_wheel(..)`, with which the wheel goes by the pointer.
     by_pointer: bool,
 }
 
@@ -34,11 +34,23 @@ struct Turn {
     focused: String,
     over: String,
     span: Span,
+    /// The local or field that holds the fixture, and whether the function built that fixture itself.
+    host: Option<String>,
+    built: bool,
+    /// Whether the focus moved to another control since, after which only a checked [`Read`] counts.
+    moved: bool,
 }
 
 impl PartialEq for Turn {
     fn eq(&self, other: &Self) -> bool {
         self.focused == other.focused && self.over == other.over && self.span.start() == other.span.start()
+    }
+}
+
+impl Turn {
+    /// Whether `other` is this turn on the same fixture.
+    fn same(&self, other: &Self) -> bool {
+        self == other && self.host == other.host
     }
 }
 
@@ -48,6 +60,25 @@ enum Control {
     Label(String),
     /// What a helper function takes as this argument, a receiver not counted.
     Param(usize),
+}
+
+/// A mention of a control that can read it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Read {
+    control: Control,
+    /// Whether it is in `number(..)` or an assertion.
+    checked: bool,
+}
+
+/// A wheel that a function turns before it moves the focus.
+#[derive(Clone, PartialEq)]
+struct Wheel {
+    /// The control under the pointer, or `None` for where the pointer was.
+    over: Option<Control>,
+    /// Whether the function lets go of the held modifiers before it.
+    lets_go: bool,
+    /// What the function reads after it.
+    reads: HashSet<Read>,
 }
 
 /// What a call of a function or closure leaves behind.
@@ -64,17 +95,20 @@ struct Helper {
     /// Whether it moves the pointer, and where it leaves it.
     moves_pointer: bool,
     pointer: Option<Control>,
-    /// The wheel it turns before it moves the focus: over a control, or where the pointer was.
-    wheel: Option<Option<Control>>,
-    /// Whether it lets go of the held modifiers before `wheel`.
-    lets_go: bool,
-    /// What it reads before it moves the focus, and which of that it reads after `wheel`.
-    reads: HashSet<Control>,
-    reads_after_wheel: HashSet<Control>,
+    /// The wheels it turns before it moves the focus.
+    wheels: Vec<Wheel>,
+    /// What it reads that can tell its caller about a wheel turned before the call.
+    reads: HashSet<Read>,
+    /// The controls it types into.
+    typed: HashSet<Control>,
+    /// The arguments that it takes only to click or point there, or to type.
+    aimed: HashSet<usize>,
     /// Whether it leaves Alt, Control or Command held, when it changes the held modifiers.
     held: Option<bool>,
-    /// The turns whose focused field it does not read. Its caller can still read it.
+    /// The turns whose focused field it does not read, without their fixture. Its caller can still read the field.
     pending: Vec<Turn>,
+    /// Whether it, or a function it calls, sets `pointer_scoped_field_wheel(..)`.
+    by_pointer: bool,
 }
 
 impl Helper {
@@ -86,8 +120,10 @@ impl Helper {
             moves_focus: true,
             moves_pointer: true,
             reads: self.reads.union(&other.reads).cloned().collect(),
+            aimed: self.aimed.intersection(&other.aimed).copied().collect(),
             held: (self.held == Some(true) || other.held == Some(true)).then_some(true),
             pending,
+            by_pointer: self.by_pointer || other.by_pointer,
             ..Self::default()
         }
     }
@@ -97,9 +133,13 @@ impl Helper {
 #[derive(Clone)]
 enum Bound {
     Control(Control),
+    /// What the control with this label showed after these turns. It says nothing of a later turn.
+    Saved(String, Vec<Turn>),
     Closure(Rc<Helper>),
     /// A `&mut` reference, such as the fixture that a helper takes.
     Mutable,
+    /// A value made without a fixture that the code drove before, such as a new fixture.
+    Built,
     Other,
 }
 
@@ -123,13 +163,11 @@ impl WheelFocus {
         let mut functions = Functions::default();
         functions.visit_file(tree);
         let mut helpers = HashMap::new();
-        let mut by_pointer = false;
         for _ in 0..ROUNDS {
             let mut next: HashMap<String, Rc<Helper>> = HashMap::new();
             for (sig, block) in &functions.0 {
                 let mut body = Body::new(&helpers, params(sig));
                 body.visit_block(block);
-                by_pointer |= body.by_pointer;
                 let helper = Rc::new(body.helper());
                 next.entry(sig.ident.to_string())
                     .and_modify(|known| {
@@ -146,6 +184,7 @@ impl WheelFocus {
                 break;
             }
         }
+        let by_pointer = helpers.values().any(|helper| helper.by_pointer);
         Self { helpers, turns: Vec::new(), left: Vec::new(), taken: Vec::new(), fields: HashSet::new(), by_pointer }
     }
 
@@ -155,21 +194,25 @@ impl WheelFocus {
         body.visit_block(block);
         body.report_unrun();
         let name = sig.ident.to_string();
-        let Body { turns, fields, pending, taken, .. } = body;
-        self.turns.extend(turns);
+        let Body { turns, fields, pending, taken, by_pointer, .. } = body;
         self.fields.extend(fields);
         self.taken.extend(taken.into_iter().filter(|(from, _)| *from != name));
-        self.left.extend(pending.into_iter().map(|turn| (name.clone(), turn)));
+        if !by_pointer {
+            self.turns.extend(turns);
+            self.left.extend(pending.into_iter().map(|turn| (name.clone(), turn)));
+        }
     }
 
     pub(super) fn findings(self) -> Vec<Finding> {
         let Self { turns, left, taken, fields, by_pointer, .. } = self;
         let left = left.into_iter().filter(|turn| !taken.contains(turn)).map(|(_, turn)| turn);
-        // A text field does not take the wheel.
         let turned = turns.into_iter().chain(left);
-        let turned = turned.filter(|turn| !by_pointer && fields.contains(&turn.focused) && fields.contains(&turn.over));
+        // A fixture that a function takes can be one that sends the wheel by the pointer.
+        let turned = turned.filter(|turn| turn.built || !by_pointer);
+        // A text field does not take the wheel.
+        let turned = turned.filter(|turn| fields.contains(&turn.focused) && fields.contains(&turn.over));
         turned
-            .map(|Turn { focused, over, span }| {
+            .map(|Turn { focused, over, span, .. }| {
                 finding(
                     WHEEL_FOCUS,
                     span,
@@ -233,28 +276,51 @@ impl State {
     }
 }
 
+/// What a branch that may not run leaves behind.
+struct After {
+    state: State,
+    /// The turns before and in the branch whose focused field is not read, and those it typed over.
+    pending: Vec<Turn>,
+    turns: Vec<Turn>,
+    wheels: Vec<Wheel>,
+    refocused: bool,
+}
+
 struct Body<'h> {
     helpers: &'h HashMap<String, Rc<Helper>>,
     names: HashMap<String, Bound>,
     state: State,
     /// The fixture that the call around the current node drives.
     host: Option<String>,
+    /// The fixture that the call around the current node takes or is a method of, when it is only one.
+    reader: Option<String>,
+    /// The locals whose fixtures the code drove so far.
+    driven: HashSet<String>,
     /// The locals that the code gave another value so far.
     assigned: Vec<String>,
     moves_focus: bool,
     moves_pointer: bool,
-    wheel: Option<Option<Control>>,
-    /// Whether `wheel` went to a fixture, and was not only built.
-    wheel_sent: bool,
-    /// The turns since the focus moved last, while the test has not read the focused field since.
+    wheels: Vec<Wheel>,
+    /// The fixture that `wheels` went to, when they were not only built.
+    wheel_host: Option<String>,
+    /// The turns whose focused field the test has not read or typed into since.
     pending: Vec<Turn>,
-    /// Whether the body moved the focus to another control, after which it reads nothing for the turns of its caller.
+    /// Whether the body moved the focus to another control.
     refocused: bool,
-    reads: HashSet<Control>,
-    reads_after_wheel: HashSet<Control>,
-    /// Whether the body changed the held modifiers, and whether it did before `wheel`.
+    reads: HashSet<Read>,
+    typed: HashSet<Control>,
+    /// Whether the current node is in what an assertion checks, or in its message.
+    asserts: bool,
+    explains: bool,
+    /// Whether the current node only tells where to click or point, or what to type.
+    aims: bool,
+    /// Whether the current node only finds the control that a local names: `let field = h.target(label);`.
+    finds: bool,
+    /// The parameters that the body names to click or point there or to type, and those that it uses in another way.
+    aimed: HashSet<usize>,
+    used: HashSet<usize>,
+    /// Whether the body changed the held modifiers.
     holds: bool,
-    lets_go: bool,
     /// The closures in locals, and those that ran.
     closures: Vec<Rc<Helper>>,
     ran: Vec<Rc<Helper>>,
@@ -272,17 +338,24 @@ impl<'h> Body<'h> {
             names: names.into_iter().collect(),
             state: State::default(),
             host: None,
+            reader: None,
+            driven: HashSet::new(),
             assigned: Vec::new(),
             moves_focus: false,
             moves_pointer: false,
-            wheel: None,
-            wheel_sent: false,
+            wheels: Vec::new(),
+            wheel_host: None,
             pending: Vec::new(),
             refocused: false,
             reads: HashSet::new(),
-            reads_after_wheel: HashSet::new(),
+            typed: HashSet::new(),
+            asserts: false,
+            explains: false,
+            aims: false,
+            finds: false,
+            aimed: HashSet::new(),
+            used: HashSet::new(),
             holds: false,
-            lets_go: false,
             closures: Vec::new(),
             ran: Vec::new(),
             taken: Vec::new(),
@@ -296,7 +369,7 @@ impl<'h> Body<'h> {
         let State { host, focus, typed, number, pointer, held } = self.state;
         // `fn notch() -> Event` only builds a wheel, for the fixture of its caller. A body with a fixture keeps such an event
         // in a local, and when it sends that is not known.
-        let wheel = self.wheel.filter(|_| self.wheel_sent || host.is_none());
+        let wheels = if self.wheel_host.is_some() || host.is_none() { self.wheels } else { Vec::new() };
         Helper {
             host,
             moves_focus: self.moves_focus,
@@ -304,13 +377,27 @@ impl<'h> Body<'h> {
             number,
             moves_pointer: self.moves_pointer,
             pointer,
-            wheel,
-            lets_go: self.lets_go,
+            wheels,
             reads: self.reads,
-            reads_after_wheel: self.reads_after_wheel,
+            typed: self.typed,
+            aimed: self.aimed.difference(&self.used).copied().collect(),
             held: self.holds.then_some(held),
-            pending: self.pending,
+            pending: self.pending.into_iter().map(|turn| Turn { host: None, ..turn }).collect(),
+            by_pointer: self.by_pointer,
         }
+    }
+
+    /// Whether the code built the fixture `host` itself.
+    fn built(&self, host: &str) -> bool {
+        matches!(self.names.get(local_of(host)), Some(Bound::Built))
+    }
+
+    /// Whether the current call is about another fixture than the one of `turn`. The code built both and drove both, so
+    /// neither can be another name of the other one, or a copy of its fields.
+    fn is_elsewhere(&self, turn: &Turn) -> bool {
+        let (Some(turned), Some(reader)) = (&turn.host, &self.reader) else { return false };
+        let known = |host: &str| self.built(host) && self.driven.contains(local_of(host));
+        local_of(turned) != local_of(reader) && known(turned) && known(reader)
     }
 
     /// Whether the event at the current node is only built, after the test drove a fixture: `let notch = wheel_lines(1.0);`.
@@ -318,10 +405,22 @@ impl<'h> Body<'h> {
         self.host.is_none() && self.state.host.is_some()
     }
 
-    /// Keeps the pending turns as findings: the test moves on without reading the focused field.
-    fn report(&mut self) {
+    /// Follows a move of the focus to another control, after which the test can still check the field that had it.
+    fn move_on(&mut self) {
         self.refocused = true;
-        self.turns.append(&mut self.pending);
+        self.pending.iter_mut().for_each(|turn| turn.moved = true);
+    }
+
+    /// Follows text typed into a control: the turns that stepped it before it got the focus again are findings, since the
+    /// text takes the place of its value. Text typed while it kept the focus can go after the value.
+    fn type_over(&mut self, control: &Control) {
+        self.typed.insert(control.clone());
+        let Control::Label(label) = control else { return };
+        let pending = std::mem::take(&mut self.pending);
+        let gone = |turn: &Turn| turn.moved && turn.focused == *label && !self.is_elsewhere(turn);
+        let (gone, kept): (Vec<Turn>, Vec<Turn>) = pending.into_iter().partition(gone);
+        self.turns.extend(gone);
+        self.pending = kept;
     }
 
     /// Keeps the turns of the closures that the body never runs: no code after them can read the focused field.
@@ -331,25 +430,41 @@ impl<'h> Body<'h> {
     }
 
     /// Follows a read of a control, which tells the test which one of two fields stepped.
-    fn read(&mut self, control: &Control) {
-        if let Control::Label(label) = control {
-            self.pending.retain(|turn| turn.focused != *label);
+    fn read(&mut self, read: Read) {
+        if self.explains {
+            return;
         }
-        if !self.refocused {
-            self.reads.insert(control.clone());
-            self.reads_after_wheel.insert(control.clone());
+        if let Control::Label(label) = &read.control {
+            let pending = std::mem::take(&mut self.pending);
+            let unread = |turn: &Turn| turn.focused != *label || (turn.moved && !read.checked) || self.is_elsewhere(turn);
+            self.pending = pending.into_iter().filter(unread).collect();
+        }
+        if !self.refocused || (read.checked && !self.typed.contains(&read.control)) {
+            self.wheels.iter_mut().for_each(|wheel| {
+                wheel.reads.insert(read.clone());
+            });
+            self.reads.insert(read);
         }
     }
 
-    /// Takes over the turns that a function or closure leaves pending; `held` tells whether the fixture held one of
-    /// [`VIEW_KEYS`] before the call.
-    fn take_pending(&mut self, helper: &Helper, held: bool) {
+    /// Follows a mention of a control outside `number(..)`.
+    fn mention(&mut self, control: Control) {
+        if !self.aims {
+            self.read(Read { control, checked: self.asserts });
+        }
+    }
+
+    /// Takes over the turns that a function or closure leaves pending on the fixture `host`; `held` tells whether the
+    /// fixture held one of [`VIEW_KEYS`] before the call.
+    fn take_pending(&mut self, helper: &Helper, held: bool, host: Option<&String>) {
         if held && helper.held.is_none() {
             return;
         }
         for turn in &helper.pending {
-            if !self.pending.contains(turn) {
-                self.pending.push(turn.clone());
+            let built = turn.built || host.is_some_and(|host| self.built(host));
+            let turn = Turn { host: host.cloned(), built, ..turn.clone() };
+            if !self.pending.iter().any(|known| known.same(&turn)) {
+                self.pending.push(turn);
             }
         }
     }
@@ -363,6 +478,7 @@ impl<'h> Body<'h> {
 
     /// Forgets the state of another fixture than the one that the current call drives.
     fn turn_to_host(&mut self) {
+        self.driven.extend(self.host.as_deref().map(|host| local_of(host).to_owned()));
         if self.state.host != self.host {
             self.state = State { host: self.host.clone(), ..State::default() };
         }
@@ -371,7 +487,7 @@ impl<'h> Body<'h> {
     fn focus(&mut self, focus: Option<Control>) {
         // After Tab or Escape, a test can still read the field that had the focus.
         if focus.is_some() {
-            self.report();
+            self.move_on();
         }
         self.turn_to_host();
         self.moves_focus = true;
@@ -385,6 +501,9 @@ impl<'h> Body<'h> {
         self.turn_to_host();
         self.state.typed = self.state.focus.is_some();
         self.state.number |= number && self.state.typed;
+        if let Some(focus) = self.state.focus.clone() {
+            self.type_over(&focus);
+        }
         if let (true, Some(Control::Label(label))) = (number, &self.state.focus) {
             self.fields.insert(label.clone());
         }
@@ -412,18 +531,27 @@ impl<'h> Body<'h> {
         if self.state.held {
             return;
         }
-        if !self.moves_focus && !self.wheel_sent && (self.state.pointer.is_some() || !self.moves_pointer) {
-            self.wheel = Some(self.state.pointer.clone());
-            self.wheel_sent = self.host.is_some();
-            // The state here holds none of them.
-            self.lets_go = self.holds;
-            self.reads_after_wheel.clear();
+        // A caller turns every one of them on one fixture.
+        let same_host = self.wheel_host.is_none() || self.wheel_host == self.host;
+        if !self.moves_focus && same_host && (self.state.pointer.is_some() || !self.moves_pointer) {
+            if self.wheel_host.is_none() {
+                self.wheels.clear();
+                self.wheel_host.clone_from(&self.host);
+            }
+            // The state here holds none of the modifiers.
+            let wheel = Wheel { over: self.state.pointer.clone(), lets_go: self.holds, reads: HashSet::new() };
+            // One more like the last is told by the same reads.
+            if self.wheels.last() != Some(&wheel) {
+                self.wheels.push(wheel);
+            }
         }
         if let State { focus: Some(Control::Label(focused)), typed: true, pointer: Some(Control::Label(over)), .. } = &self.state
             && focused != over
-            && self.pending.iter().all(|turn| turn.focused != *focused || turn.over != *over)
+            && self.pending.iter().all(|turn| turn.focused != *focused || turn.over != *over || turn.host != self.host)
         {
-            self.pending.push(Turn { focused: focused.clone(), over: over.clone(), span });
+            let built = self.host.as_deref().is_some_and(|host| self.built(host));
+            let turn = Turn { focused: focused.clone(), over: over.clone(), span, host: self.host.clone(), built, moved: false };
+            self.pending.push(turn);
         }
     }
 
@@ -460,6 +588,35 @@ impl<'h> Body<'h> {
         }
     }
 
+    /// Whether an expression only names a control or tells where it is, and reads no value of it:
+    /// `h.target("Width").center()`, and not `h.target("Width").value`. A function of the file can read the control that it
+    /// finds.
+    fn locates(&self, expr: &Expr) -> bool {
+        let finds = |name: &syn::Ident, args: &Punctuated<Expr, Token![,]>| {
+            let name = name.to_string();
+            let word = |word: &str| matches!(word, "by" | "label" | "target" | "field" | "find" | "named" | "rect");
+            let known = self.helpers.contains_key(&name) || self.names.contains_key(&name);
+            !args.is_empty() && !known && name.split('_').all(word) && args.iter().all(|arg| self.locates(arg))
+        };
+        match peel(expr) {
+            Expr::Lit(syn::ExprLit { lit: Lit::Str(_), .. }) | Expr::Path(_) => true,
+            Expr::Field(f) => matches!(&f.member, Member::Named(name) if name == "rect") && self.locates(&f.base),
+            Expr::Try(t) => self.locates(&t.expr),
+            // An offset can hold the value of a control: `field.center() + vec2(field.value.len() as f32, 0.0)`.
+            Expr::Binary(b) if matches!(b.op, BinOp::Add(_) | BinOp::Sub(_)) => {
+                let offset = Words::of(b.right.to_token_stream());
+                let named = |(name, bound): (&String, &Bound)| matches!(bound, Bound::Control(_)) && offset.has(name);
+                self.locates(&b.left) && offset.strings.is_empty() && !self.names.iter().any(named)
+            }
+            Expr::MethodCall(m) => {
+                let place = matches!(m.method.to_string().as_str(), "center" | "rect" | "unwrap" | "expect");
+                finds(&m.method, &m.args) || (place && self.locates(&m.receiver))
+            }
+            Expr::Call(c) => matches!(&*c.func, Expr::Path(p) if p.path.segments.last().is_some_and(|name| finds(&name.ident, &c.args))),
+            _ => false,
+        }
+    }
+
     /// The closure or the function of the file that a call runs.
     fn known(&mut self, name: &str, method: bool) -> Option<Rc<Helper>> {
         if let (false, Some(Bound::Closure(helper))) = (method, self.names.get(name)) {
@@ -468,6 +625,7 @@ impl<'h> Body<'h> {
             return Some(helper);
         }
         let helper = self.helpers.get(name).cloned()?;
+        self.by_pointer |= helper.by_pointer;
         self.taken.extend(helper.pending.iter().map(|turn| (name.to_owned(), turn.clone())));
         Some(helper)
     }
@@ -480,9 +638,12 @@ impl<'h> Body<'h> {
         }
     }
 
-    fn read_all(&mut self, controls: &HashSet<Control>, args: &Punctuated<Expr, Token![,]>) {
-        let read: Vec<Control> = controls.iter().filter_map(|control| self.resolve(control, args)).collect();
-        read.iter().for_each(|control| self.read(control));
+    fn read_all(&mut self, reads: &HashSet<Read>, args: &Punctuated<Expr, Token![,]>) {
+        for Read { control, checked } in reads {
+            if let Some(control) = self.resolve(control, args) {
+                self.read(Read { control, checked: *checked });
+            }
+        }
     }
 
     /// Follows the call of a function of the file or of a closure in a local.
@@ -492,19 +653,33 @@ impl<'h> Body<'h> {
         self.read_all(&helper.reads, args);
         if helper.moves_focus && !args.is_empty() {
             // The name of the field to focus next does not read the field.
-            self.report();
+            self.move_on();
         }
-        args.iter().for_each(|arg| self.visit_expr(arg));
-        if let Some(over) = &helper.wheel {
-            if let Some(over) = over {
+        for (i, arg) in args.iter().enumerate() {
+            // The name of a field that the function only clicks or points at reads nothing.
+            let aims = self.aims || (helper.aimed.contains(&i) && self.locates(arg));
+            let outer = std::mem::replace(&mut self.aims, aims);
+            self.visit_expr(arg);
+            self.aims = outer;
+        }
+        for wheel in &helper.wheels {
+            if let Some(over) = &wheel.over {
                 self.point(self.resolve(over, args));
             }
-            if helper.lets_go {
+            if wheel.lets_go {
                 self.hold(false);
             }
             if !holds_view_key(args) {
                 self.turn_wheel(span);
-                self.read_all(&helper.reads_after_wheel, args);
+                self.read_all(&wheel.reads, args);
+            }
+        }
+        if helper.moves_focus && !helper.typed.is_empty() {
+            self.move_on();
+        }
+        for control in &helper.typed {
+            if let Some(control) = self.resolve(control, args) {
+                self.type_over(&control);
             }
         }
         if helper.moves_focus {
@@ -520,7 +695,10 @@ impl<'h> Body<'h> {
         if let Some(held) = helper.held {
             self.hold(held);
         }
-        self.take_pending(helper, held);
+        // A call that takes two fixtures can turn the wheel on either one.
+        let only = |host: &String| self.host.as_ref() == Some(host) && args.iter().all(|arg| !self.lends(arg) || host_of(arg).as_ref() == Some(host));
+        let host = self.reader.clone().filter(only);
+        self.take_pending(helper, held, host.as_ref());
     }
 
     /// Follows a closure that a call takes. It runs in the call, or not at all.
@@ -533,7 +711,7 @@ impl<'h> Body<'h> {
         if let Some(held) = helper.held {
             self.hold(held);
         }
-        self.take_pending(helper, held);
+        self.take_pending(helper, held, None);
     }
 
     /// Follows the call of a function (`method` false) or a method.
@@ -541,10 +719,10 @@ impl<'h> Body<'h> {
         if name == "number"
             && let Some(control) = args.iter().find_map(|arg| self.control(arg))
         {
-            self.read(&control);
-            if let Control::Label(label) = control {
-                self.fields.insert(label);
+            if let Control::Label(label) = &control {
+                self.fields.insert(label.clone());
             }
+            self.read(Read { control, checked: true });
         }
         if let Some(helper) = self.known(name, method) {
             self.run(&helper, args, span);
@@ -575,22 +753,27 @@ impl<'h> Body<'h> {
             )
         };
         let clicks = matches!(name, "click" | "click_at" | "double_click" | "double_click_at" | "triple_click" | "triple_click_at");
+        let types = matches!(name, "type_text" | "type_key" | "Text" | "Paste");
+        let points = matches!(name, "moved" | "pointer_moved" | "PointerMoved" | "hover" | "hover_at");
         if clicks && !args.is_empty() {
-            self.report();
+            self.move_on();
         }
+        let outer = self.aims;
+        self.aims |= clicks || types || points;
         args.iter().for_each(|arg| self.visit_expr(arg));
+        self.aims = outer;
         let first = || args.iter().find_map(|arg| self.control(arg));
         if clicks {
             let control = first();
             self.focus(control.clone());
             self.point(control);
-        } else if matches!(name, "type_text" | "type_key" | "Text" | "Paste") {
+        } else if types {
             if leaves(&words) {
                 self.lose_focus();
             } else {
                 self.typed(numbers(args));
             }
-        } else if matches!(name, "moved" | "pointer_moved" | "PointerMoved" | "hover" | "hover_at") {
+        } else if points {
             let control = first();
             self.point(control);
         } else if matches!(name, "wheel" | "wheel_lines" | "trackpad") {
@@ -650,6 +833,12 @@ impl<'h> Body<'h> {
     fn closure(&mut self, e: &ExprClosure) -> Helper {
         let mut body = Body::new(self.helpers, Vec::new());
         body.names.clone_from(&self.names);
+        body.driven.clone_from(&self.driven);
+        let words = Words::of(e.body.to_token_stream());
+        self.used.extend(self.names.iter().filter_map(|(name, bound)| match bound {
+            Bound::Control(Control::Param(i)) if words.has(name) => Some(*i),
+            _ => None,
+        }));
         // An outer parameter has no place in the closure's arguments.
         body.names.values_mut().filter(|bound| matches!(bound, Bound::Control(Control::Param(_)))).for_each(|bound| *bound = Bound::Other);
         for (i, pat) in e.inputs.iter().enumerate() {
@@ -692,24 +881,74 @@ impl<'h> Body<'h> {
 
     /// What a local with the value `init` is bound to.
     fn bound(&self, init: &Expr) -> Bound {
-        if self.lends(init) { Bound::Mutable } else { self.control(init).map_or(Bound::Other, Bound::Control) }
+        if self.lends(init) {
+            return Bound::Mutable;
+        }
+        if saves_value(init) {
+            return match self.control(init) {
+                Some(Control::Label(label)) => Bound::Saved(label, self.pending.clone()),
+                _ => Bound::Other,
+            };
+        }
+        if let Some(control) = self.control(init) {
+            return Bound::Control(control);
+        }
+        // `h.left()` and `(&mut left, &mut right)` hold a fixture that has a name already.
+        let words = Words::of(init.to_token_stream());
+        let borrows = host_of(init).is_some() || words.has("mut") || self.driven.iter().any(|local| words.has(local));
+        if borrows { Bound::Other } else { Bound::Built }
     }
 
-    /// Runs `read` on a call that drives the fixture `host`, or on one inside the call around it.
-    fn driving(&mut self, host: Option<String>, read: impl FnOnce(&mut Self)) {
-        let outer = self.host.clone();
+    /// Runs `read` on a call that drives the fixture `host`, or on one inside the call around it, and that is about the
+    /// fixture `reader`.
+    fn driving(&mut self, host: Option<String>, reader: Option<String>, read: impl FnOnce(&mut Self)) {
+        let outer = (self.host.clone(), std::mem::replace(&mut self.reader, reader));
         if host.is_some() {
             self.host = host;
         }
         read(self);
-        self.host = outer;
+        (self.host, self.reader) = outer;
     }
 
     /// Runs `read` on a branch that may not run.
-    fn branch(&mut self, read: impl FnOnce(&mut Self)) -> State {
-        let before = self.state.clone();
+    fn branch(&mut self, read: impl FnOnce(&mut Self)) -> After {
+        let (state, pending, wheels, refocused) = (self.state.clone(), self.pending.clone(), self.wheels.clone(), self.refocused);
+        let turns = std::mem::take(&mut self.turns);
         self.scope(read);
-        std::mem::replace(&mut self.state, before)
+        After {
+            state: std::mem::replace(&mut self.state, state),
+            pending: std::mem::replace(&mut self.pending, pending),
+            turns: std::mem::replace(&mut self.turns, turns),
+            wheels: std::mem::replace(&mut self.wheels, wheels),
+            refocused: std::mem::replace(&mut self.refocused, refocused),
+        }
+    }
+
+    /// Goes on after one of `branches`. A read on one of them counts for the turns before them, and not for those on
+    /// another one.
+    fn join(&mut self, branches: Vec<After>) {
+        let Some(state) = branches.iter().map(|after| after.state.clone()).reduce(State::merge) else { return };
+        self.state = state;
+        self.refocused = branches.iter().all(|after| after.refocused);
+        let mut read = std::mem::take(&mut self.pending);
+        read.retain(|turn| !branches.iter().all(|after| after.pending.iter().chain(&after.turns).any(|left| left.same(turn))));
+        let unread = |turn: &Turn| !read.iter().any(|read| read.same(turn));
+        let before = self.wheels.len();
+        for After { pending, turns, wheels, .. } in branches {
+            for (i, wheel) in wheels.into_iter().enumerate() {
+                match self.wheels.get_mut(i).filter(|_| i < before) {
+                    Some(known) => known.reads.extend(wheel.reads),
+                    None => self.wheels.push(wheel),
+                }
+            }
+            self.turns.extend(turns.into_iter().filter(unread));
+            for turn in pending.into_iter().filter(unread) {
+                match self.pending.iter_mut().find(|known| known.same(&turn)) {
+                    Some(known) => known.moved &= turn.moved,
+                    None => self.pending.push(turn),
+                }
+            }
+        }
     }
 }
 
@@ -724,6 +963,29 @@ fn host_of(expr: &Expr) -> Option<String> {
         Expr::Index(i) => Some(format!("{}[{}]", host_of(&i.expr)?, i.index.to_token_stream())),
         Expr::Path(p) => Some(p.path.get_ident()?.to_string()),
         _ => None,
+    }
+}
+
+/// Whether a field or a method tells what a control shows. In a click argument it is a read, and not a place.
+fn tells_value(name: &syn::Ident) -> bool {
+    matches!(name.to_string().as_str(), "number" | "text" | "text_of" | "value" | "value_of")
+}
+
+/// Whether an expression is what a control shows now, or is made of it: `h.number("Width") - 1.0`, `field.value.clone()`.
+fn saves_value(expr: &Expr) -> bool {
+    // `field_number("Width")`, and not `find_number("Width")`, which gives the control.
+    let reads = |name: &syn::Ident| {
+        let name_text = name.to_string();
+        let finds = name_text.split('_').any(|word| matches!(word, "by" | "find" | "label" | "named" | "rect" | "target"));
+        tells_value(name) || (!finds && ["_number", "_text", "_value"].iter().any(|end| name_text.ends_with(end)))
+    };
+    match peel(expr) {
+        Expr::Field(f) => matches!(&f.member, Member::Named(name) if tells_value(name)) || saves_value(&f.base),
+        Expr::Try(t) => saves_value(&t.expr),
+        Expr::Binary(b) => saves_value(&b.left) || saves_value(&b.right),
+        Expr::MethodCall(m) => reads(&m.method) || saves_value(&m.receiver),
+        Expr::Call(c) => matches!(&*c.func, Expr::Path(p) if p.path.segments.last().is_some_and(|name| reads(&name.ident))),
+        _ => false,
     }
 }
 
@@ -799,11 +1061,20 @@ impl<'ast> Visit<'ast> for Body<'_> {
                     self.closures.push(Rc::clone(&closure));
                     Bound::Closure(closure)
                 } else {
+                    // The body can still read the control through the local, which `let Ok(value) = ..` does not name.
+                    let finds = bound_name(&local.pat).is_some() && self.control(&init.expr).is_some() && self.locates(&init.expr);
+                    let outer = std::mem::replace(&mut self.finds, finds);
                     self.visit_expr(&init.expr);
+                    self.finds = outer;
                     self.bound(&init.expr)
                 };
                 if let Some((_, diverges)) = &init.diverge {
-                    self.branch(|body| body.visit_expr(diverges));
+                    let state = self.state.clone();
+                    let other = self.branch(|body| body.visit_expr(diverges));
+                    let on = self.branch(|_| {});
+                    self.join(vec![other, on]);
+                    // The code after it runs on one of the two only.
+                    self.state = state;
                 }
                 bound
             }
@@ -818,43 +1089,46 @@ impl<'ast> Visit<'ast> for Body<'_> {
     }
 
     fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
-        let mut then = State::default();
+        let mut branches = Vec::new();
         // `if let` binds names for the first branch only.
         self.scope(|body| {
             body.visit_expr(&e.cond);
-            then = body.branch(|body| body.visit_block(&e.then_branch));
+            branches.push(body.branch(|body| body.visit_block(&e.then_branch)));
         });
-        if let Some((_, other)) = &e.else_branch {
-            self.visit_expr(other);
-        }
-        self.state = then.merge(self.state.clone());
+        branches.push(self.branch(|body| {
+            if let Some((_, other)) = &e.else_branch {
+                body.visit_expr(other);
+            }
+        }));
+        self.join(branches);
     }
 
     fn visit_expr_match(&mut self, e: &'ast syn::ExprMatch) {
         self.visit_expr(&e.expr);
-        let after = e.arms.iter().map(|arm| {
+        let arm = |arm: &'ast syn::Arm| {
             self.branch(|body| {
                 body.bind(&arm.pat, Bound::Other);
                 visit::visit_arm(body, arm);
             })
-        });
-        if let Some(state) = after.reduce(State::merge) {
-            self.state = state;
-        }
+        };
+        let arms = e.arms.iter().map(arm).collect();
+        self.join(arms);
     }
 
     fn visit_expr_for_loop(&mut self, e: &'ast syn::ExprForLoop) {
         self.visit_expr(&e.expr);
-        let after = self.branch(|body| {
+        let runs = self.branch(|body| {
             body.bind(&e.pat, Bound::Other);
             body.visit_block(&e.body);
         });
-        self.state = after.merge(self.state.clone());
+        let skips = self.branch(|_| {});
+        self.join(vec![runs, skips]);
     }
 
     fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
-        let after = self.branch(|body| visit::visit_expr_while(body, e));
-        self.state = after.merge(self.state.clone());
+        let runs = self.branch(|body| visit::visit_expr_while(body, e));
+        let skips = self.branch(|_| {});
+        self.join(vec![runs, skips]);
     }
 
     fn visit_expr_closure(&mut self, e: &'ast ExprClosure) {
@@ -873,18 +1147,34 @@ impl<'ast> Visit<'ast> for Body<'_> {
                         Some(Bound::Closure(helper)) => helper.host.clone(),
                         _ => None,
                     });
-                    self.driving(host, |body| body.call(&name, &e.args, false, e.span()));
+                    let mut taken = e.args.iter().filter(|arg| matches!(arg, Expr::Reference(_)));
+                    let reader = taken.next().filter(|_| taken.next().is_none()).and_then(host_of);
+                    self.driving(host, reader, |body| body.call(&name, &e.args, false, e.span()));
                 }
             }
             _ => visit::visit_expr_call(self, e),
         }
     }
 
+    fn visit_expr_field(&mut self, e: &'ast syn::ExprField) {
+        let outer = self.aims;
+        self.aims &= !matches!(&e.member, Member::Named(name) if tells_value(name));
+        visit::visit_expr_field(self, e);
+        self.aims = outer;
+    }
+
     fn visit_expr_method_call(&mut self, e: &'ast ExprMethodCall) {
+        if self.aims && tells_value(&e.method) {
+            self.aims = false;
+            self.visit_expr_method_call(e);
+            self.aims = true;
+            return;
+        }
         self.visit_expr(&e.receiver);
         let off = matches!(e.args.first(), Some(Expr::Lit(syn::ExprLit { lit: Lit::Bool(on), .. })) if !on.value);
         self.by_pointer |= e.method == "pointer_scoped_field_wheel" && !off;
-        self.driving(host_of(&e.receiver), |body| body.call(&e.method.to_string(), &e.args, true, e.method.span()));
+        let host = host_of(&e.receiver);
+        self.driving(host.clone(), host, |body| body.call(&e.method.to_string(), &e.args, true, e.method.span()));
     }
 
     fn visit_expr_assign(&mut self, e: &'ast syn::ExprAssign) {
@@ -913,32 +1203,68 @@ impl<'ast> Visit<'ast> for Body<'_> {
 
     // A test that reads the focused field after the wheel checks which one of the two steps.
     fn visit_expr_path(&mut self, e: &'ast syn::ExprPath) {
-        let Some(name) = e.path.get_ident() else { return };
+        // `harness(scoped_root)` or `harness(Rig::scoped)` can call the function.
+        let runs = |name: &syn::Ident| self.helpers.get(&name.to_string()).is_some_and(|helper| helper.by_pointer);
+        let Some(name) = e.path.get_ident() else {
+            self.by_pointer |= e.path.segments.last().is_some_and(|name| runs(&name.ident));
+            return;
+        };
         match self.names.get(&name.to_string()) {
             Some(Bound::Control(control @ Control::Label(_))) => {
                 let control = control.clone();
-                self.read(&control);
+                self.mention(control);
+            }
+            Some(Bound::Control(Control::Param(i))) => {
+                if self.aims {
+                    self.aimed.insert(*i);
+                } else if !self.finds && !self.explains {
+                    self.used.insert(*i);
+                }
+            }
+            Some(Bound::Saved(label, turns)) if self.asserts && !self.explains && !self.aims => {
+                self.pending.retain(|turn| turn.focused != *label || !turns.iter().any(|saved| saved.same(turn)));
             }
             Some(Bound::Closure(closure)) => {
                 let closure = Rc::clone(closure);
                 self.ran.push(Rc::clone(&closure));
                 self.lend_closure(&closure);
             }
+            None => self.by_pointer |= runs(name),
             _ => {}
         }
     }
 
     fn visit_lit_str(&mut self, label: &'ast syn::LitStr) {
-        self.read(&Control::Label(label.value()));
+        let text = label.value();
+        // `format!("{label}: 131")` uses the parameter `label`.
+        let holds = |name: &str| text.contains(&format!("{{{name}}}")) || text.contains(&format!("{{{name}:"));
+        // The message of an assertion uses nothing.
+        if !self.explains {
+            self.used.extend(self.names.iter().filter_map(|(name, bound)| match bound {
+                Bound::Control(Control::Param(i)) if holds(name) => Some(*i),
+                _ => None,
+            }));
+        }
+        self.mention(Control::Label(text));
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
-        let asserts = mac.path.segments.last().is_some_and(|name| name.ident.to_string().split('_').any(|word| word == "assert"));
-        for arg in macro_args(mac) {
-            // The message of an assertion reads nothing.
+        let name = mac.path.segments.last().map(|name| name.ident.to_string()).unwrap_or_default();
+        let asserts = name.split('_').any(|word| word == "assert");
+        // The arguments after these are the message of the assertion, which reads nothing.
+        let checked = match name.trim_start_matches("debug_") {
+            "assert" => 1,
+            "assert_eq" | "assert_ne" => 2,
+            _ => usize::MAX,
+        };
+        let outer = (self.asserts, self.explains);
+        self.asserts |= asserts;
+        for (i, arg) in macro_args(mac).iter().enumerate() {
+            self.explains |= i >= checked;
             if !(asserts && matches!(arg, Expr::Lit(_))) {
-                Body::visit_expr(self, &arg);
+                Body::visit_expr(self, arg);
             }
         }
+        (self.asserts, self.explains) = outer;
     }
 }
