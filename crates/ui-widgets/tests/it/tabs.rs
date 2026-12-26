@@ -634,6 +634,35 @@ fn vertical_and_horizontal_wheels_browse_overflow_without_selecting_a_document()
     assert_eq!(*visible.borrow(), before);
 }
 
+/// Browsing forward reaches the last tab whatever widths the look keeps: whole titles, shrunk tabs, or shrunk tabs
+/// beside a first one at its whole title.
+#[trial]
+fn wheel_browsing_reaches_the_last_tab_under_every_look() {
+    use craft_ui::testing::pointer;
+    for look in [DocumentTabLook::Whole, DocumentTabLook::Shrinking, DocumentTabLook::Fitting] {
+        let visible = Rc::new(RefCell::new(Vec::new()));
+        let seen = visible.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys: Vec<usize> = (0..20).collect();
+            let source = keyed(&keys, |key: &usize| *key);
+            let id = ui.scope_id().with("tab viewport");
+            let out = TabStrip::new("Documents")
+                .shown(0)
+                .wheel_browse(id)
+                .show_items(ui, &source, &mut |key, _| Tab::new(format!("Document number {key}.pdf")));
+            *seen.borrow_mut() = out.tab_rects.iter().map(|(key, _)| *key).collect();
+        });
+        fixture.root_value(look).room(egui::vec2(520.0, 100.0)).settle();
+        assert!(visible.borrow().len() < 20, "the tabs overflow under {look:?}");
+        let at = fixture.by_label("Document number 0.pdf").unwrap().center();
+        fixture.frame(vec![pointer::moved(at)]).idle(1);
+        for _ in 0..40 {
+            fixture.frame(vec![pointer::wheel_lines(-1.0)]).idle(2);
+        }
+        assert!(visible.borrow().contains(&19), "browsing forward reaches the last tab under {look:?}, shown: {:?}", visible.borrow());
+    }
+}
+
 /// With just one slot, the active last tab is the initial visible anchor and browsing can reach index zero.
 #[trial]
 fn a_backward_wheel_from_the_only_visible_last_tab_reaches_the_first() {

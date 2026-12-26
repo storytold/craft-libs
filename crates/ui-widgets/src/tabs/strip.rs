@@ -552,11 +552,22 @@ impl StripLayout {
         {
             // Reserve the existing overflow button, including at the far end where only earlier tabs are hidden.
             let room = available - fit.overflow_width;
+            // Walk back with the widths the sub-fit keeps: whole tabs keep their natural widths and shrinking ones go
+            // down to their floors, except the window's first tab where the fit keeps the shown tab's width.
+            let least = |at: usize| match mode {
+                FitMode::Whole => padded[at],
+                FitMode::Shrink { .. } => padded[at].min(floors[at]),
+            };
+            let first_width = |at: usize| match mode {
+                FitMode::Shrink { keep_selected: true } => padded[at],
+                _ => least(at),
+            };
             let mut start = padded.len() - 1;
-            let mut used = padded[start].min(floors[start]);
-            while start > 0 && used + padded[start - 1].min(floors[start - 1]) <= room {
+            // The room the tabs after `start` take.
+            let mut after = 0.0;
+            while start > 0 && first_width(start - 1) + least(start) + after <= room {
+                after += least(start);
                 start -= 1;
-                used += padded[start].min(floors[start]);
             }
             let start = first.min(start);
             let visible = fit_from(start, 0, &[], room, 0.0);
