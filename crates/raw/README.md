@@ -206,7 +206,7 @@ another project to fill a gap. The derivation records of the maker formats that 
 `craft-tiff` (IFD parsing and writing), `craft-crw` (feature `crw`), `miniz_oxide` (Deflate),
 `zune-jpeg` (the 8-bit baseline JPEG of lossy DNG tiles: `craft-jpeg` covers the JPEG processes
 baseline decoders lack and sends baseline frames to one), `jxl-oxide` (feature `jxl`), `rayon`,
-`serde`, `thiserror`, `chrono` (feature `crw`: the plausibility of a capture time).
+`serde`, `thiserror`, `jiff` (feature `crw`: the plausibility of a capture time).
 
 ## Tests
 
