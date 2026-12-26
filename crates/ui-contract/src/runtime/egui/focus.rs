@@ -138,13 +138,6 @@ pub(crate) fn give_back(ctx: &Context, held: Held, never_surrender: impl FnOnce(
     Some(id)
 }
 
-/// Keeps egui from surrendering the focus of `id`, a component's widget that holds it, on a press or click elsewhere: a
-/// focus egui's own widget took again (a text edit requests focus on its click) goes back to the app's rule, and the
-/// runtime moves this focus on press (8.3).
-pub(crate) fn hold(ctx: &Context, id: Id) {
-    ctx.memory_mut(|memory| memory.set_focus_surrender(id, SurrenderFocusOn::Never));
-}
-
 /// The widget that holds key focus, with the keys it keeps.
 pub(crate) fn holder(ctx: &Context) -> Option<(Id, KeyFilter)> {
     ctx.memory(|memory| {
