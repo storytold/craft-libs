@@ -526,6 +526,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// accessibility, custom steppers and fields without this opt-in retain their existing rules.
     #[prop(flag)]
     dialog_step_keys: bool,
+    /// Plain and Shift Up and Down add or take away the step (Shift ten steps) from the value as it is, keeping its
+    /// decimals, as `step_keeps_decimals` does, but only for those two arrow keys: Alt and Ctrl arrows, Page keys, the
+    /// step buttons and the wheel keep their existing rules. The range still holds.
+    #[prop(flag)]
+    arrow_steps_keep_decimals: bool,
     /// The arrow keys, the step buttons and the wheel move by whole steps whatever decimals the field shows: Alt takes
     /// the plain step instead of a tenth of it, and a wheel notch lands where the same arrow key does. For a field that
     /// shows typed values finer than its step. A label scrub keeps its Alt tenth.
@@ -796,6 +801,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             shift_fine_arrows: false,
             proportional_wheel: false,
             dialog_step_keys: false,
+            arrow_steps_keep_decimals: false,
             whole_steps: false,
             whole_scalar_values: false,
             step_from_typed: false,
@@ -1825,7 +1831,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 // dropping the draft below ends the run without putting back the value from before it.
                 cx.commit();
             }
-            let stepped = self.step_by(cx, notches, scale, from_typed && invalid && empty, (bar || self.dialog_step_keys) && vertical);
+            // On macOS a Ctrl arrow arrives plain, so the key itself is read, as for `bar_ctrl`.
+            let plain_arrow = self.arrow_steps_keep_decimals && !mods.lead && !mods.fine && !cx.modifiers().ctrl;
+            let as_is = (bar || self.dialog_step_keys || plain_arrow) && vertical;
+            let stepped = self.step_by(cx, notches, scale, from_typed && invalid && empty, as_is);
             if from_typed {
                 // A draft that is no value goes: the step starts from blank or the applied value, and its text
                 // replaces the draft.

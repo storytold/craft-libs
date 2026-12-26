@@ -45,6 +45,7 @@ pub(crate) mod layer_style_range_alerts;
 pub(crate) mod layer_style_stroke_max_ten;
 pub(crate) mod levels_channel_shortcuts;
 pub(crate) mod levels_dialog_layout;
+pub(crate) mod levels_shift_step;
 pub(crate) mod liquify;
 pub(crate) mod live_preview;
 pub(crate) mod marquee_shift_shorter_side;

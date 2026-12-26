@@ -381,7 +381,11 @@ impl<'a> LevelsPanel<'a> {
 
                 // A frame may run its body more than once in a pass: each run shows the editor anew.
                 let editor = || {
-                    let editor = LevelsEditor::new(name.clone(), Bind::given(value)).channel(color).stale(stale);
+                    let mut editor = LevelsEditor::new(name.clone(), Bind::given(value)).channel(color).stale(stale);
+                    // Properties' fields step from the value as it is; the dialog's keep stepping to the next multiple.
+                    if !context.is_dialog() {
+                        editor = editor.steps_as_is();
+                    }
                     match &data {
                         Some(data) => editor.histogram(data),
                         None => editor,
