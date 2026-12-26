@@ -619,6 +619,11 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         values.set(EdgeReach(self.edge_reach(cx.style).unwrap_or(0.0)));
     }
 
+    /// The arrow collapses the column, and the collapsed column's arrow in its place expands it.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == CHEVRON)
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let sizes = cx.style.sizes;
         let (rect, rtl, ctx) = (cx.rect, cx.flow.is_rtl(), cx.core.ctx.clone());

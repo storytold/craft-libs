@@ -1723,6 +1723,11 @@ impl Component for TrackRow<'_> {
         }
     }
 
+    /// A group header's disclosure; the switches are components of their own.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == GROUP_FOLD)
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if self.group.is_some() {
             self.group_update(cx);

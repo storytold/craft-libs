@@ -172,7 +172,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     });
     let held_press = |press: &Press| press.repeat && press.release.is_some_and(|key| held_over.contains(&key));
     let mut routed: HashMap<Option<Id>, Routed> = HashMap::new();
-    let mut activated = IdMap::default();
+    let mut activated: IdMap<(Id, bool)> = IdMap::default();
     let mut consumed = vec![Taken::No; batch.presses.len()];
     let scalar_owned = route_scalar_rows(ctx, &scalar_rows, target.as_ref(), press_captured, &batch, &mut routed, &mut consumed);
     // Whether a component took each text of the pass, as typing, type-ahead or digits; and whether the framework took
@@ -1343,7 +1343,7 @@ fn apply_press(
     press: &Press,
     route: PressRoute,
     routed: &mut HashMap<Option<Id>, Routed>,
-    activated: &mut IdMap<Id>,
+    activated: &mut IdMap<(Id, bool)>,
 ) -> Taken {
     let stop = &rec.stop;
     let id = Some(stop.id);
@@ -1364,7 +1364,7 @@ fn apply_press(
                 push(routed, id, Intent::Move(mv, mods), horizontal);
             }
         }
-        PressRoute::Activate => route_activate(ctx, rec, routed, activated),
+        PressRoute::Activate => route_activate(ctx, rec, press.repeat, routed, activated),
         PressRoute::Close(layer) => overlay::request_close(ctx, layer, overlay::CloseReason::Requested),
         PressRoute::Intent(intent) => push(routed, id, intent, false),
         PressRoute::Nudge(nudge) => routed.entry(id).or_default().nudge = Some(nudge),
@@ -1373,10 +1373,13 @@ fn apply_press(
 }
 
 /// `Activate` of a group member goes to the group's root, which reads `activated_member`. A child or part of a
-/// collection row activates itself.
-fn route_activate(ctx: &Context, rec: &StopRec, routed: &mut HashMap<Option<Id>, Routed>, activated: &mut IdMap<Id>) {
+/// collection row activates itself. `repeat` tells an auto-repeat of a held key; a member that a press and repeats
+/// activate in one pass is activated by the press.
+fn route_activate(ctx: &Context, rec: &StopRec, repeat: bool, routed: &mut HashMap<Option<Id>, Routed>, activated: &mut IdMap<(Id, bool)>) {
     let target = if rec.stop.group.is_some() && !focus::is_row_child(ctx, &rec.stop) {
-        activated.insert(rec.stop.root, rec.stop.id);
+        let id = rec.stop.id;
+        let pressed = activated.get(&rec.stop.root).is_some_and(|&(member, repeat)| member == id && !repeat);
+        activated.insert(rec.stop.root, (id, repeat && !pressed));
         rec.stop.root
     } else {
         rec.stop.id
@@ -1410,7 +1413,7 @@ fn route_access(
     request: &Action,
     nodes: &HashMap<u64, Node>,
     routed: &mut HashMap<Option<Id>, Routed>,
-    activated: &mut IdMap<Id>,
+    activated: &mut IdMap<(Id, bool)>,
     scalar_rows: &[scalar::ScalarRow],
     press_captured: bool,
 ) {
@@ -1486,7 +1489,7 @@ fn route_access(
                     return;
                 }
                 match focus::stop_rec(ctx, (node.owner, node.part)).filter(|rec| rec.stop.group.is_some()) {
-                    Some(rec) => route_activate(ctx, &rec, routed, activated),
+                    Some(rec) => route_activate(ctx, &rec, false, routed, activated),
                     None => push(routed, owner, Intent::Activate, false),
                 }
             }
@@ -1497,7 +1500,7 @@ fn route_access(
         // A part's context menu is that part's, whether it holds a stop or not (`Cx::part_context_menu`).
         ActionKind::ShowContextMenu if node.part.is_some() => push(routed, owner, Intent::Access(request.request(node.part)), false),
         ActionKind::Click => match focus::stop_rec(ctx, (node.owner, node.part)).filter(|rec| rec.stop.group.is_some()) {
-            Some(rec) => route_activate(ctx, &rec, routed, activated),
+            Some(rec) => route_activate(ctx, &rec, false, routed, activated),
             None => push(routed, owner, Intent::Activate, false),
         },
         ActionKind::Increment | ActionKind::Decrement if node.part.is_some() && (node.numeric || !node.focusable) => {
@@ -1523,7 +1526,7 @@ fn route_access_at(
     (request, place): &(Action, usize),
     nodes: &HashMap<u64, Node>,
     routed: &mut HashMap<Option<Id>, Routed>,
-    activated: &mut IdMap<Id>,
+    activated: &mut IdMap<(Id, bool)>,
     scalar_rows: &[scalar::ScalarRow],
     press_captured: bool,
 ) {
@@ -1550,5 +1553,10 @@ pub(crate) fn routed_to(ctx: &Context) -> Vec<Id> {
 
 /// The member whose `Activate` the group `root` reads this pass.
 pub(crate) fn activated_member(ctx: &Context, root: Id) -> Option<Id> {
-    current(ctx, |stage| stage.activated.get(&root).copied())
+    current(ctx, |stage| stage.activated.get(&root).map(|&(member, _)| member))
+}
+
+/// Whether only the auto-repeats of a held key activated the member that `activated_member` names for `root`.
+pub(crate) fn member_repeats(ctx: &Context, root: Id) -> bool {
+    current(ctx, |stage| stage.activated.get(&root).is_some_and(|&(_, repeat)| repeat))
 }

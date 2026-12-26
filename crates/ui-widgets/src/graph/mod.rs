@@ -641,8 +641,10 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
         let enter = cx.take_part_key_activation(part).map(|activation| activation.mods);
         let mut space = None;
         if cx.active_part() == Some(part) {
+            let ctx = cx.core.ctx.clone();
             let select = cx.intents().take(Intent::Space);
-            let toggle = cx.intents().take(Intent::TogglePick);
+            // A held chord toggles the wire at its press.
+            let toggle = cx.intents().take_press(&ctx, &Intent::TogglePick);
             space = if toggle { Some(Mods::CMD) } else { select.then_some(Mods::NONE) };
         }
         if !cx.resolved.enabled {
@@ -659,6 +661,11 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
 
     fn keys(&self) -> KeyUse {
         if self.keeps_tab { Self::KEYS.with_keep(KeepKeys::Tab) } else { Self::KEYS }
+    }
+
+    /// Ctrl or Cmd with Enter toggles the focused wire in the selection.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<PartRef>) -> bool {
+        part.is_some_and(|part| part.key == WIRE)
     }
 
     fn style(cx: &StyleCx<'_>, _: NodeGraphStyleKey<E>) -> NodeGraphStyle {

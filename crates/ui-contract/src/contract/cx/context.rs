@@ -30,8 +30,9 @@ pub struct Activation {
     /// The modifiers held at the activation: those of the click's release, latched ones included, for a pointer
     /// activation; those held in the pass for a key or AccessKit one.
     pub mods: craft_keymap::Mods,
-    /// By an auto-repeat of a held key, not by its press.
-    pub(crate) repeat: bool,
+    /// By an auto-repeat of a held key, not by its press. What flips back and forth leaves such an activation out
+    /// ([`Component::flips_on_activation`](crate::contract::Component::flips_on_activation)).
+    pub repeat: bool,
 }
 
 /// The text part's result of a pass as the core holds it: `Cx::text` reads the typed outcome, the response reads
@@ -407,6 +408,12 @@ impl<C: Component> Cx<'_, C> {
         } else {
             self.core.selection_activation.take()
         }
+    }
+
+    /// Like [`Focus::take_claimed`](super::Focus::take_claimed), for a chord that flips something back and forth: a held
+    /// chord counts at its press, and its auto-repeats are consumed.
+    pub fn take_claimed_press(&mut self, chord: craft_keymap::Chord) -> bool {
+        crate::runtime::keys::take_claimed_press(&self.core.ctx, self.core.id, chord)
     }
 
     /// The part this pass's context request was made at: the part under the pointer for a secondary click, the

@@ -589,6 +589,15 @@ pub trait Component: Meta + Sized {
         cx.activation().is_some()
     }
 
+    /// Whether an activation while `part` is the focused part (`None` for the component's own focus) flips something
+    /// back and forth, as a check, a disclosure or a popup does: a held Enter or Space then activates at its press, and
+    /// its auto-repeats activate nothing. The default is a component that shows a `bool`, with the focus on the
+    /// component itself. A bound toggle command and the popup of the focused part (`PartBuilder::toggles`) flip
+    /// whatever this returns.
+    fn flips_on_activation(&self, cx: &Cx<'_, Self>, part: Option<PartRef>) -> bool {
+        part.is_none() && steps::shows_two_states(cx)
+    }
+
     /// Content only; surface, state fill and focus ring are painted by the pipeline.
     fn paint(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>) {}
 

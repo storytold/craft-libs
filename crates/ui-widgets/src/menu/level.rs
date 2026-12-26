@@ -65,8 +65,8 @@ struct LevelState {
     shortcuts_hidden: bool,
     /// How the value menu marks its current value.
     value_mark: ValueMark,
-    /// The row a typed letter runs in this pass.
-    run: Option<Id>,
+    /// The row a typed letter or a key of the menu runs in this pass, and whether an auto-repeat of the held key does.
+    run: Option<(Id, bool)>,
     close: bool,
     /// The Left or Right key a row of a top-level level left unhandled.
     step: Option<MenuStep>,
@@ -337,18 +337,20 @@ impl MenuLevel {
         self.with(|state| state.keyboard)
     }
 
-    /// The container's typed letter names the row `id` to run in this pass.
-    pub(crate) fn run(&self, id: Id) {
-        self.with(|state| state.run = Some(id));
+    /// The container's typed letter or key names the row `id` to run in this pass; `repeat` when the key is an
+    /// auto-repeat of a held one.
+    pub(crate) fn run(&self, id: Id, repeat: bool) {
+        self.with(|state| state.run = Some((id, repeat)));
     }
 
-    pub(super) fn take_run(&self, id: Id) -> bool {
+    /// Whether the row `id` runs in this pass, and whether an auto-repeat runs it.
+    pub(super) fn take_run(&self, id: Id) -> Option<bool> {
         self.with(|state| {
-            let mine = state.run == Some(id);
-            if mine {
+            let repeat = state.run.filter(|(row, _)| *row == id).map(|(_, repeat)| repeat);
+            if repeat.is_some() {
                 state.run = None;
             }
-            mine
+            repeat
         })
     }
 

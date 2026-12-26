@@ -22,6 +22,23 @@ pub fn take_claimed(ctx: &Context, id: Id, chord: Chord) -> bool {
     })
 }
 
+/// Like [`take_claimed`], for a chord that toggles something: consumes the first press and every auto-repeat of the held
+/// chord, and is true only for a press.
+#[doc(hidden)]
+pub fn take_claimed_press(ctx: &Context, id: Id, chord: Chord) -> bool {
+    if crate::runtime::measure::active(ctx) {
+        return false;
+    }
+    let of = |owner: Id, claimed: Chord| owner == id && claimed == chord;
+    let places: Vec<_> =
+        current(ctx, |stage| stage.claimed.iter().filter(|(owner, claimed, _)| of(*owner, *claimed)).map(|(_, _, place)| *place).collect());
+    let repeats: Vec<_> = places.into_iter().filter(|place| super::is_repeat(ctx, *place)).collect();
+    if !repeats.is_empty() {
+        current(ctx, |stage| stage.claimed.retain(|(owner, claimed, place)| !(of(*owner, *claimed) && repeats.contains(place))));
+    }
+    take_claimed(ctx, id, chord)
+}
+
 /// Reads the earliest claimed chord of `id` that is one of `chords`, consuming it: the claimed chords of a frame come
 /// back in the order they were pressed.
 #[doc(hidden)]
