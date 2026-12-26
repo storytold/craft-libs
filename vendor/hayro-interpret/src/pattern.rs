@@ -3,7 +3,7 @@
 use crate::cache::Cache;
 use crate::color::{Color, ColorSpace, DefaultColorSpaces, Plate};
 use crate::context::{Context, InterpreterCache, drawing_within, forms_drawing};
-use crate::device::Device;
+use crate::device::{Device, TextShow};
 use crate::font::Glyph;
 use crate::interpret::state::{ActiveTransferFunction, State};
 use crate::shading::Shading;
@@ -442,6 +442,23 @@ impl<'a, T: Device<'a>> Device<'a> for StencilPatternDevice<'a, '_, T> {
             s.paint = self.paint.clone();
             self.inner.draw_image(Image::Stencil(s), transform);
         }
+    }
+
+    // Craft patch (text operators): text in the cell is the inner device's to group too.
+    fn begin_text_object(&mut self) {
+        self.inner.begin_text_object();
+    }
+
+    fn end_text_object(&mut self) {
+        self.inner.end_text_object();
+    }
+
+    fn begin_text_show(&mut self, show: TextShow) {
+        self.inner.begin_text_show(show);
+    }
+
+    fn end_text_show(&mut self) {
+        self.inner.end_text_show();
     }
 
     fn pop_clip_path(&mut self) {
