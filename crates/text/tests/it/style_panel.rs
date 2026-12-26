@@ -262,8 +262,8 @@ fn a_base_character_style_takes_options_duplicate_and_redefine_but_not_delete() 
 }
 
 /// A Character Styles panel with [`TextStylesPanel::layer_clicks`] and without the Alt-click tip: None, Emphasis (in use,
-/// overridden) and Strong.
-fn layer_panel() -> (Fixture, Actions) {
+/// overridden) and Strong. `alt_keeps` turns [`TextStylesPanel::alt_click_keeps`] on.
+fn layer_panel(alt_keeps: bool) -> (Fixture, Actions) {
     let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
     let shared = state.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -274,6 +274,7 @@ fn layer_panel() -> (Fixture, Actions) {
             .current(Some(1), true)
             .target(true)
             .layer_clicks(true)
+            .alt_click_keeps(alt_keeps)
             .alt_click_tip(false)
             .show(ui);
         actions.extend(out.action);
@@ -288,7 +289,7 @@ fn layer_panel() -> (Fixture, Actions) {
 #[trial]
 fn layer_clicks_apply_with_shift_and_ignore_alt() {
     let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
-    let (mut fixture, state) = layer_panel();
+    let (mut fixture, state) = layer_panel(false);
     let mut click = |row: &str, held: u64, mods: Modifiers, one_frame: bool| {
         state.borrow_mut().0 = Selection::single(held);
         let target = fixture.by_label(row).expect("the row is shown");
@@ -363,10 +364,34 @@ fn layer_clicks_apply_with_shift_and_ignore_alt() {
     assert_eq!(state.borrow().0.items, [2]);
 }
 
+/// With `alt_click_keeps` as well, an Alt-click selects and applies as a click does and keeps the overrides, also when the
+/// window hears of the held key only after the click.
+#[trial]
+fn an_alt_click_that_keeps_the_overrides_acts_as_a_click() {
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let (mut fixture, state) = layer_panel(true);
+    let strong = fixture.by_label("Strong").expect("the row is shown");
+    for late in [false, true] {
+        state.borrow_mut().0 = Selection::single(1);
+        fixture.advance(1.0);
+        if late {
+            fixture.frame(vec![pointer::moved(strong.center())]);
+            fixture.frame(vec![button(strong.center(), true)]);
+            fixture.frame(vec![button(strong.center(), false), egui::Event::ModifiersChanged(Modifiers::ALT)]);
+            fixture.idle(4).frame(vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);
+        } else {
+            fixture.hold(Modifiers::ALT).click(&strong).idle(4);
+            fixture.hold(Modifiers::NONE).idle(2);
+        }
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(2, false)], "the key comes late: {late}");
+        assert_eq!(state.borrow().0.items, [2], "the key comes late: {late}");
+    }
+}
+
 /// Without `alt_click_tip` a row's description leaves Alt-click out; the default keeps it ([`ROW_TIP`]).
 #[trial]
 fn a_row_does_not_describe_an_alt_click_the_app_turned_off() {
-    let (fixture, _state) = layer_panel();
+    let (fixture, _state) = layer_panel(false);
     let tip = description(&fixture, "Strong").expect("the row has a description");
     assert!(!tip.contains("Alt") && tip.contains("Style Options"), "{tip}");
     let (fixture, _state) = character_panel("None", false);

@@ -429,7 +429,8 @@ const START_ACTIONS: usize = 2;
 ///   Style act as the footer's with that row as the lead; Redefine Style redefines the row's style, and Clear Override
 ///   applies it without the overrides.
 /// - With [`layer_clicks`](Self::layer_clicks), Shift-click applies the style and keeps the overrides, as a click
-///   does (with [`highlighting`](Self::highlighting) it still selects a range), and Alt-click does nothing.
+///   does (with [`highlighting`](Self::highlighting) it still selects a range), and Alt-click does nothing. With
+///   [`alt_click_keeps`](Self::alt_click_keeps) as well, Alt-click also acts as a click.
 /// - Footer: Clear Override and Redefine at the start edge; Style Options, Duplicate, New and Delete at the end edge,
 ///   each disabled while its condition doesn't hold. The panel menu ([`TextStylesPanel::panel_rows`]) has the same
 ///   commands under the same conditions, except where [`redefine_unchanged`](Self::redefine_unchanged) tells them apart.
@@ -475,6 +476,10 @@ pub struct TextStylesPanel<'a> {
     /// without it.
     #[prop]
     layer_clicks: bool,
+    /// With [`layer_clicks`](Self::layer_clicks), Alt-click applies the style and keeps the overrides, as a click does,
+    /// instead of doing nothing. Does nothing without `layer_clicks`.
+    #[prop]
+    alt_click_keeps: bool,
     /// The rows describe Alt-click as clearing the overrides, as it does without [`layer_clicks`](Self::layer_clicks). An
     /// app that turns `layer_clicks` on for some targets turns this off for all of them. On by default.
     #[prop]
@@ -527,6 +532,7 @@ impl<'a> TextStylesPanel<'a> {
             base_character_style: false,
             four_button_footer: false,
             layer_clicks: false,
+            alt_click_keeps: false,
             alt_click_tip: true,
             redefine_unchanged: RedefineUnchanged::default(),
             empty: None,
@@ -557,6 +563,7 @@ impl<'a> TextStylesPanel<'a> {
             base_character_style,
             four_button_footer,
             layer_clicks,
+            alt_click_keeps,
             alt_click_tip,
             redefine_unchanged,
             empty,
@@ -706,6 +713,9 @@ impl<'a> TextStylesPanel<'a> {
                 let released = clicked.is_some_and(|clicked| clicked.release.is_some());
                 let only_alt = layer_clicks && by.alt && !by.shift && !by.cmd && !by.ctrl;
                 let only_shift = layer_clicks && by.shift && !by.alt && !by.cmd && !by.ctrl;
+                // The one modifier with which a click acts as a plain one, and the Alt that makes it do nothing.
+                let as_plain = only_shift || (only_alt && alt_click_keeps);
+                let only_alt = only_alt && !alt_click_keeps;
                 let list = if only_alt && released { list.select(SelectMode::None) } else { list };
                 let shown_rows = list.show_items(ui, &source, &mut |id, _| {
                     let Some(row) = rows.iter().find(|row| row.id == *id) else { return ListRow::new(Label::Empty) };
@@ -765,10 +775,10 @@ impl<'a> TextStylesPanel<'a> {
                 // none takes the keys held at the end of the pass (`by`). AccessKit's click activates with no release, so it
                 // is no pointer click.
                 let by_pointer = released && shown_rows.activation_clicks > 0;
-                let shift_click = only_shift && by_pointer;
-                let plain = shift_click || (!mods.shift && !mods.cmd);
-                let alt = alt && !shift_click;
-                // Whether the click applies its row: an Alt-click of the pointer applies nothing here.
+                let plain_click = as_plain && by_pointer;
+                let plain = plain_click || (!mods.shift && !mods.cmd);
+                let alt = alt && !plain_click;
+                // Whether the click applies its row: an Alt-click of the pointer applies nothing here, unless it is a plain one.
                 let applies = plain && !(only_alt && by_pointer);
                 // The list selected nothing for an Alt-click, but a double click selects the row whose options it opens.
                 if only_alt
