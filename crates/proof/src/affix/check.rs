@@ -47,6 +47,24 @@ fn compound_matches(rule: &[(Option<u16>, Repeat)], part: &mut impl FnMut(usize,
     false
 }
 
+/// What a prefix rule leaves of a word: the root, and how the rule restricts it.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct PrefixOff {
+    root: String,
+    circ: bool,
+    /// The prefix needs another affix.
+    needs: bool,
+    /// The prefix (and the one before it, if any) may go with a suffix.
+    cross: bool,
+    flag: u16,
+}
+
+/// The flags of the outer prefixes that leave one root, and of those that may go with a suffix.
+struct OuterPrefixes<'a> {
+    any: FlagProbe<'a>,
+    crossed: FlagProbe<'a>,
+}
+
 impl AffixDict {
     /// What lookups exclude: forbidden words, and NOSUGGEST and SUBSTANDARD stems too for
     /// suggestions.
@@ -318,43 +336,89 @@ impl AffixDict {
         if !prefixes {
             return false;
         }
+        let taken = self.prefixes_off(w, None, steps);
+        self.prefixed_word(&taken, excluded, steps) || (self.complex_prefixes && self.twofold_prefixed(&taken, excluded, steps))
+    }
+
+    /// `COMPLEXPREFIXES`: is a word, whose outer prefixes were taken off as `outer` says, one with
+    /// a second prefix under the first? The inner prefix's continuation classes license the outer
+    /// one, whose own `NEEDAFFIX` and `CIRCUMFIX` don't count, as in Hunspell.
+    fn twofold_prefixed(&self, outer: &[PrefixOff], excluded: Excluded, steps: &Steps) -> bool {
+        outer.chunk_by(|a, b| a.root == b.root).any(|group| {
+            let flags_of = |crossed: bool| {
+                let mut flags: Vec<u16> = group.iter().filter(|p| (p.cross || !crossed) && self.is_cont_flag(p.flag)).map(|p| p.flag).collect();
+                flags.sort_unstable();
+                flags.dedup();
+                flags
+            };
+            let (any, crossed) = (flags_of(false), flags_of(true));
+            let Some(first) = group.first().filter(|_| !any.is_empty()) else { return false };
+            let outer = OuterPrefixes { any: FlagProbe::new(&any), crossed: FlagProbe::new(&crossed) };
+            steps.spend(group.len() + GROUP_STEPS) && self.prefixed_word(&self.prefixes_off(&first.root, Some(&outer), steps), excluded, steps)
+        })
+    }
+
+    /// What `w` leaves without each prefix it may start with, sorted; with `outer`, only the
+    /// prefixes that can sit under one of those. Cut short when the steps ran out.
+    fn prefixes_off(&self, w: &str, outer: Option<&OuterPrefixes>, steps: &Steps) -> Vec<PrefixOff> {
         // The prefix rules whose appended text starts `w`, found by that text (one hash lookup per
         // length) rather than by trying every rule.
         let ends = std::iter::once(0).chain(w.char_indices().map(|(i, c)| i + c.len_utf8()));
         let rules = ends
             .take(self.max_pfx_chars + 1)
+            // A second prefix is looked for under each first one, so those lookups count as steps too.
+            .take_while(|&b| outer.is_none() || steps.scan(b))
             .filter_map(|b| self.pfx_index.get(w.get(..b)?))
             .flatten()
             .filter_map(|&i| self.prefixes.get(i as usize));
-        // What each rule leaves: (root, circumfix, needs another affix, cross, flag). The rules
-        // that leave the same root alike are answered together, in one walk each.
-        let mut taken: Vec<(String, bool, bool, bool, u16)> = Vec::new();
+        let mut taken: Vec<PrefixOff> = Vec::new();
         for r in rules {
             if !steps.spend(1 + r.cond.len()) {
-                return false;
+                return Vec::new();
             }
+            let cross = match outer {
+                None => r.cross,
+                Some(outer) => {
+                    let cont = self.set(r.cont);
+                    if !steps.scan(cont.len()) || !outer.any.meets(cont) {
+                        continue;
+                    }
+                    r.cross && outer.crossed.meets(cont)
+                }
+            };
             let Some(rest) = w.strip_prefix(&*r.add) else { continue };
             if (rest.is_empty() && !self.full_strip) || self.cont_holds(r, self.only_in_compound) {
                 continue;
             }
+            // Each first prefix's root gets its own second roots, and a strip can be long.
+            if outer.is_some() && !steps.scan(r.strip.len() + rest.len()) {
+                return Vec::new();
+            }
             let root = format!("{}{rest}", r.strip);
             if r.cond_matches(&root, false) {
                 // A circumfix prefix works only with its suffix, and one that needs another
-                // affix only with a suffix too.
-                taken.push((root, self.cont_holds(r, self.circumfix), self.cont_holds(r, self.need_affix), r.cross, r.flag));
+                // affix only with a suffix too, or under another prefix.
+                let needs = outer.is_none() && self.cont_holds(r, self.need_affix);
+                taken.push(PrefixOff { root, circ: self.cont_holds(r, self.circumfix), needs, cross, flag: r.flag });
             }
         }
         taken.sort_unstable();
+        taken
+    }
+
+    /// Is one of the roots `taken` a stem with that prefix's flag, or a suffixed form of one? The
+    /// prefixes that leave the same root alike are answered together, in one walk each.
+    fn prefixed_word(&self, taken: &[PrefixOff], excluded: Excluded, steps: &Steps) -> bool {
         let mut plain: Vec<u16> = Vec::new();
         let mut crossed: Vec<u16> = Vec::new();
-        for group in taken.chunk_by(|a, b| (&a.0, a.1, a.2) == (&b.0, b.1, b.2)) {
+        for group in taken.chunk_by(|a, b| (&a.root, a.circ, a.needs) == (&b.root, b.circ, b.needs)) {
             if !steps.spend(group.len() + GROUP_STEPS) {
                 return false;
             }
-            let Some((root, circ, needs, ..)) = group.first() else { continue };
+            let Some(PrefixOff { root, circ, needs, .. }) = group.first() else { continue };
             plain.clear();
             crossed.clear();
-            for &(.., cross, flag) in group {
+            for &PrefixOff { cross, flag, .. } in group {
                 if !circ && !needs {
                     plain.push(flag);
                 }
@@ -370,7 +434,8 @@ impl AffixDict {
                 if self.stem_flags_except(root, excluded).is_some_and(|f| steps.scan(f.len()) && intersects(f, &plain)) {
                     return true;
                 }
-                plain.retain(|&f| self.is_cont_flag(f));
+                // With COMPLEXPREFIXES the one suffix a word may carry is looked for below.
+                plain.retain(|&f| self.chains_suffixes() && self.is_cont_flag(f));
                 if !plain.is_empty() && self.form_has_flag(root, &plain, INNER_CHAIN, None, excluded, steps) {
                     return true;
                 }
@@ -495,7 +560,7 @@ impl AffixDict {
                 // it may be a form that gained the flag from another rule's continuation. The
                 // matching rules' flags are looked for together, in one walk. Without continuation
                 // classes that walk would only repeat the stem path above.
-                if self.has_cont && !circ {
+                if self.chains_suffixes() && !circ {
                     flags.clear();
                     met.clear();
                     // Only a flag some continuation class holds can come from another rule. The

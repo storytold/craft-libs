@@ -346,6 +346,7 @@ impl AffixDict {
             need_affix: rules.need_affix.and_then(id_of),
             circumfix: rules.circumfix.and_then(id_of),
             full_strip: rules.full_strip,
+            complex_prefixes: rules.complex_prefixes,
             check_sharps: rules.check_sharps,
             flag_mode: mode,
             iconv: Conv::new(rules.iconv),
