@@ -78,12 +78,12 @@ pub fn closer(c: char) -> Option<char> {
     })
 }
 
-fn is_closer(c: char) -> bool {
+pub(crate) fn is_closer(c: char) -> bool {
     matches!(c, ')' | ']' | '}' | '⟩' | '〉' | '⌉' | '⌋' | '⟧' | '〗' | '┤')
 }
 
 /// Prefix characters that make a structure from the operand after them.
-fn is_prefix(c: char) -> bool {
+pub(crate) fn is_prefix(c: char) -> bool {
     matches!(c, '√' | '∛' | '∜' | '█' | '■' | '▭' | '□' | '¯' | '▁' | '⟡' | '⏞' | '⏟' | '⏜' | '⏝' | '⎴' | '⎵') || is_nary_char(c)
 }
 
