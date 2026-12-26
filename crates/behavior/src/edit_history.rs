@@ -22,7 +22,8 @@ pub enum Step {
 /// One step: the value it leaves and the name the undo entry shows.
 #[derive(Clone, Debug)]
 struct Entry<T> {
-    value: T,
+    /// Shared with the copies of the history.
+    value: Arc<T>,
     name: Arc<str>,
     /// The weight of `value` under the history's budget ([`EditHistory::with_budget`]).
     weight: usize,
@@ -37,12 +38,13 @@ struct Open {
 
 /// Undo and redo stacks of a value `T`, at most 100 steps. A gesture is one step: `Begin` opens it, `Commit` closes it,
 /// `Cancel` drops it, and a `Set` is one step by itself. A commit that leaves the value as it was records nothing.
+/// A clone shares the values of its steps, so keeping one as a checkpoint copies no `T`.
 #[derive(Clone, Debug)]
 pub struct EditHistory<T> {
     undo: Vec<Entry<T>>,
     redo: Vec<Entry<T>>,
     /// The value as of the latest step.
-    settled: T,
+    settled: Arc<T>,
     /// The weight of `settled`; 0 without a budget.
     settled_weight: usize,
     open: Option<Open>,
@@ -53,7 +55,7 @@ pub struct EditHistory<T> {
 impl<T: Value> EditHistory<T> {
     /// A history that starts at `now`.
     pub fn new(now: &T) -> Self {
-        EditHistory { undo: Vec::new(), redo: Vec::new(), settled: now.clone(), settled_weight: 0, open: None, budget: None }
+        EditHistory { undo: Vec::new(), redo: Vec::new(), settled: Arc::new(now.clone()), settled_weight: 0, open: None, budget: None }
     }
 
     /// The undo steps' summed weight stays at or under `max`: after each push the oldest go first, the newest always
@@ -111,10 +113,10 @@ impl<T: Value> EditHistory<T> {
             Some(value) => self.budget.map_or(0, |(_, weigh)| weigh(value)),
             None => self.settled_weight,
         };
-        let before = before.same().unwrap_or(&self.settled).clone();
-        self.settled = after.clone();
+        let before = before.same().map_or_else(|| Arc::clone(&self.settled), |value| Arc::new(value.clone()));
+        self.settled = Arc::new(after.clone());
         self.settled_weight = self.budget.map_or(0, |(_, weigh)| weigh(after));
-        if *after == before {
+        if *after == *before {
             return;
         }
         if self.undo.len() >= LIMIT {
@@ -134,7 +136,8 @@ impl<T: Value> EditHistory<T> {
         };
         let Some(entry) = from.pop() else { return false };
         let weight = std::mem::replace(&mut self.settled_weight, entry.weight);
-        to.push(Entry { value: std::mem::replace(now, entry.value.clone()), name: entry.name, weight });
+        let left = std::mem::replace(now, T::clone(&entry.value));
+        to.push(Entry { value: Arc::new(left), name: entry.name, weight });
         self.settled = entry.value;
         true
     }
@@ -146,8 +149,8 @@ impl<T: Value> EditHistory<T> {
         self.open = None;
         let entry = self.undo.pop()?;
         self.settled_weight = entry.weight;
-        self.settled = entry.value.clone();
-        Some(entry.value)
+        self.settled = entry.value;
+        Some(T::clone(&self.settled))
     }
 
     /// An undo would change something.
@@ -157,7 +160,7 @@ impl<T: Value> EditHistory<T> {
 
     /// The value an undo would restore: the value before the latest step.
     pub fn undo_value(&self) -> Option<&T> {
-        self.undo.last().map(|entry| &entry.value)
+        self.undo.last().map(|entry| &*entry.value)
     }
 
     /// A redo would change something.
@@ -175,6 +178,7 @@ impl<T: Value> EditHistory<T> {
 mod tests {
     use super::*;
     use crate::value::Mixed;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn set(before: i32, after: i32) -> EditEvent<i32> {
         EditEvent::set(Mixed::Same(before), after, "Fill".into(), None)
@@ -207,6 +211,52 @@ mod tests {
         let mut now = 1;
         assert!(history.step(&mut now, Step::Undo));
         assert_eq!(now, 0, "the undo takes the step before the one taken back");
+    }
+
+    /// A value that counts how often it is cloned, over all its copies.
+    #[derive(Debug)]
+    struct Counted {
+        value: i32,
+        clones: Arc<AtomicUsize>,
+    }
+
+    impl Clone for Counted {
+        fn clone(&self) -> Self {
+            self.clones.fetch_add(1, Ordering::Relaxed);
+            Counted { value: self.value, clones: Arc::clone(&self.clones) }
+        }
+    }
+
+    impl PartialEq for Counted {
+        fn eq(&self, other: &Self) -> bool {
+            self.value == other.value
+        }
+    }
+
+    #[test]
+    fn a_checkpoint_of_a_history_copies_none_of_its_values_and_keeps_its_steps() {
+        let clones = Arc::new(AtomicUsize::new(0));
+        let counted = |value| Counted { value, clones: Arc::clone(&clones) };
+        let mut history = EditHistory::new(&counted(0));
+        for n in 0..5 {
+            history.record(&EditEvent::set(Mixed::Same(counted(n)), counted(n + 1), "Fill".into(), None));
+        }
+        let mut now = counted(5);
+        assert!(history.step(&mut now, Step::Undo));
+
+        let made = clones.load(Ordering::Relaxed);
+        let mut checkpoint = history.clone();
+        assert_eq!(clones.load(Ordering::Relaxed), made, "the checkpoint shares the undo, redo and settled values");
+
+        assert!(history.step(&mut now, Step::Undo));
+        history.record(&EditEvent::set(Mixed::Same(counted(3)), counted(9), "Fill".into(), None));
+        assert!(!history.can_redo(), "the edit after the checkpoint dropped redo");
+        let mut now = counted(4);
+        assert!(checkpoint.step(&mut now, Step::Redo), "the checkpoint still has its redo step");
+        assert_eq!(now.value, 5);
+        assert!(checkpoint.step(&mut now, Step::Undo));
+        assert!(checkpoint.step(&mut now, Step::Undo));
+        assert_eq!(now.value, 3, "and the undo steps it was taken with");
     }
 
     fn weigh(value: &i32) -> usize {

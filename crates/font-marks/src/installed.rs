@@ -6,7 +6,7 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use craft_font_catalog::{Catalog, FaceInfo, open_font_file, read_suitcase_fonts};
+use craft_font_catalog::{Catalog, FaceInfo, FontFileError};
 
 use crate::{FaceId, FileKey, Sfnt, Stamp};
 
@@ -32,8 +32,8 @@ impl FaceKey {
 /// The fonts one read of a file gave, by face index; `None` for one that isn't a usable font.
 pub(crate) type FileFonts = Vec<(u32, Option<Sfnt>)>;
 
-/// Reads a font of a file, as [`read_fonts`] does.
-pub(crate) type ReadFonts<'a> = &'a mut dyn FnMut(u32, &FileKey) -> io::Result<FileFonts>;
+/// Reads the font of a face, as [`read_fonts`] does.
+pub(crate) type ReadFonts<'a> = &'a mut dyn FnMut(&FaceInfo, &FileKey) -> Result<FileFonts, FontFileError>;
 
 /// What was read of one font file, by face index: the named instances of a face share it.
 #[derive(Default)]
@@ -64,7 +64,7 @@ impl FailedRead {
 
 /// Whether a file that wasn't read can be opened now and is the version the catalog scanned.
 fn is_back(face: &FaceInfo) -> bool {
-    face.is_file_current() && face.path.as_deref().is_some_and(|path| open_font_file(path).is_ok())
+    face.is_file_current() && face.open_file().is_ok()
 }
 
 /// The catalog state an index was made from.
@@ -89,10 +89,11 @@ pub struct FaceIndex {
     /// Every face of a path that was unavailable or changed during the last update, and the faces whose
     /// path had another version of the file.
     retry_files: Vec<FaceInfo>,
-    /// The files that could be opened but had an I/O error, by path.
-    failed_reads: HashMap<PathBuf, FailedRead>,
-    /// The ids successfully read for each file version, reused on later updates.
-    files: HashMap<FileKey, HashMap<FaceKey, FaceId>>,
+    /// The files that could be opened but had an I/O error, by path and whether their faces are confined.
+    failed_reads: HashMap<(PathBuf, bool), FailedRead>,
+    /// The ids successfully read for each file version, reused on later updates. Those of confined faces
+    /// ([`FaceInfo::is_confined`], the `true` ones) are kept apart, so none was read outside the folder.
+    files: HashMap<(FileKey, bool), HashMap<FaceKey, FaceId>>,
     faces: HashMap<FaceId, Arc<FaceInfo>>,
     reads: u64,
 }
@@ -113,6 +114,9 @@ impl FaceIndex {
     /// read for the same file version. A file saved between the last scan and this call has no faces
     /// here until the catalog scans again or the scanned version is back. A save after this call shows
     /// up only after the catalog scans again.
+    ///
+    /// Each rebuild opens the file of a face found in a confined folder ([`Catalog::set_confined_dirs`]),
+    /// and leaves the face out when its path leads out of the confined folders at that time.
     pub fn update(&mut self, catalog: &Catalog) -> bool {
         self.update_with(catalog, &mut read_fonts)
     }
@@ -137,10 +141,10 @@ impl FaceIndex {
         let faces = catalog.faces_with_versions();
         let mut ids: Vec<Option<FaceId>> = vec![None; faces.len()];
         // File by file, so what is read of one is dropped before the next.
-        let mut by_path: HashMap<&Path, Vec<usize>> = HashMap::new();
+        let mut by_path: HashMap<(&Path, bool), Vec<usize>> = HashMap::new();
         for (i, face) in faces.iter().enumerate() {
             match &face.path {
-                Some(path) => by_path.entry(path).or_default().push(i),
+                Some(path) => by_path.entry((path, face.is_confined())).or_default().push(i),
                 // Added as bytes: a bundled font, or one of a document.
                 None => {
                     let sfnt = catalog.face_data(face).ok().and_then(|data| Sfnt::read(&mut Cursor::new(data.bytes()), data.index()));
@@ -151,13 +155,16 @@ impl FaceIndex {
         let mut before = std::mem::take(&mut self.files);
         self.retry_files.clear();
         let mut failed_before = std::mem::take(&mut self.failed_reads);
-        for (path, indexes) in by_path {
-            let Some(key) = FileKey::at(path) else {
+        for ((path, confined), indexes) in by_path {
+            // A confined file is opened also when its ids are known: its folder can have moved out since.
+            let Some(key) = FileKey::at(path).filter(|_| !confined || faces[indexes[0]].open_file().is_ok()) else {
                 self.retry_files.extend(indexes.into_iter().map(|i| faces[i].clone()));
                 continue;
             };
-            let mut known = before.remove(&key).unwrap_or_default();
-            let failed = failed_before.remove(path).filter(|failed| failed.key == key);
+            let version = (key.clone(), confined);
+            let mut known = before.remove(&version).unwrap_or_default();
+            let place = (path.to_path_buf(), confined);
+            let failed = failed_before.remove(&place).filter(|failed| failed.key == key);
             // Another file brought this update about: this one isn't read before its own next try.
             let waits = failed.as_ref().is_some_and(|failed| failed.wait > 0);
             let mut read = FileFaces::default();
@@ -185,11 +192,12 @@ impl FaceIndex {
                     ids[i] = None;
                 }
             } else {
-                self.files.insert(key.clone(), known);
+                self.files.insert(version, known);
             }
             let faces_at = |indexes: &[usize]| -> Vec<FaceInfo> { indexes.iter().map(|&i| faces[i].clone()).collect() };
             // A file that can't be opened is tried again as soon as it can be.
-            if changed || (read.io_error && open_font_file(path).is_err()) {
+            let opens = || current.first().is_some_and(|&i| faces[i].open_file().is_ok());
+            if changed || (read.io_error && !opens()) {
                 self.retry_files.extend(faces_at(&indexes));
                 continue;
             }
@@ -197,10 +205,10 @@ impl FaceIndex {
             // again: the current ones would rebuild the index on every call.
             self.retry_files.extend(faces_at(&replaced));
             if waits {
-                self.failed_reads.extend(failed.map(|failed| (path.to_path_buf(), failed)));
+                self.failed_reads.extend(failed.map(|failed| (place, failed)));
             } else if read.io_error {
                 let failures = failed.map_or(0, |failed| failed.failures);
-                self.failed_reads.insert(path.to_path_buf(), FailedRead::new(key, faces_at(&current), failures));
+                self.failed_reads.insert(place, FailedRead::new(key, faces_at(&current), failures));
             }
         }
         self.faces.clear();
@@ -239,8 +247,8 @@ impl FaceIndex {
         resolved
     }
 
-    /// How many times this index has opened a font file (once per face of a collection, once for a
-    /// suitcase), for a test or a log that shows known files aren't read again.
+    /// How many times this index has opened a font file to read it (once per face of a collection, once
+    /// for a suitcase), for a test or a log that shows known files aren't read again.
     pub fn reads(&self) -> u64 {
         self.reads
     }
@@ -253,7 +261,7 @@ impl FileFaces {
         if !self.suitcase_read && !self.read.contains_key(&face.index) {
             self.suitcase_read = key.stamp.len == 0;
             *reads += 1;
-            match read_fonts(face.index, key) {
+            match read_fonts(face, key) {
                 Ok(fonts) => self.read.extend(fonts),
                 Err(_) => self.io_error = true,
             }
@@ -266,23 +274,24 @@ impl FileFaces {
     }
 }
 
-/// Reads font `index` of the file `key` names, and what comes with it: every font of a suitcase.
-pub(crate) fn read_fonts(index: u32, key: &FileKey) -> io::Result<FileFonts> {
-    let file = open_font_file(&key.path)?;
+/// Reads the font of `face` from its file, which `key` names, and what comes with it: every font of a suitcase.
+/// A face found in a confined folder is read only from inside it.
+pub(crate) fn read_fonts(face: &FaceInfo, key: &FileKey) -> Result<FileFonts, FontFileError> {
+    let file = face.open_file()?;
     // Retry if the opened file no longer matches the catalog stamp.
     if Stamp::of(&file.metadata()?) != key.stamp {
-        return Err(io::Error::other("opened font file does not match the catalog stamp"));
+        return Err(io::Error::other("opened font file does not match the catalog stamp").into());
     }
     // An empty file the catalog has faces of is a Mac suitcase: its fonts are in the resource fork,
     // read once for all of them, and each is identified by all its bytes.
     if key.stamp.len == 0 {
-        return Ok((0..).zip(read_suitcase_fonts(&key.path)?.iter().map(|font| Sfnt::of_bytes(font))).collect());
+        return Ok((0..).zip(face.read_suitcase_fonts()?.iter().map(|font| Sfnt::of_bytes(font))).collect());
     }
     let mut reader = FontReader { file, error: None };
-    let sfnt = Sfnt::read(&mut reader, index);
+    let sfnt = Sfnt::read(&mut reader, face.index);
     match reader.error {
-        Some(error) => Err(error),
-        None => Ok(vec![(index, sfnt)]),
+        Some(error) => Err(error.into()),
+        None => Ok(vec![(face.index, sfnt)]),
     }
 }
 
