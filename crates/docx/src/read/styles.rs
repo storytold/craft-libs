@@ -2,8 +2,10 @@ use super::{
     AbstractNum, DocxError, El, Level, LevelSuffix, Num, NumFormat, PartFormat, Reader, RevisionKind, Style, StyleKind, StyleSheet, TablePart,
     TableStyleParts, VAlign, flag, int, props, tw, u32_of,
 };
+use crate::bullets::{ListId, MAX_PICTURE_BULLETS, PictureBullets};
 use crate::units::tw_i16;
 use craft_wordmodel::props::PropChange;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 fn numbering_level_index(value: Option<&str>) -> Option<usize> {
@@ -393,6 +395,8 @@ impl Reader<'_> {
 
     pub(super) fn read_numbering(&mut self, path: &str) -> Result<(), DocxError> {
         let Some(root) = self.xml(path)? else { return Ok(()) };
+        let mut pictures = self.picture_bullets(&root, path);
+        let bullet = |l: &El| l.child_val("w:lvlPicBulletId").and_then(u32_of);
         let mut abstracts = Vec::new();
         let mut links: Vec<(u32, String)> = Vec::new();
         for a in root.children("w:abstractNum").take(10_000) {
@@ -403,6 +407,7 @@ impl Reader<'_> {
                 let Some(i) = numbering_level_index(l.attr("w:ilvl")) else { continue };
                 levels[i] = self.level(l, i);
                 explicit_levels[i] = true;
+                pictures.link(ListId::Abstract(id), i, &levels[i], bullet(l));
             }
             if let Some(link) = a.child_val("w:numStyleLink") {
                 links.push((id, link.to_string()));
@@ -447,10 +452,15 @@ impl Reader<'_> {
                     if let (None, Some(s)) = (own, override_start) {
                         level.start = s;
                     }
+                    // Of two definitions of a level here the first counts, unlike an abstract list's.
+                    if !level_overrides.iter().any(|(i, _)| *i == lvl) {
+                        pictures.link(ListId::Num(id), lvl as usize, &level, bullet(l));
+                    }
                     level_overrides.push((lvl, level));
                 }
             }
-            nums.push(Num { id, abstract_id: abs, start_overrides, level_overrides });
+            pictures.nums.insert(id);
+            nums.push(Num { id, abstract_id: abs, start_overrides, level_overrides, ..Default::default() });
         }
         // Abstracts that only link to a numbering style take that style's list levels.
         for (aid, style) in links {
@@ -459,15 +469,49 @@ impl Reader<'_> {
             let source = src
                 .filter(|s| *s != aid)
                 .and_then(|s| abstracts.iter().find(|a: &&AbstractNum| a.id == s))
-                .map(|a| (a.levels.clone(), a.explicit_levels));
-            if let (Some((levels, explicit_levels)), Some(a)) = (source, abstracts.iter_mut().find(|a| a.id == aid)) {
+                .map(|a| (a.id, a.levels.clone(), a.explicit_levels));
+            if let (Some((from, levels, explicit_levels)), Some(a)) = (source, abstracts.iter_mut().find(|a| a.id == aid)) {
+                for (i, l) in levels.iter().enumerate() {
+                    let shown = pictures.of(ListId::Abstract(from), i, l);
+                    pictures.link(ListId::Abstract(aid), i, l, shown);
+                }
                 a.levels = levels;
                 a.explicit_levels = explicit_levels;
             }
         }
         Arc::make_mut(&mut self.doc.numbering).abstracts = abstracts;
         Arc::make_mut(&mut self.doc.numbering).nums = nums;
+        pictures.keep(&mut self.doc);
         Ok(())
+    }
+
+    /// The picture bullets that levels of the numbering part `path` (parsed as `root`) show, with
+    /// their pictures kept. One that can't be written back whole is left out.
+    fn picture_bullets(&mut self, root: &El, path: &str) -> PictureBullets {
+        let mut out = PictureBullets::default();
+        if root.child("w:numPicBullet").is_none() {
+            return out;
+        }
+        let own = root.children("w:num").flat_map(|n| n.children("w:lvlOverride"));
+        let levels = root.children("w:abstractNum").chain(own).flat_map(|l| l.children("w:lvl"));
+        let used: BTreeSet<u32> = levels.filter_map(|l| l.child_val("w:lvlPicBulletId").and_then(u32_of)).collect();
+        let rels = self.pkg.rels(path);
+        for el in root.children("w:numPicBullet") {
+            let Some(id) = el.attr("w:numPicBulletId").and_then(u32_of) else { continue };
+            if !used.contains(&id) || out.bullets.contains_key(&id) {
+                continue;
+            }
+            if out.bullets.len() >= MAX_PICTURE_BULLETS {
+                break;
+            }
+            match self.keep_picture(el, &rels) {
+                Some(b) => {
+                    out.bullets.insert(id, b);
+                }
+                None => log::warn!("docx: picture bullet {id} can't be kept; its levels show their text"),
+            }
+        }
+        out
     }
 
     fn level(&self, l: &El, i: usize) -> Level {
