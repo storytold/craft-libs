@@ -42,7 +42,7 @@ use craft_ui::runtime::memory::Remember as _;
 use egui::{Rect, Response, Ui};
 
 use body::{LayerRows, ToggleSweeps, commit_typed_rename, reveal_plan, show_body, start_rename};
-use context::{HostCell, HostDrop, HostDrops, PanelContext, ThumbHost, TrailingCell};
+use context::{HostCell, HostDrop, HostDrops, PanelContext, SlotDrop, SlotDrops, ThumbHost, TrailingCell};
 use footer::{FooterProps, show_footer};
 use menu::{OpenMenu, RowMenu, show_row_menus};
 use std::marker::PhantomData;
@@ -302,6 +302,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     hover_tint: Option<craft_ui::style::DataColor>,
     selected_tint: Option<craft_ui::style::DataColor>,
     drops: Option<Box<dyn HostDrops<T::Id> + 'a>>,
+    slot_drops: Option<Box<dyn SlotDrops<T::Id> + 'a>>,
     footer: LayersFooter<'a>,
     deletable: bool,
     focus_rows_on_press: bool,
@@ -410,6 +411,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             hover_tint: None,
             selected_tint: None,
             drops: None,
+            slot_drops: None,
             footer: LayersFooter::default(),
             deletable: false,
             focus_rows_on_press: true,
@@ -602,6 +604,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// The empty mask slots ([`LayerInfo::mask_slot`](crate::ui::tree::LayerInfo::mask_slot)) take a `P` dragged from
+    /// outside the list wherever `accepts` passes, before the rows do ([`LayersEvent::MaskSlotDrop`]). While such a `P`
+    /// is dragged, every slot that takes it shows a frame.
+    pub fn mask_slot_takes<P: Send + Sync + 'static>(mut self, accepts: impl Fn(&P, &T::Id) -> bool + 'a) -> Self {
+        self.slot_drops = Some(Box::new(SlotDrop { accepts, payload: PhantomData::<fn() -> P> }));
+        self
+    }
+
     /// What fills the panel's footer slot: the panel's own buttons ([`LayersFooter::Own`], the default), the host's
     /// content, with which the panel reports no `Footer` or `FooterDrop` and never calls `LayerTree::footer`, or no
     /// footer region at all.
@@ -769,6 +779,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             hover_tint,
             selected_tint,
             drops,
+            slot_drops,
             mut footer,
             deletable,
             focus_rows_on_press,
@@ -814,6 +825,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             focus_rows_on_press,
             reselect_on_click,
             drops: drops.as_deref(),
+            slot_drops: slot_drops.as_deref(),
+            slots: RefCell::new(Vec::new()),
         };
         let events = RefCell::new(Vec::new());
         let current = RefCell::new(LayerFilter::default());

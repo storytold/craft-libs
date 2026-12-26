@@ -2546,6 +2546,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::DropOperation`: re-export of `craft_behavior::keys::DropOperation`.
 - `craft_ui::contract::DropPayload`: `pub struct DropPayload`. The payload of a drop a collection took, read by its type.
   - `pub fn get<P: 'static>(&self) -> Option<&P>`. The payload, when it is a `P`.
+  - `pub fn new(payload: Arc<dyn Any + Send + Sync>) -> Self`. The payload of a drag a component's own target took, for the event it reports.
 - `craft_ui::contract::DropPlace`: `pub enum DropPlace { Between, Onto, Spot }`. Where a drop kind takes its drops.
 - `craft_ui::contract::DropTarget`: re-export of `craft_ui::runtime::drag::DropTarget`.
 - `craft_ui::contract::DropZone`: re-export of `craft_ui::runtime::drag::DropZone`.

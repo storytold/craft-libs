@@ -1,6 +1,6 @@
 //! `LayersPanel` drags, menus and cursors: a mask thumbnail or the `fx` badge dropped on another layer, what a drag
 //! carries for the app's own drop targets, a host payload released below the rows (filtered or not), the row menu's Label Color submenu,
-//! the menu of the empty space and of the empty mask slot, a rename draft whose row leaves, and the load-selection
+//! the menu of the empty space and of the empty mask slot, a host payload released on that slot, a rename draft whose row leaves, and the load-selection
 //! cursor over a thumbnail.
 
 use craft_behavior::EditEvent;
@@ -1126,6 +1126,52 @@ fn a_click_on_the_empty_mask_slot_opens_the_row_menu_at_the_mask_and_selects_not
     assert!(slot.expand(0.5).contains_rect(anchor), "the anchor is the slot: {anchor:?} in {slot:?}");
     let list = node(&fixture, "Layers").rect;
     assert!(anchor.area() < list.area(), "the anchor is not the list: {anchor:?}");
+}
+
+/// A host payload released on an empty mask slot that takes it is the slot's drop, not the row's. Refused by the slot,
+/// or on a panel whose slots take nothing, it falls to the row under it.
+#[trial]
+fn a_host_payload_on_the_empty_mask_slot_is_the_slots_drop_where_it_takes_it() {
+    for (slots_take, accepted) in [(true, true), (true, false), (false, false)] {
+        let mut tree = FakeLayers::default();
+        tree.add(None, LayerInfo::new("Title", LayerKind::Text), false);
+        let mut info = LayerInfo::new("Paint", LayerKind::Pixel);
+        info.mask_slot = true;
+        let paint = tree.add(None, info.clone(), false);
+        let seen: Seen = Rc::default();
+        let sink = Rc::clone(&seen);
+        let (target, source) = (Tracked::new(tree), Tracked::new(FakeLayers::flat(1)));
+        let mut fixture = Fixture::new(move |ui| {
+            let origin = ui.max_rect().min;
+            in_region(ui, Rect::from_min_size(origin, PANEL), |ui| {
+                let mut panel = LayersPanel::new(&target).document(1).takes_drop(|_: &ListDrag<LayerRowKey<u32>>, _: &u32, _| true);
+                if slots_take {
+                    panel = panel.mask_slot_takes(move |_: &ListDrag<LayerRowKey<u32>>, _: &u32| accepted);
+                }
+                sink.borrow_mut().extend(panel.show(ui).events);
+            });
+            in_region(ui, Rect::from_min_size(origin + Vec2::new(PANEL.x, 0.0), PANEL), |ui| {
+                let _ = LayersPanel::new(&source).document(2).show(ui);
+            });
+        });
+        fixture.room(Vec2::new(PANEL.x * 2.0, PANEL.y));
+        fixture.settle();
+        let row = node(&fixture, "Paint").node.into();
+        let slot = testing::thumb_rect(fixture.ctx(), row, &info, LayerPart::LayerMask).expect("the empty mask slot");
+        let from = node(&fixture, "Layer 1").center();
+        drag_to(&mut fixture, from, slot.center());
+        let drops: Vec<(&str, u32)> = seen
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                LayersEvent::MaskSlotDrop { target, .. } => Some(("slot", *target)),
+                LayersEvent::HostDrop { target, .. } => Some(("row", *target)),
+                _ => None,
+            })
+            .collect();
+        let taker = if slots_take && accepted { "slot" } else { "row" };
+        assert_eq!(drops, [(taker, paint)], "slots take drops: {slots_take}, this one: {accepted}");
+    }
 }
 
 /// Footer drops retain the button release's modifiers through deferred delivery, rather than

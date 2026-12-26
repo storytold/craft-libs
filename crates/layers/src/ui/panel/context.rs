@@ -12,8 +12,13 @@ use super::{EyeAlt, LayerRowLook, LayersPanelWords, RenameOn, TrailingFit};
 use crate::ui::options::LayersOptions;
 use crate::ui::thumbs::LayerThumb;
 use crate::ui::tree::{LayerInfo, LayerRowKey, LayerSelection, LayerTree};
+use craft_behavior::DropOperation;
+use craft_ui::contract::{DropMark, DropPayload, DropTarget};
+use craft_ui::runtime::drag::{self, DropZone};
+use egui::{Pos2, Rect, Ui};
 use std::cell::RefCell;
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 /// The thumbnail cache and the app's source of the rows' pictures.
 pub(super) struct ThumbHost<'a, Id: Clone + Eq + std::hash::Hash + Send + Sync + 'static> {
@@ -90,6 +95,55 @@ impl<Id, P: Send + Sync + 'static, A: Fn(&P, &Id, LayerPosition) -> bool> HostDr
     }
 }
 
+/// The host's payload type dropped on the empty mask slots (`LayersPanel::mask_slot_takes`), with its type erased.
+pub(super) trait SlotDrops<Id> {
+    /// Whether the slot of `layer` takes the payload dragged now.
+    fn offered(&self, ctx: &egui::Context, layer: &Id) -> bool;
+
+    /// The payload released on one of `slots` this pass, with the slot's layer.
+    fn show(&self, ui: &Ui, owner: egui::Id, slots: &[(Id, Rect)]) -> Option<(DropPayload, Id)>;
+}
+
+/// A [`SlotDrops`] of the payload type `P` and the host's `accepts`.
+pub(super) struct SlotDrop<P, A> {
+    pub(super) accepts: A,
+    pub(super) payload: PhantomData<fn() -> P>,
+}
+
+/// One empty mask slot as a drop target: its layer, its rect and the host's `accepts`.
+struct SlotTarget<'a, Id, A> {
+    layer: &'a Id,
+    rect: Rect,
+    accepts: &'a A,
+}
+
+impl<Id: Clone, P: Send + Sync + 'static, A: Fn(&P, &Id) -> bool> DropTarget<P> for SlotTarget<'_, Id, A> {
+    type Drop = Id;
+
+    fn accept(&self, payload: &P, _: Pos2, _: DropOperation) -> Option<Id> {
+        (self.accepts)(payload, self.layer).then(|| self.layer.clone())
+    }
+
+    fn mark(&self, _: &Id) -> DropMark {
+        DropMark::Into(self.rect)
+    }
+}
+
+impl<Id: Clone, P: Send + Sync + 'static, A: Fn(&P, &Id) -> bool> SlotDrops<Id> for SlotDrop<P, A> {
+    fn offered(&self, ctx: &egui::Context, layer: &Id) -> bool {
+        drag::active::<P>(ctx).is_some_and(|payload| (self.accepts)(&payload, layer))
+    }
+
+    fn show(&self, ui: &Ui, owner: egui::Id, slots: &[(Id, Rect)]) -> Option<(DropPayload, Id)> {
+        let (payload, pointer) = drag::dragging::<P>(ui.ctx())?;
+        let (layer, rect) = slots.iter().find(|(_, rect)| rect.contains(pointer))?;
+        let target = SlotTarget { layer, rect: *rect, accepts: &self.accepts };
+        let taken = drag::zone_target::<P, _>(ui, owner, DropZone::new(ui.layer_id(), *rect), &target)?;
+        let payload: Arc<dyn std::any::Any + Send + Sync> = payload;
+        Some((DropPayload::new(payload), taken))
+    }
+}
+
 /// The pass's shared state, lent to the row mapping, the drag rules, the footer and the menus.
 pub(super) struct PanelContext<'a, T: LayerTree> {
     /// The rows' list, which drags name.
@@ -143,4 +197,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) reselect_on_click: bool,
     /// The host's payload type the rows take from outside.
     pub(super) drops: Option<&'a (dyn HostDrops<T::Id> + 'a)>,
+    /// The host's payload type the empty mask slots take from outside.
+    pub(super) slot_drops: Option<&'a (dyn SlotDrops<T::Id> + 'a)>,
+    /// Where the empty mask slots of the rows show this pass, while something is dragged that they could take.
+    pub(super) slots: RefCell<Vec<(T::Id, Rect)>>,
 }

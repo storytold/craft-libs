@@ -241,6 +241,15 @@ pub(super) fn show_body<T: LayerTree>(
         });
         events.extend(mask_release_event(list_id, released, &std::mem::take(&mut session.mask_rows)));
     }
+    if let Some(drops) = cx.slot_drops {
+        let shown = out.response.rect.intersect(ui.clip_rect());
+        let slots: Vec<_> =
+            cx.slots.borrow_mut().drain(..).map(|(layer, rect)| (layer, rect.intersect(shown))).filter(|(_, rect)| rect.is_positive()).collect();
+        // Registered after the list, so a slot takes the drop before the row it is on
+        if let Some((payload, target)) = drops.show(ui, list_id.with("mask-slots"), &slots) {
+            events.push(LayersEvent::MaskSlotDrop { payload, target });
+        }
+    }
     if selection_changed {
         let mut layers: Vec<T::Id> = Vec::new();
         for key in &selection.items {
