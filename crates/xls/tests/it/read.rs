@@ -158,7 +158,7 @@ fn assert_formula_roundtrip(wb: &Workbook) {
     let c5 = wb.sheets[0].cells[&at("C5")].formula.clone().unwrap();
     assert_eq!((c5.text.as_str(), c5.array), ("A5:A6*2", Some(range("C5:C6"))));
     // The follower keeps its (unlocked, so not plain) format on a blank cell.
-    assert_eq!(wb.sheets[0].cells[&at("C6")], craft_xls::Cell { value: Value::Empty, format: Some(0), formula: None });
+    assert_eq!(wb.sheets[0].cells[&at("C6")], craft_xls::Cell { value: Value::Empty, format: Some(0), formula: None, runs: None });
     assert_eq!(ftext(wb, "C6"), None);
     assert_eq!(v(wb, 0, "C6"), Value::Empty);
 }
