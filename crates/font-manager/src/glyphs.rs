@@ -618,8 +618,8 @@ impl<'a> GlyphsPanel<'a> {
 
             // A category the face does not offer shows the whole font. The choice is kept for a face that offers it.
             let groups = source.category_groups(&words, face.0, face.1);
-            let offered = groups.iter().flatten().any(|(id, _)| *id == state.category);
-            let shown = if offered { state.category.clone() } else { CATEGORIES[0].to_owned() };
+            let offers = |category: &str| groups.iter().flatten().any(|(id, _)| id == category);
+            let shown = if offers(&state.category) { state.category.clone() } else { CATEGORIES[0].to_owned() };
             let mut preview = std::mem::take(cx.memory::<CategoryPreview>()).0;
             let mut picked_category = None;
             let mut category_controls = |ui: &mut Ui| {
@@ -653,6 +653,8 @@ impl<'a> GlyphsPanel<'a> {
                 Row::new().id(picker_ids.with("category-controls")).fill_width().show(ui, |ui, _| category_controls(ui));
             }
             // Only a pick is saved, also one of the entry shown in place of a category the face lacks.
+            // The host can change the face under an open list: a preview the new face lacks no longer counts.
+            let preview = preview.filter(|id| offers(id));
             let category = preview.clone().or_else(|| picked_category.clone()).unwrap_or(shown);
             *cx.memory::<CategoryPreview>() = CategoryPreview(preview);
             if let Some(picked) = picked_category {

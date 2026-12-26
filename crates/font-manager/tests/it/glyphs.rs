@@ -468,7 +468,11 @@ struct Grouped;
 
 impl GlyphSource for Grouped {
     fn cells(&self, _: &str, _: &str, category: &str) -> Vec<GlyphCell> {
-        if category == "Entire Font" { vec![GlyphCell::Char('A'), GlyphCell::Char('B')] } else { vec![GlyphCell::Char('B')] }
+        match category {
+            "Entire Font" => vec![GlyphCell::Char('A'), GlyphCell::Char('B')],
+            "feature:frac" => vec![GlyphCell::Char('B')],
+            _ => Vec::new(),
+        }
     }
 
     fn glyph(&self, _: &str, _: &str, _: GlyphCell, _: u32) -> Option<ColorImage> {
