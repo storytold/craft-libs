@@ -503,14 +503,15 @@ fn mark_reach(tokens: &UiTokens, ppp: f32) -> (f32, f32) {
 }
 
 /// How far the drop mark's band and halo reach to each side of its centerline, in points at the window's scale.
-fn mark_half(tokens: &UiTokens, ppp: f32) -> f32 {
+pub(crate) fn mark_half(tokens: &UiTokens, ppp: f32) -> f32 {
     let (width, halo) = mark_reach(tokens, ppp);
     width / 2.0 + halo
 }
 
 /// The drop mark: bands of the drop rule on a halo of the panel surface one thin stroke wide, so the mark reads over
 /// any content. An area mark is the same band along the inside of its rect; a region is also washed with the rule's
-/// colour, so the area the payload takes reads as one piece, and carries its line band.
+/// colour, so the area the payload takes reads as one piece, and carries its line band. An outline's bands and halo stay
+/// inside its rect, also for a rect thinner than the outline's two sides.
 fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
     let look = rule_look(tokens, RuleKind::DropMark);
     let ppp = painter.ctx().pixels_per_point();
@@ -518,18 +519,18 @@ fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
     let outline = |rect: Rect| {
         let inside = rect.shrink(half);
         let corners = [inside.left_top(), inside.right_top(), inside.right_bottom(), inside.left_bottom()];
-        (0..corners.len()).map(move |at| (corners[at], corners[(at + 1) % corners.len()]))
+        (0..corners.len()).map(move |at| (corners[at], corners[(at + 1) % corners.len()], rect))
     };
-    let segments: Vec<(Pos2, Pos2)> = match mark {
-        DropMark::Line { from, to } => vec![(from, to)],
+    let segments: Vec<(Pos2, Pos2, Rect)> = match mark {
+        DropMark::Line { from, to } => vec![(from, to, Rect::EVERYTHING)],
         DropMark::Into(rect) => outline(rect).collect(),
         DropMark::Region { area, line } => {
             painter.rect_filled(area, CornerRadius::ZERO, look.color.gamma_multiply(craft_theme::Opacity::WASH));
-            outline(area).chain(line.map(|[from, to]| (from, to))).collect()
+            outline(area).chain(line.map(|[from, to]| (from, to, Rect::EVERYTHING))).collect()
         }
         DropMark::None => return,
     };
-    let band = |(from, to): (Pos2, Pos2), half: f32| Rect::from_two_pos(from, to).expand(half);
+    let band = |(from, to, within): (Pos2, Pos2, Rect), half: f32| Rect::from_two_pos(from, to).expand(half).intersect(within);
     // Every halo before any band, so the halo of one side never covers the band of the side before it.
     let panel = crate::style::rgba_color(tokens.color.surface.panel);
     for &segment in &segments {
