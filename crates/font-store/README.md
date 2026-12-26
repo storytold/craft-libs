@@ -162,6 +162,24 @@ store.remove_family(&own_source("my-app")?, &family.family)?;
 - a folder, or a file the manifest doesn't list, with other bytes, is where one of the fonts goes;
 - a link is in the place of the family's folder. Removing the family takes only the link out, and removing one of its styles fails.
 
+`install_own_family_with_cancel(app, files, &cancel)` is the same call for an install the user can cancel. `cancel` stops it while it waits for another program to release `.lock`, and before each file it reads, compares with the installed one or writes to the temporary folder. The error is then `OwnInstallError::Store(Error::Cancelled)`: the build installed before stays whole, and nothing of the new one is left. Once files begin to move into the family's folder, or all of them are already there, the call goes on to its end. A flag made with `Cancel::with_commit_notification` reports that moment, so the app can take its Cancel button away.
+
+`replace_own_family(&installed, files, &cancel)` is for an update the user didn't ask for right then. `installed` is the `InstalledFamily` the app read with `installed_family`, and `files` are the whole new build under the same family name:
+
+```rust
+use craft_font_store::{Cancel, Error, OwnFontError, OwnInstallError};
+
+match store.replace_own_family(&installed, &[&regular_v2, &bold], &Cancel::new()) {
+    Ok(family) => updated(family),
+    Err(OwnInstallError::Refused(OwnFontError::Gone(_))) => {}    // the family was removed and stays removed
+    Err(OwnInstallError::Refused(OwnFontError::Changed(_))) => {} // another build was installed and stays
+    Err(OwnInstallError::Store(Error::Cancelled)) => {}
+    Err(error) => report(error),
+}
+```
+
+It compares the files that the manifest lists with those of `installed` after taking `.lock`, and keeps the lock until the new build is in. A removal by another program therefore comes before the check, and the font stays removed, or after the install, and the new build is removed. When that second removal comes before the call ends, the call also gives `Gone`. Otherwise the call writes no font with `Gone`, `Changed` or `Cancelled`. It doesn't make a store folder that doesn't exist. A `manifest.json` that can't be read is an `OwnInstallError::Store` error and stays as it is. When it becomes unreadable after the new build is in, the call doesn't give `Gone`: it gives `OwnInstallError::Copies` when the family has copies in the OS user font folder to update, and the installed family otherwise. A family that already has the new files counts as the build to replace, so the same call can try again after `OwnInstallError::Copies`. Everything else is as for `install_own_family`.
+
 The store holds the family's folder open while it installs or removes files. When another program puts a link or another folder in its place meanwhile, nothing there is written, moved or deleted, and an install is refused. When a file or a folder takes the place of a link that a removal is taking out, the removal fails and puts it back, or leaves it under `.removing/` and names the path in the error.
 
 The files go in `own-<app>-<family>-<hash of both>/` (shortened to 64 characters), each named `<face>-<hash of the face>-<first 16 digits of its sha256>.<ttf or otf>`. The face is the PostScript name or, if absent, the style name, cut to 64 ASCII letters, digits, hyphens and underscores (`font` when none is left). An update moves the new files in, writes `manifest.json`, then takes out the older files. The manifest lists the old build or the new one, and every file it lists is in place throughout (a damaged one is out of place for a moment while it is repaired). A font scan that runs between the first step and the last can find files of both builds; `craft-font-catalog` prefers the ones the manifest lists.
@@ -210,7 +228,7 @@ language-packs.json  which Language packs are installed
 
 A Google Fonts family's folder is google/fonts' own folder name (`lato/`); another source's is `<source>/<family>` (`notofonts/noto-sans-cjk-jp/`, `user-fonts-example-org-myfonts-bfeb06e2/some-family/`), and a family an app makes is in `own-<app>-<family>-<hash>` (see Fonts an app makes).
 
-`manifest.json` lists each installed family: its name, source, folder, licence and licence file, per file its name, path in its repository, size, sha256, the index commit it came from, and its PostScript names, and `available_to_all`: the user's choice to copy the family into the OS user font folder (`true`) or keep it in Craft apps only (`false`), absent when none is recorded. A new family an agent installs starts with `false`. A family an app makes has no licence or commit, and its files' paths are their names. `set_available_to_all_choice(source, name, on)` records it (user only); it doesn't copy or withdraw. An entry is one family of one source, so the same name from two sources is two entries. A manifest that can't be read is moved aside to `manifest.json.bad` and counts as empty.
+`manifest.json` lists each installed family: its name, source, folder, licence and licence file, per file its name, path in its repository, size, sha256, the index commit it came from, and its PostScript names, and `available_to_all`: the user's choice to copy the family into the OS user font folder (`true`) or keep it in Craft apps only (`false`), absent when none is recorded. A new family an agent installs starts with `false`. A family an app makes has no licence or commit, and its files' paths are their names. `set_available_to_all_choice(source, name, on)` records it (user only); it doesn't copy or withdraw. An entry is one family of one source, so the same name from two sources is two entries. A manifest that can't be read is moved aside to `manifest.json.bad` and counts as empty. `replace_own_family` and `make_available` give an error instead and leave it in place.
 
 | Call | What it does |
 |---|---|
@@ -277,7 +295,7 @@ Fonts in the store are for the Craft apps only. A family can also be copied into
 |---|---|
 | `available_to_all_supported()`, `available_to_all_unsupported()` | Whether the action works here, and why not. The interface hides it when it doesn't. |
 | `make_available(source, name)` | Checks for conflicts, copies the family's font files into the OS user font folder and records them in the ledger. Calling it again copies styles installed since and brings the copies up to date. Returns the copies. |
-| `withdraw(source, name)` | Deletes the copies the ledger lists, each only if its sha256 is unchanged. Returns the copies left in place because they changed. |
+| `withdraw(source, name)` | Deletes the copies the ledger lists, each only if its sha256 is unchanged. Returns the copies left in place because they changed. A copy that can't be read or deleted gives `Error::Io`, and the copies still in place stay listed. |
 | `is_available(source, name)`, `available_family_holding(name, files)`, `available_files(source, name)` | Read the ledger. They read the file again only when it changed, so a list can ask for every row. `available_family_holding` goes by the store files when it has them, so a family of the same name from another source doesn't count. |
 | `copies_out_of_reach(source, name)` | The family's listed copies when this build can't change the OS folder (a Flatpak whose access to it was revoked). Removing the family leaves them. |
 | `pending_files(source, name)` | Files of an available family not available yet: styles installed since by an agent, or whose copy is older than the store's file. |
@@ -326,15 +344,15 @@ The store's own copies are told apart by file identity (device and inode on Unix
 
 `os-fonts.json` (version 1) lists, per family (name, source and store folder), every file: its store file name, its path, the store file's sha256, its PostScript names, how it is there (`copy`, or `present` for a system file) and its state (`adding` or `active`).
 
-The store deletes a file only when the ledger lists it as a copy, at the very path the store puts that file (`path_for` of the family's folder and file name), with no symbolic link on the way, and with the sha256 the ledger gives. Any other listed path is left alone and reported. A ledger that can't be read or understood (damaged, an unknown value, another version) is kept as it is: queries treat the family as not available, and everything that would change the ledger, removals of the family from the store included, gives `Error::Ledger`.
+The store deletes a file only when the ledger lists it as a copy, at the very path the store puts that file (`path_for` of the family's folder and file name), with no symbolic link on the way, and with the sha256 the ledger gives. Any other listed path is left alone and reported. A ledger that can't be read or understood (damaged, an unknown value, another version) is kept as it is: queries treat the family as not available, and everything that would change the ledger, removals of the family from the store included, gives `Error::Ledger`. A ledger is read up to 16 MiB, and a change that would save a larger one gives `Error::Ledger` too. `make_available` also keeps 128 bytes free per listed file, for what a withdrawal adds.
 
 A crash leaves nothing the store loses track of:
 
 - A copy is listed as `adding` before it is made, written to `.craft-<name>.part` (a dot-file, which fontconfig and macOS skip), checked against its sha256, and renamed into place; then the ledger lists it as `active`.
-- The next change settles every `adding` entry: the temporary file goes, a file with the new sha256 (or, while replacing a copy, the old one) stays listed as `active`, and any other is dropped from the ledger and left alone.
+- The next change settles every `adding` entry: the temporary file goes, a file with the new sha256 (or, while replacing a copy, the old one) stays listed as `active`, one that can't be read stays listed as `adding`, and any other is dropped from the ledger and left alone.
 - A copy being deleted is renamed to `.craft-<name>.removing`, checked there and then deleted, or renamed back if it changed. One a crash leaves aside goes back at the next change.
 - A copy being replaced in place is kept as `.craft-<name>.removing` until the update is through. After an update that stopped, it goes back at the next change, unless another program changed the file in its place since: that file stays, and the earlier copy is deleted. When the earlier copy can't be deleted, the ledger keeps its sha256 in `replacing`, and each change tries again.
-- A withdrawal deletes the files first and rewrites the ledger after, so a crash in between leaves entries whose files are gone, which the next withdrawal drops.
+- A withdrawal moves the copies aside and lists its files with `withdrawing: true`, deletes the copies, then takes the files out of the ledger. When that last save fails, or a crash comes before it, the entries stay until the next change drops them, and an update makes no copies for the family. When a crash leaves a copy that wasn't deleted, that copy goes back at the next change that can put it back, and the family stays available. When something else has taken its place, the copy is deleted instead, if its sha256 is unchanged; while it can't be read or deleted, it stays listed, each change tries again, and withdrawing or removing the family fails. The same goes for the copy left aside when the same file is back in its place, but then the family stays available.
 
 ### Limits
 

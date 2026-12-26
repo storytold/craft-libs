@@ -305,6 +305,59 @@ fn the_shown_tab_and_the_values_are_json_fields() {
     assert_eq!(listed(&host, id).get("preview"), Some(&json!(true)), "the check box writes the field the host lists");
 }
 
+/// A batch whose last field is refused leaves a key without a value absent, a mixed key mixed, and a disabled row, the
+/// shown tab and the Preview check box as they were; the same batch without the refused field applies.
+#[trial]
+fn a_refused_batch_leaves_the_hosted_dialog_as_it_was() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(900.0, 700.0));
+    let ctx = fixture.ctx().clone();
+    let mut fields = DialogFields::new();
+    fields.set("note", "kept");
+    fields.set_mixed("title");
+    let dialog = HostedPropertiesDialog::new("properties", fields, |values| {
+        let mut tabs = tabs();
+        tabs[0].rows.push(PropertyRow::field(Param::new("note", "Note", ParamKind::text("")).enabled_when("locked", true)));
+        PropertiesDialog::new("properties", "Properties", tabs, values)
+    });
+    let id = host.borrow_mut().open(dialog.previews());
+    fixture.idle(10);
+    let marks = || {
+        let host = host.borrow();
+        let fields = host.get_by_id::<HostedPropertiesDialog>(id).expect("the dialog is open").fields();
+        (fields.contains("extra"), fields.is_mixed("title"))
+    };
+
+    let before = listed(&host, id);
+    assert_eq!(marks(), (false, true), "extra opens without a value and title opens mixed");
+    // `note` takes a value only while `locked` is checked, so it can't be set back once `locked` is off again.
+    let mut batch: Vec<(String, Value)> = [
+        ("extra", json!(5.0)),
+        ("title", json!("typed")),
+        ("locked", json!(true)),
+        ("note", json!("written")),
+        ("tab", json!("paragraph")),
+        ("preview", json!(false)),
+        ("noSuchField", json!(1)),
+    ]
+    .into_iter()
+    .map(|(field, value)| (field.to_owned(), value))
+    .collect();
+    assert!(host.borrow_mut().set_json_fields(&ctx, id, &batch).is_err(), "the unknown field refuses the batch");
+    assert_eq!(listed(&host, id), before, "the refused batch changes no listed field");
+    assert_eq!(marks(), (false, true), "extra has no value and title is mixed again");
+
+    batch.pop();
+    assert_eq!(host.borrow_mut().set_json_fields(&ctx, id, &batch), Ok(()), "every other field is taken");
+    let after = listed(&host, id);
+    for (field, value) in &batch {
+        assert_eq!(after.get(field), Some(value), "{field} takes the batch's value: {after}");
+    }
+    assert_eq!(marks(), (true, false), "extra has a value and title is no longer mixed");
+}
+
 #[trial]
 fn a_measuring_run_keeps_the_hosted_dialogs_tab() {
     let host = Rc::new(RefCell::new(DialogHost::new()));

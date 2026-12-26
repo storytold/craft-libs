@@ -254,6 +254,7 @@ mod tests {
         }
         assert_eq!(madds_of_blur(f32::NAN), 0, "a NaN sigma's blur is a copy");
         let mut s = 0.0f32;
+        #[expect(clippy::while_float, reason = "`s` grows by 1.3% and more each turn")]
         while s < 23_000.0 {
             assert_eq!(box_radii(s), box_radii_before(s), "sigma {s}");
             s = s * 1.013 + 0.07;

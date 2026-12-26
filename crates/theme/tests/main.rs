@@ -3,6 +3,7 @@
 mod block_tab;
 mod color;
 mod disabled_solid;
+mod disabled_text;
 mod dumps;
 mod fill_hover;
 mod primary;

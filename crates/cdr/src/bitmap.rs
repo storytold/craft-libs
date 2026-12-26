@@ -1,7 +1,7 @@
 //! The bitmaps of `bmp ` chunks, from version 6 (R78): a header with the offsets of a color record
 //! and of an optional alpha record, each record a head, an optional palette and rows of pixels
-//! stored from the bottom up (R80). Every size is checked against the chunk's bytes and the read's
-//! bitmap limits before anything is allocated.
+//! stored from the bottom up (R80); and the 1-bit pictures of `bmpf` chunks (R90). Every size is
+//! checked against the chunk's bytes and the read's bitmap limits before anything is allocated.
 
 use crate::bytes::Rd;
 use crate::model::{Pixels, Raster};
@@ -87,6 +87,49 @@ pub(crate) fn read(b: &[u8], head: usize, take: impl FnOnce(usize) -> bool) -> R
     let alpha = mask.flatten().and_then(|a| if let (Pixels::Gray(v), _) = decode(&a, Kind::Gray) { Some(v) } else { None });
     let damaged = missing || (kind == Kind::Indexed && color.palette_cut) || (alpha_at != 0 && alpha.is_none());
     Ok(Read { raster: Raster { width, height, pixels, alpha }, damaged })
+}
+
+/// The bytes of a `bmpf` chunk's info header (R90).
+const INFO_HEADER: usize = 40;
+/// The palette of a `bmpf` chunk: black, then white (R90).
+const BLACK_WHITE: [u8; 8] = [0, 0, 0, 0, 0xff, 0xff, 0xff, 0];
+
+/// The picture of `bmpf` chunk `b`, a two-color pattern's tile (R90): the pattern id, an
+/// uncompressed bitmap of 1 bit a pixel with a 40-byte info header and a palette of black and
+/// white, and its rows, each padded to 4 bytes. The rows run from the top down. `take` is asked
+/// for the bytes the picture decodes to, as [`read`] asks it.
+pub(crate) fn read_pattern(b: &[u8], take: impl FnOnce(usize) -> bool) -> Result<Raster, Fault> {
+    let mut r = Rd::at(b, 4);
+    if r.u32().ok_or(Fault::Damaged)? as usize != INFO_HEADER {
+        return Err(Fault::Unsupported);
+    }
+    let (width, height) = (r.u32().ok_or(Fault::Damaged)?, r.u32().ok_or(Fault::Damaged)?);
+    let (_planes, bpp, compression) = (r.u16().ok_or(Fault::Damaged)?, r.u16().ok_or(Fault::Damaged)?, r.u32().ok_or(Fault::Damaged)?);
+    // The size of the picture, the resolutions and the color counts.
+    r.skip(20).ok_or(Fault::Damaged)?;
+    // A width or height past an i32 is a negative one.
+    if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
+        return Err(Fault::Damaged);
+    }
+    if (bpp, compression) != (1, 0) || r.bytes(BLACK_WHITE.len()).ok_or(Fault::Damaged)? != BLACK_WHITE {
+        return Err(Fault::Unsupported);
+    }
+    let row = (width as usize).div_ceil(8);
+    let line = row.next_multiple_of(4);
+    let rows = line.checked_mul(height as usize).and_then(|n| r.bytes(n)).ok_or(Fault::Damaged)?;
+    // Smaller than the rows, which the chunk holds.
+    if !take(row * height as usize) {
+        return Err(Fault::Limit);
+    }
+    let mut out = Vec::with_capacity(row * height as usize);
+    for stored in rows.chunks_exact(line) {
+        out.extend(stored.get(..row).unwrap_or_default());
+        // Bits past the width are cleared, as in `decode`.
+        if let (Some(last), n @ 1..) = (out.last_mut(), width % 8) {
+            *last &= !(0xff >> n);
+        }
+    }
+    Ok(Raster { width, height, pixels: Pixels::Mono(out), alpha: None })
 }
 
 /// One record of a `bmp ` chunk (R78): its fields, palette and the rows of its pixels.
@@ -256,9 +299,58 @@ fn decode(rec: &Record, kind: Kind) -> (Pixels, bool) {
     (pixels, missing)
 }
 
+/// Whether 1-bit bitmap `raster` has a black (0) pixel and whether it has a white (1) one, those
+/// its mask leaves clear passed over. Bits past the width are no pixels. `(false, false)` for
+/// other color models.
+pub(crate) fn mono_shown(raster: &Raster) -> (bool, bool) {
+    let Pixels::Mono(bits) = &raster.pixels else { return (false, false) };
+    let width = raster.width as usize;
+    let mut masks = raster.alpha.as_deref().map(|a| a.chunks(width.max(1)));
+    let (mut black, mut white) = (false, false);
+    for row in bits.chunks(width.div_ceil(8).max(1)) {
+        let mask = masks.as_mut().map(|m| m.next().unwrap_or_default());
+        for (i, &byte) in row.iter().enumerate() {
+            // The bits of the byte that are pixels, then those the mask shows.
+            let mut shown: u8 = match width.saturating_sub(i * 8) {
+                n @ 0..8 => !(0xff >> n),
+                _ => 0xff,
+            };
+            if let Some(mask) = mask {
+                for (bit, _) in mask.iter().skip(i * 8).take(8).enumerate().filter(|&(_, &a)| a == 0) {
+                    shown &= !(0x80 >> bit);
+                }
+            }
+            black |= !byte & shown != 0;
+            white |= byte & shown != 0;
+            if black && white {
+                return (true, true);
+            }
+        }
+    }
+    (black, white)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Kind;
+    use super::{Kind, mono_shown};
+    use crate::model::{Pixels, Raster};
+
+    #[test]
+    fn a_1_bit_bitmap_shows_the_pixels_within_its_width_that_its_mask_does_not_clear() {
+        // 11 pixels a row: the last 5 bits of a row's second byte are none.
+        let shown = |bits: [u8; 4], alpha| mono_shown(&Raster { width: 11, height: 2, pixels: Pixels::Mono(bits.to_vec()), alpha });
+        let ones = [0xff, 0xe0, 0xff, 0xe0];
+        assert_eq!(shown([0; 4], None), (true, false));
+        assert_eq!(shown([0, 0x1f, 0, 0x1f], None), (true, false));
+        assert_eq!(shown(ones, None), (false, true));
+        assert_eq!(shown([0xff, 0xe0, 0xff, 0xc0], None), (true, true));
+        // The only black pixel is the last one of the second row.
+        let mut mask = vec![255; 22];
+        mask[21] = 0;
+        assert_eq!(shown([0xff, 0xe0, 0xff, 0xc0], Some(mask)), (false, true));
+        assert_eq!(shown(ones, Some(vec![0; 22])), (false, false));
+        assert_eq!(mono_shown(&Raster { width: 1, height: 1, pixels: Pixels::Gray(vec![0]), alpha: None }), (false, false));
+    }
 
     #[test]
     fn a_size_past_one_allocation_is_refused() {

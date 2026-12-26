@@ -242,7 +242,7 @@ impl Detail {
                     (gauss_radii(ps), [t * 0.5, t + 1e-4])
                 });
                 let (radii, weight) = scaled_blur(p.sharpen_radius.clamp(0.5, 3.0), ps);
-                (weight >= MIN_WEIGHT).then(|| Sharpen {
+                (weight >= MIN_WEIGHT).then_some(Sharpen {
                     radii,
                     amount: p.sharpen_amount / 100.0 * 1.2 * weight,
                     limit: 0.03 + det * 0.3,

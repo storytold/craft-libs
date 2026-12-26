@@ -107,12 +107,45 @@ pub struct PageInfo {
     /// The English title; translated under `settingsPage.<id>`.
     pub title: String,
     pub(super) search_words: Vec<Word>,
+    pub(super) settings: Vec<PageSetting>,
+}
+
+/// A setting that a custom page ([`SettingsDocument::custom_page`](super::SettingsDocument::custom_page)) draws itself,
+/// as Search lists it. The page draws the setting inside [`setting_row`](super::super::setting_row) under the same key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PageSetting {
+    pub(super) key: String,
+    pub(super) label: Word,
+    pub(super) description: Option<Word>,
+    pub(super) app: Option<String>,
+}
+
+impl PageSetting {
+    /// The setting `key` (`"cursors.painting"`), with the label the page draws for it.
+    pub fn new(key: impl Into<String>, label: Word) -> Self {
+        Self { key: key.into(), label, description: None, app: None }
+    }
+
+    /// Sets what the setting does, which the results panel shows under the label.
+    #[must_use]
+    pub fn description(mut self, description: Word) -> Self {
+        self.description = Some(description);
+        self
+    }
+
+    /// Sets the app's name, which stands for `{app}` in the label and the description.
+    #[must_use]
+    pub fn app(mut self, name: impl Into<String>) -> Self {
+        self.app = Some(name.into());
+        self
+    }
 }
 
 impl PageInfo {
     /// A page with the given id and English title.
     pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
-        Self { id: id.into(), title: title.into(), search_words: Vec::new() }
+        Self { id: id.into(), title: title.into(), search_words: Vec::new(), settings: Vec::new() }
     }
 
     /// Additional labels and help text that should find this page in Search, including for a custom page.
@@ -121,6 +154,14 @@ impl PageInfo {
     #[must_use]
     pub fn search_words(mut self, words: impl IntoIterator<Item = Word>) -> Self {
         self.search_words.extend(words);
+        self
+    }
+
+    /// The settings a custom page draws, so Search offers each one by its label. The settings of any other page are its
+    /// rows, and these are ignored there.
+    #[must_use]
+    pub fn settings(mut self, settings: impl IntoIterator<Item = PageSetting>) -> Self {
+        self.settings.extend(settings);
         self
     }
 }
