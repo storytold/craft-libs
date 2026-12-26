@@ -1,12 +1,16 @@
 //! Content control properties (`w:sdtPr`, ECMA-376 §17.5.2; check boxes and repeating
 //! sections from the [MS-DOCX] `w14`/`w15` extensions).
 
-use craft_wordmodel::control::{CHECKED, ContentControl, ControlKind, ControlLock, ListItem, MAX_CONTROL_TEXT, MAX_LIST_ITEMS, UNCHECKED};
+use craft_wordmodel::control::{
+    CHECKED, ContentControl, ControlKind, ControlLock, DataBinding, ListItem, MAX_CONTROL_TEXT, MAX_LIST_ITEMS, UNCHECKED,
+};
 
 use crate::xml::El;
 
 /// Most bytes of `w:sdtPr` children kept verbatim per control.
 const MAX_EXTRA: usize = 64 * 1024;
+/// Longest XPath or prefix-mapping attribute kept on `w:dataBinding`.
+const MAX_BINDING_TEXT: usize = 16 * 1024;
 
 fn text(v: Option<&str>) -> String {
     let v = v.unwrap_or("");
@@ -50,6 +54,30 @@ pub fn sdt_pr(pr: Option<&El>, block: bool) -> ContentControl {
             "w:placeholder" => c.placeholder = text(k.child("w:docPart").and_then(|d| d.attr("w:val"))),
             "w:temporary" => c.temporary = on(k),
             "w:showingPlcHdr" => c.showing_placeholder = on(k),
+            "w:dataBinding" => {
+                let xpath = k.attr("w:xpath").unwrap_or("");
+                let store_item_id = k.attr("w:storeItemID").unwrap_or("");
+                let prefix_mappings = k.attr("w:prefixMappings").unwrap_or("");
+                let too_long = xpath.chars().count() > MAX_BINDING_TEXT
+                    || prefix_mappings.chars().count() > MAX_BINDING_TEXT
+                    || store_item_id.chars().count() > MAX_CONTROL_TEXT;
+                let bad_obj = xpath.contains(craft_wordmodel::para::OBJ)
+                    || prefix_mappings.contains(craft_wordmodel::para::OBJ)
+                    || store_item_id.contains(craft_wordmodel::para::OBJ);
+                if too_long || bad_obj {
+                    let x = k.to_xml();
+                    if !x.is_empty() && extra_len + x.len() <= MAX_EXTRA {
+                        extra_len += x.len();
+                        c.extra.push(x);
+                    }
+                } else if !xpath.is_empty() || !store_item_id.is_empty() || !prefix_mappings.is_empty() {
+                    c.data_binding = Some(DataBinding {
+                        xpath: xpath.to_string(),
+                        store_item_id: store_item_id.to_string(),
+                        prefix_mappings: prefix_mappings.to_string(),
+                    });
+                }
+            }
             "w:richText" => c.kind = ControlKind::RichText,
             "w:text" => c.kind = ControlKind::Text { multi_line: k.attr("w:multiLine").is_some_and(|v| !matches!(v, "0" | "false" | "off")) },
             "w14:checkbox" => {
