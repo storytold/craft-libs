@@ -10,6 +10,7 @@ use crate::runtime::egui::{input, pass};
 use crate::runtime::frame::{PerViewport, Stamped};
 use crate::runtime::inputs::{self, Input};
 use crate::runtime::sampler;
+use crate::runtime::windows::{self, WindowHit};
 use craft_behavior::press::{MULTI_TAP_SLOP, MULTI_TAP_TIME};
 use craft_behavior::{
     Buttons, MultiTap, MultiTouch, PartKey, PartRef, PassInput, PointerButton, PointerEvent, PointerKind, PointerSample, PressCancel, PressMachine,
@@ -1824,6 +1825,11 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
     let beneath = body.map(|(root, parent)| (root, parent, to_layer(parent)));
     let on_layer = to_layer(layer);
     let withheld = withheld_roots(ctx, viewport);
+    let exclusive = windows::exclusive_at(ctx, viewport, at);
+    let window_hit = |shape: &Shape<Id>| {
+        let part = shape.part?;
+        exclusive.iter().find(|(owner, key, _)| *owner == shape.owner && *key == part).map(|(_, _, hit)| *hit)
+    };
     PerViewport::<Shapes>::with(ctx, viewport, |record| {
         // Bottom to top: the body layer's root on its own layer, then the roots on the layer in paint order.
         let mut stack: Vec<(u8, Id, &RootRecord, Pos2)> = Vec::new();
@@ -1836,6 +1842,43 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
             stack.extend(roots.iter().map(|(root, entry)| (1, *root, entry, on_layer)));
         }
         let shown = stack.iter().any(|(_, _, entry, point)| entry.placed.iter().any(|placed| placed.clip.contains(*point)));
+        // Whether a shape with `sense` takes a press of this button, or leaves it to what lies under it.
+        let takes_button = |sense: craft_behavior::Sense| match button {
+            PointerButton::Secondary => !sense.takes_press() || sense.contains(craft_behavior::Sense::CONTEXT_CLICK),
+            PointerButton::Middle => !sense.contains(craft_behavior::Sense::PASSES_MIDDLE),
+            _ => true,
+        };
+        // Native hit testing already gives a caption button precedence over a resize grip or
+        // move band. For app-side hits, skip those competing parts only when an eligible live
+        // caption actually lies on the hit layer. Other overlays and controls keep their paint order.
+        let caption_eligible = |shape: &Shape<Id>, kind: ResolveFor| {
+            // A caption that leaves this button to what lies under it must not take that part away.
+            if kind == ResolveFor::Press && !takes_button(shape.sense) {
+                return false;
+            }
+            shape.primary_modifiers.is_none_or(|required| match kind {
+                ResolveFor::Hover => required == held,
+                ResolveFor::Press => button == PointerButton::Primary && required == pressed_mods,
+                _ => false,
+            })
+        };
+        let caption_for = |kind: ResolveFor| {
+            !context
+                && exclusive.iter().any(|(_, _, hit)| matches!(hit, WindowHit::Caption(_)))
+                && stack.iter().any(|(_, root, entry, point)| {
+                    entry.shapes.iter().zip(&entry.placed).any(|(shape, placed)| {
+                        (!withheld.contains(root) || shape.owner == *root)
+                            && placed.clip.contains(*point)
+                            && shape.sense.contains(craft_behavior::Sense::CLICK)
+                            && shape.hits(*point)
+                            && matches!(window_hit(shape), Some(WindowHit::Caption(_)))
+                            && caption_eligible(shape, kind)
+                    })
+                })
+        };
+        let caption_hover = caption_for(ResolveFor::Hover);
+        let caption_press = caption_for(ResolveFor::Press);
+        let suppressed = |shape: &Shape<Id>, caption: bool| caption && matches!(window_hit(shape), Some(WindowHit::Resize(_) | WindowHit::Move));
         let click = targets.click.filter(|widget| !record.last_grounds.contains(widget));
         let text_of = click.and_then(|widget| record.last_texts.get(&widget).copied());
         let foreign = text_of.is_none() && click.is_some_and(|widget| !registered_in(&record.last, widget));
@@ -1852,7 +1895,13 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
                 if shown { placed.clip.contains(point) } else { shape.shape.bounds().intersects(placed.clip) }
             };
             let kept: Vec<usize> = (0..entry.shapes.len())
-                .filter(|&index| (members || entry.shapes[index].owner == root) && entry.shapes[index].hits(point) && shows(index))
+                .filter(|&index| {
+                    let shape = &entry.shapes[index];
+                    (members || shape.owner == root)
+                        && shape.hits(point)
+                        && shows(index)
+                        && !(caption_hover && caption_press && matches!(window_hit(shape), Some(WindowHit::Resize(_) | WindowHit::Move)))
+                })
                 .collect();
             if kept.is_empty() {
                 continue;
@@ -1862,7 +1911,7 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
             }
             for &index in &kept {
                 let shape = &entry.shapes[index];
-                if shape.primary_modifiers.is_some_and(|required| required != held) {
+                if suppressed(shape, caption_hover) || shape.primary_modifiers.is_some_and(|required| required != held) {
                     continue;
                 }
                 if !under.owners.contains(&shape.owner) {
@@ -1909,30 +1958,32 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
                 })
             };
             let owned: Vec<usize>;
-            let hovering: &[usize] = match text_of {
-                Some(owner) => {
-                    owned = kept.iter().copied().filter(|&index| entry.shapes[index].owner == owner).collect();
-                    &owned
-                }
-                None => &kept,
+            let hovering: &[usize] = if text_of.is_some() || caption_hover != caption_press {
+                owned = kept
+                    .iter()
+                    .copied()
+                    .filter(|&index| {
+                        text_of.is_none_or(|owner| entry.shapes[index].owner == owner) && !suppressed(&entry.shapes[index], caption_hover)
+                    })
+                    .collect();
+                &owned
+            } else {
+                &kept
             };
             if let Some((rank, winner)) = pick(hovering, ResolveFor::Hover)
                 && top.as_ref().is_none_or(|(best, ..)| rank > *best)
             {
                 top = Some((rank, winner, root));
             }
-            let takes_button = |index: &usize| {
-                let sense = entry.shapes[*index].sense;
-                match button {
-                    PointerButton::Secondary => !sense.takes_press() || sense.contains(craft_behavior::Sense::CONTEXT_CLICK),
-                    PointerButton::Middle => !sense.contains(craft_behavior::Sense::PASSES_MIDDLE),
-                    _ => true,
-                }
-            };
-            let button_kept: Vec<usize>;
-            let pressable: &[usize] = if matches!(button, PointerButton::Secondary | PointerButton::Middle) {
-                button_kept = kept.iter().copied().filter(takes_button).collect();
-                &button_kept
+            let press_kept: Vec<usize>;
+            let by_button = matches!(button, PointerButton::Secondary | PointerButton::Middle);
+            let pressable: &[usize] = if by_button || caption_hover != caption_press {
+                press_kept = kept
+                    .iter()
+                    .copied()
+                    .filter(|&index| takes_button(entry.shapes[index].sense) && !suppressed(&entry.shapes[index], caption_press))
+                    .collect();
+                &press_kept
             } else {
                 &kept
             };
