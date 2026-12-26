@@ -570,6 +570,31 @@ fn a_view_the_app_moves_during_a_thumb_drag_stays_and_the_drag_goes_on_from_it()
     rig.fixture.release_at(pos2(grab, y));
 }
 
+/// On long content one point of the track is more seconds than a zoomed-in view shows.
+#[trial]
+fn a_zoomed_in_view_the_app_moves_stays_while_the_thumb_is_held_past_the_end() {
+    let mut rig = rig(Setup::new(3600.0, 60.0));
+    rig.view.borrow_mut().start = Tick::from_seconds_f64(1800.0);
+    rig.fixture.settle();
+    let bar = rig.bar();
+    let y = bar.center().y;
+    let (first, last) = grips(&mut rig);
+    let grab = (first + last) / 2.0;
+    let past_end = bar.right() + bar.width() / 4.0;
+    rig.fixture.frame(vec![pointer::moved(pos2(grab, y))]);
+    rig.fixture.frame(vec![pointer::press(pos2(grab, y))]);
+    walk(&mut rig, grab, past_end, y);
+    let shown = rig.seconds_shown();
+    // Half of what shows, and less than one point of the track.
+    let by = (shown.end - shown.start) / 2.0;
+    assert!(by < 3600.0 / f64::from(bar.width()), "one track point is more than {by} s");
+    let elsewhere = Tick::from_seconds_f64(shown.start - by);
+    rig.view.borrow_mut().start = elsewhere;
+    rig.fixture.frame(Vec::new()).frame(Vec::new());
+    assert_eq!(rig.shown().start, elsewhere, "a still pointer leaves the app's view");
+    rig.fixture.release_at(pos2(past_end, y));
+}
+
 #[trial]
 fn the_zoom_bar_shows_the_resize_cursor_over_its_thumb_ends_and_keeps_it_through_an_end_drag() {
     let mut rig = thumb_rig();

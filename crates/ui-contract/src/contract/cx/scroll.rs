@@ -127,9 +127,15 @@ pub(crate) fn scroll_moves(decls: &[ScrollDecl], results: &PartResults, mut held
                 return Some(drag_by(decl, length, end, step).0);
             };
             // Movement past a limit is owed back before the pointer's way back moves anything, so the thumb shows the
-            // same range at the same point again. It is forgotten once something else (the app, new content)
-            // has taken the range off that limit, which its own movement could then move by more than a point.
-            let owed = if drag_by(decl, length, end, held.past).1.abs() > 1.0 { 0.0 } else { held.past };
+            // same range at the same point again. It is forgotten once something else (the app, new content) has
+            // taken the range off that limit: once the owed movement would change either end of the shown range by
+            // more than a thousandth of its length. Measured on the range, not the track, where one point of a long
+            // content can be more than all that shows.
+            let shown = &decl.span.visible;
+            let reach = drag_by(decl, length, end, held.past).0;
+            let slack = (shown.end - shown.start).abs() / 1000.0;
+            let off_limit = (reach.start - shown.start).abs() > slack || (reach.end - shown.end).abs() > slack;
+            let owed = if off_limit { 0.0 } else { held.past };
             let by = owed + step;
             let (range, used) = drag_by(decl, length, end, by);
             held.past = (by - used).clamp(by.min(0.0), by.max(0.0));
