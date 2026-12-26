@@ -14,7 +14,7 @@ use crate::runtime::layout_memory;
 use crate::runtime::memory::{MemoryStage, SaveKey, sub};
 use crate::runtime::motion::{self, Presence};
 use crate::runtime::overlay::CloseReason;
-use crate::runtime::windows::{self, ViewportOpen, WindowSpec};
+use crate::runtime::windows::{self, SizeOwner, ViewportOpen, WindowSpec};
 use craft_behavior::ScopeKind;
 use craft_behavior::overlay::MinWidth;
 use egui::{Id, Pos2, Rect, Ui, Vec2};
@@ -249,7 +249,7 @@ impl Host for LayerHost {
         }
         let ctx = parent.ctx().clone();
         // A resizable layer with a default size is placed by it until the user or the caller sizes it.
-        let region = overlay::region_for(env, &self.overlay);
+        let region = overlay::region_for(&env.view(), &self.overlay);
         let mut overlay = self.overlay.opened_in(env);
         // The caller's placement, float position and bounds are in the parent's layer space; the layer is placed, and
         // its body moves and resizes it, in screen space. The body's reports go back to the parent's space.
@@ -262,7 +262,7 @@ impl Host for LayerHost {
         if let Some(mapped) = mapped {
             overlay = mapped;
         }
-        let screen = overlay::screen_for(&ctx, env, &overlay);
+        let screen = overlay::screen_for(&ctx, &env.view(), &overlay);
         if self.overlay.resize_from_start && !self.overlay.movable && crate::runtime::overlay::appears(&ctx, id, self.exiting) {
             crate::contract::body::forget_drop(&ctx, id);
         }
@@ -366,7 +366,7 @@ impl Host for FullWindowHost {
         let ctx = parent.ctx().clone();
         // Opened in an embedded shell, the full-window layer fills the shell's region, as a modal there does.
         let overlay = Overlay::full_window(self.focus);
-        let region = overlay::region_for(env, &overlay);
+        let region = overlay::region_for(&env.view(), &overlay);
         let window = region.unwrap_or_else(|| ctx.content_rect());
         let overlay = overlay.place(Place::Float(FloatPlace::at(window.min)));
         let layer = Layer { id, owner: id, overlay: &overlay, anchor: Rect::ZERO, env, exiting: self.exiting, fade: self.fade, size: None, region };
@@ -463,6 +463,9 @@ impl Host for ViewportHost {
             }
             _ => (limits.min, limits.max),
         };
+        // The full-window overlay has no grips (it covers the window), but its OS window is one the user sizes. A
+        // window its caller sizes takes no resize from the OS: the app runs its grips.
+        let resizable = full_window || (self.overlay.resize.edges != ResizeEdges::NONE && !self.overlay.resize.by_caller);
         let open = ViewportOpen {
             id,
             title: title.as_str(),
@@ -475,16 +478,18 @@ impl Host for ViewportHost {
                 .map(|rect| self.overlay.size_limits.clamp(rect.size()))
                 .or(self.overlay.size.filter(|_| self.overlay.fit == overlay::OverlayFit::Resizable))
                 .or_else(measured),
-            // A resizable window takes its default or content size to open; from then on its size is the user's, as a
-            // full-window container's is.
-            follows_size: placed.is_some() || (!full_window && self.overlay.fit != overlay::OverlayFit::Resizable),
+            // A window opened at its default size, or at a full-window container's, is the user's from then on.
+            size_owner: match placed {
+                Some(_) => SizeOwner::Caller,
+                None if full_window || self.overlay.fit == overlay::OverlayFit::Resizable => SizeOwner::User,
+                None if resizable => SizeOwner::CallerUntilResized,
+                None => SizeOwner::Caller,
+            },
             save: self.save.as_deref(),
             spec: &spec,
             limits: (Some(least), most),
             position: placed.map(|rect| rect.min),
-            // The full-window overlay has no grips (it covers the window), but its OS window is one the user sizes. A
-            // window its caller sizes takes no resize from the OS: the app runs its grips.
-            resizable: full_window || (self.overlay.resize.edges != ResizeEdges::NONE && !self.overlay.resize.by_caller),
+            resizable,
             moved_by_app: self.overlay.moved_by_app,
             // A full-window container's opening size is the opener's: a maximized opener's would run off the screen.
             fits_opener: full_window,

@@ -238,7 +238,7 @@ fn resting_placement(
         // opening is where the drag's limits kept it.
         if let (Some(pos), Place::Float(float)) = (placement.pos, &overlay.place) {
             let saved_size = Vec2::from(size);
-            let fit_saved = overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable;
+            let fit_saved = overlay.fits_saved_size_to_room();
             let size = if fit_saved {
                 let room = float.room_in(region, (region.size() - Vec2::splat(2.0 * tokens.space.inset.screen)).max(Vec2::ZERO));
                 // A minimum raised since the size was saved (a wider section) raises it too, as far as the room allows.
@@ -251,7 +251,8 @@ fn resting_placement(
                 placement.size = Some(size.into());
             }
             let rect = Rect::from_min_size(Pos2::from(pos), size);
-            let at = if fit_saved { crate::contract::body::keep_inside(rect, region) } else { overlay.drag_bounds.keep(rect, region, tokens) };
+            // The size is fitted to the room above; the place follows the layer's own keep rule either way.
+            let at = overlay.drag_bounds.keep(rect, region, tokens);
             placement.pos = Some(at.min.into());
         }
         fit_anchored_size(&mut placement, overlay, region);
