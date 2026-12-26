@@ -288,15 +288,25 @@ fn zoom_bar_keeps_its_size_and_steps_through_its_stops() {
 }
 
 /// A range the bar cannot step within — its ends swapped, or a bound that is not a number — is
-/// drawn without a panic and leaves the percentage where it is.
+/// drawn without a panic and leaves the percentage where it is, even when the track or a button is
+/// clicked: the slider is inert for such a range, so it cannot write the clamped value back.
 #[test]
 fn an_unusable_range_is_drawn_without_panicking() {
     let ctx = Context::default();
     for range in [400.0..=10.0, 10.0..=f64::NAN, f64::NAN..=400.0] {
         let mut p = 100.0;
-        let r = zoom_frame_in(&ctx, &mut p, range.clone(), &[10.0, 100.0, 400.0], vec![]);
+        let b = zoom_frame_in(&ctx, &mut p, range.clone(), &[10.0, 100.0, 400.0], vec![]).response.rect;
         assert_eq!(p, 100.0, "the percentage stays where it is in {range:?}");
-        assert!(!r.changed, "nothing changed in {range:?}");
+        let y = b.center().y;
+        let track = pos2(b.left() + 18.0 + 55.0, y);
+        let plus = pos2(b.left() + 18.0 + 110.0 + 9.0, y);
+        for at in [track, plus] {
+            for e in [vec![Event::PointerMoved(at), pointer(at, true)], vec![pointer(at, false)]] {
+                let r = zoom_frame_in(&ctx, &mut p, range.clone(), &[10.0, 100.0, 400.0], e);
+                assert_eq!(p, 100.0, "a click at {at:?} leaves the percentage alone in {range:?}");
+                assert!(!r.changed, "a click at {at:?} reports no change in {range:?}");
+            }
+        }
     }
 }
 

@@ -89,14 +89,17 @@ impl<'a> ZoomBar<'a> {
         self
     }
 
-    /// The percentage one step away, or `None` when the range cannot be stepped within: its ends
-    /// swapped, or a bound that is not a number. Such a range leaves the percentage alone rather
-    /// than clamping into it, which would panic.
-    fn step(&self, up: bool) -> Option<f64> {
+    /// The range's ends when the bar can move within them: both finite and in order. A range that
+    /// cannot (`lo > hi`, or a bound that is not a number) leaves the percentage alone: stepping
+    /// or clamping into it would panic, and the slider is drawn inert.
+    fn bounds(&self) -> Option<(f64, f64)> {
         let (lo, hi) = (*self.range.start(), *self.range.end());
-        if !lo.is_finite() || !hi.is_finite() || lo > hi {
-            return None;
-        }
+        (lo.is_finite() && hi.is_finite() && lo <= hi).then_some((lo, hi))
+    }
+
+    /// The percentage one step away, or `None` when the range cannot be stepped within.
+    fn step(&self, up: bool) -> Option<f64> {
+        let (lo, hi) = self.bounds()?;
         // A percentage that is not a number starts from the lower end, as the slider does.
         let current = *self.percent;
         let v = if current.is_finite() { current } else { lo };
@@ -123,6 +126,9 @@ impl<'a> ZoomBar<'a> {
         let label_w = self.label_width(ui);
         let size = vec2(BUTTON + TIGHT + self.slider_width + TIGHT + BUTTON + 2.0 * GAP + label_w, BUTTON.max(20.0));
         let (down_to, up_to) = (self.step(false), self.step(true));
+        // An unusable range also makes the slider inert: dragging or clicking its track would
+        // otherwise write the clamped (or not-a-number) value into the caller's percentage.
+        let usable = self.bounds().is_some();
         let mut changed = false;
         let mut percent_clicked = false;
         let style = self.style;
@@ -142,13 +148,17 @@ impl<'a> ZoomBar<'a> {
                 *percent = down_to;
                 changed = true;
             }
-            let r = Slider::new(percent, range, labels.zoom, &style.slider)
-                .width(slider_width)
-                .scale(Scale::Logarithmic)
-                .step(1.0)
-                .mark(100.0)
-                .value_text(0, "%")
-                .show(ui);
+            let r = ui
+                .add_enabled_ui(usable, |ui| {
+                    Slider::new(percent, range, labels.zoom, &style.slider)
+                        .width(slider_width)
+                        .scale(Scale::Logarithmic)
+                        .step(1.0)
+                        .mark(100.0)
+                        .value_text(0, "%")
+                        .show(ui)
+                })
+                .inner;
             changed |= r.changed();
             if glyph_button(ui, true, labels.zoom_in, style)
                 && let Some(up_to) = up_to
