@@ -35,7 +35,7 @@ const FALLBACK_PAGE: f64 = 72.0;
 /// The narrowest width a fit works with.
 const MIN_FIT_WIDTH: f64 = 100.0;
 
-fn sane_dim(v: f64) -> f64 {
+pub(crate) fn sane_dim(v: f64) -> f64 {
     if v.is_finite() && v >= 1.0 { v } else { FALLBACK_PAGE }
 }
 

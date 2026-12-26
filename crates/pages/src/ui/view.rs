@@ -20,7 +20,8 @@ use self::pictures::{PageMetrics, PagePictures, detail_needed, page_stores, pict
 use super::access::AccessDescriber;
 use super::view_rulers::nearest_beside;
 use crate::layout::{
-    Fit, LayoutOptions, PageDisplay, PageSpacing, PagedLayout, SCREEN_POINTS_PER_POINT, ViewDefaults, ZOOM_RANGE, fit_scale, place_pages, shown_row,
+    Fit, LayoutOptions, PageDisplay, PageSpacing, PagedLayout, SCREEN_POINTS_PER_POINT, ViewDefaults, ZOOM_RANGE, fit_scale, place_pages, sane_dim,
+    shown_row,
 };
 use craft_behavior::geometry::{SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
@@ -1677,9 +1678,7 @@ fn go_to_offset(
 /// shows one spread at a time: two pages side by side by their own widths, a page alone keeping a spread's room (a
 /// cover keeps its blank slot); `None` for no fit or no pages.
 fn spread_fit_scale(spread: &[Size], viewport: Size, fit: Fit, options: &LayoutOptions, spacing: &PageSpacing) -> Option<f64> {
-    let dims = |s: &Size| {
-        (if s.width.is_finite() && s.width > 0.0 { s.width } else { 1.0 }, if s.height.is_finite() && s.height > 0.0 { s.height } else { 1.0 })
-    };
+    let dims = |s: &Size| (sane_dim(s.width), sane_dim(s.height));
     let width = match spread {
         [a, b] => dims(a).0 + dims(b).0,
         _ => spread.iter().map(|s| dims(s).0).fold(0.0, f64::max) * 2.0,
@@ -1702,17 +1701,27 @@ fn spread_fit_scale(spread: &[Size], viewport: Size, fit: Fit, options: &LayoutO
 
 /// Centres the pages of `row` across a view `width` wide and makes the layout that wide when the row fits it: the
 /// content is as wide as the spread shown, not as the document's widest spread, which would centre a
-/// narrower spread past the screen's edge. With `keep_cover` the row keeps its place against the centre line instead,
-/// so a cover page stays on the right.
-fn centre_row(layout: &mut PagedLayout, row: Range<usize>, width: f64, keep_cover: bool) {
+/// narrower spread past the screen's edge. Pages rounded to whole points can make a fitted row up to a point wider.
+fn centre_row(layout: &mut PagedLayout, row: Range<usize>, width: f64) {
     let Some(shown) = layout.rects.get(row.clone()).and_then(|rects| rects.iter().copied().reduce(|a, b| a.union(b))) else { return };
-    if !width.is_finite() || shown.width() > width {
+    if !width.is_finite() || shown.width() > width + 1.0 {
         return;
     }
-    let dx = if keep_cover { (width - layout.size.width) / 2.0 } else { (width - shown.width()) / 2.0 - shown.x0 };
-    if keep_cover && shown.x1 + dx > width {
-        return;
+    move_row(layout, row, (width - shown.width()) / 2.0 - shown.x0, width);
+}
+
+/// Puts the cover page on the right of the centre line of a view `width` wide, whatever the document's widest spread.
+/// A cover wider than that half makes the content wider, so it scrolls to its right edge with `side` beside it.
+fn place_cover(layout: &mut PagedLayout, width: f64, side: f64) {
+    let Some(right) = layout.rects.first().map(|cover| cover.x1) else { return };
+    let dx = (width - layout.size.width) / 2.0;
+    if dx.is_finite() {
+        move_row(layout, 0..1, dx, width.max(right + dx + side));
     }
+}
+
+/// Moves the pages of `row` across by `dx` and makes the layout `width` wide.
+fn move_row(layout: &mut PagedLayout, row: Range<usize>, dx: f64, width: f64) {
     for rect in layout.rects.get_mut(row).into_iter().flatten() {
         *rect = *rect + craft_behavior::kurbo::Vec2::new(dx, 0.0);
     }
@@ -2011,8 +2020,11 @@ impl Geometry<'_> {
             .clamp(ZOOM_RANGE.start() * SCREEN_POINTS_PER_POINT, ZOOM_RANGE.end() * SCREEN_POINTS_PER_POINT);
         let mut layout = place_pages(self.sizes, scale, self.viewport, &options, &self.spacing);
         if spread {
-            let keep_cover = options.cover && row.start == 0 && !self.fill_screen;
-            centre_row(&mut layout, row, self.viewport.width, keep_cover);
+            if options.cover && row.start == 0 && !self.fill_screen {
+                place_cover(&mut layout, self.viewport.width, self.spacing.side);
+            } else {
+                centre_row(&mut layout, row, self.viewport.width);
+            }
         }
         if let Some(bodies) = self.bodies.filter(|_| state.hide_white_space) {
             layout.hide_white_space(bodies, scale, self.viewport.height, &self.spacing);
