@@ -1317,11 +1317,6 @@ impl Component for TimelineView<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         self.anim = *cx.memory::<Anim>();
         let Some(target) = cx.value().copied() else { return };
-        // A view shown at its bound zoom has settled there; an ease that starts later keeps this zoom as its start.
-        let shown = self.shown(cx).points_per_second;
-        if shown == target.points_per_second && shown.is_finite() && shown > 0.0 {
-            self.anim.settled = Some(shown);
-        }
         let width = self.width(cx.rect);
         let valid = target.points_per_second > 0.0 && target.points_per_second.is_finite() && width > 0.0;
         if !valid {
@@ -1408,6 +1403,16 @@ impl Component for TimelineView<'_> {
         next.start = next.start.clamp(self.earliest_start(&next, cx.style.end_room), next.max_start(self.end, width));
         if next != target {
             cx.set(next);
+        }
+        // The zoom ease runs only now, toward the bound view this pass settled on (a fit's included):
+        // easing toward the handed bound first and the fitted bound later in the same pass chases
+        // between the two on every pass when the host re-hands its own fit and drops the written-back one.
+        // Compared against the bound value actually accepted: a read-only fitted view refuses the
+        // write above, so `next` can stay at the fitted zoom while the shown zoom settles at the
+        // host's external one.
+        let shown = self.shown(cx).points_per_second;
+        if cx.value().is_some_and(|accepted| shown == accepted.points_per_second) && shown.is_finite() && shown > 0.0 {
+            self.anim.settled = Some(shown);
         }
         *cx.memory::<Anim>() = self.anim;
     }

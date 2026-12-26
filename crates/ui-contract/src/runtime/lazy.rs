@@ -1056,7 +1056,8 @@ pub(crate) struct Replay {
 ///   scale, language, window active), the flow of the body around it (`Flow`) and whether the pass builds AccessKit
 ///   nodes the ones it ran in;
 /// - the run did nothing a replay cannot repeat (`runtime::replay`) and asked for no discard pass: what it added is
-///   what the pass was thrown away for;
+///   what the pass was thrown away for; and no layout change in it was gated, whose placement may be the kept
+///   transcript's rather than the new content's;
 /// - it read no cross-layer scroll mapping and holds no deferred rule on another layer;
 /// - the shown life of no component it showed ended (`memory::ended_since`): a replay would show memory state that is
 ///   gone;
@@ -1112,6 +1113,7 @@ pub(crate) fn settled(
                         && !settled.engaged
                         && !facts.blocked
                         && !facts.discards
+                        && !facts.gated
                         && facts.quiet(now, edited.as_ref())
                         && !late
                         && !settled.record.focus.stop_ids().any(|stop| revealed == Some(stop) || routed.contains(&stop))
