@@ -10,6 +10,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   form label lost its alef, and wrapped captions lost the edge of a letter. Such a line now starts a pixel or two further
   left, inside the edge, and shows both ends wherever the pixels of its column hold them. A line without right-to-left
   letters moves only as far as its own first letter allows. The measured size stays the same. Apps change nothing.
+
 ### craft-ui-widgets: a tile grid's scroll bar covers no tile
 
 - The columns of a `TileGrid` with `ColumnRule::Exactly` or `ColumnRule::FillRow` share the width the scroll bar leaves
