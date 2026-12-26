@@ -21,5 +21,5 @@ name = "print-paper-white"
 kind = "marker"
 rule = "raw-colour/const"
 path = "crates/print/src/ui/dialog.rs"
-reason = "The preview draws printed paper, white in every theme, and tints a colour page picture white, which leaves its own colours unchanged; neither is an interface colour."
-count = 2
+reason = "The preview draws printed paper, white in every theme, the page's label and description text in black ink on it, and tints a colour page picture white, which leaves its own colours unchanged; none is an interface colour."
+count = 3
