@@ -303,6 +303,28 @@ fn a_copy_pressed_on_the_keyboard_selects_the_command_on_c() {
     assert_eq!(selected(&rig).as_deref(), Some("edit.copy"));
 }
 
+/// Each clipboard command of a frame is a press, not only the first.
+#[trial]
+fn two_edit_commands_before_the_next_frame_are_both_looked_up_in_order() {
+    let catalog: Vec<CommandDef> = ["C", "V"]
+        .iter()
+        .map(|key| {
+            let chord = format!("Cmd+{key}");
+            let binding = Binding::parse(&chord).unwrap_or_else(|e| panic!("{chord}: {e}"));
+            CommandDef::new(format!("on.{key}").as_str(), format!("On {key}"), Scope::app()).with_default(binding)
+        })
+        .collect();
+    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new(), Platform::Mac), fixture::options().with(live), None);
+    click_cap(&mut rig, "Q");
+    rig.fixture.hold(cmd());
+    for (events, last) in
+        [([egui::Event::Copy, egui::Event::Paste("text".into())], "on.V"), ([egui::Event::Paste("text".into()), egui::Event::Copy], "on.C")]
+    {
+        rig.fixture.frame(events.to_vec()).settle();
+        assert_eq!(selected(&rig).as_deref(), Some(last));
+    }
+}
+
 /// The dialog's own Undo keeps its key while a drawn key has the focus.
 #[trial]
 fn undo_still_undoes_with_the_focus_on_a_drawn_key() {

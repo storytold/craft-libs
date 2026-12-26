@@ -521,13 +521,18 @@ impl Component for KeyCaps {
             // With Shift alone held they are Shift+Delete and Shift+Insert, which Windows sends as Cut and Paste.
             let held = cx.response.ctx.input(|i| i.modifiers);
             let shift_only = held.shift && !held.command && !held.ctrl && !held.alt;
-            let edited = match cx.intents().take_edit() {
-                Some(EditCommand::Cut) => Some(if shift_only { Key::Delete } else { Key::X }),
-                Some(EditCommand::Copy) => Some(Key::C),
-                Some(EditCommand::Paste) => Some(if shift_only { Key::Insert } else { Key::V }),
-                _ => None,
-            };
-            self.picks.extend(edited.map(|key| (key, None)));
+            // An edit command carries no modifiers and no place among the key presses: these come first, as shown.
+            while let Some(edit) = cx.intents().take_edit() {
+                let key = match edit {
+                    EditCommand::Cut if shift_only => Key::Delete,
+                    EditCommand::Cut => Key::X,
+                    EditCommand::Copy => Key::C,
+                    EditCommand::Paste if shift_only => Key::Insert,
+                    EditCommand::Paste => Key::V,
+                    _ => continue,
+                };
+                self.picks.push((key, None));
+            }
             self.picks.extend(self.pressed_keys(&cx.response.ctx));
         }
         for (at, view) in self.caps.iter().enumerate().filter(|(_, view)| Self::interactive(view)) {
