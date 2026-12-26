@@ -2,23 +2,25 @@
 
 use super::view_words::{EventWords, FindingsWords, UndoWords};
 use super::{
-    EventLevel, EventList, EventLog, EventLogState, Finding, Findings, FindingsList, FindingsSummary, List, ListRow, LogEvent, OpenSet, RowEvent,
-    RowInk, Severity, ThumbSize, ThumbTarget, ToggleCell, UndoList, UndoMark, UndoRows, footer_text,
+    EventLevel, EventList, EventListLayout, EventLog, EventLogState, Finding, Findings, FindingsList, FindingsSummary, List, ListRow, LogEvent,
+    OpenSet, RowEvent, RowInk, Severity, ThumbSize, ThumbTarget, ToggleCell, UndoList, UndoMark, UndoRows, footer_text,
 };
 use crate::buttons::{Button, ControlPlace};
 use crate::contract::{
-    Bind, CollectionEvent, ColumnSpec, DragScope, DragSelection, Entry, LeastWidth, Props as _, ReorderRule, ScrollAnchor, SelectMode, Show as _,
-    ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, ToggleEdit, WordSetCx as _, request_rename,
+    Bind, CollectionEvent, ColumnSpec, DragScope, DragSelection, Entry, LeastWidth, ListDrag, Pad, Props as _, ReorderRule, ScrollAnchor, SelectMode,
+    Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, ToggleEdit, WordSetCx as _, request_rename,
 };
+use crate::display::Text;
 use crate::layout_components::Stack;
 use crate::menu::Menu;
 use crate::popover::Popover;
-use crate::primitives::{ContentPainterCx, IconSpec, Span};
+use crate::primitives::{ContentPainterCx, IconSpec, Span, Wrap};
+use crate::runtime::drag::{self, DragBadgeLook, DropMark, DropTarget, DropZone};
 use crate::runtime::env::{Env, Label, with_env};
 use crate::style::{Corners, SurfaceKind};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, ValueAt, story};
 use crate::tile_grid::GroupHeads;
-use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, Selection};
+use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, DropOperation, EditEvent, IconId, ItemSource, Selection};
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Rect, Ui};
 use std::borrow::Cow;
@@ -178,6 +180,25 @@ fn list_many(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         }
     }
     StoryOutput::from(out).readout(last.clone())
+}
+
+const PATH: ColumnKey = ColumnKey::new("path");
+
+/// A list with a path column cut at its start: each path is longer than its column and keeps its end, the file name.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never)]
+fn list_start_elided_column(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let columns = vec![
+        ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)),
+        ColumnSpec::new(PATH, Label::Empty, ColumnWidth::fill(1.0)).elide(Wrap::ElideStart),
+    ];
+    let names: Vec<String> = ["Bricks", "Gravel", "Oak planks", "Rusted iron"].map(String::from).to_vec();
+    let paths: Vec<String> =
+        names.iter().map(|name| format!("projects/materials/outdoor/weathered/high resolution/source scans/{}.png", name.to_lowercase())).collect();
+    List::<usize>::new("Textures")
+        .header(false)
+        .columns(columns)
+        .show_items(ui, &Names(&names), &mut |key, icx| ListRow::new(names[*key].clone()).cells(icx.cells()).cell(PATH, paths[*key].clone()))
+        .into()
 }
 
 const LOCK: ColumnKey = ColumnKey::new("lock");
@@ -571,6 +592,49 @@ fn list_row_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     out.into()
 }
 
+/// Effect slots whose menu opens on a plain click (`menu_on_click`), as a rack's empty slot lists the effects to load:
+/// the click opens the host's menu at the pointer, for the row the list reports for the open menu
+/// (`CollectionResponse::menu`). Enter on the lead slot opens it at the slot, and a secondary click opens it too.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never, title = "Menu on click")]
+fn list_menu_on_click(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let slots: Vec<String> = (1..=4).map(|slot| format!("Slot {slot}")).collect();
+    let out = List::<usize>::new("Effect slots")
+        .select(SelectMode::Single)
+        .menu_on_click(true)
+        .selection(data.bind("selection", Selection::<usize>::default()))
+        .show_items(ui, &Names(&slots), &mut |key, _| ListRow::new(slots[*key].clone()));
+    if let Some(slot) = out.menu.as_ref().map(|request| request.key) {
+        let entries =
+            [Entry::new(String::from("delay"), "Delay"), Entry::new(String::from("reverb"), "Reverb"), Entry::new(String::from("chorus"), "Chorus")];
+        let _ = Menu::context(slots[slot].clone(), &out.response).pick(ui, &entries);
+    }
+    out.into()
+}
+
+/// A rack's effect slots: three loaded effects and the empty slot after them. The source turns `menu_on_click` off for
+/// the loaded ones (`ItemSource::menu_on_click`), so a plain click or Enter on one only activates it (opens its
+/// editor), and only a click or Enter on the empty slot opens the menu of effects to load. A secondary click opens the
+/// menu on any slot.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never, title = "Menu on click, some rows")]
+fn list_menu_on_click_some_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let slots = [String::from("Delay"), String::from("Reverb"), String::from("Chorus"), String::from("Empty slot")];
+    let loaded = slots.len() - 1;
+    let keys: Vec<usize> = (0..slots.len()).collect();
+    let source = craft_behavior::keyed(&keys, |at: &usize| *at).with_text(|at| Cow::Owned(slots[*at].clone())).with_menu_on_click(|at| at >= loaded);
+    let out = List::<usize>::new("Effect slots")
+        .select(SelectMode::Single)
+        .activate(crate::contract::ActivateOn::Click)
+        .menu_on_click(true)
+        .selection(data.bind("selection", Selection::<usize>::default()))
+        .show_items(ui, &source, &mut |key, _| ListRow::new(slots[*key].clone()));
+    if let Some(slot) = out.menu.as_ref().map(|request| request.key) {
+        let entries =
+            [Entry::new(String::from("delay"), "Delay"), Entry::new(String::from("reverb"), "Reverb"), Entry::new(String::from("chorus"), "Chorus")];
+        let _ = Menu::context(slots[slot].clone(), &out.response).pick(ui, &entries);
+    }
+    out.into()
+}
+
 /// A search for "Chapter" that hides "Notes": the button renames "Notes" anyway, as an app names a bookmark it just
 /// created during a search. The row stays listed while its rename runs and goes once the new name is committed, unless
 /// that name matches.
@@ -629,6 +693,76 @@ fn list_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     list(ui, 0)
 }
 
+/// The rows a row drag of the badge story carries.
+struct DraggedRows(Vec<usize>);
+
+/// The area of the badge story that takes the dragged rows, marking the whole area.
+struct TakesRows(Rect);
+
+impl DropTarget<DraggedRows> for TakesRows {
+    type Drop = ();
+
+    fn accept(&self, rows: &DraggedRows, _: egui::Pos2, _: DropOperation) -> Option<()> {
+        (!rows.0.is_empty()).then_some(())
+    }
+
+    fn mark(&self, _: &()) -> DropMark {
+        DropMark::Into(self.0)
+    }
+}
+
+/// The area of the badge story that refuses the dragged rows.
+struct RefusesRows;
+
+impl DropTarget<DraggedRows> for RefusesRows {
+    type Drop = ();
+
+    fn accept(&self, _: &DraggedRows, _: egui::Pos2, _: DropOperation) -> Option<()> {
+        None
+    }
+
+    fn mark(&self, _: &()) -> DropMark {
+        DropMark::None
+    }
+}
+
+/// Shows a well with `text` and registers `target` over it under `owner`.
+fn drop_area<T: DropTarget<DraggedRows>>(ui: &mut Ui, owner: egui::Id, text: &'static str, target: impl FnOnce(Rect) -> T) {
+    let shown = Stack::new().surface(SurfaceKind::Well).pad(Pad::Control).fill_width().show(ui, |ui, _| {
+        let _ = Text::new(text).show(ui);
+    });
+    let area = shown.output.rect;
+    let _ = drag::zone_target(ui, owner, DropZone::new(ui.layer_id(), area), &target(area));
+}
+
+/// Rows dragged with the status badge (`DragBadgeLook::Status`, an app-wide choice set here in the story's env): the
+/// badge's edge takes the accent over the area that takes the rows and keeps the popup's own edge over the one that
+/// refuses them.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never)]
+fn list_drag_badge_status(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(DragBadgeLook::Status);
+        },
+        |ui| {
+            let names = names(3);
+            let mut shown = StoryOutput::default();
+            Stack::new().fill_width().show(ui, |ui, _| {
+                shown = List::<usize>::new("Layers")
+                    .natural_height(true)
+                    .drag_payload(|drag: &ListDrag<usize>| Some(DraggedRows(drag.keys.clone())))
+                    .show_items(ui, &Names(&names), &mut |key, _| ListRow::new(names[*key].clone()))
+                    .into();
+                let (takes, refuses) = (ui.scope_id().with("takes rows"), ui.scope_id().with("refuses rows"));
+                drop_area(ui, takes, "Drop rows here", TakesRows);
+                drop_area(ui, refuses, "Rows cannot go here", |_| RefusesRows);
+            });
+            shown
+        },
+    )
+}
+
 fn findings(count: usize) -> Vec<Finding> {
     (0..count)
         .map(|n| {
@@ -669,6 +803,18 @@ fn findings_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     findings_list(ui, &[])
 }
 
+/// FilmCraft's log lists (`LogListLook::Plain`, set at the app's root): the rows lie on the panel, with no well.
+#[story(FindingsList<'static>, covers = [], drive = Drive::Never, title = "Plain")]
+fn findings_plain(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::LogListLook::Plain);
+        },
+        |ui| findings_list(ui, &findings(5)),
+    )
+}
+
 #[story(FindingsSummary<'static>, covers = [Default], drive = Drive::Never)]
 fn findings_summary(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     FindingsSummary::new(&findings(3)).show(ui).into()
@@ -678,10 +824,10 @@ fn findings_summary(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 const NOW_MS: u64 = 3_600_000;
 
 fn events(count: usize) -> Vec<LogEvent> {
-    let levels = [EventLevel::Info, EventLevel::Warning, EventLevel::Error];
+    let levels = [EventLevel::Info, EventLevel::Success, EventLevel::Warning, EventLevel::Error];
     (0..count)
         .map(|n| {
-            LogEvent::new(n as u64 + 1, levels[n % 3], "Render", format!("Event {}", n + 1), NOW_MS - (n as u64 + 1) * 60_000)
+            LogEvent::new(n as u64 + 1, levels[n % levels.len()], "Render", format!("Event {}", n + 1), NOW_MS - (n as u64 + 1) * 60_000)
                 .count(1 + (n % 2) as u32)
         })
         .collect()
@@ -704,6 +850,60 @@ fn event_list_many(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     event_list(ui, 12)
 }
 
+/// The console layout: one mono line per event, oldest first, in the level's tone, following the newest line.
+#[story(EventList<'static>, covers = [], drive = Drive::Never)]
+fn event_list_console(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    event_console(ui, data, &events(12), Selection::default())
+}
+
+/// A console of `events`, oldest first, with the selection held in the story's data.
+fn event_console(ui: &mut Ui, data: &mut StoryData, events: &[LogEvent], selected: Selection<u64>) -> StoryOutput {
+    let log = EventLog::new(events, &EventLogState::default()).oldest_first();
+    let selection = data.value("selection", selected);
+    EventList::new("Console")
+        .layout(EventListLayout::Console)
+        .selection(Bind::bound(selection))
+        .show_items(ui, &log, &mut |_, icx| {
+            let Some(event) = log.event(icx.at) else { return ListRow::spacer() };
+            event.console_row(&icx.words::<EventWords>(), icx.format())
+        })
+        .into()
+}
+
+/// The console with two lines selected, which Copy puts on the clipboard in display order.
+#[story(EventList<'static>, covers = [], drive = Drive::Never)]
+fn event_list_console_selected(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    event_console(ui, data, &events(12), Selection::new(vec![3, 4], Some(4), Some(3)))
+}
+
+/// A console line wider than the list, with a carriage return and line feed in it: the line stays one unwrapped line,
+/// shows the breaks as spaces and scrolls sideways.
+#[story(EventList<'static>, covers = [], drive = Drive::Never)]
+fn event_list_console_long_line(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut events = events(4);
+    events.push(LogEvent::new(
+        5,
+        EventLevel::Warning,
+        "Export",
+        "Texture atlas packed with padding to the next power of two on both axes;\r\nthe output is larger than the source by a wide margin and may exceed the memory budget of the target device",
+        NOW_MS,
+    ));
+    event_console(ui, data, &events, Selection::default())
+}
+
+/// A console line of each level in its ink, the success line with its result in the strong weight.
+#[story(EventList<'static>, covers = [], drive = Drive::Never)]
+fn event_list_console_levels(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let saved = "Saved brick_wall.png";
+    let events = [
+        LogEvent::new(1, EventLevel::Info, "Render", "Rendering 4 channels", NOW_MS - 3_000),
+        LogEvent::new(2, EventLevel::Success, "Export", saved, NOW_MS - 2_000).strong("Saved ".len()..saved.len()),
+        LogEvent::new(3, EventLevel::Warning, "Render", "Normal map is not tileable", NOW_MS - 1_000),
+        LogEvent::new(4, EventLevel::Error, "Export", "Could not write the output folder", NOW_MS),
+    ];
+    event_console(ui, data, &events, Selection::default())
+}
+
 #[story(EventList<'static>, covers = [One], drive = Drive::Never)]
 fn event_list_one(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     event_list(ui, 1)
@@ -712,6 +912,18 @@ fn event_list_one(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(EventList<'static>, covers = [Empty], drive = Drive::Never)]
 fn event_list_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     event_list(ui, 0)
+}
+
+/// FilmCraft's log lists (`LogListLook::Plain`, set at the app's root): the rows lie on the panel, with no well.
+#[story(EventList<'static>, covers = [], drive = Drive::Never, title = "Plain")]
+fn event_list_plain(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::LogListLook::Plain);
+        },
+        |ui| event_list(ui, 12),
+    )
 }
 
 /// An undo list of `count` actions, "Step 1" the oldest, starting with `mark`, and its footer as the readout: the
@@ -830,4 +1042,41 @@ fn list_detail_body(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             ListRow::new(names[*key].clone())
         })
         .into()
+}
+
+/// Moves the entry at `from` so that it lands before the entry now at `to` once it is taken out; past the end, last.
+fn move_entry(order: &mut Vec<String>, from: usize, to: usize) {
+    if from < order.len() {
+        let moved = order.remove(from);
+        order.insert(to.min(order.len()), moved);
+    }
+}
+
+/// Rows with a six-dot grip: a drag on a grip moves its row, and a click on it opens the row's menu with Move up and
+/// Move down, as an export template's output cards are ordered.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never, group = "Drag policies", title = "Grips")]
+fn list_grips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let order = data.value("grips", names(4));
+    let out =
+        List::<usize>::new("Outputs")
+            .natural_height(true)
+            .reorder(ReorderRule::new())
+            .show_items(ui, &Names(order.as_slice()), &mut |key, _| ListRow::new(order[*key].clone()).grip());
+    for event in &out.events {
+        if let CollectionEvent::Reorder(edit) = event
+            && let Some(moved) = edit.value()
+        {
+            move_entry(order, moved.key, moved.to);
+        }
+    }
+    if let Some(row) = out.menu.as_ref().map(|request| request.key) {
+        let last = order.len().saturating_sub(1);
+        let entries = [Entry::new(String::from("up"), "Move up").enabled(row > 0), Entry::new(String::from("down"), "Move down").enabled(row < last)];
+        match Menu::context("Output", &out.response).pick(ui, &entries).picked.as_deref() {
+            Some("up") => move_entry(order, row, row - 1),
+            Some("down") => move_entry(order, row, row + 1),
+            _ => {}
+        }
+    }
+    out.into()
 }

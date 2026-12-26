@@ -1,6 +1,6 @@
 //! Derived values: built once per key, kept while the key is unchanged, and dropped by the memo rule once absent.
 
-use craft_ui::runtime::derived::derived;
+use craft_ui::runtime::derived::{derived, derived_kept};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, last_pass_derived_builds, trial};
 use egui::Id;
 use std::cell::{Cell, RefCell};
@@ -41,6 +41,37 @@ fn a_derived_value_builds_once_per_key() {
     assert_eq!(*seen.borrow()[0], "1 at 8");
     fixture.frame(Vec::new());
     assert_eq!(builds(&fixture), 0, "then keeps the new value");
+}
+
+/// A peek shown before the deriving call finds nothing until a pass derived the value, then the very value the call
+/// kept; after the key changes it finds nothing again until the call derives the new value, and it never builds.
+#[trial]
+fn a_peek_reads_what_a_derived_call_kept_without_building() {
+    let key = Rc::new(Cell::new(7u32));
+    let peeked: Rc<RefCell<Vec<Option<Arc<String>>>>> = Rc::default();
+    let kept: Rc<RefCell<Vec<Arc<String>>>> = Rc::default();
+    let (shown_key, shown_peeks, shown_kept) = (Rc::clone(&key), Rc::clone(&peeked), Rc::clone(&kept));
+    let mut fixture = Fixture::new(move |ui| {
+        let id = Id::NULL.with("peeked");
+        shown_peeks.borrow_mut().push(derived_kept::<u32, String>(ui.ctx(), id, &shown_key.get()));
+        shown_kept.borrow_mut().push(derived(ui.ctx(), id, &shown_key.get(), || shown_key.get().to_string()));
+    });
+    let last = |peeked: &Rc<RefCell<Vec<Option<Arc<String>>>>>| peeked.borrow().last().cloned().flatten();
+    fixture.frame(Vec::new());
+    assert!(peeked.borrow().first().is_some_and(Option::is_none), "the first peek comes before anything was kept");
+    fixture.frame(Vec::new());
+    let value = last(&peeked);
+    assert!(
+        value.as_ref().is_some_and(|value| kept.borrow().iter().any(|kept| Arc::ptr_eq(kept, value))),
+        "a later peek finds the kept value itself: {value:?}"
+    );
+    key.set(8);
+    peeked.borrow_mut().clear();
+    fixture.frame(Vec::new());
+    assert!(peeked.borrow().first().is_some_and(Option::is_none), "a changed key peeks nothing before the call: {:?}", peeked.borrow());
+    assert_eq!(builds(&fixture), 1, "the peek builds nothing; the call builds the new value once");
+    fixture.frame(Vec::new());
+    assert_eq!(last(&peeked).as_deref().map(String::as_str), Some("8"), "then the peek finds the new value");
 }
 
 /// A value no pass asks for is kept while the absent ones are at most twice the shown ones, and dropped past that.

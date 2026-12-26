@@ -15,7 +15,7 @@
 //! Clean-room: written from the public specifications only (AMWA *AAF Object Specification* v1.1,
 //! *AAF Low-Level Container Specification* v1.0.1, *AAF Edit Protocol* v1.0, SMPTE RP 224 / RP 210
 //! labels; Avid *OMF Interchange Specification* 2.0, Apple *Bento Specification* 1.0d5). No file
-//! I/O: documents are bytes and media references are strings.
+//! implicit file I/O: documents are bytes or a caller-supplied seekable reader, and media references are strings.
 //!
 //! Input is untrusted: a damaged or crafted file gives an [`Error`] or a [`Report`] entry, never
 //! a panic, a hang or an allocation sized by a count in the file.

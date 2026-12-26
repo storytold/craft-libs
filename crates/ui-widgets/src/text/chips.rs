@@ -157,7 +157,7 @@ pub struct ChipField<'a> {
 impl<'a> ChipField<'a> {
     /// A chip field named `label` over `value`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, Vec<String>>) -> Self {
-        let options = TextOptions { clear_on_escape: true, commit_on: &[',', ';'], ..TextOptions::default() };
+        let options = TextOptions { escape: craft_behavior::EscapeRule::Clear, commit_on: &[',', ';'], ..TextOptions::default() };
         ChipField {
             common: Common::new(),
             value,

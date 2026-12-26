@@ -38,6 +38,6 @@ pub use caps::{Capabilities, Vendor, device_caps};
 pub use health::{DeviceHealth, Fault, OUT_OF_MEMORY, WaitOutcome};
 pub use open::{OpenError, Opened, Request, list_async, open_async, pick};
 #[cfg(not(target_arch = "wasm32"))]
-pub use open::{list, open};
+pub use open::{list, open, open_headless_instances};
 pub use preference::{AdapterKey, Notice, Preference, Selection, backend_name, ranked, select};
 pub use recovery::{Recovery, RecoveryPolicy, RecoveryStep};

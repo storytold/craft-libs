@@ -33,6 +33,9 @@ mod gsm_oracle;
 #[cfg(feature = "mpa-encode")]
 #[path = "mp2_encoder_oracle.rs"]
 mod mp2_encoder_oracle;
+#[cfg(feature = "peaks")]
+#[path = "peak_file.rs"]
+mod peak_file;
 #[cfg(feature = "qoa")]
 #[path = "qoa_oracle.rs"]
 mod qoa_oracle;
@@ -54,3 +57,6 @@ mod vorbis_decode_oracle;
 #[cfg(feature = "vorbis-decode")]
 #[path = "vorbis_decode_synthetic.rs"]
 mod vorbis_decode_synthetic;
+#[cfg(all(feature = "decode-native", feature = "vorbis-encode"))]
+#[path = "vorbis_stream.rs"]
+mod vorbis_stream;

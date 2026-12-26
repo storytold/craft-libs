@@ -63,6 +63,7 @@ impl Ranges {
         if start >= end {
             return;
         }
+        count_span_reads(self.0.len());
         let (mut start, mut end) = (start, end);
         let mut out = Vec::with_capacity(self.0.len() + 1);
         let mut placed = false;
@@ -90,6 +91,7 @@ impl Ranges {
     pub fn extend(&mut self, spans: impl IntoIterator<Item = (u64, u64)>) {
         let mut all: Vec<(u64, u64)> = std::mem::take(&mut self.0);
         all.extend(spans.into_iter().filter(|&(a, b)| a < b));
+        count_span_reads(all.len());
         all.sort_unstable();
         let mut out: Vec<(u64, u64)> = Vec::with_capacity(all.len());
         for (a, b) in all {
@@ -103,11 +105,13 @@ impl Ranges {
 
     /// Whether all of `[start, end)` is covered (an empty range always is).
     pub fn contains(&self, start: u64, end: u64) -> bool {
+        count_span_reads(self.0.len());
         start >= end || self.0.iter().any(|&(a, b)| a <= start && end <= b)
     }
 
     /// Whether some of `[start, end)` is covered.
     pub fn overlaps(&self, start: u64, end: u64) -> bool {
+        count_span_reads(self.0.len());
         start < end && self.0.iter().any(|&(a, b)| a < end && start < b)
     }
 
@@ -129,7 +133,9 @@ impl Ranges {
         // the gaps come in order, apart from each other: pushed, not merged in one by one
         let mut out = Vec::new();
         let mut at = start;
+        let mut read = 0;
         for &(a, b) in &self.0 {
+            read += 1;
             if b <= at {
                 continue;
             }
@@ -141,6 +147,7 @@ impl Ranges {
             }
             at = at.max(b);
         }
+        count_span_reads(read);
         if at < end {
             out.push((at, end));
         }
@@ -153,6 +160,30 @@ impl Ranges {
         out.extend(self.0.iter().flat_map(|&(a, b)| other.gaps(a, b).0));
         out
     }
+}
+
+// The spans the [`Ranges`] methods read on this thread (each stored span an insert, a lookup or a
+// gap search goes over, and each span a merge sorts), and the most a test lets them read: past that
+// the count fails the test at once rather than after the rest of the work.
+#[cfg(test)]
+std::thread_local! {
+    static SPAN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SPAN_READ_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+#[inline]
+fn count_span_reads(count: usize) {
+    #[cfg(test)]
+    {
+        let reads = SPAN_READS.with(|reads| {
+            reads.set(reads.get().saturating_add(count));
+            reads.get()
+        });
+        let limit = SPAN_READ_LIMIT.with(std::cell::Cell::get);
+        assert!(reads <= limit, "{reads} spans read, more than the {limit} allowed");
+    }
+    #[cfg(not(test))]
+    let _ = count;
 }
 
 /// What [`header_plan`] says about a partly loaded file.
@@ -700,14 +731,14 @@ mod tests {
 
     /// A TIFF with many out-of-line values across 512 directories is planned in one sort and
     /// merge, not one pass over all accumulated ranges per value (CodeRabbit storytold/lightcraft#52: before, each
-    /// `Ranges::insert` copied every range found before it — the ~million disjoint values of the
-    /// fixture below ask for more copying than the timeout allows).
+    /// `Ranges::insert` copied every range found before it). The million value entries point at 2048
+    /// values 8 bytes apart, so the ranges kept so far hold over 2000 spans for most of the walk.
     #[test]
-    fn many_out_of_line_values_plan_fast() {
+    fn many_out_of_line_values_plan_in_linear_steps() {
         let (ifds, values) = (512usize, 2048usize);
         let ifd_len = 2 + values * 12 + 4;
         let values_at = 8 + ifds * ifd_len;
-        let len = values_at + values * 8;
+        let len = values_at + values * 16;
         let mut tiff = vec![0u8; len];
         tiff[..8].copy_from_slice(b"II*\0\x08\0\0\0");
         for i in 0..ifds {
@@ -720,25 +751,29 @@ mod tests {
                 tiff[e..e + 2].copy_from_slice(&t::MAKE.to_le_bytes());
                 tiff[e + 2..e + 4].copy_from_slice(&2u16.to_le_bytes()); // ASCII: 8 bytes > inline — a span per entry
                 tiff[e + 4..e + 8].copy_from_slice(&8u32.to_le_bytes());
-                tiff[e + 8..e + 12].copy_from_slice(&(values_at as u32 + (k * 8) as u32).to_le_bytes());
+                tiff[e + 8..e + 12].copy_from_slice(&(values_at as u32 + (k * 16) as u32).to_le_bytes());
             }
             let next = if i == ifds - 1 { 0u32 } else { (at + ifd_len) as u32 };
             tiff[at + ifd_len - 4..at + ifd_len].copy_from_slice(&next.to_le_bytes());
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut loaded = Ranges::new();
-            loaded.insert(0, len as u64);
-            let _ = tx.send(header_plan(&tiff, &loaded));
-        });
-        rx.recv_timeout(std::time::Duration::from_secs(20)).expect("header_plan took longer than 20 s");
+        let mut loaded = Ranges::new();
+        loaded.insert(0, len as u64);
+        // the ranges the walk keeps are read in about one step per value entry, not one per range kept
+        let entries = ifds * values;
+        SPAN_READS.with(|reads| reads.set(0));
+        SPAN_READ_LIMIT.with(|limit| limit.set(2 * entries));
+        let plan = header_plan(&tiff, &loaded);
+        SPAN_READ_LIMIT.with(|limit| limit.set(usize::MAX));
+        assert!(!matches!(plan, HeaderPlan::Need(_)), "{plan:?}");
+        assert!(SPAN_READS.with(std::cell::Cell::get) >= entries, "every value entry's range is merged");
     }
 
     /// A TIFF with a million one-byte strips listed in descending order and all byte counts 0:
     /// the plan is built in one sort and merge, not one pass over all strips (or all holes) per
-    /// strip.
+    /// strip. (The byte counts the strips lack are inferred by craft-tiff's `ImageInfo::chunks`, whose own
+    /// test counts the offsets it reads for the same file.)
     #[test]
-    fn many_strips_without_byte_counts_plan_fast() {
+    fn many_strips_without_byte_counts_plan_in_linear_steps() {
         let n = 1_000_000u32;
         let (offsets_at, counts_at) = (8 + 2 + 5 * 12 + 4, 8 + 2 + 5 * 12 + 4 + 4 * n);
         let data = counts_at + 4 * n;
@@ -761,13 +796,15 @@ mod tests {
         }
         tiff.resize(data as usize + n as usize, 0);
         let len = tiff.len() as u64;
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut loaded = Ranges::new();
-            loaded.insert(0, len);
-            let _ = tx.send(header_plan(&tiff, &loaded));
-        });
-        let plan = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("header_plan took longer than 20 s");
+        let mut loaded = Ranges::new();
+        loaded.insert(0, len);
+        // the strips' ranges are read in about one step per strip, not one per hole kept
+        let strips = n as usize;
+        SPAN_READS.with(|reads| reads.set(0));
+        SPAN_READ_LIMIT.with(|limit| limit.set(2 * strips));
+        let plan = header_plan(&tiff, &loaded);
+        SPAN_READ_LIMIT.with(|limit| limit.set(usize::MAX));
         assert!(!matches!(plan, HeaderPlan::Need(_)), "{plan:?}");
+        assert!(SPAN_READS.with(std::cell::Cell::get) >= strips - 1, "every strip's range is merged");
     }
 }

@@ -2,6 +2,8 @@
 
 use std::{collections::HashSet, hash::Hash};
 
+use emath::Vec2;
+
 use crate::flow::Axis;
 
 use super::{
@@ -103,6 +105,14 @@ impl<P> Layout<P> {
         for at in stale {
             let id = incoming.fresh_window_id();
             incoming.floating[at].id = id;
+        }
+    }
+
+    /// Moves every floating window's `rect` by `by`: between a dock's float area and the space its layout keeps rects
+    /// in. OS window placements stay.
+    pub fn translate_floating(&mut self, by: Vec2) {
+        for window in &mut self.floating {
+            window.rect = window.rect.translate(by);
         }
     }
 }
@@ -267,6 +277,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
         location.group = Some(GroupLocation {
             minimized: own.minimized,
             height: own.height,
+            flyout_height: own.flyout_height,
             flyout_width: own.flyout_width,
             flyout_offset: own.flyout_offset,
             column: Some(ColumnLocation::of(column, side)),
@@ -331,6 +342,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
         let state = location.group.as_ref();
         if state.is_some_and(|s| {
             !valid_height(s.height)
+                || !valid_height(s.flyout_height)
                 || s.flyout_width.is_some_and(|w| !valid_width(w))
                 || s.flyout_offset.is_some_and(|o| !valid_offset(o))
                 || s.column.is_some_and(|c| {
@@ -346,6 +358,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 active: 0,
                 minimized: state.is_some_and(|s| s.minimized),
                 height: state.and_then(|s| s.height),
+                flyout_height: state.and_then(|s| s.flyout_height),
                 flyout_width: state.and_then(|s| s.flyout_width),
                 flyout_offset: state.and_then(|s| s.flyout_offset),
             };

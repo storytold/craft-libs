@@ -413,3 +413,52 @@ fn the_font_style_and_category_pickers_fit_in_a_narrow_glyphs_panel() {
     fx.click(&choice).settle();
     assert_eq!(&*selected.borrow(), expected_family);
 }
+
+/// `count` unencoded glyphs, counting how many tiles the panel builds: the grid describes a cell each time it builds
+/// its tile.
+struct Counted {
+    count: u32,
+    described: Arc<AtomicU64>,
+}
+
+impl GlyphSource for Counted {
+    fn cells(&self, _: &str, _: &str, _: &str) -> Vec<GlyphCell> {
+        (1..=self.count).map(GlyphCell::Glyph).collect()
+    }
+
+    fn glyph(&self, _: &str, _: &str, _: GlyphCell, _: u32) -> Option<ColorImage> {
+        None
+    }
+
+    fn describe(&self, _: &str, _: &str, _: GlyphCell) -> CellInfo {
+        self.described.fetch_add(1, Ordering::Relaxed);
+        CellInfo::default()
+    }
+}
+
+/// The tiles a Glyphs panel over a source of `count` glyphs builds while it opens and settles, then while it settles
+/// again at another size.
+fn tiles_built_opening_and_resizing(count: u32) -> (u64, u64) {
+    let described = Arc::new(AtomicU64::new(0));
+    let source = Counted { count, described: Arc::clone(&described) };
+    let (mut family, mut style, mut settings) = ("Plain".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+    let mut fx = Fixture::new(move |ui| {
+        GlyphsPanel::new("Glyphs", &source, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings)).show(ui);
+    });
+    fx.room(egui::vec2(360.0, 600.0)).settle();
+    let opening = described.swap(0, Ordering::Relaxed);
+    fx.room(egui::vec2(300.0, 500.0)).settle();
+    (opening, described.load(Ordering::Relaxed))
+}
+
+/// The panel builds the tiles in view, not one per glyph: opening it or resizing it over a font ten times larger
+/// builds no more tiles.
+#[trial]
+fn opening_and_resizing_build_the_tiles_in_view_however_many_glyphs_the_font_has() {
+    let (small_open, small_resize) = tiles_built_opening_and_resizing(1000);
+    let (large_open, large_resize) = tiles_built_opening_and_resizing(10_000);
+    assert!(small_open > 0 && small_resize > 0, "the panel builds the tiles in view");
+    assert!(small_open < 1000, "opening builds fewer tiles than the font's 1000 glyphs: {small_open}");
+    assert_eq!(large_open, small_open, "opening over a font ten times larger builds the same tiles");
+    assert_eq!(large_resize, small_resize, "resizing over a font ten times larger builds the same tiles");
+}

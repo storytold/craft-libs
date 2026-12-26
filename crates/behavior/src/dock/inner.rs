@@ -66,6 +66,21 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 }
                 Err(DockError::MissingPanel)
             }
+            Action::Reveal { panel } => {
+                let place = self.place(&panel).ok_or(DockError::MissingPanel)?;
+                if let Some(column) = self.column_mut(&place) {
+                    let group = column.groups.get_mut(place.group_index().ok_or(DockError::MissingPanel)?).ok_or(DockError::MissingPanel)?;
+                    group.active = group.panels.iter().position(|p| p == &panel).ok_or(DockError::MissingPanel)?;
+                    group.minimized = false;
+                    // The panel shows only once its column does: a column collapsed to icons expands.
+                    column.iconic = false;
+                    return Ok(());
+                }
+                if self.root.as_mut().is_some_and(|root| activate(root, &panel)) {
+                    return Ok(());
+                }
+                Err(DockError::MissingPanel)
+            }
             Action::Open { panel, anchor } => {
                 if self.contains(&panel) {
                     return self.apply_inner(Action::Activate { panel }, canvas);
@@ -181,6 +196,14 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 entry.height = height;
                 Ok(())
             }
+            Action::ResizeFlyoutHeight { panel, height } => {
+                if !valid_height(height) {
+                    return Err(DockError::InvalidGeometry);
+                }
+                let place = self.place(&panel).ok_or(DockError::MissingPanel)?;
+                self.group_mut(&place).ok_or(DockError::InvalidPlacement)?.flyout_height = height;
+                Ok(())
+            }
             Action::ResizeFlyoutWidth { panel, width } => {
                 if width.is_some_and(|w| !valid_width(w)) {
                     return Err(DockError::InvalidGeometry);
@@ -244,9 +267,56 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 };
                 let window = self.floating.iter_mut().find(|g| g.contains(&panel)).ok_or(DockError::InvalidPlacement)?;
                 window.native = placement;
+                window.native_revision = window.native_revision.wrapping_add(1);
+                window.native_source = Default::default();
                 Ok(())
             }
         }
+    }
+
+    /// Sets the size the resize `action` names to the one `from` holds for the group, column or accordion section of the
+    /// same panel. `None`, with nothing changed, for another action or a panel that either layout holds in no such place.
+    pub(super) fn restore_size(&mut self, from: &Self, action: &Action<P>) -> Option<()> {
+        // A group's resize also names an accordion's section.
+        if let Action::ResizeStack { panel, .. } | Action::ResizeGroup { panel, .. } = action
+            && let Some(Node::Stack { entries }) = from.node_of(&from.place(panel)?)
+        {
+            let height = entries.iter().find(|entry| entry.panel == *panel)?.height;
+            self.stack_entry_mut(panel)?.height = height;
+            return Some(());
+        }
+        match action {
+            Action::ResizeGroup { panel, .. }
+            | Action::ResizeFlyoutHeight { panel, .. }
+            | Action::ResizeFlyoutWidth { panel, .. }
+            | Action::MoveFlyoutTop { panel, .. } => {
+                let held = from.group(&from.place(panel)?)?;
+                let place = self.place(panel)?;
+                let group = self.group_mut(&place)?;
+                match action {
+                    Action::ResizeGroup { .. } => group.height = held.height,
+                    Action::ResizeFlyoutHeight { .. } => group.flyout_height = held.flyout_height,
+                    Action::ResizeFlyoutWidth { .. } => group.flyout_width = held.flyout_width,
+                    _ => group.flyout_offset = held.flyout_offset,
+                }
+            }
+            Action::ResizeColumn { panel, .. } | Action::SetColumnSteps { panel, .. } | Action::ResizeIconic { panel, .. } => {
+                let place = self.place(panel)?;
+                // The width of a floating column is its window's.
+                if matches!((action, &place), (Action::ResizeColumn { .. }, PanelPlace::Floating { .. })) {
+                    return None;
+                }
+                let held = from.column(&from.place(panel)?)?;
+                let column = self.column_mut(&place)?;
+                match action {
+                    Action::ResizeColumn { .. } => column.width = held.width,
+                    Action::SetColumnSteps { .. } => column.steps = held.steps,
+                    _ => column.iconic_width = held.iconic_width,
+                }
+            }
+            _ => return None,
+        }
+        Some(())
     }
 
     /// The column holding `panel`, docked or floating.
@@ -406,6 +476,7 @@ pub(super) fn check_leaf<'a, P: Eq + Hash>(node: &'a Node<P>, seen: &mut HashSet
 pub(super) fn check_group<'a, P: Eq + Hash>(group: &'a Group<P>, seen: &mut HashSet<&'a P>) -> Result<(), DockError> {
     if group.panels.is_empty()
         || !valid_height(group.height)
+        || !valid_height(group.flyout_height)
         || group.flyout_width.is_some_and(|w| !valid_width(w))
         || group.flyout_offset.is_some_and(|o| !valid_offset(o))
     {

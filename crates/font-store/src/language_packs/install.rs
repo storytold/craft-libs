@@ -149,7 +149,10 @@ impl FontStore {
             sha256: pack.sha256.clone(),
             size: pack.size,
         };
-        let _lock = self.lock()?;
+        let _lock = self.lock_with_cancel(Some(cancel))?;
+        if !cancel.begin_commit() {
+            return Err(Error::Cancelled);
+        }
         // The record first: rebuilding a damaged one must not count the pack being installed.
         let mut installed = self.read_installed()?;
         let packs = self.language_packs_dir();
@@ -265,7 +268,10 @@ impl FontStore {
     /// Prune receipts only through an available recovery capability; otherwise retain them.
     pub(super) fn write_installed(&self, installed: &Installed) -> Result<(), Error> {
         let recovery = if installed.committed_removals.is_empty() { None } else { PackRemovalRoot::open(self.dir()).ok() };
-        self.write_installed_with_recovery(installed, recovery.as_ref())
+        match self.write_installed_with_recovery(installed, recovery.as_ref()) {
+            Err(Error::Io { source, .. }) if craft_atomic::written_but_not_flushed(&source) => Ok(()),
+            written => written,
+        }
     }
 
     /// Commit removal receipts against the same recovery directory used for the pack move.
@@ -282,6 +288,6 @@ impl FontStore {
             .collect();
         let bytes = serde_json::to_vec_pretty(&Installed { version: 1, packs: installed.packs.clone(), committed_removals })
             .map_err(|e| io("saving the Language pack list")(std::io::Error::other(e)))?;
-        self.write_file(INSTALLED, &bytes)
+        self.write_file_flushed(INSTALLED, &bytes)
     }
 }

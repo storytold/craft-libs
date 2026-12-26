@@ -7,7 +7,7 @@ use craft_behavior::canvas::zoom::wrapped_canvas;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::placement::capped;
 use craft_behavior::{Monitor, MonitorKey};
-use craft_host::target::{Caps, ShellInfo};
+use craft_host::target::{Caps, Os, ShellInfo};
 use craft_ui::contract::MAX_EXTENT;
 use craft_ui::contract::{Props as _, ShowContainer as _, SizeLimits};
 use craft_ui::runtime::InstallSpec;
@@ -184,29 +184,63 @@ fn a_document_window_body_fills_the_windows_room_and_does_not_scroll() {
     }
 }
 
+/// A document window tells its focus and becomes the list's active window as it gains it, also where the window system
+/// tells no window position, as on Wayland.
+#[trial]
+fn a_document_window_without_a_position_becomes_active_with_the_focus() {
+    let windows = Windows::new();
+    let mut list = craft_window::WindowList::new();
+    let (first, second) = (list.open(()), list.open(()));
+    let mut frame = |on: bool| {
+        windows.child_info(ViewportInfo { focused: Some(on), ..ViewportInfo::default() });
+        let mut seen = (false, false);
+        windows.frame(vec![], vec![], |ui| {
+            let shown = DocumentWindow::new("Landscape.psd").id_salt("landscape").in_list(&mut list, first).show(ui, |_, _| {});
+            seen = (shown.output.focused, shown.output.focus_gained);
+        });
+        (seen, list.active())
+    };
+    for _ in 0..2 {
+        assert_eq!(frame(false), ((false, false), Some(second)), "a window without the focus leaves the active one");
+    }
+    assert_eq!(frame(true), ((true, true), Some(first)), "the window gains the focus and is the active one");
+    assert_eq!(frame(true), ((true, false), Some(first)), "it gains the focus once");
+}
+
 /// A document window at the palette level stands above the app's main window while the app is active (photocraft
-/// floating documents, as the references keep them); without a level it is an ordinary window.
+/// floating documents, as the references keep them); without a level it is an ordinary window. On Windows it is an
+/// ordinary window that the main window owns, which Windows keeps above its owner. Elsewhere it is topmost.
 #[trial]
 fn a_document_window_at_the_palette_level_stands_above_the_main_window() {
-    let level = |palette: bool| {
-        let windows = Windows::new();
-        windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
-        let mut seen = None;
-        for _ in 0..3 {
-            let out = windows.frame(vec![], vec![], |ui| {
-                windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
-                let window = DocumentWindow::new("Landscape.psd");
-                let window = if palette { window.level(craft_ui::runtime::windows::WindowLevel::Palette) } else { window };
-                window.show(ui, |_, _| {});
-            });
-            if let Some((_, builder)) = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Landscape.psd")) {
-                seen = builder.window_level.or(seen);
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let stands = |palette: bool| {
+            let shell = ShellInfo::default().os(os).caps(Caps::native(os));
+            let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+            windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+            let mut seen = None;
+            for _ in 0..3 {
+                let out = windows.frame(vec![], vec![], |ui| {
+                    windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+                    let window = DocumentWindow::new("Landscape.psd");
+                    let window = if palette { window.level(craft_ui::runtime::windows::WindowLevel::Palette) } else { window };
+                    window.show(ui, |_, _| {});
+                });
+                if let Some((_, builder)) = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Landscape.psd")) {
+                    seen = Some((builder.window_level, builder.owner == Some(ViewportId::ROOT)));
+                }
             }
+            seen.expect("the document window asked to open")
+        };
+        let (level, owned) = stands(true);
+        if os == Os::Windows {
+            assert_eq!((level, owned), (Some(egui::WindowLevel::Normal), true), "the main window owns a palette-level document window");
+        } else {
+            assert_eq!(level, Some(egui::WindowLevel::AlwaysOnTop), "{os:?}: a palette-level document window stands above the main window");
         }
-        seen
-    };
-    assert_eq!(level(true), Some(egui::WindowLevel::AlwaysOnTop), "a palette-level document window stands above the main window");
-    assert_ne!(level(false), Some(egui::WindowLevel::AlwaysOnTop), "an ordinary document window does not");
+        let (level, owned) = stands(false);
+        assert_ne!(level, Some(egui::WindowLevel::AlwaysOnTop), "{os:?}: an ordinary document window does not");
+        assert!(!owned, "{os:?}: and the main window does not own it");
+    }
 }
 
 /// On the fallback layer, a document window dragged by its title row reports where it went, and a host that places it
@@ -359,4 +393,124 @@ fn a_window_raised_after_a_carried_raise_comes_in_front_of_it() {
     fixture.frame(Vec::new());
     assert_eq!(tops.get().0, layer("Second.psd"), "the window raised last stays in front once its raise ends");
     assert_eq!(tops.get().1, layer("First.psd"), "the window raised first is in front of the one that showed as it was raised");
+}
+
+/// A native window's outer position and content size are the placement its caller can feed back to first_placed.
+/// System borders must not become extra content size after each move or resize (vectorcraft#10505).
+#[trial]
+fn a_native_document_window_round_trips_placement_without_growing_its_content() {
+    for scale in [1.0, 1.25, 2.0] {
+        let windows = Windows::new();
+        let initial = Rect::from_min_size(pos2(100.0, 70.0), vec2(600.0, 400.0));
+        let mut place = initial;
+        let facts = |place: Rect| ViewportInfo {
+            inner_rect: Some(Rect::from_min_size(place.min + vec2(8.0, 30.0), place.size())),
+            outer_rect: Some(Rect::from_min_size(place.min, place.size() + vec2(16.0, 38.0))),
+            native_pixels_per_point: Some(scale),
+            ..ViewportInfo::default()
+        };
+        let first = placed_frame(&windows, facts(initial), &mut place).0;
+        let opening = first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Placed document"));
+        assert!(
+            opening.and_then(|(_, builder)| builder.inner_size).is_some_and(|size| near(size, initial.size())),
+            "first_placed opens with the caller's content size, before any native placement report"
+        );
+        for _ in 0..3 {
+            placed_frame(&windows, facts(initial), &mut place);
+        }
+        for target in [initial.translate(vec2(45.0, 25.0)), Rect::from_min_size(pos2(145.0, 95.0), vec2(730.0, 470.0))] {
+            let mut reported = false;
+            for _ in 0..4 {
+                let (_, changed) = placed_frame(&windows, facts(target), &mut place);
+                reported |= changed.is_some();
+            }
+            assert!(reported, "the native move or resize reaches the caller at scale {scale}");
+            assert!(near(place.min.to_vec2(), target.min.to_vec2()), "the native outer position is preserved: {place:?} vs {target:?}");
+            assert!(near(place.size(), target.size()), "borders do not enter the caller's content size: {place:?} vs {target:?}");
+            for _ in 0..4 {
+                let (out, _) = placed_frame(&windows, facts(target), &mut place);
+                assert!(
+                    !out.commands.iter().any(|(id, command)| *id != ViewportId::ROOT && matches!(command, ViewportCommand::InnerSize(_))),
+                    "feeding the reported placement back must not repeatedly enlarge the window: {:?}",
+                    out.commands
+                );
+            }
+        }
+    }
+}
+
+/// Maximizing, minimizing or entering full screen does not replace the normal placement an app keeps for restore.
+#[trial]
+fn a_native_document_window_keeps_its_normal_placement_until_restored() {
+    let windows = Windows::new();
+    let normal_place = Rect::from_min_size(pos2(100.0, 70.0), vec2(600.0, 400.0));
+    let normal_info = ViewportInfo {
+        inner_rect: Some(Rect::from_min_size(pos2(108.0, 100.0), normal_place.size())),
+        outer_rect: Some(Rect::from_min_size(normal_place.min, normal_place.size() + vec2(16.0, 38.0))),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    };
+    let mut place = normal_place;
+    for _ in 0..4 {
+        placed_frame(&windows, normal_info.clone(), &mut place);
+    }
+    for state in ["maximized", "minimized", "fullscreen"] {
+        let mut info = ViewportInfo {
+            inner_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0))),
+            outer_rect: Some(Rect::from_min_size(pos2(-8.0, -30.0), vec2(1616.0, 938.0))),
+            ..normal_info.clone()
+        };
+        match state {
+            "maximized" => info.maximized = Some(true),
+            "minimized" => info.minimized = Some(true),
+            _ => info.fullscreen = Some(true),
+        }
+        for _ in 0..3 {
+            let (_, reported) = placed_frame(&windows, info.clone(), &mut place);
+            assert_eq!(reported, None, "a {state} window does not replace the caller's normal placement");
+        }
+        assert_eq!(place, normal_place);
+        for _ in 0..4 {
+            placed_frame(&windows, normal_info.clone(), &mut place);
+        }
+        assert_eq!(place, normal_place, "restoring keeps the normal content size and outer position");
+    }
+}
+
+fn placed_frame(windows: &Windows, info: ViewportInfo, place: &mut Rect) -> (craft_ui_test_kit::windows::Out, Option<Rect>) {
+    windows.child_info(info);
+    let mut reported = None;
+    let out = windows.frame(vec![], vec![], |ui| {
+        let shown = DocumentWindow::new("Placed document").id_salt("placed-document").first_placed(*place).show(ui, |_, _| {});
+        if let Some(rect) = shown.output.placed {
+            *place = rect;
+            reported = Some(rect);
+        }
+    });
+    (out, reported)
+}
+
+/// A document window its caller places only when it opens (a second window of a document) keeps the minimum its
+/// caller set: its content gives its OS window no minimum, so the user can make it smaller than its content.
+#[trial]
+fn a_document_window_placed_only_when_it_opens_keeps_its_callers_minimum() {
+    const CONTENT: Vec2 = Vec2::new(400.0, 300.0);
+    let windows = Windows::new();
+    let place = Rect::from_min_size(pos2(100.0, 70.0), vec2(500.0, 350.0));
+    let mut least = None;
+    for pass in 0..6 {
+        windows.child_info(normal(place));
+        let out = windows.frame(vec![], vec![], |ui| {
+            let window =
+                DocumentWindow::new("Second window").id_salt("second-window").overlay(|overlay| overlay.size_limits(SizeLimits::at_least(MIN)));
+            let window = if pass == 0 { window.first_placed(place) } else { window };
+            window.show(ui, |ui, _| {
+                ui.allocate_exact_size(CONTENT, egui::Sense::hover());
+            });
+        });
+        let sent = out.builders.iter().rev().find(|(id, builder)| *id != ViewportId::ROOT && builder.min_inner_size.is_some());
+        least = sent.and_then(|(_, builder)| builder.min_inner_size).or(least);
+    }
+    let least = least.expect("the document window's OS window has a minimum size");
+    assert!(least.x < CONTENT.x && least.y < CONTENT.y, "the window's minimum {least:?} is its caller's, smaller than its content {CONTENT:?}");
 }

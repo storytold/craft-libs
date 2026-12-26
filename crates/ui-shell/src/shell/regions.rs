@@ -175,6 +175,11 @@ pub(super) struct Claim {
 /// room that is left if that is less. An overlay claim stacks inward from the edge like the others but leaves the body
 /// its room, so the body's rect is the same with and without it.
 pub(super) fn layout(window: Rect, claims: &[Claim], rtl: bool) -> ShellRegions {
+    layout_with_cover(window, claims, rtl).0
+}
+
+/// [`layout`], with the part of the body that the overlay claims leave.
+pub(super) fn layout_with_cover(window: Rect, claims: &[Claim], rtl: bool) -> (ShellRegions, Rect) {
     // `flow` is what the body keeps; `cover` is what overlay claims place themselves in, which every claim shrinks.
     let mut flow = window;
     let mut cover = window;
@@ -189,7 +194,7 @@ pub(super) fn layout(window: Rect, claims: &[Claim], rtl: bool) -> ShellRegions 
         }
         slots.push((claim.key, rect));
     }
-    ShellRegions { body: flow, slots }
+    (ShellRegions { body: flow, slots }, cover)
 }
 
 /// The strip `claim` takes at its edge of `room`, and what is left.

@@ -5,7 +5,10 @@
 //! ```
 //!
 //! The folder is chosen by `craft_settings::paths`, so portable installs keep the file in the
-//! portable folder and `<APP>_CONFIG_DIR` moves it with `config.toml`. Writes are atomic and
+//! portable folder and `<APP>_CONFIG_DIR` moves it with `config.toml`. An app whose
+//! `craft_settings::Settings` type sets its own `FOLDER_NAME` or portable names opens the store
+//! with `Store::for_settings`, or with `Store::for_settings_with` and the location and probe from
+//! its `craft_settings::OpenOptions`, which picks the folder its `config.toml` is in. Writes are atomic and
 //! private. A file that does not parse is moved aside (`window.broken-<unix-ts>.json`, the
 //! `craft_settings::recovery` convention) and the store starts empty. A file with a newer
 //! `schema_version` is read but never written. Keys this version does not know are written back
@@ -20,7 +23,7 @@ use craft_atomic::{NewFilePermissions, WriteOptions};
 #[cfg(not(target_arch = "wasm32"))]
 use craft_settings::paths::{self, Location, Portable, Probe};
 #[cfg(not(target_arch = "wasm32"))]
-use craft_settings::recovery;
+use craft_settings::{Settings, recovery};
 use serde_json::{Map, Value, json};
 
 use craft_behavior::placement::Placement;
@@ -78,18 +81,44 @@ pub struct Store {
 
 impl Store {
     #[cfg(not(target_arch = "wasm32"))]
-    /// The store for `app_id` in the folder `craft_settings` picks for its `config.toml`, with
-    /// the suite's default portable marker. In an isolated or in-memory configuration
-    /// (`<APP>_CONFIG_DIR` empty) nothing is read or written.
+    /// The store for `app_id` in the folder `craft_settings` picks for a `config.toml` that uses
+    /// the suite's defaults: a platform folder named `app_id` and the default portable marker and
+    /// folder. An app whose `Settings` type sets its own `FOLDER_NAME`, `PORTABLE_MARKERS` or
+    /// `PORTABLE_DIR` opens the store with [`for_settings`](Self::for_settings) instead. In an
+    /// isolated or in-memory configuration (`<APP>_CONFIG_DIR` empty) nothing is read or written.
     pub fn open(app_id: &str) -> Self {
         Self::open_with(app_id, &Portable::DEFAULT, &Location::Auto, &Probe::default())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    /// [`open`](Self::open) with the app's own portable names, location override and probe: the
-    /// same arguments its `craft_settings` options use.
+    /// [`open`](Self::open) with the app's own portable names, location override and probe. The
+    /// platform folder is still named `app_id`; [`for_settings_with`](Self::for_settings_with)
+    /// also takes the app's `FOLDER_NAME`.
     pub fn open_with(app_id: &str, portable: &Portable, location: &Location, probe: &Probe) -> Self {
-        match paths::resolve(app_id, portable, location, probe).dir {
+        Self::resolved(paths::resolve(app_id, portable, location, probe))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    /// The store in the folder that `craft_settings::SettingsStore<T>` opens with `Location::Auto`
+    /// and the default probe: `T`'s `APP_ID`, `FOLDER_NAME`, `PORTABLE_MARKERS` and `PORTABLE_DIR`
+    /// choose it, so `window.json` sits beside `config.toml` in portable mode and in the platform
+    /// folder. An app that opens its settings with another location or probe passes the same ones
+    /// to [`for_settings_with`](Self::for_settings_with).
+    pub fn for_settings<T: Settings>() -> Self {
+        Self::for_settings_with::<T>(&Location::Auto, &Probe::default())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    /// [`for_settings`](Self::for_settings) with the location override and probe the app passes
+    /// in its `craft_settings::OpenOptions`.
+    pub fn for_settings_with<T: Settings>(location: &Location, probe: &Probe) -> Self {
+        let portable = Portable { markers: T::PORTABLE_MARKERS, dir: T::PORTABLE_DIR };
+        Self::resolved(paths::resolve_named(T::APP_ID, T::FOLDER_NAME, &portable, location, probe))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn resolved(resolved: paths::Resolved) -> Self {
+        match resolved.dir {
             Some(dir) => Self::at(&dir.join(FILE_NAME)),
             None => Self::in_memory(),
         }
@@ -268,6 +297,88 @@ mod tests {
         let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         names
+    }
+
+    /// Settings with their own platform folder name and portable names.
+    #[derive(serde::Serialize, serde::Deserialize, Default, Clone, PartialEq)]
+    struct OwnNames;
+
+    impl Settings for OwnNames {
+        const APP_ID: &'static str = "ownnames";
+        const FOLDER_NAME: &'static str = "OwnNames";
+        const SCHEMA_VERSION: u32 = 1;
+        const PORTABLE_MARKERS: &'static [&'static str] = &["ownnames.portable"];
+        const PORTABLE_DIR: &'static str = "OwnNamesData";
+    }
+
+    fn probe(root: &Path, config_dir_env: Option<&str>) -> Probe {
+        let config_dir_env = config_dir_env.map(str::to_owned);
+        Probe {
+            env: Box::new(move |name| config_dir_env.clone().filter(|_| name == "OWNNAMES_CONFIG_DIR").map(Into::into)),
+            exe_dir: Some(root.join("exe")),
+            platform_config_dir: Some(root.join("platform")),
+        }
+    }
+
+    /// The folder `SettingsStore<OwnNames>` opens with the same location and probe.
+    fn settings_dir(root: &Path, location: &Location, config_dir_env: Option<&str>) -> Option<PathBuf> {
+        let options = craft_settings::OpenOptions::<OwnNames>::new(location.clone()).probe(probe(root, config_dir_env));
+        craft_settings::SettingsStore::open_with(options).1.dir
+    }
+
+    fn window_store(root: &Path, location: &Location, config_dir_env: Option<&str>) -> Store {
+        Store::for_settings_with::<OwnNames>(location, &probe(root, config_dir_env))
+    }
+
+    #[test]
+    fn for_settings_writes_beside_config_toml_in_a_portable_folder_with_its_own_names() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("exe")).unwrap();
+        std::fs::write(root.path().join("exe").join("ownnames.portable"), "").unwrap();
+        let settings = settings_dir(root.path(), &Location::Auto, None).unwrap();
+        assert!(settings.starts_with(root.path().join("exe")), "the settings are portable: {settings:?}");
+
+        let mut store = window_store(root.path(), &Location::Auto, None);
+        assert_eq!(store.path().and_then(Path::parent), Some(settings.as_path()));
+        store.set(MAIN, &sample(3));
+        assert!(store.save().unwrap());
+        assert_eq!(Store::at(&settings.join(FILE_NAME)).get(MAIN), Some(sample(3)));
+        assert!(!root.path().join("platform").exists(), "nothing is written outside the portable folder");
+    }
+
+    #[test]
+    fn for_settings_uses_the_settings_folder_name_on_the_platform() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = settings_dir(root.path(), &Location::Auto, None).unwrap();
+        assert!(settings.starts_with(root.path().join("platform")), "no portable marker: {settings:?}");
+        let store = window_store(root.path(), &Location::Auto, None);
+        assert_eq!(store.path().and_then(Path::parent), Some(settings.as_path()));
+    }
+
+    #[test]
+    fn for_settings_follows_the_location_and_the_config_dir_variable() {
+        let root = tempfile::tempdir().unwrap();
+        let chosen = Location::Dir(root.path().join("chosen"));
+        let settings = settings_dir(root.path(), &chosen, None).unwrap();
+        assert_eq!(window_store(root.path(), &chosen, None).path().and_then(Path::parent), Some(settings.as_path()));
+
+        let from_env = root.path().join("from-env");
+        let env = from_env.to_str().unwrap();
+        assert_eq!(settings_dir(root.path(), &Location::Auto, Some(env)), Some(from_env.clone()));
+        assert_eq!(window_store(root.path(), &Location::Auto, Some(env)).path().and_then(Path::parent), Some(from_env.as_path()));
+
+        assert_eq!(settings_dir(root.path(), &Location::Memory, None), None);
+        assert_eq!(window_store(root.path(), &Location::Memory, None).path(), None);
+    }
+
+    #[test]
+    fn for_settings_reads_and_writes_nothing_when_the_settings_are_isolated() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(settings_dir(root.path(), &Location::Auto, Some("")), None);
+        let mut store = window_store(root.path(), &Location::Auto, Some(""));
+        assert_eq!(store.path(), None);
+        store.set(MAIN, &sample(4));
+        assert!(!store.save().unwrap());
     }
 
     #[test]

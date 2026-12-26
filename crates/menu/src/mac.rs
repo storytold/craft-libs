@@ -22,10 +22,17 @@
 //! - Hide ([`crate::Builtin::Hide`]) and Hide Others ([`crate::Builtin::HideOthers`]) are custom items
 //!   calling `NSApplication hide:` and `hideOtherApplications:`, because the predefined ones always
 //!   take ⌘H and ⌥⌘H.
-//! - Standard items (Services, Show All, Minimize, Zoom, Bring All to Front, Close Window) and the
+//! - Standard items (Services, Show All, Minimize, Zoom, Bring All to Front, Close Window, Undo, Redo,
+//!   Cut, Copy, Paste, Delete and Select All) and the
 //!   Hide Others and Minimize built-ins use the system's localized titles when the app supplies no
 //!   translation, that is when the label is still the English name.
-//! - While a menu is open, changes wait until it closes.
+//! - While a menu is open, changes wait until it closes, and the end of tracking wakes egui to apply them. With
+//!   [`MacOptions::update_while_open`] the start of tracking wakes egui too, so a frame runs while the menu is open,
+//!   and a change of labels, enabled or checked is made in place at once, so the open menu shows it; a change that
+//!   rebuilds menus still waits until it closes. [`NativeMenu::take_opened`] tells the app a menu opened. The items
+//!   show the model's enabled state only while a menu is open; with none open every app item with a key equivalent
+//!   is enabled as far as the gate allows, so a key equivalent the state at the last opening disabled still reaches
+//!   egui. An item without one keeps the model's state.
 //! - When AppKit refuses a rebuild, the menus as they were stay up and the same menus are tried
 //!   once more a second later ([`RebuildRetry`]), with no input needed; when that fails too, the
 //!   next change to the menus tries again.
@@ -63,11 +70,29 @@ pub struct MacOptions {
     /// in the Window menu ([`MenuBar::documents`]) and keeps them in one window turns it off: AppKit
     /// would list that window as well.
     pub window_list: bool,
+    /// Bring an open menu up to date. Off by default: every change waits until the menu closes, and only the end of
+    /// tracking wakes egui. On, the start of tracking wakes egui too, so a frame runs while the menu is open, and a
+    /// sync that changes only labels, enabled and checked updates the items in place at once; a change that rebuilds
+    /// menus still waits until the menu closes. An app that keeps its items' state out of the model (it asks it as
+    /// rows are drawn, [`crate::MenuBarUi::state`]) turns it on and runs [`crate::apply_state`] when
+    /// [`NativeMenu::take_opened`] reports an opening.
+    ///
+    /// On, the native items show the model's enabled state only while a menu tracks. Between openings the model keeps
+    /// the last opening's state, and AppKit passes no disabled item's key equivalent on, so with no menu open every
+    /// item [`crate::apply_state`] sets that has a key equivalent is enabled, as far as the gate allows
+    /// ([`NativeMenu::set_gate`]): its key equivalent reaches egui, whose keymap checks the command's state. An item
+    /// without a key equivalent keeps the model's state. The start and the end of tracking switch the items in place.
+    /// Labels and checked states always follow the model.
+    ///
+    /// AppKit posts the start of tracking for every `NSMenu` in the process (context menus, pop-up buttons in panels,
+    /// Services), so each of them wakes egui and comes back from [`NativeMenu::take_opened`]: one state pass per
+    /// opening.
+    pub update_while_open: bool,
 }
 
 impl Default for MacOptions {
     fn default() -> MacOptions {
-        MacOptions { window_list: true }
+        MacOptions { window_list: true, update_while_open: false }
     }
 }
 
@@ -75,6 +100,12 @@ impl MacOptions {
     /// Set [`MacOptions::window_list`].
     pub fn window_list(mut self, on: bool) -> MacOptions {
         self.window_list = on;
+        self
+    }
+
+    /// Set [`MacOptions::update_while_open`].
+    pub fn update_while_open(mut self, on: bool) -> MacOptions {
+        self.update_while_open = on;
         self
     }
 }
@@ -86,10 +117,19 @@ pub fn install_with(ctx: &egui::Context, bar: &MenuBar, options: MacOptions) -> 
         let ctx = ctx.clone();
         move || ctx.request_repaint()
     });
-    let installed = native::NativeBar::install(&spec, native::Options::default().window_list(options.window_list), wake)?;
+    let native_options = native::Options::default().window_list(options.window_list).wake_on_open(options.update_while_open);
+    let installed = native::NativeBar::install(&spec, native_options, wake)?;
     let (tx, rx) = channel();
-    let backend =
-        Native { ctx: ctx.clone(), bar: installed, targets: Arc::new(Mutex::new(targets)), tx, rx, pending: None, retry: RebuildRetry::default() };
+    let backend = Native {
+        ctx: ctx.clone(),
+        bar: installed,
+        targets: Arc::new(Mutex::new(targets)),
+        tx,
+        rx,
+        pending: None,
+        retry: RebuildRetry::default(),
+        update_while_open: options.update_while_open,
+    };
     // `NativeMenu::new` attaches the driver's dispatch, which points the handler at this menu.
     Some(NativeMenu::new(Box::new(backend)))
 }
@@ -170,6 +210,8 @@ struct Native {
     pending: Option<MenuBar>,
     /// Menus AppKit could not build, and when to try them again.
     retry: RebuildRetry<native::Bar>,
+    /// [`MacOptions::update_while_open`].
+    update_while_open: bool,
 }
 
 impl Native {
@@ -240,17 +282,25 @@ fn lower_nodes(nodes: &[Node], targets: &mut HashMap<String, Target>, headings: 
                     Standard::Zoom => native::Platform::Zoom,
                     Standard::BringAllToFront => native::Platform::BringAllToFront,
                     Standard::CloseWindow => native::Platform::CloseWindow,
+                    Standard::Undo => native::Platform::Undo,
+                    Standard::Redo => native::Platform::Redo,
+                    Standard::Cut => native::Platform::Cut,
+                    Standard::Copy => native::Platform::Copy,
+                    Standard::Paste => native::Platform::Paste,
+                    Standard::Delete => native::Platform::Delete,
+                    Standard::SelectAll => native::Platform::SelectAll,
                 },
                 title: label_or_system(label, kind.english(), native::system_title),
             },
             Node::Item(it) => {
                 let id = native_id(&it.command, |id| targets.contains_key(id));
-                let shortcut = it.shortcut.as_ref().filter(|c| native_ok(c)).and_then(shortcut);
+                let shortcut = key_equivalent(it);
                 let checked = match it.kind {
                     ItemKind::Check(c) | ItemKind::Radio(c) => Some(c),
-                    ItemKind::Plain => None,
+                    ItemKind::Mixed | ItemKind::Plain => None,
                 };
                 let item = native::Item::new(id.clone(), native_label(it)).enabled(it.enabled).checked(checked).shortcut(shortcut);
+                let item = if it.kind == ItemKind::Mixed { item.mixed() } else { item };
                 targets.insert(
                     id,
                     Target { command: it.command.clone(), chord: it.shortcut, layout_shortcut: it.layout_shortcut, alternate: it.alternate.clone() },
@@ -259,6 +309,40 @@ fn lower_nodes(nodes: &[Node], targets: &mut HashMap<String, Target>, headings: 
             }
         })
         .collect()
+}
+
+/// Closed menus with `update_while_open` enable only items that get a key equivalent: a ⌘ shortcut on a key AppKit
+/// has no code for gets none, so its item keeps the model's state.
+#[cfg(feature = "suite")]
+#[craft_ui::testing::trial]
+fn only_shortcuts_appkit_takes_are_key_equivalents() {
+    let item = |mods: Mods, key: Key| Item::new("view.x", "X").shortcut(Chord::new(mods, key));
+    assert!(key_equivalent(&item(Mods::CMD, Key::N)).is_some(), "⌘N is a key equivalent");
+    assert!(key_equivalent(&item(Mods::CMD, Key::F25)).is_none(), "AppKit has no code for F25");
+    assert!(key_equivalent(&item(Mods::CMD, Key::Menu)).is_none(), "nor for the context-menu key");
+    assert!(key_equivalent(&item(Mods::default(), Key::F7)).is_none(), "a tool key is no key equivalent");
+    assert!(key_equivalent(&Item::new("view.x", "X")).is_none(), "nor is no shortcut");
+}
+
+/// The in-window reachability opt-in must not enable native child commands or override a
+/// parent's explicit disabled state. This inspects the platform-free native description.
+#[cfg(feature = "suite")]
+#[craft_ui::testing::trial]
+fn disabled_child_opt_in_preserves_native_lowering() {
+    let submenu = || Node::submenu("Proof Setup", vec![Item::new("view.proof", "Working Space").enabled(false).into()]);
+    for opt_in in [false, true] {
+        for enabled in [false, true] {
+            let mut targets = HashMap::new();
+            let nodes = lower_nodes(&[submenu().open_with_disabled_children(opt_in).enabled(enabled)], &mut targets, &mut 0);
+            assert!(
+                matches!(nodes.as_slice(), [native::Node::Submenu { children, .. }] if
+                    if enabled { matches!(children.as_slice(), [native::Node::Item(item)] if !item.enabled) }
+                    else { children.is_empty() }
+                ),
+                "native parent and child states survive either opt-in value"
+            );
+        }
+    }
 }
 
 /// The label shown for `it`: Hide Others and Minimize take the system title when the app has no
@@ -274,9 +358,15 @@ fn native_label(it: &Item) -> String {
 impl Backend for Native {
     fn sync(&mut self, bar: &MenuBar) {
         if self.bar.tracking() {
-            // The driver counts this sync as done and may not send these menus again: `drain` applies them in
-            // the frame the end of tracking wakes ([`native::Wake`]).
-            self.pending = Some(bar.clone());
+            // With `update_while_open`, labels, enabled and checked show in the open menu at once; these menus are then
+            // the newest, so nothing waits. Anything else waits: the driver counts this sync as done and may not send
+            // these menus again, so `drain` applies them in the frame the end of tracking wakes ([`native::Wake`]).
+            let in_place = self.update_while_open && self.bar.update_in_place(&lower(bar).0);
+            self.pending = if in_place { None } else { Some(bar.clone()) };
+            if in_place {
+                // The installed menus took this bar, as a successful rebuild would: an earlier failure no longer stands.
+                self.retry = RebuildRetry::default();
+            }
             return;
         }
         self.pending = None;
@@ -318,6 +408,10 @@ impl Backend for Native {
         self.bar.tracking()
     }
 
+    fn system_panel_has_keys(&self) -> bool {
+        self.bar.system_panel_has_keys()
+    }
+
     fn attach(&mut self, dispatch: Dispatch) {
         let (ctx, targets, tx) = (self.ctx.clone(), self.targets.clone(), self.tx.clone());
         self.bar.set_handler(Arc::new(move |id: &str, chosen: native::Chosen| {
@@ -326,7 +420,10 @@ impl Backend for Native {
             if let Some(t) = target {
                 let h = chosen.held;
                 let mods = Mods { cmd: h.command, ctrl: h.control, alt: h.option, shift: h.shift };
-                let event = dispatch.chosen(&t.command, t.chord.as_ref(), t.layout_shortcut, chosen.key_down, mods, t.alternate.as_ref());
+                let event = match dispatch.chosen(&t.command, t.chord.as_ref(), t.layout_shortcut, chosen.key_down, mods, t.alternate.as_ref()) {
+                    Event::Key(chord) if chosen.repeat => Event::Repeat(chord),
+                    event => event,
+                };
                 // The receiver goes away only with the app.
                 let _ = tx.send(event);
             }
@@ -339,6 +436,19 @@ impl Backend for Native {
     fn cancel_tracking(&mut self) {
         self.bar.cancel_tracking();
     }
+
+    fn update_while_open(&self) -> bool {
+        self.update_while_open
+    }
+
+    fn key_equivalent(&self, item: &Item) -> bool {
+        key_equivalent(item).is_some()
+    }
+}
+
+/// The key equivalent `it` gets: its shortcut when the driver makes it one ([`native_ok`]) and AppKit has one for its key.
+fn key_equivalent(it: &Item) -> Option<native::Shortcut> {
+    it.shortcut.as_ref().filter(|c| native_ok(c)).and_then(shortcut)
 }
 
 /// The key equivalent for a shortcut: `command` is ⌘ and `control` is ⌃, never folded together.

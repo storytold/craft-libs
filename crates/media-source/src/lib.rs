@@ -26,6 +26,7 @@ use craft_audio::AudioBuffer;
 use craft_color::{ColorInfo, HdrMetadata};
 use craft_frame::VideoFrame;
 use craft_media::ByteSource;
+use craft_media::dolby_vision::DolbyVisionSummary;
 use craft_time::{FrameRate, Tick};
 use serde::{Deserialize, Serialize};
 
@@ -89,6 +90,21 @@ pub struct VideoStreamInfo {
     /// HDR static metadata when the file carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr: Option<HdrMetadata>,
+    /// The Dolby Vision configuration the source read from the video track it decodes, never from
+    /// another track of the file, so it describes the stream the frames come from.
+    ///
+    /// `Some` is a configuration the track states. `None` says only that none was read, not that
+    /// the track has none: the track may carry none, the source may not read Dolby Vision
+    /// configurations, the track may state more than one or one that doesn't read, or the
+    /// information may have been saved before this field existed. A caller that must know, such
+    /// as one refusing a stream whose base layer needs the metadata, reads the track again with
+    /// a source that reads them rather than trusting `None`.
+    ///
+    /// [`DolbyVisionSummary::base_layer`] says what its base layer shows as without the Dolby
+    /// Vision metadata, and [`DolbyVisionSummary::base_layer_compatible`] is true only for a base
+    /// layer known to display without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dolby_vision: Option<DolbyVisionSummary>,
 }
 
 /// Most audio streams a source reports (the count comes from the file: never trusted).
@@ -394,6 +410,7 @@ mod tests {
                     has_alpha: false,
                     bitrate: None,
                     hdr: None,
+                    dolby_vision: None,
                 }),
                 audio_streams: vec![AudioStreamInfo { sample_rate: 48000, channels: 2, codec: "pcm".into(), bits_per_sample: Some(32) }],
                 container: "none".into(),
@@ -556,6 +573,21 @@ mod tests {
         let none = r#"{"name":"a","kind":"Still","duration":0,"video":null,"audio":null,"container":"png","start_timecode":null,"file_size":null}"#;
         let info: MediaInfo = serde_json::from_str(none).unwrap();
         assert!(info.audio_streams.is_empty());
+    }
+
+    /// Stream information saved before it carried a Dolby Vision configuration loads with none,
+    /// stream information without one saves without the key, and one that has it keeps it.
+    #[test]
+    fn dolby_vision_is_left_out_of_saved_stream_information_without_one_and_kept_with_one() {
+        let plain = silent("a", MediaKind::Movie).info.video.unwrap();
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(!text.contains("dolby_vision"), "{text}");
+        assert_eq!(serde_json::from_str::<VideoStreamInfo>(&text).unwrap(), plain);
+        let profile_8_4 = DolbyVisionSummary::from_record(&[1, 0, 0x10, 0x25, 0x40]);
+        assert!(profile_8_4.is_some());
+        let with = VideoStreamInfo { dolby_vision: profile_8_4, ..plain };
+        let back: VideoStreamInfo = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(back, with);
     }
 
     #[test]

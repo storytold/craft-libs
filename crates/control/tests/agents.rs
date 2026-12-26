@@ -192,16 +192,15 @@ fn a_damaged_foreign_or_stale_connection_file_counts_as_none() {
     assert!(dir.join(CONNECTION_FILE).is_dir(), "anything but a regular file is left alone");
     std::fs::remove_dir(dir.join(CONNECTION_FILE)).unwrap();
 
-    let live = TcpListener::bind("127.0.0.1:0").unwrap();
-    let live_port = live.local_addr().unwrap().port();
-    write_connection(dir, &Connection { pid: 1, ..Connection::new(live_port, dir.join(TOKEN_FILE), "x") }).unwrap();
+    let reserved = craft_testkit::port::ReservedPort::new().unwrap();
+    let port = reserved.port();
+    let live = reserved.listen().unwrap();
+    write_connection(dir, &Connection { pid: 1, ..Connection::new(port, dir.join(TOKEN_FILE), "x") }).unwrap();
     remove_stale_connection(dir);
-    assert!(dir.join(CONNECTION_FILE).is_file(), "something listens on {live_port}");
+    assert!(dir.join(CONNECTION_FILE).is_file(), "something listens on {port}");
     drop(live);
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    write_connection(dir, &Connection { pid: 1, ..Connection::new(closed, dir.join(TOKEN_FILE), "x") }).unwrap();
     remove_stale_connection(dir);
-    assert!(!dir.join(CONNECTION_FILE).exists(), "nothing listens on {closed}");
+    assert!(!dir.join(CONNECTION_FILE).exists(), "nothing listens on {port}");
 }
 
 // ---- The CLI's side -----------------------------------------------------------------------------
@@ -644,6 +643,38 @@ fn a_headless_session_with_the_apps_folders_ends_with_consent() {
     on.store(true, Ordering::Relaxed);
     assert_eq!(headless_folders(live.resolve()), HeadlessFolders::default(), "a session without the app's folders stays");
     assert_eq!(made.sessions.load(Ordering::Relaxed), 2);
+}
+
+/// A headless session that looked for the app's agent folders and found none it could use (the
+/// default folder can't be made) also ends when the person stops letting agents in, so the next
+/// call gets a new session with the command's folders.
+#[test]
+fn a_headless_session_without_usable_app_folders_ends_with_consent() {
+    let dir = temp_dir("revoke-unusable");
+    std::fs::write(dir.path().join("blocker"), b"").unwrap();
+    let made = Arc::new(Made::default());
+    let on = Arc::new(AtomicBool::new(true));
+    let gate = on.clone();
+    let (b, c) = (made.clone(), made.clone());
+    let mut cfg: LiveConfig<Window, HeadlessFolders> = LiveConfig::new(
+        "Test",
+        dir.path().to_path_buf(),
+        move |_: &Path| Consent::new(gate.load(Ordering::Relaxed), settings(WhenAppClosed::Headless, "", "")),
+        move |w: &Window| {
+            b.connects.fetch_add(1, Ordering::Relaxed);
+            Ok(w.clone())
+        },
+        move |f: &HeadlessFolders| {
+            c.sessions.fetch_add(1, Ordering::Relaxed);
+            Ok(f.clone())
+        },
+    );
+    cfg.default_folder = Some(dir.path().join("blocker").join("Agents"));
+    let live = TestLive::new(cfg);
+    assert_eq!(headless_folders(live.resolve()), HeadlessFolders::default(), "no app folder could be used");
+    on.store(false, Ordering::Relaxed);
+    assert_eq!(headless_folders(live.resolve()), HeadlessFolders::default());
+    assert_eq!(made.sessions.load(Ordering::Relaxed), 2, "the session made with consent ended with it");
 }
 
 /// A huge launch timeout or poll is cut down rather than overflowing the deadline or blocking.

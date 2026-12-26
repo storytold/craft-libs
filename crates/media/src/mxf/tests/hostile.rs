@@ -5,11 +5,7 @@ use crate::mxf::klv::ber_length;
 use crate::mxf::meta::{Primer, Set};
 
 fn exercise(d: &[u8]) {
-    let started = std::time::Instant::now();
     exercise_open(d);
-    if started.elapsed() > std::time::Duration::from_millis(50) {
-        eprintln!("DIAG mxf slow case: {} bytes, {:?}", d.len(), started.elapsed());
-    }
 }
 
 fn exercise_open(d: &[u8]) {

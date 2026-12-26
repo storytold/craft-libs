@@ -6,8 +6,9 @@ use crate::object;
 use crate::object::Dict;
 use crate::object::Name;
 use crate::object::dict::keys::{DECODE_PARMS, DP, F, FILTER, LENGTH, NAME, TYPE};
+use crate::object::number::InternalNumber;
 use crate::object::{Array, ObjectIdentifier};
-use crate::object::{Object, ObjectLike, ObjectRefLike};
+use crate::object::{Number, Object, ObjectLike, ObjectRefLike};
 use crate::reader::Reader;
 use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
 use crate::trivia::{is_eol_character, is_regular_character, is_white_space_character};
@@ -38,6 +39,7 @@ pub(crate) enum Incremental {
 pub struct Stream<'a> {
     dict: Dict<'a>,
     data: &'a [u8],
+    verified_endstream: bool,
 }
 
 impl PartialEq for Stream<'_> {
@@ -67,7 +69,11 @@ pub struct ImageDecodeParams {
 
 impl<'a> Stream<'a> {
     pub(crate) fn new(data: &'a [u8], dict: Dict<'a>) -> Self {
-        Self { dict, data }
+        Self {
+            dict,
+            data,
+            verified_endstream: false,
+        }
     }
 
     fn filters_and_params(&self) -> FiltersAndParams<'a> {
@@ -166,6 +172,16 @@ impl<'a> Stream<'a> {
         } else {
             Cow::Borrowed(self.data)
         }
+    }
+
+    /// Craft patch: whether the resolved `/Length` is the PDF integer zero and only whitespace
+    /// precedes a whole `endstream` token after its data starts. Unlike an empty [`Stream::raw_data`], which a
+    /// failed decryption also gives, or an empty payload recovered for a stream whose `/Length`
+    /// is missing, larger or unverified, this means there was nothing to decode.
+    pub(crate) fn is_declared_empty(&self) -> bool {
+        self.verified_endstream
+            && self.data.is_empty()
+            && matches!(self.dict.get::<Number>(LENGTH), Some(Number(InternalNumber::Integer(0))))
     }
 
     /// Return the raw, underlying dictionary of the stream.
@@ -437,7 +453,10 @@ fn parse_proper<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>> {
         return None;
     }
 
-    Some(Stream::new(data, dict.clone()))
+    Some(Stream {
+        verified_endstream: true,
+        ..Stream::new(data, dict.clone())
+    })
 }
 
 fn parse_fallback<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>> {
@@ -608,6 +627,7 @@ mod tests {
     use crate::object::Stream;
     use crate::reader::Reader;
     use crate::reader::{ReaderContext, ReaderExt};
+    use alloc::vec::Vec;
 
     #[test]
     fn stream() {
@@ -699,7 +719,7 @@ mod tests {
     }
 
     /// PdfCraft patch (36): the bytes of the stream read from `data`, or `None`.
-    fn read_data(data: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    fn read_data(data: &[u8]) -> Option<Vec<u8>> {
         Reader::new(data).read_with_context::<Stream<'_>>(&ReaderContext::dummy()).map(|s| s.data.to_vec())
     }
 
