@@ -12,7 +12,7 @@ use craft_pages::ui::{
 };
 use craft_theme::ComponentSet;
 use craft_ui::canvas::{
-    CanvasTool, CropOverlay, HandTool, NavigationOptions, ToolAction, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, WheelScheme,
+    CanvasTool, CropOverlay, HandTool, NavigationOptions, ToolAction, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, WheelScheme, ZoomTool,
 };
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::primitives::textures::{Revision, TextureState, ThumbRender, ThumbRequest, ThumbSource};
@@ -3237,4 +3237,52 @@ fn detail_textures_are_evicted_when_zoom_returns_to_normal() {
     state.borrow_mut().zoom = 1.0;
     fixture.settle();
     assert_eq!(resident.get(), 1, "returning to normal zoom evicts the unused detail texture");
+}
+
+/// pdfcraft#9914: the Zoom tool's rectangle ends with its centre in the view's centre. The page sits away from the
+/// layout's corner, by the margin above it and, narrower than the view, by the room beside it; neither scales with the
+/// zoom, so the tool's view is taken as a zoom about the page point it keeps still, as the canvas's own zooms are.
+#[trial]
+fn the_zoom_tools_rectangle_ends_centred_in_the_view() {
+    let placed = Rc::new(RefCell::new(None));
+    let seen = Rc::clone(&placed);
+    let mut options = NavigationOptions::default();
+    options.scrubby_zoom = false;
+    options.animated_zoom = false;
+    let mut zoom = ZoomTool::new(options);
+    let mut state = state_with(|s| {
+        s.fit = Fit::None;
+        s.zoom = 0.5;
+    });
+    let source = DemoPages::new(3);
+    let mut fixture = Fixture::new(move |ui| {
+        PageView::new("Pages", &source, &mut state, PAPER).show_with(
+            ui,
+            &mut (),
+            |ui, body, _| body.pass.and_then(|pass| ToolHost::new().run(ui, pass, &mut zoom).view),
+            |_, body, _| {
+                if let Some(page) = body.pages.iter().find(|p| p.page == 0) {
+                    *seen.borrow_mut() = Some((page.rect, body.rect));
+                }
+            },
+        );
+    });
+    fixture.room(vec2(900.0, 600.0));
+    fixture.settle();
+    let (page, view) = placed.borrow().expect("page 1 shows");
+    assert!(page.left() > view.left() + 20.0 && page.top() > view.top(), "the page sits away from the view's corner: {page:?} in {view:?}");
+    // A rectangle on the page, up and left of the view's centre.
+    let (from, to) = (page.min + page.size() * vec2(0.1, 0.1), page.min + page.size() * vec2(0.3, 0.25));
+    let middle = vec2(0.2, 0.175);
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    for k in 1..=4 {
+        fixture.frame(vec![pointer::moved(from + (to - from) * (k as f32 / 4.0))]);
+    }
+    fixture.frame(vec![pointer::release(to)]);
+    fixture.settle();
+    let (after, view) = placed.borrow().expect("page 1 still shows");
+    assert!(after.width() > page.width() * 2.0, "the view zoomed in: {page:?} → {after:?}");
+    let centre = after.min + after.size() * middle;
+    assert!(centre.distance(view.center()) < 2.0, "the rectangle's centre {centre:?} is the view's centre {:?}", view.center());
 }

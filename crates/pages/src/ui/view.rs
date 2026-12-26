@@ -1234,6 +1234,7 @@ fn run_pass(
         .filter(|view| Some(*view) != pass.as_ref().and_then(|p| p.view));
     let pre_shapes = slot.take_after(ui.ctx());
     if let Some(view) = tool_view {
+        let from = shown;
         space.set_view(view);
         shown = space.view;
         if (view.zoom - drawn_frame.zoom).abs() > drawn_frame.zoom * 1e-9 {
@@ -1241,7 +1242,11 @@ fn run_pass(
             state.zoom = view.zoom.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
             geo = build.of(&state);
         }
-        want = Frame::of(&geo).offset_of(view.center, vw, vh);
+        // A tool's zoom (the Zoom tool's rectangle or click) keeps the page point it holds still, as the canvas's own
+        // zooms above do. Its centre in document units would not: the margins and the room beside a narrow row don't
+        // scale with the zoom (pdfcraft#9914).
+        want = tool_zoom_offset(&drawn, &drawn_frame, &from, &view, &geo, rect, (vw, vh))
+            .unwrap_or_else(|| Frame::of(&geo).offset_of(view.center, vw, vh));
     }
 
     with_canvas_space(ui, space, |ui| {
@@ -2135,6 +2140,39 @@ fn zoom_about(build: &Geometry, state: &mut PageViewState, old: &Placed, rect: R
     };
     state.offset = (x - inside.0, y - inside.1);
     new
+}
+
+/// The scroll offset of `new` that keeps on screen the page point a tool's zoom from view `from` to view `to` holds still:
+/// both views are in `frame`'s document units over the layout `old`, and the point is where they put the same document
+/// point at the same place on screen. It keeps its place relative to the page under it (or the nearest), as
+/// [`zoom_about`] keeps the pointer's. `None` when the zoom doesn't change, or there are no pages.
+fn tool_zoom_offset(
+    old: &Placed,
+    frame: &Frame,
+    from: &CanvasView,
+    to: &CanvasView,
+    new: &Placed,
+    rect: Rect,
+    (vw, vh): (f64, f64),
+) -> Option<(f64, f64)> {
+    let change = from.zoom - to.zoom;
+    if change.abs() <= from.zoom * 1e-9 {
+        return None;
+    }
+    let still =
+        Point::new((from.center.x * from.zoom - to.center.x * to.zoom) / change, (from.center.y * from.zoom - to.center.y * to.zoom) / change);
+    if !still.x.is_finite() || !still.y.is_finite() {
+        return None;
+    }
+    let screen = from.to_screen(still);
+    let at = frame.layout_point(still);
+    let page = crate::layout::page_at(&old.layout, at).or_else(|| nearest_page(&old.layout, at))?;
+    let (before, after) = (old.layout.rects.get(page)?, new.layout.rects.get(page)?);
+    let x = after.x0 + (at.x - before.x0) / before.width() * after.width();
+    let y = after.y0 + (at.y - before.y0) / before.height() * after.height();
+    // The new layout shows its points one to one, the view's centre at the offset plus half the view.
+    let (dx, dy) = (f64::from(screen.x - rect.center().x), f64::from(screen.y - rect.center().y));
+    Some((x - dx - vw / 2.0, y - dy - vh / 2.0))
 }
 
 /// The page whose shown band lies nearest `p` (content coordinates); the earlier page on a tie, `None` with no pages.
