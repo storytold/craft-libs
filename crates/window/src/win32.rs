@@ -56,6 +56,20 @@ fn routed<R>(f: impl FnOnce(&mut HashMap<isize, Routed>) -> R) -> R {
     f(&mut ROUTED.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// All windows of this thread matching `title` (or all visible/minimized windows when `title` is
+/// empty), including already-routed ones.
+pub(crate) fn find_all(title: &str) -> Vec<Hwnd> {
+    let mut found = Vec::new();
+    let _ = w::EnumThreadWindows(w::GetCurrentThreadId(), |window: w::HWND| {
+        let matches =
+            if title.is_empty() { window.IsWindowVisible() || window.IsIconic() } else { window.GetWindowText().is_ok_and(|text| text == title) };
+        if matches {
+            found.push(Hwnd::of(&window));
+        }
+        true
+    });
+    found
+}
 /// The window of this thread titled `title` that is not routed yet. With `client_origin` (physical screen pixels) it
 /// must be the only such window whose client area starts within [`ORIGIN_SLOP`] of it; without, the only one. `None`
 /// when that is not exactly one window, so two windows with one title are never told apart by guessing.
