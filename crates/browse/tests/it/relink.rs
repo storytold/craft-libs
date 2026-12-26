@@ -6,11 +6,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use craft_browse::ui::relink::{RelinkDialog, RelinkFlow, RelinkLayout, RelinkOptions, RelinkOutcome, RelinkRequest, RelinkRow};
+use craft_browse::ui::relink::{RelinkCriterion, RelinkDialog, RelinkFlow, RelinkLayout, RelinkOptions, RelinkOutcome, RelinkRequest, RelinkRow};
 use craft_docpath::links::{Candidate, FakeLinkFiles, Link, identity_of};
 use craft_host::{Jobs, ManualJobs};
 use craft_ui::dialog::{DialogResult, DialogStack, StackDialog as _};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 
 const STAMP: u64 = 1;
 
@@ -117,6 +117,41 @@ fn relink_others_offers_the_rows_the_remap_fits() {
     assert!(!rig.present("Clip B"), "the row the remap fits is linked");
     assert!(rig.present("Clip C"), "the row that fails its check stays missing");
     assert_eq!(linked_keys(&rig.done()), (vec![1, 2], vec![]));
+}
+
+/// The host's text for a tick box shows once the pointer rests on it, for the library's own boxes and for the app's.
+#[trial]
+fn a_tick_box_explains_itself_while_the_pointer_rests_on_it() {
+    const NAME: &str = "Only files with the old name.";
+    const APP: &str = "Keeps the same timecode.";
+    let files = files(&[]);
+    let dialog = RelinkDialog::new(
+        vec![row(1, "Clip A", "C:\\shoot\\a.mov")],
+        files,
+        RelinkOptions::default().app_option(RelinkCriterion::new("align", "Align", false)).hint("exactName", NAME).hint("align", APP),
+    );
+    let mut stack = DialogStack::default();
+    stack.push(dialog.id(), None);
+    let app = Rc::new(RefCell::new(App { dialog, stack, result: None }));
+    let shown = Rc::clone(&app);
+    let mut fx = Fixture::new(move |ui| {
+        let mut app = shown.borrow_mut();
+        let App { dialog, stack, result } = &mut *app;
+        if let Some(answer) = dialog.show(ui, stack) {
+            *result = Some(answer);
+        }
+    });
+    fx.room(room_of(900.0, 900.0)).settle();
+    for (label, text) in [("Exact name matches only", NAME), ("Align", APP)] {
+        let at = fx.by_label(label).unwrap_or_else(|| panic!("no `{label}` on screen")).center();
+        assert!(!fx.texts().iter().any(|run| run.text == text), "no tip before the pointer rests");
+        fx.frame(vec![pointer::moved(at)]);
+        fx.advance(craft_ui::contract::tooltip::DELAY);
+        fx.settle();
+        assert!(fx.texts().iter().any(|run| run.text == text), "`{label}` shows its text");
+        fx.frame(vec![pointer::moved(egui::pos2(1.0, 1.0))]);
+        fx.settle();
+    }
 }
 
 /// A dialog over two rows, Clip B first, started with `layout`: the fixture and the app it shows.

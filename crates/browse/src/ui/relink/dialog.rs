@@ -200,6 +200,9 @@ pub struct RelinkOptions {
     pub flow: RelinkFlow,
     /// The app's options, as checks before Relink others on its line (Align Timecode); default none.
     pub app_options: Vec<RelinkCriterion>,
+    /// What a tick box does, shown when the pointer rests on it, by its id (`fileName`, `relinkOthers`, `exactName`,
+    /// an app check's or option's).
+    pub hints: Vec<(&'static str, String)>,
     /// How the search controls stand (default split over two lines).
     pub search_line: RelinkSearchLine,
     /// The rows the missing table and the candidate list show before they scroll; `None` (the default) for all.
@@ -220,6 +223,13 @@ impl RelinkOptions {
     #[must_use]
     pub fn app_criterion(mut self, criterion: RelinkCriterion) -> Self {
         self.app_criteria.push(criterion);
+        self
+    }
+
+    /// Explains the tick box `id` on hover.
+    #[must_use]
+    pub fn hint(mut self, id: &'static str, text: impl Into<String>) -> Self {
+        self.hints.push((id, text.into()));
         self
     }
 
@@ -349,6 +359,7 @@ impl Default for RelinkOptions {
             layout: RelinkLayout::default(),
             flow: RelinkFlow::Dialog,
             app_options: Vec::new(),
+            hints: Vec::new(),
             search_line: RelinkSearchLine::Split,
             rows_shown: None,
             preview_size: None,
@@ -1273,6 +1284,7 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> Model<K> {
 
     fn match_checks(&mut self, ui: &mut Ui, words: &RelinkWords) {
         let key = self.key.as_deref();
+        let hints = &self.options.hints;
         let library = self.options.flow == RelinkFlow::Dialog;
         let criteria = &mut self.options.criteria;
         let app = &mut self.options.app_criteria;
@@ -1288,25 +1300,27 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> Model<K> {
                     ("extension", &words.match_extension, &mut criteria.extension),
                     ("sameFile", &words.match_same_file, &mut criteria.same_file),
                 ] {
-                    keyed(key, Checkbox::new(Bind::bound(value)).label(label.clone()), format_args!("match.{id}")).show(ui);
+                    keyed(key, hinted(hints, id, Checkbox::new(Bind::bound(value)).label(label.clone())), format_args!("match.{id}")).show(ui);
                 }
             }
             for criterion in app.iter_mut() {
                 let id = criterion.id;
-                keyed(key, Checkbox::new(Bind::bound(&mut criterion.on)).label(criterion.label.clone()), format_args!("match.{id}")).show(ui);
+                let check = Checkbox::new(Bind::bound(&mut criterion.on)).label(criterion.label.clone());
+                keyed(key, hinted(hints, id, check), format_args!("match.{id}")).show(ui);
             }
         });
         let others = &mut self.options.relink_others;
         if self.options.app_options.is_empty() {
-            keyed(key, Checkbox::new(Bind::bound(others)).label(words.relink_others.clone()), "relinkOthers").show(ui);
+            keyed(key, hinted(hints, "relinkOthers", Checkbox::new(Bind::bound(others)).label(words.relink_others.clone())), "relinkOthers").show(ui);
         } else {
             let options = &mut self.options.app_options;
             Row::new().wrap(true).show(ui, |ui, _| {
                 for option in options.iter_mut() {
                     let id = option.id;
-                    keyed(key, Checkbox::new(Bind::bound(&mut option.on)).label(option.label.clone()), id).show(ui);
+                    keyed(key, hinted(hints, id, Checkbox::new(Bind::bound(&mut option.on)).label(option.label.clone())), id).show(ui);
                 }
-                keyed(key, Checkbox::new(Bind::bound(&mut *others)).label(words.relink_others.clone()), "relinkOthers").show(ui);
+                let check = Checkbox::new(Bind::bound(&mut *others)).label(words.relink_others.clone());
+                keyed(key, hinted(hints, "relinkOthers", check), "relinkOthers").show(ui);
             });
         }
     }
@@ -1315,6 +1329,7 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> Model<K> {
         let key = self.key.clone();
         let key = key.as_deref();
         let single = self.options.search_line == RelinkSearchLine::Single;
+        let hints = &self.options.hints;
         let searching = self.search.is_some();
         let host_runs = self.options.flow == RelinkFlow::Host;
         let (label, enabled) = if searching {
@@ -1335,13 +1350,15 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> Model<K> {
             submitted = keyed(key, field, "folder").show(ui).submitted;
             browse = clicked(&keyed(key, Button::new(words.browse.clone()), "browse").show(ui));
             if single {
-                keyed(key, Checkbox::new(Bind::bound(&mut self.options.exact_names)).label(words.exact_names.clone()), "exactName").show(ui);
+                let check = Checkbox::new(Bind::bound(&mut self.options.exact_names)).label(words.exact_names.clone());
+                keyed(key, hinted(hints, "exactName", check), "exactName").show(ui);
                 toggle = clicked(&keyed(key, Button::new(label.clone()).enabled(enabled), "search").show(ui));
             }
         });
         if !single {
             Row::new().show(ui, |ui, _| {
-                keyed(key, Checkbox::new(Bind::bound(&mut self.options.exact_names)).label(words.exact_names.clone()), "exactName").show(ui);
+                let check = Checkbox::new(Bind::bound(&mut self.options.exact_names)).label(words.exact_names.clone());
+                keyed(key, hinted(hints, "exactName", check), "exactName").show(ui);
                 toggle = clicked(&keyed(key, Button::new(label.clone()).enabled(enabled), "search").show(ui));
             });
         }
@@ -1531,4 +1548,12 @@ fn candidate_row<'r>(words: &RelinkWords, format: &Format, candidate: &Candidate
         row = row.tooltip(problems);
     }
     row
+}
+
+/// `check` with the hint the app gave for `id`, shown when the pointer rests on it.
+fn hinted<'a>(hints: &[(&'static str, String)], id: &str, check: Checkbox<'a>) -> Checkbox<'a> {
+    match hints.iter().find(|(held, _)| *held == id) {
+        Some((_, text)) => check.tooltip(text.clone()),
+        None => check,
+    }
 }
