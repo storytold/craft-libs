@@ -248,6 +248,13 @@ pub struct SliderField<'a> {
     /// rounds to zero unsigned: the slider and its field show that value the same way.
     #[prop(flag)]
     explicit_plus: bool,
+    /// The number field takes whole numbers only ([`NumberField::whole_only`]): a typed number with a fraction commits
+    /// rounded to the nearest whole number, then held to the range, and is reported like one past the range, in
+    /// [`SliderFieldOutput::out_of_range`]. A fractional range end stays a value the field holds: the range wins over
+    /// the rounding, and with `stored_offsets` a value typed at or past such an end commits the end itself. A drag on
+    /// the number field's body scrubs by whole numbers too. A drag on the slider or a step is unchanged.
+    #[prop(flag)]
+    whole_only: bool,
     /// A typed value is cut toward zero to the typed decimals instead of rounded ([`NumberField::truncate_typed`]): 2.5
     /// in a whole-number field is 2. A slider drag or a step is unchanged.
     #[prop(flag)]
@@ -281,8 +288,8 @@ pub struct SliderField<'a> {
 pub struct SliderFieldOutput {
     /// The edit response of the value.
     pub edit: EditResponse<f64>,
-    /// A value typed into the field outside the range and clamped, in the pass it committed; never for a slider drag
-    /// or a step.
+    /// A value typed into the field outside the range and clamped, or with `whole_only` a typed fraction rounded, in the
+    /// pass it committed; never for a slider drag or a step.
     pub out_of_range: Option<RangeAlert>,
     /// Enter committed text in the field that is not a number, in that pass; the value stays.
     pub rejected: bool,
@@ -364,6 +371,7 @@ impl<'a> SliderField<'a> {
             select_on_focus: false,
             after_slider: AfterSlider::Stay,
             explicit_plus: false,
+            whole_only: false,
             truncate_typed: false,
             invalid_entries: false,
             edit_target: None,
@@ -449,6 +457,7 @@ impl<'a> SliderField<'a> {
             short: self.short,
             select_on_focus: self.select_on_focus,
             explicit_plus: self.explicit_plus,
+            whole_only: self.whole_only,
             truncate_typed: self.truncate_typed,
             invalid_entries: self.invalid_entries,
             edit_target: self.edit_target,
@@ -505,6 +514,7 @@ struct Look {
     short: bool,
     select_on_focus: bool,
     explicit_plus: bool,
+    whole_only: bool,
     truncate_typed: bool,
     invalid_entries: bool,
     edit_target: Option<egui::IdSalt>,
@@ -700,6 +710,7 @@ impl Look {
         let field = if self.whole_steps { field.whole_steps() } else { field };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
+        let field = if self.whole_only { field.whole_only(true) } else { field };
         let field = if self.truncate_typed { field.truncate_typed() } else { field };
         let field = if self.invalid_entries { field.invalid_entries() } else { field };
         let field = field.look(self.field_look);

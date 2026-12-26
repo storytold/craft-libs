@@ -774,6 +774,10 @@ pub(crate) struct RowOptions {
     /// A plain number row, a shared-unit number row or a popup slider row takes whole numbers only
     /// ([`Param::whole_only`]).
     whole_only: bool,
+    /// An inline range row takes whole numbers only too ([`Param::whole_only_inline_range`]).
+    whole_only_inline_range: bool,
+    /// A range row writes a positive value with its plus sign ([`Param::explicit_plus`]).
+    explicit_plus: bool,
     /// A number row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
     refuse_typed_decimal: bool,
     numeric_only: bool,
@@ -861,6 +865,16 @@ impl RowOptions {
     /// Whether a plain number row, a shared-unit number row or a popup slider row takes whole numbers only.
     pub(crate) fn whole_only(&self) -> bool {
         self.whole_only
+    }
+
+    /// Whether an inline range row takes whole numbers only.
+    pub(crate) fn whole_only_inline_range(&self) -> bool {
+        self.whole_only_inline_range
+    }
+
+    /// Whether a range row writes a positive value with its plus sign.
+    pub(crate) fn explicit_plus(&self) -> bool {
+        self.explicit_plus
     }
 
     /// Whether a number row ignores a typed decimal separator.
@@ -1527,10 +1541,33 @@ impl Param {
     /// range row with a popup slider. A popup slider row also steps and snaps by whole shown units: a step of its own
     /// is kept only when it is whole in the shown unit, otherwise the row steps by one. A range row without a popup
     /// slider (an inline `SliderField`) and a row with a unit menu of its own ([`Param::number_with_units`]) do not
-    /// take it.
+    /// take it; [`Param::whole_only_inline_range`] is the option an inline range row takes.
     #[must_use]
     pub fn whole_only(mut self) -> Self {
         self.options.get_or_insert_default().whole_only = true;
+        self
+    }
+
+    /// [`Param::whole_only`] for an inline range row (a `SliderField`) as well, which `whole_only` alone leaves as it
+    /// is: a typed number with a fraction commits rounded to the nearest whole number with the range alert, and the
+    /// Enter that commits it leaves the dialog open. The slider and the steps are unchanged
+    /// (`SliderField::whole_only`). Other rows take it as `whole_only`. The whole numbers are the shown unit's, and the
+    /// row still stores at its step and decimals: on a length row shown in another unit than it stores, give the row
+    /// decimals that hold a whole shown value, or use a popup slider row, which keeps one by itself.
+    #[must_use]
+    pub fn whole_only_inline_range(mut self) -> Self {
+        let options = self.options.get_or_insert_default();
+        options.whole_only = true;
+        options.whole_only_inline_range = true;
+        self
+    }
+
+    /// A range row writes a positive value with its plus sign ("+12"), and zero and negative values as usual: a signed
+    /// shift such as a hue, saturation or lightness change. An inline range row's field and its popup slider row's
+    /// field show it alike (`SliderField::explicit_plus`, `NumberField::explicit_plus`); other rows do not take it.
+    #[must_use]
+    pub fn explicit_plus(mut self) -> Self {
+        self.options.get_or_insert_default().explicit_plus = true;
         self
     }
 
