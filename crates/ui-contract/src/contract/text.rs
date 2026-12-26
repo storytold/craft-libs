@@ -967,14 +967,14 @@ fn prepare(
     // The press that may select keeps the line unscrolled, so the characters stay under the pointer.
     let may_drag = drag_select.is_some() && !select_all;
     if arrived_before && !access_selected && !(may_drag && arrive_under_press(&ctx, widget, decl, state)) {
-        arrive(&ctx, widget, decl, state, by_pointer, select_all);
+        arrive(&ctx, widget, decl, state, (by_pointer, press.is_some()), select_all);
     }
     // Asked for by the host that goes on with the field (`arrive_again`), before this pass's typing and press apply. A
     // selection a screen reader made in this pass is kept, as for an arriving focus, and a composition that began before
     // the pass goes on where it began.
     let again = std::mem::take(&mut state.arrive_again) && focused && !arrived_before;
     if again && !access_selected && state.preedit.is_none() {
-        arrive(&ctx, widget, decl, state, false, select_all);
+        arrive(&ctx, widget, decl, state, (false, false), select_all);
     }
     // The component's click ends here (`takes_press`): the text typed in the pass of its release replaces the selection.
     if state.select_on_click && focused && takes_press && core.press.phase.is_click() {
@@ -1096,7 +1096,7 @@ fn prepare(
         && !arrived_before
         && !(may_drag && arrive_under_press(&ctx, widget, decl, state))
     {
-        arrive(&ctx, widget, decl, state, by_pointer, select_all);
+        arrive(&ctx, widget, decl, state, (by_pointer, press.is_some()), select_all);
     }
     if state.select_on_click {
         // The component's click (`takes_press`) selects here when the focus arrived in this pass, after the typing above.
@@ -1184,8 +1184,13 @@ fn arrive_under_press(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, st
 /// Places the caret of the text part's widget `widget` as focus arrives on the part: where the codec puts it, or over
 /// the whole text for `select_on_focus`, or when a select was asked for (`select_all`). `select_on_focus` is for focus
 /// by key or request: focus a pointer press brings (`by_pointer`) keeps the caret or range the pointer makes, and a
-/// plain click selects the whole text once it is released (`TextState::select_on_click`).
-fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut TextState, by_pointer: bool, select_all: bool) {
+/// plain click selects the whole text once it is released (`TextState::select_on_click`). `pressed` is a press on the
+/// part in this pass: egui gives the text its focus while the part runs, before the focus service notes a press brought it.
+fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut TextState, (by_pointer, pressed): (bool, bool), select_all: bool) {
+    // The noted origin can still be the opening of the part's dialog here, so the press counts first.
+    if pressed && decl.options.pointer_caret_on_focus && !select_all {
+        return;
+    }
     let len = decl.shown.chars().count();
     // A dialog that opens on this single-line field selects its whole text whatever the codec's caret, so typing
     // replaces it (photocraft#15540).

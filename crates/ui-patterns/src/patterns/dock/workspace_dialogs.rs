@@ -127,7 +127,7 @@ impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
                     Some(key) => name.automation_key(part_key(key, "name")),
                     None => name,
                 };
-                name.show(ui);
+                name.pointer_caret_on_focus().show(ui);
             });
             if offered != WorkspaceKeeps::NONE {
                 let keeps = &mut value.keeps;
