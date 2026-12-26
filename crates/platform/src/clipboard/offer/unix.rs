@@ -55,6 +55,7 @@ const RTF_MIMES: [&str; 3] = ["text/rtf", "application/rtf", "text/richtext"];
 /// Most formats looked at, so a hostile owner's list can't make the app allocate without end.
 const MAX_TYPES: usize = 128;
 /// Most encoded image bytes read before decoding on `wl_data_device` (128 MiB).
+#[cfg(target_os = "linux")]
 const MAX_ENCODED_IMAGE_BYTES: u64 = 128 << 20;
 /// Most bytes in a Flatpak FileTransfer portal key.
 const MAX_PORTAL_KEY_BYTES: u64 = 1024;
@@ -358,21 +359,43 @@ impl State {
                 return;
             }
         }
-        // Asking the compositor for data control has no deadline here, so only a read asks.
         #[cfg(not(target_os = "linux"))]
-        if self.data_control == Some(true) {
-            self.receipt_tracker = None;
-            return;
+        {
+            self.probe_data_control();
+            if self.found_data_control() == Some(true) {
+                self.receipt_tracker = None;
+                return;
+            }
         }
         if self.receipt_tracker.as_ref().is_none_or(|tracker| !tracker.is_running()) && std::env::var_os("DISPLAY").is_some() {
             self.receipt_tracker = x11_receipt::ReceiptTracker::start().map(Arc::new);
         }
     }
 
+    /// Asks for data control without waiting, for an app that captures an offer before any other read.
+    #[cfg(any(test, not(target_os = "linux")))]
+    fn probe_data_control(&self) {
+        // The first data-control connection takes an inherited `WAYLAND_SOCKET`, which is left to a read.
+        if self.data_control.is_none() && std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("WAYLAND_SOCKET").is_none() {
+            data_control::probe();
+        }
+    }
+
+    /// Whether the compositor has data control, as a read or the probe found; `None` until one has.
+    #[cfg(any(test, not(target_os = "linux")))]
+    fn found_data_control(&self) -> Option<bool> {
+        self.data_control.or_else(data_control::found)
+    }
+
+    /// Whether reads use the X11 selection: outside Wayland, and once the compositor is known to have no data control.
+    #[cfg(any(test, not(target_os = "linux")))]
+    fn reads_x11(&self) -> bool {
+        std::env::var_os("WAYLAND_DISPLAY").is_none() || self.found_data_control() == Some(false)
+    }
+
     pub(in crate::clipboard) fn capture_x11_offer(&self) -> Option<X11Offer> {
-        // Until a read has found that the compositor has no data control, reads may not use the X11 selection.
         #[cfg(not(target_os = "linux"))]
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() && self.data_control != Some(false) {
+        if !self.reads_x11() {
             return None;
         }
         // A read may have taken up another clipboard's Wayland display since the observer started.
@@ -755,6 +778,17 @@ pub(super) fn may_hold_unlisted(offered: &Offered, mime: &str) -> bool {
     !offered.whole || (mime == TEXT && offered.wayland && !offered.data_device && offered.formats.iter().any(|name| is_text(name)))
 }
 
+/// Whether the compositor has data control, from the `error` that answered a request for the clipboard's types; `None`
+/// when the error does not tell.
+fn has_data_control(error: &paste::Error) -> Option<bool> {
+    match error {
+        // Nothing is copied.
+        paste::Error::NoSeats | paste::Error::ClipboardEmpty | paste::Error::NoMimeType => Some(true),
+        paste::Error::MissingProtocol { .. } | paste::Error::PrimarySelectionUnsupported => Some(false),
+        _ => None,
+    }
+}
+
 fn data_control_types(state: &mut State) -> Option<Vec<String>> {
     std::env::var_os("WAYLAND_DISPLAY")?;
     if state.data_control == Some(false) {
@@ -765,20 +799,21 @@ fn data_control_types(state: &mut State) -> Option<Vec<String>> {
             state.data_control = Some(true);
             Some(limit_types(types))
         }
-        // Nothing is copied.
-        Err(paste::Error::NoSeats | paste::Error::ClipboardEmpty | paste::Error::NoMimeType) => {
-            state.data_control = Some(true);
-            Some(Vec::new())
-        }
-        Err(error @ (paste::Error::MissingProtocol { .. } | paste::Error::PrimarySelectionUnsupported)) => {
-            log::debug!("no Wayland data control for the clipboard, falling back: {error}");
-            state.data_control = Some(false);
-            None
-        }
-        Err(error) => {
-            log::debug!("Wayland data control probe failed transiently, falling back: {error}");
-            None
-        }
+        Err(error) => match has_data_control(&error) {
+            Some(true) => {
+                state.data_control = Some(true);
+                Some(Vec::new())
+            }
+            Some(false) => {
+                log::debug!("no Wayland data control for the clipboard, falling back: {error}");
+                state.data_control = Some(false);
+                None
+            }
+            None => {
+                log::debug!("Wayland data control probe failed transiently, falling back: {error}");
+                None
+            }
+        },
     }
 }
 
@@ -1193,6 +1228,7 @@ pub(super) fn read_wayland_image(state: &mut State, limit: u64) -> Option<Result
     None
 }
 
+#[cfg(any(test, target_os = "linux"))]
 pub(super) fn decode_image_bytes(bytes: &[u8], format: image::ImageFormat, limit: u64) -> Result<ClipboardImage, ClipboardError> {
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
@@ -1441,6 +1477,11 @@ mod x11_wire;
 
 #[path = "unix_x11_receipt.rs"]
 mod x11_receipt;
+
+/// Linux asks through its own bounded client, so only the tests use the probe there.
+#[cfg(any(test, not(target_os = "linux")))]
+#[path = "unix_data_control.rs"]
+mod data_control;
 
 /// The X11 CLIPBOARD selection: its owner's `TARGETS` on a cached connection, and its content
 /// read into a property of a hidden window, neither of which arboard offers.

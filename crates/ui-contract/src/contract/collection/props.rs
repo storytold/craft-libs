@@ -197,6 +197,9 @@ pub enum SpaceAction {
     /// Picks the lead row in a collection that selects, else activates it.
     #[default]
     Activate,
+    /// Picks the lead row alone as a click on it does, also in a collection that selects several rows, where `Activate`
+    /// toggles it in the selection; else activates it. Ctrl+Space still toggles the lead's pick.
+    PickLead,
     /// Activates the lead like Enter, including when it is already selected.
     ActivateLead,
     /// Flips the lead row's first enabled toggle cell; with several rows selected, the cell of every selected row.
@@ -442,6 +445,10 @@ pub struct CollectionProps {
     /// the current item as picked while nothing is. Tab in a rename (`Collection::rename_tab`) moves the lead without
     /// emptying the picks. Off, a plain click selects the item it lands on.
     pub picks_beside_current: bool,
+    /// A click with modifiers on a part that picks its item (a row's thumbnail) picks as a click on the item's own area
+    /// does: Cmd/Ctrl toggles, Shift extends. For items whose thumbnail has no command of its own. Off (the default),
+    /// a modified click on such a part is left to the part: a layer thumbnail's Cmd-click loads a selection.
+    pub thumb_modified_picks: bool,
     /// What an item drag shows by the pointer, with [`RowPreview::Item`]. `None` shows the name chip.
     pub drag_picture: Option<DragPicture>,
     /// Copy on the focused collection puts the selected rows' text on the clipboard, in display order, one per line.
@@ -618,6 +625,7 @@ impl CollectionProps {
             pages: false,
             current: None,
             picks_beside_current: false,
+            thumb_modified_picks: false,
             drag_picture: None,
             copy_rows: false,
             select_all: true,
@@ -1057,6 +1065,14 @@ impl CollectionProps {
     #[must_use]
     pub const fn picks_beside_current(mut self, on: bool) -> Self {
         self.picks_beside_current = on;
+        self
+    }
+
+    /// A click with modifiers on an item's thumbnail picks as on the item's own area (see
+    /// [`CollectionProps::thumb_modified_picks`]).
+    #[must_use]
+    pub const fn thumb_modified_picks(mut self, on: bool) -> Self {
+        self.thumb_modified_picks = on;
         self
     }
 

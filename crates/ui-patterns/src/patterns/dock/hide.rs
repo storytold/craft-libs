@@ -164,7 +164,7 @@ impl<'h> Prune<'h> {
 }
 
 /// The side of the dock `panel` sits in; `None` for a panel outside every dock.
-fn dock_side<P: Clone + Eq + Hash>(layout: &Layout<P>, panel: &P) -> Option<DockEdge> {
+pub(super) fn dock_side<P: Clone + Eq + Hash>(layout: &Layout<P>, panel: &P) -> Option<DockEdge> {
     let PanelPlace::Dock { path, .. } = layout.place(panel)? else { return None };
     match layout.root.as_ref().and_then(|root| node_at(root, &path))? {
         Node::Dock { side, .. } => Some(*side),
