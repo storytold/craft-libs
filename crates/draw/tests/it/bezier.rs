@@ -1495,10 +1495,10 @@ fn a_delete_anchor_drag_on_a_segment_bends_it() {
     assert!(st.deletes.is_empty(), "{:?}", st.deletes);
 }
 
-// ⌥ with Delete Anchor on an anchor: a click picks the anchor's whole subpath and edits nothing; a drag selects
-// nothing.
+// ⌥ with Delete Anchor on an anchor: a click picks the anchor's whole subpath and edits nothing; a drag
+// moves a copy of it, which ends up selected, the source staying (PhotoCraft #33470); with ⇧ held too a drag does nothing.
 #[trial]
-fn alt_under_delete_anchor_picks_the_subpath_on_a_click_and_nothing_on_a_drag() {
+fn alt_under_delete_anchor_picks_the_subpath_on_a_click_and_copies_it_on_a_drag() {
     let mut h = two_paths();
     h.update(|st| st.tool = BezierTool::DeleteAnchor);
     let anchor = h.screen(p(160.0, 60.0));
@@ -1512,10 +1512,38 @@ fn alt_under_delete_anchor_picks_the_subpath_on_a_click_and_nothing_on_a_drag() 
     }
 
     h.update(|st| st.selection = PathSelection::default());
+    h.fixture.hold(egui::Modifiers { alt: true, shift: true, ..egui::Modifiers::NONE });
     h.drag(anchor, vec2(FAR, FAR));
+    {
+        let st = h.state.borrow();
+        assert_eq!(st.selection, PathSelection::default());
+        assert!(st.deletes.is_empty() && st.changes.is_empty() && st.seen.is_empty());
+    }
+
+    // Escape during the drag: no copy, so none is selected.
+    h.fixture.hold(egui::Modifiers::ALT);
+    h.press_at(anchor);
+    h.move_to(anchor + vec2(0.0, 25.0));
+    h.move_to(anchor + vec2(0.0, 50.0));
+    h.fixture.key(egui::Key::Escape, egui::Modifiers::ALT).settle();
+    h.release_at(anchor + vec2(0.0, 50.0));
+    {
+        let st = h.state.borrow();
+        assert_eq!((&st.selection, &st.paths[0]), (&PathSelection::default(), &path_a()));
+    }
+
+    h.drag(anchor, vec2(0.0, 50.0));
     let st = h.state.borrow();
-    assert_eq!(st.selection, PathSelection::default());
-    assert!(st.deletes.is_empty() && st.changes.is_empty() && st.seen.is_empty());
+    assert!(
+        matches!(st.changes.last(), Some(PathEdit::DuplicateSubpath { path: 1, subpath: 0, by, grabbed: Some(knot), .. }) if *knot == kr(1) && near(Point::ZERO + *by, p(0.0, 50.0))),
+        "{:?}",
+        st.changes
+    );
+    let subs = &st.paths[0].subpaths;
+    assert_eq!((subs.len(), &subs[0]), (2, &path_a().subpaths[0]), "the source stays");
+    assert!(near(subs[1].knots[1].anchor, p(160.0, 110.0)), "the copy moved: {:?}", subs[1]);
+    assert_eq!(st.selection, sel(1, &[(1, 0), (1, 1), (1, 2), (1, 3)]), "the copy is selected");
+    assert!(st.deletes.is_empty(), "{:?}", st.deletes);
 }
 
 #[trial]
@@ -1733,8 +1761,9 @@ fn add_anchor_shows_the_pen_with_plus_over_a_segment_and_the_arrow_over_an_ancho
 
 // Add Anchor with ⌥ takes the whole subpath, as the reference application does (PhotoCraft #12709), instead of
 // turning into Delete Anchor: a click on a segment selects every anchor of its subpath and adds nothing; a drag moves
-// a copy of the subpath, which ends up selected, the source staying; a press on an anchor deletes and selects nothing;
-// there is no hover mark and the cursor is the arrow with "+" over the parts. Delete Anchor with ⌥ still adds.
+// a copy of the subpath, which ends up selected, the source staying; a drag from an anchor
+// copies it too (PhotoCraft #33085), a click on one deletes and selects nothing; there is no hover mark and the cursor
+// is the arrow with "+" over the parts. Delete Anchor with ⌥ still adds.
 #[trial]
 fn alt_under_add_anchor_selects_or_copies_the_whole_subpath() {
     use craft_behavior::{Cursor, CursorBadge, PaintedCursor};
@@ -1781,12 +1810,46 @@ fn alt_under_add_anchor_selects_or_copies_the_whole_subpath() {
 
     let mut h = add_anchor();
     let at = h.screen(p(160.0, 60.0));
+    h.drag(at, vec2(0.0, 50.0));
+    {
+        let st = h.state.borrow();
+        assert!(matches!(st.changes.last(), Some(PathEdit::DuplicateSubpath { path: 1, subpath: 0, grabbed: Some(_), .. })), "{:?}", st.changes);
+        let subs = &st.paths[0].subpaths;
+        assert_eq!((subs.len(), &subs[0]), (2, &path_a().subpaths[0]), "the source stays");
+        assert_eq!(st.selection, sel(1, &[(1, 0), (1, 1), (1, 2), (1, 3)]), "the copy is selected");
+    }
+
+    let mut h = add_anchor();
     click(&mut h, at);
     {
         let st = h.state.borrow();
         assert!(st.deletes.is_empty() && st.changes.is_empty(), "{:?} {:?}", st.deletes, st.changes);
         assert_eq!(st.selection, PathSelection::default());
     }
+
+    // A press that began with ⇧ too does nothing for the whole press, whatever keys are held when the drag starts; one
+    // that began with ⌥ alone keeps copying when ⇧ joins it.
+    let alt_shift = egui::Modifiers { alt: true, shift: true, ..egui::Modifiers::NONE };
+    let mut h = add_anchor();
+    h.fixture.hold(alt_shift);
+    h.press_at(at);
+    h.fixture.hold(egui::Modifiers::ALT);
+    h.move_to(at + vec2(0.0, 25.0));
+    h.move_to(at + vec2(0.0, 50.0));
+    h.release_at(at + vec2(0.0, 50.0));
+    {
+        let st = h.state.borrow();
+        assert!(st.changes.is_empty() && st.seen.is_empty(), "{:?} {:?}", st.changes, st.seen);
+        assert_eq!(st.paths, [path_a(), path_b()]);
+    }
+
+    let mut h = add_anchor();
+    h.press_at(at);
+    h.fixture.hold(alt_shift);
+    h.move_to(at + vec2(0.0, 25.0));
+    h.move_to(at + vec2(0.0, 50.0));
+    h.release_at(at + vec2(0.0, 50.0));
+    assert!(matches!(h.last_change(), Some(PathEdit::DuplicateSubpath { path: 1, grabbed: Some(_), .. })), "{:?}", h.last_change());
 
     let mut h = two_paths();
     h.update(|st| st.tool = BezierTool::DeleteAnchor);

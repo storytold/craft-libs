@@ -996,6 +996,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
   fits along an axis until the other bar takes its lane gets a bar there too.
 
+### craft-draw: Delete Anchor's ⌥ drag from an anchor copies its subpath
+
+- Under `BezierTool::DeleteAnchor` a drag from an anchor with only ⌥ held moves a copy of the anchor's subpath, on a path
+  that takes copies (`EditPath::copies`), reported as `PathEdit::DuplicateSubpath` with the anchor in `grabbed`. It used
+  to do nothing. A click still picks the subpath.
+
+### craft-draw: Add Anchor's ⌥ drag from an anchor copies its subpath
+
+- Under `BezierTool::AddAnchor` a drag from an anchor with only ⌥ held moves a copy of the anchor's subpath, as one from
+  a segment does. It used to do nothing. `PathEdit::DuplicateSubpath` has the anchor the drag began on in `grabbed`
+  (`None` for a segment), for a host that names the two steps differently.
+
 ### craft-dialogs, craft-ui-contract, craft-ui-shell, craft-window: a floating document window stays in front of the main window
 
 - A `DocumentWindow` at `WindowLevel::Palette` belongs to the window it was opened from: owned on Windows, marked with
