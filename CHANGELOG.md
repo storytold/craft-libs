@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: a form's range row can be empty while it is disabled
+
+- `Param::blank_when_disabled` leaves a disabled range row's number field empty and hides its slider thumb. The row
+  keeps its value and shows it once it is enabled.
+
 ### craft-ui-widgets: large document tabs are only taller
 
 - `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,

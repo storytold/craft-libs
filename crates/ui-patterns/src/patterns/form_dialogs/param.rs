@@ -759,6 +759,8 @@ pub(crate) struct RowOptions {
     enabled_when_differs: Option<(String, String)>,
     /// The value the row shows while it is disabled ([`Param::disabled_value`]).
     disabled_value: Option<FieldValue>,
+    /// A range row shows no value while it is disabled ([`Param::blank_when_disabled`]).
+    pub(crate) blank_when_disabled: bool,
     /// How a section head draws ([`Param::group`], [`Param::section_check`]).
     head: Head,
     /// The row's label shows a reset dot ([`Param::resettable`]).
@@ -1295,6 +1297,14 @@ impl Param {
     #[must_use]
     pub fn disabled_value(mut self, value: impl Into<FieldValue>) -> Self {
         self.options.get_or_insert_default().disabled_value = Some(value.into());
+        self
+    }
+
+    /// A [`ParamKind::Range`] row with its slider in the form shows an empty number field and no slider thumb while it
+    /// is disabled. It keeps its value, which it shows once enabled. Other rows are unchanged.
+    #[must_use]
+    pub fn blank_when_disabled(mut self) -> Self {
+        self.options.get_or_insert_default().blank_when_disabled = true;
         self
     }
 

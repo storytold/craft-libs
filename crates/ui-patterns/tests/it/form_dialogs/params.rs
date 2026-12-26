@@ -2140,6 +2140,26 @@ fn a_disabled_row_shows_its_disabled_value_and_keeps_its_own() {
     assert_eq!(ink(&fixture), Some(craft_behavior::Mixed::Same(false)), "enabled, it shows its own value again");
 }
 
+// A `blank_when_disabled` range row shows an empty field while it is disabled, and its kept value once enabled.
+#[trial]
+fn a_blank_when_disabled_range_row_is_empty_until_it_is_enabled() {
+    let params = vec![
+        Param::new("on", "On", ParamKind::bool(false)),
+        Param::new("bend", "Bend", ParamKind::range(-100.0, 100.0, 50.0, SliderScale::Linear)).enabled_when("on", true).blank_when_disabled(),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::from_pairs([("on", FieldValue::Bool(false)), ("bend", FieldValue::Number(50.0))])));
+    let mut fixture = rows(params, &values);
+    let shown = |fixture: &Fixture| {
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
+        fixture.tree().numeric_of(field.node).expect("a number field").value
+    };
+    assert_eq!(shown(&fixture), None, "disabled, the field is empty");
+    assert_eq!(values.borrow().number("bend"), Some(50.0), "the row keeps its value");
+    let on = fixture.by_label("On").expect("the switch");
+    fixture.click(&on).settle();
+    assert_eq!(shown(&fixture), Some(50.0), "enabled, it shows its value");
+}
+
 #[trial]
 fn whole_popup_arrow_steps_stay_inside_whole_bounds_and_recover_from_fractional_values() {
     for (whole, start, key, expected) in
