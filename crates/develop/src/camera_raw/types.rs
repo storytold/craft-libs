@@ -89,6 +89,10 @@ pub struct RawDevelopSettings {
     pub shadow_tint: f32,
     pub calibration_hue: [f32; 3],
     pub calibration_sat: [f32; 3],
+    /// Point Color: up to [`craft_develop_model::MAX_POINT_COLORS`] colours picked on the picture, each with the
+    /// change of the colours around it. The shared develop model's samples (OkLCh of the colour as the colour stage
+    /// sees it, in linear light on sRGB's primaries), applied by the shared [`crate::colorops::PointK`].
+    pub point_colors: Vec<craft_develop_model::PointColor>,
 }
 
 impl Default for RawDevelopSettings {
@@ -145,6 +149,7 @@ impl Default for RawDevelopSettings {
             shadow_tint: 0.0,
             calibration_hue: [0.0; 3],
             calibration_sat: [0.0; 3],
+            point_colors: Vec::new(),
         }
     }
 }
@@ -248,5 +253,6 @@ impl RawDevelopSettings {
             && self.noise_color == 0.0
             && self.grain_amount == 0.0
             && self.vignette_amount == 0.0
+            && self.point_colors.iter().all(craft_develop_model::PointColor::is_neutral)
     }
 }
