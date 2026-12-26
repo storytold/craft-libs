@@ -22,6 +22,8 @@ const MAX_LAYERS: usize = 64;
 /// size: a coding block of a single picture, or a tile of a grid.
 const CODED_STEP: u64 = 512;
 const OPAQUE: u16 = u16::MAX;
+/// The code point of ITU-T H.273 for primaries or a transfer that the file doesn't name.
+const UNSPECIFIED: u16 = 2;
 
 const NESTED: &str = "an overlay of images that are not HEVC pictures or grids of them";
 const ALPHA: &str = "an overlay with an alpha image of its own";
@@ -157,10 +159,15 @@ impl Overlay {
         let Some(first) = first else { return Err(Error::Malformed("an overlay of no images".into())) };
 
         let p = ctx.props(self.id).map_err(err)?;
-        // The inputs are in one colour space, which the overlay's own properties may be alone to name.
+        // The inputs are in one colour space; the overlay's own properties name what they leave
+        // unspecified.
         let mut colour = first.colour;
-        if let (2, Some(n)) = (colour.primaries, p.nclx) {
-            (colour.primaries, colour.transfer) = (n.primaries, n.transfer);
+        if let Some(n) = p.nclx {
+            for (ours, named) in [(&mut colour.primaries, n.primaries), (&mut colour.transfer, n.transfer)] {
+                if *ours == UNSPECIFIED {
+                    *ours = named;
+                }
+            }
         }
         if options.apply_transforms {
             canvas = orient::apply(canvas, &p.transforms)?;

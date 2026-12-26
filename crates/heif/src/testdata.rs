@@ -583,7 +583,8 @@ pub struct OverlaySpec<'a> {
     pub props: Vec<Prop>,
 }
 
-/// Writes the HEIF file `spec` describes, 8 bits per sample.
+/// Writes the HEIF file `spec` describes, 8 bits per sample. The writer numbers properties in
+/// seven bits, so a file that is to be read holds at most 127 (about three per layer).
 pub fn build_overlay(spec: &OverlaySpec<'_>) -> Vec<u8> {
     let mut f = File::default();
     let mut data = vec![0u8, u8::from(spec.wide)];

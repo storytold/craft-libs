@@ -118,6 +118,10 @@ fn colour_is_that_of_the_images() {
     assert_eq!((d.icc.as_deref(), d.colour.primaries, d.colour.transfer), (Some(b"one".as_slice()), 1, 13));
     let r = decode(&build_overlay(&overlay((32, 32), BLACK, vec![icc(b"one"), icc(b"two")])), &Options::default());
     assert!(matches!(r, Err(Error::Unsupported(m)) if m.contains("colour")), "{r:?}");
+    // The overlay names only what its images leave unspecified (2).
+    let partly = Layer { props: vec![Prop::Nclx(2, 13, 6, true)], ..layer((32, 32), (0, 0), &dark) };
+    let d = decoded(&OverlaySpec { props: vec![Prop::Nclx(12, 16, 9, false)], ..overlay((32, 32), BLACK, vec![partly]) });
+    assert_eq!((d.colour.primaries, d.colour.transfer, d.colour.matrix), (12, 13, 6));
 }
 
 #[test]
