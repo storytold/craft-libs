@@ -59,6 +59,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - On Windows, a window that an app opens with egui itself and gives an owner (`ViewportBuilder::with_owner`) counts as
   hidden while that owner is minimized: a closing popup does not give it the focus, and the palettes it owns hide.
 
+### craft-ui-contract: the app stays active while a window it opened with egui itself has the focus
+
+- While a window that an app opens with egui's `show_viewport_immediate` has the focus, the app's floating palettes keep
+  their place above its windows and its menus stay open. They dropped and closed as if the user had gone to another app.
+- The system's appearance settings are read again when the focus comes back from another app to such a window.
+- Windows opened with `show_viewport_deferred`, and the ones opened from inside them, are followed as before. Apps change
+  nothing.
+
 ### craft-ui-contract: a held key toggles something in a list once
 
 - The key of a toggle column (`ToggleColumn::key`, and so `LayersPanel::lock_key` and `visibility_key`) flips its column

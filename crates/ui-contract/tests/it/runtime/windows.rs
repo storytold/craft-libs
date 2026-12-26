@@ -5861,6 +5861,83 @@ fn document_focus_activates_the_system_reader_only_when_the_app_gains_focus() {
     }
 }
 
+/// The app is active while a window it opened with egui itself has the focus: its palette stays above its windows, and the
+/// system reader is activated only as the focus comes back from another app. Once that window closes, its focus no longer
+/// counts.
+#[trial]
+fn a_focused_window_opened_with_egui_keeps_the_app_active() {
+    let (other, another_app) = (ViewportId::from_hash_of("other"), ViewportId::from_hash_of("another app"));
+    let (active, away) = (Some(egui::WindowLevel::AlwaysOnTop), Some(egui::WindowLevel::AlwaysOnBottom));
+    for os in [Os::Windows, Os::Linux] {
+        let windows = windows_on(os);
+        windows.child_info(focus(false));
+        let (shows, closes_in_a_repeat) = (Cell::new(true), Cell::new(false));
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                if shows.get() {
+                    ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+                }
+                if closes_in_a_repeat.take() {
+                    craft_ui::runtime::frame::discard_pass(ui.ctx(), "the trial closes the window in the repeated pass");
+                    shows.set(false);
+                }
+                // Unowned: Windows keeps an owned palette ordinary in every state.
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            })
+        };
+        let level = |out: &Out| builder_titled(out, "tool").1.window_level;
+        for (step, window, expected, activations) in [
+            ("the main window", ViewportId::ROOT, active, 1),
+            ("from the main window to the egui window", other, active, 1),
+            ("another app", another_app, away, 1),
+            ("from another app to the egui window", other, active, 2),
+            ("back to the main window", ViewportId::ROOT, active, 2),
+            ("the egui window again", other, active, 2),
+        ] {
+            windows.root_info(focus(window == ViewportId::ROOT));
+            windows.focus(window);
+            let out = after_frames(4, frame);
+            assert_eq!((level(&out), os_activation_count(&windows.ctx)), (expected, activations), "{os:?}: {step}");
+        }
+        shows.set(false);
+        assert_eq!(level(&after_frames(2, frame)), away, "{os:?}: the frame after the focused egui window closed");
+        shows.set(true);
+        assert_eq!(level(&after_frames(2, frame)), active, "{os:?}: the frame after the egui window opened with the focus");
+        closes_in_a_repeat.set(true);
+        assert_eq!(level(&after_frames(2, frame)), away, "{os:?}: the frame after one whose repeated pass closed the egui window");
+    }
+}
+
+/// A focused window that another egui window shows in its first pass and leaves out of the repeated one has closed: the
+/// palette goes to the bottom, as when the app is inactive.
+#[trial]
+fn a_focused_child_left_out_of_a_repeated_pass_no_longer_keeps_the_app_active() {
+    let windows = on_x11();
+    let nested = ViewportId::from_hash_of("nested");
+    windows.root_info(focus(false));
+    windows.child_info(focus(false));
+    windows.focus(nested);
+    let (shows, repeats) = (Cell::new(true), Cell::new(false));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |ui, _| {
+                if shows.get() {
+                    ui.ctx().show_viewport_immediate(nested, ViewportBuilder::default(), |_, _| {});
+                }
+                if repeats.take() {
+                    craft_ui::runtime::frame::discard_pass(ui.ctx(), "the repeated pass leaves out the focused child");
+                    shows.set(false);
+                }
+            });
+            Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+        })
+    };
+    let level = |out: &Out| builder_titled(out, "tool").1.window_level;
+    assert_eq!(level(&after_frames(4, frame)), Some(egui::WindowLevel::AlwaysOnTop), "the nested window has the focus");
+    repeats.set(true);
+    assert_eq!(level(&after_frames(2, frame)), Some(egui::WindowLevel::AlwaysOnBottom), "the frame after the nested window closed");
+}
+
 /// A palette's window is hidden while the main window is minimized and shown again at its place when the main window
 /// is restored, on Windows and Linux; a document window stays. On macOS a minimized main window leaves the app active,
 /// and its palettes stay.
