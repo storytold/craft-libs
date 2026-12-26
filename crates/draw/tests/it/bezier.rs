@@ -1414,9 +1414,11 @@ fn alt_under_convert_selects_or_copies_the_subpath_of_a_segment() {
     };
     let whole = |subpath: usize| sel(1, &[0, 1, 2, 3].map(|knot| (subpath, knot))).shown(Some(vec![subpath]));
 
+    // ⌥ and the button go down in one frame.
     let (mut h, at) = convert(path_a(), true);
+    h.move_to(at);
     h.fixture.hold(alt);
-    h.press_at(at);
+    h.fixture.frame_held(vec![pointer::press(at)]);
     h.release_at(at);
     {
         let st = h.state.borrow();

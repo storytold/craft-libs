@@ -950,6 +950,15 @@ impl<'a> BezierOverlay<'a> {
         subpath || self.tool.takes(&item.proxy(), item.interior, item.straight)
     }
 
+    /// Whether `item` is a segment that Convert takes only with ⌥ alone held (a curved one).
+    fn only_alt_takes(&self, item: &Item) -> bool {
+        self.alt_takes_subpath
+            && self.tool == BezierTool::Convert
+            && item.kind == Kind::Segment
+            && item.copies
+            && !self.tool.takes(&item.proxy(), item.interior, item.straight)
+    }
+
     fn path(paths: &[EditPath], key: u64) -> Option<&EditPath> {
         paths.iter().find(|p| p.key == key)
     }
@@ -1884,11 +1893,15 @@ impl Component for BezierOverlay<'_> {
         // Page keys, Home and End follow the scene's order.
         let declared = scene.items.iter().enumerate().filter(|(_, item)| item.kind != Kind::Anchor);
         for (n, item) in declared.chain(scene.items.iter().enumerate().filter(|(_, item)| item.kind == Kind::Anchor)) {
-            let press = self.takes(item);
+            let alt = self.only_alt_takes(item);
+            let press = alt || self.takes(item);
             let keyboard = item.kind != Kind::Segment && item.shown;
             let selected = item.kind == Kind::Anchor && scene.selected.has_anchor(item.key, item.knot);
             let part = cx.part(item.part(), item.shape.clone()).priority(item.priority());
             let part = if press { part.sense(PRESS) } else { part };
+            // A press goes to the parts of the pass before it, so this one is declared before ⌥ is down: ⌥ and the button
+            // can arrive in one pass. The open press on it goes on when ⌥ is let go.
+            let part = if alt && !(held.is_some() && self.subpath_pass) { part.primary_modifiers(Mods::ALT) } else { part };
             let part = if keyboard {
                 part.focusable().deletes()
             } else if press {
