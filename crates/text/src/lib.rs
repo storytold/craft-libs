@@ -9,7 +9,8 @@
 //!
 //! Modules, each behind the cargo feature of the same name where they need a dependency of their
 //! own (`quotes`, `styles` and `lists` are always built):
-//! - [`segment`] (default): line-break opportunities (UAX #14 with kinsoku), and word breaks for
+//! - [`segment`] (default): line-break opportunities (UAX #14 with kinsoku), extended grapheme
+//!   cluster navigation (UAX #29), and word breaks for
 //!   Thai, Lao, Khmer and Burmese with their language features.
 //! - [`bidi`] (default): bidirectional text (UAX #9): embedding levels, line reordering and
 //!   mirroring.
