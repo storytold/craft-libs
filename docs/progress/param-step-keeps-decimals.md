@@ -1,0 +1,5 @@
+# A number row can step from the value as it is
+
+`Param::step_keeps_decimals()` lets the arrow and Page keys of a plain number row of a form dialog add the step to the value as it is: by 100, 101 goes to 201 instead of 200, and 12.5 to 112.5. It passes on the number field's own option, with its rounding and the row's bounds. It is off by default, so other rows keep their steps (photocraft#29457).
+
+A synthetic native UI trial presses the keys in a row that opts in and in one that does not.

@@ -24,11 +24,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
 
-### craft-ui-patterns: a number row can step from the value as it is
-
-- `Param::step_keeps_decimals()` lets the arrow and Page keys of a plain number row add the step to the value as it is:
-  by 100, 101 goes to 201 instead of 200. It is off by default, so other rows keep their steps (photocraft#29457).
-
 ### craft-host: background jobs have a larger stack
 
 - `ThreadJobs` gives each job's thread an explicit stack size, larger than the platform default, so a job that reads a
