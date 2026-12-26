@@ -349,6 +349,36 @@ impl TileArrangement {
         self.height = y + inset;
     }
 
+    /// The same rows with up to `bar` less width shared across `columns`. Pictures keep their shape and a minimum
+    /// width of `MIN_PICTURE`, so columns too narrow for that run past the width, as they do at full width.
+    fn narrower(&self, bar: f32, columns: usize) -> Self {
+        let mut out = self.clone();
+        let picture = self.rows.iter().flat_map(|row| &self.tiles[row.tiles.clone()]).next().map(Rect::size);
+        let less = match picture {
+            Some(picture) => {
+                let by = (bar / columns as f32).min((picture.x - MIN_PICTURE).max(0.0));
+                vec2(by, picture.y * by / picture.x)
+            }
+            // Every group is closed: the headers alone make room.
+            None => Vec2::ZERO,
+        };
+        for (at, row) in out.rows.iter_mut().enumerate() {
+            let up = at as f32 * less.y;
+            row.top -= up;
+            row.height -= less.y;
+            for (column, tile) in out.tiles[row.tiles.clone()].iter_mut().enumerate() {
+                *tile = Rect::from_min_size(pos2(tile.left() - column as f32 * less.x, tile.top() - up), tile.size() - less);
+            }
+        }
+        for rect in out.headers.iter_mut().chain(&mut out.tails) {
+            let above = self.rows.partition_point(|row| row.top < rect.top());
+            let size = vec2((rect.width() - bar).max(1.0), rect.height());
+            *rect = Rect::from_min_size(pos2(rect.left(), rect.top() - above as f32 * less.y), size);
+        }
+        out.height -= self.rows.len() as f32 * less.y;
+        out
+    }
+
     /// The outline position of the first tail row: every tile and header comes before it.
     pub(super) fn tail_from(&self) -> usize {
         self.tiles.len() + self.starts.len()
@@ -573,8 +603,9 @@ pub struct GridLayout {
 enum Kind {
     /// Equal cards in no group, `inset` from every edge.
     Equal { tiles: EqualTiles, inset: f32 },
-    /// An arrangement; each card is its picture and `around`.
-    Arranged { arrangement: Arc<TileArrangement>, rows: Arc<[usize]>, starts: Arc<[usize]>, width: f32, around: Around },
+    /// An arrangement; each card is its picture and `around`. `shared` is the number of columns when they share the
+    /// whole width.
+    Arranged { arrangement: Arc<TileArrangement>, rows: Arc<[usize]>, starts: Arc<[usize]>, width: f32, around: Around, shared: Option<usize> },
 }
 
 impl GridLayout {
@@ -590,7 +621,31 @@ impl GridLayout {
     pub fn arranged(arrangement: TileArrangement, width: f32, around: Around) -> Self {
         let rows = arrangement.outline_rows().into();
         let starts = arrangement.starts.as_slice().into();
-        GridLayout { kind: Kind::Arranged { arrangement: Arc::new(arrangement), rows, starts, width, around } }
+        GridLayout { kind: Kind::Arranged { arrangement: Arc::new(arrangement), rows, starts, width, around, shared: None } }
+    }
+
+    /// The layout with `columns` equal columns that share its whole width, `None` when its tiles are placed another way.
+    pub(super) fn shared_by(mut self, columns: Option<usize>) -> Self {
+        if let Kind::Arranged { shared, .. } = &mut self.kind {
+            *shared = columns;
+        }
+        self
+    }
+
+    /// The layout `bar` narrower, with the same columns and rows, when its columns share its whole width.
+    pub(super) fn narrower(&self, bar: f32) -> Option<Self> {
+        let Kind::Arranged { arrangement, rows, starts, width, around, shared: Some(columns) } = &self.kind else { return None };
+        let narrowed = arrangement.narrower(bar, normalize_columns(*columns));
+        Some(GridLayout {
+            kind: Kind::Arranged {
+                arrangement: Arc::new(narrowed),
+                rows: rows.clone(),
+                starts: starts.clone(),
+                width: (width - bar).max(1.0),
+                around: *around,
+                shared: Some(*columns),
+            },
+        })
     }
 
     /// The arrangement behind the layout, when it is not a plain equal grid.

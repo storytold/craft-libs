@@ -157,7 +157,8 @@ fn starting_sends_one_request_whatever_comes_back() {
         assert_eq!(fake.account.start_sign_in().unwrap_err().kind, kind);
         assert_eq!(fake.server.count(), 1);
     }
-    let offline = ArtCraftAccount::new(AccountConfig::new(Server::dead_url())).unwrap();
+    let closed = Server::closed();
+    let offline = ArtCraftAccount::new(AccountConfig::new(closed.url.as_str())).unwrap();
     assert_eq!(offline.start_sign_in().unwrap_err().kind, ErrorKind::Network);
 }
 

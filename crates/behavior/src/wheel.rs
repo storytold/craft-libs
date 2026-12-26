@@ -111,6 +111,9 @@ pub struct Wheel {
     pub touch_pan: Vec2,
     /// The number of fingers of a touch; 0 without a touch. Summed shares keep the larger count.
     pub touch_fingers: u8,
+    /// The middle of a touch's fingers, after `touch_pan`: a twist turns about this point. `None` without a touch. In
+    /// the same space as `at`.
+    pub touch_center: Option<Pos2>,
     /// The running gesture's scroll gathered so far, this share included, in its owner's points. The zero-scroll `End`
     /// share the service hands a value control when its gesture closes carries the closed gesture's total.
     pub gathered: Vec2,
@@ -284,6 +287,7 @@ impl Wheel {
             touch_rotation: 0.0,
             touch_pan: Vec2::ZERO,
             touch_fingers: 0,
+            touch_center: None,
             gathered: Vec2::ZERO,
             moved: false,
             held: mods,
@@ -299,6 +303,13 @@ impl Wheel {
     #[must_use]
     pub const fn touch_fingers(mut self, n: u8) -> Self {
         self.touch_fingers = n;
+        self
+    }
+
+    /// The same gesture with the middle of its touch fingers at `center` (`Wheel::touch_center`).
+    #[must_use]
+    pub const fn touch_center(mut self, center: Option<Pos2>) -> Self {
+        self.touch_center = center;
         self
     }
 
@@ -827,6 +838,7 @@ const fn scroll_only(wheel: Wheel) -> Wheel {
         touch_rotation: 0.0,
         touch_pan: Vec2::ZERO,
         touch_fingers: 0,
+        touch_center: None,
         zooms: false,
         ..wheel
     }
@@ -1050,6 +1062,7 @@ fn split_at<O: Copy + PartialEq>(
                 share.touch_rotation += part.touch_rotation;
                 share.touch_pan += part.touch_pan;
                 share.touch_fingers = share.touch_fingers.max(part.touch_fingers);
+                share.touch_center = share.touch_center.or(part.touch_center);
                 share.zooms |= part.zooms;
             }
             None => shares.push((owner, part)),

@@ -286,6 +286,9 @@ fn colours_lineweights_and_transparency() {
     assert_eq!(Color::from_true(0x7F00_FF80), Color::Rgb([0, 255, 128]), "the top byte is not a channel");
     let t = tags("0|LINE|62|1|420|255");
     assert_eq!(Color::of(&Groups(&t)), Color::Rgb([0, 0, 255]), "a true colour wins over its index");
+    for (record, color) in [("0|LINE|62|1|420|red", Color::Index(1)), ("0|LINE|62|red", Color::ByLayer)] {
+        assert_eq!(Color::of(&Groups(&tags(record))), color, "{record}: a color that is no number is skipped");
+    }
     for v in [-1, -2, -3, 0, 25, 211] {
         assert_eq!(Lineweight::from_dxf(v).to_dxf(), v);
     }

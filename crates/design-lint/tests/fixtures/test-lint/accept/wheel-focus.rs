@@ -1,0 +1,190 @@
+//! Wheels over the focused field, over something that is no field, and tests of where the wheel goes.
+
+#[trial]
+fn a_click_moves_the_focus_first() {
+    h.type_into("Width", "1");
+    h.type_into("X position", "130");
+    let field = h.target("Width");
+    h.fixture.click(&field);
+    h.fixture.frame(vec![moved(field.center())]);
+    h.fixture.frame(vec![wheel_lines(-1.0)]).idle(1);
+    assert!(close(h.number("Width"), 0.0));
+}
+
+#[trial]
+fn the_typed_field_keeps_the_focus() {
+    h.type_into("X position", "130");
+    h.type_into("Width", "1");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(-1.0)]).idle(1);
+    assert!(close(h.number("Width"), 0.0));
+}
+
+/// The test reads the focused field, so it checks which of the two steps.
+#[trial]
+fn the_focused_field_takes_the_wheel_wherever_the_pointer_is() {
+    h.type_into("Width", "10");
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(h.number("Width"), 10.0) && close(h.number("X position"), 131.0));
+}
+
+#[trial]
+fn the_wheel_over_a_list_scrolls_it() {
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Presets").center()), wheel_lines(-3.0)]).settle();
+    assert!(h.fixture.by_label("Last preset").is_some());
+}
+
+#[trial]
+fn the_focus_moves_in_another_way() {
+    h.type_into("Width", "1");
+    let over = h.target("Width").center();
+    h.type_into("X position", "130");
+    h.fixture.key(Key::Tab, Modifiers::NONE);
+    h.fixture.frame(vec![moved(over), wheel_lines(1.0)]).idle(1);
+    h.type_into("X position", "140");
+    focus_named(&mut h.fixture, "Width");
+    h.fixture.frame(vec![moved(over), wheel_lines(1.0)]).idle(1);
+    h.type_into("X position", "150");
+    h.leave();
+    h.fixture.frame(vec![moved(over), wheel_lines(1.0)]).idle(1);
+    if linked {
+        h.type_into("X position", "160");
+    }
+    h.fixture.frame(vec![moved(over), wheel_lines(1.0)]).idle(1);
+    assert!(close(h.number("Width"), 4.0));
+}
+
+#[trial]
+fn a_local_with_another_field() {
+    h.type_into("Width", "1");
+    h.type_into("X position", "130");
+    let mut over = h.target("Width").center();
+    over = h.target("X position").center();
+    h.fixture.frame(vec![moved(over), wheel_lines(1.0)]).idle(1);
+    let mut either = h.target("Width").center();
+    if moved_away {
+        either = away;
+    }
+    h.fixture.frame(vec![moved(either), wheel_lines(1.0)]).idle(1);
+    assert!(close(h.number("Width"), 1.0));
+}
+
+#[trial]
+fn the_fields_are_read_after_tab() {
+    h.type_into("Width", "1");
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    h.fixture.key(Key::Tab, Modifiers::NONE);
+    assert!(close(h.number("X position"), 131.0));
+}
+
+/// Each fixture has a focus of its own.
+#[trial]
+fn two_fixtures() {
+    before.type_into("Width", "1");
+    before.type_into("X position", "130");
+    after.fixture.frame(vec![moved(after.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    before.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+    assert!(close(after.number("Width"), 100.0));
+    rig.left.type_into("X position", "130");
+    rig.right.fixture.frame(vec![moved(rig.right.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    let mut h = harness();
+    h.type_into("X position", "130");
+    let mut h = harness();
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    assert!(close(h.number("Width"), 100.0));
+}
+
+/// A text field leaves the wheel to the panel around it.
+#[trial]
+fn text_typed_into_a_name() {
+    h.type_into("Width", "1");
+    h.type_into("Name", "Sample");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(-3.0)]).settle();
+    assert!(h.scrolled());
+}
+
+/// With Command or Alt held, the wheel goes to the view under the pointer.
+#[trial]
+fn a_zoom_over_a_field() {
+    h.type_into("Width", "1");
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center())]);
+    h.fixture.frame(vec![Event::MouseWheel { unit, delta, phase, modifiers: Modifiers::COMMAND, source }]);
+    h.fixture.frame(vec![Event::MouseWheel { unit, delta, phase, modifiers: Modifiers::ALT, source }]);
+    h.fixture.frame(vec![Event::MouseWheel { unit, delta, phase, modifiers: Modifiers { alt: true, ..Modifiers::NONE }, source }]);
+    h.fixture.hold(Modifiers::ALT);
+    h.fixture.frame(vec![wheel_lines(1.0)]);
+    h.type_into("X position", "140");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]);
+    step_width(&mut h);
+    h.fixture.hold(Modifiers::NONE);
+    assert!(view.zoom() > 1.0);
+}
+
+/// The caller of a function or closure that turns the wheel reads the focused field.
+#[trial]
+fn the_caller_reads_the_focused_field() {
+    step_width(&mut h);
+    assert!(close(h.number("X position"), 131.0));
+    let mut step = || {
+        h.type_into("X position", "130");
+        h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    };
+    step();
+    assert!(close(h.number("X position"), 131.0));
+}
+
+fn step_width(h: &mut Harness) {
+    h.type_into("Width", "10");
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+}
+
+/// A function or closure that the test calls after the wheel reads the focused field, also before it moves the focus.
+#[trial]
+fn a_function_reads_the_focused_field() {
+    h.type_into("Width", "10");
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_x(&h);
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check_and_clear(&mut h, "X position");
+    h.type_into("X position", "130");
+    let check = || assert!(close(h.number("X position"), 131.0));
+    h.fixture.frame(vec![moved(h.target("Width").center()), wheel_lines(1.0)]).idle(1);
+    check();
+    h.type_into("X position", "130");
+    h.fixture.frame(vec![moved(h.target("Width").center())]);
+    step_and_check(&mut h);
+}
+
+fn check_x(h: &Harness) {
+    assert!(close(h.number("X position"), 131.0));
+}
+
+fn check_and_clear(h: &mut Harness, label: &str) {
+    assert!(close(h.number(label), 131.0));
+    h.type_into(label, "0");
+}
+
+fn step_and_check(h: &mut Harness) {
+    h.fixture.frame(vec![wheel_lines(1.0)]).idle(1);
+    check_x(h);
+}
+
+impl Harness {
+    fn type_into(&mut self, label: &str, text: &str) {
+        let field = self.target(label);
+        self.fixture.click(&field);
+        self.fixture.key(Key::A, Modifiers::COMMAND);
+        self.fixture.type_text(text);
+        self.fixture.key(Key::Enter, Modifiers::NONE);
+    }
+
+    fn leave(&mut self) {
+        self.fixture.key(Key::Escape, Modifiers::NONE);
+    }
+}

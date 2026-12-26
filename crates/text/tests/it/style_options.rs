@@ -5,12 +5,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::EditEvent;
-use craft_text::ui::character::{CharacterChange, CharacterValues, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions};
+use craft_text::ui::character::{
+    BaselinePosition, Caps, CharacterChange, CharacterValues, Kerning, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions,
+};
 use craft_ui::contract::Bind;
 use craft_ui::patterns::form_dialogs::FormDialog;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberEnter;
-use egui::{Key, Modifiers};
+use egui::{Key, Modifiers, Rect};
+
+use super::character_invalid_entry::region_host;
 
 /// The changes the edits carry, in order.
 fn changes(edits: &RefCell<Vec<EditEvent<StyleOptionsChange>>>) -> Vec<StyleOptionsChange> {
@@ -130,4 +134,103 @@ fn a_dialog_page_names_itself_and_has_no_close_button_of_its_own() {
     let (own, page) = (closes(false), closes(true));
     assert!(page.0 && !own.0, "only a page has the heading");
     assert_eq!(page.1 + 1, own.1, "a page has no close button beside the dialog's");
+}
+
+/// The rows this editor adds for kerning, case, position and Roman alignment, among their neighbours.
+const FORMATS: [StyleAttribute; 7] = [
+    StyleAttribute::Size,
+    StyleAttribute::Kerning,
+    StyleAttribute::Tracking,
+    StyleAttribute::Case,
+    StyleAttribute::Position,
+    StyleAttribute::Color,
+    StyleAttribute::UprightRoman,
+];
+
+/// The values [`formats`] shows, and the last change made to them.
+type Formats = Rc<RefCell<(CharacterValues, Option<CharacterChange>)>>;
+
+/// The [`FORMATS`] of a style that sets them all, kept in step with the edits, and the last change.
+fn formats() -> (Fixture, Formats) {
+    let mut start = CharacterValues::default();
+    (start.size, start.tracking) = (Some(12.0), Some(0.0));
+    start.kerning = Some(Kerning::Manual(35.0));
+    (start.caps, start.position, start.upright_roman) = (Some(Caps::Normal), Some(BaselinePosition::Normal), Some(false));
+    let state = Rc::new(RefCell::new((start, None)));
+    let held = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let (character, last) = &mut *held.borrow_mut();
+        let mut values = StyleOptionValues::new("Emphasis", character.clone());
+        values.included = FORMATS.to_vec();
+        for event in TextStyleOptions::new("Style Options", &values, &FORMATS, &[], &[]).show(ui).edits {
+            let (EditEvent::Set { after, .. } | EditEvent::Commit { after, .. }) = event else { continue };
+            let StyleOptionsChange::Character(change) = after else { continue };
+            match &change {
+                CharacterChange::Kerning(kerning) => character.kerning = Some(*kerning),
+                CharacterChange::Caps(caps) => character.caps = Some(*caps),
+                CharacterChange::Position(position) => character.position = Some(*position),
+                CharacterChange::UprightRoman(upright) => character.upright_roman = Some(*upright),
+                _ => {}
+            }
+            *last = Some(change);
+        }
+    });
+    // The typed numbers have a decimal point, whatever the machine's region is.
+    fixture.host(region_host("en-US"));
+    fixture.idle(10);
+    (fixture, state)
+}
+
+#[trial]
+fn kerning_shares_the_line_of_tracking_below_size_and_the_other_rows_follow() {
+    let (fixture, _) = formats();
+    let rect = |label: &str| -> Rect { fixture.by_label(label).expect(label).rect };
+    let (size, kerning, tracking) = (rect("Font size"), rect("Kerning"), rect("Tracking"));
+    assert!(kerning.top() >= size.bottom() && kerning.right() <= tracking.left(), "{size} {kerning} {tracking}");
+    assert!(kerning.y_range().contains(tracking.center().y), "one line: {kerning} {tracking}");
+    for (row, field) in [("Include Kerning", kerning), ("Include Tracking", tracking)] {
+        assert!(rect(row).right() <= field.left(), "the check stands clear of its field: {} {field}", rect(row));
+    }
+    let below = ["Tracking", "Case", "Position", "Text color", "Standard vertical Roman alignment"].map(rect);
+    assert!(below.windows(2).all(|pair| pair[1].top() >= pair[0].bottom()), "{below:?}");
+}
+
+#[trial]
+fn kerning_takes_a_name_or_a_whole_number_and_stops_at_its_ends() {
+    let (mut fixture, state) = formats();
+    for (typed, kerning) in [
+        ("Optical", Kerning::Optical),
+        ("-120", Kerning::Manual(-120.0)),
+        ("12.6", Kerning::Manual(13.0)),
+        ("12.4999999", Kerning::Manual(12.0)),
+        ("20000", Kerning::Manual(10000.0)),
+        ("-2000", Kerning::Manual(-1000.0)),
+        ("Metrics", Kerning::Metrics),
+    ] {
+        let field = fixture.by_label("Kerning").expect("the Kerning field");
+        fixture.click(&field).idle(2);
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).idle(4);
+        assert_eq!(state.borrow().1, Some(CharacterChange::Kerning(kerning)), "{typed}");
+    }
+}
+
+#[trial]
+fn case_position_and_roman_alignment_report_their_choice() {
+    let (mut fixture, state) = formats();
+    for (field, choice, change) in [
+        ("Case", "Small Caps", CharacterChange::Caps(Caps::SmallCaps)),
+        ("Case", "Normal", CharacterChange::Caps(Caps::Normal)),
+        ("Position", "Subscript", CharacterChange::Position(BaselinePosition::Subscript)),
+    ] {
+        let select = fixture.by_label(field).expect(field);
+        fixture.click(&select).idle(6);
+        let row = fixture.by_label(choice).expect(choice);
+        fixture.click(&row).idle(6);
+        assert_eq!(state.borrow().1, Some(change), "{field}: {choice}");
+    }
+    for upright in [true, false] {
+        let check = fixture.by_label("Standard vertical Roman alignment").expect("the check");
+        fixture.click(&check).idle(4);
+        assert_eq!(state.borrow().1, Some(CharacterChange::UprightRoman(upright)));
+    }
 }

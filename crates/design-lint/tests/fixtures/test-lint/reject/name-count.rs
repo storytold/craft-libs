@@ -41,3 +41,36 @@ fn lists_and_closures_count_too() {
     let keys = tree.keys();
     assert_eq!(keys.into_iter().filter(|key| tree.name_of(*key) == Some("OK")).count(), 2);
 }
+
+/// The outer count is back in the `else` branch and after the pattern's own branch.
+#[trial]
+fn a_pattern_hides_a_count_in_its_branch_only() {
+    let count = joins_shown(&fixture);
+    if let Some(count) = rows.first() {
+        assert_eq!(*count, 1);
+    } else {
+        assert_eq!(count, 2);
+    }
+    assert_eq!(count, 2);
+    while let Some(count) = queue.pop() {
+        assert_eq!(count, 1);
+    }
+    assert_eq!(count, 2);
+}
+
+/// A block body whose one condition is on the name.
+#[trial]
+fn a_block_can_ask_for_the_name_alone() {
+    let update = rig.fixture.tree().update();
+    let saves = update.nodes.iter().filter(|(_, node)| node.label().is_some_and(|name| { let start = "Save"; name.starts_with(start) })).count();
+    assert_eq!(saves, 2);
+    let saves = update.nodes.iter().filter(|(_, node)| node.label().is_some_and(|name| { return name == "Save"; })).count();
+    assert_eq!(saves, 1);
+    let saves = update.nodes.iter().filter(|(_, node)| node.label().is_some_and(|name| match name.strip_prefix("Save") {
+        Some(rest) => rest.is_empty(),
+        None => false,
+    })).count();
+    assert_eq!(saves, 1);
+    let saves = update.nodes.iter().filter(|(_, node)| node.label().is_some_and(|node| node == "Save")).count();
+    assert_eq!(saves, 1);
+}

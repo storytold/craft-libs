@@ -9,13 +9,15 @@ use craft_artcraft_ui::{
     SmallPicture,
 };
 use craft_i18n::{CalendarDate, DateTime};
-use craft_ui::runtime::env::Scale;
+use craft_ui::runtime::env::{Direction, Scale};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::relations::{above, inside};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{ColorImage, Event, Key, Modifiers, Rect, TextureOptions, Vec2, vec2};
 
-use crate::support::{APP, click, find, focused, has, inject_click, key, mira, name, names, press_by_keyboard, press_by_screen_reader, said};
+use crate::support::{
+    APP, click, find, focused, has, inject_click, key, lines_read_left_to_right, mira, name, names, press_by_keyboard, press_by_screen_reader, said,
+};
 
 const GRID: &str = "@mira's pictures";
 const LINK: &str = "Open Library on Website";
@@ -143,6 +145,13 @@ fn each_control_reports_what_it_asks_for() {
     assert_eq!(rig.asked(), [LibraryAction::Place(id(1))]);
     click(&mut rig.fixture, LINK);
     assert_eq!(rig.asked(), [LibraryAction::OpenLibrary]);
+}
+
+#[trial]
+fn on_a_right_to_left_screen_the_heading_keeps_the_sign_in_front_of_the_name() {
+    let mut rig = Rig::new(view(|_| ()));
+    rig.fixture.direction(Direction::Rtl).settle();
+    lines_read_left_to_right(&mut rig.fixture, &[GRID]);
 }
 
 #[trial]
