@@ -3,7 +3,8 @@
 //!
 //! One module per format:
 //! - EXIF: [`read_exif`] reads a TIFF-structured Exif block, [`from_tiff`] an already parsed stream,
-//!   [`write_exif`] writes one. Maker notes supply the lens and, in [`focus`], where the camera focused.
+//!   [`write_exif`] writes one. Maker notes supply the lens, the Fujifilm recipe, the Nikon Picture Control
+//!   ([`PictureControl`]) and, in [`focus`], where the camera focused.
 //!   [`tags`] lists every tag by name.
 //! - IPTC-IIM: [`parse_iptc`] reads record 2 datasets.
 //! - XMP: [`parse_xmp`] and [`write_xmp`] read and write packets; [`merge_xmp`] updates a packet
@@ -34,6 +35,7 @@ mod gpx;
 mod iptc;
 pub mod jxl;
 pub mod mpf;
+mod nikon;
 pub mod tags;
 mod xmp;
 mod xmp_merge;
@@ -47,6 +49,7 @@ pub use fuji::{FujiRecipe, FujiRow, might_hold_fuji_recipe, read_recipe_file, re
 pub use geom::{Orientation, Point, Rect};
 pub use gpx::{GpxError, Match, TrackPoint, Tracklog, parse_gpx};
 pub use iptc::parse_iptc;
+pub use nikon::{PictureControl, picture_control_from_exif};
 pub use tags::{TagRow, file_tag_rows, tag_rows};
 pub use xmp::{
     CRS_NS, XmpData, XmpError, XmpNamespace, XmpValue, XmpWrite, parse_gps_position, parse_xmp, parse_xmp_with, write_xmp, write_xmp_with,
@@ -171,6 +174,9 @@ pub struct Metadata {
     /// Fujifilm in-camera film recipe from the MakerNote. Not written back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fuji_recipe: Option<FujiRecipe>,
+    /// Nikon Picture Control from the MakerNote. Not written back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nikon_picture_control: Option<PictureControl>,
 }
 
 macro_rules! fill {
@@ -273,6 +279,9 @@ impl Metadata {
         if self.fuji_recipe.is_none() {
             self.fuji_recipe.clone_from(&other.fuji_recipe);
         }
+        if self.nikon_picture_control.is_none() {
+            self.nikon_picture_control.clone_from(&other.nikon_picture_control);
+        }
     }
 
     /// Replace the user-editable fields (rating, label, title, caption, artist, the rights fields, keywords, GPS) with
@@ -357,6 +366,7 @@ pub fn from_embedded(e: &Embedded) -> Metadata {
     }
     if let Some(exif) = e.exif.as_deref() {
         m.fuji_recipe = fuji::recipe_from_exif(exif);
+        m.nikon_picture_control = nikon::picture_control_from_exif(exif);
     }
     m
 }
