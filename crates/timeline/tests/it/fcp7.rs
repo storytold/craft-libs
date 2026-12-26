@@ -628,6 +628,200 @@ fn sub_frame_clips_keep_equal_source_and_record_spans() {
     }
 }
 
+/// `start`/`end`/`pproTicksIn`/`pproTicksOut` of every sequence clip item in an exported document.
+fn clip_tick_spans(xml: &str) -> Vec<(i64, i64, i64, i64)> {
+    let tag = |block: &str, name: &str| -> i64 {
+        let open = format!("<{name}>");
+        let at = block.find(&open).unwrap_or_else(|| panic!("no <{name}> in {block}")) + open.len();
+        block[at..].split('<').next().unwrap().trim().parse().unwrap()
+    };
+    xml.split("<clipitem")
+        .skip(1)
+        .filter(|b| b.contains("<start>"))
+        .map(|b| (tag(b, "start"), tag(b, "end"), tag(b, "pproTicksIn"), tag(b, "pproTicksOut")))
+        .collect()
+}
+
+/// An audio clip with an edge between frames came back from an XML round trip with a speed other than 1 (99.73%), because the exact source span (`pproTicksIn/Out`) no longer
+/// matched the record span rounded to frames; its linked video stayed at 100%.
+#[trial]
+fn sub_frame_audio_round_trips_at_normal_speed() {
+    const SECOND: i64 = 254_016_000_000;
+    let r = FrameRate::FPS_23_976;
+    let fd = r.tick_of(1);
+    let mut p = Project::new("P");
+    let mov = media(&mut p, "/m/a.mov", true, true, r);
+    let wav = media(&mut p, "/m/music.wav", false, true, r);
+    let s = sequence(&mut p, "t", r, false);
+    let v = clip(&mut p, s, TrackKind::Video, 0, mov, 0..400, 0);
+    let a = clip(&mut p, s, TrackKind::Audio, 0, mov, 0..400, 0);
+    link(&mut p, s, &[v, a]);
+    let m = clip(&mut p, s, TrackKind::Audio, 1, wav, 0..24, 0);
+    let mut durs: Vec<Tick> = [1, 4, 30, 71, 125].iter().map(|d| Tick(d * SECOND / 10)).collect();
+    durs.push(fd + Tick(1234));
+    for start in [0, 1, 5, 17, 33] {
+        for src in [0, 3, 7, 200, 413] {
+            for &dur in &durs {
+                {
+                    let q = p.sequence_mut(s).unwrap();
+                    // the linked audio keeps the video's start and source but ends between frames
+                    let (_, ai) = q.find_item_mut(a).unwrap();
+                    ai.duration = dur;
+                    let (_, mi) = q.find_item_mut(m).unwrap();
+                    mi.start = Tick(start * SECOND / 10);
+                    mi.source_in = Tick(src * SECOND / 10);
+                    mi.duration = dur;
+                }
+                let case = format!("start {start}, in {src} (tenths of a second), duration {} ticks", dur.0);
+                let (imp, xml, _) = fcp7_roundtrip(&p, s, &xopts());
+                for (start_f, end_f, ppro_in, ppro_out) in clip_tick_spans(&xml) {
+                    assert_eq!(ppro_out - ppro_in, (r.tick_of(end_f) - r.tick_of(start_f)).0, "{case}: {xml}");
+                }
+                let q = imp.project.sequence(only_seq(&imp)).unwrap();
+                let items: Vec<_> = q.all_tracks().flat_map(|t| t.items.iter()).collect();
+                assert_eq!(items.len(), 3, "{case}: {xml}");
+                for it in &items {
+                    assert_eq!(it.speed, 1.0, "{case}: {} came back at another speed", it.name);
+                    assert_eq!(it.source_out() - it.source_in, it.duration, "{case}: {}", it.name);
+                }
+                let iv = &q.video_tracks[0].items[0];
+                let ia = &q.audio_tracks[0].items[0];
+                assert!(iv.link.is_some() && iv.link == ia.link, "{case}: the linked pair lost its link");
+                assert_eq!(ia.speed, iv.speed, "{case}: the linked audio and video speeds differ");
+            }
+        }
+    }
+}
+
+/// A clip that uses the last part of a frame of its file is a whole frame long once its edges are rounded. It is not
+/// written with a source end past the end of the file: it starts a little earlier in it, at its place and speed.
+#[trial]
+fn a_sub_frame_clip_at_the_end_of_its_file_stays_inside_the_file() {
+    let r = FrameRate::FPS_24;
+    let frame = r.tick_of(1);
+    let mut p = Project::new("P");
+    let wav = media(&mut p, "/m/short.wav", false, true, r);
+    let end = r.tick_of(2);
+    p.item_mut(wav).and_then(|i| i.as_media_mut()).unwrap().info.duration = end;
+    let s = sequence(&mut p, "t", r, false);
+    let a = clip(&mut p, s, TrackKind::Audio, 0, wav, 0..1, 0);
+    // the last three quarters of a frame, and the last frame and a half
+    for used in [Tick(frame.0 / 4 * 3), Tick(frame.0 / 2 * 3)] {
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(a).unwrap();
+        it.duration = used;
+        it.source_in = end - used;
+        let (imp, xml, _) = fcp7_roundtrip(&p, s, &xopts());
+        let (start_f, end_f, ppro_in, ppro_out) = clip_tick_spans(&xml)[0];
+        assert!(end_f > start_f && ppro_in >= 0 && ppro_out <= end.0, "asks for media past the end of the file: {xml}");
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let it = &q.audio_tracks[0].items[0];
+        assert_eq!(it.speed, 1.0, "{xml}");
+        let read = imp.project.item(it.item).and_then(|i| i.as_media()).unwrap().info.duration;
+        assert_eq!(read, end, "the import does not make the file longer");
+    }
+}
+
+/// The clip item ids of each track of an exported (unnested) sequence, in document order: video tracks first.
+fn track_clip_ids(xml: &str) -> Vec<Vec<String>> {
+    xml.split("<track>")
+        .skip(1)
+        .map(|t| {
+            let t = t.split("</track>").next().unwrap();
+            t.split("<clipitem id=\"").skip(1).map(|b| b.split('"').next().unwrap().to_string()).collect()
+        })
+        .collect()
+}
+
+/// The text of the first `<name>…</name>` in `block`.
+fn tag_text<'a>(block: &'a str, name: &str) -> &'a str {
+    let open = format!("<{name}>");
+    let at = block.find(&open).unwrap_or_else(|| panic!("no <{name}> in {block}")) + open.len();
+    block[at..].split('<').next().unwrap().trim()
+}
+
+/// A clip whose two edges round to the same frame (possible with audio edited between frames) was
+/// written as a clip item with start = end. The export did not say so, and the import skipped the item,
+/// so the clip was lost. The writer now leaves it out and names it in its report, and every link still
+/// points at the right clip item.
+#[trial]
+fn a_clip_whose_edges_round_to_one_frame_is_left_out_and_named() {
+    let r = FrameRate::FPS_24;
+    let mut p = Project::new("P");
+    let s = sequence(&mut p, "Cut", r, false);
+    let a = media(&mut p, "/m/a.mov", true, true, r);
+    let pic1 = clip(&mut p, s, TrackKind::Video, 0, a, 0..150, 0);
+    let pic2 = clip(&mut p, s, TrackKind::Video, 0, a, 150..200, 150);
+    let before = clip(&mut p, s, TrackKind::Audio, 0, a, 0..150, 0);
+    let sliver = clip(&mut p, s, TrackKind::Audio, 0, a, 150..151, 150);
+    let after = clip(&mut p, s, TrackKind::Audio, 0, a, 151..200, 151);
+    link(&mut p, s, &[pic1, before]);
+    link(&mut p, s, &[pic2, sliver, after]);
+    {
+        let frame = f(r, 1);
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(sliver).unwrap();
+        it.name = "Sliver".into();
+        // a twentieth of a frame after frame 150, a third of a frame long: both edges round to 150
+        it.start = f(r, 150) + Tick(frame.0 / 20);
+        it.duration = Tick(frame.0 / 3);
+    }
+    let (xml, report) = fcp7_export(&p, s, &xopts());
+    for (start_f, end_f, ..) in clip_tick_spans(&xml) {
+        assert!(end_f > start_f, "a clip item with no length:\n{xml}");
+    }
+    assert!(report.warnings().any(|e| e.message.contains("\"Sliver\"")), "the report does not name the sliver: {report}");
+    // every link names a clip item that is in the file, at the track and clip index where it is written
+    let tracks = track_clip_ids(&xml);
+    let video_tracks = p.sequence(s).unwrap().video_tracks.len();
+    for l in xml.split("<link>").skip(1) {
+        let target = tag_text(l, "linkclipref");
+        let track: usize = tag_text(l, "trackindex").parse().unwrap();
+        let index: usize = tag_text(l, "clipindex").parse().unwrap();
+        let offset = if tag_text(l, "mediatype") == "video" { 0 } else { video_tracks };
+        assert_eq!(tracks[offset + track - 1].get(index - 1).map(String::as_str), Some(target), "link to {target}:\n{xml}");
+    }
+    let (imp, irep) = fcp7_import(&xml, None);
+    assert!(!irep.mentions("Sliver"), "{irep}");
+    let si = only_seq(&imp);
+    let q = imp.project.sequence(si).unwrap();
+    let audio: Vec<&str> = q.audio_tracks[0].items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(audio.len(), 2, "{audio:?}\n{xml}");
+    // the two link groups come back, the second without the sliver
+    assert_eq!(links(&imp.project, si), vec![vec![(0, 0, 0), (1, 0, 0)], vec![(0, 0, 1), (1, 0, 1)]], "{xml}");
+}
+
+/// A nested sequence's clip whose edges round to the same frame stays in the file: the nested sequence is written inside it, so the
+/// sequence and its clips still reach the importer, and the report names the clip.
+#[trial]
+fn a_nested_sequence_clip_whose_edges_round_to_one_frame_keeps_its_sequence_in_the_file() {
+    let r = FrameRate::FPS_24;
+    let mut p = Project::new("P");
+    let a = media(&mut p, "/m/a.mov", true, true, r);
+    let nest = sequence(&mut p, "Nested", r, false);
+    clip(&mut p, nest, TrackKind::Video, 0, a, 0..48, 0);
+    let s = sequence(&mut p, "Main", r, false);
+    clip(&mut p, s, TrackKind::Video, 0, a, 0..48, 0);
+    let sliver = clip(&mut p, s, TrackKind::Video, 1, nest, 10..11, 0);
+    {
+        let frame = f(r, 1);
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(sliver).unwrap();
+        it.name = "Sliver".into();
+        // a third of a frame long: both edges round to frame 10
+        it.duration = Tick(frame.0 / 3);
+    }
+    let (xml, report) = fcp7_export(&p, s, &xopts());
+    assert!(report.warnings().any(|e| e.message.contains("\"Sliver\"")), "the report does not name the sliver: {report}");
+    let (imp, _) = fcp7_import(&xml, None);
+    // (the importer reads the nested sequence before it drops the clip item with no length)
+    let nested = imp
+        .project
+        .items
+        .values()
+        .find(|i| i.name == "Nested" && matches!(i.kind, ItemKind::Sequence(_)))
+        .map(|i| i.id)
+        .unwrap_or_else(|| panic!("no nested sequence:\n{xml}"));
+    assert_eq!(imp.project.sequence(nested).unwrap().video_tracks[0].items.len(), 1, "{xml}");
+}
+
 /// filmcraft#463: a stereo file split onto two mono tracks (A1 = channel 1, A2 = channel 2) lost the right channel,
 /// because every audio clip item was written with `sourcetrack/trackindex` 1 and the importer ignored it.
 #[trial]

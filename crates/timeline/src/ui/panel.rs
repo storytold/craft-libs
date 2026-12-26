@@ -23,7 +23,7 @@ use crate::clips::{ClipEdit, EdgeZones, SnapTargets};
 use crate::clock::FollowMode;
 use crate::markers::{MarkerColor, MarkerId};
 use crate::model::{ActionId, ClipId, ClipInfo, EditPointInfo, MasterVolume, TimelineModel, TrackId, TrackInfo, TrackKind, TrackPane, ValueLineInfo};
-use crate::time::{Tick, TimeRange};
+use crate::time::{FrameRate, Tick, TimeRange};
 use crate::timecode::TimeFormat;
 use craft_behavior::dock::SplitSize;
 use craft_behavior::{
@@ -766,6 +766,8 @@ struct Panes<'p, 'a> {
     transitions: &'p [Vec<TransitionInfo>],
     /// The clips of each track whose start is a through edit, by its place.
     through_edits: &'p [Vec<ClipId>],
+    /// The grid each track's clip drags land on, when it has its own, by its place.
+    grids: &'p [Option<FrameRate>],
     /// The picked edit points.
     edit_points: &'p [EditPointInfo],
     /// The picked gap and its track.
@@ -839,6 +841,7 @@ impl Panes<'_, '_> {
                 .in_out(self.in_out)
                 .transitions(&self.transitions[index])
                 .through_edits(&self.through_edits[index])
+                .grid(self.grids[index])
                 .lines(&clip_line, self.track_lines[index].clone());
             let lane = match self.content {
                 Some(content) => lane.content(content.clone()),
@@ -1259,6 +1262,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 let clips: Vec<Vec<ClipInfo<'_>>> = tracks.iter().map(|track| model.clips(track.id, visible)).collect();
                 let transitions: Vec<Vec<TransitionInfo>> = tracks.iter().map(|track| model.transitions(track.id, visible)).collect();
                 let through_edits: Vec<Vec<ClipId>> = tracks.iter().map(|track| model.through_edits(track.id, visible)).collect();
+                let grids: Vec<Option<FrameRate>> = tracks.iter().map(|track| model.edit_grid(track.id)).collect();
                 let track_lines: Vec<Option<ValueLineInfo<'_>>> = tracks.iter().map(|track| model.track_line(track.id)).collect();
                 let clip_lines = index_clip_lines(clips.iter().flatten().filter_map(|clip| Some((clip.id, model.clip_line(clip.id)?))));
                 // What the playhead snaps to: every target but itself, which it would stay on.
@@ -1289,6 +1293,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     clips: &clips,
                     transitions: &transitions,
                     through_edits: &through_edits,
+                    grids: &grids,
                     edit_points: &picked_points,
                     gap,
                     in_out,

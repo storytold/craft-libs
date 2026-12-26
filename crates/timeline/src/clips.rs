@@ -199,7 +199,9 @@ pub enum ClipEdit {
         /// The clip's shift in time.
         delta: Tick,
     },
-    /// The Razor tool cut `clip` at `at` (snapped to a frame).
+    /// The Razor tool cut `clip` at `at`: the time under the pointer, on a frame of the view with Shift, else on the
+    /// track's own grid ([`TimelineModel::edit_grid`](crate::TimelineModel::edit_grid)) or, when it has none, on a frame.
+    /// A snap target near it wins and is given as it is, so the cut can lie between frames.
     Cut {
         /// The clip that is cut.
         clip: ClipId,
