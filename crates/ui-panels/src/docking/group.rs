@@ -867,19 +867,17 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         let float_room = self.float_room(cx);
         let width = (slot.width() - menu_room - float_room).clamp(0.0, self.band_widths(cx.tokens).0);
         let (band, rest) = flow.take_start(width);
-        let mut sense = if self.movable { Sense::CLICK | Sense::DRAG } else { Sense::CLICK };
-        if !self.tab_menu.is_empty() {
-            sense |= Sense::CONTEXT_CLICK;
-        }
+        let sense = if self.movable { Sense::CLICK | Sense::DRAG } else { Sense::CLICK };
+        let grip_sense = if self.tab_menu.is_empty() { sense } else { sense | Sense::CONTEXT_CLICK };
         let grip = cx.header_part(HeaderEdge::End, GRIP, band);
         // A titled header's stop is the shown panel's title (`TitleTab`), a centered heading's too: its band only drags.
         // Its keys are the panel menu's Minimize, Move Group and Float Tab Group rows, or the host's dock commands.
         let _ = if self.titled && self.shows_menu_button() {
-            grip.sense(sense).keyboard_via(MENU)
+            grip.sense(grip_sense).keyboard_via(MENU)
         } else if self.titled {
-            grip.sense(sense).pointer_only("the host's dock commands move and minimize a group without a panel menu")
+            grip.sense(grip_sense).pointer_only("the host's dock commands move and minimize a group without a panel menu")
         } else {
-            grip.sense(sense | Sense::FOCUS).focusable()
+            grip.sense(grip_sense | Sense::FOCUS).focusable()
         };
         if !self.titled && self.extra.is_some() && matches!(self.place, HeaderPlace::End { .. }) {
             let rect = cx.flow.rect();
