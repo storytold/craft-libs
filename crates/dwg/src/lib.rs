@@ -1693,6 +1693,78 @@ mod native {
         })
     }
 
+    /// The records of AutoCAD's Architecture, MEP and Civil products (classes named `AEC…`, `AAEC…`
+    /// and `ABST_…`), as any other application's, which this bridge carries as proxies or names
+    /// among what it left out. acadrust 0.6.9 gives them types of their own (`Arch`), which its DXF
+    /// writer leaves out or writes without their data, and for which its DWG writer refuses the
+    /// whole drawing unless they were read from a DWG of the same version.
+    ///
+    /// An entity read from a DWG becomes a proxy here. One whose record can't be split stays as it
+    /// was: the DXF writer keeps its graphics at most, and [`application_objects`] names it.
+    fn architecture_records(doc: &mut acadrust::CadDocument) {
+        use acadrust::entities::{EntityType, ExtendedEntityData, ProxyEntityData, RawRecord, UnknownEntity};
+        use acadrust::objects::{ObjectType, ProxyPayload};
+        for object in doc.objects.values_mut() {
+            let ObjectType::Arch(a) = object else { continue };
+            *object = ObjectType::Unknown {
+                type_name: std::mem::take(&mut a.dxf_name),
+                handle: a.handle,
+                owner: a.owner,
+                raw_dxf_codes: a.raw_dxf_codes.take(),
+                raw_dwg_data: a.raw_dwg_data.take(),
+                raw_dwg_handle_bits: a.raw_dwg_handle_bits,
+                raw_dwg_version: a.raw_dwg_version,
+            };
+        }
+        let source = doc.dwg_source_version.unwrap_or(doc.version);
+        let maintenance = i32::from(doc.maintenance_version);
+        // Each through its handle: `entities_mut` drops what acadrust kept of every entity's record,
+        // which other applications' entities still need.
+        let handles: Vec<acadrust::Handle> = doc.entities().filter(|e| architecture_entity(e).is_some()).map(|e| e.common().handle).collect();
+        for handle in handles {
+            let Some(entity) = doc.get_entity_mut(handle) else { continue };
+            let EntityType::Extended(e) = entity else { continue };
+            let ExtendedEntityData::Arch(a) = &mut e.data else { continue };
+            if let Some(data) = &a.raw_dwg_data {
+                let version = a.dwg_source_version.unwrap_or(source);
+                let raw = RawRecord { data: data.clone(), handle_bits: a.dwg_handle_bits, version };
+                let split = std::panic::catch_unwind(AssertUnwindSafe(|| application_record(&raw, handle.value(), true)));
+                if let (Ok(Ok(record)), Some(dwg_version)) = (split, proxy_dwg_version(version)) {
+                    e.data = ExtendedEntityData::Proxy(ProxyEntityData {
+                        proxy_id: 498,
+                        class_id: i32::from(record.kind),
+                        dxf_subclass: String::new(),
+                        version: (maintenance << 16) | dwg_version,
+                        dwg_version,
+                        maintenance_version: maintenance,
+                        from_dxf: false,
+                        graphics: ProxyPayload::from_bytes(e.common.graphic_data.as_deref().unwrap_or_default()),
+                        payload: record.payload,
+                        text_payload: record.text_payload,
+                        object_ids: record.object_ids,
+                        dxf_data: Vec::new(),
+                    });
+                }
+                continue;
+            }
+            let mut unknown = UnknownEntity::new(std::mem::take(&mut a.dxf_name));
+            unknown.raw_dxf_codes = a.raw_dxf_codes.take();
+            unknown.common = std::mem::take(&mut e.common);
+            *entity = EntityType::Unknown(unknown);
+        }
+    }
+
+    /// The data of an entity [`architecture_records`] is about.
+    fn architecture_entity(entity: &acadrust::entities::EntityType) -> Option<&acadrust::classes::arch::ArchEntityData> {
+        match entity {
+            acadrust::entities::EntityType::Extended(e) => match &e.data {
+                acadrust::entities::ExtendedEntityData::Arch(a) => Some(a),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Objects of another application's class that acadrust keeps only as their DWG record
     /// (`ObjectType::Unknown`, which has no DXF form): its DXF writer left them out, and the
     /// references to them went with them (a dimension's extension dictionary entry naming its
@@ -1705,6 +1777,7 @@ mod native {
     /// save over the original is not mistaken for a complete one.
     fn application_objects(doc: &mut acadrust::CadDocument) -> Vec<String> {
         use acadrust::objects::{ObjectType, ProxyObject};
+        architecture_records(doc);
         let classes: Vec<acadrust::classes::DxfClass> = doc.classes.iter().cloned().collect();
         let source = doc.dwg_source_version.unwrap_or(doc.version);
         if let Some(dwg_version) = proxy_dwg_version(source) {
@@ -1721,7 +1794,7 @@ mod native {
                 let raw = acadrust::entities::RawRecord { data: data.clone(), handle_bits: *raw_dwg_handle_bits, version: *version };
                 let handle = *handle;
                 // A record that doesn't split stays as it was, and is named below.
-                let Ok(Ok(record)) = std::panic::catch_unwind(AssertUnwindSafe(|| object_record(&raw, handle.value()))) else { continue };
+                let Ok(Ok(record)) = std::panic::catch_unwind(AssertUnwindSafe(|| application_record(&raw, handle.value(), false))) else { continue };
                 let Some(class) = classes.iter().find(|c| c.class_number == record.kind && !c.is_an_entity) else { continue };
                 *object = ObjectType::ProxyObject(ProxyObject {
                     handle,
@@ -1746,6 +1819,10 @@ mod native {
                 let n = left.entry(type_name.as_str()).or_insert(0);
                 *n = n.saturating_add(1);
             }
+        }
+        for entity in doc.entities().filter_map(architecture_entity) {
+            let n = left.entry(entity.dxf_name.as_str()).or_insert(0);
+            *n = n.saturating_add(1);
         }
         if left.is_empty() {
             return Vec::new();
@@ -1773,8 +1850,8 @@ mod native {
         })
     }
 
-    /// An application object acadrust kept only as its record: the parts a proxy object carries.
-    struct ObjectRecord {
+    /// An application's object or entity acadrust kept only as its record: the parts a proxy carries.
+    struct ApplicationRecord {
         kind: i16,
         owner: acadrust::types::Handle,
         reactors: Vec<acadrust::types::Handle>,
@@ -1784,11 +1861,12 @@ mod native {
         object_ids: Vec<acadrust::objects::ProxyObjectReference>,
     }
 
-    /// Split an object record into its common object data and the uninterpreted streams after it
+    /// Split the record of an object, or of an `entity` (whose owner, reactors and extension
+    /// dictionary acadrust has read), into its common data and the uninterpreted streams after it
     /// (data bits, R2007+ strings and object references), as an application object's proxy holds
     /// them (Open Design Specification for .dwg, common object data and proxy objects). The record
     /// is hostile: sizes are checked against it, and acadrust's checked stream reader does the rest.
-    fn object_record(raw: &acadrust::entities::RawRecord, handle: u64) -> Result<ObjectRecord, String> {
+    fn application_record(raw: &acadrust::entities::RawRecord, handle: u64, entity: bool) -> Result<ApplicationRecord, String> {
         use acadrust::io::dwg::{
             DwgVersion, dwg_reference_type::DwgReferenceType, dwg_stream_readers::object_reader::DwgObjectReader,
             dwg_stream_writers::bit_writer::DwgBitWriter,
@@ -1815,9 +1893,14 @@ mod native {
         if kind < 500 {
             return Err("object has no application class".into());
         }
-        let common = reader.read_common_non_entity_data(&mut streams, kind);
+        let (named, owner, reactors, xdictionary) = if entity {
+            (reader.read_common_entity_data(&mut streams, kind).common.handle, 0, Vec::new(), None)
+        } else {
+            let common = reader.read_common_non_entity_data(&mut streams, kind);
+            (common.common.handle, common.owner_handle, common.reactors, common.xdictionary_handle)
+        };
         streams.check_error().map_err(|e| e.to_string())?;
-        if common.common.handle != handle {
+        if named != handle {
             return Err("object record names another handle".into());
         }
         let read_bits = |count: usize, bit: &mut dyn FnMut() -> bool| -> Result<ProxyPayload, String> {
@@ -1873,11 +1956,11 @@ mod native {
             object_ids.push(ProxyObjectReference { handle: Handle::from(target), kind });
         }
         streams.check_error().map_err(|e| e.to_string())?;
-        Ok(ObjectRecord {
+        Ok(ApplicationRecord {
             kind,
-            owner: Handle::from(common.owner_handle),
-            reactors: common.reactors.into_iter().map(Handle::from).collect(),
-            xdictionary: common.xdictionary_handle.map(Handle::from),
+            owner: Handle::from(owner),
+            reactors: reactors.into_iter().map(Handle::from).collect(),
+            xdictionary: xdictionary.map(Handle::from),
             payload,
             text_payload,
             object_ids,
@@ -2268,9 +2351,7 @@ mod native {
                 _ => None,
             })
             .collect();
-        for h in &unwritable {
-            doc.remove_entity(*h);
-        }
+        // Before the entities go: an entity takes the objects it owns with it.
         let objects: Vec<acadrust::Handle> = doc
             .objects
             .iter()
@@ -2288,6 +2369,9 @@ mod native {
                 _ => None,
             })
             .collect();
+        for h in &unwritable {
+            doc.remove_entity(*h);
+        }
         let removed_styles = objects.iter().filter(|h| fixed_styles.contains(h)).copied().collect();
         for h in &objects {
             doc.objects.remove(h);
@@ -3370,6 +3454,7 @@ mod native {
             table_style_xdata_from_dxf(&mut doc, older || read_version < acadrust::DxfVersion::AC1021)?;
             dimension_flags(&mut doc);
             heavy_polylines(&mut doc);
+            architecture_records(&mut doc);
             let mut unwritten = drop_unwritable(&mut doc, &fixed_styles);
             for (kind, n) in proxies {
                 let total = unwritten.entry(kind).or_insert(0);
@@ -4601,6 +4686,94 @@ mod native {
             }
         }
 
+        /// An Architecture drawing's records are carried like any other application's: a DWG keeps
+        /// its objects and entities as proxies with their data, also an entity without graphics, and
+        /// the other entities keep what acadrust read of them.
+        #[test]
+        fn architecture_records_are_kept_as_proxies() {
+            use acadrust::entities::{EntityCommon, EntityType, ExtendedEntity, ExtendedEntityData, RegisteredClassEntityData};
+            for version in [DxfVersion::AC1015, DxfVersion::AC1021, DxfVersion::AC1027, DxfVersion::AC1032] {
+                let mut source = CadDocument::new();
+                source.version = version;
+                source.classes.add_or_update(DxfClass::new("AEC_VARS_DWG_SETUP", "AecDbVarsDwgSetup"));
+                source.classes.add_or_update(DxfClass::new_entity("AEC_WALL", "AecDbWall"));
+                let payload = ProxyPayload::from_bits(&[0x5A, 0x3C, 0xC0], 18);
+                let handle = Handle::from(0x2Bu64);
+                source.objects.insert(
+                    handle,
+                    ObjectType::RegisteredClass(RegisteredClassObject {
+                        handle,
+                        owner: Handle::from(0x0Cu64),
+                        dxf_name: "AEC_VARS_DWG_SETUP".into(),
+                        cpp_class_name: "AecDbVarsDwgSetup".into(),
+                        payload: payload.clone(),
+                        ..Default::default()
+                    }),
+                );
+                source.add_entity(EntityType::Line(acadrust::entities::Line::default())).unwrap();
+                // The entities name the object and each other.
+                let object_ids: Vec<_> =
+                    [0x2Bu64, 0x101, 0x102].map(|h| ProxyObjectReference { handle: Handle::from(h), kind: ProxyReferenceKind::HardPointer }).into();
+                let walls = [(0x101u64, vec![0x12, 0x34, 0x56]), (0x102, vec![])];
+                for (h, graphics) in &walls {
+                    let graphic_data = Some(graphics.clone()).filter(|g| !g.is_empty());
+                    let common = EntityCommon { handle: Handle::from(*h), graphic_data, ..Default::default() };
+                    let data = RegisteredClassEntityData {
+                        dxf_name: "AEC_WALL".into(),
+                        cpp_class_name: "AecDbWall".into(),
+                        payload: payload.clone(),
+                        object_ids: object_ids.clone(),
+                        ..Default::default()
+                    };
+                    source
+                        .add_entity(EntityType::Extended(Box::new(ExtendedEntity { common, data: ExtendedEntityData::RegisteredClass(data) })))
+                        .unwrap();
+                }
+                let mut dwg = acadrust::DwgWriter::write_to_vec(&source).unwrap();
+                let mut doc = acadrust::DwgReader::from_stream(Cursor::new(dwg.clone())).read().unwrap();
+                let records =
+                    |doc: &CadDocument| doc.entities().filter(|e| matches!(e, EntityType::Line(_)) && e.common().raw_record.is_some()).count();
+                assert_eq!(records(&doc), 1);
+                application_objects(&mut doc);
+                assert_eq!(records(&doc), 1, "{version:?}: another entity's record");
+                for generation in 0..2 {
+                    let (dxf, notes) = dwg_to_dxf_noted(&dwg, Limits::DEFAULT).unwrap();
+                    assert!(!notes.iter().any(|n| n.contains("AEC_")), "{version:?} {generation}: {notes:?}");
+                    dwg = dxf_to_dwg_as(&dxf, "AC1032").unwrap();
+                    let doc = acadrust::DwgReader::from_stream(Cursor::new(dwg.clone())).read().unwrap();
+                    let Some(ObjectType::ProxyObject(object)) = doc.objects.get(&handle) else { panic!("{version:?} {generation}: proxy object") };
+                    assert_eq!(object.payload.data(), payload.data());
+                    for (h, graphics) in &walls {
+                        let Some(EntityType::Extended(e)) = doc.get_entity(Handle::from(*h)) else { panic!("{version:?} {generation}: {h:X}") };
+                        let ExtendedEntityData::Proxy(p) = &e.data else { panic!("{version:?} {generation}: {h:X} is no proxy") };
+                        assert_eq!((p.payload.data(), &p.object_ids), (payload.data(), &object_ids), "{version:?} {generation}: {h:X}");
+                        let drawn = e.common.graphic_data.clone().unwrap_or_else(|| p.graphics.data().to_vec());
+                        assert_eq!(&drawn, graphics, "{version:?} {generation}: {h:X}");
+                    }
+                }
+            }
+        }
+
+        /// A DXF with an Architecture drawing's records is written as DWG without them, and they are
+        /// counted like another application's (acadrust alone refuses the whole drawing), also an
+        /// object that goes with the entity that owns it.
+        #[test]
+        fn a_dxf_with_architecture_records_becomes_a_dwg() {
+            let dxf = "0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n20\n8\n0\n10\n0\n20\n0\n11\n5\n21\n0\n\
+                 0\nAEC_WALL\n5\n21\n8\n0\n100\nAecDbWall\n0\nABST_DUCT\n5\n22\n8\n0\n100\nAbstDuct\n0\nENDSEC\n\
+                 0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n3\nAEC_VARS\n350\n30\n\
+                 0\nAEC_VARS_DWG_SETUP\n5\n30\n330\nC\n100\nAecDbVarsDwgSetup\n70\n1\n\
+                 0\nAEC_ANCHOR\n5\n31\n330\n21\n100\nAecDbAnchor\n0\nENDSEC\n0\nEOF\n";
+            for version in ["AC1015", "AC1024", "AC1032"] {
+                let (dwg, unwritten) = dxf_to_dwg_noted(dxf.as_bytes(), version).unwrap();
+                for kind in ["AEC_WALL", "ABST_DUCT", "AEC_VARS_DWG_SETUP", "AEC_ANCHOR"] {
+                    assert_eq!(unwritten.get(kind), Some(&1), "{version}: {unwritten:?}");
+                }
+                let doc = acadrust::DwgReader::from_stream(Cursor::new(dwg)).read().unwrap();
+                assert!(doc.entities().any(|e| matches!(e, acadrust::entities::EntityType::Line(_))), "{version}");
+            }
+        }
+
         /// The database's own classes are not turned into another application's proxies; what is
         /// left without a DXF form is said, not dropped silently.
         #[test]
@@ -4635,7 +4808,7 @@ mod native {
         fn invalid_object_records_are_rejected() {
             for handle_bits in [-1, 1000] {
                 let raw = acadrust::entities::RawRecord { data: vec![0; 8], handle_bits, version: DxfVersion::AC1032 };
-                assert!(object_record(&raw, 42).is_err());
+                assert!(application_record(&raw, 42, false).is_err() && application_record(&raw, 42, true).is_err());
             }
             let mut doc = CadDocument::new();
             doc.classes.add_or_update(DxfClass::new("TESTCONTAINER", "xyzDbTestContainer"));
