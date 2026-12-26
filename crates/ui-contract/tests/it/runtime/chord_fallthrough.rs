@@ -14,7 +14,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{TextKey, TextOptions};
 use craft_ui::runtime::commands::{
     AppCatalog, Binding, CommandDef, CommandDefError, CommandInput, CommandScope, CommandSet, CommandState, CommandStates, Commands as _,
-    EditCommands, FirePhase, Scope, TypingRule, WindowCommand, declare_child,
+    EditCommands, FirePhase, FireSource, Scope, TypingRule, WindowCommand, declare_child,
 };
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
@@ -735,6 +735,30 @@ fn type_draft(frames: &mut Frames, draft: &Draft, mut show: impl FnMut(&mut Ui))
     frames.idle(2, &mut show);
     frames.frame(vec![Event::Text(DRAFT.into())], &mut show);
     frames.idle(1, &mut show);
+}
+
+/// A command `request_paste` fires with the `Key` source reaches the app after the clipboard delivery, and commits the
+/// focused text draft first, as the chord that fires it directly does.
+#[trial]
+fn a_requested_paste_fired_by_a_key_commits_the_focused_text_draft_first() {
+    let draft = Draft::default();
+    let mut show = |ui: &mut Ui| draft.show(ui);
+    let save = CommandDef::new(SAVE, "Save", Scope::app());
+    let catalog = AppCatalog::new(vec![save], 1).expect("the trial's catalog is taken");
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog));
+    type_draft(&mut frames, &draft, &mut show);
+    assert!(draft.uncommitted(), "the typed text is a draft before the paste");
+    take_output(&frames.ctx);
+    assert!(craft_ui::runtime::commands::request_paste(&frames.ctx, SAVE, FireSource::Key), "the save is enabled");
+    frames.idle(1, &mut show);
+    assert!(draft.uncommitted(), "the draft waits for the clipboard delivery");
+    frames.frame(vec![Event::Paste("clip".into())], &mut show);
+    let mut fired = take_output(&frames.ctx).fired;
+    frames.idle(1, &mut show);
+    fired.extend(take_output(&frames.ctx).fired);
+    assert!(fired.iter().any(|f| f.command.id == SAVE && f.pasted.is_some()), "the save reached the app with the clip: {fired:?}");
+    assert_eq!(*draft.commits.borrow(), [DRAFT], "the delivery committed the draft once");
 }
 
 /// sh.C10: a command a chord fires, a close of the root window and a file drop each commit the focused field's

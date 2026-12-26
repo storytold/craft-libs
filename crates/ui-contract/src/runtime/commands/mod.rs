@@ -82,6 +82,8 @@ pub struct AppCatalog {
     replaced: Arc<[(String, Vec<Binding>)]>,
     /// Which chords fire while a text component has the keyboard (`typing_rule`); `None` keeps the keymap's default.
     typing: Option<TypingRule>,
+    /// App-catalog command ids that read the clipboard when pasted (`CommandInput::paste_reads_clipboard`).
+    clipboard_readers: Arc<[String]>,
 }
 
 impl AppCatalog {
@@ -97,7 +99,14 @@ impl AppCatalog {
             }
             registry::index_id(&mut index, &def.command.key_text(), at)?;
         }
-        Ok(AppCatalog { defs: defs.into(), index: Arc::new(index), generation, replaced: Arc::from([]), typing: None })
+        Ok(AppCatalog {
+            defs: defs.into(),
+            index: Arc::new(index),
+            generation,
+            replaced: Arc::from([]),
+            typing: None,
+            clipboard_readers: Arc::from([]),
+        })
     }
 
     /// Gives the linked set's command `id` the default chords `bindings` in place of the set's own; an empty list drops
@@ -122,6 +131,27 @@ impl AppCatalog {
     pub fn typing_rule(mut self, rule: TypingRule) -> Self {
         self.typing = Some(rule);
         self
+    }
+
+    /// Marks the command `id` as reading the clipboard when pasted ([`CommandInput::paste_reads_clipboard`]): when
+    /// fired at the app without paste content from a menu, toolbar button, keytip or palette while
+    /// [`CommandInput::paste_reads_clipboard`] is on, the runtime asks the platform for the clipboard and delivers the
+    /// command with [`Fired::pasted`]; when fired by a paste chord, it carries the paste event's content in
+    /// [`Fired::pasted`] (and [`FrameOutput::declined`](crate::runtime::frame::FrameOutput::declined) when disabled).
+    #[must_use]
+    pub fn paste_reads_clipboard(mut self, id: impl Into<String>) -> Self {
+        let id = id.into();
+        if !self.clipboard_readers.iter().any(|existing| existing == &id) {
+            let mut readers = self.clipboard_readers.to_vec();
+            readers.push(id);
+            self.clipboard_readers = readers.into();
+        }
+        self
+    }
+
+    /// Whether `id` was marked as reading the clipboard via [`Self::paste_reads_clipboard`].
+    pub(crate) fn reads_clipboard(&self, id: &str) -> bool {
+        self.clipboard_readers.iter().any(|reader| reader == id)
     }
 
     /// The default chords the app gives the linked set's command `id`, when it replaced them.
@@ -697,10 +727,12 @@ impl CommandInput {
         self
     }
 
-    /// Whether the library's Paste ([`EditCommands::Paste`]), fired at the app by a menu row, a toolbar button or the
-    /// palette, first asks the platform for the clipboard in the pass that fires it and reaches the app with the
-    /// clipboard's content, as ⌘V does. Off (the default), it reaches the app at once with no content and the app
-    /// reads its clipboard itself.
+    /// Whether [`EditCommands::Paste`] (and any app command marked with [`AppCatalog::paste_reads_clipboard`]), fired
+    /// at the app by a menu row, a toolbar button or the palette, first asks the platform for the clipboard and reaches
+    /// the app with the clipboard's content, as ⌘V does. Off (the default), it reaches the app at once with no content
+    /// and the app reads its clipboard itself. The platform is asked in the pass that fires the command, unless another
+    /// request waits in the same viewport or input there is held for a later frame: then it is asked later, in queue
+    /// order.
     #[must_use]
     pub fn paste_reads_clipboard(mut self, on: bool) -> Self {
         self.paste_reads_clipboard = on;
@@ -839,8 +871,31 @@ pub fn fire(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -
     board::fire_from(ctx, &command.into(), source)
 }
 
-/// Requests a paste at a screen point; the delivered command carries the point with its content. The next clipboard
-/// delivery in this viewport completes the request. A new request replaces any previous pending point there.
+/// Requests the platform clipboard for `command` (for example an app paste variant such as keep-text-only or
+/// merge-formatting, or a fallback when the system clipboard cannot be opened); a clipboard delivery in this viewport
+/// then fires `command` with its [`Fired::pasted`] content and `source`. Accepted requests are delivered in queue
+/// order: only the first in line has asked the platform, a clipboard delivery fires that one, and the next then asks for
+/// itself. A request with no answer in four seconds is dropped, and the next one asks for itself. Input that cancels a
+/// read (a key or pointer press, Copy, Cut, an IME commit or lost focus) after the platform was asked drops every
+/// request still waiting, except a first one whose paste arrived ahead of that input; it also drops requests not yet sent
+/// because input is held for a later frame. Returns `false` when the command cannot run in the current scope or is
+/// disabled.
+///
+/// A paste event does not say which read it answers, so limits remain. V pressed while Ctrl (Cmd) is already held, or a
+/// bare Paste key, reaches egui only as the paste itself, which goes to the waiting request. A browser answers no
+/// `RequestPaste`, so there the user's next paste within four seconds goes to it. A request for another viewport counts
+/// as sent when the requesting pass ends, so input that viewport had not yet read can cancel it, and the answer then
+/// pastes as an ordinary paste. A `Copy` or `Cut` the app itself requested earlier in the same pass can cancel it too.
+pub fn request_paste(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -> bool {
+    if !crate::runtime::measure::effect(ctx, "commands::request_paste") {
+        return false;
+    }
+    board::request_paste(ctx, &command.into(), source)
+}
+
+/// Requests a paste at a screen point; the delivered command carries the point with its content. A clipboard
+/// delivery in this viewport completes the request, which waits in line and is dropped as [`request_paste`]'s are. A new
+/// point replaces one still waiting there; one that has asked the platform keeps its answer, and the new one asks next.
 pub fn request_paste_at(ctx: &Context, at: egui::Pos2) {
     if crate::runtime::measure::effect(ctx, "commands::request_paste_at") {
         board::request_paste_at(ctx, at);
