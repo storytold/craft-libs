@@ -22,7 +22,7 @@
 //! - `test/save-key`: a string literal in `SaveKey::new(..)` or `SaveKey::named(..)` that is not `crate_prefix.name`. The
 //!   call compiles and panics when it runs. This rule also reads code outside tests. A key from a constant or a
 //!   `format!` is not read, and neither are the calls under `#[should_panic]` and in a closure that `catch_unwind(..)` or a
-//!   helper named for a panic runs;
+//!   helper named for a panic runs. A closure in a local that the code also calls by its name elsewhere is read;
 //! - `test/name-count`: an assertion that the nodes of an access tree with a name are a number other than zero, when the
 //!   count looks at the name alone: `tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some("Save")).count()`.
 //!   One row or button can put its name on several nodes. A count is followed through a local that is not `mut`, a
@@ -33,7 +33,8 @@
 //!   `clip_rect`, `viewport`, `view`, `visible`, `shown`, `canvas_clip`. A view with another name, one axis of it
 //!   (`view.y_range()`), a view and a rect that a helper function compares, and a view looked up by a label or a role
 //!   pass. So does a center outside an assertion or held in a local, one that the test also clicks or moves to by the same
-//!   expression, and one whose rect another condition compares with the view, as for a row that is taller than the view;
+//!   expression, and one whose rect another condition compares with the view, as for a row that is taller than the view. To
+//!   print the center is no such use;
 //! - `test/window-os`: the test kit's `Windows::new()` or `::default()`, or `::with(..)` over `ShellInfo::default()`, in a
 //!   test that opens a window of the runtime (`WindowSpec`, `DocumentWindow`, `ViewportWindow`, `DockArea`,
 //!   `Palette::full_window`, `Mount::viewport`) and reads its level, owner or visibility (`.window_level`, `.owner`,
