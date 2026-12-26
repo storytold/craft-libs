@@ -171,7 +171,8 @@ fn nothing_is_open(disk: &Disk) -> Result<(), NotSent> {
     if let Some(open) = records().find(|record| record.stage == Stage::Sending) {
         return Err(NotSent::Unanswered(open.id.clone()));
     }
-    if records().any(Record::holds_up_the_next) {
+    // While another window has the change lock, a deletion here can hide the picture that the window found.
+    if records().any(Record::holds_up_the_next) || disk.found_after_deletion().iter().any(Record::holds_up_the_next) {
         return Err(NotSent::Busy);
     }
     listed.not_read.map_or(Ok(()), |error| Err(NotSent::Record(error)))

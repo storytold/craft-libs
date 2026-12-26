@@ -2,6 +2,7 @@
 //! and the picture spans the width a wider sibling sets. In a panel narrower than the plot's least width, it takes
 //! the panel's room.
 
+use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
@@ -70,6 +71,51 @@ fn a_preview_in_a_dialog_sized_from_its_content_sets_no_width() {
     let (wide_dialog, wide_preview) = shown(small, true);
     assert!(wide_preview.width() > preview.width() + 1.0, "the preview spans the wider column: {wide_preview:?} vs {preview:?}");
     assert_eq!(wide_dialog.width(), shown(large, true).0.width());
+}
+
+/// The rects of a preview and of the two buttons in the column after it, in a row sized from its content in a room
+/// `width` wide. The column fills its width with `fills`.
+fn preview_and_column(width: f32, fills: bool) -> [Rect; 3] {
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().show(ui, |ui, _| {
+            PreviewPane::state("Preview", PreviewState::Pending(None), &PreviewView::fitting()).show(ui);
+            let column = if fills { Stack::new().fill_width() } else { Stack::new() };
+            column.show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    Button::new("Selection").show(ui);
+                    Button::new("Image").show(ui);
+                });
+            });
+        });
+    });
+    fixture.room(vec2(width, 600.0)).settle();
+    ["Preview", "Selection", "Image"].map(|label| fixture.by_label(label).map_or(Rect::NOTHING, |target| target.rect))
+}
+
+// A preview takes the width it is offered, but a row sized from its content gives it the width it asks for in no room.
+// The column after it, whether it fills its width or not, has the room that width leaves, and shows every control whole.
+#[trial]
+fn a_column_after_a_preview_in_a_content_sized_row_shows_every_control() {
+    for fills in [true, false] {
+        let [preview, selection, image] = preview_and_column(800.0, fills);
+        assert!(preview.is_positive() && preview.right() <= selection.left(), "in a wide room: {preview:?} {selection:?}");
+        assert!(selection.is_positive() && selection.right() <= image.left(), "in a wide room: {selection:?} {image:?}");
+        // A room that the preview and the two buttons fill.
+        let width = image.right() + 1.0;
+        let [preview, short_selection, short_image] = preview_and_column(width, fills);
+        assert!(
+            short_image.is_positive() && short_image.right() <= width + 0.5,
+            "column fills {fills}: the last button at {short_image:?} in {width}"
+        );
+        assert!(
+            preview.is_positive() && preview.right() <= short_selection.left(),
+            "column fills {fills}: {preview:?} runs into {short_selection:?}"
+        );
+        assert!(short_selection.right() <= short_image.left(), "column fills {fills}: {short_selection:?} runs into {short_image:?}");
+        for (whole, short) in [(selection, short_selection), (image, short_image)] {
+            assert!((short.width() - whole.width()).abs() <= 0.5, "column fills {fills}: {whole:?} narrowed to {short:?}");
+        }
+    }
 }
 
 /// The opt-in document thumbnail grows at normal sizes and is capped in a short window.

@@ -96,6 +96,24 @@ fn a_margin_drag_is_clamped_by_the_opposite_edge_and_a_mirrored_even_page_swaps_
     assert!(after.margins.right > 90.0, "it moves the stored right margin: {}", after.margins.right);
 }
 
+/// The last move of a quick drag can come in the frame of its release: the margin edge goes to where the button went up.
+#[trial]
+fn a_margin_edge_takes_the_move_that_comes_with_the_release() {
+    use craft_ui::testing::pointer;
+    let start = PageEdges::new(Margins { top: 72.0, bottom: 72.0, left: 72.0, right: 90.0 });
+    let left_name = MarginHandlesWords::default().left;
+    let by = vec2(40.0, 0.0);
+    let (mut slow, want) = margin_rig(start, false);
+    let from = slow.by_label(left_name.as_str()).expect("the left margin edge").center();
+    slow.drag_at(from, by);
+    let (mut quick, edges) = margin_rig(start, false);
+    quick.drag_hold_at(from, by / 2.0);
+    let (want, half) = (want.borrow().margins.left, edges.borrow().margins.left);
+    assert!(half > 72.0 && want > half, "the drag is half way: {half} of {want}");
+    quick.frame(vec![pointer::moved(from + by), pointer::release(from + by), pointer::moved(from)]).settle();
+    assert_eq!(edges.borrow().margins.left, want, "the edge is where the button went up");
+}
+
 /// The texts that show once the pointer rests at `at` for the tooltip delay.
 fn texts_added_by_rest(fixture: &mut Fixture, at: egui::Pos2) -> Vec<String> {
     let before: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
