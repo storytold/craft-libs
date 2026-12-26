@@ -1106,9 +1106,12 @@ impl<'a> Mapper<'a> {
         }
         let explains =
             |to: (f64, f64)| layers.iter().all(|l| !differs(Fit::Frame { from, to }.apply(l.main.0, l.main.1, l.at, l.h, l.v).0, l.derived));
-        let across = layers.iter().find(|l| l.h == Some("STRETCH")).map(|l| from.0 + l.derived.0 - l.main.0);
-        let down = layers.iter().find(|l| l.v == Some("STRETCH")).map(|l| from.1 + l.derived.1 - l.main.1);
+        // A layer with nothing left along an axis comes out so in any smaller size: it can't say which.
+        let across = layers.iter().find(|l| l.h == Some("STRETCH") && l.derived.0 > 0.0).map(|l| from.0 + l.derived.0 - l.main.0);
+        let down = layers.iter().find(|l| l.v == Some("STRETCH") && l.derived.1 > 0.0).map(|l| from.1 + l.derived.1 - l.main.1);
         let laid_out = (across.unwrap_or(row.0), down.unwrap_or(row.1));
-        (!explains(row) && explains(laid_out)).then_some(laid_out)
+        // From a layer larger than its main, a size below nothing can come out: no instance has it.
+        let real = laid_out.0 >= 0.0 && laid_out.1 >= 0.0;
+        (real && !explains(row) && explains(laid_out)).then_some(laid_out)
     }
 }

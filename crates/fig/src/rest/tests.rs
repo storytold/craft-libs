@@ -1056,6 +1056,20 @@ fn a_layer_with_no_width_left_tells_nothing_of_the_width() {
 }
 
 #[test]
+fn a_layer_with_no_width_left_leaves_the_width_when_its_height_corrects_the_height() {
+    let case = StaleSize { pill_row: (30.0, 40.0), layer_size: (20.0, 20.0), layer_derived: (0.0, 10.0), ..StaleSize::default() };
+    let out = stale_size_case(case);
+    let height = pill_of(&out)["size"]["y"].as_f64();
+    assert_eq!((width(pill_of(&out)), height), (30.0, Some(30.0)), "{}", pill_of(&out));
+}
+
+#[test]
+fn a_layer_wider_than_its_main_gives_no_negative_size() {
+    let out = stale_size_case(StaleSize { layer_size: (100.0, 40.0), layer_derived: (20.0, 40.0), ..StaleSize::default() });
+    assert_eq!(width(pill_of(&out)), 70.0, "{}", pill_of(&out));
+}
+
+#[test]
 fn correcting_a_size_keeps_the_place_the_constraints_gave() {
     let pinned = |layer_derived| stale_size_case(StaleSize { pinned_right_in: Some(80.0), layer_derived, ..StaleSize::default() });
     let x = |out: &Mapped| pill_of(out)["absoluteBoundingBox"]["x"].as_f64().or_else(|| pill_of(out)["relativeTransform"][0][2].as_f64());
