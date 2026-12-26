@@ -1290,6 +1290,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
   PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
 
+### craft-ui: the menu bar's keys work while a text field has the keyboard
+
+- On Windows and Linux, F10 and a tap on Alt move the keyboard from a text field to the in-window menu bar, Escape gives
+  it back, and Alt with a title's letter opens that menu. They did nothing there. Fields that hold drafts (the zoom
+  field, a canvas text editor), shortcut recorders and keytips are as before, and AltGr and Alt codes still type. An app
+  whose fields use Alt themselves passes `MenuBarUi::alt_keys(false)`.
+
 ### craft-cloud-local: a root on a Windows network share is listed and saved to
 
 - On Windows, a `LocalBackend` whose root is on a network share, also one with a drive letter, lists its folders, makes
