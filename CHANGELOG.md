@@ -3579,6 +3579,11 @@ Breaking (migrate as shown):
   schema: readers reject version 1 and other unsupported versions. Builds predating this change
   cannot open version 2 files.
 
+### craft-dcl
+
+- New: a bounded parser for DCL dialog definition text, extracted from CADCraft
+  (storytold/cadcraft#3565) with its limits and tests.
+
 ### mesh-ops
 
 - `Mesh::append` now returns `Result<()>`, and callers must handle or propagate it. It returns

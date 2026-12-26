@@ -256,6 +256,7 @@ craft-pbr = { workspace = true, optional = true }
 craft-embroidery = { workspace = true, optional = true }
 craft-raster3d = { workspace = true, optional = true }
 craft-media-catalog = { workspace = true, optional = true }
+craft-dcl = { workspace = true, optional = true }
 craft-tablet = { workspace = true, optional = true }
 craft-fill-blend = { workspace = true, optional = true }
 craft-crop-geom = { workspace = true, optional = true }
@@ -482,6 +483,8 @@ crw = ["dep:craft-crw"]
 csv = ["dep:craft-csv"]
 
 dav = ["dep:craft-dav"]
+
+dcl = ["dep:craft-dcl"]
 
 dds = ["dep:craft-dds"]
 dds-parallel = ["dds", "craft-dds/parallel"]
