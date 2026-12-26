@@ -58,8 +58,10 @@
 //! Earlier builds kept one entry per account for all folders. The first time a folder uses an account
 //! that such a build signed in, the token is copied to the folder's own entry, on each computer the
 //! folder is used on. The earlier entry stays, because the installed applications may be using it.
-//! When they are not, nothing here removes it. The copy is the same session at the deployment, so
-//! ending it there ends it in both places.
+//! When they are not, nothing here removes it. The copy is the token that is in the earlier entry at
+//! that moment: when the installed applications have signed in to the account again since, it is the
+//! token of that sign-in. The copy is the same session at the deployment, so ending it there ends it
+//! in both places.
 //!
 //! An earlier build and one with this rule in the same portable folder share the account list and not
 //! the tokens: once the folder has its own entries, neither gets a token the other stores.
@@ -261,20 +263,52 @@ impl<S: TokenStore> Store<S> {
     /// Whether a readable token is stored for this account handle. An entry whose bytes are not a
     /// token answers `false`. A keychain that is locked or refuses the read is an error.
     ///
+    /// In a folder with its own entries, `true` can also mean a token that is only in the entry earlier
+    /// builds used and is not copied to the folder's own entry yet. The installed applications still
+    /// write and remove that entry.
+    ///
     /// Checked against isolation first, the same as every call that reaches the keychain. An
     /// isolated store answers [`Error::Isolated`] here too, before any keychain read.
     pub fn has_token(&self, id: &str) -> Result<bool, Error> {
         let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
         let Some(own) = self.own_entries(dir, || self.accounts())? else { return self.tokens.holds_token(id).map_err(Error::Keychain) };
-        let user = own.user(id);
-        match self.tokens.get(&user) {
-            Ok(Some(token)) => Ok(token != own_entries::cleared()),
-            Ok(None) if own.is_from_earlier_build(id) => self.tokens.holds_token(id).map_err(Error::Keychain),
-            Ok(None) => Ok(false),
+        match self.own_entry_holds_token(&own.user(id)).map_err(Error::Keychain)? {
+            Some(holds) => Ok(holds),
+            None if own.is_from_earlier_build(id) => self.tokens.holds_token(id).map_err(Error::Keychain),
+            None => Ok(false),
+        }
+    }
+
+    /// Whether the folder's own entry `user` holds a token, or `None` when there is no such entry.
+    fn own_entry_holds_token(&self, user: &str) -> Result<Option<bool>, String> {
+        match self.tokens.get(user) {
+            Ok(entry) => Ok(entry.map(|token| token != own_entries::cleared())),
             // Not a token, or a refused read. This tells the two apart. A keychain that answers now
             // can hold the note that there is no token.
-            Err(_) if !self.tokens.holds_token(&user).map_err(Error::Keychain)? => Ok(false),
-            Err(_) => Ok(self.tokens.get(&user).map_err(Error::Keychain)?.is_some_and(|token| token != own_entries::cleared())),
+            Err(_) if !self.tokens.holds_token(user)? => Ok(Some(false)),
+            Err(_) => Ok(Some(self.tokens.get(user)?.is_some_and(|token| token != own_entries::cleared()))),
+        }
+    }
+
+    /// Whether the entry this folder uses for `account` holds a token. A folder with its own entries
+    /// first copies a token that is only in the entry an earlier build used, and a copy that fails is
+    /// an error. [`Store::has_token`] answers `true` for such a token without copying it.
+    pub(crate) fn keeps_token(&self, account: &Account) -> Result<bool, Error> {
+        let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
+        let id = &account.id;
+        let Some(own) = self.own_entries(dir, || self.accounts())? else { return self.tokens.holds_token(id).map_err(Error::Keychain) };
+        if let Some(holds) = self.own_entry_holds_token(&own.user(id)).map_err(Error::Keychain)? {
+            return Ok(holds);
+        }
+        if !own.is_from_earlier_build(id) {
+            return Ok(false);
+        }
+        match self.tokens.get(id) {
+            Ok(None) => Ok(false),
+            Ok(found) => Ok(self.take_over(dir, account, found)?.is_some()),
+            // An entry whose bytes are not a token has none to copy.
+            Err(_) if !self.tokens.holds_token(id).map_err(Error::Keychain)? => Ok(false),
+            Err(why) => Err(Error::Keychain(why)),
         }
     }
 
