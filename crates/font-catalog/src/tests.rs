@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
@@ -631,6 +632,130 @@ fn a_font_that_could_not_be_opened_is_read_once_it_can_be() {
     let generation = cat.generation();
     cat.rescan();
     assert_eq!(cat.generation(), generation, "read once");
+}
+
+/// Has the system fail to read the file at `path` at `places`; an empty range lets it be read again.
+fn fail_reads(path: &Path, places: Range<u64>) {
+    let mut failing = crate::scan::FAILING_FILES.lock().unwrap();
+    failing.retain(|(file, _)| file != path);
+    failing.push((path.to_path_buf(), places));
+}
+
+/// A font file that opens but that the system fails to read is read again by every rescan, though its size and
+/// modification time stay the same. It keeps the faces its reads gave meanwhile, and a read that gives no more changes
+/// nothing.
+#[test]
+fn a_font_whose_read_failed_is_read_again_until_it_is_whole() {
+    let root = temp("read-failed");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("home/.local/share/fonts/Both.ttc");
+    let (one, two) = (font(&spec("One", "Regular", 400)), font(&spec("Two", "Regular", 400)));
+    // The collection's header takes 20 bytes.
+    let second = (20 + one.len()) as u64;
+    write(&file, collection(&[one, two]));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let reads = || crate::scan::FILES_READ.lock().unwrap().iter().filter(|path| **path == file).count();
+    // Rescans with the file failing at `places`: its families then, whether that changed the catalog, and how many times
+    // the file was read.
+    let rescan = |places: Range<u64>| {
+        fail_reads(&file, places);
+        let (generation, before) = (cat.generation(), reads());
+        cat.rescan();
+        let families: Vec<String> = cat.scanned_faces().into_iter().map(|face| face.family).collect();
+        (families.join(" "), cat.generation() != generation, reads() - before)
+    };
+    assert_eq!(rescan(0..u64::MAX), (String::new(), true, 1));
+    assert_eq!(rescan(0..u64::MAX), (String::new(), false, 1), "a second failure changes nothing");
+    assert_eq!(rescan(second..u64::MAX), ("One".into(), true, 1), "the part that can be read");
+    assert_eq!(rescan(second..u64::MAX), ("One".into(), false, 1), "nothing more of it");
+    assert_eq!(rescan(0..u64::MAX), ("One".into(), false, 1), "a worse read of the same file takes no face away");
+    assert_eq!(rescan(20..second), ("One Two".into(), true, 1), "the other part joins it");
+    assert_eq!(rescan(0..0), ("One Two".into(), true, 1), "still read again until a read is whole");
+    assert_eq!(rescan(0..0), ("One Two".into(), false, 0), "read whole, it is not read again");
+}
+
+/// A font read without one of its tables takes what that table says from a later read, also from one that fails at
+/// another font of the file.
+#[test]
+fn a_font_read_without_a_table_gets_it_from_a_later_read() {
+    let root = temp("table-read-failed");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("home/.local/share/fonts/Both.ttc");
+    // Without its `OS/2` table the style names the weight: 400.
+    let (one, two) = (font(&spec("One", "Regular", 700)), font(&spec("Two", "Regular", 500)));
+    let record = one[12..].chunks_exact(16).find(|record| record.starts_with(b"OS/2")).unwrap();
+    let os2 = 20 + u64::from(u32::from_be_bytes(record[8..12].try_into().unwrap()));
+    let second = (20 + one.len()) as u64;
+    write(&file, collection(&[one, two]));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let weights = |places: Range<u64>| {
+        fail_reads(&file, places);
+        cat.rescan();
+        cat.scanned_faces().into_iter().map(|face| (face.family, face.weight)).collect::<Vec<_>>()
+    };
+    assert_eq!(weights(os2..os2 + 1), [("One".into(), 400.0), ("Two".into(), 500.0)]);
+    assert_eq!(weights(second..u64::MAX), [("One".into(), 700.0), ("Two".into(), 500.0)]);
+    assert_eq!(weights(os2..os2 + 1), [("One".into(), 700.0), ("Two".into(), 500.0)], "a worse read takes nothing away");
+}
+
+/// A file with no data whose resource fork can't be looked at isn't taken for a file without fonts.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_suitcase_whose_fork_could_not_be_looked_at_is_read_once_it_can_be() {
+    let root = temp("suitcase-fork-failed");
+    let _remove = RemoveOnDrop(root.clone());
+    let dir = root.join("home/.local/share/fonts");
+    // With a font's name it is opened whatever its fork is; without one the fork tells whether it is a font.
+    let files = [("Case.ttf", "Named"), ("Case", "Plain")];
+    let fork = |name: &str| dir.join(format!("{name}.fork"));
+    for (name, _) in files {
+        write(&dir.join(name), b"");
+        // A link that leads to itself: looking at it is an error other than there being no file.
+        std::os::unix::fs::symlink(fork(name), fork(name)).unwrap();
+    }
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    assert!(cat.scanned_faces().is_empty());
+    let generation = cat.generation();
+    cat.rescan();
+    assert_eq!(cat.generation(), generation, "a second failure changes nothing");
+
+    for (name, family) in files {
+        std::fs::remove_file(fork(name)).unwrap();
+        write(&fork(name), crate::suitcase::tests::fork_of(&[font(&spec(family, "Regular", 400))]));
+    }
+    cat.rescan();
+    assert_eq!(&*cat.families(), ["Named", "Plain"]);
+}
+
+/// A file the system fails to read is an error of its own when it is added, and keeps the faces it has when it was saved
+/// again since.
+#[test]
+fn an_added_font_whose_read_fails_is_not_taken_for_a_damaged_one() {
+    let root = temp("added-read-failed");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("elsewhere/Both.ttc");
+    let both = |one, two| collection(&[font(&spec(one, "Regular", 400)), font(&spec(two, "Regular", 400))]);
+    write(&file, both("One", "Two"));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    // From the second font on.
+    let second = |one| (20 + font(&spec(one, "Regular", 400)).len()) as u64..u64::MAX;
+    for places in [0..u64::MAX, second("One")] {
+        fail_reads(&file, places.clone());
+        let added = cat.add_file(&file, Source::Document, &Limits::default());
+        assert!(matches!(added, Err(FontFileError::Io(_))), "{places:?}");
+    }
+    assert!(cat.families().is_empty());
+    fail_reads(&file, 0..0);
+    assert_eq!(cat.add_file(&file, Source::Document, &Limits::default()).unwrap().len(), 2);
+
+    rewrite_in_place(&file, &both("Three", "Four"), Duration::from_secs(2));
+    fail_reads(&file, second("Three"));
+    cat.rescan();
+    assert_eq!(&*cat.families(), ["One", "Two"], "a part of the new file can't be read");
+    fail_reads(&file, 0..0);
+    cat.rescan();
+    assert_eq!(&*cat.families(), ["Four", "Three"]);
 }
 
 /// Overwrites the file at `path` in place (same file, no rename), as a font editor exporting over the same name does,
@@ -1521,7 +1646,7 @@ fn parsing_a_replacement_file_does_not_assign_the_earlier_version_for_fallback()
     write(&path, collection(std::slice::from_ref(&draft)));
     let earlier = FileStamp::now(&path).unwrap();
     write(&path, collection(&[font(&spec("Other Sans", "Regular", 400)), draft]));
-    let mut faces = crate::scan::file_faces(&path, Limits::default().max_file_bytes, Source::App);
+    let mut faces = crate::scan::file_faces(&path, Limits::default().max_file_bytes, Source::App).unwrap();
     earlier.record_parse(&path, &mut faces);
 
     assert_eq!(faces[0].info.family, "Other Sans");

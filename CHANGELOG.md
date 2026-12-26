@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-catalog: a font whose read failed is read again by the next scan
+
+- A font file that opens but that the system then fails to read, as a network drive can for a moment, is read again by
+  each rescan until a read is whole. It stayed out of the catalog, or without some of its faces, until the file itself
+  changed. The faces read so far stay listed, and a rescan that reads no more leaves `Catalog::generation` as it is.
+- The same goes for a Mac suitcase font whose resource fork can't be looked at.
+- `Catalog::add_file` returns `FontFileError::Io` for a file that can't be opened or not read whole. It returned
+  `FontFileError::NotAFont`, or added the faces of the part it could read. An app that tells the two apart can offer to
+  try again.
+- A file added with `add_file` and saved again since keeps its faces while the system fails to read a part of it. It lost
+  the faces of that part, and no later scan read them.
+
 ### craft-ui-widgets: a tile grid's scroll bar covers no tile
 
 - The columns of a `TileGrid` with `ColumnRule::Exactly` or `ColumnRule::FillRow` share the width the scroll bar leaves

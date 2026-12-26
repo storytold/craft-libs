@@ -348,16 +348,17 @@ fn a_file_the_system_failed_to_read_whole_is_not_saved() {
     let (one, two) = (font(&spec("One", "Regular", 400)), font(&spec("Two", "Regular", 400)));
     let half = (20 + one.len()) as u64;
     let both = collection(&[one.clone(), two]);
+    // The faces read, each with whether its own font was only partly read, and whether the file was.
     let partly = |bytes: &[u8], fails| {
         let file = Failing(std::io::Cursor::new(bytes.to_vec()), fails);
-        let faces = scan::reader_faces(file, scan::MAX_FACES, MAX_SCAN_READ, Path::new("/Both.ttc"), Source::System);
-        faces.iter().map(|f| (f.info.family.clone(), f.partly_read)).collect::<Vec<_>>()
+        let (faces, failed) = scan::reader_faces(file, scan::MAX_FACES, MAX_SCAN_READ, Path::new("/Both.ttc"), Source::System);
+        (faces.iter().map(|f| (f.info.family.clone(), f.partly_read)).collect::<Vec<_>>(), failed.is_some())
     };
-    let one_face = |partly_read| [("One".to_owned(), partly_read)];
-    assert_eq!(partly(&both, Fails::Read(half)), one_face(true));
-    assert_eq!(partly(&both, Fails::Seek(half)), one_face(true));
-    assert_eq!(partly(&one, Fails::Size), one_face(true), "its size is not known");
-    assert_eq!(partly(&both[..half as usize], Fails::Never), one_face(false), "a file cut short stays so");
+    let one_face = |partly_read, failed| (vec![("One".to_owned(), partly_read)], failed);
+    assert_eq!(partly(&both, Fails::Read(half)), one_face(false, true));
+    assert_eq!(partly(&both, Fails::Seek(half)), one_face(false, true));
+    assert_eq!(partly(&one, Fails::Size), one_face(true, true), "its size is not known");
+    assert_eq!(partly(&both[..half as usize], Fails::Never), one_face(false, false), "a file cut short stays so");
 
     let file = root.join("home/.local/share/fonts/Both.ttc");
     write(&file, &both);
@@ -372,7 +373,7 @@ fn a_file_the_system_failed_to_read_whole_is_not_saved() {
         SavedList::parse(&list).unwrap().take(&scanned).is_some()
     };
     assert!(saved(&mut state));
-    state.files.values_mut().for_each(|cached| cached.faces[0].partly_read = true);
+    state.files.values_mut().for_each(|cached| cached.unread = true);
     assert!(!saved(&mut state));
 }
 

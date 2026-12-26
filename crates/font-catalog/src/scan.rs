@@ -216,8 +216,8 @@ pub(crate) struct Face {
     /// Whether it is in a font store file that the store's manifest doesn't list, such as an
     /// earlier build of a font that another program held open during the update.
     pub unlisted: bool,
-    /// Whether the system failed to read a part of its file, which can hold more faces then. Such a file isn't in the
-    /// saved font list.
+    /// Whether the system failed to read one of the font's tables, or its file's size, so the font can have more faces
+    /// and the face other properties. A later scan that reads more of the font replaces its faces.
     pub partly_read: bool,
 }
 
@@ -834,31 +834,82 @@ pub(crate) fn data_faces_with_color_bitmaps(data: &[u8], max_faces: u32, path: O
 
 /// The faces of the font file at `path`, reading only its table directories and `name`, `fvar`
 /// and `OS/2` tables, at most `max_read` bytes in all: a scan opens thousands of files, many of
-/// them megabytes long. A Mac suitcase font's `sfnt` resources are read instead.
-pub(crate) fn file_faces(path: &Path, max_read: u64, source: Source) -> Vec<Face> {
-    confined_faces(path, max_read, source, None, false).unwrap_or_default().0
+/// them megabytes long. A Mac suitcase font's `sfnt` resources are read instead. An error when the
+/// file can't be opened or the system fails to read one of those parts, also when it read others.
+pub(crate) fn file_faces(path: &Path, max_read: u64, source: Source) -> Result<Vec<Face>, FontFileError> {
+    let read = confined_faces(path, max_read, source, None, false)?;
+    match read.failed {
+        Some(error) => Err(error.into()),
+        None => Ok(read.faces),
+    }
 }
 
 /// Every font file the tests' catalogs read, on any thread, in order. A test counts the ones in its own folder.
 #[cfg(test)]
 pub(crate) static FILES_READ: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-/// [`file_faces`] of a file found under `confinement`, and with `identify` which file was opened and its state after it
-/// was read (`path` can lead to another one before and later), where the system tells. An error when the file can't be
-/// opened or is outside its folders.
+/// The files the tests can't read whole, and the places where a read of them fails.
+#[cfg(test)]
+pub(crate) static FAILING_FILES: std::sync::Mutex<Vec<(PathBuf, std::ops::Range<u64>)>> = std::sync::Mutex::new(Vec::new());
+
+/// A file that the system fails to read at the places `failing`.
+#[cfg(test)]
+struct FailingFile<'a> {
+    file: &'a std::fs::File,
+    failing: std::ops::Range<u64>,
+}
+
+#[cfg(test)]
+impl<'a> FailingFile<'a> {
+    /// `file`, opened at `path`, failing where [`FAILING_FILES`] says.
+    fn of(file: &'a std::fs::File, path: &Path) -> Self {
+        let failing = FAILING_FILES.lock().unwrap().iter().find(|(failing, _)| failing == path).map(|(_, places)| places.clone());
+        Self { file, failing: failing.unwrap_or_default() }
+    }
+}
+
+#[cfg(test)]
+impl std::io::Read for FailingFile<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::Seek as _;
+        let at = self.file.stream_position()?;
+        if self.failing.contains(&at) { Err(std::io::Error::other("bad sector")) } else { std::io::Read::read(&mut self.file, buf) }
+    }
+}
+
+#[cfg(test)]
+impl std::io::Seek for FailingFile<'_> {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        std::io::Seek::seek(&mut self.file, to)
+    }
+}
+
+/// What [`confined_faces`] read of a file.
+#[derive(Default)]
+pub(crate) struct FileFaces {
+    pub faces: Vec<Face>,
+    /// Which file was opened and its state after it was read, where that was asked for and the system tells.
+    pub opened: Option<Identity>,
+    /// Why the system failed to read a part of the file, which can hold more faces then.
+    pub failed: Option<std::io::Error>,
+}
+
+/// The faces of a file found under `confinement`, read as [`file_faces`] does, and with `identify` which file was opened
+/// (`path` can lead to another one before and later). The faces read are also given when the system failed to read a part
+/// of the file ([`FileFaces::failed`]). An error when the file can't be opened or is outside its folders.
 pub(crate) fn confined_faces(
     path: &Path,
     max_read: u64,
     source: Source,
     confinement: Option<&Confinement>,
     identify: bool,
-) -> Result<(Vec<Face>, Option<Identity>), FontFileError> {
+) -> Result<FileFaces, FontFileError> {
     #[cfg(test)]
     FILES_READ.lock().unwrap().push(path.to_path_buf());
-    if crate::suitcase::is_suitcase(path) {
+    if crate::suitcase::check_suitcase(path)? {
         let size = crate::suitcase::fork_size(path)?;
         if size > max_read {
-            return Ok((vec![], None));
+            return Ok(FileFaces::default());
         }
         let mut faces = Vec::new();
         let (fonts, opened) = crate::suitcase::scan_fonts(path, confinement)?;
@@ -869,12 +920,16 @@ pub(crate) fn confined_faces(
                 faces.push(face);
             }
         }
-        return Ok((faces, opened.filter(|_| identify).map(|fork| Identity::of_suitcase(path, &fork))));
+        let opened = opened.filter(|_| identify).map(|fork| Identity::of_suitcase(path, &fork));
+        return Ok(FileFaces { faces, opened, failed: None });
     }
     let file = confined::open_font(path, confinement)?;
-    let faces = reader_faces(&file, MAX_FACES, max_read, path, source);
-    let opened = identify.then(|| file.metadata().ok()).flatten();
-    Ok((faces, opened.map(|meta| Identity::of(path, &meta))))
+    let reader = &file;
+    #[cfg(test)]
+    let reader = FailingFile::of(reader, path);
+    let (faces, failed) = reader_faces(reader, MAX_FACES, max_read, path, source);
+    let opened = identify.then(|| file.metadata().ok()).flatten().map(|meta| Identity::of(path, &meta));
+    Ok(FileFaces { faces, opened, failed })
 }
 
 /// Opens `path` for reading without blocking on a FIFO (`O_NONBLOCK`; it changes nothing for a regular file).
@@ -889,22 +944,44 @@ pub(crate) fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
     o.open(path)
 }
 
-pub(crate) fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, max_read: u64, path: &Path, source: Source) -> Vec<Face> {
+/// The faces of the font file that `file` reads, and the first error of the system failing to read a part that is in the
+/// file, which can hold more faces then. Reading past a damaged file's end is no such failure.
+pub(crate) fn reader_faces(
+    mut file: impl std::io::Read + std::io::Seek,
+    max_faces: u32,
+    max_read: u64,
+    path: &Path,
+    source: Source,
+) -> (Vec<Face>, Option<std::io::Error>) {
     use std::io::SeekFrom;
     let mut read = 0u64;
-    let end = file.seek(SeekFrom::End(0));
-    // The system failed to read a part that is in the file; reading past a damaged file's end is no such failure.
-    let failed = std::cell::Cell::new(end.is_err());
-    let file_len = end.unwrap_or(0);
+    let (file_len, mut failed) = match file.seek(SeekFrom::End(0)) {
+        Ok(len) => (len, None),
+        Err(error) => (0, Some(error)),
+    };
+    let sized = failed.is_none();
+    // How many reads failed, to tell which fonts of the file they were for.
+    let failures = std::cell::Cell::new(0usize);
     let mut read_at = |offset: u64, len: usize| -> Option<Vec<u8>> {
         read = read.checked_add(u64::try_from(len).ok()?).filter(|r| *r <= max_read)?;
         let mut buf = vec![0; len];
-        let done = file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(&mut buf));
-        done.inspect_err(|e| failed.set(failed.get() || e.kind() != std::io::ErrorKind::UnexpectedEof)).ok()?;
-        Some(buf)
+        match file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(&mut buf)) {
+            Ok(()) => Some(buf),
+            Err(error) => {
+                // Also a read that ended early, before the end of the file as it was measured.
+                let past_end = offset.saturating_add(len as u64) > file_len;
+                if !(past_end && error.kind() == std::io::ErrorKind::UnexpectedEof) {
+                    failures.set(failures.get() + 1);
+                    if failed.is_none() {
+                        failed = Some(error);
+                    }
+                }
+                None
+            }
+        }
     };
     let be32 = |b: &[u8], at: usize| b.get(at..at + 4).and_then(|s| s.try_into().ok()).map(u32::from_be_bytes);
-    let Some(head) = read_at(0, 12) else { return vec![] };
+    let Some(head) = read_at(0, 12) else { return (vec![], failed) };
     let starts: Vec<u32> = if head.starts_with(b"ttcf") {
         // A damaged count is capped by what the file can hold.
         let fits = u32::try_from(file_len.saturating_sub(12) / 4).unwrap_or(u32::MAX);
@@ -913,9 +990,10 @@ pub(crate) fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_fac
     } else {
         vec![0]
     };
-    let mut faces: Vec<Face> = (0u32..)
+    let faces: Vec<Face> = (0u32..)
         .zip(starts)
         .filter_map(|(index, start)| {
+            let before = failures.get();
             let dir = read_at(start.into(), 12)?;
             let tables = usize::from(u16::from_be_bytes(dir.get(4..6)?.try_into().ok()?));
             let records = read_at(u64::from(start) + 12, tables * 16)?;
@@ -938,18 +1016,16 @@ pub(crate) fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_fac
             }
             let refs: Vec<(&[u8; 4], &[u8])> = tables.iter().map(|(t, d)| (*t, d.as_slice())).collect();
             let font = sfnt_of(&refs)?;
-            Some(font_faces(&skrifa::FontRef::new(&font).ok()?, outlines, index, Some(path), source))
+            let mut faces = font_faces(&skrifa::FontRef::new(&font).ok()?, outlines, index, Some(path), source);
+            for face in &mut faces {
+                face.info.file_bytes = Some(file_len);
+                face.partly_read = !sized || failures.get() > before;
+            }
+            Some(faces)
         })
         .flatten()
-        .map(|mut face| {
-            face.info.file_bytes = Some(file_len);
-            face
-        })
         .collect();
-    for face in &mut faces {
-        face.partly_read = failed.get();
-    }
-    faces
+    (faces, failed)
 }
 
 /// A font file holding `tables` (tag, data), sorted by tag as table directories are.
