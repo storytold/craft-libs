@@ -492,8 +492,9 @@ impl Ledger {
                     if f.state == State::Active {
                         drop_replaced(f);
                     }
-                    // An earlier copy that can't be deleted yet never goes back.
-                    if f.state == State::Adding || f.replacing.is_none() {
+                    // An earlier copy that can't be deleted yet never goes back. The listed copy itself
+                    // does, once the file another program put in its place is gone.
+                    if f.state == State::Adding || f.replacing.as_ref().is_none_or(|sha| *sha == f.sha256) {
                         restore_removing(&f.path);
                     }
                 }
@@ -780,7 +781,7 @@ impl FontStore {
     /// Takes the family's copies out of the OS user font folder, from the user's own action. Only
     /// files the ledger lists go, and only while unchanged: returns the ones left in place because
     /// they changed since (or were moved or linked elsewhere). [`Error::NotAllowed`] for an agent,
-    /// [`Error::Io`] when a copy can't be deleted, or one that a crash left aside can't be read.
+    /// [`Error::Io`] when a copy can't be read or deleted.
     /// It blocks: call it off the UI thread.
     pub fn withdraw(&self, source: &str, name: &str) -> Result<Vec<PathBuf>, Error> {
         if self.caller != Caller::User {
@@ -1333,7 +1334,7 @@ fn delete_aside(f: &LedgerFile) -> Result<(), Error> {
 /// Unregisters a listed copy and moves it aside, for [`delete_aside`]: `Ok(true)` when it is out
 /// of its place (or already was), `Ok(false)` when it isn't the store's or changed, and stays.
 /// The file is checked once aside, so one changed in the meantime goes back. A copy that is
-/// [`LedgerFile::left_aside`] is checked too, and one that can't be read is an error.
+/// [`LedgerFile::left_aside`] is checked too. One that can't be read is an error and stays.
 fn take_aside(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Result<bool, Error> {
     let what = || format!("removing {}", f.path.display());
     let removing = aside(&f.path, "removing");
@@ -1356,11 +1357,15 @@ fn take_aside(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Result<bool, 
         return Ok(true);
     }
     std::fs::rename(&f.path, &removing).map_err(io(what()))?;
-    if file_sha256(&removing).as_ref() == Some(&f.sha256) {
-        Ok(true)
-    } else {
-        std::fs::rename(&removing, &f.path).map_err(io(what()))?;
-        Ok(false)
+    let found = try_file_sha256(&removing);
+    if found.as_ref().is_ok_and(|sha| *sha == f.sha256) {
+        return Ok(true);
+    }
+    std::fs::rename(&removing, &f.path).map_err(io(what()))?;
+    match found {
+        // It can't be checked, so it stays listed for the next withdrawal.
+        Err(e) if f.path.is_file() => Err(io(what())(e)),
+        _ => Ok(false),
     }
 }
 

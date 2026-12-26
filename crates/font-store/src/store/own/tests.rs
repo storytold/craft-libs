@@ -1123,6 +1123,39 @@ fn a_copy_left_aside_stays_listed_when_the_same_file_goes_again() {
     assert_eq!(f.store.available_files(SOURCE, "My Sans"), [copy]);
 }
 
+/// The same where the system needs no registration, so the copy is already listed as active.
+#[cfg(unix)]
+#[test]
+fn an_active_copy_left_aside_goes_back_when_the_same_file_goes_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let copy = withdrawal_stopped(&f);
+    let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+    std::fs::copy(&copy, &aside).unwrap();
+    let set_mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(&aside, 0o000);
+    if std::fs::read(&aside).is_ok() {
+        return; // Modes don't hold root back.
+    }
+    f.install(&[&font("Other Sans", "Regular", 500)]);
+    // Changes to another family settle this one too.
+    f.store.make_available(SOURCE, "Other Sans").unwrap();
+    assert!(aside.exists());
+    assert_eq!(f.store.pending_files(SOURCE, "My Sans"), [""; 0], "the copy is active");
+    std::fs::remove_file(&copy).unwrap();
+    f.store.withdraw(SOURCE, "Other Sans").unwrap();
+    assert!(copy.is_file() && !aside.exists());
+    // It still can't be read, so it isn't known to be unchanged: it stays, listed.
+    let withdrawn = f.store.withdraw(SOURCE, "My Sans");
+    assert!(matches!(withdrawn, Err(Error::Io { .. })), "{withdrawn:?}");
+    assert!(copy.is_file() && !aside.exists());
+    assert_eq!(f.store.available_files(SOURCE, "My Sans"), std::slice::from_ref(&copy));
+
+    set_mode(&copy, 0o644);
+    assert!(f.store.withdraw(SOURCE, "My Sans").unwrap().is_empty());
+    assert!(!copy.exists() && !f.store.is_available(SOURCE, "My Sans"));
+}
+
 /// The ledger is about as large as one that is read may be. A withdrawal lists more in it before it
 /// deletes the copies.
 #[test]
