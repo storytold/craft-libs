@@ -1387,3 +1387,19 @@ fn a_format_sharing_a_native_name_is_refused() {
     assert!(!BUILT_IN.register());
     assert_eq!(super::win_formats::app_mime("Test Fragment"), Some(TEST_FRAGMENT.mime));
 }
+
+// Windows' list of formats starts over when it is asked again after its end, which must not look like a format more
+// than the listed ones: Paste would stay enabled over a picture.
+#[cfg(windows)]
+#[test]
+fn a_format_list_that_starts_over_is_listed_whole() {
+    for (count, whole) in [(0, true), (1, true), (63, true), (64, true), (65, false), (200, false)] {
+        let mut next = 0;
+        let starts_over = std::iter::from_fn(|| {
+            next = if next == count { 0 } else { next + 1 };
+            (next != 0).then_some(next)
+        });
+        let listed = super::windows::all_listed(starts_over);
+        assert_eq!(listed, whole.then(|| (1..=count).collect::<Vec<u32>>()), "{count} formats");
+    }
+}

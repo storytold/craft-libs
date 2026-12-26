@@ -1131,6 +1131,14 @@ pub fn sub(base: Id, tag: impl Hash + Debug) -> Id {
     base.with(Sub(tag))
 }
 
+/// The id of the popup `name` that `opener` opens (`contract::PopupHandle`).
+pub(crate) fn popup_id(opener: Id, name: &str) -> Id {
+    sub(opener, ("popup", name))
+}
+
+/// The name a text field registers its own menu under (`contract::EDIT_MENU`).
+pub(crate) const EDIT_MENU: &str = "edit";
+
 /// The slot a container with no binding or save key keeps its open state in for the session (`body::open`). A dialog
 /// host forgets it for each layer of a dialog it removed (`overlay::end_stack_dialog`), so a dialog that closed itself
 /// and opens again under the same id opens.

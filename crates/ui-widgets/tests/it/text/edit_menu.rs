@@ -202,12 +202,12 @@ fn an_edit_command_fired_from_elsewhere_reaches_the_focused_field() {
     assert_eq!(*rig.text.borrow(), "");
 }
 
-/// Cut, Copy and Delete need a selection; Paste, Undo and Select All do not.
+/// Cut, Copy and Delete need a selection; Paste and Select All do not.
 #[trial]
 fn the_edit_menu_offers_cut_copy_and_delete_only_with_a_selection() {
     let mut rig = rig();
     let selection_rows = ["Cut", "Copy", "Delete"];
-    let always_rows = ["Paste", "Undo", "Select All"];
+    let always_rows = ["Paste", "Select All"];
     let disabled = |rig: &Rig, row: &str| {
         let target = rig.fixture.by_label(row).unwrap_or_else(|| panic!("the edit menu has {row}"));
         rig.fixture.tree().is_disabled_key(target.node)

@@ -609,6 +609,8 @@ struct Vantage {
     edits: Option<EditSet>,
     /// Those of `edits` that do nothing now, read with them.
     inactive: Option<EditSet>,
+    /// The command comes from the focused text part's own edit menu, which answers for that part alone.
+    own_menu: bool,
 }
 
 impl Vantage {
@@ -925,6 +927,13 @@ impl Board {
         reads.focus = true;
         let dialog_open = from.modal_open || from.dialog_keys;
         let number = *self.numbers.get(command.id.as_str())?;
+        // A part's own edit menu asks the part alone, not the dialog around it that keeps a history of its own.
+        if from.own_menu
+            && let Some(edit) = self.registry.edit_of(&command.id)
+            && from.edits.is_some_and(|edits| edits.contains(edit))
+        {
+            return Some(Declaration::Focused { inactive: from.inactive.is_some_and(|inactive| inactive.contains(edit)) });
+        }
         let published = self.modal_published.iter().chain(&self.modal_published_last).find(|(published, _)| *published == number);
         if let Some(id) = published.and_then(|(_, id)| *id).filter(|_| dialog_open) {
             return Some(Declaration::Instance(id));
@@ -1866,7 +1875,8 @@ fn out_of_menu(ctx: &Context, menu: Id) -> Option<Vantage> {
     let out = focus::out_of_menus(ctx, Some(menu))?;
     let rec = focus::stop_rec(ctx, out.to)?;
     let scopes = focus::scope_chain(ctx, &rec);
-    Some(vantage_under(ctx, out.root, Some((rec, scopes))))
+    let own_menu = out.root == crate::runtime::memory::popup_id(out.to.0, crate::runtime::memory::EDIT_MENU);
+    Some(Vantage { own_menu, ..vantage_under(ctx, out.root, Some((rec, scopes))) })
 }
 
 /// The vantage of the window under the layer `layer` once it closes, with focus on `stop` (and its scope chain): the
@@ -1896,6 +1906,7 @@ fn vantage_under(ctx: &Context, layer: Id, stop: Option<(focus::StopRec, Vec<Id>
             focused: vec![(viewport, chain)],
             edits: Some(edits),
             inactive: Some(inactive),
+            own_menu: false,
         }
     })
 }

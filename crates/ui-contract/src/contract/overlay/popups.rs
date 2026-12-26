@@ -6,7 +6,7 @@ use crate::contract::{BindMut, Component, Cx};
 use crate::runtime::access::PopupShown;
 use crate::runtime::egui::areas::{self};
 use crate::runtime::frame;
-use crate::runtime::memory::{MemoryStage, sub};
+use crate::runtime::memory::{MemoryStage, popup_id, sub};
 use crate::runtime::overlay::{self, CloseReason};
 use crate::runtime::pass_state;
 use craft_behavior::Intent;
@@ -22,7 +22,7 @@ pub struct PopupHandle {
 
 impl PopupHandle {
     pub(crate) fn new(opener: Id, name: &'static str) -> Self {
-        PopupHandle { id: sub(opener, ("popup", name)), name }
+        PopupHandle { id: popup_id(opener, name), name }
     }
 
     /// The popup of the repeat `index` of this name: a component with one popup per part or per entry gives each its

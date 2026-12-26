@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 /// The popup name of a text part's edit menu: step 8b registers it for every text part, and the text control opens
 /// and shows it from its `overlay` hook.
-pub const EDIT_MENU: &str = "edit";
+pub const EDIT_MENU: &str = crate::runtime::memory::EDIT_MENU;
 
 /// The adapter state and the row responsible for its draft share the component's shown lifetime.
 #[derive(Clone, Default)]
@@ -99,6 +99,11 @@ pub(crate) fn arrive_again(ctx: &egui::Context, id: egui::Id) {
 /// The selection the text part of the component `id` held when its edit menu took the focus, while the menu is open.
 pub(crate) fn held_selection(memory: &mut MemoryStage, id: egui::Id) -> Option<(usize, usize)> {
     memory.shown::<TextMemory>(state_id(id)).text.held_selection
+}
+
+/// Whether the edit menu of the component `id` is open and there was no text to paste when it opened.
+pub(crate) fn nothing_to_paste(memory: &mut MemoryStage, id: egui::Id) -> bool {
+    memory.shown::<TextMemory>(state_id(id)).text.nothing_to_paste == Some(true)
 }
 
 /// Whether the text part of the component `id` has a typing run open, as its last pass left it.
@@ -912,6 +917,12 @@ fn prepare(
         _ => ink,
     };
     let held = core.popup(EDIT_MENU).is_open_in(core);
+    state.nothing_to_paste = held.then(|| {
+        state
+            .nothing_to_paste
+            .filter(|_| !crate::runtime::egui::input::window_came_back(&ctx))
+            .unwrap_or_else(|| crate::runtime::egui::clipboard::with(&ctx, |clipboard| clipboard.lacks(&[craft_platform::clipboard::TEXT])))
+    });
     // The text the part shows now: its resting text while it is idle and has one, else the value's own.
     let current = decl.options.resting.as_deref().filter(|_| !focused && !held && state.draft.is_none()).unwrap_or(&decl.shown);
     // A menu bar or a menu the keyboard goes back to the part from has the focus: their Cut and Copy act on the
