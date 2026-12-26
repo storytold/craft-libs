@@ -186,6 +186,36 @@ fn the_record_of_a_removed_row_goes_after_a_month() {
 }
 
 #[test]
+fn the_record_of_a_removed_row_with_work_left_stays_after_a_month() {
+    let job = json!({ "job": "needle_job", "media": "needle_media", "file": "/none.png", "removed": true });
+    let cases = [
+        // The stage, whether it is private, since when ArtCraft has no such job, and whether work is left.
+        ("started", "not_yet", None, true),
+        ("finished", "yes", None, true),
+        ("finished", "failed", None, true),
+        ("saved", "failed", None, true),
+        ("saved", "yes", None, false),
+        ("failed", "not_yet", Some(100), true),
+        ("failed", "not_yet", None, false),
+    ];
+    for (stage, private, missing_since, work) in cases {
+        let studio = Studio::new();
+        let mut record = job.clone();
+        record["stage"] = json!(stage);
+        record["private"] = json!(private);
+        record["missing_since"] = json!(missing_since);
+        let id = studio.write(record);
+        let file = studio.dir().join(format!("{ID}.json"));
+        let changed = SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(changed).unwrap();
+        let next_start = studio.records_of(&mira());
+        let expected = if work { vec![id] } else { Vec::new() };
+        assert_eq!(next_start.unfinished().unwrap(), expected, "{stage}, {private}, {missing_since:?}");
+        assert_eq!(file.exists(), work, "{stage}, {private}, {missing_since:?}");
+    }
+}
+
+#[test]
 fn the_newest_press_comes_first() {
     let studio = Studio::new();
     for (n, pressed_at) in [(1, 30), (2, 50), (3, 40)] {
