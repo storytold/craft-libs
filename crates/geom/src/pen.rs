@@ -56,13 +56,16 @@ impl Rect {
     }
 }
 
-/// Indices of at most [`MAX_GESTURE_POINTS`] × 8 points spread evenly over `len`, the final point
-/// included, so a long stroke's release endpoint is not cut off by the work limit.
+/// Indices of at most [`MAX_GESTURE_POINTS`] × 8 points of a stroke of `len` points: its leading
+/// ones and its final one, so the work limit never cuts off a stroke's release endpoint.
 fn bounded_indices(len: usize) -> impl Iterator<Item = usize> {
     let limit = MAX_GESTURE_POINTS.saturating_mul(8);
-    let (count, step) = if len > limit { (limit, (len - 1) as f32 / (limit - 1) as f32) } else { (len, 1.0) };
     let last = len.saturating_sub(1);
-    (0..count).map(move |k| ((k as f32 * step).round() as usize).min(last))
+    let over = len > limit;
+    // The leading points keep the stroke's start as it was read before; the last one is the
+    // release endpoint, which the prefix limit would otherwise drop.
+    let head = if over { limit - 1 } else { len };
+    (0..head).chain(over.then_some(last))
 }
 
 /// Page points a gesture is recognised from: non-finite entries dropped, coordinates clamped to
@@ -141,20 +144,23 @@ pub fn sample(p: &[[f32; 2]], n: usize) -> Vec<[f32; 2]> {
     if n == 1 {
         return vec![first];
     }
-    let total = path_len(p);
+    let total: f64 = p.windows(2).map(|w| dist(w[0], w[1]) as f64).sum();
     if total <= 0.0 {
         return vec![first; n];
     }
-    let step = total / (n - 1) as f32;
+    // Each sample's target comes from its own index, so a long list of samples keeps its count
+    // instead of drifting off the end of the path.
+    let step = total / (n - 1) as f64;
     let mut out = Vec::with_capacity(n);
-    let (mut want, mut walked) = (0.0f32, 0.0f32);
+    let (mut next, mut walked) = (0usize, 0.0f64);
     for w in p.windows(2) {
         let (a, b) = (w[0], w[1]);
-        let len = dist(a, b);
-        while out.len() < n - 1 && want <= walked + len {
+        let len = dist(a, b) as f64;
+        while next < n - 1 && (next as f64) * step <= walked + len {
+            let want = (next as f64) * step;
             let t = if len > 0.0 { ((want - walked) / len).clamp(0.0, 1.0) } else { 0.0 };
-            out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
-            want += step;
+            out.push([a[0] + (b[0] - a[0]) * t as f32, a[1] + (b[1] - a[1]) * t as f32]);
+            next += 1;
         }
         walked += len;
     }
@@ -478,6 +484,12 @@ mod tests {
         pts.push([100.0, 100.0]);
         assert_eq!(clean(&pts, 200.0, 200.0), vec![[0.0, 0.0], [100.0, 100.0]]);
         assert_eq!(vertical_extent(&pts, 200.0), Some((0.0, 100.0)));
+        let long: Vec<[f32; 2]> = (0..=MAX_GESTURE_POINTS * 8).map(|i| [i as f32 * 0.1, 100.0]).collect();
+        let start = long[0];
+        let end = long[long.len() - 1];
+        let cleaned = clean(&long, 2000.0, 200.0);
+        assert_eq!(cleaned.first(), Some(&start), "the stroke's start");
+        assert_eq!(cleaned.last(), Some(&end), "its release endpoint");
     }
 
     #[test]
@@ -495,6 +507,15 @@ mod tests {
         assert_eq!((sampled[0], sampled[4]), ([0.0, 0.0], [10.0, 0.0]));
         assert!((sampled[2][0] - 5.0).abs() < 1e-4);
         assert_eq!(sample(&[], 5), Vec::<[f32; 2]>::new());
+    }
+
+    #[test]
+    fn sample_keeps_its_count_and_both_ends_for_a_long_list() {
+        let segment = [[0.0, 0.0], [12345.678, 0.0]];
+        let sampled = sample(&segment, 16_384);
+        assert_eq!(sampled.len(), 16_384, "the requested count");
+        assert_eq!(sampled.first(), Some(&[0.0, 0.0]), "the start");
+        assert_eq!(sampled.last(), Some(&[12345.678, 0.0]), "the end");
     }
 
     #[test]
