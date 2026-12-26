@@ -21,15 +21,13 @@ pub(crate) fn register_reset<C: Component>(comp: &mut C, cx: &Cx<'_, C>) {
     scope::register_reset(&cx.core.ctx, cx.core.id, differs, default);
 }
 
-/// The eased hover, press and on values of a component, kept in its `Shown` record; a face shows its targets.
+/// The eased hover, press and on values of a component, kept per window; a face shows its targets.
 fn ease(p: &mut dyn ErasedPass<'_>, targets: [bool; 3]) -> StateMix {
     let [hover, press, on] = targets;
     if p.core().face_mode {
         return StateMix::new(f32::from(u8::from(hover)), f32::from(u8::from(press)), f32::from(u8::from(on)));
     }
-    let mut tweens = p.shown_state().tweens.take();
-    let [hover, press, on] = p.core().driver().state_anims(&mut tweens, [hover, press, on], [spec::HOVER, spec::HOVER, spec::CHECK]);
-    p.shown_state().tweens = tweens;
+    let [hover, press, on] = p.core().driver().state_anims(targets, [spec::HOVER, spec::HOVER, spec::CHECK]);
     StateMix::new(hover, press, on)
 }
 

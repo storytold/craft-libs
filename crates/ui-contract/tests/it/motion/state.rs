@@ -267,15 +267,23 @@ fn a_component_in_two_windows_animates_in_each_on_its_own() {
     use craft_ui::contract::Props as _;
     let windows = craft_ui_test_kit::windows::Windows::new();
     let (root, child) = (Cell::new(f32::NAN), Cell::new(f32::NAN));
-    for _ in 0..30 {
+    let mut intermediate = false;
+    for i in 0..60 {
         windows.frame(vec![], vec![], |ui| {
             Mover { common: Common::new(), target: 0.0, seen: &root }.id(egui::Id::unique("strip")).show(ui);
             ui.ctx().show_viewport_immediate(egui::ViewportId::from_hash_of("child"), egui::ViewportBuilder::default(), |cui, _| {
-                Mover { common: Common::new(), target: 100.0, seen: &child }.id(egui::Id::unique("strip")).show(cui);
+                Mover { common: Common::new(), target: if i < 30 { 100.0 } else { 200.0 }, seen: &child }.id(egui::Id::unique("strip")).show(cui);
             });
         });
-        assert_eq!((root.get(), child.get()), (0.0, 100.0), "each window shows its own target");
+        assert_eq!(root.get(), 0.0);
+        if i < 30 {
+            assert_eq!(child.get(), 100.0);
+        } else {
+            intermediate |= child.get() > 100.0 && child.get() < 200.0;
+        }
     }
+    assert!(intermediate, "the child eased toward the new target");
+    assert_eq!(child.get(), 200.0);
 }
 
 /// The same component in two windows under one id, hovered in one of them only: the hover fade runs to its end there
@@ -297,4 +305,73 @@ fn a_component_hovered_in_one_of_two_windows_eases_there_only() {
         windows.frame(vec![], vec![], &mut show);
     }
     assert_eq!((root.get(), child.get()), (ON, 0.0), "the hovered window reached full hover, the other stayed at rest");
+}
+
+/// Show the child before the parent's staged value is committed. Both runs use the same component id.
+#[derive(Component)]
+struct NestedStrip<'a> {
+    #[common]
+    common: Common,
+    child: Option<&'a Cell<[f32; 3]>>,
+    open: bool,
+    seen: &'a Cell<[f32; 3]>,
+}
+
+impl Component for NestedStrip<'_> {
+    const ROLE: Role = Role::BUTTON;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: NestedStripStyleKey) -> PlainStyle {
+        PlainStyle::min(egui::vec2(40.0, 20.0))
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK
+    }
+
+    fn paint(&mut self, _: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        use craft_ui::contract::Props as _;
+        let named = cx.anim_bool("named", self.open, spec::MOVE);
+        let presence = cx.presence_keyed("tabs", 1, self.open, (), spec::OPEN_FADE);
+        self.seen.set([cx.state().t.hover, named, presence.t]);
+        if let Some(child) = self.child {
+            cx.response.ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("child"), egui::ViewportBuilder::default(), |ui, _| {
+                NestedStrip { common: Common::new(), child: None, open: self.open, seen: child }.id(egui::Id::unique("strip")).show(ui);
+            });
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn nested_window_keeps_its_hover_and_starts_fresh_after_close() {
+    use craft_ui::contract::Props as _;
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let (parent, child) = (Cell::new([0.0; 3]), Cell::new([0.0; 3]));
+    let draw = |show, open, events| {
+        windows.frame(vec![], events, |ui| {
+            NestedStrip { common: Common::new(), child: if show { Some(&child) } else { None }, open, seen: &parent }
+                .id(egui::Id::unique("strip"))
+                .show(ui);
+        });
+    };
+    draw(true, true, vec![]);
+    draw(true, true, vec![moved(Pos2::new(10.0, 10.0))]);
+    let mut eased = false;
+    for _ in 0..30 {
+        draw(true, true, vec![]);
+        eased |= child.get()[0] > 0.0 && child.get()[0] < ON;
+    }
+    assert!(eased, "the parent's write-back must preserve the child's hover history");
+    assert_eq!(child.get(), [ON, ON, ON]);
+    assert_eq!(parent.get(), [0.0, ON, ON]);
+    draw(false, false, vec![]);
+    draw(false, false, vec![]);
+    draw(true, false, vec![]);
+    assert_eq!(child.get(), [0.0; 3], "a closed viewport keeps no state, named or keyed animation");
+    assert!(parent.get()[1] > 0.0 && parent.get()[1] < ON, "the original window keeps easing");
 }

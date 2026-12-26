@@ -6,7 +6,7 @@ use crate::runtime::frame::{self, PerViewport};
 use crate::runtime::memory::{self, MemoryStage};
 use craft_behavior::{MotionKind, Playback};
 use craft_theme::Motion;
-use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
+use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::hash::Hash;
 
 /// Which token of `MotionTokens` gives a spec its duration and curve.
@@ -356,11 +356,6 @@ pub(crate) fn peek_exiting<P: Clone + Send + Sync + 'static>(
         .collect()
 }
 
-/// The hover, press and on tweens of one component, per window it is drawn in: one id shown in two windows is
-/// hovered in each on its own.
-#[derive(Clone, Default)]
-pub(crate) struct StateTweens(Vec<(ViewportId, [Tween<f32>; 3])>);
-
 /// Everything an `Animate` call needs from the context type that makes it.
 pub(crate) struct Driver<'a> {
     pub(crate) stage: &'a MemoryStage,
@@ -378,39 +373,33 @@ impl Driver<'_> {
         self.run(name, target, spec)
     }
 
-    /// The pipeline's state values (`hover`, `press`, `on`), stepped in `tweens`, which the component's `Shown`
-    /// record keeps, one set per window; a window's first pass starts at the targets. A sizing pass's stage keeps nothing, so it
-    /// steps a copy.
-    pub(crate) fn state_anims(&self, tweens: &mut Option<StateTweens>, targets: [bool; 3], specs: [MotionSpec; 3]) -> [f32; 3] {
+    /// Keep state outside the staged value: a nested window can commit the same component before its parent.
+    pub(crate) fn state_anims(&self, targets: [bool; 3], specs: [MotionSpec; 3]) -> [f32; 3] {
         let ctx = self.stage.ctx();
         let now = frame::clock(ctx);
-        let viewport = pass::current_viewport(ctx);
-        let windows = &mut tweens.get_or_insert_default().0;
-        let at = match windows.iter().position(|(id, _)| *id == viewport) {
-            Some(at) => at,
-            None => {
-                windows.push((viewport, targets.map(|on| Tween::at(f32::from(u8::from(on))))));
-                windows.len() - 1
+        let id = memory::sub(self.base, ("state_anims", pass::current_viewport(ctx)));
+        let targets = targets.map(|on| f32::from(u8::from(on)));
+        let mut tweens = store::peek_clone::<[Tween<f32>; 3]>(ctx, id).unwrap_or_else(|| {
+            if !self.stage.is_peek() {
+                self.adopt::<[Tween<f32>; 3]>(id);
             }
-        };
-        let tweens = &mut windows[at].1;
-        let mut shown = [0.0; 3];
+            targets.map(Tween::at)
+        });
         for (at, tween) in tweens.iter_mut().enumerate() {
-            let target = f32::from(u8::from(targets[at]));
-            if self.policy.mode.playback(specs[at].kind) == Playback::Run {
-                if tween.target() != target {
-                    tween.retarget(target, now);
-                }
-                tween.step(now, specs[at].motion(&self.policy), specs[at].curve);
-            } else {
-                *tween = Tween::at(target);
+            self.advance(tween, targets[at], specs[at], now);
+        }
+        if !self.stage.is_peek() {
+            if tweens.iter().any(|tween| !tween.is_settled()) {
+                note_unsettled(ctx);
             }
-            shown[at] = tween.shown();
+            store::put(ctx, id, tweens);
         }
-        if !self.stage.is_peek() && tweens.iter().any(|tween| !tween.is_settled()) {
-            note_unsettled(ctx);
-        }
-        shown
+        tweens.map(|tween| tween.shown())
+    }
+
+    fn adopt<T: Clone + Send + Sync + 'static>(&self, id: Id) {
+        let ctx = self.stage.ctx();
+        memory::adopt_in::<T>(ctx, self.stage.owner(), id, Some(pass::current_viewport(ctx)));
     }
 
     /// A sizing pass evaluates a copy and stores nothing: it must not retarget a running tween or adopt a slot
@@ -429,7 +418,7 @@ impl Driver<'_> {
             Some(tween) => tween,
             None => {
                 if !sizing {
-                    memory::adopt::<Tween<T>>(ctx, self.stage.owner(), id);
+                    self.adopt::<Tween<T>>(id);
                 }
                 Tween::at(target)
             }
@@ -511,7 +500,7 @@ impl Driver<'_> {
         let (now, frame) = (frame::clock(ctx), self.frame());
         let mut keyed = self.load_keyed::<P>(name).unwrap_or_else(|| {
             if !self.stage.is_peek() {
-                memory::adopt::<Keyed<P>>(ctx, self.stage.owner(), self.keyed_slot(name));
+                self.adopt::<Keyed<P>>(self.keyed_slot(name));
             }
             Keyed { born: frame, entries: Vec::new() }
         });
@@ -568,7 +557,7 @@ impl Driver<'_> {
         let ctx = self.stage.ctx();
         let id = self.slot(name);
         if store::peek_clone::<Tween<T>>(ctx, id).is_none() {
-            memory::adopt::<Tween<T>>(ctx, self.stage.owner(), id);
+            self.adopt::<Tween<T>>(id);
         }
         store::put(ctx, id, Tween::at(value));
     }

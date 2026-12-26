@@ -178,7 +178,7 @@ fn load_saved<T: Savable>(ctx: &Context, key: &SaveKey) {
     let value = Remembered::<T>::new(key.as_str()).recall(&host).unwrap_or_default();
     store::put(ctx, id, Wrapped::<SAVED, T>(value));
     pass_state::with::<Registry, _>(ctx, |reg| {
-        reg.slots.insert((id, SAVED, TypeId::of::<T>()), SlotRecord { owner: id, remove: remove_slot::<SAVED, T> });
+        reg.slots.insert((id, SAVED, TypeId::of::<T>()), SlotRecord { owner: id, viewport: None, remove: remove_slot::<SAVED, T> });
     });
 }
 
@@ -262,6 +262,7 @@ type SlotKey = (Id, u8, TypeId);
 #[derive(Clone, Copy)]
 struct SlotRecord {
     owner: Id,
+    viewport: Option<ViewportId>,
     remove: Remover,
 }
 
@@ -445,7 +446,7 @@ pub(crate) fn evict(ctx: &Context) {
             }
         }
         end_lives(reg, dead.iter().copied());
-        let moved = take_shown(ctx, reg, |owner| dead.contains(&owner));
+        let moved = take_shown(ctx, reg, |slot| dead.contains(&slot.owner));
         QUEUED.fetch_add(moved.len(), Ordering::Release);
         reg.graveyard.extend(moved);
         dead
@@ -465,7 +466,7 @@ pub(crate) fn end_shown(ctx: &Context, owner: Id) -> bool {
         reg.owners.remove(&owner).map(|record| {
             detach_owner(reg, &record);
             end_lives(reg, [owner]);
-            take_shown(ctx, reg, |of| of == owner)
+            take_shown(ctx, reg, |slot| slot.owner == owner)
         })
     });
     if moved.is_some() {
@@ -474,10 +475,19 @@ pub(crate) fn end_shown(ctx: &Context, owner: Id) -> bool {
     moved.is_some()
 }
 
-/// Takes the shown and press slots of the owners `ended` picks out of context data (a press entry whose press never
+/// Retire the slots of closed windows outside the component eviction grace period.
+pub(crate) fn prune_windows(ctx: &Context, live: &[ViewportId]) {
+    pass_state::with::<Registry, _>(ctx, |reg| {
+        let moved = take_shown(ctx, reg, |slot| slot.viewport.is_some_and(|id| !live.contains(&id)));
+        QUEUED.fetch_add(moved.len(), Ordering::Release);
+        reg.graveyard.extend(moved);
+    });
+}
+
+/// Takes the shown and press slots `ended` picks out of context data (a press entry whose press never
 /// ended goes with its owner).
-fn take_shown(ctx: &Context, reg: &mut Registry, ended: impl Fn(Id) -> bool) -> Vec<Removed> {
-    let gone: Vec<(Id, u8, TypeId)> = reg.slots.iter().filter(|(k, r)| ended(r.owner) && matches!(k.1, SHOWN | PRESS)).map(|(k, _)| *k).collect();
+fn take_shown(ctx: &Context, reg: &mut Registry, ended: impl Fn(&SlotRecord) -> bool) -> Vec<Removed> {
+    let gone: Vec<(Id, u8, TypeId)> = reg.slots.iter().filter(|(k, r)| ended(r) && matches!(k.1, SHOWN | PRESS)).map(|(k, _)| *k).collect();
     let mut moved: Vec<Removed> = Vec::new();
     for key in gone {
         if let Some(rec) = reg.slots.remove(&key) {
@@ -600,13 +610,18 @@ fn adopt_copied_slots(from: &Context, to: &Context, facts: frame::PassFacts) {
     });
 }
 
-/// Registers a slot the motion service wrote straight into context data, so it goes with its owner's shown entries.
+/// Registers a slot written straight into context data, so it goes with its owner's shown entries.
 pub(crate) fn adopt<T: Any + Clone + Send + Sync>(ctx: &Context, owner: Id, id: Id) {
+    adopt_in::<T>(ctx, owner, id, None);
+}
+
+/// An animation also ends when its window closes, even if another window keeps its owner alive.
+pub(crate) fn adopt_in<T: Any + Clone + Send + Sync>(ctx: &Context, owner: Id, id: Id, viewport: Option<ViewportId>) {
     fn remove<T: Any + Send + Sync>(data: &mut Map, id: Id) -> Option<Removed> {
         take_raw::<T>(data, id)
     }
     pass_state::with::<Registry, _>(ctx, |reg| {
-        reg.slots.insert((id, SHOWN, TypeId::of::<T>()), SlotRecord { owner, remove: remove::<T> });
+        reg.slots.insert((id, SHOWN, TypeId::of::<T>()), SlotRecord { owner, viewport, remove: remove::<T> });
     });
 }
 
@@ -1275,7 +1290,7 @@ fn record(reg: &mut Registry, key: SlotKey, owner: Id, remove: Remover) {
     {
         reg.written += 1;
     }
-    reg.slots.insert(key, SlotRecord { owner, remove });
+    reg.slots.insert(key, SlotRecord { owner, viewport: None, remove });
 }
 
 /// Runs `f` on the shown slot of `id`, owned by the component shown under `owner`: the slot is read, changed and
