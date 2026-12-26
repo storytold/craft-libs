@@ -239,6 +239,11 @@ fn text_data_reads_only_the_modeler_geometry_groups_and_stops_past_the_limit() {
     let doc = Document::read(&tags);
     // Group 3 goes on with the line before it; group 1 outside the subclass is not data.
     assert_eq!(text_data(&doc.entities[0]).as_deref(), Some("700 0 1 0\nnext"));
+    // Application-defined groups are left out, before the subclass and in it.
+    let private = [(102, "{APP"), (100, "AcDbModelerGeometry"), (1, "private"), (102, "}")].map(|(c, v)| (c, v.to_string()));
+    let with_private = [&e[..2], &private, &e[2..6], &private, &e[6..]].concat();
+    let tags = crate::parse(&drawing("AC1015", &with_private, &[])).unwrap();
+    assert_eq!(text_data(&Document::read(&tags).entities[0]).as_deref(), Some("700 0 1 0\nnext"));
     // Without the subclass, the whole record's groups are read.
     let r12: Vec<(i32, String)> = e.iter().filter(|(c, _)| *c != 100).cloned().collect();
     let tags = crate::parse(&drawing("AC1009", &r12, &[])).unwrap();
