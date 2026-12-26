@@ -13,6 +13,8 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use crate::browser::{DownloadOptions, download_bytes};
 use crate::pick_budget::{PickedFile, read_picked};
 
+mod input;
+
 /// How much a browser pick may hand over.
 #[derive(Clone, Copy, Debug)]
 pub struct PickLimits {
@@ -373,6 +375,55 @@ impl BrowserFiles {
             PickKind::Folder => return self.answer_now(Picked::Unavailable("the browser picks no folders".into())),
             PickKind::Save => return self.answer_now(Picked::Unavailable("the browser saves through Files::save".into())),
         };
+        // WebKit can report transient activation even after the input handler returned, but
+        // ignores the synthetic click rfd sends then. Give the user a real file input to click.
+        if web_sys::window().is_some_and(|window| {
+            Reflect::get(window.navigator().as_ref(), &JsValue::from_str("vendor")).ok().and_then(|vendor| vendor.as_string()).as_deref()
+                == Some("Apple Computer, Inc.")
+        }) {
+            let by_reference = request.by_reference;
+            let id = self.start(request.clone());
+            let (state, wake, limits) = (Arc::clone(&self.state), self.wake.clone(), self.limits);
+            spawn_local(async move {
+                let list = match input::choose(&request, many).await {
+                    Ok(Some(list)) => list,
+                    Ok(None) => return finish(&state, &wake, id, Picked::Cancelled),
+                    Err(error) => return finish(&state, &wake, id, Picked::Unavailable(js_text(&error))),
+                };
+                let picked: Vec<web_sys::File> = (0..list.length()).take(limits.files).filter_map(|index| list.get(index)).collect();
+                if picked.is_empty() {
+                    return finish(&state, &wake, id, Picked::Cancelled);
+                }
+                if by_reference {
+                    let files: Vec<_> = picked.into_iter().map(keep_file).collect();
+                    lock(&state).hand(id, files);
+                    wake.wake();
+                    return;
+                }
+                let mut files = Vec::new();
+                let mut this_pick = 0usize;
+                for file in picked {
+                    // As on the rfd path, only a many-file pick stays under the byte cap; a file over it
+                    // answers empty, so the feature reports that file on its own.
+                    let over = many && {
+                        let held = lock(&state).held_bytes().saturating_add(this_pick);
+                        file.size() > limits.pending_bytes.saturating_sub(held) as f64
+                    };
+                    let bytes = if over {
+                        Vec::new()
+                    } else {
+                        match input::read(&file).await {
+                            Ok(bytes) => bytes,
+                            Err(error) => return finish(&state, &wake, id, Picked::Failed(error)),
+                        }
+                    };
+                    this_pick = this_pick.saturating_add(bytes.len());
+                    files.push((file.name(), bytes));
+                }
+                finish(&state, &wake, id, Picked::Contents(files));
+            });
+            return id;
+        }
         let mut dialog = rfd::AsyncFileDialog::new();
         if let Some(title) = &request.title {
             dialog = dialog.set_title(title.as_str());
