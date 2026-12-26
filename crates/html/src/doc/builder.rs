@@ -170,13 +170,13 @@ pub(super) fn decls(css: &str) -> impl Iterator<Item = (String, &str)> {
     })
 }
 
-// Each inline `break_for_display` looks at on this thread.
+// Each inline, and each character of a text, `break_for_display` looks at on this thread.
 #[cfg(test)]
 std::thread_local! {
     pub(super) static WAITING_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Counts an inline `break_for_display` looks at (a test checks that they stay linear).
+/// Counts an inline or a character `break_for_display` looks at (a test checks that they stay linear).
 fn waiting_read() {
     #[cfg(test)]
     WAITING_READS.with(|reads| reads.set(reads.get().saturating_add(1)));
@@ -266,9 +266,10 @@ pub(super) struct Builder<'r> {
     para: Option<Para>,
     /// The current paragraph continues a list item (joins the previous paragraph).
     para_cont: bool,
-    /// How many of the paragraph's first inlines `break_for_display` found to be anchors and blanks, up to the last
-    /// anchor: it goes on from there, so a page of empty blocks isn't read again for each of them.
-    waiting: usize,
+    /// Up to where `break_for_display` found the paragraph to be anchors and blanks: an inline, and a byte of its text.
+    /// It goes on from there, as text is only ever added at the end, so a page of empty blocks isn't read again for each
+    /// of them. The start of the paragraph if no anchor waits.
+    waiting: (usize, usize),
     /// Pending page break from preceding elements with page-break-after or unconsumed break.
     pending_page_break: bool,
     /// Whether the current paragraph's first / last text was read with preserved white space
@@ -748,7 +749,7 @@ impl<'r> Builder<'r> {
             stack: Vec::new(),
             para: None,
             para_cont: false,
-            waiting: 0,
+            waiting: (0, 0),
             pending_page_break: false,
             pre_lead: None,
             pre_tail: false,
@@ -895,20 +896,31 @@ impl<'r> Builder<'r> {
     /// Ends the paragraph where CSS `display` starts or ends a block. Anchors alone don't make
     /// one: they stay for the text that follows.
     fn break_for_display(&mut self) {
-        let mut checked = std::mem::take(&mut self.waiting);
+        let from = std::mem::take(&mut self.waiting);
+        let mut checked = from;
         let anchors_only = self.para.as_ref().is_some_and(|p| {
-            let blank = p.inlines.iter().enumerate().skip(checked).all(|(i, inline)| {
+            let mut anchor = from != (0, 0);
+            let blank = p.inlines.iter().enumerate().skip(from.0).all(|(i, inline)| {
                 waiting_read();
                 match inline {
                     Inline::Anchor(_) => {
-                        checked = i + 1;
+                        anchor = true;
+                        checked = (i + 1, 0);
                         true
                     }
-                    Inline::Text(t, _) => t.trim_matches([' ', '\t', '\r', '\n']).is_empty(),
+                    Inline::Text(t, _) => {
+                        // What was added to the text since the last time.
+                        let start = if i == from.0 { from.1 } else { 0 };
+                        checked = (i, t.len());
+                        t.get(start..).unwrap_or(t).chars().all(|c| {
+                            waiting_read();
+                            matches!(c, ' ' | '\t' | '\r' | '\n')
+                        })
+                    }
                     _ => false,
                 }
             });
-            blank && checked > 0
+            blank && anchor
         });
         if anchors_only {
             self.waiting = checked;
@@ -929,7 +941,7 @@ impl<'r> Builder<'r> {
     }
 
     fn flush(&mut self) {
-        self.waiting = 0;
+        self.waiting = (0, 0);
         let Some(mut p) = self.para.take() else { return };
         let (pre_lead, pre_tail) = (self.pre_lead.take().unwrap_or(false), std::mem::take(&mut self.pre_tail));
         if p.kind != Kind::Code {

@@ -2820,6 +2820,31 @@ fn many_empty_display_blocks_are_read_once() {
     assert!((blocks..=2 * blocks).contains(&reads), "{reads} reads for {blocks} blocks");
 }
 
+/// Preserved white space between empty blocks, which grows into one text behind a waiting anchor, is read once too; text
+/// added to it later still ends the paragraph.
+#[test]
+fn preserved_blanks_between_display_blocks_are_read_once() {
+    let blocks = 2_000;
+    let gap = " \t  ";
+    let empty = format!("{gap}<span style=\"display:block\"></span>").repeat(blocks);
+    for (open, close) in [("<div style=\"white-space:pre-wrap\">", "</div>"), ("<pre>", "</pre>")] {
+        super::builder::WAITING_READS.set(0);
+        let flow = parse(&format!("{open}<a id=\"x\"></a>{empty}one<span style=\"display:block\">two</span>{close}"));
+        let reads = super::builder::WAITING_READS.get();
+        let blanks = blocks * gap.len();
+        assert!((blanks..=2 * blanks).contains(&reads), "{open}: {reads} reads for {blanks} blanks");
+        let texts: Vec<String> = flow
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                FBlock::Para(p) => Some(p.text().trim().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["one", "two"], "{open}");
+    }
+}
+
 /// `display: block` on an inline element (storytold/wordcraft#6193); `|` separates paragraphs.
 #[test]
 fn display_block_makes_inline_elements_paragraphs() {
