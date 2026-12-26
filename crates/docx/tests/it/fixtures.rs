@@ -5747,3 +5747,29 @@ fn a_tracked_cell_merge_round_trips() {
         assert_eq!(back.revisions[b.rev as usize].author, "Reviewer");
     }
 }
+
+const ACCENTS_THEME: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="T"><a:themeElements><a:clrScheme name="T"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2><a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4><a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6><a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme><a:fontScheme name="T"><a:majorFont><a:latin typeface="Major Face"/></a:majorFont><a:minorFont><a:latin typeface="Minor Face"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#;
+
+/// A shape's shadow and glow in theme colours take those colours (not black or the default glow)
+/// and keep their transparency.
+#[test]
+fn a_shape_s_shadow_and_glow_take_their_theme_colours() {
+    let body = r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1270000" cy="635000"/><wp:docPr id="1" name="Synthetic shape"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:prstGeom prst="rect"/><a:effectLst><a:glow rad="63500"><a:schemeClr val="accent1"><a:alpha val="60000"/></a:schemeClr></a:glow><a:outerShdw blurRad="50800" dist="38100" dir="2700000"><a:schemeClr val="accent2"/></a:outerShdw></a:effectLst></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let file = docx(body, &[("rId1", "theme", "theme/theme1.xml")], &[("word/theme/theme1.xml", ACCENTS_THEME)]);
+    let d = craft_docx::read(&file).unwrap();
+    let Some(InlineObject::Shape { effects, .. }) = paras(&d)[0].objects.first() else { panic!("no shape") };
+    assert_eq!(effects.shadow.map(|s| s.color), Some(Rgb(0xED, 0x7D, 0x31)));
+    assert_eq!(effects.glow.map(|g| (g.color, g.transparency)), Some((Rgb(0x44, 0x72, 0xC4), 40.0)));
+}
+
+/// An effect whose colour does not resolve (a placeholder colour outside a theme's style, an
+/// unknown preset) falls back to the default colour but keeps the transparency it states.
+#[test]
+fn an_effect_with_an_unresolved_colour_keeps_its_transparency() {
+    let body = r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1270000" cy="635000"/><wp:docPr id="1" name="Synthetic shape"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:prstGeom prst="rect"/><a:effectLst><a:glow rad="63500"><a:prstClr val="noSuchColour"><a:alpha val="50000"/><a:alphaMod val="50000"/></a:prstClr></a:glow><a:outerShdw blurRad="50800" dist="38100" dir="2700000"><a:schemeClr val="phClr"><a:alpha val="60000"/></a:schemeClr></a:outerShdw></a:effectLst></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let file = docx(body, &[("rId1", "theme", "theme/theme1.xml")], &[("word/theme/theme1.xml", ACCENTS_THEME)]);
+    let d = craft_docx::read(&file).unwrap();
+    let Some(InlineObject::Shape { effects, .. }) = paras(&d)[0].objects.first() else { panic!("no shape") };
+    assert_eq!(effects.shadow.map(|s| (s.color, s.transparency)), Some((Rgb::BLACK, 40.0)));
+    assert_eq!(effects.glow.map(|g| g.transparency), Some(75.0));
+}
