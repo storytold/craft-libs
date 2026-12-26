@@ -1336,7 +1336,8 @@ impl Env {
     }
 
     /// This env's container scope on top of `root`, the root env of the viewport the scope now runs in: the scale,
-    /// active state, window facts and OS are the viewport's, everything else stays.
+    /// active state, window facts and OS are the viewport's, everything else stays. The popup region is in the opener's
+    /// window coordinates, so the child window starts with none and its popups take its own safe rect.
     pub(crate) fn rebase(&self, root: &Env) -> Env {
         self.derive(|s| {
             let inherited = s.inherited_mut();
@@ -1344,6 +1345,7 @@ impl Env {
             inherited.active = root.active;
             inherited.shell = root.shell.clone();
             inherited.os = root.os;
+            inherited.values.set(PopupRegion(None));
         })
     }
 
@@ -1463,4 +1465,23 @@ fn shipped_app_icon(ctx: &Context, host: Option<&Arc<Host>>) -> Option<Arc<AppIc
         held.0 = Some((source, art.clone()));
         art
     })
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod trials {
+    use super::{Env, PopupRegion};
+    use crate::testing::{Frames, trial};
+
+    #[trial]
+    fn a_rebased_env_drops_the_openers_popup_region() {
+        Frames::new().frame(vec![], |ui| {
+            let root = Env::of(ui);
+            let region = ui.max_rect();
+            let opener = root.derive(|s| {
+                s.inherited_mut().values.set(PopupRegion(Some(region)));
+            });
+            assert_eq!(opener.get::<PopupRegion>().0, Some(region));
+            assert_eq!(opener.rebase(&root).get::<PopupRegion>().0, None);
+        });
+    }
 }

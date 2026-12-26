@@ -280,6 +280,8 @@ pub enum PaneEdge {
 
 /// The screen rect the popups opened in an env are contained in, and the popups opened from those: the menus of a menu
 /// bar stay below the bar. `None`, the root's, lets popups take the whole safe rect.
+///
+/// The region is in the points of the window it was set in: content shown in another OS window starts with `None`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct PopupRegion(pub Option<egui::Rect>);
