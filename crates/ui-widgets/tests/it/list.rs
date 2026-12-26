@@ -2812,6 +2812,69 @@ fn a_disabled_row_paints_its_text_in_the_disabled_ink() {
     assert_eq!(option, disabled, "an option row and a list row share the disabled ink");
 }
 
+/// A disabled table shows its rows and its column headers, the sorted one too, in the ink of a row that is disabled
+/// itself; an enabled table shows only that row in it.
+#[trial]
+fn a_disabled_table_paints_its_rows_and_headers_in_the_disabled_ink() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSort, ColumnSpec};
+    use craft_ui::table::Table;
+
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const SIZE: ColumnKey = ColumnKey::new("size");
+    for enabled in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let columns =
+                vec![ColumnSpec::new(NAME, "Name", ColumnWidth::Controls(6.0)), ColumnSpec::new(SIZE, "Size", ColumnWidth::Controls(4.0)).sortable()];
+            let source = keyed(&[0_usize, 1], |key: &usize| *key);
+            let table = Table::new("Files", columns).sort(Some(ColumnSort::ascending(SIZE))).enabled(enabled);
+            let _ = table.show_items(ui, &source, &mut |key, icx| ListRow::new(NAMES[*key]).cells(icx.cells()).enabled(*key == 0));
+        });
+        fixture.room(Vec2::new(400.0, 200.0)).settle();
+        let shapes = fixture.frame_shapes();
+        let off = ink_of(&shapes, NAMES[1]);
+        for text in [NAMES[0], "Name", "Size"] {
+            assert_eq!(ink_of(&shapes, text) == off, !enabled, "{text} in a table that is enabled: {enabled}");
+        }
+        let header = fixture.by_label("Size").expect("the sorted header is exposed").rect;
+        let arrow = shapes.iter().find_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if header.contains(mesh.calc_bounds().center()) => mesh.vertices.first().map(|vertex| vertex.color),
+            _ => None,
+        });
+        assert_eq!(arrow, Some(ink_of(&shapes, "Size")), "the sort arrow is in its label's ink in a table that is enabled: {enabled}");
+    }
+}
+
+/// A row's own button reports no press while its list is disabled.
+#[trial]
+fn a_row_button_of_a_disabled_list_takes_no_press() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use std::cell::Cell;
+    let enabled = Rc::new(Cell::new(true));
+    let gate = enabled.clone();
+    let seen: Events = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        let out = List::new("Artboards").enabled(gate.get()).show_items(ui, &source, &mut |key, _| {
+            let face = TrailingFace::Icon(craft_ui::primitives::IconSpec::svg(craft_behavior::IconId::new("settings")));
+            ListRow::new(NAMES[*key]).trailing_part(TrailingPart::new(0), face, "Options")
+        });
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(320.0, 200.0)).settle();
+    for (on, presses) in [(true, 1), (false, 0)] {
+        enabled.set(on);
+        fixture.settle();
+        let button = fixture.by_label("Options").expect("the row's button is exposed");
+        assert_eq!(fixture.tree().is_disabled_key(button.node), !on, "the button's node in a list that is enabled: {on}");
+        seen.borrow_mut().clear();
+        fixture.click(&button).settle();
+        let pressed = seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Item(_, RowEvent::Trailing { .. }))).count();
+        assert_eq!(pressed, presses, "a click on the button of a list that is enabled: {on}");
+    }
+}
+
 /// A right-click on the empty space below the rows asks for the list's own menu, not a row's, and leaves the selection
 /// alone.
 #[trial]
@@ -3916,6 +3979,107 @@ fn a_rename_editor_can_select_the_name_without_its_extension() {
     assert_eq!(renamed(false, 0).as_deref(), Some("Region"), "without the option, the whole name is selected");
 }
 
+/// The names a list rig's renames committed, in order.
+fn renamed(seen: &Events) -> Vec<String> {
+    seen.borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some(after.name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Shift+Enter in a rename field commits the name and selects it again in the field, which keeps the focus: what is
+/// typed next, composed text included, replaces the name. The selection is made once, so a caret moved after it stays.
+#[trial]
+fn typing_after_shift_enter_in_a_rename_replaces_the_committed_name() {
+    use craft_ui::testing::input::key_press;
+    use egui::{Event, ImeEvent, Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().type_text("First");
+    // The next text is in the frame right after the Enter's, the one that selects the name.
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT), key_press(Key::Enter, Modifiers::SHIFT)]);
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE), Event::Text("Second".to_owned())]);
+    fixture.key(Key::Enter, Modifiers::SHIFT).settle();
+    assert_eq!(renamed(&seen), ["First", "Second"], "the text typed after Shift+Enter replaces the name");
+
+    fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "Drei".to_owned(), active_range_chars: None })]);
+    fixture.frame(vec![Event::Ime(ImeEvent::Commit("Drei".to_owned()))]).settle();
+    fixture.key(Key::Enter, Modifiers::SHIFT).settle();
+    assert_eq!(renamed(&seen).last().map(String::as_str), Some("Drei"), "composed text replaces the name");
+
+    fixture.key(Key::Home, Modifiers::NONE).idle(3);
+    fixture.type_text("Page ").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renamed(&seen), ["First", "Second", "Drei", "Page Drei"], "a caret moved in the selected name stays where it was put");
+}
+
+/// Shift+Enter on a name nobody typed in commits nothing and selects the name again; Enter then ends the rename.
+#[trial]
+fn shift_enter_on_an_untouched_name_selects_it_again() {
+    use egui::{Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().key(Key::End, Modifiers::NONE).key(Key::Enter, Modifiers::SHIFT).settle();
+    assert!(renamed(&seen).is_empty(), "the name is the item's own: {:?}", seen.borrow());
+    fixture.type_text("Cover").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renamed(&seen), ["Cover"], "typing replaces the whole name");
+}
+
+/// With `rename_selects_name`, Shift+Enter selects the committed name without its extension, as the opening field does.
+#[trial]
+fn shift_enter_in_a_file_rename_keeps_the_extension() {
+    use egui::{Key, Modifiers};
+    let seen: Events = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let source = keyed(&[0_usize], |key: &usize| *key).with_text(|_| "Area.js".into());
+        let list = List::new("Files").id(list_id()).rename(true).rename_selects_name(true);
+        held.borrow_mut().extend(list.show_items(ui, &source, &mut |_, _| ListRow::new("Area.js")).events);
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    fixture.type_text("Region").key(Key::Enter, Modifiers::SHIFT).settle();
+    fixture.type_text("Zone").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renamed(&seen), ["Region.js", "Zone.js"], "typing replaces the name and keeps its extension");
+}
+
+/// A selection a screen reader makes in the frame after Shift+Enter stands: it is newer than the name's.
+#[trial]
+fn a_screen_readers_selection_right_after_shift_enter_stands() {
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::text::{run_node, text_selection_request};
+    use egui::{Event, Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().type_text("First").settle();
+    let editor = fixture.focused_stop().map(|(owner, _)| owner).expect("the rename field has the focus");
+    let start = (run_node(editor, 0, 0), 0);
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT), key_press(Key::Enter, Modifiers::SHIFT)]);
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE), text_selection_request(editor, start, start)]).settle();
+    fixture.type_text("The ").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renamed(&seen), ["First", "The First"], "the text goes in at the screen reader's caret");
+}
+
+/// A composition that begins in the frame of the Shift+Enter goes on at the end of the committed name, which is not
+/// selected under it, and what is typed next goes after the composed text.
+#[trial]
+fn a_composition_begun_with_shift_enter_goes_on_in_the_name() {
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::text::ime_preedit;
+    use egui::{Event, ImeEvent, Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().type_text("First").settle();
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT), key_press(Key::Enter, Modifiers::SHIFT), ime_preedit("X")]);
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]).settle();
+    fixture.frame(vec![Event::Ime(ImeEvent::Commit("X".to_owned()))]).settle();
+    fixture.type_text("Y").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renamed(&seen), ["First", "FirstXY"], "the composed and the typed text follow the name");
+}
+
 /// A part revealed on a hovered or selected row is exposed only while it shows: a screen reader finds the part of
 /// the hovered row, and no part of the rows that hide theirs.
 #[trial]
@@ -4180,6 +4344,93 @@ fn tree_indent_step(indent: Option<craft_ui::list::TreeIndent>) -> f32 {
     fixture.room(Vec2::new(300.0, 200.0)).settle();
     let label_x = |name: &str| fixture.texts().iter().find(|text| text.text == name).expect("the row paints its label").rect.left();
     label_x(NAMES[2]) - label_x(NAMES[1])
+}
+
+/// What a nesting trial adds to its row.
+type Dress = fn(ListRow<'static>) -> ListRow<'static>;
+
+/// A list `width` wide of one row named [`NAMES`]`[0]` with what `dress` adds to it, nested `depth` levels, whose rows
+/// have no disclosures.
+fn nested_without_disclosure(width: f32, depth: usize, dress: Dress) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let list = List::new("Folders").id(list_id()).rename(true).tree_leaves(craft_ui::list::TreeLeaves::NoDisclosure);
+        let _ = list.show_items(ui, &source, &mut |key, _| dress(ListRow::new(NAMES[*key]).depth(depth)));
+    });
+    fixture.room(Vec2::new(width, 200.0)).settle();
+    fixture
+}
+
+/// Where the name of the row of [`nested_without_disclosure`] is painted.
+fn nested_name(fixture: &Fixture) -> egui::Rect {
+    fixture.texts().iter().find(|text| text.text == NAMES[0]).expect("the row paints its name").rect
+}
+
+/// Under `TreeLeaves::NoDisclosure` a nested name is cut before its indent narrows, and in a row narrower than a
+/// label's standard least width it still ends inside the row.
+#[trial]
+fn a_nested_name_without_disclosures_ends_inside_a_very_narrow_row() {
+    let width = 70.0;
+    let name = nested_name(&nested_without_disclosure(width, 4, |row| row));
+    assert!(name.width() > 0.0 && name.right() <= width, "the name {name:?} ends inside a row {width} wide");
+}
+
+/// Under `TreeLeaves::NoDisclosure` a trailing field gives up its spare width before the indent narrows, so the levels
+/// keep their step beside it.
+#[trial]
+fn a_trailing_field_narrows_before_the_indent_without_disclosures() {
+    let field: Dress = |row| row.trailing_field(Narrows { common: craft_ui::contract::Common::new() }.label("Narrows"), |_| {});
+    let at = |width: f32, depth: usize| {
+        let fixture = nested_without_disclosure(width, depth, field);
+        (nested_name(&fixture).left(), fixture.by_label("Narrows").expect("the field shows").rect.width())
+    };
+    let step = at(800.0, 4).0 - at(800.0, 3).0;
+    let ((third, _), (fourth, narrowed)) = (at(180.0, 3), at(180.0, 4));
+    assert!(narrowed < at(800.0, 4).1, "the field narrows: {narrowed}");
+    assert!((fourth - third - step).abs() < 0.5, "the fourth level stands {} past the third, not {step}", fourth - third);
+}
+
+/// The editor that renames a deeply nested row takes room from the indent, so the name can be read while it is typed.
+#[trial]
+fn renaming_a_deep_row_without_disclosures_takes_room_from_the_indent() {
+    let mut fixture = nested_without_disclosure(160.0, 12, |row| row);
+    let shown = nested_name(&fixture);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    let editor = fixture.by_role(craft_ui::contract::Role::TEXT_INPUT).first().expect("the rename editor").rect;
+    assert!(editor.left() < shown.left(), "the editor {editor:?} starts before the cut name {shown:?}");
+    assert!(editor.width() > 2.0 * shown.width(), "the editor {editor:?} is far wider than the cut name {shown:?}");
+}
+
+/// Wrapped lines, a progress bar and components with or in place of the name need the label's least width, so a deeply
+/// nested row that has one takes the room from its indent.
+#[trial]
+fn a_deep_row_with_more_than_a_name_takes_room_from_the_indent() {
+    use craft_behavior::ColumnKey;
+    use craft_ui::buttons::Button;
+    use craft_ui::display::Text;
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const CELL: egui::Rect = egui::Rect { min: egui::Pos2::ZERO, max: egui::Pos2::new(160.0, 24.0) };
+    let plain = nested_name(&nested_without_disclosure(160.0, 12, |row| row)).left();
+    let with_name: [(&str, Dress); 3] = [
+        ("lines", |row| row.lines("Shared with everyone")),
+        ("progress", |row| row.progress(0.5)),
+        ("below", |row| row.below(Button::new("Open"), |_| {})),
+    ];
+    for (what, dress) in with_name {
+        let name = nested_name(&nested_without_disclosure(160.0, 12, dress)).left();
+        assert!(name < plain, "a name with {what} starts at {name}, before a name alone at {plain}");
+    }
+    let in_its_place: [(&str, Dress); 2] = [
+        ("label field", |row| row.label_field(Text::new("Caption"), |_| {})),
+        ("cell field", |row| row.cells(&[(NAME, CELL)]).cell_field(NAME, Text::new("Caption"), |_| {})),
+    ];
+    for (what, dress) in in_its_place {
+        let fixture = nested_without_disclosure(160.0, 12, dress);
+        let caption = fixture.texts().iter().find(|text| text.text == "Caption").expect("the component in the name's place").rect.left();
+        assert!(caption < plain, "the {what} starts at {caption}, before a name alone at {plain}");
+    }
 }
 
 /// A list whose scope sets `TreeIndent` indents a level by that many points, whatever the size set's own step; with no
@@ -5413,4 +5664,59 @@ fn a_heading_in_a_list_with_a_row_menu_shows_no_menu_button() {
     fixture.frame(vec![craft_ui::testing::pointer::moved(end)]);
     assert!(fixture.by_label(&format!("More ({})", ROWS[0])).is_none(), "a hovered heading exposes no menu button");
     assert_eq!(drawn_at(&fixture.frame_shapes(), end), 0, "a hovered heading paints no menu button");
+}
+
+/// A list of the three rows that keeps its picks beside the current item and says Tab in a rename stops at every row,
+/// with nothing picked, and the lead's moves it reports.
+fn tab_rig() -> (Fixture, Events) {
+    use craft_ui::contract::{RenameTab, SelectMode};
+    let seen: Events = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+        let list = List::new("Artboards").id(list_id()).rename(true).select(SelectMode::Multi).picks_beside_current(true);
+        let out = list.rename_tab(|_| RenameTab::Rename).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    (fixture, seen)
+}
+
+/// The keys the lead moved to in `seen`, in order.
+fn lead_moves(seen: &Events) -> Vec<usize> {
+    seen.borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::LeadMoved { key, .. } => Some(*key),
+            _ => None,
+        })
+        .collect()
+}
+
+/// In a list that keeps its picks beside the current item, a click on a row while nothing is picked changes no pick and
+/// moves only the current item. The Tab that was waiting to move it gives way to the click: the current item stays on the
+/// row the user clicked, and no rename opens. Without the click, the Tab moves it.
+#[trial]
+fn a_tab_waiting_in_a_list_with_nothing_picked_gives_way_to_a_click_on_another_row() {
+    use craft_ui::testing::focus::AccessActionKind;
+    use craft_ui::testing::input::key_press;
+    let (mut fixture, seen) = tab_rig();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    seen.borrow_mut().clear();
+    fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+    assert_eq!(lead_moves(&seen).last(), Some(&1), "without a click Tab moves the current item to the next row: {:?}", seen.borrow());
+
+    let (mut fixture, seen) = tab_rig();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    let row = fixture.by_label(NAMES[2]).expect("the third row");
+    seen.borrow_mut().clear();
+    fixture.frame(vec![key_press(egui::Key::Tab, egui::Modifiers::NONE)]);
+    fixture.access(AccessActionKind::Click, &row).settle();
+    let opened = seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Rename(EditEvent::Begin { .. })));
+    assert_eq!(lead_moves(&seen).last(), Some(&2), "the current item stays on the clicked row: {:?}", seen.borrow());
+    assert!(!opened, "the Tab opens no rename of the next row: {:?}", seen.borrow());
 }

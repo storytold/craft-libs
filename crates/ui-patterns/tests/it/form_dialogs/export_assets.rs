@@ -185,6 +185,21 @@ fn automation_lists_and_sets_the_ticked_artboards() {
     assert_eq!(written(&result), [("a2".to_owned(), TALL)], "the artboard automation ticked");
 }
 
+/// A list whose last field is refused leaves the ticked artboards, the options and the empty path as they were.
+#[trial]
+fn a_refused_list_leaves_the_ticked_artboards_and_the_path() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(HostedExportAs::new("Poster", DOCUMENT, ExportOptions::default()).assets(artboards()));
+    let listed = |host: &DialogHost| host.open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.fields).expect("fields");
+    let before = listed(&host);
+    assert_eq!(before.get("path"), Some(&Value::Null), "the dialog opens without a path");
+    let list = [("assets", json!(["a2"])), ("format", json!("jpg")), ("path", json!("/tmp/out")), ("noSuchField", json!(1))];
+    let list = list.map(|(field, value)| (field.to_owned(), value));
+    assert!(host.set_json_fields(&ctx, id, &list).is_err(), "the unknown field refuses the list");
+    assert_eq!(listed(&host), before);
+}
+
 /// A dialog given no artboards draws no list, lists no `assets` field and refuses one, and answers no assets: the
 /// document's one file, as before.
 #[trial]

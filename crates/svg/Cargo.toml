@@ -35,6 +35,8 @@ craft-pathops = { workspace = true, optional = true }
 # The full SVG parser (Apache-2.0 OR MIT). The one version every Craft app uses: apps depend on
 # craft-svg's `tree` feature and take usvg from its re-export, never directly.
 usvg = { version = "=0.48.1", default-features = false, optional = true }
+# usvg's style sheet parser, to tell when a drawing holds more styles than it keeps (`vendor/simplecss`).
+simplecss = { version = "0.2.2", optional = true }
 # Rendering the parsed tree uses the matching renderer version. Keep it behind an opt-in feature
 # so callers that only need bounded SVG text/tree parsing do not pull in raster backends.
 resvg = { version = "=0.48.1", default-features = false, optional = true }
@@ -54,7 +56,7 @@ default = ["paths"]
 paths = ["dep:craft-geom", "dep:craft-pathops"]
 # `craft_svg::tree` without images: usvg behind the bounded entry point, the preflight, the
 # limits and the draw check. For a caller that parses SVG it trusts no `<image>` in (UI icons).
-tree-core = ["paths", "dep:usvg"]
+tree-core = ["paths", "dep:simplecss", "dep:usvg"]
 # `craft_svg::tree`: usvg behind the bounded entry point, with the data-URL image resolver.
 tree = ["tree-core", "dep:data-url", "dep:craft-image-codecs"]
 # Text converted to paths (needs a font database in the options).

@@ -62,7 +62,7 @@ fn the_suggested_name_chooses_its_type_and_any_other_the_first() {
     let all = filters();
     let listed = entries(&all);
     for (name, at) in [("Untitled-1.doc", 0), ("art.AI", 1), ("photo.jpeg", 2), ("Untitled-1", 0), ("notes.v2", 0), ("", 0)] {
-        assert_eq!(initial(name, &all, &listed), at, "{name}");
+        assert_eq!(initial(name, &all, &listed, composed), at, "{name}");
     }
 }
 
@@ -82,9 +82,9 @@ fn choosing_a_type_gives_the_name_its_extension() {
         ("art.v2", "art.v2.ai"),
         ("", ""),
     ] {
-        assert_eq!(renamed(name, drawing, &all), expected, "{name}");
+        assert_eq!(renamed(name, drawing, &all, composed), expected, "{name}");
     }
-    assert_eq!(renamed("photo.jpeg", &all[2], &all), "photo.jpeg", "a second extension of the chosen type stays");
+    assert_eq!(renamed("photo.jpeg", &all[2], &all, composed), "photo.jpeg", "a second extension of the chosen type stays");
 }
 
 /// A sequence of choices (A to B to C) ends with C's extension, and back to A gives A's.
@@ -93,10 +93,304 @@ fn each_choice_follows_the_previous_one() {
     let all = filters();
     let mut name = "Untitled-1.doc".to_owned();
     for (at, ext) in [(1, "ai"), (2, "jpg"), (0, "doc")] {
-        name = renamed(&name, &all[at], &all);
+        name = renamed(&name, &all[at], &all, composed);
         assert_eq!(Path::new(&name).extension().and_then(|e| e.to_str()), Some(ext));
         assert_eq!(Path::new(&name).file_stem().and_then(|e| e.to_str()), Some("Untitled-1"));
     }
+}
+
+/// Two types with an extension each that ends in `gz`, and a third.
+fn archives() -> Vec<Filter> {
+    vec![Filter::new("Gzip", &["gz"]), Filter::new("Archive", &["tar.gz"]), Filter::new("Zip", &["zip"])]
+}
+
+/// An extension with a dot in it is replaced, kept and added whole, and the last part the panel left of it counts as it.
+#[trial]
+fn a_compound_extension_is_renamed_whole() {
+    let all = archives();
+    for (name, at, expected) in [
+        ("backup.tar.gz", 2, "backup.zip"),
+        ("my.backup.TAR.GZ", 2, "my.backup.zip"),
+        ("backup.tar.gz", 1, "backup.tar.gz"),
+        ("backup.tar.gz", 0, "backup.gz"),
+        ("backup.gz", 1, "backup.tar.gz"),
+        ("backup.zip", 1, "backup.tar.gz"),
+        ("backup.tar", 2, "backup.tar.zip"),
+        (".tar.gz", 2, ".tar.zip"),
+    ] {
+        assert_eq!(renamed(name, &all[at], &all, composed), expected, "{name}");
+    }
+    let without_gzip = &all[1..];
+    assert_eq!(renamed("backup.gz", &all[2], without_gzip, composed), "backup.zip", "the panel left the last part of `tar.gz`");
+    assert_eq!(renamed("backup.gz", &all[1], without_gzip, composed), "backup.tar.gz");
+    let without_archives = [Filter::new("Drawing", &["ai"]), all[2].clone()];
+    assert_eq!(renamed("backup.gz", &all[2], &without_archives, composed), "backup.gz.zip", "no type has `gz`");
+}
+
+/// The panel opens on, and the answer reports, the type with the longest extension the name ends with; an extension of
+/// the chosen type keeps that type.
+#[trial]
+fn a_compound_extension_names_its_type() {
+    let all = archives();
+    let listed = entries(&all);
+    for (name, at) in [("backup.tar.gz", 1), ("backup.TAR.gz", 1), ("backup.gz", 0), ("backup.tar", 0), ("backup.zip", 2)] {
+        assert_eq!(initial(name, &all, &listed, composed), at, "{name}");
+    }
+    let answer = |returned, kept, opened, chosen| answered_type(returned, kept, opened, &all, &listed, chosen);
+    assert_eq!(answer("backup.tar.gz", None, None, 2), Some(1), "typed with Zip chosen");
+    assert_eq!(answer("backup.gz", None, None, 2), Some(0));
+    assert_eq!(answer("backup.tar.gz", None, None, 0), Some(0), "the name has the chosen type's extension");
+    let kept = Some("backup.gz");
+    assert_eq!(answer("backup.gz", kept, kept, 1), Some(1), "the panel kept the opened name");
+    assert_eq!(answer("backup.gz", kept, Some("backup.tar.gz"), 1), Some(0), "the opened name had another extension");
+
+    // A type that allows every file is not in the menu, so its extensions don't name a type.
+    let any = [all[0].clone(), all[2].clone(), Filter::new("All files", &["*", "tar.gz"])];
+    assert_eq!(answered_type("backup.tar.gz", None, None, &any, &entries(&any), 1), Some(0));
+    assert_eq!(initial("backup.tar.gz", &[any[1].clone(), any[0].clone(), any[2].clone()], &[0, 1], composed), 1);
+
+    let without_gzip = &all[1..];
+    assert_eq!(answered_type("backup.gz", None, None, without_gzip, &entries(without_gzip), 0), Some(0), "the panel's `gz` for `tar.gz`");
+}
+
+/// The panel is allowed the last part of an extension with a dot in it, once.
+#[trial]
+fn the_panel_is_allowed_the_last_part_of_a_compound_extension() {
+    let all = archives();
+    let listed = entries(&all);
+    assert_eq!(allowed(&all, &listed, 1), ["gz", "zip"]);
+    assert_eq!(allowed(&all, &listed, 2), ["zip", "gz"]);
+    let globbed = [Filter::new("Archive", &["t?r.gz", "tgz"]), Filter::new("Zip", &["zip"])];
+    assert_eq!(allowed(&globbed, &entries(&globbed), 0), ["t?r.gz", "tgz", "zip"], "a glob names no extension to add");
+}
+
+/// The answer has the whole extension of the chosen type where the panel put only its last part on the name, also when
+/// another type has that part. A `gz` the user typed stays where a type has it, and is otherwise no extension of a type.
+#[trial]
+fn a_shortened_compound_extension_is_completed() {
+    let all = archives();
+    let without_gzip = &all[1..];
+    let globbed = &[Filter::new("Archive", &["t?r.gz"]), Filter::new("Volume", &["nii.gz"])];
+    for (filters, chosen, field, returned, expected) in [
+        (&globbed[..], 0, "backup.tar.gz", "backup.tar.gz", None),
+        (globbed, 0, "backup.gz", "backup.gz", None),
+        (&all, 1, "backup", "backup.gz", Some("backup.tar.gz")),
+        (&all, 1, "my.v2", "my.v2.GZ", Some("my.v2.tar.gz")),
+        (&all, 1, "backup.gz", "backup.gz", None),
+        (&all, 1, "backup.tar", "backup.tar.gz", None),
+        (&all, 1, "backup.zip", "backup.zip", None),
+        (&all, 0, "backup", "backup.gz", None),
+        (&all, 2, "backup.gz", "backup.gz", None),
+        (without_gzip, 0, "backup.gz", "backup.gz", Some("backup.tar.gz")),
+        (without_gzip, 1, "backup.gz", "backup.gz", Some("backup.gz.zip")),
+        (without_gzip, 1, "backup", "backup.zip", None),
+    ] {
+        let completed = none_passed(filters).completed(returned, field, true, filters, &entries(filters), chosen);
+        assert_eq!(completed.as_deref(), expected, "{returned} for {field} as {chosen}");
+    }
+}
+
+/// A sheet on screen changes only the part of a name after its last dot: the answer has the name the choice gave, and a
+/// later choice starts from it.
+#[trial]
+fn a_name_the_sheet_changed_in_part_is_completed() {
+    let all = archives();
+    let listed = entries(&all);
+    for choices in [
+        &[("backup.tar.gz", 2, "backup.tar.zip", "backup.zip"), ("backup.tar.zip", 1, "backup.tar.gz", "backup.tar.gz")][..],
+        &[("backup.tar.gz", 0, "backup.tar.gz", "backup.gz"), ("backup.tar.gz", 2, "backup.tar.zip", "backup.zip")],
+        &[("my.backup.zip", 1, "my.backup.gz", "my.backup.tar.gz"), ("my.backup.gz", 0, "my.backup.gz", "my.backup.gz")],
+        &[("backup", 1, "backup.gz", "backup.tar.gz"), ("backup.gz", 2, "backup.zip", "backup.zip")],
+        &[("backup.TAR.GZ", 1, "backup.TAR.GZ", "backup.TAR.GZ"), ("backup.TAR.GZ", 2, "backup.TAR.zip", "backup.zip")],
+        &[("1/2.tar.gz", 2, "1:2.tar.zip", "1:2.zip")],
+        // The field reads the name given, not the one the sheet shows.
+        &[("backup.tar.gz", 2, "backup.tar.zip", "backup.zip"), ("backup.zip", 0, "backup.tar.gz", "backup.gz")],
+        // The field spells the letters another way than the sheet did.
+        &[("café.tar.gz", 2, "café.tar.zip", "café.zip"), ("cafe\u{301}.zip", 0, "café.tar.gz", "café.gz")],
+        // The name has the first part of the extension already.
+        &[("backup.tar", 1, "backup.tar.gz", "backup.tar.gz")],
+    ] {
+        let mut passed = none_passed(&all);
+        for &(field, at, returned, expected) in choices {
+            passed.add(&choose(field, &all, &listed, at, &passed, |_, _| {}).expect("a position of the menu"));
+            let completed = passed.completed(returned, returned, false, &all, &listed, at);
+            assert_eq!(completed.as_deref().unwrap_or(returned), expected, "{field}");
+            assert_eq!(answered_type(expected, None, Some(choices[0].0), &all, &listed, at), Some(at), "{field}");
+        }
+    }
+
+    // The user typed another name after the choice: the sheet shows `gz` for `tar.gz` there too.
+    let after = |filters: &[Filter], returned: &str, exists: bool| {
+        let mut passed = none_passed(filters);
+        passed.add(&choose("backup.zip", filters, &entries(filters), 1, &passed, |_, _| {}).expect("a position of the menu"));
+        passed.completed(returned, returned, exists, filters, &entries(filters), 1)
+    };
+    assert_eq!(after(&all, "notes.gz", false).as_deref(), Some("notes.tar.gz"));
+    assert_eq!(after(&all, "notes.gz", true), None, "a file the panel asked about replacing");
+    assert_eq!(after(&all, "backup.gz", true).as_deref(), Some("backup.tar.gz"), "the name the choice gave");
+    assert_eq!(after(&all, "notes.zip", false), None);
+    let tgz_first = [all[0].clone(), Filter::new("Archive", &["tgz", "tar.gz"]), all[2].clone()];
+    assert_eq!(after(&tgz_first, "notes.gz", false), None, "the choice gave `tgz`, so the user typed `gz`");
+    let with_volume = [Filter::new("Volume", &["nii.gz"]), all[1].clone(), all[2].clone()];
+    assert_eq!(after(&with_volume, "scan.nii.gz", false), None, "another type has the whole extension");
+}
+
+/// The panel may return an accented letter of an extension decomposed, one byte longer than the filter has it: the name
+/// still loses the whole extension, keeps one it has, and names its type.
+#[trial]
+fn an_extension_returned_in_another_spelling_is_completed() {
+    let all = [Filter::new("Gzip", &["gz"]), Filter::new("Archive", &["rés.gz"]), Filter::new("Zip", &["zip"])];
+    let listed = entries(&all);
+    for (field, at, returned, expected) in [
+        ("backup.rés.gz", 2, "backup.re\u{301}s.zip", Some("backup.zip")),
+        ("backup.rés.gz", 0, "backup.re\u{301}s.gz", Some("backup.gz")),
+        // The name had the first part of the extension already.
+        ("backup.rés", 1, "backup.re\u{301}s.gz", None),
+    ] {
+        let mut passed = none_passed(&all);
+        passed.add(&choose(field, &all, &listed, at, &passed, |_, _| {}).expect("a position of the menu"));
+        assert_eq!(passed.completed(returned, field, false, &all, &listed, at).as_deref(), expected, "{field} as {at}");
+    }
+
+    // No choice was made, and no type lists `gz` alone.
+    let (without_gzip, returned) = (&all[1..], "backup.re\u{301}s.gz");
+    let completed = none_passed(without_gzip).completed(returned, "backup.rés.gz", false, without_gzip, &entries(without_gzip), 0);
+    assert_eq!(completed, None, "the name has the whole extension");
+
+    let passed = none_passed(&all);
+    assert_eq!(passed.answered_type(returned, None, None, &all, &listed, 1), Some(1));
+    assert_eq!(passed.answered_type(returned, None, None, &all, &listed, 2), Some(1), "typed with Zip chosen");
+    let (kept, opened) = (Some("cafe\u{301}.gz"), Some("café.gz"));
+    assert_eq!(passed.answered_type("café.gz", kept, opened, &all, &listed, 2), Some(2), "the panel kept the opened name");
+    let kept = passed.answered_type(returned, Some("backup.rés.gz"), Some("backup.rés.gz"), &all, &listed, 2);
+    assert_eq!(kept, Some(1), "the save flow does not find the opened extension on the name");
+
+    // The save flow would add the extension again.
+    assert!(passed.has_extension_respelled(returned, &all[1]));
+    for (name, at) in [("backup.rés.gz", 1), ("cafe\u{301}.gz", 0), (returned, 2)] {
+        assert!(!passed.has_extension_respelled(name, &all[at]), "{name}");
+    }
+}
+
+/// An extension the panel returns in capitals is the listed one, with the accent in either spelling on either side. One
+/// added to a name is spelled as the filter has it.
+#[trial]
+fn an_accented_extension_in_capitals_is_the_listed_one() {
+    for listed_as in ["rés.gz", "re\u{301}s.gz"] {
+        let all = [Filter::new("Gzip", &["gz"]), Filter::new("Archive", &[listed_as]), Filter::new("Zip", &["zip"])];
+        let listed = entries(&all);
+        let passed = none_passed(&all);
+        for returned in ["backup.RE\u{301}S.gz", "backup.RÉS.GZ"] {
+            // No type lists `gz` alone, so a name without the whole extension would get it.
+            let without_gzip = &all[1..];
+            let completed = none_passed(without_gzip).completed(returned, returned, false, without_gzip, &entries(without_gzip), 0);
+            assert_eq!(completed, None, "{returned} has {listed_as}");
+            assert_eq!(passed.answered_type(returned, None, None, &all, &listed, 2), Some(1), "{returned} for {listed_as}");
+            let as_listed = ends_with_extension(returned, listed_as);
+            assert_eq!(passed.has_extension_respelled(returned, &all[1]), !as_listed, "{returned} for {listed_as}");
+        }
+        let added = passed.completed("backup.gz", "backup", false, &all, &listed, 1);
+        assert_eq!(added, Some(format!("backup.{listed_as}")));
+    }
+
+    let globbed = [Filter::new("Archive", &["r?s.gz", "[é]x"]), Filter::new("Zip", &["zip"])];
+    let passed = none_passed(&globbed);
+    for returned in ["backup.RE\u{301}S.gz", "backup.E\u{301}X"] {
+        assert_eq!(passed.completed(returned, returned, false, &globbed, &entries(&globbed), 0), None, "{returned}");
+        assert!(passed.has_extension_respelled(returned, &globbed[0]), "{returned}");
+    }
+    // In lowercase the range is `[à-ß]`, which is empty.
+    let ranged = [Filter::new("Archive", &["[À-ß]r.gz", "tar.gz"]), Filter::new("Zip", &["zip"])];
+    let completed = none_passed(&ranged).completed("backup.Ær.gz", "backup.Ær.gz", false, &ranged, &entries(&ranged), 0);
+    assert_eq!(completed, None, "the glob matches the name as returned");
+
+    // The field kept a name whose capitals differ from the returned one's: the user typed the returned one.
+    let all = archives();
+    let answer = |kept| none_passed(&all).answered_type("CAFÉ.gz", Some(kept), Some("café.gz"), &all, &entries(&all), 2);
+    assert_eq!((answer("CAFE\u{301}.gz"), answer("café.gz")), (Some(2), Some(0)));
+}
+
+/// A capital sigma is the listed one, whichever of its two small letters the filter has and whatever is before it.
+#[trial]
+fn an_extension_with_a_capital_sigma_is_the_listed_one() {
+    let all = [Filter::new("Archive", &["Σ", "τες", "τες.gz"]), Filter::new("Zip", &["zip"])];
+    let (listed, passed) = (entries(&all), none_passed(&all));
+    for (returned, respelled) in [("a.Σ", false), ("a.σ", true), ("a.ς", true), ("a.ΤΕΣ", true), ("a.ΤΕΣ.gz", true)] {
+        assert_eq!(passed.answered_type(returned, None, None, &all, &listed, 1), Some(0), "{returned} typed with Zip chosen");
+        assert_eq!(passed.completed(returned, returned, false, &all, &listed, 0), None, "{returned} has the whole extension");
+        assert_eq!(passed.has_extension_respelled(returned, &all[0]), respelled, "{returned}");
+    }
+}
+
+/// The panel opens on the type of an extension in another spelling or in accented or Greek capitals, and a choice
+/// replaces or keeps that extension whole. One it adds is spelled as the filter has it.
+#[trial]
+fn a_choice_finds_an_extension_in_another_spelling() {
+    for (ext, name) in [("τες.gz", "backup.ΤΕΣ.gz"), ("rés.gz", "backup.RE\u{301}S.gz"), ("re\u{301}s.gz", "backup.RÉS.GZ")] {
+        let all = [Filter::new("Zip", &["zip"]), Filter::new("Gzip", &["gz"]), Filter::new("Archive", &[ext])];
+        let listed = entries(&all);
+        assert_eq!(initial(name, &all, &listed, composed), 2, "{name}");
+        for (at, expected) in [(0, "backup.zip"), (1, "backup.gz"), (2, name)] {
+            assert_eq!(renamed(name, &all[at], &all, composed), expected, "{name}");
+        }
+
+        let mut passed = none_passed(&all);
+        let kept = choose(name, &all, &listed, 2, &passed, |_, _| {}).expect("a position of the menu");
+        assert_eq!((kept.name.as_str(), kept.passing, kept.bare.as_str()), (name, None, "backup"));
+        // The sheet changes only the part after the last dot, for Zip and back.
+        let part = stem(name, "gz");
+        let mut field = name.to_owned();
+        for (at, shown, given_name, completed) in
+            [(0, format!("{part}.zip"), "backup.zip".to_owned(), Some("backup.zip")), (2, format!("{part}.gz"), format!("backup.{ext}"), None)]
+        {
+            let given = choose(&field, &all, &listed, at, &passed, |_, _| {}).expect("a position of the menu");
+            assert_eq!((&given.name, &given.shown), (&given_name, &shown), "{name} as {at}");
+            passed.add(&given);
+            assert_eq!(passed.completed(&shown, &shown, false, &all, &listed, at).as_deref(), completed, "{shown}");
+            field = shown;
+        }
+    }
+
+    let all = [Filter::new("Zip", &["zip"]), Filter::new("Archive", &["tar.rés"])];
+    assert_eq!(renamed("backup.RÉS", &all[0], &all, composed), "backup.zip", "the last part of `tar.rés`");
+
+    // The sheet counts two spellings of the last part as one type.
+    let all = [Filter::new("Results", &["rés"]), Filter::new("Archive", &["tar.re\u{301}s"])];
+    assert!(choose("a.rés", &all, &entries(&all), 1, &none_passed(&all), |_, _| {}).is_some_and(|given| given.passing.is_some()));
+
+    // The panel added the extension in another spelling to a name passed through.
+    let all = [Filter::new("Results", &["rés"]), Filter::new("Zip", &["zip"])];
+    let mut passed = none_passed(&all);
+    passed.add(&choose("logo", &all, &entries(&all), 0, &passed, |_, _| {}).expect("a position of the menu"));
+    let left = format!("logo.{PASSING}.RE\u{301}S");
+    assert!(passed.stopped_half_way(&left, &left));
+}
+
+/// Between extensions with the same last part the name passes through another, which has none of the old extension left;
+/// a choice that finds that one in the field builds on the name before it.
+#[trial]
+fn a_compound_extension_passes_through_another_name() {
+    let all = archives();
+    let choose = |name: &str, at: usize, passed: &Passed| choose(name, &all, &entries(&all), at, passed, |_, _| {}).expect("a position of the menu");
+    let mut passed = none_passed(&all);
+    let passing = format!("backup.{PASSING}");
+    for (name, at, expected) in [("backup.tar.gz", 0, "backup.gz"), ("backup.gz", 1, "backup.tar.gz")] {
+        let given = choose(name, at, &passed);
+        assert_eq!((given.name.as_str(), given.passing.as_deref()), (expected, Some(passing.as_str())), "{name}");
+        passed.add(&given);
+    }
+    assert_eq!(choose("backup.tar.gz", 2, &passed).passing, None, "`gz` and `zip` have two types");
+    // The sheet shows the third for the first: it changes only the last part of `backup.tar.gz`.
+    for left in [passing.clone(), format!("{passing}.gz"), format!("backup.tar.{PASSING}")] {
+        assert_eq!(choose(&left, 2, &passed).name, "backup.zip", "{left}");
+        assert!(passed.stopped_half_way(&left, &left), "{left}");
+    }
+    // A later choice shows the same passing name for `backup.tar`.
+    let given = choose("backup.tar", 0, &passed);
+    passed.add(&given);
+    assert_eq!(choose(&format!("backup.tar.{PASSING}"), 2, &passed).name, "backup.tar.zip");
+    // The extension is added to a name that then reads as another type's.
+    assert_eq!(choose("backup.tar", 0, &none_passed(&all)).passing, Some(format!("backup.tar.{PASSING}")));
 }
 
 /// A Save sheet on screen as macOS 27.3 takes names: one whose extension has the system type of the file is dropped.
@@ -113,7 +407,12 @@ struct Sheet {
 
 /// No passing name yet, on a panel for `filters`, with one spelling for a composed and a decomposed `é`.
 fn none_passed(filters: &[Filter]) -> Passed {
-    Passed::new(allowed(filters, &entries(filters), 0), |name| name.replace("e\u{301}", "é"), share_a_type)
+    Passed::new(allowed(filters, &entries(filters), 0), composed, share_a_type)
+}
+
+/// One spelling for a composed and a decomposed `é` or `É`, and for `/` and `:`.
+fn composed(name: &str) -> String {
+    name.replace(':', "/").replace("e\u{301}", "é").replace("E\u{301}", "É")
 }
 
 /// Whether two extensions have one system type: `svg` and `svgz` do, as do `jpg` and `jpeg`.
@@ -222,6 +521,54 @@ fn a_name_the_menu_passed_through_is_refused() {
     // The same format chosen again passes through no name, and the earlier one still counts.
     let (again, passed) = after(&[("art.svg", 1), ("art.svgz", 1)]);
     assert!(again.passing.is_none() && passed.stopped_half_way(&passing, "art.svgz"));
+}
+
+/// The name a refused Save goes on with is the one the user gave, with the chosen type's extension: never a passing name.
+#[trial]
+fn a_refused_name_becomes_the_one_the_file_was_to_have() {
+    let all = [Filter::new("SVG", &["svg"]), Filter::new("SVG Compressed", &["svgz"])];
+    let (choice, passed) = after(&[("art.svg", 1)]);
+    let passing = choice.passing.expect("a name passed through");
+    for (field, expected) in [
+        ("art.svgz", "art.svgz".to_owned()),
+        (passing.as_str(), "art.svgz".to_owned()),
+        (&format!("{passing}.svgz"), "art.svgz".to_owned()),
+        ("logo", "logo.svgz".to_owned()),
+        (&format!("logo.{PASSING}"), format!("logo.{PASSING}.svgz")),
+    ] {
+        assert_eq!(chosen_name(field, &all, &entries(&all), 1, &passed), Some(expected), "{field}");
+    }
+    assert_eq!(chosen_name("logo", &all, &entries(&all), 2, &passed), None, "a position the menu doesn't have");
+
+    // The sheet changed only the last part of `tar.gz`: the name goes on as the choice gave it.
+    let all = archives();
+    let mut passed = none_passed(&all);
+    let given = choose("backup.tar.gz", &all, &entries(&all), 2, &passed, |_, _| {}).expect("a position of the menu");
+    passed.add(&given);
+    for field in ["backup.tar.zip", "backup.zip"] {
+        assert_eq!(chosen_name(field, &all, &entries(&all), 2, &passed).as_deref(), Some("backup.zip"), "{field}");
+    }
+}
+
+/// The save flow finds the chosen type's extension on a refused name, whatever spelling the user typed it in, so it adds
+/// none after it.
+#[trial]
+fn a_refused_name_has_its_extension_as_listed() {
+    let all = [Filter::new("Results", &["rés.gz", "rés"]), Filter::new("Zip", &["zip"])];
+    let passed = none_passed(&all);
+    for (field, expected) in [
+        ("backup.RÉS", "backup.rés"),
+        ("Cafe\u{301}.re\u{301}s.GZ", "Cafe\u{301}.rés.gz"),
+        // The save flow ignores ASCII case, so this name stays.
+        ("backup.rés.GZ", "backup.rés.GZ"),
+        ("backup.zip", "backup.rés.gz"),
+        ("backup.v2", "backup.v2.rés.gz"),
+    ] {
+        let name = refused_name(field, &all, &entries(&all), 0, &passed).expect("a position of the menu");
+        assert_eq!(name, expected, "{field}");
+        assert!(all[0].extensions.iter().any(|ext| ends_with_extension(&name, ext)), "{name}");
+    }
+    assert_eq!(refused_name("backup", &all, &entries(&all), 2, &passed), None, "a position the menu doesn't have");
 }
 
 /// `/` in the field is `:` on disk, and either name may have its accented letters decomposed.
