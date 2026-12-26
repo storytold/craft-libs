@@ -13040,3 +13040,86 @@ fn native_geometry_survives_root_passes_and_reports_only_update_changed_axes() {
         });
     }
 }
+
+/// A palette painted while hidden reapplies its standing after showing on X11.
+/// Ordinary windows and Wayland do not need this extra command.
+#[trial]
+fn a_hidden_palette_reapplies_its_level_after_the_first_x11_show() {
+    use Backend::{Wayland, X11};
+    use WindowLevel as Level;
+
+    let cases = [(X11, Level::Palette, true), (X11, Level::Normal, false), (Wayland, Level::Palette, false)];
+    for (backend, level, reapply) in cases {
+        let shell = ShellInfo::default().os(Os::Linux).runtime(Runtime::Native).backend(backend).caps(Caps::native(Os::Linux));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        windows.root_info(focus(true));
+        let frame = || {
+            windows.child_info(focus(false));
+            windows.frame(vec![], vec![], |ui| {
+                let spec = WindowSpec::tool().level(level).shown_after_first_paint(true);
+                Palette::new("tool", Some(spec)).show(ui, |_, _| {});
+            })
+        };
+        let opening = frame();
+        let (tool, builder) = builder_titled(&opening, "tool");
+        assert_eq!(builder.visible, Some(false), "the first paint is hidden");
+        let frames: Vec<_> = std::iter::once(opening).chain((0..4).map(|_| frame())).collect();
+        let commands: Vec<_> = frames
+            .iter()
+            .flat_map(|out| &out.commands)
+            .filter(|(id, command)| *id == tool && matches!(command, ViewportCommand::Visible(_) | ViewportCommand::WindowLevel(_)))
+            .map(|(_, command)| command.clone())
+            .collect();
+        let expected = if reapply {
+            vec![ViewportCommand::Visible(true), ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)]
+        } else {
+            vec![ViewportCommand::Visible(true)]
+        };
+        assert_eq!(commands, expected, "{backend:?}, {level:?}: show once, then restore the level only on X11 palettes");
+    }
+}
+
+/// A palette can finish painting while an inline popup still hides it.
+#[trial]
+fn a_palette_hidden_by_an_inline_popup_restores_its_level_when_first_shown() {
+    let shell = ShellInfo::default().os(Os::Linux).runtime(Runtime::Native).backend(Backend::X11).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    // Keep the menu in the root while the palette retains its own viewport.
+    windows.root_info(ViewportInfo { fullscreen: Some(true), ..focus(true) });
+    let frame = |popup, palette| {
+        windows.child_info(focus(false));
+        windows.frame(vec![], vec![], |ui| {
+            if popup {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::menu()));
+                Modal { common: Common::new(), props }.id_salt("popup").show(ui, |_, _| {});
+            }
+            if palette {
+                let spec = WindowSpec::tool().over_full_screen(true).level(WindowLevel::Palette).shown_after_first_paint(true);
+                Palette::new("tool", Some(spec)).show(ui, |_, _| {});
+            }
+        })
+    };
+    for _ in 0..3 {
+        frame(true, false);
+    }
+    let opening = frame(true, true);
+    let (tool, builder) = builder_titled(&opening, "tool");
+    assert_eq!(builder.visible, Some(false));
+    let hidden: Vec<_> = (0..4).map(|_| frame(true, true)).collect();
+    let shown: Vec<_> = (0..5).map(|_| frame(false, true)).collect();
+    let commands = |frames: Vec<&Out>| -> Vec<_> {
+        frames
+            .into_iter()
+            .flat_map(|out| &out.commands)
+            .filter(|(id, command)| *id == tool && matches!(command, ViewportCommand::Visible(_) | ViewportCommand::WindowLevel(_)))
+            .map(|(_, command)| command.clone())
+            .collect()
+    };
+    let hiding = std::iter::once(&opening).chain(hidden.iter()).collect();
+    assert_eq!(commands(hiding), vec![ViewportCommand::Visible(false)], "the popup hides the palette without showing or leveling it");
+    assert_eq!(
+        commands(shown.iter().collect()),
+        vec![ViewportCommand::Visible(true), ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)],
+        "the first actual show restores the level once"
+    );
+}

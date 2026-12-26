@@ -337,14 +337,17 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         let lowering = palette_on_top(ctx, viewport) || shared(ctx, |shared| shared.lowered_anew);
         frame == since || (frame < since.saturating_add(PALETTES_LOWER_WITHIN) && lowering)
     });
-    let (reveal, changed) = PerViewport::<Record>::with(ctx, viewport, |record| {
+    let (reveal, changed, first_show) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let changed = std::mem::replace(&mut record.hidden, hidden) != hidden;
         if waiting_to_reveal {
-            return (false, changed);
+            return (false, changed, false);
         }
         record.awaits_palettes_since = None;
         let first = std::mem::take(&mut record.awaiting_first_paint);
-        (first || changed, changed)
+        record.first_show_after_paint |= first;
+        let reveal = first || changed;
+        let first_show = !hidden && reveal && std::mem::take(&mut record.first_show_after_paint);
+        (reveal, changed, first_show)
     });
     if waiting_to_reveal {
         ctx.request_repaint_of(ViewportId::ROOT);
@@ -363,6 +366,15 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = Some((to, due)));
         }
         viewports::set_visible(ctx, viewport, true);
+        // X11 window managers may ignore a level requested before the window is mapped.
+        // Reapply the current standing after showing a palette whose first paint was hidden.
+        if first_show
+            && os == Os::Linux
+            && shell_of(ctx, viewport).backend == Backend::X11
+            && PerViewport::<Record>::with(ctx, viewport, |record| record.level == Some(WindowLevel::Palette))
+        {
+            viewports::command(ctx, viewport, egui::ViewportCommand::WindowLevel(standing.level));
+        }
     }
     let appeared = PerViewport::<Record>::with(ctx, viewport, |record| {
         let leveled = record.stood_at.replace(standing.level) != Some(standing.level);

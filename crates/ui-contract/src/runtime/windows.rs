@@ -389,6 +389,8 @@ pub(crate) struct Record {
     resizable: Option<bool>,
     /// Whether the window was opened hidden and its first pass has not run yet.
     awaiting_first_paint: bool,
+    /// The first paint completed while the window was hidden and its first show is still pending.
+    first_show_after_paint: bool,
     passes_pointer: bool,
     #[cfg(feature = "testing")]
     first_route_while_hidden: Option<bool>,
