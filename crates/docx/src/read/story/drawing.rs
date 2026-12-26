@@ -3,7 +3,7 @@ use super::{
     INK_REL, INK_URI, InlineObject, MAX_STORY_DEPTH, Node, PartKind, Reader, Rels, Rgb, Shadow, ShapeEffects, ShapeExtra, ShapeKind, StoryCtx,
     TextWarp, Wrap, WrapText, cap_alt, children_of_choice, int, measure, on_off_attr, own_fill, preset_kind, rt, shape_paint, u32_of,
 };
-use craft_wordmodel::para::{RelSize, SizeFrom};
+use craft_wordmodel::para::{PictureExtent, RelSize, SizeFrom};
 
 impl Reader<'_> {
     // ---- drawings ----
@@ -97,6 +97,16 @@ impl Reader<'_> {
             }
             obj
         };
+        if let InlineObject::Image { w, h, float, .. } = &mut obj {
+            // Only a root picture has an extent of its own beside the frame's; a group's members
+            // are placed by theirs, and a picture in a picture-filled shape's text is not this one.
+            // Compared as written: the frame's size in points is not exact.
+            let emus = |e: &El| Some([e.attr("cx").and_then(u32_of)?, e.attr("cy").and_then(u32_of)?]);
+            let frame = c.child("wp:extent").and_then(emus);
+            let own = gd.child("pic:pic").and_then(|p| p.child("pic:spPr")).and_then(|p| p.child("a:xfrm")).and_then(|x| x.child("a:ext"));
+            let own = own.and_then(emus).filter(|size| size.iter().all(|&v| v > 0 && v <= 50_800_000) && Some(*size) != frame);
+            float.picture_extent = own.map(|emu| PictureExtent { emu, frame: [*w, *h] });
+        }
         if !alt.is_empty() {
             obj.set_alt_text(&alt);
         }

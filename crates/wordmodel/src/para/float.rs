@@ -160,6 +160,26 @@ pub struct RelSize {
     pub pct: u32,
 }
 
+/// A picture's own extent as a file gave it, and the frame it was given for.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PictureExtent {
+    /// Width and height, EMUs.
+    pub emu: [u32; 2],
+    /// The picture's width and height (points) as read. The extent describes that size only.
+    pub frame: [f32; 2],
+}
+
+impl PictureExtent {
+    /// The extent (EMUs) of a picture that is `w` by `h` points: `None` while its size is another,
+    /// however it was changed. A size set on the picture's fields and then set back to exactly the
+    /// one read cannot be told from a size never changed, so the extent applies again; a resize
+    /// that must not bring it back goes through `InlineObject::set_size`, which drops it.
+    pub fn of(self, w: f32, h: f32) -> Option<[u32; 2]> {
+        (self.frame == [w, h]).then_some(self.emu)
+    }
+}
+
 impl RelSize {
     /// The most a file's share is read as (ten times the length); Word draws a larger share at
     /// that size too, past the page.
@@ -225,6 +245,12 @@ pub struct Float {
     /// inline or floating: lines and surrounding text keep clear of it. Rotation's own overhang
     /// is not in here: it follows from [`Float::rot`] (see [`Float::spin_pad`]).
     pub effect: [f32; 4],
+    /// A DrawingML picture's own extent (`pic:spPr/a:xfrm/a:ext`) when the file gave one that
+    /// differs from the frame's (`wp:extent`), so a save writes both back. `None` when they agree,
+    /// after `InlineObject::set_size` changed the size, and from other formats; unused while the
+    /// picture's size is not the one it was read for ([`PictureExtent::of`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture_extent: Option<PictureExtent>,
     /// Rotation clockwise about the object's centre, degrees (DrawingML `a:xfrm/@rot`). Offsets
     /// and the size stay those of the unrotated frame, as in Word; see [`Float::spin`].
     #[serde(skip_serializing_if = "is_zero")]
