@@ -171,7 +171,9 @@ impl<'a> SelectMaskPanel<'a> {
 
             Section::new(words.global_refinements.clone()).remember(SaveKey::new("craft_imaging.select_mask.global")).show(ui, |ui, _| {
                 rows.slider(ui, Track::new(&words.smooth, base.smooth, 0.0..=100.0), |s, v| s.smooth = v);
-                rows.slider(ui, Track::new(&words.feather, base.feather, 0.0..=1000.0).unit(UnitKind::Pixels), |s, v| s.feather = v);
+                rows.slider(ui, Track::new(&words.feather, base.feather, 0.0..=1000.0).unit(UnitKind::Pixels).typed_decimals(1), |s, v| {
+                    s.feather = v
+                });
                 rows.slider(ui, Track::new(&words.contrast, base.contrast, 0.0..=100.0).unit(UnitKind::Percent), |s, v| s.contrast = v);
                 rows.slider(ui, Track::new(&words.shift_edge, base.shift_edge, -100.0..=100.0).unit(UnitKind::Percent), |s, v| s.shift_edge = v);
                 Row::new().show(ui, |ui, _| {
@@ -219,12 +221,18 @@ struct Track<'a> {
     value: f64,
     range: RangeInclusive<f64>,
     unit: Option<UnitKind>,
+    typed_decimals: Option<usize>,
     enabled: bool,
 }
 
 impl<'a> Track<'a> {
     fn new(label: &'a Label, value: f64, range: RangeInclusive<f64>) -> Self {
-        Track { label, value, range, unit: None, enabled: true }
+        Track { label, value, range, unit: None, typed_decimals: None, enabled: true }
+    }
+
+    fn typed_decimals(mut self, places: usize) -> Self {
+        self.typed_decimals = Some(places);
+        self
     }
 
     fn unit(mut self, unit: UnitKind) -> Self {
@@ -248,6 +256,9 @@ impl Rows<'_> {
     /// A slider with a number field over `track`; its edit is the pass's edit.
     fn slider(&mut self, ui: &mut Ui, track: Track<'_>, set: Setter<f64>) {
         let mut field = SliderField::new(track.label.clone(), Bind::given(track.value), track.range).step(1.0).enabled(track.enabled);
+        if let Some(places) = track.typed_decimals {
+            field = field.typed_decimals(places).whole_steps();
+        }
         if let Some(kind) = track.unit {
             field = field.unit_kind(kind);
         }
