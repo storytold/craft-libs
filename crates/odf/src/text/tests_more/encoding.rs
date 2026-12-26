@@ -182,6 +182,17 @@ fn content_past_the_file_limit_is_refused_and_not_opened_empty() {
 }
 
 #[test]
+fn damaged_content_is_refused_and_not_opened_empty() {
+    // It inflates past the size it declares.
+    let damaged = declare_size(package_with(|xml| xml.as_bytes().to_vec()), "content.xml", 10);
+    assert_eq!(import(&damaged).unwrap_err(), "ODT: content.xml cannot be read");
+    // A package of styles only still opens, as an empty text.
+    let files = files();
+    let styles = files.iter().find(|(name, _)| *name == "styles.xml").unwrap().1.as_bytes();
+    assert!(import(&zip_of(&[("mimetype", b"application/vnd.oasis.opendocument.text"), ("styles.xml", styles)])).is_ok());
+}
+
+#[test]
 fn an_encrypted_package_with_a_utf16_manifest_decrypts_as_its_utf8_copy() {
     let decrypted_manifest = |encode: &dyn Fn(&str) -> Vec<u8>| {
         let plain = decrypt(&encrypted_with_manifest(encode), "pässword").unwrap();

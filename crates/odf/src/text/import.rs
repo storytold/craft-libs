@@ -881,9 +881,10 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     }
     let styles_xml = read_xml(&mut z, "styles.xml");
     // A template of styles only (LibreOffice's style templates) has no content: an empty text.
-    // Content past the size limits is an error, or the document would open empty.
+    // Content that is there and can't be read is an error, or the document would open empty.
     let content = match z.read("content.xml").map_err(|e| format!("ODT: {e}"))? {
         Some(c) => crate::utf8_xml(c),
+        None if z.contains("content.xml") => return Err("ODT: content.xml cannot be read".into()),
         None if styles_xml.is_some() => EMPTY_CONTENT.as_bytes().to_vec(),
         None => return Err("ODT: content.xml is missing".into()),
     };
