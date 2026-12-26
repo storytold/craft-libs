@@ -44,16 +44,10 @@ pub fn box_sigma(sigma: f32) -> f32 {
         .sqrt()
 }
 
-/// One horizontal box pass over `row` (clamped edges), using `tmp` as scratch.
+/// One horizontal running sum; source and destination do not alias.
 #[inline]
-fn box_row<T: Pixel>(row: &mut [T], tmp: &mut Vec<T>, r: usize) {
-    let w = row.len();
-    if r == 0 || w == 0 {
-        return;
-    }
-    tmp.clear();
-    tmp.extend_from_slice(row);
-    let s = &tmp[..];
+fn box_row_into<T: Pixel>(s: &[T], row: &mut [T], r: usize) {
+    let w = s.len();
     let last = w - 1;
     let inv = 1.0 / (2 * r + 1) as f32;
     let mut acc = T::zero();
@@ -67,9 +61,19 @@ fn box_row<T: Pixel>(row: &mut [T], tmp: &mut Vec<T>, r: usize) {
     if r > last {
         acc = acc.madd(s[last], (r - last) as f32);
     }
-    for x in 0..w {
-        row[x] = T::zero().madd(acc, inv);
-        acc = acc.madd(s[(x + r + 1).min(last)], 1.0).madd(s[x.saturating_sub(r)], -1.0);
+    let left = r.min(w);
+    let right = w.saturating_sub(r + 1).max(left);
+    for (x, out) in row[..left].iter_mut().enumerate() {
+        *out = T::zero().madd(acc, inv);
+        acc = acc.madd(s[(x + r + 1).min(last)], 1.0).madd(s[0], -1.0);
+    }
+    for ((out, &add), &sub) in row[left..right].iter_mut().zip(s.iter().skip(left + r + 1)).zip(s) {
+        *out = T::zero().madd(acc, inv);
+        acc = acc.madd(add, 1.0).madd(sub, -1.0);
+    }
+    for (x, out) in row[right..].iter_mut().enumerate() {
+        *out = T::zero().madd(acc, inv);
+        acc = acc.madd(s[last], 1.0).madd(s[(right + x).saturating_sub(r)], -1.0);
     }
 }
 
@@ -85,21 +89,32 @@ fn box_v<T: Pixel>(src: &Image<T>, dst: &mut Image<T>, r: usize) {
     let row = |y: usize| &src.data[y * w..(y + 1) * w];
     par_rows(&mut dst.data, w * BAND, |band, out| {
         let y0 = band * BAND;
-        let mut acc = vec![T::zero(); w];
-        for i in 0..=2 * r {
-            let yy = (y0 + i).saturating_sub(r).min(last);
-            for (a, v) in acc.iter_mut().zip(row(yy)) {
-                *a = a.madd(*v, 1.0);
+        // A strip fits both the sums and the sliding source rows in L1.
+        const STRIP: usize = 512;
+        let mut acc = vec![T::zero(); w.min(STRIP)];
+        let rows = out.len() / w;
+        for left in (0..w).step_by(STRIP) {
+            let right = (left + STRIP).min(w);
+            let acc = &mut acc[..right - left];
+            acc.fill(T::zero());
+            for i in 0..=2 * r {
+                let yy = (y0 + i).saturating_sub(r).min(last);
+                for (a, v) in acc.iter_mut().zip(&row(yy)[left..right]) {
+                    *a = a.madd(*v, 1.0);
+                }
             }
-        }
-        for (k, o) in out.chunks_mut(w).enumerate() {
-            let y = y0 + k;
-            for (d, a) in o.iter_mut().zip(&acc) {
-                *d = T::zero().madd(*a, inv);
-            }
-            let (add, sub) = (row((y + r + 1).min(last)), row(y.saturating_sub(r)));
-            for ((a, p), m) in acc.iter_mut().zip(add).zip(sub) {
-                *a = a.madd(*p, 1.0).madd(*m, -1.0);
+            for (k, o) in out.chunks_mut(w).enumerate() {
+                for (d, a) in o[left..right].iter_mut().zip(acc.iter()) {
+                    *d = T::zero().madd(*a, inv);
+                }
+                if k + 1 < rows {
+                    let y = y0 + k;
+                    let add = &row((y + r + 1).min(last))[left..right];
+                    let sub = &row(y.saturating_sub(r))[left..right];
+                    for ((a, p), m) in acc.iter_mut().zip(add).zip(sub) {
+                        *a = a.madd(*p, 1.0).madd(*m, -1.0);
+                    }
+                }
             }
         }
     });
@@ -123,11 +138,62 @@ pub fn gaussian<T: Pixel>(img: &Image<T>, sigma: f32) -> Image<T> {
     let Some(radii) = radii_for(sigma, img.width, img.height) else {
         return img.clone();
     };
-    let mut a = img.clone();
-    par_rows(&mut a.data, img.width, |_, row| {
-        let mut tmp = Vec::with_capacity(row.len());
-        for r in radii {
-            box_row(row, &mut tmp, r);
+    let active = &radii[radii.partition_point(|&r| r == 0)..];
+    let Some((&first, rest)) = active.split_first() else { return img.clone() };
+    let w = img.width;
+    if active == [1] {
+        // A single radius-one box needs only three horizontal rows at a time.
+        // Prime each vertical sum on its usual BAND boundary to retain every bit.
+        let h = img.height;
+        let mut out = Image::<T>::new(w, h);
+        par_rows(&mut out.data, w.saturating_mul(BAND), |band, rows| {
+            let top = band * BAND;
+            let mut ring = [vec![T::zero(); w], vec![T::zero(); w], vec![T::zero(); w]];
+            let mut acc = vec![T::zero(); w];
+            for (k, row) in ring.iter_mut().enumerate() {
+                box_row_into(img.row((top + k).saturating_sub(1).min(h - 1)), row, 1);
+                for (a, &v) in acc.iter_mut().zip(row.iter()) {
+                    *a = a.madd(v, 1.0);
+                }
+            }
+            let count = rows.len() / w;
+            let mut next = vec![T::zero(); w];
+            for (k, row) in rows.chunks_mut(w).enumerate() {
+                for (o, &a) in row.iter_mut().zip(&acc) {
+                    *o = T::zero().madd(a, 1.0 / 3.0);
+                }
+                if k + 1 < count {
+                    box_row_into(img.row((top + k + 2).min(h - 1)), &mut next, 1);
+                    let old = &mut ring[k % 3];
+                    for ((a, &v), &u) in acc.iter_mut().zip(&next).zip(old.iter()) {
+                        *a = a.madd(v, 1.0).madd(u, -1.0);
+                    }
+                    std::mem::swap(old, &mut next);
+                }
+            }
+        });
+        return out;
+    }
+    let mut a = Image::<T>::new(w, img.height);
+    // Adjacent rows reuse the same temporary. Choose the first destination so the
+    // last horizontal pass always lands in the image.
+    const ROWS: usize = 16;
+    par_rows(&mut a.data, w.saturating_mul(ROWS), |band, rows| {
+        let mut scratch = if rest.is_empty() { Vec::new() } else { vec![T::zero(); w] };
+        for (dy, row) in rows.chunks_mut(w).enumerate() {
+            let src = img.row(band * ROWS + dy);
+            match rest {
+                [second, third] => {
+                    box_row_into(src, row, first);
+                    box_row_into(row, &mut scratch, *second);
+                    box_row_into(&scratch, row, *third);
+                }
+                [second] => {
+                    box_row_into(src, &mut scratch, first);
+                    box_row_into(&scratch, row, *second);
+                }
+                _ => box_row_into(src, row, first),
+            }
         }
     });
     let mut b = Image::<T>::new(img.width, img.height);
@@ -196,8 +262,9 @@ mod tests {
     fn a_non_finite_last_pixel_stays_out_of_windows_that_do_not_reach_it() {
         let mut row = [1.0f32; 8];
         row[7] = f32::NAN;
-        box_row(&mut row, &mut Vec::new(), 2);
-        assert!(row[..5].iter().all(|v| v.is_finite()), "{row:?}");
+        let mut dst = row;
+        box_row_into(&row, &mut dst, 2);
+        assert!(dst[..5].iter().all(|v| v.is_finite()), "{row:?}");
     }
 
     #[test]
@@ -343,13 +410,95 @@ mod tests {
     #[test]
     fn box_row_matches_the_clamped_window_sum_for_radii_past_the_row() {
         for (w, r) in [(1usize, 1usize), (5, 1), (5, 4), (5, 5), (5, 9), (7, 3)] {
-            let mut row: Vec<f32> = (0..w).map(|i| (i * i + 1) as f32).collect();
+            let row: Vec<f32> = (0..w).map(|i| (i * i + 1) as f32).collect();
             let want: Vec<f32> = (0..w as isize)
                 .map(|x| (-(r as isize)..=r as isize).map(|j| row[(x + j).clamp(0, w as isize - 1) as usize]).sum::<f32>() / (2 * r + 1) as f32)
                 .collect();
-            box_row(&mut row, &mut Vec::new(), r);
-            for (a, b) in row.iter().zip(&want) {
+            let mut dst = row.clone();
+            box_row_into(&row, &mut dst, r);
+            for (a, b) in dst.iter().zip(&want) {
                 assert!((a - b).abs() < 1e-3, "w {w} r {r}: {a} vs {b}");
+            }
+        }
+    }
+
+    /// Previous separable box blur (all horizontal passes on a cloned buffer, then full-width
+    /// vertical band passes), retained as an independent bit-exactness oracle across strip, band,
+    /// and small-image bounds.
+    fn legacy_gaussian<T: Pixel>(img: &Image<T>, sigma: f32) -> Image<T> {
+        let Some(radii) = radii_for(sigma, img.width, img.height) else {
+            return img.clone();
+        };
+        let (w, h) = (img.width, img.height);
+        let mut a = img.clone();
+        let mut tmp = vec![T::zero(); w];
+        for y in 0..h {
+            for r in radii {
+                if r == 0 {
+                    continue;
+                }
+                box_row_into(a.row(y), &mut tmp, r);
+                a.row_mut(y).copy_from_slice(&tmp);
+            }
+        }
+        let mut b = Image::<T>::new(w, h);
+        for r in radii {
+            if r == 0 {
+                continue;
+            }
+            let inv = 1.0 / (2 * r + 1) as f32;
+            let last = h - 1;
+            for band in 0..h.div_ceil(BAND) {
+                let y0 = band * BAND;
+                let rows = (h - y0).min(BAND);
+                let mut acc = vec![T::zero(); w];
+                for i in 0..=2 * r {
+                    let yy = (y0 + i).saturating_sub(r).min(last);
+                    for (ac, v) in acc.iter_mut().zip(a.row(yy)) {
+                        *ac = ac.madd(*v, 1.0);
+                    }
+                }
+                for k in 0..rows {
+                    let y = y0 + k;
+                    for (d, ac) in b.row_mut(y).iter_mut().zip(&acc) {
+                        *d = T::zero().madd(*ac, inv);
+                    }
+                    if k + 1 < rows {
+                        let add = a.row((y + r + 1).min(last));
+                        let sub = a.row(y.saturating_sub(r));
+                        for ((ac, p), m) in acc.iter_mut().zip(add).zip(sub) {
+                            *ac = ac.madd(*p, 1.0).madd(*m, -1.0);
+                        }
+                    }
+                }
+            }
+            std::mem::swap(&mut a, &mut b);
+        }
+        a
+    }
+
+    #[test]
+    fn gaussian_matches_legacy_bit_for_bit_across_strip_band_and_small_bounds() {
+        // 520x69 crosses both the 512-column strip boundary and two 32-row bands;
+        // 3x4 with sigma 6.0 has boxes wider than the entire image.
+        for (w, h, sigmas) in [(520usize, 69usize, &[0.8f32, 1.5, 2.5][..]), (3, 4, &[0.8, 6.0])] {
+            let plane = Image::<f32>::from_fn(w, h, |x, y| ((x * 31 + y * 17) % 97) as f32 / 19.0 - 2.3);
+            let rgb = Image::<[f32; 3]>::from_fn(w, h, |x, y| {
+                [((x * 13 + y * 7) % 53) as f32 / 17.0 - 0.5, ((x * 29 + y * 3) % 71) as f32 / 23.0 - 1.1, ((x * 11 + y * 19) % 89) as f32 / 31.0]
+            });
+            for &sigma in sigmas {
+                let got_p = gaussian(&plane, sigma);
+                let want_p = legacy_gaussian(&plane, sigma);
+                for (i, (g, e)) in got_p.data.iter().zip(&want_p.data).enumerate() {
+                    assert_eq!(g.to_bits(), e.to_bits(), "plane {w}x{h} sigma {sigma} idx {i}: {g} vs {e}");
+                }
+                let got_rgb = gaussian(&rgb, sigma);
+                let want_rgb = legacy_gaussian(&rgb, sigma);
+                for (i, (g, e)) in got_rgb.data.iter().zip(&want_rgb.data).enumerate() {
+                    for c in 0..3 {
+                        assert_eq!(g[c].to_bits(), e[c].to_bits(), "rgb {w}x{h} sigma {sigma} idx {i} ch {c}: {} vs {}", g[c], e[c]);
+                    }
+                }
             }
         }
     }
