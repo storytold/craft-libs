@@ -174,7 +174,8 @@ let bytes = mp4.read_sample(&file, v, key)?;    // raw sample (AVCC/HVCC length-
   `language`, `tkhd` fields (size, matrix, volume, enabled), `entries: Vec<SampleEntry>`, `samples`,
   `edits`, `edit_offset`, `references` (`tref`), `sdtp`, `sample_groups` (`sbgp`+`sgpd`, raw), `pcm_chunked`.
   Helpers: `codec()`, `video()`, `audio()`, `presentation_pts(i)`, `sample_at_pts(pts)`,
-  `sample_at_presentation_time(t)`, `sync_sample_before(i)`, `sync_samples()`.
+  `sample_at_presentation_time(t)`, `sync_sample_before(i)`, `sync_samples()`, `held_samples()` (the
+  samples a file cut short still holds, see [Robustness](#robustness)).
 - `Sample`: `offset`, `size`, `dts`, `pts` (dts + ctts), `duration`, `is_sync` (all samples are sync when
   `stss` is absent), `description_index`. All times are raw media time in the track timescale.
 - **Edit lists:** `edits` holds the `elst` entries unchanged. `edit_offset` is
@@ -329,8 +330,22 @@ B-frames, the cut can lose pictures shown before one it holds. The movie lasts a
 track. Both hold even where `mdhd` and `mvhd` declare more, as they may for the fragments the cut
 lost. A whole fragmented file lasts as long as the summed durations of its samples, or as long as
 `mdhd` and `mvhd` declare where that is longer; a file that ends exactly where a fragment's media data
-ends cannot be told from a whole one and is read the same way. Samples listed in `moov` (all of a progressive file's) are kept as listed: `read_sample` of
-one the cut lost fails with `Truncated`.
+ends cannot be told from a whole one and is read the same way. Samples listed in `moov` (all of a
+progressive file's) are kept as listed, and so are the durations of a progressive file: `read_sample`
+of a sample the cut lost fails with `Truncated`.
+
+`Track::held_samples()` gives the samples up to the last one whose bytes are in the file, with the same
+indices as `samples`: all of them, unless the file was cut short. A player that takes its end for the
+end of the track, and flushes the decoder there, plays a cut file to its last whole sample. The lookups
+by time (`sample_at_pts`, `sample_at_presentation_time`) go by these samples too, so a time after the
+cut gives the last picture the file holds. A sample past the end of the file with a later one inside it
+is damage, not a cut: it stays among them and fails to read. Uncompressed audio reads as one sample per
+chunk (or per 16 MiB piece of a larger chunk), and a chunk or piece the file ends inside as two: its whole
+frames in the file, which are held, and the rest. A larger chunk is cut into the same pieces wherever the
+file ends, and each piece takes of the file's sample allowance only the bytes of the file it covers (at
+least one): a cut file opens with the frames it holds, and takes no more of the allowance from the other
+tracks than the whole chunk would. An app that opens only a file's headers (`ftyp` and `moov`) gets an empty `held_samples()`, and
+`samples`, durations and lookups as the headers declare them.
 
 ### Muxing
 
@@ -1318,6 +1333,11 @@ than the stream's previous packet.
   lost and even where `mdhd` and `mvhd` declare more; a whole file that ends with the four zero bytes
   of the QuickTime terminator keeps the durations they declare, while any other trailer shorter than
   a box header counts as a cut; damage before the end of the file still fails to open, or stays listed.
+- `tests/held_samples.rs`: a progressive file cut at every length after its `moov` keeps its tables,
+  `held_samples` gives exactly the samples whose bytes are in it, and the whole frames in it of a chunk
+  of uncompressed audio, and the lookups by time go by those; the frames of uncompressed audio the cut
+  lost, the rest of that chunk among them, stay listed at their times; a sample past the end of the
+  file with later ones inside it is not a cut.
 - `tests/oracle_demux.rs` and `tests/oracle_mux.rs` compare the demuxer and muxer with ffprobe and
   ffmpeg on generated fixtures in `target/fixtures/isobmff/` (`$CRAFT_MEDIA_FIXTURES_DIR`
   overrides it). Fixtures are never committed. `chapters_are_listed_by_ffprobe` checks that

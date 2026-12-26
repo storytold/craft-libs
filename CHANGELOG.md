@@ -3160,6 +3160,20 @@ even when the embedding binary disables defaults.
 - Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
   a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
 
+### craft-media: the samples an MP4 or MOV file cut short still holds
+
+- `isobmff::Track::held_samples` gives a track's samples up to the last one whose bytes are in the file, so an app can
+  play a file cut short (a recording that stopped, a download that did not finish) to its end. `Track::samples` and the
+  durations stay as the file declares them.
+- `Track::sample_at_pts`, `Track::sample_at_presentation_time` and `Mp4File::sample_at_pts` go by these samples in a
+  file cut short: a time after the cut gives the last sample the file holds, not one that fails to read. Whole files,
+  and files of which only the headers were opened, read as before.
+- A chunk of uncompressed audio that the file ends inside, read as one sample before, is now two: its whole frames in
+  the file, then the rest. ffmpeg writes the sound of an audio-only PCM MOV as one chunk, so a cut one held no sample.
+  In a chunk over 16 MiB, read as pieces of at most 16 MiB, the piece the file ends inside is the one made two, and
+  each piece takes of the file's sample allowance only the bytes of the file it covers, at least one: a cut file
+  opens with the frames it holds, and leaves other tracks at least what the whole chunk would.
+
 ### craft-media: the sample description an MP4 track decodes
 
 - `isobmff::Track::decoded_entry` is the sample description `Track::codec_params` describes: the first sample's,
