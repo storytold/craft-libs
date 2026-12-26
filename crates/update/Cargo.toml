@@ -34,6 +34,7 @@ ui = ["dep:egui", "dep:craft-ui", "dep:craft-host", "dep:craft-theme"]
 screen-testing = ["ui", "craft-ui/testing"]
 
 [dependencies]
+craft-http-url = { workspace = true }
 egui = { workspace = true, optional = true }
 craft-ui = { workspace = true, optional = true }
 # `Tone` for the dialogs' notices.
