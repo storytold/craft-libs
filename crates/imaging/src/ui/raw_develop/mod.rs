@@ -428,6 +428,10 @@ pub struct RawDevelopWorkspace {
     history: EditHistory<Develop>,
     filmstrip: Vec<RawFilmItem>,
     current: usize,
+    /// The filmstrip tile to scroll into view on the next pass it is drawn.
+    reveal_item: Option<usize>,
+    /// The orientation the filmstrip was last drawn in; `None` until it is first drawn.
+    strip_drawn: Option<StripOrientation>,
     /// The filmstrip raws selected beside the current one, which always stays among them.
     selected: Selection<usize>,
     /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's slot is unused.
@@ -526,6 +530,8 @@ impl RawDevelopWorkspace {
             demosaic: open.demosaic,
             filmstrip: open.filmstrip,
             current: open.current,
+            reveal_item: Some(open.current),
+            strip_drawn: None,
             navigation: open.navigation,
             checkerboard: open.checkerboard,
             view: FullWindowView::new(),
@@ -709,6 +715,9 @@ impl RawDevelopWorkspace {
         self.settings = settings;
         self.original = original;
         self.demosaic = demosaic;
+        if left != current {
+            self.reveal_item = Some(current);
+        }
         self.current = current;
         self.selected = Selection::single(current);
         self.diagnostic = None;
@@ -846,6 +855,15 @@ impl RawDevelopWorkspace {
             .selected_count
             .fill(&[("k", format.integer(selected as u64).as_str()), ("count", format.integer(self.filmstrip.len() as u64).as_str())]);
         announce(ctx, text, Politeness::Polite);
+    }
+
+    /// Notes the orientation the filmstrip is drawn in this pass (`shown`: whether it is drawn at all). A strip drawn in
+    /// the other orientation than the last time is a new strip that starts scrolled to its first tile, so the photograph
+    /// shown is revealed in it again.
+    fn reveal_on_turn(&mut self, shown: bool, orientation: StripOrientation) {
+        if shown && self.strip_drawn.replace(orientation).is_some_and(|before| before != orientation) {
+            self.reveal_item.get_or_insert(self.current);
+        }
     }
 
     /// Sets the picture of filmstrip tile `index` and whether the raw is edited.
@@ -1167,6 +1185,14 @@ fn flag(field: &str, value: &serde_json::Value) -> Result<bool, String> {
     value.as_bool().ok_or_else(|| FieldRefusal::Rejects(value).message(field))
 }
 
+/// The pending filmstrip reveal, if it can run now: it waits while the strip is hidden or its photograph is filtered out of the shown order.
+fn due_reveal(pending: &mut Option<usize>, show_strip: bool, order: &[usize]) -> Option<usize> {
+    match *pending {
+        Some(key) if show_strip && order.contains(&key) => pending.take(),
+        _ => None,
+    }
+}
+
 impl FullWindowWorkspace for RawDevelopWorkspace {
     type Source = dyn RawDevelopSource;
     type Event = RawDevelopEvent;
@@ -1410,6 +1436,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let mut hover = None;
                 let mut canvas_id = None;
                 // The filmstrip and the bar under it: its tiles in the sort's order, the filter's ones only.
+                // Every run of the strip this pass gets the reveal: a measuring run (the strip's first pass after it was
+                // hidden) runs the closure too but scrolls nothing, so taking it there would lose it for the real run.
+                w.reveal_on_turn(show_strip, browse.borrow().orientation);
+                let reveal = due_reveal(&mut w.reveal_item, show_strip, &order);
                 let strip = |ui: &mut Ui| {
                     let browse_now = browse.borrow().clone();
                     let mut at = current.get();
@@ -1420,6 +1450,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         .orientation(browse_now.orientation)
                         .shows(browse_now.show_names, browse_now.show_marks)
                         .save_rows(offers_save)
+                        .natural_height(browse_now.orientation == StripOrientation::Horizontal)
+                        .reveal(reveal)
                         .show(ui);
                     current.set(at);
                     if let Some(found) = out.rated {

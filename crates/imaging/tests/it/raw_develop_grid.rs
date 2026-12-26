@@ -50,6 +50,60 @@ fn set(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture, field: &str, value
     fixture.idle(4);
 }
 
+#[trial]
+fn switching_to_horizontal_keeps_the_last_active_tile_inside_the_preview_column() {
+    horizontal_visibility(false);
+}
+
+#[trial]
+fn horizontal_wheel_reaches_the_last_tile_without_changing_the_active_photo() {
+    horizontal_visibility(true);
+}
+
+fn horizontal_visibility(manual: bool) {
+    use craft_ui::testing::pointer;
+    for density in [1.0, 1.5, 2.0] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut f = fixture(&host, &Rc::new(Cell::new(false)));
+        f.pixels_per_point(density).room(egui::Vec2::new(1100.0, 600.0));
+        let items = (0..12).map(|i| RawFilmItem::new(format!("IMG_{i:04}.CR3"))).collect();
+        let open =
+            RawDevelopOpen::new("IMG_0000.CR3", PixelSize::new(400, 200), RawTarget::OpenRaw, RawDevelopSettings::default()).filmstrip(items, 0);
+        host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Source::new()));
+        f.idle(12);
+        if !manual {
+            let edit = RawDevelopSettings { exposure: 1.25, ..Default::default() };
+            host.borrow_mut().get_mut::<Hosted>().unwrap().workspace_mut().show_item(11, edit, RawDevelopSettings::default(), None);
+            f.idle(12);
+        }
+        set(&host, &mut f, "browse", json!({"orientation":"horizontal"}));
+        f.idle(12);
+        let canvas = f.by_role(Role::CANVAS).into_iter().next().unwrap().rect;
+        let list = f.by_role(Role::LIST_BOX).into_iter().find(|node| node.rect.top() >= canvas.bottom() - 1.0).unwrap().rect;
+        let mut visible = list;
+        visible.min.x = visible.left().max(canvas.left());
+        visible.max.x = visible.right().min(canvas.right());
+        assert!(visible.is_positive());
+        if manual {
+            f.frame(vec![pointer::moved(visible.center())]);
+            for _ in 0..4 {
+                let mut wheel = pointer::wheel(-200.0);
+                if let egui::Event::MouseWheel { delta, .. } = &mut wheel {
+                    *delta = egui::vec2(-200.0, 0.0);
+                }
+                f.frame(vec![wheel]).idle(8);
+            }
+        }
+        let last = f.by_label("IMG_0011.CR3").expect("last tile").rect;
+        assert!(visible.expand(0.5).contains_rect(last), "{density}x manual={manual} last {last:?} outside visible {visible:?}");
+        let mut h = host.borrow_mut();
+        let d = h.get_mut::<Hosted>().unwrap();
+        assert!(d.take_events().iter().all(|e| !matches!(e, craft_imaging::ui::raw_develop::RawDevelopEvent::Show(_))));
+        assert_eq!(d.workspace().selected(), vec![if manual { 0 } else { 11 }]);
+        assert_eq!(d.workspace().session().exposure, if manual { 0.0 } else { 1.25 });
+    }
+}
+
 fn order(host: &Rc<RefCell<DialogHost>>) -> Value {
     fields(host)["shownOrder"].clone()
 }
@@ -190,4 +244,151 @@ fn order_and_filter_rules() {
     assert!(!filter.shows(&items[0]) && filter.shows(&items[1]));
     let dated = RawFilter { date: Some("2026-05-01".into()), ..RawFilter::default() };
     assert!(dated.shows(&items[2]) && !dated.shows(&items[0]), "the Date filter matches the day");
+}
+
+#[trial]
+fn scroll_leaves_preview_and_completion_controls_clear() {
+    use craft_ui::testing::pointer;
+    use egui::{Rect, Vec2};
+    for horizontal in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut f = fixture(&host, &Rc::new(Cell::new(false)));
+        let room = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1100.0, 600.0));
+        f.room(room.size());
+        let items = (0..12).map(|n| RawFilmItem::new(format!("frame-{n}.NEF"))).collect();
+        let open =
+            RawDevelopOpen::new("frame-0.NEF", PixelSize::new(400, 200), RawTarget::OpenRaw, RawDevelopSettings::default()).filmstrip(items, 0);
+        host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Source::new()));
+        f.idle(12);
+        if horizontal {
+            focus_canvas(&mut f);
+            f.key(Key::F, Modifiers::COMMAND | Modifiers::SHIFT).idle(8);
+        }
+        let measure = |f: &Fixture| {
+            let canvas = f.by_role(Role::CANVAS).into_iter().next().expect("preview").rect;
+            let buttons = ["Done", "Open", "Cancel"].map(|s| f.by_label(s).expect("completion control").rect);
+            let list = f
+                .by_role(Role::LIST_BOX)
+                .into_iter()
+                .find(|node| (0..12).any(|n| f.by_label(&format!("frame-{n}.NEF")).is_some_and(|tile| node.rect.contains(tile.center()))))
+                .expect("filmstrip viewport")
+                .rect;
+            for rect in [canvas, buttons[0], buttons[1], buttons[2]] {
+                assert!(rect.is_positive() && room.expand(0.5).contains_rect(rect), "{rect:?}");
+                assert!(!list.shrink(0.5).intersects(rect), "filmstrip {list:?} obscures {rect:?}");
+            }
+            if horizontal {
+                assert!(list.min.y >= canvas.max.y - 1.0);
+            } else {
+                assert!(list.max.x <= canvas.min.x + 1.0);
+            }
+            (canvas, buttons, list)
+        };
+        let before = measure(&f);
+        if !horizontal {
+            let initial = f.by_label("frame-0.NEF").unwrap().rect;
+            let wheel = initial.center();
+            f.frame(vec![pointer::moved(wheel), pointer::wheel(-250.0)]).idle(8);
+            assert!(f.by_label("frame-0.NEF").is_none_or(|first| first.rect.top() < initial.top()));
+            assert_eq!(measure(&f), before);
+        }
+        let mut h = host.borrow_mut();
+        let events = h.get_mut::<Hosted>().unwrap().take_events();
+        assert!(events.iter().all(|e| !matches!(e, craft_imaging::ui::raw_develop::RawDevelopEvent::Show(_))));
+    }
+}
+
+/// The bar under the vertical strip (Grid View, Sort By, Filter) stays in the window however many raws the strip
+/// holds: the strip scrolls in the room left above it.
+#[trial]
+fn the_bar_under_a_long_vertical_filmstrip_stays_in_the_window() {
+    use egui::{Rect, Vec2};
+    for count in [2, 64] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut f = fixture(&host, &Rc::new(Cell::new(false)));
+        let room = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1100.0, 600.0));
+        f.room(room.size());
+        let items = (0..count).map(|n| RawFilmItem::new(format!("frame-{n}.NEF"))).collect();
+        let open =
+            RawDevelopOpen::new("frame-0.NEF", PixelSize::new(400, 200), RawTarget::OpenRaw, RawDevelopSettings::default()).filmstrip(items, 0);
+        host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Source::new()));
+        f.idle(12);
+        let bar = ["Grid View", "Filter"].map(|label| f.by_label(label).unwrap_or_else(|| panic!("{label} at {count} raws")).rect);
+        for rect in bar {
+            assert!(rect.is_positive() && room.expand(0.5).contains_rect(rect), "the bar leaves the window at {count} raws: {rect:?}");
+        }
+    }
+}
+
+#[trial]
+fn showing_a_filtered_out_photo_does_not_select_a_visible_substitute() {
+    // a.NEF is rated and labelled, so with Show Ratings & Color Labels on (the default) its tile's accessible name is
+    // "a.NEF, <stars>, <label>", never the bare file name `by_label` matches exactly: look for the tile by its name.
+    let tile_shown = |f: &Fixture, name: &str| {
+        let tree = f.tree();
+        let named = format!("{name}, ");
+        tree.keys().into_iter().filter_map(|key| tree.name_of(key)).any(|text| text == name || text.starts_with(&named))
+    };
+    let (host, mut f) = opened();
+    assert!(tile_shown(&f, "a.NEF"), "the lookup finds the rated, labelled tile before the filter hides it");
+    set(&host, &mut f, "browse", json!({"filter": {"fileType": "cr3"}}));
+    assert_eq!(order(&host), json!([0, 2]));
+    let settings = RawDevelopSettings { exposure: 1.25, ..Default::default() };
+    host.borrow_mut().get_mut::<Hosted>().unwrap().workspace_mut().show_item(1, settings, RawDevelopSettings::default(), None);
+    f.idle(6);
+    assert_eq!(order(&host), json!([0, 2]));
+    assert!(!tile_shown(&f, "a.NEF"), "the filter still hides the photo shown");
+    {
+        let mut h = host.borrow_mut();
+        let dialog = h.get_mut::<Hosted>().unwrap();
+        assert!(dialog.take_events().iter().all(|e| !matches!(e, craft_imaging::ui::raw_develop::RawDevelopEvent::Show(_))));
+        let w = dialog.workspace_mut();
+        assert_eq!(w.session().exposure, 1.25);
+        assert_eq!(w.items()[1].rating, 3);
+        assert_eq!(w.items()[1].label, Some(RawLabel::Review));
+    }
+    set(&host, &mut f, "browse", json!({"filter": {}}));
+    assert_eq!(order(&host), json!([0, 1, 2]));
+    assert!(tile_shown(&f, "a.NEF"), "clearing the filter brings the shown photo's tile back");
+}
+
+#[trial]
+fn filtered_active_reveals_once_when_its_tile_returns() {
+    use craft_ui::testing::pointer;
+    use egui::{Rect, Vec2};
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut f = fixture(&host, &Rc::new(Cell::new(false)));
+    let room = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1100.0, 600.0));
+    f.room(room.size());
+    let mut items: Vec<_> = (0..63).map(|i| RawFilmItem::new(format!("keep-{i}.CR3"))).collect();
+    items.push(RawFilmItem::new("far.NEF"));
+    let open = RawDevelopOpen::new("keep-0.CR3", PixelSize::new(400, 200), RawTarget::OpenRaw, RawDevelopSettings::default()).filmstrip(items, 0);
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Source::new()));
+    f.idle(12);
+    let first = f.by_label("keep-0.CR3").expect("initial first tile");
+    let viewport = f.by_role(Role::LIST_BOX).into_iter().find(|t| t.rect.contains(first.center())).expect("strip").rect.intersect(room);
+    let visible = |f: &Fixture| f.by_label("far.NEF").is_some_and(|t| viewport.expand(0.5).contains_rect(t.rect));
+    assert!(!visible(&f), "fixture must start with the last photo offscreen");
+    set(&host, &mut f, "browse", json!({"filter": {"fileType": "cr3"}}));
+    let edit = RawDevelopSettings { exposure: 1.25, ..Default::default() };
+    host.borrow_mut().get_mut::<Hosted>().unwrap().workspace_mut().show_item(63, edit, RawDevelopSettings::default(), None);
+    f.idle(6);
+    assert_eq!(order(&host), json!((0..63).collect::<Vec<_>>()));
+    assert!(f.by_label("far.NEF").is_none());
+    set(&host, &mut f, "browse", json!({"filter": {}}));
+    f.idle(6);
+    assert_eq!(order(&host), json!((0..64).collect::<Vec<_>>()));
+    assert!(visible(&f), "clearing the filter must reveal the previously hidden active photo");
+    for _ in 0..4 {
+        f.frame(vec![pointer::moved(viewport.center()), pointer::wheel(250.0)]).idle(8);
+    }
+    assert!(!visible(&f), "manual scrolling must move away from the active photo");
+    f.idle(8);
+    assert!(!visible(&f), "an idle pass must not request the reveal again");
+    let mut h = host.borrow_mut();
+    let dialog = h.get_mut::<Hosted>().unwrap();
+    assert!(dialog.take_events().iter().all(|e| !matches!(e, craft_imaging::ui::raw_develop::RawDevelopEvent::Show(_))));
+    let w = dialog.workspace_mut();
+    assert_eq!(w.selected(), vec![63]);
+    assert_eq!(w.session().exposure, 1.25);
 }
