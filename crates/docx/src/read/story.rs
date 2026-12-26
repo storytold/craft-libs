@@ -67,11 +67,17 @@ enum Item {
     Obj(Box<InlineObject>),
 }
 
+struct FieldResult {
+    item: Item,
+    props: CharProps,
+    moves: super::move_stamps::Membership,
+}
+
 struct FieldState {
     instr: String,
     phase: Phase,
     spilled: bool,
-    buf: Vec<(Item, CharProps)>,
+    buf: Vec<FieldResult>,
     props: CharProps,
     locked: bool,
     /// `w:dirty` from the begin marker: the result is stale, Word refreshes it on open.

@@ -74,7 +74,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     let mut overrides: Vec<(String, String)> = Vec::new();
     let mut rels = PartRels::default();
     let mut root = PartRels::default();
-    let ns = xml::story_ns(doc);
+    let ns = xml::body_ns();
     let ns_refs: Vec<(&str, &str)> = ns.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
     // Comments get paragraph ids before any story is written.
@@ -113,7 +113,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
             &mut entries,
             &mut overrides,
             &format!("word/{file}"),
-            w.into_bytes(),
+            w.into_story_bytes(),
             &format!("{CT_WML}{}+xml", if footer { "footer" } else { "header" }),
             prels,
         );
@@ -347,7 +347,7 @@ fn write_document_body(doc: &Document, wr: &mut Writer<'_>, rels: &mut PartRels,
     wr.sectpr(&mut w, &last, rels);
     w.close("w:body");
     w.close("w:document");
-    w.into_bytes()
+    w.into_story_bytes()
 }
 
 fn write_notes(
@@ -416,7 +416,7 @@ fn write_notes(
             entries,
             overrides,
             &format!("word/{file}"),
-            w.into_bytes(),
+            w.into_story_bytes(),
             &format!("{CT_WML}{}+xml", if foot { "footnotes" } else { "endnotes" }),
             prels,
         );
@@ -455,7 +455,7 @@ fn write_comments(
         }
         w.close("w:comments");
         rels.add(rt::COMMENTS, "comments.xml", false);
-        push_part(entries, overrides, "word/comments.xml", w.into_bytes(), &format!("{CT_WML}comments+xml"), prels);
+        push_part(entries, overrides, "word/comments.xml", w.into_story_bytes(), &format!("{CT_WML}comments+xml"), prels);
 
         let mut w = W::new();
         w.open(

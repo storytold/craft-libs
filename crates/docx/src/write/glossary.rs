@@ -41,7 +41,7 @@ impl Writer<'_> {
         }
         let names = self.embeds.fresh_set(&["word/glossary", "word/glossaryStyles", "word/glossaryNumbering"], ".xml");
         let [part, styles, numbering] = names.as_slice() else { return };
-        let ns = xml::story_ns(self.doc);
+        let ns = xml::body_ns();
         let ns_refs: Vec<(&str, &str)> = ns.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let mut prels = PartRels::default();
         let mut w = W::new();
@@ -86,7 +86,7 @@ impl Writer<'_> {
             prels.add(rt::NUMBERING, &file(numbering), false);
         }
         rels.add(rt::GLOSSARY, &file(part), false);
-        push_part(entries, overrides, part, w.into_bytes(), GLOSSARY_CONTENT_TYPE, prels);
+        push_part(entries, overrides, part, w.into_story_bytes(), GLOSSARY_CONTENT_TYPE, prels);
         push_part(entries, overrides, styles, styles_xml(self), &format!("{CT_WML}styles+xml"), PartRels::default());
         if lists {
             push_part(entries, overrides, numbering, numbering_xml(doc), &format!("{CT_WML}numbering+xml"), PartRels::default());

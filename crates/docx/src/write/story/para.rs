@@ -266,8 +266,6 @@ impl Writer<'_> {
                         j += 1;
                     }
                     let del = self.is_del(props);
-                    let moves = self.moves_of(props);
-                    self.move_ranges(w, &moves);
                     self.rev_open(w, props);
                     w.open("w:r", &[]);
                     self.rpr(w, props);
@@ -349,6 +347,9 @@ impl Writer<'_> {
     }
 
     pub(super) fn rev_open(&mut self, w: &mut W, props: &CharProps) {
+        // Both text and inline objects can carry a move. Its range starts outside the wrapper.
+        let moves = self.moves_of(props);
+        self.move_ranges(w, &moves);
         for (idx, tag) in [(props.ins, "w:ins"), (props.del, "w:del")] {
             let Some(idx) = idx else { continue };
             if self.rev_kind(Some(idx)) == Some(RevisionKind::Format) {

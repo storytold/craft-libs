@@ -2,12 +2,17 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::DocxError;
+
+pub(super) type Membership = [Option<(usize, u32)>; 2];
+
 #[derive(Default)]
 pub(super) struct StoryRanges {
     pub(super) id: Option<usize>,
     pub(super) open: [Vec<Open>; 2],
     pub(super) closed_here: [Option<Open>; 2],
     pub(super) in_wrapper: [bool; 2],
+    pub(super) membership: Membership,
 }
 
 pub(super) struct Open {
@@ -32,6 +37,7 @@ pub(super) struct Stamps {
     keys: HashMap<(usize, usize, String), Option<usize>>,
     stories: usize,
     overflow: bool,
+    saw_stamp: bool,
 }
 
 impl Stamps {
@@ -42,6 +48,8 @@ impl Stamps {
     }
 
     pub(super) fn start(&mut self, story: usize, side: usize, id: &str, name: &str, stamp: Option<&str>) -> Option<usize> {
+        let stamp = stamp.filter(|s| !s.is_empty() && s.len() <= 128);
+        self.saw_stamp |= stamp.is_some();
         if self.ranges.len() >= super::MAX_MOVES {
             self.overflow = true;
             return None;
@@ -55,7 +63,7 @@ impl Stamps {
             story,
             side,
             name: name.to_owned(),
-            stamp: stamp.filter(|s| !s.is_empty() && s.len() <= 128).map(str::to_owned),
+            stamp: stamp.map(str::to_owned),
             revision: None,
             closed: false,
             invalid: name.is_empty() || id.parse::<i64>().is_err() || previous.is_some(),
@@ -84,10 +92,9 @@ impl Stamps {
         }
     }
 
-    pub(super) fn member(&mut self, index: Option<usize>, revision: u32, mark: bool) {
-        if let Some(range) = index.and_then(|i| self.ranges.get_mut(i))
-            && (!range.closed || mark)
-        {
+    /// Credit a range selected when the content was read, even if a field emits it after the range closes.
+    pub(super) fn member(&mut self, index: Option<usize>, revision: u32) {
+        if let Some(range) = index.and_then(|i| self.ranges.get_mut(i)) {
             range.invalid |= *range.revision.get_or_insert(revision) != revision;
         }
     }
@@ -96,17 +103,16 @@ impl Stamps {
         self.ranges.get(index).is_some_and(|r| r.stamp.is_some())
     }
 
-    pub(super) fn verified(&self, linked: &HashSet<String>, package: &crate::package::Package) -> BTreeMap<u32, String> {
-        if self.overflow || !self.ranges.iter().any(|r| r.stamp.is_some()) {
-            return BTreeMap::new();
+    pub(super) fn verified(&self, linked: &HashSet<String>, package: &crate::package::Package) -> Result<BTreeMap<u32, String>, DocxError> {
+        if !self.saw_stamp {
+            return Ok(BTreeMap::new());
         }
-        let counts = match package.move_stamp_counts() {
-            Ok(counts) => counts,
-            Err(error) => {
-                log::warn!("docx: unable to index move pair stamps: {error}");
-                return BTreeMap::new();
-            }
-        };
+        // Without a complete index we can't distinguish valid pairs from ambiguous ones.
+        // Returning an empty map would let a subsequent save discard even unrelated valid stamps.
+        if self.overflow {
+            return Err(DocxError::Limit("move pair index: too many story move ranges".into()));
+        }
+        let counts = package.move_stamp_counts()?;
         let mut pairs = HashMap::<&str, Vec<&Range>>::new();
         let mut names = HashMap::<&str, usize>::new();
         for range in &self.ranges {
@@ -137,6 +143,6 @@ impl Stamps {
                 log::warn!("docx: ignoring incomplete or ambiguous move pair stamp");
             }
         }
-        verified
+        Ok(verified)
     }
 }

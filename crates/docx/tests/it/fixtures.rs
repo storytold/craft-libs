@@ -2811,6 +2811,113 @@ fn move_pair_stamps_decline_range_ids_sharing_only_a_prefix() {
     assert!(doc.revisions.iter().all(|r| r.move_name.is_none()));
 }
 
+// Generated WordprocessingML for the move-stamp round-trip regressions.
+fn stamped_move_pair(destination: &str) -> String {
+    format!(
+        r#"<w:p xmlns:alias="urn:craft:docx:move-pair:v1">
+<w:moveFromRangeStart w:id="1" w:name="move" alias:pairId="test-pair"/>
+<w:moveFrom w:id="2">{MOVE_SECOND_RUN}</w:moveFrom><w:moveFromRangeEnd w:id="1"/>
+{destination}</w:p>"#
+    )
+}
+
+fn stamped_destination(content: &str) -> String {
+    format!(
+        r#"<w:moveToRangeStart w:id="3" w:name="move" alias:pairId="test-pair"/>
+<w:moveTo w:id="4">{content}</w:moveTo><w:moveToRangeEnd w:id="3"/>"#
+    )
+}
+
+#[test]
+fn move_pair_stamps_fail_open_when_package_index_is_incomplete() {
+    use std::fmt::Write as _;
+
+    let body = stamped_move_pair(&stamped_destination(MOVE_SECOND_RUN));
+    assert_eq!(read_body(&body).move_stamps.len(), 2);
+    let mut unrelated = format!(r#"<w:hdr {W_NS} xmlns:alias="urn:craft:docx:move-pair:v1">"#);
+    for id in 0..=100_000 {
+        write!(unrelated, r#"<w:moveToRangeStart w:id="{id}" w:name="other" alias:pairId="other-{id}"/>"#).unwrap();
+    }
+    unrelated.push_str("</w:hdr>");
+    let result = craft_docx::read(&docx(&body, &[], &[("word/unreferenced.xml", &unrelated)]));
+    let Err(craft_docx::DocxError::Limit(message)) = result else {
+        panic!("incomplete verification must reject open; opened with {:?} stamps", result.ok().map(|doc| doc.move_stamps.len()));
+    };
+    assert!(message.contains("move pair"), "{message}");
+}
+
+#[test]
+fn move_pair_stamps_round_trip_an_equation_only_end() {
+    let equation = format!(r#"<m:oMathPara {M_NS}><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></m:oMathPara>"#);
+    let doc = read_body(&stamped_move_pair(&stamped_destination(&equation)));
+    let check = |doc: &Document| {
+        let para = paras(doc)[0];
+        assert!(matches!(para.objects.as_slice(), [InlineObject::Equation { .. }]));
+        let to = para.props_of_char("words".len()).ins.unwrap();
+        assert_eq!(doc.move_name(Some(to)), Some("move"));
+        assert_eq!(doc.move_stamps.get(&to).map(String::as_str), Some("test-pair"));
+        assert_eq!(doc.move_stamps.len(), 2);
+    };
+    check(&doc);
+    check(&craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap());
+}
+
+#[test]
+fn move_pair_stamps_declare_namespace_for_retained_markup_after_rejection() {
+    let rejected = stamped_destination(MOVE_SECOND_RUN).replace("w:name=\"move\"", "w:name=\"different\"");
+    let body = format!(
+        "{}{}",
+        stamped_move_pair(&rejected),
+        r#"<w:p><w:sdt xmlns:alias="urn:craft:docx:move-pair:v1"><w:sdtPr><w:rPr alias:pairId="retained"/></w:sdtPr><w:sdtContent><w:r><w:t>control</w:t></w:r></w:sdtContent></w:sdt></w:p>"#
+    );
+    let doc = read_body(&body);
+    assert!(doc.move_stamps.is_empty());
+    let xml = text(&unzip(&craft_docx::write(&doc).unwrap()), "word/document.xml");
+    assert!(xml.contains(r#"cmpMove:pairId="retained""#), "retained markup missing: {xml}");
+    assert!(xml.contains(r#"xmlns:cmpMove="urn:craft:docx:move-pair:v1""#), "undeclared prefix: {xml}");
+}
+
+#[test]
+fn move_pair_stamps_follow_buffered_field_results() {
+    let field = format!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>REF ref</w:instrText></w:r>
+<w:r><w:fldChar w:fldCharType="separate"/></w:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+        stamped_destination(MOVE_SECOND_RUN)
+    );
+    let check = |doc: &Document| {
+        let para = paras(doc)[0];
+        let (_, props) = para.run_ranges().find(|(range, _)| &para.text[range.clone()] == "words" && range.start > 0).unwrap();
+        let to = props.ins.unwrap();
+        assert_eq!(doc.move_name(Some(to)), Some("move"));
+        assert_eq!(doc.move_stamps.get(&to).map(String::as_str), Some("test-pair"));
+        assert_eq!(doc.move_stamps.len(), 2);
+    };
+    let doc = read_body(&stamped_move_pair(&field));
+    check(&doc);
+    check(&craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap());
+}
+
+#[test]
+fn move_pair_stamps_round_trip_unlinked_text_box_with_vml_fallback() {
+    let pair =
+        stamped_move_pair(&stamped_destination(MOVE_SECOND_RUN)).replace(r#"w:name="move""#, r#"w:name="box-move""#).replace("test-pair", "box-pair");
+    let shape = format!(
+        r#"<w:r><w:pict><v:shape style="width:72pt;height:36pt"><v:textbox><w:txbxContent>{pair}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>"#
+    );
+    for (body, expected) in [(format!("<w:p>{shape}</w:p>"), 2), (stamped_move_pair(&stamped_destination(&shape)), 4)] {
+        let doc = read_body(&body);
+        assert_eq!(doc.move_stamps.len(), expected);
+        let bytes = craft_docx::write(&doc).unwrap();
+        let xml = text(&unzip(&bytes), "word/document.xml");
+        let fallback = xml.split_once("<mc:Fallback>").unwrap().1.split_once("</mc:Fallback>").unwrap().0;
+        assert!(fallback.contains("<v:textbox") && fallback.contains("<w:moveToRangeStart"), "{fallback}");
+        let saved_stamps = xml.matches(r#"cmpMove:pairId="box-pair""#).count();
+        let reopened = craft_docx::read(&bytes).unwrap();
+        assert_eq!(reopened.move_stamps.len(), expected, "saved {saved_stamps} text-box stamp starts");
+        assert_eq!(saved_stamps, 2);
+    }
+}
+
 /// Two insertions by one author with one local `w:date`, told apart (or not) by `dateUtc`.
 fn two_insertions_at_one_local_time(utc: [&str; 2]) -> String {
     let ins = |id: u32, utc: &str, text: &str| {

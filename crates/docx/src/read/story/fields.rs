@@ -1,4 +1,4 @@
-use super::{CharProps, FieldState, InlineObject, Item, MAX_FIELD_DEPTH, PB, Phase, Reader, StoryCtx};
+use super::{CharProps, FieldResult, FieldState, InlineObject, Item, MAX_FIELD_DEPTH, PB, Phase, Reader, StoryCtx, sink};
 use craft_wordmodel::link::hyperlink_target;
 
 /// Enclosed characters (`eq \o\ac(○,字)`), with their style from the code's font sizes: Word
@@ -97,12 +97,9 @@ impl Reader<'_> {
         // carrying the link, so a tab in it reaches its tab stop and the `PAGEREF` in a table of
         // contents entry (Word for the web writes them this way) stays a field of its own (#2174).
         if !nested_in_instr && let Some(target) = hyperlink_target(&f.instr) {
-            for (it, mut p) in f.buf {
-                p.link.get_or_insert_with(|| target.clone());
-                match it {
-                    Item::Text(t) => self.emit_text(sc, pb, &t, &p),
-                    Item::Obj(o) => self.emit_obj(sc, pb, *o, &p),
-                }
+            for mut result in f.buf {
+                result.props.link.get_or_insert_with(|| target.clone());
+                self.emit_field_result(sc, pb, result);
             }
             return;
         }
@@ -112,21 +109,18 @@ impl Reader<'_> {
         // A tracked insertion or deletion inside the result (one the field itself isn't wrapped
         // in) keeps the field a range too: a cached text result has one revision at most, so
         // each piece stays an ordinary run with its own `w:ins` / `w:del` (#1037).
-        let tracked_inside = f.buf.iter().any(|(_, p)| (p.ins, p.del) != (f.props.ins, f.props.del));
-        if !nested_in_instr && (tracked_inside || f.buf.iter().any(|(it, _)| matches!(it, Item::Obj(o) if o.frame().is_some()))) {
+        let tracked_inside = f.buf.iter().any(|r| (r.props.ins, r.props.del) != (f.props.ins, f.props.del));
+        if !nested_in_instr && (tracked_inside || f.buf.iter().any(|r| matches!(&r.item, Item::Obj(o) if o.frame().is_some()))) {
             self.emit_obj(sc, pb, InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty }, &f.props);
-            for (it, p) in f.buf {
-                match it {
-                    Item::Text(t) => self.emit_text(sc, pb, &t, &p),
-                    Item::Obj(o) => self.emit_obj(sc, pb, *o, &p),
-                }
+            for result in f.buf {
+                self.emit_field_result(sc, pb, result);
             }
             self.emit_obj(sc, pb, InlineObject::FieldEnd, &f.props);
             return;
         }
         let mut result = String::new();
-        for (it, _) in &f.buf {
-            match it {
+        for entry in &f.buf {
+            match &entry.item {
                 Item::Text(t) => result.push_str(t),
                 Item::Obj(o) => result.push_str(o.plain_text()),
             }
@@ -137,16 +131,10 @@ impl Reader<'_> {
             None => (f.instr.trim().to_string(), result),
         };
         // The visible result owns the field's formatting; empty results keep the begin's.
-        let props = f
-            .buf
-            .iter()
-            .find_map(|(it, p)| match it {
-                Item::Text(t) if !t.is_empty() => Some(p),
-                Item::Obj(o) if !o.plain_text().is_empty() => Some(p),
-                _ => None,
-            })
-            .unwrap_or(&f.props)
-            .clone();
+        let visible = f.buf.iter().find(|r| match &r.item {
+            Item::Text(t) => !t.is_empty(),
+            Item::Obj(o) => !o.plain_text().is_empty(),
+        });
         let obj = InlineObject::Field { instr, result, locked: f.locked, dirty: f.dirty, code: false, form: f.form };
         if let Some(parent) = sc.fields.last_mut()
             && !parent.spilled
@@ -155,7 +143,27 @@ impl Reader<'_> {
             parent.instr.push_str(obj.plain_text());
             return;
         }
-        self.emit_obj(sc, pb, obj, &props);
+        let (props, moves) = visible.map_or((&f.props, sc.move_ranges.membership), |r| (&r.props, r.moves));
+        self.emit_field_result(sc, pb, FieldResult { item: Item::Obj(Box::new(obj)), props: props.clone(), moves });
+    }
+
+    fn emit_field_result(&mut self, sc: &mut StoryCtx, pb: &mut PB, result: FieldResult) {
+        match sink(sc) {
+            Some(f) if f.phase == Phase::Result && f.buf.len() < 100_000 => f.buf.push(result),
+            Some(_) => {}
+            None => self.push_field_result(pb, result),
+        }
+    }
+
+    fn push_field_result(&mut self, pb: &mut PB, result: FieldResult) {
+        let FieldResult { item, props, moves } = result;
+        match item {
+            Item::Text(t) => pb.push_text(&t, &props),
+            Item::Obj(o) => pb.push_obj(*o, &props),
+        }
+        // A buffered result can reach the paragraph after its original range has closed.
+        // Credit only content that survives the field handling with that move revision.
+        self.note_move_content(&props, moves);
     }
 
     /// At a paragraph end, open fields can't keep buffering: emit them (empty result) and
@@ -171,11 +179,8 @@ impl Reader<'_> {
                 InlineObject::Field { instr: f.instr.trim().to_string(), result: String::new(), locked: f.locked, dirty: f.dirty, code: false, form },
                 &f.props,
             );
-            for (it, p) in f.buf.drain(..) {
-                match it {
-                    Item::Text(t) => pb.push_text(&t, &p),
-                    Item::Obj(o) => pb.push_obj(*o, &p),
-                }
+            for result in f.buf.drain(..) {
+                self.push_field_result(pb, result);
             }
         }
     }

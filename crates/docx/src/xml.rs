@@ -509,20 +509,38 @@ pub fn esc(s: &str) -> String {
 #[derive(Default)]
 pub struct W {
     pub s: String,
+    move_stamp_attrs: Vec<std::ops::Range<usize>>,
 }
 
 impl W {
     pub fn new() -> W {
-        W { s: String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n") }
+        W { s: String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"), move_stamp_attrs: Vec::new() }
     }
     fn attrs(&mut self, attrs: &[(&str, &str)]) {
         for (k, v) in attrs {
+            let start = self.s.len();
             self.s.push(' ');
             self.s.push_str(k);
             self.s.push_str("=\"");
             self.s.push_str(&esc(v));
             self.s.push('"');
+            if *k == MOVE_STAMP_ATTR {
+                self.move_stamp_attrs.push(start..self.s.len());
+            }
         }
+    }
+    /// Copy already-written story markup for a compatibility branch, leaving its move ranges
+    /// intact but omitting the pair IDs indexed across the package.
+    pub fn copy_without_move_stamps(&self, range: std::ops::Range<usize>) -> Option<String> {
+        let mut copy = String::with_capacity(range.len());
+        let mut start = range.start;
+        let first = self.move_stamp_attrs.partition_point(|attr| attr.start < start);
+        for attr in self.move_stamp_attrs[first..].iter().take_while(|attr| attr.end <= range.end) {
+            copy.push_str(self.s.get(start..attr.start)?);
+            start = attr.end;
+        }
+        copy.push_str(self.s.get(start..range.end)?);
+        Some(copy)
     }
     pub fn open(&mut self, name: &str, attrs: &[(&str, &str)]) {
         self.s.push('<');
@@ -560,6 +578,20 @@ impl W {
     pub fn into_bytes(self) -> Vec<u8> {
         self.s.into_bytes()
     }
+
+    pub fn into_story_bytes(mut self) -> Vec<u8> {
+        // Check the serialized story: retained markup can use the canonical prefix even
+        // when no modelled pair was verified. Stories without the prefix keep their usual MC list.
+        const IGNORABLE: &str = " mc:Ignorable=\"";
+        if self.s.contains("cmpMove:")
+            && let Some(attr) = self.s.find(IGNORABLE)
+            && let Some(end) = self.s[attr + IGNORABLE.len()..].find('"')
+        {
+            self.s.insert_str(attr + IGNORABLE.len() + end, " cmpMove");
+            self.s.insert_str(attr, &format!(" xmlns:cmpMove=\"{MOVE_STAMP_NS}\""));
+        }
+        self.into_bytes()
+    }
 }
 
 /// `xmlns:` declarations for the body-part namespaces, plus `mc:Ignorable`.
@@ -567,17 +599,6 @@ pub fn body_ns() -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = NAMESPACES.iter().map(|(p, u)| (format!("xmlns:{p}"), (*u).to_string())).collect();
     v.push(("mc:Ignorable".into(), "w14 w15 wp14 w16du".into()));
     v
-}
-
-pub(crate) fn story_ns(doc: &craft_wordmodel::Document) -> Vec<(String, String)> {
-    let mut ns = body_ns();
-    if !doc.move_stamps.is_empty() {
-        if let Some((_, ignorable)) = ns.iter_mut().find(|(name, _)| name == "mc:Ignorable") {
-            ignorable.push_str(" cmpMove");
-        }
-        ns.push(("xmlns:cmpMove".into(), MOVE_STAMP_NS.into()));
-    }
-    ns
 }
 
 #[cfg(test)]

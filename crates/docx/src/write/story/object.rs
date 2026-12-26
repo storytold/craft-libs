@@ -412,7 +412,7 @@ impl Writer<'_> {
         if fallback {
             w.close("mc:Choice");
             // The same text again: the fallback is a copy of the choice, not more of the story.
-            let content = content.and_then(|r| w.s.get(r)).map(str::to_owned);
+            let content = content.and_then(|r| w.copy_without_move_stamps(r));
             w.open("mc:Fallback", &[]);
             self.vml_shape(w, o, float, z, content.as_deref());
             w.close("mc:Fallback");

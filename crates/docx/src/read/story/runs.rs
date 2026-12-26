@@ -1,28 +1,22 @@
 use craft_wordmodel::math::MathJc;
 
+use crate::read::move_stamps::Membership;
+
 use super::{
-    CharProps, El, InlineObject, Item, MAX_FORM, MAX_INSTR, NoteKind, PB, PTabAlign, PTabBase, Phase, Reader, Rels, RevisionKind, RunCtx, StoryCtx,
-    TextColor, children_of_choice, clean_text, int, measure, on_off_attr, placeholder_of, sink,
+    CharProps, El, FieldResult, InlineObject, Item, MAX_FORM, MAX_INSTR, NoteKind, PB, PTabAlign, PTabBase, Phase, Reader, Rels, RevisionKind,
+    RunCtx, StoryCtx, TextColor, children_of_choice, clean_text, int, measure, on_off_attr, placeholder_of, sink,
 };
 
 impl Reader<'_> {
-    /// An empty wrapper or a wrapper whose nested changes shadow its revision does not
-    /// contribute a stretch to its stamped range.
-    fn note_move_content(&mut self, pb: &PB, before: usize, to: bool, revision: u32, range: Option<usize>) {
-        if range.is_none() {
-            return;
-        }
-        let mut remaining = pb.text.len().saturating_sub(before);
-        for run in pb.runs.iter().rev() {
-            if remaining == 0 {
-                return;
+    /// Credit emitted run content to the wrappers that supplied its move revisions. Structural
+    /// markers that the writer emits without revision wrappers don't contribute membership.
+    pub(super) fn note_move_content(&mut self, props: &CharProps, moves: Membership) {
+        for (current, membership) in [props.del, props.ins].into_iter().zip(moves) {
+            if let Some((range, revision)) = membership
+                && current == Some(revision)
+            {
+                self.moves.stamps.member(Some(range), revision);
             }
-            let current = if to { run.props.ins } else { run.props.del };
-            if current == Some(revision) {
-                self.moves.stamps.member(range, revision, false);
-                return;
-            }
-            remaining = remaining.saturating_sub(run.len);
         }
     }
 
@@ -76,15 +70,14 @@ impl Reader<'_> {
                 } else {
                     c.del = Some(rev)
                 }
-                let before = pb.text.len();
                 let in_wrapper = &mut sc.move_ranges.in_wrapper[usize::from(to)];
                 let outer_wrapper = *in_wrapper;
                 *in_wrapper |= moved;
+                let membership = &mut sc.move_ranges.membership[usize::from(to)];
+                let outer_membership = std::mem::replace(membership, range.map(|index| (index, rev)));
                 self.read_inline_children(sc, pb, k, rels, &c, depth + 1);
                 sc.move_ranges.in_wrapper[usize::from(to)] = outer_wrapper;
-                // Credit emitted content only if the same range was open for the wrapper.
-                // A boundary inside it invalidates the range even if some text was covered.
-                self.note_move_content(pb, before, to, rev, range);
+                sc.move_ranges.membership[usize::from(to)] = outer_membership;
             }
             "w:moveFromRangeStart" | "w:moveFromRangeEnd" | "w:moveToRangeStart" | "w:moveToRangeEnd" => self.move_range(sc, k),
             "w:fldSimple" => {
@@ -149,10 +142,11 @@ impl Reader<'_> {
                                 sub_ctx.del = Some(rev);
                             }
                             let sub_props = self.run_props_none(&sub_ctx);
-                            let before = pb.text.len();
                             let in_wrapper = &mut sc.move_ranges.in_wrapper[usize::from(to)];
                             let outer_wrapper = *in_wrapper;
                             *in_wrapper |= moved;
+                            let membership = &mut sc.move_ranges.membership[usize::from(to)];
+                            let outer_membership = std::mem::replace(membership, range.map(|index| (index, rev)));
                             for m in c.els() {
                                 match m.name.as_str() {
                                     "m:oMath" => self.emit_omath(sc, pb, m, jc, true, &sub_props),
@@ -163,7 +157,7 @@ impl Reader<'_> {
                                 }
                             }
                             sc.move_ranges.in_wrapper[usize::from(to)] = outer_wrapper;
-                            self.note_move_content(pb, before, to, rev, range);
+                            sc.move_ranges.membership[usize::from(to)] = outer_membership;
                         }
                         _ => {}
                     }
@@ -454,13 +448,17 @@ impl Reader<'_> {
     }
 
     pub(super) fn emit_text(&mut self, sc: &mut StoryCtx, pb: &mut PB, s: &str, props: &CharProps) {
+        let moves = if s.is_empty() { Membership::default() } else { sc.move_ranges.membership };
         match sink(sc) {
             Some(f) => {
                 if f.phase == Phase::Result && f.buf.len() < 100_000 {
-                    f.buf.push((Item::Text(s.to_string()), props.clone()));
+                    f.buf.push(FieldResult { item: Item::Text(s.to_string()), props: props.clone(), moves });
                 }
             }
-            _ => pb.push_text(s, props),
+            None => {
+                pb.push_text(s, props);
+                self.note_move_content(props, moves);
+            }
         }
     }
 
@@ -487,13 +485,17 @@ impl Reader<'_> {
     }
 
     pub(super) fn emit_obj(&mut self, sc: &mut StoryCtx, pb: &mut PB, o: InlineObject, props: &CharProps) {
+        let moves = sc.move_ranges.membership;
         match sink(sc) {
             Some(f) => {
                 if f.phase == Phase::Result && f.buf.len() < 100_000 {
-                    f.buf.push((Item::Obj(Box::new(o)), props.clone()));
+                    f.buf.push(FieldResult { item: Item::Obj(Box::new(o)), props: props.clone(), moves });
                 }
             }
-            _ => pb.push_obj(o, props),
+            None => {
+                pb.push_obj(o, props);
+                self.note_move_content(props, moves);
+            }
         }
     }
 }

@@ -373,7 +373,7 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
         let manifest = r.embedded.to_bytes();
         r.doc.passthrough.insert(EMBEDDED_PARTS.into(), Arc::new(manifest));
     }
-    r.finish_moves();
+    r.finish_moves()?;
     let links = std::mem::take(&mut r.txbx_links);
     link_text_boxes(&mut r.doc, links);
     if r.shape_ids {
@@ -456,14 +456,14 @@ impl Reader<'_> {
         let revision = self.revision_named(kind, e, range.map(|r| r.name.clone()));
         let token = range.and_then(|r| r.range).filter(|&i| self.moves.stamps.is_stamped(i));
         if mark {
-            self.moves.stamps.member(token, revision, true);
+            self.moves.stamps.member(token, revision);
         }
         (revision, token)
     }
 
     /// Moves missing an end (a source or destination range, or its text) are plain deletions
     /// and insertions.
-    fn finish_moves(&mut self) {
+    fn finish_moves(&mut self) -> Result<(), DocxError> {
         let mut ends: HashMap<&str, u8> = HashMap::new();
         for r in &self.doc.revisions {
             if let Some(n) = r.move_name.as_deref() {
@@ -477,7 +477,8 @@ impl Reader<'_> {
                 r.move_name = None;
             }
         }
-        self.doc.move_stamps = self.moves.stamps.verified(&ok, self.pkg);
+        self.doc.move_stamps = self.moves.stamps.verified(&ok, self.pkg)?;
+        Ok(())
     }
 }
 
