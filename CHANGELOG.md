@@ -964,9 +964,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - The Glyphs panel draws a recently used glyph in the font it was picked from. The same character from two fonts is two
   entries. Settings saved with plain characters still load; those entries show in the panel's font until they are used.
-- `GlyphsPanelOutput::font` and `GlyphCellMenu::font` name the font of the picked cell.
+- `GlyphsPanelOutput::font` and `GlyphCellMenu::font` name the font of the picked cell. A host inserts the glyph in that
+  font; one that reads only `activated` inserts a recent glyph in another font than its cell shows.
 - Breaking: `GlyphsPanelSettings::recent` holds `RecentGlyph` (character and font) instead of `String`.
-  `RecentGlyph::from("…")` is an entry without a font.
+  `RecentGlyph::from("…")` is an entry without a font. An older version can't read the new list.
 
 ### craft-font-manager: host sets grouped in a dropdown
 

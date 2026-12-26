@@ -166,10 +166,11 @@ fn a_double_click_without_a_place_to_insert_only_makes_the_glyph_recent() {
         *activated = out.activated.or(*activated);
     });
     fx.in_room(Room::Window).settle();
-    let cell = fx.by_label(&name(FIRST)).expect("the first cell");
+    // Not the first cell: its alternates button takes the click.
+    let cell = fx.by_label(&name('ā')).expect("a cell without alternates");
     fx.click(&cell).click(&cell).settle();
     let (settings, activated) = &*seen.borrow();
-    assert_eq!(glyphs(settings), [FIRST.to_string().as_str(), "x"], "the glyph goes to the front of the recent row");
+    assert_eq!(glyphs(settings), ["ā", "x"], "the glyph goes to the front of the recent row");
     assert_eq!(*activated, None, "the host is asked to insert nothing");
 }
 
@@ -387,8 +388,8 @@ fn the_footer_stays_inside_the_panel_under_a_grid_that_fills_it() {
 #[trial]
 fn a_recent_glyph_is_selected_by_a_click_and_inserted_once_by_a_double_click() {
     // Neither glyph is in the grid, so a label names the recent cell only.
-    let settings =
-        Rc::new(RefCell::new(GlyphsPanelSettings { recent: ["€", "→"].map(RecentGlyph::from).to_vec(), ..GlyphsPanelSettings::default() }));
+    let settings = Rc::new(RefCell::new(GlyphsPanelSettings::default()));
+    settings.borrow_mut().recent = ["€", "→"].map(RecentGlyph::from).to_vec();
     let inserted = Rc::new(RefCell::new(Vec::<GlyphCell>::new()));
     let (held, reported) = (Rc::clone(&settings), Rc::clone(&inserted));
     let (mut family, mut style) = ("Plain".to_owned(), "Regular".to_owned());
@@ -431,7 +432,7 @@ fn a_recent_glyph_keeps_the_font_it_was_picked_from() {
         }
     }
 
-    // `€` twice from one font, once from another, and once as settings without fonts saved it.
+    // `€` from two fonts, and once as settings without fonts saved it.
     let saved = r#"{"recent":["€",{"glyph":"€","font":{"family":"One","style":"Bold"}},{"glyph":"€","font":{"family":"Two","style":"Regular"}}]}"#;
     let settings: GlyphsPanelSettings = serde_json::from_str(saved).expect("old and new entries load");
     let settings = Rc::new(RefCell::new(settings));
@@ -452,11 +453,10 @@ fn a_recent_glyph_keeps_the_font_it_was_picked_from() {
     faces.dedup();
     assert_eq!(faces, ["One Bold", "Plain Regular", "Two Regular"], "each cell is drawn in its own font, the old one in the panel's");
 
-    let cell = fx.by_label(&name('€')).expect("a recent cell");
-    let mut cells = fx.by_role(fx.tree().role_of(cell.node).expect("its role"));
-    cells.retain(|other| fx.tree().name_of(other.node) == Some(name('€').as_str()));
-    assert_eq!(cells.len(), 3, "one character from three fonts is three entries");
-    fx.click(&cells[2]).click(&cells[2]).settle();
+    assert!(fx.by_label(&name('€')).is_some(), "the old entry is a cell of its own");
+    assert!(fx.by_label("€, U+20AC, One Bold").is_some(), "the same character from another font is a cell of its own");
+    let two = fx.by_label("€, U+20AC, Two Regular").expect("and from a third");
+    fx.click(&two).click(&two).settle();
     let two = GlyphFont::new("Two", "Regular");
     assert_eq!(*inserted.borrow(), [(GlyphCell::Char('€'), two.clone())], "the pick names the glyph's own font");
     let fonts: Vec<_> = settings.borrow().recent.iter().map(|recent| recent.font.clone()).collect();
@@ -466,6 +466,21 @@ fn a_recent_glyph_keeps_the_font_it_was_picked_from() {
     fx.click(&first).click(&first).settle();
     let recent = settings.borrow().recent.first().cloned();
     assert_eq!(recent, Some(RecentGlyph::new(FIRST, GlyphFont::new("Plain", "Regular"))), "a grid cell is kept with the panel's font");
+
+    // As a category the recents keep their fonts too: the cell below the row is the grid's.
+    settings.borrow_mut().category = "Recently Used".to_owned();
+    fx.frame(Vec::new()).settle();
+    let row = fx.by_label("€, U+20AC, One Bold").expect("the recent row's cell");
+    let role = fx.tree().role_of(row.node).expect("its role");
+    let named = |target: &craft_ui::testing::Target| fx.tree().name_of(target.node) == Some("€, U+20AC, One Bold");
+    let in_grid = fx.by_role(role).into_iter().filter(named).last().expect("the grid's cell");
+    assert!(in_grid.rect.top() > row.rect.bottom(), "the grid's cell is not the row's");
+    fx.click(&in_grid).click(&in_grid).settle();
+    assert_eq!(inserted.borrow().last(), Some(&(GlyphCell::Char('€'), GlyphFont::new("One", "Bold"))));
+
+    let saved = serde_json::to_string(&*settings.borrow()).expect("the settings save");
+    let loaded: GlyphsPanelSettings = serde_json::from_str(&saved).expect("and load");
+    assert_eq!(loaded, *settings.borrow(), "the fonts are saved");
 }
 
 #[trial]
