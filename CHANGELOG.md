@@ -10,6 +10,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
 
+### craft-draw: Shift keeps a dragged path segment straight
+
+- With Shift held, a segment dragged under `BezierOverlay` moves along the nearest axis or diagonal, as an anchor
+  does. It followed the pointer before.
+
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
@@ -22,11 +27,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
   or needs a port nothing listens on, no longer loses the number to another program. The craft-automation and
   craft-control tests use it.
-
-### craft-draw: Shift keeps a dragged path segment straight
-
-- With Shift held, a segment dragged under `BezierOverlay` moves along the nearest axis or diagonal, as an anchor
-  does. It followed the pointer before.
 
 ### craft-pdf: a font's own glyphs for Indic conjuncts can be found by text
 
