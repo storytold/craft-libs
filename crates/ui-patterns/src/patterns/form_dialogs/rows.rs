@@ -1199,12 +1199,12 @@ impl<'p> Pass<'p> {
     fn range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, scale: SliderScale) {
         let value = self.work.number(line.key).unwrap_or(*range.start());
         let option = line.param.option();
-        let places = option.range_places();
         let step = option.range_step();
         if option.popup_slider {
-            self.popup_range(ui, line, range, value, places, step);
+            self.popup_range(ui, line, range, value, step);
             return;
         }
+        let places = option.range_places();
         let layout = self.sliders;
         let after = self.after_slider;
         let default = line.param.default_value().and_then(number_of);
@@ -1297,7 +1297,7 @@ impl<'p> Pass<'p> {
         }
     }
 
-    fn popup_range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, value: f64, places: Option<u32>, set_step: Option<f64>) {
+    fn popup_range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, value: f64, set_step: Option<f64>) {
         // Match the ordinary range row's number field precision when the caller sets no step.
         let option = line.param.option();
         // A whole-only row never steps by a fraction: without a whole step of its own it steps by one.
@@ -1305,9 +1305,8 @@ impl<'p> Pass<'p> {
         let default_step = if (range.end() - range.start()).abs() <= 10.0 && !whole { 0.01 } else { 1.0 };
         let lengths = option.length();
         let length_scale = lengths.and_then(|lengths| self.units.length_scale(lengths));
-        // A converted whole shown unit may need more decimals in storage (one point is 1/72 inch).
-        // Keep the field's whole shown value intact rather than rounding it a second time in the stored unit.
-        let places = if whole && length_scale.is_some() && lengths.is_some_and(|lengths| lengths.stored != lengths.shown) { None } else { places };
+        // A converted whole shown value keeps the digits the stored unit needs, rather than rounding it a second time.
+        let places = option.edit_places(length_scale.is_some());
         // A length row's set step is in the stored unit, so it is judged below in the shown unit; any other row's is judged here.
         let set_step = set_step.filter(|step| lengths.is_some() || !whole || is_whole_step(*step));
         let step = set_step.unwrap_or(default_step);
@@ -2514,7 +2513,7 @@ fn bound_field(
 }
 
 /// The number `value` holds, an int as a number.
-fn number_of(value: FieldValue) -> Option<f64> {
+pub(crate) fn number_of(value: FieldValue) -> Option<f64> {
     match value {
         FieldValue::Number(n) => Some(n),
         FieldValue::Int(i) => Some(i as f64),
