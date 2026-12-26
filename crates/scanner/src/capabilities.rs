@@ -95,7 +95,7 @@ pub enum Paper {
 /// Scan an automatic source ([`Source::Auto`], [`Source::AutoDuplex`]) from the feeder, one or both sides, then from
 /// the glass if the feeder proves empty before any page arrived. Any other source scans as asked, and any other
 /// failure, such as a jam, is the scan's error.
-#[cfg(any(target_os = "linux", windows, test))]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn feeder_then_glass<T>(source: Source, mut scan: impl FnMut(Source) -> Result<T, ScanError>) -> Result<T, ScanError> {
     let Some(feeder) = source.feeder_part() else { return scan(source) };
     match scan(feeder) {
@@ -216,7 +216,7 @@ impl Profile {
         self.resolutions.contains(&dpi) || self.ranges.iter().any(|r| r.contains(dpi))
     }
 
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(target_os = "linux")]
     pub(crate) fn region(&self, settings: Settings) -> Option<(u32, u32)> {
         if self.mode != settings.source || !self.colours.contains(&settings.colour) || !self.accepts_dpi(settings.dpi) {
             return None;
