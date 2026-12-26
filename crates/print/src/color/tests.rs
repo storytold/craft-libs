@@ -78,8 +78,7 @@ fn lifted_black_gray() -> Vec<u8> {
 }
 
 fn convert(profile: &[u8], bpc: bool, rgba: &[u8]) -> Vec<u8> {
-    let color =
-        ManagedColor { profile: PrinterProfile::from_bytes(profile).unwrap(), intent: Intent::RelativeColorimetric, black_point: bpc, proof: None };
+    let color = ManagedColor::new(PrinterProfile::from_bytes(profile).unwrap(), Intent::RelativeColorimetric).black_point_compensation(bpc);
     let mut out = rgba.to_vec();
     color.convert(&mut out).unwrap();
     out
@@ -146,7 +145,7 @@ fn installed_profiles_are_rgb_and_gray_ones() {
 /// A name finds a profile whatever the case of its letters, accented ones too.
 #[trial]
 fn a_profile_is_found_ignoring_the_case_of_accented_letters() {
-    let profile = |name: &str, file: &str| InstalledProfile { name: name.into(), path: file.into(), gray: false };
+    let profile = |name: &str, file: &str| InstalledProfile::new(file, name, false);
     let profiles = [profile("Épreuve", "a.icc"), profile("Other", "Größe Ä.icc")];
     let found = |name: &str| find_installed(&profiles, name).map(|p| p.name.as_str());
     assert_eq!(found("épreuve"), Some("Épreuve"), "by description");
@@ -159,7 +158,7 @@ fn a_profile_is_found_ignoring_the_case_of_accented_letters() {
 /// Two names that fold alike, as dotless ı and i do, are each found by their own spelling.
 #[trial]
 fn a_profile_spelled_exactly_wins_over_one_that_folds_alike() {
-    let profile = |name: &str, file: &str| InstalledProfile { name: name.into(), path: file.into(), gray: false };
+    let profile = |name: &str, file: &str| InstalledProfile::new(file, name, false);
     let profiles = [profile("ISI", "BASKI.icc"), profile("ısı", "baskı.icc")];
     let found = |name: &str| find_installed(&profiles, name).map(|p| p.name.as_str());
     for (name, want) in [("ısı", "ısı"), ("ISI", "ISI"), ("baskı", "ısı"), ("BASKI.icc", "ISI")] {
@@ -172,12 +171,8 @@ fn press() -> PressProfile {
 }
 
 fn proofed(simulate_paper: bool, rgba: &[u8]) -> Vec<u8> {
-    let color = ManagedColor {
-        profile: PrinterProfile::from_bytes(&Builtin::Srgb.profile().to_bytes()).unwrap(),
-        intent: Intent::RelativeColorimetric,
-        black_point: true,
-        proof: Some(Proof { press: press(), simulate_paper }),
-    };
+    let printer = PrinterProfile::from_bytes(&Builtin::Srgb.profile().to_bytes()).unwrap();
+    let color = ManagedColor::new(printer, Intent::RelativeColorimetric).black_point_compensation(true).proof(Proof::new(press(), simulate_paper));
     let mut out = rgba.to_vec();
     color.convert(&mut out).unwrap();
     out
@@ -242,4 +237,40 @@ fn a_press_profile_file_is_read_like_a_printer_profile_file() {
     std::fs::write(&path, b"not a profile").unwrap();
     assert!(PressProfile::read(&path).unwrap_err().contains("not a usable ICC profile"));
     assert!(PressProfile::read(dir.path()).unwrap_err().contains("not a regular file"));
+}
+
+/// A name in mixed case finds the profile that folds to it. Dotless and dotted i are different
+/// letters: `Baskı` is not `BASKI`, which comes first.
+#[trial]
+fn a_dotless_i_is_not_folded_into_i() {
+    let profile = |name: &str, file: &str| InstalledProfile::new(file, name, false);
+    let profiles = [profile("BASKI", "a.icc"), profile("baskı", "b.icc")];
+    let found = |name: &str| find_installed(&profiles, name).map(|p| p.name.as_str());
+    assert_eq!(found("Baskı"), Some("baskı"));
+    assert_eq!(found("Baski"), Some("BASKI"));
+    assert_eq!(found("BASK\u{130}"), None, "dotted capital I folds to i with a dot above");
+}
+
+/// An exactly spelled file name beats a description that only folds alike, as an exactly spelled
+/// description does.
+#[trial]
+fn an_exact_file_name_wins_over_a_description_that_folds_alike() {
+    let profiles = [InstalledProfile::new("a.icc", "press.icc", false), InstalledProfile::new("PRESS.icc", "Other", false)];
+    assert_eq!(find_installed(&profiles, "PRESS.icc").map(|p| p.name.as_str()), Some("Other"));
+    assert_eq!(find_installed(&profiles, "Press.ICC").map(|p| p.name.as_str()), Some("press.icc"), "no exact spelling: the first that folds alike");
+}
+
+/// The user's own profile folders include the one colord reads, wherever the user data lives.
+#[trial]
+fn the_linux_folders_include_the_user_data_icc_folder() {
+    let home = std::env::temp_dir().join("home");
+    let data = std::env::temp_dir().join("data");
+    let os = |p: &Path| Some(p.as_os_str().to_owned());
+    let default = linux_folders(os(&home), None);
+    assert!(default.contains(&home.join(".local/share").join("icc")), "{default:?}");
+    assert!(default.contains(&home.join(".color").join("icc")), "{default:?}");
+    let moved = linux_folders(os(&home), os(&data));
+    assert!(moved.contains(&data.join("icc")) && !moved.contains(&home.join(".local/share").join("icc")), "{moved:?}");
+    let relative = linux_folders(os(&home), Some("data".into()));
+    assert!(relative.contains(&home.join(".local/share").join("icc")), "a relative XDG_DATA_HOME is ignored: {relative:?}");
 }

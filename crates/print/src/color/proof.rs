@@ -76,9 +76,17 @@ impl PressProfile {
 /// `simulate_paper` that second step is absolute colorimetric, so the press's paper white and
 /// black ink print as they are; without it the press's white and black map onto the printer's.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Proof {
     /// The press condition.
     pub press: PressProfile,
     /// Whether the press's paper white and black ink print as they are.
     pub simulate_paper: bool,
+}
+
+impl Proof {
+    /// Simulating `press`; `simulate_paper` prints its paper white and black ink as they are.
+    pub fn new(press: PressProfile, simulate_paper: bool) -> Self {
+        Proof { press, simulate_paper }
+    }
 }

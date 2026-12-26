@@ -181,6 +181,12 @@ the built-in CMYK conditions) with the print's rendering intent, and from there 
 With `simulate_paper` the second step is absolute colorimetric, so the press's paper white and
 black ink print as they are.
 
+This conversion is optional and is only a change of pixel values: the pages leave the app already
+in the printer's colour space. It is not colour-managed device rendering, which is the driver, the
+spooler or the printer applying a profile and a rendering intent to a job it is sent; this crate
+neither does that nor reports whether the device did. Without the `color` feature, or without a
+`ManagedColor`, pages go to the driver as they are.
+
 Windows shrink-to-fit refuses pages with annotations when their geometry needs fitting.
 Callers must flatten annotation appearances into page content first. Exact-size printing and
 rotation retain the annotations. This avoids losing printed comments, forms or other marks.
