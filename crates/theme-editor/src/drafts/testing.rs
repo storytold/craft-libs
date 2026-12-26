@@ -1,5 +1,5 @@
 //! A record store for trials of the order of draft writes: it keeps the revision of each record, reports every write,
-//! removal, wait and deferred removal as a [`ProbeEvent`], and can hold a write until the trial lets it go.
+//! removal, wait and deferred removal as a [`ProbeEvent`], and can hold a write or a removal until the trial lets it go.
 
 use super::Drafts;
 use super::backend::Backend;
@@ -18,6 +18,12 @@ pub enum ProbeEvent {
         doc: u64,
         /// The draft revision the record holds.
         revision: u64,
+    },
+    /// A removal held by [`Probe::hold_next_discard`] started, and waits after this.
+    #[non_exhaustive]
+    Discarding {
+        /// The document whose record is removed.
+        doc: u64,
     },
     /// A record was removed.
     #[non_exhaustive]
@@ -53,6 +59,8 @@ struct State {
     hold: Option<Receiver<()>>,
     /// How many held writes are waiting.
     held: usize,
+    /// What the next removal waits for.
+    hold_discard: Option<Receiver<()>>,
     /// Whether the next removal fails.
     fail_discard: bool,
     /// What runs while the drafts next read how the writes and the removals went.
@@ -63,7 +71,7 @@ impl Probe {
     /// An empty store, and the events it reports.
     pub fn new() -> (Arc<Probe>, Receiver<ProbeEvent>) {
         let (sender, events) = channel();
-        let state = State { records: BTreeMap::new(), hold: None, held: 0, fail_discard: false, during_collect: None };
+        let state = State { records: BTreeMap::new(), hold: None, held: 0, hold_discard: None, fail_discard: false, during_collect: None };
         (Arc::new(Probe { state: Mutex::new(state), events: Mutex::new(Some(sender)) }), events)
     }
 
@@ -72,6 +80,14 @@ impl Probe {
     pub fn hold_next_write(&self) -> Sender<()> {
         let (release, hold) = channel();
         self.state().hold = Some(hold);
+        release
+    }
+
+    /// Makes the next removal wait, after it reports [`ProbeEvent::Discarding`], until the returned sender sends or is
+    /// dropped.
+    pub fn hold_next_discard(&self) -> Sender<()> {
+        let (release, hold) = channel();
+        self.state().hold_discard = Some(hold);
         release
     }
 
@@ -121,13 +137,19 @@ impl Probe {
     }
 
     pub(super) fn discard(&self, doc: u64) -> Result<(), String> {
-        {
+        // Both are taken as the removal starts, and the state is free while it waits.
+        let (hold, fails) = {
             let mut state = self.state();
-            if std::mem::take(&mut state.fail_discard) {
-                return Err("the probe failed the removal".to_owned());
-            }
-            state.records.remove(&doc);
+            (state.hold_discard.take(), std::mem::take(&mut state.fail_discard))
+        };
+        if let Some(hold) = hold {
+            self.report(ProbeEvent::Discarding { doc });
+            let _ = hold.recv();
         }
+        if fails {
+            return Err("the probe failed the removal".to_owned());
+        }
+        self.state().records.remove(&doc);
         self.report(ProbeEvent::Discarded { doc });
         Ok(())
     }

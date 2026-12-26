@@ -23,7 +23,8 @@ default = []
 # craft-host's clock: on wasm32-unknown-unknown the binary turns on craft-host's `js` (craft-platform's
 # `browser` does), or the clock stands still and drafts are written only by `Drafts::flush`.
 drafts = ["dep:craft-platform", "dep:craft-settings", "dep:serde", "dep:serde_json"]
-# `drafts::testing`: a record store that reports each step and can hold a write, for trials of the order of writes.
+# `drafts::testing`: a record store that reports each step and can hold a write or a removal, for trials of the order of
+# writes.
 testing = ["drafts"]
 
 [dependencies]
