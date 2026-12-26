@@ -33,6 +33,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 pub use usvg;
 
 use crate::paths::{MAX_CSS_SELECTOR_CHECKS, StyleMap, computed_style, parse_stylesheets};
+use crate::preflight::{Allowance, Refusal};
 use crate::{guard, svgz};
 
 pub mod document;
@@ -57,16 +58,20 @@ pub struct Limits {
     /// clip paths, masks and markers (the root alone is 1). Choose this for the stack available
     /// to the parsing thread; usvg conversion recurses after this preflight.
     pub tree_depth: usize,
-    /// Bytes the document type's entity references may expand to in all.
+    /// Bytes the document type's entity references may expand to in all. The SVG documents embedded
+    /// in `<image>` data URLs may expand to as much again, all of them together. One left out after
+    /// its entities were expanded, such as for its [`Limits::tree_depth`], still counts.
     pub entity_bytes: usize,
     /// Refuse a document type that declares an entity holding markup, instead of counting what
     /// it expands to ([`guard::entity_holds_markup`]).
     pub refuse_entity_markup: bool,
     /// Attributes one element may have ([`guard::too_wide`]).
     pub attributes: usize,
-    /// The sum over all elements of their attribute count squared ([`guard::too_wide`]).
+    /// The sum over all elements of their attribute count squared ([`guard::too_wide`]). The SVG
+    /// documents embedded in `<image>` data URLs may come to as much again, all of them together.
     pub attribute_work: usize,
-    /// Nodes the XML may hold once entities are expanded.
+    /// Nodes the XML may hold once entities are expanded. The SVG documents embedded in `<image>`
+    /// data URLs may hold as many again, all of them together.
     pub xml_nodes: u32,
     /// Accept a document type declaration; `false` refuses any `<!DOCTYPE`.
     pub allow_dtd: bool,
@@ -106,7 +111,8 @@ pub enum Error {
     /// Too large, a damaged or nested SVGZ, or text in no encoding SVG files use.
     #[error(transparent)]
     Text(#[from] svgz::Error),
-    #[error("the SVG's entities expand to too much text")]
+    /// Entity references expand past the limit, or are too many for the entities declared.
+    #[error("the SVG's entities expand to too much text or are referred to too often")]
     Entities,
     #[error("the SVG's document type declares an entity holding markup, which isn't supported")]
     EntityMarkup,
@@ -347,9 +353,12 @@ const UNSUPPORTED: &[&str] = &[
 
 /// Checks already-decoded SVG text once, retaining the parsed XML for both depth policy and tree conversion.
 pub fn preflight<'s>(svg: &'s str, limits: &Limits) -> Result<Preflight<'s>, Error> {
-    #[cfg(test)]
-    PREFLIGHT_PASSES.with(|count| count.set(count.get().saturating_add(1)));
-    let preflight_limits = crate::preflight::Limits {
+    preflight_within(svg, limits, &mut Allowance::new(&text_limits(limits))).map_err(Error::from)
+}
+
+/// The limits on the text and the XML of a document.
+fn text_limits(limits: &Limits) -> crate::preflight::Limits {
+    crate::preflight::Limits {
         bytes: limits.bytes,
         depth: limits.depth,
         entity_bytes: limits.entity_bytes,
@@ -358,17 +367,71 @@ pub fn preflight<'s>(svg: &'s str, limits: &Limits) -> Result<Preflight<'s>, Err
         attribute_work: limits.attribute_work,
         xml_nodes: limits.xml_nodes,
         allow_dtd: limits.allow_dtd,
-    };
-    let (xml, _, depth) = crate::preflight::parse_text_with_depth(svg, &preflight_limits).map_err(|e| match e {
+    }
+}
+
+/// The error of the checks on the text and the XML, as an error of this module.
+fn text_error(error: crate::preflight::Error) -> Error {
+    match error {
         crate::preflight::Error::Text(e) => Error::Text(e),
         crate::preflight::Error::Entities => Error::Entities,
         crate::preflight::Error::EntityMarkup => Error::EntityMarkup,
         crate::preflight::Error::TooDeep(depth) => Error::TooDeep(depth),
         crate::preflight::Error::TooWide(attributes) => Error::TooWide(attributes),
         crate::preflight::Error::Xml(msg) => Error::Xml(msg),
+    }
+}
+
+impl From<Refusal<Error>> for Error {
+    fn from(refusal: Refusal<Error>) -> Self {
+        match refusal {
+            Refusal::Own(error) | Refusal::Shared(error) => error,
+        }
+    }
+}
+
+impl From<Error> for Refusal<Error> {
+    fn from(error: Error) -> Self {
+        Refusal::Own(error)
+    }
+}
+
+/// What the SVG documents embedded in one drawing may still cost, all of them together, for a
+/// caller that resolves `<image>` data URLs itself, such as one with a usvg of another version. The
+/// resolvers of this module keep one of their own.
+#[derive(Debug)]
+pub struct EmbeddedAllowance {
+    limits: Limits,
+    left: Allowance,
+}
+
+impl EmbeddedAllowance {
+    /// The allowance for the documents in one drawing: together they may come to
+    /// [`Limits::entity_bytes`], [`Limits::attribute_work`] and [`Limits::xml_nodes`], as much as
+    /// the drawing itself.
+    pub fn new(limits: Limits) -> Self {
+        EmbeddedAllowance { limits, left: Allowance::new(&text_limits(&limits)) }
+    }
+
+    /// [`check_text`] for the next embedded document, `svg`. It is also refused when it needs more
+    /// than the ones before it left. [`Limits::embedded_bytes`] and [`Limits::embedded_depth`] are
+    /// left to the caller.
+    pub fn check_text(&mut self, svg: &str, style_sheet: Option<&str>) -> Result<(), Error> {
+        check_styles(&preflight_within(svg, &self.limits, &mut self.left)?.xml, style_sheet)
+    }
+}
+
+/// [`preflight`], with what the reader does taken from `left`, which the embedded documents of one
+/// import share.
+fn preflight_within<'s>(svg: &'s str, limits: &Limits, left: &mut Allowance) -> Result<Preflight<'s>, Refusal<Error>> {
+    #[cfg(test)]
+    PREFLIGHT_PASSES.with(|count| count.set(count.get().saturating_add(1)));
+    let (xml, _, depth) = crate::preflight::parse_text_within(svg, &text_limits(limits), left).map_err(|refusal| match refusal {
+        Refusal::Own(error) => Refusal::Own(text_error(error)),
+        Refusal::Shared(error) => Refusal::Shared(text_error(error)),
     })?;
     let Some(height) = height(&xml, limits.tree_depth)? else {
-        return Err(Error::TooDeep(limits.tree_depth));
+        return Err(Refusal::Own(Error::TooDeep(limits.tree_depth)));
     };
     Ok(Preflight {
         #[cfg(feature = "tree-render")]
@@ -554,6 +617,8 @@ pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize
 /// What the embedded SVGs of one import have used so far.
 struct Used {
     bytes: AtomicUsize,
+    /// What reading them may still cost.
+    allowance: Mutex<Allowance>,
     depth: AtomicUsize,
     xml_depth: AtomicUsize,
     svg_count: AtomicUsize,
@@ -588,10 +653,15 @@ pub struct ImageUsage {
     pub raster_limit_images: usize,
     /// Embedded SVG data that was invalid.
     pub invalid_svg_images: usize,
-    /// Embedded SVG data refused by byte, nesting or style limits.
+    /// Embedded SVG data refused by byte, nesting or style limits, or by what the embedded documents
+    /// before it left of the entity, attribute and node limits.
     pub svg_limit_images: usize,
-    /// Subset of `svg_limit_images` refused by unpacked byte or embedded-document-chain limits, or
-    /// for more styles than the parser keeps.
+    /// Subset of `svg_limit_images` refused by unpacked byte or embedded-document-chain limits, for
+    /// entity references, attribute work or XML nodes that come to more than the embedded documents
+    /// before it left (counted at each read: the validated context reads a document again when it
+    /// repairs an image URL in it), or for more styles than the parser keeps. The nodes are counted
+    /// as the document is read, so one that holds more than are left counts here also when it is over
+    /// [`Limits::xml_nodes`] on its own.
     /// XML/tree-depth omissions and invalid or corrupt data do not set this counter. Consumers
     /// can reject resource overruns while still allowing an optional, over-deep child to be omitted.
     pub svg_resource_limit_images: usize,
@@ -614,6 +684,7 @@ impl ImageResolver {
             limits,
             used: Arc::new(Used {
                 bytes: AtomicUsize::new(0),
+                allowance: Mutex::new(Allowance::new(&text_limits(&limits))),
                 depth: AtomicUsize::new(0),
                 xml_depth: AtomicUsize::new(0),
                 svg_count: AtomicUsize::new(0),
@@ -796,16 +867,18 @@ fn embedded_text<'a>(data: &'a [u8], room: usize, limits: &Limits) -> Result<Cow
 #[cfg(feature = "tree")]
 enum ChildRefusal {
     Depth,
-    Bytes,
+    /// More text than the limit, or more of the shared allowance than the documents before this one
+    /// left.
+    Resource,
     Invalid,
 }
 
 #[cfg(feature = "tree")]
-fn preflight_child<'a>(text: &'a str, limits: &Limits) -> Result<Preflight<'a>, ChildRefusal> {
-    preflight(text, limits).map_err(|error| match error {
-        Error::TooDeep(_) => ChildRefusal::Depth,
-        Error::Text(svgz::Error::TooLarge(_)) => ChildRefusal::Bytes,
-        _ => ChildRefusal::Invalid,
+fn preflight_child<'a>(text: &'a str, limits: &Limits, left: &mut Allowance) -> Result<Preflight<'a>, ChildRefusal> {
+    preflight_within(text, limits, left).map_err(|refusal| match refusal {
+        Refusal::Own(Error::TooDeep(_)) => ChildRefusal::Depth,
+        Refusal::Own(Error::Text(svgz::Error::TooLarge(_))) | Refusal::Shared(_) => ChildRefusal::Resource,
+        Refusal::Own(_) => ChildRefusal::Invalid,
     })
 }
 
@@ -838,11 +911,14 @@ fn embedded(used: &Used, limits: &Limits, data: &[u8], options: &usvg::Options<'
         }
     };
     used.bytes.fetch_add(text.len(), Ordering::Relaxed);
-    let checked = match preflight_child(&text, limits) {
+    // The lock is held for this check alone: an image inside this document takes from the same allowance.
+    let checked = preflight_child(&text, limits, &mut used.allowance.lock().unwrap_or_else(PoisonError::into_inner));
+    let checked = match checked {
         Ok(checked) => checked,
         // Decoding UTF-16 or Latin-1 can exceed the text cap after the
-        // raw/inflated bytes fitted. This is a resource refusal, not invalid XML.
-        Err(ChildRefusal::Bytes) => {
+        // raw/inflated bytes fitted, and other documents can have used up the
+        // shared allowance. This is a resource refusal, not invalid XML.
+        Err(ChildRefusal::Resource) => {
             used.svg_limit.fetch_add(1, Ordering::Relaxed);
             used.svg_resource_limit.fetch_add(1, Ordering::Relaxed);
             return None;

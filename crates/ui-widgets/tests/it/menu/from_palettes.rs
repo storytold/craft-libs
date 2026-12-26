@@ -1,7 +1,7 @@
 //! The menus opened in a floating palette window: each shows in a window of its own, which takes the system's focus as
 //! it opens and gives it back as it closes.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use craft_host::target::{Backend, Caps, Os, ShellInfo};
@@ -13,7 +13,7 @@ use craft_ui::testing::pointer::{moved, press, release, wheel};
 use craft_ui::testing::trial;
 use craft_ui::testing::windows::FakeSystem;
 use craft_ui_test_kit::windows::{Out, Windows};
-use egui::{Event, Pos2, Rect, Vec2, ViewportCommand, ViewportId, ViewportInfo};
+use egui::{Event, Pos2, Rect, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo};
 
 use super::above_palettes::Floating;
 
@@ -30,9 +30,16 @@ struct Palette {
     system: Arc<FakeSystem>,
     /// Whether the Hide row is enabled.
     hide_enabled: Cell<bool>,
+    /// The builder of the window [`Palette::dialog`], which the app opens with egui itself while this is set.
+    dialog: RefCell<Option<ViewportBuilder>>,
 }
 
 impl Palette {
+    /// The window the app opens with egui itself.
+    fn dialog() -> ViewportId {
+        ViewportId::from_hash_of("dialog")
+    }
+
     /// The palette on `os` with Add and Object open, the system's focus in Object's window and the pointer off its rows.
     /// Returns Object's window too.
     fn with_object_open(os: Os) -> (Self, ViewportId) {
@@ -41,7 +48,7 @@ impl Palette {
         let windows = Windows::with(InstallSpec::new(shell, system.clone()));
         let place = Some(Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(200.0, 120.0)));
         windows.child_info(ViewportInfo { focused: Some(true), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
-        let palette = Palette { windows, system, hide_enabled: Cell::new(true) };
+        let palette = Palette { windows, system, hide_enabled: Cell::new(true), dialog: RefCell::default() };
         palette.main_focused(false);
         let out = palette.run(4);
         let id = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("palette")).expect("the palette is open").0;
@@ -94,6 +101,9 @@ impl Palette {
                     });
                 });
             });
+            if let Some(builder) = &*self.dialog.borrow() {
+                ui.ctx().show_viewport_immediate(Self::dialog(), builder.clone(), |_, _| {});
+            }
         })
     }
 
@@ -212,24 +222,105 @@ fn a_press_in_another_menu_keeps_the_focus_there() {
 }
 
 /// The app disables the row of a submenu that has just opened, which closes the submenu. The menu's window asks for the
-/// focus back. While a modal in the main window blocks the menu, the main window asks for it instead, unless it is
-/// minimized: the focus would restore it.
+/// focus back. While a modal in the main window blocks the menu, the main window asks for it instead. A minimized main
+/// window does not ask, because the focus would restore it, and neither does the menu of a palette it hides: macOS keeps
+/// the palettes of a minimized main window on the screen.
 #[trial]
 fn the_modal_that_blocks_a_menu_gets_the_focus_of_its_closed_submenu() {
-    for (modal, minimized) in [(false, false), (true, false), (true, true)] {
-        let (palette, object) = Palette::with_object_open(Os::Windows);
+    let (menu, main) = (true, true);
+    for (os, modal, minimized, asking) in [
+        (Os::Windows, false, false, (menu, !main)),
+        (Os::Windows, true, false, (!menu, main)),
+        (Os::Windows, false, true, (!menu, !main)),
+        (Os::Windows, true, true, (!menu, !main)),
+        (Os::Mac, false, true, (menu, !main)),
+        (Os::Mac, true, true, (!menu, !main)),
+    ] {
+        let case = format!("{os:?}, modal: {modal}, minimized: {minimized}");
+        let (palette, object) = Palette::with_object_open(os);
         let hide = palette.open_hide(object);
         palette.windows.app_modal(modal.then_some(ViewportId::ROOT));
-        assert!(Palette::shows(&palette.run(2), hide), "premise: modal: {modal}: the submenu is open");
+        assert!(Palette::shows(&palette.run(2), hide), "premise: {case}: the submenu is open");
         if minimized {
             palette.windows.root_info(ViewportInfo { focused: Some(false), minimized: Some(true), ..ViewportInfo::default() });
         }
         palette.hide_enabled.set(false);
         let closing = palette.until_closed(object, hide, vec![]);
+        assert!(Palette::shows(&closing, object), "premise: {case}: the menu stays open");
+        let asks = (Palette::asks_for_focus(&closing, object), Palette::asks_for_focus(&closing, ViewportId::ROOT));
+        assert_eq!(asks, asking, "{case}: whether the menu's window and the main window ask for the focus");
+    }
+}
+
+/// The modal over the menu shows in a window the app opened with egui itself. As the submenu closes, that window asks for
+/// the focus, but not while its builder names the minimized main window as its owner on Windows, which hides it.
+#[trial]
+fn a_modal_window_whose_builder_names_a_minimized_owner_gets_no_focus_of_a_closed_submenu() {
+    for (os, owned, minimized, asks) in
+        [(Os::Windows, true, true, false), (Os::Windows, true, false, true), (Os::Windows, false, true, true), (Os::Mac, true, true, true)]
+    {
+        let case = format!("{os:?}, owned: {owned}, minimized: {minimized}");
+        let (palette, object) = Palette::with_object_open(os);
+        let hide = palette.open_hide(object);
+        let builder = ViewportBuilder::default().with_title("dialog");
+        *palette.dialog.borrow_mut() = Some(if owned { builder.with_owner(ViewportId::ROOT) } else { builder });
+        palette.windows.app_modal(Some(Palette::dialog()));
+        assert!(Palette::shows(&palette.run(2), hide), "premise: {case}: the submenu is open");
+        if minimized {
+            palette.windows.root_info(ViewportInfo { focused: Some(false), minimized: Some(true), ..ViewportInfo::default() });
+        }
+        palette.hide_enabled.set(false);
+        let closing = palette.until_closed(object, hide, vec![]);
+        assert!(Palette::shows(&closing, object), "premise: {case}: the menu stays open");
+        assert_eq!(Palette::asks_for_focus(&closing, Palette::dialog()), asks, "{case}: whether the modal's window asks for the focus");
+        assert!(!Palette::asks_for_focus(&closing, object), "{case}: the blocked menu's window asks for none");
+    }
+}
+
+/// A native dialog opens as the app disables the row of a submenu that has just opened, which closes the submenu. Neither
+/// the menu's window nor the window of a modal over the menu asks for the focus: it would take the focus from the dialog.
+#[trial]
+fn a_native_dialog_keeps_the_focus_of_a_closed_submenu() {
+    for modal in [false, true] {
+        let (palette, object) = Palette::with_object_open(Os::Windows);
+        let hide = palette.open_hide(object);
+        palette.windows.app_modal(modal.then_some(ViewportId::ROOT));
+        assert!(Palette::shows(&palette.run(2), hide), "premise: modal: {modal}: the submenu is open");
+        palette.windows.external_modal(true);
+        palette.hide_enabled.set(false);
+        let closing = palette.until_closed(object, hide, vec![]);
         assert!(Palette::shows(&closing, object), "premise: modal: {modal}: the menu stays open");
-        assert_eq!(Palette::asks_for_focus(&closing, object), !modal, "modal: {modal}: the menu's window asks for the focus");
-        let asks = Palette::asks_for_focus(&closing, ViewportId::ROOT);
-        assert_eq!(asks, modal && !minimized, "modal: {modal}, minimized: {minimized}: the main window asks for the focus");
+        assert!(!Palette::asks_for_focus(&closing, object), "modal: {modal}: the menu's window leaves the focus to the dialog");
+        assert!(!Palette::asks_for_focus(&closing, ViewportId::ROOT), "modal: {modal}: the main window leaves the focus to the dialog");
+    }
+}
+
+/// A submenu closes while its window still reports the focus. The window of its menu asks for the focus back, but not while
+/// a native dialog is open, and not while a minimized main window hides the menu's palette, as on Windows.
+#[trial]
+fn a_closed_submenu_that_reports_the_focus_gives_none_to_a_menu_behind_a_dialog_or_hidden() {
+    for (os, dialog, minimized, asks) in [
+        (Os::Windows, false, false, true),
+        (Os::Windows, true, false, false),
+        (Os::Windows, false, true, false),
+        (Os::Mac, true, false, false),
+        (Os::Mac, false, true, true),
+    ] {
+        let case = format!("{os:?}, dialog: {dialog}, minimized: {minimized}");
+        let (palette, object) = Palette::with_object_open(os);
+        let hide = palette.open_hide(object);
+        palette.windows.focus(hide);
+        assert!(Palette::shows(&palette.run(2), hide), "premise: {case}: the submenu is open");
+        palette.windows.external_modal(dialog);
+        if minimized {
+            palette.windows.root_info(ViewportInfo { focused: Some(false), minimized: Some(true), ..ViewportInfo::default() });
+        }
+        palette.hide_enabled.set(false);
+        let closing = palette.until_closed(object, hide, vec![]);
+        assert!(Palette::shows(&closing, object), "premise: {case}: the menu stays open");
+        assert_eq!(Palette::asks_for_focus(&closing, object), asks, "{case}: whether the menu's window asks for the focus");
+        let other = closing.commands.iter().find(|(window, command)| *window != object && *command == ViewportCommand::Focus);
+        assert_eq!(other, None, "{case}: no other window asks for the focus");
     }
 }
 
