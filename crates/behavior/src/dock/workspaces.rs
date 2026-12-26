@@ -357,25 +357,46 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
         Ok(())
     }
 
-    /// Whether `name` can be saved: the trimmed name, and the id of the saved workspace it would replace (any case),
-    /// if any. An empty name, a built-in's name, title or id, and a [`reserved`](Self::reserved) name are refused.
+    /// Whether `name` can be saved: the name as given, spaces around it included, and the id of the saved workspace it
+    /// would replace (any case), if any. The first rule it breaks refuses it: a name with no character but spaces, one
+    /// with `&`, `/`, `:` or `\`, one with a period, and a built-in's name, title or id or a
+    /// [`reserved`](Self::reserved) name, whatever spaces are around it.
     pub fn check_name<'n>(&self, name: &'n str) -> Result<(&'n str, Option<&str>), WorkspaceError> {
-        let name = name.trim();
-        if name.is_empty() {
+        if name.contains(['&', '/', ':', '\\']) {
+            return Err(WorkspaceError::SpecialCharacters);
+        }
+        if name.contains('.') {
+            return Err(WorkspaceError::Period);
+        }
+        Ok((name, self.name_holder(name)?))
+    }
+
+    /// The id of the saved workspace named `name` (any case), if any; an empty name, a built-in's and a reserved one are
+    /// refused.
+    fn name_holder(&self, name: &str) -> Result<Option<&str>, WorkspaceError> {
+        let bare = name.trim().to_lowercase();
+        if bare.is_empty() {
             return Err(WorkspaceError::EmptyName);
         }
-        let same = |other: &str| other.to_lowercase() == name.to_lowercase();
+        let same = |other: &str| other.to_lowercase() == bare;
         if self.builtin.iter().any(|w| same(&w.name) || same(w.title()) || same(&w.id)) || self.reserved.iter().any(|name| same(name)) {
             return Err(WorkspaceError::NameTaken);
         }
-        Ok((name, self.saved.iter().find(|w| same(&w.name)).map(|w| w.id.as_str())))
+        let wanted = name.to_lowercase();
+        Ok(self.saved.iter().find(|w| w.name.to_lowercase() == wanted).map(|w| w.id.as_str()))
     }
 
     /// Save `live` under `name`, capturing `keeps`, and make it current; [`check_name`](Self::check_name) refuses
     /// the name or names the saved workspace it replaces.
     pub fn save(&mut self, name: &str, live: Workspace<P>, chrome: WorkspaceChrome, keeps: WorkspaceKeeps) -> Result<String, WorkspaceError> {
-        let (name, existing) = self.check_name(name)?;
-        let existing = existing.map(str::to_owned);
+        self.check_name(name)?;
+        self.save_stored(name, live, chrome, keeps)
+    }
+
+    /// [`save`](Self::save) for a workspace an earlier version of the app stored: it keeps a name whose characters
+    /// [`check_name`](Self::check_name) refuses today, so moving old settings over loses no workspace.
+    pub fn save_stored(&mut self, name: &str, live: Workspace<P>, chrome: WorkspaceChrome, keeps: WorkspaceKeeps) -> Result<String, WorkspaceError> {
+        let existing = self.name_holder(name)?.map(str::to_owned);
         let id = existing.clone().unwrap_or_else(|| self.free_id(&slug(name)));
         let workspace = NamedWorkspace { id: id.clone(), name: name.to_string(), shown: None, layout: live, chrome, keeps };
         match self.saved.iter().position(|w| Some(&w.id) == existing.as_ref()) {
@@ -447,8 +468,12 @@ pub enum WorkspaceError {
     UnknownId,
     /// A built-in workspace already has the name, or the app [reserves](WorkspaceSet::reserved) it.
     NameTaken,
-    /// The name is empty after trimming.
+    /// The name is empty or only spaces.
     EmptyName,
+    /// The name has a `&`, `/`, `:` or `\`.
+    SpecialCharacters,
+    /// The name has a period.
+    Period,
     /// The current workspace cannot be deleted ([`WorkspaceDeletes::NotCurrent`]).
     CurrentCannotBeDeleted,
     /// A built-in workspace keeps its name.

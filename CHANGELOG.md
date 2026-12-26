@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior, craft-ui-patterns: characters a workspace name cannot have
+
+- `WorkspaceSet::check_name` refuses a name with `&`, `/`, `:` or `\` (`WorkspaceError::SpecialCharacters`) or a period
+  (`WorkspaceError::Period`), so `save` and `rename` do too. New Workspace says why under the name.
+- A name keeps the spaces around it. A name of only spaces is still refused.
+- `WorkspaceSet::save_stored` saves a workspace from old settings under a name `check_name` would refuse today.
+
 ### craft-ui-patterns, craft-behavior: an app can judge New Workspace's name itself
 
 - `HostedNewWorkspace::held_ok` keeps OK enabled for any name and files the answer for the app, which accepts it or

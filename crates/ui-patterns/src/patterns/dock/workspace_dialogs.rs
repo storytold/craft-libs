@@ -35,7 +35,7 @@ use std::sync::Arc;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct NewWorkspace {
-    /// The name as typed; `WorkspaceSet::save` trims it.
+    /// The name as typed, with the spaces around it.
     pub name: String,
     /// The Capture boxes that were on.
     pub keeps: WorkspaceKeeps,
@@ -65,7 +65,7 @@ impl Outcome for NewWorkspaceDialogOutput {
 /// Menus, Toolbar).
 ///
 /// - The name is checked with `WorkspaceSet::check_name`: OK is refused while it is empty, and a built-in's name
-///   says why under the field. A saved workspace's name says that OK replaces it.
+///   or a character no name can have says why under the field. A saved workspace's name says that OK replaces it.
 /// - The value starts empty, with every box off, each time the dialog opens. Enter is OK and Escape cancels.
 /// - The host saves the answer with `WorkspaceSet::save`.
 #[must_use = "show the dialog with `show`"]
@@ -130,6 +130,8 @@ impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
             let check = set.check_name(&value.name).map(|(_, replaced)| replaced.is_some());
             let help = match check {
                 Err(WorkspaceError::NameTaken) if !app_judges => Some(Help::Status(Tone::Bad, words.built_in.clone())),
+                Err(WorkspaceError::SpecialCharacters) if !app_judges => Some(Help::Status(Tone::Bad, words.special_characters.clone())),
+                Err(WorkspaceError::Period) if !app_judges => Some(Help::Status(Tone::Bad, words.period.clone())),
                 Ok(true) => Some(Help::Status(Tone::Warn, words.replaces.clone())),
                 _ => None,
             };
