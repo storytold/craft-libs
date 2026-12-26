@@ -13,8 +13,8 @@
 //!   rotation), `adjust-blend` (opacity), `adjust-volume` (dB) and their keyframes are mapped;
 //!   constant speed, reverse and freeze frames use a two-point `timeMap`.
 //! - Markers on primary-storyline elements become sequence markers; markers on connected clips stay
-//!   clip markers. Transitions are supported on the primary storyline (and read from secondary
-//!   storylines); transitions elsewhere are reported.
+//!   clip markers. Video tracks with transitions use primary or connected secondary storylines;
+//!   audio transitions are reported as unsupported.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -909,12 +909,33 @@ impl<'a> Imp<'a, '_, '_> {
             return (t0, None);
         }
         self.depth += 1;
-        let out = self.element_inner(seq, ctx, el, t0, lane, primary);
+        let (end, clip, local_start) = self.element_inner(seq, ctx, el, t0, lane, primary);
+        // Connected clips and secondary storylines.
+        for c in elements(el) {
+            let Some(l) = c.attribute("lane").and_then(|l| l.parse::<i32>().ok()) else { continue };
+            let off = attr_time(c, "offset").unwrap_or(Tick::ZERO);
+            let ct0 = t0 + (off - local_start);
+            let clane = if lane > 0 && l > 0 { lane.saturating_add(l) } else { l };
+            if c.has_tag_name("spine") {
+                // Secondary storyline: children offsets are in the storyline's local time.
+                let first = elements(c).filter(|x| !x.has_tag_name("transition")).find_map(|x| attr_time(x, "offset")).unwrap_or(Tick::ZERO);
+                // A direct secondary spine takes over its primary anchor's layout level.
+                // The anchor has returned, so a wrapped compound costs the same as a connected
+                // ref-clip. Further nested spines and every child element still pay for depth.
+                if primary {
+                    self.storyline_inner(seq, ctx, c, ct0 - first, clane, false);
+                } else {
+                    self.storyline(seq, ctx, c, ct0 - first, clane, false);
+                }
+            } else {
+                self.element(seq, ctx, c, ct0, clane, false);
+            }
+        }
         self.depth -= 1;
-        out
+        (end, clip)
     }
 
-    fn element_inner(&mut self, seq: &mut Sequence, ctx: &Ctx, el: Node<'a>, t0: Tick, lane: i32, primary: bool) -> (Tick, Option<ClipId>) {
+    fn element_inner(&mut self, seq: &mut Sequence, ctx: &Ctx, el: Node<'a>, t0: Tick, lane: i32, primary: bool) -> (Tick, Option<ClipId>, Tick) {
         let tag = el.name();
         let dur = attr_time(el, "duration").unwrap_or(Tick::ZERO);
         let local_start = attr_time(el, "start").unwrap_or(Tick::ZERO);
@@ -1064,22 +1085,8 @@ impl<'a> Imp<'a, '_, '_> {
                 seq.markers.push(Marker { start: t0 + m.start, ..m });
             }
         }
-        // Connected clips and secondary storylines.
-        for c in elements(el) {
-            let Some(l) = c.attribute("lane").and_then(|l| l.parse::<i32>().ok()) else { continue };
-            let off = attr_time(c, "offset").unwrap_or(Tick::ZERO);
-            let ct0 = t0 + (off - local_start);
-            let clane = if lane > 0 && l > 0 { lane.saturating_add(l) } else { l };
-            if c.has_tag_name("spine") {
-                // Secondary storyline: children offsets are in the storyline's local time.
-                let first = elements(c).filter(|x| !x.has_tag_name("transition")).find_map(|x| attr_time(x, "offset")).unwrap_or(Tick::ZERO);
-                self.storyline(seq, ctx, c, ct0 - first, clane, false);
-            } else {
-                self.element(seq, ctx, c, ct0, clane, false);
-            }
-        }
         let _ = placed;
-        (t0 + dur, vclip)
+        (t0 + dur, vclip, local_start)
     }
 
     fn markers(&mut self, el: Node, local_start: Tick, src_in: Tick, speed: f64, rate: FrameRate) -> Vec<Marker> {
@@ -1336,6 +1343,8 @@ pub fn export(p: &Project, seq_id: ItemId, opts: &ExportOptions, report: &mut Re
 
 /// One storyline element being written.
 struct El {
+    // Only emitted clips can be transition endpoints. Both kinds of gap have no clip ID.
+    clip: Option<ClipId>,
     start: Tick,
     end: Tick,
     /// Local time of the element at its start.
@@ -1472,16 +1481,16 @@ impl Exp<'_, '_> {
             }
         }
         let merged_audio: std::collections::HashSet<_> = merged.values().copied().collect();
-        if seq.all_tracks().skip(1).any(|t| !t.transitions.is_empty()) {
-            self.report.warn_limited(self.report_limit, "FCPXML export keeps transitions on V1 only; transitions on other tracks were dropped");
+        if seq.audio_tracks.iter().any(|t| !t.transitions.is_empty()) {
+            self.report.warn_limited(self.report_limit, "FCPXML export does not support audio transitions; they were dropped");
         }
         // Primary storyline from V1 (gaps fill holes, plus a trailing gap covering connected clips).
         let v1 = seq.video_tracks.first();
         let mut els: Vec<El> = Vec::new();
-        let mut trans_after: Vec<(usize, String)> = Vec::new();
         let mut t = Tick::ZERO;
         let push_gap = |els: &mut Vec<El>, a: Tick, b: Tick| {
             els.push(El {
+                clip: None,
                 start: a,
                 end: b,
                 local: tc0 + a,
@@ -1500,18 +1509,14 @@ impl Exp<'_, '_> {
                 if it.start > t {
                     push_gap(&mut els, t, it.start);
                 }
-                for tr in v1.transitions.iter().filter(|tr| tr.to == Some(it.id)) {
-                    trans_after.push((els.len(), self.transition_xml(tr, tc0, rate)));
-                }
                 let audio = merged.get(&it.id).and_then(|a| seq.audio_tracks[0].item(*a));
                 let el = self.clip_el(it, audio, TrackKind::Video, ClipPlacement { offset: tc0 + it.start, lane: None, primary: true }, seq);
                 els.push(el);
-                for tr in v1.transitions.iter().filter(|tr| tr.from == Some(it.id) && tr.to.is_none()) {
-                    trans_after.push((els.len(), self.transition_xml(tr, tc0, rate)));
-                }
                 t = it.end();
             }
         }
+        let trans_after =
+            v1.filter(|track| !track.transitions.is_empty()).map(|track| self.primary_transitions(track, &els, tc0, rate)).unwrap_or_default();
         let last_start = seq.all_tracks().skip(1).flat_map(|tr| tr.items.iter().map(|i| i.start)).chain(seq.markers.iter().map(|m| m.start)).max();
         if let Some(ls) = last_start
             && ls >= t
@@ -1526,6 +1531,10 @@ impl Exp<'_, '_> {
                     continue;
                 }
                 let lane = if kind == TrackKind::Video { ti as i32 } else { -(ti as i32 + 1) };
+                if kind == TrackKind::Video && !track.transitions.is_empty() {
+                    self.secondary_storylines(track, ti, lane, &mut els, &merged, seq);
+                    continue;
+                }
                 for it in &track.items {
                     if merged_audio.contains(&it.id) {
                         continue;
@@ -1576,6 +1585,106 @@ impl Exp<'_, '_> {
         }
         o.push_str(&format!("{pad}  </spine>\n{pad}</sequence>\n"));
         o
+    }
+
+    /// Index transitions by the number of preceding elements, including gaps.
+    fn primary_transitions(&mut self, track: &crate::interchange::Track, els: &[El], tc0: Tick, rate: FrameRate) -> Vec<(usize, String)> {
+        let mut out = Vec::new();
+        for (i, el) in els.iter().enumerate() {
+            let Some(id) = el.clip else { continue };
+            // Import infers both endpoints from the surrounding elements. A one-sided fade
+            // therefore needs a gap or the edge of the storyline on its open side.
+            let prev = els[..i].last();
+            let next = els.get(i + 1);
+            for tr in track.transitions.iter().filter(|tr| tr.to == Some(id)) {
+                if tr.from != prev.and_then(|p| p.clip) || (tr.from.is_some() && prev.is_some_and(|p| p.end != el.start)) {
+                    continue;
+                }
+                out.push((i, self.transition_xml(tr, tc0, rate)));
+            }
+            if next.is_none_or(|n| n.clip.is_none()) {
+                for tr in track.transitions.iter().filter(|tr| tr.from == Some(id) && tr.to.is_none()) {
+                    out.push((i + 1, self.transition_xml(tr, tc0, rate)));
+                }
+            }
+        }
+        for _ in out.len()..track.transitions.len() {
+            self.report.warn_limited(self.report_limit, "a V1 transition whose endpoints do not match the surrounding clips was dropped");
+        }
+        out
+    }
+
+    /// A video track above V1 that has transitions, written as connected secondary storylines (`spine`
+    /// with a lane), so its transitions survive (storytold/filmcraft#5315).
+    fn secondary_storylines(
+        &mut self,
+        track: &crate::interchange::Track,
+        ti: usize,
+        lane: i32,
+        els: &mut [El],
+        merged: &HashMap<ClipId, ClipId>,
+        seq: &Sequence,
+    ) {
+        let kind = TrackKind::Video;
+        let rate = seq.settings.frame_rate;
+        let mut written = 0;
+        // Split touching clips at one-sided fades, so import does not infer two endpoints.
+        'storylines: for mut items in track.items.chunk_by(|a, b| {
+            a.end() != b.start
+                || !track.transitions.iter().any(|tr| (tr.from == Some(a.id) && tr.to.is_none()) || (tr.from.is_none() && tr.to == Some(b.id)))
+        }) {
+            // Anchor the storyline at the first clip covered by a primary element.
+            let (first, parent) = loop {
+                let Some((first, rest)) = items.split_first() else { continue 'storylines };
+                if let Some(parent) = els.iter_mut().find(|e| e.start <= first.start && first.start < e.end) {
+                    break (first, parent);
+                }
+                self.report.warn_limited(self.report_limit, "a connected clip could not be attached and was dropped");
+                items = rest;
+            };
+            let local = parent.local + (first.start - parent.start);
+            let mut story = format!("<spine lane=\"{lane}\" offset=\"{}\">\n", fmt_time(local, rate));
+            // Import takes the first child's offset as this storyline's local origin.
+            // Children and transitions use sequence-relative time, without tcStart.
+            let mut cursor = first.start;
+            let mut previous = None;
+            for it in items {
+                if it.start > cursor {
+                    story.push_str(&format!(
+                        "<gap name=\"Gap\" offset=\"{}\" duration=\"{}\"/>\n",
+                        fmt_time(cursor, rate),
+                        fmt_time(it.start - cursor, rate)
+                    ));
+                }
+                let audio = merged.get(&it.id).and_then(|a| seq.audio_tracks.get(ti).and_then(|t| t.item(*a)));
+                let el = self.clip_el(it, audio, kind, ClipPlacement { offset: it.start, lane: None, primary: false }, seq);
+                // Import infers endpoints from the emitted neighbours, including placeholder gaps.
+                let adjacent = previous.filter(|_| cursor == it.start);
+                cursor = it.end();
+                if el.clip.is_none() {
+                    story.push_str(&self.render_el(&el, 0));
+                    previous = None;
+                    continue;
+                }
+                previous = Some(it.id);
+                for tr in track.transitions.iter().filter(|tr| tr.to == Some(it.id) && (tr.from.is_none() || tr.from == adjacent)) {
+                    story.push_str(&self.transition_xml(tr, Tick::ZERO, rate));
+                    story.push('\n');
+                    written += 1;
+                }
+                story.push_str(&self.render_el(&el, 0));
+                for tr in track.transitions.iter().filter(|tr| tr.from == Some(it.id) && tr.to.is_none()) {
+                    story.push_str(&self.transition_xml(tr, Tick::ZERO, rate));
+                    story.push('\n');
+                    written += 1;
+                }
+            }
+            story.push_str("</spine>\n");
+            parent.children.push(story);
+        }
+        if written != track.transitions.len() {
+            self.report.warn_limited(self.report_limit, "secondary storyline transitions with missing or non-adjacent clips were dropped");
+        }
     }
 
     fn render_el(&self, e: &El, indent: usize) -> String {
@@ -1663,8 +1772,8 @@ impl Exp<'_, '_> {
         let is_seq = matches!(self.p.item(base).map(|i| &i.kind), Some(ItemKind::Sequence(_)));
         let lane_attr = lane.map(|l| format!(" lane=\"{l}\"")).unwrap_or_default();
         let name = escape_attr(&it.name);
-        // In the primary storyline, a clip FCPXML cannot carry becomes a gap that keeps the timing
-        // (connected ones never get here: see `unsupported`).
+        // In a storyline, a clip FCPXML cannot carry becomes a gap that keeps the timing
+        // (standalone connected clips never get here: see `unsupported`).
         if let Some(what) = self.unsupported(it, rate) {
             self.report.warn_limited(self.report_limit, format!("{what}: it is written as a gap and is not read back on import"));
             return gap_el(it, &name, offset, rate);
@@ -1760,6 +1869,7 @@ impl Exp<'_, '_> {
             }
         }
         El {
+            clip: Some(it.id),
             start: it.start,
             end: it.end(),
             local,
@@ -1836,9 +1946,10 @@ impl Exp<'_, '_> {
     }
 }
 
-/// A primary-storyline `<gap>` standing in for a clip FCPXML cannot carry; it keeps the clip's place and length.
+/// A storyline `<gap>` standing in for a clip FCPXML cannot carry; it keeps the clip's place and length.
 fn gap_el(it: &TrackItem, name: &str, offset: Tick, rate: FrameRate) -> El {
     El {
+        clip: None,
         start: it.start,
         end: it.end(),
         local: offset,
