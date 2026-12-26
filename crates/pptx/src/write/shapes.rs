@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::style::Fill;
 use crate::table::Table;
-use crate::{AspectLock, Geom, PhType, Shape, ShapeId, ShapeKind, ShapeStyle, walk};
+use crate::{AspectLock, Geom, PhType, Shape, ShapeId, ShapeKind, ShapeStyle, package, walk};
 use craft_drawingml::Xfrm;
 
 use craft_drawingml::write::{self as dml, emu, emu_pos};
@@ -138,7 +138,8 @@ fn cnvpr(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape) {
         .o("descr", (!s.descr.is_empty()).then_some(s.descr.as_str()))
         .t("hidden", s.hidden)
         .o("title", (!s.title.is_empty()).then_some(s.title.as_str()));
-    if s.click.is_none() && s.hover.is_none() && !s.decorative {
+    let creation_id = s.creation_id.as_deref().filter(|guid| package::is_guid(guid) && o.claims_creation_id(guid, id));
+    if s.click.is_none() && s.hover.is_none() && !s.decorative && creation_id.is_none() {
         w.tag("p:cNvPr").list(a).empty();
         return;
     }
@@ -149,11 +150,18 @@ fn cnvpr(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape) {
     if let Some(h) = &s.hover {
         dml::hyperlink(w, &mut Snk(x, o), "a:hlinkHover", h);
     }
-    if s.decorative {
+    if s.decorative || creation_id.is_some() {
         w.open("a:extLst", &[]);
-        w.tag("a:ext").attr("uri", "{C183D7F6-B498-43B3-948B-1728B52AA6E4}").open();
-        w.tag("adec:decorative").attr("xmlns:adec", "http://schemas.microsoft.com/office/drawing/2017/decorative").attr("val", "1").empty();
-        w.close();
+        if let Some(guid) = creation_id {
+            w.tag("a:ext").attr("uri", CREATION_ID_EXT_URI).open();
+            w.tag("a16:creationId").attr("xmlns:a16", "http://schemas.microsoft.com/office/drawing/2014/main").attr("id", guid).empty();
+            w.close();
+        }
+        if s.decorative {
+            w.tag("a:ext").attr("uri", "{C183D7F6-B498-43B3-948B-1728B52AA6E4}").open();
+            w.tag("adec:decorative").attr("xmlns:adec", "http://schemas.microsoft.com/office/drawing/2017/decorative").attr("val", "1").empty();
+            w.close();
+        }
         w.close();
     }
     w.close();
@@ -918,6 +926,7 @@ fn opaque(
             ole_fallback(&mut root, x, o, preview);
             let id = cx.id_for(s);
             set_cnvpr_id(&mut root, id);
+            drop_claimed_creation_ids(&mut root, o, id, 0);
             w.raw(&root.to_xml());
             return;
         }
@@ -1030,6 +1039,31 @@ fn set_cnvpr_id(el: &mut craft_xml::El, id: u32) {
         e.elements_mut().any(|c| rec(c, id, depth + 1))
     }
     rec(el, id, 0);
+}
+
+/// The extension that holds a shape's creation id.
+const CREATION_ID_EXT_URI: &str = "{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}";
+
+/// Takes out of kept XML the creation ids that another shape of the part was written with.
+fn drop_claimed_creation_ids(e: &mut craft_xml::El, o: &mut Out, id: u32, depth: usize) {
+    if depth > xmlx::MAX_DEPTH {
+        return;
+    }
+    if e.is(Local("cNvPr")) {
+        if let Some(extensions) = e.child_mut(Local("extLst")) {
+            extensions.children.retain(|node| !matches!(node, craft_xml::Node::El(ext) if has_claimed_creation_id(ext, o, id)));
+        }
+        return;
+    }
+    for c in e.elements_mut() {
+        drop_claimed_creation_ids(c, o, id, depth + 1);
+    }
+}
+
+/// Whether `ext` is the extension with a creation id that another shape was written with.
+fn has_claimed_creation_id(ext: &craft_xml::El, o: &mut Out, id: u32) -> bool {
+    ext.attr_local("uri") == Some(CREATION_ID_EXT_URI)
+        && ext.child_attr(Local("creationId"), "id").is_some_and(|guid| !o.claims_creation_id(guid, id))
 }
 
 /// The fixed group header every shape tree starts with.

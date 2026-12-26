@@ -94,11 +94,18 @@ pub struct Exp<'a> {
 pub struct Out {
     pub name: String,
     pub rels: RelsOut,
+    /// The shape creation ids written, each with the `p:cNvPr` id of its shape.
+    creation_ids: HashMap<String, u32>,
 }
 
 impl Out {
     fn new(name: &str) -> Self {
-        Out { name: name.to_string(), rels: RelsOut::default() }
+        Out { name: name.to_string(), rels: RelsOut::default(), creation_ids: HashMap::new() }
+    }
+    /// Whether the shape written with `id` is the part's first with this creation id: a copy of the
+    /// shape goes without.
+    fn claims_creation_id(&mut self, creation_id: &str, id: u32) -> bool {
+        *self.creation_ids.entry(creation_id.to_string()).or_insert(id) == id
     }
 }
 
@@ -330,9 +337,20 @@ fn background(w: &mut Writer, x: &mut Exp, o: &mut Out, bg: &Background) {
 
 type Tags = [(String, String)];
 
-fn csld(w: &mut Writer, x: &mut Exp, o: &mut Out, name: &str, bg: Option<&Background>, list: &[Shape], tags: &Tags) -> shapes::IdMap {
-    w.tag("p:cSld").attr_opt("name", (!name.is_empty()).then_some(name)).open();
-    if let Some(bg) = bg {
+/// What a slide, layout or master holds in its `p:cSld`.
+#[derive(Default)]
+struct SlideData<'a> {
+    name: &'a str,
+    background: Option<&'a Background>,
+    shapes: &'a [Shape],
+    tags: &'a Tags,
+    creation_id: Option<u32>,
+}
+
+fn csld(w: &mut Writer, x: &mut Exp, o: &mut Out, data: &SlideData) -> shapes::IdMap {
+    let list = data.shapes;
+    w.tag("p:cSld").attr_opt("name", (!data.name.is_empty()).then_some(data.name)).open();
+    if let Some(bg) = data.background {
         background(w, x, o, bg);
     }
     w.open("p:spTree", &[]);
@@ -343,9 +361,20 @@ fn csld(w: &mut Writer, x: &mut Exp, o: &mut Out, name: &str, bg: Option<&Backgr
         shapes::shapes(w, x, o, &mut cx, list, 0);
     }
     w.close();
-    cust_data(w, x, o, tags);
+    cust_data(w, x, o, data.tags);
+    creation_id(w, data.creation_id);
     w.close();
     ids
+}
+
+/// The extension list with a slide's, layout's or master's creation id.
+fn creation_id(w: &mut Writer, id: Option<u32>) {
+    let Some(id) = id else { return };
+    w.open("p:extLst", &[]);
+    w.tag("p:ext").attr("uri", "{BB962C8B-B14F-4D97-AF65-F5344CB8AC3E}").open();
+    w.tag("p14:creationId").attr("xmlns:p14", NS_P14).attr("val", id).empty();
+    w.close();
+    w.close();
 }
 
 const CLR_KEYS: [(&str, &str); 12] = [
@@ -454,6 +483,7 @@ struct NotesMasterWrite {
     color_map: Vec<(String, String)>,
     style: ListStyle,
     theme: Option<Theme>,
+    creation_id: Option<u32>,
 }
 
 fn notes_master_write(p: &Presentation) -> Option<NotesMasterWrite> {
@@ -471,6 +501,7 @@ fn notes_master_write(p: &Presentation) -> Option<NotesMasterWrite> {
             color_map: m.color_map.clone(),
             style: if m.body_style.is_empty() { notes_style() } else { m.body_style.clone() },
             theme: Some(m.theme.clone()),
+            creation_id: m.creation_id,
         },
         // A master without placeholders of its own gets PowerPoint's defaults, keeping its
         // background and colour map.
@@ -480,6 +511,7 @@ fn notes_master_write(p: &Presentation) -> Option<NotesMasterWrite> {
             color_map: nm.map(|m| m.color_map.clone()).unwrap_or_default(),
             style: notes_style(),
             theme: None,
+            creation_id: nm.and_then(|m| m.creation_id),
         },
     })
 }
@@ -650,7 +682,12 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str, comment_
         x.pkg.rels(&tname, &to.rels);
         let mut w = Writer::document();
         root_open(&mut w, "p:notesMaster", A::new());
-        csld(&mut w, &mut x, &mut no, "", nm.background.as_ref(), &nm.shapes, &[]);
+        csld(
+            &mut w,
+            &mut x,
+            &mut no,
+            &SlideData { background: nm.background.as_ref(), shapes: &nm.shapes, creation_id: nm.creation_id, ..Default::default() },
+        );
         clr_map(&mut w, &nm.color_map);
         dml::list_style(&mut w, &mut Snk(&mut x, &mut no), "p:notesStyle", &nm.style);
         w.close();
@@ -674,7 +711,12 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str, comment_
         x.pkg.rels(&tname, &to.rels);
         let mut w = Writer::document();
         root_open(&mut w, "p:handoutMaster", A::new());
-        csld(&mut w, &mut x, &mut ho, &hm.name, hm.background.as_ref(), &hm.shapes, &[]);
+        csld(
+            &mut w,
+            &mut x,
+            &mut ho,
+            &SlideData { name: &hm.name, background: hm.background.as_ref(), shapes: &hm.shapes, tags: &[], creation_id: hm.creation_id },
+        );
         clr_map(&mut w, &hm.color_map);
         w.close();
         x.pkg.xml_part(handout_path, CT_HANDOUT_MASTER, w.into_bytes());
@@ -814,7 +856,7 @@ fn layout_xml(x: &mut Exp, o: &mut Out, l: &Layout) -> Vec<u8> {
         "p:sldLayout",
         A::new().o("showMasterSp", (!l.show_master_shapes).then_some("0")).a("type", l.kind.xml()).t("preserve", l.preserve),
     );
-    csld(&mut w, x, o, &l.name, l.background.as_ref(), &l.shapes, &[]);
+    csld(&mut w, x, o, &SlideData { name: &l.name, background: l.background.as_ref(), shapes: &l.shapes, tags: &[], creation_id: l.creation_id });
     clr_map_ovr(&mut w, l.color_map.as_deref());
     ext_list(&mut w, ext_children(l.raw_ext.as_deref()).as_deref());
     w.close();
@@ -824,7 +866,7 @@ fn layout_xml(x: &mut Exp, o: &mut Out, l: &Layout) -> Vec<u8> {
 fn master_xml(x: &mut Exp, o: &mut Out, m: &Master, layouts: &[(u64, String)]) -> Vec<u8> {
     let mut w = Writer::document();
     root_open(&mut w, "p:sldMaster", A::new().t("preserve", m.preserve));
-    csld(&mut w, x, o, &m.name, m.background.as_ref(), &m.shapes, &[]);
+    csld(&mut w, x, o, &SlideData { name: &m.name, background: m.background.as_ref(), shapes: &m.shapes, tags: &[], creation_id: m.creation_id });
     clr_map(&mut w, &m.color_map);
     w.open("p:sldLayoutIdLst", &[]);
     for (id, rid) in layouts {
@@ -850,7 +892,12 @@ fn master_xml(x: &mut Exp, o: &mut Out, m: &Master, layouts: &[(u64, String)]) -
 fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> Vec<u8> {
     let mut w = Writer::document();
     root_open(&mut w, "p:sld", A::new().o("showMasterSp", (!s.show_master_shapes).then_some("0")).o("show", s.hidden.then_some("0")));
-    let ids = csld(&mut w, x, o, &s.name, s.background.as_ref(), &s.shapes, &s.tags);
+    let ids = csld(
+        &mut w,
+        x,
+        o,
+        &SlideData { name: &s.name, background: s.background.as_ref(), shapes: &s.shapes, tags: &s.tags, creation_id: s.creation_id },
+    );
     clr_map_ovr(&mut w, s.color_map.as_deref());
     if let Some(t) = &s.transition {
         timing::transition(&mut w, x, o, t);
@@ -881,7 +928,7 @@ fn notes_xml(x: &mut Exp, o: &mut Out, notes: &TextBody) -> Vec<u8> {
         text: Some(tb),
         ..Default::default()
     };
-    csld(&mut w, x, o, "", None, &[img, body], &[]);
+    csld(&mut w, x, o, &SlideData { shapes: &[img, body], ..Default::default() });
     w.open("p:clrMapOvr", &[]);
     w.empty("a:masterClrMapping", &[]);
     w.close();

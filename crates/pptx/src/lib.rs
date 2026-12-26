@@ -515,6 +515,9 @@ pub struct Shape {
     /// Add-in tags (`p:custDataLst` → `ppt/tags/tagN.xml`): name/value pairs kept for round trip.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<(String, String)>,
+    /// The shape's `a16:creationId`, which names it across saves and copies of the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creation_id: Option<String>,
     /// Unmodelled XML kept for round-trip (extension lists etc.).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_ext: Option<String>,
@@ -547,6 +550,7 @@ impl Default for Shape {
             click: None,
             hover: None,
             tags: vec![],
+            creation_id: None,
             raw_ext: None,
             diagram: None,
         }
@@ -751,6 +755,9 @@ pub struct Slide {
     /// Add-in tags (`p:custDataLst` → `ppt/tags/tagN.xml`): name/value pairs kept for round trip.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<(String, String)>,
+    /// The slide's `p14:creationId`, which names it across saves and copies of the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creation_id: Option<u32>,
     /// Unmodelled XML kept for round-trip (custom data).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_ext: Option<String>,
@@ -773,6 +780,7 @@ impl Default for Slide {
             comments: vec![],
             color_map: None,
             tags: vec![],
+            creation_id: None,
             raw_ext: None,
         }
     }
@@ -866,6 +874,9 @@ pub struct Layout {
     /// (dark "section" layouts map `bg1` to `dk1`); None follows the master.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_map: Option<Vec<(String, String)>>,
+    /// The layout's `p14:creationId`, which names it across saves and copies of the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creation_id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_ext: Option<String>,
 }
@@ -905,6 +916,9 @@ pub struct Master {
     /// `bg1`→`lt1` etc. Default mapping when empty.
     pub color_map: Vec<(String, String)>,
     pub preserve: bool,
+    /// The master's `p14:creationId`, which names it across saves and copies of the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creation_id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_ext: Option<String>,
 }

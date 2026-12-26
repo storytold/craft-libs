@@ -3547,6 +3547,12 @@ Breaking (migrate as shown):
   (hakanaktt/acadrust#280, commit `9338f744`: the named sections are numbered from 1 after an
   empty descriptor), which 0.6.6 to 0.6.8 lack. It is relevant to storytold/cadcraft#3688.
 
+### craft-pptx: creation ids stay in a saved presentation
+
+- `Slide`, `Layout` and `Master` have `creation_id` (`p14:creationId`) and `Shape` has `creation_id` (`a16:creationId`),
+  read and written back, also for the notes and handout masters. A shape whose id another shape of its slide already has
+  is written without it. Code that builds one of these types with every field named adds `creation_id: None`.
+
 ### Windowless root
 
 - Repinned egui at storytold/egui#91 (`399fc6e0`) and winit at `3fd7ae64`. `AppSpec::windowless_root` and
