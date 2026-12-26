@@ -29,7 +29,7 @@ raster = ["interpret", "dep:hayro", "dep:bytemuck"]
 write = ["dep:krilla", "dep:thiserror"]
 write-svg = ["write", "dep:craft-svg", "dep:krilla-svg", "dep:usvg", "craft-svg/tree-text"]
 write-pdf = ["write", "krilla/pdf"]
-write-raster = ["dep:flate2", "dep:roxmltree"]
+write-raster = ["dep:chrono", "dep:flate2", "dep:roxmltree"]
 write-simple-text = ["write", "krilla/simple-text"]
 filters = ["dep:craft-stream-codecs", "dep:flate2", "dep:thiserror"]
 cos = ["crypt", "filters", "dep:chrono", "dep:js-sys", "dep:wasm-bindgen"]
@@ -63,7 +63,7 @@ md-5 = { version = "0.11", optional = true }
 sha2 = { version = "0.11", optional = true }
 stringprep = { version = "0.1", optional = true }
 zeroize = { version = "1", optional = true }
-# PDF date strings in the object layer (`cos`).
+# PDF date strings in the object layer (`cos`) and in PDF/X files (`write-raster`).
 chrono = { workspace = true, optional = true }
 kurbo = { workspace = true, optional = true }
 
