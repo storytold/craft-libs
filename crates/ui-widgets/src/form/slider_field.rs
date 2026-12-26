@@ -89,6 +89,13 @@ pub struct SliderFieldStyle {
     row: f32,
     /// The width of a stacked row with no more room offered: the same for every row, so a column of rows lines up.
     width: f32,
+    /// The width of the number cell at the end of a stacked row's caption line.
+    number: f32,
+    /// The least room between a stacked row's caption and its number cell: the widest gap a label can keep to its
+    /// control, in a bar (`space.gap.item`) or by the scope's [`LabelGap`](crate::contract::LabelGap).
+    caption_gap: f32,
+    /// The width the reset dot and the gap before it take after a stacked row's caption.
+    reset_slot: f32,
 }
 
 /// A caption and number field over a full-width slider, on one value. A drag on the slider, a step key, typing in the field or a
@@ -119,6 +126,12 @@ pub struct SliderField<'a> {
     /// share one line for a row labelled by an enclosing `Field`.
     #[prop]
     layout: SliderFieldLayout,
+    /// The caption of a [`Stacked`](SliderFieldLayout::Stacked) row shows a dot after it while the value differs from
+    /// the binding's reset value ([`SideLabel::reset_dot()`]); a click on it resets the value. A read-only
+    /// row and one left blank while disabled show none. An inline row's caption belongs to its enclosing `Field`, whose
+    /// own side label asks for the dot.
+    #[prop]
+    reset_dot: bool,
     /// The tooltip of both enabled controls, without a tooltip on their caption. While the row is enabled it takes
     /// precedence over a tooltip set through `Common`, which is then not shown; a disabled row shows only its own.
     #[prop(into)]
@@ -329,6 +342,7 @@ impl<'a> SliderField<'a> {
             range,
             numeric_range: None,
             layout: SliderFieldLayout::Stacked,
+            reset_dot: false,
             controls_tooltip: None,
             scale: SliderScale::Linear,
             number_codec: None,
@@ -409,6 +423,12 @@ impl<'a> SliderField<'a> {
     pub fn stored_offsets(mut self, decimals: Option<usize>) -> Self {
         self.offset_precision = OffsetPrecision::Stored(decimals);
         self
+    }
+
+    /// Whether a stacked row's caption shows the reset dot it asked for: not without a reset value, in a read-only row,
+    /// whose value a click cannot reset, or in a blank one, which shows no value.
+    fn shows_reset_dot(&self, enabled: bool, read_only: bool) -> bool {
+        self.reset_dot && self.value.reset_value().is_some() && !read_only && (enabled || !self.blank_when_disabled)
     }
 
     /// What the children are built from, apart from the binding and the track face.
@@ -759,6 +779,9 @@ impl Component for SliderField<'_> {
             inline_gap: cx.tokens.space.gap.section,
             row: control.height,
             width: control.field,
+            number: control.number,
+            caption_gap: cx.tokens.space.gap.section.max(cx.tokens.space.gap.item).max(cx.tokens.space.gap.inline),
+            reset_slot: cx.tokens.space.gap.inline + cx.tokens.size.handle.sm,
         }
     }
 
@@ -795,9 +818,11 @@ impl Component for SliderField<'_> {
                 // At its least the line holds the caption and the number field, over a slider at its least. Offered
                 // less room than its usual width (a popover sized narrower than its rows), it takes that room down to
                 // its least, so the slider ends inside its container instead of past its edge.
-                let caption = cx.layout(&TextRun::new(cx.resolved.label)).size().x;
+                let slot = if self.shows_reset_dot(cx.resolved.enabled, cx.resolved.read_only) { cx.style.reset_slot } else { 0.0 };
+                let caption = cx.layout(&TextRun::new(cx.resolved.label)).size().x + slot;
                 let least_slider = cx.child("least", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
-                let least = (caption + cx.style.inline_gap + field.x).max(least_slider.x);
+                // The line gives a number field sized to its content the whole number cell.
+                let least = (caption + cx.style.caption_gap + field.x.max(cx.style.number)).max(least_slider.x);
                 let ideal = slider.x.max(cx.style.width).max(least);
                 let width = match (cx.proposal, cx.room) {
                     (Proposal::Min, _) => least,
@@ -839,6 +864,7 @@ impl Component for SliderField<'_> {
         let shown = shown_of(cx.value());
         let name = parts_name(cx.label(), cx.field_label());
         let look = Look { blank: self.blank_when_disabled && !cx.resolved.enabled, ..self.look() };
+        let dot = self.shows_reset_dot(cx.resolved.enabled, cx.resolved.read_only);
         let (track, field) = match self.layout {
             // The field takes the width its own measure gives: a number cell, or its widest value and unit when
             // content-sized, which in a column group are the group's widest. So every row of the column ends its slider
@@ -904,7 +930,8 @@ impl Component for SliderField<'_> {
                     Some(tooltip) => slider.tooltip(tooltip.clone()),
                     None => slider,
                 };
-                let typed = ui.labelled("field", place(field), cx.label(), SideLabel::new().layout(FieldLayout::Line).scrub(true), field_view);
+                let side = SideLabel::new().layout(FieldLayout::Line).scrub(true).reset_dot(dot);
+                let typed = ui.labelled("field", place(field), cx.label(), side, field_view);
                 (typed, ui.child("slider", place(track), slider))
             }
             SliderFieldLayout::Inline => {

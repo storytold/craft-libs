@@ -9,6 +9,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
   without comparing it each time. With a 15 MB font, the conversion used to stop with "the program runs too long" after
   about 13,000 new characters and sizes, or 5,000 on wasm32. No call changes.
+
+### craft-ui-widgets, craft-ui-patterns: a stacked slider row shows its reset dot
+
+- `SliderField::reset_dot(true)` shows the reset dot after the caption of a stacked field while its value differs from
+  the binding's reset value. A click on the dot resets the value. It is off by default, and an inline field keeps taking
+  its dot from the `Field` around it. A read-only field, one left blank while disabled and one without a reset value show
+  no dot.
+- The least width of a stacked `SliderField` holds its caption, the dot and the number cell, so the caption is not cut at
+  that width when the number field is sized to its content.
+- A `Param::resettable` range row shows the dot in `ParamLayout::Stacked` dialogs and with
+  `ParamRows::sliders(SliderFieldLayout::Stacked)`. It showed one only with inline sliders. Apps change nothing.
+
 ### craft-pathops: a merged face has one anchor where a curve is cut at its top
 
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.

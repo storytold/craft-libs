@@ -1657,6 +1657,36 @@ fn a_resettable_row_shows_its_dot_only_while_changed_and_its_press_restores_the_
     assert_eq!(log.borrow().len(), 1, "as one edit: {:?}", log.borrow());
 }
 
+// A resettable range row with stacked sliders has its reset dot after its caption, as an inline one does: a click on it
+// restores the default as one edit. A row that is not resettable has no dot.
+#[trial]
+fn a_stacked_resettable_range_row_restores_its_default_from_its_dot() {
+    for resettable in [false, true] {
+        let row = Param::new("radius", "Radius", ParamKind::range(0.0, 100.0, 10.0, SliderScale::Linear));
+        let params = vec![if resettable { row.resettable() } else { row }];
+        let values = Rc::new(RefCell::new(DialogFields::from_pairs([("radius", 40.0)])));
+        let log: Rc<RefCell<Vec<EditEvent<DialogFields>>>> = Rc::default();
+        let (shown, out) = (values.clone(), log.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let layout = craft_ui::form::SliderFieldLayout::Stacked;
+            let shown = ParamRows::new("Form", &params, Bind::bound(&mut *shown.borrow_mut())).sliders(layout).show(ui);
+            out.borrow_mut().extend(shown.events);
+        });
+        fixture.settle();
+        let caption = fixture.texts().iter().find(|text| text.text == "Radius").map(|text| text.rect).expect("the row's caption");
+        // The slider's round thumb is on the line below.
+        let dot = fixture.frame_shapes().into_iter().find_map(|shape| match shape {
+            Shape::Circle(circle) if caption.y_range().contains(circle.center.y) => Some(circle.center),
+            _ => None,
+        });
+        assert_eq!(dot.is_some(), resettable, "a stacked row shows the dot only when it is resettable");
+        let Some(dot) = dot else { continue };
+        fixture.click_at(dot).settle();
+        assert_eq!(values.borrow().number("radius"), Some(10.0), "the dot restores the default");
+        assert_eq!(log.borrow().len(), 1, "as one edit: {:?}", log.borrow());
+    }
+}
+
 /// What a probe row saw: nothing yet, its key unmarked or its key marked mixed.
 const UNSEEN: u8 = 0;
 const SEEN_PLAIN: u8 = 1;
