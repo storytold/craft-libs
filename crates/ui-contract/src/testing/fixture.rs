@@ -418,6 +418,12 @@ impl Fixture {
         self
     }
 
+    /// The hovering files drop in the next frame as `names` ([`Frames::drop_files`]).
+    pub fn drop_files(&mut self, names: &[&str]) -> &mut Self {
+        self.frames.drop_files(names);
+        self
+    }
+
     /// The hovering files drop in the next frame as `name` with its `bytes` at hand ([`Frames::drop_with_bytes`]).
     pub fn drop_with_bytes(&mut self, name: &str, bytes: &[u8]) -> &mut Self {
         self.frames.drop_with_bytes(name, bytes);

@@ -6,7 +6,8 @@ use std::hash::{Hash, Hasher};
 use craft_behavior::{DisplayOrder, IconId, ItemSource};
 use craft_i18n::Collator;
 use craft_ui::contract::{
-    CollectionEvent, ColumnSort, DropAt, DropKind, DropPlace, ListDrag, Props as _, ReorderRule, SelectMode, ShowCollection as _, request_rename,
+    CollectionEvent, ColumnSort, DropAt, DropKind, DropPlace, ListDrag, OsFiles, Props as _, ReorderRule, SelectMode, ShowCollection as _,
+    request_rename,
 };
 use craft_ui::list::ThumbAspect;
 use craft_ui::primitives::textures::{Priority, TextureKey, ThumbPaint, ThumbRequest};
@@ -15,7 +16,7 @@ use craft_ui::style::DataColor;
 use craft_ui::tile_grid::{BadgeLook, CaptionPlace, GridZoom, Tile, TileGrid, TilePartEvent};
 use egui::{Color32, Rect, Ui, Vec2};
 
-use super::list::{drop_items, inside_any, item_of, open_event, open_how_of, rename_event, reorder_event, sorted_entries, stack_event};
+use super::list::{drop_items, files_into, inside_any, item_of, open_event, open_how_of, rename_event, reorder_event, sorted_entries, stack_event};
 use super::{BinEntry, BinEvent, BinModel, BinState, BinWords, FOLDER_ZOOM, ThumbPair, ViewIn, ViewOut};
 use craft_ui::runtime::env::Env;
 
@@ -213,6 +214,12 @@ where
         DropAt::Gap { key, .. } => key.is_none(),
         _ => false,
     };
+    // Files from the OS drop into a folder, or into the bin shown when the view is empty.
+    let files_into_bin = |_: &OsFiles, at: &DropAt<K>| match at {
+        DropAt::Onto(bin) => model.is_bin(bin),
+        DropAt::Gap { key, .. } => key.is_none(),
+        _ => false,
+    };
     let facts = TileFacts { model, thumbnails, hover_scrub, scrub: scrub.as_ref(), words, env: Env::of(ui), zoom: state.settings.zoom as f32 };
     let empty = if searching { words.no_matches.clone() } else { words.empty.clone() };
     let grid = TileGrid::<K>::new(words.icon_view.clone())
@@ -230,7 +237,9 @@ where
         .reorder(ReorderRule::new())
         .accepts(accepts)
         .takes_drop(DropKind::new(DropPlace::Onto, into_bin))
-        .takes_drop(DropKind::new(DropPlace::Between, into_bin));
+        .takes_drop(DropKind::new(DropPlace::Between, into_bin))
+        .takes_drop(DropKind::new(DropPlace::Onto, files_into_bin))
+        .takes_drop(DropKind::new(DropPlace::Between, files_into_bin));
     let grid = if let Some(payload) = payload { grid.carry(payload) } else { grid };
     let grid = if let Some(key) = reveal { grid.reveal(key) } else { grid };
     let out = grid.show_items(ui, &cards, &mut |key, _| {
@@ -261,6 +270,8 @@ where
                 let into = at.key().cloned().or_else(|| state.shown.clone());
                 if let Some(items) = payload.get::<ListDrag<K>>().and_then(|drag| drop_items(model, into.as_ref(), &drag.keys)) {
                     events.push(BinEvent::Drop { items, into });
+                } else if let Some(files) = payload.get::<OsFiles>() {
+                    events.push(BinEvent::FilesDrop { files: (*files).clone(), into: files_into(model, &at, state.shown.as_ref()) });
                 }
             }
             CollectionEvent::Rename(edit) => {
