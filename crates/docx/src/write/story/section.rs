@@ -1,4 +1,4 @@
-use super::{LineNumberRestart, NoteProps, PartRels, SectionProps, SectionStart, W, Writer, borders, n, open_change, twips};
+use super::{LineNumberRestart, NoteProps, PartRels, SectionProps, SectionStart, W, Writer, n, open_change, page_borders, twips};
 
 impl Writer<'_> {
     /// The section's headers, plus the header holding only the watermark in each slot the
@@ -89,7 +89,7 @@ fn sectpr_body(w: &mut W, s: &SectionProps) {
         );
         paper_source(w, s);
         if let Some(b) = &s.page_borders {
-            borders(w, "w:pgBorders", b, None, &[("w:offsetFrom", "text")]);
+            page_borders(w, b, s.page_border_art.as_deref(), &[("w:offsetFrom", "text")]);
         }
         if let Some(l) = &s.line_numbers {
             let restart = match l.restart {
