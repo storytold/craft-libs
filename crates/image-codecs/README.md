@@ -133,6 +133,14 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
 
 ## Documented asymmetries and limitations
 
+* **Classic .info icons.** The separate `classic_icon::decode(bytes, limits)` API
+  recovers the normal bitmap and any stored selection bitmap as source indices.
+  It preserves signed offsets and the two plane masks. The screen supplies the
+  colors. There is no built-in palette, alpha, selection simulation or writer.
+  Version-one DiskObjects with one to eight planes per image are supported.
+  Image chains, inconsistent selection flags, enhanced image tool types and
+  extra trailing blocks are rejected. The flat raster registry is unchanged.
+
 * **JPEG XL export.** Writes lossless 8/16-bit bare codestreams with `zune-jpegxl`.
   Native layouts are Gray, RGB and RGBA. GrayA is expanded to RGBA at the
   original depth. For 16-bit RGBA (including expanded GrayA), we correct
