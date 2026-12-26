@@ -136,6 +136,27 @@ fn a_cropped_inline_picture_shows_at_its_goal_size_times_mx_and_my() {
     assert_eq!(size(0, 0), (36.0, 18.0));
 }
 
+/// [MS-DOC] §2.9.193 limits the final display size and not `mx` and `my`, so a ratio under 1 %
+/// counts as it stands: in a shape, along a cropped side and one that is not, and in the raw form.
+#[test]
+fn a_ratio_under_one_percent_counts_as_it_stands() {
+    let size = |mm: u16, rest: &[u8]| {
+        let mut data = picf_shape_scaled(5, 5, rest);
+        data[6..8].copy_from_slice(&mm.to_le_bytes());
+        // A goal size of 720 × 720 pt.
+        data[28..30].copy_from_slice(&14_400i16.to_le_bytes());
+        data[30..32].copy_from_slice(&14_400i16.to_le_bytes());
+        let pic = crate::media::Pictures::default().get(&data, 0).cloned().expect("reads");
+        (pic.w, pic.h, pic.crop)
+    };
+    let shape = sp(&[fsp(75, 1025, 0xA00), fopt(&[(0x0101, 0x8000), (0x0104, 1)], &[])]); // half off the bottom
+    let (w, h, crop) = size(0x0064, &[shape, fbse_png(&tiny_png())].concat());
+    assert_eq!(crop, [0.0, 0.0, 0.0, 0.5]);
+    assert!((w - 3.6).abs() < 0.01 && (h - 3.6).abs() < 0.01, "0.5 % of 720 pt in a shape: {w} × {h}");
+    let (w, h, _) = size(0x0008, &tiny_png());
+    assert!((w - 3.6).abs() < 0.01 && (h - 3.6).abs() < 0.01, "0.5 % of 720 pt in the raw form: {w} × {h}");
+}
+
 #[test]
 fn inline_officeart_picture_with_crop_and_alt_text() {
     let png = tiny_png();

@@ -137,7 +137,7 @@ fn fixed(f: f32) -> u32 {
 /// of a percent, which counts the crop ([MS-DOC] §2.9.193 PICMID, `dxaGoal` and `mx`). The goal is
 /// worked out from the rounded ratio, so the two multiply back to `shown`; it is at most 22 inches.
 fn goal_and_ratio(shown: f32, cropped: f32) -> (f32, u16) {
-    let shown = if shown.is_finite() { shown.clamp(1.0, 1584.0) } else { 1.0 };
+    let shown = if shown.is_nan() { 1.0 } else { shown.clamp(1.0, 1584.0) };
     let kept = ((1.0 - cropped) * 1000.0).round().max(10.0);
     let goal = (shown * 1000.0 / kept).min(1584.0);
     (goal, (shown * 1000.0 / goal).round() as u16)
@@ -246,6 +246,14 @@ mod tests {
         assert_eq!(picmid(144.0, 72.0, [0.0; 4]), [2880, 1440, 1000, 1000]);
         // A quarter off the left and a quarter off the right; a fifth off the bottom.
         assert_eq!(picmid(72.0, 144.0, [0.25, 0.0, 0.25, 0.2]), [2880, 3600, 500, 800]);
+    }
+
+    /// An infinite size is stored as the 22 inches a goal size goes up to, and one that is not a
+    /// number as one point.
+    #[test]
+    fn a_picture_size_that_is_not_finite_is_stored_within_the_limits() {
+        assert_eq!(picmid(f32::INFINITY, f32::NAN, [0.0; 4]), [31_680, 20, 1000, 1000]);
+        assert_eq!(picmid(f32::NEG_INFINITY, f32::INFINITY, [0.0; 4]), [20, 31_680, 1000, 1000]);
     }
 
     /// The final size a file stores is the size shown, also where the ratio has to be rounded and

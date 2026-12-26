@@ -47,6 +47,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `read` shows a cropped inline picture at the size its file gives. The `mx` and `my` of [MS-DOC] `PICMID` are the ratio
   of the final size to the uncropped one, so they count the crop already. The crop was taken off a second time, and a
   picture with half its width cropped came out at half the width it should have.
+- `read` takes an `mx` or `my` under 1 % as it stands, for every inline picture. It was raised to 1 %.
 - `write` stores that ratio for a cropped picture. It stored 100 %, which tells other apps to stretch what is left after
   the crop over the uncropped size. A crop whose uncropped picture is larger than 22 inches no longer shrinks the
   picture.

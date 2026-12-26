@@ -215,7 +215,13 @@ fn locate(data: &[u8], fc_pic: u32, pics: &mut Pictures) -> Option<Found> {
     let dya_goal = i16::from_le_bytes([m[2], m[3]]) as f32;
     let mx = u16::from_le_bytes([m[4], m[5]]) as f32;
     let my = u16::from_le_bytes([m[6], m[7]]) as f32;
-    let scale = |r: f32| if r > 0.0 { (r / 1000.0).clamp(0.01, 100.0) } else { 1.0 };
+    // `mx` and `my` give the final display size from the goal size, the crop included, and have no
+    // lower limit of their own; the size has one ([MS-DOC] §2.9.193 PICMID). A ratio of 0 shows
+    // what the crop leaves, unscaled.
+    let shown = |goal: f32, r: f32, cropped: f32| {
+        let ratio = if r > 0.0 { r / 1000.0 } else { (1.0 - cropped).max(0.01) };
+        (goal / 20.0 * ratio).clamp(1.0, 1584.0)
+    };
     let end = lcb.min(pic.len());
     if mm == MM_SHAPE || mm == MM_SHAPEFILE {
         let mut at = cb_header;
@@ -223,16 +229,11 @@ fn locate(data: &[u8], fc_pic: u32, pics: &mut Pictures) -> Option<Found> {
             at = at.checked_add(1 + *pic.get(at)? as usize)?;
         }
         let (key, props) = inline_shape(pic.get(at..end)?, data, pics)?;
-        // `mx` and `my` give the final display size from the goal size, the crop included
-        // ([MS-DOC] §2.9.193 PICMID). A ratio of 0 shows what the crop leaves, unscaled.
         let [cl, ct, cr, cb] = props.crop;
-        let ratio = |r: f32, cropped: f32| if r > 0.0 { r / 1000.0 } else { (1.0 - cropped).max(0.01) };
-        let w = (dxa_goal / 20.0 * ratio(mx, cl + cr)).clamp(1.0, 1584.0);
-        let h = (dya_goal / 20.0 * ratio(my, ct + cb)).clamp(1.0, 1584.0);
+        let (w, h) = (shown(dxa_goal, mx, cl + cr), shown(dya_goal, my, ct + cb));
         return Some(Found::Shape { w, h, key, props });
     }
-    let w = (dxa_goal / 20.0 * scale(mx)).clamp(1.0, 1584.0);
-    let h = (dya_goal / 20.0 * scale(my)).clamp(1.0, 1584.0);
+    let (w, h) = (shown(dxa_goal, mx, 0.0), shown(dya_goal, my, 0.0));
     let body = pic.get(cb_header..end)?;
     let at = sniff(body)?;
     let image = body.get(at..)?;
