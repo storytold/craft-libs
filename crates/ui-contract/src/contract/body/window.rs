@@ -109,6 +109,27 @@ pub fn grip_band(tokens: &UiTokens) -> f32 {
     tokens.tokens().size.handle.sm
 }
 
+/// Whether the move band hands `viewport`'s window to the OS on the press `phase`, before the pointer passes the click
+/// distance. The window manager or compositor (X11's `_NET_WM_MOVERESIZE`, Wayland's `xdg_toplevel.move`) keeps the
+/// pointer where it is on the window when the move starts, and a hand-off at `DragStart` reaches it only once the pass
+/// has run and painted: a quick drag has left the band by then, and the window then follows the pointer that far off.
+/// On Linux and the BSDs the primary press hands off at once, as Qt's `startSystemMove` on a press, so the pressed
+/// point stays under the pointer. The second press of a double click stays the app's (it maximizes or restores), and so
+/// does a press on a window without the focus, whose move egui-winit drops on X11: both start the move at `DragStart`.
+/// As at `DragStart`, the window host ends the press once the move is handed over (Linux cannot tell whether the button
+/// is still held), so a hand-off the window manager ignored loses that drag, as one at `DragStart` does: the focus test
+/// is the one egui-winit makes before it asks for the move.
+fn moves_from_press(ctx: &Context, viewport: ViewportId, phase: Option<PressPhase>) -> bool {
+    let Some(PressPhase::Down { start, .. }) = phase else { return false };
+    let shell = windows::shell_of(ctx, viewport);
+    let focused = ctx.input(|input| input.viewport().focused) == Some(true);
+    shell.os == craft_host::target::Os::Linux
+        && shell.runtime == craft_host::target::Runtime::Native
+        && start.button == craft_behavior::PointerButton::Primary
+        && start.clicks < 2
+        && focused
+}
+
 /// The viewport of the OS window a container's move and resize parts act on: a viewport mount's own window, the
 /// window a `Window`, `Pane` or `Inline` container is shown in. A layer (also a viewport mount's fallback layer)
 /// and a full-window mount are not an OS window of their own. Nor is a `Window`, `Pane` or `Inline` container inside an
@@ -705,7 +726,8 @@ impl BodyHooks<'_> {
         // The parts stand only by `WindowParts`, and the results of a part not registered this pass are gone.
         let started =
             |key: (PartKey, Option<u64>)| core.results.get(&key).is_some_and(|result| matches!(result.press.phase, PressPhase::DragStart { .. }));
-        if !app_moves && started((MOVE_BAND, None)) {
+        let band_press = core.results.get(&(MOVE_BAND, None)).map(|result| result.press.phase);
+        if !app_moves && (started((MOVE_BAND, None)) || moves_from_press(&core.ctx, viewport, band_press)) {
             windows::act(&core.ctx, viewport, WindowAction::StartMove);
         }
         for (index, (dx, dy, _)) in GRIPS.into_iter().enumerate() {
