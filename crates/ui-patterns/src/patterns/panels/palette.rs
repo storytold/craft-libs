@@ -1114,6 +1114,8 @@ struct RowData {
     /// The entry's home, else its menu path; a compact row's innermost menu.
     path: Option<String>,
     chord: Option<String>,
+    /// The chord as a screen reader reads it.
+    spoken: Option<String>,
     enabled: bool,
     icon: Option<IconSpec<'static>>,
     /// Why the command does not run now, when the app says.
@@ -1137,6 +1139,7 @@ impl RowData {
             label: label.to_owned(),
             path: None,
             chord: None,
+            spoken: None,
             enabled: true,
             icon: None,
             hint: None,
@@ -1164,6 +1167,9 @@ impl RowData {
         }
         if let Some(path) = &self.path {
             row = row.detail(path.clone());
+        }
+        if let Some(spoken) = &self.spoken {
+            row = row.shortcut(spoken.clone());
         }
         match &self.chord {
             Some(chord) => row.trailing_field(Kbd::new(chord.clone()).keycap(true).enabled(self.enabled), |_| ()),
@@ -1203,6 +1209,15 @@ impl RowData {
                 None => row,
             };
         }
+        // The row's path drops out of the line when it is narrow, but a screen reader still hears it, with the chord.
+        let row = match &self.path {
+            Some(path) => row.description(path.clone()),
+            None => row,
+        };
+        let row = match &self.spoken {
+            Some(spoken) => row.shortcut(spoken.clone()),
+            None => row,
+        };
         // The first trailing item is the outermost: the chord ends the row and the path sits before it.
         let row = match &self.chord {
             Some(chord) => row.trailing(chord.clone()),
@@ -1252,6 +1267,7 @@ fn row_data(
                     label: env.resolve(entry.label()).as_str().to_owned(),
                     path: Some(path).filter(|path| !path.is_empty()),
                     chord: resolved.chord.as_ref().map(|chord| chord.display_for(os, layout)),
+                    spoken: resolved.chord.as_ref().map(|chord| chord.spoken(os)),
                     enabled: resolved.enabled,
                     icon: entry.icon().cloned().or_else(|| command_icon(&resolved)),
                     hint: resolved.hint.clone(),
