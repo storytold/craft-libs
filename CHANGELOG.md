@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: a merged face has one anchor where a curve is cut at its top
+
+- `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
+  The circle left after its half under a rectangle was erased had two anchors 0.007 pt apart there.
+
 ### craft-ui-widgets: a tile grid's scroll bar covers no tile
 
 - The columns of a `TileGrid` with `ColumnRule::Exactly` or `ColumnRule::FillRow` share the width the scroll bar leaves
@@ -14,6 +19,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `layout_settled` tells the collection that its rows are placed by it. A collection that does not implement them is laid
   out as before.
 - Rows that run past a collection's view by half a point or less, as rounding can make them, show no scroll bar.
+
+### craft-dxf: application-defined groups are left out of what a record says
+
+- The typed readers of `craft_dxf::model` and `acis::text_data` leave out application-defined groups (`102 {` to
+  `102 }`). A code in one could be read as an entity's layer, color or handle, a vertex, a text, a block's name or a
+  dictionary entry. `text::map_text_groups` leaves the text in them as it is.
+- The methods of `Groups` leave them out too. An app that reads its own group through `Groups` has to pass the tags inside
+  the group; an XRECORD, whose 102 groups are its data, has to be read from the tags.
+- After a `102 {` that nothing closes, `outside_app` leaves out only the handles right after it (330 and 360). It left out
+  the rest of the record.
+- `Layout::block_record` and `DimAssoc::dimension` are no longer the record's owner. A record without a subclass marker
+  gave its first group 330, and a LAYOUT with a marker but no 330 after it gave its dictionary; that one now gives `None`.
 
 ### craft-dxf: a table style keeps its true colors
 
@@ -178,6 +195,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - With `MixedMark::QuestionOnWhite`, the caption and the global, spot and inverted marks of the white well are dark in every
   theme. In a dark theme they were white on white.
 
+### craft-ui-widgets: the command search finds short Chinese, Japanese and Korean words of a description
+
+- A search finds a word of one or two characters in `HelpEntry::with_words` when it has Han, kana or Hangul letters, and
+  finds such a word inside a run without spaces. One kana or Hangul letter is found only where a word starts. A Latin
+  word of one or two letters is still not searched there. A command found this way ranks below one found by its label,
+  path or id, as before.
+
 ### craft-ui-widgets: large document tabs are only taller
 
 - `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,
@@ -299,6 +323,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `guard::entities_expand_past` and `guard::entity_holds_markup` also count the entities a file declares as parameter
   entities.
 
+### craft-svg, craft-pdf: embedded SVGs share the attribute, node and entity limits
+
+- With `ImageResolver`, `image_resolver` and `ValidatedImageResolver`, the SVG documents embedded in a drawing's `<image>`
+  data URLs may together come to `Limits::attribute_work` and `Limits::xml_nodes`, as they already did for
+  `Limits::entity_bytes`. Each document had as much for itself. The drawing around them keeps its own.
+- `ImageUsage` counts an embedded SVG that needs more than the ones before it left in `svg_limit_images` and
+  `svg_resource_limit_images`. One that is over a limit on its own still counts in `invalid_svg_images`, except that a
+  document with more nodes than are left counts with the first two, however many it has.
+- `tree::EmbeddedAllowance` is new, for a caller that resolves data URLs itself. Its `check_text` checks an embedded
+  document as `tree::check_text` does and takes what it costs from an allowance for all of them.
+- The embedded SVGs of a drawing that craft-pdf's `write::svg` writes share the entity, attribute and node limits too. All of
+  them together may hold `write::svg::Limits::xml_nodes` nodes, 100,000 by default, and one past that is left out. An
+  app whose drawings embed larger SVGs has to raise it. `write::svg::Document::omitted_svgs` is new: how many embedded
+  SVGs a drawing leaves out, for a limit or because they are malformed. An image whose data URL can't be decoded isn't
+  counted.
+- craft-pdf's `write::svg` holds an SVG in a `text/plain` data URL to the limits also when its root element comes after the
+  first 4 KiB. Such a document was read without them, and without the caller's style sheet, which the other embedded SVGs
+  get.
+
 ### craft-svg: the entity limit counts the names a reader compares, and embedded SVGs share it
 
 - `guard::entities_expand_past` is also true when an XML reader would take more than 2^28 steps to find the entities a
@@ -384,6 +427,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `secret::holds_secret` finds a binary secret key that comes after data of partial length, such as an encrypted
   message.
 
+### craft-openpgp: revocations of old versions and after the end of a key, and the size of a joined key
+
+- A revocation of signature version 2 or 3 by the key itself counts, for the key, a User ID or a subkey, in Public keys
+  and in `secret::read`. Before, a Public key with one was read as not revoked, and `secret::read` refused the file. A
+  malformed one leaves out the key, as one of version 4 does.
+- `PublicKey::parse`, `parse_autocrypt` and `keys_in_message` leave out a key with a revocation that names the key as
+  its issuer, or a malformed one, after a packet that ends the key: a trust packet, which old key rings have, or a User ID
+  after a subkey. Before, the key was read without it. A key that another revocation revokes whole is still read.
+- An address that two User IDs of a key hold is the key's until the later of their self-signatures ends. Before, the first
+  one decided.
+- A kept signature has nothing in its unhashed area, which isn't signed, but the subpackets that name its issuer and a
+  subkey's signature back to the primary key. `KeyRing::insert` could join copies of a key into one whose `to_bytes`
+  `PublicKey::parse` refuses as too large. It now adds only the revocations of a copy, with the
+  certifications that take one back if they fit, when the two are too large together.
+
 ### craft-openpgp: repeated User IDs and subkeys, and malformed signatures, in Public keys
 
 - When a key holds the same User ID more than once, a revocation on any copy counts, unless a newer certification on
@@ -399,8 +457,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   first, whatever order they come in. Before, it was the last one, and a copy of the key could change it.
 - A signing subkey whose signature back to the primary key uses MD5 no longer signs for the key.
 - `PublicKey::parse`, `parse_autocrypt` and `keys_in_message` leave out a key with a malformed revocation after a User ID
-  or a subkey, as they did for one after the primary key. One of version 2 or 3 is passed over, malformed or not, and so
-  is one after a user attribute or a subkey that can't be read.
+  or a subkey, as they did for one after the primary key. One after a user attribute or a subkey that can't be read is
+  passed over.
 - A key is read, and told as revoked, when a revocation of the whole key checks and another one is malformed. A
   malformed signature after the primary key that is no revocation is passed over. Before, both left out the key.
 - Each key of a binary block is read by itself. Before, a key could be left out because the one after it can't be read.
@@ -480,6 +538,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and `Generator::adopt` returns an error of kind `Storage`. A damaged record holds up neither.
 - `Clock` has a new method `date` with a default, and `AccountConfig` has the new fields `generate_timeout` and
   `made_picture_timeout`.
+
+### craft-suite-account: a token refresh does not undo a sign-out that was cut short
+
+- `Store::discard` writes the account's tombstone to the list before it removes the token, and takes the row off the list
+  after that. When the app ended in between, or the list could not be written, a token refresh that was under way stored
+  its token and signed the account in again. It now gets `Error::StaleGeneration`. The next sign-in or `discard` clears
+  up the row that was left.
+- When the keychain refuses the sign-out, the list is put back, and the account and its refreshes go on as before.
+- `Accounts::locate` answers `Located::Tombstoned` for a row that has a tombstone at its generation or a later one. It
+  answered `Located::Active`.
+- `Store::accounts` lists such a row at the generation it had before the sign-out started.
+- `migrate::adopt` stores the token of the session file for such a row when its own is gone, and leaves the accounts in
+  use as they are.
+- `migrate::adopt` returns `Error::StaleGeneration` when another application signs an account that is not on the list in
+  or out at the same time. It stored the token of the session file over that change. The file stays for the next call.
+- `migrate::adopt` also returns it, and leaves the file, when a sign-out that is cut short removes the token of an account
+  on the list after the keychain was read. It deleted the file, which then held the only session.
 
 ### craft-suite-account: a portable folder and the installed apps keep separate sign-ins
 
@@ -775,6 +850,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
   contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
   a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
+
+### craft-ui-panels, craft-ui-patterns: a dock divider stays where it is put
+
+- A divider of a dock column, an iconic column, `StackSections`, `SplitViews`, `ColumnBar` or `MarginHandles` goes to
+  where the button went up when the last move of a drag comes in the pass of the release. It stayed at the move before.
+- In a dock column that does not scroll, a drag or a key on the divider above the last group no longer changes the height
+  of a group that was never resized. That group took a new share of the room, which moved the divider away. The shown
+  height is saved at the end of the move when it would change (`DockColumnOutput::dividing`).
+- `docking::divider::pointer_coord` and `drag_coord` give the coordinate a divider is dragged to in a pass, that of a last
+  move in the pass of the release too. A container that reads `Drag::coord` alone misses that move.
+- `PressState::final_move` and `PressMachine::final_move` say that a drag ended at a place none of its phases reported.
+- The `DragStart` of a drag that starts and ends in one pass has the position where the button went up, not where the
+  pointer went after that.
 
 ### craft-ui-panels, craft-ui-patterns: a dock column no longer scrolls for its last group's saved height
 
