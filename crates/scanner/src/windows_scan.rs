@@ -4151,6 +4151,85 @@ mod tests {
     }
 
     #[test]
+    fn a_page_completed_during_the_cancel_grace_is_kept_after_the_spool_goes_and_an_incomplete_page_is_not() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let offline = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
+        let parent = tempfile::tempdir().unwrap();
+        if !hard_links_supported(parent.path()) {
+            return;
+        }
+        let mut spool = Spool::create(parent.path()).unwrap();
+        let spool_path = spool.path().to_owned();
+        let pages = spool_path.join("pages");
+        fs::create_dir(&pages).unwrap();
+        let root = pages.canonicalize().unwrap();
+        // The first page is completed before the cancel and is delivered from its link.
+        spool_file(&root, "page-1.png", &[1, 2, 3], 0, 0);
+        let completed = std::cell::Cell::new(1);
+        let mut busy = None;
+        let mut pending = None;
+        let key = "retain-late-completed-page";
+        let mut lease = Some((guard::lease(key).unwrap(), None));
+        let handoff = |scan: &mut WindowsScan, held: Option<HeldFiles>, total| {
+            report_pending_recovery(scan, held, total, &spool_path);
+            // Only the completed pages are offered: the second page, and not the third that is still being written.
+            assert_eq!(scan.unread, ["page-1.png", "page-2.png"]);
+            hand_over(
+                scan,
+                spool.hand_over(),
+                &mut lease,
+                |job| {
+                    pending = Some(job);
+                    true
+                },
+                |_| unreachable!("the completion handler was installed"),
+            );
+        };
+        let result = recover_lost(
+            feeder_scan(),
+            &root,
+            |root, count| super::hold_completed(root, count, parent.path(), None),
+            || completed.get(),
+            &offline,
+            || {
+                // During the grace the driver completes a second page and still holds it open, and a third is being written.
+                spool_file(&root, "page-2.png", &[4, 5, 6], 0, 1);
+                busy = Some(fs::OpenOptions::new().read(true).share_mode(0).open(root.join("page-2.png")).unwrap());
+                spool_file(&root, "page-3.png", &[7, 8, 9], 0, 2);
+                completed.set(2);
+                None
+            },
+            handoff,
+        )
+        .finish()
+        .expect("the delivered page is kept");
+        assert_eq!(result.stop, Some(StopOutcome::Unconfirmed));
+        assert_eq!(result.files, [("page-1.png".to_owned(), vec![1, 2, 3])]);
+
+        // Until Windows confirms the job ended, the folder is in use and the device is held.
+        assert!(scan_folder_in_use(&spool_path));
+        assert!(guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Busy));
+        let recovery = fs::read_dir(parent.path())
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .find(|entry| entry.file_name().to_string_lossy().starts_with("craft-recovery-"))
+            .expect("the completed page is kept in a recovery folder")
+            .path();
+        let names: Vec<String> = fs::read_dir(&recovery).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["page-2.png"], "only the page completed during the grace is kept, and the delivered page is not kept twice");
+
+        // The job ends: the spool goes, and the retained page is still the driver's bytes.
+        drop(busy.take());
+        pending.unwrap().lock().unwrap().release();
+        assert!(!spool_path.exists());
+        assert!(!scan_folder_in_use(&spool_path));
+        assert!(guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Resting));
+        assert_eq!(read_bounded(&recovery.join("page-2.png"), MOST_FILE_BYTES).unwrap(), [4, 5, 6]);
+        assert!(!recovery.join("page-3.png").exists());
+    }
+
+    #[test]
     fn pending_recovery_does_not_offer_a_gone_or_over_limit_link() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("pages");
