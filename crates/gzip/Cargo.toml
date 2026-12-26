@@ -1,6 +1,6 @@
 [package]
 name = "craft-gzip"
-description = "Streaming gzip writer with stored and compressed segments"
+description = "Streaming gzip writer and bounded deflate/zlib/gzip codecs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,3 +12,4 @@ workspace = true
 
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+thiserror = { workspace = true }
