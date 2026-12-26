@@ -68,7 +68,7 @@ impl BlipStore {
             }
             return Some(pib);
         }
-        if bytes.len() > picture::MAX_PICTURE {
+        if bytes.len() > picture::MAX_PICTURE || self.bytes > picture::MAX_DATA {
             return None;
         }
         let [(goal_w, _), (goal_h, _)] = picture::goals_and_ratios(w, h, picture::crop_fractions(crop));
@@ -300,9 +300,9 @@ fn picture_shape(p: &FloatingPicture, spid: u32, anchor: u32) -> Vec<u8> {
         props.push((pid, emu(side(dist)) as u32));
     }
     let behind = if f.wrap == Wrap::BehindText { 0x0020_0020 } else { 0 }; // fBehindDocument
-    let hidden = if f.hidden { 0x0002_0002 } else { 0 }; // fHidden
+    let hidden = if f.hidden { picture::HIDDEN } else { 0 };
     if behind | hidden != 0 {
-        props.push((0x03BF, behind | hidden));
+        props.push((picture::GROUP_BOOLS, behind | hidden));
     }
     let mut sp = fsp(SPT_PICTURE_FRAME, spid, flags);
     sp.extend_from_slice(&picture::fopt(props, &p.alt));
@@ -318,7 +318,7 @@ fn picture_shape(p: &FloatingPicture, spid: u32, anchor: u32) -> Vec<u8> {
 fn position_props(f: &Float) -> Vec<(u16, u32)> {
     let mut props = vec![(0x038F, alignment(f.h_align)), (0x0390, frame(f.h_rel)), (0x0391, alignment(f.v_align)), (0x0392, frame(f.v_rel))];
     if f.outside_cell {
-        props.push((0x03BF, 0x8000_0000));
+        props.push((picture::GROUP_BOOLS, 0x8000_0000));
     }
     props
 }
@@ -372,7 +372,7 @@ fn spa(p: &FloatingPicture, spid: u32) -> Vec<u8> {
 /// Left, top, right and bottom (points). A picture turned by 45°–135° (or 225°–315°) is anchored
 /// by its turned bounds: width and height exchanged about the same centre.
 fn anchored_bounds(p: &FloatingPicture) -> [f32; 4] {
-    let (mut x, mut y) = (p.float.x, p.float.y);
+    let (mut x, mut y) = (finite(p.float.x), finite(p.float.y));
     let (mut w, mut h) = (side(p.w), side(p.h));
     let turned = stored_rotation(&p.float) as f32 / 65_536.0;
     if (45.0..135.0).contains(&turned) || (225.0..315.0).contains(&turned) {
@@ -394,7 +394,11 @@ fn side(v: f32) -> f32 {
 }
 
 fn within(v: f32, limit: f32) -> f32 {
-    if v.is_finite() { v.clamp(-limit, limit) } else { 0.0 }
+    finite(v).clamp(-limit, limit)
+}
+
+fn finite(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
 }
 
 /// `Spa.wr`. A picture in line has no `Spa`.

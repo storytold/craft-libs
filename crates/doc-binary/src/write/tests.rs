@@ -337,6 +337,16 @@ fn inline_pictures_round_trip() {
     assert_eq!(r.media.get(media).map(|m| m.as_slice()), Some(bytes.as_slice()));
 }
 
+#[test]
+fn a_hidden_picture_in_line_stays_hidden() {
+    let hidden = [true, false];
+    let mut d = with_png();
+    d.body = hidden.iter().map(|&hidden| para_block(anchoring("Text", vec![floating("pic.png", Float { hidden, ..Float::default() })]))).collect();
+    let r = round(&d);
+    let floats = r.body.iter().flat_map(|b| placements(b.as_para().unwrap()));
+    assert_eq!(floats.map(|f| (f.wrap, f.hidden)).collect::<Vec<_>>(), hidden.map(|h| (Wrap::Inline, h)));
+}
+
 /// A 144 × 72 pt picture of `media` placed by `float`.
 fn floating(media: &str, float: Float) -> InlineObject {
     InlineObject::Image {
@@ -437,6 +447,7 @@ fn a_picture_far_from_its_frame_keeps_its_place() {
         (90.0, (2000.0, -2500.0), (2000.0, -2500.0)),
         (90.0, (4000.0, -4000.0), (far - 36.0, -far + 36.0)),
         (0.0, (f32::NAN, f32::INFINITY), (0.0, 0.0)),
+        (90.0, (f32::NAN, f32::INFINITY), (0.0, 0.0)),
     ] {
         let mut d = with_png();
         d.body = vec![para_block(anchoring("Text", vec![floating("pic.png", Float { wrap: Wrap::Square, x, y, rot, ..Float::default() })]))];

@@ -29,6 +29,10 @@ const BLIP_PNG: (u16, u16) = (0xF01E, 0x6E0);
 /// `msosptPictureFrame`.
 pub(super) const SPT_PICTURE_FRAME: u16 = 75;
 
+/// The Group Shape Boolean Properties ([MS-ODRAW] §2.3.4.44), and `fHidden` with its use bit.
+pub(super) const GROUP_BOOLS: u16 = 0x03BF;
+pub(super) const HIDDEN: u32 = 0x0002_0002;
+
 /// The Data stream being built.
 #[derive(Default)]
 pub(crate) struct Pictures {
@@ -236,7 +240,7 @@ pub(super) fn goals_and_ratios(w: f32, h: f32, [cl, ct, cr, cb]: [f32; 4]) -> [(
 impl Pictures {
     /// Add a picture shown `w` × `h` points with `crop` (left, top, right, bottom fractions):
     /// the offset of its `PICF` in the Data stream, `None` when the picture can't be stored.
-    pub(crate) fn add(&mut self, bytes: &[u8], w: f32, h: f32, crop: [f32; 4], alt: &str) -> Option<u32> {
+    pub(crate) fn add(&mut self, bytes: &[u8], w: f32, h: f32, crop: [f32; 4], alt: &str, hidden: bool) -> Option<u32> {
         if bytes.len() > MAX_PICTURE {
             return None;
         }
@@ -247,7 +251,11 @@ impl Pictures {
 
         // The shape: an FSP (spid, fHaveAnchor | fHaveSpt) and its properties.
         let mut sp = fsp(SPT_PICTURE_FRAME, 1025, 0x0A00);
-        sp.extend_from_slice(&fopt(picture_props(crop, 1), alt));
+        let mut props = picture_props(crop, 1);
+        if hidden {
+            props.push((GROUP_BOOLS, HIDDEN));
+        }
+        sp.extend_from_slice(&fopt(props, alt));
         let sp = rec(0xF, 0, SP_CONTAINER, &sp);
 
         let lcb = usize::from(CB_HEADER) + sp.len() + fbse.len();
@@ -284,7 +292,7 @@ mod tests {
     /// `dxaGoal`, `dyaGoal`, `mx` and `my` of the `PICF` written for a picture.
     fn picmid(w: f32, h: f32, crop: [f32; 4]) -> [i32; 4] {
         let mut pictures = Pictures::default();
-        assert_eq!(pictures.add(b"\x89PNGsmall", w, h, crop, ""), Some(0));
+        assert_eq!(pictures.add(b"\x89PNGsmall", w, h, crop, "", false), Some(0));
         let word = |at: usize| i32::from(u16::from_le_bytes([pictures.data[at], pictures.data[at + 1]]));
         [word(28), word(30), word(32), word(34)]
     }
@@ -328,7 +336,7 @@ mod tests {
 
     fn check_record_ids(input: &[u8], payload: &[u8]) {
         let mut pictures = Pictures::default();
-        assert_eq!(pictures.add(input, 1.0, 1.0, [0.0; 4], ""), Some(0));
+        assert_eq!(pictures.add(input, 1.0, 1.0, [0.0; 4], "", false), Some(0));
         let bytes = &pictures.data;
         let shape = usize::from(CB_HEADER);
         let shape_len = u32::from_le_bytes(bytes[shape + 4..shape + 8].try_into().unwrap()) as usize;

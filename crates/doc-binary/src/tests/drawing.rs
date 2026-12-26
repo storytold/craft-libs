@@ -519,6 +519,31 @@ fn a_group_named_by_many_anchors_is_built_once() {
     assert_eq!(groups, [1000]);
 }
 
+/// A hidden member of a group stays hidden, and so do the members of a hidden group in it.
+#[test]
+fn hidden_members_of_a_group_stay_hidden() {
+    let sides =
+        |kind: u16, l: i32| rec(u16::from(kind == 0xF009), 0, kind, &[l, 0, l + 10, 10].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+    let bools = |hidden: bool| fopt(&if hidden { vec![(0x03BF, 0x0002_0002)] } else { vec![] }, &[]);
+    let member = |spid: u32, l: i32, hidden: bool| sp(&[fsp(1, spid, 0xA02), bools(hidden), sides(0xF00F, l)]);
+    let nested = |spid: u32, l: i32, hidden: bool| {
+        let head = sp(&[fsp(0, spid, 0x203), sides(0xF009, 0), bools(hidden), sides(0xF00F, l)]);
+        container(0xF003, &[head, member(spid + 1, 0, false)])
+    };
+    let head = sp(&[fsp(0, 3000, 0x201), sides(0xF009, 0)]);
+    let group = [head, member(3001, 0, true), member(3002, 10, false), nested(3010, 20, true), nested(3020, 30, false)];
+    let art = art_content(&[], &[container(0xF003, &group)]);
+    let spas = plc(&[1, 3], &spa(3000, [0, 0, 1440, 1440], spa_flags(0, 0, 3, false)));
+    let text = "A\u{8}B\r";
+    let ccp = text.chars().count() as u32;
+    let spec = StructSpec { text, extra_pairs: vec![(40, spas), (50, art)], ..structured_spec(text, ccp) };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let p0 = doc.body.first().and_then(|b| b.as_para()).expect("para");
+    let Some(InlineObject::Group { float, children, .. }) = p0.objects.first() else { panic!("no group: {:?}", p0.objects) };
+    let hidden = children.iter().map(|c| if let InlineObject::Shape { float, .. } = &c.obj { float.hidden } else { panic!("no shape: {:?}", c.obj) });
+    assert_eq!((float.hidden, hidden.collect::<Vec<_>>()), (false, vec![true, false, true, false]));
+}
+
 /// #3710: a floating picture's copy is charged its alt text too, and a group every member's.
 #[test]
 fn a_floating_copy_is_charged_its_alt_text() {

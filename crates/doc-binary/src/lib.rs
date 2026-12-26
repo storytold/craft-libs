@@ -42,6 +42,7 @@ pub use write::write;
 use std::sync::Arc;
 
 use craft_wordmodel::link::hyperlink_target;
+use craft_wordmodel::para::Float;
 use craft_wordmodel::para::InlineObject;
 use craft_wordmodel::para::NoteKind;
 use craft_wordmodel::para::Paragraph;
@@ -953,7 +954,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                             w: p.w,
                             h: p.h,
                             alt,
-                            float: Default::default(),
+                            float: Float { hidden: p.hidden, ..Float::default() },
                             crop: p.crop,
                             fx: Default::default(),
                             ole: None,

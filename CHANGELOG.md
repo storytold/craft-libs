@@ -2685,7 +2685,8 @@ endnote, where the format has no drawing, a floating picture is still written in
   `DocbinError::Limit`, since `read` can't open it.
 - A picture sized as a share of the page or margin is saved at its current size.
 - `read` keeps the first 10,000 floating objects of a story with more. It used to lose them all.
-- `read` keeps a hidden shape or picture hidden (`Float::hidden`). It used to show it.
+- `read` keeps a hidden shape or picture hidden (`Float::hidden`), in a group too. It used to show
+  it. `write` also keeps a picture in line with the text hidden.
 
 ### craft-layers: an app's hint on a layer row's lock
 

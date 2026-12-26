@@ -253,14 +253,21 @@ fn group(sp: &Sp, members: &[Node], w: f32, h: f32, float: Float, b: &Build, pic
     let (ch_w, ch_h) = if cw > 0.0 && ch > 0.0 { (cw, ch) } else { (w.max(1.0), h.max(1.0)) };
     let mut children = Vec::new();
     // Map: outer = x0 + inner × s; the top group's space starts at its FSPGR origin.
-    members_into(members, (-(l as f32), -(t as f32), 1.0, 1.0), 0, b, pics, &mut children);
+    members_into(members, (-(l as f32), -(t as f32), 1.0, 1.0), Nested::default(), b, pics, &mut children);
     if children.is_empty() {
         return None;
     }
     Some(InlineObject::Group { w, h, float, ch_w, ch_h, children, canvas: None })
 }
 
-fn members_into(nodes: &[Node], t: (f32, f32, f32, f32), depth: usize, b: &Build, pics: &mut Pictures, out: &mut Vec<GroupChild>) {
+/// The groups between a member and the top group: how many, and whether one is hidden.
+#[derive(Clone, Copy, Default)]
+struct Nested {
+    depth: usize,
+    hidden: bool,
+}
+
+fn members_into(nodes: &[Node], t: (f32, f32, f32, f32), nested: Nested, b: &Build, pics: &mut Pictures, out: &mut Vec<GroupChild>) {
     let (x0, y0, sx, sy) = t;
     let fit = |v: f32| if v.is_finite() { v.clamp(-1e7, 1e7) } else { 0.0 };
     for n in nodes {
@@ -269,21 +276,22 @@ fn members_into(nodes: &[Node], t: (f32, f32, f32, f32), depth: usize, b: &Build
         }
         let sp = n.sp();
         let Some([l, t, r, btm]) = sp.child else { continue };
+        let hidden = nested.hidden || sp.props.hidden == Some(true);
         let (ox, oy) = (l as f32, t as f32);
         let (ew, eh) = ((r as f64 - l as f64) as f32, (btm as f64 - t as f64) as f32);
         match n {
             Node::Group(_, members) => {
-                if depth >= MAX_GROUP_DEPTH {
+                if nested.depth >= MAX_GROUP_DEPTH {
                     continue;
                 }
                 let [gl, gt, gr, gb] = sp.group_space.unwrap_or([l, t, r, btm]);
                 let (gw, gh) = ((gr as f64 - gl as f64) as f32, (gb as f64 - gt as f64) as f32);
                 let (kx, ky) = if gw > 0.0 && gh > 0.0 { (ew / gw, eh / gh) } else { (1.0, 1.0) };
                 let nt = (fit(x0 + (ox - gl as f32 * kx) * sx), fit(y0 + (oy - gt as f32 * ky) * sy), fit(sx * kx), fit(sy * ky));
-                members_into(members, nt, depth + 1, b, pics, out);
+                members_into(members, nt, Nested { depth: nested.depth + 1, hidden }, b, pics, out);
             }
             Node::Shape(sp) => {
-                let float = Float { rot: sp.props.rot, flip_h: sp.flip_h(), flip_v: sp.flip_v(), ..Float::default() };
+                let float = Float { rot: sp.props.rot, flip_h: sp.flip_h(), flip_v: sp.flip_v(), hidden, ..Float::default() };
                 let (w, h) = (fit(ew * sx).max(0.0), fit(eh * sy).max(0.0));
                 if let Some(obj) = leaf(sp, w, h, float, b, pics) {
                     out.push(GroupChild { link: None, x: fit(x0 + ox * sx), y: fit(y0 + oy * sy), obj });

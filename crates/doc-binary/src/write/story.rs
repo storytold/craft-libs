@@ -482,7 +482,7 @@ impl<'d> Text<'d> {
                     }
                     return;
                 }
-                match self.pictures.add(&bytes, *w, *h, *crop, alt) {
+                match self.pictures.add(&bytes, *w, *h, *crop, alt, float.hidden) {
                     Some(fc) => {
                         let mut extra = Grpprl::default();
                         extra.u8(grpprl::C_SPEC, 1);
