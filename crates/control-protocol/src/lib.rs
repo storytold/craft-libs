@@ -273,13 +273,23 @@ fn serve<R: Read, W: Write>(
 /// Write `reply` and its newline to `out` through a buffer, then flush. `writeln!` with a JSON
 /// value writes each string, number and separator separately, which is one system call apiece on
 /// an unbuffered socket. The buffer holds at most `REPLY_BUFFER` bytes, so a large reply is not
-/// copied whole before it is sent.
+/// copied whole before it is sent. After a failed write or flush, `out` gets no more calls: the
+/// rest of the reply is dropped, so a socket with a write timeout waits for it once.
 pub fn send(out: &mut impl Write, reply: &Value) -> std::io::Result<()> {
     const REPLY_BUFFER: usize = 64 * 1024;
     let mut buffered = BufWriter::with_capacity(REPLY_BUFFER, out);
-    serde_json::to_writer(&mut buffered, reply).map_err(std::io::Error::other)?;
-    buffered.write_all(b"\n")?;
-    buffered.flush()
+    let sent = write_line(&mut buffered, reply);
+    // Dropping a `BufWriter` writes what it still holds; taking it apart does not. After a
+    // successful flush it holds nothing.
+    let _ = buffered.into_parts();
+    sent
+}
+
+/// Write `reply` and its newline to `out`, then flush.
+fn write_line(out: &mut impl Write, reply: &Value) -> std::io::Result<()> {
+    serde_json::to_writer(&mut *out, reply).map_err(std::io::Error::other)?;
+    out.write_all(b"\n")?;
+    out.flush()
 }
 
 #[cfg(test)]
@@ -434,6 +444,36 @@ mod tests {
         assert!(!text.contains(' '));
         let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(lines, [json!({"ok": true, "result": {"a": [1, 2]}}), json!({"ok": false, "error": "busy"})]);
+    }
+    #[test]
+    fn send_does_not_write_again_after_a_failed_write() {
+        /// Fails its first write and accepts every later one.
+        #[derive(Default)]
+        struct FailsOnce {
+            calls: usize,
+            accepted: Vec<u8>,
+        }
+        impl Write for FailsOnce {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.calls += 1;
+                if self.calls == 1 {
+                    return Err(std::io::ErrorKind::TimedOut.into());
+                }
+                self.accepted.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        // The first write of a short reply is the flush, of one that fills the 64 KiB buffer (with
+        // its two quotes) the newline, and of a longer one the reply itself.
+        for (first_write, chars) in [("flush", 4), ("newline", 64 * 1024 - 2), ("reply", 200_000)] {
+            let mut out = FailsOnce::default();
+            assert!(send(&mut out, &json!("a".repeat(chars))).is_err(), "{first_write}");
+            assert_eq!(out.calls, 1, "{first_write}: the failed write is the last one");
+            assert!(out.accepted.is_empty(), "{first_write}");
+        }
     }
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
