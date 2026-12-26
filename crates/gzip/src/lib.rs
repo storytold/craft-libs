@@ -9,7 +9,7 @@
 
 use flate2::{
     Compress, Compression, Crc, FlushCompress, Status,
-    read::{DeflateDecoder, GzDecoder, ZlibDecoder},
+    read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder},
     write::{DeflateEncoder, ZlibEncoder},
 };
 use std::io::{self, Read, Write};
@@ -216,10 +216,10 @@ pub fn deflate_zlib(input: &[u8], level: Level) -> io::Result<Vec<u8>> {
     encoder.finish()
 }
 
-/// Inflate a gzip (RFC 1952) stream, failing with [`InflateError::LimitExceeded`] if the
-/// uncompressed output exceeds `max_bytes`.
+/// Inflate a gzip (RFC 1952) stream (including concatenated members), failing with
+/// [`InflateError::LimitExceeded`] if the uncompressed output exceeds `max_bytes`.
 pub fn inflate_gzip(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, InflateError> {
-    read_bounded(GzDecoder::new(input), max_bytes)
+    read_bounded(MultiGzDecoder::new(input), max_bytes)
 }
 
 #[cfg(test)]
@@ -255,6 +255,11 @@ mod tests {
         ));
 
         assert!(matches!(inflate_raw(&[0xff, 0xff, 0xff], 1024), Err(InflateError::Io(_))));
+        // Truncated raw deflate stream must fail instead of returning partial data.
+        let truncated = &compressed[..compressed.len() / 2];
+        assert!(matches!(inflate_raw(truncated, payload.len()), Err(InflateError::Io(_))));
+        let mut exact_trunc = vec![0u8; 8];
+        assert!(inflate_raw_exact(truncated, &mut exact_trunc).is_err());
         Ok(())
     }
 
@@ -274,6 +279,7 @@ mod tests {
         assert!(matches!(inflate_zlib(&compressed, 0), Err(InflateError::LimitExceeded { limit: 0 })));
 
         assert!(matches!(inflate_zlib(b"corrupt", 1024), Err(InflateError::Io(_))));
+        assert!(matches!(inflate_zlib(&compressed[..compressed.len() / 2], payload.len()), Err(InflateError::Io(_))));
         Ok(())
     }
 
@@ -293,6 +299,15 @@ mod tests {
             Err(InflateError::LimitExceeded { limit }) if limit == payload.len() - 1
         ));
         assert!(matches!(inflate_gzip(b"not gzip", 1024), Err(InflateError::Io(_))));
+        // RFC 1952 concatenated gzip members must all be decoded within the same limit.
+        let mut concat = Vec::new();
+        for part in [b"member-one:".as_slice(), b"member-two".as_slice()] {
+            let mut gz = Gz::new(&mut concat)?;
+            gz.write_all(part)?;
+            gz.finish()?;
+        }
+        assert_eq!(inflate_gzip(&concat, 64)?, b"member-one:member-two");
+        assert!(matches!(inflate_gzip(&concat, 15), Err(InflateError::LimitExceeded { limit: 15 })));
         Ok(())
     }
 }

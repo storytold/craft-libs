@@ -138,7 +138,8 @@ pub struct ReadLimits {
     pub max_width: u32,
     /// Maximum allowed image height in pixels.
     pub max_height: u32,
-    /// Maximum memory, in bytes, allowed for the underlying decoder and decoded frame buffer.
+    /// Maximum combined memory, in bytes, allowed for the decoded frame buffer, PNG unfiltering
+    /// workspace, and underlying decoder metadata allocations.
     pub max_decoder_bytes: usize,
 }
 
@@ -177,17 +178,24 @@ pub enum DecodeError {
     Png(#[from] png::DecodingError),
 }
 
+/// Upper bound on the scanline unfiltering buffer `png::Decoder::read_info` allocates for an 8-bit
+/// image of `width` × `height` with `channels` samples per pixel.
+fn unfilter_workspace_bytes(width: u32, height: u32, channels: usize) -> Option<usize> {
+    const PREALLOC_CAP: usize = 128 * 1024;
+    let raw_row = (width as usize).checked_mul(channels)?.checked_add(1)?;
+    let prealloc =
+        raw_row.checked_mul(height.min(128) as usize).and_then(|v| v.checked_next_multiple_of(256)).map_or(PREALLOC_CAP, |v| v.min(PREALLOC_CAP));
+    let two_rows = raw_row.checked_mul(2)?;
+    Some(prealloc.max(two_rows))
+}
+
 fn decode_static_8bit(input: impl BufRead + Seek, limits: ReadLimits, expected_layout: Option<Layout>) -> Result<DecodedImage, DecodeError> {
     let mut decoder = png::Decoder::new(input);
     decoder.set_limits(png::Limits { bytes: limits.max_decoder_bytes });
-    let mut reader = decoder.read_info()?;
-    let info = reader.info();
+    let info = decoder.read_header_info()?;
     let (width, height) = (info.width, info.height);
     if width == 0 || height == 0 || width > limits.max_width || height > limits.max_height {
         return Err(DecodeError::Dimensions { width, height });
-    }
-    if info.animation_control.is_some() {
-        return Err(DecodeError::Animated);
     }
     if info.bit_depth != png::BitDepth::Eight {
         return Err(DecodeError::UnsupportedFormat);
@@ -208,8 +216,16 @@ fn decode_static_8bit(input: impl BufRead + Seek, limits: ReadLimits, expected_l
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(channels))
         .ok_or(DecodeError::Dimensions { width, height })?;
-    if expected_bytes > limits.max_decoder_bytes {
-        return Err(DecodeError::OutputLimit { actual: expected_bytes, limit: limits.max_decoder_bytes });
+    let unfilter_bytes = unfilter_workspace_bytes(width, height, channels).ok_or(DecodeError::Dimensions { width, height })?;
+    let total_needed =
+        expected_bytes.checked_add(unfilter_bytes).ok_or(DecodeError::OutputLimit { actual: usize::MAX, limit: limits.max_decoder_bytes })?;
+    if total_needed > limits.max_decoder_bytes {
+        return Err(DecodeError::OutputLimit { actual: total_needed, limit: limits.max_decoder_bytes });
+    }
+    decoder.set_limits(png::Limits { bytes: limits.max_decoder_bytes - total_needed });
+    let mut reader = decoder.read_info()?;
+    if reader.info().animation_control.is_some() {
+        return Err(DecodeError::Animated);
     }
     if reader.output_buffer_size() != Some(expected_bytes) {
         return Err(DecodeError::FrameSizeMismatch);
@@ -429,7 +445,12 @@ mod tests {
         ));
         assert!(matches!(
             read_8bit_rgba(Cursor::new(&rgba_png), ReadLimits::new(32, 32, 100)),
-            Err(DecodeError::OutputLimit { actual: 192, limit: 100 })
+            Err(DecodeError::OutputLimit { actual, limit: 100 }) if actual > 192
+        ));
+        // Even when the raw pixel buffer (192 B) fits, frame + unfilter workspace exceeds 200 B.
+        assert!(matches!(
+            read_8bit_rgba(Cursor::new(&rgba_png), ReadLimits::new(32, 32, 200)),
+            Err(DecodeError::OutputLimit { actual, limit: 200 }) if actual > 200
         ));
 
         let mut png16 = Vec::new();
