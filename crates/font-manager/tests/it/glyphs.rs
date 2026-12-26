@@ -89,6 +89,11 @@ fn visible(fx: &Fixture, c: char) -> bool {
     fx.by_label(&name(c)).and_then(|cell| fx.visible(&cell)).is_some()
 }
 
+/// The piece of the control `label` that shows, without what a scrolling body hides; `None` when all of it is hidden.
+fn in_view(fx: &Fixture, label: &str) -> Option<egui::Rect> {
+    fx.platform_tree().bounds_of(fx.by_label(label)?.node).filter(|rect| rect.is_positive())
+}
+
 fn selected(fx: &Fixture, c: char) -> bool {
     fx.by_label(&name(c)).is_some_and(|cell| fx.tree().selected_of(cell.node).unwrap_or(false))
 }
@@ -376,7 +381,7 @@ fn a_short_panel_keeps_its_controls_apart_and_scrolls_to_the_glyphs() {
         fx.room(room).settle();
         let shown = |fx: &Fixture| -> Vec<(&'static str, egui::Rect)> {
             let labels = ["Font", "Style", "Category", "Recently Used", "300 glyphs", "Zoom", "Edit text to insert glyphs"];
-            labels.into_iter().filter_map(|label| Some((label, fx.visible(&fx.by_label(label)?)?.rect))).collect()
+            labels.into_iter().filter_map(|label| Some((label, in_view(fx, label)?))).collect()
         };
         let apart = |fx: &Fixture, when: &str| {
             let shown = shown(fx);
@@ -393,7 +398,10 @@ fn a_short_panel_keeps_its_controls_apart_and_scrolls_to_the_glyphs() {
         fx.frame(vec![pointer::moved(egui::pos2(room.x / 2.0, 8.0))]);
         fx.frame(vec![pointer::wheel(-10_000.0)]).settle();
         apart(&fx, "scrolled");
-        assert!((0x100..0x22C).filter_map(char::from_u32).any(|c| visible(&fx, c)), "{height} high: a glyph is in view after scrolling");
+        assert!(
+            (0x100..0x22C).filter_map(char::from_u32).any(|c| in_view(&fx, &name(c)).is_some()),
+            "{height} high: a glyph is in view after scrolling"
+        );
         if height > 400.0 {
             assert_eq!(fx.by_label("Font").expect("the font list").rect, before, "a tall panel does not scroll");
         }

@@ -560,7 +560,8 @@ impl<'a> GlyphsPanel<'a> {
             }
         };
         // A panel too short for its controls and a row of glyphs scrolls them above the footer.
-        let panel = Stack::new().label(label).command_scope(GlyphsCommand::SCOPE).scroll(Scroll::vertical()).footer(footer);
+        let panel =
+            Stack::new().label(label).command_scope(GlyphsCommand::SCOPE).sizing(Sizing::FillHeight).scroll(Scroll::vertical()).footer(footer);
         let shown = panel.show(ui, |ui, cx| {
             cx.publish(GlyphsCommand::Alternates, CommandState::new());
             let mut state = read_bind(&mut settings.borrow_mut(), cx).unwrap_or_default();
@@ -700,17 +701,7 @@ impl<'a> GlyphsPanel<'a> {
                     Text::new(text.clone()).shade(Shade::Muted).show(ui);
                 }
                 _ => {
-                    let mut grid = TileGrid::<usize>::new(words.grid.clone())
-                        .thumb_size(ThumbSize::Medium)
-                        .zoom(GridZoom::Fixed(size))
-                        .caption(CaptionPlace::None)
-                        .select(SelectMode::Single)
-                        .min_rows(1)
-                        .selection(Bind::bound(&mut marked.selection));
-                    if let Some(at) = reveal_cell.and_then(index_of) {
-                        grid = grid.reveal(at);
-                    }
-                    let mut tile = |key: &usize| {
+                    let tile = |key: &usize| {
                         let cell = cells[*key];
                         let info = source.describe(face.0, face.1, cell);
                         let mut tile = cell_tile(&ctx, source, &words, face, cell, &info);
@@ -725,10 +716,26 @@ impl<'a> GlyphsPanel<'a> {
                             None => tile,
                         }
                     };
-                    // The stack around the grid takes the rest of the view, at least a row, so the grid scrolls its own rows
-                    // and builds only the tiles in view. Directly in the scrolling body it would build every row.
-                    let rest = Stack::new().id(picker_ids.with("grid")).fill();
-                    let Some(shown_grid) = rest.show(ui, |ui, _| grid.show_items(ui, &Cells(&cells), &mut |key, _| tile(key))).inner else {
+                    let grid = || {
+                        TileGrid::<usize>::new(words.grid.clone())
+                            .thumb_size(ThumbSize::Medium)
+                            .zoom(GridZoom::Fixed(size))
+                            .caption(CaptionPlace::None)
+                            .select(SelectMode::Single)
+                    };
+                    // The grid has what the controls leave of the panel's view, at least a row, so it scrolls its own rows and
+                    // builds only the tiles in view: without a height of its own a scrolling body would show every row.
+                    let left = craft_ui::layout::view_room(ui, &Env::of(ui), craft_behavior::Axis::Y);
+                    let height = left.unwrap_or_default().max(grid().column_width(ui));
+                    let rest = Row::new().id(picker_ids.with("grid")).fill_width().least_height(LeastHeight::Points(height)).room_height(height);
+                    let shown = rest.show(ui, |ui, _| {
+                        let mut grid = grid().selection(Bind::bound(&mut marked.selection));
+                        if let Some(at) = reveal_cell.and_then(index_of) {
+                            grid = grid.reveal(at);
+                        }
+                        grid.show_items(ui, &Cells(&cells), &mut |key, _| tile(key))
+                    });
+                    let Some(shown_grid) = shown.inner else {
                         return;
                     };
                     // The click names the glyph. Later passes keep that glyph: the grid remembers the row, so a
