@@ -10,7 +10,7 @@ pub(crate) mod stories;
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use craft_behavior::{HoldRepeat, IconId, Selection};
+use craft_behavior::{Buttons, HoldRepeat, IconId, PointerButton, PressStart, Selection};
 use craft_host::Section;
 use craft_ui::contract::{
     ActivateOn, Bind, BodyCx, CollectionEvent, CollectionResponse, CommandSet, Entry, NoValue, Outcome, Pad, Pattern, Props, Remember as _,
@@ -26,6 +26,7 @@ use craft_ui::primitives::textures::{Priority, Revision, ThumbPaint, ThumbRender
 use craft_ui::primitives::{ContentPainterCx, PaintShape};
 use craft_ui::runtime::commands::{CommandState, Commands as _};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::pointer;
 use craft_ui::style::{DataColor, SurfaceKind};
 use craft_ui::tile_grid::{CaptionPlace, GridZoom, ThumbnailSlider, Tile, TileGrid, TilePartEvent, TileZoom};
 use egui::{ColorImage, Context, Rect, Response, Ui};
@@ -364,9 +365,9 @@ struct Popup {
     cells: Vec<GlyphCell>,
 }
 
-/// The start time of the last press that is done with: it opened the alternates popup, or left its cell.
+/// The primary press held on a cell, until it opened the alternates popup, left its cell or was let go.
 #[derive(Clone, Copy, Default)]
-struct HeldPress(Option<f64>);
+struct HeldPress(Option<PressStart>);
 
 fn code(c: char) -> String {
     format!("{:04X}", c as u32)
@@ -457,30 +458,30 @@ fn paint_alternates_mark(cx: &ContentPainterCx<'_>, rect: Rect) {
     cx.with_draw(|draw| draw.data_fill(&triangle, DataColor::new(cx.ink())));
 }
 
-/// The cell a primary press has been held on for [`HoldRepeat::DELAY`], once for each press: `done` keeps the start
-/// time of a press that was reported or left its cell. Asks for the pass the delay ends in.
-fn held_cell(ctx: &Context, shown: &CollectionResponse<usize, TilePartEvent>, done: &mut Option<f64>) -> Option<usize> {
-    let (start, origin, at, now) = ctx.input(|i| {
-        let pointer = &i.pointer;
-        pointer.primary_down().then(|| Some((pointer.press_start_time()?, pointer.press_origin()?, pointer.latest_pos()?, i.time))).flatten()
-    })?;
-    if *done == Some(start) {
-        return None;
+/// The cell a primary press has been held on for [`HoldRepeat::DELAY`], once for each press: `held` lets go of a press
+/// that was reported or left its cell. Asks for the pass the delay ends in.
+fn held_cell(ctx: &Context, shown: &CollectionResponse<usize, TilePartEvent>, held: &mut Option<PressStart>) -> Option<usize> {
+    let frame = pointer::frame(ctx);
+    if let Some(press) = frame.press {
+        *held = Some(press).filter(|press| press.button == PointerButton::Primary);
     }
-    let row = shown.shown.iter().find(|row| row.visible_rect.contains(origin))?;
+    let press = held.take().filter(|_| frame.buttons.contains(Buttons::PRIMARY))?;
+    let at = frame.pos?;
+    let row = shown.shown.iter().find(|row| row.visible_rect.contains(press.origin))?;
     if !row.visible_rect.contains(at) {
-        *done = Some(start);
         return None;
     }
+    let wait = press.time + HoldRepeat::DELAY - frame.time;
     // Something over the grid, such as the popup, takes the press.
-    let key = shown.hovered.filter(|key| *key == row.key)?;
-    let wait = start + HoldRepeat::DELAY - now;
-    if wait > 0.0 {
-        craft_ui::runtime::frame::request_repaint_after(ctx, wait);
+    let key = shown.hovered.filter(|key| *key == row.key);
+    if wait > 0.0 || key.is_none() {
+        *held = Some(press);
+        if wait > 0.0 {
+            craft_ui::runtime::frame::request_repaint_after(ctx, wait);
+        }
         return None;
     }
-    *done = Some(start);
-    Some(key)
+    key
 }
 
 /// The Glyphs panel body. The family comes from the text selection while editing (the panel follows the caret),
