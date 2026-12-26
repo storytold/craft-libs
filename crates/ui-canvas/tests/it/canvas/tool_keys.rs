@@ -15,12 +15,15 @@ use craft_behavior::{CancelReason, CanvasView};
 use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{CanvasTool, CropOverlay, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, CommandSet, Commands as _, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
+use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::primitives::Draw;
-use craft_ui::runtime::commands::{self, CommandSet as _, EditCommands, FireSource};
+use craft_ui::runtime::commands::{
+    self, AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, CommandStates, Dispatch, EditCommands, FireSource, Scope,
+};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::{AccessActionKind, key_release};
@@ -590,4 +593,51 @@ fn a_held_chord_reads_modifiers_and_shifted_symbols_as_a_shortcut_press_does() {
         egui::Event::Key { key: Key::Questionmark, physical_key: Some(Key::Slash), pressed: true, repeat: false, modifiers: Modifiers::SHIFT };
     canvas.fixture().frame(vec![slash]).frame(Vec::new());
     assert_eq!(last(&canvas), [false, false, true], "Shift and the slash key hold the question mark");
+}
+
+/// The command of a panel beside the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "trialSidePanel", scope = "trialSidePanel")]
+enum SideKeys {
+    #[command(label = "Show Rows")]
+    Show,
+}
+
+/// An arrow with modifiers that only another panel binds stays the focused canvas's nudge, though the panel's command is
+/// enabled and would run through panel fallthrough. One bound to an app command is that command's also while the command
+/// is disabled, or when the app handles its keys itself: it nudges nothing.
+#[trial]
+fn a_modified_arrow_nudges_unless_a_binding_applies_to_the_canvas() {
+    let mut canvas = ToolFixture::with_body("Document", Taker::default(), |ui, _| {
+        Stack::new().command_scope(SideKeys::SCOPE).show(ui, |ui, panel| {
+            while panel.take_command::<SideKeys>().is_some() {}
+            Text::new("Rows").show(ui);
+        });
+    });
+    let chord = |text: &str| Binding::parse(text).expect("the trial's chord parses");
+    let app = CommandRef::new("canvasTrial.zoomOut");
+    let zoom_out = CommandDef::new(app.clone(), "Zoom Out", Scope::app()).with_default(chord("Ctrl+Left"));
+    let own = CommandDef::new("canvasTrial.own", "Own", Scope::app()).with_dispatch(Dispatch::App).with_default(chord("Alt+Up"));
+    let catalog = AppCatalog::new(vec![zoom_out, own], 1)
+        .expect("the catalog is valid")
+        .replace_defaults(SideKeys::Show.id(), vec![chord("Shift+Alt+Right"), chord("Shift+Alt+P")]);
+    let mut states = Tracked::new(CommandStates::new());
+    states.set(app, CommandState::new().enabled(false));
+    canvas.fixture().commands(CommandInput::new().catalog(catalog).states(&states));
+    canvas.fixture().settle();
+    canvas.fixture().key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(canvas.fixture().focused(), Some(canvas.canvas_id()), "Tab focuses the canvas");
+    let mut press = |key, mods| {
+        canvas.tool_mut().seen.clear();
+        take_output(canvas.fixture().ctx());
+        canvas.fixture().key(key, mods).settle();
+        let nudged = canvas.tool().seen.iter().any(|key| matches!(key, ToolKey::Nudge { .. }));
+        let output = take_output(canvas.fixture().ctx());
+        (nudged, output.fired.len() + output.delivered.len())
+    };
+    let shift_alt = Modifiers::SHIFT | Modifiers::ALT;
+    assert_eq!(press(Key::P, shift_alt), (false, 1), "the panel's other key runs from the canvas");
+    assert_eq!(press(Key::ArrowRight, shift_alt), (true, 0), "the panel's arrow is the canvas's nudge");
+    assert_eq!(press(Key::ArrowLeft, Modifiers::CTRL), (false, 0), "the disabled app command's arrow does nothing");
+    assert_eq!(press(Key::ArrowUp, Modifiers::ALT), (false, 0), "an arrow the app handles itself is left to the app");
 }
