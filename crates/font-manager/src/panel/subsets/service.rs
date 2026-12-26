@@ -84,8 +84,9 @@ pub(crate) struct Subsets {
     settings_stale: bool,
     fonts: HashMap<PreviewKey, Held>,
     /// Subsets that didn't load, and when; kept until one loads, so a family whose subset is asked for again still
-    /// offers a session preview meanwhile.
-    failed: HashMap<PreviewKey, f64>,
+    /// offers a session preview meanwhile. One whose load panicked has no time: it would panic again and add to the
+    /// app's crash log each time, so it is asked for again only once the failures are forgotten or the settings change.
+    failed: HashMap<PreviewKey, Option<f64>>,
     /// Sample subsets the service doesn't have for the text this index gives (HTTP 404), so those faces draw from a
     /// subset of the sample text's characters. Keyed by the sample's hash too, so another sample text asks for the
     /// sample again.
@@ -188,12 +189,14 @@ impl Subsets {
         key.is_some_and(|key| !self.failed.contains_key(&key))
     }
 
-    /// Reads which service is set and whether previews are on; a change asks for everything again.
-    fn read_settings(&mut self) {
+    /// Reads which service is set and whether previews are on; a change asks for everything again. Returns whether they
+    /// changed.
+    fn read_settings(&mut self) -> bool {
         let service = self.installer.preview_service();
         let available = service.is_some();
         let fetching = self.pool.as_ref().is_some_and(Previews::available);
-        if (available, fetching, &service) != (self.available, self.fetching, &self.service) {
+        let changed = (available, fetching, &service) != (self.available, self.fetching, &self.service);
+        if changed {
             (self.available, self.fetching, self.service) = (available, fetching, service);
             self.failed.clear();
             self.detail.clear();
@@ -201,6 +204,7 @@ impl Subsets {
             self.unreachable = None;
             self.cancel_all();
         }
+        changed
     }
 
     /// The preview server and the error of its last failed request, while none has loaded since.
@@ -237,9 +241,7 @@ impl Subsets {
             let wake = wake.clone();
             self.pool = self.pool.take().map(|pool| pool.on_ready(move || wake.wake()));
         }
-        if std::mem::take(&mut self.settings_stale) {
-            self.read_settings();
-        }
+        let changed = std::mem::take(&mut self.settings_stale) && self.read_settings();
         let Some(pool) = &self.pool else { return };
         for preview in pool.poll() {
             // A result for a key no longer asked for still fills the cache in memory.
@@ -250,6 +252,8 @@ impl Subsets {
                     self.failed.remove(&preview.key);
                     self.fonts.insert(preview.key, Held { bytes: font.into(), used: self.pass, selection_coverage: Mutex::default() });
                 }
+                // It failed with the settings from before, and the pass asks for it again with the new ones.
+                Err(_) if changed => {}
                 Err(e) => {
                     log::debug!("preview {}: {e}", preview.key.path());
                     // The first failure of a request that was sent says why; a paused one doesn't.
@@ -262,7 +266,7 @@ impl Subsets {
                     if e == PreviewError::NotFound && matches!(preview.key.subset(), Subset::Sample(_)) {
                         self.sample_missing.insert(preview.key);
                     } else {
-                        self.failed.insert(preview.key, self.now);
+                        self.failed.insert(preview.key, (e != PreviewError::Stopped).then_some(self.now));
                     }
                 }
             }
@@ -273,7 +277,7 @@ impl Subsets {
     /// failed.
     pub(crate) fn next_wake(&self) -> Option<f64> {
         let typed = self.waits.then_some(PAUSE_SECS - (self.now - self.typed.1));
-        let retries = self.failed.values().map(|at| RETRY_SECS - (self.now - at));
+        let retries = self.failed.values().flatten().map(|at| RETRY_SECS - (self.now - at));
         typed.into_iter().chain(retries).filter(|seconds| *seconds > 0.0).reduce(f64::min)
     }
 
@@ -550,7 +554,7 @@ impl Subsets {
     }
 
     fn has_failed(&self, key: &PreviewKey) -> bool {
-        self.failed.get(key).is_some_and(|at| self.now - at < RETRY_SECS)
+        self.failed.get(key).is_some_and(|at| at.is_none_or(|at| self.now - at < RETRY_SECS))
     }
 
     /// Cancels everything the list asked for, as when it isn't shown.

@@ -8,11 +8,23 @@
 //! never build a tree.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The most text the references to entities may expand to in all (bytes), as a limit for
 /// [`entities_expand_past`]: far more than the namespace entities drawing apps declare.
 pub const MAX_ENTITY_EXPANSION: usize = 16 << 20;
+
+/// The most steps a reader may take in all to find the entities a file refers to ([`lookup_steps`]).
+/// It looks each reference up in the list of declarations from the start, also one whose value is
+/// empty. A real file with the 250 or so character entities of HTML may refer to them a million times.
+const MAX_ENTITY_STEPS: usize = 1 << 28;
+
+/// How many bytes of two names of one length a reader compares in one step.
+const NAME_STEP: usize = 8;
+
+/// The entities XML itself defines. A reader knows their characters and looks none of them up, also
+/// in a file that declares them.
+const PREDEFINED: [&str; 5] = ["amp", "lt", "gt", "quot", "apos"];
 
 /// How deep entities that refer to entities are followed (XML readers' own limits are lower).
 const MAX_NESTING: u32 = 16;
@@ -246,15 +258,16 @@ fn declared(svg: &str) -> HashMap<&str, Vec<&str>> {
 fn references(text: &str) -> impl Iterator<Item = &str> {
     text.match_indices('&').filter_map(|(at, _)| {
         let rest = text.get(at + 1..)?;
-        // Look no further than the longest name: a file of `&`s without `;` would be read quadratically.
+        // Look no further than the longest name, nor past a character that no name has: a file of `&`s
+        // without `;` would be read many times over.
         let mut read = 0usize;
         let end = rest.bytes().take(MAX_NAME + 1).position(|b| {
             read += 1;
-            b == b';'
+            matches!(b, b';' | b'&' | b'<' | b' ' | b'\t' | b'\r' | b'\n')
         });
         count_name_bytes(read);
-        let name = rest.get(..end?)?;
-        (!name.is_empty() && name.len() <= MAX_NAME && !name.starts_with('#') && !name.contains(is_xml_space)).then_some(name)
+        let (name, after) = rest.split_at_checked(end?)?;
+        (after.starts_with(';') && !name.is_empty() && name.len() <= MAX_NAME && !name.starts_with('#')).then_some(name)
     })
 }
 
@@ -297,47 +310,159 @@ fn count_doctype_bytes(count: usize) {
     let _ = count;
 }
 
-/// What entity `name` expands to (bytes), references in its value followed.
-fn expanded<'a>(name: &'a str, entities: &HashMap<&'a str, Vec<&'a str>>, memo: &mut HashMap<&'a str, usize>, depth: u32) -> usize {
-    if let Some(n) = memo.get(name) {
-        return *n;
+/// What references to entities come to: two sums, each with a limit of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Cost {
+    /// The bytes the values hold, or the attribute work of the elements in them.
+    size: usize,
+    /// The steps a reader takes to find the entities ([`lookup_steps`]).
+    steps: usize,
+}
+
+impl Cost {
+    const UNLIMITED: Cost = Cost { size: usize::MAX, steps: usize::MAX };
+
+    /// The bytes the references expand to, for a cost of [`EntityAllowance::cost`].
+    pub(crate) fn bytes(self) -> usize {
+        self.size
     }
-    let Some(values) = entities.get(name) else { return 0 };
+
+    fn plus(self, other: Cost) -> Cost {
+        Cost { size: self.size.saturating_add(other.size), steps: self.steps.saturating_add(other.steps) }
+    }
+
+    fn max(self, other: Cost) -> Cost {
+        Cost { size: self.size.max(other.size), steps: self.steps.max(other.steps) }
+    }
+
+    fn within(self, most: Cost) -> bool {
+        self.size <= most.size && self.steps <= most.steps
+    }
+}
+
+/// The sum of `own` (given an entity's name and value) over the values that a reference to entity
+/// `name` expands to, references in its value followed: with a value's length, the bytes it expands
+/// to. With it, how many levels of entities that is, `name` the first. All zero for an entity that
+/// isn't declared and for one of [`PREDEFINED`], whose declared value a reader never uses. None when
+/// the levels go on past [`MAX_NESTING`], `depth` of them being above `name`. Each value is read
+/// once: `memo` holds what the entities already followed come to.
+fn expanded<'a>(
+    name: &'a str,
+    entities: &HashMap<&'a str, Vec<&'a str>>,
+    own: &impl Fn(&str, &str) -> Cost,
+    memo: &mut HashMap<&'a str, (Cost, u32)>,
+    depth: u32,
+) -> Option<(Cost, u32)> {
+    if PREDEFINED.contains(&name) {
+        return Some((Cost::default(), 0));
+    }
+    if let Some(&(sum, levels)) = memo.get(name) {
+        return (depth + levels <= MAX_NESTING).then_some((sum, levels));
+    }
+    let Some(values) = entities.get(name) else { return Some((Cost::default(), 0)) };
     if depth >= MAX_NESTING {
-        return usize::MAX;
+        return None;
     }
-    let mut most = 0usize;
+    let (mut most, mut below) = (Cost::default(), 0u32);
     for value in values {
-        let mut total = value.len();
+        let mut total = own(name, value);
         for inner in references(value) {
-            total = total.saturating_add(expanded(inner, entities, memo, depth + 1));
+            let (sum, levels) = expanded(inner, entities, own, memo, depth + 1)?;
+            total = total.plus(sum);
+            below = below.max(levels);
         }
         most = most.max(total);
     }
-    memo.insert(name, most);
-    most
+    memo.insert(name, (most, below + 1));
+    Some((most, below + 1))
+}
+
+/// `total` and what every reference in `svg` to one of `entities` adds to it ([`expanded`]). None
+/// when that is more than `most`. Entities that nest too deep come to [`Cost::UNLIMITED`].
+fn references_come_to<'a>(
+    svg: &'a str,
+    entities: &HashMap<&'a str, Vec<&'a str>>,
+    own: &impl Fn(&str, &str) -> Cost,
+    mut total: Cost,
+    most: Cost,
+) -> Option<Cost> {
+    let mut memo = HashMap::new();
+    for name in references(svg) {
+        let Some((sum, _)) = expanded(name, entities, own, &mut memo, 0) else {
+            return (most == Cost::UNLIMITED).then_some(most);
+        };
+        total = total.plus(sum);
+        if !total.within(most) {
+            return None;
+        }
+    }
+    Some(total)
+}
+
+/// The steps a reader takes to find the entity `name` among `count` declarations, `same_length` of
+/// which have a name as long as `name`: one for each declaration, and one more for every
+/// [`NAME_STEP`] bytes of each name it has to compare with this one. Names of one length can start
+/// alike, so each of those is read to its end.
+fn lookup_steps(name: &str, count: usize, same_length: usize) -> usize {
+    count.saturating_add(same_length.saturating_mul(name.len() / NAME_STEP))
+}
+
+/// What the entity references of one or more documents may still come to. The SVG documents
+/// embedded in a drawing share one, so that many small ones can't do together what one file may not.
+#[derive(Debug)]
+pub(crate) struct EntityAllowance(Cost);
+
+impl EntityAllowance {
+    /// One whose references may expand to `bytes` in all, in [`MAX_ENTITY_STEPS`].
+    pub(crate) fn new(bytes: usize) -> Self {
+        EntityAllowance(Cost { size: bytes, steps: MAX_ENTITY_STEPS })
+    }
+
+    /// What the entity references of `svg` come to, for [`EntityAllowance::spend`]. None when that
+    /// is more than is left.
+    pub(crate) fn cost(&self, svg: &str) -> Option<Cost> {
+        let entities = declared(svg);
+        if entities.is_empty() {
+            return Some(Cost::default());
+        }
+        if has_overlong_name(&entities) {
+            return None;
+        }
+        let mut count = 0usize;
+        let mut of_length: HashMap<usize, usize> = HashMap::new();
+        for (name, values) in &entities {
+            // A reader keeps every declaration of a name.
+            count += values.len();
+            *of_length.entry(name.len()).or_default() += values.len();
+        }
+        let steps = |name: &str| lookup_steps(name, count, of_length.get(&name.len()).copied().unwrap_or(0));
+        let own = |name: &str, value: &str| Cost { size: value.len(), steps: steps(name) };
+        references_come_to(svg, &entities, &own, Cost::default(), self.0)
+    }
+
+    /// Takes `cost` from what is left, once a reader is to expand the references. False, with
+    /// nothing taken, when less than that is left.
+    pub(crate) fn spend(&mut self, cost: Cost) -> bool {
+        let enough = cost.within(self.0);
+        if enough {
+            self.0 = Cost { size: self.0.size - cost.size, steps: self.0.steps - cost.steps };
+        }
+        enough
+    }
+}
+
+/// Whether one of `entities` has a name longer than [`references`] looks for. Its value isn't
+/// recorded, so a check that reads the values refuses the document instead.
+fn has_overlong_name(entities: &HashMap<&str, Vec<&str>>) -> bool {
+    entities.keys().any(|name| name.len() > MAX_NAME)
 }
 
 /// Whether the references to the entities `svg` declares expand to more than `most` bytes in
-/// all. False for a file that declares none.
+/// all, or take a reader more than 2^28 steps to find, however little the values hold. A reader
+/// goes through the declarations for each reference: a step for each one, and a step for every 8
+/// bytes of a name as long as the reference's. False for a file that declares none.
 pub fn entities_expand_past(svg: &str, most: usize) -> bool {
-    let entities = declared(svg);
-    if entities.is_empty() {
-        return false;
-    }
-    // A reference to a longer name isn't looked for: refuse such a declaration instead.
-    if entities.keys().any(|name| name.len() > MAX_NAME) {
-        return true;
-    }
-    let mut memo = HashMap::new();
-    let mut total = 0usize;
-    for name in references(svg) {
-        total = total.saturating_add(expanded(name, &entities, &mut memo, 0));
-        if total > most {
-            return true;
-        }
-    }
-    false
+    EntityAllowance::new(most).cost(svg).is_none()
 }
 
 /// Whether the document type of `svg` declares an entity whose value holds markup (a `<`). Such
@@ -346,10 +471,12 @@ pub fn entities_expand_past(svg: &str, most: usize) -> bool {
 /// refuse these outright instead of counting them ([`prescan`] counts them ten times). Text that
 /// only looks like a declaration in another entity's value counts too; comments are skipped.
 /// `&#60;` is text, not markup, and a declaration (`<!ELEMENT …>`) in a parameter entity's value
-/// becomes no element.
+/// becomes no element. The value of an entity whose name is longer than 256 bytes isn't read: it
+/// counts as markup.
 pub fn entity_holds_markup(svg: &str) -> bool {
     let declaration = |rest: &str| rest.strip_prefix('!').is_some_and(|kind| kind.starts_with(|c: char| c.is_ascii_alphabetic()));
-    declared(svg).values().flatten().any(|value| value.split('<').skip(1).any(|rest| !declaration(rest)))
+    let entities = declared(svg);
+    has_overlong_name(&entities) || entities.values().flatten().any(|value| value.split('<').skip(1).any(|rest| !declaration(rest)))
 }
 
 /// The most attributes one element may have, as a limit for [`too_wide`]: real elements have a
@@ -366,38 +493,115 @@ pub const MAX_ATTRIBUTE_WORK: usize = 1 << 28;
 /// attribute against the earlier ones on its element, so an element with millions of them is
 /// quadratic work before any other limit applies. Counted as quoted values per start tag,
 /// before a reader sees them; the declarations of a document type count as one element, as
-/// entities can hold elements.
+/// entities can hold elements, and the elements in an entity's value count again at each
+/// reference to it. Also true when an entity's name is longer than 256 bytes, as its value isn't
+/// read.
 pub fn too_wide(svg: &str, most: usize, most_work: usize) -> bool {
-    let data = svg.as_bytes();
-    let find = |from: usize, pat: &[u8]| -> usize {
-        data.get(from..).and_then(|r| r.windows(pat.len()).position(|w| w == pat)).map_or(data.len(), |p| from + p + pat.len())
-    };
-    let (mut i, mut work) = (0usize, 0usize);
-    let mut over = |attrs: usize| {
+    document_attribute_work(svg, most, most_work).is_none()
+}
+
+/// What all elements of `svg` cost: the sum of each element's attribute count squared. None when
+/// [`too_wide`] is true.
+pub(crate) fn document_attribute_work(svg: &str, most: usize, most_work: usize) -> Option<usize> {
+    let mut work = 0usize;
+    let over = |attrs: usize, _closed: bool| {
         work = work.saturating_add(attrs.saturating_mul(attrs));
         attrs > most || work > most_work
     };
+    if any_element(svg.as_bytes(), over) {
+        return None;
+    }
+    if !svg.contains("<!ENTITY") {
+        return Some(work);
+    }
+    let entities = declared(svg);
+    if has_overlong_name(&entities) {
+        return None;
+    }
+    // Namespace entities, the usual ones, add nothing where they are referenced.
+    let entities = leading_to_attributes(entities);
+    if entities.is_empty() {
+        return Some(work);
+    }
+    let own = |_: &str, value: &str| Cost { size: attribute_work(value), steps: 0 };
+    let (total, most) = (Cost { size: work, steps: 0 }, Cost { size: most_work, steps: usize::MAX });
+    references_come_to(svg, &entities, &own, total, most).map(|cost| cost.size)
+}
+
+/// The `entities` whose values have attributes, and those that refer to one of them, directly or
+/// through others. The rest add no attribute work, however deep they refer to one another.
+fn leading_to_attributes<'a>(mut entities: HashMap<&'a str, Vec<&'a str>>) -> HashMap<&'a str, Vec<&'a str>> {
+    let mut leading: HashSet<&'a str> =
+        entities.iter().filter(|(_, values)| values.iter().any(|value| attribute_work(value) > 0)).map(|(name, _)| *name).collect();
+    if leading.is_empty() {
+        return HashMap::new();
+    }
+    let mut referrers: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+    for (name, values) in &entities {
+        for inner in values.iter().copied().flat_map(references) {
+            if !entities.contains_key(inner) {
+                continue;
+            }
+            // Once for each entity, however often its values repeat the reference.
+            let names = referrers.entry(inner).or_default();
+            if names.last() != Some(name) {
+                names.push(*name);
+            }
+        }
+    }
+    let mut found: Vec<&'a str> = leading.iter().copied().collect();
+    while let Some(name) = found.pop() {
+        for referrer in referrers.remove(name).unwrap_or_default() {
+            if leading.insert(referrer) {
+                found.push(referrer);
+            }
+        }
+    }
+    entities.retain(|name, _| leading.contains(name));
+    entities
+}
+
+/// What the elements in `value`, the value of an entity, add to the attribute work ([`too_wide`])
+/// each time it is referenced. `usize::MAX` for a value that ends inside a tag that has
+/// attributes: a reader may add those to the next element's, and XML doesn't allow such a value.
+fn attribute_work(value: &str) -> usize {
+    let mut work = 0usize;
+    any_element(value.as_bytes(), |attrs, closed| {
+        work = if closed || attrs == 0 { work.saturating_add(attrs.saturating_mul(attrs)) } else { usize::MAX };
+        false
+    });
+    work
+}
+
+/// Whether `found` is true of an element in the XML text `data`; the search stops at the first.
+/// It is given the attributes of each start tag and whether the text closes the tag. A document
+/// type is one element, with half its quotes as attributes.
+fn any_element(data: &[u8], mut found: impl FnMut(usize, bool) -> bool) -> bool {
+    let mut i = 0usize;
     while let Some(off) = data.get(i..).and_then(|r| r.iter().position(|b| *b == b'<')) {
         i += off;
         let rest = data.get(i..).unwrap_or(&[]);
         if rest.starts_with(b"<!--") {
-            i = find(i + 4, b"-->");
+            i = past(data, i + 4, b"-->");
         } else if rest.starts_with(b"<![CDATA[") {
-            i = find(i + 9, b"]]>");
+            i = past(data, i + 9, b"]]>");
         } else if rest.starts_with(b"<!DOCTYPE") {
             // To the `>` after the `]` closing its subset (its first `>` when it has none),
             // quoted literals, comments and instructions skipped.
             let head = declaration_end(data, i);
-            let end = if data.get(head.wrapping_sub(1)) == Some(&b'[') { find(subset_end(data, head), b">") } else { head };
+            let end = if data.get(head.wrapping_sub(1)) == Some(&b'[') { past(data, subset_end(data, head), b">") } else { head };
             let quotes = data.get(i..end).unwrap_or(&[]).iter().filter(|b| matches!(**b, b'"' | b'\'')).count();
-            if over(quotes / 2) {
+            if found(quotes / 2, true) {
                 return true;
             }
             i = end;
         } else if rest.starts_with(b"<?") {
-            i = find(i + 2, b"?>");
+            i = past(data, i + 2, b"?>");
         } else if rest.starts_with(b"<!") || rest.starts_with(b"</") {
-            i = find(i + 2, b">");
+            i = past(data, i + 2, b">");
+        } else if !starts_name(rest.strip_prefix(b"<")) {
+            // Every tag has a name, so this is a `<` in text, which an entity's value may hold.
+            i += 1;
         } else {
             // A start tag: to its `>` outside quotes.
             let (mut quote, mut j, mut attrs) = (None, i + 1, 0usize);
@@ -414,7 +618,7 @@ pub fn too_wide(svg: &str, most: usize, most_work: usize) -> bool {
                 }
                 j += 1;
             }
-            if over(attrs) {
+            if found(attrs, j < data.len()) {
                 return true;
             }
             i = j + 1;
@@ -586,10 +790,10 @@ mod tests {
         assert!(!expansion_too_large("<svg a=\"&amp;&#10;\"/>"));
         // Many `&`s with no `;` after them are read in linear time.
         let ampersands = format!("<!DOCTYPE svg [<!ENTITY a \"x\">]><svg id=\"{}\"/>", "&".repeat(1 << 20));
-        // At most the longest name and its `;` after each `&`; a quadratic read is past this limit
-        // long before its end.
+        // Each search ends at the next `&`, so no byte is read twice; a quadratic read is past this
+        // limit long before its end.
         NAME_BYTES.with(|read| read.set(0));
-        NAME_BYTE_LIMIT.with(|limit| limit.set(ampersands.matches('&').count() * (MAX_NAME + 1)));
+        NAME_BYTE_LIMIT.with(|limit| limit.set(ampersands.len()));
         assert!(!expansion_too_large(&ampersands));
         NAME_BYTE_LIMIT.with(|limit| limit.set(usize::MAX));
     }
@@ -626,6 +830,210 @@ mod tests {
         let dtd = format!("<!DOCTYPE svg [<!ENTITY e '<g{}/>'>]><svg>&e;</svg>", many(5000));
         assert!(wide(&dtd), "entities can hold elements");
         assert!(!wide("<?xml version='1.0'?><!DOCTYPE svg [<!ENTITY ns 'http://www.w3.org/2000/svg'>]><svg/>"));
+    }
+
+    /// A file whose document type declares `entities` and whose root holds `body`.
+    fn declaring(entities: &str, body: &str) -> String {
+        format!("<!DOCTYPE svg [{entities}]><svg>{body}</svg>")
+    }
+
+    #[test]
+    fn the_attributes_in_an_entity_count_at_each_reference() {
+        // Three attributes, and four pairs of quotes in the document type.
+        let entity = "<!ENTITY a \"<g x='1' y='2' z='3'/>\">";
+        let (each, declared) = (3 * 3, 4 * 4);
+        for times in [0, 1, 5] {
+            let text = declaring(entity, &"&a;".repeat(times));
+            let work = declared + times * each;
+            assert!(reads(&text) && !too_wide(&text, 4, work) && too_wide(&text, 4, work - 1), "{times}");
+        }
+        // Through another entity, whose own two references count as well, on top of the elements
+        // that the file itself has.
+        let nested = declaring(&format!("{entity}<!ENTITY b '&a;&a;'>"), "<g x='1' y='2'/>&b;&b;&b;");
+        let work = 5 * 5 + 2 * 2 + (2 + 3 * 2) * each;
+        assert!(reads(&nested) && !too_wide(&nested, 5, work) && too_wide(&nested, 5, work - 1));
+    }
+
+    #[test]
+    fn an_entity_without_attributes_adds_no_attribute_work() {
+        let entities = "<!ENTITY ns 'http://www.w3.org/2000/svg'><!ENTITY t '1 < \"2\"'><!ENTITY g '<g></g>'>";
+        let text = declaring(entities, &format!("{}<g id=\"{}\"/>", "&g;".repeat(50), "&ns;&t;".repeat(50)));
+        // Four pairs of quotes in the document type, and the one attribute.
+        assert!(reads(&text) && !too_wide(&text, 4, 4 * 4 + 1));
+        assert!(!wide(&declaring("<!ENTITY a '&a;'>", "&a;")), "nor does one that refers to itself");
+        assert!(wide(&declaring("<!ENTITY a \"<g x='1'/>&a;\">", "&a;")), "unless it has attributes to repeat");
+        // Nor when another entity has attributes, unless the one that repeats leads to them.
+        let other = "<!ENTITY b \"<g x='1'/>\">";
+        assert!(!wide(&declaring(&format!("<!ENTITY a '&a;'>{other}"), "&a;&b;")));
+        assert!(wide(&declaring(&format!("<!ENTITY a '&a;&c;'><!ENTITY c '&b;'>{other}"), "&a;")));
+    }
+
+    /// `count` declarations of empty entities, with names of `length` bytes that start alike.
+    fn empty_entities(count: usize, length: usize, mark: &str) -> String {
+        (0..count).map(|i| format!("<!ENTITY {mark}{} ''>", entity_name(i, length))).collect()
+    }
+
+    fn entity_name(i: usize, length: usize) -> String {
+        format!("n{i:0width$}", width = length - 1)
+    }
+
+    #[test]
+    fn references_count_by_the_entities_declared_and_the_length_of_their_names() {
+        let count = 1usize << 12;
+        for mark in ["", "% "] {
+            // A step for each name, and one more for every 8 bytes of it.
+            for (length, each) in [(7, 1), (8, 2), (MAX_NAME, 33)] {
+                let entities = empty_entities(count, length, mark);
+                let reference = format!("&{};", entity_name(count - 1, length));
+                let most = MAX_ENTITY_STEPS / (count * each);
+                assert!(reads(&declaring(&entities, &reference)), "{length} {mark}");
+                assert!(!expansion_too_large(&declaring(&entities, &reference.repeat(most))), "{length} {mark}");
+                assert!(expansion_too_large(&declaring(&entities, &reference.repeat(most + 1))), "{length} {mark}");
+                // In attribute values as well, and with no limit on the bytes.
+                let quoted = declaring(&entities, &format!("<g id='{reference}'/>").repeat(most + 1));
+                assert!(entities_expand_past(&quoted, usize::MAX), "{length} {mark}");
+            }
+        }
+        // Names of another length are told apart by their length, so theirs adds nothing.
+        let most = MAX_ENTITY_STEPS / count;
+        let others = format!("{}<!ENTITY a ''>", empty_entities(count - 1, MAX_NAME, ""));
+        assert!(!expansion_too_large(&declaring(&others, &"&a;".repeat(most))));
+        assert!(expansion_too_large(&declaring(&others, &"&a;".repeat(most + 1))));
+        // A few entities may be referred to that often.
+        assert!(!expansion_too_large(&declaring("<!ENTITY a ''>", &"&a;".repeat(most + 1))));
+    }
+
+    #[test]
+    fn documents_with_one_allowance_share_its_bytes_and_its_steps() {
+        // Whether what is left is enough for `svg`, which then takes its part.
+        let take = |shared: &mut EntityAllowance, svg: &str| shared.spend(EntityAllowance::new(MAX_ENTITY_EXPANSION).cost(svg).unwrap());
+        let mut shared = EntityAllowance::new(5);
+        let text = |times: usize| declaring("<!ENTITY a 'xx'>", &"&a;".repeat(times));
+        assert!(take(&mut shared, &text(1)));
+        assert!(!take(&mut shared, &text(2)), "3 bytes are left");
+        assert!(take(&mut shared, &text(1)));
+        assert!(!take(&mut shared, &text(1)));
+        assert!(take(&mut shared, "<svg/>"), "one without entities needs none");
+
+        let count = 1usize << 12;
+        let entities = empty_entities(count, MAX_NAME, "");
+        let half = MAX_ENTITY_STEPS / (count * 33) / 2 + 1;
+        let text = declaring(&entities, &format!("&{};", entity_name(0, MAX_NAME)).repeat(half));
+        let mut shared = EntityAllowance::new(MAX_ENTITY_EXPANSION);
+        assert!(!expansion_too_large(&text) && take(&mut shared, &text));
+        assert!(!take(&mut shared, &text), "two of them are past the steps of one");
+    }
+
+    #[test]
+    fn references_to_empty_entities_count_by_how_many_entities_are_declared() {
+        // Entities that nothing refers to, and the one or two that the file does.
+        let others = |count: usize, mark: &str| (0..count).map(|i| format!("<!ENTITY {mark}e{i} ''>")).collect::<String>();
+        let count = 1usize << 14;
+        let most = MAX_ENTITY_STEPS / count;
+        for mark in ["", "% "] {
+            let entities = format!("{}<!ENTITY {mark}a ''>", others(count - 1, mark));
+            assert!(reads(&declaring(&entities, "&a;")), "{mark}");
+            assert!(!expansion_too_large(&declaring(&entities, &"&a;".repeat(most))), "{mark}");
+            assert!(expansion_too_large(&declaring(&entities, &"&a;".repeat(most + 1))), "{mark}");
+            // In attribute values as well, and with no limit on the bytes.
+            let quoted = declaring(&entities, &"<g id='&a;'/>".repeat(most + 1));
+            assert!(entities_expand_past(&quoted, usize::MAX), "{mark}");
+        }
+        // One name declared again and again counts each time, as a reader keeps every declaration.
+        let repeated = "<!ENTITY a ''>".repeat(count);
+        assert!(!expansion_too_large(&declaring(&repeated, &"&a;".repeat(most))));
+        assert!(expansion_too_large(&declaring(&repeated, &"&a;".repeat(most + 1))));
+        // Each reference to an entity that holds three others is four, on top of the three in the
+        // declaration, which count like any other text.
+        let nested = format!("{}<!ENTITY a ''><!ENTITY b '&a;&a;&a;'>", others(count - 2, ""));
+        let times = (most - 3) / 4;
+        assert!(!expansion_too_large(&declaring(&nested, &"&b;".repeat(times))));
+        assert!(expansion_too_large(&declaring(&nested, &"&b;".repeat(times + 1))));
+        // A few entities may be referred to that often. The characters XML names itself add
+        // nothing, declared or not.
+        assert!(!expansion_too_large(&declaring("<!ENTITY a ''>", &"&a;".repeat(most + 1))));
+        let characters = "&amp;&lt;&gt;&quot;&apos;".repeat(most + 1);
+        assert!(!expansion_too_large(&declaring(&repeated, &characters)));
+        let own = PREDEFINED.map(|name| format!("<!ENTITY {name} ''>")).concat();
+        assert!(!expansion_too_large(&declaring(&format!("{repeated}{own}"), &characters)));
+        // One that refers to itself doesn't end the count, also with no limit on the bytes.
+        let circular = format!("<!ENTITY z '&z;'>{repeated}");
+        assert!(entities_expand_past(&declaring(&circular, &"&a;".repeat(most + 1)), usize::MAX));
+    }
+
+    #[test]
+    fn the_characters_xml_names_add_nothing_whatever_a_file_declares_for_them() {
+        for name in PREDEFINED {
+            let reference = format!("&{name};");
+            // One whose value names itself, referred to in the text and in another entity's value.
+            let circular = format!("<!ENTITY {name} '{reference}'><!ENTITY a '{reference}'>");
+            let text = declaring(&circular, &reference.repeat(5));
+            assert!(reads(&text), "{name}");
+            assert!(!entities_expand_past(&text, 0) && !entities_expand_past(&text, usize::MAX), "{name}");
+            let inside = declaring(&circular, "&a;");
+            assert!(reads(&inside), "{name}");
+            assert!(!entities_expand_past(&inside, reference.len()) && entities_expand_past(&inside, reference.len() - 1), "{name}");
+            // One whose value has attributes: only the four pairs of quotes in the document type count.
+            let marked = declaring(&format!("<!ENTITY {name} \"<g x='1' y='2' z='3'/>\">"), &reference.repeat(5));
+            assert!(reads(&marked) && !too_wide(&marked, 4, 4 * 4), "{name}");
+        }
+        // Any other entity that refers to itself is still refused, also with no limit on the bytes.
+        assert!(entities_expand_past(&declaring("<!ENTITY z '&z;'>", "&z;"), usize::MAX));
+    }
+
+    #[test]
+    fn entities_that_nest_too_deep_are_refused_in_any_order() {
+        let most = MAX_NESTING as usize;
+        // `count` entities, each but the last, which has an attribute, a reference to the next.
+        let chain = |count: usize| -> Vec<String> {
+            let value = |i: usize| if i + 1 == count { "<g x='1'/>".to_string() } else { format!("&e{};", i + 1) };
+            (0..count).map(|i| format!("<!ENTITY e{i} \"{}\">", value(i))).collect()
+        };
+        for (count, refused) in [(most, false), (most + 1, true), (most + 2, true)] {
+            let mut entities = chain(count);
+            for order in ["first to last", "last to first"] {
+                let text = declaring(&entities.concat(), "&e0;");
+                assert_eq!(expansion_too_large(&text), refused, "{count}, {order}");
+                assert_eq!(wide(&text), refused, "{count}, {order}");
+                entities.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_referenced_at_many_depths_is_read_once() {
+        let deepest = MAX_NESTING as usize - 2;
+        let chain: String = (0..deepest).map(|i| format!("<!ENTITY e{i} \"&big;&e{};\">", i + 1)).collect();
+        let text = declaring(&format!("{chain}<!ENTITY big \"{}\">", "&".repeat(10_000)), "&e0;");
+        // Each value is read in the text and once more on its own.
+        NAME_BYTES.with(|read| read.set(0));
+        NAME_BYTE_LIMIT.with(|limit| limit.set(2 * text.len()));
+        assert!(!expansion_too_large(&text));
+        NAME_BYTE_LIMIT.with(|limit| limit.set(usize::MAX));
+    }
+
+    #[test]
+    fn a_referenced_entity_that_ends_inside_a_tag_with_attributes_is_too_wide() {
+        let entities = "<!ENTITY a \"<g x='1'\"><!ENTITY b \"<g\">";
+        let text = declaring(entities, "&a;<g/>");
+        assert!(reads(&text) && wide(&text));
+        // One nothing refers to, and one with no attribute.
+        for body in ["<g/>", "&b;<g/>"] {
+            let text = declaring(entities, body);
+            assert!(reads(&text) && !wide(&text), "{body}");
+        }
+    }
+
+    #[test]
+    fn an_entity_whose_name_is_too_long_to_look_for_is_refused() {
+        let file = |length: usize, value: &str| {
+            let name = "n".repeat(length);
+            declaring(&format!("<!ENTITY {name} \"{value}\">"), &format!("&{name};"))
+        };
+        let (longest, longer) = (file(MAX_NAME, "text"), file(MAX_NAME + 1, "<g x='1'/>"));
+        assert!(reads(&longest) && !entity_holds_markup(&longest) && !wide(&longest));
+        assert!(reads(&longer) && entity_holds_markup(&longer) && wide(&longer));
+        assert!(entity_holds_markup(&file(MAX_NAME, "<g/>")), "the longest name's value is read");
     }
 
     #[test]

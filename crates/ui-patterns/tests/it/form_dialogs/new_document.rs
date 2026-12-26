@@ -138,6 +138,27 @@ fn automation_writes_reach_the_memory_the_details_rows_read() {
     assert!(shows(&fixture, "Noted count card"), "{:?}", fixture.texts().iter().map(|painted| painted.text.clone()).collect::<Vec<_>>());
 }
 
+/// A refused list leaves the settings and what the memory holds: neither the list's fields nor their way back are
+/// noted there.
+#[trial]
+fn a_refused_list_leaves_the_settings_and_the_memory() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow_mut().open(HostedNewDocument::new(&ctx, Counted::default(), |options| NewDocumentDialog::over(Bind::bound(options))));
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "count", json!(1)), Ok(()));
+    let listed = || host.borrow().open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.fields);
+    let before = listed();
+    let list = [("count", 2), ("noSuchField", 1)].map(|(field, value)| (field.to_owned(), json!(value)));
+    let refused = host.borrow_mut().set_json_fields(&ctx, id, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(listed(), before, "the count is back");
+    fixture.idle(10);
+    assert!(shows(&fixture, "Noted count"), "{:?}", fixture.texts().iter().map(|painted| painted.text.clone()).collect::<Vec<_>>());
+}
+
 /// Host-provided memory reaches automation before the first frame and the actual details rows.
 /// Omitting the seed keeps the default memory.
 #[trial]
