@@ -720,6 +720,12 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         IconButton::new(self.panel_menu_icon.clone()).size(ControlSize::Sm).glyphs(self.panel_menu_glyphs).popup(PopupKind::Menu).label(name)
     }
 
+    /// Whether a right click on the tab of a panel behind the shown one opens that panel's own menu and leaves the shown
+    /// panel in front ([`behind_menu`](Self::behind_menu)).
+    fn opens_behind(&self) -> bool {
+        self.behind_menu.is_some() && !self.tab_menu.is_empty()
+    }
+
     fn centered_close(&self) -> Option<&PanelTitle> {
         let panels = self.panels.as_slice();
         panels.iter().find(|panel| panel.key == self.active && panel.closable).filter(|_| self.centered_title && self.closable)
@@ -1561,6 +1567,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     active: self.active,
                     closable: self.closable,
                     wheel_selects: self.wheel_selects_tabs,
+                    primary_picks: self.opens_behind(),
                     look: self.tab_look,
                     take_focus: self.take_focus,
                     dock: self.dock,
@@ -1612,7 +1619,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         // The tab menu is the shown panel's, as its rows reach the group's command scope: a context request on a tab
         // the group does not show (the Menu key or Shift+F10 on a tab the arrows moved to) shows that tab first. A
         // right click on a panel's tab does not where the dock gave the rows of such a tab (`behind_menu`).
-        let (active, behind_opens) = (self.active, self.behind_menu.is_some() && !self.tab_menu.is_empty());
+        let (active, behind_opens) = (self.active, self.opens_behind());
         let shown = (!self.tab_menu.is_empty()).then(|| shown_tab(self.panels.as_slice(), self.active));
         let (titles, reported) = (&self.panels, &mut self.reported);
         let pick = |reported: &mut Reported, key: PanelKey| match titles.document_of(key) {
@@ -1716,6 +1723,8 @@ struct TabRow<'a, P> {
     active: PanelKey,
     closable: bool,
     wheel_selects: bool,
+    /// A secondary press leaves the shown tab in front: the tab under it opens its own menu (`DockGroup::behind_menu`).
+    primary_picks: bool,
     look: PanelTabLook,
     /// The strip takes key focus in this pass (`DockGroup::take_focus`): in the key, so the row runs and the strip
     /// takes it while it runs.
@@ -1979,6 +1988,9 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
     }
     if row.wheel_selects {
         strip = strip.wheel_selects();
+    }
+    if row.primary_picks {
+        strip = strip.primary_picks();
     }
     // The strip takes the focus while it runs, so it runs focused and the keys of the next pass route through it.
     if row.take_focus {

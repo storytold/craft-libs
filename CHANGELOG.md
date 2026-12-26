@@ -265,6 +265,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   without Minimize, and no longer brings the panel to the front or expands a minimized group. The dock's rows act
   on the clicked panel. The Menu key, Shift+F10 and a locked workspace keep the menu they had.
 - `DockGroup::behind_menu` gives the rows, and `DockGroupOutput::item_panel` names the panel a picked row acts on.
+- `TabStrip::primary_picks` makes a strip of any kind show a tab on a primary press only, as document tabs do. A dock
+  group's strip takes it with these rows, so a middle click there closes a tab without showing it first.
 
 ### craft-font-catalog, craft-font-manager: a family's names keep their languages, and Traditional Chinese its own
 
