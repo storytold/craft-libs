@@ -329,6 +329,8 @@ pub use craft_opc as opc;
 pub use craft_openpgp as openpgp;
 #[cfg(feature = "ora")]
 pub use craft_ora as ora;
+#[cfg(feature = "osinfo")]
+pub use craft_osinfo as osinfo;
 #[cfg(feature = "pages")]
 pub use craft_pages as pages;
 #[cfg(feature = "palette")]

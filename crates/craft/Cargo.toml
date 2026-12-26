@@ -281,6 +281,7 @@ craft-artcraft-account = { workspace = true, optional = true }
 craft-artcraft-ui = { workspace = true, optional = true }
 craft-haptics = { workspace = true, optional = true }
 craft-barcode = { workspace = true, optional = true }
+craft-osinfo = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -847,6 +848,8 @@ opc-test-support = ["opc", "craft-opc/test-support"]
 openpgp = ["dep:craft-openpgp"]
 
 ora = ["dep:craft-ora"]
+
+osinfo = ["dep:craft-osinfo"]
 
 pages = ["dep:craft-pages", "keymap", "text"]
 

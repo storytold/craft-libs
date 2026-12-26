@@ -1950,6 +1950,7 @@ dependencies = [
  "craft-opc",
  "craft-openpgp",
  "craft-ora",
+ "craft-osinfo",
  "craft-pages",
  "craft-palette",
  "craft-pathops",

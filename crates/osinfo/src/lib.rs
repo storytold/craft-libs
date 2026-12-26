@@ -113,10 +113,13 @@ pub fn browse_directory(directory: &Path) -> Result<Vec<MediaReference>, Error> 
                 return Err(Error::LimitExceeded);
             }
             for media in parse_xml(&input)? {
-                if result.len() >= MAX_ENTRIES {
-                    return Err(Error::LimitExceeded);
+                let key = (media.name.clone(), media.arch.sort_key(), media.url.clone());
+                if !result.contains_key(&key) {
+                    if result.len() >= MAX_ENTRIES {
+                        return Err(Error::LimitExceeded);
+                    }
+                    result.insert(key, media);
                 }
-                result.entry((media.name.clone(), media.arch.sort_key(), media.url.clone())).or_insert(media);
             }
         }
     }
@@ -146,8 +149,8 @@ pub fn parse_xml(input: &[u8]) -> Result<Vec<MediaReference>, Error> {
     let mut result = Vec::new();
     for os in database.children("os") {
         let Some(name) = os.child_text("name").filter(|s| !s.is_empty() && s.len() <= 256) else { continue };
-        let distro = os.child_text("distro").unwrap_or_else(|| name.clone());
-        let version = os.child_text("version").unwrap_or_default();
+        let distro = os.child_text("distro").filter(|s| !s.is_empty() && s.len() <= 256).unwrap_or_else(|| name.clone());
+        let version = os.child_text("version").filter(|s| s.len() <= 64).unwrap_or_default();
         let release_date = os
             .child_text("release-date")
             .filter(|s| s.len() == 10 && s.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() }))
@@ -159,8 +162,13 @@ pub fn parse_xml(input: &[u8]) -> Result<Vec<MediaReference>, Error> {
                 Some("aarch64" | "arm64") => Architecture::Aarch64,
                 _ => continue,
             };
-            let Some(url) = media.child_text("url").filter(|s| is_https_link(s.trim())) else { continue };
-            let flavor = media.children("variant").find_map(|v| v.attr("id")).unwrap_or_default();
+            let Some(url) = media.child_text("url").map(|s| s.trim().to_owned()).filter(|s| s.len() <= 2048 && is_https_link(s)) else {
+                continue;
+            };
+            if result.len() >= MAX_ENTRIES {
+                return Err(Error::LimitExceeded);
+            }
+            let flavor = media.children("variant").find_map(|v| v.attr("id")).filter(|s| s.len() <= 128).unwrap_or_default();
             let label = os
                 .children("variant")
                 .find(|v| v.attr("id") == Some(flavor))
@@ -170,7 +178,7 @@ pub fn parse_xml(input: &[u8]) -> Result<Vec<MediaReference>, Error> {
             result.push(MediaReference {
                 name: title,
                 arch,
-                url: url.trim().to_owned(),
+                url,
                 distro: distro.to_string(),
                 flavor: flavor.to_owned(),
                 release_date: release_date.to_string(),
@@ -314,5 +322,16 @@ mod tests {
         fs::create_dir_all(&vendor).unwrap();
         fs::write(vendor.join("oversize.xml"), vec![b' '; MAX_FILE_BYTES + 1]).unwrap();
         assert!(matches!(browse_directory(dir.path()), Err(Error::LimitExceeded)));
+
+        // Oversized <distro> falls back to bounded <name> instead of amplifying memory across media entries.
+        let huge_distro = "x".repeat(4096);
+        let xml = format!(
+            "<libosinfo><os id=\"https://example.org/huge\"><name>Demo OS</name><distro>{huge_distro}</distro>\
+             <media arch=\"x86_64\"><url>https://example.org/a.iso</url></media>\
+             <media arch=\"aarch64\"><url>https://example.org/b.iso</url></media></os></libosinfo>"
+        );
+        let refs = parse_xml(xml.as_bytes()).unwrap();
+        assert_eq!(refs.len(), 2);
+        assert!(refs.iter().all(|r| r.distro == "Demo OS"));
     }
 }

@@ -225,6 +225,7 @@ craft-offcrypto = { path = "crates/offcrypto" }
 craft-opc = { path = "crates/opc" }
 craft-openpgp = { path = "crates/openpgp" }
 craft-ora = { path = "crates/ora" }
+craft-osinfo = { path = "crates/osinfo" }
 craft-pptx = { path = "crates/pptx" }
 craft-ppt-binary = { path = "crates/ppt-binary" }
 craft-penpot = { path = "crates/penpot" }
