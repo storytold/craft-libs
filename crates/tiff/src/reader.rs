@@ -369,8 +369,13 @@ impl<'a> Ctx<'a> {
                 self.complete = false;
             }
             for o in offs {
-                match base.checked_add(o).and_then(|abs| self.ifd(abs, base, depth + 1).ok().map(|(sub, _)| sub)) {
-                    Some(sub) => ifd.sub_ifds.push(sub),
+                match base.checked_add(o).and_then(|abs| self.ifd(abs, base, depth + 1).ok()) {
+                    Some((sub, next)) => {
+                        if next != 0 {
+                            self.complete = false;
+                        }
+                        ifd.sub_ifds.push(sub);
+                    }
                     None => self.complete = false,
                 }
             }
@@ -395,14 +400,19 @@ impl<'a> Ctx<'a> {
         if value.count() != 1 {
             self.complete = false;
         }
-        let parsed = value
-            .get_u64(0)
-            .and_then(|offset| base.checked_add(offset))
-            .and_then(|offset| self.ifd(offset, base, depth + 1).ok().map(|(child, _)| Box::new(child)));
-        if parsed.is_none() {
-            self.complete = false;
+        let parsed = value.get_u64(0).and_then(|offset| base.checked_add(offset)).and_then(|offset| self.ifd(offset, base, depth + 1).ok());
+        match parsed {
+            Some((child, next)) => {
+                if next != 0 {
+                    self.complete = false;
+                }
+                Some(Box::new(child))
+            }
+            None => {
+                self.complete = false;
+                None
+            }
         }
-        parsed
     }
 
     fn entry(&mut self, p: usize, base: u64) -> Option<Entry> {

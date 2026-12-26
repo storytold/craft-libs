@@ -505,6 +505,159 @@ fn sample_entry(bytes: &[u8], e: &BoxRef, budget: &mut usize) -> Cr3TrackKind {
     Cr3TrackKind::Raw { width, height, cmp1, iad1 }
 }
 
+/// Every sample byte range of a `trak` box, strictly, for complete metadata inventories.
+/// Returns the track kind and all samples in order; malformed or partially mapped sample tables
+/// are refused instead of exposing only the first sample.
+pub(crate) struct Cr3TrackSamples {
+    pub kind: Cr3TrackKind,
+    pub samples: Vec<(usize, usize)>,
+}
+
+pub(crate) fn trak_samples(bytes: &[u8], t: &BoxRef, budget: &mut usize) -> Result<Cr3TrackSamples, &'static str> {
+    let mut stbl = None;
+    let mut stack = vec![(t.body, t.end, 0usize)];
+    while let Some((from, to, depth)) = stack.pop() {
+        if depth > MAX_DEPTH {
+            return Err("track nesting depth exceeded");
+        }
+        for b in checked_boxes(bytes, from, to, budget)? {
+            if &b.kind == b"mdia" || &b.kind == b"minf" {
+                stack.push((b.body, b.end, depth + 1));
+            } else if &b.kind == b"stbl" && stbl.replace(b).is_some() {
+                return Err("track has multiple sample tables");
+            }
+        }
+    }
+    let stbl = stbl.ok_or("track has no sample table")?;
+    let (mut kind, mut sizes, mut constant_size, mut sample_count, mut chunk_offsets, mut stsc) = (None, None, None, None, None, None);
+    for b in checked_boxes(bytes, stbl.body, stbl.end, budget)? {
+        let body = bytes.get(b.body..b.end).ok_or("truncated track box")?;
+        match &b.kind {
+            b"stsd" => {
+                if be32(body, 0).ok_or("truncated stsd")? != 0 || be32(body, 4).ok_or("truncated stsd")? != 1 {
+                    return Err("unsupported track sample description table");
+                }
+                let entries = checked_boxes(bytes, b.body.checked_add(8).ok_or("stsd overflow")?, b.end, budget)?;
+                let entry = entries.first().ok_or("track stsd has no sample entry")?;
+                if entries.len() != 1 {
+                    return Err("track sample description must have one entry");
+                }
+                kind = Some(sample_entry(bytes, entry, budget));
+            }
+            b"stsc" => {
+                let count = be32(body, 4).ok_or("truncated stsc")? as usize;
+                if be32(body, 0).ok_or("truncated stsc")? != 0
+                    || count == 0
+                    || count > body.len().saturating_sub(8) / 12
+                    || body.len() != 8 + count * 12
+                {
+                    return Err("malformed stsc table");
+                }
+                let mut table = Vec::with_capacity(count);
+                let mut previous_first = 0u32;
+                for i in 0..count {
+                    let at = 8 + i * 12;
+                    let first = be32(body, at).ok_or("truncated stsc")?;
+                    let per_chunk = be32(body, at + 4).ok_or("truncated stsc")?;
+                    let description = be32(body, at + 8).ok_or("truncated stsc")?;
+                    if first == 0 || (i == 0 && first != 1) || (i > 0 && first <= previous_first) || per_chunk == 0 || description != 1 {
+                        return Err("malformed stsc entry");
+                    }
+                    previous_first = first;
+                    table.push((first as usize, per_chunk as usize));
+                }
+                stsc = Some(table);
+            }
+            b"stsz" => {
+                if be32(body, 0).ok_or("truncated stsz")? != 0 {
+                    return Err("unsupported stsz version");
+                }
+                let fixed = be32(body, 4).ok_or("truncated stsz")? as usize;
+                let count = be32(body, 8).ok_or("truncated stsz")? as usize;
+                if count == 0 {
+                    sizes = Some(Vec::new());
+                    sample_count = Some(0);
+                    constant_size = Some(0);
+                } else if fixed == 0 {
+                    if body.len() != 12 + count * 4 {
+                        return Err("malformed stsz table");
+                    }
+                    let mut table = Vec::with_capacity(count);
+                    for i in 0..count {
+                        table.push(be32(body, 12 + i * 4).ok_or("truncated stsz")? as usize);
+                    }
+                    sizes = Some(table);
+                    sample_count = Some(count);
+                } else {
+                    if body.len() != 12 {
+                        return Err("malformed stsz box");
+                    }
+                    constant_size = Some(fixed);
+                    sample_count = Some(count);
+                }
+            }
+            b"co64" => {
+                let count = be32(body, 4).ok_or("truncated co64")? as usize;
+                if be32(body, 0).ok_or("truncated co64")? != 0 || count == 0 || body.len() != 8 + count * 8 {
+                    return Err("malformed co64 table");
+                }
+                let mut offsets = Vec::with_capacity(count);
+                for i in 0..count {
+                    offsets.push(be64(body, 8 + i * 8).ok_or("truncated co64")?);
+                }
+                chunk_offsets = Some(offsets);
+            }
+            b"stco" => {
+                let count = be32(body, 4).ok_or("truncated stco")? as usize;
+                if be32(body, 0).ok_or("truncated stco")? != 0 || count == 0 || body.len() != 8 + count * 4 {
+                    return Err("malformed stco table");
+                }
+                let mut offsets = Vec::with_capacity(count);
+                for i in 0..count {
+                    offsets.push(u64::from(be32(body, 8 + i * 4).ok_or("truncated stco")?));
+                }
+                chunk_offsets = Some(offsets);
+            }
+            _ => {}
+        }
+    }
+    let kind = kind.ok_or("track has no sample description")?;
+    let count = sample_count.ok_or("track has no sample sizes")?;
+    let sizes = sizes.unwrap_or_else(|| vec![constant_size.unwrap_or(0); count]);
+    if sizes.len() != count {
+        return Err("malformed sample sizes");
+    }
+    let offsets = chunk_offsets.ok_or("track has no chunk offsets")?;
+    let stsc = stsc.ok_or("track has no sample-to-chunk table")?;
+    let mut samples = Vec::with_capacity(count);
+    let mut sample_index = 0usize;
+    for (entry_index, &(first_chunk, per_chunk)) in stsc.iter().enumerate() {
+        let next_first = stsc.get(entry_index + 1).map_or(offsets.len() + 1, |&(first, _)| first);
+        if first_chunk > offsets.len() || next_first <= first_chunk {
+            return Err("malformed stsc chunk range");
+        }
+        let last_chunk = next_first.saturating_sub(1).min(offsets.len());
+        for chunk in first_chunk..=last_chunk {
+            let mut offset = offsets.get(chunk - 1).copied().ok_or("chunk offset missing")?;
+            for _ in 0..per_chunk {
+                let size = *sizes.get(sample_index).ok_or("more samples mapped than sized")?;
+                let start = usize::try_from(offset).map_err(|_| "sample offset does not fit")?;
+                let end = start.checked_add(size).ok_or("sample range overflow")?;
+                if end > bytes.len() {
+                    return Err("track sample lies outside the file");
+                }
+                samples.push((start, end));
+                sample_index += 1;
+                offset = offset.checked_add(u64::try_from(size).map_err(|_| "sample size overflow")?).ok_or("sample offset overflow")?;
+            }
+        }
+    }
+    if sample_index != count {
+        return Err("track samples are not fully mapped");
+    }
+    Ok(Cr3TrackSamples { kind, samples })
+}
+
 /// A big-endian `u16` at `at`, or `None` when the buffer is shorter than that.
 pub(crate) fn be16(b: &[u8], at: usize) -> Option<u16> {
     b.get(at..at.checked_add(2)?).map(|s| u16::from_be_bytes([s[0], s[1]]))

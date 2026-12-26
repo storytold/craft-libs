@@ -126,11 +126,15 @@ impl InventoryBuilder {
     }
 
     fn add_exif(&mut self, tiff: &[u8]) -> Result<(), InventoryError> {
+        let packets = tiff_xmp_packets(tiff)?;
         self.charge(tiff.len())?;
         self.inventory.exif.push(tiff.to_vec());
         if self.inventory.embedded.exif.is_none() {
             self.charge(tiff.len())?;
             self.inventory.embedded.exif = Some(tiff.to_vec());
+        }
+        for packet in packets {
+            self.add_xmp(packet, XmpKind::Standard)?;
         }
         Ok(())
     }
@@ -182,7 +186,11 @@ impl InventoryBuilder {
         Ok(())
     }
 
-    fn finish(self) -> MetadataInventory {
+    fn finish(mut self) -> MetadataInventory {
+        self.inventory.xmp.sort_by_key(|entry| match &entry.kind {
+            XmpKind::Extended { .. } => 1u8,
+            _ => 0u8,
+        });
         self.inventory
     }
 }
@@ -589,6 +597,26 @@ fn webp_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     Ok(builder.finish())
 }
 
+fn tiff_xmp_packets(tiff: &[u8]) -> Result<Vec<String>, InventoryError> {
+    let opts = craft_tiff::ParseOptions::default();
+    let (parsed, complete) =
+        craft_tiff::Tiff::parse_with_status(tiff, &opts).map_err(|error| InventoryError::Incomplete(format!("TIFF parse failed: {error}")))?;
+    if !complete {
+        return Err(InventoryError::Incomplete("TIFF structure is incomplete or malformed".into()));
+    }
+    let mut packets = Vec::new();
+    for ifd in parsed.all_ifds() {
+        let Some(entry) = ifd.get(craft_tiff::tags::XMP) else { continue };
+        let raw = match &entry.value {
+            craft_tiff::Value::Byte(bytes) | craft_tiff::Value::Undefined(bytes) => bytes.as_slice(),
+            _ => return Err(InventoryError::Unreadable("malformed TIFF XMP tag type (expected BYTE or UNDEFINED)".into())),
+        };
+        let text = std::str::from_utf8(raw).map_err(|_| InventoryError::Unreadable("invalid TIFF XMP text".into()))?;
+        packets.push(text.to_string());
+    }
+    Ok(packets)
+}
+
 fn tiff_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     let opts = craft_tiff::ParseOptions::default();
     let (parsed, complete) =
@@ -596,17 +624,7 @@ fn tiff_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     if !complete {
         return Err(InventoryError::Incomplete("TIFF structure is incomplete or malformed".into()));
     }
-    let mut packets = Vec::new();
-    for ifd in parsed.all_ifds() {
-        let Some(value) = ifd.value(craft_tiff::tags::XMP) else { continue };
-        let raw = value.as_bytes().ok_or_else(|| InventoryError::Unreadable("malformed TIFF XMP tag".into()))?;
-        let text = std::str::from_utf8(raw).map_err(|_| InventoryError::Unreadable("invalid TIFF XMP text".into()))?;
-        packets.push(text.to_string());
-    }
     let mut builder = InventoryBuilder::new(bytes.len());
-    for packet in packets {
-        builder.add_xmp(packet, XmpKind::Standard)?;
-    }
     for ifd in parsed.all_ifds() {
         if let Some(value) = ifd.value(craft_tiff::tags::IPTC_NAA) {
             let data = match value {
@@ -620,7 +638,6 @@ fn tiff_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     builder.set_embedded_icc(crate::embedded(bytes).icc)?;
     Ok(builder.finish())
 }
-
 fn raf_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     if bytes.len() < 92 {
         return Err(InventoryError::Incomplete("truncated Fujifilm RAF header".into()));
@@ -702,7 +719,7 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     let mut xmp_raw: Vec<&[u8]> = Vec::new();
     let mut cmt: [Option<&[u8]>; 4] = [None; 4];
     let mut preview_bodies: Vec<&[u8]> = Vec::new();
-    let mut moov_trak_count = 0usize;
+    let mut trak_boxes: Vec<crate::cr3::BoxRef> = Vec::new();
     for block in &top {
         if &block.kind == b"uuid" && block.uuid == Some(XMP_UUID) {
             let payload = bytes.get(block.body..block.end).ok_or_else(|| InventoryError::Incomplete("malformed CR3 XMP box".into()))?;
@@ -719,7 +736,8 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
             .map_err(|error| InventoryError::Incomplete(format!("malformed CR3 moov box: {error}")))?;
         for child in children {
             if &child.kind == b"trak" {
-                moov_trak_count = moov_trak_count.saturating_add(1);
+                trak_boxes.push(child);
+                continue;
             }
             if &child.kind != b"uuid" || child.uuid != Some(CANON_UUID) {
                 continue;
@@ -749,10 +767,6 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
     }
     for block in cmt.iter().flatten() {
         validate_tiff_block(block, "CR3 Exif block")?;
-    }
-    let parsed = crate::cr3::parse_cr3(bytes).ok_or_else(|| InventoryError::Incomplete("CR3 container could not be read".into()))?;
-    if parsed.tracks.len() != moov_trak_count {
-        return Err(InventoryError::Incomplete("CR3 has an unreadable track".into()));
     }
     if cmt[0].is_none() && (cmt[1].is_some() || cmt[2].is_some() || cmt[3].is_some()) {
         return Err(InventoryError::Incomplete("CR3 Exif metadata is missing its IFD0 block".into()));
@@ -784,31 +798,27 @@ fn cr3_inventory(bytes: &[u8]) -> Result<MetadataInventory, InventoryError> {
             InventoryError::Unsupported => InventoryError::Incomplete("CR3 preview is not a JPEG".into()),
         })?;
     }
-    for track in &parsed.tracks {
+    for trak in &trak_boxes {
+        let track = crate::cr3::trak_samples(bytes, trak, &mut budget)
+            .map_err(|reason| InventoryError::Incomplete(format!("malformed CR3 track: {reason}")))?;
         match &track.kind {
             Cr3TrackKind::Jpeg => {
-                let Some((at, len)) = track.data else {
-                    return Err(InventoryError::Incomplete("CR3 JPEG track has no readable sample".into()));
-                };
-                let jpeg = bytes
-                    .get(at..at.checked_add(len).ok_or_else(|| InventoryError::Incomplete("CR3 JPEG track range overflows".into()))?)
-                    .ok_or_else(|| InventoryError::Incomplete("CR3 JPEG track sample is truncated".into()))?;
-                jpeg_inventory_into(jpeg, 0, &mut builder).map_err(|error| match error {
-                    InventoryError::Incomplete(reason) => InventoryError::Incomplete(format!("CR3 JPEG track: {reason}")),
-                    InventoryError::Unreadable(reason) => InventoryError::Unreadable(format!("CR3 JPEG track: {reason}")),
-                    InventoryError::Unsupported => InventoryError::Incomplete("CR3 JPEG track is not a JPEG".into()),
-                })?;
+                for (at, len) in track.samples {
+                    let jpeg = bytes.get(at..len).ok_or_else(|| InventoryError::Incomplete("CR3 JPEG track sample is truncated".into()))?;
+                    jpeg_inventory_into(jpeg, 0, &mut builder).map_err(|error| match error {
+                        InventoryError::Incomplete(reason) => InventoryError::Incomplete(format!("CR3 JPEG track: {reason}")),
+                        InventoryError::Unreadable(reason) => InventoryError::Unreadable(format!("CR3 JPEG track: {reason}")),
+                        InventoryError::Unsupported => InventoryError::Incomplete("CR3 JPEG track is not a JPEG".into()),
+                    })?;
+                }
             }
             Cr3TrackKind::Other([b'C', b'T', b'M', b'D']) => {
-                let Some((at, len)) = track.data else {
-                    return Err(InventoryError::Incomplete("CR3 timed metadata track has no readable sample".into()));
-                };
-                let sample = bytes
-                    .get(at..at.checked_add(len).ok_or_else(|| InventoryError::Incomplete("CR3 timed metadata range overflows".into()))?)
-                    .ok_or_else(|| InventoryError::Incomplete("CR3 timed metadata sample is truncated".into()))?;
-                for block in cr3_timed_exif_blocks(sample)? {
-                    validate_tiff_block(block, "CR3 timed Exif block")?;
-                    builder.add_exif(block)?;
+                for (at, len) in track.samples {
+                    let sample = bytes.get(at..len).ok_or_else(|| InventoryError::Incomplete("CR3 timed metadata sample is truncated".into()))?;
+                    for block in cr3_timed_exif_blocks(sample)? {
+                        validate_tiff_block(block, "CR3 timed Exif block")?;
+                        builder.add_exif(block)?;
+                    }
                 }
             }
             Cr3TrackKind::Raw { .. } | Cr3TrackKind::Other(_) => {}
