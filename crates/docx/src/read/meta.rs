@@ -37,6 +37,9 @@ impl Reader<'_> {
                 "w:removeDateAndTime" => s.remove_date_time = on_off(k),
                 "w:hideSpellingErrors" => s.hide_spelling_errors = on_off(k),
                 "w:hideGrammaticalErrors" => s.hide_grammar_errors = on_off(k),
+                "w:embedTrueTypeFonts" => s.embed_true_type_fonts = on_off(k),
+                "w:embedSystemFonts" => s.embed_system_fonts = on_off(k),
+                "w:saveSubsetFonts" => s.save_subset_fonts = on_off(k),
                 "w:compat" => {
                     s.allow_space_of_same_style_in_table = k.child("w:allowSpaceOfSameStyleInTable").is_some_and(on_off);
                     // Only Word's own setting: another `w:uri` names a different application's.

@@ -49,6 +49,9 @@ pub(super) fn settings_xml(doc: &Document, footnotes: bool, endnotes: bool, temp
     if s.page_color.is_some() || s.page_picture.is_some() {
         w.empty("w:displayBackgroundShape", &[]);
     }
+    // §17.15.1.40 / §17.15.1.41 / §17.15.1.74: after `w:displayBackgroundShape`, before
+    // `w:mirrorMargins` in CT_Settings.
+    write_font_settings(&mut w, s);
     if s.mirror_margins {
         w.empty("w:mirrorMargins", &[]);
     }
@@ -125,6 +128,20 @@ pub(super) fn settings_xml(doc: &Document, footnotes: bool, endnotes: bool, temp
     }
     w.close("w:settings");
     w.into_bytes()
+}
+
+/// The font embedding settings: `w:embedTrueTypeFonts`, `w:embedSystemFonts` and
+/// `w:saveSubsetFonts` (ECMA-376 §17.15.1.40–41, §17.15.1.74).
+fn write_font_settings(w: &mut W, s: &craft_wordmodel::Settings) {
+    if s.embed_true_type_fonts {
+        w.empty("w:embedTrueTypeFonts", &[]);
+    }
+    if s.embed_system_fonts {
+        w.empty("w:embedSystemFonts", &[]);
+    }
+    if s.save_subset_fonts {
+        w.empty("w:saveSubsetFonts", &[]);
+    }
 }
 
 fn write_note_settings(

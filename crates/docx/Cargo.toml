@@ -19,12 +19,18 @@ craft-wordmodel = { workspace = true }
 craft-xml = { workspace = true }
 base64 = "0.23"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+# The obfuscation key of an embedded font (ECMA-376 Part 1 §17.8.1).
+getrandom = "0.3"
 log = "0.4"
 # The streaming readers of the Flat OPC file and of kept parts (not yet on craft-xml's pull reader).
 quick-xml = { version = "0.41", default-features = false }
 thiserror = { workspace = true }
 unicode-bidi = "0.3"
 zeroize = "1"
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+# The browser's `crypto.getRandomValues` for the obfuscation keys of embedded fonts.
+getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [dev-dependencies]
 craft-flow = { workspace = true }

@@ -20,6 +20,8 @@ mod drawing_payload;
 mod east_asian_lang;
 mod east_asian_layout;
 mod element_budget;
+mod embed_fonts;
+mod embed_settings;
 mod emphasis_marks;
 mod empty_hyperlink_field;
 mod fixtures;
