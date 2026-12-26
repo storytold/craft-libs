@@ -498,7 +498,9 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
             return Err(FieldRefusal::Unknown.message(field));
         }
         let serde_json::Value::String(wanted) = &value else { return Err(rejected(field, &value)) };
-        let picked = self.set.saved.iter().find(|w| w.id == *wanted || w.name == *wanted);
+        // A name goes before an id: " mine " can hold the id "mine" beside a workspace named "mine".
+        let saved = &self.set.saved;
+        let picked = saved.iter().find(|w| w.name == *wanted).or_else(|| saved.iter().find(|w| w.id == *wanted));
         match picked {
             Some(w) if can_delete(&self.set, &w.id) => {
                 self.value.clone_from(&w.id);

@@ -265,7 +265,7 @@ fn a_workspace_name_refuses_some_characters_and_keeps_its_spaces() {
     assert!(set.saved.is_empty(), "a refused name saves nothing");
 
     let id = save(&mut set, "Mine").unwrap();
-    assert_ne!(save(&mut set, " Mine "), Ok(id), "a name with spaces around it is another name");
+    assert_ne!(save(&mut set, " Mine \n"), Ok(id), "a name with spaces around it is another name");
     save(&mut set, "a*?\"<>|").unwrap();
     set.save_stored("a&b.", Workspace::default(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
     let names: Vec<&str> = set.saved.iter().map(|w| w.name.as_str()).collect();

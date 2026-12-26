@@ -357,11 +357,12 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
         Ok(())
     }
 
-    /// Whether `name` can be saved: the name as given, spaces around it included, and the id of the saved workspace it
+    /// Whether `name` can be saved: the name with the spaces around it but no line break or tab there, and the id of the saved workspace it
     /// would replace (any case), if any. The first rule it breaks refuses it: a name with no character but spaces, one
     /// with `&`, `/`, `:` or `\`, one with a period, and a built-in's name, title or id or a
     /// [`reserved`](Self::reserved) name, whatever spaces are around it.
     pub fn check_name<'n>(&self, name: &'n str) -> Result<(&'n str, Option<&str>), WorkspaceError> {
+        let name = name.trim_matches(char::is_control);
         if name.contains(['&', '/', ':', '\\']) {
             return Err(WorkspaceError::SpecialCharacters);
         }
@@ -389,12 +390,12 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
     /// Save `live` under `name`, capturing `keeps`, and make it current; [`check_name`](Self::check_name) refuses
     /// the name or names the saved workspace it replaces.
     pub fn save(&mut self, name: &str, live: Workspace<P>, chrome: WorkspaceChrome, keeps: WorkspaceKeeps) -> Result<String, WorkspaceError> {
-        self.check_name(name)?;
+        let (name, _) = self.check_name(name)?;
         self.save_stored(name, live, chrome, keeps)
     }
 
     /// [`save`](Self::save) for a workspace an earlier version of the app stored: it keeps a name whose characters
-    /// [`check_name`](Self::check_name) refuses today, so moving old settings over loses no workspace.
+    /// [`check_name`](Self::check_name) refuses today. An empty name and a built-in's are refused all the same.
     pub fn save_stored(&mut self, name: &str, live: Workspace<P>, chrome: WorkspaceChrome, keeps: WorkspaceKeeps) -> Result<String, WorkspaceError> {
         let existing = self.name_holder(name)?.map(str::to_owned);
         let id = existing.clone().unwrap_or_else(|| self.free_id(&slug(name)));
