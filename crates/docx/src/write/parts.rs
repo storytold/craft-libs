@@ -54,6 +54,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         pending_mark: None,
         current_note: None,
         note_marks: Default::default(),
+        equation_notes: Vec::new(),
         toc_hold_end: false,
         toc_field: None,
         toc_begin_here: false,

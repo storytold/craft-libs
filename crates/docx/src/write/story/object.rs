@@ -53,9 +53,11 @@ impl Writer<'_> {
                     _ => None,
                 };
                 self.rev_open(w, props);
-                match crate::write::math::resolve_numbers(math, *display, &mut self.eq_number) {
-                    Some(m) => crate::write::math::write_equation(w, linear, *display, &m, color),
-                    None => crate::write::math::write_equation(w, linear, *display, math, color),
+                let with_ids = self.equation_note_ids(math);
+                let math = with_ids.as_ref().unwrap_or(math);
+                let numbered = crate::write::math::resolve_numbers(math, *display, &mut self.eq_number);
+                if !crate::write::math::write_equation(w, linear, *display, numbered.as_ref().unwrap_or(math), color) {
+                    self.equation_notes.clear();
                 }
                 self.rev_close(w, props);
             }
@@ -93,6 +95,14 @@ impl Writer<'_> {
                         w.close("w:r");
                         self.rev_close(w, props);
                     }
+                    return;
+                }
+                // The hidden reference that stands for one inside the equation just written.
+                if props.hidden == Some(true)
+                    && let Some(k) = self.equation_notes.iter().position(|n| *n == (foot, *id))
+                {
+                    self.equation_notes.remove(k);
+                    self.numbered_notes.insert((foot, *id));
                     return;
                 }
                 let nid = self.note_id(*id, foot);

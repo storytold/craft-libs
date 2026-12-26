@@ -8,7 +8,7 @@ mod mail_merge;
 pub(crate) use mail_merge::keep_rels as mail_merge_rels;
 mod settings_merge;
 pub(crate) use settings_merge::has_unowned as settings_has_unowned;
-mod math;
+pub(crate) mod math;
 mod props;
 #[cfg(test)]
 mod save_cost;
@@ -238,6 +238,9 @@ pub(crate) struct Writer<'d> {
     /// The note being written (is footnote, part id) and its remaining reference marks.
     current_note: Option<(bool, u32)>,
     note_marks: NoteMarks,
+    /// The notes (is footnote, part id) the last equation written refers to from inside, whose
+    /// hidden references after it are not written.
+    equation_notes: Vec<(bool, u32)>,
     /// Writing a TOC heading: its TOC field is held back so the entries become the field's result.
     toc_hold_end: bool,
     /// The held TOC field and its run props, opened in the first entry as Word does.
@@ -356,6 +359,27 @@ impl Writer<'_> {
             }
         };
         (idx + base).to_string()
+    }
+
+    /// `math` with the notes its kept source refers to by the ids they have in this file, when it
+    /// refers to any. Its hidden references (see `equation_notes`) come right after it.
+    fn equation_note_ids(&mut self, m: &craft_wordmodel::math::Math) -> Option<craft_wordmodel::math::Math> {
+        self.equation_notes.clear();
+        if !math::has_notes(&m.omml) {
+            return None;
+        }
+        let mut notes = Vec::new();
+        let omml = math::map_note_ids(&m.omml, &mut |foot, id| {
+            let part: u32 = id.parse().ok()?;
+            let kind = if foot { PartKind::Footnote } else { PartKind::Endnote };
+            if self.doc.parts.get(&part)?.kind != kind {
+                return None;
+            }
+            notes.push((foot, part));
+            Some(self.note_id(part, foot))
+        });
+        self.equation_notes = notes;
+        Some(craft_wordmodel::math::Math { omml, ..m.clone() })
     }
 
     fn hf_rel(&mut self, part: u32, footer: bool, rels: &mut PartRels) -> Option<String> {
