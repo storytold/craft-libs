@@ -426,7 +426,8 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
 /// of the app, and for a menu or a list of choices the app losing focus, close it too ([`popup_dismissal`]). An
 /// owned palette owns the window of a layer that takes the pointer and stays open while the app has no focus, so Windows
 /// keeps the layer above it ([`WindowSpec::owned`]). A palette without an owner changes its own level with the app's
-/// focus, and the layer's window follows it.
+/// focus, and the layer's window follows it. Where the window system puts such a palette in front of the layer's window,
+/// the app can bring that window forward again at the end of a later root pass.
 ///
 /// A layer whose size its container measured is placed before the window opens. A layer without one (a tooltip) is
 /// laid out in the popup's pass first, in the room its unplaced form has, and placed by the size it took there.

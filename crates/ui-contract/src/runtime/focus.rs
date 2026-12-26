@@ -334,6 +334,11 @@ pub(crate) struct State {
     /// The pane whose window the window cycle brought forward in the running pass: its first stop takes the focus at the
     /// end of the pass, once the window shows.
     pub(super) enter_pane: Option<Id>,
+    /// A scope with `Initial::Control` that opened with only fields in its body, and the opener that kept the focus: the
+    /// next Tab from the opener enters the scope. Dropped once the focus leaves the opener or the scope goes.
+    pub(super) tab_into: Option<(Id, StopKey)>,
+    /// The scopes from whose opener the focus moved in the running pass while they were open: they hand no Tab over.
+    pub(super) opener_left: Vec<Id>,
     pub(super) seen: FastMap<Id, u64>,
     /// A scope moved focus to its initial stop in the running pass.
     pub(super) entered: bool,
@@ -1785,6 +1790,27 @@ pub fn release_keyboard(ctx: &Context) {
             state.release_requested = true;
         }
     });
+    crate::runtime::egui::repaint::request_of(ctx, viewport(ctx));
+}
+
+/// [`release_keyboard`], for a command that fires in the same pass: the focused component gives up the focus at once, not
+/// at the pass's end, so a command fired after it (an edit command the palette's docked face picks) is offered to no
+/// component and reaches the window. A text part being edited commits its draft as on any focus loss. Outside a pass it
+/// is [`release_keyboard`].
+#[doc(hidden)]
+pub fn release_keyboard_now(ctx: &Context) {
+    if !with(ctx, |state| state.in_pass) {
+        release_keyboard(ctx);
+        return;
+    }
+    let focused = egui_focus::focused(ctx);
+    with(ctx, |state| {
+        commit_focused_stop(state);
+        state.focus_now = None;
+    });
+    if let Some(widget) = focused {
+        egui_focus::surrender(ctx, widget);
+    }
     crate::runtime::egui::repaint::request_of(ctx, viewport(ctx));
 }
 

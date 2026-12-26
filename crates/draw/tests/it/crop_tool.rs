@@ -364,6 +364,60 @@ fn the_pens_eraser_end_standing_in_for_the_tool_keeps_the_frame_pending_until_th
 }
 
 #[trial]
+fn a_second_swap_gives_back_the_frame_of_another_ratio_a_box_undo_left() {
+    let rig = Rig::new(classic());
+    let mut host = rig.host.borrow_mut();
+    let Host { tool, settings, document, .. } = &mut *host;
+    let start = upright(100.0, 50.0, 260.0, 250.0);
+    // A square ratio is its own swap: the frame the first swap made already has it.
+    for (width, height) in [(3.0, 2.0), (1.0, 1.0)] {
+        let (mut chosen, mut swapped) = (settings.clone(), settings.clone());
+        chosen.ratio = CropRatio::sides(width, height);
+        swapped.ratio = CropRatio::sides(height, width);
+        tool.crop_to(start);
+        tool.refit(&chosen, document, &units(), false);
+        assert!(tool.undo(), "the frame goes back, the ratio stays");
+        tool.swap_frame(&swapped, document, &units());
+        assert_ne!(tool.frame(), Some(start));
+        tool.swap_frame(&chosen, document, &units());
+        assert_eq!(tool.frame(), Some(start), "{width} : {height}: the second swap gives the frame back");
+    }
+}
+
+#[trial]
+fn another_document_or_canvas_size_ends_the_sequence_of_swaps() {
+    let (mut wide, mut tall) = (classic(), classic());
+    wide.ratio = CropRatio::sides(3.0, 2.0);
+    tall.ratio = CropRatio::sides(2.0, 3.0);
+    // Moved off the largest frame of its ratio; turned, it is the default frame of the swapped ratio.
+    let start = upright(50.0, 50.0, 350.0, 250.0);
+    for other in [document(2), sized(1, 500.0, 400.0)] {
+        let mut rig = Rig::new(wide.clone());
+        let after = {
+            let mut host = rig.host.borrow_mut();
+            let Host { tool, settings, document, .. } = &mut *host;
+            tool.crop_to(start);
+            *settings = tall.clone();
+            tool.swap_frame(settings, document, &units());
+            let after = tool.frame();
+            // Back to the default frame: the other document then drops nothing that was drawn.
+            assert!(tool.undo() && tool.undo() && tool.session().is_default());
+            after
+        };
+        rig.host.borrow_mut().document = other;
+        rig.run();
+        rig.host.borrow_mut().document = document(1);
+        rig.run();
+        assert_eq!(rig.frame(), after, "the rebuilt default frame is the one the swap made");
+        let mut host = rig.host.borrow_mut();
+        let Host { tool, document, .. } = &mut *host;
+        tool.swap_frame(&wide, document, &units());
+        let frame = tool.frame().expect("a frame");
+        assert!((frame.rect.width() - SIZE.width).abs() < 1e-6, "{other:?}: a new sequence, not the frame from before, got {frame:?}");
+    }
+}
+
+#[trial]
 fn the_default_frame_fits_the_ratio_and_follows_the_selection() {
     // A new default frame fits the saved ratio about its centre.
     let mut square = classic();

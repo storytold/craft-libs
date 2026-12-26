@@ -253,6 +253,8 @@ fn ratio_and_size(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         if let Some(change) = ratio {
             if change.cancelled {
                 run.tool.cancel_refit(run.document, &document);
+            } else if change.swapped {
+                events.extend(run.tool.swap_frame(run.document, &document, &units));
             } else {
                 events.extend(run.tool.refit(run.document, &document, &units, change.editing));
             }

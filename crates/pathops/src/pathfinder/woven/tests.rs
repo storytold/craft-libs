@@ -277,7 +277,7 @@ fn an_outline_cut_off_covers_the_same_points() {
     // A curve that rises to the limit and has a handle past it.
     let handle = PathData::from_bezpath(&BezPath::from_svg("M-50 0C-20 126 20 88 50 100L50 -50L-50 -50Z").unwrap());
     for area in [ring, folded, around, handle] {
-        let (whole, cut) = (fill_bezpath(&area), held_within(&area, limit));
+        let (whole, cut) = (fill_bezpath(&area), held_within(&area, limit, limit));
         assert!(reach(&whole) > limit && reach(&cut) <= limit * (1.0 + 1e-12), "{cut:?}");
         for rule in [FillRule::NonZero, FillRule::EvenOdd] {
             // Off the straight edges.
@@ -288,7 +288,52 @@ fn an_outline_cut_off_covers_the_same_points() {
         }
     }
     let near = rect(-100.0, 5.0, 60.0, 100.0);
-    assert_eq!(held_within(&near, limit), fill_bezpath(&near));
+    assert_eq!(held_within(&near, limit, limit), fill_bezpath(&near));
+}
+
+/// Cutting an outline off adds no joints to its curves that stay within the limit, though their handles lie past it.
+#[test]
+fn an_outline_cut_off_gains_no_joints_inside() {
+    let at = |x: f64, y: f64| format!("{} {}", x / 100.0 * AREA_REACH, y / 100.0 * AREA_REACH);
+    // One curve rises all the way to the limit, and the other one turns below it.
+    for (h2, end) in [((20.0, 88.0), (50.0, 100.0)), ((20.0, 126.0), (50.0, 0.0))] {
+        let curve = format!("M{}C{} {} {}", at(-50.0, 0.0), at(-20.0, 126.0), at(h2.0, h2.1), at(end.0, end.1));
+        let svg = format!("{curve}L{}L{}Z", at(50.0, -50.0), at(-50.0, -50.0));
+        let whole = BezPath::from_svg(&svg).unwrap();
+        let cut = held_within(&PathData::from_bezpath(&whole), AREA_REACH, TOLERANCE_REACH);
+        assert_eq!(cut.segments().count(), whole.segments().count(), "{cut:?}");
+        assert_eq!(eps_for([&cut]), eps_for([&BezPath::new()]), "{cut:?}");
+    }
+}
+
+/// Areas that cut the pieces of Divide with an open path into too many edges are left out, whether they cut one
+/// piece or several.
+#[test]
+fn divide_counts_the_edges_that_areas_make() {
+    let line = PathData::single(SubPath::polyline(&[Point::new(0.0, 1000.0), Point::new(10.0, 1000.0)], false));
+    let strips = |x: f64, n: usize| {
+        (0..n).map(|i| 2.0 * i as f64 + 1.0).flat_map(move |i| {
+            let size = 2.0 * n as f64 + 1.0;
+            [rect(x + i, -1.0, x + i + 1.0, size + 1.0), rect(x - 1.0, i, x + size + 1.0, i + 1.0)].map(|r| raised(0, r))
+        })
+    };
+    // `n` strips each way have 2n lines each way, and each is cut into 2n + 1 edges or more over the piece.
+    let edges = |n: usize| 4 * n * (2 * n + 1);
+    for (pieces, n) in [(1, 128), (2, 91)] {
+        assert!(pieces * edges(n) > crate::SHAPE_BUILDER_MAX_MAP_EDGES);
+        let x = |i: usize| 1000.0 * i as f64;
+        let row = || {
+            let size = 2.0 * n as f64 + 1.0;
+            PathData::new((0..pieces).flat_map(|i| rect(x(i), 0.0, x(i) + size, size).subpaths).collect())
+        };
+        let shapes = [shape(row(), 1), shape(row(), 2), shape(line.clone(), 9)];
+        let plain = pathfinder_with(Op::Divide, &shapes, 0.01);
+        assert_eq!(plain.len(), pieces);
+        let few = [weave(0, 2, (0..pieces).flat_map(|i| strips(x(i), 2)).collect())];
+        assert!(pathfinder_woven(Op::Divide, &shapes, &few, 0.01).iter().any(|s| s.key == 1), "{pieces} pieces");
+        let many = [weave(0, 2, (0..pieces).flat_map(|i| strips(x(i), n)).collect())];
+        assert_eq!(pathfinder_woven(Op::Divide, &shapes, &many, 0.01), plain, "{pieces} pieces");
+    }
 }
 
 /// An area that can't be swept leaves the shapes as they lie in the stack. One with points that are not
