@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: gap bridges do not count toward a merge's segment limit
+
+- `FaceMerger::with_gap` and `with_gap_report` count only the art's own segments toward `SHAPE_BUILDER_MAX_SEGMENTS`, as
+  the Shape Builder does. The temporary bridges counted too, so art just under the limit had its faces found in the
+  planar map and then united from their outlines, which can leave a hairline gap or a spur where they met.
+
 ### craft-ps: a large CIDFont no longer runs an EPS into the step limit
 
 - The reader remembers unchanged data from a TrueType CIDFont so it can reuse the data for new characters and sizes
