@@ -13,8 +13,8 @@ use std::sync::Arc;
 use craft_behavior::{IconId, Selection};
 use craft_host::Section;
 use craft_ui::contract::{
-    ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, NoValue, Outcome, Pad, Pattern, Props, Remember as _, SelectMode, Show as _,
-    ShowCollection as _, ShowContainer as _, Sizing,
+    ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, LeastHeight, NoValue, Notch, Outcome, Pad, Pattern, Props, Remember as _,
+    SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft_ui::display::{Shade, Spinner, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -281,8 +281,6 @@ impl Outcome for GlyphsPanelOutput {
 const RECENT_LIMIT: usize = 25;
 /// The cell size of the grid and its zoom: factors of the medium thumbnail.
 pub const ZOOM: TileZoom = TileZoom::bounded(1.0, 2.625, 0.125, 1.25);
-/// The cells of the recents strip, as a factor of the medium thumbnail.
-const RECENT_ZOOM: f64 = 0.75;
 /// The room round a glyph in its cell, as a fraction of the cell.
 const GLYPH_INSET_RATIO: f32 = 0.1;
 /// The most columns the alternates popup lays its cells in.
@@ -321,6 +319,11 @@ struct CellsCache {
     revision: u64,
     cells: Arc<Vec<GlyphCell>>,
 }
+
+/// The recents row shows its start in the next pass: a glyph of the grid was used and is the first of them now. A glyph
+/// used in the row itself leaves the row where it is, under the pointer.
+#[derive(Clone, Copy, Default)]
+struct RecentToStart(bool);
 
 /// The tile selection of the main grid and the host's last mark in the shown cells.
 #[derive(Clone, Default)]
@@ -571,6 +574,48 @@ impl<'a> GlyphsPanel<'a> {
             let (held_family, held_style) = (read_bind(&mut family, cx).unwrap_or_default(), read_bind(&mut style, cx).unwrap_or_default());
             let (mut face_family, mut face_style) = (held_family.clone(), held_style.clone());
 
+            // Recently used: one row of cells of the grid's default size, whatever the grid's zoom. The row is as high while it
+            // is empty, so the first glyph used does not move the grid; more glyphs than fit scroll in it.
+            let recent = recent_cells(&state.recent);
+            let plain = CellInfo::default();
+            let to_start = std::mem::take(cx.memory::<RecentToStart>()).0;
+            let recent_face = (held_family.as_str(), held_style.as_str());
+            let mut activated: Option<GlyphCell> = None;
+            let strip = || {
+                TileGrid::<usize>::new(words.recent.clone())
+                    .thumb_size(ThumbSize::Medium)
+                    .zoom(GridZoom::Fixed(ZOOM.default_value()))
+                    .caption(CaptionPlace::None)
+                    .select(SelectMode::Single)
+                    .activate(ActivateOn::Click)
+            };
+            // The cells are square: a row is as high as a column is wide. A wheel notch moves by a cell, without the inset
+            // the grid has over and under its cells, so it always ends on a whole line.
+            let row = strip().column_width(ui);
+            let notch = Notch::ViewShare(1.0 - 2.0 * env.tokens.space.gap.inline / row);
+            let mut events = Vec::new();
+            let well = Row::new()
+                .id(ui.scope_id().with("recent-glyphs"))
+                .fill_width()
+                .surface(SurfaceKind::Sunken)
+                .pad(Pad::Control)
+                .least_height(LeastHeight::Points(row))
+                .room_height(row + 2.0 * env.tokens.space.pad.control);
+            well.show(ui, |ui, _| {
+                let strip = strip().notch(notch);
+                let strip = if to_start { strip.reveal(0) } else { strip };
+                let shown = strip.show_items(ui, &Cells(&recent), &mut |key, _| cell_tile(&ctx, source, &words, recent_face, recent[*key], &plain));
+                events.extend(shown.response.events);
+            });
+            for event in events {
+                if let CollectionEvent::Activate(key) = event
+                    && let Some(&cell) = recent.get(key)
+                {
+                    activated = Some(cell);
+                }
+            }
+            let used_in_row = activated.is_some();
+
             let compact = ui.available_width() < env.tokens.size.length.field.md;
             let picker_ids = ui.scope_id().with("glyph-pickers");
             let mut font_controls = |ui: &mut Ui| {
@@ -603,6 +648,10 @@ impl<'a> GlyphsPanel<'a> {
                 write_bind(&mut style, cx, face_style.clone(), "Glyphs style");
             }
             font_changed = face_family != held_family || face_style != held_style;
+            if font_changed {
+                // The recents over the lists are drawn already, in the face before the pick.
+                ctx.request_repaint();
+            }
             let face = (face_family.as_str(), face_style.as_str());
 
             // A category the face no longer offers shows the whole font.
@@ -629,31 +678,6 @@ impl<'a> GlyphsPanel<'a> {
                 Row::new().id(picker_ids.with("category-controls")).fill_width().show(ui, |ui, _| category_controls(ui));
             }
             state.category = category;
-
-            // Recently used.
-            Text::new(words.recent.clone()).show(ui);
-            let recent = recent_cells(&state.recent);
-            let plain = CellInfo::default();
-            let mut activated: Option<GlyphCell> = None;
-            let strip = TileGrid::<usize>::new(words.recent.clone())
-                .thumb_size(ThumbSize::Medium)
-                .zoom(GridZoom::Fixed(RECENT_ZOOM))
-                .caption(CaptionPlace::None)
-                .select(SelectMode::Single)
-                .activate(ActivateOn::Click)
-                .sizing(craft_ui::contract::Sizing::FillWidth)
-                .surface(SurfaceKind::Sunken)
-                .pad(Pad::Control)
-                .show_items(ui, &Cells(&recent), &mut |key, _| cell_tile(&ctx, source, &words, face, recent[*key], &plain))
-                .response
-                .events;
-            for event in strip {
-                if let CollectionEvent::Activate(key) = event
-                    && let Some(&cell) = recent.get(key)
-                {
-                    activated = Some(cell);
-                }
-            }
 
             // The grid. One revision read serves the pass: a menu cell is stamped with the revision its list was read
             // at, so a source that moves on mid-pass cannot give an old glyph id the new revision.
@@ -788,6 +812,10 @@ impl<'a> GlyphsPanel<'a> {
                     state.recent.retain(|g| *g != glyph);
                     state.recent.insert(0, glyph);
                     state.recent.truncate(RECENT_LIMIT);
+                    if !used_in_row {
+                        *cx.memory::<RecentToStart>() = RecentToStart(true);
+                        ctx.request_repaint();
+                    }
                 }
                 activated_out = Some(cell);
             }
