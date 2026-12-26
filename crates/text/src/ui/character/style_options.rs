@@ -333,7 +333,11 @@ fn indent_row(lengths: &Lengths<'_>, ui: &mut Ui, row: LengthRow<'_>, checked: b
     let Some(out) = lengths.row_output(ui, row, None, fine_step.then_some(INDENT_DECIMALS), RowMode::Panel, look) else {
         return Default::default();
     };
-    let alerts = if checked { RowAlerts { out_of_range: out.out_of_range, invalid_entry: out.invalid_entry } } else { RowAlerts::default() };
+    let alerts = if checked {
+        RowAlerts { out_of_range: out.out_of_range, invalid_entry: out.invalid_entry, ..RowAlerts::default() }
+    } else {
+        RowAlerts::default()
+    };
     (out.edit.events, alerts)
 }
 
