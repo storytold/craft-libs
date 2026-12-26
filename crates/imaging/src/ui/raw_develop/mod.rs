@@ -36,7 +36,7 @@ use craft_behavior::edit_history::Step;
 use craft_behavior::kurbo::Rect as DocRect;
 use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed, PixelSize, Selection};
 use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerCache, SamplerEvent};
-use craft_host::target::WindowChrome;
+use craft_host::target::{Os, WindowChrome};
 use craft_theme::{ControlSize, TypeRole};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ToolHost, ViewCommands, ZoomTool};
@@ -47,12 +47,13 @@ use craft_ui::dialog::{
 };
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::patterns::form_dialogs::ResetFooter;
 use craft_ui::primitives::Checker;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FirePhase};
 use craft_ui::runtime::env::{Env, Label, WheelScope, with_env};
 use craft_ui::runtime::memory::{SaveKey, run_value, saved_value, set_run_value, set_saved_value};
 use craft_ui::runtime::pending::Pending;
-use craft_ui::runtime::windows::WindowSpec;
+use craft_ui::runtime::windows::{WindowSpec, os_of};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
 use egui::{Context, Id, Ui};
@@ -357,6 +358,8 @@ enum Footer {
     Save,
     Load,
     Cancel,
+    /// Cancel while Alt is held.
+    Reset,
 }
 
 /// A change the passes ask of the workspace, applied after the dialog has been shown.
@@ -392,7 +395,8 @@ enum Action {
 /// Keys: Y shows the picture before the settings while held, and \ (or the Show Before button under the preview) until
 /// pressed again; the wheel over the settings scrolls them and moves no value; S, H and Z pick the Color Sampler, Hand
 /// and Zoom tools; U and O toggle the clipping warnings ([`ScopeCommand`]); ⌘Z and ⇧⌘Z step the history; Enter OK;
-/// Esc Cancel.
+/// Esc Cancel. While Alt is held, Cancel is Reset: every raw goes back to the settings it opened with, as one history step,
+/// and the window stays open.
 ///
 /// The filmstrip selects several raws beside the one shown ([`RawFilmstrip::selected`], ⌘A selects all of them): an edit
 /// changes what it changed on each selected raw too, in the same history step, and reports their settings
@@ -691,6 +695,13 @@ impl RawDevelopWorkspace {
     /// The raw shown before keeps its settings and demosaic in the filmstrip, and `current` is selected alone.
     pub fn show_item(&mut self, current: usize, settings: RawDevelopSettings, original: RawDevelopSettings, demosaic: Option<Demosaic>) {
         let left = self.current;
+        // A tile that came without settings and that no edit has reached opens with these: the resets give them back.
+        if self.items.get(current).is_some_and(Option::is_none)
+            && let Some(item) = self.filmstrip.get_mut(current)
+            && item.settings.is_none()
+        {
+            item.settings = Some(settings.clone());
+        }
         let items = Arc::make_mut(&mut self.items);
         if let Some(slot) = items.get_mut(left) {
             *slot = Some(self.settings.clone());
@@ -714,7 +725,7 @@ impl RawDevelopWorkspace {
         self.diagnostic = None;
     }
 
-    /// The filmstrip's tiles; their `settings` are the ones they came with ([`item_settings`](Self::item_settings) has
+    /// The filmstrip's tiles; their `settings` are the ones they came with, or were first shown with ([`item_settings`](Self::item_settings) has
     /// them as edits left them), their `demosaic` the one now.
     pub fn filmstrip(&self) -> &[RawFilmItem] {
         &self.filmstrip
@@ -1195,14 +1206,20 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let title: Label = FullWindowTitle::new(name).subject(self.subject_label(&env, &words)).zoom(self.view.zoom_percent()).label(&env);
         // A held OK files its answer for the app and keeps the workspace open until the app answers; the buttons that finish wait meanwhile.
         let finishing = |button: FooterButton| button.stays_open(hold_ok).enabled(!ok_waits);
-        let mut plan =
-            vec![(Footer::Finish(self.target.accept()), finishing(FooterButton::new(self.target_label(&words, &common), DialogRole::Accept)))];
+        let accept = finishing(FooterButton::new(self.target_label(&words, &common), DialogRole::Accept));
+        let reset_footer = ResetFooter::new(ui, None, true);
+        let resetting = reset_footer.resetting();
+        let [accept, second] = reset_footer.buttons(accept, resetting && !ok_waits && !self.opening_plan().changes.is_empty());
+        let mut plan = vec![(Footer::Finish(self.target.accept()), accept)];
         if self.target == RawTarget::OpenRaw {
             plan.push((Footer::Finish(RawFinish::Done), finishing(FooterButton::new(words.done.clone(), DialogRole::Other))));
         }
         plan.push((Footer::Save, FooterButton::new(words.save_settings.clone(), DialogRole::Other).stays_open(true)));
         plan.push((Footer::Load, FooterButton::new(words.load_settings.clone(), DialogRole::Other).stays_open(true)));
-        plan.push((Footer::Cancel, FooterButton::new(common.cancel.clone(), DialogRole::Cancel)));
+        // Reset (`Other`) stands where Cancel does, so no other button comes under the pointer as Alt goes down: Windows
+        // puts Cancel before the other answers, the other systems after them.
+        let at = if os_of(&ctx) == Os::Windows { 1 } else { plan.len() };
+        plan.insert(at, (if resetting { Footer::Reset } else { Footer::Cancel }, second));
         let (kinds, buttons): (Vec<Footer>, Vec<FooterButton>) = plan.into_iter().unzip();
 
         let settings_hash_key = settings_hash(&[format!("{:?}", (&self.settings, self.demosaic)).as_bytes()]);
@@ -1641,6 +1658,11 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         match footer {
             Some(Footer::Save) => events.push(RawDevelopEvent::SaveSettings),
             Some(Footer::Load) => events.push(RawDevelopEvent::LoadSettings),
+            Some(Footer::Reset) => {
+                self.apply_changes(self.opening_plan().changes, Arc::from(words.reset_to_open.as_str()));
+                events.append(&mut self.queued);
+                craft_ui::runtime::frame::request_repaint(&ctx);
+            }
             _ => {}
         }
         let finish = match footer {
@@ -2020,6 +2042,12 @@ impl RawDevelopWorkspace {
             RawDevelopCommands::PasteSettings => self.copied.as_ref().map(|copied| sync::copy_fields(&copied.settings, now, &copied.fields)),
             _ => None,
         })
+    }
+
+    /// What the footer's Reset gives the raws: each, selected or not, the settings it had when the window opened.
+    fn opening_plan(&self) -> Plan {
+        let all = if self.filmstrip.is_empty() { vec![self.current] } else { (0..self.filmstrip.len()).collect() };
+        self.plan_for(all, false, |index, _| Some(self.opened_of(index)))
     }
 
     /// What Synchronize gives each other selected raw: the shown raw's `fields`.
