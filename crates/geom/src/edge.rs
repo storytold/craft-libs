@@ -12,62 +12,49 @@
 
 use kurbo::{Point, Vec2};
 
+/// The largest power of two at or below `m`: dividing finite coordinates by it is exact and
+/// leaves their magnitudes under two, so products, differences and dot products of the scaled
+/// coordinates stay finite. Zero and subnormal magnitudes give `1`.
+fn scale_for(m: f64) -> f64 {
+    let exp = (m.to_bits() >> 52) & 0x7ff;
+    if exp == 0 { 1.0 } else { f64::from_bits(exp << 52) }
+}
+
 /// Distance from `p` to the finite segment `a`–`b`.
 pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
-    // An endpoint is on the segment itself: the rounded projection must not move it off it.
+    // An endpoint is on the segment itself.
     if p == a || p == b {
         return 0.0;
     }
-    let (v, d) = (b - a, p - a);
-    let s = v.x.abs().max(v.y.abs());
-    if s > 0.0 && s.is_finite() && d.x.is_finite() && d.y.is_finite() {
-        // Scale the direction before dotting, so a long segment's squared length or the
-        // sample's dot product cannot overflow to infinity and turn the projection into NaN.
-        // A short nonzero segment is a segment: only an exact zero length takes the fallback.
-        // Divide component-wise: `Vec2 / f64` multiplies by the reciprocal, which overflows for
-        // a subnormal length and turns a zero component into `0 * inf` = NaN.
-        let u = Vec2::new(v.x / s, v.y / s);
-        let t = (d.dot(u) / s / u.hypot2()).clamp(0.0, 1.0);
-        // A projection clamped to an end is measured from that end; an interior one keeps the
-        // residual `v * t - d` rather than `a + v * t - p`, since adding the origin and
-        // subtracting it again loses a small offset when the coordinates are large.
-        // `f64::hypot` rather than `Vec2::hypot`, which squares: a far sample's distance stays finite.
-        return if t <= 0.0 {
-            f64::hypot(d.x, d.y)
-        } else if t >= 1.0 {
-            f64::hypot(p.x - b.x, p.y - b.y)
-        } else {
-            let r = v * t - d;
-            f64::hypot(r.x, r.y)
-        };
-    }
-    // A zero-length segment: the distance is to that point, at full precision.
-    if a == b {
-        return f64::hypot(d.x, d.y);
-    }
-    // A span or sample offset whose subtraction overflowed: measure in coordinates scaled by
-    // their largest magnitude, where every difference stays finite.
+    // Measure in coordinates divided by a power of two at or above the largest magnitude: the
+    // division is exact, so differences and dot products stay finite, and the projection is
+    // compared through absolute dot products with the ends, so a small offset next to a large
+    // origin is not lost to the subtraction. A zero-length segment measures from `a` directly.
     let m = a.x.abs().max(a.y.abs()).max(b.x.abs()).max(b.y.abs()).max(p.x.abs()).max(p.y.abs());
-    if !m.is_finite() || m <= 0.0 {
-        return f64::hypot(d.x, d.y);
+    if !m.is_finite() {
+        return f64::hypot(p.x - a.x, p.y - a.y);
     }
-    let (a, b, p) = (Point::new(a.x / m, a.y / m), Point::new(b.x / m, b.y / m), Point::new(p.x / m, p.y / m));
-    let v = b - a;
-    let s = v.x.abs().max(v.y.abs());
-    if s <= 0.0 {
-        // The ends are indistinguishable after scaling: measure from `a`.
-        return f64::hypot(p.x - a.x, p.y - a.y) * m;
+    let s = scale_for(m);
+    let (ax, ay, bx, by, px, py) = (a.x / s, a.y / s, b.x / s, b.y / s, p.x / s, p.y / s);
+    let (vx, vy) = (bx - ax, by - ay);
+    let span = vx.abs().max(vy.abs());
+    if span <= 0.0 {
+        return f64::hypot(p.x - a.x, p.y - a.y);
     }
-    let u = Vec2::new(v.x / s, v.y / s);
-    let t = ((p - a).dot(u) / s / u.hypot2()).clamp(0.0, 1.0);
-    let r = if t <= 0.0 {
-        p - a
-    } else if t >= 1.0 {
-        p - b
-    } else {
-        v * t - (p - a)
-    };
-    f64::hypot(r.x, r.y) * m
+    // A direction proportional to the span, divided component-wise so a subnormal span cannot
+    // overflow a reciprocal; its length is between one and the square root of two.
+    let (ux, uy) = (vx / span, vy / span);
+    let along = |ox: f64, oy: f64| ux * px + uy * py - (ux * ox + uy * oy);
+    if along(ax, ay) <= 0.0 {
+        return f64::hypot(px - ax, py - ay) * s;
+    }
+    if along(bx, by) >= 0.0 {
+        return f64::hypot(px - bx, py - by) * s;
+    }
+    // Interior: the perpendicular offset from the line through the ends, measured from absolute
+    // dot products so the offset is not cancelled by the origin.
+    let across = (-uy * px + ux * py) - (-uy * ax + ux * ay);
+    across.abs() / f64::hypot(ux, uy) * s
 }
 
 /// One edge: a finite segment and its unit direction and normal.
@@ -100,9 +87,25 @@ impl EdgeLine {
         Some(EdgeLine { from, to, dir, normal: Vec2::new(-dir.y, dir.x) })
     }
 
+    /// `p` in the edge's own frame: its offset along `dir` from `from`, and its signed offset
+    /// from the edge's line along `normal`.
+    ///
+    /// The coordinates are divided by a power of two at or above the largest magnitude of `p`
+    /// and `from`, so the division is exact and the dot products with the unit direction and
+    /// normal stay finite. Both offsets are dotted from the absolute coordinates rather than
+    /// from `p - from`, which would lose a small offset next to a large origin.
+    fn frame(&self, p: Point) -> (f64, f64) {
+        let m = p.x.abs().max(p.y.abs()).max(self.from.x.abs()).max(self.from.y.abs());
+        let s = scale_for(m);
+        let (px, py, fx, fy) = (p.x / s, p.y / s, self.from.x / s, self.from.y / s);
+        let along = (self.dir.x * px + self.dir.y * py - (self.dir.x * fx + self.dir.y * fy)) * s;
+        let across = (self.normal.x * px + self.normal.y * py - (self.normal.x * fx + self.normal.y * fy)) * s;
+        (along, across)
+    }
+
     /// Perpendicular distance from `p` to the infinite line the segment lies on.
     pub fn distance(&self, p: Point) -> f64 {
-        (p - self.from).cross(self.dir).abs()
+        self.frame(p).1.abs()
     }
 
     /// Distance from `p` to the finite segment (past an end counts the along-axis gap too).
@@ -112,7 +115,11 @@ impl EdgeLine {
 
     /// The point of the infinite line nearest `p`.
     pub fn project(&self, p: Point) -> Point {
-        self.from + self.dir * (p - self.from).dot(self.dir)
+        let m = p.x.abs().max(p.y.abs()).max(self.from.x.abs()).max(self.from.y.abs());
+        let s = scale_for(m);
+        let (px, py, fx, fy) = (p.x / s, p.y / s, self.from.x / s, self.from.y / s);
+        let along = self.dir.x * (px - fx) + self.dir.y * (py - fy);
+        Point::new((fx + self.dir.x * along) * s, (fy + self.dir.y * along) * s)
     }
 }
 
@@ -296,9 +303,7 @@ impl EdgeDistances {
             if d > self.max[i] {
                 self.max[i] = d;
             }
-            // The along-edge coordinate directly from `from`: rebuilding the projected point
-            // adds the edge's origin and subtracts it again, losing the offset at large origins.
-            let at = (p - e.from).dot(e.dir);
+            let at = e.frame(p).0;
             let entry = self.extrema[i].get_or_insert(Extrema { lo: at, hi: at, start: sample, end: sample });
             if at < entry.lo {
                 entry.lo = at;
@@ -335,9 +340,9 @@ pub fn snap_outlines_along(outlines: &[Vec<Point>], edges: &[EdgeLine], tol: f64
 fn side_reaches(points: &[Point], e: &EdgeLine, contact: f64, lo: f64, hi: f64, shift: f64) -> bool {
     let mut previous: Option<(bool, f64)> = None;
     for p in points {
-        let v = Vec2::new(p.x, p.y);
-        let facing = (v.dot(e.normal) - contact).abs() <= 1e-6;
-        let a = v.dot(e.dir) + shift;
+        let (along, across) = e.frame(*p);
+        let facing = (across - contact).abs() <= 1e-6;
+        let a = along + shift;
         if facing && a >= lo - 1e-6 && a <= hi + 1e-6 {
             return true;
         }
@@ -369,19 +374,18 @@ fn snap_points_along(points: &[Point], edges: &[EdgeLine], tol: f64, axis: usize
     let along = if axis == 0 { Vec2::new(1.0, 0.0) } else { Vec2::new(0.0, 1.0) };
     let mut best: Option<(f64, Vec2)> = None;
     for edge in edges {
-        let (mut off_lo, mut off_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut across_lo, mut across_hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for p in points {
-            let o = Vec2::new(p.x, p.y).dot(edge.normal);
-            off_lo = off_lo.min(o);
-            off_hi = off_hi.max(o);
+            let (_, across) = edge.frame(*p);
+            across_lo = across_lo.min(across);
+            across_hi = across_hi.max(across);
         }
-        let (lo, hi) = (Vec2::new(edge.from.x, edge.from.y).dot(edge.dir), Vec2::new(edge.to.x, edge.to.y).dot(edge.dir));
-        let line = Vec2::new(edge.from.x, edge.from.y).dot(edge.normal);
+        let (lo, hi) = (0.0, edge.frame(edge.to).0);
         // An outline the line runs through is already aligned.
-        let (gap, side, above) = if off_hi <= line {
-            (line - off_hi, off_hi, true)
-        } else if off_lo >= line {
-            (off_lo - line, off_lo, false)
+        let (gap, side, above) = if across_hi <= 0.0 {
+            (-across_hi, across_hi, true)
+        } else if across_lo >= 0.0 {
+            (across_lo, across_lo, false)
         } else {
             continue;
         };
@@ -441,22 +445,21 @@ fn snap_points(points: &[Point], edges: &[EdgeLine], tol: f64) -> Option<(f64, V
     let tol = finite_tol(tol)?;
     let mut best: Option<(f64, Vec2)> = None;
     for e in edges {
-        let (mut off_lo, mut off_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut across_lo, mut across_hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for p in points {
-            let o = Vec2::new(p.x, p.y).dot(e.normal);
-            off_lo = off_lo.min(o);
-            off_hi = off_hi.max(o);
+            let (_, across) = e.frame(*p);
+            across_lo = across_lo.min(across);
+            across_hi = across_hi.max(across);
         }
-        let (lo, hi) = (Vec2::new(e.from.x, e.from.y).dot(e.dir), Vec2::new(e.to.x, e.to.y).dot(e.dir));
-        let line = Vec2::new(e.from.x, e.from.y).dot(e.normal);
+        let (lo, hi) = (0.0, e.frame(e.to).0);
         // Whichever side the outline is on, the points nearest the line are the ones that land on
         // it. An outline the line runs through is already aligned.
-        let (gap, delta, contact) = if off_hi <= line {
-            let gap = line - off_hi;
-            (gap, e.normal * gap, off_hi)
-        } else if off_lo >= line {
-            let gap = off_lo - line;
-            (gap, -e.normal * gap, off_lo)
+        let (gap, delta, contact) = if across_hi <= 0.0 {
+            let gap = -across_hi;
+            (gap, e.normal * gap, across_hi)
+        } else if across_lo >= 0.0 {
+            let gap = across_lo;
+            (gap, -e.normal * gap, across_lo)
         } else {
             continue;
         };
@@ -482,24 +485,20 @@ pub fn outline_contact(outlines: &[Vec<Point>], edges: &[EdgeLine]) -> bool {
             continue;
         }
         for e in edges {
-            let (mut off_lo, mut off_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            let (mut across_lo, mut across_hi) = (f64::INFINITY, f64::NEG_INFINITY);
             for p in points {
-                let o = Vec2::new(p.x, p.y).dot(e.normal);
-                off_lo = off_lo.min(o);
-                off_hi = off_hi.max(o);
+                let (_, across) = e.frame(*p);
+                across_lo = across_lo.min(across);
+                across_hi = across_hi.max(across);
             }
-            let (lo, hi) = (Vec2::new(e.from.x, e.from.y).dot(e.dir), Vec2::new(e.to.x, e.to.y).dot(e.dir));
-            let line = Vec2::new(e.from.x, e.from.y).dot(e.normal);
-            let contact = if (off_hi - line).abs() <= 1e-6 {
-                off_hi
-            } else if (off_lo - line).abs() <= 1e-6 {
-                off_lo
+            let (lo, hi) = (0.0, e.frame(e.to).0);
+            let contact = if across_hi.abs() <= 1e-6 {
+                across_hi
+            } else if across_lo.abs() <= 1e-6 {
+                across_lo
             } else {
                 continue;
             };
-            if (contact - line).abs() > 1e-6 {
-                continue;
-            }
             if side_reaches(points, e, contact, lo, hi, 0.0) {
                 return true;
             }
@@ -766,6 +765,15 @@ mod tests {
         assert_eq!(huge.segment_distance(Point::new(5.0, 5.0)), 0.0, "a point on the segment is at distance zero");
         let measured = EdgeDistances::measure(&[(5.0, 5.0, 0.5)], &[huge, huge]);
         assert_eq!(measured.nearest(), Some((0, 0.0)), "the stroke maximum is zero");
+        // A sample inside a large span whose offset is below the span's rounding is still on the
+        // segment, not past its end.
+        let (a, b) = (Point::new(-1e16, 0.0), Point::new(0.0, 0.0));
+        assert_eq!(segment_distance(Point::new(-1.0, 0.0), a, b), 0.0, "inside the span is on it");
+        // The interior offset of a huge diagonal edge keeps its perpendicular distance.
+        let (a, b) = (Point::new(-1e200, -1e200), Point::new(1e200, 1e200));
+        let want = 5.0 / std::f64::consts::SQRT_2;
+        assert!((segment_distance(Point::new(5.0, 0.0), a, b) - want).abs() < 1e-6, "the perpendicular offset");
+        assert!((segment_distance(Point::new(5.0, 0.0), b, a) - want).abs() < 1e-6, "in the other orientation too");
         // A sample 5 pt off a long horizontal edge keeps its distance instead of losing it to NaN.
         let e = EdgeLine::new(Point::new(-1e150, 0.0), Point::new(1e150, 0.0)).expect("a long edge");
         let measured = EdgeDistances::measure(&[(0.0, 5.0, 0.5)], &[e, e]);
@@ -889,6 +897,27 @@ mod tests {
         assert_eq!(snap_outlines_along(&[near.clone(), touching.clone()], &edges, 8.0, 0), Some(Vec2::ZERO), "and along the axis too");
         // The single outline keeps its own rule: one already on the edge snaps nowhere.
         assert!(snap_outline(&touching, &edges, 8.0).is_none());
+    }
+
+    /// An edge or sample near `f64::MAX` keeps finite distances and projections, and a point past
+    /// such an edge is not taken for contact.
+    #[test]
+    fn extreme_coordinates_keep_finite_geometry() {
+        // A sample beside an edge whose coordinates are near f64::MAX: the offset overflows in
+        // `p - from`, so distance and project must dot from the absolute coordinates.
+        let e = EdgeLine::new(Point::new(-1e308, 0.0), Point::new(-5e307, 0.0)).expect("a huge edge");
+        let p = Point::new(1e308, 5.0);
+        assert!((e.distance(p) - 5.0).abs() < 1e-6, "the distance to the line: {}", e.distance(p));
+        let q = e.project(p);
+        assert!((q.x - 1e308).abs() < 1e300 && q.y.abs() < 1e-6, "the projection: {q:?}");
+        // A point past the end of a huge edge is not contact and does not snap the set.
+        let edge = EdgeLine::new(Point::new(1.3e308, 1.3e308), Point::new(1.4e308, 1.4e308)).expect("a huge edge");
+        let past = vec![Point::new(1.6e308, 1.6e308)];
+        assert!(!outline_contact(std::slice::from_ref(&past), &[edge]), "past the end is not contact");
+        assert!(snap_outlines(std::slice::from_ref(&past), &[edge], 8.0).is_none(), "and nothing snaps to it");
+        assert!(snap_outlines_along(&[past], &[edge], 8.0, 0).is_none());
+        let on = vec![Point::new(1.35e308, 1.35e308)];
+        assert!(outline_contact(&[on], &[edge]), "a point on the edge is contact");
     }
 
     /// A short or long edge keeps a finite nonzero length, and an edge's along coordinate is
