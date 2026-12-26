@@ -27,10 +27,25 @@ fn scale_for(m: f64) -> f64 {
     if exp == 0 { 1.0 } else { f64::from_bits(exp << 52) }
 }
 
-/// Whether `a - b` is exact in `f64`: Sterbenz's condition holds when the operands have the
-/// same sign and one is at most twice the other, or when one of them is zero.
+/// The sum `a + b` as a high and a low part (Knuth's TwoSum): the low part holds what the
+/// rounded sum dropped, so two points far apart keep their order.
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let bb = s - a;
+    (s, (a - (s - bb)) + (b - bb))
+}
+
+/// The difference `a - b` as a high and a low part: the low part holds what the rounded
+/// difference dropped.
+fn two_diff(a: f64, b: f64) -> (f64, f64) {
+    two_sum(a, -b)
+}
+
+/// Whether `a - b` is exact in `f64`: it is when the low part of the difference is zero.
+/// Opposite signs can subtract exactly, which a sign test would miss.
 fn exact_sub(a: f64, b: f64) -> bool {
-    a == 0.0 || b == 0.0 || (a.signum() == b.signum() && a.abs().max(b.abs()) <= 2.0 * a.abs().min(b.abs()))
+    let (s, low) = two_diff(a, b);
+    s.is_finite() && low == 0.0
 }
 
 /// Distance from `p` to the finite segment `a`–`b`.
@@ -69,13 +84,15 @@ impl EdgeLine {
             let s = scale_for(from.x.abs().max(from.y.abs()).max(to.x.abs()).max(to.y.abs()));
             delta = Vec2::new(to.x / s - from.x / s, to.y / s - from.y / s);
         }
-        let (dx, dy) = (delta.x, delta.y);
-        let len = f64::hypot(dx, dy);
-        if !(len.is_finite() && len > 0.0) {
+        // Normalize by the larger component before taking the norm: the norm of a long difference
+        // would overflow. Divide component-wise: `Vec2 / f64` multiplies by the reciprocal, which
+        // overflows for a subnormal length and turns a zero component into `0 * inf`.
+        let dmax = delta.x.abs().max(delta.y.abs());
+        if !(dmax > 0.0 && dmax.is_finite()) {
             return None;
         }
-        // Divide component-wise: `Vec2 / f64` multiplies by the reciprocal, which overflows for a
-        // subnormal length and turns a zero component into `0 * inf`.
+        let (dx, dy) = (delta.x / dmax, delta.y / dmax);
+        let len = f64::hypot(dx, dy);
         let dir = Vec2::new(dx / len, dy / len);
         Some(EdgeLine { from, to, dir, normal: Vec2::new(-dir.y, dir.x) })
     }
@@ -143,7 +160,17 @@ impl EdgeLine {
         // Remove the perpendicular offset from the point itself: rebuilding the point from an
         // end loses a small on-line offset next to a large origin, while the offset measured in
         // the frame keeps it.
-        p - self.normal * self.frame(p).1
+        let across = self.frame(p).1;
+        if across.is_finite() {
+            return p - self.normal * across;
+        }
+        // The perpendicular offset overflows: project in coordinates divided by a power of two
+        // at or above the largest magnitude, so the offset stays finite there.
+        let m = p.x.abs().max(p.y.abs()).max(self.from.x.abs()).max(self.from.y.abs());
+        let s = scale_for(m);
+        let (px, py, fx, fy) = (p.x / s, p.y / s, self.from.x / s, self.from.y / s);
+        let across = (self.normal.x * px + self.normal.y * py) - (self.normal.x * fx + self.normal.y * fy);
+        Point::new((px - self.normal.x * across) * s, (py - self.normal.y * across) * s)
     }
 }
 
@@ -229,11 +256,16 @@ struct Extrema {
 /// own scale; an overflowing difference is taken from the points divided by a power of two at or
 /// above their largest magnitude.
 fn along_order(e: &EdgeLine, p: (f64, f64), q: (f64, f64)) -> f64 {
-    let (mut dx, mut dy) = (p.0 - q.0, p.1 - q.1);
-    if !(dx.is_finite() && dy.is_finite()) {
-        let s = scale_for(p.0.abs().max(p.1.abs()).max(q.0.abs()).max(q.1.abs()));
-        (dx, dy) = (p.0 / s - q.0 / s, p.1 / s - q.1 / s);
+    if (p.0 - q.0).is_finite() && (p.1 - q.1).is_finite() {
+        // The difference with the low-order part the subtraction dropped, so a small offset
+        // between two far apart points still orders them.
+        let (dx, ex) = two_diff(p.0, q.0);
+        let (dy, ey) = two_diff(p.1, q.1);
+        return e.dir.x * dx + e.dir.y * dy + (e.dir.x * ex + e.dir.y * ey);
     }
+    let s = scale_for(p.0.abs().max(p.1.abs()).max(q.0.abs()).max(q.1.abs()));
+    let dx = p.0 / s - q.0 / s;
+    let dy = p.1 / s - q.1 / s;
     e.dir.x * dx + e.dir.y * dy
 }
 
@@ -1008,6 +1040,31 @@ mod tests {
         assert_eq!(e.distance(Point::new(0.0, 1e-200)), 1e-200);
         let e = EdgeLine::new(Point::new(0.0, 1e200), Point::new(1.0, 1e200)).expect("a huge edge");
         assert_eq!(e.project(Point::new(1e-200, 0.0)), Point::new(1e-200, 1e200));
+    }
+
+    /// A long difference, an exact difference of opposite signs, an overflowing perpendicular
+    /// offset and far apart samples all keep their geometry.
+    #[test]
+    fn extreme_offsets_keep_their_geometry() {
+        // A long difference whose norm would overflow is still an edge.
+        let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1.3e308, 1.3e308)).expect("a long edge");
+        assert!((e.dir.x - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12, "direction: {:?}", e.dir);
+        assert_eq!(segment_distance(e.to, e.from, e.to), 0.0, "the end is on the edge");
+        // An exact difference of opposite signs is kept: a point on the line of a 1e12 edge.
+        let e = EdgeLine::new(Point::new(1e12, -1.0), Point::new(1e12 + 10.0, 19.0)).expect("a 1e12 edge");
+        let on = Point::new(1e12 + 2.0, 3.0);
+        assert_eq!(e.distance(on), 0.0, "the point is on the line: {}", e.distance(on));
+        assert!(outline_contact(&[vec![on]], &[e]), "and it is contact");
+        // A perpendicular offset that overflows still projects finitely.
+        let e = EdgeLine::new(Point::new(-1e308, 0.0), Point::new(-1e308, 1.0)).expect("a huge edge");
+        let q = e.project(Point::new(1e308, 0.5));
+        assert_eq!(q.x, -1e308, "the projection is on the edge's line: {q:?}");
+        assert!((q.y - 0.5).abs() < 1e-6, "and keeps the offset: {q:?}");
+        // Samples far apart keep their order along the edge.
+        let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1.0, 1.0)).expect("a diagonal edge");
+        let measured = EdgeDistances::measure(&[(-1e16, 1e16, 0.1), (1.0, 0.0, 0.9)], &[e, e]);
+        let ext = measured.extrema(0).expect("finite samples");
+        assert_eq!((ext.start.0, ext.end.0), (-1e16, 1.0), "far samples stay ordered: {ext:?}");
     }
 
     /// A short or long edge keeps a finite nonzero length, and an edge's along coordinate is
