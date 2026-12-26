@@ -2678,8 +2678,8 @@ even when the embedding binary disables defaults.
 
 `write` gives a floating picture in the text, a table cell, a header or a footer a drawing anchor:
 its position, alignment, text wrapping, wrap distances, rotation, flips, crop, stacking order and
-whether it is hidden are saved. An image shown several times is stored once. In a footnote or endnote, where the format
-has no drawing, a floating picture is still written in line.
+whether it is hidden are saved. An image shown several times is stored once. In a footnote or
+endnote, where the format has no drawing, a floating picture is still written in line.
 
 - A file whose text and floating pictures would take more than 1 GiB is refused with
   `DocbinError::Limit`, since `read` can't open it.
