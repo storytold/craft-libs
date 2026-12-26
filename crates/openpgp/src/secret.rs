@@ -17,7 +17,7 @@ use crate::Error;
 use crate::armour::{self, Kind};
 use crate::keys::{
     Budget, Fingerprint, MARKER, MAX_CHECKS_PER_CALL, MAX_KEY_BYTES, MAX_REVOCATION_CHECKS, PADDING, PUBLIC_SUBKEY, PublicKey, SIGNATURE,
-    USER_ATTRIBUTE, USER_ID, is_self, malformed, packet_tags, packets, usable,
+    USER_ATTRIBUTE, USER_ID, is_self, malformed, packet_tags, packets, usable_revocation,
 };
 
 /// How many packets a secret key may be made of.
@@ -157,7 +157,7 @@ fn revocation_left_out(block: &[u8], signatures: usize, key: &SignedSecretKey) -
     fn count(sigs: &[Signature], typ: SignatureType, checks: impl Fn(&Signature) -> bool) -> usize {
         sigs.iter().filter(|s| s.typ() == Some(typ) && checks(s)).count()
     }
-    let own = |s: &Signature| is_self(s, primary) && usable(s);
+    let own = |s: &Signature| is_self(s, primary) && usable_revocation(s);
     let details = &key.details;
     let mut counted = count(&details.revocation_signatures, KeyRevocation, |s| own(s) && s.verify_key(primary).is_ok());
     // One after the primary key revokes a signature on the key alone (§5.2.1.15): it says nothing
