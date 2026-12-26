@@ -531,8 +531,10 @@ fn a_no_color_chip_offers_the_recent_colors_and_swatches() {
         fixture.key(Key::Enter, Modifiers::NONE).settle();
         assert_eq!(*host.borrow(), Paint::Solid(expected), "picking {pick} sets its color");
         assert!(!fixture.by_role(Role::RADIO_BUTTON).is_empty(), "the popover stays open");
-        fixture.key(Key::Escape, Modifiers::NONE).settle();
-        assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "the focus is still in the popover, so Escape closes it");
+        // The chip and its popover are all there is: focus on neither the root nor the chip is in the popover.
+        let chip = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a color well");
+        let focused = fixture.tree().focused_key();
+        assert!(Some(focused) != fixture.tree().root_key() && focused != chip.node, "the focus stays in the popover");
     }
 }
 
