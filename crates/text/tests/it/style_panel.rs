@@ -755,11 +755,33 @@ fn a_row_dropped_on_new_or_delete_of_the_four_button_footer_is_duplicated_or_del
     }
 }
 
-/// The words about a character style are not shown in a Paragraph Styles panel.
+/// In a Paragraph Styles panel the four-button footer names the paragraph style.
 #[trial]
-fn the_four_button_footer_of_a_paragraph_panel_does_not_name_a_character_style() {
+fn the_four_button_footer_of_a_paragraph_panel_names_the_paragraph_style() {
     let (fixture, _) = four_button_panel(TextStyleKind::Paragraph);
     let names = button_names(&fixture);
     assert_eq!(names.len(), 4, "{names:?}");
-    assert!(!names.iter().any(|name| name.contains("character")), "{names:?}");
+    assert!(names[1..].iter().all(|name| name.contains("paragraph style")), "{names:?}");
+}
+
+/// With `no_document` every footer button is disabled, also while the app still holds the selection of a closed document.
+#[trial]
+fn no_document_disables_every_footer_button() {
+    for no_document in [false, true] {
+        let mut selection = Selection::single(1);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = TextStylesPanel::new("Styles", TextStyleKind::Paragraph, &[], Bind::bound(&mut selection))
+                .current(Some(1), true)
+                .target(true)
+                .four_button_footer(true)
+                .no_document(no_document)
+                .show(ui);
+        });
+        fixture.idle(10);
+        let buttons = fixture.by_role(Role::BUTTON);
+        assert_eq!(buttons.len(), 4);
+        for button in buttons {
+            assert_eq!(fixture.tree().is_disabled_key(button.node), no_document, "{:?}", fixture.tree().name_of(button.node));
+        }
+    }
 }

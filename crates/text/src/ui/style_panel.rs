@@ -46,6 +46,12 @@ craft_ui::words! {
         new_character: "textStyles.newCharacter" = "Create a character style";
         /// The four-button footer's Delete for character styles.
         delete_character: "textStyles.deleteCharacter" = "Delete the character style";
+        /// The four-button footer's Redefine for paragraph styles.
+        redefine_paragraph: "textStyles.redefineParagraph" = "Update the paragraph style with the text's overrides";
+        /// The four-button footer's New for paragraph styles.
+        new_paragraph: "textStyles.newParagraph" = "Create a paragraph style";
+        /// The four-button footer's Delete for paragraph styles.
+        delete_paragraph: "textStyles.deleteParagraph" = "Delete the paragraph style";
         /// The row menu's accessible name.
         row_menu: "textStyles.rowMenu" = "Style";
         menu_duplicate: "textStyles.menuDuplicate" = "Duplicate Style";
@@ -211,6 +217,8 @@ struct Facts {
     /// Whether style 0 is a base style the user edits: paragraph style 0, or character style 0 with
     /// [`TextStylesPanel::base_character_style`].
     base: bool,
+    /// [`TextStylesPanel::no_document`].
+    no_document: bool,
     target: bool,
     overridden: bool,
     redefine_unchanged: RedefineUnchanged,
@@ -249,6 +257,7 @@ impl Facts {
         let editable = self.picked.filter(|id| *id != 0 || self.base);
         let several = self.selected.len() > 1;
         match command {
+            _ if self.no_document => None,
             TextStyleCommand::ClearOverride
             | TextStyleCommand::Redefine
             | TextStyleCommand::New
@@ -465,10 +474,14 @@ pub struct TextStylesPanel<'a> {
     #[prop]
     base_character_style: bool,
     /// The footer has four buttons, Clear Override, Redefine, New and Delete, with a circular arrow on Clear Override and
-    /// a square plus on New. In a Character Styles panel the last three say what they do to a character style. Style
-    /// Options and Duplicate stay in the panel menu and the row menu.
+    /// a square plus on New. The last three say what they do to a style of the panel's kind. Style Options and Duplicate
+    /// stay in the panel menu and the row menu.
     #[prop]
     four_button_footer: bool,
+    /// There is no document to hold styles: every command is disabled, in the footer and in the menus, whatever
+    /// selection the app still holds.
+    #[prop]
+    no_document: bool,
     /// The clicks for a type target that is a whole layer: Shift-click applies the style and keeps the overrides, as a
     /// click does (with [`highlighting`](Self::highlighting) it still selects a range), and Alt-click neither applies the
     /// style nor selects the row. Keys, AccessKit's click, double clicks and several modifiers held together act as
@@ -526,6 +539,7 @@ impl<'a> TextStylesPanel<'a> {
             pick_several: false,
             base_character_style: false,
             four_button_footer: false,
+            no_document: false,
             layer_clicks: false,
             alt_click_tip: true,
             redefine_unchanged: RedefineUnchanged::default(),
@@ -556,6 +570,7 @@ impl<'a> TextStylesPanel<'a> {
             pick_several,
             base_character_style,
             four_button_footer,
+            no_document,
             layer_clicks,
             alt_click_tip,
             redefine_unchanged,
@@ -581,10 +596,10 @@ impl<'a> TextStylesPanel<'a> {
         let shown_facts = RefCell::new(Facts::default());
         let buttons: &[TextStyleCommand] = if four_button_footer { &FOUR_BUTTON_FOOTER } else { &FOOTER };
         let (clear_icon, new_icon) = if four_button_footer { ("reset", "square_plus") } else { ("ban", "plus") };
-        let (redefine_text, new_text, delete_text) = if four_button_footer && !paragraph {
-            (&words.redefine_character, &words.new_character, &words.delete_character)
-        } else {
-            (&words.redefine, &words.new_style, &words.delete)
+        let (redefine_text, new_text, delete_text) = match (four_button_footer, paragraph) {
+            (true, true) => (&words.redefine_paragraph, &words.new_paragraph, &words.delete_paragraph),
+            (true, false) => (&words.redefine_character, &words.new_character, &words.delete_character),
+            (false, _) => (&words.redefine, &words.new_style, &words.delete),
         };
         let footer = |ui: &mut Ui, _: &mut craft_ui::contract::BodyCx<'_>| {
             let facts = shown_facts.borrow().clone();
@@ -645,7 +660,8 @@ impl<'a> TextStylesPanel<'a> {
                 }
                 let held = selection.reborrow().read(cx).and_then(|held| held.same().cloned()).unwrap_or_default();
                 let picked = held.lead.or(current);
-                let facts = Facts { base, target, overridden, redefine_unchanged, current, picked, selected: held.items.clone(), pick_several };
+                let facts =
+                    Facts { base, no_document, target, overridden, redefine_unchanged, current, picked, selected: held.items.clone(), pick_several };
                 for command in [
                     TextStyleCommand::ClearOverride,
                     TextStyleCommand::Redefine,
