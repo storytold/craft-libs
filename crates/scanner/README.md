@@ -155,6 +155,11 @@ each file returned and each kept for recovery, with its size and SHA-256 (of the
 recovered), then checks whether the device opens again, and ends with a summary block to paste into the pull request.
 The summary gives the revision, platform, scanner model, settings, and a PASS, FAIL or NOT CHECKED line per check.
 
+The summary's `Counts` lines give the driver's completed-file count for each scan, and for the feeder the count at which
+the cancel was sent (or "not sent"). A glass scan must return exactly one page, where its file's page count is checked. A
+receipt without an exact commit id (a full SHA, 40 or 64 hex digits) is a FAIL, as its revision line then names no commit
+and the receipt cannot pass.
+
 A clean run's best result is PASS WITH UNCHECKED ITEMS, not PASS, and that is not a failure. The incomplete-page line is
 NOT CHECKED unless an incomplete file is found, and the recovery line is NOT CHECKED when no recovery folder was made,
 even after a confirmed cancel. Those lines are the checks the run does not make. The feeder's cancel is split into two
@@ -170,6 +175,9 @@ What the checks do and do not show:
   TIFF or a multi-page PDF) is NOT CHECKED for its page count, and the format is named.
 - Whether the cancel left an incomplete page that was neither returned nor kept is NOT CHECKED. An incomplete file that
   is returned or kept is a FAIL.
+- The pages a feeder run returns and keeps are compared with the driver's completed count, where each page count is checked
+  (PNG and JPEG). A mismatch is a FAIL. The driver's count can include a page that Windows removed after a failure; such a
+  FAIL is a reason to look at the files and the driver's warning, not proof of a device fault.
 - An empty or absent recovery folder is NOT CHECKED, not a PASS. A scan folder that cannot be listed is NOT CHECKED for
   its release; a recovery folder that cannot be read is a FAIL.
 - The format is not pinned: the public `Settings` has no format option, so the driver chooses it.

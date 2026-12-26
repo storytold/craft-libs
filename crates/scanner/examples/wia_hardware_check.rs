@@ -105,6 +105,8 @@ mod check {
         platform: String,
         device: String,
         settings: Vec<String>,
+        /// The driver's completed-file counts and the cancel point, one line per scan.
+        counts: Vec<String>,
         checks: Vec<Check>,
         /// Why the run stopped before its last check, when it did.
         incomplete: Option<String>,
@@ -118,6 +120,7 @@ mod check {
                 platform,
                 device: "not opened".into(),
                 settings: Vec::new(),
+                counts: Vec::new(),
                 checks: Vec::new(),
                 incomplete: None,
             }
@@ -149,11 +152,19 @@ mod check {
         }
     }
 
-    /// One scan: what Windows returned, whether a cancel was sent, and the completed-file count the driver reported.
+    /// One scan: what Windows returned, the completed-file count the driver reported at the cancel (`None` when no cancel
+    /// was sent), and the completed-file count the driver reported in all.
     struct Run {
         result: Result<WindowsScan, ScanError>,
-        cancelled: bool,
+        cancel_at: Option<u32>,
         completed: u32,
+    }
+
+    /// What one source's scan adds to the receipt: its checks, its folder's state after the wait, and its counts line.
+    struct Scanned {
+        checks: Vec<Check>,
+        settled: Settled,
+        count: String,
     }
 
     const GLASS_PAGE: &str = "glass: page returned";
@@ -223,6 +234,7 @@ mod check {
         say!("Revision: {revision}");
         let platform = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
         let mut summary = Summary::new(started, revision, platform);
+        summary.checks.push(revision_check(&summary.revision));
         let self_check = digest_self_check();
         let proceed = self_check.verdict != Verdict::Fail;
         summary.checks.push(self_check);
@@ -284,19 +296,21 @@ mod check {
         // The device is reopened only when every scan it ran has released its folder; the first scan that did not says why.
         let mut settle = Settled::Ready;
         if caps.sources().contains(&Source::Glass) {
-            let (checks, after) = glass(&scanner, &caps, &root)?;
-            summary.checks.push(checks);
+            let scanned = glass(&scanner, &caps, &root)?;
+            summary.checks.extend(scanned.checks);
+            summary.counts.push(scanned.count);
             if settle == Settled::Ready {
-                settle = after;
+                settle = scanned.settled;
             }
         } else {
             summary.checks.push(not_run(GLASS_PAGE, "the device offers no flatbed"));
         }
         if caps.sources().contains(&Source::Feeder) {
-            let (checks, after) = feeder(&scanner, &caps, &root)?;
-            summary.checks.extend(checks);
+            let scanned = feeder(&scanner, &caps, &root)?;
+            summary.checks.extend(scanned.checks);
+            summary.counts.push(scanned.count);
             if settle == Settled::Ready {
-                settle = after;
+                settle = scanned.settled;
             }
         } else {
             summary.checks.push(not_run(FEEDER_FIRST_PAGE, "the device offers no feeder"));
@@ -386,6 +400,7 @@ mod check {
     fn scan_once(scanner: &WindowsScanner, settings: Settings, folder: &Path, cancel_after_first: bool) -> Result<Run, String> {
         let job = scanner.prepare(settings).map_err(|e| format!("could not prepare the scan: {e}"))?;
         let cancel = AtomicBool::new(false);
+        let cancel_point = AtomicU32::new(0);
         let completed = AtomicU32::new(0);
         let result = job.acquire_in(
             folder,
@@ -395,12 +410,14 @@ mod check {
                     completed.fetch_max(files, Ordering::SeqCst);
                     if cancel_after_first && files >= 1 && !cancel.load(Ordering::SeqCst) {
                         cancel.store(true, Ordering::SeqCst);
+                        cancel_point.store(files, Ordering::SeqCst);
                         say!("  {} a page completed ({files} so far): cancelling after it", now());
                     }
                 }
             },
         );
-        Ok(Run { result, cancelled: cancel.load(Ordering::SeqCst), completed: completed.load(Ordering::SeqCst) })
+        let cancel_at = cancel.load(Ordering::SeqCst).then(|| cancel_point.load(Ordering::SeqCst));
+        Ok(Run { result, cancel_at, completed: completed.load(Ordering::SeqCst) })
     }
 
     /// A source that could not be scanned at all: its line is a FAIL, and the run goes on to the rest.
@@ -408,13 +425,17 @@ mod check {
         Check::new(name, Verdict::Fail, message)
     }
 
-    fn glass(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<(Check, Settled), String> {
+    fn glass(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<Scanned, String> {
         pause("Place one page face down on the glass.")?;
-        Ok(glass_scan(scanner, caps, root).unwrap_or_else(|message| (unscanned(GLASS_PAGE, message), Settled::Ready)))
+        Ok(glass_scan(scanner, caps, root).unwrap_or_else(|message| Scanned {
+            checks: vec![unscanned(GLASS_PAGE, message)],
+            settled: Settled::Ready,
+            count: "glass: no scan was made".into(),
+        }))
     }
 
     /// One glass scan and its folder's state. An error before the job starts leaves no job to wait for, so it is `Ready`.
-    fn glass_scan(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<(Check, Settled), String> {
+    fn glass_scan(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<Scanned, String> {
         let settings = settings_for(caps, Source::Glass)?;
         let folder = make_folder(root, "glass")?;
         say!("{} glass scan: {}", now(), describe_settings(&settings));
@@ -425,22 +446,27 @@ mod check {
             Ok(scan) => {
                 print_warning(scan.warning.as_deref());
                 say!("  returned {} file(s); stop: {:?}", scan.files.len(), scan.stop);
-                judged(GLASS_PAGE, &digests_of(&scan.files), "returned")
+                glass_check(&digests_of(&scan.files), run.completed)
             }
             Err(error) => Check::new(GLASS_PAGE, Verdict::Fail, error.to_string()),
         };
         say!("{} glass scan ended", now());
-        Ok((check, settled))
+        let count = format!("glass: driver reported {} completed file(s)", run.completed);
+        Ok(Scanned { checks: vec![check], settled, count })
     }
 
-    fn feeder(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<(Vec<Check>, Settled), String> {
+    fn feeder(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<Scanned, String> {
         pause("Load at least three pages face up in the feeder. The scan is cancelled after the first page completes.")?;
-        Ok(feeder_scan(scanner, caps, root).unwrap_or_else(|message| (vec![unscanned(FEEDER_FIRST_PAGE, message)], Settled::Ready)))
+        Ok(feeder_scan(scanner, caps, root).unwrap_or_else(|message| Scanned {
+            checks: vec![unscanned(FEEDER_FIRST_PAGE, message)],
+            settled: Settled::Ready,
+            count: "feeder: no scan was made".into(),
+        }))
     }
 
     /// One feeder scan with its cancel, and the state of its folder after the wait. An error before the job starts leaves
     /// no job to wait for, so it is `Ready`.
-    fn feeder_scan(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<(Vec<Check>, Settled), String> {
+    fn feeder_scan(scanner: &WindowsScanner, caps: &Capabilities, root: &Path) -> Result<Scanned, String> {
         let settings = settings_for(caps, Source::Feeder)?;
         let folder = make_folder(root, "feeder")?;
         say!("{} feeder scan: {}", now(), describe_settings(&settings));
@@ -460,8 +486,14 @@ mod check {
         let (kept_result, kept) = kept_check(&folder, &settled);
         checks.push(kept_result);
         checks.push(incomplete_check(&returned, kept.as_deref()));
+        checks.push(accounted_check(&returned, kept.as_deref(), run.completed));
         checks.push(folders_free(&folder, &settled));
-        Ok((checks, settled))
+        let cancel = match run.cancel_at {
+            Some(files) => format!("sent after {files} completed"),
+            None => "not sent".to_owned(),
+        };
+        let count = format!("feeder: driver reported {} completed file(s); cancel {cancel}", run.completed);
+        Ok(Scanned { checks, settled, count })
     }
 
     /// Wait, for up to `SETTLE_LIMIT`, while a `craft-scan-` folder under `folder` is still in use: a job whose stop is
@@ -496,7 +528,7 @@ mod check {
     fn first_page(run: &Run) -> Check {
         let (verdict, detail) = match &run.result {
             Err(error) => (Verdict::Fail, error.to_string()),
-            Ok(scan) if !run.cancelled => {
+            Ok(scan) if run.cancel_at.is_none() => {
                 (Verdict::Fail, format!("no page completed, so the cancel was never sent; {} page(s) returned", scan.files.len()))
             }
             Ok(scan) if scan.files.is_empty() => (Verdict::Fail, "no page was returned".to_owned()),
@@ -511,7 +543,7 @@ mod check {
     fn cancel_check(run: &Run) -> Check {
         let (verdict, detail) = match &run.result {
             Err(_) => (Verdict::NotChecked, "the scan returned an error, so no stop outcome was reported".to_owned()),
-            Ok(_) if !run.cancelled => (Verdict::NotChecked, "no cancel was sent, as no page completed".to_owned()),
+            Ok(_) if run.cancel_at.is_none() => (Verdict::NotChecked, "no cancel was sent, as no page completed".to_owned()),
             Ok(scan) => match scan.stop {
                 Some(StopOutcome::Cancelled) => (Verdict::Pass, "the driver confirmed the cancel".to_owned()),
                 Some(StopOutcome::Unconfirmed) => (Verdict::NotChecked, "the stop is Unconfirmed: the driver did not confirm in time".to_owned()),
@@ -703,6 +735,66 @@ mod check {
         Check { name, verdict, detail, files }
     }
 
+    /// `check` with `other` applied as well: the worse verdict, and both details.
+    fn also(mut check: Check, other: Check) -> Check {
+        check.verdict = check.verdict.max(other.verdict);
+        check.detail = format!("{}; {}", check.detail, other.detail);
+        check
+    }
+
+    /// The files a run evidences against the driver's completed count. Each file's page count is checked only for PNG and
+    /// JPEG, which hold one page each; any other format makes the count NOT CHECKED, as it can hold several pages.
+    fn count_check(name: &'static str, evidenced: &[&Digest], completed: u32) -> Check {
+        let pages_checked = evidenced.iter().all(|digest| matches!(digest.format, "PNG" | "JPEG"));
+        let (verdict, detail) = if !pages_checked {
+            (Verdict::NotChecked, "page count NOT CHECKED, as a file of this format can hold several pages".to_owned())
+        } else if completed == 0 {
+            (Verdict::NotChecked, "the driver reported no completed file, so the count is not checked".to_owned())
+        } else if evidenced.len() == completed as usize {
+            (Verdict::Pass, format!("{} page(s) evidenced, as the driver completed {completed}", evidenced.len()))
+        } else {
+            (Verdict::Fail, format!("{} page(s) evidenced, but the driver completed {completed}", evidenced.len()))
+        };
+        Check::new(name, verdict, detail)
+    }
+
+    /// The glass line: its file is judged alone, the driver's completed count is compared with the file, and a PNG or
+    /// JPEG glass scan must return exactly one page.
+    fn glass_check(digests: &[Digest], completed: u32) -> Check {
+        let evidenced: Vec<&Digest> = digests.iter().collect();
+        let mut check = also(judged(GLASS_PAGE, digests, "returned"), count_check(GLASS_PAGE, &evidenced, completed));
+        let pages_checked = digests.iter().all(|digest| matches!(digest.format, "PNG" | "JPEG"));
+        if pages_checked && digests.len() > 1 {
+            let detail = format!("the glass scan must return exactly one page, but returned {}", digests.len());
+            check = also(check, Check::new(GLASS_PAGE, Verdict::Fail, detail));
+        }
+        check
+    }
+
+    /// The pages a feeder run evidences, returned and kept, against the driver's completed count. A page still unread is
+    /// not among the returned pages, so the two sets do not overlap. Unread kept files make the count NOT CHECKED.
+    fn accounted_check(returned: &[Digest], kept: Option<&[Digest]>, completed: u32) -> Check {
+        const NAME: &str = "feeder: returned and kept pages against the driver's completed count";
+        let Some(kept) = kept else {
+            return Check::new(NAME, Verdict::NotChecked, "the kept files were not read, so the count is not checked");
+        };
+        let evidenced: Vec<&Digest> = returned.iter().chain(kept).collect();
+        count_check(NAME, &evidenced, completed)
+    }
+
+    /// The receipt is for one exact commit, so the revision must be a full commit id. Without one, the receipt cannot pass.
+    fn revision_check(revision: &str) -> Check {
+        const NAME: &str = "revision recorded";
+        let full = matches!(revision.len(), 40 | 64) && revision.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if full {
+            Check::new(NAME, Verdict::Pass, format!("commit {revision}"))
+        } else {
+            let detail = "no full commit id was given, so this receipt cannot pass: pass the output of `git rev-parse HEAD` \
+                          as the second argument, or set CRAFT_SCANNER_REV";
+            Check::new(NAME, Verdict::Fail, detail)
+        }
+    }
+
     /// The folders directly under `root` whose names start with `prefix`. An unreadable `root` is an error, not an empty list.
     fn named_in(root: &Path, prefix: &str) -> Result<Vec<PathBuf>, String> {
         let entries = std::fs::read_dir(root).map_err(|e| format!("could not read the scan folder: {e}"))?;
@@ -767,6 +859,9 @@ mod check {
         say!("Scanner:        {}", summary.device);
         for line in &summary.settings {
             say!("Settings:       {line}");
+        }
+        for line in &summary.counts {
+            say!("Counts:         {line}");
         }
         for check in &summary.checks {
             say!("{:<12}{}: {}", check.verdict.word(), check.name, check.detail);
