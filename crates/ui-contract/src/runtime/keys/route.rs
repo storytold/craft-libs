@@ -288,16 +288,12 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             from_hold: false,
         });
     }
-    let queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
-    for (command, from_hold) in queued {
-        push_edit(&mut routed, focused, command, from_hold);
-    }
+    let pasted = route_queued(ctx, &batch, focused, &mut routed);
     let over: Vec<bool> = batch.presses.iter().map(held_press).collect();
     let (shortcuts, held) = owned_shortcuts(ctx, target.as_ref(), &batch, &consumed, &taken_texts, &over, &scalar_owned);
     // The app's own widget, focused or the window's canvas, reads its keys from egui.
     let host = target.as_ref().or(canvas.as_ref()).is_some_and(|rec| rec.stop.host);
     withdraw_taken(ctx, host, &batch, &held, &withdrawn_texts, &scalar_owned);
-    let pasted = batch.paste.clone().zip(focused).map(|(content, id)| (id, content));
     // PLAN: a repeat Tab of a held-over key is not gated; `take_nav` reads `batch.tabs` before this hook runs (owner: focus).
     // One Escape press cancels once: its repeats cancel nothing more, in the layer it closed or in what that uncovered.
     let kept: Vec<&EscapePress> = batch.escapes.iter().filter(|escape| !escape.repeat).collect();
@@ -1052,6 +1048,25 @@ fn untaken_events(ctx: &Context, typing: bool) -> Vec<Event> {
     left
 }
 
+/// Routes the queued edits due this pass to `focused` and returns the pass's paste: the platform's, else the first queued
+/// one. A second paste, and every edit after it, stays queued for the next pass.
+fn route_queued(ctx: &Context, batch: &Batch, focused: Option<Id>, routed: &mut HashMap<Option<Id>, Routed>) -> Option<(Id, ClipContent)> {
+    let mut pasted = focused.zip(batch.paste.clone());
+    let mut queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
+    let mut pastes = batch.clips.iter().any(|(command, _)| *command == EditCommand::Paste);
+    let due = queued.iter().position(|(command, ..)| *command == EditCommand::Paste && std::mem::replace(&mut pastes, true));
+    let waiting = queued.split_off(due.unwrap_or(queued.len()));
+    for (command, from_hold, content) in queued {
+        push_edit(routed, focused, command, from_hold);
+        pasted = pasted.or(focused.zip(content));
+    }
+    if !waiting.is_empty() {
+        current(ctx, |stage| stage.queued_edits = waiting);
+        crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
+    }
+    pasted
+}
+
 /// Puts `clip` in `left` in [`leftover_events`] when no command took the press it stands for (`took`); a press a command
 /// took holds the key `took` names for it in `down` until its release, as a key's own press does.
 fn leave_clip(clip: LeftClip, took: impl Fn(&KeyInput) -> Option<Key>, down: &mut Vec<Key>, left: &mut Vec<Event>) {
@@ -1073,18 +1088,38 @@ fn leave_clip(clip: LeftClip, took: impl Fn(&KeyInput) -> Option<Key>, down: &mu
 /// which an Undo or Redo the component has no step for carries on (`commands::fall_through`).
 pub(crate) fn queue_edit(ctx: &Context, command: EditCommand, from_hold: bool) -> bool {
     let viewport = crate::runtime::egui::pass::current_viewport(ctx);
-    let Some(id) = focus::focused_rec(ctx).filter(|rec| !rec.stop.host && rec.stop.keys.edits.contains(command)).map(|rec| rec.stop.id) else {
+    let Some((id, text)) =
+        focus::focused_rec(ctx).filter(|rec| !rec.stop.host && rec.stop.keys.edits.contains(command)).map(|rec| (rec.stop.id, rec.stop.text))
+    else {
         return false;
     };
+    let in_pass = crate::runtime::frame::in_pass(ctx);
     if command == EditCommand::Paste {
+        // A text or editor part takes the text of a paste alone, so the image is left unread.
+        if let Some(content) = crate::runtime::egui::clipboard::read_host_paste(ctx, !text) {
+            if with(ctx, viewport, |stage| {
+                if in_pass && stage.takes_edit(id, command) {
+                    stage.pasted = Some((id, content));
+                    push_edit(&mut stage.routed, Some(id), command, from_hold);
+                    false
+                } else {
+                    stage.queued_edits.push((command, from_hold, Some(content)));
+                    true
+                }
+            }) {
+                crate::runtime::egui::repaint::request_of(ctx, viewport);
+            }
+            return true;
+        }
         crate::runtime::egui::clipboard::request_paste(ctx);
     } else if with(ctx, viewport, |stage| {
-        if !stage.intents_read {
+        if in_pass && stage.takes_edit(id, command) {
             push_edit(&mut stage.routed, Some(id), command, from_hold);
+            false
         } else {
-            stage.queued_edits.push((command, from_hold));
+            stage.queued_edits.push((command, from_hold, None));
+            true
         }
-        stage.intents_read
     }) {
         crate::runtime::egui::repaint::request_of(ctx, viewport);
     }

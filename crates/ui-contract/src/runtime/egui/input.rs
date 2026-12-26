@@ -1580,7 +1580,7 @@ pub(crate) fn cap_text(events: &mut [Event]) {
 }
 
 /// Truncates `text` after `INPUT_TEXT_LIMIT` characters; returns whether it was longer.
-fn cut_text(text: &mut String) -> bool {
+pub(crate) fn cut_text(text: &mut String) -> bool {
     match text_cap_boundary(text) {
         Some(at) => {
             text.truncate(at);

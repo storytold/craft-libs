@@ -567,8 +567,10 @@ pub(crate) struct Stage {
     hold_ends: Vec<(Key, usize)>,
     /// The paste the focused component reads through its clipboard handle.
     pasted: Option<(Id, ClipContent)>,
-    /// Edit commands fired from the queue for the focused component, each with whether a hold binding fired it.
-    queued_edits: Vec<(EditCommand, bool)>,
+    /// Edit commands fired from the queue for the focused component, each with whether a hold binding fired it, and each
+    /// paste with its host-clipboard content. A pass has one paste for all its readers, so a second paste, and every edit
+    /// after it, waits for the next pass.
+    queued_edits: Vec<(EditCommand, bool, Option<ClipContent>)>,
     /// A component read its intents in this pass, so the pass's UI is running: an edit fired from now on waits for the
     /// next pass.
     intents_read: bool,
@@ -598,6 +600,18 @@ pub(crate) struct Stage {
     fired_windows: Vec<bool>,
     /// A menu, palette or automation fire of `NavCommand::FocusMenuBar` asked for the menu bar.
     fired_menu: bool,
+}
+
+impl Stage {
+    /// Whether the focused component `id` can still take `command` in the running pass: it has not read its intents, no
+    /// earlier edit waits for the next pass, and a paste is the pass's first.
+    fn takes_edit(&self, id: Id, command: EditCommand) -> bool {
+        let pasting = || {
+            let routed = self.routed.get(&Some(id));
+            routed.is_some_and(|routed| routed.items.iter().any(|item| matches!(item.intent, Intent::Edit(EditCommand::Paste))))
+        };
+        !self.intents_read && self.queued_edits.is_empty() && !(command == EditCommand::Paste && pasting())
+    }
 }
 
 fn with<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut Stage) -> R) -> R {
