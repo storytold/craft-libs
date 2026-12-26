@@ -39,6 +39,10 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - On Linux no X11 offer is captured or read once reads go to a Wayland display the app attached, nor while the compositor
   accepts no connection. `craft_wayland`'s `WaylandClipboard::start_data_control` gives an error in the second case, in
   place of `Ok(None)`.
+- On the BSDs in a Wayland session, `track_offers` has a worker ask the compositor for data control, and
+  `capture_offer` gives the X11 offer once the compositor has answered that it has none. An app that made no other
+  clipboard read captured nothing.
+
 ### craft-dxf: application-defined groups are left out of what a record says
 
 - The typed readers of `craft_dxf::model` and `acis::text_data` leave out application-defined groups (`102 {` to

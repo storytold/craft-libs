@@ -430,6 +430,7 @@ impl SystemClipboard {
     /// Call when installing paste support, so capturing an offer later performs no I/O.
     /// On Linux without a [`wayland_display`](Self::wayland_display) this asks the compositor `WAYLAND_DISPLAY` names for
     /// data control and waits a bounded time for its answer. While `WAYLAND_SOCKET` is set too, it tracks nothing.
+    /// On the BSDs a worker asks, and nothing waits for it. While `WAYLAND_SOCKET` is set, only a read asks there.
     /// Calling again starts tracking once that is unset, and replaces an observer whose worker stopped.
     pub fn track_offers(&mut self) {
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -437,8 +438,8 @@ impl SystemClipboard {
     }
 
     /// Captures the current offer without opening the clipboard or requesting a payload.
-    /// Returns `None` when the platform cannot identify the offer. On the BSDs in a Wayland session, that is until a read
-    /// has found that the compositor has no data control.
+    /// Returns `None` when the platform cannot identify the offer. On the BSDs in a Wayland session, that is until the
+    /// compositor has answered [`track_offers`](Self::track_offers) or a read that it has no data control.
     pub fn capture_offer(&self) -> Option<SystemClipboardOffer> {
         #[cfg(any(windows, target_os = "macos"))]
         return offer::sequence().map(|sequence| SystemClipboardOffer { sequence });
