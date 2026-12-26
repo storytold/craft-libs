@@ -170,29 +170,13 @@ impl Default for ExtensionPolicy {
 /// answers point. The portal puts only the name the panel answered into the folder picked in it: a
 /// file written there under another name is written without an error and never reaches that folder.
 pub(crate) fn in_document_portal(path: &Path) -> bool {
-    use std::path::Component;
-    let mut parts = path.components();
-    if parts.next() != Some(Component::RootDir) {
-        return false;
-    }
-    // Only the mount's own names need to be text; the names below it may be any bytes.
-    let names: Vec<Option<&std::ffi::OsStr>> = parts.map(|c| if let Component::Normal(n) = c { Some(n) } else { None }).collect();
-    let text = |at: usize| names.get(at).copied().flatten().and_then(|n| n.to_str());
-    let start = usize::from(text(0) == Some("var"));
-    let uid = text(start + 2).is_some_and(|uid| !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit()));
-    let below_doc = match (text(start), text(start + 1), text(start + 3)) {
-        (Some("run"), Some("user"), Some("doc")) if uid => start + 4,
-        (Some("run"), Some("flatpak"), _) if text(start + 2) == Some("doc") => start + 3,
-        _ => return false,
-    };
-    let below = names.get(below_doc..).unwrap_or_default();
-    below.len() >= 2 && below.iter().all(|n| n.is_some_and(|n| !n.is_empty()))
+    crate::portal_path::in_document_portal(path)
 }
 
 /// Whether the app runs in a Flatpak or Snap sandbox, where a native Save panel answers a path in
 /// the document portal ([`in_document_portal`]).
 pub(crate) fn in_sandbox() -> bool {
-    Path::new("/.flatpak-info").exists() || std::env::var_os("SNAP").is_some_and(|v| !v.is_empty())
+    crate::portal_path::in_sandbox()
 }
 
 /// An extension as compared: without the dot, in lower case.

@@ -27,6 +27,7 @@ mod format_menu;
 mod native;
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
 pub(crate) mod portal;
+pub mod portal_path;
 pub(crate) mod probe;
 pub mod save;
 #[cfg(test)]
