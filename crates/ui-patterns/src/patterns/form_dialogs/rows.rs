@@ -9,7 +9,7 @@ use crate::patterns::presets::{PresetFns, PresetKind, PresetPicker, PresetSource
 use crate::runtime::commands::{CommandState, Commands as _};
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, ListingRequest, PathRequest};
 
-use super::param::{CustomContext, Head, Lifted, Param, ParamKind, RowOptions, edited_rows, fill_defaults, path_list};
+use super::param::{CustomContext, Head, Lifted, Param, ParamKind, RowOptions, edited_rows, fill_defaults, path_list, unit_value};
 use super::path_row::PathRow;
 use super::words::ParamWords;
 use crate::buttons::{Button, IconButton, ToggleButton};
@@ -1419,7 +1419,7 @@ impl<'p> Pass<'p> {
         let option = line.param.option();
         let default = line.param.default_value().and_then(number_of).map(Some);
         line.show(ui, |ui| {
-            let mut field = match (option.length(), option.codec()) {
+            let mut field = match (option.length_in(&self.work), option.codec()) {
                 (Some(lengths), Some(codec)) => NumberField::length(line.name.clone(), line.bind(Some(value), default), lengths).codec(codec.clone()),
                 (Some(lengths), None) => NumberField::length(line.name.clone(), line.bind(Some(value), default), lengths),
                 (None, codec) => {
@@ -1430,6 +1430,9 @@ impl<'p> Pass<'p> {
             .numeric_only(option.numeric_only())
             .refuse_letters(option.refuse_letters())
             .clamp_display(option.clamp_display());
+            if let Some(places) = option.length_decimals().filter(|_| option.length().is_some()) {
+                field = field.max_decimals(places);
+            }
             if let Some(key) = &line.automation_key {
                 field = field.automation_key(key.clone());
             }
@@ -1466,6 +1469,9 @@ impl<'p> Pass<'p> {
             let value = if option.clamp_display() { shown.edit.events.landed() } else { shown.edit.value() };
             if let Some(v) = value.copied().flatten() {
                 self.work.set(line.key, FieldValue::Number(v));
+            }
+            if let (Some(key), Some(unit)) = (option.typed_unit_key(), shown.typed_unit.and_then(unit_value)) {
+                self.work.set(key, unit);
             }
         });
     }

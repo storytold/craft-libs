@@ -1,0 +1,1 @@
+Number rows with a length can opt into `keep_typed_unit`: a unit typed into the field stays there after the entry is committed, bare numbers are then read in it, and it is kept under the row's `unit_key`. `length_decimals` sets how many decimals such a row shows. Existing rows are unchanged unless they opt in.

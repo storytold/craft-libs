@@ -2178,6 +2178,33 @@ fn a_length_row_reads_with_its_codec() {
     assert!(plain.zip(coded).is_some_and(|(plain, coded)| coded > plain), "the codec read the typed text: {plain:?} against {coded:?}");
 }
 
+/// A length row that keeps the typed unit shows its value in that unit once the entry is committed and reads the next
+/// bare number in it, while the stored value stays in the stored unit (photocraft#29451).
+#[trial]
+fn a_length_row_keeps_the_typed_unit() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0);
+    let params = vec![Param::number("width", "Width", 50.5, 1.0, 2).length(lengths).length_decimals(2).keep_typed_unit()];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params.clone(), &values);
+    let shows = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|run| run.text == text);
+    assert!(shows(&fixture, "50.5") && shows(&fixture, "px"), "the row opens in its own unit, with its decimals");
+    let mut enter = |text: &str| {
+        let field = fixture.by_label("Width").expect("the length row");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Tab, Modifiers::NONE).settle();
+        (values.borrow().number("width").expect("a value"), shows(&fixture, "in"))
+    };
+    let (typed, kept) = enter("2in");
+    assert!((typed - 144.0).abs() < 1e-6 && kept, "2in is 144 px and stays in inches: {typed}");
+    let (bare, kept) = enter("3");
+    assert!((bare - 216.0).abs() < 1e-6 && kept, "a bare 3 is 3 in: {bare}");
+    // The unit is a field of the row: a length unit is taken, another kind is refused.
+    let mut fields = values.borrow().clone();
+    set_param_field(&params, &mut fields, "width.unit", json!("centimetres")).expect("a length unit");
+    assert!(set_param_field(&params, &mut fields, "width.unit", json!("degrees")).is_err(), "an angle is no length");
+    assert_eq!(fields.number("width"), Some(bare), "the unit leaves the stored value");
+}
+
 // A popup-slider range row reads typed text with the row's codec when it has one (photocraft#19646).
 #[trial]
 fn a_popup_range_row_reads_with_its_codec() {
