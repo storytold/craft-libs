@@ -338,11 +338,12 @@ fn area_tabs_are_named_show() {
 }
 
 /// The table takes its share of a dialog that its footer makes wider than the page: with only a few short entries as
-/// tabs over it, and with a column heading that makes the table the widest part of the page.
+/// tabs over it, and with a column heading that makes the table the widest part of the page. The theme has capsule
+/// buttons: ArtCraft's square ones are narrower, and with them the long heading, not the footer, sets the width.
 #[trial]
 fn the_table_takes_its_share_of_the_dialog_under_a_few_short_tabs() {
     let table = |tabs: bool, count: usize, heading: Option<&'static str>| {
-        let rig = Rig::tuned(Platform::Mac, |options| {
+        let mut rig = Rig::tuned(Platform::Mac, |options| {
             options.area_tabs = tabs;
             options.own_areas = true;
             let tools = Area::new("tools", "Tools", is_tool);
@@ -353,6 +354,7 @@ fn the_table_takes_its_share_of_the_dialog_under_a_few_short_tabs() {
             options.areas = vec![tools, Area::new("menu", "Menu", |def| !is_tool(def))];
             options.areas.truncate(count);
         });
+        rig.fixture.rounded_theme().settle();
         assert_eq!(rig.names_with(Role::TAB, "").len(), if tabs { count } else { 0 });
         (rig.named("Commands", Role::TABLE).rect, rig.fixture.by_role(Role::DIALOG).first().expect("the dialog").rect, rig)
     };
