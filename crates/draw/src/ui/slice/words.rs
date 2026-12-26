@@ -65,6 +65,12 @@ craft_ui::words! {
         background_white: "slice.backgroundWhite" = "White";
         background_black: "slice.backgroundBlack" = "Black";
         html_note: "slice.htmlNote" = "The cell's text is the slice's HTML text.";
+        /// Slice Options' place and size rows.
+        dimensions: "slice.dimensions" = "Dimensions";
+        x: "slice.x" = "X";
+        y: "slice.y" = "Y";
+        width: "slice.width" = "W";
+        height: "slice.height" = "H";
         divide_title: "slice.divideTitle" = "Divide Slice";
         horizontally: "slice.horizontally" = "Divide Horizontally Into";
         vertically: "slice.vertically" = "Divide Vertically Into";
