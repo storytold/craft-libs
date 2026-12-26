@@ -21,9 +21,9 @@ const RULES: [(&str, &str, &[usize]); 10] = [
     (CONTROL_CLICK, "control-click.rs", &[14, 25, 33, 41, 51, 58, 69]),
     (NO_ASSERTION, "no-assertion.rs", &[8, 13, 22, 25, 30, 38, 43, 48, 57, 63]),
     (SLEEP, "sleep.rs", &[7, 13, 17, 22, 32, 33, 43, 52]),
-    (SAVE_KEY, "save-key.rs", &[8, 17, 18, 19, 26, 28, 33]),
-    (NAME_COUNT, "name-count.rs", &[8, 19, 20, 26, 28, 37, 39, 40, 42]),
-    (VISIBLE_CENTER, "visible-center.rs", &[11, 20, 25, 27, 28, 29, 30, 31, 33, 35]),
+    (SAVE_KEY, "save-key.rs", &[8, 17, 18, 19, 26, 28, 33, 39, 46, 51, 58]),
+    (NAME_COUNT, "name-count.rs", &[8, 19, 20, 26, 28, 37, 39, 40, 42, 52, 54, 58, 66, 68, 73, 75]),
+    (VISIBLE_CENTER, "visible-center.rs", &[11, 20, 25, 27, 28, 29, 30, 31, 33, 35, 42, 44, 46, 48, 50, 52]),
     (WINDOW_OS, "window-os.rs", &[6, 15, 22, 29, 54, 70, 79, 88, 105, 113, 123]),
 ];
 
