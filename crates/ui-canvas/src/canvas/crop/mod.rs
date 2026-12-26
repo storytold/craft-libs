@@ -562,7 +562,7 @@ impl CropOverlay<'_> {
             self.report.view = view;
             self.report.nudged = true;
             next = Some(moved);
-        } else if cx.take_claimed(SWAP) {
+        } else if cx.take_claimed_press(SWAP) {
             let swapped = frame.swapped();
             if self.image_mode && self.auto_center {
                 let mut view = craft_behavior::geometry::crop_view(&swapped, &space.view);

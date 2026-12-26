@@ -25,6 +25,7 @@ craft-behavior = { workspace = true, optional = true }
 craft-browse = { workspace = true, optional = true }
 craft-ui = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
+log = { workspace = true }
 raw-window-handle = "0.6.2"
 # `ui`: the file chooser's automation fields are JSON (craft-ui does not re-export serde_json).
 serde_json = { workspace = true, optional = true }
@@ -50,7 +51,6 @@ winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
 # crate adds nothing new to the apps' Cargo.lock. The cfg is the one on `mod portal` in `lib.rs`.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
 futures-lite = "2"
-log = "0.4"
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [features]

@@ -29,6 +29,12 @@ dangling or already pointing outside, cannot walk resolution above the root. The
 change underneath it between the check and the actual read or write; the one resolution is the
 open.
 
+On Windows a listing and the calls that create, rename, link or remove a name take a path. They get
+the path of the folder `cap-std` opened, read back from its handle, and keep the `\\?\` it starts
+with. `cap-std` drops it, which breaks the path of a folder on a network share and a name that ends
+with a dot or a space, so this crate does these calls itself. On a network share a link to a folder
+inside the root can't be opened.
+
 ## Hard links
 
 A hard link is not a symlink, and this backend does not refuse one: from inside the sandbox the
@@ -45,7 +51,8 @@ step that fails when the name is taken. A file another program created in the me
 replaced; the save is refused with "already exists". When a save fails, its temporary file is
 removed.
 
-- The step is a hard link, where the volume has them.
+- The step is a hard link, where the volume has them. On Windows it is not used on a share that marks
+  the temporary file hidden, as below.
 - On a volume without hard links it is a rename that refuses to replace a file, on Linux, macOS, iOS
   and Windows. On Windows it is tried again for a moment while another program, such as a virus
   scanner, holds the file. An SMB share mounted on Linux is left out, because the rename could

@@ -239,3 +239,34 @@ fn changing_the_edit_target_drops_an_unfinished_value_in_every_paragraph_number_
         assert_eq!(edits.borrow().iter().map(|(at, _)| *at).collect::<Vec<_>>(), [1], "{label}: a value typed for the new target commits to it");
     }
 }
+
+/// storytold/photocraft#31462: the space fields take negative values and stop a typed value where the indents do.
+#[trial]
+fn the_space_fields_take_negative_values_down_to_the_indent_limit() {
+    use craft_text::ui::character::ParagraphChange;
+    use egui::{Key, Modifiers};
+
+    let values = ParagraphValues { start_indent: Some(0.0), space_before: Some(0.0), space_after: Some(0.0), ..ParagraphValues::default() };
+    let edits: Rc<RefCell<Vec<ParagraphChange>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&edits);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = ParagraphControls::new("Paragraph", &values).show(ui);
+        sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().copied()));
+    });
+    fixture.room(Vec2::new(402.0, 1200.0)).settle();
+    let mut typed = |label: &str, text: &str| {
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        edits.borrow_mut().clear();
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+        match edits.borrow().last() {
+            Some(ParagraphChange::StartIndent(points) | ParagraphChange::SpaceBefore(points) | ParagraphChange::SpaceAfter(points)) => *points,
+            other => panic!("{label} commits {text}: {other:?}"),
+        }
+    };
+    for label in ["Add space before paragraph", "Add space after paragraph"] {
+        assert_eq!(typed(label, "-10"), -10.0, "{label} keeps a negative value as typed");
+        for beyond in ["-5000", "5000"] {
+            assert_eq!(typed(label, beyond), typed("Indent left margin", beyond), "{label} stops {beyond} where the indent does");
+        }
+    }
+}

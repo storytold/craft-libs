@@ -926,6 +926,11 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         self.laid = Some(plan);
     }
 
+    /// The arrow expands the column, and a rail's icon shows and hides its panel.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == CHEVRON || (self.mode == IconicMode::Rail && matches!(part.key, CELL | NAME)))
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let sizes = cx.style.sizes;
         let (rect, rtl, ctx) = (cx.rect, cx.flow.is_rtl(), cx.core.ctx.clone());

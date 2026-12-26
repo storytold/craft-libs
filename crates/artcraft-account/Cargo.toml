@@ -17,8 +17,9 @@ craft-suite-account = { workspace = true }
 jiff = { workspace = true }
 log = "0.4"
 serde_json = { workspace = true }
-# rustls with the ring crypto provider and the operating system's certificate verifier, as craft-update.
-ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
+# rustls with the ring crypto provider and the operating system's certificate verifier, as craft-update. Before 3.5 the
+# client ended the TLS handshake only while it wrote the request, which is too late for `last_look`.
+ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
 
 # With `generate` only: durable files for the records and the pictures, the identifier of a request, and folder names.
 craft-atomic = { workspace = true, optional = true }

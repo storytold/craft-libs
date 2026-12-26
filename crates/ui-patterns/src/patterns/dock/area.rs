@@ -41,7 +41,7 @@ use craft_behavior::dock::{
     tree_panels,
 };
 use craft_behavior::overlay::Side;
-use craft_behavior::{Axis, CancelReason, DockSide, EditEvent, EditEvents, Flow, GestureId, GesturePhase, Metrics, Mixed, Proposal, Sense};
+use craft_behavior::{Axis, CancelReason, DockSide, EditEvent, EditEvents, Flow, GestureId, GesturePhase, Metrics, Mixed, Proposal, Sense, Value};
 use craft_host::target::WindowKind;
 use egui::{Context, Id, Pos2, Rect, Response, Ui, UiBuilder, Vec2, ViewportId};
 use std::borrow::Cow;
@@ -49,6 +49,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::hash::Hash;
+use std::mem::discriminant;
 use std::sync::Arc;
 
 #[cfg(feature = "suite")]
@@ -91,8 +92,8 @@ pub struct WindowEvents<P> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct DockAreaOutput<P> {
-    /// The changes the user made through the area that the workspace took, in order: split divider sizes and a
-    /// floating window's move or resize (also in `edit`), then tab picks, closes, moves, drops, floats and menu rows.
+    /// The changes the user made through the area that the workspace took, in order: divider sizes and a floating
+    /// window's move or resize (also in `edit`, as gestures), then tab picks, closes, moves, drops, floats and menu rows.
     /// An action the workspace refuses (a protected panel, a locked area) is left out. A given workspace is never
     /// written. Use [`Self::edit`] to stage the changes with the dock's window ID floor, or [`Self::install_edit`]
     /// to install the final snapshot. A host that replays these actions and can restore an older snapshot (undo)
@@ -118,10 +119,14 @@ pub struct DockAreaOutput<P> {
     pub picked: Option<P>,
     /// Why nothing was drawn, when the workspace is invalid.
     pub error: Option<InvalidGeometry>,
-    /// The edits of the whole workspace this pass, in order: a split divider's size, a floating window's move, and the
-    /// applied `actions` as one undo step. A workspace bound by reference takes them itself; a given one needs the host
-    /// to apply them. Use [`Self::install_edit`] to install the final snapshot, or stage the events on a candidate
-    /// for [`Self::install`]. The snapshots carry the dock's window ID floor.
+    /// The edits of the whole workspace this pass, in order: a split divider's size, a floating window's move, the sizes
+    /// set by the dividers of columns, flyouts and accordions, and the other `actions` as one undo step. A drag is one
+    /// gesture from `Begin` to `Commit`. The commit of a column's divider drag holds the heights the area saves at the
+    /// release, and its `before` holds the sizes the drag began with beside every other edit made since. When one of the
+    /// other `actions`, such as closing a panel, runs during such a drag, the gesture ends before it, at the sizes the
+    /// drag has reached. A workspace bound by reference takes the edits itself; a given one needs the host to apply
+    /// them. Use [`Self::install_edit`] to install the final snapshot, or stage the events on a candidate for
+    /// [`Self::install`]. The snapshots carry the dock's window ID floor.
     pub edit: EditEvents<Arc<Workspace<P>>>,
     /// Where commands float a panel, group or column: the area's float bounds and the sizes of what it drew.
     pub float_space: Option<FloatSpace<P>>,
@@ -355,6 +360,11 @@ struct AreaMemory<P> {
     in_flyout: Option<P>,
     /// The running resize or keyboard move of a floating window.
     moving: Option<Moving>,
+    /// The running drag of a divider in a column, a flyout or an accordion.
+    resizing: Option<Resizing<P>>,
+    /// A change of the host ended a divider drag whose button is still down: the last pass that showed the area. The
+    /// dividers set no size until the release.
+    ended_drag: Option<u64>,
     /// The least window id above every id the workspaces this area showed held: an undo that brings back an older
     /// workspace keeps its new windows above it ([`Workspace::raise_window_floor`]).
     window_floor: u64,
@@ -375,9 +385,47 @@ struct Moving {
     edge: Option<DockEdge>,
 }
 
+/// A divider drag's gesture and what its commit needs of the drag's start.
+#[derive(Clone)]
+struct Resizing<P> {
+    id: GestureId,
+    /// The workspace the drag began with.
+    start: Arc<Workspace<P>>,
+    /// The first resize of each size the drag changed: those go back to `start`'s in the commit's `before`.
+    resized: Vec<Action<P>>,
+    /// The workspace with the sizes the drag reached in the last pass.
+    reached: Arc<Workspace<P>>,
+    /// The binding took an update of the drag, or a host that gives the workspace showed one, so the host holds what the
+    /// drag reached and no longer its start.
+    written: bool,
+    /// An edit beside the drag changed the workspace since the start.
+    edited: bool,
+    /// The pass that last showed the area.
+    pass: u64,
+}
+
+/// The workspace a divider drag reached in the last pass, which the dock `dock` shows while its host still holds
+/// `host`: a host that waits for the commit sees the drag as it moves.
+#[derive(Clone, Debug, PartialEq)]
+struct Pending<P> {
+    dock: Id,
+    host: Arc<Workspace<P>>,
+    reached: Arc<Workspace<P>>,
+}
+
+impl<P: Clone> Shift for Pending<P> {
+    fn shifted(&self, _: &egui::RecordShift) -> Self {
+        self.clone()
+    }
+
+    fn snapped(&self, _: &Self, _: f32) -> Self {
+        self.clone()
+    }
+}
+
 impl<P> Default for AreaMemory<P> {
     fn default() -> Self {
-        AreaMemory { open: None, in_flyout: None, moving: None, window_floor: 0, focused: None, column_runs: 0 }
+        AreaMemory { open: None, in_flyout: None, moving: None, resizing: None, ended_drag: None, window_floor: 0, focused: None, column_runs: 0 }
     }
 }
 
@@ -489,6 +537,9 @@ impl<P> From<DockDropped<P>> for Proposed<P> {
 /// What the area collects while it shows its parts.
 struct Report<P> {
     actions: Vec<Proposed<P>>,
+    /// The sizes the dividers of columns, flyouts and accordions set, written before `actions` as one gesture per drag
+    /// ([`resize_edit`]).
+    resizes: Vec<Action<P>>,
     /// The proposed rect changes for in-app windows sized by their content ([`shown_size_edit`]), applied before
     /// `actions` so a drop that moves a panel elsewhere leaves the edit with the window it measured.
     fitted: Vec<Fit<P>>,
@@ -1381,10 +1432,17 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             (env.direction.is_rtl(), env.get::<ShellEntry>().0.map(|shell| shell.window().clone()))
         };
         let id = ui.scope_id().with(("dock area", label.as_str(), window));
-        let held = match workspace.reborrow().get() {
+        let host_workspace: Arc<Workspace<P>> = match workspace.reborrow().get() {
             Some(Mixed::Same(held)) => held,
             _ => Arc::default(),
         };
+        let pending = |facts: &[Pending<P>]| {
+            let shows = |pending: &&Pending<P>| {
+                pending.dock == id && pending.host.generation() == host_workspace.generation() && pending.host == host_workspace
+            };
+            facts.iter().find(shows).map(|pending| Arc::clone(&pending.reached))
+        };
+        let held = Facts::with_last_pass(&ctx, pending).unwrap_or_else(|| Arc::clone(&host_workspace));
         let least_widths = LeastWidths::read(&ctx, id, |least| least.revision);
         let key = ModelKey { workspace: held.revision(), specs: specs.revision(), locked, least_widths };
         let model = derived(&ctx, id, &key, || LeastWidths::read(&ctx, id, |least| DockModel::of(&held, specs, locked, least)));
@@ -1430,6 +1488,13 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             let memory = body.memory::<AreaMemory<P>>();
             let window_floor = memory.window_floor.max(current.layout().window_floor());
             memory.window_floor = window_floor;
+            if workspace.reborrow().is_given()
+                && let Some(held) = memory.resizing.as_mut()
+                && held.reached == host_workspace
+                && !holds_sizes(&host_workspace, &held.start, &held.resized)
+            {
+                held.written = true;
+            }
             let input = Input {
                 id,
                 ctx: &ctx,
@@ -1456,14 +1521,39 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                 host_style: &host_style,
             };
             let mut result = show_area(ui, body, &input, &drops, rights, &mut *panels, flyout.as_mut());
-            result.edit = result.edit.map(|mut snapshot| {
+            let raise_window_floor = |mut snapshot: Arc<Workspace<P>>| {
                 if snapshot.layout().window_floor() < window_floor {
                     Arc::make_mut(&mut snapshot).raise_window_floor(window_floor);
                 }
                 snapshot
-            });
-            for edit in &result.edit {
-                workspace.reborrow().write(body, edit);
+            };
+            result.edit = result.edit.map(raise_window_floor);
+            let mut left_out = false;
+            for edit in std::mem::take(&mut result.edit) {
+                let Some(edit) = checked_edit(&workspace.reborrow(), edit) else {
+                    left_out = true;
+                    continue;
+                };
+                let edit = edit.map(raise_window_floor);
+                // The value the check gave in place of another is no new proposal, and the check may change it again.
+                let written = workspace.reborrowed().check(|_| Validity::Ok).reborrow().write(body, &edit);
+                // The check may give the drag another size than the pointer proposed, also one the binding holds already.
+                if let Some(value) = edit.value()
+                    && let Some(held) = body.memory::<AreaMemory<P>>().resizing.as_mut().filter(|held| edit.id() == Some(held.id))
+                {
+                    held.reached = Arc::clone(value);
+                    held.written |= written;
+                }
+                result.edit.push(edit);
+            }
+            if left_out && result.edit.is_empty() {
+                result.geometry.clear();
+            }
+            // Once the host shows a drag update, the area uses the workspace the host supplies on each pass.
+            if let Some(held) = &body.memory::<AreaMemory<P>>().resizing
+                && !held.written
+            {
+                Facts::register(&ctx, Pending { dock: id, host: Arc::clone(&host_workspace), reached: Arc::clone(&held.reached) });
             }
             result.actions.extend(dropped.take());
             if !result.actions.is_empty() {
@@ -1628,6 +1718,8 @@ fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
 struct Input<'i, P> {
     id: Id,
     ctx: &'i Context,
+    /// The workspace the area shows: the host's, or what a divider drag proposed that the host has yet to take
+    /// ([`Pending`]).
     current: &'i Arc<Workspace<P>>,
     /// Whether `current` is the host's workspace: one the area cannot show gives its place to an empty one.
     holds: bool,
@@ -1818,6 +1910,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         panels: &host,
         report: Report {
             actions: Vec::new(),
+            resizes: Vec::new(),
             fitted: Vec::new(),
             events: Vec::new(),
             pressed: None,
@@ -1964,6 +2057,43 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         }
         edit.push(event);
     }
+    // The fitted rects as the layout keeps them, as the actions name them and the host compares them.
+    let mut fitted: Vec<Fit<P>> =
+        std::mem::take(&mut report.fitted).into_iter().map(|fit| Fit { rect: origin.stored_rect(fit.rect), ..fit }).collect();
+    // The drag keeps what it did in the arrangement another one replaced.
+    let pass_nr = ctx.cumulative_pass_nr();
+    let mut resizes = std::mem::take(&mut report.resizes);
+    let mut drag_ended = memory.ended_drag.take().is_some_and(|last| pass_nr <= last + 1);
+    if let Some(ended) = memory.resizing.take_if(|held| held.replaced(ctx, current)) {
+        edit.push(EditEvent::cancel(ended.id, CancelReason::HostChanged, None));
+        drag_ended = true;
+    }
+    // The divider follows its press until the release, which also saves heights: none of it reaches the host's change.
+    if drag_ended {
+        resizes.clear();
+        memory.ended_drag = (!crate::runtime::pointer::held_in_any_window(ctx).is_empty()).then_some(pass_nr);
+    }
+    if memory.resizing.is_some() || !resizes.is_empty() {
+        // A window sized by its content grows with a drag in it, so its fit joins the drag's gesture. The fits of other
+        // windows wait for the drag's end: an edit beside a gesture would end it.
+        let (fits, others): (Vec<Fit<P>>, Vec<Fit<P>>) =
+            fitted.into_iter().partition(|fit| Resizing::sizes_window(memory.resizing.as_ref(), &resizes, current, fit.window));
+        let fits = fits.into_iter().map(|fit| Action::move_floating_with_edge(fit.panel, fit.rect, fit.edge));
+        let label = Arc::from(body.words::<DockWords>().resize.as_str());
+        let base = Arc::clone(edit.landed().unwrap_or(current));
+        let (events, taken) = resize_edit(
+            ctx,
+            base,
+            (rights, model.locked),
+            &mut memory.resizing,
+            fits.chain(resizes.iter().cloned()).collect(),
+            !report.actions.is_empty(),
+            label,
+        );
+        edit.extend(events);
+        geometry.extend(taken);
+        fitted = if memory.resizing.is_none() { others } else { Vec::new() };
+    }
 
     // The panel the area itself proposes for the open flyout, which the host's check has yet to judge.
     let mut proposed: Option<Option<P>> = None;
@@ -2029,8 +2159,6 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         memory.focused = focused.clone();
     }
     *body.memory::<AreaMemory<P>>() = memory;
-    // The fitted rects as the layout keeps them, as the actions name them and the host compares them.
-    let fitted: Vec<Fit<P>> = report.fitted.into_iter().map(|fit| Fit { rect: origin.stored_rect(fit.rect), ..fit }).collect();
     Passed {
         geometry,
         actions: fitted
@@ -2411,7 +2539,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 });
                 for (at, height) in shown.output.resized {
                     if let Some(entry) = entries.get(at) {
-                        self.report.actions.push(Action::resize_stack(entry.panel.clone(), Some(height)).into());
+                        self.report.resizes.push(Action::resize_stack(entry.panel.clone(), Some(height)));
                     }
                 }
             }
@@ -4007,7 +4135,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 };
                 self.column_work(column, work);
                 if let (Some(width), Some(first)) = (output.width, column.groups.first().and_then(|group| group.panels.first())) {
-                    self.report.actions.push(Action::resize_iconic(first.clone(), Some(width)).into());
+                    self.report.resizes.push(Action::resize_iconic(first.clone(), Some(width)));
                 }
             }
             // The column's dividers carry the host's keys, which the column asks for each divider it reports.
@@ -4213,36 +4341,34 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.pick(&panel, item);
         }
         for (anchor, height) in work.resized {
-            self.report.actions.push(Action::resize_group(anchor, Some(height)).into());
+            self.report.resizes.push(Action::resize_group(anchor, Some(height)));
         }
-        let scene = self.scene;
-        let spec = |panel: &P| scene.spec(panel).clone();
-        if let Some(width) = work.width {
-            match scene.sizes.stepped(column, &spec) {
-                // The edge of a stepped column moves in whole steps: the most that fit where it is dragged.
-                Some((grid, steps)) if !column.iconic => {
-                    let to = grid.steps_within(width);
-                    if to != steps {
-                        self.report.actions.push(Action::set_column_steps(first.clone(), to).into());
-                    }
-                }
-                _ => self.report.actions.push(
-                    if column.iconic { Action::resize_iconic(first.clone(), Some(width)) } else { Action::resize_column(first.clone(), width) }
-                        .into(),
-                ),
-            }
-        }
+        let resized = work.width.and_then(|width| self.width_resize(column, first, width));
+        self.report.resizes.extend(resized);
         if let Some(resize) = work.flyout {
             let panel = resize.panel;
             if let Some(width) = resize.width {
-                self.report.actions.push(Action::resize_flyout_width(panel.clone(), Some(width)).into());
+                self.report.resizes.push(Action::resize_flyout_width(panel.clone(), Some(width)));
             }
             if let Some(height) = resize.height {
-                self.report.actions.push(Action::resize_flyout_height(panel.clone(), Some(height)).into());
+                self.report.resizes.push(Action::resize_flyout_height(panel.clone(), Some(height)));
             }
             if resize.offset.is_some() {
-                self.report.actions.push(Action::move_flyout_top(panel, resize.offset).into());
+                self.report.resizes.push(Action::move_flyout_top(panel, resize.offset));
             }
+        }
+    }
+
+    /// The action that makes `column`, whose first panel is `first`, `width` points wide; `None` when a column with
+    /// steps keeps the ones it has.
+    fn width_resize(&self, column: &Column<P>, first: &P, width: f32) -> Option<Action<P>> {
+        let scene = self.scene;
+        let spec = |panel: &P| scene.spec(panel).clone();
+        match scene.sizes.stepped(column, &spec) {
+            _ if column.iconic => Some(Action::resize_iconic(first.clone(), Some(width))),
+            // The edge of a stepped column moves in whole steps: the most that fit where it is dragged.
+            Some((grid, steps)) => Some(grid.steps_within(width)).filter(|to| *to != steps).map(|to| Action::set_column_steps(first.clone(), to)),
+            None => Some(Action::resize_column(first.clone(), width)),
         }
     }
 
@@ -4565,10 +4691,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         .is_some_and(|held| held.panels().eq(window.panels()) && held.panels().all(|panel| scene.permissions(panel).movable))
             });
             self.report.fitted.extend(shown_size_edit(window, &anchor, &opening, (fitted, chrome)));
-            // The sides of a collapsed window set its column's width, as a docked collapsed column's inner edge does.
+            // The sides of a collapsed window set its column's width, as a docked collapsed column's inner edge does. The
+            // window's own resize is the gesture then, so the width is an action beside it.
             if let Some(width) = output.collapsed_width {
-                let work = ColumnWork { iconic: None, picked: None, icon_picked: None, resized: Vec::new(), width: Some(width), flyout: None };
-                self.column_work(&window.column, work);
+                let resized = self.width_resize(&window.column, &anchor, width);
+                self.report.actions.extend(resized.map(Proposed::from));
             }
             // The OS close of a native window arrives here as well, also where the title row offers no Close.
             if output.action == Some(HeaderAction::Close) && rights.iter().all(|rights| rights.closable) {
@@ -4693,6 +4820,171 @@ fn window_edit<P: Clone + Eq + Hash>(
         _ if matches => moving.take().map(|held| EditEvent::cancel(held.id, CancelReason::Dismissed, restored(held))),
         _ => None,
     }
+}
+
+/// Applies the check of `bind` to `edit`. A refused edit or a fixed value equal to the starting value produces `None`
+/// for a `Set` and a cancel for a `Commit`. A refused update stays, as the check judges a drag at its commit.
+fn checked_edit<T: Value>(bind: &BindMut<'_, T>, edit: EditEvent<T>) -> Option<EditEvent<T>> {
+    let Some(value) = edit.value() else { return Some(edit) };
+    let verdict = bind.validity(value);
+    Some(match (verdict, edit) {
+        (Validity::Refuse(_), EditEvent::Set { .. }) => return None,
+        (Validity::Refuse(_), EditEvent::Commit { id, before, .. }) => EditEvent::cancel(id, CancelReason::Refused, Some(before)),
+        (Validity::Fix(value), EditEvent::Update { id, .. }) => EditEvent::update(id, value),
+        (Validity::Fix(after), EditEvent::Commit { id, before, .. }) if matches!(&before, Mixed::Same(value) if *value == after) => {
+            EditEvent::cancel(id, CancelReason::Unchanged, Some(before))
+        }
+        (Validity::Fix(after), EditEvent::Set { before: Mixed::Same(before), .. }) if before == after => return None,
+        (Validity::Fix(after), EditEvent::Commit { id, before, .. }) => EditEvent::commit(id, before, after),
+        (Validity::Fix(after), EditEvent::Set { before, label, doc_key, .. }) => EditEvent::set(before, after, label, doc_key),
+        (_, edit) => edit,
+    })
+}
+
+/// The panel that names what a divider's resize, or the fit of a window to it, sets the size of.
+fn sized_panel<P>(action: &Action<P>) -> Option<&P> {
+    match action {
+        Action::ResizeGroup { panel, .. }
+        | Action::ResizeStack { panel, .. }
+        | Action::ResizeFlyoutHeight { panel, .. }
+        | Action::ResizeFlyoutWidth { panel, .. }
+        | Action::MoveFlyoutTop { panel, .. }
+        | Action::ResizeColumn { panel, .. }
+        | Action::SetColumnSteps { panel, .. }
+        | Action::ResizeIconic { panel, .. }
+        | Action::MoveFloating { panel, .. } => Some(panel),
+        _ => None,
+    }
+}
+
+/// The panels of each group in the column, or of each section in the accordion, that holds `panel`; `None` for a panel in
+/// neither.
+fn panels_beside<'w, P: Clone + Eq + Hash>(workspace: &'w Workspace<P>, panel: &P) -> Option<Vec<Vec<&'w P>>> {
+    let layout = workspace.layout();
+    let place = layout.place(panel)?;
+    if let Some(Node::Stack { entries, .. }) = layout.node_of(&place) {
+        return Some(entries.iter().map(|entry| vec![&entry.panel]).collect());
+    }
+    Some(layout.column(&place)?.groups.iter().map(|group| group.panels.iter().collect()).collect())
+}
+
+/// Gives `workspace` the sizes that the actions `resized` name as `from` holds them, keeping its other edits.
+fn take_sizes<P: Clone + Eq + Hash>(workspace: &mut Workspace<P>, from: &Workspace<P>, resized: &[Action<P>]) {
+    workspace.restore_sizes(from, resized);
+    for action in resized {
+        if let Action::MoveFloating { panel, .. } = action
+            && let Some(window) = from.layout().floating.iter().find(|window| window.contains(panel))
+        {
+            // A window closed since takes no place.
+            let _ = workspace.apply(Action::move_floating_with_edge(panel.clone(), window.rect, window.edge), false, |_| Permissions::ALL);
+        }
+    }
+}
+
+/// Whether `workspace` holds the sizes that the actions `resized` name as `from` holds them.
+fn holds_sizes<P: Clone + Eq + Hash>(workspace: &Workspace<P>, from: &Workspace<P>, resized: &[Action<P>]) -> bool {
+    let mut taken = workspace.clone();
+    take_sizes(&mut taken, from, resized);
+    taken == *workspace
+}
+
+impl<P: Clone + Eq + Hash> Resizing<P> {
+    /// Whether the area shows another arrangement than the one the drag began in: a replacement
+    /// ([`Workspace::replace`]), another workspace after passes that did not show the area, or a host's edit that moved
+    /// what the drag sizes, its whole column to another dock or window included, or gave it another size, so the commit has
+    /// no start to go back to.
+    fn replaced(&self, ctx: &Context, current: &Arc<Workspace<P>>) -> bool {
+        if self.start.generation() != current.generation() {
+            return true;
+        }
+        if self.reached == *current {
+            return false;
+        }
+        let changed = |action: &Action<P>| {
+            let moved = |panel| {
+                panels_beside(current, panel) != panels_beside(&self.start, panel)
+                    || hide::dock_side(current.layout(), panel) != hide::dock_side(self.start.layout(), panel)
+            };
+            let action = std::slice::from_ref(action);
+            let at_start = || !self.written && holds_sizes(current, &self.start, action);
+            sized_panel(&action[0]).is_some_and(moved) || !(holds_sizes(current, &self.reached, action) || at_start())
+        };
+        ctx.cumulative_pass_nr() > self.pass + 1 || self.resized.iter().any(changed)
+    }
+
+    /// Whether the drag, with this pass's `resizes`, resizes something in the window `id`.
+    fn sizes_window(held: Option<&Self>, resizes: &[Action<P>], current: &Workspace<P>, id: u64) -> bool {
+        let window = current.layout().floating.iter().find(|window| window.id == id);
+        let mut sized = held.into_iter().flat_map(|held| &held.resized).chain(resizes).filter_map(sized_panel);
+        window.is_some_and(|window| sized.any(|panel| window.contains(panel)))
+    }
+}
+
+/// Returns edit events and the `resizes` applied to `base`, the workspace after this pass's earlier edits. A resize
+/// starts a gesture if none is running. The gesture ends after this pass's resizes when all pointer buttons are up or
+/// `has_actions` is true. The end commits changed sizes or cancels with `Unchanged`. [`EditEvents::push`] folds a
+/// gesture that begins and commits in one pass into one `Set`.
+fn resize_edit<P: Clone + Eq + Hash>(
+    ctx: &Context,
+    base: Arc<Workspace<P>>,
+    (rights, locked): (&HashMap<P, Permissions>, bool),
+    resizing: &mut Option<Resizing<P>>,
+    resizes: Vec<Action<P>>,
+    has_actions: bool,
+    label: Arc<str>,
+) -> (EditEvents<Arc<Workspace<P>>>, Vec<Action<P>>) {
+    let policy = |panel: &P| rights.get(panel).copied().unwrap_or(Permissions::ALL);
+    let mut next = Workspace::clone(&base);
+    // A host that waits for the commit still holds the sizes the drag began with ([`Resizing::replaced`]).
+    if let Some(held) = resizing.as_mut().filter(|held| held.reached != base) {
+        take_sizes(&mut next, &held.reached, &held.resized);
+        held.edited = true;
+    }
+    let taken: Vec<Action<P>> = resizes.into_iter().filter(|action| next.apply(action.clone(), locked, policy).is_ok()).collect();
+    let mut events = EditEvents::new();
+    if resizing.is_none() && taken.is_empty() {
+        return (events, taken);
+    }
+    let next = Arc::new(next);
+    let changed = next != base;
+    // A window that took the size of its content shows at it in the next pass.
+    if changed && taken.iter().any(|action| matches!(action, Action::MoveFloating { .. })) {
+        ctx.request_repaint();
+    }
+    let pass = ctx.cumulative_pass_nr();
+    let held = resizing.get_or_insert_with(|| {
+        let id = crate::runtime::edit::next_gesture_id(ctx);
+        events.push(EditEvent::begin(id, Mixed::Same(Arc::clone(&base)), label, None));
+        Resizing { id, start: base, resized: Vec::new(), reached: Arc::clone(&next), written: false, edited: false, pass }
+    });
+    (held.reached, held.pass) = (Arc::clone(&next), pass);
+    for action in &taken {
+        let same = |resized: &Action<P>| discriminant(resized) == discriminant(action) && sized_panel(resized) == sized_panel(action);
+        if !held.resized.iter().any(same) {
+            held.resized.push(action.clone());
+        }
+    }
+    if !has_actions && !crate::runtime::pointer::held_in_any_window(ctx).is_empty() {
+        if !taken.is_empty() {
+            events.push(EditEvent::update(held.id, next));
+        }
+    } else if let Some(held) = resizing.take() {
+        // The start as it was also takes back what the binding's check changed beside the drag's sizes.
+        let before = if held.edited {
+            let mut before = Workspace::clone(&next);
+            take_sizes(&mut before, &held.start, &held.resized);
+            Arc::new(before)
+        } else {
+            held.start
+        };
+        events.push(if before == next {
+            // The resizes of this pass went back to the start, which the host does not hold yet.
+            EditEvent::cancel(held.id, CancelReason::Unchanged, changed.then(|| Mixed::Same(next)))
+        } else {
+            EditEvent::commit(held.id, Mixed::Same(before), next)
+        });
+    }
+    (events, taken)
 }
 
 /// Declares a group's panels as the windows its pane holds, `shown` in front, so the window cycle visits each of them,
