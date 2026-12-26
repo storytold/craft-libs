@@ -280,6 +280,8 @@ impl InfoDocumentSizes {
 pub struct InfoPanel<'a> {
     label: Label,
     readings: &'a InfoReadings<'a>,
+    pointer_out_of_gamut: bool,
+    samplers_out_of_gamut: &'a [usize],
 }
 
 /// A name and its value, or `None` for a dash.
@@ -294,8 +296,9 @@ fn number(value: Option<impl ToString>) -> Option<Label> {
 }
 
 /// The value of a CMYK percent, or `None` when it is missing.
-fn percent(value: Option<u8>) -> Option<Label> {
-    value.map(|value| Label::from(format!("{value}%")))
+fn percent(value: Option<u8>, out_of_gamut: bool) -> Option<Label> {
+    let suffix = if out_of_gamut { '!' } else { '%' };
+    value.map(|value| Label::from(format!("{value}{suffix}")))
 }
 
 /// A half of a block: its readouts as the fields of one form group, so the names carry their colons and share a
@@ -373,7 +376,16 @@ fn position_with_units(ui: &mut Ui, [left, right]: &Block, label: &Label, units:
 impl<'a> InfoPanel<'a> {
     /// A panel named `label` over `readings`.
     pub fn new(label: impl Into<Label>, readings: &'a InfoReadings<'a>) -> Self {
-        InfoPanel { label: label.into(), readings }
+        InfoPanel { label: label.into(), readings, pointer_out_of_gamut: false, samplers_out_of_gamut: &[] }
+    }
+
+    /// Shows `!` in place of `%` for the pointer when `pointer` is true and for the listed
+    /// [sampler numbers](SamplerReadout::number), regardless of row order. The host determines
+    /// which colours are outside the CMYK gamut. By default every readout uses `%`.
+    pub fn cmyk_gamut_warnings(mut self, pointer: bool, sampler_numbers: &'a [usize]) -> Self {
+        self.pointer_out_of_gamut = pointer;
+        self.samplers_out_of_gamut = sampler_numbers;
+        self
     }
 
     /// Draws the grid.
@@ -388,7 +400,7 @@ impl<'a> InfoPanel<'a> {
     }
 
     fn show_grid(self, ui: &mut Ui, ruler_units: Option<(&[UnitKind], UnitKind)>) -> (Response, Option<UnitKind>) {
-        let InfoPanel { label, readings } = self;
+        let InfoPanel { label, readings, pointer_out_of_gamut, samplers_out_of_gamut } = self;
         let words = Env::of(ui).words::<InfoWords>();
         let Some([width, height]) = readings.document else {
             return (Notice::new(Tone::Neutral, words.no_document.clone()).layout(NoticeLayout::Centred).show(ui).response().clone(), None);
@@ -406,7 +418,11 @@ impl<'a> InfoPanel<'a> {
                 if let Some(index) = readings.index {
                     rgb.push((name(&words.idx), number(index)));
                 }
-                let cmyk = cmyk_names.iter().enumerate().map(|(at, name)| (name.clone(), percent(color.map(|color| color.cmyk[at])))).collect();
+                let cmyk = cmyk_names
+                    .iter()
+                    .enumerate()
+                    .map(|(at, name)| (name.clone(), percent(color.map(|color| color.cmyk[at]), pointer_out_of_gamut)))
+                    .collect();
                 let colors: Block = [rgb, cmyk];
                 let mut blocks = if let Some(InfoMeasure::Move { delta, angle, length }) = &readings.measure {
                     let offsets = [(name(&words.delta_x), Some(delta[0].clone())), (name(&words.delta_y), Some(delta[1].clone()))];
@@ -470,7 +486,8 @@ impl<'a> InfoPanel<'a> {
                     Text::new(Label::from(format!("#{}", readout.number))).show(ui);
                     let place = [vec![(name(&words.x), Some(position[0].clone()))], vec![(name(&words.pos_y), Some(position[1].clone()))]];
                     let rgb = rgb_names.iter().zip(readout.rgb).map(|(name, value)| (name.clone(), number(Some(value)))).collect();
-                    let cmyk = cmyk_names.iter().zip(readout.cmyk).map(|(name, value)| (name.clone(), percent(Some(value)))).collect();
+                    let warning = samplers_out_of_gamut.contains(&readout.number);
+                    let cmyk = cmyk_names.iter().zip(readout.cmyk).map(|(name, value)| (name.clone(), percent(Some(value), warning))).collect();
                     block(ui, &place);
                     block(ui, &[rgb, cmyk]);
                 }
