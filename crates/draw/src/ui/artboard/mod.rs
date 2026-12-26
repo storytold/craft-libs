@@ -125,7 +125,7 @@ pub struct ArtboardRules {
 }
 
 impl ArtboardRules {
-    /// Photoshop's: "+" buttons, one board selected, a board moves by its name label.
+    /// Photoshop's: "+" buttons, a click selects one board, a board moves by its name label.
     pub const PHOTOSHOP: ArtboardRules = ArtboardRules {
         plus_buttons: true,
         multi_select: false,

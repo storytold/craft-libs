@@ -2224,6 +2224,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
   dialog disables the window while it is shown. Other platforms are unchanged.
 
+### craft-draw: several selected artboards show no handles
+
+- `ArtboardOverlay`: under rules without `multi_select`, several selected boards have no handles. A drag of a label, the
+  content or an edge of one of them moves them all. Every selected board is exposed as selected in the accessibility
+  tree, not only the active one. A resize that began stays followed to its release or cancel when the selection grows
+  to several boards before the press ends. It ends in `Cancel` when its board is locked, or the number of boards or the
+  name at its index changes, before then.
+
 ### craft-draw: a drag with a path tool keeps the cursor of its press
 
 - `BezierOverlay` shows the cursor chosen at a press on an anchor, a handle or a segment until the press ends. Pressing

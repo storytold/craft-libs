@@ -10,8 +10,8 @@ use craft_behavior::geometry::{Directions, SnapKinds, SnapLine, lock_direction};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::press::MULTI_CLICK_TIME;
 use craft_behavior::{
-    Axis, Cursor, CursorIcon, GestureId, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving,
-    Sense, resize_cursor,
+    Axis, CancelReason, Cursor, CursorIcon, GestureId, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton,
+    PressPhase, Roving, Sense, resize_cursor,
 };
 use craft_keymap::{Chord, Key, Mods};
 use craft_ui::canvas::{CanvasSpace, Snap, canvas_snap, canvas_space};
@@ -46,6 +46,13 @@ const LABEL_LEAST: f32 = 101.0;
 /// One content rect of one board under [`ArtboardRules::move_by_label`]: `CONTENT.at(content_part(index, k))`, over
 /// the part of [`ArtboardItem::content`]'s rect `k` inside board `index`.
 const CONTENT: PartKey = PartKey::new("content");
+
+/// The edges of one of several selected boards under [`ArtboardRules::move_by_label`]: `EDGE.at(index)`, a press on
+/// them moves the selected boards.
+const EDGE: PartKey = PartKey::new("edge");
+
+/// How far from a board's edge [`EDGE`] takes a press, in screen points.
+const EDGE_REACH: f32 = 3.0;
 
 /// The index of the part over content rect `k` of board `index`.
 fn content_part(index: usize, k: usize) -> u64 {
@@ -145,8 +152,9 @@ enum Held {
         by: Option<DocVec>,
         lock: ShiftLock,
     },
-    /// Board `index`, whose rect was `rect` at the press, resized by `handle`.
-    Resize { index: usize, rect: DocRect, handle: [i8; 2], run: Run<DocRect> },
+    /// Board `index`, whose rect was `rect` at the press, resized by `handle`; `name` and `count` are its name and the
+    /// number of boards then ([`Held::end_lost_resize`]).
+    Resize { index: usize, name: String, count: usize, rect: DocRect, handle: [i8; 2], run: Run<DocRect> },
     /// Shift-press inside board `toggle`: a new board when it drags, else the board toggles in the selection.
     New { toggle: usize, run: Run<DocRect>, start: Point },
 }
@@ -157,6 +165,23 @@ impl Held {
         if let Self::Move { lock, .. } = self {
             lock.armed |= on_label && !shift;
         }
+    }
+
+    /// The press is a resize.
+    fn resizes(&self) -> bool {
+        matches!(self, Held::Resize { .. })
+    }
+
+    /// Ends a resize whose board can take it no longer: locked since the press, or `index` may name another board or
+    /// none (the number of boards changed, or the name there did). Returns its `Cancel` when the resize had begun; the
+    /// rest of the press does nothing.
+    fn end_lost_resize(&mut self, items: &[ArtboardItem]) -> Option<ArtboardEvent> {
+        let Held::Resize { index, name, count, .. } = self else { return None };
+        if items.len() == *count && items.get(*index).is_some_and(|item| !item.locked && item.name == *name) {
+            return None;
+        }
+        let Held::Resize { index, run, .. } = std::mem::take(self) else { return None };
+        run.cancel(CancelReason::HostChanged).map(|event| ArtboardEvent::Resize { index, event })
     }
 
     fn began(&self) -> bool {
@@ -184,6 +209,7 @@ struct LabelPressed(Option<(usize, f64)>);
 ///   click on a selected board's label reports `Select` as well, on its release (a locked board's on the press): an app
 ///   may show a board as selected for a layer inside it, and the click picks the board itself. The active board's eight
 ///   handles resize it (Shift on a corner keeps proportions, also when Shift goes down mid-drag; Alt about the centre).
+///   Without [`ArtboardRules::multi_select`], several selected boards move together, also by their edges, and show no handles.
 /// - Under [`ArtboardRules`]: Shift-click toggles a board, Shift-drag inside a board draws a new one, Alt-drag moves a
 ///   copy, a double click reports `OpenOptions`.
 /// - The boards, then the active board's handles, are one Tab stop. On a focused part the arrows move the selected
@@ -256,8 +282,15 @@ impl<'a> ArtboardOverlay<'a> {
         ArtboardRules { multi_select: own && self.rules.multi_select, open_on_double_click: own && self.rules.open_on_double_click, ..self.rules }
     }
 
+    /// The board the handles are on: the active one, unless it is locked or, without
+    /// [`ArtboardRules::multi_select`], one of several selected ones.
     fn handles_shown(&self) -> Option<usize> {
-        self.boards().active().filter(|&i| !self.items[i].locked)
+        self.boards().active().filter(|&i| !self.moves_as_one() && !self.items[i].locked)
+    }
+
+    /// Several boards are selected and the rules let none of them be resized alone.
+    fn moves_as_one(&self) -> bool {
+        !self.rules.multi_select && self.boards().selected.len() > 1
     }
 
     fn pointer(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, snap: Option<&Snap>) {
@@ -266,6 +299,7 @@ impl<'a> ArtboardOverlay<'a> {
         let rules = self.press_rules();
         let mut held: Held = cx.press_slot::<Held>().clone().unwrap_or_default();
         let mut live = cx.press_slot::<Held>().is_some();
+        self.events.extend(held.end_lost_resize(self.items));
         let snapping = |mods: Mods| {
             EdgeSnap::new(
                 move |along: Axis, position: f64, across: (f64, f64)| {
@@ -279,7 +313,7 @@ impl<'a> ArtboardOverlay<'a> {
         let items = self.items;
         let pressed = (0..items.len()).flat_map(|index| {
             let contents = (0..items[index].content.len()).map(move |k| (index, CONTENT.at(content_part(index, k))));
-            [(index, BOARD.at(index as u64)), (index, LABEL.at(index as u64))].into_iter().chain(contents)
+            [BOARD, LABEL, EDGE].map(|key| (index, key.at(index as u64))).into_iter().chain(contents)
         });
         for (index, part) in pressed {
             let Some(result) = cx.part_if_declared(part) else { continue };
@@ -381,7 +415,7 @@ impl<'a> ArtboardOverlay<'a> {
                             let rect = drawn_rect(start, to);
                             if run.began() && rect.width() >= 1.0 && rect.height() >= 1.0 {
                                 self.events.extend(run.commit(rect).into_iter().map(ArtboardEvent::Draw));
-                            } else if let Some(event) = run.cancel(craft_behavior::CancelReason::Dismissed) {
+                            } else if let Some(event) = run.cancel(CancelReason::Dismissed) {
                                 self.events.push(ArtboardEvent::Draw(event));
                             } else {
                                 let mut indices = self.selected.to_vec();
@@ -411,25 +445,29 @@ impl<'a> ArtboardOverlay<'a> {
                 _ => {}
             }
         }
-        if let Some(active) = self.handles_shown() {
-            let rect = self.items[active].rect;
+        // A resize that began stays followed to its release or cancel when the handles are no longer shown (several
+        // boards selected since): the press still reads its handle's result.
+        let shown = self.handles_shown();
+        if shown.is_some() || held.resizes() {
             for (h, handle) in HANDLES.into_iter().enumerate() {
                 let Some(result) = cx.part_if_declared(HANDLE.at(h as u64)) else { continue };
                 let press = result.press;
                 match press.phase {
                     PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
+                        let Some(active) = shown else { continue };
+                        let ArtboardItem { ref name, rect, .. } = self.items[active];
                         let run = Run::new(mint(cx), label(&words.resize_board), rect);
-                        held = Held::Resize { index: active, rect, handle, run };
+                        held = Held::Resize { index: active, name: name.clone(), count: self.items.len(), rect, handle, run };
                         live = true;
                     }
                     PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
-                        if let Held::Resize { index, rect, handle, run } = &mut held {
+                        if let Held::Resize { index, rect, handle, run, .. } = &mut held {
                             let now = resize_to(&space.view, *rect, *handle, pos, press.mods, &snapping(press.mods));
                             self.events.extend(run.follow(now).into_iter().map(|event| ArtboardEvent::Resize { index: *index, event }));
                         }
                     }
                     PressPhase::Release { pos, .. } => {
-                        if let Held::Resize { index, rect, handle, run } = std::mem::take(&mut held)
+                        if let Held::Resize { index, rect, handle, run, .. } = std::mem::take(&mut held)
                             && run.began()
                         {
                             let now = resize_to(&space.view, rect, handle, pos, press.mods, &snapping(press.mods));
@@ -627,8 +665,9 @@ impl Component for ArtboardOverlay<'_> {
                 .cursor(if item.locked { CursorIcon::Default } else { CursorIcon::Move })
                 .focusable()
                 .deletes();
+            let part = if self.selected.contains(&index) { part.flags(Flags::SELECTED) } else { part };
             if self.selected.first() == Some(&index) {
-                part.selected().flags(Flags::SELECTED);
+                part.selected();
             }
         }
         if self.rules.move_by_label {
@@ -647,6 +686,16 @@ impl Component for ArtboardOverlay<'_> {
                         .cursor(if item.locked { CursorIcon::Default } else { CursorIcon::Move })
                         .pointer_only("the board's own stop selects it and the arrows move it");
                 }
+            }
+            // Where one selected board has its handles, several have edges that move them all.
+            for &index in self.selected.iter().filter(|_| self.moves_as_one()) {
+                let Some(item) = self.items.get(index) else { continue };
+                cx.part(EDGE.at(index as u64), HitShape::polyline_within(view.quad(item.rect.abs()).to_vec(), true, EDGE_REACH))
+                    .sense(Sense::DRAG | Sense::CLICK)
+                    .exact_hit()
+                    .priority(HitPriority::new(HitLevel::Body, 1))
+                    .cursor(if item.locked { CursorIcon::Default } else { CursorIcon::Move })
+                    .pointer_only("the board's own stop selects it and the arrows move it");
             }
             // A label hidden while a press is open (zoomed out, renamed to nothing) stays declared, empty, at the
             // board's corner: the press on it still gets its release or cancel, and no new press lands on it.
