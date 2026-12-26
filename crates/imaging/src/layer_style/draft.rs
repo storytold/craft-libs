@@ -73,7 +73,7 @@ impl LayerStyleDraft {
     /// counting the travel so far as its zero. A press that moved nothing writes nothing. Only
     /// the pass's own `total` is read, so a second pass in the same frame repeats the write.
     pub fn drag_gradient(&mut self, start: bool, total: [f64; 2], layer_size: [f64; 2]) -> bool {
-        self.end_left_pattern_drag();
+        self.end_left_drags();
         let LayerStylePage::Effect(id) = self.page else {
             return false;
         };
@@ -119,7 +119,7 @@ impl LayerStyleDraft {
     /// travel so far as its zero. A press that moved nothing writes nothing. Only the pass's own
     /// `total` is read, so a second pass with the same travel changes nothing and returns false.
     pub fn drag_pattern(&mut self, start: bool, total: [f64; 2]) -> bool {
-        self.end_left_pattern_drag();
+        self.end_left_drags();
         let LayerStylePage::Effect(id) = self.page else {
             return false;
         };
@@ -153,14 +153,17 @@ impl LayerStyleDraft {
         true
     }
 
-    /// Ends a pattern drag whose instance is gone or is no longer the selected page's, so a return to the page, or an
-    /// instance that reuses the id, starts a drag of its own. The drags run it first, and so do the draft's own page
-    /// changes ([`open_on`](Self::open_on), [`add_instance`](Self::add_instance), [`toggle`](Self::toggle) and the
-    /// copy), so a departure and return between two passes is not missed; a host that sets `page` itself calls a drag
-    /// or [`end_drag`](Self::end_drag) before setting it back.
-    pub(crate) fn end_left_pattern_drag(&mut self) {
-        if self.pattern_drag.is_some_and(|drag| self.page != LayerStylePage::Effect(drag.instance()) || self.style.effect(drag.instance()).is_none())
-        {
+    /// Ends a Gradient Overlay offset or Pattern Overlay phase drag whose instance is gone or is no longer the selected
+    /// page's, so a return to the page, or an instance that reuses the id, starts a drag of its own. The drags run it
+    /// first, and so do the draft's own page changes ([`open_on`](Self::open_on), [`add_instance`](Self::add_instance),
+    /// [`toggle`](Self::toggle) and the copy), so a departure and return between two passes is not missed; a host that
+    /// sets `page` itself calls a drag or [`end_drag`](Self::end_drag) before setting it back.
+    pub(crate) fn end_left_drags(&mut self) {
+        let left = |instance: EffectId| self.page != LayerStylePage::Effect(instance) || self.style.effect(instance).is_none();
+        if self.gradient_drag.is_some_and(|drag| left(drag.instance())) {
+            self.gradient_drag = None;
+        }
+        if self.pattern_drag.is_some_and(|drag| left(drag.instance())) {
             self.pattern_drag = None;
         }
     }
@@ -183,7 +186,7 @@ impl LayerStyleDraft {
                 e.on = true;
             }
             self.page = LayerStylePage::Effect(id);
-            self.end_left_pattern_drag();
+            self.end_left_drags();
         } else {
             self.add_instance(kind, &EffectSpec::photoshop(kind).defaults);
         }
@@ -236,7 +239,7 @@ impl LayerStyleDraft {
         let at = self.style.effects.iter().rposition(|e| e.kind == kind).map_or(self.style.effects.len(), |i| i + 1);
         self.style.effects.insert(at, EffectInstance { id, kind, on: true, params });
         self.page = LayerStylePage::Effect(id);
-        self.end_left_pattern_drag();
+        self.end_left_drags();
         id
     }
 
@@ -248,7 +251,7 @@ impl LayerStyleDraft {
         copy.id = self.next_id();
         self.page = LayerStylePage::Effect(copy.id);
         self.style.effects.insert(at, copy);
-        self.end_left_pattern_drag();
+        self.end_left_drags();
     }
 
     /// Adds a copy of instance `source`, with all its values and a new id, where [`Self::add_instance`] puts a new
@@ -260,18 +263,21 @@ impl LayerStyleDraft {
         let at = self.style.effects.iter().rposition(|e| e.kind == copy.kind).map_or(self.style.effects.len(), |i| i + 1);
         self.page = LayerStylePage::Effect(copy.id);
         self.style.effects.insert(at, copy);
-        self.end_left_pattern_drag();
+        self.end_left_drags();
     }
 
-    /// Removes instance `id`, ending a pattern drag on it. When its page was selected, the
+    /// Removes instance `id`, ending a gradient or pattern drag on it. When its page was selected, the
     /// selection moves to the first remaining instance of the same kind, else to the Styles page.
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:476-491 `remove_instance` (falls back to
     // `STYLES_PAGE`).
     pub fn remove_instance(&mut self, id: EffectId) {
         let kind = self.style.effect(id).map(|e| e.kind);
         self.style.effects.retain(|e| e.id != id);
-        // A pattern drag on the removed instance ends with it, so an instance that reuses its id
-        // starts its own drag from its own phase.
+        // A gradient or pattern drag on the removed instance ends with it, so an instance that reuses its id
+        // starts its own drag from its own offset or phase.
+        if self.gradient_drag.is_some_and(|drag| drag.instance() == id) {
+            self.gradient_drag = None;
+        }
         if self.pattern_drag.is_some_and(|drag| drag.instance() == id) {
             self.pattern_drag = None;
         }
@@ -289,7 +295,7 @@ impl LayerStyleDraft {
             e.on = !e.on;
         }
         self.page = LayerStylePage::Effect(id);
-        self.end_left_pattern_drag();
+        self.end_left_drags();
     }
 
     /// Moves instance `id` `by` places among the instances of its kind (negative: up the list), the
@@ -364,7 +370,8 @@ impl LayerStyleDraft {
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:752-775 `apply_style_preset`.
     pub fn apply_preset(&mut self, effects: Vec<(EffectKind, bool, StyleParams)>) {
         self.style.effects = (1..).map(EffectId).zip(effects).map(|(id, (kind, on, params))| EffectInstance { id, kind, on, params }).collect();
-        // The ids are reused, so a pattern drag would continue on the preset's instance.
+        // The ids are reused, so a gradient or pattern drag would continue on the preset's instance.
+        self.gradient_drag = None;
         self.pattern_drag = None;
         if matches!(self.page, LayerStylePage::Effect(id) if self.style.effect(id).is_none()) {
             self.page = LayerStylePage::Styles;
@@ -389,7 +396,7 @@ impl LayerStyleDraft {
     /// [`shadow_drag`](Self::shadow_drag) on release.
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:508-527 `drag_shadow`.
     pub fn drag_shadow(&mut self, defaults: &StyleParams, start: bool, total: [f64; 2]) -> bool {
-        self.end_left_pattern_drag();
+        self.end_left_drags();
         let LayerStylePage::Effect(id) = self.page else {
             return false;
         };
@@ -433,7 +440,7 @@ impl LayerStyleDraft {
     /// instance changes. The drag shares [`shadow_drag`](Self::shadow_drag), which the host clears
     /// on release. Returns whether the style changed; does nothing on other pages.
     pub fn drag_satin(&mut self, defaults: &StyleParams, start: bool, total: [f64; 2]) -> bool {
-        self.end_left_pattern_drag();
+        self.end_left_drags();
         let LayerStylePage::Effect(id) = self.page else {
             return false;
         };
