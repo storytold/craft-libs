@@ -80,6 +80,53 @@ fn cancellation_interrupts_zip_manifest_reads() {
 }
 
 #[test]
+fn each_read_of_a_bundle_opens_its_archive_once() {
+    const OTHERS: usize = 300;
+    let layers = format!("[{}]", pcraft_layer("L", true, "Normal", 1.0, raster()));
+    let json = pcraft_manifest(1, &layers, r#","thumbnail":"thumb.png""#);
+    // The named entries come first, so looking one up does not visit the others.
+    let file = |others: usize| {
+        let mut entries = vec![store("manifest.json", json.as_bytes()), store("thumb.png", b"opaque")];
+        entries.extend((0..others).map(|_| store("other", b"")));
+        zip(&entries)
+    };
+    let (small, large) = (file(0), file(OTHERS));
+    let mut reads = READS.to_vec();
+    reads.push(|bytes, limits, cancel| craft_doc::pcraft_document_with_cancel::<serde::de::IgnoredAny>(bytes, limits, cancel).map(|_| ()));
+    #[cfg(feature = "pcraft-pixels")]
+    {
+        reads.push(|bytes, limits, cancel| craft_doc::PcraftLayers::open_with_cancel(bytes, limits, cancel).map(|_| ()));
+        reads.push(|bytes, limits, cancel| craft_doc::pcraft_layer_rgba_with_cancel(bytes, &[1], limits, cancel).map(|_| ()));
+        reads.push(|bytes, limits, cancel| craft_doc::pcraft_icc_profile_with_cancel(bytes, limits, cancel).map(|_| ()));
+    }
+    for (i, read) in reads.into_iter().enumerate() {
+        let polls = |bytes: &[u8]| {
+            let polls = Cell::new(0);
+            let cancel = || {
+                polls.set(polls.get() + 1);
+                false
+            };
+            assert_eq!(read(bytes, &Limits::default(), &cancel), Ok(()), "read {i}");
+            polls.get()
+        };
+        // Opening an archive polls once for each entry of its directory.
+        let visits = polls(&large) - polls(&small);
+        assert!((OTHERS..2 * OTHERS).contains(&visits), "read {i} visited {visits} entries for {OTHERS} more in the archive");
+    }
+}
+
+#[test]
+fn a_bundle_whose_archive_does_not_open_gives_the_error_of_opening_it() {
+    let file = pcraft(&png(1, 1, 0), &png(2, 2, 0));
+    // Without its last byte the archive has no end record; its local headers still name a manifest.
+    let cut = &file[..file.len() - 1];
+    assert_eq!(craft_doc::sniff(cut), Some(craft_doc::Kind::PhotoCraft));
+    for read in READS {
+        assert!(matches!(read(cut, &Limits::default(), &|| false), Err(Error::Malformed(m)) if m.contains("end of central directory")));
+    }
+}
+
+#[test]
 fn cancellation_interrupts_the_effectcraft_header_parse() {
     let original = ecproj(2);
     let prefix = original.trim_end().strip_suffix('}').unwrap();

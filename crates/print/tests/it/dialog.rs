@@ -347,6 +347,35 @@ fn a_section_value_set_through_automation_is_an_edit() {
     assert_eq!(dialog.fields_mut().number("range"), Some(4.0));
 }
 
+/// A refused list leaves the settings and the rows, and records nothing for the app: no chosen printer, no preset to
+/// apply, no edited row and no Done.
+#[trial]
+fn a_refused_list_leaves_the_print_settings_and_records_nothing() {
+    let ctx = egui::Context::default();
+    let mut state = State::default();
+    state.printers.push(Printer::new("Office"));
+    let rows = PrintSection::new("Pages", Param::parse_list(r#"{"range":1..9=1}"#));
+    let mut dialog = HostedPrint::new(state, DialogFields::default(), vec![rows]);
+    dialog.set_presets(vec![PresetRow::item("proof".to_owned(), "Proof", 0)], None, Vec::new());
+    let before = dialog.json_fields();
+    let list = [
+        ("printer", serde_json::json!("Office")),
+        ("copies", serde_json::json!(3)),
+        ("range", serde_json::json!(4)),
+        ("preset", serde_json::json!("proof")),
+        ("choice", serde_json::json!("done")),
+        ("noSuchField", serde_json::json!(1)),
+    ]
+    .map(|(field, value)| (field.to_owned(), value));
+    let refused = dialog.set_json_fields(&ctx, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(dialog.json_fields(), before);
+    assert_eq!(dialog.take_printer_chosen(), None, "no printer is chosen");
+    assert_eq!(dialog.take_preset_events(), Vec::new(), "no preset is to be applied");
+    assert_eq!(dialog.requests_mut().take_edited(), Vec::<String>::new(), "no row is edited");
+    assert_ne!(dialog.confirm(&ctx).map(|answer| answer.finish), Some(PrintFinish::Done), "OK does not answer Done");
+}
+
 /// A held print dialog over the printer "Office", in a `DialogHost` run every pass. While `twice` is on, egui runs each
 /// frame twice and gives the frame's input to its first pass only.
 fn held_print(twice: &Rc<Cell<bool>>) -> (Fixture, Rc<RefCell<DialogHost>>) {
