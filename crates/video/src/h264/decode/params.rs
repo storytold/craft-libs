@@ -1,5 +1,6 @@
 //! Sequence and picture parameter sets (7.3.2.1, 7.3.2.2) including VUI and scaling lists.
 
+use crate::frame::ColorTags;
 use crate::h264::decode::error::{Result, ensure, unsupported};
 use crate::h264::decode::tables::{DEFAULT_4X4_INTER, DEFAULT_4X4_INTRA, DEFAULT_8X8_INTER, DEFAULT_8X8_INTRA, ZIGZAG4, ZIGZAG8};
 use craft_media::bitstream::BitReader;
@@ -337,6 +338,16 @@ pub struct Sps {
 }
 
 impl Sps {
+    /// The colour the VUI states, which its pictures are tagged with.
+    pub(crate) fn color(&self) -> ColorTags {
+        self.vui.as_ref().map_or(ColorTags::UNSPECIFIED, |vui| ColorTags {
+            primaries: vui.colour_primaries,
+            transfer: vui.transfer_characteristics,
+            matrix: vui.matrix_coefficients,
+            full_range: vui.full_range,
+        })
+    }
+
     pub fn parse(rbsp: &[u8]) -> Result<Sps> {
         let mut r = BitReader::new(rbsp);
         let profile_idc = r.read_bits(8)? as u8;
@@ -591,15 +602,17 @@ pub struct Pps {
 impl Pps {
     /// Parse a PPS. Needs the SPS table because the tail depends on chroma_format_idc.
     pub fn parse(rbsp: &[u8], spss: &[Option<Sps>]) -> Result<Pps> {
+        Self::parse_with(rbsp, |sps_id| spss.get(sps_id as usize)?.as_ref())
+    }
+
+    /// [`Pps::parse`] with the SPS that `sps` has for an id below 32.
+    pub(crate) fn parse_with<'a>(rbsp: &[u8], sps: impl FnOnce(u32) -> Option<&'a Sps>) -> Result<Pps> {
         let mut r = BitReader::new(rbsp);
         let id = r.read_ue()?;
         ensure!(id < 256, "pic_parameter_set_id out of range");
         let sps_id = r.read_ue()?;
         ensure!(sps_id < 32, "seq_parameter_set_id out of range");
-        let sps = spss
-            .get(sps_id as usize)
-            .and_then(|s| s.as_ref())
-            .ok_or_else(|| crate::h264::decode::Error::MissingParameterSet(format!("SPS {sps_id} for PPS {id}")))?;
+        let sps = sps(sps_id).ok_or_else(|| crate::h264::decode::Error::MissingParameterSet(format!("SPS {sps_id} for PPS {id}")))?;
         let entropy_coding_mode = r.read_flag()?;
         let bottom_field_pic_order_in_frame_present = r.read_flag()?;
         let num_slice_groups_minus1 = r.read_ue()?;

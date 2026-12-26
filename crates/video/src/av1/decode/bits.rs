@@ -1,5 +1,7 @@
-//! MSB-first bit reader for OBU headers and the uncompressed frame header (spec 4.10 descriptors).
+//! The OBUs of a chunk (5.3), and an MSB-first bit reader for their headers and the uncompressed frame
+//! header (4.10 descriptors).
 
+use crate::av1::decode::header::SequenceHeader;
 use crate::av1::decode::{Error, Result};
 
 #[derive(Clone)]
@@ -94,6 +96,58 @@ pub(crate) fn leb128(data: &[u8]) -> Result<(u64, usize)> {
         }
     }
     Err(Error::Truncated)
+}
+
+/// `obu_type` values (6.2.2).
+pub(crate) const OBU_SEQUENCE_HEADER: u8 = 1;
+pub(crate) const OBU_TEMPORAL_DELIMITER: u8 = 2;
+pub(crate) const OBU_FRAME_HEADER: u8 = 3;
+pub(crate) const OBU_TILE_GROUP: u8 = 4;
+pub(crate) const OBU_METADATA: u8 = 5;
+pub(crate) const OBU_FRAME: u8 = 6;
+pub(crate) const OBU_REDUNDANT_FRAME_HEADER: u8 = 7;
+
+/// An open bitstream unit (5.3.1).
+pub(crate) struct Obu<'a> {
+    pub obu_type: u8,
+    /// The layer it belongs to, 0 without an extension header.
+    pub temporal_id: u32,
+    pub spatial_id: u32,
+    pub payload: &'a [u8],
+}
+
+/// Takes the next OBU to decode off `data`, `None` at its end. One without `obu_has_size_field` runs
+/// to the end. Those of a layer that is not in the operating point of `seq`, the last sequence header,
+/// are left out (`drop_obu`).
+pub(crate) fn next_obu<'a>(data: &mut &'a [u8], seq: Option<&SequenceHeader>) -> Result<Option<Obu<'a>>> {
+    while let Some((&header, mut body)) = data.split_first() {
+        if header & 0x80 != 0 {
+            return Err(Error::Invalid("obu_forbidden_bit"));
+        }
+        let obu_type = (header >> 3) & 0xf;
+        let has_extension = header & 4 != 0;
+        let mut extension = 0;
+        if has_extension {
+            (extension, body) = body.split_first().map(|(&e, rest)| (u32::from(e), rest)).ok_or(Error::Truncated)?;
+        }
+        let (temporal_id, spatial_id) = (extension >> 5, (extension >> 3) & 3);
+        let size = if header & 2 != 0 {
+            let (size, n) = leb128(body)?;
+            body = &body[n..];
+            usize::try_from(size).map_err(|_| Error::Truncated)?
+        } else {
+            body.len()
+        };
+        let payload;
+        (payload, *data) = body.split_at_checked(size).ok_or(Error::Truncated)?;
+        let dropped = has_extension
+            && !matches!(obu_type, OBU_SEQUENCE_HEADER | OBU_TEMPORAL_DELIMITER)
+            && seq.is_some_and(|seq| seq.op_idc != 0 && ((seq.op_idc >> temporal_id) & 1 == 0 || (seq.op_idc >> (spatial_id + 8)) & 1 == 0));
+        if !dropped {
+            return Ok(Some(Obu { obu_type, temporal_id, spatial_id, payload }));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

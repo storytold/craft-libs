@@ -35,6 +35,7 @@ mod parallel;
 mod parallel_scratch;
 pub mod params;
 mod picture;
+mod sets;
 pub mod slice;
 mod slicedec;
 #[rustfmt::skip]
@@ -45,8 +46,10 @@ mod synth_tests;
 mod tables;
 mod transform;
 
+pub(crate) use decoder::hvcc_nals;
 pub use decoder::{DecodeStats, Decoder};
 pub use error::{Error, Result};
+pub(crate) use sets::Sets;
 
 /// Colour description from the VUI (ITU-T H.273 code points).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

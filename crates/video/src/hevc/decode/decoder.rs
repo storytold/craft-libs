@@ -5,16 +5,17 @@
 //! feature) that publishes finished CTB rows into the picture's shared [`Frame`]; jobs of later pictures
 //! block per row on the reference data they read, so several pictures decode concurrently.
 
+use crate::access_unit::{ParameterSets, Unit, nal_units};
 use crate::hevc::decode::dpb::{Dpb, Output, OutputMeta, PocState, RefPicSet, build_ref_lists};
 use crate::hevc::decode::error::{Error, Result, ensure, invalid, unsupported};
 #[cfg(feature = "threads")]
 use crate::hevc::decode::parallel_scratch::ScratchBudget;
-use crate::hevc::decode::params::{Layout, Pps, Sps, Vps};
+use crate::hevc::decode::params::{Layout, Pps, Sps};
 use crate::hevc::decode::picture::{Frame, FrameRef, Sample, stores_u8};
+use crate::hevc::decode::sets::Sets;
 use crate::hevc::decode::slice::{NalHeader, SliceHeader, nal_type};
 use crate::hevc::decode::slicedec::{Blk, F_INTRA, F_SKIP, PicState, SliceDecoder, SliceJob, prepare_slices};
 use crate::hevc::decode::{ChromaFormat, ColorInfo, Picture};
-use craft_media::bitstream::{annexb_nals, length_prefixed_nals, unescape_rbsp};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -127,9 +128,7 @@ impl Shared {
 
 /// H.265 / HEVC decoder.
 pub struct Decoder {
-    vpss: Vec<Option<Arc<Vps>>>,
-    spss: Vec<Option<Arc<Sps>>>,
-    ppss: Vec<Option<Arc<Pps>>>,
+    sets: Sets,
     nal_length_size: Option<usize>,
     dpb: Dpb<FrameRef>,
     poc_state: PocState,
@@ -200,9 +199,7 @@ impl Decoder {
         #[cfg(not(feature = "threads"))]
         let helpers = 0;
         Decoder {
-            vpss: vec![None; 16],
-            spss: vec![None; 16],
-            ppss: vec![None; 64],
+            sets: Sets::default(),
             nal_length_size: None,
             dpb: Dpb::default(),
             poc_state: PocState::default(),
@@ -243,40 +240,13 @@ impl Decoder {
     }
 
     /// Parse an `hvcC` record: parameter-set arrays and the NAL length size used by [`Decoder::decode`].
+    /// A refused record can leave some of its parameter sets behind: go on with a new decoder.
     pub fn configure_hvcc(&mut self, hvcc: &[u8]) -> Result<()> {
-        ensure!(hvcc.len() >= 23, "hvcC too short");
-        ensure!(hvcc[0] == 1, "unsupported hvcC version {}", hvcc[0]);
-        let num_arrays = hvcc[22] as usize;
-        // Two passes: the first checks every array, so a record that carries anything but
-        // parameter sets and SEI (a picture slice, say) is refused before any NAL is handled.
-        for pass in 0..2 {
-            let mut pos = 23;
-            for _ in 0..num_arrays {
-                ensure!(pos <= hvcc.len() && hvcc.len() - pos >= 3, "hvcC truncated");
-                let array_type = hvcc[pos] & 0x3f;
-                let n = u16::from_be_bytes([hvcc[pos + 1], hvcc[pos + 2]]) as usize;
-                pos += 3;
-                for _ in 0..n {
-                    ensure!(pos <= hvcc.len() && hvcc.len() - pos >= 2, "hvcC truncated");
-                    let len = u16::from_be_bytes([hvcc[pos], hvcc[pos + 1]]) as usize;
-                    pos += 2;
-                    ensure!(len <= hvcc.len() - pos, "hvcC truncated");
-                    let nal = &hvcc[pos..pos + len];
-                    if pass == 0 {
-                        let header = NalHeader::parse(nal)?;
-                        ensure!(
-                            [nal_type::VPS, nal_type::SPS, nal_type::PPS, nal_type::PREFIX_SEI, nal_type::SUFFIX_SEI].contains(&array_type),
-                            "hvcC array has unsupported NAL type {array_type}"
-                        );
-                        ensure!(header.nal_type == array_type, "hvcC array type {array_type} disagrees with NAL header type {}", header.nal_type);
-                    } else {
-                        self.handle_nal(nal, 0)?;
-                    }
-                    pos += len;
-                }
-            }
+        let (nal_length_size, nals) = hvcc_nals(hvcc)?;
+        for nal in nals {
+            self.handle_nal(nal, 0)?;
         }
-        self.nal_length_size = Some((hvcc[21] & 3) as usize + 1);
+        self.nal_length_size = Some(nal_length_size);
         Ok(())
     }
 
@@ -290,15 +260,12 @@ impl Decoder {
     /// pictures that became ready for output, in output order; `pts` travels with the picture of this
     /// access unit through reordering.
     pub fn decode(&mut self, data: &[u8], pts: i64) -> Result<Vec<Picture>> {
-        let nals = match self.nal_length_size {
-            Some(n) => match length_prefixed_nals(data, n) {
-                Ok(nals) => nals,
-                Err(e) => {
-                    self.trim_queue_after_error();
-                    return Err(e.into());
-                }
-            },
-            None => annexb_nals(data),
+        let nals = match nal_units(data, self.nal_length_size) {
+            Ok(nals) => nals,
+            Err(e) => {
+                self.trim_queue_after_error();
+                return Err(e.into());
+            }
         };
         self.call_pictures = 0;
         let mut result = Ok(());
@@ -392,36 +359,13 @@ impl Decoder {
     }
 
     fn handle_nal(&mut self, nal: &[u8], pts: i64) -> Result<()> {
-        if nal.len() < 2 {
-            return Ok(());
-        }
-        let hdr = NalHeader::parse(nal)?;
-        if hdr.layer_id != 0 {
-            return Ok(());
-        }
-        match hdr.nal_type {
-            nal_type::VPS => {
-                let v = Vps::parse(&unescape_rbsp(&nal[2..]))?;
-                let id = v.id as usize;
-                self.vpss[id] = Some(Arc::new(v));
-            }
-            nal_type::SPS => {
-                let s = Sps::parse(&unescape_rbsp(&nal[2..]))?;
-                let id = s.id as usize;
-                self.spss[id] = Some(Arc::new(s));
-            }
-            nal_type::PPS => {
-                let p = Pps::parse(&unescape_rbsp(&nal[2..]))?;
-                let id = p.id as usize;
-                self.ppss[id] = Some(Arc::new(p));
-            }
-            nal_type::EOS | nal_type::EOB => {
+        match self.sets.take(nal)? {
+            Unit::Slice(hdr) => self.handle_slice(nal, hdr, pts)?,
+            Unit::EndOfSequence => {
                 self.submit_pending();
                 self.after_eos = true;
             }
-            0..=9 | 16..=21 => self.handle_slice(nal, hdr, pts)?,
-            // AUD, SEI, filler, reserved and unspecified NAL units are skipped
-            _ => {}
+            Unit::Sps(_) | Unit::Other => {}
         }
         Ok(())
     }
@@ -468,15 +412,12 @@ impl Decoder {
             }
             return Ok(());
         }
-        let ppss = &self.ppss;
-        let spss = &self.spss;
         let prev = self.pending.as_ref().map(|p| &p.last_sh);
         let (sh, pps, sps) = SliceHeader::parse(
             &rbsp,
             hdr,
             |id| {
-                let pps = ppss[id as usize].as_ref().ok_or_else(|| Error::MissingParameterSet(format!("PPS {id}")))?;
-                let sps = spss[pps.sps_id as usize].as_ref().ok_or_else(|| Error::MissingParameterSet(format!("SPS {}", pps.sps_id)))?;
+                let (pps, sps) = self.sets.named_by(id)?;
                 Ok((pps.clone(), sps.clone()))
             },
             prev,
@@ -722,6 +663,63 @@ impl Decoder {
     }
 }
 
+/// The NAL length size an `hvcC` record states, and the NAL units of its arrays in order.
+///
+/// Every array is checked before any unit is returned: a record that carries anything but
+/// parameter sets and SEI (a picture slice, say) is refused. The units are then walked again, not
+/// listed: an array can hold 65535 units of 2 bytes, and a list takes 16 bytes for each.
+pub(crate) fn hvcc_nals(hvcc: &[u8]) -> Result<(usize, impl Iterator<Item = &[u8]>)> {
+    ensure!(hvcc.len() >= 23, "hvcC too short");
+    ensure!(hvcc[0] == 1, "unsupported hvcC version {}", hvcc[0]);
+    let nals = HvccNals { rest: &hvcc[23..], arrays: hvcc[22], array_type: 0, units: 0 };
+    nals.clone().try_for_each(|nal| nal.map(drop))?;
+    Ok(((hvcc[21] & 3) as usize + 1, nals.map_while(Result::ok)))
+}
+
+/// The NAL units in the arrays of an `hvcC` record, one at a time, up to the first that has no
+/// place in one.
+#[derive(Clone)]
+struct HvccNals<'a> {
+    /// The bytes not walked yet.
+    rest: &'a [u8],
+    /// The arrays not started yet.
+    arrays: u8,
+    /// The NAL unit type the current array states for its units.
+    array_type: u8,
+    /// The current array's units not walked yet.
+    units: u16,
+}
+
+impl<'a> HvccNals<'a> {
+    fn next_nal(&mut self) -> Result<Option<&'a [u8]>> {
+        while self.units == 0 {
+            if self.arrays == 0 {
+                return Ok(None);
+            }
+            let Some((&[kind, high, low], rest)) = self.rest.split_first_chunk() else { return invalid("hvcC truncated") };
+            (self.arrays, self.array_type, self.units, self.rest) = (self.arrays - 1, kind & 0x3f, u16::from_be_bytes([high, low]), rest);
+        }
+        let unit = self.rest.split_first_chunk().and_then(|(&len, rest)| rest.split_at_checked(u16::from_be_bytes(len).into()));
+        let Some((nal, rest)) = unit else { return invalid("hvcC truncated") };
+        (self.units, self.rest) = (self.units - 1, rest);
+        let (header, array_type) = (NalHeader::parse(nal)?, self.array_type);
+        ensure!(
+            [nal_type::VPS, nal_type::SPS, nal_type::PPS, nal_type::PREFIX_SEI, nal_type::SUFFIX_SEI].contains(&array_type),
+            "hvcC array has unsupported NAL type {array_type}"
+        );
+        ensure!(header.nal_type == array_type, "hvcC array type {array_type} disagrees with NAL header type {}", header.nal_type);
+        Ok(Some(nal))
+    }
+}
+
+impl<'a> Iterator for HvccNals<'a> {
+    type Item = Result<&'a [u8]>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_nal().transpose()
+    }
+}
+
 /// Unescape a NAL unit payload (7.4.2), also returning for each removed emulation prevention
 /// byte the number of payload bytes before it.
 fn unescape_with_positions(data: &[u8]) -> (Vec<u8>, Vec<u32>) {
@@ -865,6 +863,7 @@ fn make_picture(o: &Output<FrameRef>) -> Picture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use craft_media::bitstream::{annexb_nals, unescape_rbsp};
 
     fn decoder_with_full_queue() -> Decoder {
         let mut decoder = Decoder::new();

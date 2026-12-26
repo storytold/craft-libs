@@ -2820,6 +2820,37 @@ even when the embedding binary disables defaults.
   waited until it timed out. The glow renderer is unchanged, and `ui.screenshot` in craft-automation still reports a
   minimized window as an error. The winit pin does not change.
 
+### craft-video: the colour a track's parameter sets state
+
+- `stream_color::from_configuration` reads the H.273 colour codes and the range that an H.264, HEVC or AV1 track's
+  codec configuration states: the SPS in its `avcC` or `hvcC` record or in Annex B parameter sets, or the sequence
+  header in its `av1C` record. `stream_color::from_picture` reads those of a picture whose parameter sets are in the
+  samples, length-prefixed or Annex B, and follows a slice to its own SPS. A file whose container states no colour can
+  then be imported with the colour it is decoded with, without decoding a picture. That holds for a stream that follows
+  its standard. In a damaged one, `from_picture` follows the decoder through parameter sets and framing, but not through
+  slices or frames.
+- Both take the `craft_media::CodecParams` every container gives and return `frame::ColorTags`: `None` when there is
+  no parameter set to read or the decoder refuses the configuration, and `ColorTags::UNSPECIFIED` when the parameter
+  set states no colour. `from_picture` also returns `None` for an AV1 frame shown again that can't be told from others
+  of another colour, which no conforming stream has. Whether the container or the stream wins, and what is assumed when
+  neither says, stays with the caller.
+
+### craft-media, craft-video: an Annex B stream's NAL units one at a time
+
+- `bitstream::annexb_nal_units` walks the NAL units of an Annex B byte stream one at a time, by the rules of
+  `annexb_nals`, without listing them. `annexb_nals` collects the walk and returns what it returned before.
+- The H.264 and HEVC decoders and `stream_color` walk an Annex B sample with it. A hostile one of tiny units no longer
+  makes them list its units, which took several times its size.
+
+### craft-media, craft-video: a length-prefixed sample's NAL units one at a time
+
+- `bitstream::length_prefixed_nal_units` walks the NAL units of an AVCC/HVCC sample one at a time, by the rules of
+  `length_prefixed_nals`, without listing them. A list takes 16 bytes a unit, so for a damaged sample of empty units
+  (a run of zeros) it is up to 16 times the sample's size. `length_prefixed_nals` collects the walk and returns what
+  it returned before.
+- The H.264 and HEVC decoders walk a length-prefixed sample instead of listing its NAL units: once to check its
+  framing, so a sample cut short is still an error that starts no picture, then again to decode it.
+
 ### craft-color, craft-media-source: one reading of the H.273 matrix and primaries codes
 
 - `Matrix::nearest_from_code` and `Primaries::nearest_from_code` give the value to decode a picture's ITU-T H.273

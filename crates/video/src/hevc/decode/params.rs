@@ -1,6 +1,7 @@
 //! Parameter sets: VPS (7.3.2.1), SPS (7.3.2.2), PPS (7.3.2.3), profile/tier/level, scaling lists
 //! (7.3.4), short-term reference picture sets (7.3.7) and VUI (E.2.1).
 
+use crate::frame::ColorTags;
 use crate::hevc::decode::error::{Result, ensure, unsupported};
 use crate::hevc::decode::spec_tables::{DEFAULT_SCALING_INTER, DEFAULT_SCALING_INTRA};
 use crate::hevc::decode::tables::scan_diag;
@@ -485,6 +486,16 @@ pub struct Sps {
 }
 
 impl Sps {
+    /// The colour the VUI states, which its pictures are tagged with.
+    pub(crate) fn color(&self) -> ColorTags {
+        self.vui.as_ref().map_or(ColorTags::UNSPECIFIED, |vui| ColorTags {
+            primaries: vui.colour_primaries,
+            transfer: vui.transfer_characteristics,
+            matrix: vui.matrix_coefficients,
+            full_range: vui.full_range,
+        })
+    }
+
     pub fn parse(rbsp: &[u8]) -> Result<Sps> {
         let mut r = BitReader::new(rbsp);
         let vps_id = r.read_bits(4)? as u8;
