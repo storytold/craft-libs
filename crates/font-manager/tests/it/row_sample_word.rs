@@ -2,7 +2,8 @@
 
 use craft_font_manager::picker::{FontPicker, FontPickerSettings, FontPreviewSize};
 use craft_ui::contract::{Bind, Show as _};
-use craft_ui::testing::{Fixture, Room, trial};
+use craft_ui::testing::{Fixture, trial};
+use egui::Vec2;
 
 use super::picker::{catalog_of, open};
 
@@ -22,7 +23,8 @@ fn the_rows_show_the_sample_word_and_the_banner_the_preview_text() {
         let mut fx = Fixture::new(move |ui| {
             FontPicker::new("Font family", Bind::bound(&mut family), &catalog).settings(Bind::bound(&mut settings)).preview_text(LAYER_TEXT).show(ui);
         });
-        fx.in_room(Room::Window);
+        // Room for both rows at Huge too.
+        fx.window(Vec2::new(1600.0, 1400.0));
         fx.settle();
         open(&mut fx);
 
