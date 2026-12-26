@@ -560,7 +560,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - An arrow with Cmd, Ctrl or Alt that the keymap binds runs its command while the document canvas has the focus, as it
   does with nothing focused, when the binding applies to the canvas: an application one, or one in a scope around the
-  canvas or of the canvas itself. While that command is disabled the press does nothing. Before, the focused canvas took
+  canvas or of the canvas itself. While that command is disabled the canvas does not nudge. Before, the focused canvas took
   every arrow as a nudge. An unbound arrow, one only another panel binds, a plain one and one with Shift alone nudge as
   before, and a text editor keeps its caret keys.
 

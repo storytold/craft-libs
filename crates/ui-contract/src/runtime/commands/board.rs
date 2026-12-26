@@ -1556,7 +1556,8 @@ fn binds_where(ctx: &Context, viewport: ViewportId, chord: &Chord, enabled: bool
 /// Whether the window's keymap binds a single press of `chord` in `viewport` in a scope that applies to its document canvas
 /// `canvas`, whether or not the command is enabled: a scope that applies to the focus ([`scope_applies`]), or one the canvas
 /// is itself an instance of, which it is with nothing focused too. A binding that would run only through panel fallthrough
-/// (another panel's key) does not count. Notes no reader.
+/// (another panel's key) does not count. A command the app runs itself ([`Dispatch::App`]) counts too: the lookup matches
+/// none of its chords, and the app reads the press. Notes no reader.
 pub(crate) fn binds_on_canvas(ctx: &Context, viewport: ViewportId, canvas: Id, chord: &Chord) -> bool {
     let Some((keys, _)) = key_scopes_at_focus(ctx, viewport) else { return false };
     let own = with(ctx, |board| board.scopes_around(&[canvas]));
@@ -1564,7 +1565,7 @@ pub(crate) fn binds_on_canvas(ctx: &Context, viewport: ViewportId, canvas: Id, c
     let platform = keymap.platform();
     let want = chord.effective(platform);
     keys.matching(false, |active, outer| {
-        let accept = |command: &CommandRef| {
+        let applies = |command: &CommandRef| {
             let home = with(ctx, |board| keys.reaches(board, command).then(|| board.def(command).map_or_else(Scope::app, |def| def.scope.clone())));
             home.is_some_and(|home| {
                 keymap.bindings(command).iter().any(|binding| {
@@ -1574,7 +1575,8 @@ pub(crate) fn binds_on_canvas(ctx: &Context, viewport: ViewportId, canvas: Id, c
                 })
             })
         };
-        !matches!(keymap.lookup_where(chord, false, active, outer, &accept), craft_keymap::Lookup::None)
+        !matches!(keymap.lookup_where(chord, false, active, outer, &applies), craft_keymap::Lookup::None)
+            || keymap.catalog().iter().any(|def| def.dispatch == Dispatch::App && applies(&def.command))
     })
 }
 

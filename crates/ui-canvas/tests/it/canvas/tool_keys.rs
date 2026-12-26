@@ -22,7 +22,7 @@ use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::commands::{
-    self, AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, CommandStates, EditCommands, FireSource, Scope,
+    self, AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, CommandStates, Dispatch, EditCommands, FireSource, Scope,
 };
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::access::Declared;
@@ -605,7 +605,7 @@ enum SideKeys {
 
 /// An arrow with modifiers that only another panel binds stays the focused canvas's nudge, though the panel's command is
 /// enabled and would run through panel fallthrough. One bound to an app command is that command's also while the command
-/// is disabled: it nudges nothing.
+/// is disabled, or when the app handles its keys itself: it nudges nothing.
 #[trial]
 fn a_modified_arrow_nudges_unless_a_binding_applies_to_the_canvas() {
     let mut canvas = ToolFixture::with_body("Document", Taker::default(), |ui, _| {
@@ -616,7 +616,9 @@ fn a_modified_arrow_nudges_unless_a_binding_applies_to_the_canvas() {
     });
     let chord = |text: &str| Binding::parse(text).expect("the trial's chord parses");
     let app = CommandRef::new("canvasTrial.zoomOut");
-    let catalog = AppCatalog::new(vec![CommandDef::new(app.clone(), "Zoom Out", Scope::app()).with_default(chord("Ctrl+Left"))], 1)
+    let zoom_out = CommandDef::new(app.clone(), "Zoom Out", Scope::app()).with_default(chord("Ctrl+Left"));
+    let own = CommandDef::new("canvasTrial.own", "Own", Scope::app()).with_dispatch(Dispatch::App).with_default(chord("Alt+Up"));
+    let catalog = AppCatalog::new(vec![zoom_out, own], 1)
         .expect("the catalog is valid")
         .replace_defaults(SideKeys::Show.id(), vec![chord("Shift+Alt+Right"), chord("Shift+Alt+P")]);
     let mut states = Tracked::new(CommandStates::new());
@@ -637,4 +639,5 @@ fn a_modified_arrow_nudges_unless_a_binding_applies_to_the_canvas() {
     assert_eq!(press(Key::P, shift_alt), (false, 1), "the panel's other key runs from the canvas");
     assert_eq!(press(Key::ArrowRight, shift_alt), (true, 0), "the panel's arrow is the canvas's nudge");
     assert_eq!(press(Key::ArrowLeft, Modifiers::CTRL), (false, 0), "the disabled app command's arrow does nothing");
+    assert_eq!(press(Key::ArrowUp, Modifiers::ALT), (false, 0), "an arrow the app handles itself is left to the app");
 }
