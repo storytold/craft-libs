@@ -340,11 +340,15 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
                 let across = |along: f64, z: f64| -> Point {
                     if spec.horizontal { projection.project(along, lat_c, z) } else { projection.project(lat_c, along, z) }
                 };
-                // The right/back sliver of the curved wall, from the right silhouette to the back.
+                // The screen silhouettes of the side wall: the rim points whose projected
+                // tangent runs parallel to the bar's axis (vertical for a column, horizontal for
+                // a bar), so the shaft meets the cap's outer edge under any oblique offset.
+                let sil = if spec.horizontal { (-rz * dy).atan2(lat_r * spec.plot.h) } else { (rz * dx).atan2(lat_r * spec.plot.w) };
+                // The far/back sliver of the curved wall, from the silhouette to the back center.
                 // It shares the rim's depth with the cap, so it is pushed first.
-                let mut band = arc(0.0, std::f64::consts::FRAC_PI_2, cap_end, 6);
+                let mut band = arc(sil, std::f64::consts::FRAC_PI_2, cap_end, 6);
                 band.push(across(base_end, z1));
-                band.append(&mut arc(std::f64::consts::FRAC_PI_2, 0.0, base_end, 6));
+                band.append(&mut arc(std::f64::consts::FRAC_PI_2, sil, base_end, 6));
                 mesh.push(Face::Polygon { points: band, fill: side_fill, stroke: None, depth: projection.depth(lat_c, base_end, z1) });
                 // The full cap ellipse sits behind the body; the body's curved edge covers its
                 // near half, so the cap reads as one continuous rim instead of a floating disc. It
@@ -355,11 +359,11 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
                     stroke: None,
                     depth: projection.depth(lat_c, cap_end, z1),
                 });
-                // The near half of the base rim, up the right silhouette, then the near half of
-                // the top rim. Both rims share the silhouette's mid-depth, so the body stays a
+                // The near half of the rim between the two silhouettes, up one side and back down
+                // the other. Both rims share the silhouette's mid-depth, so the body stays a
                 // cylinder instead of flaring out to the front plane's corners.
-                let mut body = arc(-std::f64::consts::PI, 0.0, base_end, 24);
-                body.extend(arc(0.0, -std::f64::consts::PI, cap_end, 24));
+                let mut body = arc(sil - std::f64::consts::PI, sil, base_end, 24);
+                body.extend(arc(sil, sil - std::f64::consts::PI, cap_end, 24));
                 // No outline: the body, cap and side band meet along shared rims, and a stroke
                 // would draw the near half of the cap as a separate white arc.
                 mesh.push(Face::Polygon { points: body, fill: front, stroke: None, depth: projection.depth(lat_c, base_end, zc) });
@@ -528,8 +532,9 @@ pub fn area_faces(plot: Rect, view: &View3D, spans: &[Vec<(f64, f64)>], colors: 
     mesh.finish()
 }
 
-/// Projected pie or doughnut wedges, back to front. `values` are non-negative slice sizes; the
-/// first slice starts at `first_slice_deg` clockwise from 12 o'clock.
+/// Projected pie wedges, back to front. `values` are non-negative slice sizes; the first slice
+/// starts at `first_slice_deg` clockwise from 12 o'clock. The pie is solid: every wedge fans from
+/// the disc's centre.
 ///
 /// The pie is a flat horizontal disc seen from the view's elevation: `c:rotX` is how high the
 /// chart is viewed from (0 is edge-on, 90 is directly overhead and shows the full disc),
@@ -547,8 +552,14 @@ pub fn pie_faces(plot: Rect, view: &View3D, values: &[f64], colors: &[Rgba], fir
     let [cx, cy] = plot.center();
     let yaw = f64::from(view.rot_y).to_radians();
     let pitch = f64::from(view.rot_x).to_radians();
-    let radius = (plot.w * 0.36).min(plot.h * 0.45).max(8.0);
-    let thickness = (plot.h * 0.06).clamp(4.0, 28.0) * (f64::from(view.depth_percent) / 100.0).clamp(0.4, 2.0);
+    // The radius never exceeds the plot: a plot too small to hold a disc draws nothing.
+    let radius = (plot.w * 0.36).min(plot.h * 0.45);
+    if !(radius.is_finite() && radius > 0.0) {
+        return mesh;
+    }
+    // The wall thickness follows the same bounded depth mapping as the 3-D scene, so the whole
+    // 20…2000 % range stays distinct without the wall swallowing the plot.
+    let thickness = plot.h * 0.3 * depth_share(view);
     // A vertical thickness shows as `thickness * cos(elevation)` on screen, so an overhead view
     // has no side wall at all; the near rim is the lower one when looking down and the upper one
     // when looking up, so the band hangs away from the exposed face.
@@ -1020,9 +1031,10 @@ mod tests {
         assert!(cap > band, "cap {cap} after band {band}");
         let Face::Polygon { points: body_points, .. } = &mesh.faces[body] else { panic!() };
         let Face::Polygon { points: cap_points, .. } = &mesh.faces[cap] else { panic!() };
-        // The body's top edge is the near half of the cap's rim, not a detached rectangle.
+        // The body's top edge is the near half of the cap's rim, not a detached rectangle; the
+        // arc is sampled every 15°, so allow a fraction of a point for the unsampled extreme.
         let near = cap_points.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
-        assert!(body_points[2..].iter().any(|p| (p[1] - near).abs() < 1e-6));
+        assert!(body_points[2..].iter().any(|p| (p[1] - near).abs() < 0.25), "body top edge touches the cap rim");
     }
 
     #[test]
@@ -1062,6 +1074,45 @@ mod tests {
         assert!(vx > vy, "vertical cap spread {vx} x {vy}");
         assert!(hy > hx, "horizontal cap spread {hx} x {hy}");
         assert!(build(true).iter().all(|p| p[0] >= 400.0 - 1e-6), "the horizontal cap sits at the value end");
+    }
+
+    #[test]
+    fn cylinder_shaft_meets_the_cap_silhouette() {
+        let plot = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let view = View3D { rot_x: 30, height_percent: None, rot_y: 90, depth_percent: 100, right_angle_axes: true, perspective: None };
+        let shading = Shading::new(None, None);
+        let spans = vec![vec![(0.0, 1.0); 10]];
+        let color = colored_series()[0];
+        let top = shading.color(color, FaceKind::Top);
+        let front = shading.color(color, FaceKind::Front);
+        for horizontal in [false, true] {
+            let mesh =
+                bar_faces(&Bars { plot, view: &view, shading, spans: &spans, colors: &colored_series(), horizontal, shape: BarShape::Cylinder });
+            let collect = |fill: Rgba| -> Vec<Point> {
+                mesh.faces
+                    .iter()
+                    .filter_map(|f| match f {
+                        Face::Polygon { points, fill: f, .. } if *f == fill => Some(points.iter().copied()),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect()
+            };
+            let caps = collect(top);
+            let body = collect(front);
+            // A column's silhouette is across x, a bar's across y.
+            let axis = usize::from(horizontal);
+            let span = |points: &[Point]| -> (f64, f64) {
+                let lo = points.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
+                let hi = points.iter().map(|p| p[axis]).fold(f64::NEG_INFINITY, f64::max);
+                (lo, hi)
+            };
+            let (c0, c1) = span(&caps);
+            let (b0, b1) = span(&body);
+            // The cap's arc is sampled every 15°, so its extreme is within a fraction of a point
+            // of the exact silhouette the shaft reaches.
+            assert!((c0 - b0).abs() < 0.5 && (c1 - b1).abs() < 0.5, "horizontal={horizontal}: cap {c0}..{c1} vs shaft {b0}..{b1}");
+        }
     }
 
     #[test]
@@ -1225,6 +1276,31 @@ mod tests {
             j = i;
         }
         inside
+    }
+
+    #[test]
+    fn pie_stays_inside_a_small_plot_and_distinguishes_depth() {
+        let colors = colored_series();
+        let overhead = View3D { rot_x: 90, height_percent: None, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
+        let small = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let mesh = pie_faces(small, &overhead, &[1.0], &colors, 0.0);
+        assert!(!mesh.faces.is_empty());
+        for face in &mesh.faces {
+            let Face::Polygon { points, .. } = face else { panic!() };
+            for p in points {
+                assert!(p[0] >= -1e-6 && p[0] <= 10.0 + 1e-6 && p[1] >= -1e-6 && p[1] <= 10.0 + 1e-6, "pie point {p:?} leaves a 10x10 plot");
+            }
+        }
+        assert!(pie_faces(Rect::default(), &overhead, &[1.0], &colors, 0.0).faces.is_empty(), "no disc fits a zero plot");
+
+        // The wall thickness follows depth_percent across the whole 20…2000 range.
+        let plot = Rect::new(0.0, 0.0, 300.0, 240.0);
+        let flat = View3D { rot_x: 0, height_percent: None, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
+        let with = |depth_percent: u16| pie_faces(plot, &View3D { depth_percent, ..flat }, &[1.0], &colors, 0.0);
+        let two_hundred = with(200);
+        assert_ne!(two_hundred, with(100));
+        assert_ne!(two_hundred, with(1000));
+        assert_ne!(with(20), with(2000));
     }
 
     #[test]
