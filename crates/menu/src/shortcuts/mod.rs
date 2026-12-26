@@ -591,8 +591,8 @@ pub struct Options {
     /// and while a shortcut is being recorded, a click on a drawn key presses it with the modifiers shown. A Mouse cell
     /// ([`ClickCells::Column`]) records buttons, so a drawn key puts nothing into it.
     ///
-    /// Keys the window or the dialog uses keep that work and are not looked up; click their drawn key instead. Among
-    /// them are Escape, Tab, Space, Enter, F6, Shift+F10, the arrows, Home, End, Page Up and Page Down, also with some
+    /// Keys that move the focus or work the dialog are not looked up; click their drawn key instead. Among them are
+    /// Escape, Tab, Space, Enter, F6, Shift+F10, the arrows, Home, End, Page Up and Page Down, also with some
     /// modifiers. A press the dialog takes to undo or redo one of its own edits is not looked up either.
     pub keyboard_live: bool,
     /// true: the keyboard pane offers Assign to Selected under the clicked key. An app with

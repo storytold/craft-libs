@@ -4,6 +4,7 @@
 use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, Platform, Policy, Scope, Scopes};
 use craft_menu::shortcuts::{ClickCells, KeyboardPlace, Options};
 use craft_ui::contract::Role;
+use craft_ui::testing::access::focused_key;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Target, pointer, trial};
 use egui::{Key, Modifiers};
@@ -54,6 +55,17 @@ fn recording(rig: &Rig) -> bool {
 
 fn has_key_named(rig: &Rig, start: &str) -> bool {
     rig.names_with(Role::BUTTON, start).iter().any(|name| name.starts_with(start))
+}
+
+fn query(rig: &Rig) -> String {
+    let shared = rig.shared.borrow();
+    shared.state.snapshot(&shared.km).expect("shown").query
+}
+
+fn focus_search(rig: &mut Rig) {
+    let search = rig.fixture.by_role(Role::TEXT_INPUT).into_iter().next().expect("the search field");
+    rig.fixture.click(&search);
+    rig.pass();
 }
 
 /// Records into Loop's shortcut cell, as a second shortcut.
@@ -357,6 +369,62 @@ fn a_control_click_on_a_drawn_key_selects_its_command_on_a_mac() {
     rig.fixture.idle(2);
     click_cap(&mut rig, "\u{2303}K");
     assert_eq!(selected(&rig).as_deref(), Some("on.k"));
+}
+
+/// A Control-click on a Mac focuses the key as any other click does: the next key pressed is a key of the pane, not a
+/// letter for the field that had the focus before.
+#[trial]
+fn a_control_click_on_a_drawn_key_takes_the_focus_on_a_mac() {
+    let mut rig = rig(|_| {});
+    focus_search(&mut rig);
+    rig.fixture.hold(Modifiers { ctrl: true, ..Modifiers::NONE });
+    rig.fixture.idle(2);
+    click_cap(&mut rig, "\u{2303}K");
+    rig.fixture.hold(Modifiers::NONE);
+    rig.fixture.idle(2);
+    rig.fixture.type_key(Key::L, "l");
+    rig.pass();
+    assert_eq!(query(&rig), "", "the letter is not typed into the search field");
+    assert_eq!(selected(&rig).as_deref(), Some("timeline.loop"));
+    assert_eq!(focused_key(&rig.fixture.tree()), cap(&rig, "K").node, "the clicked key is the active one");
+}
+
+/// Only a secondary press that clicks a drawn key of a live pane moves the focus.
+#[trial]
+fn other_secondary_presses_leave_the_focus_where_it_was() {
+    let control = Modifiers { ctrl: true, ..Modifiers::NONE };
+    // A right-click on a drawn key, and a Control-click on a toggle above the keys.
+    let mut live_rig = rig(|_| {});
+    focus_search(&mut live_rig);
+    let field = focused_key(&live_rig.fixture.tree());
+    let at = cap(&live_rig, "K").rect.center();
+    live_rig.fixture.frame(vec![pointer::moved(at)]);
+    live_rig.fixture.frame(vec![pointer::secondary(at, true)]);
+    live_rig.fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    assert_eq!(focused_key(&live_rig.fixture.tree()), field, "a right-click");
+    live_rig.fixture.hold(control);
+    live_rig.fixture.idle(2);
+    live_rig.click("\u{21e7} Shift");
+    assert_eq!(focused_key(&live_rig.fixture.tree()), field, "a toggle");
+    // Without the option.
+    let mut plain = rig(|options| options.keyboard_live = false);
+    focus_search(&mut plain);
+    let field = focused_key(&plain.fixture.tree());
+    plain.fixture.hold(control);
+    plain.fixture.idle(2);
+    click_cap(&mut plain, "K");
+    assert_eq!(focused_key(&plain.fixture.tree()), field, "the option is off");
+}
+
+#[trial]
+fn a_control_click_on_a_drawn_key_while_recording_leaves_it_unfocused() {
+    let mut rig = rig(|_| {});
+    record_loop(&mut rig);
+    rig.fixture.hold(Modifiers { ctrl: true, ..Modifiers::NONE });
+    rig.fixture.idle(2);
+    click_cap(&mut rig, "\u{2303}K");
+    assert_eq!(rig.bindings("timeline.loop"), ["L", "Ctrl+K"], "premise: recorded");
+    assert_ne!(focused_key(&rig.fixture.tree()), cap(&rig, "\u{2303}K").node);
 }
 
 #[trial]

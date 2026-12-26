@@ -19,6 +19,7 @@ use craft_ui::contract::{
 use craft_ui::display::{Badge, Text};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun, Wrap};
+use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::focus::{EditSet, KeyUse};
 use craft_ui::runtime::motion::Animate as _;
 use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, SurfaceStyle, TextLook, TypeRole};
@@ -524,7 +525,11 @@ impl Component for KeyCaps {
             self.key = edited.or_else(|| self.pressed_key(&cx.response.ctx).filter(|_| !self.stepped));
         }
         for (at, view) in self.caps.iter().enumerate().filter(|(_, view)| Self::interactive(view)) {
-            if cx.part_activated(Self::part(at, view)).is_some() {
+            if let Some(source) = cx.part_activated(Self::part(at, view)) {
+                // Only a primary press moves the focus by itself: a Mac Control-click has to ask for it.
+                if self.control_click && !self.recording && source == FireSource::Pointer {
+                    cx.focus_part(Self::part(at, view));
+                }
                 match view.cap {
                     Cap::Key(key) => self.key = Some(key),
                     Cap::Mod(m) => self.toggled = Some(m),
