@@ -221,12 +221,54 @@ C-RAW captures; the pinned R7 file is lossless, so R7 C-RAW still has no black-b
 
 ## White level
 
-The white level is Canon's specular white from `ColorData` (the word after the
-normal white level), not the sensor's saturation point. On the RP at ISO 100
-it is 14558 while samples clip at 16383. At the −⅓-stop ISOs, which pull a
-higher analog ISO down digitally, it drops further: 11062 at ISO 5000, where
-red saturates near 13668. Samples above the white level render as clipped.
-Whether Lightroom recovers them has not been measured.
+`ColorData`'s white level (the word after the normal white level) is Canon's
+specular white, not where the sensor saturates. On the EOS RP it is 14558 at
+every ISO while samples pile up at 16383, and in between the sensor is linear:
+on a night shot of the moon at ISO 3200 the G/R and G/B ratios of the same
+surfaces stay within 1 % from G = 8000 up to 16300. At the −⅓-stop ISOs, which
+pull a higher analog ISO down digitally, it drops further: 11062 on the RP at
+ISO 5000, where red saturates near 13668; the CC0 EOS R100 samples at ISO 640
+state 10439 under a pile-up spread over 13300–13700 (about 0.4 EV). A host that
+treats samples at the white level as clipped, as highlight reconstruction does,
+rebuilds the real light between the two levels: where a bright sky crosses the
+stated level it draws a hard-edged pale band.
+
+When a full decode's samples run past the stated level, the decoder raises the
+white level to the data's saturation point (`extend_white` in `src/cr3.rs`):
+
+- It acts when at least 1 in 100,000 of the samples read, and 64 of them, lie
+  above the stated level. It reads about 512 evenly spaced rows.
+- A sample above the stated level counts only when a same-colour neighbour (one
+  CFA period away) is above it too: saturation covers an area, a hot pixel
+  stands alone. Hot pixels at the top of the bit depth, as in a long night
+  exposure, would otherwise hide a pulled ISO's plateau under them.
+- The new level is the lower edge of each colour's pile-up at the top of the
+  data, searched on bins of 1/128 of the range above black so that a spread
+  plateau counts; the lowest of the three colours wins. A pile-up is the top of
+  the data, not its busiest bin: a sky just over the stated level can hold more
+  samples than a small clipped patch.
+- With no pile-up found, the level is the top of the bit depth only when the
+  data reaches that top (a pile there, hidden by a busy patch of light under
+  it). Data that ends under the top has no measured saturation point and keeps
+  the stated level, as does a pile-up at or just over it.
+- The difference goes into `ColorData::baseline_exposure`, so every sample under
+  the stated level renders as before; the samples are not touched. A header
+  probe can't see the samples: a full decode's baseline exposure minus
+  `probe_info`'s is how far the level was raised.
+
+A white level taken from the data (a `ColorData` version without one, such as
+the R6 Mark III's 66) is the top of the data already and is not raised.
+
+Of the 35 CC0 CR3s in LightCraft's corpus (26 bodies), 11 move: the four EOS RP
+files to 16320, the R100 RAW and C-RAW to 13322, the M50 Mark II to 13323, and
+the R10, R50 V, R6 Mark II and an R5 Mark II crop-mode file to 16319. The other
+24 keep their level. Of 1171 private EOS RP files (all stating 14558), 538 move
+to the pile-up (16319–16320, or 16380–16382 at black 2047), 24 to the top of the
+bit depth, 437 have nothing above 14558, and 172 keep it with some light above
+(a median of 0.0007 % of the samples, at most 0.24 %). Limits: a busy patch of
+light within about 8 bins (~6 %) under a pile-up hides it; a clipped area of
+less than about a thousand pixels is too small to find; whether Lightroom
+recovers the same range has not been measured.
 
 ## Colour limits
 
