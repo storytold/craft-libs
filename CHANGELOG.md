@@ -246,6 +246,10 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   Turn On switch for a feature with a setting. The app supplies the entries and does what the buttons ask for.
 - `WhatsNewButton` opens the list from a title bar or a start screen, with a dot or a count while entries are unread.
   The user can turn the dot off in the list.
+- The list draws its pictures up to twice the size of a large thumbnail, with a thin frame, so a picture of a tool or a
+  panel is legible. Before, they were large thumbnails. An image larger than that is averaged down to the pixels it
+  covers. Give a picture at least 312 x 208 pixels to keep it sharp at 200 %. Whether an entry's setting is on or off
+  shows beside the entry's name instead of after its switch.
 - `HelpMenu::whats_new(true)` adds What's New… to the Help menu. It runs `help.whatsNew`, as the button does.
 
 ### craft-ui-widgets: the caption of a mixed `Swatch` takes the place of its mark
