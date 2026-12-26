@@ -692,6 +692,8 @@ struct Paint<'a, 'b> {
     heights: [f32; 2],
     buttons: [Vec2; PUSH_BUTTONS],
     badges: &'a [Vec2],
+    /// The "..." buttons `parts` declared this pass, by message index: no other shows a face.
+    mores: &'a [usize],
     reply_submit: SubmitKey,
     /// The context focus requests go to.
     ctx: &'a egui::Context,
@@ -786,7 +788,9 @@ impl Sink for Paint<'_, '_> {
     fn button(&mut self, slot: Slot, rect: Rect, id: &'static str, name: &Label, on: bool) {
         let button = IconButton::new(IconSpec::svg(IconId::new(id))).label(name.clone()).selected(on);
         if let Slot::More(index) = slot {
-            self.ui.face(MORE.at(index as u64), button);
+            if self.mores.contains(&index) {
+                self.ui.face(MORE.at(index as u64), button);
+            }
             return;
         }
         let response = self.ui.child(slot, self.place(rect), button);
@@ -1034,6 +1038,7 @@ impl Component for CommentRow<'_> {
             heights: self.heights,
             buttons: self.buttons,
             badges: &self.badges,
+            mores: &self.mores,
             reply_submit: self.submit_key,
             ctx: &cx.ctx,
             focus_reply: self.focus_reply,

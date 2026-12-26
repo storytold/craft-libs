@@ -2057,7 +2057,9 @@ impl Component for FontPicker<'_> {
             let color = cx.resolve(&cx.style.warning);
             ui.draw().icon(*at, &IconSpec::svg(IconId::new(WARNING_ICON)).color(color));
         }
-        ui.face(CHEVRON, IconButton::new(DisclosureGlyph::dropdown_of(cx.env.get())).label(name));
+        if cx.part_if_declared(CHEVRON).is_some() {
+            ui.face(CHEVRON, IconButton::new(DisclosureGlyph::dropdown_of(cx.env.get())).label(name));
+        }
     }
 
     fn finish(mut self, mut cx: Cx<'_, Self>) -> FontPickerOutput {

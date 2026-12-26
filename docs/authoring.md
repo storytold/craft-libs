@@ -111,6 +111,8 @@ A component is shown through a parent's `show`, never by allocating a rect itsel
 
 `cx.part(KEY, rect)` registers a part. `ui.face(KEY, Other::new())` paints another component as the look of a part, so a composite reuses the look of the component it wears. A part that only a pointer reaches states why keyboard users do not need it: `.pointer_only("Enter activates the component")`.
 
+`paint` shows a face only for a part `parts` declared in the same pass. When a part depends on what fits, the direction or the component's state, check `cx.part_if_declared(KEY)` before `ui.face(KEY, …)` rather than working out again whether the part is there: `paint` may place with other text measurements than `parts`, and a component painted as another's face (a tile grid's group header is a `ListRow` face) runs no `parts` step, so it declares nothing and finds no placement `parts` stored on `self`. `ListRow::part_shown` and `MenuItem`'s shortcut follow this rule.
+
 Read-only text the user can select and copy is a selection part: `parts` declares the run with `cx.selectable_text(KEY, &run)`, and `paint` shows it with `ui.selectable_text(KEY, rect, &run)` in place of `draw().text`, with the same run in the state's colours. A press focuses it; drag and double click select; Select All and Copy work; Tab, F6 and the arrows pass over it. A component may declare any number. The text has no node of its own, so the component's node carries it. A notice's title and message, a metadata table's values (`ListRow::cell_selectable`) and `SelectableText` are selection parts.
 
 ### Values
