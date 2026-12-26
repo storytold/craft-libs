@@ -364,7 +364,7 @@ pub struct Scoped {
     /// The group whose toggles one drag sweeps, when it is not the layout a toggle stands in: that of the enclosing
     /// container with `ContainerProps::toggle_sweep`, or for what a labeled row shows, the group the row itself stands in.
     /// A container with a header, a collection's row and a popup, dialog or window opened inside start without one.
-    /// Part of `memo_scope_key`: a memoized view keeps the groups of its toggles (`replay::Facts::sweep_groups`).
+    /// Part of `memo_scope_key`: a memoized view keeps the groups of its toggles (`replay::Facts::swept_toggles`).
     pub(crate) sweep_group: Option<Id>,
     /// A rule precedes the start of the body this scope opens: its container draws one under its header, or draws
     /// nothing of its own and itself follows one. The body's layout opens its flow start with it.
@@ -558,7 +558,7 @@ impl Deref for Scoped {
 }
 
 /// The shrink step of an unwrapped `Row` or a `Stack` body, as its direct children shown in flow see it. In a row
-/// each leaf, and each body that does not fill the row, is a unit the row narrows to fit.
+/// each leaf, and each body that does not fill a width the row gives it, is a unit the row narrows to fit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Shrink {
     /// The first sweep of a measuring run of the row: each unit reports its widths to the row (`layout::report_shrink`),
