@@ -1,6 +1,6 @@
 //! Artistic and paragraph text of versions 16 and later: a `txsm` chunk whose paragraph and
-//! character styles are JSON texts (R90 to R94). The chunk's header, paragraphs, style entries and
-//! characters are read as R90 and R91 say, the styles' members as R92 to R94 say.
+//! character styles are JSON texts (R108 to R112). The chunk's header, paragraphs, style entries and
+//! characters are read as R108 and R109 say, the styles' members as R110 to R112 say.
 //!
 //! Each paragraph holds its own style (`character` and `paragraph` members), a list of character
 //! style entries whose `character` members replace the paragraph's, and its characters, each with
@@ -13,19 +13,19 @@ use crate::model::{Cap, Color, Join, Outline};
 use crate::records::MAX_NAME;
 use crate::text::{Refused, Unit};
 
-/// The first version whose text is read here (R90).
+/// The first version whose text is read here (R108).
 pub(crate) const FIRST: u16 = 1600;
-/// The byte of the chunk where the matrix ends and the version-dependent header starts (R90).
+/// The byte of the chunk where the matrix ends and the version-dependent header starts (R108).
 const AFTER_MATRIX: usize = 0x61;
-/// The format word's offset (R90), and the first format that ends its chunk with a u32.
+/// The format word's offset (R108), and the first format that ends its chunk with a u32.
 const FORMAT_AT: usize = 0x14;
 const FORMAT_WITH_TAIL: u32 = 14;
 /// Most bytes (or UTF-16 units, in version 16) of one JSON text, and most values it may hold.
 const MAX_JSON: usize = 1 << 20;
 const MAX_NODES: usize = 1 << 16;
-/// The smallest paragraph (R90): a style of `{}`, three counts, the path byte.
+/// The smallest paragraph (R108): a style of `{}`, three counts, the path byte.
 const MIN_PARAGRAPH: usize = 4 + 2 + 4 + 4 + 4 + 1;
-/// The smallest style entry (R91): the u16 count, two u16 flags, a JSON length and `{}`.
+/// The smallest style entry (R109): the u16 count, two u16 flags, a JSON length and `{}`.
 const MIN_ENTRY: usize = 6 + 4 + 2;
 /// The units of CorelDRAW's lengths in an inch (R5).
 const UNITS_PER_INCH: f64 = 254_000.0;
@@ -42,11 +42,11 @@ pub(crate) enum Paint<T> {
     Unread,
 }
 
-/// What one character style entry gives its characters, over its paragraph's style (R92).
+/// What one character style entry gives its characters, over its paragraph's style (R110).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Look {
     pub(crate) font: Option<String>,
-    /// The Windows character set of the Latin script (R92), which reads the characters stored as
+    /// The Windows character set of the Latin script (R110), which reads the characters stored as
     /// bytes.
     pub(crate) charset: u16,
     /// In points.
@@ -68,9 +68,9 @@ pub(crate) struct Look {
 /// A paragraph of version 16 or later text.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Para {
-    /// The paragraph style's `justify` (R94).
+    /// The paragraph style's `justify` (R112).
     pub(crate) align: Option<u32>,
-    /// The paragraph style's line spacing as a fraction of the font's line height (R94).
+    /// The paragraph style's line spacing as a fraction of the font's line height (R112).
     pub(crate) line_spacing: Option<f64>,
     /// Spacing, indents, bullets, drop caps or hyphenation that are not read.
     pub(crate) unread: bool,
@@ -120,7 +120,7 @@ fn points(units: f64) -> f64 {
 }
 
 /// A JSON text: a u32 length, in bytes, or in UTF-16 units when the text starts with `{` and a zero
-/// byte (version 16), then the text up to a NUL (R92).
+/// byte (version 16), then the text up to a NUL (R110).
 fn document(r: &mut Rd, count: &mut Count) -> Result<Value, Refused> {
     let n = r.u32().ok_or(Refused::Damaged)? as usize;
     if !(2..=MAX_JSON).contains(&n) {
@@ -140,7 +140,7 @@ fn document(r: &mut Rd, count: &mut Count) -> Result<Value, Refused> {
     json::parse(&text, MAX_NODES).ok_or(Refused::Damaged)
 }
 
-/// The `chars` bytes of a paragraph (R91): a byte for each character, two for one whose flags have
+/// The `chars` bytes of a paragraph (R109): a byte for each character, two for one whose flags have
 /// bit 0 set, which is a UTF-16LE unit. The sum must be the text's length.
 fn units(descs: &[u8], text: &[u8]) -> Option<Vec<(usize, Unit)>> {
     let descs = descs.as_chunks::<8>().0;
@@ -158,7 +158,7 @@ fn units(descs: &[u8], text: &[u8]) -> Option<Vec<(usize, Unit)>> {
         .collect()
 }
 
-/// The chunk `b` (R90), against the `left` paragraphs, style entries, JSON texts and characters
+/// The chunk `b` (R108), against the `left` paragraphs, style entries, JSON texts and characters
 /// the read may still take.
 pub(crate) fn txsm(b: &[u8], left: usize) -> Result<Read, Refused> {
     let mut count = Count { left, over: false };
@@ -179,7 +179,7 @@ fn parse(b: &[u8], count: &mut Count) -> Result<Vec<Para>, Refused> {
         r.skip(12).ok_or(damaged)?;
     } else {
         r.skip(28).ok_or(damaged)?;
-        // The frame's own JSON (R90).
+        // The frame's own JSON (R108).
         document(&mut r, count)?;
     }
     let paragraphs = r.u32().ok_or(damaged)? as usize;
@@ -221,7 +221,7 @@ fn parse(b: &[u8], count: &mut Count) -> Result<Vec<Para>, Refused> {
         let size = r.u32().ok_or(damaged)? as usize;
         let text = r.bytes(size).ok_or(damaged)?;
         let chars = units(descs, text).ok_or(damaged)?;
-        // The byte that puts text on a path, whose layout no sample shows (R90).
+        // The byte that puts text on a path, whose layout no sample shows (R108).
         if r.u8().ok_or(damaged)? != 0 {
             return Err(Refused::Unsupported);
         }
@@ -243,7 +243,7 @@ fn parse(b: &[u8], count: &mut Count) -> Result<Vec<Para>, Refused> {
     Ok(paras)
 }
 
-/// Whether a paragraph's style asks for what the reader does not read (R94): a spacing in other
+/// Whether a paragraph's style asks for what the reader does not read (R112): a spacing in other
 /// than percent, spacing between characters or words, indents, a bullet, a drop cap or hyphenation.
 fn unread(p: Option<&Value>, by_percent: bool) -> bool {
     let Some(p) = p else { return false };
@@ -279,7 +279,7 @@ fn css_weight(w: f64) -> u16 {
     100 + 100 * (w.log2() / 2.0).round().clamp(0.0, 8.0) as u16
 }
 
-/// A color written `MODEL,PALETTE,values...,tint,id` (R93), with whether its palette is the user's
+/// A color written `MODEL,PALETTE,values...,tint,id` (R111), with whether its palette is the user's
 /// and its tint 100.
 fn color(text: &str) -> Option<(Color, bool)> {
     let mut parts = text.split(',');

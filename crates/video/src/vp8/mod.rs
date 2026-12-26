@@ -48,11 +48,15 @@ mod tracker;
 mod transform;
 
 #[cfg(feature = "vp8-decode")]
+pub use boolcoder::BoolContext;
+#[cfg(feature = "vp8-decode")]
 pub use decoder::{DecodeStats, Decoder};
 #[cfg(feature = "vp8-decode")]
 pub use error::{Error, Result};
 #[cfg(feature = "vp8-decode")]
-pub use tracker::HeaderTracker;
+pub use header::{EntropyContext, FrameHeader, FrameTag, LfDeltas, QuantIndices, Segmentation};
+#[cfg(feature = "vp8-decode")]
+pub use tracker::{HeaderSnapshot, HeaderTracker};
 
 #[cfg(feature = "vp8-decode")]
 /// A decoded picture: 8-bit 4:2:0, planes tight (stride = width).

@@ -6,7 +6,7 @@ use craft_ui::patterns::form_dialogs::{HostedPdfExport, PdfExportMode, PdfExport
 use craft_ui::patterns::presets::PresetError;
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Context, Modifiers, Vec2};
+use egui::{Context, Modifiers, Rect, Vec2};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -111,6 +111,90 @@ fn the_hosted_dialog_takes_the_passwords_and_never_lists_them() {
     assert_eq!(listed(&host, id, "security.openPassword"), Value::Null, "a password is never listed");
     assert_eq!(set(&mut host, "standard", json!("pdfX3")), Ok(()));
     assert!(set(&mut host, "security.openPassword", json!("other")).is_err(), "a standard takes no password");
+}
+
+/// The fields of a list, in the order they are set.
+fn batch(fields: &[(&str, Value)]) -> Vec<(String, Value)> {
+    fields.iter().map(|(field, value)| ((*field).to_owned(), value.clone())).collect()
+}
+
+/// A list whose last field is refused leaves the settings edited over the preset, the passwords, the chosen preset, the
+/// artboards, the section and the editor's draft as they were; the same list without that field applies.
+#[trial]
+fn a_refused_list_leaves_the_settings_edited_over_the_preset() {
+    let ctx = Context::default();
+    let mut host = DialogHost::new();
+    let other = PdfPreset { name: "Other".to_owned(), description: String::new(), settings: PdfSettings::default() };
+    let id = host.open(dialog().saved_presets(vec![mine(), other]).mode(PdfExportMode::PresetEditor));
+    let edits = [("marks.weight", json!(2.5)), ("security.openPassword", json!("open")), ("security.permissionsPassword", json!("own"))];
+    assert_eq!(host.set_json_fields(&ctx, id, &batch(&edits)), Ok(()));
+    let state = |host: &mut DialogHost| {
+        let settings = host.get_mut_by_id::<HostedPdfExport>(id).expect("open").settings().clone();
+        (settings, ["preset", "section", "artboards", "range", "name", "description"].map(|field| listed(host, id, field)))
+    };
+    let before = state(&mut host);
+
+    let mut list = batch(&[
+        ("preset", json!("Other")),
+        ("section", json!("security")),
+        ("artboards", json!("range")),
+        ("range", json!("2")),
+        ("name", json!("Fresh")),
+        ("description", json!("New")),
+        ("noSuchField", json!(1)),
+    ]);
+    assert!(host.set_json_fields(&ctx, id, &list).is_err(), "the unknown field refuses the list");
+    assert_eq!(state(&mut host), before, "the refused list changes nothing");
+
+    list.pop();
+    assert_eq!(host.set_json_fields(&ctx, id, &list), Ok(()), "every other field is taken");
+    for (field, value) in &list {
+        assert_eq!(listed(&host, id, field), *value, "{field}");
+    }
+    assert_eq!(host.get_mut_by_id::<HostedPdfExport>(id).expect("open").settings(), &PdfSettings::default(), "the preset's settings");
+}
+
+/// A preset the list no longer has stays the chosen one after a refused list, though no value could choose it again.
+#[trial]
+fn a_refused_list_keeps_a_chosen_preset_that_is_no_longer_listed() {
+    let ctx = Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(dialog().preset("Gone"));
+    assert!(host.set_json_fields(&ctx, id, &batch(&[("preset", json!("Mine")), ("noSuchField", json!(1))])).is_err());
+    assert_eq!(listed(&host, id, "preset"), json!("Gone"));
+}
+
+/// A password check box checked with no password typed yet stays checked through a refused list that sets a preset,
+/// which clears the boxes.
+#[trial]
+fn a_refused_list_keeps_a_password_box_checked() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog());
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let ctx = fixture.ctx().clone();
+    assert_eq!(write_field(&mut host.borrow_mut(), &ctx, id, "section", json!("security")), Ok(()));
+    fixture.idle(10);
+    let label = PdfExportWords::default().require_open_password;
+    let checked = |fixture: &Fixture| {
+        let target = fixture.by_label(label.as_str()).expect("the Security section shows the box");
+        fixture.tree().toggled_of(target.node)
+    };
+    let target = fixture.by_label(label.as_str()).expect("the Security section shows the box");
+    fixture.click(&target).idle(4);
+    let on = checked(&fixture);
+    assert_eq!(on, Some(true.into()), "the click checks the box");
+
+    let mut list = batch(&[("preset", json!("Mine")), ("noSuchField", json!(1))]);
+    assert!(host.borrow_mut().set_json_fields(&ctx, id, &list).is_err());
+    fixture.idle(4);
+    assert_eq!(checked(&fixture), on, "the refused list leaves the box checked");
+
+    list.pop();
+    assert_eq!(host.borrow_mut().set_json_fields(&ctx, id, &list), Ok(()));
+    fixture.idle(4);
+    assert_eq!(checked(&fixture), Some(false.into()), "the preset clears it");
 }
 
 /// OK files the settings for the app, which takes them once while the dialog waits for its answer.
@@ -224,6 +308,146 @@ fn the_flattener_note_shows_only_where_the_file_is_flattened() {
         let flattens = host.borrow_mut().get_mut::<HostedPdfExport>().expect("open").settings().pdf13();
         let noted = fixture.texts().iter().any(|run| run.text == note);
         assert_eq!(noted, flattens, "{standard} at {compatibility}: {:?}", fixture.texts());
+    }
+}
+
+/// Security warns, beside the passwords, that PDF 1.3's 40-bit encryption does not protect the file: once a password
+/// is set at PDF 1.3, with the same words as the Summary's warning, and not without a password or at a later version.
+#[trial]
+fn security_warns_beside_the_passwords_that_pdf_1_3_encryption_is_weak() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog());
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(10);
+    assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "section", json!("security")), Ok(()));
+    // The Summary's wording of craft-pdf's warning for a password at PDF 1.3.
+    let mut weak = PdfSettings { compatibility: Compatibility::Pdf13, ..PdfSettings::default() };
+    weak.security.open_password = "open".to_owned();
+    let words = PdfExportWords::default();
+    let line = weak.warnings(&()).iter().find(|warning| warning.id == "weakKey").map(|warning| words.warning_text(warning)).expect("craft-pdf warns");
+    for (compatibility, password, warned) in [("1.3", "", false), ("1.3", "open", true), ("1.6", "open", false), ("1.7", "open", false)] {
+        for (field, value) in [("compatibility", compatibility), ("security.openPassword", password)] {
+            assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, field, json!(value)), Ok(()), "{field} {value}");
+        }
+        fixture.idle(4);
+        let texts = fixture.texts();
+        let noted = texts.iter().any(|run| run.text == line);
+        assert_eq!(noted, warned, "{compatibility} with {password:?}: {texts:?}");
+    }
+}
+
+/// The rows over the section list share one label column, and so do a section's rows in all its groups: the captions
+/// end at one edge, where the controls start.
+#[trial]
+fn the_rows_of_a_section_share_one_label_column() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog());
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(10);
+    let sections: [(&str, &[&str]); 4] = [
+        ("general", &["Preset", "Standard", "Compatibility"]),
+        ("output", &["Color conversion", "Destination", "Output intent profile", "Registry name"]),
+        ("advanced", &["Subset fonts below", "Overprint", "Flattener preset"]),
+        ("security", &["Open password", "Permissions password", "Printing allowed"]),
+    ];
+    for (section, captions) in sections {
+        assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "section", json!(section)), Ok(()));
+        fixture.idle(6);
+        let end = |name: &str| {
+            let run = fixture.texts().iter().find(|run| run.text.trim_end_matches(':') == name).map(|run| run.rect.max.x);
+            run.unwrap_or_else(|| panic!("{section}: the caption {name:?} is painted: {:?}", fixture.texts()))
+        };
+        let first = end(captions[0]);
+        for name in &captions[1..] {
+            assert!((end(name) - first).abs() <= 1.0, "{section}: {name:?} ends at {}, {:?} at {first}", end(name), captions[0]);
+        }
+    }
+}
+
+/// The same dialog frame and footer remain in place while its pages change.
+#[trial]
+fn the_pdf_dialog_keeps_its_size_across_sections() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog());
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    for room in [Vec2::new(1400.0, 1000.0), Vec2::new(960.0, 460.0)] {
+        fixture.window(room).idle(10);
+        let rect = |fixture: &Fixture| {
+            craft_ui::testing::snapshot::layer_rects(fixture.ctx())
+                .into_iter()
+                .max_by(|a, b| a.area().total_cmp(&b.area()))
+                .expect("the dialog is shown")
+        };
+        let initial = rect(&fixture);
+        for section in ["compression", "marks", "output", "advanced", "security", "summary", "general"] {
+            assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "section", json!(section)), Ok(()));
+            fixture.idle(8);
+            assert_eq!(rect(&fixture), initial, "{section} in a {room:?} viewport");
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, room);
+            for label in ["Save PDF", "Cancel"] {
+                let button = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is present"));
+                assert!(screen.contains_rect(button.rect), "{section}: {label} at {:?} is reachable in {room:?}", button.rect);
+            }
+        }
+    }
+}
+
+/// "of characters used" reads on from the subset field, on its line.
+#[trial]
+fn the_subset_fields_suffix_stands_after_the_field() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog());
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(10);
+    assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "section", json!("advanced")), Ok(()));
+    fixture.idle(6);
+    let field = fixture.by_label("Subset fonts below").expect("the subset field").rect;
+    let suffix = fixture.texts().iter().find(|run| run.text == "of characters used").map(|run| run.rect).expect("the suffix is painted");
+    assert!(suffix.min.x >= field.max.x, "the suffix starts after the field: {suffix:?} {field:?}");
+    assert!((suffix.center().y - field.center().y).abs() <= 3.0, "on its line: {suffix:?} {field:?}");
+}
+
+/// Save Summary… stays where it is when the host's warnings change, and a press held while they change still saves the
+/// Summary, with the warnings it then shows.
+#[trial]
+fn save_summary_keeps_its_place_when_the_warnings_change() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog());
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(10);
+    assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "section", json!("summary")), Ok(()));
+    let warn = |warnings: &[String]| host.borrow_mut().get_mut::<HostedPdfExport>().expect("open").set_host_warnings(warnings.to_vec());
+    let saved = || host.borrow_mut().get_mut::<HostedPdfExport>().expect("open").take_save_summary();
+
+    let checking = vec!["Checking the document".to_owned()];
+    let several: Vec<String> = (1..=3).map(|at| format!("Image {at} has a low resolution")).collect();
+    // More than the section has room for, so it scrolls.
+    let many: Vec<String> = (1..=60).map(|at| format!("Image {at} has a low resolution")).collect();
+    let none = Vec::new();
+    for (before, after) in [(&checking, &several), (&checking, &many), (&many, &checking), (&several, &none), (&none, &several)] {
+        let change = format!("{} warnings, then {}", before.len(), after.len());
+        warn(before);
+        fixture.idle(6);
+        let button = fixture.by_label("Save Summary…").expect("the button");
+        fixture.press(&button);
+        warn(after);
+        fixture.idle(6);
+        let now = fixture.by_label("Save Summary…").expect("the button");
+        assert_eq!(now.rect, button.rect, "{change}");
+        assert_eq!(saved(), None, "{change}: nothing is saved before the release");
+        fixture.release(&button).idle(1);
+        let text = saved().unwrap_or_else(|| panic!("{change}: the click saves the summary"));
+        let warned: Vec<&str> = text.lines().filter(|line| before.iter().chain(after).any(|warning| warning == line)).collect();
+        assert_eq!(warned, *after, "{change}: the saved warnings are the shown ones");
     }
 }
 

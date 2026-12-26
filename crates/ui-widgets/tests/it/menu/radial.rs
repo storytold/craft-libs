@@ -752,7 +752,7 @@ impl craft_ui::contract::Container for RadialPalette {}
 
 #[trial]
 fn a_blurred_palette_tears_down_the_ring_popup_and_returns_os_focus() {
-    use craft_host::target::{Backend, ShellInfo};
+    use craft_host::target::{Backend, Caps, Os, ShellInfo};
     use craft_ui::contract::{Common, ContainerProps, Mount, Overlay, ShowContainer as _};
     use craft_ui::runtime::InstallSpec;
     use craft_ui::runtime::windows::WindowSpec;
@@ -761,7 +761,8 @@ fn a_blurred_palette_tears_down_the_ring_popup_and_returns_os_focus() {
     use egui::{ViewportCommand, ViewportId, ViewportInfo};
     use std::sync::Arc;
 
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), Arc::new(FakeSystem::new())));
+    let shell = ShellInfo::default().os(Os::Linux).backend(Backend::X11).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
     windows.root_env(craft_ui::runtime::env::RootEnv::default().motion(craft_behavior::MotionMode::Off));
     windows.root_info(ViewportInfo {
         focused: Some(false),

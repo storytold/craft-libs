@@ -1106,6 +1106,83 @@ fn a_hovered_solid_bar_lights_its_thumb_between_the_grips_and_leaves_its_track_a
     }
 }
 
+/// Under an app's `ScrollBarRest::Solid` the thumb can be seen on its track without the pointer on it, and shows more
+/// under the pointer and no less pressed: a scroll area's bar and a docked one, in every built-in theme. In a user's
+/// theme, whatever its track, edge and text colours, no state shows less than the one before.
+#[trial]
+fn a_solid_bars_thumb_shows_on_its_track_at_rest_and_more_under_the_pointer() {
+    use craft_theme::{Contrast, ControlSize, Mode, Rgba, Size, Variant, contrast_ratio, non_text_contrast_min, over};
+    use craft_ui::runtime::env::AppValues;
+    use craft_ui::style::{Flags, ScrollBarKind, ScrollBarRest, State, StateMix, StateSet, StyleColor, UiTokens};
+
+    let mut sets = Vec::new();
+    for contrast in [Contrast::Standard, Contrast::High] {
+        sets.extend(craft_ui::testing::style::themes_at(contrast).into_iter().map(|(theme, tokens)| (theme, true, contrast, tokens)));
+        let base = craft_ui::testing::style::tokens(Mode::Dark, contrast);
+        let grey = |level: u8| Rgba([level, level, level, 255]);
+        for track in [0, 98, 117, 128, 255].map(grey).into_iter().chain([Rgba([255, 255, 255, 31])]) {
+            for edge in [0, 98, 122, 255] {
+                for (faint, muted) in [(0, 0), (122, 255), (200, 160), (255, 0)] {
+                    let mut tokens = (*base).clone();
+                    tokens.color.state.hover = track;
+                    tokens.color.line.control_edge = grey(edge);
+                    tokens.color.text.faint = grey(faint);
+                    tokens.color.text.muted = grey(muted);
+                    let name = format!("track {:?}, edge {edge}, faint {faint}, muted {muted}", track.0);
+                    sets.push((name, false, contrast, UiTokens::new(std::sync::Arc::new(tokens), Mode::Dark, contrast, Size::Compact)));
+                }
+            }
+        }
+    }
+    let mut values = AppValues::default();
+    values.set(ScrollBarRest::Solid);
+    let ctx = egui::Context::default();
+    let rgba = |color: StyleColor| Rgba(color.egui().to_srgba_unmultiplied());
+    for (theme, built_in, contrast, tokens) in sets {
+        let bars = craft_ui::testing::style::with_cx_values(&ctx, &tokens, &values, Variant::SECONDARY, ControlSize::Md, |cx| {
+            [("scroll area", cx.scroll_bar()), ("docked", cx.scroll_bar_of(ScrollBarKind::Docked))]
+        });
+        for (bar, look) in bars {
+            let at = format!("{theme} {contrast:?}, {bar}");
+            let states =
+                [(State::Rest, StateMix::REST), (State::Hover, StateMix::new(1.0, 0.0, 0.0)), (State::Pressed, StateMix::new(1.0, 1.0, 0.0))];
+            let [rest, hover, pressed] = states.map(|(state, mix)| {
+                let state = StateSet::new(state, Flags::empty(), mix);
+                let track = over(rgba(state.resolve(&look.track)), tokens.color.surface.panel);
+                contrast_ratio(over(rgba(state.resolve(&look.thumb)), track), track)
+            });
+            let least = non_text_contrast_min(contrast);
+            assert!(rest >= least, "{at}: the resting thumb has {rest:.2} on its track, not {least}");
+            assert!(hover >= rest, "{at}: the thumb shows no less under the pointer: {hover:.2} after {rest:.2}");
+            assert!(!built_in || hover > rest, "{at}: the thumb shows more under the pointer: {hover:.2} after {rest:.2}");
+            assert!(pressed >= hover, "{at}: the pressed thumb shows no less: {pressed:.2} after {hover:.2}");
+        }
+    }
+}
+
+/// Under an app's `ScrollBarSize::Slim` a docked bar is thinner than the standard one and its thumb still fills it, and
+/// a scroll area's bar, thinner yet, keeps its size.
+#[trial]
+fn a_slim_docked_bar_is_thinner_and_its_thumb_fills_it() {
+    use craft_theme::{Contrast, ControlSize, Mode, Variant};
+    use craft_ui::runtime::env::AppValues;
+    use craft_ui::style::{Flags, ScrollBarKind, ScrollBarSize, State, StateMix, StateSet};
+
+    let tokens = craft_ui::testing::style::tokens(Mode::Dark, Contrast::Standard);
+    let looks = |size: ScrollBarSize| {
+        let mut values = AppValues::default();
+        values.set(size);
+        craft_ui::testing::style::with_cx_values(&egui::Context::default(), &tokens, &values, Variant::SECONDARY, ControlSize::Md, |cx| {
+            (cx.scroll_bar_of(ScrollBarKind::Docked), cx.scroll_bar())
+        })
+    };
+    let ((docked, area), (slim, slim_area)) = (looks(ScrollBarSize::Standard), looks(ScrollBarSize::Slim));
+    assert!(slim.thickness < docked.thickness, "{} is thinner than {}", slim.thickness, docked.thickness);
+    let rest = StateSet::new(State::Rest, Flags::empty(), StateMix::REST);
+    assert!((rest.resolve(&slim.thumb_width) - slim.thickness).abs() < EPS, "the thumb fills the slim bar");
+    assert!((area.thickness - slim_area.thickness).abs() < EPS && area.thickness < slim.thickness, "a scroll area's bar keeps its size");
+}
+
 /// Every scroll bar rests as a thin line along its track's outer edge and shows its thumb across the whole track under
 /// the pointer, at the same place along the bar.
 #[trial]
@@ -1144,4 +1221,114 @@ fn a_resting_scroll_bar_is_a_thin_line_at_its_outer_edge_that_widens_under_the_p
         let along = |rect: Rect| if axis == Axis::X { rect.x_range() } else { rect.y_range() };
         assert_eq!(along(rest), along(hover), "{axis:?}: the thumb keeps its place along the bar");
     }
+}
+
+/// How many triangles of `mesh` hold `at` well inside them, whether any holds it inside or on its edge, and the alpha
+/// the mesh gives `at` in the first that does.
+fn mesh_at(mesh: &egui::Mesh, at: egui::Pos2) -> (usize, bool, f32) {
+    let (mut count, mut covered, mut alpha) = (0, false, 0.0);
+    for t in mesh.indices.chunks(3) {
+        let [a, b, c] = [0, 1, 2].map(|k| mesh.vertices[t[k] as usize]);
+        let area = (b.pos - a.pos).x * (c.pos - a.pos).y - (b.pos - a.pos).y * (c.pos - a.pos).x;
+        if area.abs() < 1e-6 {
+            continue;
+        }
+        let weight = |p: egui::Pos2, q: egui::Pos2| ((q - p).x * (at - p).y - (q - p).y * (at - p).x) / area;
+        let [wa, wb, wc] = [weight(b.pos, c.pos), weight(c.pos, a.pos), weight(a.pos, b.pos)];
+        if [wa, wb, wc].iter().all(|w| *w > -1e-4) && !covered {
+            covered = true;
+            alpha = wa * f32::from(a.color.a()) + wb * f32::from(b.color.a()) + wc * f32::from(c.color.a());
+        }
+        if [wa, wb, wc].iter().all(|w| *w > 1e-4) {
+            count += 1;
+        }
+    }
+    (count, covered, alpha)
+}
+
+/// How far `at` lies from the path through `points`.
+fn path_distance(points: &[egui::Pos2], at: egui::Pos2) -> f32 {
+    let mut nearest = points.iter().map(|p| p.distance(at)).fold(f32::INFINITY, f32::min);
+    for pair in points.windows(2) {
+        let (a, along) = (pair[0], pair[1] - pair[0]);
+        let t = ((at - a).dot(along) / along.length_sq()).clamp(0.0, 1.0);
+        nearest = nearest.min((a + along * t).distance(at));
+    }
+    nearest
+}
+
+#[trial]
+fn a_swept_disc_paints_its_footprint_once_and_nothing_past_it() {
+    use egui::{Color32, Pos2};
+
+    let ink = Color32::from_rgba_premultiplied(30, 60, 90, 110);
+    let arc: Vec<Pos2> = (0..=12).map(|i| pos2(150.0 + 60.0 * (i as f32 * 0.17).cos(), 150.0 + 60.0 * (i as f32 * 0.17).sin())).collect();
+    // A straight stroke, a right-angle turn (a mitred join would paint (117, 103)), a curve, a click, and brushes
+    // narrower than the feather and than half of it.
+    let cases: [(Vec<Pos2>, f32); 6] = [
+        (vec![pos2(10.0, 20.0), pos2(130.0, 80.0)], 6.0),
+        (vec![pos2(10.0, 110.0), pos2(110.0, 110.0), pos2(110.0, 210.0)], 8.0),
+        (arc, 8.0),
+        (vec![pos2(50.0, 50.0)], 5.0),
+        (vec![pos2(10.0, 10.0), pos2(30.0, 10.0), pos2(30.0, 25.0)], 0.6),
+        (vec![pos2(10.0, 10.0), pos2(30.0, 10.0)], 0.1),
+    ];
+    let feather = 1.0;
+    for (points, radius) in cases {
+        let mesh = craft_ui::primitives::fill_swept_disc(&points, radius, ink, feather);
+        let (inner, outer) = ((radius - feather / 2.0).max(0.0), (radius - feather / 2.0).max(0.0) + feather);
+        let (min, max) = points.iter().fold((pos2(f32::MAX, f32::MAX), pos2(f32::MIN, f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        let mut y = min.y - outer - 1.0 + 0.0529;
+        #[expect(clippy::while_float, reason = "four turns for each point of a small shape's height")]
+        while y < max.y + outer + 1.0 {
+            let mut x = min.x - outer - 1.0 + 0.0371;
+            #[expect(clippy::while_float, reason = "four turns for each point of a small shape's width")]
+            while x < max.x + outer + 1.0 {
+                let at = pos2(x, y);
+                let (count, covered, alpha) = mesh_at(&mesh, at);
+                let distance = path_distance(&points, at);
+                assert!(count <= 1, "r {radius}: {at:?} painted {count} times");
+                if distance > outer + 1e-3 {
+                    assert!(!covered, "r {radius}: {at:?} painted {distance} from the path");
+                } else if distance < inner - 0.3 {
+                    // Inside the opaque part, short of the chords that stand for its round edges.
+                    assert!(covered && (alpha - f32::from(ink.a())).abs() < 0.5, "r {radius}: {at:?} inside the brush at alpha {alpha}");
+                }
+                x += 0.25;
+            }
+            y += 0.25;
+        }
+    }
+    let corner = craft_ui::primitives::fill_swept_disc(&[pos2(10.0, 110.0), pos2(110.0, 110.0), pos2(110.0, 210.0)], 8.0, ink, feather);
+    assert!(!mesh_at(&corner, pos2(117.0, 103.0)).1, "the join is round, not mitred");
+}
+
+#[trial]
+fn a_sharp_turn_of_a_swept_disc_stays_inside_the_brush() {
+    let ink = egui::Color32::from_rgba_premultiplied(30, 60, 90, 110);
+    // Back on itself, sharper than the segments leave room to mitre.
+    let points = [pos2(10.0, 10.0), pos2(40.0, 10.0), pos2(12.0, 16.0)];
+    let (radius, feather) = (8.0, 1.0);
+    let mesh = craft_ui::primitives::fill_swept_disc(&points, radius, ink, feather);
+    for i in 0..400 {
+        for j in 0..160 {
+            let at = pos2(-5.0 + i as f32 * 0.137, -5.0 + j as f32 * 0.229);
+            let distance = path_distance(&points, at);
+            let (_, covered, _) = mesh_at(&mesh, at);
+            if distance > radius + feather / 2.0 + 1e-3 {
+                assert!(!covered, "{at:?} painted {distance} from the path");
+            } else if distance < radius - feather / 2.0 - 0.3 {
+                assert!(covered, "{at:?} inside the brush left unpainted");
+            }
+        }
+    }
+}
+
+#[trial]
+fn a_swept_disc_narrower_than_the_feather_fades_instead_of_widening() {
+    let ink = egui::Color32::from_rgba_premultiplied(0, 0, 0, 200);
+    let mesh = craft_ui::primitives::fill_swept_disc(&[pos2(10.0, 10.0), pos2(30.0, 10.0)], 0.1, ink, 1.0);
+    let (_, _, centre) = mesh_at(&mesh, pos2(20.0, 10.01));
+    let full = f32::from(ink.a());
+    assert!(centre > 0.0 && centre < full * 0.5, "a brush a fifth of the feather wide paints its centre at {centre} of {full}");
 }

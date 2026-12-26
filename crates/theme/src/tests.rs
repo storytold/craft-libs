@@ -18,6 +18,22 @@ fn contrast_moves_keep_greys_neutral() {
     }
 }
 
+/// A translucent colour is measured as it shows over its background: one that reads there stays, one that is too faint
+/// moves as the opaque colour it shows as, and a clear one, which draws nothing, stays clear.
+#[test]
+fn a_translucent_colour_is_measured_and_moved_as_it_shows() {
+    for (ink, bg) in [(Rgba::WHITE, Rgba::BLACK), (Rgba::BLACK, Rgba::WHITE)] {
+        let (reads, faint, clear) = (ink.with_alpha(0xe0), ink.with_alpha(0x40), ink.with_alpha(0));
+        assert_eq!(ensure_contrast(reads, bg, 4.5), reads, "{reads:?} reads on {bg:?} as it is");
+        assert_eq!(ensure_contrast(clear, bg, 4.5), clear, "a clear colour stays clear on {bg:?}");
+        let moved = ensure_contrast(faint, bg, 4.5);
+        assert_eq!(moved, ensure_contrast(over(faint, bg), bg, 4.5), "{faint:?} on {bg:?} moves as the colour it shows as");
+        assert_eq!(moved.a(), u8::MAX, "{moved:?} is opaque");
+        assert!(contrast_ratio(moved, bg) >= 4.5, "{moved:?} reads on {bg:?}");
+        assert_ne!(moved, ink, "a quiet ink moves no further than it has to");
+    }
+}
+
 #[test]
 fn non_text_contrast_min_matches_theme_values() {
     assert_eq!(non_text_contrast_min(Contrast::Standard), 3.0);
@@ -45,7 +61,7 @@ fn an_accent_over_a_theme_takes_its_fill_and_fails_no_pair_the_theme_passes() {
                         let accented = resolve(&theme.with_accent(seed), appearance, app);
                         let new: Vec<_> = failing(&accented).difference(&own).copied().collect();
                         assert!(new.is_empty(), "{} {app:?} {mode:?} {contrast:?} with accent {seed:?} fails {new:?}", theme.id.as_str());
-                        accented.tokens.color(ColorToken::AccentSolid)
+                        accented.tokens.color(ColorToken::AccentIndicator)
                     })
                     .collect();
                 assert!(fills[0] != fills[1], "{} {app:?} {mode:?} {contrast:?}: the fill follows the accent: {fills:?}", theme.id.as_str());
@@ -133,10 +149,10 @@ fn materialcraft_hover_and_pressed_accents_follow_its_teal() {
             let appearance =
                 Appearance { mode, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
             let tokens = resolve(theme, appearance, Some(app)).tokens;
-            for token in [ColorToken::AccentHover, ColorToken::AccentPressed] {
+            for token in [ColorToken::AccentIndicatorHover, ColorToken::AccentIndicatorPressed] {
                 let [r, g, b, _] = tokens.color(token).0;
                 assert!(b > r && g > r, "{id} {mode:?} {token:?} is teal, not the orange seed: {r},{g},{b}");
-                let ratio = contrast_ratio(tokens.color(ColorToken::TextOnAccent), tokens.color(token));
+                let ratio = contrast_ratio(tokens.color(ColorToken::TextOnAccentIndicator), tokens.color(token));
                 assert!(ratio >= 4.5, "{id} {mode:?} text on {token:?}: {ratio:.2}");
             }
         }
@@ -183,12 +199,12 @@ fn filmcraft_studio_dark_info_tone_follows_its_blue_accent() {
     let appearance =
         Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
     let (own, plain) = (resolve(theme, appearance, Some(app)).tokens, resolve(theme, appearance, None).tokens);
-    for token in [ColorToken::StatusInfoFg, ColorToken::StatusInfoOnNeutral, ColorToken::StatusInfoSolid, ColorToken::StatusInfoSolidPressed] {
+    for token in [ColorToken::StatusInfoText, ColorToken::StatusInfoOnNeutral, ColorToken::StatusInfoSolid, ColorToken::StatusInfoSolidPressed] {
         let [r, g, b, _] = own.color(token).0;
         assert!(b > g && g > r, "{token:?} is blue, not the lavender seed: {r},{g},{b}");
         assert_ne!(own.color(token), plain.color(token), "{token:?} differs from the theme's own info");
     }
-    assert!(contrast_ratio(own.color(ColorToken::StatusInfoFg), own.color(ColorToken::SurfacePanel)) >= 4.5);
+    assert!(contrast_ratio(own.color(ColorToken::StatusInfoText), own.color(ColorToken::SurfacePanel)) >= 4.5);
     for solid in [ColorToken::StatusInfoSolid, ColorToken::StatusInfoSolidHover, ColorToken::StatusInfoSolidPressed] {
         assert!(contrast_ratio(own.color(ColorToken::TextOnStatus), own.color(solid)) >= 4.5, "text on {solid:?}");
     }

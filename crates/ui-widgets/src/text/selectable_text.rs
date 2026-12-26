@@ -89,6 +89,14 @@ impl<'a> SelectableText<'a> {
         self
     }
 
+    /// Returns the primary click's release modifiers if the response from `show` reports the click in this pass.
+    pub fn click_mods(response: &Response) -> Option<craft_keymap::Mods> {
+        if !crate::contract::clicked(response) {
+            return None;
+        }
+        crate::contract::selection_click_of(response, TEXT).map(|click| click.mods)
+    }
+
     /// One line cut with an ellipsis at its end; while the text is cut the whole text is the tooltip, and selection and
     /// copy act on the whole text. Every kind that cuts (`Middle`, `Start`, `Path` too) cuts at the end: the press that
     /// focuses the text lands on the cut line, whose characters before the ellipsis are the whole text's only when the
@@ -120,6 +128,8 @@ impl Component for SelectableText<'_> {
     const ROLE: Role = Role::LABEL;
     const INPUT: crate::contract::Input = crate::contract::Input::Display;
     const OVERLAYS: bool = false;
+    /// The text part reports the component's primary clicks.
+    const SELECTION_ACTIVATION: Option<PartKey> = Some(TEXT);
     type Style = SelectableStyle;
     type Output = Response;
 
@@ -182,6 +192,7 @@ impl Component for SelectableText<'_> {
         ui.selectable_text(TEXT, cx.content_rect, &run.color(cx.resolve(&cx.style.text.color)));
     }
 
+    /// Returns the response after command dispatch.
     fn finish(self, cx: Cx<'_, Self>) -> Response {
         cx.response.clone()
     }

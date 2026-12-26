@@ -277,14 +277,14 @@ impl StreamResampler {
             self.previous = samples.last().copied().map(clean);
             return Ok(());
         }
-        // The positions this block writes, counted the way the loop below advances them.
+        // The positions this block writes, counted the way the loop below advances `next`.
         let count = self.block_len(base, samples.len());
         let needed = out.len().saturating_add(count);
         if needed > MAX_SAMPLES {
             return Err(AudioError::TooManySamples { samples: needed, max: MAX_SAMPLES });
         }
         self.taken = self.taken.saturating_add(samples.len() as u64);
-        while self.next < base + samples.len() as f64 - 1.0 {
+        for _ in 0..count {
             let local = self.next - base;
             // A negative `local` is the first output of a block that needs the sample carried
             // from the previous one; it interpolates from there into this block's first sample.
@@ -331,17 +331,19 @@ impl StreamResampler {
     /// The output positions a block of `frames` starting at `base` writes, counted with the same
     /// repeated addition the emit loop uses. Dividing the distance by `step` instead can disagree
     /// at an integer boundary, because `step` is not exact in binary (44,100 Hz is one such rate),
-    /// and an under-count would let the output pass [`MAX_SAMPLES`] by one.
+    /// and an under-count would let the output pass [`MAX_SAMPLES`] by one. Counting stops at one
+    /// more than [`MAX_SAMPLES`], which no output has room for.
     fn block_len(&self, base: f64, frames: usize) -> usize {
         let step = f64::from(self.from) / f64::from(TARGET_RATE);
         let end = base + frames as f64 - 1.0;
         let mut position = self.next;
-        let mut count = 0usize;
-        while position < end {
-            count = count.saturating_add(1);
+        for count in 0..=MAX_SAMPLES {
+            if position >= end {
+                return count;
+            }
             position += step;
         }
-        count
+        MAX_SAMPLES + 1
     }
 
     /// The samples a finished stream still owes, as a float, so a hostile ratio is refused rather
@@ -397,6 +399,14 @@ mod tests {
         assert!(matches!(two_seconds.validate(&one_second_span), Err(AudioError::TooLong { .. })));
         let wide = AudioBuffer::new(vec![0.0; MAX_SAMPLE_RATE as usize], MAX_SAMPLE_RATE, 1);
         assert!(wide.validate(&Limits::default()).is_ok(), "one second at the highest accepted rate is valid");
+    }
+
+    #[test]
+    fn counting_a_blocks_output_stops_past_the_cap() {
+        // At 125 Hz each frame after the first gives 128 samples, a step that is exact in binary.
+        let resampler = StreamResampler::new(125);
+        assert_eq!(resampler.block_len(0.0, 450_001), MAX_SAMPLES, "a block that fills the cap is counted whole");
+        assert_eq!(resampler.block_len(0.0, 4_000_001), MAX_SAMPLES + 1, "not the 512,000,000 samples it would give");
     }
 
     #[test]

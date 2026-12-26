@@ -226,7 +226,7 @@ fn a_replayed_member_stacks_above_the_members_before_it() {
     let arena = ArenaId::new(fixture::named_id("arena"));
     let [before, cover, child] = [fixture::named_id("before"), fixture::named_id("cover"), fixture::named_id("child")];
     let rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(40.0));
-    let spec = |id, rect| MemberSpec { id, rect, sense: Sense::HOVER | Sense::CLICK, parts: &[], enabled: true };
+    let spec = |id, rect| MemberSpec { id, rect, sense: Sense::HOVER | Sense::CLICK, parts: &[], enabled: true, canvas_control: false };
     let mut recorded = None;
     frames.frame(Vec::new(), |ui| {
         let ctx = ui.ctx().clone();

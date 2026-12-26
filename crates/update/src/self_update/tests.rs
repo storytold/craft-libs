@@ -103,6 +103,31 @@ fn system_program(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join(name)
 }
 
+/// A signed program in a folder nested past 260 characters, where unpacked updates of a deep
+/// portable copy end up, still passes the signature check, as the file and as the reference.
+#[cfg(windows)]
+#[trial]
+fn a_signed_file_at_a_path_past_max_path_still_verifies() {
+    let cmd = system_program("cmd.exe");
+    let dir = tempfile::tempdir().unwrap();
+    let mut deep = dir.path().to_path_buf();
+    while deep.as_os_str().len() < 300 {
+        deep.push("a-folder-with-a-long-name-0123456789");
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    let copy = deep.join("cmd.exe");
+    std::fs::copy(&cmd, &copy).unwrap();
+    assert!(copy.as_os_str().len() >= 260);
+    assert_eq!(signed_like(&crate::suite::LAUNCHER, &cmd, &copy), Ok(()));
+    assert_eq!(signed_like(&crate::suite::LAUNCHER, &copy, &cmd), Ok(()));
+    // `is_signed` only looks for an embedded signature entry, which a catalog-signed system
+    // program lacks, so it is checked at the deep path on a program that carries one.
+    let embedded = deep.join("signed.exe");
+    std::fs::write(&embedded, pe_with_certificate(0x20b, Some((64, 0x0002)), 0)).unwrap();
+    assert!(embedded.as_os_str().len() >= 260);
+    assert!(is_signed(&embedded));
+}
+
 /// The process id of a process that has already exited.
 #[cfg(windows)]
 fn exited_pid() -> u32 {
@@ -963,6 +988,19 @@ fn a_standalone_macos_program_needs_a_release_with_a_tarball() {
     let app = &crate::suite::SOUNDCRAFT;
     let release = release_with(&["soundcraft-0.19.0-macos-universal.dmg", "soundcraft-cli-0.19.0-macos-universal.zip"]);
     let with_tarball = release_with(&["soundcraft-0.19.0-macos-universal.dmg", "soundcraft-0.19.0-macos-universal.tar.gz"]);
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("soundcraft");
+    std::fs::write(&executable, b"standalone").unwrap();
+    assert!(!release_installs_at(app, &executable, true, &release, None));
+    assert!(!release_installs_at(app, &executable, true, &with_tarball, None));
+    #[cfg(target_os = "macos")]
+    {
+        for arch in [crate::Arch::Arm64, crate::Arch::X64] {
+            let mac = Some(Platform { os: crate::Os::MacOs, arch });
+            assert!(!release_installs_at(app, &executable, true, &release, mac));
+            assert!(release_installs_at(app, &executable, true, &with_tarball, mac));
+        }
+    }
     let standalone = Install::Standalone(PathBuf::from("/Users/someone/bin/soundcraft"));
     for arch in [crate::Arch::Arm64, crate::Arch::X64] {
         let mac = Some(Platform { os: crate::Os::MacOs, arch });

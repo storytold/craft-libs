@@ -8,9 +8,9 @@ use crate::bytes::Rd;
 /// Object types (R6).
 pub(crate) const ARTISTIC: u32 = 4;
 pub(crate) const PARAGRAPH: u32 = 6;
-/// The first version whose text is read (R81): 7. From version 16 (R90) it is read by `text16.rs`.
+/// The first version whose text is read (R81): 7. From version 16 (R108) it is read by `text16.rs`.
 pub(crate) const FIRST: u16 = 700;
-/// The first version whose text styles are JSON (R90).
+/// The first version whose text styles are JSON (R108).
 pub(crate) const AFTER: u16 = crate::text16::FIRST;
 
 /// What one character style sets (R82); the rest comes from the paragraph's style.
@@ -51,7 +51,7 @@ pub(crate) struct Para {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Txsm {
     pub(crate) paras: Vec<Para>,
-    /// The paragraphs of version 16 and later text, which `paras` does not hold (R90).
+    /// The paragraphs of version 16 and later text, which `paras` does not hold (R108).
     pub(crate) styled: Vec<crate::text16::Para>,
     pub(crate) on_path: bool,
     pub(crate) taken: usize,

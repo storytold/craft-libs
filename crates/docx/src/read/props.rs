@@ -250,6 +250,25 @@ impl PropCtx {
         shd_fill(e)
     }
 
+    /// Paragraph shading has a presence state in addition to its fixed color. In Word,
+    /// paragraph nil is ignored (MS-OI29500 §2.1.553); invalid input is not automatic shading.
+    fn paragraph_shading(&self, e: &El) -> Option<(Option<Rgb>, bool)> {
+        // A colour the base reader applies (theme fill first, then a fixed fill; `nil` gives none)
+        // stays applied whatever the pattern spelling.
+        if let Some(color) = self.shd_fill(e) {
+            return Some((Some(color), false));
+        }
+        // Automatic only for a `clear` pattern whose fill is absent or `auto` and that names no
+        // theme: a failed theme lookup or an invalid fill must not turn into automatic shading.
+        // The valid none sentinel instead leaves the plain fill in charge.
+        let theme_named = e.attr("w:themeFill").is_some_and(|theme| theme != "none");
+        let fill = e.attr("w:fill").map(str::trim);
+        if e.attr("w:val") == Some("clear") && !theme_named && matches!(fill, None | Some("auto")) {
+            return Some((None, true));
+        }
+        None
+    }
+
     /// The character properties `e` (a `w:rPr`) sets: direct formatting, plus the fonts, size,
     /// weight and posture of the complex-script and East Asian text beside them.
     pub fn rpr(&self, e: &El) -> CharProps {
@@ -420,7 +439,12 @@ impl PropCtx {
                     }
                 }
                 "w:pBdr" => p.borders = Some(self.borders(k)),
-                "w:shd" => p.shading = self.shd_fill(k),
+                "w:shd" => {
+                    if let Some((color, automatic)) = self.paragraph_shading(k) {
+                        p.shading = color;
+                        p.shading_auto = automatic;
+                    }
+                }
                 "w:tabs" => {
                     let tabs: Vec<TabStop> = k.children("w:tab").take(64).filter_map(tab_stop).collect();
                     p.tabs = Some(tabs);

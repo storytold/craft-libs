@@ -677,3 +677,58 @@ fn a_hidden_window_screenshot_asks_for_a_paint_once_with_its_issue() {
         "waiting for completion does not force another hidden paint"
     );
 }
+
+/// Guards the agent's reply form and the web page's ask: a form with a fit scales a larger image down evenly to fit
+/// its side and names the PNG under `png` too, a reply without the form keeps its pixels and has no `png`, and
+/// `data: true` is taken without a path and refused with one.
+#[trial]
+fn an_agent_reply_fits_its_side_and_names_the_png() {
+    use craft_automation::control::ControlChannel;
+    use craft_automation::screenshot::{ScreenshotForm, ScreenshotParams};
+    use serde_json::json;
+
+    assert!(ScreenshotParams::from_params(&json!({"data": true})).is_ok(), "the web page's data flag is taken");
+    assert!(ScreenshotParams::from_params(&json!({"data": true, "path": "a.png"})).is_err(), "data with a path is refused");
+
+    const SIDE: u32 = 100;
+    let ctx = Context::default();
+    let now = motion::now();
+    let (_transport, requests) = channel();
+    let mut control = ControlChannel::new(requests);
+    let g = geometry(400.0, 200.0);
+    control.captures.note_geometry(ViewportId::ROOT, g);
+    let mut shoot = |token: u64, form: ScreenshotForm| {
+        let (tx, rx) = channel();
+        let mut request = ScreenshotRequest::new(token, ViewportId::ROOT, tx);
+        request.form = form;
+        control.captures.admit(request, now).map_err(|(_, e)| e).expect("admitted");
+        issue_one(&mut control.captures, &ctx, now).complete(image(&g));
+        let finished = control.captures.drain(now, None);
+        control.finish_captures(finished, &mut |_, _| Ok(()));
+        rx.try_recv().expect("a reply")
+    };
+    let agent = shoot(1, ScreenshotForm::default().fit(SIDE).png_key());
+    let (width, height) = (agent["result"]["width"].as_u64().expect("width"), agent["result"]["height"].as_u64().expect("height"));
+    assert!(width.max(height) <= u64::from(SIDE), "the image fits the side: {width}×{height}");
+    assert!(width > height, "the fit keeps the window's shape: {width}×{height}");
+    assert_eq!(agent["result"]["png"], agent["result"]["base64"], "the PNG is under png too");
+    let plain = shoot(2, ScreenshotForm::default());
+    assert!(plain["result"]["width"].as_u64().expect("width") > u64::from(SIDE), "without the form the pixels stay");
+    assert!(plain["result"].get("png").is_none(), "and there is no png key");
+}
+
+/// Guards the reply's scale after `ScreenshotForm::fit`: a fitted image reports the scale it was shrunk to, so its
+/// pixels divided by `pixels_per_point` are still the window's points.
+#[trial]
+fn a_fitted_reply_reports_the_scale_of_its_pixels() {
+    use craft_automation::screenshot::{ScreenshotForm, screenshot_reply};
+
+    let mut g = geometry(100.0, 50.0);
+    g.pixels_per_point = 2.0;
+    let reply = screenshot_reply(7, filled([200, 100], Color32::WHITE), None, g, None, ScreenshotForm::default().fit(50), &mut |_, _| Ok(()));
+    let result = &reply["result"];
+    let width = result["width"].as_f64().expect("a width");
+    let ppp = result["pixels_per_point"].as_f64().expect("a scale");
+    assert!(width < 200.0, "the image was fitted: {reply}");
+    assert!((width / ppp - 100.0).abs() < 0.5, "pixels / pixels_per_point are the window's points: {reply}");
+}

@@ -246,6 +246,70 @@ fn a_bound_page_key_runs_its_command_and_an_unbound_one_pages_the_canvas() {
     assert_eq!(page(&mut fixture, Key::PageUp), (Vec::new(), true), "focused: the unbound Page Up scrolls");
 }
 
+/// An arrow with Cmd, Ctrl or Alt that the app binds to a command runs it with the canvas focused, as with nothing
+/// focused, instead of nudging (storytold/photocraft#27028). A plain arrow stays the canvas's nudge.
+#[trial]
+fn a_bound_arrow_with_modifiers_runs_its_command_with_the_canvas_focused() {
+    let mut fixture = Fixture::new(|ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(2000.0, 2000.0), 1.0);
+        Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(view).show(ui, |_, _| {});
+    });
+    let bindings = ["Ctrl+Right", "Alt+Up", "Right"].map(|chord| Binding::parse(chord).expect("the trial's chord parses"));
+    let command = bindings.into_iter().fold(CommandDef::new(NEXT_ARTBOARD, "Next Artboard", Scope::app()), CommandDef::with_default);
+    fixture.commands(CommandInput::new().catalog(AppCatalog::new(vec![command], 1).expect("the catalog is valid")));
+    fixture.settle();
+    let canvas = fixture.by_role(Role::CANVAS)[0];
+    for focused in [false, true] {
+        if focused {
+            fixture.click(&canvas);
+        }
+        assert_eq!(fixture.focused().is_some(), focused);
+        for (key, mods, runs) in
+            [(Key::ArrowRight, Modifiers::CTRL, true), (Key::ArrowUp, Modifiers::ALT, true), (Key::ArrowRight, Modifiers::NONE, false)]
+        {
+            frame::take_output(fixture.ctx());
+            fixture.key(key, mods).settle();
+            let fired = frame::take_output(fixture.ctx()).fired.len();
+            assert_eq!(fired, usize::from(runs), "{key:?} with {mods:?}, focused: {focused}");
+        }
+    }
+}
+
+const BRING_TO_FRONT: &str = "canvasTrial.bringToFront";
+const SEND_TO_BACK: &str = "canvasTrial.sendToBack";
+
+/// On macOS Cmd+Shift+] and Cmd+Shift+[ run the commands the app binds to them while the canvas has the focus, whether
+/// the press arrives as `}` (the window's key press) or as `]` (a menu's key equivalent).
+#[trial]
+fn cmd_shift_bracket_runs_its_command_while_the_canvas_has_the_focus_on_macos() {
+    let mut fixture = Fixture::new(|ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(2000.0, 2000.0), 1.0);
+        Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(view).show(ui, |_, _| {});
+    });
+    fixture.os(Platform::Mac);
+    let command = |id: &'static str, label: &'static str, chord: &str| {
+        CommandDef::new(id, label, Scope::app()).with_default(Binding::parse(chord).expect("the trial's chord parses"))
+    };
+    let commands = vec![command(BRING_TO_FRONT, "Bring to Front", "Cmd+Shift+]"), command(SEND_TO_BACK, "Send to Back", "Cmd+Shift+[")];
+    let catalog = AppCatalog::new(commands, 1).expect("the catalog is valid");
+    fixture.commands(CommandInput::new().catalog(catalog));
+    fixture.settle();
+    let canvas = fixture.by_role(Role::CANVAS)[0];
+    fixture.click(&canvas);
+    assert!(fixture.focused().is_some(), "the click focuses the canvas");
+    for (key, runs) in [
+        (Key::CloseCurlyBracket, BRING_TO_FRONT),
+        (Key::CloseBracket, BRING_TO_FRONT),
+        (Key::OpenCurlyBracket, SEND_TO_BACK),
+        (Key::OpenBracket, SEND_TO_BACK),
+    ] {
+        frame::take_output(fixture.ctx());
+        fixture.key(key, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+        let fired: Vec<String> = frame::take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
+        assert_eq!(fired, [runs], "{key:?}");
+    }
+}
+
 #[trial]
 fn cmd_or_ctrl_with_page_down_on_a_focused_canvas_control_scrolls_the_canvas_sideways() {
     let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
@@ -366,13 +430,12 @@ fn wheel_rig(os: Platform, options: NavigationOptions) -> WheelRig {
 
 /// A mouse wheel's line of `dy` with `modifiers`.
 fn line_event(dy: f32, modifiers: Modifiers) -> egui::Event {
-    egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Line,
-        delta: Vec2::new(0.0, dy),
-        phase: egui::TouchPhase::Move,
-        modifiers,
-        source: egui::MouseWheelSource::Wheel,
-    }
+    line_event_from(dy, modifiers, egui::MouseWheelSource::Wheel)
+}
+
+/// A wheel line of `dy` with `modifiers` from `source`.
+fn line_event_from(dy: f32, modifiers: Modifiers, source: egui::MouseWheelSource) -> egui::Event {
+    egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, dy), phase: egui::TouchPhase::Move, modifiers, source }
 }
 
 /// One wheel line of `dy` with `modifiers` over the middle of the canvas.
@@ -394,18 +457,13 @@ fn a_wheel_line_pans_the_canvas_photoshops_line_and_ctrl_alt_zooms_as_alt_does()
         wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
         let alt = view.get().zoom / panned.zoom;
         assert!((alt - WheelNavigation::NOTCH).abs() < 1e-3, "{os:?}: Alt + a line zooms a notch: {alt}");
-        // egui reports Ctrl as `ctrl` with `command` off macOS, and the Control key as `ctrl` alone on macOS.
-        let ctrl_alt = if os.is_mac() {
-            Modifiers { alt: true, ctrl: true, ..Modifiers::NONE }
-        } else {
-            Modifiers { alt: true, ctrl: true, command: true, ..Modifiers::NONE }
-        };
+        let ctrl_alt = Mods { alt: true, ..Mods::CTRL }.to_egui(os);
         let at = view.get();
         wheel_line(&mut fixture, &view, 1.0, ctrl_alt);
         assert!((view.get().zoom / at.zoom - WheelNavigation::NOTCH).abs() < 1e-3, "{os:?}: Ctrl + Alt zooms as Alt does");
         if os.is_mac() {
             let at = view.get();
-            wheel_line(&mut fixture, &view, 1.0, Modifiers { alt: true, mac_cmd: true, command: true, ..Modifiers::NONE });
+            wheel_line(&mut fixture, &view, 1.0, Mods { alt: true, ..Mods::CMD }.to_egui(os));
             assert_eq!(view.get().zoom, at.zoom, "⌘ + ⌥ is no zoom");
         }
     }
@@ -479,7 +537,8 @@ fn the_wheel_line_sets_the_scroll_but_not_the_zoom_per_notch_in_the_acrobat_sche
 #[trial]
 fn ctrl_wheel_sideways_scrolls_whole_notches_sideways_and_a_trackpad_still_zooms() {
     let line = f64::from(NavigationOptions::default().wheel_line);
-    for (os, lead) in [(Platform::Mac, Modifiers::MAC_CMD | Modifiers::COMMAND), (Platform::Windows, Modifiers::CTRL | Modifiers::COMMAND)] {
+    for os in [Platform::Mac, Platform::Windows] {
+        let lead = Mods::CMD.to_egui(os);
         for scheme in [WheelScheme::Scroll, WheelScheme::Zoom] {
             let mut options = NavigationOptions::default();
             options.wheel = scheme;
@@ -920,6 +979,351 @@ fn an_eased_wheel_zoom_spreads_a_notch_over_the_frames_after_it_and_lands_where_
     assert_eq!(view.get().zoom, paged, "a key move ends the owed zoom");
 }
 
+/// The zoom after a wheel line of `dy` with `modifiers` under `scheme` on `os`, with `eased_wheel_zoom` as `eased`:
+/// the zoom before it, after the line's frame, after the next frame and once settled.
+fn zooms_after_wheel_line(os: Platform, scheme: WheelScheme, eased: bool, dy: f32, modifiers: Modifiers) -> [f64; 4] {
+    let mut options = NavigationOptions::default();
+    options.wheel = scheme;
+    options.eased_wheel_zoom = eased;
+    let (mut fixture, view, _, _) = wheel_rig(os, options);
+    let before = view.get().zoom;
+    wheel_line(&mut fixture, &view, dy, modifiers);
+    let first = view.get().zoom;
+    fixture.idle(1);
+    let next = view.get().zoom;
+    fixture.idle(60);
+    [before, first, next, view.get().zoom]
+}
+
+#[trial]
+fn an_eased_wheel_zoom_spreads_an_alt_wheel_notch_and_a_zoom_scheme_notch_and_lands_on_one_notch() {
+    let cases = [
+        (Platform::Windows, WheelScheme::Scroll, Modifiers::ALT),
+        (Platform::Mac, WheelScheme::Scroll, Modifiers::ALT),
+        (Platform::Windows, WheelScheme::Zoom, Modifiers::NONE),
+    ];
+    for (os, scheme, modifiers) in cases {
+        let [before, jump, jump_next, _] = zooms_after_wheel_line(os, scheme, false, 1.0, modifiers);
+        let target = before * WheelNavigation::NOTCH;
+        assert!((jump - target).abs() < 1e-3, "{os:?} {scheme:?}: without easing the notch zooms at once: {jump}");
+        assert_eq!(jump_next, jump, "{os:?} {scheme:?}: without easing nothing is owed");
+
+        let [before, first, next, settled] = zooms_after_wheel_line(os, scheme, true, 1.0, modifiers);
+        assert!(first > before && first < target, "{os:?} {scheme:?}: the notch's frame pays part of it: {first}");
+        assert!(next > first, "{os:?} {scheme:?}: a frame after the notch still zooms: {first} then {next}");
+        assert!((settled / jump - 1.0).abs() < 1e-3, "{os:?} {scheme:?}: the ease lands where the jump lands: {settled}");
+    }
+}
+
+#[trial]
+fn an_eased_wheel_zoom_leaves_a_line_finer_than_a_notch_and_a_pinch_immediate() {
+    // Half a line zooms by 1.1^0.5 at once, even from a known mouse wheel.
+    let [before, first, next, _] = zooms_after_wheel_line(Platform::Windows, WheelScheme::Scroll, true, 0.5, Modifiers::ALT);
+    assert!((first / before - WheelNavigation::NOTCH.sqrt()).abs() < 1e-3, "the fine line zooms by half a notch: {first}");
+    assert!((next / first - 1.0).abs() < 1e-3, "the fine line zooms at once");
+
+    // A whole line later in the same gesture, as a touchpad rounds some of its steps, zooms at once too.
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    fixture.frame(vec![line_event_from(0.5, Modifiers::ALT, egui::MouseWheelSource::Unknown)]);
+    let half = view.get().zoom;
+    fixture.frame(vec![line_event_from(1.0, Modifiers::ALT, egui::MouseWheelSource::Unknown)]);
+    let whole = view.get().zoom;
+    assert!((whole / half - WheelNavigation::NOTCH).abs() < 1e-3, "the whole line zooms a notch in its frame: {half} -> {whole}");
+    fixture.idle(5);
+    assert!((view.get().zoom / whole - 1.0).abs() < 1e-3, "the whole line owes nothing after its frame");
+
+    let mut options = NavigationOptions::default();
+    options.wheel = WheelScheme::Zoom;
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    let before = view.get().zoom;
+    fixture.frame(vec![egui::Event::Zoom(1.2)]);
+    let pinched = view.get().zoom;
+    assert!((pinched / before - 1.2).abs() < 1e-3, "the pinch applies its whole factor in its frame: {pinched}");
+    fixture.idle(5);
+    assert!((view.get().zoom / pinched - 1.0).abs() < 1e-3, "the pinch owes nothing after its frame");
+}
+
+#[trial]
+fn a_mouse_wheel_notch_eases_right_after_fine_trackpad_motion() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    fixture.frame(vec![line_event_from(0.5, Modifiers::ALT, egui::MouseWheelSource::Trackpad)]);
+    let before = view.get().zoom;
+
+    fixture.frame(vec![line_event(1.0, Modifiers::ALT)]);
+    let first = view.get().zoom;
+    let target = before * WheelNavigation::NOTCH;
+    assert!(first > before + 1e-3 && first < target - 1e-3, "the notch's frame pays part of it: {before} -> {first} of {target}");
+    fixture.idle(1);
+    assert!(view.get().zoom > first + 1e-3, "the next frame pays more of the notch");
+}
+
+/// A fine line applies the part of the preceding notch that is still owed in the same frame.
+#[trial]
+fn an_eased_wheel_notch_followed_by_a_fine_line_applies_both_factors_immediately() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let before = view.get().zoom;
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    let first = view.get().zoom;
+    assert!(first > before && first < before * WheelNavigation::NOTCH, "the first frame pays part of the notch: {first}");
+
+    fixture.frame(vec![line_event(0.5, Modifiers::ALT)]);
+    let fine = view.get().zoom;
+    let target = before * WheelNavigation::NOTCH.powf(1.5);
+    assert!((fine / target - 1.0).abs() < 1e-3, "the fine line's frame lands one and a half notches in: {fine}");
+    fixture.idle(5);
+    assert!((view.get().zoom / fine - 1.0).abs() < 1e-3, "the fine line leaves no zoom owed");
+}
+
+#[trial]
+fn a_pinch_during_an_eased_wheel_notch_applies_its_factor_and_ends_the_ease() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let before = view.get().zoom;
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    let easing = view.get().zoom;
+    assert!(easing > before && easing < before * WheelNavigation::NOTCH, "the notch is still easing: {easing}");
+
+    let factor = 0.97_f32;
+    fixture.frame(vec![egui::Event::Zoom(factor)]);
+    let pinched = view.get().zoom;
+    assert!((pinched / easing - f64::from(factor)).abs() < 1e-3, "the pinch applies its factor in its frame: {easing} -> {pinched}");
+
+    fixture.idle(5);
+    assert!((view.get().zoom / pinched - 1.0).abs() < 1e-3, "the pinch leaves no zoom owed");
+}
+
+#[trial]
+fn a_trackpad_pan_after_an_eased_alt_notch_cancels_the_zoom_and_glides() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    options.touchpad_glide = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    let easing = view.get().zoom;
+
+    swipe(&mut fixture, 30.0, 0.0);
+    let lifted = view.get();
+    fixture.idle(1);
+    let gliding = view.get();
+    assert!((gliding.zoom / easing - 1.0).abs() < 1e-3, "the swipe cancels the remaining notch: {easing} -> {}", gliding.zoom);
+    assert!(gliding.center.x > lifted.center.x, "the swipe keeps gliding after lift: {lifted:?} -> {gliding:?}");
+}
+
+#[trial]
+fn a_trackpad_zoom_during_an_eased_wheel_notch_applies_its_factor_and_ends_the_ease() {
+    let mut options = NavigationOptions::default();
+    options.wheel = WheelScheme::Zoom;
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let before = view.get().zoom;
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::NONE);
+    let easing = view.get().zoom;
+    assert!(easing > before && easing < before * WheelNavigation::NOTCH, "the notch is still easing: {easing}");
+
+    fixture.frame(vec![line_event_from(0.5, Modifiers::NONE, egui::MouseWheelSource::Trackpad)]);
+    let scrolled = view.get().zoom;
+    assert!((scrolled / easing - WheelNavigation::NOTCH.sqrt()).abs() < 1e-3, "the trackpad applies its factor in its frame: {easing} -> {scrolled}");
+    fixture.idle(5);
+    assert!((view.get().zoom / scrolled - 1.0).abs() < 1e-3, "the trackpad leaves no zoom owed");
+}
+
+#[trial]
+fn a_shift_wheel_page_right_after_an_eased_alt_notch_moves_the_view_and_ends_the_ease() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let start = view.get().zoom;
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    let before = view.get();
+    assert!(before.zoom > start && before.zoom < start * WheelNavigation::NOTCH, "the notch is still easing: {}", before.zoom);
+
+    fixture.frame(vec![line_event(-1.0, Modifiers::SHIFT)]);
+    let paged = view.get();
+    let page = f64::from((before.rect.height() - options.wheel_line).max(0.0)) / before.zoom;
+    assert!((paged.center.y - before.center.y - page).abs() < 1e-3, "the wheel moves the view down by a page: {before:?} -> {paged:?}");
+    assert!((paged.center.x - before.center.x).abs() < 1e-3, "the page moves along y: {before:?} -> {paged:?}");
+    assert!((paged.zoom / before.zoom - 1.0).abs() < 1e-3, "the page frame keeps its zoom");
+    fixture.idle(5);
+    assert!((view.get().zoom / paged.zoom - 1.0).abs() < 1e-3, "the page leaves no zoom owed");
+}
+
+#[trial]
+fn an_app_s_own_pan_during_an_eased_alt_notch_ends_the_ease_before_it_pays() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+    let pan = Rc::new(Cell::new(None::<f64>));
+    let (shown, panned) = (Rc::clone(&view), Rc::clone(&pan));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let mut canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options);
+        // The app pans the view itself and says so.
+        if let Some(dx) = panned.take() {
+            given.center.x += dx;
+            canvas = canvas.jumped();
+        }
+        let canvas = canvas.view(given).show(ui, |_, _| {});
+        shown.set(canvas.output.view.unwrap_or(given));
+    });
+    fixture.os(Platform::Windows);
+    fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::NONE);
+    fixture.settle();
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    let easing = view.get();
+    assert!(easing.zoom > 1.0 && easing.zoom < WheelNavigation::NOTCH, "the notch is still easing: {}", easing.zoom);
+
+    pan.set(Some(100.0));
+    fixture.frame(vec![]);
+    let moved = view.get();
+    assert!((moved.center.x - easing.center.x - 100.0).abs() < 1e-3, "the app's pan moves the view: {easing:?} -> {moved:?}");
+    assert!((moved.zoom / easing.zoom - 1.0).abs() < 1e-12, "the app's pan pass pays no more zoom: {} -> {}", easing.zoom, moved.zoom);
+    fixture.idle(5);
+    assert!((view.get().zoom / easing.zoom - 1.0).abs() < 1e-12, "the app's pan leaves no zoom owed: {}", view.get().zoom);
+
+    // A fine line in the pass of the app's pan zooms by its own factor alone: the notch still owed is gone first.
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    let easing = view.get().zoom;
+    pan.set(Some(100.0));
+    fixture.frame(vec![line_event(0.5, Modifiers::ALT)]);
+    let fine = view.get().zoom;
+    assert!((fine / easing - WheelNavigation::NOTCH.sqrt()).abs() < 1e-3, "the fine line zooms by half a notch alone: {easing} -> {fine}");
+    fixture.idle(5);
+    assert!((view.get().zoom / fine - 1.0).abs() < 1e-12, "nothing is owed after the fine line: {}", view.get().zoom);
+}
+
+#[trial]
+fn a_wheel_line_right_after_an_eased_alt_wheel_notch_still_pans() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel = true;
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    assert!(view.get().zoom > 1.0, "the Alt notch starts to zoom");
+    let before = view.get();
+    fixture.frame(vec![line_event(-1.0, Modifiers::NONE)]);
+    let panned = view.get();
+    fixture.idle(60);
+    let after = view.get();
+    assert!(after.zoom >= before.zoom, "the pan does not zoom out: {} then {}", before.zoom, after.zoom);
+    assert!((after.zoom / panned.zoom - 1.0).abs() < 1e-9, "the pan leaves no zoom owed");
+    let line = f64::from(options.wheel_line) / after.zoom;
+    assert!(after.center.y - before.center.y > 0.5 * line, "the line pans the view down: {before:?} -> {after:?}");
+}
+
+#[trial]
+fn an_eased_wheel_notch_against_the_zoom_limit_leaves_the_next_notch_back_whole() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    // The start above the maximum clamps on the first payment while part of the correction is still owed.
+    // From below, the closer start reaches the limit in one frame and the farther start is still easing.
+    for (gap, reaches_limit) in [(0.5, true), (1.002, true), (1.05, false)] {
+        let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+        let ppp = f64::from(fixture.ctx().pixels_per_point());
+        let largest = ZoomScheme::PHOTOSHOP.max_device() / ppp;
+        let mut start = view.get();
+        start.zoom = largest / gap;
+        view.set(start);
+        fixture.settle();
+        wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+        let first = view.get().zoom;
+        assert!((first - largest).abs() < (start.zoom - largest).abs(), "the first frame moves toward the maximum: {first}");
+        assert_eq!((first / largest - 1.0).abs() < 1e-9, reaches_limit, "first payment from a gap of {gap}: {first}");
+
+        // The notch back comes in the very next frame.
+        fixture.frame(vec![line_event(-1.0, Modifiers::ALT)]);
+        fixture.idle(60);
+        let back = view.get().zoom;
+        assert!((largest / back - WheelNavigation::NOTCH).abs() < 1e-3, "the notch back lands one notch below the limit: {back}");
+    }
+
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let ppp = f64::from(fixture.ctx().pixels_per_point());
+    let smallest = ZoomScheme::PHOTOSHOP.min(Size::new(4000.0, 4000.0)) / ppp;
+    let mut start = view.get();
+    start.zoom = smallest * 1.002;
+    view.set(start);
+    fixture.settle();
+    wheel_line(&mut fixture, &view, -1.0, Modifiers::ALT);
+    let first = view.get().zoom;
+    assert!((first / smallest - 1.0).abs() < 1e-9, "the first payment lands at the minimum: {first}");
+
+    fixture.frame(vec![line_event(1.0, Modifiers::ALT)]);
+    fixture.idle(60);
+    let back = view.get().zoom;
+    assert!((back / smallest - WheelNavigation::NOTCH).abs() < 1e-3, "the notch back lands one notch above the limit: {back}");
+}
+
+#[trial]
+fn an_eased_wheel_notch_in_from_above_the_maximum_stops_at_the_maximum() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let ppp = f64::from(fixture.ctx().pixels_per_point());
+    let largest = ZoomScheme::PHOTOSHOP.max_device() / ppp;
+    let mut start = view.get();
+    start.zoom = largest * 2.0;
+    view.set(start);
+    fixture.settle();
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    let first = view.get().zoom;
+    assert!((first / largest - 1.0).abs() < 1e-9, "the first payment clamps to the maximum: {first}");
+
+    fixture.idle(60);
+    let settled = view.get().zoom;
+    assert!((settled / largest - 1.0).abs() < 1e-9, "the remaining payments leave the view at the maximum: {settled}");
+}
+
+#[trial]
+fn a_wheel_notch_from_an_invalid_zoom_applies_immediately() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let ppp = f64::from(fixture.ctx().pixels_per_point());
+    let scheme = ZoomScheme::PHOTOSHOP;
+    let smallest = scheme.min(Size::new(4000.0, 4000.0)) / ppp;
+    let start = view.get();
+    fixture.frame(vec![pointer::moved(start.rect.center())]);
+    // A zoom so small that the factors to the scheme's limits overflow applies at once too.
+    for (invalid, expected) in [(0.0, smallest), (f64::INFINITY, scheme.hundred / ppp), (1e-312, smallest)] {
+        let mut given = start;
+        given.zoom = invalid;
+        view.set(given);
+        fixture.frame(vec![line_event(1.0, Modifiers::ALT)]);
+        let first = view.get().zoom;
+        assert!((first / expected - 1.0).abs() < 1e-9, "the notch clamps {invalid} in its frame: {first}");
+    }
+}
+
+#[trial]
+fn a_ladder_step_during_an_eased_zoom_scheme_notch_lands_on_its_rung() {
+    let mut options = NavigationOptions::default();
+    options.wheel = WheelScheme::Zoom;
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let ppp = fixture.ctx().pixels_per_point();
+    let before = zoom::device(&view.get(), ppp);
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::NONE);
+    let easing = zoom::device(&view.get(), ppp);
+    assert!(easing > before && easing < before * WheelNavigation::NOTCH, "the notch is still easing: {easing}");
+    fixture.frame(vec![line_event(1.0, Modifiers::SHIFT)]);
+    fixture.idle(60);
+    let rung = ZoomScheme::PHOTOSHOP.step(easing, 1, Size::new(4000.0, 4000.0));
+    let landed = zoom::device(&view.get(), ppp);
+    assert!((landed / rung - 1.0).abs() < 1e-9, "the Shift notch lands on the next rung: {landed} and {rung}");
+}
+
 #[trial]
 fn a_held_alt_key_is_in_the_wheels_modifiers_when_the_wheel_events_miss_it() {
     // Windows can report a held Alt in its key events and not in the wheel's modifier state.
@@ -1226,6 +1630,31 @@ fn fingers(phase: TouchPhase, center: Pos2, half: Vec2) -> Vec<egui::Event> {
         .into()
 }
 
+/// A settled canvas under `options`, which keeps the view it reports in the cell: at first one turned `rotation` degrees
+/// and mirrored when `flip`.
+fn turned_rig(options: NavigationOptions, rotation: f64, flip: bool) -> (Fixture, Rc<Cell<CanvasView>>) {
+    turned_rig_while(options, rotation, flip, Rc::new(Cell::new(true)))
+}
+
+/// The canvas of [`turned_rig`], shown only while `open`.
+fn turned_rig_while(options: NavigationOptions, rotation: f64, flip: bool, open: Rc<Cell<bool>>) -> (Fixture, Rc<Cell<CanvasView>>) {
+    // A view with a rect is shown as given: no first fit.
+    let start = CanvasView::new(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0)), Point::new(2000.0, 2000.0), 1.0);
+    let view = Rc::new(Cell::new(start.rotation(rotation).flip_x(flip)));
+    let shown = Rc::clone(&view);
+    let mut fixture = Fixture::new(move |ui| {
+        if !open.get() {
+            return;
+        }
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options).view(given).show(ui, |_, _| {});
+        shown.set(canvas.output.view.unwrap_or(given));
+    });
+    fixture.settle();
+    (fixture, view)
+}
+
 /// The view a canvas shows before and after the frames of `input` over its middle, under `options` with `held`
 /// modifiers down, from a view turned `rotation` degrees and mirrored when `flip`.
 fn views_after(
@@ -1235,17 +1664,7 @@ fn views_after(
     held: Modifiers,
     input: &dyn Fn(Pos2) -> Vec<Vec<egui::Event>>,
 ) -> (CanvasView, CanvasView) {
-    // A view with a rect is shown as given: no first fit.
-    let start = CanvasView::new(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0)), Point::new(2000.0, 2000.0), 1.0);
-    let view = Rc::new(Cell::new(start.rotation(rotation).flip_x(flip)));
-    let shown = Rc::clone(&view);
-    let mut fixture = Fixture::new(move |ui| {
-        let mut given = shown.get();
-        given.rect = ui.available_rect_before_wrap();
-        let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options).view(given).show(ui, |_, _| {});
-        shown.set(canvas.output.view.unwrap_or(given));
-    });
-    fixture.settle();
+    let (mut fixture, view) = turned_rig(options, rotation, flip);
     let middle = view.get().rect.center();
     fixture.frame(vec![pointer::moved(middle)]);
     if held != Modifiers::NONE {
@@ -1312,6 +1731,166 @@ fn pinch_and_rotation_follow_the_gesture_options_and_the_flip() {
     let five: &dyn Fn(Pos2) -> Vec<Vec<egui::Event>> = &|_| vec![vec![egui::Event::Rotate(5.0_f32.to_radians())]];
     let (_, wrapped) = gestured(navigation(true, true, true), 178.0, false, five);
     assert!(wrapped > -180.0 && wrapped <= 180.0 && (wrapped + 177.0).abs() < 0.05, "178° turned 5° more is -177°: {wrapped}");
+}
+
+/// Two fingers of one touch screen in `phase`, 50 points either side of `center`, twisted `degrees` clockwise.
+fn twisted(phase: TouchPhase, center: Pos2, degrees: f32) -> Vec<egui::Event> {
+    let angle = degrees.to_radians();
+    fingers(phase, center, Vec2::new(angle.cos(), angle.sin()) * 50.0)
+}
+
+/// The trackpad's rotation by `degrees` clockwise.
+fn rotated(degrees: f32) -> egui::Event {
+    egui::Event::Rotate(degrees.to_radians())
+}
+
+#[trial]
+fn a_rotation_keeps_the_point_under_the_pointer_and_a_twist_the_point_between_the_fingers() {
+    for flip in [false, true] {
+        let (mut fixture, view) = turned_rig(navigation(true, true, true), 30.0, flip);
+        let middle = view.get().rect.center();
+        let (pointer_at, fingers_at) = (middle + Vec2::new(90.0, 60.0), middle - Vec2::new(70.0, 50.0));
+        fixture.frame(vec![pointer::moved(pointer_at)]);
+        let mut kept = |case: &str, at: Pos2, frames: Vec<Vec<egui::Event>>| {
+            let before = view.get();
+            for events in frames {
+                fixture.frame(events);
+            }
+            let after = view.get();
+            assert!((after.rotation - before.rotation).abs() > 5.0, "{case}, mirrored {flip}: the view turns: {after:?}");
+            let shown = after.to_screen(before.to_doc(at));
+            assert!((shown - at).length() < 0.05, "{case}, mirrored {flip}: the document point at {at:?} stays: {shown:?}");
+            (before, after)
+        };
+        kept("a trackpad rotation", pointer_at, vec![vec![rotated(20.0)]]);
+        let (before, after) = kept("a pinch that twists", pointer_at, vec![vec![egui::Event::Zoom(1.25), rotated(20.0)]]);
+        assert!(after.zoom > before.zoom * 1.2, "the pinch zooms: {after:?}");
+        let twist = [(TouchPhase::Start, 0.0), (TouchPhase::Move, 20.0), (TouchPhase::End, 20.0)];
+        kept("a twist of two fingers", fingers_at, twist.map(|(phase, degrees)| twisted(phase, fingers_at, degrees)).into());
+    }
+}
+
+#[trial]
+fn a_rotation_off_the_document_keeps_the_documents_nearest_point() {
+    let (mut fixture, view) = turned_rig(navigation(true, true, true), 0.0, false);
+    // The middle of the document's left edge shows in the middle of the view, and the pointer is left of it.
+    let edge = Point::new(0.0, 2000.0);
+    let mut given = view.get();
+    given.center = edge;
+    view.set(given);
+    let middle = given.rect.center();
+    fixture.frame(vec![pointer::moved(middle - Vec2::new(150.0, 0.0))]);
+    for _ in 0..9 {
+        fixture.frame(vec![rotated(10.0)]);
+    }
+    let after = view.get();
+    assert!((after.rotation - 90.0).abs() < 1e-3, "the view turns: {after:?}");
+    let shown = after.to_screen(edge);
+    assert!((shown - middle).length() < 0.05, "the nearest point of the document stays: {shown:?}");
+}
+
+#[trial]
+fn a_trackpad_rotation_ignores_fingers_resting_on_a_touch_screen() {
+    for gestures in [false, true] {
+        let (mut fixture, view) = turned_rig(navigation(true, gestures, true), 0.0, false);
+        let middle = view.get().rect.center();
+        let at = middle + Vec2::new(90.0, 60.0);
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(twisted(TouchPhase::Start, middle - Vec2::new(70.0, 50.0), 0.0));
+        let before = view.get();
+        fixture.frame(vec![rotated(20.0)]);
+        let after = view.get();
+        assert!((after.rotation - 20.0).abs() < 1e-3, "Enable Gestures {gestures}: the view turns: {after:?}");
+        let shown = after.to_screen(before.to_doc(at));
+        assert!((shown - at).length() < 0.05, "Enable Gestures {gestures}: the document point under the pointer stays: {shown:?}");
+        fixture.advance(GESTURE_GAP * 2.0).frame(vec![rotated(1.0)]);
+        assert!((view.get().rotation - 20.0).abs() < 1e-3, "Enable Gestures {gestures}: after a pause a new gesture starts: {:?}", view.get());
+    }
+}
+
+#[trial]
+fn a_trackpad_rotation_goes_on_while_resting_fingers_twist_a_little() {
+    let (mut fixture, view) = turned_rig(navigation(true, true, true), 0.0, false);
+    let middle = view.get().rect.center();
+    fixture.frame(vec![pointer::moved(middle + Vec2::new(90.0, 60.0))]);
+    fixture.frame(twisted(TouchPhase::Start, middle, 0.0));
+    // (the trackpad's degrees, the fingers' twist after them, the view's rotation after both)
+    for (degrees, twist, turned) in [(3.0, 0.2, 0.0), (3.0, 0.0, 6.0), (1.0, 0.2, 7.0), (1.0, 0.0, 8.0)] {
+        fixture.frame(vec![rotated(degrees)]);
+        fixture.frame(twisted(TouchPhase::Move, middle, twist));
+        assert!((view.get().rotation - turned).abs() < 1e-3, "after {degrees}° more, {turned}°: {}", view.get().rotation);
+    }
+}
+
+#[trial]
+fn a_trackpad_rotation_turns_the_view_once_it_reaches_five_degrees() {
+    let (mut fixture, view) = turned_rig(navigation(true, true, true), 0.0, false);
+    fixture.frame(vec![pointer::moved(view.get().rect.center() + Vec2::new(60.0, 40.0))]);
+    let start = view.get();
+    for _ in 0..3 {
+        fixture.frame(vec![egui::Event::Zoom(1.1), rotated(1.0)]);
+    }
+    assert!(view.get().zoom > start.zoom * 1.3, "the pinch zooms: {:?}", view.get());
+    assert_eq!(view.get().rotation, 0.0, "a pinch that twists 3° in all does not turn the view");
+    // (case, seconds since the last rotation, degrees, the view's rotation after it)
+    let steps = [
+        ("6° in all turn the view by all of them", 0.0, 3.0, 6.0),
+        ("a turning gesture follows each rotation", 0.0, -1.0, 5.0),
+        ("a new gesture under 5° does not turn the view", GESTURE_GAP * 2.0, 3.0, 5.0),
+        ("it turns the other way by all of its rotation", GESTURE_GAP * 2.0, -8.0, -3.0),
+    ];
+    for (case, pause, degrees, turned) in steps {
+        fixture.advance(pause).frame(vec![rotated(degrees)]);
+        assert!((view.get().rotation - turned).abs() < 1e-3, "{case}: {}", view.get().rotation);
+    }
+}
+
+#[trial]
+fn a_twist_of_touch_fingers_is_one_gesture_until_they_lift() {
+    let (mut fixture, view) = turned_rig(navigation(true, true, true), 0.0, false);
+    let middle = view.get().rect.center();
+    fixture.frame(vec![pointer::moved(middle)]);
+    // (case, seconds since the last frame, the fingers' phase and twist, the view's rotation after it)
+    let steps = [
+        ("the fingers land", 0.0, TouchPhase::Start, 0.0, 0.0),
+        ("a twist of 3°", 0.0, TouchPhase::Move, 3.0, 0.0),
+        ("held still, then 6° in all", GESTURE_GAP * 2.0, TouchPhase::Move, 6.0, 6.0),
+        ("held still, then 1° more", GESTURE_GAP * 2.0, TouchPhase::Move, 7.0, 7.0),
+        ("the fingers lift", 0.0, TouchPhase::End, 7.0, 7.0),
+        ("they land again at once", 0.0, TouchPhase::Start, 0.0, 7.0),
+        ("a new twist of 3°", 0.0, TouchPhase::Move, 3.0, 7.0),
+    ];
+    for (case, pause, phase, degrees, turned) in steps {
+        fixture.advance(pause).frame(twisted(phase, middle, degrees));
+        assert!((view.get().rotation - turned).abs() < 0.05, "{case}: {}", view.get().rotation);
+    }
+    fixture.frame(twisted(TouchPhase::Move, middle, 10.0));
+    let before = view.get().rotation;
+    assert!(before > 10.0, "that twist turns the view once it is past 5°: {before}");
+    fixture.frame([twisted(TouchPhase::End, middle, 10.0), twisted(TouchPhase::Start, middle, 0.0)].concat());
+    fixture.frame(twisted(TouchPhase::Move, middle, 3.0));
+    assert!((view.get().rotation - before).abs() < 0.05, "fingers that lift and land in one frame start again: {}", view.get().rotation);
+}
+
+#[trial]
+fn fingers_that_lift_and_land_while_the_canvas_is_hidden_start_a_new_twist() {
+    let open = Rc::new(Cell::new(true));
+    let (mut fixture, view) = turned_rig_while(navigation(true, true, true), 0.0, false, Rc::clone(&open));
+    let middle = view.get().rect.center();
+    fixture.frame(vec![pointer::moved(middle)]);
+    fixture.frame(twisted(TouchPhase::Start, middle, 0.0));
+    fixture.frame(twisted(TouchPhase::Move, middle, 6.0));
+    assert!((view.get().rotation - 6.0).abs() < 0.05, "the first twist turns the view: {}", view.get().rotation);
+    open.set(false);
+    fixture.frame(twisted(TouchPhase::End, middle, 6.0));
+    fixture.frame(twisted(TouchPhase::Start, middle, 0.0));
+    open.set(true);
+    // The canvas gets the wheel's shares again from the pass after the one that shows it.
+    fixture.idle(1);
+    fixture.frame(twisted(TouchPhase::Move, middle, 3.0));
+    assert!((view.get().rotation - 6.0).abs() < 0.05, "a new twist of 3° does not turn the view: {}", view.get().rotation);
+    fixture.frame(twisted(TouchPhase::Move, middle, 8.0));
+    assert!((view.get().rotation - 14.0).abs() < 0.05, "at 8° it turns the view by all of them: {}", view.get().rotation);
 }
 
 /// Zoom with Trackpad Pinch off refuses the pinch but not the wheel under the zoom modifier, which the input layer
@@ -1586,6 +2165,99 @@ fn autoscroll_stops_at_the_shown_image_edge() {
     let shift = oblique.to_screen(centre) - rect.center();
     assert!((shift.x + 100.0).abs() < 1e-3 && shift.y.abs() < 1e-3, "along the screen's x, and the fitting axis stays: {shift:?}");
 }
+
+/// The slowest edge scroll of one 60 Hz pass, 2 points, is 0.00002 document units at 100,000x: it scrolls as far on
+/// screen there as at any other zoom.
+#[trial]
+fn autoscroll_moves_at_a_deep_zoom() {
+    let rect = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let square = Size::new(1000.0, 1000.0);
+    for zoom in [0.5, 1.0e3, 1.0e5] {
+        let mut view = CanvasView::new(rect, Point::new(500.0, 500.0), zoom);
+        // At 0.5x the image is larger than the canvas too, so every zoom has room to scroll.
+        let moved = Autoscroll::scroll(&mut view, Vec2::new(2.0, 0.0), square);
+        assert!(moved.is_some_and(|d| (d.x * zoom - 2.0).abs() < 1e-6 && d.y == 0.0), "{zoom}x: {moved:?}");
+        assert!(view.center.x > 500.0, "{zoom}x: {:?}", view.center);
+    }
+    // At 1e12 the step is smaller than the distance to the next number, so the view stays where it is.
+    let far = Point::new(1.0e12, 500.0);
+    let mut view = CanvasView::new(rect, far, 1.0e5);
+    assert_eq!(Autoscroll::scroll(&mut view, Vec2::new(2.0, 0.0), Size::new(2.0e12, 1000.0)), None, "a step that rounds away is no move");
+    assert_eq!(view.center, far);
+}
+
+/// At 1e12 the numbers a center can hold are 2^-13 document units apart, 12.2 points at 100,000x: the edge scroll moves
+/// by whole spacings, reports the move it made and never brings the image's edge into the canvas.
+#[trial]
+fn autoscroll_keeps_to_the_edge_where_the_center_is_coarse() {
+    const SPACING: f64 = 1.0 / 8192.0;
+    let rect = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let start = Point::new(1.0e12, 500.0);
+    let view = CanvasView::new(rect, start, 1.0e5);
+
+    let mut open = view;
+    let moved = Autoscroll::scroll(&mut open, Vec2::new(8.0, 0.0), Size::new(2.0e12, 1000.0));
+    assert_eq!(moved, Some(craft_behavior::kurbo::Vec2::new(SPACING, 0.0)), "the move the center made, not the step asked for");
+    assert_eq!(open.center, start + craft_behavior::kurbo::Vec2::new(SPACING, 0.0));
+
+    // The image ends this many spacings from the center, from just outside the canvas to 530 points past it.
+    for end in 17..=60 {
+        let width = 1.0e12 + f64::from(end) * SPACING;
+        for (turn, flip, toward) in [(0.0, false, Vec2::X), (0.0, true, -Vec2::X), (90.0, false, Vec2::Y), (180.0, false, -Vec2::X)] {
+            let mut turned = view.rotation(turn).flip_x(flip);
+            let size = Size::new(width, 1000.0);
+            // How far past the canvas's edge the image is drawn, in points.
+            let past = |view: &CanvasView| {
+                let quad = view.quad(craft_behavior::kurbo::Rect::from_origin_size(Point::ORIGIN, size));
+                let drawn = quad.map(|corner| toward.dot(corner - rect.center())).into_iter().fold(f32::MIN, f32::max);
+                drawn - toward.abs().dot(rect.size() / 2.0)
+            };
+            let what = format!("{end} spacings, {turn} degrees, flipped {flip}");
+            let outside = past(&turned);
+            let moved = Autoscroll::scroll(&mut turned, toward * 100.0, size);
+            assert_eq!(moved.map_or(0.0, |d| d.x), turned.center.x - start.x, "{what}");
+            assert!(outside < 0.0 || past(&turned) >= 0.0, "{what}: from {outside} to {} points past the canvas", past(&turned));
+            // Far enough from the edge the whole step fits: 8 spacings are nearest to 100 points.
+            assert!(outside < 130.0 || turned.center.x - start.x == 8.0 * SPACING, "{what}: {moved:?}");
+        }
+    }
+
+    // Two spacings would draw the right edge inside this canvas, and one leaves it 14 points outside: the view moves one.
+    let narrow = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(210.0, 300.0));
+    let mut near = CanvasView::new(narrow, start, 1.0e5);
+    let moved = Autoscroll::scroll(&mut near, Vec2::new(100.0, 0.0), Size::new(1.0e12 + 10.0 * SPACING, 1000.0));
+    assert_eq!(moved, Some(craft_behavior::kurbo::Vec2::new(SPACING, 0.0)), "the largest step that fits");
+
+    // An edge stops a diagonal step on its own axis only, however the canvas's width falls between the spacings.
+    for (end, width) in (13..=24).flat_map(|end| [300.0, 304.0, 308.0, 312.0].map(|width| (end, width))) {
+        let rect = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 300.0));
+        let image = 1.0e12 + f64::from(end) * SPACING;
+        let mut right = CanvasView::new(rect, Point::new(1.0e12, 1.0e12), 1.0e5);
+        let moved = Autoscroll::scroll(&mut right, Vec2::new(8.0, 8.0), Size::new(image, 2.0e12));
+        assert_eq!(moved.map(|d| d.y), Some(SPACING), "right edge, {end} spacings, {width} points wide: {moved:?}");
+        let rect = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, width));
+        let mut bottom = CanvasView::new(rect, Point::new(1.0e12, 1.0e12), 1.0e5);
+        let moved = Autoscroll::scroll(&mut bottom, Vec2::new(8.0, 8.0), Size::new(2.0e12, image));
+        assert_eq!(moved.map(|d| d.x), Some(SPACING), "bottom edge, {end} spacings, {width} points high: {moved:?}");
+    }
+
+    // A document axis of a turned view moves both screen axes: an edge that stops one never sends the view back by more
+    // than a spacing on each document axis, 17.3 points.
+    let center = Point::new(1.0e12, 1.0e12);
+    for (left, below, turn) in (0..33 * 33 * 3).map(|i| (i % 33, i / 33 % 33, [30.0, 45.0, 60.0][i / (33 * 33)])) {
+        // The corner drawn farthest left is this many spacings left of and below the center.
+        let (left, below) = (left as f64 * SPACING, below as f64 * SPACING);
+        let document = craft_behavior::kurbo::Rect::new(center.x - left, 0.0, 2.0e12, center.y + below);
+        for step in [Vec2::new(-100.0, -100.0), Vec2::new(-100.0, 100.0), Vec2::new(100.0, -100.0), Vec2::new(100.0, 100.0)] {
+            let mut turned = CanvasView::new(rect, center, 1.0e5).rotation(turn);
+            let moved = Autoscroll::scroll_in(&mut turned, step, document);
+            let by = moved.map_or(Vec2::ZERO, |d| turned.map_vec(d));
+            let along = |by: f32, step: f32| by * step.signum() >= -17.5;
+            assert!(along(by.x, step.x) && along(by.y, step.y), "{document:?}, {turn} degrees, {step:?}: {by:?}");
+        }
+    }
+}
+
 /// State owned by an app that opts into the extra Zoom option, separate from the shared navigation preferences.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ZoomBarState {
@@ -2201,6 +2873,41 @@ fn a_middle_drag_started_on_the_canvas_keeps_panning_it_outside() {
     fixture.frame(vec![pointer::moved(outside)]);
     assert_ne!(view.get().center, inside, "the canvas keeps panning with the pointer outside it");
     middle(&mut fixture, outside, false);
+}
+
+/// Platforms can report the last movement and the button going up in the same frame.
+#[trial]
+fn middle_pan_reaches_the_release_position_on_background_and_content() {
+    for over_content in [false, true] {
+        let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+        let shown = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut given = shown.get();
+            given.rect = ui.available_rect_before_wrap();
+            let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(given).show(ui, |ui, body| {
+                if over_content {
+                    ui.interact(body.rect, egui::Id::unique("app content"), egui::Sense::click_and_drag());
+                }
+            });
+            shown.set(canvas.output.view.unwrap_or(given));
+        });
+        fixture.settle();
+        let initial = view.get();
+        let at = initial.rect.center();
+        middle(&mut fixture, at, true);
+        fixture.frame(vec![pointer::moved(at + Vec2::new(24.0, -12.0))]);
+        assert_eq!(view.get().center, Point::new(1976.0, 2012.0), "the held drag pans (content: {over_content})");
+        let end = at + Vec2::new(114.0, 33.0);
+        fixture.frame(vec![
+            pointer::moved(end),
+            egui::Event::PointerButton { pos: end, button: egui::PointerButton::Middle, pressed: false, modifiers: Modifiers::NONE },
+            pointer::moved(end + Vec2::new(30.0, 20.0)),
+        ]);
+        let expected = Point::new(1886.0, 1967.0);
+        assert_eq!(view.get().center, expected, "the drag ends at the release point (content: {over_content})");
+        fixture.idle(2);
+        assert_eq!(view.get().center, expected, "the release displacement is applied once");
+    }
 }
 
 #[trial]

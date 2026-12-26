@@ -426,6 +426,10 @@ impl StackDialog for HostedPdfExport {
         None
     }
 
+    fn confirms_accepted(&self) -> bool {
+        true
+    }
+
     fn held_state(&self) -> Option<HeldOk> {
         self.held.state()
     }
@@ -516,6 +520,20 @@ impl StackDialog for HostedPdfExport {
                     }
                 }
                 self.settings = next;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the settings with
+    /// their passwords, the chosen preset, the password check boxes, the artboard choice, the draft and the section as
+    /// they were before the first: setting the preset again would replace the settings edited over it.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.settings.clone(), self.chosen.clone(), self.switches, self.choice.clone(), self.draft.clone(), self.section);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.settings, self.chosen, self.switches, self.choice, self.draft, self.section) = before;
+                return Err(refusal);
             }
         }
         Ok(())

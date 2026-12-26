@@ -1,4 +1,4 @@
-//! A small, bounded JSON reader for the style texts of version 16 and later text (R90, R92).
+//! A small, bounded JSON reader for the style texts of version 16 and later text (R108, R110).
 //!
 //! Those texts are objects of members, strings and nested objects, with an occasional array or
 //! number. Members whose values are not strings or objects are kept as [`Value::Other`]: the

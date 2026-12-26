@@ -1,6 +1,6 @@
 //! `IconicColumn`: a column collapsed to one icon per panel, and the flyouts its icons open.
 
-use super::divider::{self, Divider, Drag};
+use super::divider::{self, Divider};
 use super::dock_column::{
     BarRecord, CHEVRON, ColumnArrow, ColumnBar, bar_band, bar_slots, card_bar_style, card_rect, card_style, column_grip, describe_chevron,
     paint_card, paint_chevron, register_edges, show_bar,
@@ -11,24 +11,26 @@ use super::{
     start_icon_drag,
 };
 use crate::buttons::{ActiveLook, IconButton};
-use crate::contract::overlay::Anchor;
+use crate::contract::overlay::{Anchor, PlacementKind};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, HeaderEdge, HeaderParts, HeaderRegion,
-    MeasureCx, Name, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, ShowContainer as _, Sizing,
+    MeasureCx, Name, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, ShowContainer as _, Sizing, Validity,
     WordSetCx as _,
 };
 use crate::menu::{GroupItem, Menu, MenuWords, PanelMenu, PanelRow};
-use crate::primitives::{IconSpec, TextRun};
+use crate::primitives::TextRun;
 use crate::runtime::env::{Env, EnvValue, Label, with_env};
-use crate::runtime::focus::KeyUse;
-use crate::runtime::memory::sub;
+use crate::runtime::focus::{ActivateKeys, KeyUse};
+use crate::runtime::frame::request_repaint;
+use crate::runtime::memory::{global, sub, with_session, with_shown};
+use crate::runtime::windows::ResizeEdge;
 use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, StyleColor, StyleCx, SurfaceKind, SurfaceStyle};
 use crate::tabs::PanelTabLook;
 use craft_behavior::dock::{Column, DockEdge, Group};
 use craft_behavior::overlay::Side;
 use craft_behavior::{Axis, CursorIcon, DockSide, Metrics, PartKey, PressPhase, Sense, Value};
 use craft_theme::ControlSize;
-use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
+use egui::{Id, IdMap, Pos2, Rect, Response, Ui, UiBuilder, Vec2};
 use std::fmt::Debug;
 use std::hash::Hash;
 
@@ -46,6 +48,8 @@ const EDGE: PartKey = PartKey::new("edge");
 const ICON_MENU_AT: &str = "icon_menu_at";
 /// The panel and point of a context request on an icon in the last pass, which opens its icon menu.
 const ICON_MENU_ASKED: &str = "icon_menu_asked";
+/// Whether the column has shown since the host closed a flyout of it; gone once the column was hidden for half a second.
+const ENDED_SHOWN: &str = "ended_shown";
 
 #[derive(Clone, Copy, Default)]
 struct IconMenuAt(Option<(PanelKey, Pos2)>);
@@ -53,8 +57,65 @@ struct IconMenuAt(Option<(PanelKey, Pos2)>);
 #[derive(Clone, Copy, Default)]
 struct IconMenuAsked(Option<(PanelKey, Pos2)>);
 
+#[derive(Clone, Copy, Default)]
+struct EndedShown(bool);
+
+/// What a column remembers of its flyouts for a host that closes them with `overlay::end_popups`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FlyoutRecord {
+    /// The cell whose popup shows the open flyout, and the flyout's panel. The cells move up when a panel leaves the
+    /// column, so the popup alone does not tell whose flyout closed.
+    open: Option<(usize, PanelKey)>,
+    /// The panel whose flyout the host closed and which the column's value still names.
+    ended: Option<PanelKey>,
+}
+
+/// The flyout records of the columns that have one, each with its column's dock, by the column's id. One map for the
+/// context, in the session memory, which a copy of the context's memory takes along: a panic in a column's run loses the
+/// slots of the column's memory that the run had read, and a column hidden for half a second loses them all. The records
+/// of a floating window's column go when the window closes ([`forget_flyouts`]).
+#[derive(Clone, Default)]
+struct FlyoutRecords(IdMap<(Id, FlyoutRecord)>);
+
+impl FlyoutRecords {
+    /// Runs `f` on the context's records.
+    fn with<R>(ctx: &egui::Context, f: impl FnOnce(&mut Self) -> R) -> R {
+        with_session::<Self, R>(ctx, global("iconic column", "flyout records"), f)
+    }
+
+    fn read(ctx: &egui::Context, column: Id) -> FlyoutRecord {
+        Self::with(ctx, |records| records.0.get(&column).map(|(_, record)| *record)).unwrap_or_default()
+    }
+
+    fn write(ctx: &egui::Context, (dock, column): (Id, Id), record: FlyoutRecord) {
+        Self::with(ctx, |records| {
+            if record == FlyoutRecord::default() {
+                records.0.remove(&column);
+            } else {
+                records.0.insert(column, (dock, record));
+            }
+        });
+    }
+}
+
+/// Drops what the iconic columns of `dock` keep of their flyouts while they are hidden. A host whose floating windows
+/// each have a dock of their own calls it when a window closes for good.
+#[doc(hidden)]
+pub fn forget_flyouts(ctx: &egui::Context, dock: Id) {
+    FlyoutRecords::with(ctx, |records| records.0.retain(|_, (of, _)| *of != dock));
+}
+
+/// How many iconic columns have a flyout record.
+#[cfg(feature = "testing")]
+pub(crate) fn flyout_records(ctx: &egui::Context) -> usize {
+    FlyoutRecords::with(ctx, |records| records.0.len())
+}
+
 /// The rows a host adds to the top of an icon's menu, for the icon's panel.
 type IconRowsFn<'a, P> = &'a dyn Fn(&P) -> Vec<PanelRow>;
+
+/// Whether a dock command may run on an icon's panel.
+type IconRunsFn<'a, P> = &'a dyn Fn(&P, super::DockCommands) -> bool;
 
 /// The sizes of an iconic column on top of the column sizes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,6 +157,11 @@ impl IconicSizes {
     /// `StyleCx::with_root(ctx, IconicSizes::style)`.
     pub fn of(ctx: &egui::Context) -> Self {
         StyleCx::with_root(ctx, IconicSizes::style)
+    }
+
+    /// The sizes in the style of the scope `ui` is in: what a collapsed column shown in `ui` sizes with.
+    pub fn of_scope(ui: &egui::Ui) -> Self {
+        Self::style(&StyleCx::of_env(ui.ctx(), &crate::runtime::env::Env::of(ui)))
     }
 
     /// The height of the icons of `column` under its bar: a grip strip per group, a cell per panel and the room between
@@ -174,7 +240,8 @@ pub struct FlyoutResize<P> {
     /// The new width, when it differs from the width the column placed the flyout with: a drag of the top or
     /// bottom edge leaves it `None`, so the group's width keeps following the column's expanded width.
     pub width: Option<f32>,
-    /// The new height, when it differs from the height the flyout showed at.
+    /// The new height, when it differs from the height the flyout showed at: a drag of the side edge leaves it `None`,
+    /// so the height keeps following the body at the new width.
     pub height: Option<f32>,
     /// The top edge's offset from the icons' top, when the top edge moved.
     pub offset: Option<f32>,
@@ -227,11 +294,13 @@ pub struct IconicColumnStyle {
 /// opens the flyout of its panel beside the column, switches it to that panel or closes it; one flyout is open at a
 /// time. A drag of an icon starts a move of its panel, a drag of the grip on top of a group a move of the group, a
 /// drag of the bar beside its button a move of the column; each starts through the drag session. Escape closes the
-/// flyout; with `auto_collapse` a press outside it and the focus leaving it do too.
+/// flyout; with `auto_collapse` a press outside it and the focus leaving it do too, and a primary press that closes it
+/// reaches nothing below it.
 ///
 /// A right click on an icon or its name, or the Menu key or Shift+F10 on a focused icon, opens that icon's menu under
 /// it: the host's rows for the icon's panel ([`icon_menu`](IconicColumn::icon_menu)), then Expand Panels (Collapse to
-/// Icons beside a rail's expanded column) and Auto-Collapse Iconic Panels. The picked row comes back with the panel in
+/// Icons beside a rail's expanded column) and Auto-Collapse Iconic Panels, and the host's rows after them
+/// ([`icon_menu_after`](IconicColumn::icon_menu_after)). The picked row comes back with the panel in
 /// [`IconicColumnOutput::icon_picked`].
 ///
 /// The open flyout is the bound `Option<P>` of [`new`](IconicColumn::new), owned by the host like the layout: a click
@@ -240,9 +309,10 @@ pub struct IconicColumnStyle {
 /// icon groups, the top and bottom of the stack and each icon group's cells, which join its tabs. The flyout shows
 /// its group through the `view` of [`show_flyouts`](IconicColumn::show_flyouts), with the opened panel active, as tall as the view measures the
 /// group within the room and at least the height of its panels' default heights, which a panel whose
-/// [`FlyoutHeight`] is `Content` leaves to its group docked in a column; a group the user sized keeps that size. The
-/// flyout's top is level with its group's icons, shifted by the group's `flyout_offset`, inside `within`; a flyout
-/// taller than the room below that top moves up by what it overflows and no further.
+/// [`FlyoutHeight`] is `Content` leaves to its group docked in a column; a group the user sized keeps that size, up to
+/// the shown panel's [`PanelSpec::flyout_growth`] over its measure. The flyout's top is level with its group's icons,
+/// shifted by the group's `flyout_offset`, inside `within`; a flyout taller than the room below that top moves up by
+/// what it overflows and no further.
 /// The user resizes it by its top and bottom edges and the edge away from the column; each step comes back in
 /// [`IconicColumnOutput::flyout`], which the host keeps in the group (`flyout_width`, `flyout_height`, `flyout_offset`).
 ///
@@ -302,6 +372,10 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// columns do ([`Flyout::docked`], [`DockConfig::flush_docks`](super::DockConfig::flush_docks)).
     #[prop]
     framed: bool,
+    /// Whether a pointer that opens a flyout leaves the key focus where it was, on the icon, instead of moving it to the
+    /// flyout's first control ([`Flyout::pointer_keeps_focus`]). Off by default.
+    #[prop(must_use)]
+    pointer_keeps_focus: bool,
     open: Bind<'a, Option<P>>,
     view: Option<FlyoutView<'a, P>>,
     /// The bar's rect this pass.
@@ -323,18 +397,44 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// picked there comes back in [`IconicColumnOutput::icon_picked`]. The rows are built only while the menu is open.
     #[prop]
     icon_menu: Option<IconRowsFn<'a, P>>,
+    /// The rows the host puts at the bottom of an icon's menu for the icon's panel, below the column's own rows
+    /// (Expand Panels and Auto-Collapse Iconic Panels). Command rows run by themselves; the rows are built only while
+    /// the menu is open.
+    #[prop]
+    icon_menu_after: Option<IconRowsFn<'a, P>>,
+    /// Whether the host lets a dock command run on the icon's panel: `false` greys the column's own row for it in the
+    /// icon's menu (`CollapseToIcons`, `AutoCollapse`). Every command runs without one.
+    #[prop]
+    icon_command_enabled: Option<IconRunsFn<'a, P>>,
     /// The row picked in an icon's menu this pass, with the icon's panel.
     icon_picked: Option<(P, GroupItem)>,
 }
 
 /// Where the flyout of one cell shows: the group with the cell's panel active, its top left, its size, whether the
-/// height is the group's own (the body's measure does not change it) and the top of the group's icons.
+/// height is the group's own (the body's measure sets only its limit), the limit over the body's measure that the shown
+/// panel asks for ([`PanelSpec::flyout_growth`]) and the top of the group's icons.
 struct FlyoutPlan<P> {
     group: Group<P>,
     top_left: Pos2,
     size: Vec2,
+    least: Vec2,
     fixed: bool,
+    growth: Option<f32>,
     icons_top: f32,
+}
+
+/// Whether a resize of `kind` moves an edge across the width, and one down the height.
+fn moves(kind: PlacementKind) -> (bool, bool) {
+    match kind {
+        PlacementKind::Size(ResizeEdge::Left | ResizeEdge::Right) => (true, false),
+        PlacementKind::Size(ResizeEdge::Top | ResizeEdge::Bottom) => (false, true),
+        _ => (true, true),
+    }
+}
+
+/// Whether a resize of `kind` moves the top edge and leaves the bottom one.
+fn holds_bottom(kind: PlacementKind) -> bool {
+    matches!(kind, PlacementKind::Size(ResizeEdge::Top | ResizeEdge::TopLeft | ResizeEdge::TopRight))
 }
 
 /// Where the parts of an iconic column sit.
@@ -373,6 +473,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             tab_look: PanelTabLook::Plain,
             active_look: None,
             framed: false,
+            pointer_keeps_focus: false,
             open,
             view: None,
             bar_rect: Rect::NOTHING,
@@ -385,13 +486,16 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             rail_iconic: None,
             front: None,
             icon_menu: None,
+            icon_menu_after: None,
+            icon_command_enabled: None,
             icon_picked: None,
         }
         .label(label)
     }
 
     /// The rows of the menu of `panel`'s icon: the host's rows, then Expand Panels (Collapse to Icons beside a rail's
-    /// expanded column) and Auto-Collapse Iconic Panels.
+    /// expanded column) and Auto-Collapse Iconic Panels, then the host's rows after them
+    /// ([`icon_menu_after`](IconicColumn::icon_menu_after)).
     fn icon_menu_rows(&self, panel: &P, words: &MenuWords) -> Vec<PanelRow> {
         let mut rows = self.icon_menu.map_or_else(Vec::new, |rows| rows(panel));
         if !rows.is_empty() {
@@ -399,8 +503,15 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         }
         let toggle = if self.expanded() { &words.panel_collapse_to_icons } else { &words.panel_expand_panels };
         let auto = Label::from(words.panel_auto_collapse.as_str().to_owned());
-        rows.push(PanelRow::Item(crate::contract::Entry::new(GroupItem::CollapseToIcons, Label::from(toggle.as_str().to_owned()))));
-        rows.push(PanelRow::Item(crate::contract::Entry::new(GroupItem::AutoCollapse, auto).checked(self.auto_collapse)));
+        let toggle = Label::from(toggle.as_str().to_owned());
+        let runs = |command| self.icon_command_enabled.is_none_or(|runs| runs(panel, command));
+        let toggle = crate::contract::Entry::new(GroupItem::CollapseToIcons, toggle);
+        rows.push(PanelRow::Item(toggle.enabled(runs(super::DockCommands::CollapseToIcons))));
+        let auto = crate::contract::Entry::new(GroupItem::AutoCollapse, auto).checked(self.auto_collapse);
+        rows.push(PanelRow::Item(auto.enabled(runs(super::DockCommands::AutoCollapse))));
+        if let Some(after) = self.icon_menu_after {
+            rows.extend(after(panel));
+        }
         rows
     }
 
@@ -443,8 +554,11 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         };
         let outer = Env::of(ui).get::<ActiveLook>();
         self.view = Some(Box::new(move |group, at, ui, body| {
+            // The flyout places its group itself, so the scope takes no room in the flyout's flow: the gap after it
+            // would make the flyout taller than its group, and each resize would save the height with it.
+            let mut place = ui.new_child(UiBuilder::new());
             with_env(
-                ui,
+                &mut place,
                 |overrides| {
                     overrides.values.set(outer);
                 },
@@ -573,8 +687,9 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
 
     /// The flyout of the cell `at` beside `column`, inside `bounds`, on the screen side `right` of the column: its top
     /// is the top of its group's icons shifted by the group's saved offset and kept inside the bounds, its width the
-    /// group's flyout width else `expanded`, its height the group's own else what its panels ask for, and neither is
-    /// less than `least`.
+    /// group's flyout width else `expanded` or the shown panel's wider [`asked_width`], its height the group's own
+    /// else what its panels ask for, and neither is less than `least`, nor the width less than the least width of a
+    /// shown panel that asks for a flyout width.
     fn flyout_plan(
         &self,
         at: usize,
@@ -587,13 +702,22 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         let (group_at, _) = *self.flat().get(at)?;
         let icons = self.laid.as_ref()?.cells.iter().find(|(group, _, _)| *group == group_at)?.2.top();
         let group = self.flyout_group(at)?;
-        let width = group.flyout_width.filter(|width| width.is_finite() && *width > 0.0).unwrap_or(expanded).max(least.x).min(bounds.width());
+        let shown = group.active_panel().map(|panel| (self.spec)(panel));
+        // A panel that asks for a width keeps its own least width in its flyout too.
+        let own = shown.as_ref().filter(|spec| asked_width(spec).is_some()).map_or(0.0, |spec| spec.limits.min.x);
+        let least = Vec2::new(least.x.max(own).min(bounds.width()), least.y);
+        let opening = shown.as_ref().and_then(asked_width).map_or(expanded, |width| width.max(expanded));
+        let width = group.flyout_width.filter(|width| width.is_finite() && *width > 0.0).unwrap_or(opening).max(least.x).min(bounds.width());
         let fixed = group.flyout_height.is_some_and(|height| height.is_finite() && height >= 0.0);
         let height = self.flyout_height(&group, sizes).max(least.y).min(bounds.height());
         let offset = group.flyout_offset.filter(|offset| offset.is_finite()).unwrap_or(0.0);
-        let top = (icons + offset).min(bounds.bottom() - height).max(bounds.top());
+        let growth = shown.and_then(|spec| spec.flyout_growth);
+        // A limited flyout may show shorter than the height saved, so its top gives way only for the least height; the
+        // layer keeps the height it takes inside the bounds.
+        let room = if growth.is_some() { least.y } else { height };
+        let top = (icons + offset).min(bounds.bottom() - room).max(bounds.top());
         let left = if right { column.right() } else { column.left() - width };
-        Some(FlyoutPlan { group, top_left: Pos2::new(left, top), size: Vec2::new(width, height), fixed, icons_top: icons })
+        Some(FlyoutPlan { group, top_left: Pos2::new(left, top), size: Vec2::new(width, height), least, fixed, growth, icons_top: icons })
     }
 }
 
@@ -602,7 +726,9 @@ type FlyoutView<'a, P> = Box<dyn FnMut(&Group<P>, GroupAt, &mut Ui, &mut BodyCx<
 
 impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
     const ROLE: Role = Role::GROUP;
-    const KEYS: KeyUse = KeyUse::SPLITTER;
+    /// The edge's arrows, and Enter and Space for an icon, which toggles its flyout, and the chevron: a part stop takes
+    /// its component's keys.
+    const KEYS: KeyUse = KeyUse::SPLITTER.with_activate(ActivateKeys::Both);
     type Style = IconicColumnStyle;
     type Output = IconicColumnOutput<P>;
 
@@ -721,14 +847,16 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
                 began = true;
             }
         }
-        for (at, (group, panel, cell)) in plan.cells.iter().enumerate() {
+        for (at, (group, panel, _)) in plan.cells.iter().enumerate() {
             let named = cx.part_if_declared(NAME.at(at as u64)).is_some_and(|name| dragging(name.press.phase));
             if (dragging(cx.part(CELL.at(at as u64)).press.phase) || named)
                 && let Some(panel) = self.panel(*group, *panel)
             {
                 let label = Label::from((self.spec)(panel).label.as_str().to_owned());
-                if panels == 1 {
-                    start_icon_drag(cx, DragUnit::Panel(panel.clone()), PanelKey::of(panel), cell.size(), label);
+                // The whole strip floats, its grip and its name with the icon.
+                let strip = plan.groups.iter().find(|(at, _)| at == group).filter(|_| panels == 1);
+                if let Some((_, strip)) = strip {
+                    start_icon_drag(cx, DragUnit::Panel(panel.clone()), PanelKey::of(panel), strip.size(), label);
                 } else {
                     start_group_drag(cx, DragUnit::Panel(panel.clone()), PanelKey::of(panel), None, Some(label));
                 }
@@ -737,7 +865,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         }
         if self.bar == ColumnBar::Own {
             let edge = self.edge_divider(rect, &sizes.column);
-            if let Some(coord) = divider::pointer(cx, EDGE, 0, &edge).and_then(Drag::coord) {
+            if let Some(coord) = divider::pointer_coord(cx, EDGE, 0, &edge) {
                 self.move_edge(rect, &edge, coord);
             }
             if let Some((_, coord)) = divider::keys(cx, EDGE, &[(0, edge)], sizes.column.step, sizes.column.jump) {
@@ -750,21 +878,52 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
                     self.rail_click(at);
                 }
             }
+            // The rail opens no flyout, but it reads the value: one that names another panel or none ends the record.
+            let named = cx.value().and_then(Option::as_ref).map(PanelKey::of);
+            let kept = FlyoutRecords::read(&ctx, cx.core.id);
+            FlyoutRecords::write(&ctx, (self.dock, cx.core.id), FlyoutRecord { ended: kept.ended.filter(|panel| named == Some(*panel)), ..kept });
             self.register(&ctx, rect, rtl, &plan, &sizes);
             self.laid = Some(plan);
             return;
         }
+        // The binding's check takes no empty value, or puts a panel in its place.
+        let keeps_open = matches!(self.open.reborrow().validity(&None), Validity::Refuse(_) | Validity::Fix(Some(_)));
         let handles: Vec<_> = (0..flat.len()).map(|at| popup.at(at)).collect();
         // A toggle of an icon (click, Enter, Alt+Down) changed a popup this pass: the user chose. Otherwise the
         // bound value is the truth and the popups follow it.
         let toggled = handles.iter().filter(|handle| handle.changed(cx)).count() > 0;
         let open_at =
             |panel: &Option<P>| panel.as_ref().and_then(|open| flat.iter().position(|(group, panel)| self.panel(*group, *panel) == Some(open)));
-        let mut opens: Vec<bool> = handles.iter().map(|handle| handle.is_open(cx)).collect();
+        // A flyout that `overlay::end_popups` closed counts as closed, unless the user toggled it in this pass; the bound
+        // value that still names its panel is cleared instead of opening it again. The panel is the one the popup
+        // showed: another one may stand at its cell now.
+        let ended: Vec<bool> = handles.iter().map(|handle| handle.ended(cx) && !handle.changed(cx)).collect();
+        let mut opens: Vec<bool> = handles.iter().zip(&ended).map(|(handle, ended)| !ended && handle.is_open(cx)).collect();
+        let bound = cx.value().cloned().flatten();
+        let bound_at = open_at(&bound);
+        let bound_key = bound.as_ref().map(PanelKey::of);
+        let kept = FlyoutRecords::read(&ctx, cx.core.id);
+        let closing = kept.open.filter(|(at, _)| popup.at(*at).ended(cx) && !popup.at(*at).changed(cx));
+        // A read-only or disabled column refuses the clear, as the binding's check may, so its value names the ended panel
+        // in later passes too: the panel counts as ended until the column takes the clear, the value names another panel
+        // or none, or the user toggles its icon.
+        let refuses = cx.resolved.read_only || !cx.resolved.enabled || keeps_open;
+        // The value may have named the panel anew while the column was hidden: a column that takes edits then opens the
+        // flyout, and can clear the value if the host closes it again. The mark is stored as it is set and only read
+        // after that, so a panic later in the column's run does not lose it.
+        let mark = sub(cx.core.id, ENDED_SHOWN);
+        let shown_since = cx.core.memory.recall::<EndedShown>(mark).0;
+        let held = kept.ended.filter(|_| refuses || shown_since);
+        let clicked = bound_at.is_some_and(|at| handles[at].changed(cx));
+        let names_ended = bound_key.is_some_and(|key| held == Some(key) || closing.is_some_and(|(_, panel)| panel == key));
+        let bound_ended = names_ended && !clicked;
         let chosen = if began {
             Some(None)
         } else if toggled {
             Some(opens.iter().position(|open| *open).and_then(|at| flat.get(at)).and_then(|(group, panel)| self.panel(*group, *panel)).cloned())
+        } else if bound_ended && bound_at.is_some() {
+            // A panel that left this column may show its flyout from another one: the value stays.
+            Some(None)
         } else {
             None
         };
@@ -773,7 +932,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         {
             cx.set(chosen);
         }
-        let at = open_at(&cx.value().cloned().flatten());
+        let at = open_at(&cx.value().cloned().flatten()).filter(|at| !(bound_ended && bound_at == Some(*at)));
         for (index, handle) in handles.iter().enumerate() {
             let want = at == Some(index);
             if opens[index] != want {
@@ -785,6 +944,22 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
                 opens[index] = want;
             }
         }
+        // The popup of an ended flyout takes its close in this pass, so it opens for the panel now at its cell in the next.
+        if at.is_some_and(|at| ended[at]) {
+            request_repaint(&ctx);
+        }
+        // A cell whose close still waits keeps the panel the host closed: a panic later in this run leaves the close for
+        // the next.
+        let open = at
+            .filter(|at| !ended[*at])
+            .and_then(|at| flat.get(at).and_then(|(group, panel)| self.panel(*group, *panel)).map(|panel| (at, PanelKey::of(panel))))
+            .or(closing);
+        // The panel counts as ended until a later pass finds the value changed: a panic later in this run loses the clear.
+        let ended = bound_key.filter(|_| bound_ended);
+        if ended.is_some() && !shown_since {
+            with_shown::<EndedShown, _>(&ctx, cx.core.id, mark, |shown| shown.0 = true);
+        }
+        FlyoutRecords::write(&ctx, (self.dock, cx.core.id), FlyoutRecord { open, ended });
         self.shown = at;
         self.register(&ctx, rect, rtl, &plan, &sizes);
         self.laid = Some(plan);
@@ -802,7 +977,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         for (at, &cell) in flat.iter().enumerate() {
             let Some(panel) = self.panel(cell.0, cell.1) else { continue };
             let spec = (self.spec)(panel);
-            let icon: IconSpec<'static> = spec.icon.unwrap_or_else(|| IconSpec::initial(spec.label.as_str()));
+            let icon = spec.column_icon();
             let selected = self.shows_selected(at, cell);
             if let Some(name) = self.laid.as_ref().and_then(|plan| plan.names.get(at)) {
                 let style = &cx.style;
@@ -884,36 +1059,49 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             return;
         }
         let least = Vec2::new(sizes.least_pane, sizes.strip + sizes.least).min(bounds.size());
-        let expanded = sizes.expanded_width(self.column, self.spec);
+        // A panel that asks for its flyout's width does not widen the flyouts of the column's other panels: its own
+        // least width holds in its own flyout (`flyout_plan`). Its most width still caps the column's.
+        let others = |panel: &P| {
+            let mut spec = (self.spec)(panel);
+            if asked_width(&spec).is_some() {
+                spec.limits.min.x = 0.0;
+            }
+            spec
+        };
+        let expanded = sizes.expanded_width(self.column, &others);
         let plans: Vec<Option<FlyoutPlan<P>>> =
             (0..self.flat().len()).map(|at| self.flyout_plan(at, column, bounds, right, (expanded, least), &sizes)).collect();
         let Some(view) = self.view.as_mut() else { return };
         let mut dismissed = false;
         let mut resized = None;
         for (at, plan) in plans.into_iter().enumerate() {
-            let Some(FlyoutPlan { group, top_left, size, fixed, icons_top }) = plan else { continue };
-            let shown = Flyout::new(opens, size, auto_collapse).within(bounds).least(least).docked(self.framed).show_popup(
-                ui,
-                popup.at(at),
-                Anchor::Point(top_left),
-                |ui, body, place| match place {
-                    // A height the user gave the group is the flyout's: its body's measure leaves it.
-                    GroupAt::Measure(_) if fixed => None,
-                    _ => view(&group, place, ui, body),
-                },
-            );
+            let Some(FlyoutPlan { group, top_left, size, least, fixed, growth, icons_top }) = plan else { continue };
+            let flyout = Flyout::new(opens, size, auto_collapse)
+                .within(bounds)
+                .least(least)
+                .docked(self.framed)
+                .sized(fixed)
+                .pointer_keeps_focus(self.pointer_keeps_focus);
+            let flyout = match growth {
+                Some(growth) => flyout.growth(growth),
+                None => flyout,
+            };
+            let shown = flyout.show_popup(ui, popup.at(at), Anchor::Point(top_left), |ui, body, place| view(&group, place, ui, body));
             let Some(shown) = shown else { continue };
             dismissed |= shown.dismissed;
             if let Some(change) = shown.placed
                 && let Some(panel) = group.panels.first()
             {
-                // Only the dimensions the user changed are reported: the column placed the flyout at `size`'s width,
-                // and at the group's height when it has one, else at the height its body took.
+                // Only the dimensions the dragged edge moves are reported, and only when they differ from what the column
+                // placed: the body may take another height at a new width, which is not a height the user gave.
+                let (across, down) = moves(change.kind);
                 let changed = |now: f32, placed: f32| ((now - placed).abs() > 0.5).then_some(now);
-                let placed_height = if fixed { size.y } else { shown.rect.height() };
-                let top = change.rect.top();
-                let offset = (top != top_left.y).then_some(top - icons_top);
-                let (width, height) = (changed(change.rect.width(), size.x), changed(change.rect.height(), placed_height));
+                let tall = shown.most.map_or(change.rect.height(), |most| change.rect.height().min(most));
+                // A top edge dragged past the most height stops where the flyout is that tall, its bottom in place.
+                let top = if holds_bottom(change.kind) { change.rect.bottom() - tall } else { change.rect.top() };
+                let offset = (down && top != top_left.y).then_some(top - icons_top);
+                let width = changed(change.rect.width(), size.x).filter(|_| across);
+                let height = changed(tall, shown.rect.height()).filter(|_| down);
                 resized = Some(FlyoutResize { panel: panel.clone(), width, height, offset });
             }
         }
@@ -926,6 +1114,13 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
     /// A context request on an icon or its name is kept for the next pass's `update` to open the icon's menu under it:
     /// the request is recorded after `update`.
     fn finish(self, cx: Cx<'_, Self>) -> IconicColumnOutput<P> {
+        // The value took the clear and the run came to its end: a value that names the panel from now on is a new one. A
+        // clear that the binding's check refused left the value naming the panel, so the record stays.
+        let named = cx.value().and_then(Option::as_ref).map(PanelKey::of);
+        let kept = FlyoutRecords::read(&cx.core.ctx, cx.core.id);
+        if kept.ended.is_some() && kept.ended != named {
+            FlyoutRecords::write(&cx.core.ctx, (self.dock, cx.core.id), FlyoutRecord { ended: None, ..kept });
+        }
         // The chevron expands a collapsed column, and collapses the expanded one a rail stands beside.
         let iconic = self.record.iconic.or(self.expand.then_some(self.expanded())).or(self.rail_iconic);
         if let Some(asked) = self.icon_menu_request(&cx) {
@@ -986,10 +1181,11 @@ impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
     /// column's two edges (a new column beside it), the seam on the separator between two icon groups (a new group
     /// between them), the top of the first group and the bottom of the last down to the column's foot (a new group
     /// above or below), and the cells of each icon group (join its tabs). A floating column registers no edge bands:
-    /// nothing goes beside it.
+    /// nothing goes beside it. The column's rect keeps a drag's name off the icons.
     fn register(&self, ctx: &egui::Context, rect: Rect, rtl: bool, plan: &Plan, sizes: &IconicSizes) {
         let anchor = |group: usize| self.column.groups.get(group).and_then(|group| group.panels.first());
         let Some(first) = anchor(0) else { return };
+        DockTargets::<P>::register_icons(ctx, self.dock, rect);
         if self.bar == ColumnBar::Own {
             register_edges(ctx, self.dock, first, rect, rtl, &sizes.column);
         }
@@ -1019,6 +1215,14 @@ impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
             DockTargets::register_in(ctx, self.dock, DockSpot::group(last.clone(), DockSide::Bottom), band, *bottom);
         }
     }
+}
+
+/// The width the panel of `spec` asks its flyout to open with: its [`PanelSpec::flyout_width`], held to the most
+/// width of its limits. The field is public, so a value that is not a positive finite number can be in it, and asks
+/// for none.
+fn asked_width(spec: &PanelSpec) -> Option<f32> {
+    let most = spec.limits.max.map_or(f32::INFINITY, |max| max.x);
+    spec.flyout_width.filter(|width| width.is_finite() && *width > 0.0).map(|width| width.min(most))
 }
 
 /// A row of a wide column split into the icon's square at the reading start, `side` wide, and the room for the name.

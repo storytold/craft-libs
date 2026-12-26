@@ -55,9 +55,7 @@ impl Fill {
 pub(super) struct Edge {
     pub(super) segs: Vec<Seg>,
     pub(super) ends: [usize; 2],
-    /// The input it came from (the front-most, where inputs share it).
-    pub(super) source: usize,
-    /// Every input it lies on, back to front (`source` last).
+    /// Every input it lies on, back to front.
     pub(super) sources: Vec<usize>,
     /// How far [`pin_ends`] moved the start and the end of `segs` from where the sweep put them.
     pub(super) pinned: [kurbo::Vec2; 2],
@@ -156,6 +154,7 @@ pub(super) fn leaving_angle(edges: &[Edge], h: usize, v: Point, r: f64) -> f64 {
                 continue;
             }
             let mut hi = t;
+            #[expect(clippy::while_float, reason = "each turn halves the stretch, and it ends when no number lies between its ends")]
             while hi > 0.0 {
                 let mid = 0.5 * (lo + hi);
                 if mid <= lo || mid >= hi {
@@ -243,7 +242,8 @@ pub(super) fn unshear(mut path: PathData, sorted: &[Point], tol: f64) -> PathDat
     path
 }
 
-pub(super) fn find(parent: &mut [usize], mut v: usize) -> usize {
+/// The root of `v` in the union-find forest `parent`, halving the paths it walks.
+pub(crate) fn find(parent: &mut [usize], mut v: usize) -> usize {
     while let Some(&p) = parent.get(v) {
         if p == v {
             break;

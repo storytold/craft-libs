@@ -174,8 +174,22 @@ struct Fake {
     fail_time: Mutex<Option<f64>>,
 }
 
+// Each RGBA word identifies both its frame and its absolute word offset.
+// Reordering, repeating or omitting any 512-byte chunk changes the payload.
+fn large_pixels(frame: u8, len: usize) -> Vec<u8> {
+    let mut pixels = vec![0; len];
+    for (offset, word) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let pixel = ((offset as u32) << 8) | u32::from(frame);
+        *word = pixel.to_le_bytes();
+    }
+    pixels
+}
+
 impl FrameSource for Fake {
-    fn open(&self, _spec: &FrameSpec) -> Result<FrameLayout, LinkError> {
+    fn open(&self, spec: &FrameSpec) -> Result<FrameLayout, LinkError> {
+        if spec.link_id == "large" {
+            return Ok(FrameLayout { w: 1920, h: 1080, stride: 7680, len: 8294400 });
+        }
         Ok(FrameLayout { w: W, h: H, stride: STRIDE, len: u64::from(STRIDE * H) })
     }
 
@@ -191,17 +205,15 @@ impl FrameSource for Fake {
         if *self.fail_time.lock().unwrap() == Some(request.time_s) {
             return Err(LinkError::NotReady("comp is busy".into()));
         }
-        let mut pixels = vec![0u8; (STRIDE * H) as usize];
-        pixels[0] = request.time_s as u8;
-        Ok(RenderedFrame {
-            epoch: self.epoch.load(Ordering::SeqCst).max(request.epoch),
-            w: W,
-            h: H,
-            stride: STRIDE,
-            format: spec.format,
-            render_ms: 1.0,
-            pixels,
-        })
+        let FrameLayout { w, h, stride, len } = self.open(spec)?;
+        let pixels = if spec.link_id == "large" {
+            large_pixels(request.time_s as u8, len as usize)
+        } else {
+            let mut pixels = vec![0u8; len as usize];
+            pixels[0] = request.time_s as u8;
+            pixels
+        };
+        Ok(RenderedFrame { epoch: self.epoch.load(Ordering::SeqCst).max(request.epoch), w, h, stride, format: spec.format, render_ms: 1.0, pixels })
     }
 
     fn close(&self, _spec: &FrameSpec) {}
@@ -403,16 +415,30 @@ fn the_cache_stays_inside_its_byte_budget() {
 #[test]
 fn queued_asks_nobody_waits_for_are_dropped_when_old() {
     let rig = boot();
-    rig.fake.delay_ms.store(150, Ordering::SeqCst);
-    let options = FetchOptions { connections: 1, max_age: Duration::from_millis(100), ..FetchOptions::default() };
-    let fetcher = FrameFetcher::connect(&rig.record, "link-a", FrameFormat::Rgba8Premul, 1.0, options).unwrap();
-    // Five asks with no patience: frame 0 starts at once, frames 1 to 4 wait behind it.
-    for n in 0..5 {
-        assert!(matches!(fetcher.fetch(key(n), n as f64, 1, Duration::from_millis(1)), Fetched::TimedOut));
+    rig.fake.gate.hold();
+    let max_age = Duration::from_millis(100);
+    let options = FetchOptions { connections: 1, io_timeout: 2 * HANG_GUARD, max_age, ..FetchOptions::default() };
+    let fetcher = Arc::new(FrameFetcher::connect(&rig.record, "link-a", FrameFormat::Rgba8Premul, 1.0, options).unwrap());
+    // Frame 0 holds the only worker. Its caller waits, so it is not dropped before the worker takes it.
+    let holder = {
+        let fetcher = Arc::clone(&fetcher);
+        std::thread::spawn(move || fetcher.fetch(key(0), 0.0, 1, 2 * HANG_GUARD))
+    };
+    rig.fake.gate.wait_started(1);
+    // Nobody waits for frames 1 to 4 behind it.
+    for n in 1..5 {
+        assert!(matches!(fetcher.fetch(key(n), n as f64, 1, Duration::ZERO), Fetched::TimedOut));
     }
-    std::thread::sleep(Duration::from_millis(900));
-    let renders = rig.fake.renders.load(Ordering::SeqCst);
-    assert!(renders < 5, "frames that waited longer than max_age must be skipped, got {renders} renders");
+    // A second ask for the held frame queues nothing. It times out when every queued ask is older than max_age.
+    assert!(matches!(fetcher.fetch(key(0), 0.0, 1, 2 * max_age), Fetched::TimedOut));
+    rig.fake.gate.open();
+    assert!(matches!(holder.join().unwrap(), Fetched::Frame(_)));
+    until("the worker reaches every ask", || {
+        let stats = fetcher.stats();
+        stats.renders + stats.skipped >= 5
+    });
+    assert_eq!(fetcher.stats().skipped, 4, "frames that waited longer than max_age must be skipped");
+    assert_eq!(rig.fake.renders.load(Ordering::SeqCst), 1, "only the held frame renders");
 }
 
 #[test]
@@ -433,19 +459,26 @@ fn a_time_that_is_not_finite_fails_the_ask_and_keeps_the_workers() {
 #[test]
 fn an_ask_with_a_waiting_caller_is_not_dropped_for_age() {
     let rig = boot();
-    rig.fake.delay_ms.store(300, Ordering::SeqCst);
-    let options = FetchOptions { connections: 1, max_age: Duration::from_millis(100), ..FetchOptions::default() };
+    rig.fake.gate.hold();
+    let max_age = Duration::from_millis(100);
+    let options = FetchOptions { connections: 1, io_timeout: 2 * HANG_GUARD, max_age, ..FetchOptions::default() };
     let fetcher = Arc::new(FrameFetcher::connect(&rig.record, "link-a", FrameFormat::Rgba8Premul, 1.0, options).unwrap());
-    // Frame 0 keeps the only worker busy for 300 ms. Frame 1 waits in the queue past max_age,
-    // and its caller is still there when the worker reaches it.
-    assert!(matches!(fetcher.fetch(key(0), 0.0, 1, Duration::from_millis(1)), Fetched::TimedOut));
-    let waiter = {
+    let ask = |n: i64| {
         let fetcher = Arc::clone(&fetcher);
-        std::thread::spawn(move || fetcher.fetch(key(1), 1.0, 1, WAIT))
+        std::thread::spawn(move || fetcher.fetch(key(n), n as f64, 1, 2 * HANG_GUARD))
     };
-    // A second caller for the same key joins the queued job and shares its render.
-    std::thread::sleep(Duration::from_millis(20));
-    assert!(matches!(fetcher.fetch(key(1), 1.0, 1, Duration::from_millis(1)), Fetched::TimedOut));
+    // Frame 0 holds the only worker. Frame 1 waits in the queue past max_age, and its caller is still
+    // there when the worker reaches it.
+    let holder = ask(0);
+    rig.fake.gate.wait_started(1);
+    let waiter = ask(1);
+    // The waiter counts its ask and queues frame 1 under one lock, so a count of two means it is queued.
+    until("the waiter asks", || fetcher.stats().requests >= 2);
+    // A second caller for the same key joins the queued job and shares its render. It gives up once the
+    // job is older than max_age, which must not take the first caller's patience away.
+    assert!(matches!(fetcher.fetch(key(1), 1.0, 1, 2 * max_age), Fetched::TimedOut));
+    rig.fake.gate.open();
+    assert!(matches!(holder.join().unwrap(), Fetched::Frame(_)));
     assert!(matches!(waiter.join().unwrap(), Fetched::Frame(_)));
     let stats = fetcher.stats();
     assert_eq!(stats.skipped, 0, "a job a caller waits for is not skipped");
@@ -498,4 +531,19 @@ fn a_caller_waiting_on_a_dropped_ask_gets_failed_and_does_not_queue_it_again() {
     assert_eq!(fetcher.stats().skipped, u64::try_from(extra).unwrap());
     // A new ask for the dropped frame is a new ask, not a repeat of the failure.
     assert!(matches!(fetcher.fetch(key(1), 1.0, 1, Duration::ZERO), Fetched::TimedOut));
+}
+
+// A real preview exceeds the Windows named pipe buffer. Check two records so
+// a missing tail or bytes leaking into the next header cannot pass unnoticed.
+#[test]
+fn large_native_frames_arrive_intact_on_one_connection() {
+    let rig = boot();
+    let options = FetchOptions { connections: 1, io_timeout: HANG_GUARD, ..FetchOptions::default() };
+    let fetcher = FrameFetcher::connect(&rig.record, "large", FrameFormat::Rgba8Premul, 1.0, options).unwrap();
+    for frame in [7, 29] {
+        let reply = fetcher.fetch(key(frame), frame as f64, 1, HANG_GUARD);
+        let Fetched::Frame(picture) = reply else { panic!("large frame missing: {reply:?}") };
+        assert_eq!(picture.pixels.len() as u64, fetcher.layout().len);
+        assert!(picture.pixels.as_slice() == large_pixels(frame as u8, picture.pixels.len()).as_slice(), "wrong bytes for frame {frame}");
+    }
 }

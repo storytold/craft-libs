@@ -238,6 +238,9 @@ fn inactive_edits_disable_cut_and_let_undo_and_redo_fall_through_to_app_state() 
     assert!(focus::has(fixture.ctx(), canvas_id), "the Undo button press keeps focus on the canvas");
 
     inactive.set(EditSet::NONE.with(EditCommand::Undo).with(EditCommand::Redo));
+    // The canvas shows the new option in the first frame; the Cut button, shown before it, reads the resolved command a
+    // frame later. Nothing asks for that frame (the option is not an input), so the test draws it.
+    fixture.frame(Vec::new());
     fixture.settle();
     assert!(resolve(fixture.ctx(), EditCommands::Cut).enabled, "removing Cut from inactive_edits enables Cut");
     assert!(!fixture.tree().is_disabled(cut_id), "the Cut button enables once Cut is active on the editor");
@@ -485,12 +488,14 @@ fn tool_pass_editor_steps_keeps_fall_through_undo_order() {
     frame::take_output(fixture.ctx());
     steps_seen.borrow_mut().clear();
 
-    // Active focused canvas with empty Undo history: [Text("a"), Cmd+Z (fall-through Undo), Text("b")].
-    fixture.frame(vec![
+    // Active focused canvas with empty Undo history: [Text("a"), Cmd+Z (fall-through Undo), Text("b")]. The Undo waits
+    // for the frame after the typing before it, with the typing after it.
+    let events = vec![
         Event::Text("a".into()),
         Event::Key { key: Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
         Event::Text("b".into()),
-    ]);
+    ];
+    fixture.frame(events).settle();
     let undo_id = CommandRef::from(EditCommands::Undo).id;
     assert_eq!(
         *steps_seen.borrow(),

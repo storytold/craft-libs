@@ -139,6 +139,19 @@ pub(super) fn paint_handle(mut draw: impl Paint, look: &HandleLook, halo: Halo, 
     }
 }
 
+/// A solid handle end centred on `at`: a dot of the look's side over its `halo`, filled with `fill`, with no outline.
+pub(super) fn paint_dot(mut draw: impl Paint, look: &HandleLook, halo: Halo, at: Pos2, fill: Fill, color: Option<Srgba>) {
+    draw.fill(&PaintShape::Circle(at, (look.side + 2.0 * halo.width) / 2.0), halo.color);
+    let shape = PaintShape::Circle(at, look.side / 2.0);
+    match fill {
+        Fill::Style(fill) => draw.fill(&shape, fill),
+        Fill::Path(fallback) => match color {
+            Some(color) => draw.data_fill(&shape, DataColor::new(color.into())),
+            None => draw.fill(&shape, fallback),
+        },
+    }
+}
+
 /// The looks the overlay's anchors and handles paint with, the same for each of them in a frame.
 #[derive(Clone, PartialEq)]
 pub(super) struct MarkLooks {
@@ -152,6 +165,8 @@ pub(super) struct MarkLooks {
     pub(super) halo: Halo,
     /// Anchors draw as circles (the Curvature tool's look).
     pub(super) circles: bool,
+    /// A handle end is a solid dot with no outline (the Path Options' Solid and Large handles), not a hollow one.
+    pub(super) solid_ends: bool,
 }
 
 /// One anchor or direction handle the overlay draws into its kept mesh.
@@ -177,7 +192,11 @@ pub(super) fn paint_marks(marks: &[Mark], mut draw: impl Paint, looks: &MarkLook
         }
     }
     for mark in marks.iter().filter(|mark| mark.handle) {
-        paint_handle(&mut draw, &looks.control, looks.halo, true, mark.at, mark.fill, mark.color);
+        if looks.solid_ends {
+            paint_dot(&mut draw, &looks.control, looks.halo, mark.at, mark.fill, mark.color);
+        } else {
+            paint_handle(&mut draw, &looks.control, looks.halo, true, mark.at, mark.fill, mark.color);
+        }
     }
     for mark in marks.iter().filter(|mark| !mark.handle) {
         paint_handle(&mut draw, &looks.anchor, looks.halo, looks.circles, mark.at, mark.fill, mark.color);

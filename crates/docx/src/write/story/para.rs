@@ -97,14 +97,10 @@ impl Writer<'_> {
             }
             w.close("w:pPr");
         }
-        // A note's first paragraph starts with its reference mark. When the paragraph holds the
-        // note's reference to itself (notes read from a file, or made by references.footnote),
-        // the mark is written there instead, with that reference's formatting. A note cited only
-        // with a custom mark gets no automatic number.
-        if !self.holds_own_ref(p)
-            && !self.custom_marked_note()
-            && let Some(mark) = self.pending_mark.take()
-        {
+        // A note whose text holds no reference to the note itself starts its first paragraph with
+        // its reference mark (unless it is cited only with a custom mark); a note that holds one
+        // gets the mark there (`note_blocks`).
+        if let Some(mark) = self.pending_mark.take() {
             w.raw("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>");
             w.empty(mark, &[]);
             w.raw("</w:r>");
@@ -202,24 +198,34 @@ impl Writer<'_> {
                 i += 1;
                 continue;
             }
-            // Hyperlinks with different ScreenTips or history settings stay separate even if their target is shared.
-            let base = link_target_and_tip;
+            // Hyperlinks with different ScreenTips, destination locations or history settings
+            // stay separate even if their target is shared.
+            let base = link_target_tip_location;
             // Text with no history of its own (typed into a link) takes the history of the link it
             // is in: the open one, or else the first of the following text in the same link that has one.
-            let link = base(props).map(|(target, tip)| {
+            let link = base(props).map(|(target, tip, location)| {
                 let history = match open_link {
-                    Some((open_target, open_tip, open_history)) if (open_target, open_tip) == (target, tip) => props.link_history.or(open_history),
+                    Some((open_target, open_tip, open_location, open_history))
+                        if (open_target, open_tip, open_location) == (target, tip, location) =>
+                    {
+                        props.link_history.or(open_history)
+                    }
                     _ => props.link_history.or_else(|| {
-                        pieces.iter().skip(i + 1).map(|(_, p)| *p).take_while(|p| base(p) == Some((target, tip))).find_map(|p| p.link_history)
+                        pieces
+                            .iter()
+                            .skip(i + 1)
+                            .map(|(_, p)| *p)
+                            .take_while(|p| base(p) == Some((target, tip, location)))
+                            .find_map(|p| p.link_history)
                     }),
                 };
-                (target, tip, history)
+                (target, tip, location, history)
             });
             if link != open_link {
                 if open_link.is_some() {
                     w.close("w:hyperlink");
                 }
-                if let Some((link, tip, hist)) = link {
+                if let Some((link, tip, location, hist)) = link {
                     let id;
                     let target = if let Some(anchor) = link.strip_prefix('#') {
                         ("w:anchor", anchor)
@@ -227,7 +233,7 @@ impl Writer<'_> {
                         id = rels.add(rt::HYPERLINK, link, true);
                         ("r:id", id.as_str())
                     };
-                    let mut attrs = [("", ""); 3];
+                    let mut attrs = [("", ""); 5];
                     let mut n = 0;
                     attrs[n] = target;
                     n += 1;
@@ -237,6 +243,10 @@ impl Writer<'_> {
                     }
                     if let Some(tip) = tip {
                         attrs[n] = ("w:tooltip", tip);
+                        n += 1;
+                    }
+                    if let Some(location) = location {
+                        attrs[n] = ("w:docLocation", location);
                         n += 1;
                     }
                     w.open("w:hyperlink", &attrs[..n]);
@@ -267,7 +277,10 @@ impl Writer<'_> {
                         match pc {
                             Piece::Text(t) if !t.is_empty() => w.leaf(if del { "w:delText" } else { "w:t" }, &[("xml:space", "preserve")], t),
                             Piece::Tab => w.empty("w:tab", &[]),
-                            Piece::Br(None) => w.empty("w:br", &[]),
+                            Piece::Br(None) => match props.break_clear {
+                                Some(c) => w.empty("w:br", &[("w:clear", c.ooxml())]),
+                                None => w.empty("w:br", &[]),
+                            },
                             Piece::Br(Some(t)) => w.empty("w:br", &[("w:type", t)]),
                             Piece::NbHyphen => w.empty("w:noBreakHyphen", &[]),
                             Piece::SoftHyphen => w.empty("w:softHyphen", &[]),
@@ -295,6 +308,12 @@ impl Writer<'_> {
         props.del.is_some() && self.rev_kind(props.del) != Some(RevisionKind::Format) && self.doc.move_name(props.del).is_none()
     }
 
+    /// The revision a shape's text box text is written deleted with: the anchor's deletion. A box
+    /// moved away with its anchor keeps `w:t`, as moved text does.
+    pub(super) fn box_deletion(&self, props: &CharProps) -> Option<u32> {
+        if self.is_del(props) { props.del } else { None }
+    }
+
     /// `w:ins` / `w:del`, or `w:moveTo` / `w:moveFrom` when revision `idx` is one end of a move.
     fn rev_tag(&self, idx: u32, tag: &'static str) -> &'static str {
         match (self.doc.move_name(Some(idx)).is_some(), tag) {
@@ -306,10 +325,10 @@ impl Writer<'_> {
 
     /// `w:id`, `w:author`, `w:date` and `w16du:dateUtc` of a tracked change by revision `idx`.
     pub(crate) fn change_attrs(&mut self, idx: u32) -> ChangeAttrs {
-        self.next_rev_id += 1;
+        let id = self.ids.fresh();
         let r = self.doc.revisions.get(idx as usize);
         let author = crate::write::annotation_author(self.doc, r.map_or("", |r| r.author.as_str())).to_string();
-        let mut a = vec![("w:id", self.next_rev_id.to_string()), ("w:author", author)];
+        let mut a = vec![("w:id", id.to_string()), ("w:author", author)];
         // Remove date and time (§17.15.1.69): tracked changes are saved without their dates.
         if let Some(r) = r.filter(|_| !self.doc.settings.remove_date_time) {
             if !r.date.is_empty() {
@@ -381,9 +400,12 @@ fn char_piece(c: char, sym_font: Option<&str>) -> Option<Piece<'_>> {
     }
 }
 
-/// A run's hyperlink target and the ScreenTip it is written with, or `None` outside a link.
-fn link_target_and_tip(p: &CharProps) -> Option<(&str, Option<&str>)> {
-    p.link.as_deref().filter(|target| !target.is_empty()).map(|target| (target, p.link_tooltip.as_deref().and_then(crate::bounded_link_tooltip)))
+/// A run's hyperlink target with the ScreenTip and destination location it is written with, or
+/// `None` outside a link.
+fn link_target_tip_location(p: &CharProps) -> Option<(&str, Option<&str>, Option<&str>)> {
+    p.link.as_deref().filter(|target| !target.is_empty()).map(|target| {
+        (target, p.link_tooltip.as_deref().and_then(crate::bounded_link_tooltip), p.link_location.as_deref().and_then(crate::bounded_doc_location))
+    })
 }
 
 /// The `w:history` value a hyperlink is written with: off or none when a .docx file gave that,

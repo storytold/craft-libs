@@ -492,7 +492,11 @@ fn hold_bindings_clash_only_with_holds() {
     assert!(matches!(km.assign(&cmd("edit.c"), hold("H"), Policy::Refuse), Err(AssignError::Taken(_))), "two holds on one chord clash");
     km.assign(&cmd("edit.c"), b("H"), Policy::Refuse).expect("a single press on a held chord does not clash");
     km.assign(&cmd("edit.c"), hold("Shift+H"), Policy::Refuse).expect("Shift keeps a chord holdable");
-    for text in ["Space", "`", "Cmd+K", "Ctrl+K", "Alt+K"] {
+    for text in ["Alt+K", "Alt+Shift+K", "Alt+1", "Alt+Shift+1", "Alt+/", "Alt+Shift+/"] {
+        km.assign(&cmd("edit.c"), hold(text), Policy::Refuse).expect("an Alt chord can be held");
+        assert_eq!(km.hold_of(&chord(text), &Active::NONE), Some(cmd("edit.c")));
+    }
+    for text in ["Space", "`", "Cmd+K", "Ctrl+K"] {
         let binding = match Chord::parse(text) {
             Ok(c) => Binding::new(Trigger::hold(c)),
             Err(_) => Binding::new(Trigger::hold(Chord::plain(Key::Backtick))),

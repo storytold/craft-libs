@@ -347,6 +347,10 @@ impl StackDialog for HostedCanvasSize {
         Some(self.values.result())
     }
 
+    fn confirms_accepted(&self) -> bool {
+        true
+    }
+
     fn held_state(&self) -> Option<HeldOk> {
         self.held.state()
     }
@@ -383,6 +387,20 @@ impl StackDialog for HostedCanvasSize {
                 values.extension = extension;
             }
             _ => return Err(FieldRefusal::Unknown.message(field)),
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the values as they
+    /// were before the first: a side goes in by the unit and the Relative box of its row, so the listed sides cannot be
+    /// set back while those of the list still stand.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = self.values.clone();
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                self.values = before;
+                return Err(refusal);
+            }
         }
         Ok(())
     }

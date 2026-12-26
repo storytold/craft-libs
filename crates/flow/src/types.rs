@@ -1,4 +1,4 @@
-use super::{Align, Arc, InlineObject, OBJ, REPORTED, Rgb, RubyAlign, VAlign, ruby_raise};
+use super::{Align, Arc, Highlight, InlineObject, OBJ, REPORTED, Rgb, RubyAlign, VAlign, ruby_raise};
 
 /// Font used for code spans and code blocks.
 pub const MONO_FONT: &str = "Courier New";
@@ -128,6 +128,10 @@ pub struct Fmt {
     pub font: Option<Arc<str>>,
     /// Background (highlight / shading).
     pub background: Option<Rgb>,
+    /// A highlighter colour, for the importers that tell a highlight from character shading
+    /// ([`Fmt::background`]). `from_doc` leaves it `None`: a document's highlight reaches the
+    /// text formats as `background`, which is what they write.
+    pub highlight: Option<Highlight>,
     /// Tracked insertion of this text (formats that keep revisions: RTF).
     pub ins: Option<RevMark>,
     /// Tracked deletion of this text. Only `from_doc_tracked` keeps deleted text in a flow.
@@ -486,13 +490,22 @@ pub struct FlowOpts {
     pub chars: bool,
     /// Paragraph formatting beyond the [`Para`] fields ([`Para::extra`]).
     pub paras: bool,
+    /// Resolve table-cell paragraphs' vertical margins when keeping cell formatting.
+    pub cell_paragraph_margins: bool,
     /// Lists with their identity and labels ([`ListInfo::list`], [`ListInfo::label`]; otherwise
     /// consecutive items form one list in the default look of its kind).
     pub lists: bool,
+    /// A text highlight stays a highlight ([`Fmt::highlight`) rather than becoming the
+    /// background colour the other formats write, for the formats that have one of their own
+    /// (HTML's `<mark>`).
+    pub highlights: bool,
     /// The numbering instance of each list paragraph ([`ListInfo::num`]), which
     /// [`ListLabels`](crate::ListLabels) needs to write the labels as the document's numbering
     /// shows them.
     pub numbering: bool,
+    /// A heading numbered through its style stays a list paragraph, for a format without
+    /// heading numbering of its own (HTML: the browser numbers the list).
+    pub numbered_headings: bool,
 }
 
 /// Base text size (points) a phonetic guide falls back to when the source states none: the
@@ -1024,6 +1037,20 @@ pub struct TableExtra {
     pub rtl: bool,
 }
 
+// Each cell `FTable::insert_covered` walks past to find a grid column.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static COVERED_WALK_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` cells walked while inserting covered cells (tests check that a walk stays short).
+fn covered_walk_steps(n: usize) {
+    #[cfg(test)]
+    COVERED_WALK_STEPS.with(|steps| steps.set(steps.get().saturating_add(n)));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
 impl FTable {
     pub fn cols(&self) -> usize {
         self.rows.iter().map(|r| r.iter().map(|c| c.colspan.clamp(1, 63) as usize).sum::<usize>()).max().unwrap_or(0)
@@ -1066,10 +1093,16 @@ impl FTable {
                             return;
                         }
                         let Some(row) = self.rows.get_mut(r + k) else { break };
+                        if row.len() >= 64 {
+                            // A full row takes no covered cell: skip it before walking it, so
+                            // each walk below is at most 63 cells, however wide the row.
+                            continue;
+                        }
                         // Find the index in that row at grid column `g`.
                         let mut x = 0usize;
                         let mut at = row.len();
                         for (i, cc) in row.iter().enumerate() {
+                            covered_walk_steps(1);
                             if x >= g {
                                 at = i;
                                 break;
@@ -1082,9 +1115,7 @@ impl FTable {
                             // row. Avoid adding a duplicate covered cell which would make the row ragged.
                             continue;
                         }
-                        if row.len() < 64 {
-                            row.insert(at, Cell { colspan: span as u32, covered: true, synthetic_covered: true, ..Default::default() });
-                        }
+                        row.insert(at, Cell { colspan: span as u32, covered: true, synthetic_covered: true, ..Default::default() });
                     }
                 }
                 g += span;

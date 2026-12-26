@@ -523,7 +523,9 @@ fn body(
     match answer(values, words, numbers) {
         Ok(shape) => {
             *latest.borrow_mut() = Some(remembered(values, &shape));
-            true
+            // A size typed past its range and clamped in this pass keeps the dialog open with its range alert, as
+            // when the size was committed before OK (#4162).
+            typed.is_none()
         }
         Err(message) => {
             if !message.is_empty() {
@@ -609,6 +611,22 @@ impl StackDialog for CreateShapeDialog {
             "starRatio" => o.star_ratio = (value.as_f64().ok_or_else(rejects)?.clamp(1.0, 100.0) / 100.0).clamp(0.01, 1.0),
             "fromCenter" => o.from_center = value.as_bool().ok_or_else(rejects)?,
             _ => return Err(FieldRefusal::Unknown.message(field)),
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the values and the
+    /// units as they were before the first: a size goes in by the unit its field shows, so the listed sizes cannot be
+    /// set back while the units of the list still stand. When the remembered values were not
+    /// read before, they come in with the first field: an empty list leaves them out, and a refusal takes them out
+    /// again.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.options, self.units);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.options, self.units) = before;
+                return Err(refusal);
+            }
         }
         Ok(())
     }

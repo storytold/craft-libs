@@ -38,7 +38,6 @@ impl<R> DecoderReader<R> {
     pub fn new(reader: R) -> Self {
         Self {
             decoder: Decoder::new(),
-
             reader,
         }
     }

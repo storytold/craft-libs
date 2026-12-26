@@ -39,6 +39,8 @@ mod convert;
 mod device;
 mod function;
 mod interpret;
+#[cfg(test)]
+mod marked_content_tests;
 mod ocg;
 #[cfg(test)]
 mod path_tests;
@@ -62,7 +64,7 @@ pub use cache::CacheKey;
 pub use cmyk_group::CmykGroup;
 pub use context::*;
 pub use device::*;
-pub use function::Function;
+pub use function::{Function, StitchingLimits};
 pub use hayro_cmap;
 pub use hayro_syntax;
 pub use interpret::*;

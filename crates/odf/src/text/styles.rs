@@ -34,6 +34,14 @@ impl FmtDelta {
         self.underline == Some(true)
     }
 
+    fn font_size(&self, inherited: Option<f32>) -> Option<f32> {
+        let size = self.size.or(inherited);
+        match self.size_pct {
+            Some(percent) => Some((size.unwrap_or(12.0) * percent / 100.0).clamp(1.0, 1638.0)),
+            None => size,
+        }
+    }
+
     fn apply(&self, f: &mut Fmt) {
         macro_rules! set {
             ($($k:ident),*) => { $( if let Some(v) = self.$k.clone() { f.$k = v; } )* };
@@ -65,12 +73,7 @@ impl FmtDelta {
         if self.background.is_some() {
             f.background = self.background;
         }
-        if self.size.is_some() {
-            f.size = self.size;
-        }
-        if let Some(p) = self.size_pct {
-            f.size = Some((f.size.unwrap_or(12.0) * p / 100.0).clamp(1.0, 1638.0));
-        }
+        f.size = self.font_size(f.size);
         if let Some(fam) = &self.font {
             f.font = Some(fam.clone());
         }
@@ -107,6 +110,8 @@ fn underline_kind(a: &Attrs) -> Underline {
     let words = get(a, "style:text-underline-mode").is_some_and(|m| m.trim() == "skip-white-space");
     match style {
         "dotted" => Underline::Dotted,
+        // A dash at a bold width is the heavy dash (`w:u w:val="dashedHeavy"`).
+        "dash" | "long-dash" if bold => Underline::DashHeavy,
         "dash" | "long-dash" => Underline::Dash,
         "dot-dash" => Underline::DotDash,
         "dot-dot-dash" => Underline::DotDotDash,
@@ -249,6 +254,8 @@ struct StyleInfo {
     display: Option<String>,
     auto: bool,
     fmt: FmtDelta,
+    /// A common paragraph or text style's signed point offset from its parent.
+    relative_size: Option<f32>,
     align: Option<Align>,
     page_break: bool,
     /// `fo:break-before="column"`: its paragraphs start a column.
@@ -463,6 +470,8 @@ pub(super) struct ParaLook {
     /// Borders (when a side shows) and background.
     pub(super) borders: Option<Borders>,
     pub(super) shading: Option<Rgb>,
+    /// An explicitly transparent background, overriding the paragraph style.
+    pub(super) shading_auto: bool,
     /// The custom style (a common style other than Standard and the kinds' styles) the
     /// paragraph is in, by its ODF name; the formatting above is then only what the automatic
     /// styles over it add.
@@ -883,11 +892,11 @@ fn text_properties(a: &Attrs, style: &mut StyleInfo, faces: &HashMap<String, Str
         let weight = weight.trim();
         weight.eq_ignore_ascii_case("bold") || weight.parse::<u32>().is_ok_and(|n| n >= 600)
     };
-    // Latin attributes take precedence; Asian and complex-script attributes are fallbacks, to turn
-    // it on: one of those saying normal says nothing of Latin text.
+    // Latin weight takes precedence. Keep the Asian bold fallback until Asian weight has its own
+    // model property. Complex-script weight already has one and is read by script_properties.
     if let Some(weight) = get(a, "fo:font-weight") {
         fmt.bold = Some(is_bold(weight));
-    } else if get(a, "style:font-weight-asian").or_else(|| get(a, "style:font-weight-complex")).is_some_and(is_bold) {
+    } else if get(a, "style:font-weight-asian").is_some_and(is_bold) {
         fmt.bold = Some(true);
     }
     let is_italic = |value: &str| value.trim().eq_ignore_ascii_case("italic") || value.trim().eq_ignore_ascii_case("oblique");
@@ -935,6 +944,8 @@ fn text_properties(a: &Attrs, style: &mut StyleInfo, faces: &HashMap<String, Str
         fmt.size_pct = Some(pct.min(10_000.0));
     } else if let Some(size) = get(a, "fo:font-size").and_then(length).filter(|size| (1.0..=1638.0).contains(size)) {
         fmt.size = Some(size);
+    } else if !style.declared_auto && matches!(style.family.as_deref(), Some("paragraph" | "text")) {
+        style.relative_size = get(a, "style:font-size-rel").and_then(length).filter(|size| size.is_finite());
     }
     if let Some(family) = family_of(a, faces) {
         let family = family.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']).to_string();
@@ -998,8 +1009,8 @@ fn paragraph_properties(a: &Attrs, s: &mut StyleInfo) {
         Some("lr-tb" | "lr" | "tb-lr") => s.rtl = Some(false),
         _ => {}
     }
-    if let Some(bg) = get(a, "fo:background-color") {
-        s.para_shading = Some(if bg.trim() == "transparent" { None } else { model::parse_color(bg) });
+    if let Some(bg) = table_background_of(a) {
+        s.para_shading = Some(bg);
     }
 }
 
@@ -1128,6 +1139,8 @@ pub(super) struct Styles {
     default_size: Option<f32>,
     /// Spacing of `style:default-style` for paragraphs.
     default_spacing: Spacing,
+    /// Default paragraph background; Some(None) explicitly clears it.
+    default_shading: Option<Option<Rgb>>,
     /// Tab stops are measured from the paragraph's indent (LibreOffice's `TabsRelativeToIndent`
     /// setting in `settings.xml`, on unless it says otherwise).
     pub(super) tabs_from_indent: bool,
@@ -1223,6 +1236,8 @@ impl Styles {
                 }
                 "paragraph-properties" if in_default && cur.is_none() => {
                     paragraph_spacing(&a, &mut self.default_spacing);
+                    // A later one without a usable background keeps the earlier one.
+                    self.default_shading = table_background_of(&a).or(self.default_shading);
                     self.default_widows = widows(&a);
                     if let Some(d) = get(&a, "style:tab-stop-distance").and_then(length).filter(|d| d.is_finite() && *d > 0.0) {
                         self.default_tab = Some(d.clamp(1.0, MAX_LEN));
@@ -1364,6 +1379,11 @@ impl Styles {
         sp
     }
 
+    /// Standard overrides the default paragraph background, including an explicit clear.
+    pub(super) fn doc_shading(&self) -> Option<Option<Rgb>> {
+        self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.para_shading).or(self.default_shading)
+    }
+
     fn chain<'a>(&'a self, name: &'a str) -> Vec<(&'a str, &'a StyleInfo)> {
         let mut out = Vec::new();
         let mut cur = Some(name);
@@ -1379,6 +1399,45 @@ impl Styles {
             cur = s.parent.as_deref();
         }
         out
+    }
+
+    /// Resolve parent-relative sizes before building the document's style definitions. Its
+    /// model stores point sizes, so a relative text style uses its style parent even when
+    /// applied over a paragraph with a different size.
+    pub(super) fn resolve_relative_sizes(&mut self) {
+        let sizes: Vec<_> = self
+            .map
+            .iter()
+            .filter(|(_, style)| style.relative_size.is_some())
+            .filter_map(|(name, style)| self.relative_size(name, style).map(|size| (name.clone(), size)))
+            .collect();
+        for (name, size) in sizes {
+            if let Some(style) = self.map.get_mut(&name) {
+                style.fmt.size = Some(size);
+            }
+        }
+    }
+
+    fn relative_size(&self, name: &str, style: &StyleInfo) -> Option<f32> {
+        let chain = self.chain(name);
+        let paragraph_default = self.default_size.filter(|_| style.family.as_deref() == Some("paragraph"));
+        if (chain.len() < 2 && paragraph_default.is_none())
+            || chain.last()?.1.parent.is_some()
+            || chain.iter().any(|(_, parent)| parent.declared_auto || parent.family != style.family)
+        {
+            return None;
+        }
+        let mut size = paragraph_default;
+        for (_, level) in chain.into_iter().rev() {
+            size = level.fmt.font_size(size);
+            // A parentless named paragraph can use its explicit paragraph default.
+            if (level.parent.is_some() || paragraph_default.is_some())
+                && let Some(delta) = level.relative_size
+            {
+                size = size.map(|points| (points + delta).clamp(1.0, 1638.0));
+            }
+        }
+        size
     }
 
     /// Text formatting of a text style (whole chain).
@@ -1637,7 +1696,27 @@ impl Styles {
                 let align = chain.iter().find_map(|(_, s)| s.align);
                 let keep_next = chain.iter().find_map(|(_, s)| s.keep_next).unwrap_or(false);
                 let contextual = chain.iter().find_map(|(_, s)| s.contextual);
-                (kind, ParaLook { kind, align, keep_next, fmt, spacing, contextual, ..Default::default() })
+                let shading = chain.iter().find_map(|(_, s)| s.para_shading).or_else(|| {
+                    // A parentless kind inherits the default style rather than Standard.
+                    chain
+                        .last()
+                        .filter(|(_, s)| s.parent.is_none() && self.default_shading != self.doc_shading())
+                        .map(|_| self.default_shading.flatten())
+                });
+                (
+                    kind,
+                    ParaLook {
+                        kind,
+                        align,
+                        keep_next,
+                        fmt,
+                        spacing,
+                        contextual,
+                        shading: shading.flatten(),
+                        shading_auto: shading == Some(None),
+                        ..Default::default()
+                    },
+                )
             })
             .collect()
     }
@@ -1697,6 +1776,9 @@ impl Styles {
         {
             fmt.extra.get_or_insert_with(Default::default).lang = Some(lang.clone());
         }
+        // A parentless style must not take Standard's background when rebased on Normal.
+        let shading =
+            s.para_shading.or_else(|| (s.parent.is_none() && self.default_shading != self.doc_shading()).then_some(self.default_shading.flatten()));
         // And its East Asian and complex-script languages, which the document's defaults take
         // from Standard too (#1836).
         if s.parent.is_none() {
@@ -1721,7 +1803,8 @@ impl Styles {
             spacing: s.spacing,
             tabs: s.tabs.clone(),
             borders: s.para_borders.filter(|b| b.takes_room()),
-            shading: s.para_shading.flatten(),
+            shading: shading.flatten(),
+            shading_auto: shading == Some(None),
             contextual: s.contextual,
             rtl: s.rtl,
             ..Default::default()
@@ -1788,7 +1871,15 @@ impl Styles {
         // Borders and background: the nearest in the chain, the kind's style and Standard aside.
         let own = || chain.iter().take(kind_at).filter(|(n, s)| s.auto || *n != "Standard");
         let borders = own().find_map(|(_, s)| s.para_borders).filter(|b| b.takes_room());
-        let shading = own().find_map(|(_, s)| s.para_shading).flatten();
+        let shading = own().find_map(|(_, s)| s.para_shading).or_else(|| {
+            // A parentless automatic style also starts at the default style, not Standard.
+            chain
+                .last()
+                .filter(|(n, s)| {
+                    named.is_none() && kind == Kind::Normal && *n != "Standard" && s.parent.is_none() && self.default_shading != self.doc_shading()
+                })
+                .map(|_| self.default_shading.flatten())
+        });
         let contextual = own().find_map(|(_, s)| s.contextual);
         let rtl = own().find_map(|(_, s)| s.rtl);
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);
@@ -1811,7 +1902,8 @@ impl Styles {
             spacing,
             tabs,
             borders,
-            shading,
+            shading: shading.flatten(),
+            shading_auto: shading == Some(None),
             named,
             contextual,
             rtl,

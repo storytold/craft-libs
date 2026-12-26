@@ -106,6 +106,7 @@ fn closed_track() -> StoryTrack {
 fn glyph_boxes(track: &StoryTrack, range: PathRange) -> Vec<[Point; 4]> {
     let mut boxes = Vec::new();
     let mut s = range.start;
+    #[expect(clippy::while_float, reason = "a story's range is a small number of glyphs long")]
     while s + GLYPH <= range.end {
         if let (Some((a, tangent)), Some((b, _))) = (track.at(s), track.at(s + GLYPH)) {
             let normal = PathVec::new(-tangent.y, tangent.x) * HALF_HEIGHT;

@@ -34,6 +34,8 @@ struct Failed {
 pub struct Reopen<B> {
     handle: Option<B>,
     failed: Option<Failed>,
+    /// The wait the last [`retire`](Self::retire) set, until [`healthy`](Self::healthy) clears it.
+    retired: Option<Duration>,
     logged: &'static AtomicBool,
     what: &'static str,
 }
@@ -41,7 +43,7 @@ pub struct Reopen<B> {
 impl<B> Reopen<B> {
     /// A handle not yet opened, logging its outages through `logged` as "the system clipboard".
     pub fn new(logged: &'static AtomicBool) -> Self {
-        Self { handle: None, failed: None, logged, what: "the system clipboard" }
+        Self { handle: None, failed: None, retired: None, logged, what: "the system clipboard" }
     }
 
     /// The same handle, named `what` in the log.
@@ -104,8 +106,29 @@ impl<B> Reopen<B> {
         self.handle.as_mut()
     }
 
-    /// True when the last attempt to open failed and no handle is open.
+    /// This returns `true` when no handle is open after an open failure or retirement.
     pub fn failed(&self) -> bool {
         self.handle.is_none() && self.failed.is_some()
+    }
+
+    /// Drops the open handle after it stopped working at `at` (`why` says how), and waits before
+    /// [`get`](Self::get) opens another, as after a failure to open. The wait starts at
+    /// [`FIRST_WAIT`] and doubles with each retirement, up to [`MAX_WAIT`], until
+    /// [`healthy`](Self::healthy) reports a handle that works again.
+    pub fn retire(&mut self, at: Instant, why: &str) {
+        if self.handle.take().is_none() {
+            return;
+        }
+        let wait = self.retired.map_or(FIRST_WAIT, |wait| (wait * 2).min(MAX_WAIT));
+        let what = self.what;
+        log::debug!("{what} was dropped ({why}); a check opens it again in {wait:?}, a Copy or Paste in {:?}", wait.min(USER_RETRY));
+        self.retired = Some(wait);
+        self.failed = Some(Failed { at, wait });
+    }
+
+    /// The open handle answered as it should: the next [`retire`](Self::retire) waits
+    /// [`FIRST_WAIT`] again.
+    pub fn healthy(&mut self) {
+        self.retired = None;
     }
 }

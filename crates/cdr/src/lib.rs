@@ -1,12 +1,12 @@
 //! Reader for `.cdr` drawings of versions 1 to 27 (`.cdr`, and `.cdt` templates): the `WL` files
 //! of versions 1 and 2, the RIFF chunk tree of versions 3 on with its compressed lists, the ZIP
 //! packages of versions 14 on with their data streams, then pages, layers, guidelines, groups,
-//! curves, rectangles, ellipses, arcs and polygons with uniform fills and outlines, bitmaps
-//! from version 6 with their transparency masks, and the artistic and paragraph text of versions
-//! 7 and later. It also reads
-//! `.cmx` exchange files with 32-bit coordinates ([`read_cmx`]): their pages, layers, groups and
-//! curves with uniform fills and outlines. [`preview()`] gives the picture a `.cdr` file keeps of its
-//! drawing, without reading the drawing.
+//! curves, rectangles, ellipses, arcs and polygons with uniform fills and outlines, arrowheads from
+//! version 3, pattern and texture fills and bitmaps from version 6 with their transparency masks,
+//! and the artistic and paragraph text of versions 7 and later. It also reads `.cmx` exchange files with
+//! 32-bit coordinates ([`read_cmx`]): their pages, layers, groups and curves with uniform fills,
+//! outlines and arrowheads. [`preview()`] gives the picture a `.cdr` file keeps of its drawing,
+//! without reading the drawing.
 //!
 //! Every record layout the reader relies on is listed in `PROVENANCE.md` with its public source
 //! and status; code cites the row ids (R1 ...). Reading is bounded by [`Limits`], never recurses and does not
@@ -19,6 +19,7 @@
 
 use std::fmt;
 
+mod arrows;
 mod bitmap;
 mod build;
 mod bytes;
@@ -29,6 +30,7 @@ mod inline;
 mod json;
 mod layout;
 mod limits;
+mod linked;
 pub mod model;
 mod package;
 mod preview;
@@ -41,6 +43,7 @@ pub mod synth;
 pub mod synth_cmx;
 mod text;
 mod text16;
+mod tiles;
 mod wl;
 mod write;
 mod zip;

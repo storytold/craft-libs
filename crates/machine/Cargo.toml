@@ -1,0 +1,70 @@
+[package]
+name = "craft-machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Vendor-neutral cutting-machine drivers: capabilities registry (machines.toml), protocols (GP-GL, HP-GL, DMPL, G-code), transports"
+
+[dependencies]
+# The command languages (GP-GL, HP-GL, DMPL) and G-code: encoding and reply parsing.
+craft-plotter = { workspace = true, features = ["serde"] }
+craft-gcode = { workspace = true }
+# Weld on cut: the same boolean engine as the Pathfinder/Weld commands.
+craft-geom = { workspace = true }
+craft-pathops = { workspace = true }
+serde = { workspace = true }
+# The machine table (`machines.toml`); MIT OR Apache-2.0, wasm-buildable.
+toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
+serialport = { version = "4", optional = true, default-features = false }
+# `nusb` has no FreeBSD backend. The browser uses its asynchronous WebUSB backend.
+[target.'cfg(not(target_os = "freebsd"))'.dependencies]
+nusb = { version = "0.2.9", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+bluer = { version = "0.17.4", optional = true, features = ["rfcomm", "bluetoothd"] }
+tokio = { version = "1", optional = true, features = ["rt", "net", "time", "io-util"] }
+futures-util = { version = "0.3", optional = true }
+
+# Bluetooth LE on macOS (CoreBluetooth) and Windows (WinRT); Linux keeps `bluer` above.
+# MIT/Apache-2.0/BSD-3-Clause.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+btleplug = { version = "0.13.6", optional = true }
+tokio = { version = "1", optional = true, features = ["rt", "rt-multi-thread", "time"] }
+futures-util = { version = "0.3", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { version = "0.3", optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
+web-sys = { version = "0.3", optional = true, features = [
+    "Serial", "SerialOptions", "SerialPort", "SerialPortInfo", "SerialPortFilter", "SerialPortRequestOptions",
+    "ReadableStream", "ReadableStreamDefaultReader", "WritableStream", "WritableStreamDefaultWriter",
+    "Bluetooth", "BluetoothDevice", "BluetoothLeScanFilterInit", "BluetoothRemoteGattCharacteristic",
+    "BluetoothRemoteGattServer", "BluetoothRemoteGattService", "Event", "EventTarget", "Navigator",
+    "RequestDeviceOptions", "Window", "Document", "Element", "HtmlSelectElement", "HtmlButtonElement",
+] }
+
+futures-channel = { version = "0.3", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+
+[features]
+bluetooth = ["dep:bluer", "dep:btleplug", "dep:tokio", "dep:futures-util"]
+default = []
+# Real serial transports (USB CDC/ACM devices that expose a tty, BLE-over-RFCOMM
+# via an OS-paired /dev/rfcomm*, etc.). Everything else in this crate is
+# dependency-free so dry runs and tests build anywhere.
+serial = ["dep:serialport"]
+# USB bulk transport for the Silhouette/Graphtec 0b4d (and 3844) vendor family via
+# `nusb` (MIT OR Apache-2.0, pure Rust). Off by default: dry runs need nothing.
+usb = ["dep:nusb"]
+# Foundation only: opt-in WASM builds also need --cfg=web_sys_unstable_apis.
+webusb = ["dep:nusb", "dep:futures-channel", "dep:wasm-bindgen-futures"]
+web-bluetooth = ["dep:wasm-bindgen-futures", "dep:futures-channel", "dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "cutter-check"
+path = "src/cutter_check.rs"
+required-features = ["webusb", "web-bluetooth"]

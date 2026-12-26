@@ -6,7 +6,7 @@
 
 mod bars;
 mod detail;
-mod header;
+pub(super) mod header;
 pub(crate) mod lists;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -19,7 +19,7 @@ use craft_behavior::{ColumnWidth, DisplayOrder, ItemSource, SelectionChange};
 use craft_keymap::chord::Platform;
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Link;
-use craft_ui::contract::{BodyCx, CollectionEvent, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _, clicked};
+use craft_ui::contract::{BodyCx, CollectionEvent, LeastWidth, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _, clicked};
 use craft_ui::display::Icon;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::primitives::IconSpec;
@@ -29,7 +29,7 @@ use craft_ui::tabs::{DialogTabLook, Tab, TabStrip};
 use egui::Ui;
 
 use crate::shortcuts::rows::AreaId;
-use crate::shortcuts::state::{DialogState, Env};
+use crate::shortcuts::state::{DialogState, Env, Target};
 use crate::shortcuts::words::around_chord;
 use crate::shortcuts::{KeyboardPlace, Layout, keyboard, review, sets};
 
@@ -61,8 +61,10 @@ pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
     // One column that shares the body's height: the part that fills takes what the rows and bars under it leave, so a
     // bar that appears (the Delete Set question, a message) pushes the table up instead of running under the footer.
     // The dialog's body itself gives a filling child all the room left below it.
+    // The least width, the dialog's own, has the dialog lay the column out across the width it shows at: its buttons
+    // can make it wider than the column, and the table would keep the width of its headings.
     let lists = env.options.layout == Layout::CommandLists;
-    Stack::new().fill().show(ui, |ui, cx| column(ui, cx, now, env, state));
+    Stack::new().fill().least_width(LeastWidth::Dialog).show(ui, |ui, cx| column(ui, cx, now, env, state));
     if !lists {
         // The request outlives every run of the table's body in this frame; the frame's last line spends it.
         state.reveal = false;
@@ -200,6 +202,9 @@ pub(super) fn recording_text(env: &Env<'_>, state: &DialogState) -> String {
         && let Some(pending) = &state.pending
     {
         return pending.chord.clone();
+    }
+    if let Some(recording) = state.recording.as_ref().filter(|recording| matches!(recording.target, Target::ClickCell { .. })) {
+        return if recording.too_many { words.up_to_three_inputs.as_str().to_owned() } else { words.press_a_button.as_str().to_owned() };
     }
     match waiting {
         Some((trigger, _)) => {
