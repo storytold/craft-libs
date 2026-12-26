@@ -656,6 +656,8 @@ pub(crate) trait ErasedPass<'a> {
     fn shows_label(&self) -> bool;
     /// `Component::tooltip_anchor`.
     fn tooltip_anchor(&self) -> Option<Rect>;
+    /// `Component::flips_on_activation` at the focused part.
+    fn flips_on_activation(&self) -> bool;
     fn activated(&self) -> bool;
     /// Whether the pass's events moved the value.
     fn changed(&self) -> bool;
@@ -760,10 +762,16 @@ struct Pass<'p, 'r, 'a> {
     injected: Option<commands::FireSource>,
 }
 
-/// A component wider than its room widens the flow `Ui` it was placed in, toward the end of the line.
-fn expand_for_overflow(ui: &mut Ui, at: ShowAt, rect: Rect, overflow: f32, rtl: bool) {
+/// A component wider than its room widens the flow `Ui` it was placed in under `place`, toward the end of the line, or the
+/// `Grid` that counts its cells itself (`layout::report_overhang`).
+fn expand_for_overflow(ui: &mut Ui, (at, place): (ShowAt, &Env), rect: Rect, overflow: f32, rtl: bool) {
     if overflow > 0.0 && matches!(at, ShowAt::Flow) {
-        ui.expand_to_include_x(if rtl { rect.min.x - overflow } else { rect.max.x + overflow });
+        let end = if rtl { rect.min.x - overflow } else { rect.max.x + overflow };
+        let mut content = rect;
+        content.extend_with_x(end);
+        if !crate::layout::report_overhang(ui.ctx(), place, content) {
+            ui.expand_to_include_x(end);
+        }
     }
 }
 
@@ -917,16 +925,24 @@ fn declared_with(parts: &PartsStep, has: impl Fn(&super::cx::PartExtras) -> bool
 }
 
 /// The activation this pass: none for a component that takes none; a key or AccessKit activation of a member
-/// (`keyed`); else the click, or the release of a press that opened a popup and ended over this row. A pointer
+/// (`keyed`, which tells whether auto-repeats of a held key alone gave it); else the click, or the release of a press that opened a popup and ended over this row. A pointer
 /// activation carries the modifiers of the release that ended the primary press (`PointerFrame::click_mods`), not the
 /// ones still held when the pass runs: an Alt-click whose Alt goes up in the same frame is an Alt-click, and another
 /// button's release later in that pass does not take its modifiers.
-fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, keyed: bool, root_sense: Sense, clicked: bool) -> Option<Activation> {
+fn activation_of(
+    ctx: &Context,
+    ui: &Ui,
+    rect: Rect,
+    resolved: &Resolved<'_>,
+    keyed: Option<bool>,
+    root_sense: Sense,
+    clicked: bool,
+) -> Option<Activation> {
     if !steps::takes_activation(resolved) {
         return None;
     }
-    if keyed {
-        return Some(steps::key_activation(ctx));
+    if keyed == Some(false) {
+        return Some(steps::key_activation(ctx, false));
     }
     // A release over the part clipped out of a scroll view is on whatever lies there, not on the part.
     let released = root_sense.contains(Sense::CLICK)
@@ -935,11 +951,13 @@ fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, ke
             ui.layer_id(),
             crate::runtime::egui::areas::layer_to_screen(ctx, ui.layer_id()) * rect.intersect(ui.clip_rect()),
         );
-    (clicked || released).then(|| Activation {
+    let pointer = (clicked || released).then(|| Activation {
         by_key: false,
         mods: crate::runtime::pointer::with_frame(ctx, |frame, _| frame.map_or(craft_keymap::Mods::NONE, |frame| frame.click_mods)),
         repeat: false,
-    })
+    });
+    // A click in the pass of a repeat counts: a component that flips leaves the repeat out.
+    pointer.or_else(|| keyed.map(|repeat| steps::key_activation(ctx, repeat)))
 }
 
 /// Step 8: the sense of a root, a member of an arena, or a component with nothing to sense.
@@ -1252,7 +1270,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // root, or a fill-width one held at its measured width. A root that fills the flow keeps to the room it fills, and
     // a unit its row dropped takes no place.
     let overflow = if !p.dropped && (held || !p.p.fills_width()) { p.p.overflow() } else { 0.0 };
-    expand_for_overflow(ui, host_at.unwrap_or(p.at), rect, overflow, rtl);
+    expand_for_overflow(ui, (host_at.unwrap_or(p.at), place), rect, overflow, rtl);
     // The component sits where the interface puts it; a component whose axis keeps its order flows its content left to right.
     let rtl = rtl && !resolved.ltr_axis;
     // A sizing pass of the parent or host `Ui` allocates the size and stops: no parts, no body, and the stage
@@ -1402,7 +1420,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     core.press = press;
     core.member_of = member.map(|arena| arena.0);
     // A key or AccessKit activation of a member reaches its arena root, which names the member.
-    let keyed = member.is_some_and(|arena| keys::activated_member(&ctx, arena.0) == Some(id));
+    let keyed = member.filter(|arena| keys::activated_member(&ctx, arena.0) == Some(id)).map(|arena| keys::member_repeats(&ctx, arena.0));
     core.activation = activation_of(&ctx, ui, hit, resolved, keyed, root_sense, activation);
     core.activated_member = activated_member.or_else(|| arena.then(|| keys::activated_member(&ctx, id)).flatten());
     // A session member with no focused part takes the canvas's and the window's Enter, Escape and arrows first.
@@ -1480,7 +1498,8 @@ fn update_steps(p: &mut Pass<'_, '_, '_>, env: &Env, h: &HostStep) {
     // 9 update
     p.trace.mark(Step::Update);
     e.gesture_gate();
-    steps::update_inputs(e.core());
+    let flips = e.flips_on_activation();
+    steps::update_inputs(e.core(), flips);
     overlay::drive_toggles(e.core(), facts.overlays, facts.name);
     e.edit_intents();
     e.scrub_by_label();
@@ -1735,6 +1754,9 @@ fn report_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
     let injected = e.core().injected.take().filter(|_| fires);
     if (natural || injected.is_some()) && !e.core_ref().keep_open {
         crate::runtime::overlay::note_activated(ctx, id);
+    }
+    if e.core_ref().activation.is_some_and(|activation| activation.repeat) {
+        crate::runtime::overlay::note_repeat(ctx, id);
     }
     p.activated |= natural || injected.is_some();
     p.injected = p.injected.or(injected);

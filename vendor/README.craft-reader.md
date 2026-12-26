@@ -504,6 +504,14 @@ property list (ISO 32000-2 §14.9.2), inline or named in the resources' `/Proper
 `begin_marked_content` and `actual_text`. It defaults to a no-op. Test:
 `marked_content_tests::a_sequences_language_reaches_the_device`.
 
+Text operators, marked `Craft patch (text operators)` in hayro-interpret `context.rs`, `device.rs`,
+`interpret/{mod,state,text}.rs`, `font/{mod,type3}.rs` and `pattern.rs`: `Device::begin_text_object`
+and `end_text_object` are called at `BT` and `ET` (a text object without an `ET` ends at the next
+`BT` or with its content stream), and `begin_text_show` and `end_text_show` round
+the glyphs of each `Tj`, `TJ`, `'` and `"`. `TextShow` holds the operator's text knockout (`TK` of a
+graphics state parameter dictionary, ISO 32000-2 §9.3.8) and the constant alpha that it fills with
+and that it strokes with, if it does. All four default to no-ops. Tests: `text_operator_tests`.
+
 Repair scan, ported from PdfCraft [4a0b1dd1](https://github.com/storytold/pdfcraft/commit/4a0b1dd15)
 (hayro-syntax patch 34, `xref.rs`, #5580): in a table rebuilt by scanning the file, an object whose
 header names a generation the reference does not (`3 99999 obj`, or `3 18446744073709551616 obj` as in
