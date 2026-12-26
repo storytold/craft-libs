@@ -49,7 +49,10 @@
 //!    symlink or a Windows junction anywhere under `root`, dangling or not,
 //!    cannot walk resolution above `root`: there is no separate "is this
 //!    still inside the root" check with a window for the directory tree to
-//!    change underneath it, because the one resolution *is* the open.
+//!    change underneath it, because the one resolution *is* the open. On
+//!    Windows a listing and each call that creates, renames, links or removes
+//!    a name take paths. They get the path of the folder `cap_std` opened,
+//!    read back from that handle, on a network share too.
 //!
 //! A hard link is not a symlink and `cap_std` does not refuse one; the inode
 //! it names is an ordinary file from inside the sandbox. [`write`] protects
@@ -60,14 +63,17 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{Read as _, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cap_std::fs::{Dir, OpenOptions};
+use craft_atomic::{RenameRetry, retry_rename};
 use craft_cloud::{Capability, Entry, EntryKind};
 use craft_ui::cloud::{Account, CloudBackend, Event, Fault, Job, Post};
+
+mod names;
 
 /// Where "the cloud" lives for this backend: one directory on disk.
 pub struct LocalBackend {
@@ -193,12 +199,16 @@ fn confine_segment(segment: &str) -> Result<&str, Fault> {
 /// without a trailing extension (`CON`, `con.txt`, ...). Checked on every
 /// platform: a name chosen here can end up read on a Windows client too.
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3",
-    "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²",
+    "COM³", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
 ];
 
+/// Whether the part of `name` before its first dot is a device name. Windows
+/// ignores spaces at the end of that part, so `NUL .txt` is one too. On Windows
+/// `cap_std` ignores all Unicode whitespace there and refuses to open the file,
+/// so this does the same: a new file under such a name could not be read again.
 fn is_windows_reserved_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name);
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
     WINDOWS_RESERVED_NAMES.iter().any(|reserved| stem.eq_ignore_ascii_case(reserved))
 }
 
@@ -267,8 +277,7 @@ fn io_fault(error: &std::io::Error) -> Fault {
 fn list(root: &Path, path: &str) -> Result<Vec<Entry>, Fault> {
     let rel = relative(path)?;
     let dir = open_root(root)?;
-    let read = if rel.as_os_str().is_empty() { dir.entries() } else { dir.read_dir(&rel) };
-    let read = read.map_err(|error| io_fault(&error))?;
+    let read = names::entries(&dir, &rel).map_err(|error| io_fault(&error))?;
     let mut entries = Vec::new();
     for item in read {
         let item = item.map_err(|error| io_fault(&error))?;
@@ -348,7 +357,7 @@ fn write(root: &Path, entry: &Entry, bytes: &[u8]) -> Result<Entry, Fault> {
     let dir = open_root(root)?;
     check_unchanged(&dir, &rel, entry)?;
     if let Some(parent) = rel.parent() {
-        dir.create_dir_all(parent).map_err(|error| io_fault(&error))?;
+        names::create_dir_all(&dir, parent).map_err(|error| io_fault(&error))?;
     }
     let meta = write_replacing(&dir, &rel, bytes, || check_unchanged(&dir, &rel, entry))?;
     Ok(Entry { size: Some(meta.len()), etag: Some(etag_of(&meta)), ..entry.clone() })
@@ -367,14 +376,15 @@ fn check_unchanged(dir: &Dir, rel: &Path, entry: &Entry) -> Result<(), Fault> {
 }
 
 /// Held by [`write_replacing`] from its last check until the rename is done
-/// and the new file's metadata is read, and by [`create_in_place`] from the
-/// moment it creates its file until the file is complete or removed. No other
-/// save in this process can change the file between a save's check and its
-/// rename, a save cannot replace a file that `create_in_place` is still
-/// writing, and `create_in_place` cannot remove a replacement when its own
-/// write fails. The temporary file is written and synced before the lock is
-/// taken, so a slow save does not hold up the others. Another process writing
-/// the same folder is not covered.
+/// and the new file's metadata is read, by [`place_new`] while a new file gets
+/// its name, and by [`create_in_place`] from the moment it creates its file
+/// until the file is complete or removed. No other save in this process can
+/// change or create the file between a save's check and its rename, a save
+/// cannot replace a file that `create_in_place` is still writing, and
+/// `create_in_place` cannot remove a replacement when its own write fails. The
+/// temporary file is written and synced before the lock is taken, so a slow
+/// save does not hold up the others. Another process writing the same folder
+/// is not covered.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// The next in a run of sibling temporary names, unique within this process.
@@ -467,7 +477,7 @@ fn write_replacing(dir: &Dir, rel: &Path, bytes: &[u8], check: impl FnOnce() -> 
     let written = handle.write_all(bytes).map_err(|error| io_fault(&error)).and_then(|()| handle.sync_all().map_err(|error| io_fault(&error)));
     drop(handle);
     if let Err(fault) = written {
-        let _ = dir.remove_file(&temp_rel);
+        remove_temp(dir, &temp_rel);
         return Err(fault);
     }
     #[cfg(test)]
@@ -477,12 +487,12 @@ fn write_replacing(dir: &Dir, rel: &Path, bytes: &[u8], check: impl FnOnce() -> 
         check().and_then(|()| {
             #[cfg(test)]
             tests::after_check();
-            dir.rename(&temp_rel, dir, rel).map_err(|error| io_fault(&error))?;
+            names::rename(dir, &temp_rel, rel).map_err(|error| io_fault(&error))?;
             dir.metadata(rel).map_err(|error| io_fault(&error))
         })
     };
     if published.is_err() {
-        let _ = dir.remove_file(&temp_rel);
+        remove_temp(dir, &temp_rel);
     }
     published
 }
@@ -500,10 +510,10 @@ fn create(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<Entry, 
     fs::create_dir_all(root).map_err(|error| io_fault(&error))?;
     let dir = open_root(root)?;
     let rel_folder = relative(folder)?;
-    dir.create_dir_all(&rel_folder).map_err(|error| io_fault(&error))?;
+    names::create_dir_all(&dir, &rel_folder).map_err(|error| io_fault(&error))?;
     let rel = rel_folder.join(name);
-    // A taken name is refused before any bytes are written. The hard link
-    // below is still the check that settles a race.
+    // A taken name is refused before any bytes are written. `place_new` below
+    // is still the check that settles a race.
     match dir.symlink_metadata(&rel) {
         Ok(_) => return Err(Fault::Refused(format!("{name} already exists"))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -517,30 +527,24 @@ fn create(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<Entry, 
     let written = write_new(&mut handle, bytes).and_then(|()| sync_new(&handle));
     drop(handle);
     if let Err(fault) = written {
-        let _ = dir.remove_file(&temp_rel);
+        remove_temp(&dir, &temp_rel);
         return Err(fault);
     }
-    // The finished file takes `name` with a hard link, not an `exists` check
-    // ahead of a rename: two creates of the same name racing both see "not
-    // there yet" otherwise, and the second silently replaces the first. A link
-    // fails when the name is taken, so the loser gets an error instead of a
-    // chance to overwrite the winner. It also fails when `name` already exists
-    // as a symlink, dangling or not.
-    #[cfg(not(test))]
-    let linked = dir.hard_link(&temp_rel, &dir, &rel);
     #[cfg(test)]
-    let linked = if tests::NO_HARD_LINKS.with(std::cell::Cell::get) {
-        Err(std::io::Error::other("no hard links"))
-    } else {
-        dir.hard_link(&temp_rel, &dir, &rel)
-    };
-    let _ = dir.remove_file(&temp_rel);
-    match linked {
+    tests::before_place();
+    // The finished file takes `name` in a step that fails when the name is
+    // taken, not an `exists` check ahead of a plain rename: two creates of the
+    // same name racing both see "not there yet" otherwise, and the second
+    // silently replaces the first. The loser gets an error instead of a chance
+    // to overwrite the winner.
+    match place_new(&dir, &temp_rel, &rel) {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Err(Fault::Refused(format!("{name} already exists"))),
-        // A filesystem without hard links (FAT, some network shares): the
-        // temporary copy is gone by now, and the file is created in place.
-        Err(_) => create_in_place(&dir, &rel, name, bytes)?,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(Fault::Refused(format!("{name} already exists"))),
+        // A filesystem with neither step `place_new` tries: the temporary
+        // copy is gone by now, and the file is created in place.
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => create_in_place(&dir, &rel, name, bytes)?,
+        // The filesystem has the rename and it failed, so the save fails too.
+        Err(error) => return Err(io_fault(&error)),
     }
     let meta = dir.metadata(&rel).map_err(|error| io_fault(&error))?;
     let id = child_path(folder, name);
@@ -559,8 +563,182 @@ fn create(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<Entry, 
     })
 }
 
+/// Gives the finished temporary file `temp_rel` the name `rel` in one step, so
+/// a reader finds no file there or the whole one. When something has that name
+/// already, a dangling link included, it stays as it is and the error is of
+/// kind `AlreadyExists`. An error of kind `Unsupported` means that neither step
+/// below is available here.
+///
+/// This is a hard link, or on a filesystem without them (FAT, some network
+/// shares) a rename that never replaces a file. On Windows both are tried again
+/// when the rename is refused while another program, such as a virus scanner,
+/// holds the temporary file. The temporary name is gone afterwards: the rename
+/// takes it away, and [`remove_temp`] removes it in every other case.
+fn place_new(dir: &Dir, temp_rel: &Path, rel: &Path) -> io::Result<()> {
+    let mut renamed = false;
+    // Each try takes the lock for itself, so other saves go on in the pauses.
+    let placed = retry_rename(RenameRetry::platform(), || {
+        let _placing = WRITE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(test)]
+        tests::placing();
+        match link_new(dir, temp_rel, rel) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                rename_new(dir, temp_rel, rel)?;
+                renamed = true;
+                Ok(())
+            }
+            linked => linked,
+        }
+    });
+    if !renamed {
+        remove_temp(dir, temp_rel);
+    }
+    placed
+}
+
+/// Renames `temp_rel` to `rel`, a name in the same folder, without ever
+/// replacing a file. The folder is opened through `dir`, so it is confined to
+/// the root like every other path here. `Unsupported` where the system or the
+/// filesystem has no such rename, and for a temporary file that a network share
+/// marked hidden for the dot its name starts with, because the document could
+/// stay hidden. A rename that fails for another reason keeps its own error.
+fn rename_new(dir: &Dir, temp_rel: &Path, rel: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(kind) = tests::REFUSED_RENAME.with(std::cell::Cell::get) {
+        return Err(io::Error::from(kind));
+    }
+    let (Some(from), Some(to)) = (temp_rel.file_name(), rel.file_name()) else {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    };
+    #[cfg(any(windows, target_vendor = "apple"))]
+    if marked_hidden(&dir.open(temp_rel)?.into_std().metadata()?) {
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    }
+    rename_new_in(names::parent(dir, rel)?, from, to)
+}
+
+/// Whether a file has the hidden attribute.
+#[cfg(windows)]
+fn marked_hidden(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
+}
+
+/// Whether a file has the hidden flag.
+#[cfg(target_vendor = "apple")]
+fn marked_hidden(meta: &fs::Metadata) -> bool {
+    use std::os::darwin::fs::MetadataExt as _;
+    const UF_HIDDEN: u32 = 0x8000;
+    meta.st_flags() & UF_HIDDEN != 0
+}
+
+/// [`rename_new`] with `RENAME_NOREPLACE`, which is `RENAME_EXCL` on Apple
+/// platforms.
+///
+/// Linux does not get it on an SMB mount. Its SMB client accepts the flag and
+/// looks for the name itself, then asks the server for a rename that replaces
+/// a file, so one that another computer created in between would be lost.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+fn rename_new_in(folder: Dir, from: &OsStr, to: &OsStr) -> io::Result<()> {
+    use rustix::fs::{RenameFlags, renameat_with};
+    #[cfg(target_os = "linux")]
+    {
+        const CIFS_MAGIC_NUMBER: u32 = 0xFF53_4D42;
+        const SMB2_MAGIC_NUMBER: u32 = 0xFE53_4D42;
+        // The field's type differs by architecture; both numbers are 32-bit.
+        if matches!(rustix::fs::fstatfs(&folder)?.f_type as u32, CIFS_MAGIC_NUMBER | SMB2_MAGIC_NUMBER) {
+            return Err(io::Error::from(io::ErrorKind::Unsupported));
+        }
+    }
+    renameat_with(&folder, from, &folder, to, RenameFlags::NOREPLACE).map_err(rename_error)
+}
+
+/// The error of a refused `RENAME_NOREPLACE`: `Unsupported` when the kernel or
+/// the filesystem does not have it. Linux answers `EINVAL` for a filesystem
+/// that does not know the flag, and Apple platforms answer `ENOTSUP`.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+fn rename_error(errno: rustix::io::Errno) -> io::Error {
+    use rustix::io::Errno;
+    let error = io::Error::from(errno);
+    if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&errno) {
+        return io::Error::new(io::ErrorKind::Unsupported, error);
+    }
+    error
+}
+
+/// [`rename_new`] with `MoveFileExW` and no replace flag. That call takes
+/// paths, so the folder's path is read back from its open handle, as in
+/// [`names`]. `cap_std` opens a folder without
+/// `FILE_SHARE_DELETE`, so it cannot be moved or replaced until `folder`
+/// is closed after the rename.
+///
+/// The path read back starts with `\\?\`, which makes Windows keep a dot or a
+/// space at the end of a name. Such a name is `Unsupported` here and
+/// [`create_in_place`] makes the file. That prefix also
+/// makes a device name an ordinary file name, which is why [`confine_name`]
+/// refuses all of them first.
+#[cfg(windows)]
+fn rename_new_in(folder: Dir, from: &OsStr, to: &OsStr) -> io::Result<()> {
+    if to.to_string_lossy().ends_with(['.', ' ']) {
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    }
+    let folder = folder.into_std_file();
+    // Some RAM disks and virtual drives have no path for an open folder. The
+    // rename cannot be tried there, and `create_in_place` needs no path.
+    let path = winx::file::get_file_path(&folder).map_err(|error| io::Error::new(io::ErrorKind::Unsupported, error))?;
+    craft_win32::security::rename_new(&path.join(from), &path.join(to)).map_err(rename_error)
+}
+
+/// The error of a refused `MoveFileExW`: `Unsupported` when the filesystem
+/// does not have the operation.
+#[cfg(windows)]
+fn rename_error(error: io::Error) -> io::Error {
+    const ERROR_INVALID_FUNCTION: i32 = 1;
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+    const ERROR_CALL_NOT_IMPLEMENTED: i32 = 120;
+    if matches!(error.raw_os_error(), Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_CALL_NOT_IMPLEMENTED)) {
+        return io::Error::new(io::ErrorKind::Unsupported, error);
+    }
+    error
+}
+
+/// This system has no rename that refuses to replace a file. Android is one of
+/// them: its app sandbox ends a process for a system call it does not list.
+#[cfg(not(any(target_os = "linux", target_vendor = "apple", windows)))]
+fn rename_new_in(_: Dir, _: &OsStr, _: &OsStr) -> io::Result<()> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+/// Gives the file `temp_rel` the second name `rel`, which fails when `rel`
+/// exists. On Windows a temporary file that a network share marked hidden gets
+/// none, as in [`rename_new`].
+fn link_new(dir: &Dir, temp_rel: &Path, rel: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if tests::NO_HARD_LINKS.with(std::cell::Cell::get) {
+        return Err(io::Error::other("no hard links"));
+    }
+    #[cfg(windows)]
+    if dir.open(temp_rel).and_then(|file| file.into_std().metadata()).is_ok_and(|meta| marked_hidden(&meta)) {
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    }
+    names::hard_link(dir, temp_rel, rel)
+}
+
+/// Removes a temporary file of this call. On Windows a removal that is refused
+/// while another program holds the file is tried again, so the file is not
+/// left beside the documents.
+fn remove_temp(dir: &Dir, temp_rel: &Path) {
+    let _ = retry_rename(RenameRetry::platform(), || {
+        #[cfg(all(test, windows))]
+        tests::held_removal()?;
+        names::remove_file(dir, temp_rel)
+    });
+}
+
 /// Creates `rel` with `create_new` and writes `bytes` into it, for a
-/// filesystem where [`create`] cannot publish with a hard link. `create_new`
+/// filesystem where [`place_new`] has neither a hard link nor its rename.
+/// Another program can read this file before it is whole. `create_new`
 /// opens and creates in one step, so a name that is taken, or that exists as
 /// a symlink, is refused instead of overwritten. The bytes are synced, so a
 /// share that reports a full disk only at sync is a failed create. When the
@@ -581,7 +759,7 @@ fn create_in_place(dir: &Dir, rel: &Path, name: &str, bytes: &[u8]) -> Result<()
     #[cfg(test)]
     tests::in_place_finished();
     if written.is_err() {
-        let _ = dir.remove_file(rel);
+        let _ = names::remove_file(dir, rel);
     }
     written
 }
@@ -702,9 +880,19 @@ mod tests {
         /// When set to n, the nth [`write_new`] call on this thread from now
         /// writes half its bytes and fails. 0 turns it off.
         pub(super) static FAIL_CREATE_WRITE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
-        /// Makes [`create`] on this thread take the path for a filesystem
-        /// without hard links.
+        /// Makes [`link_new`] on this thread fail as on a filesystem without
+        /// hard links.
         pub(super) static NO_HARD_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Makes [`rename_new`] on this thread fail with this kind of error.
+        /// `Unsupported` is a filesystem without a rename that refuses to
+        /// replace a file.
+        pub(super) static REFUSED_RENAME: std::cell::Cell<Option<io::ErrorKind>> = const { std::cell::Cell::new(None) };
+        /// Run once by [`create`] on this thread when its temporary file is
+        /// finished, before the file gets its name.
+        static BEFORE_PLACE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+        /// Run once by [`place_new`] on this thread right before the file gets
+        /// its name.
+        static PLACING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
         /// Makes [`open_temp`] on this thread use 0 for its clock part.
         pub(super) static FIXED_TEMP_CLOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// When set to n, the nth [`sync_new`] call on this thread from now
@@ -721,8 +909,212 @@ mod tests {
         }
     }
 
+    pub(super) fn before_place() {
+        if let Some(hook) = BEFORE_PLACE.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
+    }
+
+    pub(super) fn placing() {
+        if let Some(hook) = PLACING.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
+    }
+
+    /// A save of a document that was deleted passes its check when it finds no
+    /// file. A new file must not get that name before the save's rename, which
+    /// would replace it with both reporting success.
+    #[cfg(any(target_os = "linux", target_vendor = "apple", windows))]
     #[test]
-    fn without_hard_links_a_failed_sync_leaves_no_file_and_keeps_a_concurrent_save() {
+    fn a_new_file_gets_its_name_under_the_write_lock() {
+        let _serial = TEMP_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for hard_links in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().to_path_buf();
+            let held = std::rc::Rc::new(std::cell::Cell::new(false));
+            let saver = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let (seen_held, seen_saver) = (held.clone(), saver.clone());
+            PLACING.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    seen_held.set(WRITE_LOCK.try_lock().is_err());
+                    *seen_saver.borrow_mut() = Some(std::thread::spawn(move || write(&path, &entry_for("/Minutes.txt"), b"a deleted document")));
+                }));
+            });
+            let made = on_a_filesystem(true, hard_links, || create(root.path(), "", "Minutes.txt", b"the new document"));
+
+            made.unwrap();
+            assert!(held.get(), "hard links: {hard_links}: the file gets its name under the write lock");
+            let saved = saver.borrow_mut().take().unwrap().join().unwrap();
+            assert!(matches!(saved, Err(Fault::Conflict)), "hard links: {hard_links}: the save found the new file: {saved:?}");
+            assert_eq!(std::fs::read(root.path().join("Minutes.txt")).unwrap(), b"the new document");
+        }
+    }
+
+    /// Runs `body` with [`create`] on this thread seeing a filesystem with or
+    /// without a rename that refuses to replace a file, and with or without
+    /// hard links.
+    fn on_a_filesystem<T>(exclusive_renames: bool, hard_links: bool, body: impl FnOnce() -> T) -> T {
+        REFUSED_RENAME.with(|refused| refused.set((!exclusive_renames).then_some(io::ErrorKind::Unsupported)));
+        NO_HARD_LINKS.with(|off| off.set(!hard_links));
+        let result = body();
+        REFUSED_RENAME.with(|refused| refused.set(None));
+        NO_HARD_LINKS.with(|off| off.set(false));
+        result
+    }
+
+    fn names_in(root: &Path) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(root).unwrap().map(|item| item.unwrap().file_name()).collect()
+    }
+
+    /// Without hard links the finished temporary file itself gets the new
+    /// name, so no reader finds a partly written file there.
+    #[cfg(any(target_os = "linux", target_vendor = "apple", windows))]
+    #[test]
+    fn without_hard_links_a_new_file_is_not_written_under_its_own_name() {
+        let _serial = TEMP_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        for folder in ["", "/Archive"] {
+            let in_place = std::rc::Rc::new(std::cell::Cell::new(false));
+            let seen = in_place.clone();
+            IN_PLACE_FINISHED.with(|hook| *hook.borrow_mut() = Some(Box::new(move || seen.set(true))));
+            let made = on_a_filesystem(true, false, || create(root.path(), folder, "Minutes.txt", b"the whole document"));
+            IN_PLACE_FINISHED.with(|hook| hook.borrow_mut().take());
+
+            let made = made.unwrap();
+            assert!(!in_place.get(), "in {folder:?} the bytes were written under the final name, readable before they were whole");
+            assert_eq!(made.size, Some(18));
+            let folder = root.path().join(folder.trim_start_matches('/'));
+            assert_eq!(std::fs::read(folder.join("Minutes.txt")).unwrap(), b"the whole document");
+            assert!(names_in(&folder).iter().all(|name| !is_temp_name(&name.to_string_lossy())), "no temporary file is left in {}", folder.display());
+        }
+    }
+
+    /// A rename that the filesystem has and that fails is a failed save. Writing
+    /// the file in place instead could show another program half of it.
+    #[test]
+    fn a_rename_that_fails_does_not_write_the_file_in_place() {
+        let _serial = TEMP_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        NO_HARD_LINKS.with(|off| off.set(true));
+        REFUSED_RENAME.with(|refused| refused.set(Some(io::ErrorKind::StorageFull)));
+        let failed = create(root.path(), "", "Minutes.txt", b"the whole document");
+        REFUSED_RENAME.with(|refused| refused.set(None));
+        NO_HARD_LINKS.with(|off| off.set(false));
+
+        assert!(matches!(failed, Err(Fault::Unreachable(_))), "the save reports the failed rename: {failed:?}");
+        assert!(names_in(root.path()).is_empty(), "neither the document nor its temporary file is there");
+    }
+
+    /// Only the errors of a filesystem without the rename let `create` write
+    /// the file in place.
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[test]
+    fn only_a_missing_rename_counts_as_unsupported() {
+        use rustix::io::Errno;
+        for missing in [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP] {
+            assert_eq!(rename_error(missing).kind(), io::ErrorKind::Unsupported, "{missing:?}");
+        }
+        for failed in [Errno::IO, Errno::ACCESS, Errno::PERM, Errno::NOSPC, Errno::ROFS, Errno::NOENT] {
+            assert_ne!(rename_error(failed).kind(), io::ErrorKind::Unsupported, "{failed:?}");
+        }
+        assert_eq!(rename_error(Errno::EXIST).kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    /// Only the errors of a filesystem without the rename let `create` write
+    /// the file in place. A sharing violation keeps its code, which is how
+    /// `retry_rename` finds it.
+    #[cfg(windows)]
+    #[test]
+    fn only_a_missing_rename_counts_as_unsupported() {
+        for missing in [1, 50, 120] {
+            assert_eq!(rename_error(io::Error::from_raw_os_error(missing)).kind(), io::ErrorKind::Unsupported, "error {missing}");
+        }
+        for failed in [2, 5, 32, 33, 112, 1117] {
+            let error = rename_error(io::Error::from_raw_os_error(failed));
+            assert_eq!(error.raw_os_error(), Some(failed));
+            assert_ne!(error.kind(), io::ErrorKind::Unsupported, "error {failed}");
+        }
+        assert_eq!(rename_error(io::Error::from_raw_os_error(183)).kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    /// The other program's file appears after `create` found the name free, so
+    /// only the step that places the file can refuse it.
+    #[test]
+    fn a_file_another_program_creates_meanwhile_is_never_replaced() {
+        let _serial = TEMP_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (exclusive_renames, hard_links) in [(true, true), (true, false), (false, true), (false, false)] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("Minutes.txt");
+            let theirs = path.clone();
+            BEFORE_PLACE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || std::fs::write(&theirs, b"theirs").unwrap())));
+            let refused = on_a_filesystem(exclusive_renames, hard_links, || create(root.path(), "", "Minutes.txt", b"ours"));
+
+            let case = format!("exclusive renames: {exclusive_renames}, hard links: {hard_links}");
+            assert!(matches!(&refused, Err(Fault::Refused(reason)) if reason == "Minutes.txt already exists"), "{case}: {refused:?}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"theirs", "{case}");
+            assert_eq!(names_in(root.path()), ["Minutes.txt"], "{case}: the temporary file is removed");
+        }
+    }
+
+    #[cfg(windows)]
+    thread_local! {
+        /// How many more removals of a temporary file on this thread fail as
+        /// while another program holds it.
+        static HELD_REMOVALS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(windows)]
+    pub(super) fn held_removal() -> io::Result<()> {
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        HELD_REMOVALS.with(|left| match left.get() {
+            0 => Ok(()),
+            n => {
+                left.set(n - 1);
+                Err(io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION))
+            }
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_file_does_not_keep_the_hidden_mark_of_its_temporary_file() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let _serial = TEMP_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for hard_links in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().to_path_buf();
+            BEFORE_PLACE.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    // The share marks the temporary file, the only one there.
+                    let temp = path.join(&names_in(&path)[0]);
+                    std::fs::remove_file(&temp).unwrap();
+                    std::fs::OpenOptions::new().write(true).create_new(true).attributes(0x2).open(&temp).unwrap();
+                }));
+            });
+            on_a_filesystem(true, hard_links, || create(root.path(), "", "Minutes.txt", b"minutes")).unwrap();
+            let made = std::fs::metadata(root.path().join("Minutes.txt")).unwrap();
+            assert!(!marked_hidden(&made), "hard links: {hard_links}: the document is not hidden");
+            assert_eq!(std::fs::read(root.path().join("Minutes.txt")).unwrap(), b"minutes");
+            assert_eq!(names_in(root.path()), ["Minutes.txt"], "no temporary file is left");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_temporary_file_a_scanner_holds_for_a_moment_is_still_removed() {
+        let _serial = TEMP_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        HELD_REMOVALS.with(|left| left.set(2));
+        FAIL_CREATE_WRITE.with(|fail| fail.set(1));
+        let failed = create(root.path(), "", "Minutes.txt", b"the whole document");
+        FAIL_CREATE_WRITE.with(|fail| fail.set(0));
+        assert!(matches!(failed, Err(Fault::Unreachable(_))));
+        assert_eq!(HELD_REMOVALS.with(std::cell::Cell::take), 0, "both refused removals were tried again");
+        assert!(names_in(root.path()).is_empty(), "no temporary file is left");
+    }
+
+    #[test]
+    fn a_file_created_in_place_whose_sync_fails_is_removed_and_a_concurrent_save_is_kept() {
         let _serial = TEMP_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = tempfile::tempdir().unwrap();
         let path = root.path().to_path_buf();
@@ -740,12 +1132,10 @@ mod tests {
                 }));
             }));
         });
-        NO_HARD_LINKS.with(|off| off.set(true));
         // The temporary copy syncs, then the in-place file's sync fails.
         FAIL_CREATE_SYNC.with(|fail| fail.set(2));
-        let failed = create(root.path(), "", "Minutes.txt", b"the whole document");
+        let failed = on_a_filesystem(false, false, || create(root.path(), "", "Minutes.txt", b"the whole document"));
         FAIL_CREATE_SYNC.with(|fail| fail.set(0));
-        NO_HARD_LINKS.with(|off| off.set(false));
 
         assert!(matches!(failed, Err(Fault::Unreachable(_))), "a failed sync is a failed create: {failed:?}");
         assert!(held.get(), "the in-place file is written and removed under the write lock");
@@ -833,17 +1223,18 @@ mod tests {
     }
 
     #[test]
-    fn without_hard_links_a_create_still_refuses_a_taken_name_and_cleans_up() {
+    fn a_create_in_place_still_refuses_a_taken_name_and_cleans_up() {
         let _serial = TEMP_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = tempfile::tempdir().unwrap();
-        NO_HARD_LINKS.with(|off| off.set(true));
-        let made = create(root.path(), "", "Minutes.txt", b"first");
-        let taken = create(root.path(), "", "Minutes.txt", b"second");
-        // The temporary copy is written, then the in-place write fails.
-        FAIL_CREATE_WRITE.with(|fail| fail.set(2));
-        let failed = create(root.path(), "", "Agenda.txt", b"the whole agenda");
-        FAIL_CREATE_WRITE.with(|fail| fail.set(0));
-        NO_HARD_LINKS.with(|off| off.set(false));
+        let (made, taken, failed) = on_a_filesystem(false, false, || {
+            let made = create(root.path(), "", "Minutes.txt", b"first");
+            let taken = create(root.path(), "", "Minutes.txt", b"second");
+            // The temporary copy is written, then the in-place write fails.
+            FAIL_CREATE_WRITE.with(|fail| fail.set(2));
+            let failed = create(root.path(), "", "Agenda.txt", b"the whole agenda");
+            FAIL_CREATE_WRITE.with(|fail| fail.set(0));
+            (made, taken, failed)
+        });
 
         assert_eq!(made.unwrap().size, Some(5));
         assert!(matches!(taken, Err(Fault::Refused(_))));
@@ -924,8 +1315,12 @@ mod tests {
 
     #[test]
     fn confine_name_refuses_windows_reserved_device_names() {
-        for bad in ["CON", "con", "con.txt", "NUL", "COM1", "lpt9.log", "CONIN$"] {
+        for bad in ["CON", "con", "con.txt", "NUL", "COM1", "lpt9.log", "CONIN$", "NUL .txt", "nul ", "COM0", "com¹.txt", "LPT³"] {
             assert!(confine_name(bad).is_err(), "{bad:?} names a Windows device, not a file");
+        }
+        // `cap_std` on Windows opens no file with one of these names.
+        for unreadable in ["NUL\u{a0}.txt", "con\u{3000}"] {
+            assert!(confine_name(unreadable).is_err(), "{unreadable:?} could not be read again on Windows");
         }
         for ordinary in ["console.txt", "NULLABLE.md", "COM10"] {
             assert!(confine_name(ordinary).is_ok(), "{ordinary} only resembles a reserved name");

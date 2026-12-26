@@ -26,7 +26,7 @@ use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
 use super::clips::context_menu;
 use super::{TimeAxis, label_palette, time_axis};
-use crate::clips::{SnapTargets, snap_time};
+use crate::clips::{SnapTargets, snap_time_where};
 use crate::markers::{Marker, MarkerColor, MarkerId};
 use crate::time::Tick;
 use crate::timecode::format_time;
@@ -204,6 +204,8 @@ pub struct MarkerStripStyle {
     name_fill: StyleColor,
     /// The outline of that box.
     name_edge: StyleColor,
+    /// The name in a flag's tag over a lane, on the marker's colour.
+    tag_text: StyleColor,
     /// The bin's glyph, idle and while a marker is dragged out of it.
     bin_idle: StyleColor,
     bin_hot: StyleColor,
@@ -265,6 +267,9 @@ struct Report {
 /// right end adds one where it is dropped. Tooltips show name and comment. Keyboard: the markers are one roving
 /// group, so the strip is one Tab stop; Left / Right pick the previous / next marker, Enter opens it, Delete and
 /// Backspace delete it. AccessKit: a list box named by the strip's label, holding the markers named by name and time.
+///
+/// [`MarkerGestures::Point`] gives point markers' gestures instead, and a marker listed in [`fixed`](Self::fixed)
+/// takes no drag under either.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 pub struct MarkerStrip<'a> {
     #[common]
@@ -280,13 +285,70 @@ pub struct MarkerStrip<'a> {
     /// and its end `<panel>.markerEnd.<id>`); they are keyed under the strip's own key otherwise.
     #[prop(into)]
     marker_keys: Option<std::sync::Arc<str>>,
+    /// The markers' gestures: range markers (the default) or point markers.
+    #[prop]
+    gestures: MarkerGestures,
+    /// Each visible flag is its own Tab stop instead of sharing a roving group.
+    #[prop(flag)]
+    tab_stops: bool,
+    /// Enter seeks like a click. Ctrl+Enter (Cmd+Enter on macOS) still opens the marker.
+    #[prop(flag)]
+    enter_seeks: bool,
+    /// The markers that take no drag in any gesture; their click, double click and context still report.
+    #[prop]
+    fixed: &'a [MarkerId],
+    /// Where the flags stand: a row of their own (the default) or over a host's value lane.
+    #[prop]
+    row: MarkerRow,
     report: Report,
+}
+
+/// Where a [`MarkerStrip`]'s flags stand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MarkerRow {
+    /// A row of their own, as high as the app's [`MarkerNames`] makes the strip.
+    #[default]
+    Own,
+    /// Over a host's value lane, in the lane's rect, as one row with the lane's line (a music editor's signature flags
+    /// over its tempo line): the host shows the lane, then the strip at the lane's rect
+    /// ([`show_at`](craft_ui::contract::Show::show_at)), and the strip takes no height of its own. Each flag is a tag
+    /// in the marker's colour from its time, the name inside it, with a line down the lane at the time; only the tag
+    /// takes presses, so the lane between the flags keeps its own.
+    OverLane,
+}
+
+/// The gestures of a [`MarkerStrip`]'s markers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MarkerGestures {
+    /// Range markers: Alt-drag on a flag and a drag of an end set the duration, Cmd-click (Ctrl-click on Windows and
+    /// Linux) deletes.
+    #[default]
+    Range,
+    /// Point markers: a drag moves the marker and Alt held during it frees it from the snap; no drag sets a duration
+    /// (a marker shows no end to grab) and Cmd-click does not delete. A double click opens the marker as in `Range`.
+    Point,
 }
 
 impl<'a> MarkerStrip<'a> {
     /// A strip named `label` for `markers`.
     pub fn new(label: impl Into<Label>, markers: &'a [Marker]) -> Self {
-        MarkerStrip { common: Common::new(), markers, snap: None, bin: false, marker_keys: None, report: Report::default() }.label(label).ltr_axis()
+        MarkerStrip {
+            common: Common::new(),
+            markers,
+            snap: None,
+            bin: false,
+            marker_keys: None,
+            gestures: MarkerGestures::Range,
+            tab_stops: false,
+            enter_seeks: false,
+            fixed: &[],
+            row: MarkerRow::Own,
+            report: Report::default(),
+        }
+        .label(label)
+        .ltr_axis()
     }
 
     fn sorted(&self) -> Vec<&'a Marker> {
@@ -295,17 +357,12 @@ impl<'a> MarkerStrip<'a> {
         order
     }
 
-    /// Where a dragged time lands: on a snap target other than the marker's own place.
-    fn settle(&self, axis: &TimeAxis, reach: f32, t: Tick, own: Option<Tick>) -> Tick {
-        match self.snap {
-            Some(targets) => {
-                let mut others = SnapTargets::new();
-                others.extend(targets.times().filter(|target| Some(*target) != own));
-                // The marker's own place is filtered by value above, so no owner is skipped.
-                snap_time(&others, t.max(Tick::ZERO), &axis.view, reach).0
-            }
-            None => t.max(Tick::ZERO),
-        }
+    /// Where a dragged time lands: on a snap target other than the marker's own place; while `suspended`, where the
+    /// pointer is.
+    fn settle(&self, axis: &TimeAxis, reach: f32, t: Tick, own: Option<Tick>, suspended: bool) -> Tick {
+        let t = t.max(Tick::ZERO);
+        let Some(targets) = self.snap.filter(|_| !suspended) else { return t };
+        snap_time_where(targets, t, &axis.view, reach, |_, time| Some(time) != own).0
     }
 
     /// The marker's start and duration as drawn: the dragged marker's, while it is dragged.
@@ -316,8 +373,6 @@ impl<'a> MarkerStrip<'a> {
         }
     }
 
-    /// What a press on marker `id`'s flag asks for besides a drag: a seek, the dialog, the menu, and the marker held
-    /// under a secondary press, which `MarkerStripOutput::context_held` reports each pass until the release.
     /// A secondary press on `part`, the flag or the end of marker `id`: the marker holds the context press, and a
     /// context click opens its menu.
     fn menu_press(cx: &mut Cx<'_, Self>, id: MarkerId, part: PartRef, press: PressState, report: &mut Report) {
@@ -334,13 +389,14 @@ impl<'a> MarkerStrip<'a> {
     }
 
     /// A primary press on the flag or the end of marker `id`, both the marker's: a press seeks to its start and a double
-    /// press opens it, on either; Enter on the focused flag opens it too.
-    fn flag_press(cx: &mut Cx<'_, Self>, id: MarkerId, press: PressState, end: bool, report: &mut Report) {
-        // `Down` comes once per press (its first pass), so a press seeks once; Cmd-click deletes instead. The second
-        // press of a double click seeks again, then opens the dialog below.
+    /// press opens it, on either; Enter on the focused flag opens it too. Where `cmd_deletes`, a Cmd press seeks
+    /// nothing, as its click deletes.
+    fn flag_press(&self, cx: &mut Cx<'_, Self>, id: MarkerId, press: PressState, end: bool, cmd_deletes: bool, report: &mut Report) {
+        // `Down` comes once per press (its first pass), so a press seeks once. The second press of a double click seeks
+        // again, then opens the dialog below.
         if let PressPhase::Down { start, .. } = press.phase
             && start.button == PointerButton::Primary
-            && !press.mods.cmd
+            && !(cmd_deletes && press.mods.cmd)
         {
             report.edits.push(MarkerEdit::Pressed(id));
         }
@@ -351,7 +407,10 @@ impl<'a> MarkerStrip<'a> {
         match cx.part_activated(part) {
             // An assistive technology's click is a press: it seeks, on the end too, which the keys don't reach.
             Some(craft_ui::runtime::commands::FireSource::Access) => report.edits.push(MarkerEdit::Pressed(id)),
-            Some(craft_ui::runtime::commands::FireSource::Key) if !end => report.edits.push(MarkerEdit::Open(id)),
+            Some(craft_ui::runtime::commands::FireSource::Key) if !end => {
+                let open = !self.enter_seeks || cx.activation().is_some_and(|a| a.mods.cmd);
+                report.edits.push(if open { MarkerEdit::Open(id) } else { MarkerEdit::Pressed(id) });
+            }
             _ => {}
         }
     }
@@ -379,6 +438,17 @@ impl<'a> MarkerStrip<'a> {
         }
         let left = x - gap - width;
         (left >= clip.left()).then_some(left)
+    }
+
+    /// The name a flag over a lane (`MarkerRow::OverLane`) shows in its tag.
+    fn tag_run<'r>(marker: &'r Marker, style: &MarkerStripStyle) -> TextRun<'r> {
+        TextRun::new(marker.name.as_str()).role(TypeRole::Caption).color(style.tag_text)
+    }
+
+    /// A flag's tag over a lane in `rect`: from its time `x`, as wide as its name `text` wide with the room around it,
+    /// inset from the lane's top and bottom.
+    fn tag_rect(x: f32, text: f32, rect: Rect, style: &MarkerStripStyle) -> Rect {
+        Rect::from_min_max(pos2(x, rect.top() + style.cap_gap), pos2(x + text + 2.0 * style.pad, rect.bottom() - style.cap_gap))
     }
 
     /// The flag's outline: a tab `width` wide pointing down at `x`, `height` tall from `top`, its point at
@@ -420,6 +490,7 @@ impl Component for MarkerStrip<'_> {
             name: cx.color(tokens.color.text.normal),
             name_fill: cx.color(tokens.color.surface.sunken),
             name_edge: cx.color(tokens.color.line.control_edge),
+            tag_text: cx.color(tokens.color.text.on_accent_fill),
             bin_idle: cx.color(tokens.color.text.muted),
             bin_hot: cx.color(tokens.color.accent.indicator),
             flag_width: tokens.size.handle.md,
@@ -441,7 +512,10 @@ impl Component for MarkerStrip<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(0.0, cx.style.height)
+        match self.row {
+            MarkerRow::Own => Vec2::new(0.0, cx.style.height),
+            MarkerRow::OverLane => Vec2::ZERO,
+        }
     }
 
     /// One focusable part per marker in time order, in one roving group; the bin is pointer-only.
@@ -452,16 +526,24 @@ impl Component for MarkerStrip<'_> {
         let reached = (rect.left() - half)..=(rect.right() + half);
         for marker in self.sorted() {
             let x = axis.x_of(marker.start, rect.left());
+            // A fixed marker takes no drag: its parts sense the click, the double click and the context click only.
+            let drag = if self.fixed.contains(&marker.id) { Sense::empty() } else { Sense::DRAG };
             // A range marker whose flag is out of view keeps its end and band in view: only the flag goes.
             if reached.contains(&x) {
                 // A flag's and an end's hit areas fill the strip's rect, which a host may reach over what lies under the
                 // drawn flags (the work-area bar's top edge, `MarkerPlacement::InRuler`).
-                let hit = Rect::from_min_max(pos2(x - half, rect.top()), pos2(x + half, rect.bottom()));
+                let hit = match self.row {
+                    MarkerRow::Own => Rect::from_min_max(pos2(x - half, rect.top()), pos2(x + half, rect.bottom())),
+                    MarkerRow::OverLane => {
+                        let text = cx.layout_at(&Self::tag_run(marker, cx.style), f32::INFINITY).size().x;
+                        Self::tag_rect(x, text, rect, cx.style).intersect(rect)
+                    }
+                };
                 let tip =
                     [marker.name.as_str(), marker.comment.as_str()].iter().filter(|text| !text.is_empty()).copied().collect::<Vec<_>>().join("\n");
                 let part = cx
                     .part(MARKER.at(marker.id.0), hit)
-                    .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
+                    .sense(Sense::CLICK | drag | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                     .priority(HitPriority::new(HitLevel::Handle, 0))
                     .focusable()
                     .deletes();
@@ -470,12 +552,14 @@ impl Component for MarkerStrip<'_> {
                 }
                 any = true;
             }
-            if let Some(end) = Self::end_x(&axis, marker, rect.left()).filter(|end| reached.contains(end)) {
+            // Point markers have no end to grab: a point marker's drag never sets a length.
+            let ends = self.gestures != MarkerGestures::Point;
+            if let Some(end) = Self::end_x(&axis, marker, rect.left()).filter(|end| ends && reached.contains(end)) {
                 let hit = Rect::from_min_max(pos2(end - half, rect.top()), pos2(end + half, rect.bottom()));
                 // The end is the marker's as its flag is: it takes the click too, so a double click on it opens the
                 // marker and reaches nothing under it (the work-area bar).
                 cx.part(MARKER_END.at(marker.id.0), hit)
-                    .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
+                    .sense(Sense::CLICK | drag | Sense::CONTEXT_CLICK)
                     .priority(HitPriority::new(HitLevel::Handle, 0))
                     .cursor(CursorIcon::ResizeHorizontal)
                     .pointer_only("the marker's flag takes the keys; Alt on its drag sets the length too");
@@ -489,7 +573,7 @@ impl Component for MarkerStrip<'_> {
                 }
             }
         }
-        if any {
+        if any && !self.tab_stops {
             cx.roving(Roving::new(NavShape::Flat).arrows(Arrows::Horizontal));
         }
         if self.bin {
@@ -507,7 +591,9 @@ impl Component for MarkerStrip<'_> {
         let Some(axis) = time_axis(&cx.env) else { return };
         let (reach, strip) = (cx.style.reach, cx.rect);
         let mut report = Report::default();
+        let point = self.gestures == MarkerGestures::Point;
         for marker in self.sorted() {
+            let fixed = self.fixed.contains(&marker.id);
             let band = MARKER_RANGE.at(marker.id.0);
             if let Some(result) = cx.part_if_declared(band) {
                 let press = result.press;
@@ -518,17 +604,18 @@ impl Component for MarkerStrip<'_> {
                 let Some(result) = cx.part_if_declared(part) else { continue };
                 let press = result.press;
                 Self::menu_press(cx, marker.id, part, press, &mut report);
-                Self::flag_press(cx, marker.id, press, end, &mut report);
+                self.flag_press(cx, marker.id, press, end, !point, &mut report);
                 if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
                     continue;
                 }
                 match press.phase {
-                    PressPhase::DragStart { .. } => {
+                    PressPhase::DragStart { .. } if !fixed => {
                         let id = next_gesture_id(&cx.response.ctx);
+                        // Under `Point` Alt frees the move from the snap instead of setting a length.
                         let grab = Grab {
                             id,
                             marker: marker.id,
-                            length_drag: end || press.mods.alt,
+                            length_drag: end || (!point && press.mods.alt),
                             start: marker.start,
                             length: marker.duration,
                             now: (marker.start, marker.duration),
@@ -539,7 +626,8 @@ impl Component for MarkerStrip<'_> {
                     }
                     PressPhase::Drag { pos, .. } => {
                         if let Some(grab) = *cx.press_slot::<Grab>() {
-                            let at = self.settle(&axis, reach, axis.tick_at(pos.x, strip.left()), Some(grab.start));
+                            let suspended = point && press.mods.alt;
+                            let at = self.settle(&axis, reach, axis.tick_at(pos.x, strip.left()), Some(grab.start), suspended);
                             let span = if grab.length_drag {
                                 MarkerSpan::new(marker.id, grab.start, at.max(grab.start) - grab.start)
                             } else {
@@ -564,7 +652,7 @@ impl Component for MarkerStrip<'_> {
                             report.span = Some(EditEvent::cancel(grab.id, reason.into(), Some(Mixed::Same(before))));
                         }
                     }
-                    PressPhase::Release { click: true, .. } if !end && press.mods.cmd => report.edits.push(MarkerEdit::Delete(marker.id)),
+                    PressPhase::Release { click: true, .. } if !end && !point && press.mods.cmd => report.edits.push(MarkerEdit::Delete(marker.id)),
                     _ => {}
                 }
             }
@@ -585,10 +673,10 @@ impl Component for MarkerStrip<'_> {
             let phase = result.press.phase;
             match phase {
                 PressPhase::Drag { pos, .. } | PressPhase::DragStart { pos, .. } if strip.x_range().contains(pos.x) => {
-                    pulled.at = Some(self.settle(&axis, reach, axis.tick_at(pos.x, strip.left()), None));
+                    pulled.at = Some(self.settle(&axis, reach, axis.tick_at(pos.x, strip.left()), None, false));
                 }
                 PressPhase::Release { pos, click: false, .. } if strip.x_range().contains(pos.x) => {
-                    let at = self.settle(&axis, reach, axis.tick_at(pos.x, strip.left()), None);
+                    let at = self.settle(&axis, reach, axis.tick_at(pos.x, strip.left()), None, false);
                     report.edits.push(MarkerEdit::Add { at });
                 }
                 _ => {}
@@ -617,6 +705,23 @@ impl Component for MarkerStrip<'_> {
                 (marker, start, length)
             })
             .collect();
+        if self.row == MarkerRow::OverLane {
+            // Over a lane: the line at each flag's time down the lane, then its tag with the name inside.
+            for &(marker, start, _) in &placed {
+                let x = axis.x_of(start, rect.left());
+                let color = DataColor::new(paint_of(marker));
+                let layout = draw.layout(&Self::tag_run(marker, style), f32::INFINITY);
+                let tag = Self::tag_rect(x, layout.size().x, rect, style).intersect(rect);
+                if !tag.is_positive() {
+                    continue;
+                }
+                let line = Rect::from_min_max(pos2(x, rect.top()), pos2(x + style.cap, rect.bottom()));
+                draw.data_fill(&PaintShape::Rect(line, CornerRadius::ZERO), color);
+                draw.data_fill(&PaintShape::Rect(tag, style.radius), color);
+                draw.galley(pos2(tag.left() + style.pad, tag.center().y - layout.size().y / 2.0), &layout);
+            }
+            return;
+        }
         // The duration bars and names first, then every flag above them.
         for &(marker, start, length) in &placed {
             let x = axis.x_of(start, rect.left());
@@ -716,8 +821,10 @@ impl Component for MarkerStrip<'_> {
 
     fn finish(self, mut cx: Cx<'_, Self>) -> MarkerStripOutput {
         let Report { span, edits, context } = self.report;
-        // Read from the press slot here, not in `update`, so a pass that runs no update still reports the held marker.
-        let context_held = *cx.press_slot::<MarkerId>();
+        // Read here, not in `update`, so a pass that runs no update still reports the held marker: the one under a held
+        // secondary press, else the one whose menu the strip holds open.
+        let pressed = *cx.press_slot::<MarkerId>();
+        let context_held = pressed.or(super::keyframes::held_menu(&mut cx, context));
         MarkerStripOutput { response: cx.response.clone(), span, edits, context, context_held }
     }
 }
@@ -734,7 +841,9 @@ pub struct MarkerStripOutput {
     pub edits: Vec<MarkerEdit>,
     /// The marker that asked for its menu; the app opens it.
     pub context: Option<MarkerId>,
-    /// The marker under a held secondary press, including input-free passes.
+    /// The marker under a held secondary press, else the one whose menu request ([`context`](Self::context)) opened a
+    /// menu hung from the strip's response, for as long as that menu stays open; on every pass, input-free ones
+    /// included. A host acts on it from the menu's rows.
     pub context_held: Option<MarkerId>,
 }
 

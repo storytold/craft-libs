@@ -70,6 +70,21 @@ pub(super) fn placed_offset(offset: ScrollPos, pixels_per_point: f32) -> Vec2 {
     Vec2::new(place(offset.x), place(offset.y))
 }
 
+/// A reveal asks for a move from where the content is painted, but a fractional scroll offset can
+/// round the jump short of that edge. In that case move one more physical pixel, only if there is
+/// room on the far side of the control. An item as tall as the view must not bounce between edges.
+pub(super) fn reveal_offset(from: ScrollPos, by: Vec2, spare: Vec2, pixels_per_point: f32) -> ScrollPos {
+    let mut to = ScrollPos { x: from.x + f64::from(by.x), y: from.y + f64::from(by.y) };
+    let moved = placed_offset(to, pixels_per_point) - placed_offset(from, pixels_per_point);
+    let pixel = 1.0 / pixels_per_point;
+    let extra = |asked: f32, placed: f32, room: f32| {
+        if room >= pixel && (asked - placed) * asked > 0.0 { f64::from(pixel.copysign(asked)) } else { 0.0 }
+    };
+    to.x += extra(by.x, moved.x, spare.x);
+    to.y += extra(by.y, moved.y, spare.y);
+    to
+}
+
 /// Where the keyed children of a scroll area started in the last real run that laid its content out, from the
 /// content's start, with the view that run showed: the area's record for `BodyCx::child_at_view_start` and the room
 /// past the end (`PastEnd`) of a measuring run.
@@ -214,6 +229,15 @@ pub fn scroll_position(ctx: &Context, owner: Id) -> ScrollPos {
     })
 }
 
+/// Whether the scrolling body `owner` is still bringing a `Lazy` child into view (`Lazy::reveal`): the request waits
+/// for the body's next pass, or the glide has not reached the child yet. Once it reads false after a reveal, the pass
+/// that ended the glide ran the child where it shows: a host that holds an automation request on a control inside the
+/// child waits for this.
+pub fn scroll_revealing(ctx: &Context, owner: Id) -> bool {
+    crate::contract::steps::scroll_owner::child_reveal_queued(ctx, owner)
+        || crate::runtime::memory::MemoryStage::peek_session::<ScrollState>(ctx, crate::runtime::memory::sub(owner, "scroll")).glide.is_some()
+}
+
 /// Clears a body's retained scroll position and pending moves. Its next layout starts at the top.
 /// End-anchored bodies stop following the end. Resets made inside the body apply when its current layout finishes.
 /// Cached views containing the body run again to show the reset position.
@@ -264,31 +288,79 @@ pub(super) fn queue_jump(ctx: &Context, id: Id, offset: ScrollPos) {
     }
 }
 
-/// The room the scroll bars of `scroll` take from a view of `view` over content of `extent`: `bar` across the view
-/// for each axis whose content overflows it. Scroll strips and overlay bars take none across the view.
-pub(super) fn overflow_inset(scroll: Scroll, extent: Vec2, view: Vec2, bar: f32) -> Vec2 {
-    let takes = !scroll.has_overlay();
-    Vec2::new(
-        if takes && scroll.vertical_on() && !scroll.has_strips() && f64::from(extent.y) > f64::from(view.y) + 0.5 { bar } else { 0.0 },
-        if takes && scroll.horizontal_on() && f64::from(extent.x) > f64::from(view.x) + 0.5 { bar } else { 0.0 },
-    )
+/// The lanes the bars of `scroll` take, each `bar` thick: the vertical bar's across the view's width and the horizontal
+/// bar's across its height. Scroll strips stand in for the vertical bar, and overlay bars take none.
+fn lanes_of(scroll: Scroll, bar: f32) -> Vec2 {
+    let lane = if scroll.has_overlay() { 0.0 } else { bar };
+    Vec2::new(if scroll.has_strips() { 0.0 } else { lane }, lane)
+}
+
+/// How thick a scroll strip and a scroll bar are.
+#[derive(Clone, Copy)]
+pub(super) struct Thickness {
+    pub(super) strip: f32,
+    pub(super) bar: f32,
+}
+
+/// Along which axes (horizontal, vertical) content of `extent` overflows a view of `view` and an indicator shows it.
+/// Content that fits the whole view overflows it all the same where the bar of the other axis takes its lane from it. A
+/// view too short for whole strips, as much content between them and the horizontal bar shows the strips alone, also
+/// where the content overflows along y only beside that bar.
+fn indicated(scroll: Scroll, extent: Vec2, view: Vec2, thick: Thickness) -> (bool, bool) {
+    let over = |on: bool, extent: f32, view: f32| on && f64::from(extent) > f64::from(view) + 0.5;
+    let wide = |view: f32| over(scroll.horizontal_on(), extent.x, view);
+    let tall = |view: f32| over(scroll.vertical_on(), extent.y, view);
+    let lanes = lanes_of(scroll, thick.bar);
+    let x = wide(view.x);
+    let y = tall(view.y) || (x && tall((view.y - lanes.y).max(0.0)));
+    if y && scroll.has_strips() && view.y < thick.strip * 3.0 + lanes.y {
+        return (false, true);
+    }
+    (x || (y && wide((view.x - lanes.x).max(0.0))), y)
+}
+
+/// The room the scroll bars of `scroll` take from a view of `view` over content of `extent`: a bar's thickness across
+/// the view for each bar that shows (`indicated`). Scroll strips replace only the vertical bar, and overlay bars take no
+/// lane on either axis.
+pub(super) fn overflow_inset(scroll: Scroll, extent: Vec2, view: Vec2, thick: Thickness) -> Vec2 {
+    let (x, y) = indicated(scroll, extent, view, thick);
+    let lanes = lanes_of(scroll, thick.bar);
+    Vec2::new(if y { lanes.x } else { 0.0 }, if x { lanes.y } else { 0.0 })
 }
 
 /// The scroll strips of a region with `ScrollIndicator::Strips` over the body rect `at`, whose content of `extent`
-/// overflows it along y: the strip above the view and the strip below it, each `height` tall and at most a third of
-/// `at`. `None` while the content fits, and for a region with a bar.
-pub(super) fn strips_of(scroll: Scroll, extent: Vec2, at: Rect, height: f32) -> Option<(Rect, Rect)> {
-    let over = scroll.has_strips() && f64::from(extent.y) > f64::from(at.height()) + 0.5;
+/// overflows it along y: the strip above the view and the strip below it, each at most a third of the height they
+/// share with the view. The horizontal bar keeps its lane below them. `None` while the content fits, and for a region
+/// with a bar.
+pub(super) fn strips_of(scroll: Scroll, extent: Vec2, at: Rect, thick: Thickness) -> Option<(Rect, Rect)> {
+    let over = scroll.has_strips() && indicated(scroll, extent, at.size(), thick).1;
     over.then(|| {
-        let height = height.min(at.height() / 3.0).max(0.0);
-        (Rect::from_min_max(at.min, Pos2::new(at.max.x, at.min.y + height)), Rect::from_min_max(Pos2::new(at.min.x, at.max.y - height), at.max))
+        let bottom = (at.max.y - overflow_inset(scroll, extent, at.size(), thick).y).max(at.min.y);
+        let height = thick.strip.min((bottom - at.min.y) / 3.0).max(0.0);
+        let strip = |top: f32| Rect::from_min_max(Pos2::new(at.min.x, top), Pos2::new(at.max.x, top + height));
+        (strip(at.min.y), strip(bottom - height))
     })
 }
 
-/// The part of the body rect `at` the content shows in: all of it, less the scroll strips while they show.
-pub(super) fn view_within(scroll: Scroll, extent: Vec2, at: Rect, height: f32) -> Rect {
-    strips_of(scroll, extent, at, height)
+/// The part of the body rect `at` the content shows in: all of it, less the scroll strips and the lane below them
+/// while they show.
+pub(super) fn view_within(scroll: Scroll, extent: Vec2, at: Rect, thick: Thickness) -> Rect {
+    strips_of(scroll, extent, at, thick)
         .map_or(at, |(back, forward)| Rect::from_min_max(Pos2::new(at.min.x, back.max.y), Pos2::new(at.max.x, forward.min.y)))
+}
+
+/// The part of the body rect `at` the content is laid out in and scrolls through: `view_within` less the lanes of the
+/// bars that show. The vertical bar's lane is at the end edge, on the left when the regions stand right to left
+/// (`frame_rtl`), as `BodyHooks::scroll_geometry` places it. The content's last points reach this rect's far edges at
+/// the end of the range, so every bound of the offset reads it.
+pub(super) fn seen_within(scroll: Scroll, extent: Vec2, at: Rect, thick: Thickness, frame_rtl: bool) -> Rect {
+    let shows = view_within(scroll, extent, at, thick);
+    let inset = overflow_inset(scroll, extent, at.size(), thick);
+    // The strips already set the visible bottom edge used for whole-row clipping and reveal.
+    let bottom = if shows == at { (shows.max.y - inset.y).max(shows.min.y) } else { shows.max.y };
+    let (left, right) =
+        if frame_rtl { ((shows.min.x + inset.x).min(shows.max.x), shows.max.x) } else { (shows.min.x, (shows.max.x - inset.x).max(shows.min.x)) };
+    Rect::from_min_max(Pos2::new(left, shows.min.y), Pos2::new(right, bottom))
 }
 
 /// Whether content `height` tall overflows the view the body `id` last showed by less than that view's height, where a
@@ -350,7 +422,8 @@ pub(super) struct Bar {
 }
 
 impl BodyHooks<'_> {
-    /// The edge fades and the scroll bars over the body. The fades blend the content into the surface it sits on.
+    /// The edge fades and the scroll bars over the body. The fades blend the content into the surface it sits on; an
+    /// unfaded scroll has none.
     pub(super) fn paint_scroll_bars(&self, ui: &mut Ui, pass: &dyn ContainerPass<'_>, props: &ContainerProps, rtl: bool, env: &Env) {
         let tokens = &*env.tokens;
         let look = scroll_bar_look(tokens, env.get::<ScrollBarRest>());
@@ -358,16 +431,17 @@ impl BodyHooks<'_> {
             && let Some(scroll) = scroll_of(props)
             && let Some(strips) = self.strips(scroll, at)
         {
-            let max = self.max_offset(self.shown_view(scroll, at).size()).y;
+            let max = self.max_offset(self.seen_view(scroll, at).size()).y;
             let (live, dead) = (crate::style::rgba_color(tokens.color.text.normal), crate::style::rgba_color(tokens.color.text.disabled));
             for (strip, back, moves) in [(strips.0, true, self.offset.y > 0.5), (strips.1, false, self.offset.y < max - 0.5)] {
                 ui.painter().add(ScrollBar::strip_arrow(strip, back, if moves { live } else { dead }));
             }
-            return;
-        }
-        if let Some(view) = self.view
+        } else if let Some(at) = self.view
             && let Some(scroll) = scroll_of(props)
+            && scroll.fades
         {
+            // The content shades off where it is cut, which is at the bars' lanes, not under them.
+            let view = self.seen_view(scroll, at);
             let (ex, ey) = self.last_extent;
             let content = Vec2::new(if scroll.horizontal_on() { ex } else { view.width() }, if scroll.vertical_on() { ey } else { view.height() });
             let offset = Vec2::new(self.offset.x as f32, self.offset.y as f32);
@@ -378,16 +452,16 @@ impl BodyHooks<'_> {
             use crate::contract::Pointer as _;
             let core = pass.core();
             let overlay = scroll_of(props).is_some_and(|scroll| scroll.overlay_hides_at_rest());
-            for (bar, span) in self.scroll_geometry(props, view, rtl, tokens) {
-                let overflow = span.content.end - span.content.start > span.visible.end - span.visible.start;
+            for (bar, span) in self.scroll_geometry(props, view, tokens) {
                 // An overlay bar shows while the pointer is over the container, or keeps the press that drags it, unless
                 // it shows at rest.
                 let hidden = overlay && !core.response.contains_pointer() && !core.part_if_declared(bar.key).is_some_and(|track| track.pressed());
-                if !overflow || hidden {
+                if hidden {
                     continue;
                 }
                 let state = core.scroll_bar_state(bar.key);
-                ui.painter().extend(ScrollBar::shapes(&look, bar.track, bar.axis, rtl, &span, &state));
+                let bar_rtl = if bar.axis == Axis::Y { self.frame_rtl } else { rtl };
+                ui.painter().extend(ScrollBar::shapes(&look, bar.track, bar.axis, bar_rtl, &span, &state));
             }
         }
     }
@@ -406,7 +480,7 @@ impl BodyHooks<'_> {
             offset.y = range.start;
         }
         // Resting the pointer on a strip scrolls toward it at a steady speed.
-        if self.last.view.is_some_and(|at| self.strips(scroll, rect_of(at)).is_some()) {
+        if self.view.is_some_and(|at| self.strips(scroll, at).is_some()) {
             let elapsed = crate::runtime::frame::facts(&ctx).elapsed.clamp(0.0, 0.1);
             let step = f64::from(STRIP_ROWS_PER_SECOND * self.row) * elapsed;
             for (strip, toward) in [(STRIP_BACK, -1.0), (STRIP_FORWARD, 1.0)] {
@@ -418,19 +492,20 @@ impl BodyHooks<'_> {
         if let Some(range) = core.scroll_moved(SCROLL_X) {
             offset.x = range.start;
         }
-        self.access_scroll(scroll, &mut offset, core);
-        let view = self.last.view.map_or(Vec2::ZERO, |view| self.shown_view(scroll, rect_of(view)).size());
+        // Within the range of the bars this pass registered, which a pass that resized the body did not share with the last.
+        let view = self.view.map_or(Vec2::ZERO, |view| self.seen_view(scroll, view).size());
+        self.access_scroll(scroll, view, &mut offset, core);
         let offset = self.clamped(scroll, view, offset);
         if offset != self.offset {
             queue_jump(&ctx, core.id, offset);
         }
     }
 
-    /// AccessKit scroll actions aimed at the container's node, applied to `offset`: a page along an axis, or an offset.
-    fn access_scroll(&self, scroll: Scroll, offset: &mut ScrollPos, core: &mut CxCore<'_>) {
+    /// AccessKit scroll actions aimed at the container's node, applied to `offset`: a page of the `view` the content
+    /// scrolls through along an axis, or an offset.
+    fn access_scroll(&self, scroll: Scroll, view: Vec2, offset: &mut ScrollPos, core: &mut CxCore<'_>) {
         use craft_behavior::{AccessAction as Action, AccessData as ActionData};
-        let rtl = core.env.direction().is_rtl();
-        let view = self.last.view.map_or(Vec2::ZERO, |view| self.shown_view(scroll, rect_of(view)).size());
+        let rtl = core.flow.is_rtl();
         while let Some(request) = core.intents.take_scroll_access(false) {
             let (vertical, toward_end) = match request.action {
                 Action::ScrollUp => (true, false),
@@ -461,8 +536,8 @@ impl<'b> BodyHooks<'b> {
     /// The offset a drag held in an edge band of the view scrolls the body to from `from`, by the frame's time. The
     /// body takes the step only while no scroller inside it took one this pass (`reorder::edge_step_taken`), and marks
     /// it taken so a body around it does not step too. `None` when nothing moves, a rerun pass of a frame included: it
-    /// has no elapsed time.
-    pub(super) fn edge_step_body(&self, scroll: Scroll, ctx: &Context, from: ScrollPos) -> Option<ScrollPos> {
+    /// has no elapsed time. Content that flows right to left (`rtl`) scrolls on toward the left edge.
+    pub(super) fn edge_step_body(&self, scroll: Scroll, ctx: &Context, from: ScrollPos, rtl: bool) -> Option<ScrollPos> {
         use crate::contract::reorder;
         if !crate::runtime::drag::running(ctx) || reorder::edge_step_taken(ctx) {
             return None;
@@ -470,72 +545,102 @@ impl<'b> BodyHooks<'b> {
         // The step of the body under a running drag's pointer: a memoized view around it runs while the drag is over it
         // (`lazy::pointer_reaches`), so the read is no input of the view's.
         let pos = crate::runtime::pointer::with_frame(ctx, |frame, _| frame.and_then(|frame| frame.pos))?;
-        let view = self.shown_view(scroll, rect_of(self.last.view?));
-        if !view.contains(pos) {
+        let at = rect_of(self.last.view?);
+        let over_strip = self.strips(scroll, at).is_some_and(|(back, forward)| back.contains(pos) || forward.contains(pos));
+        if !at.contains(pos) || over_strip {
             return None;
         }
-        let max = self.max_offset(view.size());
+        // The bands lie in what the bars leave: a pointer over a bar's lane is past its edge and scrolls on at the full
+        // rate. A lane as wide as the body leaves nothing, and the bands lie in the whole body.
+        let seen = self.seen_view(scroll, at);
+        let view = Rect::from_x_y_ranges(
+            if seen.width() > 0.0 { seen.x_range() } else { at.x_range() },
+            if seen.height() > 0.0 { seen.y_range() } else { at.y_range() },
+        );
+        let max = self.max_offset(seen.size());
         let unit = |on: bool, at: f32, len: f32, room: f64| if on && room > 0.0 { reorder::edge_step(len, self.row, at, 1.0) } else { 0.0 };
-        let x = unit(scroll.horizontal_on(), pos.x - view.min.x, view.width(), max.x);
+        let from_start = if rtl { view.max.x - pos.x } else { pos.x - view.min.x };
+        let x = unit(scroll.horizontal_on(), from_start, view.width(), max.x);
         let y = unit(scroll.vertical_on(), pos.y - view.min.y, view.height(), max.y);
         if x == 0.0 && y == 0.0 {
             return None;
         }
         reorder::mark_edge_step(ctx);
         let dt = crate::runtime::frame::facts(ctx).elapsed.clamp(0.0, 0.1);
-        let to = self.clamped(scroll, view.size(), ScrollPos { x: from.x + f64::from(x) * dt, y: from.y + f64::from(y) * dt });
+        let to = self.clamped(scroll, seen.size(), ScrollPos { x: from.x + f64::from(x) * dt, y: from.y + f64::from(y) * dt });
         (to != from).then_some(to)
     }
 
     /// The scroll strips over the body rect `at`, from the content's last extent.
     pub(super) fn strips(&self, scroll: Scroll, at: Rect) -> Option<(Rect, Rect)> {
-        strips_of(scroll, Vec2::new(self.last_extent.0, self.last_extent.1), at, self.strip)
+        strips_of(scroll, Vec2::new(self.last_extent.0, self.last_extent.1), at, self.thickness())
     }
 
-    /// The part of the body rect `at` the content shows in, from the content's last extent.
-    pub(super) fn shown_view(&self, scroll: Scroll, at: Rect) -> Rect {
-        view_within(scroll, Vec2::new(self.last_extent.0, self.last_extent.1), at, self.strip)
+    /// Takes the thickness of the strips and the bars from `tokens`, for `thickness`.
+    pub(super) fn read_thickness(&mut self, tokens: &UiTokens) {
+        self.strip = scroll_strip_height(tokens);
+        self.bar = scroll_bar_thickness(tokens);
     }
 
-    pub(super) fn scroll_geometry(&self, props: &ContainerProps, view: Rect, rtl: bool, tokens: &UiTokens) -> Vec<(Bar, ScrollSpan)> {
+    /// How thick the body's strips and bars are.
+    pub(super) fn thickness(&self) -> Thickness {
+        Thickness { strip: self.strip, bar: self.bar }
+    }
+
+    /// The part of the body rect `at` the content scrolls through (`seen_within`), from the content's last extent.
+    pub(super) fn seen_view(&self, scroll: Scroll, at: Rect) -> Rect {
+        seen_within(scroll, Vec2::new(self.last_extent.0, self.last_extent.1), at, self.thickness(), self.frame_rtl)
+    }
+
+    /// The size of `seen_view` in the body rect the last pass showed; zero before the first.
+    pub(super) fn last_seen(&self, scroll: Scroll) -> Vec2 {
+        self.last.view.map_or(Vec2::ZERO, |view| self.seen_view(scroll, rect_of(view)).size())
+    }
+
+    /// The tracks and spans of the bars that show in `view` and have room. The vertical bar stands at the body's end
+    /// edge in the direction the regions stand in (`frame_rtl`).
+    pub(super) fn scroll_geometry(&self, props: &ContainerProps, view: Rect, tokens: &UiTokens) -> Vec<(Bar, ScrollSpan)> {
         let Some(scroll) = scroll_of(props) else { return Vec::new() };
-        // While the strips show, only their arrows are painted. An invisible track would compete for their hover.
-        if self.strips(scroll, view).is_some() {
-            return Vec::new();
-        }
-        let thickness = scroll_bar_thickness(tokens);
-        let (v_on, h_on) = (scroll.vertical_on(), scroll.horizontal_on());
+        let rtl = self.frame_rtl;
+        let thickness = self.bar;
         let (ex, ey) = self.last_extent;
+        let extent = Vec2::new(ex, ey);
+        let (wide, tall) = indicated(scroll, extent, view.size(), self.thickness());
+        let seen = self.seen_view(scroll, view).size();
         // An overlay bar's outer edge is the container's: the padding past the view's end edge holds it, and a vertical
         // bar keeps clear of the end edge within that padding.
         let mut past = if scroll.has_overlay() { self.pads(props, tokens) } else { Vec2::ZERO };
         past.x -= scroll.clear.max(0.0).min(past.x);
         let mut bars = Vec::new();
-        if v_on && !scroll.has_strips() {
+        // Strips stand in for the vertical bar: an invisible track would compete for their hover.
+        if tall && !scroll.has_strips() {
             let track = if rtl {
                 let outer = view.min.x - past.x;
-                Rect::from_min_max(Pos2::new(outer, view.min.y), Pos2::new(outer + thickness, view.max.y))
+                Rect::from_min_max(Pos2::new(outer, view.min.y), Pos2::new((outer + thickness).min(view.max.x), view.max.y))
             } else {
                 let outer = view.max.x + past.x;
-                Rect::from_min_max(Pos2::new(outer - thickness, view.min.y), Pos2::new(outer, view.max.y))
+                Rect::from_min_max(Pos2::new((outer - thickness).max(view.min.x), view.min.y), Pos2::new(outer, view.max.y))
             };
-            let content = f64::from(ey).max(f64::from(view.height()));
-            let span = ScrollSpan::new(0.0..content, self.offset.y..self.offset.y + f64::from(view.height()));
+            let content = f64::from(ey).max(f64::from(seen.y));
+            let span = ScrollSpan::new(0.0..content, self.offset.y..self.offset.y + f64::from(seen.y));
             bars.push((Bar { key: SCROLL_Y, axis: Axis::Y, track }, span));
         }
-        if h_on {
+        if wide {
             let outer = view.max.y + past.y;
-            let track = Rect::from_min_max(
-                Pos2::new(view.min.x, outer - thickness),
-                Pos2::new(view.max.x - if v_on && !scroll.has_overlay() { thickness } else { 0.0 }, outer),
-            );
-            let content = f64::from(ex).max(f64::from(view.width()));
-            let span = ScrollSpan::new(0.0..content, self.offset.x..self.offset.x + f64::from(view.width()));
+            // It leaves the corner to a vertical bar that shows in a lane of its own at the end edge.
+            let corner = overflow_inset(scroll, extent, view.size(), self.thickness()).x.min(view.width().max(0.0));
+            let (left, right) = if rtl { (view.min.x + corner, view.max.x) } else { (view.min.x, view.max.x - corner) };
+            let track = Rect::from_min_max(Pos2::new(left, (outer - thickness).max(view.min.y)), Pos2::new(right, outer));
+            let content = f64::from(ex).max(f64::from(seen.x));
+            let span = ScrollSpan::new(0.0..content, self.offset.x..self.offset.x + f64::from(seen.x));
             bars.push((Bar { key: SCROLL_X, axis: Axis::X, track }, span));
         }
+        bars.retain(|(bar, _)| bar.track.is_positive());
         bars
     }
 
+    /// The largest offset of content seen through a view of `view`, the size of `seen_view`: the content's end is then
+    /// at the view's.
     pub(super) fn max_offset(&self, view: Vec2) -> ScrollPos {
         ScrollPos { x: f64::from((self.last_extent.0 - view.x).max(0.0)), y: f64::from((self.last_extent.1 - view.y).max(0.0)) }
     }

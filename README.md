@@ -11,6 +11,15 @@ In the future this may grow to include non-Rust library code.
 If any libraries grow beyond Craft App usage, eg. RAW format support, they may be promoted out and into their own libraries for the broader ecosystem to take advantage of.
 
 
+> **Release status (2026-12-22):** the workspace uses version `0.1.0` and
+> contains 278 crate manifests. The planned release tag `v0.1.0` is not yet
+> published. Existing apps can use a reviewed immutable commit for their
+> dependencies. The tag example below describes the intended release format;
+> follow [versioning](docs/versioning.md) for current pin guidance.
+> [Issue #2084](https://github.com/storytold/craft-libs/issues/2084) and
+> [PR #3262](https://github.com/storytold/craft-libs/pull/3262) track the
+> remaining installation example correction.
+
 ## Layout
 
 A Cargo workspace (edition 2024, resolver 3). Each library is a crate under `crates/<name>`, named
@@ -75,6 +84,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 
 - [`craft-automation`](crates/automation/README.md): drive a running app from tests, agents and the CLI: control channel, screenshot queue, frame profiler and trace (native only); recorded actions, their playback and the Actions panel (every target).
 - [`craft-atomic`](crates/atomic/README.md): Crash-safe atomic file writing and replacement with same-directory staging, directory fsync, Apple `F_FULLFSYNC` fallback, transient lock backoff, and fault injection for the Craft suite.
+- [`craft-barcode`](crates/barcode/README.md): Code 128 and QR Code symbols made from text, as dark bars or modules on a grid with the quiet zone included, for an app to draw at its own size. QR Code symbols are built by `qrcodegen`.
 - [`craft-xtask`](crates/xtask/README.md): a library for the apps' `cargo xtask` binaries: the gate's step runner (steps in order, stop at the first failure, the ok, FAIL and skip summary, workspace tests that exclude the running xtask package), the asset attribution check, an optional slot lock held across processes, an optional per-step JSON report, and PNG images packed into `.ico` and `.icns` files. Each app keeps its step list and its own policy. Planned for DesignCraft and LightCraft; icon packing for DeckCraft, CADCraft, craft-launcher and MaterialCraft.
 - [`craft-captions`](crates/captions/README.md): caption and subtitle files behind one neutral
   model (cues with exact tick times): SubRip, WebVTT, Scenarist SCC, MacCaption MCC, EBU STL and
@@ -200,10 +210,15 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-font-info`](crates/font-info/README.md): what a font face offers for fine typography:
   variation axes and named instances by the font's own names, and every OpenType feature with
   its stylistic-set or character-variant name and the characters it changes.
+- [`craft-font-instructions`](crates/font-instructions/src/lib.rs): glyph outlines in font units,
+  with the TrueType instructions run for the older fonts whose strokes they move into place.
 - [`craft-font-manager`](crates/font-manager/README.md): Craft Font Manager as a library: search
   and filters over the Google Fonts index, installed fonts by family, the font store interface,
   and (`ui` feature) `FontsPanel`, the whole interface as one panel for the launcher's Fonts tab
   and the standalone app.
+- [`craft-font-marks`](crates/font-marks/README.md): the user's font library data, read only:
+  collections, tags, favorites and library folders, re-read on `refresh` when the file has changed,
+  and matched by face identity to the installed fonts of `craft-font-catalog`.
 - [`craft-font-os-fontconfig`](crates/font-os-fontconfig/src/lib.rs): the fontconfig calls
   `craft-font-catalog` needs on Linux and FreeBSD to list the files of every installed font in one
   pass, behind a safe API.
@@ -396,6 +411,10 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   that resume after a dropped connection or a restart, YouTube's metadata limits, and Google sign-in
   for installed apps (OAuth with PKCE and a loopback redirect). The HTTPS client is behind the `net`
   feature; the OAuth client, the stored account and the interface stay in the app. From FilmCraft.
+- [`craft-artcraft-account`](crates/artcraft-account/README.md): the ArtCraft account without its
+  screens: sign-in through the browser with a code to compare, the session check, the credit balance
+  and its notices, the person's own pictures and folders to list and download, and sign-out. One sign-in, kept in the suite's shared account store, serves every
+  Craft app. The feature `generate` adds making a picture from a description for credits.
 - [`craft-offcrypto`](crates/offcrypto/README.md): clean-room Office document cryptography ([MS-OFFCRYPTO]): password-encrypted OOXML packages on `craft-cfb` (agile and standard encryption read, with the integrity check enforced; agile written), unsupported schemes named, the RC4 and RC4 CryptoAPI encryption of the Office 97-2003 binary formats, and the password hashes of document and sheet protection.
 - [`craft-ods`](crates/ods/README.md): OpenDocument spreadsheets (`.ods`, `.ots`) on `craft-odf`: the tables of `content.xml` with typed values, displayed text, formulas as text, style names, repeats expanded and merged cells, with dates and durations as serial numbers. Bounded cells, merges and text; strict XML.
 - [`craft-opc`](crates/opc/README.md): Open Packaging Conventions, the ZIP container of DOCX, XLSX and PPTX
@@ -456,6 +475,10 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   popover and composer, Acrobat's annotation tool, the signature pad, version history and the
   revisions panel, presence, voting, cursor chat and join over the app's own transport (`ui`
   feature).
+- [`craft-artcraft-ui`](crates/artcraft-ui/README.md): the ArtCraft account screens: the sign-in dialog with its code,
+  "Is this you?", the account page and row with the credits and their notices, and signing out. Also a panel with the
+  person's own pictures and folders, and the Generate Image panel with its dialogs. They take plain data and report the
+  button pressed, and build for the web.
 - [`craft-settings`](crates/settings/README.md): `config.toml` settings storage for every app: platform folders, portable mode and overrides, atomic saves while running, backup, damaged-file recovery and schema migrations, plus remembered dialog options and preset folders (also on wasm32). Policy in [docs/settings-storage.md](docs/settings-storage.md).
 - [`craft-shared-vec`](crates/shared-vec/README.md): an ordered, indexed list whose clones share storage, for document trees kept in an undo history: an edit copies the blocks on its path instead of the whole list, and `bytes_not_in` counts what keeping two versions costs. Reads and writes as a plain sequence with `serde`.
 - [`craft-sheet`](crates/sheet/README.md): spreadsheet vocabulary shared by `craft-xls`, `craft-xlsx` and `craft-ods`: cell positions and A1 text, cell values and error values, sheet-name quoting, Excel's built-in number formats and indexed colour palette. Not a file format; no dependencies.
@@ -496,7 +519,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   tests and reads their version under a byte limit and a timeout. Its `fixtures` module (native targets
   only) generates test fixtures under `target/fixtures` and publishes each one under a lock. Its `temp`
   module makes a new test folder, private to the user on Unix, that is removed with its contents when
-  dropped (best effort). Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
+  dropped (best effort). Its `port` module (native targets only) holds a loopback port number for one
+  test, which can close it and listen on it again. Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
   strategies and geometry assertions (Hausdorff closeness); that feature alone pulls in `craft-geom`,
   `kurbo` and `proptest`, and the kernel crates take it from integration tests only. Not published.
 - [`craft-text`](crates/text/README.md): text processing below the composer: line breaking, bidi and
@@ -551,6 +575,16 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 
 ## Craft framework
 
+A shared crate change becomes part of an app when that app adopts its revision
+and actually uses the shared crate for the relevant operation. For example,
+VectorCraft uses `craft-geom` and `craft-pathops`, while Image Trace still uses
+its own `vectorcraft-trace` package. The shared `craft-trace` crate can be updated
+independently; VectorCraft requires a separate compatibility and integration
+step before its Image Trace uses those improvements. See the application's
+[workspace manifest](https://github.com/storytold/vectorcraft/blob/main/Cargo.toml)
+for its current dependency selection.
+
+
 The shared UI layer of the Craft apps: the design system, the UI library on egui, the host convention and the
 feature families above. Assets, localization and commands stay in each app. Requires Rust 1.95 or later. Design and
 architecture: [docs/craft-framework.md](docs/craft-framework.md).
@@ -575,7 +609,7 @@ architecture: [docs/craft-framework.md](docs/craft-framework.md).
 - [`craft-theme`](crates/theme/README.md) and [`craft-theme-store`](crates/theme-store/README.md): the token model,
   the built-in themes and the suite's theme selection ([docs/suite-themes.md](docs/suite-themes.md)).
 - [`craft-host`](crates/host/README.md): the services an app installs once and every feature reads.
-- `craft-win32`: the window-procedure, window-handle and display colour-profile Win32 calls that need `unsafe`, behind a safe API.
+- `craft-win32`: the window-procedure, window-handle, display colour-profile and file security Win32 calls that need `unsafe`, behind a safe API.
 - Tools, not shipped in apps: `craft-ui-gallery` (the story viewer), `story-render` (one component's stories to
   PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`.
 

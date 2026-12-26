@@ -322,6 +322,28 @@ fn typing_a_ratio_in_several_steps_fits_from_the_frame_the_edit_began_with() {
     assert_eq!(frame.rect.center(), base.rect.center());
 }
 
+/// photocraft#32932: a ratio keeps the width of a drawn frame. The canvas is 400 x 300.
+#[trial]
+fn a_ratio_keeps_the_width_of_a_drawn_frame() {
+    let rig = Rig::new(square());
+    let mut host = rig.host.borrow_mut();
+    let Host { tool, settings, document, .. } = &mut *host;
+    for (drawn, expected) in [
+        (upright(100.0, 100.0, 300.0, 200.0), upright(100.0, 50.0, 300.0, 250.0)),
+        (upright(100.0, 50.0, 200.0, 250.0), upright(100.0, 100.0, 200.0, 200.0)),
+        // The new height would pass the top edge: the frame moves down and keeps its size.
+        (upright(100.0, 30.0, 300.0, 130.0), upright(100.0, 0.0, 300.0, 200.0)),
+        // Higher than the canvas: the frame shrinks to it, here from the whole canvas.
+        (upright(0.0, 0.0, 400.0, 300.0), upright(50.0, 0.0, 350.0, 300.0)),
+        // Past the canvas already: nothing holds the frame to it.
+        (upright(-50.0, 0.0, 450.0, 300.0), upright(-50.0, -100.0, 450.0, 400.0)),
+    ] {
+        tool.crop_to(drawn);
+        tool.refit(settings, document, &units(), false);
+        assert_eq!(tool.frame(), Some(expected), "from {drawn:?}");
+    }
+}
+
 #[trial]
 fn the_pens_eraser_end_standing_in_for_the_tool_keeps_the_frame_pending_until_the_tip_returns() {
     let mut rig = Rig::new(classic());
@@ -362,7 +384,101 @@ fn the_default_frame_fits_the_ratio_and_follows_the_selection() {
         ratio.ratio = CropRatio::sides(1.0, 1.0);
         assert!(matches!(tool.refit(&ratio, document, &units(), false), Some(CropEvent::Frame(_))));
         assert_eq!(tool.frame(), Some(upright(50.0, 0.0, 350.0, 300.0)), "the ratio fits the canvas, not the selection");
-        assert!(!tool.session().from_selection() && !tool.shows_selection_entry(&ratio) && !tool.session().applies());
+        assert!(!tool.session().from_selection() && !tool.shows_selection_entry(&ratio) && tool.session().pending());
+    }
+}
+
+/// Chooses `settings` as the options bar does and gives the canvas the keyboard.
+fn choose(rig: &mut Rig, settings: CropSettings) {
+    {
+        let mut host = rig.host.borrow_mut();
+        let Host { tool, settings: held, document, .. } = &mut *host;
+        *held = settings;
+        tool.refit(held, document, &units(), false);
+    }
+    rig.run();
+    rig.focus_canvas();
+    rig.host.borrow_mut().events.clear();
+}
+
+/// Presses Enter and returns the frame the tool asked to crop to, if it did.
+fn enter(rig: &mut Rig) -> Option<CropBox> {
+    rig.host.borrow_mut().events.clear();
+    rig.fixture.key(Key::Enter, Modifiers::NONE);
+    rig.run();
+    let host = rig.host.borrow();
+    host.events.iter().find_map(|event| if let CropEvent::Apply(commit) = event { Some(commit.frame) } else { None })
+}
+
+fn square() -> CropSettings {
+    let mut settings = classic();
+    settings.ratio = CropRatio::sides(1.0, 1.0);
+    settings
+}
+
+#[trial]
+fn choosing_a_ratio_starts_a_crop_that_enter_applies_and_a_drag_inside_moves() {
+    let fitted = upright(50.0, 0.0, 350.0, 300.0);
+    let mut rig = Rig::new(classic());
+    choose(&mut rig, square());
+    assert_eq!(enter(&mut rig), Some(fitted), "Enter crops to the fitted frame");
+
+    // A drag inside repositions the crop: the frame moves in Classic Mode, the image under it otherwise.
+    for classic_mode in [true, false] {
+        let mut settings = square();
+        settings.shield.classic_mode = classic_mode;
+        let mut free = settings.clone();
+        free.ratio = CropRatio::Free;
+        let mut rig = Rig::new(free);
+        choose(&mut rig, settings);
+        rig.drag((200.0, 150.0), (230.0, 150.0));
+        let moved = rig.frame().expect("a frame").rect;
+        assert!((moved.width() - 300.0).abs() < 1e-6 && (moved.height() - 300.0).abs() < 1e-6, "the size stays: {moved:?}");
+        let right = moved.x0 - fitted.rect.x0;
+        assert!(if classic_mode { right > 1.0 } else { right < -1.0 }, "classic {classic_mode}: {moved:?}");
+    }
+
+    // A document that has the ratio already: the crop starts all the same.
+    let mut rig = Rig::new(classic());
+    rig.host.borrow_mut().document = sized(2, 300.0, 300.0);
+    rig.run();
+    choose(&mut rig, square());
+    assert!(rig.host.borrow().tool.session().pending());
+
+    // Escape drops the crop.
+    rig.fixture.key(Key::Escape, Modifiers::NONE);
+    rig.run();
+    assert!(rig.host.borrow().events.iter().any(|event| matches!(event, CropEvent::Discard(_))));
+    assert!(!rig.host.borrow().tool.session().pending());
+}
+
+#[trial]
+fn a_ratio_set_before_the_tool_was_picked_starts_with_the_first_enter_and_applies_with_the_next() {
+    let fitted = upright(50.0, 0.0, 350.0, 300.0);
+    let mut rig = Rig::new(square());
+    rig.focus_canvas();
+    assert_eq!(enter(&mut rig), None, "the first Enter only starts the crop");
+    assert!(rig.host.borrow().tool.session().pending());
+    assert_eq!(rig.frame(), Some(fitted));
+    assert_eq!(enter(&mut rig), Some(fitted), "the next one applies it");
+
+    // Nobody edited the frame: another tool changes nothing, and a drag inside it draws a new one.
+    let mut rig = Rig::new(square());
+    {
+        let mut host = rig.host.borrow_mut();
+        let Host { tool, settings, document, .. } = &mut *host;
+        assert!(tool.leave(settings, document, &units(), false).is_none());
+    }
+    rig.run();
+    rig.drag((100.0, 80.0), (200.0, 180.0));
+    assert!(rig.frame().expect("a frame").rect.width() < 200.0, "a new frame was drawn");
+
+    // Without a ratio there is no crop to start.
+    let mut rig = Rig::new(classic());
+    rig.focus_canvas();
+    for _ in 0..2 {
+        assert_eq!(enter(&mut rig), None);
+        assert!(rig.host.borrow().tool.session().is_default());
     }
 }
 
@@ -519,6 +635,76 @@ fn the_default_frame_takes_no_box_step_and_hides_after_discard() {
     rig.host.borrow_mut().document = CropDocument::new(CropDocKey::new(5), Size::new(400.0, 200.0), 72.0);
     rig.run();
     assert!(!rig.host.borrow().tool.session().dismissed(), "another size shows the frame");
+}
+
+/// Presses and releases the primary button at document point `at` without moving.
+fn click(rig: &mut Rig, at: (f64, f64)) {
+    let at = rig.at(at.0, at.1);
+    rig.fixture.frame(vec![pointer::moved(at)]);
+    rig.fixture.frame(vec![pointer::press(at)]);
+    rig.fixture.frame(vec![pointer::release(at)]);
+    rig.run();
+}
+
+/// photocraft#27080: a crop that was cancelled or applied hides the frame. A click brings the default frame back as it
+/// is, without an edit; a drag still draws a new one.
+#[trial]
+fn a_click_shows_the_frame_a_discard_or_an_applied_crop_hid() {
+    for (applied, classic_mode) in [(false, true), (false, false), (true, true), (true, false)] {
+        let case = format!("applied {applied}, classic {classic_mode}");
+        let mut settings = classic();
+        settings.shield.classic_mode = classic_mode;
+        let mut rig = Rig::new(settings);
+        rig.drag((100.0, 80.0), (300.0, 220.0));
+        let size = if applied {
+            let mut host = rig.host.borrow_mut();
+            let Host { tool, settings, document, .. } = &mut *host;
+            let Some(CropEvent::Apply(commit)) = tool.apply(settings, document, &units()) else { panic!("{case}: a drawn frame applies") };
+            tool.applied(true);
+            let size = Size::new(commit.frame.rect.width().round(), commit.frame.rect.height().round());
+            *document = CropDocument::new(CropDocKey::new(1), size, 72.0);
+            size
+        } else {
+            assert!(rig.host.borrow_mut().tool.discard().is_some(), "{case}");
+            SIZE
+        };
+        rig.run();
+        assert!(rig.host.borrow().tool.session().dismissed(), "{case}: hidden at first");
+        rig.host.borrow_mut().events.clear();
+
+        click(&mut rig, (150.0, 100.0));
+        {
+            let host = rig.host.borrow();
+            let session = host.tool.session();
+            assert!(!session.dismissed(), "{case}: the click shows the frame");
+            assert_eq!(session.frame(), Some(upright(0.0, 0.0, size.width, size.height)), "{case}: it is the whole canvas");
+            assert!(session.is_default() && !session.pending() && !session.can_undo(), "{case}: nothing was edited");
+            assert!(host.events.is_empty(), "{case}: {:?}", host.events);
+        }
+
+        // The frame that is back takes a drag as any default frame does.
+        assert!(rig.host.borrow_mut().tool.discard().is_some(), "{case}: it can be dropped again");
+        rig.run();
+        rig.drag((40.0, 40.0), (140.0, 110.0));
+        let host = rig.host.borrow();
+        assert!(host.tool.session().pending(), "{case}: a drag from the hidden state draws a frame");
+        assert!(host.tool.frame().expect("a frame").rect.width() < size.width, "{case}: a new one, not the whole canvas");
+    }
+}
+
+/// A right click on the hidden overlay is the host's context menu alone: the frame stays hidden.
+#[trial]
+fn a_right_click_leaves_the_hidden_frame_hidden() {
+    let mut rig = Rig::new(classic());
+    assert!(rig.host.borrow_mut().tool.discard().is_some());
+    rig.run();
+    let at = rig.at(150.0, 100.0);
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    for event in [pointer::moved(at), button(true), button(false)] {
+        rig.fixture.frame(vec![event]);
+    }
+    rig.run();
+    assert!(rig.host.borrow().tool.session().dismissed());
 }
 
 #[trial]

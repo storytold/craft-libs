@@ -393,8 +393,13 @@ const ANCHOR: Rect = Rect { min: Pos2::new(400.0, 300.0), max: Pos2::new(430.0, 
 fn keyboard_size_mode_moves_the_free_edges() {
     // Above its anchor the bottom faces it and the start (left) edge is aligned with it; beside it at the end under
     // right to left (to its left) the right edge faces it and the top is aligned with it.
-    for (rtl, side, grow) in [(false, Side::Above, [Key::ArrowRight, Key::ArrowUp]), (true, Side::End, [Key::ArrowLeft, Key::ArrowDown])] {
+    for (rtl, ltr_axis, side, grow) in [
+        (false, false, Side::Above, [Key::ArrowRight, Key::ArrowUp]),
+        (true, false, Side::End, [Key::ArrowLeft, Key::ArrowDown]),
+        (true, true, Side::End, [Key::ArrowLeft, Key::ArrowDown]),
+    ] {
         let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+        let axis_changes = RefCell::new(Vec::new());
         let pane = |ui: &mut Ui| {
             let overlay = Overlay::popover().place(Place::anchored(Anchor::Rect(ANCHOR), side, Align::Start)).resizable(true);
             let props =
@@ -406,7 +411,18 @@ fn keyboard_size_mode_moves_the_free_edges() {
         };
         let mut show = |ui: &mut Ui| {
             if rtl {
-                with_env(ui, |o| o.direction = Some(Direction::Rtl), pane);
+                with_env(
+                    ui,
+                    |o| o.direction = Some(Direction::Rtl),
+                    |ui| {
+                        if ltr_axis {
+                            let axis = ContainerProps::new().layout(BodyLayout::row()).sizing(Sizing::Content);
+                            Pane { common: Common::new(), props: axis, log: &axis_changes }.ltr_axis().id_salt("axis").show(ui, |ui, _| pane(ui));
+                        } else {
+                            pane(ui);
+                        }
+                    },
+                );
             } else {
                 pane(ui);
             }
@@ -414,7 +430,7 @@ fn keyboard_size_mode_moves_the_free_edges() {
         let mut frames = Frames::new();
         frames.idle(4, &mut show);
         let start = shown.get();
-        assert!(start.is_positive(), "rtl={rtl}: the layer shows: {start:?}");
+        assert!(start.is_positive(), "rtl={rtl}, ltr_axis={ltr_axis}: the layer shows: {start:?}");
         if rtl {
             assert!(start.right() <= ANCHOR.left() + SLACK, "the layer lies before its anchor: {start:?}");
         } else {
@@ -422,7 +438,7 @@ fn keyboard_size_mode_moves_the_free_edges() {
         }
         // The focus goes into the layer, where the mode needs it.
         pointer::click(&mut frames, start.center(), &mut show);
-        assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "rtl={rtl}: the layer is a window instance");
+        assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "rtl={rtl}, ltr_axis={ltr_axis}: the layer is a window instance");
         frames.idle(2, &mut show);
         for key in grow.iter().flat_map(|key| [*key, *key]) {
             frames.frame(vec![key_press(key, Modifiers::NONE)], &mut show);
@@ -432,16 +448,26 @@ fn keyboard_size_mode_moves_the_free_edges() {
         let grown = shown.get();
         // The edges the placement holds: the one facing the anchor and the one aligned with it.
         let held = |rect: Rect| if rtl { Vec2::new(rect.right(), rect.top()) } else { Vec2::new(rect.left(), rect.bottom()) };
-        assert!((held(grown) - held(start)).abs().max_elem() < SLACK, "rtl={rtl}: the held edges stay: {start:?} -> {grown:?}");
-        assert!(grown.width() > start.width() + SLACK, "rtl={rtl}: the free side edge moved out: {start:?} -> {grown:?}");
-        assert!(grown.height() > start.height() + SLACK, "rtl={rtl}: the free end edge moved out: {start:?} -> {grown:?}");
+        assert!((held(grown) - held(start)).abs().max_elem() < SLACK, "rtl={rtl}, ltr_axis={ltr_axis}: the held edges stay: {start:?} -> {grown:?}");
+        assert!(grown.width() > start.width() + SLACK, "rtl={rtl}, ltr_axis={ltr_axis}: the free side edge moved out: {start:?} -> {grown:?}");
+        assert!(grown.height() > start.height() + SLACK, "rtl={rtl}, ltr_axis={ltr_axis}: the free end edge moved out: {start:?} -> {grown:?}");
         let changes = log.borrow().clone();
-        assert!(changes.iter().all(|change| change.kind == PlacementKind::Keyboard), "rtl={rtl}: keyboard steps only: {changes:?}");
-        assert!(changes.iter().any(|change| change.phase == GesturePhase::Update), "rtl={rtl}: each arrow is a step: {changes:?}");
+        assert!(
+            changes.iter().all(|change| change.kind == PlacementKind::Keyboard),
+            "rtl={rtl}, ltr_axis={ltr_axis}: keyboard steps only: {changes:?}"
+        );
+        assert!(
+            changes.iter().any(|change| change.phase == GesturePhase::Update),
+            "rtl={rtl}, ltr_axis={ltr_axis}: each arrow is a step: {changes:?}"
+        );
         frames.frame(vec![key_press(Key::Escape, Modifiers::NONE)], &mut show);
         frames.idle(3, &mut show);
-        assert!(near(shown.get(), start), "rtl={rtl}: Escape puts the layer back: {start:?} -> {:?}", shown.get());
-        assert_eq!(log.borrow().last().map(|change| change.phase), Some(GesturePhase::Cancel), "rtl={rtl}: Escape cancels the mode");
+        assert!(near(shown.get(), start), "rtl={rtl}, ltr_axis={ltr_axis}: Escape puts the layer back: {start:?} -> {:?}", shown.get());
+        assert_eq!(
+            log.borrow().last().map(|change| change.phase),
+            Some(GesturePhase::Cancel),
+            "rtl={rtl}, ltr_axis={ltr_axis}: Escape cancels the mode"
+        );
     }
 }
 
@@ -493,6 +519,46 @@ fn a_corners_only_layer_resizes_by_its_corner_and_not_its_edges() {
             "corners_only={corners_only}: the corner resizes: {by_end:?} -> {by_corner:?}"
         );
         assert!((by_corner.min - start.min).abs().max_elem() < SLACK, "corners_only={corners_only}: the top left stays: {start:?} -> {by_corner:?}");
+    }
+}
+
+/// A layer that asks for corner marks shows one in the corner that resizes it, the bottom corner away from its anchor's
+/// start in either reading direction, and in no other corner; without the option nothing is painted (photocraft#31320).
+#[trial]
+fn a_corner_mark_shows_in_the_corner_that_resizes_the_layer() {
+    for (rtl, marks) in [(false, true), (true, true), (false, false)] {
+        let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+        let pane = |ui: &mut Ui| {
+            let side = if rtl { ResizeEdges::LEFT } else { ResizeEdges::RIGHT };
+            let overlay = Overlay::popover()
+                .place(Place::anchored(Anchor::Rect(ANCHOR), Side::Below, Align::Start))
+                .resize_edges(side.union(ResizeEdges::BOTTOM))
+                .resize_corners_only();
+            let overlay = if marks { overlay.resize_corner_marks() } else { overlay };
+            let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+            let out = Pane { common: Common::new(), props, log: &log }.id_salt("mark").show(ui, |ui, _| {
+                Probe::new(&seen).size(BODY).show(ui);
+            });
+            shown.set(out.output.rect);
+        };
+        let mut show = |ui: &mut Ui| {
+            with_env(ui, |o| o.direction = Some(if rtl { Direction::Rtl } else { Direction::Ltr }), pane);
+        };
+        let mut frames = Frames::new();
+        frames.idle(4, &mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        let rect = shown.get();
+        let lines: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::LineSegment { points: [a, b], .. } if a.x != b.x && a.y != b.y => Some(Rect::from_two_pos(*a, *b)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(!lines.is_empty(), marks, "rtl={rtl}: diagonal lines only with the option: {lines:?}");
+        let corner = if rtl { rect.left_bottom() } else { rect.right_bottom() };
+        let near = Rect::from_center_size(corner, Vec2::splat(32.0)).intersect(rect);
+        assert!(lines.iter().all(|line| near.contains_rect(*line)), "rtl={rtl}: the mark is in the resizing corner of {rect:?}: {lines:?}");
     }
 }
 

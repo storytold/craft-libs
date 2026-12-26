@@ -5,12 +5,12 @@
 //! the pointer during a gesture paint here too, for the pass that asks.
 
 use crate::primitives::pointer_art::{Art, is_compact, pointer_art, sized_art};
-use crate::primitives::{Draw, DrawEnv, IconSpec, PaintRecord, PaintShape, RuleKind, Span, TextRun, outline};
-use crate::runtime::drag::{self, DragPreview, DropMark};
+use crate::primitives::{Draw, DrawEnv, IconSpec, PaintRecord, PaintShape, RuleKind, Span, StrokeWidth, TextRun, outline};
+use crate::runtime::drag::{self, DragBadgeLook, DragPreview, DropMark};
 use crate::runtime::egui::areas;
 use crate::runtime::env::{Env, EnvValue, EnvView, Label};
 use crate::runtime::{cursor, pointer};
-use crate::style::{Corners, Ink, RuleWidth, StyleColor, SurfaceKind, UiTokens, rule_look};
+use crate::style::{Corners, Ink, RuleWidth, StyleColor, SurfaceKind, UiTokens, rule_look, surface_style};
 use craft_behavior::{Flow, IconId};
 use craft_theme::variant::Tone;
 use egui::{Context, CornerRadius, Pos2, Rect, Vec2, vec2};
@@ -141,12 +141,16 @@ pub fn painter(ctx: &Context) -> egui::Painter {
 /// mark on that canvas: the whole outline goes to the window only while it lies inside the region with no layer above
 /// the region's over it. Otherwise its ring paints on the region's layer clipped to the region, under the panels,
 /// menus and dialogs above it, and the window takes its marks as a too large tip's.
+///
+/// With [`cursor::BrushTipMarks::WithRing`] the window takes no marks: both cases paint the whole tip in one place, with
+/// the marks it asks for. Only a pointer that has itself left the region (a drag onto a panel) still gives the window the
+/// marks, since the region would clip them away.
 fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
     use craft_behavior::{Cursor, PaintedCursor};
     let Some(at) = areas::pointer_pos(ctx) else { return };
     let Some(Cursor::Painted(cursor)) = cursor::current(ctx).filter(|_| cursor::paints(ctx)) else { return };
-    // The hand closes while the primary or the middle button is down: a middle-button pan holds the view too.
-    let closed = pointer::frame_raw(ctx).buttons.intersects(craft_behavior::Buttons::PRIMARY | craft_behavior::Buttons::MIDDLE);
+    // The hand stays open while the primary button pans; it closes only for a middle-button pan.
+    let closed = pointer::frame_raw(ctx).buttons.contains(craft_behavior::Buttons::MIDDLE);
     let tip = matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. } | PaintedCursor::SmallTip { .. });
     let compact = is_compact(env, &cursor);
     // The compact art is fitted to the pixels of the image it goes into: the window's, or on macOS one per point, as winit
@@ -172,16 +176,20 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
             None => art.paint(painter, at),
         }
     };
+    let with_ring = tip
+        && env.get::<cursor::BrushTipMarks>() == cursor::BrushTipMarks::WithRing
+        && confined.as_ref().is_none_or(|region| shows_at(ctx, region, Rect::from_min_max(at, at)));
     if let Some(target) = target {
         if confined.is_none() && cursor::show_image(ctx, &whole, target) {
             return;
         }
-        if tip && cursor::show_image(ctx, &pointer_art(env, &cursor, closed, true), target) {
+        if tip && !with_ring && cursor::show_image(ctx, &pointer_art(env, &cursor, closed, true), target) {
             ring(painter);
             return;
         }
     }
     match confined {
+        Some(region) if with_ring => paint_in_region(ctx, region, &whole, at),
         Some(_) => {
             ring(painter);
             pointer_art(env, &cursor, closed, true).paint(painter, at);
@@ -208,6 +216,11 @@ fn pixel_center(at: Pos2, pixels_per_point: f32) -> Pos2 {
 /// Whether `art` at the pointer `at` lies inside `region` with no layer above the region's layer over it.
 fn shows_whole(ctx: &Context, region: &cursor::CursorRegion, art: &Art, at: Pos2) -> bool {
     let Some(bounds) = art.bounds().map(|bounds| bounds.translate(at.to_vec2())) else { return true };
+    shows_at(ctx, region, bounds)
+}
+
+/// Whether `bounds` lies inside `region` with no layer above the region's layer over it.
+fn shows_at(ctx: &Context, region: &cursor::CursorRegion, bounds: Rect) -> bool {
     region.clip.contains_rect(bounds) && !areas::rects_over(ctx, region.layer, &[]).iter().any(|over| over.intersects(bounds))
 }
 
@@ -254,7 +267,7 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
     match &session.preview {
         DragPreview::Badge(label) => {
             let label = env.view().resolve(label);
-            paint_drag_badge(draw, env, at, label.as_str());
+            paint_drag_badge(draw, env, at, label.as_str(), session.mark.is_some());
         }
         DragPreview::Frame { size, label } => {
             let frame = Rect::from_center_size(at, *size);
@@ -290,7 +303,8 @@ fn paint_item((painter, draw): (&egui::Painter, &Draw<'_>), env: &Env, at: Pos2,
             crate::runtime::egui::textures::paint(painter, picture, rect, uv, tint, CornerRadius::ZERO);
             rect
         }
-        None => paint_drag_badge(draw, env, at, env.view().resolve(label).as_str()),
+        // The verdict mark says whether a release would drop: the chip keeps the popup surface's own edge.
+        None => paint_drag_badge(draw, env, at, env.view().resolve(label).as_str(), false),
     };
     let corner = if env.direction.is_rtl() { body.left_bottom() } else { body.right_bottom() };
     let mark = Rect::from_center_size(corner, Vec2::splat(tokens.size.icon.md));
@@ -464,14 +478,21 @@ impl<'a> NameChip<'a> {
     }
 }
 
-/// The badge of `text` by the pointer `at`, on the popup surface; the rect it took.
-fn paint_drag_badge(draw: &Draw<'_>, env: &Env, at: Pos2, text: &str) -> Rect {
+/// The badge beside the pointer at `at`: `text` on the popup surface; the rect it took. Under
+/// [`DragBadgeLook::Status`] its edge is the accent while the drag `lands` on a target, so the badge itself says whether
+/// a release would drop; otherwise it keeps the popup surface's own edge.
+fn paint_drag_badge(draw: &Draw<'_>, env: &Env, at: Pos2, text: &str, lands: bool) -> Rect {
     let space = &env.tokens.space;
     let run = TextRun::new(text);
     let layout = draw.layout(&run, f32::INFINITY);
     let pad = Vec2::splat(space.pad.control);
     let outer = Rect::from_min_size(at + Vec2::splat(space.gap.inline), layout.size() + pad * 2.0);
     draw.surface(outer, SurfaceKind::Popup, Corners::All);
+    if lands && env.get::<DragBadgeLook>() == DragBadgeLook::Status {
+        // The popup surface's own corners, so the accent edge lies over the surface's border.
+        let radius = surface_style(&env.tokens, SurfaceKind::Popup).radius;
+        draw.stroke(&PaintShape::Rect(outer, radius), StrokeWidth::Thin, draw.role(|color| color.accent.indicator));
+    }
     draw.galley(outer.min + pad, &layout);
     outer
 }
@@ -506,6 +527,7 @@ fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
             painter.rect_filled(area, CornerRadius::ZERO, look.color.gamma_multiply(craft_theme::Opacity::WASH));
             outline(area).chain(line.map(|[from, to]| (from, to))).collect()
         }
+        DropMark::None => return,
     };
     let band = |(from, to): (Pos2, Pos2), half: f32| Rect::from_two_pos(from, to).expand(half);
     // Every halo before any band, so the halo of one side never covers the band of the side before it.

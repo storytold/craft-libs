@@ -3,7 +3,7 @@
 use super::parts::{PartKeys, Toggle};
 use super::pointer::Pointer;
 use super::scroll::ScrollMove;
-use crate::contract::{Component, Resolved, Validity, ValueOf};
+use crate::contract::{Component, Hover, Resolved, Validity, ValueOf};
 use crate::primitives::sensing::PartResults;
 use crate::primitives::{PaintRecord, TextLayout};
 use crate::runtime::commands::{self, CommandRef, FireSource, ResolvedCommand};
@@ -30,6 +30,9 @@ pub struct Activation {
     /// The modifiers held at the activation: those of the click's release, latched ones included, for a pointer
     /// activation; those held in the pass for a key or AccessKit one.
     pub mods: craft_keymap::Mods,
+    /// By an auto-repeat of a held key, not by its press. What flips back and forth leaves such an activation out
+    /// ([`Component::flips_on_activation`](crate::contract::Component::flips_on_activation)).
+    pub repeat: bool,
 }
 
 /// The text part's result of a pass as the core holds it: `Cx::text` reads the typed outcome, the response reads
@@ -41,6 +44,8 @@ pub(crate) trait TextResult {
     fn left_by_tab(&self) -> Option<bool>;
     /// Whether a `TabKey::Reports` part kept focus on Tab (`Some(true)`) or Shift+Tab (`Some(false)`) this pass.
     fn tab(&self) -> Option<bool>;
+    /// Whether an `up_down_reports` part took a plain Up (`Some(true)`) or Down (`Some(false)`) this pass.
+    fn up_down(&self) -> Option<bool>;
     /// The part's caret as a byte offset into its text after the pass; `None` while its widget has no caret.
     fn caret(&self) -> Option<usize>;
     /// Whether the part lost key focus this pass, edited or not.
@@ -55,6 +60,7 @@ pub(crate) struct RecordedText<V> {
     pub(crate) submit_mods: craft_keymap::Mods,
     pub(crate) left_by_tab: Option<bool>,
     pub(crate) tab: Option<bool>,
+    pub(crate) up_down: Option<bool>,
     pub(crate) caret: Option<usize>,
     pub(crate) text_lost_focus: bool,
     pub(crate) line_break: Option<crate::primitives::LineBreak>,
@@ -71,6 +77,10 @@ impl<V: 'static> TextResult for RecordedText<V> {
 
     fn tab(&self) -> Option<bool> {
         self.tab
+    }
+
+    fn up_down(&self) -> Option<bool> {
+        self.up_down
     }
 
     fn caret(&self) -> Option<usize> {
@@ -119,6 +129,10 @@ pub struct CxCore<'a> {
     pub(crate) state: StateSet,
     /// True once step 12 wrote `state` in this pass.
     pub(crate) stated: bool,
+    /// Step 12's report for this run. Only the hover and click history in `ShownState` crosses passes.
+    pub(crate) hover_report: Hover,
+    /// The component was enabled or disabled since its last pass ([`Cx::enabled_changed`]); step 12 writes it.
+    pub(crate) enabled_changed: bool,
     /// `update` asked for the `on` look of the style ([`Cx::show_on_look`]); step 12 reads it.
     pub(crate) on_look: bool,
     /// True once the run reached step 7 with something to show. A measuring run, a sizing pass of the parent or host
@@ -159,7 +173,8 @@ pub struct CxCore<'a> {
     /// For an arena root: the member activated this pass.
     pub(crate) activated_member: Option<Id>,
     pub(crate) press: PressState,
-    /// The parent layout of a standalone control, used to keep a sweep within its siblings.
+    /// The group a sweep that starts on a standalone toggle stays in: the scope's (`Scoped::sweep_group`), else the
+    /// layout the control stands in.
     pub(crate) pointer_group: Option<Id>,
     pub(crate) cursor: Option<(Cursor, CursorPriority)>,
     /// The declared cursors of the parts hovered this pass, recorded at step 8 and written at step 16.
@@ -267,6 +282,14 @@ impl<C: Component> Cx<'_, C> {
         self.core.on_look = true;
     }
 
+    /// Whether the component was enabled or disabled since its last pass, for its `paint`. The state set's `on` value
+    /// is at its target in such a pass; a component that animates its value itself sets that animation to its end
+    /// with `Animate::jump`, so the old value is not painted in the new look. `false` in a component's first pass, in
+    /// a face and before `paint`.
+    pub fn enabled_changed(&self) -> bool {
+        self.core.enabled_changed
+    }
+
     /// The part a reset aimed at, when it declared `own_reset`; `update` proposes the value with that part at its
     /// default. Reads `None` when the reset was the whole binding's, which step 9 applied.
     pub fn reset_part(&self) -> Option<PartRef> {
@@ -300,6 +323,13 @@ impl<C: Component> Cx<'_, C> {
     /// pass. A component that does not call it in a pass keeps its own Tab stop in that pass.
     pub fn join_roving(&mut self) {
         self.core.roving_member = true;
+    }
+
+    /// The shape of the roving group this component joined in this pass (`Cx::join_roving`): a control that steps a
+    /// value leaves the arrows a spatial group moves by to it. `None` before it joins, or with no roving body around it.
+    pub fn roving_shape(&self) -> Option<craft_behavior::NavShape> {
+        let group = self.core.env.roving().filter(|_| self.core.roving_member)?;
+        focus::with(&self.core.ctx, |state| state.current_group(group)).map(|group| group.roving.shape)
     }
 
     /// Makes this component's stop the owner of one row group, as a collection row owns the children it shows: the
@@ -348,16 +378,18 @@ impl<C: Component> Cx<'_, C> {
 
     /// Where an activation of `part` came from this pass: `Key` for a keyboard activation while `part` is the
     /// active part, `Pointer` for a click on it, `Access` for an AccessKit click on its sub-node; `None` when
-    /// `part` was not activated. A part that is not declared is never activated.
+    /// `part` was not activated. A part that is not declared is never activated. An AccessKit click also activates the
+    /// part it focuses as a key would; it reads as `Access`, so a part that tells a press from Enter (a marker flag
+    /// seeks on a press and opens on Enter) takes it as the press it stands for.
     pub fn part_activated(&self, part: impl Into<PartRef>) -> Option<FireSource> {
         let part = part.into();
         let result = self.core.part_if_declared(part)?;
-        if self.core.activation.is_some_and(|activation| activation.by_key) && self.core.active_now() == Some(part) {
+        if self.core.intents.access_click(part) {
+            Some(FireSource::Access)
+        } else if self.core.activation.is_some_and(|activation| activation.by_key) && self.core.active_now() == Some(part) {
             Some(FireSource::Key)
         } else if result.press.phase.is_click() && !crate::contract::steps::scrub_press_blocked(self.core, result.press) {
             Some(FireSource::Pointer)
-        } else if self.core.intents.access_click(part) {
-            Some(FireSource::Access)
         } else {
             None
         }
@@ -378,6 +410,12 @@ impl<C: Component> Cx<'_, C> {
         }
     }
 
+    /// Like [`Focus::take_claimed`](super::Focus::take_claimed), for a chord that flips something back and forth: a held
+    /// chord counts at its press, and its auto-repeats are consumed.
+    pub fn take_claimed_press(&mut self, chord: craft_keymap::Chord) -> bool {
+        crate::runtime::keys::take_claimed_press(&self.core.ctx, self.core.id, chord)
+    }
+
     /// The part this pass's context request was made at: the part under the pointer for a secondary click, the
     /// active part for the Menu key or Shift+F10; `None` without a request or when it was made at the component
     /// itself. The request is recorded after `update`, so `finish` reads it.
@@ -392,15 +430,15 @@ impl<C: Component> Cx<'_, C> {
     /// it goes no further, and it is the component's context request of the pass, made at `part`, as a secondary click
     /// on the part is: a context opener on the component opens. A part that is not declared is never asked.
     ///
-    /// The component answers the part's request itself, so a menu opens: while enabled, the call declares it as a
-    /// `Trigger::Context` opener does (`overlay::offer_context_menu`), and the component's node and its parts that take
-    /// context requests offer the context menu action. Call it in each pass that shows the part.
+    /// While enabled, the component's node and its parts that take context requests offer the context menu action.
+    /// Only the parts sensing `Sense::CONTEXT_CLICK` take secondary presses. Gaps between them may belong to a
+    /// control underneath. Call this in each pass that shows the part.
     pub fn part_context_menu(&mut self, part: impl Into<PartRef>) -> Option<(egui::Pos2, bool)> {
         let part = part.into();
         let result = self.core.part_if_declared(part)?;
         let (press, rect) = (result.press, result.rect);
         if self.core.resolved.enabled {
-            crate::contract::overlay::offer_context_menu(&self.core.ctx, self.core.id);
+            crate::runtime::egui::access::offer_context_action(&self.core.ctx, self.core.id);
         }
         if let craft_behavior::PressPhase::Release { start, pos, .. } = press.phase
             && start.button == craft_behavior::PointerButton::Secondary
@@ -415,7 +453,7 @@ impl<C: Component> Cx<'_, C> {
         if !(by_key || self.core.intents.take_access_context(part)) {
             return None;
         }
-        crate::runtime::keys::request_context(&self.core.ctx, self.core.id, rect, Some(part));
+        crate::runtime::keys::request_context(&self.core.ctx, self.core.id, rect, Some(part), crate::runtime::keys::ContextSource::KeyOrAccess);
         Some((rect.left_bottom(), false))
     }
 
@@ -555,19 +593,43 @@ pub(crate) struct Under {
     pub enabled: bool,
     pub size: craft_theme::ControlSize,
     pub inside: Option<std::sync::Arc<crate::contract::InsideLabel>>,
+    /// The composite's axis keeps its left-to-right order (`Props::ltr_axis`): the child is measured in that order. A
+    /// composite's `paint` runs in an env turned already (`paint_in_axis_order`), so what it shows needs no turn here.
+    pub ltr_axis: bool,
 }
 
 impl Under {
-    /// The composite's `enabled` and `size`, with no inside label.
+    /// The composite's `enabled` and `size`, with no inside label, in the direction of the env.
     pub(crate) fn new(enabled: bool, size: craft_theme::ControlSize) -> Self {
-        Under { enabled, size, inside: None }
+        Under { enabled, size, inside: None, ltr_axis: false }
     }
 }
 
-/// An env derived for children `PaintUi` builds: the composite's resolved `enabled` and `size`, and only the inside
-/// label `under` gives. The composite places its children itself, so they are in no egui grid's cell.
+/// `env` turned left to right for what a component whose axis keeps that order (`ltr_axis`, `Props::ltr_axis`) shows
+/// and paints. `None` when `env` has the direction already. The interface's direction (`text_direction`) stays, so a
+/// layer opened from inside follows the interface.
+pub(crate) fn axis_env(env: &Env, ltr_axis: bool) -> Option<Env> {
+    (ltr_axis && env.direction.is_rtl()).then(|| env.derive(|scoped| scoped.direction = craft_i18n::Direction::Ltr))
+}
+
+/// Runs `paint`, a component's paint in `ui` under `env`, with both `env` and the env installed for `ui` turned left
+/// to right when the component's axis keeps that order (`axis_env`): what it draws, its faces and the components it
+/// shows follow the axis.
+pub(crate) fn paint_in_axis_order(ui: &mut egui::Ui, env: &Env, ltr_axis: bool, paint: impl FnOnce(&mut egui::Ui, &Env)) {
+    let Some(kept) = axis_env(env, ltr_axis) else {
+        paint(ui, env);
+        return;
+    };
+    let placed = Env::of(ui);
+    let installed = axis_env(&placed, ltr_axis).unwrap_or(placed);
+    Env::run_in(ui, installed, |ui| paint(ui, &kept));
+}
+
+/// An env derived for children `PaintUi` builds: the composite's resolved `enabled` and `size`, its axis order, and
+/// only the inside label `under` gives. The composite places its children itself, so they are in no egui grid's cell.
 pub(crate) fn child_env(env: &Env, under: &Under) -> Env {
-    env.derive_local(|scoped| {
+    let kept = axis_env(env, under.ltr_axis);
+    kept.as_ref().unwrap_or(env).derive_local(|scoped| {
         scoped.enabled &= under.enabled;
         scoped.size = under.size;
         scoped.inside_label = under.inside.clone().map(|inside| inside as crate::runtime::env::Held);

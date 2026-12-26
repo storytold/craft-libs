@@ -23,6 +23,7 @@ use crate::runtime::inputs::{Input, Inputs};
 use crate::runtime::pass_state;
 use crate::runtime::reads::BindKey;
 use crate::runtime::shift::Shift;
+use crate::runtime::toggle_sweep::SweptToggle;
 use egui::emath::TSTransform;
 use egui::{Context, IdSet, RecordShift, Rect};
 use std::any::{Any, TypeId};
@@ -214,6 +215,8 @@ pub(crate) struct Facts {
     pub(crate) sensors: IdSet,
     /// The screen rects the run's content follows the pointer in (`pointer::follows_pointer`).
     pub(crate) follows: Vec<Rect>,
+    /// The standalone toggles the run showed: a drag that sweeps one of them runs it (`toggle_sweep::reaches`).
+    pub(crate) swept_toggles: Vec<SweptToggle>,
     /// The rects inside the run, in its layer's space, that show content the run left to a run after it (`hole`): a dock's
     /// host view shown apart from its tree. The run painted nothing and placed nothing there, so a press held, or a tap,
     /// that lies in one is not the run's (`lazy::settled`). Each goes on to as many records open around the run as also
@@ -402,6 +405,7 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
             outer.facts.layers.extend(open.facts.layers.iter().copied());
             outer.facts.sensors.extend(open.facts.sensors.iter().copied());
             outer.facts.follows.extend(open.facts.follows.iter().copied());
+            outer.facts.swept_toggles.extend(open.facts.swept_toggles.iter().copied());
             // A hole is the outer record's too while that record also closes before the content shown in it runs.
             outer.facts.holes.extend(open.facts.holes.iter().filter_map(Hole::outward_one));
             outer.facts.takers.extend(open.facts.takers.iter().copied());
@@ -595,6 +599,7 @@ pub(crate) fn replay(ctx: &Context, record: &Record, shift: &RecordShift) {
         facts.read_app_values(&record.facts.app_values);
         facts.wake = min_wake(facts.wake, record.facts.wake);
         facts.opens_bar |= record.facts.opens_bar;
+        facts.swept_toggles.extend(record.facts.swept_toggles.iter().map(|toggle| SweptToggle { rect: shift.rect(toggle.rect), ..*toggle }));
         // The replayed record's holes reach the record around the replay as a close of its run would have passed them.
         facts.holes.extend(record.facts.holes.iter().filter_map(Hole::outward_one).map(|hole| Hole { rect: shift.rect(hole.rect), ..hole }));
     });
@@ -644,7 +649,9 @@ where
 /// run inside it (a body measuring its content) runs only in a pass that measures, and what it hands forward lives in
 /// that body's kept transcript, so a replay in a pass that measures nothing adds only what the real run added.
 fn journaling(ctx: &Context) -> bool {
-    recording(ctx) && !crate::runtime::measure::active(ctx) && !pass_state::with::<Recorder, _>(ctx, |recorder| recorder.replaying)
+    any_open()
+        && pass_state::with::<Recorder, _>(ctx, |recorder| !recorder.open.is_empty() && !recorder.replaying)
+        && !crate::runtime::measure::active(ctx)
 }
 
 /// `journal` for a registration that a second equal one adds nothing to: the innermost open record keeps it once, so
@@ -669,7 +676,10 @@ where
 /// Where the journal of the running pass ends now, when a record is open: the mark [`withdraw`] takes the entries made
 /// since from.
 pub(crate) fn mark(ctx: &Context) -> Option<usize> {
-    recording(ctx).then(|| pass_state::with::<Recorder, _>(ctx, |recorder| recorder.journal.len()))
+    if !any_open() {
+        return None;
+    }
+    pass_state::with::<Recorder, _>(ctx, |recorder| recorder.open.last().map(|_| recorder.journal.len()))
 }
 
 /// Takes back the entries of the call `again` (as [`journal`] takes it, with arguments of type `A`) that the open
@@ -699,6 +709,11 @@ pub(crate) fn note_read(ctx: &Context, key: BindKey) {
             }
         });
     }
+}
+
+/// Notes that the running code showed the standalone toggle `toggle`, which takes the sweeps of its group.
+pub(crate) fn note_swept_toggle(ctx: &Context, toggle: SweptToggle) {
+    with_open(ctx, |facts| facts.swept_toggles.push(toggle));
 }
 
 /// Notes that the running code read the framework input `input`.

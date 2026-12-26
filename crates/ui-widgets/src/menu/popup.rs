@@ -1,9 +1,9 @@
 //! `Menu` (11.4, 15.4): the container of menu rows, on a menu layer, inline, or as a submenu.
 
-use super::item::{MenuItem, MenuItemOutput, RowInput, label_start, leave_level, register_row, row_metrics};
+use super::item::{MenuItem, MenuItemOutput, RowInput, close_on_pick, label_start, leave_level, register_row, row_metrics};
 use super::level::{LevelMemory, MenuLevel, level_env};
 use super::words::MenuWords;
-use crate::contract::overlay::{Anchor, Dismiss, Outside, Place, Popup};
+use crate::contract::overlay::{Anchor, Dismiss, OpenerEscape, Outside, Place, Popup};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, Entry, Focus as _, Gap, Hosted, HostedKey, Hosting,
     InBar, InMenu, LeastWidth, MeasureCx, Mount, Name, NoValue, Outcome, Overlay, POPUP_PAD, Pad, PaintUi, PartsCx, Pointer as _, Props as _,
@@ -102,11 +102,13 @@ impl<T: Value> Outcome for MenuPick<T> {
 }
 
 /// The layer of a menu, or of a submenu: a press outside closes it, a primary one reaches nothing below, and running a
-/// row closes the chain.
+/// row closes the chain. A submenu also closes on an Escape at its own row, which keeps the focus while a click or the
+/// pointer opened the submenu, so each Escape closes one level.
 #[doc(hidden)]
 pub fn layer(submenu: bool) -> Overlay {
-    let base = if submenu { Overlay::submenu() } else { Overlay::menu() };
-    base.dismiss(Dismiss::new().outside(Outside::Absorb).on_activate(true)).focus(FocusPolicy::MENU.initial(Initial::Default))
+    let (base, opener) = if submenu { (Overlay::submenu(), OpenerEscape::Close) } else { (Overlay::menu(), OpenerEscape::Default) };
+    let dismiss = Dismiss::new().outside(Outside::Absorb).on_activate(true).opener_escape(opener);
+    base.dismiss(dismiss).focus(FocusPolicy::MENU.initial(Initial::Default))
 }
 
 /// A row of a menu that picks a caller's value: an entry, or a submenu of rows.
@@ -265,6 +267,10 @@ pub struct Menu<'a> {
     step: Option<MenuStep>,
     /// The mnemonic letters the level claimed in this run, read from the rows of the run before.
     lettered: Vec<(char, egui::Id, bool)>,
+    /// Move keyboard focus to the row named by a mnemonic and wait for
+    /// confirmation. The default runs that row as soon as the letter arrives.
+    #[prop]
+    focus_mnemonics: bool,
     /// The bar shown above the menu in its own modeless layer.
     companion: Option<&'a mut dyn FnMut(&mut Ui)>,
     /// The key the menu's keyed rows are keyed under (`<key>.<row key>`), for a menu whose opener carries the key and
@@ -306,6 +312,7 @@ impl<'a> Menu<'a> {
             back: false,
             step: None,
             lettered: Vec::new(),
+            focus_mnemonics: false,
             companion: None,
             rows_key: None,
         }
@@ -328,7 +335,9 @@ impl<'a> Menu<'a> {
     /// follow.
     #[must_use]
     pub fn wraps(mut self, wraps: bool) -> Self {
-        self.props.roving = self.props.roving.map(|roving| roving.wrap(wraps));
+        if let Some(roving) = self.props.roving.as_deref_mut() {
+            *roving = roving.wrap(wraps);
+        }
         self
     }
 
@@ -360,6 +369,7 @@ impl<'a> Menu<'a> {
             back: false,
             step: None,
             lettered: Vec::new(),
+            focus_mnemonics: false,
             companion: None,
             rows_key: None,
         }
@@ -531,6 +541,15 @@ impl<'a> Menu<'a> {
         head
     }
 
+    /// Closes the whole menu chain for a pick made in a menu body by a control that is no menu row (a swatch in a
+    /// submenu), as running a row does: focus returns to the stop that held it before the outermost menu opened, and
+    /// the menu the body runs in closes with every menu it opened from. Call it in the body, in the pass of the pick.
+    pub fn close_after_pick(ui: &Ui) {
+        let ctx = ui.ctx();
+        close_on_pick(ctx);
+        crate::runtime::overlay::note_pick(ctx);
+    }
+
     fn with_layer(mut self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
         let overlay = match std::mem::take(&mut self.props.mount) {
             Mount::Layer(overlay) => overlay,
@@ -587,11 +606,11 @@ impl Component for Menu<'_> {
         }
         // Enter routed from the field arrives as the menu's own activation by key: the row it names runs, and the run
         // closes the menus, not the activation.
-        if cx.activation().is_some_and(|activation| activation.by_key)
+        if let Some(activation) = cx.activation().filter(|activation| activation.by_key)
             && let Some(row) = level.active_or_first()
         {
             cx.keep_open();
-            level.run(row);
+            level.run(cx.core.ctx.cumulative_pass_nr(), row, activation.repeat);
             frame::request_repaint(&cx.core.ctx);
         }
         // The rows run after this. Follow entry and changed positions, preserving keyboard selection on repeated moves.
@@ -600,7 +619,9 @@ impl Component for Menu<'_> {
             level.follow_pointer(|row| crate::runtime::pointer::hovers(&ctx, row));
         }
         let keyboard = crate::runtime::focus::keyboard_in_menu(&cx.core.ctx);
-        self.props.roving = self.props.roving.map(|roving| roving.no_lead(!keyboard && !level.has_active()));
+        if let Some(roving) = self.props.roving.as_deref_mut() {
+            *roving = roving.no_lead(!keyboard && !level.has_active());
+        }
         if let Some(row) = level.active() {
             cx.roving_lead(row);
         }
@@ -617,21 +638,36 @@ impl Component for Menu<'_> {
         // app. A greyed row's letter is claimed too and does nothing: the menu stays open and no shortcut runs behind
         // it.
         self.lettered = level.lettered_rows();
+        let mut typed = Vec::new();
         for &(letter, row, enabled) in &self.lettered {
             let Some(key) = Key::from_char(letter) else { continue };
             let chord = Chord::plain(key);
             cx.claim(chord);
-            if cx.take_claimed(chord) && enabled {
-                level.run(row);
-                frame::request_repaint(&cx.core.ctx);
+            if let Some(repeat) = crate::runtime::keys::take_claimed_repeat(&cx.core.ctx, cx.core.id, chord)
+                && enabled
+            {
+                typed.push((row, repeat));
             }
+        }
+        // A press goes ahead of a held letter's auto-repeat, whichever row comes first.
+        let pressed = typed.iter().any(|(_, repeat)| !repeat);
+        for (row, repeat) in typed.into_iter().filter(|(_, repeat)| !(*repeat && pressed)) {
+            if self.focus_mnemonics {
+                level.activate_row(row);
+                cx.roving_lead(row);
+                crate::runtime::focus::request(&cx.core.ctx, crate::runtime::focus::FocusTarget::Id(row));
+            } else {
+                // The row leaves out a held letter's auto-repeats when each run flips it.
+                level.run(cx.core.ctx.cumulative_pass_nr(), row, repeat);
+            }
+            frame::request_repaint(&cx.core.ctx);
         }
     }
 
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
         level_env(cx, values, self.submenu, self.values, self.is_context(), cx.style.pad, self.rows_key.clone());
         values.set(InMenu(true));
-        values.set(MenuWraps(self.props.roving.is_some_and(|roving| roving.wrap)));
+        values.set(MenuWraps(self.props.roving.as_deref().is_some_and(|roving| roving.wrap)));
     }
 
     /// A level whose rows changed their letters in this run (a submenu's first run registers its rows) asks for one
@@ -803,7 +839,7 @@ impl Component for MenuFieldRow<'_> {
         input.activate(&ctx, cx.id, &level, enabled);
         self.active = enabled && level.active() == Some(cx.id);
         cx.host_row_children();
-        let typed = enabled && level.take_run(cx.id);
+        let typed = enabled && level.take_run(cx.id).is_some();
         let asked = enabled && (typed || (cx.activation().is_some() && !input.withheld));
         if asked {
             cx.keep_open();

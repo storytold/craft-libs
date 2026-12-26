@@ -319,6 +319,7 @@ fn serve(
                     },
                 );
             }
+            Event::DestroyNotify(event) => transfers.0.retain(|(window, _), _| *window != event.window),
             Event::PropertyNotify(event) if event.state == Property::DELETE => {
                 let key = (event.window, event.atom);
                 if let Some((target, piece)) = transfers.piece(key, data, chunk, Instant::now()) {
@@ -372,7 +373,10 @@ impl Answer<'_> {
         if !self.transfers.start((requestor, property), index, Instant::now()) {
             return false;
         }
-        if let Ok(cookie) = conn.change_window_attributes(requestor, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE)) {
+        if let Ok(cookie) = conn.change_window_attributes(
+            requestor,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY),
+        ) {
             drop(cookie);
         }
         conn.change_property32(PropMode::REPLACE, requestor, property, incr, &[u32::try_from(bytes.len()).unwrap_or(u32::MAX)]).map(drop).is_ok()

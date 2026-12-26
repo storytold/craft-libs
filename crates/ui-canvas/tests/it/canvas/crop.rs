@@ -113,6 +113,7 @@ impl Setup {
 struct Seen {
     applied: Option<CropApply>,
     discarded: bool,
+    revealed: bool,
     straightened: Option<f64>,
     snapped: Vec<SnapLine>,
     picked: Option<BoxPart>,
@@ -287,6 +288,7 @@ impl Rig {
                 }
                 seen.applied = out.apply.or(seen.applied);
                 seen.discarded |= out.discard;
+                seen.revealed |= out.reveal;
                 seen.straightened = out.straightened.or(seen.straightened);
                 seen.snapped = out.snapped;
                 seen.picked = out.picked;
@@ -800,6 +802,48 @@ fn escape_ends_an_armed_straighten_before_it_discards_the_crop() {
     rig.frame(vec![input::key_press(egui::Key::Escape, Modifiers::NONE)]);
     assert!(rig.seen.borrow().discarded, "with no Straighten armed Escape discards the started crop");
     assert_eq!(rig.seen.borrow().straighten_ended, 0);
+}
+
+/// X held on the focused frame swaps its sides once, so the frame is not left turned or not by chance.
+#[trial]
+fn a_held_x_swaps_the_frames_sides_once() {
+    for marked in [true, false] {
+        let mut rig = Rig::upright();
+        rig.click(rig.at(200.0, 150.0));
+        let before = rig.crop();
+        let press = || input::key_press(egui::Key::X, Modifiers::NONE);
+        let repeat = if marked { input::key_repeat(egui::Key::X, Modifiers::NONE) } else { press() };
+        rig.frame(vec![press()]);
+        rig.frame(Vec::new());
+        assert!(near(&rig.crop(), &before.swapped()), "X swaps the sides at its press: {:?}", rig.crop());
+        rig.frame(vec![repeat.clone()]);
+        rig.frame(Vec::new());
+        assert!(near(&rig.crop(), &before.swapped()), "a repeat is left out, marked: {marked}");
+        rig.frame(vec![repeat.clone(), repeat.clone()]);
+        rig.frame(vec![repeat]);
+        rig.frame(Vec::new());
+        assert!(near(&rig.crop(), &before.swapped()), "the later repeats are left out, marked: {marked}");
+        rig.frame(vec![focus::key_release(egui::Key::X, Modifiers::NONE)]);
+        rig.frame(vec![press()]);
+        rig.frame(Vec::new());
+        assert!(near(&rig.crop(), &before), "the next press of X swaps them back");
+    }
+}
+
+// A click reveals only when its press found the frame hidden: a frame the host hides under the held button stays hidden.
+#[trial]
+fn a_click_reveals_only_a_frame_that_was_hidden_at_its_press() {
+    for hidden_at_press in [false, true] {
+        let mut setup = Setup::new();
+        setup.hidden = hidden_at_press;
+        let mut rig = Rig::new(CropBox::upright(RECT), setup);
+        let at = rig.at(200.0, 150.0);
+        rig.press(at);
+        rig.setup.borrow_mut().hidden = true;
+        rig.frame(Vec::new());
+        rig.release(at);
+        assert_eq!(rig.seen.borrow().revealed, hidden_at_press, "hidden at the press: {hidden_at_press}");
+    }
 }
 
 #[trial]

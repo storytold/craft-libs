@@ -74,6 +74,25 @@ pub enum RowPreview {
     Item,
 }
 
+/// The rows of a collection side by side at their ideal widths, as the last measure of its largest row found them:
+/// what `Collection::ideal_width` reads for a collection whose rows stand in a line (a tab strip). Zero before a
+/// measure, and for a collection that does not measure its items (`Collection::measures_items`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Line {
+    /// The rows' ideal widths added up, with no room between them.
+    pub run: f32,
+    /// How many rows the run holds.
+    pub count: usize,
+}
+
+impl Line {
+    /// `count` rows whose ideal widths add up to `run`.
+    pub const fn new(run: f32, count: usize) -> Self {
+        Line { run, count }
+    }
+}
+
 /// How the user may reorder items.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -91,6 +110,9 @@ pub struct ReorderRule {
     /// indent, even when an open group ends the list (a layers panel); without it the pointer's indent picks the depth
     /// there, as under the last row's bottom edge.
     pub below_rows_at_top_level: bool,
+    /// In a flat list of slots, move a single dragged item to the position of the row under
+    /// the pointer. Multiple selections and lists that allow copying still use the nearest gap.
+    pub onto_row: bool,
 }
 
 impl ReorderRule {
@@ -103,7 +125,21 @@ impl ReorderRule {
 
     /// A rule that only moves.
     pub const fn new() -> Self {
-        ReorderRule { copy: None, into_groups: false, keys: ReorderKeys::Stacking, siblings_only: false, below_rows_at_top_level: false }
+        ReorderRule {
+            copy: None,
+            into_groups: false,
+            keys: ReorderKeys::Stacking,
+            siblings_only: false,
+            below_rows_at_top_level: false,
+            onto_row: false,
+        }
+    }
+
+    /// Target a whole row for a single move in a flat list, such as an effect rack.
+    #[must_use]
+    pub const fn onto_row(mut self) -> Self {
+        self.onto_row = true;
+        self
     }
 
     /// The key scheme that reorders the items.
@@ -147,6 +183,11 @@ pub enum ItemKeys {
     /// the arrows are no moves of the collection and reach the owner's commands. Home, End and the Page keys stay
     /// with the collection.
     Owner,
+    /// A cursor of the collection's own (a timeline stack's cell cursor): the arrows, with every modifier, reach the
+    /// collection's `update` as moves (`Intent::Move`) and move no lead; the arrow moves it leaves stay untaken, so an
+    /// Alt+arrow the table gives no move stays the host's. Home, End and the Page keys reach `update` first too, and
+    /// the ones it leaves move the lead.
+    Cursor,
 }
 
 /// What Space does in a collection (Enter always activates the lead).
@@ -156,6 +197,9 @@ pub enum SpaceAction {
     /// Picks the lead row in a collection that selects, else activates it.
     #[default]
     Activate,
+    /// Picks the lead row alone as a click on it does, also in a collection that selects several rows, where `Activate`
+    /// toggles it in the selection; else activates it. Ctrl+Space still toggles the lead's pick.
+    PickLead,
     /// Activates the lead like Enter, including when it is already selected.
     ActivateLead,
     /// Flips the lead row's first enabled toggle cell; with several rows selected, the cell of every selected row.
@@ -244,6 +288,20 @@ impl RowHeight {
     }
 }
 
+/// What Tab and Shift+Tab in an open rename do at an item (`Collection::rename_tab`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RenameTab {
+    /// They pass the item.
+    Skip,
+    /// They select the item and open its rename field.
+    Rename,
+    /// They select the item and open no field: the walk ends there. Shift+Tab with no item to stop at above goes to the
+    /// last such item (a layer stack's Background). Where the selection is a pick beside the current item
+    /// ([`CollectionProps::picks_beside_current`]), they move the current item and leave the picks as they are.
+    Select,
+}
+
 /// What a collection reads from the app: plain data. A new builder's name is added to the forwarder list in
 /// `crates/ui-macros/src/props.rs`, so the components that embed these props forward it.
 #[derive(Clone, Debug)]
@@ -276,6 +334,12 @@ pub struct CollectionProps {
     /// double click on the rest of the column activates the item. An item that reports no name rect, or one with no
     /// width (an empty label), still renames across the whole column. Off, the whole column renames for every item.
     pub rename_on_name_only: bool,
+    /// The plain Down arrow does nothing in the rename editor, which stays open with the typed text; off, it moves the lead to
+    /// the next item, which commits the name.
+    pub rename_ignores_down: bool,
+    /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the rename editor, which stays open with the typed text; off, they
+    /// commit the name.
+    pub rename_plain_enter: bool,
     /// Empty: no columns and no header row.
     pub columns: Vec<ColumnSpec>,
     /// The sorted column and direction; `None` while the rows are unsorted.
@@ -289,6 +353,9 @@ pub struct CollectionProps {
     /// A press on the empty space below the rows empties the selection. Off: only a key or a press on an item
     /// changes it, so a history list keeps its mark.
     pub allow_empty: bool,
+    /// Escape on a focused collection that selects several items empties the selection. Off: the key stays with the
+    /// commands around the collection, as it does for a single selection.
+    pub escape_clears: bool,
     /// Where the lead starts.
     pub lead_on_open: LeadOnOpen,
     /// What the pointer moving over the rows changes: the lead, and for some lists the selection too.
@@ -314,7 +381,11 @@ pub struct CollectionProps {
     /// Typed digits reach the collection's own `update` as `Intent::Digit` (rating keys); other typed text stays
     /// type-ahead.
     pub digit_keys: bool,
-    /// A plain click on a row asks for its menu as a secondary click does: `CollectionEvent::ContextMenu`.
+    /// A plain primary click on a row, off any part that takes the press, asks for its menu as a secondary click does:
+    /// `CollectionEvent::ContextMenu` at the pointer, which `CollectionResponse::menu` holds, and a context request
+    /// there, so a `Menu::context` on the collection's response opens at the pointer. A keyed activation of the lead
+    /// row (Enter) asks for its menu the same way, at the row as the menu key does. The source narrows it per row
+    /// (`ItemSource::menu_on_click`): a row it turns off only picks and activates on that click or key.
     pub menu_on_click: bool,
     /// Who takes the arrow keys.
     pub item_keys: ItemKeys,
@@ -371,8 +442,13 @@ pub struct CollectionProps {
     pub current: Option<Arc<dyn Any + Send + Sync>>,
     /// The selection is a pick kept beside the current item (Acrobat's Pages panel): a plain click on an item moves
     /// the lead there and empties the selection, and Cmd/Ctrl- and Shift-clicks pick without moving the lead, counting
-    /// the current item as picked while nothing is. Off, a plain click selects the item it lands on.
+    /// the current item as picked while nothing is. Tab in a rename (`Collection::rename_tab`) moves the lead without
+    /// emptying the picks. Off, a plain click selects the item it lands on.
     pub picks_beside_current: bool,
+    /// A click with modifiers on a part that picks its item (a row's thumbnail) picks as a click on the item's own area
+    /// does: Cmd/Ctrl toggles, Shift extends. For items whose thumbnail has no command of its own. Off (the default),
+    /// a modified click on such a part is left to the part: a layer thumbnail's Cmd-click loads a selection.
+    pub thumb_modified_picks: bool,
     /// What an item drag shows by the pointer, with [`RowPreview::Item`]. `None` shows the name chip.
     pub drag_picture: Option<DragPicture>,
     /// Copy on the focused collection puts the selected rows' text on the clipboard, in display order, one per line.
@@ -509,12 +585,15 @@ impl CollectionProps {
             rename_selects_name: false,
             label_double_click_rename: false,
             rename_on_name_only: false,
+            rename_ignores_down: false,
+            rename_plain_enter: false,
             columns: Vec::new(),
             sort: None,
             empty: None,
             activate: ActivateOn::DoubleClick,
             striped: false,
             allow_empty: false,
+            escape_clears: true,
             lead_on_open: LeadOnOpen::Selected,
             hover_lead: HoverLead::Off,
             arrows_select: true,
@@ -546,6 +625,7 @@ impl CollectionProps {
             pages: false,
             current: None,
             picks_beside_current: false,
+            thumb_modified_picks: false,
             drag_picture: None,
             copy_rows: false,
             select_all: true,
@@ -697,6 +777,21 @@ impl CollectionProps {
         self
     }
 
+    /// The plain Down arrow does nothing in the rename editor instead of committing the name and moving the lead.
+    #[must_use]
+    pub const fn rename_ignores_down(mut self, on: bool) -> Self {
+        self.rename_ignores_down = on;
+        self
+    }
+
+    /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the rename editor instead of committing the name; Enter and
+    /// Alt+Enter still commit it.
+    #[must_use]
+    pub const fn rename_plain_enter(mut self, on: bool) -> Self {
+        self.rename_plain_enter = on;
+        self
+    }
+
     /// The columns.
     #[must_use]
     pub fn columns(mut self, columns: Vec<ColumnSpec>) -> Self {
@@ -729,6 +824,14 @@ impl CollectionProps {
     #[must_use]
     pub const fn allow_empty(mut self, on: bool) -> Self {
         self.allow_empty = on;
+        self
+    }
+
+    /// Escape on a focused collection that selects several items empties the selection; off, the key stays with the
+    /// commands around it.
+    #[must_use]
+    pub const fn escape_clears(mut self, on: bool) -> Self {
+        self.escape_clears = on;
         self
     }
 
@@ -962,6 +1065,14 @@ impl CollectionProps {
     #[must_use]
     pub const fn picks_beside_current(mut self, on: bool) -> Self {
         self.picks_beside_current = on;
+        self
+    }
+
+    /// A click with modifiers on an item's thumbnail picks as on the item's own area (see
+    /// [`CollectionProps::thumb_modified_picks`]).
+    #[must_use]
+    pub const fn thumb_modified_picks(mut self, on: bool) -> Self {
+        self.thumb_modified_picks = on;
         self
     }
 

@@ -307,6 +307,14 @@ fn keep_start(fit: SubPath, orig: &SubPath, within: Range<usize>) -> (SubPath, O
     }
 }
 
+/// Whether all the points lie on the line from the first point to the farthest one.
+fn points_in_line(mut pts: impl Iterator<Item = Point> + Clone) -> bool {
+    let Some(a) = pts.clone().next() else { return true };
+    let far = pts.clone().map(|p| p - a).map(|v| (v, v.hypot2())).max_by(|a, b| a.1.total_cmp(&b.1)).map_or(Vec2::ZERO, |(v, _)| v);
+    let tolerance = 1e-6 * far.hypot();
+    pts.all(|p| far.cross(p - a).abs() <= tolerance)
+}
+
 /// A subpath refit before the start is put back: a closed subpath whose refit is one segment,
 /// or lines that enclose no area, is refitted in two parts, cut at the point farthest from its
 /// start, or in three when two still give that. When three parts still give no area, straight lines
@@ -338,12 +346,7 @@ fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions, flow: f64, kept: Option<&
     let across = if sp.closed && smoothed { unit(end_tangent(&segs[n - 1].c) + start_tangent(&segs[0].c)) } else { None };
     let across = across.filter(|_| (0..n).all(|i| turn_deg(&segs[(i + n - 1) % n], &segs[i]) <= opts.corner_angle_deg));
     let (mut result, mut origin) = simplify_run_with_origin(&segs, opts, MAX_RUN_SAMPLES, across, flow, track)?;
-    let in_line = |pts: &[Point]| {
-        let Some(&a) = pts.first() else { return true };
-        let far = pts.iter().map(|&p| p - a).max_by(|u, v| u.hypot2().total_cmp(&v.hypot2())).unwrap_or_default();
-        pts.iter().all(|&p| far.cross(p - a).abs() <= 1e-6 * far.hypot())
-    };
-    let flat = |r: &[Seg]| r.len() < 2 || r.iter().all(|s| s.line) && in_line(&r.iter().map(|s| s.c.p0).collect::<Vec<_>>());
+    let flat = |r: &[Seg]| r.len() < 2 || r.iter().all(|s| s.line) && points_in_line(r.iter().map(|s| s.c.p0));
     if sp.closed && flat(&result) {
         // Each segment in two, and the loop cut where they meet: first at the point farthest from its
         // start, then also at the point farthest from the line between those two.
@@ -378,8 +381,7 @@ fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions, flow: f64, kept: Option<&
         if flat(&result) && k != j {
             (result, origin) = refit(&[0, j.min(k), j.max(k), m])?;
         }
-        let ctrl: Vec<Point> = segs.iter().flat_map(|s| [s.c.p0, s.c.p1, s.c.p2]).collect();
-        if flat(&result) && !in_line(&ctrl) {
+        if flat(&result) && !points_in_line(segs.iter().flat_map(|s| [s.c.p0, s.c.p1, s.c.p2])) {
             // Each curved segment split in 2, 4, 8 and so on, up to 1,024 pieces and 65,536 pieces in all
             // with the line segments, until every piece is within the tolerance of the line between its
             // ends and those lines enclose an area: with straight lines they are the result, and without
@@ -1497,7 +1499,7 @@ fn simplify_runs(sp: &SubPath, picked: &[bool], opts: &SimplifyOptions, flow: f6
     }
     let turned = |i: usize| (i + len - first) % len;
     let after_cut = |i: usize| i + usize::from(cut.is_some_and(|c| i > c));
-    let runs = runs.into_iter().flat_map(|s| if cut == Some(s) { vec![s, s + 1] } else { vec![after_cut(s)] }).map(turned).collect();
+    let runs = runs.into_iter().flat_map(|s| [Some(after_cut(s)), (cut == Some(s)).then(|| s + 1)].into_iter().flatten()).map(turned).collect();
     let mut kept: Vec<_> = kept.into_iter().map(|(old, new)| (old, turned(after_cut(new)))).collect();
     // Map the original start to the restored start when no surviving anchor owns it.
     if sp.closed
@@ -1817,9 +1819,9 @@ pub fn remove_redundant_points(path: &PathData, tolerance: f64) -> PathData {
         // leaves. (Merging at the first joint of a dense line one at a time shifts the rest each time.)
         let total = segs.len();
         let mut merged = 0;
-        let mut done: Vec<Seg> = Vec::with_capacity(total);
+        let mut done: Vec<RedundantSegment> = Vec::with_capacity(total);
         for s in segs.drain(..) {
-            done.push(s);
+            done.push(RedundantSegment { seg: s, line_deviation: 0.0 });
             while done.len() >= 2 && total - merged > min_segs {
                 let n = done.len();
                 let Some(m) = merge_pair(&done[n - 2], &done[n - 1], tol) else { break };
@@ -1828,21 +1830,20 @@ pub fn remove_redundant_points(path: &PathData, tolerance: f64) -> PathData {
                 merged += 1;
             }
         }
-        segs = done;
         let mut changed = true;
-        while changed && segs.len() > min_segs {
+        while changed && done.len() > min_segs {
             changed = false;
-            let n = segs.len();
+            let n = done.len();
             let joints = if sp.closed { n } else { n - 1 };
             for j in 0..joints {
                 let (i0, i1) = if sp.closed { ((j + n - 1) % n, j) } else { (j, j + 1) };
-                if let Some(m) = merge_pair(&segs[i0], &segs[i1], tol) {
-                    segs[i0] = m;
-                    segs.remove(i1);
+                if let Some(m) = merge_pair(&done[i0], &done[i1], tol) {
+                    done[i0] = m;
+                    done.remove(i1);
                     if sp.closed && i1 == 0 {
                         // The merged segment now starts the loop.
-                        if let Some(last) = segs.pop() {
-                            segs.insert(0, last);
+                        if let Some(last) = done.pop() {
+                            done.insert(0, last);
                         }
                     }
                     changed = true;
@@ -1850,6 +1851,7 @@ pub fn remove_redundant_points(path: &PathData, tolerance: f64) -> PathData {
                 }
             }
         }
+        segs.extend(done.into_iter().map(|s| s.seg));
         if let Some(s) = segs_to_subpath(&segs, sp.closed) {
             out.push(s);
         }
@@ -1857,7 +1859,15 @@ pub fn remove_redundant_points(path: &PathData, tolerance: f64) -> PathData {
     PathData::new(out)
 }
 
-fn merge_pair(a: &Seg, b: &Seg, tol: f64) -> Option<Seg> {
+struct RedundantSegment {
+    seg: Seg,
+    // A bound on the displacement of the original straight segments from this chord.
+    line_deviation: f64,
+}
+
+fn merge_pair(a: &RedundantSegment, b: &RedundantSegment, tol: f64) -> Option<RedundantSegment> {
+    let prior = a.line_deviation.max(b.line_deviation);
+    let (a, b) = (&a.seg, &b.seg);
     if a.line && b.line {
         let chord = b.c.p3 - a.c.p0;
         let len = chord.hypot();
@@ -1866,7 +1876,11 @@ fn merge_pair(a: &Seg, b: &Seg, tol: f64) -> Option<Seg> {
         }
         let mid = a.c.p3 - a.c.p0;
         let along = mid.dot(chord) / len;
-        return ((mid.cross(chord) / len).abs() <= tol && along >= 0.0 && along <= len).then(|| Seg::line(a.c.p0, b.c.p3));
+        // Both old chords lie within the joint's perpendicular distance of the new
+        // chord, provided the joint projects onto it. Add the earlier displacement
+        // bound so deleting several nearby joints cannot compound the tolerance.
+        let line_deviation = prior + (mid.cross(chord) / len).abs();
+        return (line_deviation <= tol && along >= 0.0 && along <= len).then(|| RedundantSegment { seg: Seg::line(a.c.p0, b.c.p3), line_deviation });
     }
     // Only merge across (near-)smooth joints.
     if end_tangent(&a.c).dot(start_tangent(&b.c)) < 0.99 {
@@ -1876,7 +1890,7 @@ fn merge_pair(a: &Seg, b: &Seg, tol: f64) -> Option<Seg> {
     sample(&a.c, 16, &mut pts, true);
     sample(&b.c, 16, &mut pts, false);
     let (c, err, _) = fit_single(&pts, start_tangent(&a.c), end_tangent(&b.c));
-    (err <= tol).then_some(Seg { c, line: false })
+    (err <= tol).then_some(RedundantSegment { seg: Seg { c, line: false }, line_deviation: 0.0 })
 }
 
 /// Remove anchor `index` without opening the path (the Delete Anchor Point tool and Object → Path

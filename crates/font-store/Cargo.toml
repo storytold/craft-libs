@@ -16,6 +16,7 @@ bundled-index = []
 [dependencies]
 base64 = "0.22"
 brotli-decompressor = "5"
+craft-font-cmap = { workspace = true }
 craft-font-info = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # The public keys of the signed index records: SubjectPublicKeyInfo PEM and DER.
@@ -30,7 +31,7 @@ thiserror = { workspace = true }
 wuff = { version = "0.2.9", default-features = false }
 
 [package.metadata.craft]
-reads = ["crates/fonts-build/tests/fixture/subset/Tiny-glyf.ttf", "crates/font-subset/tests/data/notosanscjk/NotoSansCJKsc-test.otf"]
+reads = ["crates/fonts-build/tests/fixture/subset/Tiny-glyf.ttf", "crates/font-subset/tests/data/notosanscjk/NotoSansCJKsc-test.otf", "crates/font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf"]
 
 # The store and the network are native only; the web keeps fonts elsewhere.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -50,7 +51,7 @@ tar = { version = "0.4", default-features = false }
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 
 [dev-dependencies]
-write-fonts = "0.54"
+write-fonts = { version = "0.54", features = ["read"] }
 
 [lints]
 workspace = true

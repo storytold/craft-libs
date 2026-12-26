@@ -172,6 +172,46 @@ fn only_a_replacement_changes_the_live_generation() {
     assert_eq!(loaded, live, "the generation is not saved and not part of equality");
 }
 
+/// Restoring the sizes of resizes brings back each one, those the user never set included, and keeps the edits made
+/// beside them and the generation.
+#[test]
+fn restored_sizes_keep_the_other_edits() {
+    let accordion = Node::stack(vec![StackEntry::new(21), StackEntry::new(22)]);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.2), accordion, docked().root.unwrap());
+    let start = Workspace::new(Layout::new(Some(root), docked().floating));
+    let resizes = [
+        Action::resize_stack(21, Some(75.0)),
+        Action::resize_group(22, Some(85.0)),
+        Action::resize_group(2, Some(140.0)),
+        Action::resize_flyout_height(2, Some(210.0)),
+        Action::resize_flyout_width(2, Some(220.0)),
+        Action::move_flyout_top(2, Some(30.0)),
+        Action::resize_column(2, 250.0),
+        Action::resize_iconic(2, Some(60.0)),
+        Action::set_column_steps(5, 2),
+    ];
+    let mut kept = start.clone();
+    kept.apply_all([Action::activate(2), Action::resize_group(4, Some(90.0))], false, allow).unwrap();
+    for resize in &resizes {
+        let mut resized = kept.clone();
+        resized.apply(resize.clone(), false, allow).unwrap();
+        assert_ne!(resized, kept, "{resize:?} changes the workspace");
+        resized.restore_sizes(&start, std::slice::from_ref(resize));
+        assert_eq!(resized, kept, "{resize:?} goes back alone");
+    }
+    let mut resized = kept.clone();
+    resized.apply_all(resizes.clone(), false, allow).unwrap();
+    let generation = resized.generation();
+    resized.restore_sizes(&start, &resizes);
+    assert_eq!(resized, kept);
+    assert_eq!(resized.generation(), generation, "it is an edit");
+
+    let revision = resized.revision();
+    resized.restore_sizes(&start, &[Action::activate(3), Action::resize_group(99, None), Action::resize_column(6, 300.0)]);
+    assert_eq!(resized, kept, "other actions, missing panels and the width of a floating window are skipped");
+    assert_eq!(resized.revision(), revision, "nothing was written");
+}
+
 /// Under `UntilSaved` only the current workspace's edit is kept; Save Changes on a built-in saves an override that
 /// Reset returns to and Restore Original drops; a built-in keeps its name; deleting the current workspace shows the
 /// first built-in; the overrides are stored, and a file without them loads.
@@ -768,6 +808,13 @@ fn every_workspace_mutator_moves_the_revision() {
         workspace.forget_hidden(|panel| *panel == 5);
         assert_ne!(workspace.revision(), revision, "`forget_hidden` moves the revision by itself");
     });
+    moves("restore_sizes", &|workspace| {
+        let (start, resize) = (workspace.clone(), Action::resize_group(2, Some(140.0)));
+        workspace.apply(resize.clone(), false, allow).unwrap();
+        let revision = workspace.revision();
+        workspace.restore_sizes(&start, &[resize]);
+        assert_ne!(workspace.revision(), revision, "`restore_sizes` moves the revision by itself");
+    });
     walked.sort_unstable();
     assert_eq!(walked, mutating_methods(include_str!("../src/dock/workspace.rs")), "every `&mut self` method of `Workspace` is walked");
 
@@ -1080,4 +1127,16 @@ fn copies_of_a_workspace_in_two_dock_areas_keep_separate_native_report_receipts(
     let mut live = Arc::clone(&second);
     Workspace::install(&mut live, candidate);
     assert!(second_receipt.accepted(), "an installation without an area acknowledges every area's report");
+}
+
+/// A panel floated to a rect with no size floats there: a window that fits its content takes only its place from the
+/// rect (`PanelSpec::float_fits_content`). An inverted rect is still refused.
+#[test]
+fn a_panel_floats_at_a_place_with_no_size_and_not_at_an_inverted_rect() {
+    let mut layout = docked();
+    layout.apply(Action::move_panel(4, Target::float(rect(200.0, 150.0, 0.0, 0.0)))).unwrap();
+    assert!(floats(&layout, 4), "the panel floats at the place");
+    layout.validate().unwrap();
+    let mut inverted = docked();
+    assert_eq!(inverted.apply(Action::move_panel(4, Target::float(rect(200.0, 150.0, -1.0, 10.0)))), Err(DockError::InvalidGeometry));
 }

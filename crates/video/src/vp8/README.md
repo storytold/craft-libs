@@ -6,8 +6,8 @@ Decoding Guide*, sections 1-19. Part of `craft-video` (feature `vp8`). It is an 
 
 The constant tables (coefficient and mode probabilities and their update probabilities, the
 subblock mode contexts, quantizer lookups, MV probabilities, interpolation filters...) were
-extracted from the text of the RFC by [`tools/extract_tables.py`](tools/extract_tables.py) into
-`src/spec_tables.rs`; the script cuts the text at section 20, so nothing is read from the
+extracted from the text of the RFC by [`tools/vp8_extract_tables.py`](../../tools/vp8_extract_tables.py) into
+[`spec_tables.rs`](spec_tables.rs); the script cuts the text at section 20, so nothing is read from the
 reference decoder attached to the RFC. No code was taken or ported from libvpx, FFmpeg or any
 other decoder; ffmpeg (with libvpx) and vpxenc are used only as external fixture generators and
 test oracles.
@@ -28,8 +28,8 @@ test oracles.
 
 Bit-exact with libvpx on the 62 libvpx VP8 test vectors checked (`vp80-00-comprehensive-001` to
 `018` and the `vp80-01` to `vp80-06` intra, inter, segmentation, partition, sharpness and small
-size vectors; `tests/it/vectors.rs` checks them when they are present) and on the generated fixtures
-of `tests/it/conformance.rs`.
+size vectors; `tests/it/vp8/vectors.rs` checks them when they are present) and on the generated fixtures
+of `tests/it/vp8/conformance.rs`.
 
 The decoder rejects frames whose padded luma plane exceeds 36,000,000 samples (slightly above
 8192×4320), before allocating reference planes.

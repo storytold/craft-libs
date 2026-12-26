@@ -38,6 +38,7 @@ log = { workspace = true, optional = true }
 craft-platform = { workspace = true }
 
 [dev-dependencies]
+craft-testkit = { workspace = true }
 proptest = { workspace = true }
 tempfile = "3"
 

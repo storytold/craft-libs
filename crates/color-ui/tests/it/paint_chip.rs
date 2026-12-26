@@ -205,10 +205,11 @@ fn row_swatches(wrap: bool, width: f32) -> Vec<Rect> {
 }
 
 /// Three swatch chips a tight gap apart share one line under a one-column tool rail's tools and fit across its row, at
-/// either density and at UI scales 1 and 2.
+/// either density, unscaled and at 150 percent, and at UI scales 1 and 2.
 #[trial]
 fn three_swatch_chips_a_tight_gap_apart_fit_a_rail_cell() {
-    for density in [RailDensity::Regular, RailDensity::Dense] {
+    let large = [RailDensity::Regular.scaled(150), RailDensity::Dense.scaled(150)];
+    for density in [RailDensity::Regular, RailDensity::Dense].into_iter().chain(large) {
         for scale in [1.0, 2.0] {
             let rail = rail_swatches(1, density, scale);
             assert_one_line_within(&rail.chips, rail.row);
@@ -231,6 +232,17 @@ fn swatch_chips_grow_with_a_two_column_rail() {
             assert!(span > wide.row.span() - CHIPS_IN_A_ROW, "{at}: the chips {span} take the row {:?}: {:?}", wide.row, wide.chips);
             assert!(wide.chips[0].width() <= wide.button + 0.01, "{at}: at most a rail button {}: {:?}", wide.button, wide.chips);
         }
+    }
+}
+
+/// A scaled rail draws larger swatch chips than the unscaled one at the same number of columns.
+#[trial]
+fn swatch_chips_grow_with_a_scaled_rail() {
+    for columns in [1, 2] {
+        let (regular, large) = (rail_swatches(columns, RailDensity::Regular, 1.0), rail_swatches(columns, RailDensity::Regular.scaled(150), 1.0));
+        assert_one_line_within(&large.chips, large.row);
+        assert_square_and_one_size(&large.chips, "a scaled rail");
+        assert!(large.chips[0].width() > regular.chips[0].width(), "{columns} columns: {:?} against {:?}", large.chips, regular.chips);
     }
 }
 
@@ -486,6 +498,43 @@ fn a_none_swatch_in_the_popover_sets_no_color_where_it_is_offered() {
             fixture.key(Key::Enter, Modifiers::NONE).settle();
             assert_eq!(*host.borrow(), Paint::Solid(Srgba::rgb(1.0, 0.0, 0.0)), "picking the visible Red swatch sets red");
         }
+    }
+}
+
+/// The popover of a No Color chip lists the recent colors and the swatches, and picking one sets that color and keeps
+/// the popover open with the focus in it (photocraft#33937).
+#[trial]
+fn a_no_color_chip_offers_the_recent_colors_and_swatches() {
+    use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup};
+    use craft_color_ui::ui::SwatchKey;
+    use craft_ui::patterns::presets::PresetState;
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+    for (pick, expected) in [("Red, #ff0000", Srgba::rgb(1.0, 0.0, 0.0)), ("#0000ff", Srgba::rgb(0.0, 0.0, 1.0))] {
+        let groups = vec![SwatchGroup { name: String::new(), entries: vec![SwatchEntry::new("Red", SwatchColor::Rgb([1.0, 0.0, 0.0]))] }];
+        let host = Rc::new(RefCell::new(Paint::None));
+        let held = Rc::clone(&host);
+        let mut state = PresetState::<SwatchKey>::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut paint = held.borrow().clone();
+            let _ = PaintChip::new("Stroke", Bind::bound(&mut paint), Srgba::WHITE)
+                .recent(&[Srgba::rgb(0.0, 0.0, 1.0)])
+                .swatches(&groups, Bind::bound(&mut state))
+                .show(ui);
+            *held.borrow_mut() = paint;
+        });
+        fixture.room(egui::vec2(480.0, 720.0)).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        let cell = fixture.by_label(pick).unwrap_or_else(|| panic!("the No Color page lists {pick}"));
+        fixture.access(AccessActionKind::Focus, &cell).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*host.borrow(), Paint::Solid(expected), "picking {pick} sets its color");
+        assert!(!fixture.by_role(Role::RADIO_BUTTON).is_empty(), "the popover stays open");
+        // The chip and its popover are all there is: focus on neither the root nor the chip is in the popover.
+        let chip = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a color well");
+        let focused = fixture.tree().focused_key();
+        assert!(Some(focused) != fixture.tree().root_key() && focused != chip.node, "the focus stays in the popover");
     }
 }
 

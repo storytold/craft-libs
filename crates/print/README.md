@@ -300,6 +300,15 @@ sheets and measures the first 64. Use `WindowsPaper::conservative_margins` for a
 preview when several driver options share the same size, including a borderless option.
 Request the catalog on a worker because a driver may take time to respond.
 
+`windows_paper_sizes(queue)` lists the sizes in one driver's PrintCapabilities, up to 1024, with
+sides under 1 inch included and no margin queries. A custom size, the PostScript custom size
+included, is marked `custom` and has the size of the paper in the user's Printing Preferences, or
+in the printer's defaults when Windows gives no preferences for the user. A custom size has another
+paper's size while those settings choose that paper, and is left out when the driver gives no
+usable size for them. A roll, which fixes one side, is left out when the settings' paper does not
+have that side. Sizes with a side that is missing, zero, negative or over 200 inches are left out.
+The result is `None` when the driver can't be read. Call it on a worker too.
+
 Windows dependencies: the maintained [`winprint` fork](https://github.com/storytold/winprint.rs)
 (BSD-3-Clause, pinned to an immutable Git revision, its PDFium-downloading `pdfium` feature off) and `winsafe` (MIT) hold every Win32 and WinRT call, so the crate keeps `unsafe` forbidden;
 `roxmltree` reads PrintTickets and `miniz_oxide` inflates PDF streams. With its

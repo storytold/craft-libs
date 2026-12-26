@@ -9,33 +9,35 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, PointerButton, Preview, Selection, SizeHint};
+use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, NavMove, PointerButton, Preview, Selection, SizeHint};
 use craft_font_catalog::{Catalog, FaceInfo};
+use craft_theme::Srgba;
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::{Radio, RadioGroup};
-use craft_ui::contract::overlay::{Dismiss, OverlayFit, ViewportShare};
+use craft_ui::contract::overlay::{Dismiss, OverlayFit, SizeLimits, ViewportShare};
 use craft_ui::contract::{
     Bind, CollectionEvent, ColumnSpec, Cx, Edit as _, Entry, LeadSource, LeastHeight, LeastWidth, Overlay, OverlayUi, Overlays as _, Props as _,
-    Remember as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, WordSetCx as _, clicked,
+    Remember as _, SaveKey, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, WordSetCx as _, clicked,
 };
 use craft_ui::display::{Divider, Elide, Text};
 use craft_ui::layout::measure_slot;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow, RowEvent, ThumbSize, ToggleCell, ToggleFace, ToggleState, TrailingFace, TreeLeaves};
-use craft_ui::pickers::Select;
+use craft_ui::pickers::{Select, SelectLook};
 use craft_ui::primitives::{FacesCx, IconSpec};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::keys::intents_of;
 use craft_ui::runtime::memory::StageAccess;
 use craft_ui::runtime::pointer;
 
 use super::banner::FontPreviewBanner;
 use super::rank::{
-    FamilyInfos, Language, Listing, RankedRows, closed_list, emoji_family, host_rows, sample_choice, shown_name, style_faces, ui_list,
+    FamilyInfos, Language, Listing, RankedRows, active, closed_list, emoji_family, host_rows, sample_choice, shown_name, style_faces, ui_list,
 };
 use super::{
     FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
     FontPickerStyle, FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind, HostFontRow, IndicFontPreset,
-    POPUP, SAMPLE_EM, SIMILAR, Sample, SampleText, Typing, chosen_sample, infos_of, ui_language,
+    POPUP, SAMPLE_EM, SIMILAR, Sample, SampleText, SearchLead, Typing, chosen_sample, infos_of, ui_language,
 };
 use crate::panel::faces::{self, Owner};
 use crate::panel::specimen::{FontSample, SampleFace};
@@ -120,6 +122,22 @@ impl Slot {
         }
     }
 
+    /// Compare a borrowed key while scanning the slots, without copying each row's font names.
+    fn matches_key(&self, key: &SlotKey) -> bool {
+        match (self, key) {
+            (Slot::HostHeading { group, .. }, SlotKey::HostHeading(other)) => group == other,
+            (Slot::Host { group, at, .. }, SlotKey::Host { group: other_group, at: other_at }) => group == other_group && at == other_at,
+            (Slot::Family { row, .. }, SlotKey::Family { family, recent, language_group }) => {
+                &row.family == family && row.recent == *recent && row.language_group == *language_group
+            }
+            (Slot::Style { family, face, .. }, SlotKey::Style { family: other, style }) => family == other && &face.style == style,
+            (Slot::Gap(gap), SlotKey::Gap(other)) => gap == other,
+            (Slot::Heading(heading), SlotKey::Heading(other)) => heading == other,
+            (Slot::Action(at), SlotKey::Action(other)) => at == other,
+            _ => false,
+        }
+    }
+
     /// The family the slot stands for, which the lead rests on. A host row has no catalogue family to preview or
     /// rest on.
     fn family(&self) -> Option<&str> {
@@ -137,7 +155,7 @@ impl Slot {
 }
 
 fn slot_of<'s>(slots: &'s [Slot], key: &SlotKey) -> Option<&'s Slot> {
-    slots.iter().find(|slot| slot.key() == *key)
+    slots.iter().find(|slot| slot.matches_key(key))
 }
 
 /// The list's slots as a collection source: a tree two levels deep. A family row is as high as its sample needs.
@@ -160,7 +178,7 @@ impl DisplayOrder<SlotKey> for Slots<'_> {
     }
 
     fn index_of(&self, key: &SlotKey) -> Option<usize> {
-        self.slots.iter().position(|slot| slot.key() == *key)
+        self.slots.iter().position(|slot| slot.matches_key(key))
     }
 
     fn depth(&self, at: usize) -> usize {
@@ -266,9 +284,9 @@ fn slots(
         }
         slots.extend(dividers(at, recents, grouped, emoji, layout));
         let open = styles.is_none() && !listed_again(&row) && row.styles > 1 && expanded.contains(&row.family);
-        let (family, shown) = (row.family.clone(), row.shown.clone());
+        let styles_for = open.then(|| (row.family.clone(), row.shown.clone()));
         slots.push(Slot::Family { row, open });
-        if open {
+        if let Some((family, shown)) = styles_for {
             slots.extend(style_faces(catalog, &family).into_iter().map(|face| Slot::Style {
                 family: family.clone(),
                 shown: shown.clone(),
@@ -428,8 +446,7 @@ fn filter_summary(ui: &mut egui::Ui, filters: &FontFilters, sets: &[FamilySet<'_
 /// or filter text does not widen the menu; with no width it is cut at the menu's.
 fn summary_line(ui: &mut egui::Ui, filters: &FontFilters, sets: &[FamilySet<'_>], (words, line, width): (&FontPickerWords, f32, Option<f32>)) {
     let env = Env::of(ui);
-    let sets: Vec<Label> =
-        sets.iter().filter(|set| set.enabled && filters.sets.iter().any(|key| key == set.key)).map(|set| env.view().resolve(&set.label)).collect();
+    let sets: Vec<Label> = active(sets, &filters.sets).into_iter().map(|set| env.view().resolve(&set.label)).collect();
     let others = filters.similar.is_some().then(|| FontFilters { similar: None, ..filters.clone() });
     let filtering = filtering_label(others.as_ref().unwrap_or(filters), &sets, words);
     let label = match (filters.similar.as_deref(), filtering) {
@@ -585,6 +602,77 @@ fn set_chip(ui: &mut egui::Ui, set: &FamilySet<'_>, keys: &mut Vec<String>) {
     }
 }
 
+/// How many sets a menu lists before its list has a search field.
+const SEARCHED_SETS: usize = 12;
+
+/// The menus the sets name ([`FamilySet::menu`]), each once, in the order of their first sets.
+fn set_menus<'s>(sets: &'s [FamilySet<'_>]) -> Vec<&'s Label> {
+    let mut menus: Vec<&Label> = Vec::new();
+    for menu in sets.iter().filter_map(|set| set.menu.as_ref()) {
+        if menus.iter().all(|other| other.as_str() != menu.as_str()) {
+            menus.push(menu);
+        }
+    }
+    menus
+}
+
+/// The host's family sets, with the colors their swatches show ([`FontPickerStyle::series`]).
+#[derive(Clone, Copy)]
+struct HostSets<'a> {
+    sets: &'a [FamilySet<'a>],
+    series: &'a [Srgba],
+}
+
+/// The dropdowns of the sets with a menu, one row: each menu's name, then Any and its sets.
+fn set_menu_row(ui: &mut egui::Ui, host: HostSets<'_>, keys: &mut Vec<String>, words: &FontPickerWords) {
+    let menus = set_menus(host.sets);
+    if menus.is_empty() {
+        return;
+    }
+    Row::new().wrap(true).show(ui, |ui, _| {
+        for menu in &menus {
+            set_menu(ui, menu, host, keys, words);
+        }
+    });
+}
+
+/// The dropdown named `menu`: Any, then its sets under their section headings, each with the swatch of its color. A
+/// pick, also one of the entry it shows, turns the menu's other sets off, those it does not show as on included.
+fn set_menu(ui: &mut egui::Ui, menu: &Label, host: HostSets<'_>, keys: &mut Vec<String>, words: &FontPickerWords) {
+    let listed: Vec<&FamilySet<'_>> = host.sets.iter().filter(|set| set.menu_name() == Some(menu.as_str())).collect();
+    let mut entries: Vec<Entry<Option<String>>> = Vec::with_capacity(listed.len() + 1);
+    entries.push(Entry::new(None, words.any_property.clone()));
+    let mut section: Option<&Label> = None;
+    for set in &listed {
+        if set.section.as_ref().map(Label::as_str) != section.map(Label::as_str) {
+            section = set.section.as_ref();
+            entries.push(section.map_or_else(Entry::separator, |section| Entry::heading(section.clone())));
+        }
+        let mut entry = Entry::new(Some(set.key.to_owned()), set.label.clone()).key(set.key).enabled(set.enabled);
+        if let Some(color) = set.series.and_then(|index| host.series.iter().cycle().nth(usize::from(index))) {
+            entry = entry.swatch(*color);
+        }
+        if let Some(hint) = set.hint.as_ref().filter(|_| !set.enabled) {
+            entry = entry.disabled_reason(hint.clone());
+        }
+        entries.push(entry);
+    }
+    let shown = active(host.sets, keys).into_iter().find(|set| set.menu_name() == Some(menu.as_str())).map(|set| set.key.to_owned());
+    let mut picked = None;
+    Row::new().show(ui, |ui, _| {
+        Text::new(menu.clone()).show(ui);
+        // The quiet box fits the pick up to a field's length, so a long name does not widen the menu.
+        let select = Select::new(menu.clone(), Bind::given(shown.clone()), &entries).look(SelectLook::Quiet);
+        let edit = if listed.len() > SEARCHED_SETS { select.searchable() } else { select }.show(ui);
+        picked = edit.events.committed().cloned();
+    });
+    // The arrow keys and the wheel only preview an entry; Escape keeps the sets as they were.
+    if let Some(chosen) = picked {
+        keys.retain(|key| !listed.iter().any(|set| key == set.key));
+        keys.extend(chosen);
+    }
+}
+
 /// The Sample Text dropdown over the host's `texts`, showing `chosen`; a pick writes its key to `key`.
 fn sample_text_select(
     ui: &mut egui::Ui,
@@ -594,12 +682,10 @@ fn sample_text_select(
     words: &FontPickerWords,
 ) {
     let Some(chosen) = chosen else { return };
-    let entries: Vec<Entry<String>> = texts.iter().map(|text| Entry::new(text.key.to_owned(), text.label.clone())).collect();
-    let mut picked = chosen.key.to_owned();
-    Select::new(words.sample_text.clone(), Bind::bound(&mut picked), &entries).show(ui);
-    if picked != chosen.key {
-        *key = Some(picked);
-    }
+    let entries: Vec<Entry<Option<String>>> = texts.iter().map(|text| Entry::new(Some(text.key.to_owned()), text.label.clone())).collect();
+    // Show the fallback when the stored key is absent or unavailable, without replacing it on open.
+    // Binding the actual key also commits an explicit pick of that fallback.
+    Select::new(words.sample_text.clone(), Bind::bound(key), &entries).unlisted_label(chosen.label.clone()).show(ui);
 }
 
 /// One Appearance choice: its name, then a dropdown of Any and each of `choices` named by it. Any clears `slot`.
@@ -686,14 +772,14 @@ struct PreviewChoices<'s, 'a> {
     key: &'s mut Option<String>,
 }
 
-/// The `Chips` filter area: the script row; Favorites, the host sets, Any Kind and the classes; Font Technology,
-/// Variable and, when `properties` is given, the Appearance chip, which opens the property dropdowns under it and,
-/// turned off, clears them; and a line, at least `line` points high, with the similar chip while Show Similar Fonts is
-/// on.
+/// The `Chips` filter area: the script row; Favorites, the host sets, Any Kind and the classes; the dropdowns of the
+/// host sets with a menu; Font Technology, Variable and, when `properties` is given, the Appearance chip, which opens
+/// the property dropdowns under it and, turned off, clears them; and a line, at least `line` points high, with the
+/// similar chip while Show Similar Fonts is on.
 fn filter_chips(
     ui: &mut egui::Ui,
     filters: &mut FontFilters,
-    sets: &[FamilySet<'_>],
+    host: HostSets<'_>,
     scripts: &[FontScript],
     mut properties: Option<&mut bool>,
     (words, line): (&FontPickerWords, f32),
@@ -709,7 +795,7 @@ fn filter_chips(
         }
         Row::new().wrap(true).show(ui, |ui, _| {
             ToggleButton::new(words.favorites.clone(), Bind::bound(&mut filters.favorites)).show(ui);
-            for set in sets {
+            for set in host.sets.iter().filter(|set| set.menu.is_none()) {
                 set_chip(ui, set, &mut filters.sets);
             }
             choice_chip(ui, words.any_kind.clone(), &mut filters.class, None, None);
@@ -717,9 +803,10 @@ fn filter_chips(
                 choice_chip(ui, class_label(class, words), &mut filters.class, Some(class), None);
             }
         });
-        for hint in sets.iter().filter(|set| !set.enabled).filter_map(|set| set.hint.as_ref()) {
+        for hint in host.sets.iter().filter(|set| !set.enabled && set.menu.is_none()).filter_map(|set| set.hint.as_ref()) {
             Text::new(hint.clone()).show(ui);
         }
+        set_menu_row(ui, host, &mut filters.sets, words);
         let mut open = properties.as_deref_mut().map(|open| (*open || filters.properties.any(), open));
         Row::new().wrap(true).show(ui, |ui, _| {
             Text::new(words.font_technology.clone()).show(ui);
@@ -749,25 +836,27 @@ fn filter_chips(
     });
 }
 
-/// The filter area of a bound list: the `Chips` filters, or the filter bar with the property rows under it when
-/// `properties` is given. `line` is the height of the line each keeps for what only an active filter shows.
+/// The filter area of a bound list: the `Chips` filters, or the filter bar with the dropdowns of the host sets with a
+/// menu under it and, when `properties` is given, the property rows. `line` is the height of the line each keeps for
+/// what only an active filter shows.
 fn filter_area(
     ui: &mut egui::Ui,
     filters: &mut FontFilters,
     chips: bool,
-    (sets, scripts): (&[FamilySet<'_>], &[FontScript]),
+    (host, scripts): (HostSets<'_>, &[FontScript]),
     properties: Option<&mut bool>,
     (hide_classes, family): (&mut bool, &str),
     (words, line, width): (&FontPickerWords, f32, Option<f32>),
 ) {
     if chips {
-        filter_chips(ui, filters, sets, scripts, properties, (words, line));
+        filter_chips(ui, filters, host, scripts, properties, (words, line));
     } else {
         filter_bar(ui, filters, hide_classes, family, scripts, words);
+        set_menu_row(ui, host, &mut filters.sets, words);
         if properties.is_some() {
             property_rows(ui, &mut filters.properties, true, words);
         }
-        summary_line(ui, filters, sets, (words, line, width));
+        summary_line(ui, filters, host.sets, (words, line, width));
     }
 }
 
@@ -803,6 +892,13 @@ impl ListPlace {
     /// The place with its name column `by` points wider.
     fn widened(self, by: f32) -> ListPlace {
         ListPlace { width: self.width + by, name: self.name + by, sample: self.sample }
+    }
+
+    /// Use extra room the user gave the menu for both names and samples.
+    fn fill(self, room: f32) -> ListPlace {
+        let extra = (room - self.width).max(0.0);
+        let sample = if self.sample > 0.0 { extra / 2.0 } else { 0.0 };
+        ListPlace { width: self.width + extra, name: self.name + extra - sample, sample: self.sample + sample }
     }
 }
 
@@ -897,6 +993,29 @@ fn menu_overlay(window: egui::Vec2, kept_room: f32) -> (Overlay, f32) {
     }
 }
 
+/// A resizable picker keeps the ordinary dropdown's first-measurement cap. The cap limits the body,
+/// so leave room for the padding which the overlay adds outside it. Later user sizes use the room.
+fn picker_overlay(window: egui::Vec2, kept_room: f32, resizable: bool, minimum: egui::Vec2, pad: f32) -> (Overlay, f32, egui::Vec2) {
+    let (overlay, beyond) = menu_overlay(window, kept_room);
+    let cap = match overlay.fit {
+        OverlayFit::ContentCapped(share) => egui::vec2(window.x * share.x, window.y * share.y),
+        _ => window,
+    };
+    let body_cap = (cap - egui::Vec2::splat(pad)).max(egui::Vec2::ZERO);
+    let overlay = if resizable {
+        overlay
+            .resizable(true)
+            .resize_corners_only()
+            .resize_from_start(true)
+            .fit(OverlayFit::Resizable)
+            .fit_saved_layer_size_to_room(true)
+            .size_limits(SizeLimits::new(minimum.min(window), window))
+    } else {
+        overlay
+    };
+    (overlay, beyond, body_cap)
+}
+
 /// The list's columns: the star column outside the plain list, the name and, while samples show, the sample column, as
 /// wide as `place` has them.
 fn list_columns(plain: bool, samples: bool, place: &ListPlace, words: &FontPickerWords) -> Vec<ColumnSpec> {
@@ -941,6 +1060,81 @@ fn preview_chips(ui: &mut egui::Ui, choices: PreviewChoices<'_, '_>, words: &Fon
             sample_text_select(ui, texts, sample, key, words);
         }
     });
+}
+
+/// The fixed controls above the scrollable families. The same layout is used when measuring a restored size.
+struct PickerControls<'a> {
+    plain: bool,
+    chips: bool,
+    properties: bool,
+    host: HostSets<'a>,
+    scripts: &'a [FontScript],
+    words: &'a FontPickerWords,
+    kept_line: f32,
+    rows_width: Option<f32>,
+    reference: &'a str,
+    texts: &'a [SampleText<'a>],
+    chosen: Option<&'a SampleText<'a>>,
+}
+
+impl PickerControls<'_> {
+    fn show(
+        &self,
+        ui: &mut egui::Ui,
+        filters: &mut Option<FontFilters>,
+        hide_classes: &mut bool,
+        properties_open: &mut bool,
+        preview_size: &mut Option<FontPreviewSize>,
+        sample_key: &mut Option<String>,
+    ) {
+        let has_filters = filters.is_some();
+        if let Some(filters) = filters.as_mut() {
+            let open = self.properties.then_some(properties_open);
+            filter_area(
+                ui,
+                filters,
+                self.chips,
+                (self.host, self.scripts),
+                open,
+                (hide_classes, self.reference),
+                (self.words, self.kept_line, self.rows_width),
+            );
+        }
+        let previews = self.chips && !self.plain && previews_shown(*preview_size);
+        if previews {
+            let choices = PreviewChoices { size: preview_size, texts: self.texts, chosen: self.chosen, key: sample_key };
+            preview_chips(ui, choices, self.words);
+        }
+        if has_filters || previews {
+            Divider::horizontal().show(ui);
+        }
+    }
+
+    /// Measure unseen controls at the remembered width, before a new picker restores it. The banner has a
+    /// fixed height independent of its font, and the controls use copies so a sizing pass cannot edit the filters.
+    fn restored_height(
+        &self,
+        ui: &mut OverlayUi<'_>,
+        save: &SaveKey,
+        widths: std::ops::RangeInclusive<f32>,
+        pad: f32,
+        banner: bool,
+        state: (Option<FontFilters>, bool, bool, Option<FontPreviewSize>, Option<String>),
+    ) -> Option<f32> {
+        let (mut filters, mut hide_classes, mut properties_open, mut preview_size, mut sample_key) = state;
+        let mut height = 0.0;
+        ui.measure_remembered_body(save, widths, pad, |ui| {
+            Stack::new().show(ui, |ui, _| {
+                let top = ui.cursor().min.y;
+                if banner {
+                    FontPreviewBanner::new(self.words.sample.clone(), "", "", SampleFace::Missing, &mut None).open(false).show(ui);
+                }
+                self.show(ui, &mut filters, &mut hide_classes, &mut properties_open, &mut preview_size, &mut sample_key);
+                height = (ui.cursor().min.y - top).max(0.0);
+            });
+        })?;
+        Some(height)
+    }
 }
 
 /// The sample of a family row: its text ([`row_text`]) in the regular face of `family` at `size.side × SAMPLE_EM`, in a
@@ -1034,10 +1228,57 @@ fn banner_shown_name(slots: &[Slot], infos: &FamilyInfos, family: &str, language
 /// Reports `family` as rested once per open list: the host fetches a served family on it.
 fn rest<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a>>, family: &str) {
     let typing = cx.memory::<Typing>();
-    if !typing.rested.iter().any(|f| f == family) {
-        typing.rested.push(family.to_owned());
+    if !typing.rested.contains(family) {
+        typing.rested.insert(family.to_owned());
         picker.rested = Some(family.to_owned());
     }
+}
+
+impl SearchLead {
+    /// The lead of the search whose rows have `stamp`; other rows start over.
+    fn of(typing: &Typing, stamp: u64) -> Self {
+        let (of, lead) = typing.search_lead;
+        if of == stamp { lead } else { Self::First }
+    }
+
+    /// Reads the moves the list `id` gets in this pass, ahead of the list: a lead on the only row stays where it is and
+    /// reports no move. True when the first move enters the results: the first one is highlighted before any key, so the
+    /// first Down selects that row instead of the one after it.
+    fn step(&mut self, ctx: &egui::Context, id: egui::Id) -> bool {
+        let mut enters = false;
+        // A slow pass can hold several keys, and the list acts on each. The intents are a copy: the list still gets them.
+        let mut intents = intents_of(ctx, Some(id), false);
+        while let Some((step, _)) = intents.take_move() {
+            enters |= *self == Self::First && step == NavMove::Down;
+            if matches!(step, NavMove::Up | NavMove::Down) {
+                *self = Self::Arrows;
+            } else if *self == Self::First {
+                *self = Self::Moved;
+            }
+        }
+        enters
+    }
+
+    /// Keeps the lead of the rows with `stamp` for the next pass: a list that is no longer `open` starts over. With no
+    /// rows the list is not shown and keeps its highlight for when they come back, so what moved it is kept too.
+    fn keep(self, typing: &mut Typing, stamp: u64, open: bool, has_rows: bool) {
+        if has_rows {
+            typing.search_lead = (stamp, if open { self } else { Self::First });
+        }
+    }
+
+    /// The list's lead moved.
+    fn moved_by(&mut self, by: LeadSource) {
+        if by == LeadSource::Pointer && *self == Self::First {
+            *self = Self::Moved;
+        }
+    }
+}
+
+/// The family list. When Down `enters_results` it starts from no lead, so it goes to the first row that can be picked.
+fn family_list<'a>(name: impl Into<Label>, enters_results: bool, no_lead: &'a mut Option<SlotKey>) -> List<'a, SlotKey> {
+    let list = List::options(name);
+    if enters_results { list.keyboard_lead(Bind::bound(no_lead)) } else { list }
 }
 
 /// Shows `family` (in `style` for a style row) as the live preview, led by the pointer or by the keys; the pass reports
@@ -1142,11 +1383,18 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let words = cx.words::<FontPickerWords>();
     let (query, drafting, lead, highlight, expanded) = {
         let typing = cx.memory::<Typing>();
-        (typing.draft.clone().unwrap_or_default(), typing.draft.is_some(), typing.lead.clone(), typing.highlight.clone(), typing.expanded.clone())
+        (
+            typing.draft.clone().unwrap_or_default(),
+            typing.draft.is_some(),
+            typing.lead.clone(),
+            typing.highlight.clone(),
+            Arc::clone(&typing.expanded),
+        )
     };
     let mut hide_classes = cx.memory::<Typing>().hide_classes;
     let mut classes_room = cx.memory::<Typing>().classes_room;
     let mut rows_width = cx.memory::<Typing>().rows_width;
+    let mut popup_floor = cx.memory::<Typing>().popup_floor;
     let mut properties_open = cx.memory::<Typing>().properties_open;
     let mut unavailable = cx.memory::<Typing>().unavailable.clone();
     let family = cx.value().cloned().unwrap_or_default();
@@ -1179,7 +1427,12 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let open = popup.is_open(cx);
     if !open {
         // The highlight belongs to one opening of the list.
-        cx.memory::<Typing>().highlight = None;
+        let typing = cx.memory::<Typing>();
+        typing.highlight = None;
+        typing.search_lead = (0, SearchLead::First);
+        // Another picker can resize the same SaveKey while this one is closed.
+        typing.popup_floor = None;
+        popup_floor = None;
     }
     // A closed popup lists with the reads already held, so a bound property filter starts no reads for a list nobody
     // sees, and a fading popup keeps its rows.
@@ -1194,7 +1447,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     // The `Toolbar` layout's similar view lists the ranked families only, with no styles to open between them. The
     // `Chips` layout and the plain list keep their tree.
     let similar_view = has_filters && !chips && narrowing.similar.is_some();
-    let slots = slots(catalog, picker.host, &shown_host, found, if similar_view { &[] } else { &expanded }, &layout);
+    let slots = slots(catalog, picker.host, &shown_host, found, if similar_view { &[] } else { expanded.as_slice() }, &layout);
     let favorites_empty = settings.as_ref().is_none_or(|s| s.favorites.is_empty());
     let empty_message = empty_message(&words, &narrowing, favorites_empty);
     announce_loading(cx, &words, open, information_loading, slots.is_empty().then_some(empty_message));
@@ -1204,13 +1457,16 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     };
     let preview = settings.as_ref().map_or(FontPreviewSize::None, |s| s.preview);
     let (size, sample_size) = (preview.thumb(), cx.style.sample(preview));
-    let list_size = ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &language_code, &expanded));
+    let list_size =
+        ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &language_code, expanded.as_slice()));
     let kept_line = cx.style.kept_line;
     // Rows are keyed, so the stamp names only what rebuilds the list: opening a family keeps the lead.
     let mut stamp = DefaultHasher::new();
     let narrowed_by =
         (narrowing.class, narrowing.favorites, narrowing.variable, &narrowing.similar, narrowing.script, narrowing.indic_preset, &narrowing.sets);
     (&query, style_search, narrowed_by, &narrowing.properties, on_white, chips).hash(&mut stamp);
+    let stamp = stamp.finish();
+    let mut search_lead = SearchLead::of(cx.memory::<Typing>(), stamp);
     // A lead whose family the rows no longer show draws no banner; the preview ends below.
     let banner_family = lead.filter(|lead| slots.iter().any(|slot| slot.family() == Some(lead.as_str()))).unwrap_or_else(|| family.clone());
     // Show Similar Fonts compares with the highlighted row: the one the pointer last hovered or the keys last reached
@@ -1232,13 +1488,41 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let mut row_clicked = false;
     // The field's list keys go to the family list, not to the class column beside it.
     let families = cx.id.with("families");
+    let enters_results = style_search && !slots.is_empty() && search_lead.step(&cx.response.ctx, families);
     let kept_room = if has_filters { kept_line + cx.style.row_gap } else { 0.0 };
-    let (overlay, beyond) = menu_overlay(cx.response.ctx.content_rect().size(), kept_room);
+    let window = cx.response.ctx.content_rect().size();
+    let popup_size = picker.popup_size.clone();
+    let resizable = popup_size.is_some();
+    let pad = 2.0 * cx.style.popup_pad;
+    let host = HostSets { sets, series: &cx.style.series };
+    let controls =
+        PickerControls { plain, chips, properties, host, scripts, words: &words, kept_line, rows_width, reference: &reference, texts, chosen };
+    let base_minimum = egui::vec2(list_size.star + list_size.least_name + pad, sample_size.row * LEAST_ROWS as f32 + pad);
+    let minimum = popup_floor.unwrap_or_else(|| {
+        let restored = popup_size.as_ref().filter(|_| open).and_then(|save| {
+            controls.restored_height(
+                ui,
+                save,
+                base_minimum.x..=window.x,
+                pad,
+                banner_text.is_some(),
+                (filters.clone(), hide_classes, properties_open, preview_size, sample_key.clone()),
+            )
+        });
+        egui::vec2(base_minimum.x, base_minimum.y + restored.unwrap_or(0.0))
+    });
+    let (overlay, beyond, content_cap) = picker_overlay(window, kept_room, resizable, minimum, pad);
     let overlay = overlay.list(families);
     let faces_at = &*cx;
-    let events = ui.show(popup, overlay, |ui, _| {
+    let events = ui.show_remembered(popup, overlay, popup_size, |ui, _| {
+        let sizing = ui.is_sizing_pass();
+        if resizable && sizing {
+            ui.set_max_width(ui.available_width().min(content_cap.x));
+            ui.set_max_height(ui.available_height().min(content_cap.y));
+        }
         let mut events = Vec::new();
         Stack::new().show(ui, |ui, _| {
+            let stack_top = ui.cursor().min.y;
             if let Some(text) = banner_text {
                 let shown_name = banner_shown_name(&slots, &infos, &banner_family, &language_code, settings.as_ref());
                 let face = infos.families.get(&banner_family).map_or(SampleFace::Missing, |info| SampleFace::Face {
@@ -1251,18 +1535,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 let shown_text = row_text(faces_at, catalog, &infos, &banner_family, text, &shown_name);
                 FontPreviewBanner::new(label, &shown_name, &shown_text, face, &mut unavailable).on_white(on_white).open(open).show(ui);
             }
-            if let Some(filters) = filters.as_mut() {
-                let open = properties.then_some(&mut properties_open);
-                filter_area(ui, filters, chips, (sets, scripts), open, (&mut hide_classes, &reference), (&words, kept_line, rows_width));
-            }
-            let previews = chips && !plain && previews_shown(preview_size);
-            if previews {
-                let choices = PreviewChoices { size: &mut preview_size, texts, chosen, key: &mut sample_key };
-                preview_chips(ui, choices, &words);
-            }
-            if has_filters || previews {
-                Divider::horizontal().show(ui);
-            }
+            controls.show(ui, &mut filters, &mut hide_classes, &mut properties_open, &mut preview_size, &mut sample_key);
+            let fixed_height = (ui.cursor().min.y - stack_top).max(0.0);
             Row::new().show(ui, |ui, _| {
                 // The similar view shows the column collapsed without writing the user's own `hide_classes`. Like any
                 // filter it keeps the menu's rect: the list takes the room the column took when it last showed.
@@ -1288,11 +1562,25 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     if has_filters && hide_classes && !chips { list_size.wider(classes_room.map_or(0.0, |room| room.x)) } else { list_size };
                 let room = ui.available_size();
                 let kept = classes_room.filter(|_| similar_collapse).unwrap_or(egui::Vec2::ZERO);
-                let place = list_size.within(room.x - kept.x, beyond).widened(kept.x);
+                let place = if resizable && !sizing {
+                    list_size.within(room.x - kept.x, 0.0).widened(kept.x).fill(room.x)
+                } else {
+                    list_size.within(room.x - kept.x, beyond).widened(kept.x)
+                };
                 let (size, sample_size) =
                     if place.sample > 0.0 { (size, sample_size) } else { (ThumbSize::None, faces_at.style.sample(FontPreviewSize::None)) };
+                if resizable && !sizing {
+                    let class_width = (before.x - room.x).max(0.0);
+                    popup_floor = Some(egui::vec2(
+                        class_width + list_size.star + list_size.least_name + pad,
+                        fixed_height + sample_size.row * LEAST_ROWS as f32 + pad,
+                    ));
+                }
                 let columns = list_columns(plain, size != ThumbSize::None, &place, &words);
-                let height = list_size.height(room.y, sample_size.row);
+                // A fitted remembered popup can clip its body before the layout's available room ends.
+                // Give the list its actual visible height so keyboard scrolling uses the drawn viewport.
+                let room_height = if resizable && !sizing { room.y.min((ui.clip_rect().bottom() - ui.cursor().min.y).max(0.0)) } else { room.y };
+                let height = list_size.height(room_height, sample_size.row);
                 let mut list = |ui: &mut egui::Ui| {
                     if information_loading {
                         Text::new(words.information_loading.clone()).show(ui);
@@ -1315,7 +1603,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     let leaves = if plain || similar_view { TreeLeaves::Compact } else { TreeLeaves::Aligned };
                     let selection =
                         current.filter(|_| query.trim().is_empty()).map_or_else(Selection::default, |at| Selection::single(slots[at].key()));
-                    let rows = List::<SlotKey>::options(name.clone())
+                    let mut no_lead: Option<SlotKey> = None;
+                    let rows = family_list(name.clone(), enters_results, &mut no_lead)
                         .id(families)
                         .tree(!style_search)
                         .tree_leaves(leaves)
@@ -1323,7 +1612,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         .header(false)
                         .selection(Bind::given(selection))
                         .reset_scroll_on_open(has_recents)
-                        .rows_stamp(stamp.finish())
+                        .rows_stamp(stamp)
                         .show_items(ui, &source, &mut |_, item| match &slots[item.at] {
                             Slot::Gap(_) => ListRow::separator(),
                             Slot::HostHeading { name, .. } => ListRow::new(name.clone()).heading(),
@@ -1406,6 +1695,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     for event in events.into_iter().flatten() {
         match event {
             CollectionEvent::LeadMoved { key, by } => {
+                search_lead.moved_by(by);
                 if let Some(slot) = slot_of(&slots, &key) {
                     match previewed(slot) {
                         Some(shown) => show_preview(picker, cx, shown, by == LeadSource::Pointer),
@@ -1422,9 +1712,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
             CollectionEvent::Open(change) => {
                 if let Some(Slot::Family { row, .. }) = slot_of(&slots, &change.key) {
                     let typing = cx.memory::<Typing>();
-                    typing.expanded.retain(|f| *f != row.family);
+                    let expanded = Arc::make_mut(&mut typing.expanded);
+                    expanded.retain(|f| *f != row.family);
                     if change.open {
-                        typing.expanded.push(row.family.clone());
+                        expanded.push(row.family.clone());
                     }
                 }
             }
@@ -1460,7 +1751,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     typing.properties_open = properties_open;
     typing.classes_room = classes_room;
     typing.rows_width = rows_width;
+    typing.popup_floor = popup_floor;
     typing.over_rows = over_rows;
+    search_lead.keep(typing, stamp, open, !slots.is_empty());
     typing.unavailable = unavailable;
     // A preview the pointer proposed ends when the pointer leaves the rows (a keyed row keeps its preview). The
     // collection keeps its lead on the row, so the pointer coming back to that row reports no move: the row under it
@@ -1504,8 +1797,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     } else if let Some((family, style)) = chosen.and_then(Slot::pick) {
         picker.picked = Some(family.to_owned());
         // In a style search, Enter on a query that is a family's whole name commits that typed name: the family alone,
-        // as a name typed without the list does, not the lead face's style.
-        let typed_family = style_search && drafting && !row_clicked && {
+        // as a name typed without the list does, not the lead face's style. After an arrow key, Enter picks the highlighted row.
+        let typed_family = style_search && drafting && !row_clicked && search_lead != SearchLead::Arrows && {
             let typed = folder.key(query.trim());
             let shown = chosen.and_then(|slot| match slot {
                 Slot::Style { shown, .. } => Some(shown.as_str()),
@@ -1536,9 +1829,69 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     }
 }
 
+#[cfg(test)]
+mod slot_tests {
+    use super::{FamilyRow, Slot, Slots};
+    use craft_behavior::DisplayOrder;
+
+    #[test]
+    fn matching_family_keys_distinguishes_the_recent_and_language_rows() {
+        let row = |recent, language_group| Slot::Family {
+            row: FamilyRow {
+                family: "Inter".into(),
+                shown: "Inter".into(),
+                starred: false,
+                class: None,
+                format: None,
+                styles: 2,
+                recent,
+                language_group,
+                emoji: false,
+            },
+            open: false,
+        };
+        let rows = [row(true, false), row(false, true), row(false, false), Slot::Action(0)];
+        let slots = Slots { slots: &rows, style_search: false, row: 24.0, opens: true };
+        for (at, slot) in rows.iter().enumerate() {
+            let key = slot.key();
+            assert_eq!(slots.index_of(&key), Some(at));
+            for (other, candidate) in rows.iter().enumerate() {
+                assert_eq!(candidate.matches_key(&key), at == other);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::{ListPlace, OverlayFit, menu_overlay, picker_overlay};
+
+    #[test]
+    fn the_remembered_picker_first_body_measurement_leaves_room_for_padding() {
+        let window = egui::vec2(800.0, 600.0);
+        let (ordinary, _) = menu_overlay(window, 24.0);
+        let OverlayFit::ContentCapped(share) = ordinary.fit else { panic!("ordinary dropdown has a cap") };
+        let pad = 12.0;
+        let (_, _, body) = picker_overlay(window, 24.0, true, egui::vec2(100.0, 100.0), pad);
+        assert!((body + egui::Vec2::splat(pad) - egui::vec2(window.x * share.x, window.y * share.y)).length() < 0.001);
+    }
+
+    #[test]
+    fn extra_popup_width_is_available_to_the_font_names_and_samples() {
+        let place = ListPlace { width: 240.0, name: 140.0, sample: 70.0 }.fill(320.0);
+        assert_eq!((place.width, place.name, place.sample), (320.0, 180.0, 110.0));
+        let place = ListPlace { width: 170.0, name: 140.0, sample: 0.0 }.fill(240.0);
+        assert_eq!((place.width, place.name, place.sample), (240.0, 210.0, 0.0));
+    }
+}
+
 #[cfg(feature = "suite")]
 #[path = "filtering_label_tests.rs"]
 pub(crate) mod filtering_label_tests;
+
+#[cfg(feature = "suite")]
+#[path = "search_arrow_pick_tests.rs"]
+pub(crate) mod search_arrow_pick_tests;
 
 #[cfg(feature = "suite")]
 #[path = "style_search_tests.rs"]

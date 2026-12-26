@@ -6,6 +6,7 @@ mod parse;
 
 use super::fields::{DialogFields, FieldValue};
 use crate::contract::Tooltip;
+use crate::dialog::DrawnColors;
 use crate::list::ThumbAspect;
 use crate::patterns::blend_keys::BlendKeyEntry;
 use crate::primitives::{ContentPainterCx, IconSpec};
@@ -445,11 +446,11 @@ impl PartialEq for CustomRow {
 
 /// What a [`Param::custom`] row can ask of the host besides editing the values.
 /// Unparsed text holds OK and Enter until the row can accept it.
-#[derive(Debug)]
 #[non_exhaustive]
 pub struct CustomContext {
     title: Label,
     prefix: Option<Arc<str>>,
+    drawn: Option<DrawnColors>,
     request: Option<ColorRequest>,
     canvas: Option<egui::Id>,
     eyedropper: Option<EyedropperRequest>,
@@ -464,6 +465,25 @@ pub struct CustomContext {
     unparsed: bool,
 }
 
+impl fmt::Debug for CustomContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CustomContext")
+            .field("title", &self.title)
+            .field("prefix", &self.prefix)
+            .field("drawn", &self.drawn.is_some())
+            .field("request", &self.request)
+            .field("canvas", &self.canvas)
+            .field("eyedropper", &self.eyedropper)
+            .field("sampling", &self.sampling)
+            .field("sampling_ended", &self.sampling_ended)
+            .field("gestures", &self.gestures)
+            .field("actions", &self.actions)
+            .field("action", &self.action)
+            .field("unparsed", &self.unparsed)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One edit event of a custom row's control with its value erased.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Lifted {
@@ -476,16 +496,32 @@ pub(crate) struct Lifted {
 }
 
 impl CustomContext {
+    /// The color to draw in place of `color`, keeping its opacity. Draws `color` itself when the rows
+    /// have no drawn color. Display only. Values and color requests keep their own colors. A custom
+    /// row that paints a color of its own, a previewed one included, passes that color through here;
+    /// a color it paints without this method is drawn as it is.
+    pub fn drawn_color(&self, color: Srgba) -> Srgba {
+        self.drawn_colors().map_or(color, |drawn| drawn(color).with_alpha(color.a))
+    }
+
+    /// The rows' display-only color mapping to pass to nested [`ParamRows::drawn_colors`](super::ParamRows::drawn_colors);
+    /// `None` when the rows have none. The mapping may return another opacity than it is given:
+    /// [`drawn_color`](Self::drawn_color) and nested color rows keep the color's own.
+    pub fn drawn_colors(&self) -> Option<&DrawnColors> {
+        self.drawn.as_ref()
+    }
+
     /// The automation key `<prefix>.<field>` for a custom row's own control `field`; `None` when the dialog has no prefix.
     pub fn part_key(&self, field: &str) -> Option<Arc<str>> {
         self.prefix.as_deref().map(|prefix| crate::runtime::access::part_key(prefix, field))
     }
 
     /// The context of a row labelled `title`; `sampling_ended` says an Escape ended sampling in the previous pass.
-    pub(crate) fn new(title: Label, canvas: Option<egui::Id>, sampling_ended: bool, prefix: Option<Arc<str>>) -> Self {
+    pub(crate) fn new(title: Label, canvas: Option<egui::Id>, sampling_ended: bool, prefix: Option<Arc<str>>, drawn: Option<DrawnColors>) -> Self {
         CustomContext {
             title,
             prefix,
+            drawn,
             request: None,
             canvas,
             eyedropper: None,
@@ -731,6 +767,10 @@ pub(crate) struct RowOptions {
     footer_on: Option<Label>,
     /// The lengths a number or range row keeps and shows ([`Param::length`]).
     length: Option<LengthUnits>,
+    /// The most decimals a length number row shows ([`Param::length_decimals`]).
+    length_decimals: Option<usize>,
+    /// The field key a length number row keeps its typed unit under ([`Param::keep_typed_unit`]).
+    typed_unit_key: Option<String>,
     /// The codec a number row reads and writes with ([`Param::codec`]).
     codec: Option<NumberCodec>,
     /// The step arrows of a number row's field.
@@ -742,8 +782,12 @@ pub(crate) struct RowOptions {
     refuse_typed_decimal: bool,
     numeric_only: bool,
     refuse_letters: bool,
+    /// A drag on a plain number row's label scrubs its value ([`Param::scrub_by_label`]).
+    scrub_by_label: bool,
     clamp_display: bool,
     alert_decimals: Option<usize>,
+    /// A plain number row's range alert names its bounds without the unit ([`Param::alert_without_unit`]).
+    alert_without_unit: bool,
     /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
     keep_decimals: bool,
     /// An uncaptioned read-only row is the dialog's content, not a note ([`Param::content_line`]).
@@ -810,6 +854,53 @@ impl RowOptions {
         self.length
     }
 
+    /// The lengths a number row keeps and shows with `fields` as they are: a kept typed unit takes the place of the
+    /// row's shown unit, and a bare number is then in it.
+    pub(crate) fn length_in(&self, row_key: &str, fields: &DialogFields) -> Option<LengthUnits> {
+        let mut lengths = self.length?;
+        if let Some(kind) = self.typed_unit_key(row_key).and_then(|key| fields.text(key)).and_then(length_unit) {
+            lengths.shown = kind;
+            lengths.bare = None;
+        }
+        Some(lengths)
+    }
+
+    /// Whether the row's lengths convert to `kind`: the stored unit itself, or a pixel or length unit with a positive,
+    /// finite size per inch on both sides (as `Units::length_scale` needs). A kept typed unit the row cannot convert
+    /// would be recorded but never shown or read.
+    fn converts_to(&self, kind: UnitKind) -> bool {
+        let Some(lengths) = self.length else { return false };
+        if kind == lengths.stored {
+            return true;
+        }
+        let per_inch = |kind: UnitKind, points: f64| match kind {
+            UnitKind::Pixels => Some(lengths.pixels_per_inch),
+            kind => kind.per_inch(points),
+        };
+        let usable = |per: Option<f64>| per.is_some_and(|per| per.is_finite() && per > 0.0);
+        let shown = per_inch(kind, UnitKind::POINTS_PER_INCH);
+        let stored = per_inch(lengths.stored, lengths.stored_points_per_inch.unwrap_or(UnitKind::POINTS_PER_INCH));
+        usable(shown) && usable(stored) && shown.zip(stored).is_some_and(|(shown, stored)| (shown / stored).is_finite() && shown / stored > 0.0)
+    }
+
+    /// The most decimals a length number row shows.
+    pub(crate) fn length_decimals(&self) -> Option<usize> {
+        self.length_decimals
+    }
+
+    /// The key a length number row keeps its typed unit under. A row without a [`length`](Param::length) has no unit to
+    /// keep, a row with a [`codec`](Param::codec) reads a bare number with the codec, not in a kept unit, and a row with
+    /// units of its own ([`Param::number_with_units`], [`Param::number_in_units`]) shows those: none of them has the
+    /// key, so ownership, writes, automation and the shown unit all agree. The key was made from the row's key when
+    /// the row opted in: a row whose `row_key` has changed since has no typed unit key, so the number and its unit
+    /// never go by different names.
+    pub(crate) fn typed_unit_key(&self, row_key: &str) -> Option<&str> {
+        self.typed_unit_key
+            .as_deref()
+            .filter(|key| key.strip_suffix(".unit") == Some(row_key))
+            .filter(|_| self.length.is_some() && self.codec.is_none() && self.units.is_none())
+    }
+
     /// The codec a number row reads and writes with.
     pub(crate) fn codec(&self) -> Option<&NumberCodec> {
         self.codec.as_ref()
@@ -860,6 +951,23 @@ pub(crate) struct UnitChoices {
     initial: usize,
     /// The unit id is the value of another row (a choice row), not of a menu of this row.
     shared: bool,
+}
+
+/// The pixel or length unit whose serialized name is `id`, the form a [`Param::keep_typed_unit`] row keeps it in.
+fn length_unit(id: &str) -> Option<UnitKind> {
+    serde_json::from_value(id.into()).ok().filter(|kind| is_length(*kind))
+}
+
+fn is_length(kind: UnitKind) -> bool {
+    kind == UnitKind::Pixels || kind.per_inch(UnitKind::POINTS_PER_INCH).is_some()
+}
+
+/// `kind` as [`length_unit`] reads it back; `None` for a kind that is no length, which a host's codec can report.
+pub(crate) fn unit_value(kind: UnitKind) -> Option<FieldValue> {
+    if !is_length(kind) {
+        return None;
+    }
+    serde_json::to_value(kind).ok()?.as_str().map(|id| FieldValue::Text(id.to_owned()))
 }
 
 /// The value that holds `paths`: a list of text, the shape a [`Param::files`] row keeps its files in.
@@ -1192,7 +1300,7 @@ impl Param {
         self
     }
 
-    /// Leaves Enter on a closed `Choice` row to the enclosing form's default action. Off by
+    /// Leaves Enter on a closed `Choice` or `Blend` row to the enclosing form's default action. Off by
     /// default: Enter opens the list. Space and Alt+Down still open it; Enter in the open popup
     /// chooses its highlighted entry without submitting the form. Other row kinds are unchanged.
     #[must_use]
@@ -1429,6 +1537,35 @@ impl Param {
         self
     }
 
+    /// The most decimals a `Number` row with a [`length`](Param::length) shows, without trailing zeros, in place of its
+    /// shown unit's own. The value keeps what was typed. A row with a [`codec`](Param::codec) shows the codec's decimals.
+    /// Other rows are unchanged, as is a row with units of its own ([`Param::number_with_units`],
+    /// [`Param::number_in_units`]).
+    #[must_use]
+    pub fn length_decimals(mut self, places: usize) -> Self {
+        self.options.get_or_insert_default().length_decimals = Some(places);
+        self
+    }
+
+    /// A unit typed into a `Number` row with a [`length`](Param::length) stays in the field once the entry is
+    /// committed: the row shows its value in that unit from then on and reads a bare number in it. The value stays in
+    /// the stored unit. The unit is kept under [`Param::unit_key`] (`"{key}.unit"`) as the [`UnitKind`]'s serialized
+    /// name (`"inches"`); until one is typed or set there, the row shows its lengths' own unit. The row's step and
+    /// [`unit_label`](Param::unit_label) go with that own unit: while the field shows another, the arrows step by that
+    /// unit's [`UnitKind::step`] (by one on a [`whole_only`](Param::whole_only) row) after its symbol. A row without a
+    /// [`length`](Param::length), or with a [`codec`](Param::codec) (which reads a bare number its own way), keeps no
+    /// unit and has no unit key, and neither has a row whose key is changed after this call (call it last). Automation
+    /// sets only a unit the row's lengths convert to. Units of the row's own come first: a [`Param::number_with_units`] or
+    /// [`Param::number_in_units`] row keeps no typed unit, and its unit key is as without this call. Other rows are
+    /// unchanged.
+    #[must_use]
+    pub fn keep_typed_unit(mut self) -> Self {
+        if matches!(self.kind, ParamKind::Number { .. }) {
+            self.options.get_or_insert_default().typed_unit_key = Some(format!("{}.unit", self.key));
+        }
+        self
+    }
+
     /// Sets the codec of a `Number` row, or of a `Range` row with a popup slider.
     #[must_use]
     pub fn codec(mut self, codec: NumberCodec) -> Self {
@@ -1458,6 +1595,13 @@ impl Param {
         self
     }
 
+    /// A drag on a plain number row's label scrubs its value by the row's step, as a range row with a popup slider does.
+    #[must_use]
+    pub fn scrub_by_label(mut self) -> Self {
+        self.options.get_or_insert_default().scrub_by_label = true;
+        self
+    }
+
     /// Shows a plain number row held to its bounds, retaining an untouched stored value in the result.
     #[must_use]
     pub fn clamp_display(mut self) -> Self {
@@ -1469,6 +1613,14 @@ impl Param {
     #[must_use]
     pub fn alert_decimals(mut self, places: usize) -> Self {
         self.options.get_or_insert_default().alert_decimals = Some(places.min(12));
+        self
+    }
+
+    /// Writes a plain number row's range-alert bounds as bare numbers ("between 1 and 100"), without the row's unit,
+    /// which stays beside the field.
+    #[must_use]
+    pub fn alert_without_unit(mut self) -> Self {
+        self.options.get_or_insert_default().alert_without_unit = true;
         self
     }
 
@@ -1581,9 +1733,11 @@ impl Param {
         self
     }
 
-    /// The key a [`Param::number_with_units`] row stores its chosen unit's id under: `"{key}.unit"`.
+    /// The key a [`Param::number_with_units`] row stores its chosen unit's id under, and a
+    /// [`Param::keep_typed_unit`] row with a length, no codec and no units of its own its typed unit: `"{key}.unit"`.
     pub fn unit_key(&self) -> Option<&str> {
-        self.options.as_deref()?.units.as_ref().filter(|units| !units.shared).map(|units| units.key.as_str())
+        let options = self.options.as_deref()?;
+        options.units.as_ref().filter(|units| !units.shared).map(|units| units.key.as_str()).or_else(|| options.typed_unit_key(&self.key))
     }
 
     /// The row is shown only while `fields[key]` equals `value`, as [`enabled_when`](Param::enabled_when) enables it;
@@ -1721,7 +1875,8 @@ impl Param {
     }
 
     /// The most digits shown after the decimal mark on a [`ParamKind::OptionalNumber`] or [`ParamKind::Range`] row
-    /// (`0` for an integer); other kinds are unchanged. A Range row stores its value rounded to these digits, and `0`
+    /// (`0` for an integer); other kinds are unchanged. A Range row with more [`typed_decimals`](Self::typed_decimals)
+    /// shows up to those, so an exact endpoint reads whole. A Range row stores its value rounded to these digits, and `0`
     /// stores a [`FieldValue::Int`], or a [`FieldValue::Number`] where an `i64` cannot hold the value. A row with an
     /// [`arrow_step`](Self::arrow_step) keeps exact endpoints, including fractional endpoints when `places` is zero. A
     /// whole-only length popup with different stored and shown units retains the precision needed to represent a whole
@@ -1801,8 +1956,9 @@ impl Param {
     ///
     /// Both bounds must be finite and contain the full slider track; otherwise the row is unchanged. Other kinds
     /// are unchanged. Values beyond the track remain editable in the number field, while the slider's thumb rests
-    /// at its nearer end until the slider is edited. A row without a step of its own keeps the step its track implies:
-    /// a hundredth on a track 10 wide or less, else 1.
+    /// at its nearer end until the slider is edited. On a row with an [`arrow_step`](Self::arrow_step), a slider edit
+    /// whose rounding to the row's decimals passes the track's end stores that end. A row without a step of its own
+    /// keeps the step its track implies: a hundredth on a track 10 wide or less, else 1.
     #[must_use]
     pub fn numeric_range(mut self, range: RangeInclusive<f64>) -> Self {
         if let ParamKind::Range { min, max, .. } = &self.kind
@@ -2151,6 +2307,23 @@ impl Param {
         FieldValue::Number(value)
     }
 
+    /// [`range_value_at`](Self::range_value_at) for a value the row's slider gave: rounding a value on the track of an
+    /// arrow-step row stops at the track's end, also where the number field takes a wider range.
+    pub(crate) fn slid_value_at(&self, value: f64, places: Option<u32>) -> FieldValue {
+        let stored = self.range_value_at(value, places);
+        let ParamKind::Range { min, max, .. } = self.kind else { return stored };
+        let track = min.min(max)..=min.max(max);
+        if !self.options.as_deref().is_some_and(|option| option.arrow_step) || !track.contains(&value) {
+            return stored;
+        }
+        let rounded = match stored {
+            FieldValue::Number(number) => number,
+            FieldValue::Int(int) => int as f64,
+            _ => return stored,
+        };
+        if track.contains(&rounded) { stored } else { FieldValue::Number(rounded.clamp(*track.start(), *track.end())) }
+    }
+
     /// The row's options, or the defaults.
     pub(crate) fn option(&self) -> RowOptions {
         self.options.as_deref().cloned().unwrap_or_default()
@@ -2219,6 +2392,7 @@ impl Param {
         }
         match (self.options.as_deref().and_then(|o| o.units.as_ref()), value) {
             (Some(units), FieldValue::Text(id)) => !units.shared && units.key == key && units.units.iter().any(|u| &u.id == id),
+            (None, FieldValue::Text(id)) => self.unit_key() == Some(key) && length_unit(id).is_some_and(|kind| self.option().converts_to(kind)),
             _ => false,
         }
     }
@@ -2326,12 +2500,20 @@ impl RowOptions {
         self.refuse_letters
     }
 
+    pub(crate) fn scrub_by_label(&self) -> bool {
+        self.scrub_by_label
+    }
+
     pub(crate) fn clamp_display(&self) -> bool {
         self.clamp_display
     }
 
     pub(crate) fn alert_decimals(&self) -> Option<usize> {
         self.alert_decimals
+    }
+
+    pub(crate) fn alert_without_unit(&self) -> bool {
+        self.alert_without_unit
     }
 
     /// Whether an int row has a Random button.

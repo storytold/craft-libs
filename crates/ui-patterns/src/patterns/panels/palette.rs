@@ -1,14 +1,15 @@
-//! `CommandPalette` (24.4): a search over the app's commands, in one modal box near the window's top or in place under a
-//! search box.
+//! `CommandPalette` (24.4): a search over the app's commands, in one modal box near the window's top, in place under a
+//! search box, or docked in a panel.
 
 use super::words::PanelWords;
 
+use crate::buttons::{IconButton, Link};
 use crate::contract::overlay::{Dismiss, FloatPlace, Outside, OverlayFit, Place, ViewportShare};
 use crate::contract::{
-    Bind, BodyCx, CollectionEvent, LeastWidth, Overlay, Pattern, Politeness, Props, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
-    announce, clicked,
+    ActivateOn, Bind, BodyCx, CollectionEvent, LeadOnOpen, LeastWidth, Overlay, Pattern, Politeness, Props, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _, Sizing, announce, clicked,
 };
-use crate::display::{Shade, Text};
+use crate::display::{Kbd, Shade, Text};
 use crate::layout_components::{Row, Stack};
 use crate::list::{List, ListRow};
 use crate::menu::search::{HelpEntry, SearchIndex, rank};
@@ -17,14 +18,16 @@ use crate::primitives::IconSpec;
 use crate::runtime::commands::{self, CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::{Env, Label, WordTemplate};
 use crate::runtime::focus::{self, FocusTarget};
+use crate::runtime::keys;
 use crate::runtime::memory::Remember as _;
 use crate::runtime::overlay::{self, CloseReason};
 use crate::runtime::words::common::CommonWords;
-use crate::style::{FieldLook, TypeRole};
+use crate::style::{FieldLook, Span, TypeRole};
 use crate::text::TextField;
 use callout::Pointed;
 use craft_behavior::overlay::MinWidth;
 use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Selection};
+use craft_keymap::{Chord, Key};
 use egui::{Id, Rect, Response, Ui};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -46,6 +49,13 @@ pub const RESULTS: usize = 50;
 /// The box's widest share of the window; its height is capped at the same share of the window's height.
 const SHARE: ViewportShare = ViewportShare::new(0.6, 0.7);
 
+/// The keys the docked face's field hands to the panel.
+const ESCAPE: Chord = Chord::plain(Key::Escape);
+const DOWN: Chord = Chord::plain(Key::Down);
+
+/// The matches the results view shows before "View all".
+const CARDS: usize = 3;
+
 /// The query and selection shared by a palette and its host through an optional binding.
 /// Without a binding, the palette keeps its own state.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -57,6 +67,35 @@ pub struct PaletteState {
     /// the fallback count. `None` starts at the first row, an oversized ordinal clamps to the last, and no rows
     /// normalizes to `None`.
     pub selected: Option<usize>,
+    /// Escape hid the docked face's results; the query stays. Editing the query or Down in the field shows them again.
+    /// The other faces ignore it.
+    pub results_hidden: bool,
+    /// What the docked face shows of a query ([`CommandPalette::see_all`]). Editing the query, Escape and an empty
+    /// query go back to the suggestions. The other faces ignore it.
+    pub view: PaletteView,
+}
+
+/// What the docked face shows of a query.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PaletteView {
+    /// The rows under the field.
+    #[default]
+    Suggestions,
+    /// The results view with its first matches.
+    Results,
+    /// The results view with every match.
+    AllResults,
+}
+
+/// Where a query's "see all results" row stands. The first row is the active one, so this decides what Enter does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SeeAll {
+    /// Before the matches: Enter opens the results view.
+    First,
+    /// After the matches: Enter picks the best match.
+    Last,
 }
 
 /// Announcement and ranking metadata. Query and selection live only in `PaletteState`, bound by the host or kept
@@ -78,6 +117,15 @@ enum Line {
     Entry(usize),
     Separator,
     Fallback,
+    /// The row that opens the results view.
+    SeeAll,
+}
+
+impl Line {
+    /// The position of the row's command in the app's entries.
+    fn entry(self) -> Option<usize> {
+        if let Line::Entry(at) = self { Some(at) } else { None }
+    }
 }
 
 /// What the dialog's footer says; the body decides it in the pass it lists, the footer reads it.
@@ -101,6 +149,9 @@ pub enum PaletteFace {
     Dialog,
     /// A search box where it is laid out (the title bar) that opens to the field and its results in place.
     InPlace,
+    /// The field over its results in the room the host gives it (a docked side panel): no layer, so the window beside
+    /// it stays in use.
+    Docked,
 }
 
 /// What a palette reports: its response, the command picked in this pass and how it closed.
@@ -118,6 +169,8 @@ pub struct PaletteOutput {
     /// The disabled command of the active row Enter was pressed on in this pass: nothing ran and the palette stays
     /// open, its footer saying why. An app that closes the palette there and reports the reason itself reads it.
     pub refused: Option<CommandRef>,
+    /// The command of the row under the pointer, disabled or not: a host that shows where a command lives reads it.
+    pub hovered: Option<CommandRef>,
 }
 
 impl crate::contract::Outcome for PaletteOutput {
@@ -128,7 +181,7 @@ impl crate::contract::Outcome for PaletteOutput {
     }
 }
 
-/// A search over the app's commands: a search field over the matching commands, in a centred modal box or in place.
+/// A search over the app's commands: a search field over the matching commands, in a centred modal box, in place or docked in a panel.
 ///
 /// - Entries: [`HelpEntry`]s, found by label, English label, menu path, command id or words and ranked by [`rank`]
 ///   over the app's [`SearchIndex`], at most [`RESULTS`] of them; the active result keeps the last row when a better
@@ -136,28 +189,43 @@ impl crate::contract::Outcome for PaletteOutput {
 ///   (dropped when the label would get too narrow) and the command's chord at the end. A command is enabled as the
 ///   window under the palette has it: the palette closes before the command runs, so its own modal layer blocks none.
 ///   A disabled command is listed and does not run.
+/// - Compact rows ([`compact_rows`](Self::compact_rows)): a short list whose rows are the icon, the label and the
+///   innermost menu in bold, with an action word on the active row.
 /// - Faces: [`PaletteFace::Dialog`] is a centred modal box. [`PaletteFace::InPlace`] is a search box where it is laid
 ///   out, showing the `placeholder`; it opens to the field with the key focus in the pass that opens it and lists the
 ///   results in a popup under the field. The in-place field is the palette's face, so it is named by the palette's
 ///   `label`, closed and open; the dialog face's field, inside a box named `label`, keeps the generic search name.
+///   [`PaletteFace::Docked`] fills the room it is shown in with the field and, under it, the results, and shows nothing
+///   while `open` is false. It opens no layer and does not take the key focus: the window's keys stay the app's until
+///   the user goes to the field. The host's panel names it, so its field keeps the generic search name as well.
 /// - Width (dialog face): at least `least_width` ([`LeastWidth::Palette`] by default), so the box keeps its width as
 ///   the query changes its rows; at most 60% of the window's width, where a row wider than the box shortens its label.
 /// - Place (dialog face): centered across the window, with its top 15% of the window's height down, so the field stays
 ///   put while the query changes the rows; the box grows and shrinks downward, at most 70% of the window's height.
 /// - Empty query: with `suggested`, its heading and those commands; else the commands last run, newest first (the
 ///   `recents` binding), else the first entries.
+///   The docked face lists only `suggested` there, and without it no list.
 /// - Fallback: with `fallback`, a last row follows the matches of a query, or stands alone when nothing matches. Picking
 ///   it closes the palette and reports the query in the output's `fallback`; no command runs.
+/// - Results view (docked face, with [`see_all`](Self::see_all)): a row of a query opens it and runs nothing. A back
+///   button stands before the field; under it the query's title and the first matches as cards (icon, label, whole menu
+///   path, chord), and "View all" lists every match. Back goes one step: to the first matches, then to the field with
+///   the query kept and no list. A card is picked as a row is.
 /// - Keys: the field keeps the focus; Up, Down, Page Up, Page Down move the active row (Up and Down wrap at the ends),
 ///   Enter picks it, Escape clears the query and, on an empty query, closes the box; a press outside closes it. The
 ///   number of results is announced politely.
+/// - Keys (docked face): Escape in the field first hides the results and keeps the query, then clears the query, then
+///   does nothing; each step is announced and the field keeps the focus. Editing the query or Down shows hidden results
+///   again. Neither Escape nor a press outside closes it: its host does.
 /// - Callout (dialog face): the control that shows the active row's command gets a ring and a box beside it; when the
 ///   control is out of view or under the palette, the footer names the entry's home instead. The footer also says why
 ///   a disabled active row does not run, else how many results there are. The in-place list says when nothing matches.
 /// - Picking: the box closes, the command fires as `FireSource::Palette` (the app receives it as it receives a menu's)
 ///   and goes first in `recents`; [`CommandPalette::remember`] is the rule. The output's `picked` names it. Without a
 ///   binding the palette keeps `recents` for the session. The dialog face returns the focus to where it was before the
-///   palette opened; the in-place face leaves it where the host puts it after the popup closes.
+///   palette opened; the in-place face leaves it where the host puts it after the popup closes; the docked face
+///   gives it up before the command runs, so an edit command does not reach the search field. Its query stays for the
+///   next opening, bound or not.
 #[derive(Pattern, Props)]
 pub struct CommandPalette<'a> {
     label: Label,
@@ -174,7 +242,7 @@ pub struct CommandPalette<'a> {
     /// The commands last run, newest first.
     #[prop]
     recents: Bind<'a, Vec<CommandRef>>,
-    /// Where the search shows: a centred box or in place.
+    /// Where the search shows: a centred box, in place or docked.
     #[prop]
     face: PaletteFace,
     /// The in-place face's field look: [`FieldLook::Quiet`] is a bar's own field, with the window background
@@ -199,6 +267,15 @@ pub struct CommandPalette<'a> {
     /// field's width.
     #[prop(quantity = "least width of the in-place result list, in points")]
     popup_min_width: Option<f32>,
+    /// Compact rows, at most this many for a query (at least one): the icon, the label and, in bold after it, the
+    /// entry's home or else the innermost menu of its path, without the chord. The active row ends in the entry's
+    /// action word ([`HelpEntry::with_action`]); the pointer over a row does not make it the active one.
+    /// Unset, the rows show the whole path and the chord.
+    #[prop]
+    compact_rows: Option<usize>,
+    /// The docked face's row that opens the results view, and where it stands. Unset, there is neither.
+    #[prop]
+    see_all: Option<SeeAll>,
 }
 
 impl<'a> CommandPalette<'a> {
@@ -220,6 +297,8 @@ impl<'a> CommandPalette<'a> {
             fallback: None,
             least_width: LeastWidth::Palette,
             popup_min_width: None,
+            compact_rows: None,
+            see_all: None,
         }
     }
 
@@ -235,11 +314,14 @@ impl<'a> CommandPalette<'a> {
         match self.face {
             PaletteFace::Dialog => self.show_dialog(ui),
             PaletteFace::InPlace => self.show_in_place(ui),
+            PaletteFace::Docked => self.show_docked(ui),
         }
     }
 
     fn show_dialog(self, ui: &mut Ui) -> PaletteOutput {
-        let CommandPalette { label, entries, index, open, state, uses, mut recents, placeholder, suggested, fallback, least_width, .. } = self;
+        let CommandPalette {
+            label, entries, index, open, state, uses, mut recents, placeholder, suggested, fallback, least_width, compact_rows, ..
+        } = self;
         let bound = RefCell::new(state);
         let shared = RefCell::new(None::<PaletteState>);
         let initial = RefCell::new(None::<PaletteState>);
@@ -332,6 +414,8 @@ impl<'a> CommandPalette<'a> {
                             recent: &recent,
                             fill: true,
                             callout: Some(palette_rect),
+                            compact: compact_rows,
+                            see_all: None,
                         };
                         let before = initial.borrow().clone();
                         let mut value = shared.borrow().clone().unwrap_or_default();
@@ -349,7 +433,14 @@ impl<'a> CommandPalette<'a> {
                 conclude(cx, &ctx, &chosen, &label, recent, &mut recents);
             });
         let closed = shown.output.closed;
-        PaletteOutput { response: shown.output.response, picked: chosen.picked, closed, fallback: chosen.fallback, refused: chosen.refused }
+        PaletteOutput {
+            response: shown.output.response,
+            picked: chosen.picked,
+            closed,
+            fallback: chosen.fallback,
+            refused: chosen.refused,
+            hovered: chosen.hovered,
+        }
     }
 
     fn show_in_place(self, ui: &mut Ui) -> PaletteOutput {
@@ -366,6 +457,7 @@ impl<'a> CommandPalette<'a> {
             suggested,
             fallback,
             popup_min_width,
+            compact_rows,
             ..
         } = self;
         let ctx = ui.ctx().clone();
@@ -446,6 +538,8 @@ impl<'a> CommandPalette<'a> {
                         recent: &recent,
                         fill: false,
                         callout: None,
+                        compact: compact_rows,
+                        see_all: None,
                     };
                     chosen = show_rows(ui, &input, session, &popup.env, &mut shared, bound.is_some()).0;
                     conclude(popup, &ctx, &chosen, &label, recent, &mut recents);
@@ -458,7 +552,169 @@ impl<'a> CommandPalette<'a> {
                 }
             });
         });
-        PaletteOutput { response: shown.output, picked: chosen.picked, closed, fallback: chosen.fallback, refused: chosen.refused }
+        PaletteOutput {
+            response: shown.output,
+            picked: chosen.picked,
+            closed,
+            fallback: chosen.fallback,
+            refused: chosen.refused,
+            hovered: chosen.hovered,
+        }
+    }
+
+    fn show_docked(self, ui: &mut Ui) -> PaletteOutput {
+        let CommandPalette {
+            label,
+            entries,
+            index,
+            mut open,
+            state: mut bound,
+            uses,
+            mut recents,
+            look,
+            placeholder,
+            suggested,
+            fallback,
+            compact_rows,
+            see_all,
+            ..
+        } = self;
+        let ctx = ui.ctx().clone();
+        let words = Env::of(ui).words::<PanelWords>();
+        let list_id = ui.scope_id().with("palette-rows");
+        let field_id = ui.scope_id().with("palette-field");
+        let back_id = ui.scope_id().with("palette-back");
+        let never_used = |_: &CommandRef| 0;
+        let uses: &dyn Fn(&CommandRef) -> u32 = uses.unwrap_or(&never_used);
+        let hint: Label = placeholder.unwrap_or_else(|| words.palette_placeholder.clone());
+        let name: Arc<str> = Arc::from(label.as_str());
+        let mut chosen = Chosen::default();
+        let mut closed = None;
+        let response = Stack::new().fill().show(ui, |ui, cx| {
+            if !open.reborrow().read(cx).and_then(|held| held.same().copied()).unwrap_or(false) {
+                return;
+            }
+            let mut shared = match bound.as_mut() {
+                Some(bind) => bind.reborrow().read(cx).and_then(|value| value.same().cloned()).unwrap_or_default(),
+                None => cx.memory::<PaletteState>().clone(),
+            };
+            let before = shared.clone();
+            let blank = |state: &PaletteState| state.query.trim().is_empty();
+            shared.results_hidden &= !blank(&shared);
+            if see_all.is_none() || blank(&shared) || shared.results_hidden {
+                shared.view = PaletteView::Suggestions;
+            }
+            // The field clears its text on Escape and hands Escape on an empty text to the host. The panel takes the
+            // Escape that hides the results before the first, and the one that would leave the field after the last.
+            while let Some(chord) = keys::take_first_claimed(&ctx, field_id, &[ESCAPE, DOWN]) {
+                if chord == DOWN {
+                    shared.results_hidden = false;
+                } else if !blank(&shared) && !shared.results_hidden {
+                    shared.results_hidden = true;
+                    shared.view = PaletteView::Suggestions;
+                    announce(&ctx, words.palette_hidden.as_str(), Politeness::Polite);
+                }
+            }
+            let hidden = shared.results_hidden;
+            let field = TextField::search(words.palette_search.clone(), Bind::bound(&mut shared.query))
+                .look(look)
+                .placeholder(hint.clone())
+                .id(field_id)
+                .sizing(Sizing::FillWidth);
+            let in_results = shared.view != PaletteView::Suggestions;
+            // While the results are hidden the field drives no list, so Enter runs no row the user does not see.
+            let field = if hidden || in_results { field } else { field.drives(list_id) };
+            if in_results {
+                let mut back = false;
+                let mut field = Some(field);
+                Row::new().fill_width().show(ui, |ui, _| {
+                    let name = words.palette_back.clone();
+                    let button = IconButton::new(IconId::new("chevron_left")).label(name.clone()).tooltip(name).id(back_id);
+                    back = clicked(&button.show(ui));
+                    if let Some(field) = field.take() {
+                        field.show(ui);
+                    }
+                });
+                if back && shared.view == PaletteView::AllResults {
+                    shared.view = PaletteView::Results;
+                } else if back {
+                    shared.view = PaletteView::Suggestions;
+                    shared.results_hidden = true;
+                    // The button goes with the view.
+                    focus::request(&ctx, FocusTarget::Id(field_id));
+                }
+            } else {
+                field.show(ui);
+            }
+            if shared.query != before.query {
+                shared.selected = None;
+                shared.results_hidden = false;
+                shared.view = PaletteView::Suggestions;
+                if hidden && shared.query.is_empty() {
+                    announce(&ctx, words.palette_cleared.as_str(), Politeness::Polite);
+                }
+            }
+            if shared.results_hidden {
+                keys::claim(&ctx, field_id, DOWN);
+            } else if !blank(&shared) || shared.query.is_empty() {
+                keys::claim(&ctx, field_id, ESCAPE);
+            }
+            if blank(&shared) || shared.results_hidden {
+                // The next results are announced, also when there are as many as the last ones.
+                cx.memory::<Session>().announced = None;
+            }
+            if !shared.results_hidden && (!blank(&shared) || suggested.is_some()) {
+                let recent = recent_of(&mut recents, cx);
+                let input = RowsInput {
+                    ctx: &ctx,
+                    entries,
+                    index,
+                    uses,
+                    words: &words,
+                    list_id,
+                    suggested: suggested.as_ref(),
+                    fallback: fallback.as_ref(),
+                    recent: &recent,
+                    fill: true,
+                    callout: None,
+                    compact: compact_rows,
+                    see_all,
+                };
+                let mut session = cx.memory::<Session>().clone();
+                chosen = if shared.view == PaletteView::Suggestions {
+                    show_rows(ui, &input, &mut session, &cx.env, &mut shared, bound.is_some()).0
+                } else {
+                    show_results(ui, &input, &mut session, &cx.env, &mut shared, back_id)
+                };
+                if chosen.see_all {
+                    shared.view = PaletteView::Results;
+                    session.announced = None;
+                    crate::runtime::frame::discard_pass(&ctx, "the command search opened its results view");
+                }
+                *cx.memory::<Session>() = session;
+                if chosen.picked.is_some() || chosen.fallback.is_some() {
+                    let _ = open.reborrow().write(cx, &EditEvent::set(Mixed::Same(true), false, Arc::clone(&name), None));
+                    closed = Some(CloseReason::Requested);
+                }
+                if chosen.picked.is_some() {
+                    // The field may hold the focus: an edit command must reach the window, not the search text.
+                    focus::release_keyboard(&ctx);
+                    run_pick(cx, &ctx, &chosen, &label, recent, &mut recents);
+                }
+            }
+            match bound.as_mut() {
+                Some(bind) => write_state(bind, cx, &label, before, shared),
+                None => *cx.memory::<PaletteState>() = shared,
+            }
+        });
+        PaletteOutput {
+            response: response.output,
+            picked: chosen.picked,
+            closed,
+            fallback: chosen.fallback,
+            refused: chosen.refused,
+            hovered: chosen.hovered,
+        }
     }
 }
 
@@ -472,9 +728,13 @@ struct Chosen {
     picked: Option<CommandRef>,
     fallback: Option<String>,
     refused: Option<CommandRef>,
+    /// The "see all results" row.
+    see_all: bool,
+    /// The command of the row under the pointer.
+    hovered: Option<CommandRef>,
 }
 
-/// What the list body reads, the same for both faces.
+/// What the list body reads, the same for every face.
 struct RowsInput<'a> {
     ctx: &'a egui::Context,
     entries: &'a [HelpEntry],
@@ -490,6 +750,17 @@ struct RowsInput<'a> {
     /// The dialog's box: the active row's control gets a callout clear of it, and the footer says what the list does
     /// not. `None` in place, where the list itself says when nothing matches.
     callout: Option<Rect>,
+    /// The compact rows and the most of them a query lists (`CommandPalette::compact_rows`).
+    compact: Option<usize>,
+    /// Where the row that opens the results view stands; `None` for a face without that view.
+    see_all: Option<SeeAll>,
+}
+
+impl RowsInput<'_> {
+    /// The most commands a query lists.
+    fn most(&self) -> usize {
+        self.compact.map_or(RESULTS, |most| most.max(1))
+    }
 }
 
 /// The commands last run, read through the `recents` binding.
@@ -540,7 +811,7 @@ fn show_rows(
     };
     let heading = input.suggested.map(|(label, _)| env.resolve(label).as_str().to_owned()).unwrap_or_default();
     let fallback_text = input.fallback.map(|template| template.fill(&[("text", found.as_str())])).unwrap_or_default();
-    let rows = row_data(input.ctx, input.entries, &listed.keys, &heading, &fallback_text, env);
+    let rows = row_data(input, &listed.keys, &heading, &fallback_text, &found, env);
     let source = Listed { keys: &listed.keys, rows: &rows };
     let mut lead = selection.lead;
     let mut list = List::options(input.words.palette_list.clone())
@@ -549,6 +820,10 @@ fn show_rows(
         .selection(Bind::bound(&mut selection))
         .rows_stamp(stamp)
         .sizing(if input.fill { Sizing::Fill } else { Sizing::FillWidth });
+    if input.compact.is_some() {
+        // The pointer tints the row under it and leaves the active row, whose action word names what Enter does.
+        list = list.hover_lead(crate::contract::HoverLead::Off);
+    }
     if bound {
         // PLAN: assumed List::keyboard_lead(Bind<'_, Option<Line>>) -> Self (panels-w12)
         list = list.keyboard_lead(Bind::bound(&mut lead));
@@ -556,16 +831,17 @@ fn show_rows(
     if input.callout.is_none() {
         list = list.empty(input.words.palette_empty.clone());
     }
-    let events = list.show_items(ui, &source, &mut |key, _| rows[position(&listed.keys, *key)].row()).events;
+    let out = list.show_items(ui, &source, &mut |key, item| rows[position(&listed.keys, *key)].row(item.row.lead, item.row.hovered));
     if bound {
         selection.lead = lead;
     }
-    let mut chosen = Chosen::default();
     let command = |at: usize| input.entries.get(at).map(|entry| entry.command().clone());
-    for event in events {
+    let mut chosen = Chosen { hovered: out.hovered.and_then(Line::entry).and_then(command), ..Chosen::default() };
+    for event in out.events {
         match event {
             CollectionEvent::LeadMoved { key, .. } => selection.lead = Some(key),
             CollectionEvent::Activate(Line::Entry(at)) => chosen.picked = command(at),
+            CollectionEvent::Activate(Line::SeeAll) => chosen.see_all = true,
             CollectionEvent::Activate(Line::Fallback) => chosen.fallback = Some(found.clone()),
             CollectionEvent::Refused(Line::Entry(at)) => chosen.refused = command(at),
             _ => {}
@@ -581,6 +857,66 @@ fn show_rows(
     value.selected = selection.lead.and_then(|lead| listed.navigable().position(|key| key == lead));
     state.active = (!bound).then_some(selection.lead).flatten();
     (chosen, status)
+}
+
+/// The docked face's results view under its field: the query's title, then the first matches or all of them as cards.
+fn show_results(
+    ui: &mut Ui,
+    input: &RowsInput<'_>,
+    state: &mut Session,
+    env: &crate::runtime::env::EnvView<'_>,
+    value: &mut PaletteState,
+    back_id: Id,
+) -> Chosen {
+    let words = input.words;
+    let found = value.query.trim();
+    let all = value.view == PaletteView::AllResults;
+    let mut matched = matches(input, &value.query);
+    let total = matched.len();
+    let count = env.format().integer(total as u64);
+    let title = if all { &words.palette_all_title } else { &words.palette_results_title };
+    Text::new(title.fill(&[("text", found)])).role(TypeRole::Title).show(ui);
+    if state.announced != Some(total) {
+        announce(input.ctx, words.palette_results.text(total as u64, &count), Politeness::Polite);
+        state.announced = Some(total);
+    }
+    let mut chosen = Chosen::default();
+    if total == 0 {
+        Text::new(words.palette_empty.clone()).shade(Shade::Muted).show(ui);
+        return chosen;
+    }
+    if !all {
+        Row::new().fill_width().show(ui, |ui, _| {
+            Text::new(words.palette_section.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            if total > CARDS && clicked(&Link::new(words.palette_view_all.fill(&[("n", &count)])).show(ui)) {
+                value.view = PaletteView::AllResults;
+                // The link goes with the view; the back button stays.
+                focus::request(input.ctx, FocusTarget::Id(back_id));
+            }
+        });
+        matched.truncate(CARDS);
+    }
+    let keys: Vec<Line> = matched.into_iter().map(Line::Entry).collect();
+    let rows = row_data(&RowsInput { compact: None, ..*input }, &keys, "", "", "", env);
+    let source = Listed { keys: &keys, rows: &rows };
+    let out = List::new(words.palette_section.clone())
+        .id(input.list_id.with(("results", all)))
+        .select(SelectMode::Single)
+        .activate(ActivateOn::Click)
+        .lead_on_open(LeadOnOpen::First)
+        .rows_stamp(stamp_of(&value.query))
+        .sizing(Sizing::Fill)
+        .show_items(ui, &source, &mut |key, _| rows[position(&keys, *key)].card());
+    let command = |at: usize| input.entries.get(at).map(|entry| entry.command().clone());
+    chosen.hovered = out.hovered.and_then(Line::entry).and_then(command);
+    for event in out.events {
+        match event {
+            CollectionEvent::Activate(Line::Entry(at)) => chosen.picked = command(at),
+            CollectionEvent::Refused(Line::Entry(at)) => chosen.refused = command(at),
+            _ => {}
+        }
+    }
+    chosen
 }
 
 /// What the dialog's footer says about the active row, else the first listed command: why a disabled one does not run,
@@ -610,7 +946,7 @@ fn status_of(
     let entry = &input.entries[at];
     let row = &rows[position(&listed.keys, Line::Entry(at))];
     let pointed = callout::show(ui, entry.command(), palette);
-    let home = entry.home().map(|home| env.resolve(home).as_str().to_owned());
+    let home = entry.home().map(|home| env.resolve(home).as_str().to_owned()).filter(|home| !home.is_empty());
     match (row.hint.as_ref().filter(|_| !row.enabled), home) {
         (Some(hint), _) => Status::Line(hint.to_string()),
         (None, Some(home)) if pointed == Pointed::Nowhere => Status::Line(home),
@@ -628,11 +964,22 @@ fn conclude(
     recent: Vec<CommandRef>,
     recents: &mut Bind<'_, Vec<CommandRef>>,
 ) {
-    if chosen.fallback.is_some() {
+    if chosen.fallback.is_some() || chosen.picked.is_some() {
         cx.request_close();
     }
+    run_pick(cx, ctx, chosen, label, recent, recents);
+}
+
+/// Fires the picked command, if there is one, and puts it first in `recents`.
+fn run_pick(
+    cx: &mut BodyCx<'_>,
+    ctx: &egui::Context,
+    chosen: &Chosen,
+    label: &Label,
+    recent: Vec<CommandRef>,
+    recents: &mut Bind<'_, Vec<CommandRef>>,
+) {
     let Some(command) = &chosen.picked else { return };
-    cx.request_close();
     commands::fire_beneath(ctx, command.clone(), FireSource::Palette);
     let before = recent.clone();
     let mut after = recent;
@@ -649,7 +996,7 @@ struct Listing {
 
 impl Listing {
     fn navigable(&self) -> impl Iterator<Item = Line> + '_ {
-        self.keys.iter().copied().filter(|key| matches!(key, Line::Entry(_) | Line::Fallback))
+        self.keys.iter().copied().filter(|key| matches!(key, Line::Entry(_) | Line::Fallback | Line::SeeAll))
     }
 
     /// Host ordinals count only navigable rows; a missing ordinal starts at the first and an oversized one ends at
@@ -663,24 +1010,21 @@ impl Listing {
     }
 }
 
-/// The entries the list shows, by position in `entries`, and how many matched in all: the matches for a query, best
-/// first and at most `RESULTS`, else the newest `RECENT` commands last run that have an entry, else the first entries.
-/// A command appears once. `active` is the entry the user is on: when better matches would push it past the cap it
-/// takes the last row, so the list does not move under it.
-fn listing(input: &RowsInput<'_>, query: &str, active: Option<usize>) -> (Vec<usize>, usize) {
+/// The entries `query` matches, by position in `entries`, best first; a command appears once.
+fn matches(input: &RowsInput<'_>, query: &str) -> Vec<usize> {
     let entries = input.entries;
-    let empty = query.trim().is_empty();
-    let last: Vec<usize> =
-        input.recent.iter().filter_map(|command| entries.iter().position(|entry| entry.command() == command)).take(RECENT).collect();
-    let candidates: Vec<usize> = if !empty {
-        rank(input.index, query, &last, &|at: usize| (input.uses)(entries[at].command()))
-    } else if last.is_empty() {
-        (0..entries.len()).collect()
-    } else {
-        last
-    };
+    once(entries, rank(input.index, query, &last_run(input), &|at: usize| (input.uses)(entries[at].command())))
+}
+
+/// The newest `RECENT` commands last run that have an entry, by position in `entries`.
+fn last_run(input: &RowsInput<'_>) -> Vec<usize> {
+    input.recent.iter().filter_map(|command| input.entries.iter().position(|entry| entry.command() == command)).take(RECENT).collect()
+}
+
+/// `candidates` with the first entry of each command.
+fn once(entries: &[HelpEntry], candidates: Vec<usize>) -> Vec<usize> {
     let mut seen: Vec<&CommandRef> = Vec::new();
-    let mut keys: Vec<usize> = candidates
+    candidates
         .into_iter()
         .filter(|at| {
             let command = entries[*at].command();
@@ -688,15 +1032,30 @@ fn listing(input: &RowsInput<'_>, query: &str, active: Option<usize>) -> (Vec<us
             seen.push(command);
             fresh
         })
-        .collect();
+        .collect()
+}
+
+/// The entries the list shows, by position in `entries`, and how many matched in all: the matches for a query, best
+/// first and at most `RowsInput::most`, else the newest `RECENT` commands last run that have an entry, else the first
+/// entries. A command appears once. `active` is the entry the user is on: when better matches would push it past the cap it
+/// takes the last row, so the list does not move under it.
+fn listing(input: &RowsInput<'_>, query: &str, active: Option<usize>) -> (Vec<usize>, usize) {
+    let entries = input.entries;
+    let empty = query.trim().is_empty();
+    let mut keys = if empty {
+        let last = last_run(input);
+        once(entries, if last.is_empty() { (0..entries.len()).collect() } else { last })
+    } else {
+        matches(input, query)
+    };
     if empty {
         keys.truncate(RECENT.max(FIRST_ROWS));
         let total = keys.len();
         return (keys, total);
     }
     let total = keys.len();
-    let held = active.filter(|key| keys.iter().position(|at| at == key).is_some_and(|at| at >= RESULTS));
-    keys.truncate(if held.is_some() { RESULTS - 1 } else { RESULTS });
+    let held = active.filter(|key| keys.iter().position(|at| at == key).is_some_and(|at| at >= input.most()));
+    keys.truncate(if held.is_some() { input.most() - 1 } else { input.most() });
     keys.extend(held);
     (keys, total)
 }
@@ -724,6 +1083,11 @@ fn layout(input: &RowsInput<'_>, query: &str, suggested: Option<&[CommandRef]>, 
     }
     let (keys, total) = listing(input, query, active);
     let mut keys: Vec<Line> = keys.into_iter().map(Line::Entry).collect();
+    match input.see_all {
+        Some(SeeAll::First) => keys.insert(0, Line::SeeAll),
+        Some(SeeAll::Last) => keys.push(Line::SeeAll),
+        None => {}
+    }
     if input.fallback.is_some() {
         if !keys.is_empty() {
             keys.push(Line::Separator);
@@ -747,7 +1111,7 @@ fn stamp_of(query: &str) -> u64 {
 /// What one listed row shows.
 struct RowData {
     label: String,
-    /// The entry's home, else its menu path.
+    /// The entry's home, else its menu path; a compact row's innermost menu.
     path: Option<String>,
     chord: Option<String>,
     enabled: bool,
@@ -758,28 +1122,87 @@ struct RowData {
     heading: bool,
     /// The row is the line between the commands and the fallback row.
     separator: bool,
+    /// The path stands in bold after the label (`CommandPalette::compact_rows`).
+    compact: bool,
+    /// What running the row does, shown at the end of a compact row while it is the active one and can run.
+    action: Option<String>,
+    /// The label in parts, for the "see all results" row: the query as typed and the words around it in bold.
+    spans: Vec<Span<'static>>,
 }
 
 impl RowData {
     /// A row of `label` alone: the heading, the separator or the fallback row.
     fn plain(label: &str, heading: bool, separator: bool) -> RowData {
-        RowData { label: label.to_owned(), path: None, chord: None, enabled: true, icon: None, hint: None, heading, separator }
+        RowData {
+            label: label.to_owned(),
+            path: None,
+            chord: None,
+            enabled: true,
+            icon: None,
+            hint: None,
+            heading,
+            separator,
+            compact: false,
+            action: None,
+            spans: Vec::new(),
+        }
+    }
+
+    /// The row that opens the results view of `query`.
+    fn see_all(text: &str, query: &str) -> RowData {
+        let (before, after) = text.split_once(query).unwrap_or((text, ""));
+        let parts = [Span::new(before.to_owned()).strong(), Span::new(query.to_owned()), Span::new(after.to_owned()).strong()];
+        let spans = if text.contains(query) { parts.into() } else { Vec::new() };
+        RowData { icon: Some(IconSpec::svg(IconId::new("search"))), compact: true, spans, ..RowData::plain(text, false, false) }
+    }
+
+    /// A card of the results view: the icon, the label over the whole menu path, and the chord as a key at the end.
+    fn card(&self) -> ListRow<'static> {
+        let mut row = ListRow::new(self.label.clone()).strong(true).enabled(self.enabled);
+        if let Some(icon) = &self.icon {
+            row = row.icon(icon.clone());
+        }
+        if let Some(path) = &self.path {
+            row = row.detail(path.clone());
+        }
+        match &self.chord {
+            Some(chord) => row.trailing_field(Kbd::new(chord.clone()).keycap(true).enabled(self.enabled), |_| ()),
+            None => row,
+        }
     }
 
     /// One line: the icon, the label, then the home or menu path, which drops out when the label would get too
-    /// narrow, and the chord at the end.
-    fn row(&self) -> ListRow<'static> {
+    /// narrow, and the chord at the end. A compact row has the path in bold after the label, and while it is `active`
+    /// its action word at the end; the pointer tints it, as it does not make it the active one.
+    fn row(&self, active: bool, hovered: bool) -> ListRow<'static> {
         if self.heading {
             return ListRow::new(self.label.clone()).heading();
         }
         if self.separator {
             return ListRow::separator();
         }
-        let row = ListRow::new(self.label.clone()).option().command_row().enabled(self.enabled);
+        let place = self.path.as_ref().filter(|_| self.compact);
+        let row = match place {
+            Some(place) => ListRow::new(format!("{} {place}", self.label)).label_spans(vec![
+                Span::new(self.label.clone()),
+                Span::new(" "),
+                Span::new(place.clone()).strong(),
+            ]),
+            None if !self.spans.is_empty() => ListRow::new(self.label.clone()).label_spans(self.spans.clone()),
+            None => ListRow::new(self.label.clone()),
+        };
+        let row = row.option().command_row().enabled(self.enabled);
         let row = match &self.icon {
             Some(icon) => row.icon(icon.clone()),
             None => row,
         };
+        if self.compact {
+            let row = row.highlight(hovered && !active);
+            return match self.action.as_ref().filter(|_| active && self.enabled) {
+                Some(action) => row.trailing(action.clone()).description(action.clone()),
+                None => row,
+            };
+        }
         // The first trailing item is the outermost: the chord ends the row and the path sits before it.
         let row = match &self.chord {
             Some(chord) => row.trailing(chord.clone()),
@@ -801,11 +1224,11 @@ fn command_icon(command: &ResolvedCommand) -> Option<IconSpec<'static>> {
 }
 
 fn row_data(
-    ctx: &egui::Context,
-    entries: &[HelpEntry],
+    input: &RowsInput<'_>,
     keys: &[Line],
     heading: &str,
     fallback: &str,
+    query: &str,
     env: &crate::runtime::env::EnvView<'_>,
 ) -> Vec<RowData> {
     let (os, layout) = (env.shell().os, env.keyboard_layout());
@@ -815,11 +1238,14 @@ fn row_data(
             Line::Heading => RowData::plain(heading, true, false),
             Line::Separator => RowData::plain("", false, true),
             Line::Fallback => RowData::plain(fallback, false, false),
+            Line::SeeAll => RowData::see_all(&input.words.palette_see_all.fill(&[("text", query)]), query),
             Line::Entry(at) => {
-                let entry = &entries[*at];
-                let resolved = commands::resolve_beneath(ctx, entry.command().clone());
+                let entry = &input.entries[*at];
+                let resolved = commands::resolve_beneath(input.ctx, entry.command().clone());
+                let compact = input.compact.is_some();
                 let path = match entry.home() {
                     Some(home) => env.resolve(home).as_str().to_owned(),
+                    None if compact => entry.path().last().map(|menu| env.resolve(menu).as_str().to_owned()).unwrap_or_default(),
                     None => entry.path().iter().map(|label| env.resolve(label).as_str().to_owned()).collect::<Vec<_>>().join(&separator),
                 };
                 RowData {
@@ -831,6 +1257,9 @@ fn row_data(
                     hint: resolved.hint.clone(),
                     heading: false,
                     separator: false,
+                    compact,
+                    spans: Vec::new(),
+                    action: entry.action().map(|action| env.resolve(action).as_str().to_owned()),
                 }
             }
         })

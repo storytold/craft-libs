@@ -8,24 +8,27 @@ pub(crate) mod stories;
 
 pub use self::dialogs::{ShellDialogsCx, WindowDialogs};
 use super::canvas_shell::slots as keys;
-use super::options_place::{FloatingBar, FloatingBarGrip, FloatingOptionsBar, OptionsBarDrag, OptionsBarPlace, PlaceTarget};
+use super::options_place::{
+    DOCKING_OPACITY, FloatingBar, FloatingBarGrip, FloatingOptionsBar, OptionsBarDrag, OptionsBarPlace, OptionsSlotOf, PlaceTarget,
+};
 use super::regions::{Claim, SlotSize, layout, layout_with_cover};
 use super::reveal::{Aim, Reveal, Tracking, clear_strips};
 use super::screen_mode::{FollowBy, ScreenMode, ScreenModeCommands, ScreenModeFollow, ScreenModeSet};
 use super::title_bar::PageBand;
 use super::words::ShellWords;
-use crate::contract::overlay::{PopupRegion, Resize};
+use crate::contract::overlay::{PopupRegion, Resize, layer_above_background_at};
 use crate::contract::{
-    Bind, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragBand, DropZone, HeaderRegion, MemoView, Mount, NoValue, Outcome,
-    Overlay, PaneEdge, Props as _, Remember as _, Role, ShellPane, ShowContainer as _, Sizing,
+    Bind, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragBand, DropZone, HeaderRegion, MemoView, Mount, NoValue, OsFile,
+    OsFiles, Outcome, Overlay, PaneEdge, Pointer as _, Props as _, Remember as _, Role, ShellPane, ShowContainer as _, Sizing,
 };
 use crate::layout_components::Stack;
 use crate::notices::ToastStack;
+use crate::popover::WholeWindow;
 use crate::runtime::commands::{CommandAccess as _, CommandScope, CommandSet as _};
-use crate::runtime::drag::zone_target;
+use crate::runtime::drag::{self, zone_target};
 use crate::runtime::egui::pass;
 use crate::runtime::env::{AppValues, BodyMode, Env, Label, RevealEdge, ShellCx, ShellEntry, ShellRegions, SlotKey, WindowKey, with_env};
-use crate::runtime::focus::FocusPolicy;
+use crate::runtime::focus::{FocusPolicy, note_floating_windows};
 use crate::runtime::frame::{note_shell, request_repaint_after, shell_root, take_chrome_toggles};
 use crate::runtime::memory::{self, sub};
 use crate::runtime::overlay::{CloseReason, OpenFilter, any_open, open_popups, request_close_when_shown};
@@ -80,14 +83,19 @@ struct SlotPlace {
     by_content: bool,
     /// The title slot mirrors with the traffic lights at the right end.
     mirrored: bool,
-    /// The floating options bar's top-left corner: the bar is a movable layer over the body, bounded by `room`.
-    floating: Option<egui::Pos2>,
+    /// The floating options bar's top-left corner and its opacity: the bar is a movable layer over the body, bounded by
+    /// `room`.
+    floating: Option<(egui::Pos2, f32)>,
     fixed_float: Option<(Rect, f32)>,
+    /// Where the floating options bar sized by its content last showed.
+    floating_at: Option<Rect>,
     label: Option<Label>,
     /// The region the popups opened in a top or bottom slot stay inside: for a bottom slot, above the bottom slots
     /// outside it, so a status bar's menu opens right above its control; for a top slot, above every bottom slot, so
     /// a title bar's menu drops over the slots below it. `None` keeps the body's region.
     popups: Option<Rect>,
+    /// The shell lies over the desktop, where a bar keeps no room for frame buttons.
+    over_desktop: bool,
 }
 
 /// A versioned slot as a memoized view: its pane and its content replay while the host's version holds and no input
@@ -115,10 +123,13 @@ fn slot_view<S>(view: &mut SlotView<'_, '_, S>, ui: &mut Ui) -> (Rect, bool) {
 /// Shows one slot at `place`: its chrome pane with `add` in it, or the floating options bar's layer. Returns the pane's
 /// or the layer's rect, and whether it came from a real run (a sizing pass's run is not what shows).
 fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &mut S) -> (Rect, bool) {
-    let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, fixed_float, label, popups } = place.clone();
+    let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, fixed_float, floating_at, label, popups, over_desktop: _ } =
+        place.clone();
+    let slot_of = OptionsSlotOf(Env::of(ui).get::<ShellEntry>().0.filter(|_| key == keys::OPTIONS).map(|shell| shell.reveals_key()));
     if let Some((rect, strip_width)) = fixed_float {
-        let overlay = Overlay::floating().modeless().placed(rect).body_scroll(false);
-        let layer = FloatingBar::new(overlay, label, BodyLayout::TopRow).id_salt(("slot", key)).show(ui, |ui, bcx| {
+        let opacity = floating.map_or(1.0, |(_, opacity)| opacity);
+        let overlay = Overlay::floating().modeless().placed(rect).body_scroll(false).opacity(opacity);
+        let layer = FloatingBar::new(overlay, label, BodyLayout::TopRow, slot_of).id_salt(("slot", key)).show(ui, |ui, bcx| {
             let body = ui.max_rect();
             let strip = FloatingBarGrip(Some((body, strip_width * (body.width() / rect.width()))));
             ui.set_clip_rect(ui.clip_rect().intersect(body));
@@ -132,9 +143,12 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
         });
         return (layer.output.response.rect, !ui.is_sizing_pass());
     }
-    if let Some(corner) = floating {
-        let overlay = Overlay::floating().modeless().bounds(room).placed_at(corner).body_scroll(false);
-        let layer = FloatingBar::new(overlay, label, BodyLayout::stack()).id_salt(("slot", key)).show(ui, |ui, bcx| add(ui, bcx, app));
+    if let Some((corner, opacity)) = floating {
+        let overlay = Overlay::floating().modeless().bounds(room).placed_at(corner).body_scroll(false).opacity(opacity);
+        let layer = FloatingBar::new(overlay, label, BodyLayout::stack(), slot_of)
+            .shown_at(floating_at)
+            .id_salt(("slot", key))
+            .show(ui, |ui, bcx| add(ui, bcx, app));
         return (layer.output.response.rect, !ui.is_sizing_pass());
     }
     // A slot sized by its content is as large as its content from its outer edge, in the room it can grow into; any
@@ -143,6 +157,7 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     let pane = if by_content { pane.at_content_extent(room) } else { pane.extent(extent).at(room) };
     // Every slot is a chrome pane: it paints the surface under its bar or rail and the rule toward the body.
     let mut region = ShellRegion::chrome(pane).id_salt(("slot", key));
+    region.slot_of = Some(slot_of);
     // A slot sized by its content stacks it from the slot's outer edge: a top pane's own layout centres one line in its
     // height, which would lay a strip and the row under it side by side.
     if by_content {
@@ -240,6 +255,8 @@ pub struct ShellRegionStyle {
 pub struct ShellRegionOutput {
     /// The region's response; its rect is the region's place in the window.
     pub response: Response,
+    /// The OS files dropped on the window this pass that no other target took; empty unless the region takes them.
+    pub dropped_files: Vec<OsFile>,
 }
 
 impl Outcome for ShellRegionOutput {
@@ -268,34 +285,57 @@ pub struct ShellRegion {
     /// slot reads them with `Env::get`.
     #[prop(name = "with_mode_set", vis = "")]
     mode_set: Option<ScreenModeSet>,
+    /// The shell whose slot the region is, for the options bar's slot.
+    slot_of: Option<OptionsSlotOf>,
     /// Whether the region senses a press on its own surface, where no child or part takes it (`Sense::SURFACE`).
     #[prop(flag)]
     senses_surface: bool,
+    /// Whether the region takes the OS files dropped on its window that no other target took
+    /// ([`AppShellOutput::dropped_files`]).
+    window_files: bool,
+    /// The files taken this pass: `update` writes them, `finish` reports them. A region is built anew every pass, so
+    /// nothing outlives it.
+    dropped: Vec<OsFile>,
 }
 
 impl ShellRegion {
+    /// A region with `props` and nothing else set.
+    fn with_props(props: ContainerProps) -> Self {
+        ShellRegion {
+            common: Common::new(),
+            props,
+            shell: None,
+            popups: None,
+            mode_set: None,
+            slot_of: None,
+            senses_surface: false,
+            window_files: false,
+            dropped: Vec::new(),
+        }
+    }
+
     /// The whole content of the window: its edges resize the window where the app draws the frame. It paints the
     /// background surface under everything the shell places, so a gap between parts (a dock's gutter, the room beside
-    /// the document tabs) shows the background, never the platform's clear colour.
+    /// the document tabs) shows the background, never the platform's clear colour. An [`AppShell`] whose window lies
+    /// over the desktop ([`WindowHost::set_root_over_desktop`]) leaves it out.
     pub fn window() -> Self {
-        let props =
-            ContainerProps::new().mount(Mount::window(Resize::GRIPS)).surface(SurfaceKind::Background).command_scope(ScreenModeCommands::SCOPE);
-        ShellRegion { common: Common::new(), props, shell: None, popups: None, mode_set: None, senses_surface: false }
+        Self::with_props(
+            ContainerProps::new().mount(Mount::window(Resize::GRIPS)).surface(SurfaceKind::Background).command_scope(ScreenModeCommands::SCOPE),
+        )
     }
 
     /// The content of a shell shown inside a region of another window: it fills its room, answers the screen-mode
     /// commands of its own scope and never frames or resizes the OS window.
     pub fn embedded() -> Self {
-        let props =
-            ContainerProps::new().sizing(crate::contract::Sizing::Fill).surface(SurfaceKind::Background).command_scope(ScreenModeCommands::SCOPE);
-        ShellRegion { common: Common::new(), props, shell: None, popups: None, mode_set: None, senses_surface: false }
+        Self::with_props(
+            ContainerProps::new().sizing(crate::contract::Sizing::Fill).surface(SurfaceKind::Background).command_scope(ScreenModeCommands::SCOPE),
+        )
     }
 
     /// An inline region that fills its room and sets `shell` for everything inside it.
     pub fn scope(shell: ShellCx) -> Self {
         let props = ContainerProps::new().sizing(crate::contract::Sizing::Fill).command_scope(crate::runtime::commands::CommandScope::APP);
-        let popups = Some(PopupRegion::new(None));
-        ShellRegion { common: Common::new(), props, shell: Some(shell), popups, mode_set: None, senses_surface: false }
+        ShellRegion { shell: Some(shell), popups: Some(PopupRegion::new(None)), ..Self::with_props(props) }
     }
 
     /// The region's popups, and the popups opened from them, stay inside `rect`.
@@ -304,13 +344,18 @@ impl ShellRegion {
         self
     }
 
+    /// The region takes the OS files dropped on its window that no other target takes.
+    fn takes_window_files(mut self) -> Self {
+        self.window_files = true;
+        self
+    }
+
     /// A pane of the window; it fills the room its edge gives it. A top or bottom pane lays its content along its edge
     /// on one line at the middle of its height, so a bar in it fills that height and centres its members there; a
     /// start, end or centre pane stacks its content.
     pub fn pane(pane: ShellPane) -> Self {
         let layout = if matches!(pane.edge, PaneEdge::Top | PaneEdge::Bottom) { BodyLayout::row() } else { BodyLayout::stack() };
-        let props = ContainerProps::new().mount(Mount::Pane(pane)).focus(FocusPolicy::PANE).layout(layout);
-        ShellRegion { common: Common::new(), props, shell: None, popups: None, mode_set: None, senses_surface: false }
+        Self::with_props(ContainerProps::new().mount(Mount::Pane(pane)).focus(FocusPolicy::PANE).layout(layout))
     }
 
     /// A bar or rail pane at an edge of the window: it paints the chrome surface over the whole pane and a divider
@@ -349,10 +394,26 @@ impl Component for ShellRegion {
         if let Some(set) = self.mode_set {
             values.set(set);
         }
+        if let Some(slot_of) = self.slot_of {
+            values.set(slot_of);
+        }
+    }
+
+    /// Takes the files dropped on the window that no other target took: a window target lies below every target over a
+    /// component, which takes the drop wherever it accepts, and a positional one waits for the pointer, so the target at
+    /// the drop's position takes the files first. No veil shows.
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if !self.window_files {
+            return;
+        }
+        let target = WholeWindow::new(cx.rect).positional().unmarked();
+        if let Some(dropped) = cx.window_drop_target::<OsFiles, _>(&target) {
+            self.dropped = dropped.files;
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> ShellRegionOutput {
-        ShellRegionOutput { response: cx.response.clone() }
+        ShellRegionOutput { response: cx.response.clone(), dropped_files: self.dropped }
     }
 }
 
@@ -465,6 +526,10 @@ struct ShellState {
     screen: ScreenModeFollow,
     /// The extent each slot sized by its content ([`SlotSize::Content`]) took when it last showed, by key.
     measured: Vec<(SlotKey, f32)>,
+    /// Whether the last pass showed the body's floating windows; `None` before the first one.
+    windows_show: Option<bool>,
+    /// Where the options bar last showed as a floating layer sized by its content.
+    floating_at: Option<Rect>,
 }
 
 /// What a pass of the shell leaves.
@@ -486,7 +551,8 @@ pub enum PageKind {
     Window,
     /// Keeps the title slot above the page and skips the page band.
     BelowTitle,
-    /// Holds the window in full screen while the page shows.
+    /// Holds the window in full screen while the page shows. A presentation that replaces another without a pass
+    /// between them continues its hold, so one the OS or the app took out of full screen stays out of it.
     Presentation,
 }
 
@@ -508,6 +574,9 @@ pub struct AppShellOutput {
     /// Whether the drop-down slot ([`Slot::drops`]) shows after this pass. A host that binds `dropped` with
     /// `Bind::given` writes it back, so a press in the body or a mode change that cleared it holds.
     pub dropped: bool,
+    /// The OS files dropped on the window this pass that no other drop target took: the shell registers one whole-window
+    /// positional drop target below every other target. Empty on a pass with no drop.
+    pub dropped_files: Vec<crate::contract::OsFile>,
 }
 
 /// What a window hides, as the last pass of its shell left it.
@@ -949,6 +1018,15 @@ impl<'a, S> AppShell<'a, S> {
         slots.sort_by_key(Placed::rank);
 
         let mut root = if embedded { ShellRegion::embedded() } else { ShellRegion::window() }.id_salt(window.as_str()).label(words.window.clone());
+        // The window's own shell takes the files nothing in the window took; an embedded one leaves them to its window's.
+        if !embedded {
+            root = root.takes_window_files();
+        }
+        let over_desktop = !embedded && WindowHost::of(ui.ctx()).over_desktop();
+        // A page takes the whole window, so it keeps the window's background under it.
+        if over_desktop && page.is_none() {
+            root.props.surface = None;
+        }
         if let Some(room) = content_room {
             root.props = root.props.room_height(room);
             root = root.sizing(Sizing::FillWidth);
@@ -1103,6 +1181,11 @@ impl<'a, S> AppShell<'a, S> {
             for edge in [RevealEdge::Top, RevealEdge::Start, RevealEdge::End] {
                 shell = shell.with_edge_reveal(edge, kept.reveal.edge(edge));
             }
+            // A page runs in place of the body, so the body's floating windows go and come back with it too.
+            let windows_show = !paged && shell.floating_visible();
+            if kept.windows_show != Some(windows_show) && note_floating_windows(&ctx, cx.id, windows_show) {
+                kept.windows_show = Some(windows_show);
+            }
             if covers_title {
                 shell = shell.with_page_band(super::title_bar::page_band_room(cx, &tokens, cx.rect, !embedded));
             }
@@ -1137,6 +1220,22 @@ impl<'a, S> AppShell<'a, S> {
                 }
             };
             let bar_extent = slots.iter().find(|placed| placed.options).map(|placed| placed.extent(&tokens, &kept.measured));
+            // Where a drag of this shell's options bar holds it in this pass: the bar shows there in place of where it was.
+            let to_screen = ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+            let floating_before = kept.floating_at.filter(|_| floating_options.is_none());
+            let content_width = floating_before.map(|rect| rect.width() / to_screen.scaling);
+            let target = bar_extent.filter(|_| !bare && !paged).map(|bar| {
+                let others: Vec<Claim> = claims.iter().copied().filter(|claim| claim.key != keys::OPTIONS).collect();
+                // The body has the bar's band too, at whichever edge the bar is docked.
+                let free = layout(cx.rect, &others, rtl).body.y_range();
+                let body = Rect::from_x_y_ranges(regions.body.x_range(), regions.body.top().min(free.min)..=regions.body.bottom().max(free.max));
+                let floating = floating_options.map(|geometry| (geometry, region));
+                PlaceTarget { body, bar, held, bottom_dock, floating, content_width, rtl }
+            });
+            let moving = target.as_ref().zip(drag::dragging::<OptionsBarDrag>(&ctx)).and_then(|(target, (drag, at))| {
+                let own = drag.shell == Some(shell.reveals_key());
+                target.landing(&drag, to_screen.inverse() * at).filter(|_| own).map(|landing| (landing, at))
+            });
             let mut landed = None;
             let mut floated: Vec<(RevealEdge, Rect)> = Vec::new();
 
@@ -1153,6 +1252,9 @@ impl<'a, S> AppShell<'a, S> {
             // The extents the content slots were laid out at, and what their content took in this pass.
             let measured_before = kept.measured.clone();
             let mut measured_now: Vec<(SlotKey, f32)> = Vec::new();
+            let mut floating_now = None;
+            // While the bar is dragged, its layer is held to the body the landing was worked out in.
+            let float_room = target.as_ref().filter(|_| moving.is_some()).map_or(regions.body, |target| target.body);
             let scope = shell.clone();
             let mut scope_region = ShellRegion::scope(shell).with_mode_set(mode_set).id_salt("shell").popups(popups);
             if content_room.is_some() {
@@ -1166,16 +1268,27 @@ impl<'a, S> AppShell<'a, S> {
                 }
                 let mut show_slots = |ui: &mut Ui, covering: bool, app: &mut S| {
                     for (placed, shown) in slots.iter_mut().zip(&visible) {
-                        let floats = floating && placed.options;
+                        let dragged = moving.map(|(landing, _)| landing).filter(|_| placed.options);
+                        let floats = placed.options && (floating || dragged.is_some());
+                        // The band a bar is dragged out of stays, empty, until the release.
+                        let covered = !paged && covers(&placed.slot, only || (bars && placed.bars));
+                        if *shown && !covering && !covered && dragged.is_some() && rect_of(placed.slot.key()).is_positive() {
+                            let band = ShellPane::new("options_band").edge(placed.edge).at(rect_of(placed.slot.key()));
+                            let mut band = ShellRegion::chrome(band).id_salt("options_band");
+                            band.props = band.props.fixed_extent();
+                            band.show(ui, |_, _| {});
+                        }
                         // A floating bar is a layer over the body: it shows with the covering slots in every mode.
-                        if !*shown || if floats { !covering } else { (!paged && covers(&placed.slot, only || (bars && placed.bars))) != covering } {
+                        if !*shown || if floats { !covering } else { covered != covering } {
                             continue;
                         }
                         let by_content = placed.sized_by_content();
                         let along_x = placed.along_x();
                         let key = placed.slot.key();
                         let extent = placed.extent(&tokens, &measured_before);
-                        let corner = floats.then(|| held.corner(regions.body, tokens.space.gap.section));
+                        let corner =
+                            floats.then(|| dragged.map_or_else(|| held.corner(regions.body, tokens.space.gap.section), |landing| landing.bar.min));
+                        let opacity = if dragged.is_some_and(|landing| landing.dock.is_some()) { DOCKING_OPACITY } else { 1.0 };
                         let fixed_float =
                             corner.zip(floating_options).map(|(corner, geometry)| (geometry.rect(corner, extent, region), geometry.strip_width));
                         let place = SlotPlace {
@@ -1183,16 +1296,18 @@ impl<'a, S> AppShell<'a, S> {
                             edge: placed.edge,
                             extent,
                             room: if floats {
-                                regions.body
+                                float_room
                             } else if by_content {
                                 grow_room(key)
                             } else {
                                 rect_of(key)
                             },
                             by_content,
+                            over_desktop,
                             mirrored: placed.title && mirror_title,
-                            floating: corner,
+                            floating: corner.map(|corner| (corner, opacity)),
                             fixed_float,
+                            floating_at: floating_before.filter(|_| floats),
                             label: placed.slot.name().cloned().or_else(|| placed.named.map(|name| name(&words))),
                             popups: slot_popups(key),
                         };
@@ -1202,6 +1317,9 @@ impl<'a, S> AppShell<'a, S> {
                         let (rect, real) = shown_slot(ui, place, (version, layout), &mut placed.add, app);
                         if floats {
                             floated.extend(placed.edge.reveal_edge().map(|edge| (edge, rect)));
+                            if real && floating_options.is_none() && rect.is_positive() {
+                                floating_now = Some(rect);
+                            }
                             continue;
                         }
                         // The slot's extent along its edge is the pane's: its content's, with what the pane keeps around
@@ -1246,7 +1364,8 @@ impl<'a, S> AppShell<'a, S> {
                     center.props = center.props.fixed_extent();
                 }
                 let surround = if only && !host_only { Some(SurfaceKind::Scrim) } else { mode.surround() };
-                if let Some(surface) = surround {
+                // Over the desktop nothing stands behind the body, whatever the mode is.
+                if let Some(surface) = surround.filter(|_| !over_desktop) {
                     center = center.surface(surface);
                 }
                 let shown = center.show(ui, |ui, bcx| {
@@ -1259,10 +1378,13 @@ impl<'a, S> AppShell<'a, S> {
                     let bottom: f32 = claims.iter().filter(|claim| claim.edge == PaneEdge::Bottom && !claim.overlay).map(|claim| claim.extent).sum();
                     crate::runtime::egui::alloc::reach_down_to(ui, shown.output.response.rect.max.y + bottom);
                 }
-                if let Some(bar) = bar_extent.filter(|_| !bare) {
-                    let floating = floating_options.map(|geometry| (geometry, region));
-                    let target = PlaceTarget { body: regions.body, bar, held, bottom_dock, floating };
-                    let zone = DropZone::new(ui.layer_id(), floating.map_or(regions.body, |(_, window)| window));
+                if let Some((landing, at)) = moving {
+                    // The dragged bar lies under the pointer, and so may a panel: the topmost layer there takes the drop,
+                    // whichever it is, so the bar lands wherever it shows.
+                    let layer = layer_above_background_at(&ctx, at).unwrap_or_else(|| ui.layer_id());
+                    let to_zone = ctx.layer_transform_from_global(layer).unwrap_or_default() * to_screen;
+                    let target = landing.dock_mapped(|rect| to_zone * rect);
+                    let zone = DropZone::new(layer, Rect::EVERYTHING);
                     landed = zone_target::<OptionsBarDrag, _>(ui, ui.scope_id().with("options_place"), zone, &target);
                 }
                 show_slots(ui, true, app);
@@ -1278,8 +1400,17 @@ impl<'a, S> AppShell<'a, S> {
             // A content slot whose content took another extent than it was laid out at lays the window out again, so the
             // slot and the body under it take their places in this frame: the slot never clips its content, nor leaves
             // a band of its surface under it. Only a real run records: a measuring run's extent is not what shows.
-            let real = !measured_now.is_empty() && !ui.is_sizing_pass() && crate::runtime::measure::effect(&ctx, "shell::slot_extent");
-            if real && remeasure(&mut kept.measured, &measured_now) {
+            let real = (!measured_now.is_empty() || floating_now.is_some())
+                && !ui.is_sizing_pass()
+                && crate::runtime::measure::effect(&ctx, "shell::slot_extent");
+            // The width the bar floats at places it only while it is dragged out of a dock.
+            let mut moved = false;
+            if let Some(rect) = floating_now.filter(|_| real) {
+                let resized = kept.floating_at.is_none_or(|before| (before.width() - rect.width()).abs() > MEASURE_SLACK);
+                kept.floating_at = Some(rect);
+                moved = resized && moving.is_some() && !floating;
+            }
+            if real && (remeasure(&mut kept.measured, &measured_now) || moved) {
                 if crate::runtime::frame::discardable(&ctx) {
                     crate::runtime::frame::discard_pass(&ctx, "craft_ui: a content slot's extent changed");
                 } else {
@@ -1319,6 +1450,7 @@ impl<'a, S> AppShell<'a, S> {
             None => root.show(ui, shell_body),
         };
         let response = shown.output.response;
+        let dropped_files = shown.output.dropped_files;
         match shown.inner {
             Some(parts) => AppShellOutput {
                 response,
@@ -1327,6 +1459,7 @@ impl<'a, S> AppShell<'a, S> {
                 panels_hidden: parts.panels_hidden,
                 screen_mode: parts.mode,
                 dropped: parts.dropped,
+                dropped_files,
             },
             None => AppShellOutput {
                 response,
@@ -1335,6 +1468,7 @@ impl<'a, S> AppShell<'a, S> {
                 panels_hidden: false,
                 screen_mode: ScreenMode::default(),
                 dropped: false,
+                dropped_files,
             },
         }
     }

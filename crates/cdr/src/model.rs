@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use crate::records::TileSize;
+
 /// A point in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pt {
@@ -114,6 +116,26 @@ pub struct Outline {
     pub scale_with: bool,
 }
 
+/// An arrowhead (R96, R105, R106), in widths of the outline it ends, so that it grows and shrinks
+/// with the outline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arrowhead {
+    /// The head's shape, with the end of the line at the origin. Negative x lies along the line
+    /// and positive x past its end; positive y lies to the left of the way the line runs from its
+    /// start to its end, at both ends. Closed subpaths are filled in the outline's color; open
+    /// ones are lines in it, as wide as the outline.
+    pub path: Path,
+    /// How far from its end the line stops, from 0 to the back of the head.
+    pub stop: f64,
+}
+
+/// The arrowheads at the ends of a shape's open subpaths, shared by the shapes that show them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Arrowheads {
+    pub start: Option<Arc<Arrowhead>>,
+    pub end: Option<Arc<Arrowhead>>,
+}
+
 /// Whether a layer, group or shape is hidden or locked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flags {
@@ -147,8 +169,16 @@ pub enum Blend {
 pub struct Shape {
     pub geometry: Geometry,
     pub matrix: Matrix,
+    /// The color of a uniform fill. `None` for a shape without a fill, and for one filled with
+    /// `tiles` or `vector_tiles`.
     pub fill: Option<Color>,
+    /// A two-color pattern, a color bitmap or a texture that fills the shape.
+    pub tiles: Option<Tiles>,
+    /// A vector pattern that fills the shape.
+    pub vector_tiles: Option<VectorTiles>,
     pub outline: Option<Outline>,
+    /// The outline's arrowheads; none on a shape without an outline or without open subpaths.
+    pub arrowheads: Arrowheads,
     /// The fill covers every area its subpaths wind around (nonzero); otherwise subpaths that
     /// overlap leave holes (even-odd).
     pub nonzero: bool,
@@ -159,10 +189,61 @@ pub struct Shape {
 }
 
 impl Shape {
-    /// An opaque, shown shape filled even-odd.
+    /// An opaque, shown shape filled even-odd, without arrowheads.
     pub fn new(geometry: Geometry, matrix: Matrix, fill: Option<Color>, outline: Option<Outline>) -> Shape {
-        Shape { geometry, matrix, fill, outline, nonzero: false, opacity: 1.0, blend: Blend::Normal, flags: Flags::default() }
+        Shape {
+            geometry,
+            matrix,
+            fill,
+            tiles: None,
+            vector_tiles: None,
+            outline,
+            arrowheads: Arrowheads::default(),
+            nonzero: false,
+            opacity: 1.0,
+            blend: Blend::Normal,
+            flags: Flags::default(),
+        }
     }
+}
+
+/// A fill that repeats a picture in rows and columns of tiles without gaps, each the size of the
+/// first one (R89, R90). A tile may be far smaller than the shape: a caller that draws the tiles
+/// one by one bounds their number.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tiles {
+    /// The picture on each tile, shared by every shape whose fill shows it.
+    pub raster: Arc<Raster>,
+    /// Places the first tile, whose bottom left corner is the one of the shape's box in the
+    /// drawing: from pixel space, as [`Image::matrix`], to the drawing. The shape's own matrix
+    /// does not apply to it.
+    pub matrix: Matrix,
+    /// The colors of a 1-bit picture's pixels: a two-color pattern's two colors, or black and
+    /// white. `None` for other color models.
+    pub mono: Option<Mono>,
+    /// The size the file gives each tile, and whether the tiles change with the shape: what places
+    /// the tiles of a shape in linked groups once those have placed it (R95).
+    pub(crate) size: TileSize,
+    pub(crate) transforms: bool,
+}
+
+/// A fill that repeats a part of a drawing in rows and columns of tiles without gaps, each the size
+/// of the first one (R107). A tile may be far smaller than the shape: a caller that draws the tiles
+/// one by one bounds their number.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VectorTiles {
+    /// The drawing, front to back, shared by every shape whose fill shows it. Its shapes have
+    /// uniform fills or none.
+    pub objects: Arc<Vec<Object>>,
+    /// The part of the drawing that each tile shows: its left, bottom, right and top edges in the
+    /// space of `objects`. The drawing may reach past it, and a tile does not show what does.
+    pub part: [f64; 4],
+    /// Places the drawing so that `part` covers the first tile, whose bottom left corner is the one
+    /// of the shape's box. The shape's own matrix does not apply to it.
+    pub matrix: Matrix,
+    /// As in [`Tiles`].
+    pub(crate) size: TileSize,
+    pub(crate) transforms: bool,
 }
 
 /// How a paragraph's lines line up.
@@ -339,8 +420,9 @@ pub struct Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Warning {
     /// Text before version 7 or from version 16, bitmaps before version 6 or in color models not
-    /// read, splines and other objects not read yet; text set along a path, which is read as
-    /// straight text; and characters turned or shifted by their style, which are read in place.
+    /// read, blends and the other linked groups that hold no objects, splines and other objects not
+    /// read yet; text set along a path, which is read as straight text; and characters turned or
+    /// shifted by their style, which are read in place.
     /// Underlines, overlines, strikethrough, superscript, subscript, nonzero paragraph indents and
     /// the tab, bullet, hyphenation and drop cap entries of paragraph styles in text are not read,
     /// nor are bytes of a multibyte character set, which read as Windows-1252. The case (all
@@ -349,13 +431,23 @@ pub enum Warning {
     /// shifted characters and the text formatting not read belong to objects that are read, and
     /// it does not count them.
     UnsupportedObjects,
-    /// Fountain, pattern, texture and PostScript fills.
+    /// Fountain and PostScript fills. Two-color pattern, color bitmap and texture fills are read as
+    /// [`Shape::tiles`] from version 6, and vector patterns as [`Shape::vector_tiles`]. They give
+    /// this warning for what is not read: tiles that start away from the corner of the shape's box,
+    /// whose next row or column is moved along, that are mirrored or that turned or scaled with the
+    /// shape, and a vector pattern that the shape moves, turns or scales on its own, which read as
+    /// plain tiles; a texture, bitmap or pattern drawing the file does not hold, a bitmap in a color
+    /// model not read and a pattern drawing in a `.cmx` layout not read; fills inside a pattern
+    /// drawing that are not uniform; tiles whose place is past what an f64 holds; and such a fill on
+    /// text, on a bitmap or in versions before 6.
     UnsupportedFills,
     /// Colors in models not read; shown black.
     UnknownColors,
     /// Library spot colors whose look the file doesn't store; shown black.
     SpotLooks,
-    /// Outline arrowheads.
+    /// An outline arrowhead that the file does not hold, named by the outline of a shape with an
+    /// open subpath. Those the file holds are read as [`Shape::arrowheads`]. Arrowheads of versions
+    /// 1 and 2 are not looked for and give no warning.
     Arrowheads,
     /// Envelopes, which are not applied: the shapes under them keep their outlines.
     Envelopes,
@@ -370,12 +462,14 @@ pub enum Warning {
 
 /// What a read left out, counted. A read counts each object of a kind it does not read, and
 /// counts the copies of a clipped group's objects once for each container that clips that group.
+/// The objects left out of a vector pattern's drawing count once, however many shapes it fills.
 /// When the reader cannot tell how many objects it passed over (the records after an object of
 /// unknown length in a version 1 or 2 file, the images a `.cmx` page jumps over), the
 /// unsupported-objects warning is listed with no count for them. Objects the reader skips at its
 /// limits are not counted by kind either: an object it stops at the object limit, the records
 /// after it in a version 1 or 2 file, and the objects in groups or content it skips at the depth,
-/// chunk or object limits. The too-deep warning is listed for them.
+/// chunk or object limits. The same holds for a vector pattern's drawing that is left out whole at
+/// the chunk limit, with every object in it. The too-deep warning is listed for them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LeftOut {
     /// Text objects the reader leaves out: those before version 7 or from version 16, and those
@@ -384,21 +478,26 @@ pub struct LeftOut {
     /// Bitmap objects the reader leaves out: those before version 6, and those whose bitmap is
     /// damaged, of a color model or bit depth not read, or past the bitmap limits.
     pub bitmaps: usize,
-    /// Linked groups: blends, contours, brush strokes and other groups that place their objects
-    /// with a matrix of their own.
+    /// Linked groups that hold no objects: the settings of blends, drop shadows and extrusions,
+    /// whose steps and faces the file does not store. A linked group that holds objects, such as
+    /// the steps of a contour or the strokes of a brush, reads as an [`Object::Group`].
     pub linked_groups: usize,
     /// Objects of the other kinds the reader does not read, such as arcs and pies in a version 1
     /// or 2 file, and ellipses and rectangles in a `.cmx` file.
     pub other: usize,
-    /// Clipping containers that read as a plain [`Object::Shape`] because nothing they clip was
-    /// read: the objects of their clipped group were all left out (by kind, as damage or at a
-    /// limit), or the group is missing, is one of the groups around the container, lies past
-    /// the depth or chunk limits, or its argument for the group is too short to name one. A
-    /// container whose clipped group holds no objects is not counted. The objects of a group left
-    /// out at the chunk limit count only with its container, not by kind. A bitmap or text object
-    /// that names a group to clip, which holds objects or is missing, counts here too: a readable
-    /// one reads as an [`Object::Image`] or [`Object::Text`] without that group, and one that is
-    /// left out counts here as well as by kind in [`LeftOut::bitmaps`] or [`LeftOut::text`].
+    /// Clipping containers that lost what they clip. Most read as a plain [`Object::Shape`], because
+    /// nothing they clip was read: the objects of their clipped group were all left out (by kind,
+    /// as damage or at a limit), or the group is missing, is one of the groups around the
+    /// container, lies past the depth or chunk limits, or its argument for the group is too short
+    /// to name one. A group that lost lists to damage or a limit counts as having held objects,
+    /// since the reader can't tell what they were. A container that lost objects and keeps only
+    /// text without characters or 1-bit bitmaps whose pixels are all clear counts too, and reads as
+    /// an [`Object::Clip`] of those. A container whose clipped group holds no objects is not
+    /// counted. The objects of a group left out at the chunk limit count only with its container,
+    /// not by kind. A bitmap or text object that names a group to clip, which holds objects or is
+    /// missing, counts here too: a readable one reads as an [`Object::Image`] or [`Object::Text`]
+    /// without that group, and one that is left out counts here as well as by kind in
+    /// [`LeftOut::bitmaps`] or [`LeftOut::text`].
     pub emptied_clips: usize,
 }
 
@@ -406,6 +505,16 @@ impl LeftOut {
     /// The objects counted by kind: every count but [`LeftOut::emptied_clips`].
     pub fn objects(&self) -> usize {
         self.text + self.bitmaps + self.linked_groups + self.other
+    }
+
+    /// Adds the counts of `more`.
+    pub(crate) fn add(&mut self, more: &LeftOut) {
+        let LeftOut { text, bitmaps, linked_groups, other, emptied_clips } = more;
+        self.text += text;
+        self.bitmaps += bitmaps;
+        self.linked_groups += linked_groups;
+        self.other += other;
+        self.emptied_clips += emptied_clips;
     }
 }
 

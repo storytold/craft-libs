@@ -84,6 +84,18 @@ fn a_driver_that_prints_the_copies_is_left_to_print_them() {
 }
 
 #[trial]
+fn a_driver_that_changes_collation_uses_software_ordering() {
+    let offered = copies_caps(9999, COLLATE);
+    for collate in [true, false] {
+        let job = Job { copies: 18, collate, ..Job::default() };
+        let other = Job { collate: !collate, ..job.clone() };
+        let xml = ticket_xml(&other, false);
+        assert!(arranges_copies(&xml, &job, 2, offered));
+        assert!(!arranges_copies(&xml, &job, 1, offered));
+    }
+}
+
+#[trial]
 fn copies_past_a_drivers_limit_are_arranged() {
     let caps = copies_caps(1, COLLATE);
     assert_eq!(caps.most_copies, Some(1));

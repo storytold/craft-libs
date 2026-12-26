@@ -154,6 +154,7 @@ pub(super) fn leaving_angle(edges: &[Edge], h: usize, v: Point, r: f64) -> f64 {
                 continue;
             }
             let mut hi = t;
+            #[expect(clippy::while_float, reason = "each turn halves the stretch, and it ends when no number lies between its ends")]
             while hi > 0.0 {
                 let mid = 0.5 * (lo + hi);
                 if mid <= lo || mid >= hi {
@@ -241,7 +242,8 @@ pub(super) fn unshear(mut path: PathData, sorted: &[Point], tol: f64) -> PathDat
     path
 }
 
-pub(super) fn find(parent: &mut [usize], mut v: usize) -> usize {
+/// The root of `v` in the union-find forest `parent`, halving the paths it walks.
+pub(crate) fn find(parent: &mut [usize], mut v: usize) -> usize {
     while let Some(&p) = parent.get(v) {
         if p == v {
             break;
