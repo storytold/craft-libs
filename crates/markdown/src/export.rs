@@ -340,6 +340,19 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
     let mut conts = [0usize; 9];
     let mut prev_level = 0usize;
     let mut prev_top_ordered = false;
+    // Whether each level's last item is in a quote, so a quoted further paragraph of it is in that
+    // one.
+    let mut quoted_items = [false; 9];
+    // What separates the block at `i`, in a quote at list level `lv`, from the next one: a line of
+    // the quote where the next one is in the same list, else an empty line, which ends the quote.
+    let quote_break = |i: usize, lv: usize, quoted_items: &[bool; 9]| {
+        let in_quote = |level: u8| usize::from(level) <= lv && quoted_items.get(usize::from(level)).is_some_and(|quoted| *quoted);
+        let goes_on = match blocks.get(i + 1) {
+            Some(FBlock::Para(q)) if q.kind == Kind::Quote => q.list.is_some() || model::continues_list(blocks, i + 1).is_some_and(in_quote),
+            _ => false,
+        };
+        if goes_on { ">".to_string() } else { String::new() }
+    };
     while let Some(b) = blocks.get(i) {
         match b {
             FBlock::Table(t) => {
@@ -410,6 +423,10 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                         let line = if p.kind == Kind::Quote { format!("> {}", line.replace('\n', "\n> ")) } else { line };
                         out.push(line);
                         prev_list = true;
+                        // (The levels below it are of new sublists from here on.)
+                        for (level, quoted) in quoted_items.iter_mut().enumerate().skip(lv) {
+                            *quoted = level == lv && p.kind == Kind::Quote;
+                        }
                         let quoted = |k: Kind| k == Kind::Quote;
                         let next_list = match blocks.get(i + 1) {
                             Some(FBlock::Para(q)) if quoted(q.kind) == quoted(p.kind) => q.list,
@@ -422,7 +439,7 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                             }
                         } else {
                             // A list going into or out of a quote needs a block boundary.
-                            out.push(String::new());
+                            out.push(if quoted(p.kind) { quote_break(i, lv, &quoted_items) } else { String::new() });
                         }
                     }
                     // A list item's further paragraph: in its item, and the list goes on after it.
@@ -434,12 +451,24 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                             *d = 0;
                         }
                         let pad = " ".repeat(conts.get(lv).copied().unwrap_or(0));
+                        // What each of its lines starts with, and the line after it. In a quoted item
+                        // the quote is around the list, else in the item.
+                        let (lead, after) = if p.kind != Kind::Quote {
+                            (pad, String::new())
+                        } else if quoted_items.get(lv).is_some_and(|quoted| *quoted) {
+                            (format!("> {pad}"), quote_break(i, lv, &quoted_items))
+                        } else {
+                            // The next paragraph of the item's quote is in the same one.
+                            let goes_on = matches!(blocks.get(i + 1), Some(FBlock::Para(q)) if q.kind == Kind::Quote)
+                                && model::continues_list(blocks, i + 1).map(usize::from) == Some(lv);
+                            (format!("{pad}> "), if goes_on { format!("{pad}>") } else { String::new() })
+                        };
                         let text = match p.kind {
                             Kind::Heading(n) => format!("{} {}", "#".repeat(n.clamp(1, 6) as usize), heading_text(&body)),
-                            _ => escape_lines(body).replace("\\\n", &format!("\\\n{pad}")),
+                            _ => escape_lines(body).replace("\\\n", &format!("\\\n{lead}")),
                         };
-                        out.push(format!("{pad}{text}").trim_end().to_string());
-                        out.push(String::new());
+                        out.push(format!("{lead}{text}").trim_end().to_string());
+                        out.push(after);
                     }
                     None => {
                         prev_list = false;
