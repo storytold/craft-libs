@@ -138,6 +138,7 @@ fn samples(ip: &mut Interp, p: &Params, comps: usize) -> R<(Vec<u8>, bool)> {
                             None => break,
                         }
                     }
+                    ip.srcs.settle(*id);
                     v
                 }
                 _ => return err("typecheck"),
