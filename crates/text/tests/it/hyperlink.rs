@@ -135,3 +135,26 @@ fn address_field_selects_its_text_on_focus() {
     fixture.click(&ok).idle(30);
     assert_eq!(*answer.borrow(), Some(HyperlinkAnswer::set(Hyperlink::new(LinkTarget::Url("https://rust-lang.org".to_owned())), None)));
 }
+
+/// The dialog opens on the address field, so a new link is typed and entered from the keyboard alone.
+#[trial]
+fn enter_in_the_address_field_is_ok_once_it_names_an_address() {
+    let mut dialog = HyperlinkDialog::new(CurrentLink::None, None);
+    let closes = Rc::new(RefCell::new(Vec::new()));
+    let seen = closes.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = dialog.show(ui);
+        if shown.closed.is_some() {
+            seen.borrow_mut().push(shown.answer);
+        }
+    });
+    fixture.settle();
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert!(closes.borrow().is_empty(), "https:// alone is no address, so Enter leaves the dialog open");
+
+    let address = "https://example.org/details";
+    fixture.key(egui::Key::A, egui::Modifiers::COMMAND).type_text(address);
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    let link = HyperlinkAnswer::set(Hyperlink::new(LinkTarget::Url(address.to_owned())), None);
+    assert_eq!(*closes.borrow(), [Some(link)], "Enter closes the dialog with the link, as OK does");
+}
