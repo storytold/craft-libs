@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use craft_behavior::Mixed;
-use craft_theme::{ColorModel, HsbModel, LabModel, RgbModel, Srgba};
+use craft_theme::{ColorModel, HsbModel, LabModel, ModelValues, RgbModel, Srgba};
 use craft_ui::contract::{Bind, Props as _, Role, Show as _};
 use craft_ui::runtime::env::{WheelScope, with_env};
 use craft_ui::testing::pointer::moved;
@@ -11,7 +11,7 @@ use craft_ui::value_drag::PointPicker;
 use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, Shape, TouchPhase, Vec2, vec2};
 
 use crate::AreaMode;
-use crate::ui::{ColorPicker, ColorPickerLayout, PickedColor};
+use crate::ui::{ColorArea, ColorPicker, ColorPickerLayout, PickedColor};
 
 fn wheel(delta: Vec2) -> Event {
     Event::MouseWheel { unit: MouseWheelUnit::Line, delta, phase: TouchPhase::Move, modifiers: Modifiers::NONE, source: MouseWheelSource::Wheel }
@@ -103,5 +103,34 @@ fn the_default_point_picker_still_steps_both_axes_with_the_wheel() {
         let after = point.get();
         assert_ne!(after[axis], before[axis]);
         assert_eq!(after[1 - axis], before[1 - axis]);
+    }
+}
+
+/// The area itself takes the wheel unless a host (the Full picker) turns it off: the Color panel's field and the
+/// Compact dialog's field build a plain `ColorArea`.
+#[trial]
+fn a_color_area_steps_with_the_wheel_unless_turned_off() {
+    for (steps, name) in [(true, "default"), (false, "off")] {
+        let values = Rc::new(Cell::new(ModelValues::new("hsb", &[200.0, 50.0, 50.0])));
+        let shown = Rc::clone(&values);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = shown.get();
+            with_env(
+                ui,
+                |set| set.wheel = Some(WheelScope::Free),
+                |ui| {
+                    let area = ColorArea::new("Field", AreaMode::PHOTOSHOP[0], Bind::bound(&mut now));
+                    let _ = if steps { area } else { area.wheel_steps(false) }.show(ui);
+                },
+            );
+            shown.set(now);
+        });
+        fixture.room(vec2(420.0, 280.0)).settle();
+        let area = fixture.by_label("Field").expect("the color area").rect;
+        fixture.frame(vec![moved(area.center())]).settle();
+        let before = values.get();
+        fixture.frame(vec![wheel(vec2(0.0, 2.0))]).settle();
+        fixture.frame(vec![wheel(vec2(2.0, 0.0))]).settle();
+        assert_eq!(values.get() != before, steps, "{name}: the wheel edits the area only when it is on");
     }
 }
