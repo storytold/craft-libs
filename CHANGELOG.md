@@ -149,6 +149,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   is longer than 0.000001 and 1/10,000 of the gap length searched for, as they did before outlines that touch got a
   shared anchor. They left out every such gap up to 0.000014 long.
 
+### craft-pathops: the gap search finishes on more art with long lines drawn over each other
+
+- The gap searches (`find_gaps`, `try_find_gaps`, `find_gaps_with_report`, Live Paint and Shape Builder) count little of
+  their work limit for segments near a gap that are out of its range. In art with thousands of long lines drawn over
+  each other, those used up the limit, so `try_find_gaps` gave `TooManyPieces` and `find_gaps` left gaps out. The work
+  limits are unchanged.
+
 ### craft-doc-binary: a cropped inline picture keeps its size
 
 - `read` shows a cropped inline picture at the size its file gives. The `mx` and `my` of [MS-DOC] `PICMID` are the ratio
