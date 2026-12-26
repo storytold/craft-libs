@@ -1282,6 +1282,19 @@ impl SearchLead {
     }
 }
 
+/// The first row that can be picked of the results `searched` stands for, once for each search: it is highlighted, so
+/// it shows wherever the list was scrolled to, and after that the results stay where the user scrolls them. `shown`
+/// keeps the results this was done for, also while a typo lists no rows: the list then keeps its highlight.
+fn new_results_top(slots: &[Slot], searched: Option<u64>, shown: &mut Option<u64>) -> Option<SlotKey> {
+    if searched.is_none() || searched == *shown {
+        *shown = searched;
+        return None;
+    }
+    let first = slots.iter().find(|slot| !matches!(slot, Slot::Gap(_) | Slot::Heading(_) | Slot::HostHeading { .. }))?;
+    *shown = searched;
+    Some(first.key())
+}
+
 /// The family list. When Down `enters_results` it starts from no lead, so it goes to the first row that can be picked.
 fn family_list<'a>(name: impl Into<Label>, enters_results: bool, no_lead: &'a mut Option<SlotKey>) -> List<'a, SlotKey> {
     let list = List::options(name);
@@ -1405,6 +1418,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let mut properties_open = cx.memory::<Typing>().properties_open;
     let mut current_shown = cx.memory::<Typing>().current_shown;
     let mut list_height = cx.memory::<Typing>().list_height;
+    let mut search_shown = cx.memory::<Typing>().search_shown;
     let mut unavailable = cx.memory::<Typing>().unavailable.clone();
     let family = cx.value().cloned().unwrap_or_default();
     let settings = picker.read_settings(cx);
@@ -1442,7 +1456,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         // Another picker can resize the same SaveKey while this one is closed.
         typing.popup_floor = None;
         popup_floor = None;
-        (current_shown, list_height) = (false, 0.0);
+        (current_shown, list_height, search_shown) = (false, 0.0, None);
     }
     // A closed popup lists with the reads already held, so a bound property filter starts no reads for a list nobody
     // sees, and a fading popup keeps its rows.
@@ -1607,6 +1621,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         craft_ui::runtime::frame::request_repaint(ui.ctx());
                     }
                 }
+                let searched = (open && !query.trim().is_empty()).then_some(stamp);
+                let first_result = if sizing { None } else { new_results_top(&slots, searched, &mut search_shown) };
+                let revealed = current.filter(|_| brings_current).map(|at| slots[at].key()).or(first_result);
                 let mut list = |ui: &mut egui::Ui| {
                     if information_loading {
                         Text::new(words.information_loading.clone()).show(ui);
@@ -1631,8 +1648,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         current.filter(|_| query.trim().is_empty()).map_or_else(Selection::default, |at| Selection::single(slots[at].key()));
                     let mut no_lead: Option<SlotKey> = None;
                     let mut family_rows = family_list(name.clone(), enters_results, &mut no_lead);
-                    if let Some(at) = current.filter(|_| brings_current) {
-                        family_rows = family_rows.reveal(slots[at].key());
+                    if let Some(key) = revealed.clone() {
+                        family_rows = family_rows.reveal(key);
                     }
                     // Rows past the list's height fill it to its foot, where a list as high as its rows ends on a whole one.
                     if slots.len() as f32 * sample_size.row > height.min(ui.available_height()) {
@@ -1787,6 +1804,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     typing.rows_width = rows_width;
     typing.popup_floor = popup_floor;
     (typing.current_shown, typing.list_height) = (current_shown, list_height);
+    typing.search_shown = search_shown;
     typing.over_rows = over_rows;
     search_lead.keep(typing, stamp, open, !slots.is_empty());
     typing.unavailable = unavailable;
