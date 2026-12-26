@@ -28,7 +28,7 @@ pub(in crate::text) struct DelState {
     pub(in crate::text) cells: usize,
     pub(in crate::text) lists_saved: usize,
     pub(in crate::text) fmt: usize,
-    pub(in crate::text) lists: Vec<(Option<String>, bool)>,
+    lists: Vec<super::OpenList>,
     pub(in crate::text) item_used: Vec<bool>,
     /// Insertions open inside the deleted content (text inserted, then deleted).
     pub(in crate::text) ins: Vec<(String, RevMark)>,
