@@ -32,6 +32,7 @@ Serde reads of paths go through an anchor budget (`with_anchor_budget`, `anchors
 - `curvature`: osculating circles, circular-arc recognition, and curvature combs for displaying the curvature along a path.
 - `bez`: Bézier utilities shared by stroke geometry and hit testing.
 - `snap`: grid and pixel snapping math (geometry only; interactive smart guides stay app work until RFC-0030 step 5).
+- `edge`: finite-edge geometry (`EdgeLine` projection/distance, `EdgeDistances` stroke extrema) and snapping outlines to a finite edge with outline contact; callers choose the edges and tolerance.
 - `projective`: homographies (`Homography`), for perspective mapping.
 
 The crate root carries `flatten`, angle constraints (`constrain_angle`, `constrain_axes`, `rotate_deg`) and small rect helpers, and re-exports `kurbo`.
