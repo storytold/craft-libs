@@ -103,6 +103,39 @@ fn place_order(a: &Place, b: &Place) -> std::cmp::Ordering {
     a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
 }
 
+/// A place where an open subpath passes a point ([`contacts`]), and the lengths of its [`Mark`]
+/// from the first time a way from it is measured.
+struct Contact {
+    place: Place,
+    lengths: std::cell::OnceCell<(f64, f64)>,
+}
+
+impl Contact {
+    fn new(place: Place) -> Self {
+        Self { place, lengths: std::cell::OnceCell::new() }
+    }
+
+    /// The [`Track::mark`] of this place on `track`, the subpath it is on.
+    fn mark(&self, track: &Track) -> Mark {
+        let &(before, after) = self.lengths.get_or_init(|| {
+            let (_, before, after) = track.mark(self.place);
+            (before, after)
+        });
+        (self.place, before, after)
+    }
+
+    /// The order of contacts along a subpath.
+    fn order(&self, other: &Self) -> std::cmp::Ordering {
+        place_order(&self.place, &other.place)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many places [`Track::mark`] has measured on this thread.
+    static MARKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One subpath's segments for [`find_gaps`], with the length of each.
 struct Track {
     segs: Vec<PathSeg>,
@@ -170,6 +203,8 @@ impl Track {
 
     /// The place `p` with the lengths of its segment before and after it.
     fn mark(&self, p: Place) -> Mark {
+        #[cfg(test)]
+        MARKS.set(MARKS.get() + 1);
         (p, self.part(p.0, 0.0, p.1), self.part(p.0, p.1, 1.0))
     }
 
@@ -195,10 +230,11 @@ pub(super) fn boxes_meet(a: kurbo::Rect, b: kurbo::Rect) -> bool {
     a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
 }
 
-/// Where track `o`, within `reach` along it of `from`, crosses the segments `near` of track `q`:
-/// (place on `o`, place on `q`) of each crossing. The segments tried are those that start or end
-/// within `reach` of `from`, found by summing the lengths of the segments between. `eps` is the
-/// distance within which two points count as one.
+/// Calls `found` with each place where track `o`, within `reach` along it of `from`, crosses the
+/// segments `near` of track `q`: the place on `o`, the place on `q` and `left`. The crossings are
+/// not listed here, so a caller that keeps something for each holds no second list of them. The
+/// segments tried are those that start or end within `reach` of `from`, found by summing the
+/// lengths of the segments between. `eps` is the distance within which two points count as one.
 /// Each segment of `o` tried costs one unit of `left`, and each chord of it one unit for each
 /// segment of `near`.
 fn crossings(
@@ -208,9 +244,9 @@ fn crossings(
     q: &Track,
     near: impl Iterator<Item = usize>,
     left: &mut usize,
-) -> Result<Vec<(Place, Place)>, TooManyPieces> {
+    mut found: impl FnMut(Place, Place, &mut usize) -> Result<(), TooManyPieces>,
+) -> Result<(), TooManyPieces> {
     let near: Vec<(usize, &PathSeg)> = near.filter_map(|j| Some((j, q.segs.get(j)?))).collect();
-    let mut out = vec![];
     // `first` is the first segment that ends within reach, `last` the last that starts within it;
     // each segment is charged as the range takes it in.
     gap_work(left, 1)?;
@@ -250,13 +286,13 @@ fn crossings(
                     if !(st.is_finite() && lt.is_finite()) || ((st, lt) != (x.segment_t, x.line_t) && qs.eval(st).distance(chord.eval(lt)) > eps) {
                         continue;
                     }
-                    out.push(((k, t0 + lt * (t1 - t0)), (j, st)));
+                    found((k, t0 + lt * (t1 - t0)), (j, st), left)?;
                 }
             }
             prev = p;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Most pieces about a cell long that [`SegGrid`] cuts a segment into at first; a longer segment
@@ -547,12 +583,13 @@ fn gap_from(
                     let segs = around.as_ref().and_then(|a| a.get(&j)).map(Vec::as_slice).unwrap_or_default();
                     // Each crossing within `limit` along `o` keeps the way to it, measured once.
                     let mut xs = vec![];
-                    for (a, b) in crossings(o, from.0, (reach, eps), q, segs.iter().copied(), left)? {
+                    crossings(o, from.0, (reach, eps), q, segs.iter().copied(), left, |a, b, left| {
                         let to_x = o.along(from, o.mark(a), limit, left)?;
                         if to_x.is_finite() {
                             xs.push((to_x, q.mark(b)));
                         }
-                    }
+                        Ok(())
+                    })?;
                     slot.insert(xs)
                 }
             };
@@ -806,6 +843,37 @@ pub(super) fn contact_work(shapes: &[Shape], p: Point, max_gap: f64) -> Result<(
     let mut left = CLOSED_GAP_WORK;
     let places = contacts(&tracks, &grid, p, closed_contact(eps), &mut left)?;
     Ok((places.len(), CLOSED_GAP_WORK - left))
+}
+
+/// Whether an open subpath of `shapes` spans `gap` ([`spanned`]), how many places the open subpaths
+/// pass its two ends at, and how many places are measured to tell, with the grid and tolerance
+/// [`find_gaps`] uses for `max_gap`.
+#[cfg(test)]
+pub(super) fn spanned_marks(shapes: &[Shape], gap: [Point; 2], max_gap: f64) -> Result<(bool, usize, usize), TooManyPieces> {
+    let mut places = 0;
+    for p in gap {
+        places += contact_work(shapes, p, max_gap)?.0;
+    }
+    let (tracks, grid, eps) = gap_tracks(shapes, max_gap, GAP_GRID_ENTRIES);
+    let (before, mut left) = (MARKS.get(), CLOSED_GAP_WORK);
+    let spans = spanned(&tracks, grid.as_ref(), gap, closed_contact(eps), &mut left)?;
+    Ok((spans, places, MARKS.get() - before))
+}
+
+/// The first `most` crossings that [`crossings`] finds between the first two subpaths of `shapes`,
+/// at any distance along the first from its start, with points within `eps` counting as one, and
+/// the work charged when it stops there.
+#[cfg(test)]
+pub(super) fn first_crossings(shapes: &[Shape], eps: f64, most: usize) -> (Vec<(Place, Place)>, usize) {
+    let (tracks, _, _) = gap_tracks(shapes, 1.0, GAP_GRID_ENTRIES);
+    let [o, q, ..] = tracks.as_slice() else { return (vec![], 0) };
+    let (mut out, mut left) = (vec![], LOOSE_GAP_WORK);
+    // Stopping early is this caller's own error, not a limit reached.
+    let _ = crossings(o, (0, 0.0), (f64::INFINITY, eps), q, 0..q.segs.len(), &mut left, |a, b, _| {
+        out.push((a, b));
+        if out.len() < most { Ok(()) } else { Err(TooManyPieces) }
+    });
+    (out, LOOSE_GAP_WORK - left)
 }
 
 /// Bound both cheap pair visits and the more expensive curve-distance searches.
@@ -1838,7 +1906,7 @@ fn reaches_bank(
     (j, k): (usize, usize),
     (p, reach): (Point, f64),
     (bank, boxes): Bank<'_>,
-    from: &[(usize, Place)],
+    from: &[(usize, Contact)],
     search: &ChannelSearch<'_>,
     left: &mut usize,
 ) -> Result<bool, TooManyPieces> {
@@ -1862,9 +1930,9 @@ fn reaches_bank(
             if p.distance(q) > reach {
                 continue;
             }
-            let to = [(j, (k, open.nearest(on_open, 1e-9).t))];
-            let way = |_, a, b, left: &mut usize| track.along(track.mark(a), track.mark(b), reach, left);
-            if joined(from, &to, reach, place_order, way, left)? {
+            let mut to = [(j, Contact::new((k, open.nearest(on_open, 1e-9).t)))];
+            let way = |_: usize, a: &Contact, b: &Contact, left: &mut usize| track.along(a.mark(track), b.mark(track), reach, left);
+            if joined(from, &mut to, reach, Contact::order, way, left)? {
                 return Ok(true);
             }
         }
@@ -1949,37 +2017,37 @@ fn spanned(tracks: &[Track], grid: Option<&SegGrid>, gap: [Point; 2], eps: f64, 
     if from.is_empty() {
         return Ok(false);
     }
-    let to = contacts(tracks, grid, gap[1], eps, left)?;
-    let way =
-        |j: usize, a: Place, b: Place, left: &mut usize| tracks.get(j).map_or(Ok(f64::INFINITY), |t| t.along(t.mark(a), t.mark(b), reach, left));
-    joined(&from, &to, reach, place_order, way, left)
+    let mut to = contacts(tracks, grid, gap[1], eps, left)?;
+    let way = |j: usize, a: &Contact, b: &Contact, left: &mut usize| {
+        tracks.get(j).map_or(Ok(f64::INFINITY), |t| t.along(a.mark(t), b.mark(t), reach, left))
+    };
+    joined(&from, &mut to, reach, Contact::order, way, left)
 }
 
 /// Is a place in `from` within `reach` of a place in `to` on the same open subpath? Each place is
 /// (track, place on it); `order` orders places along a subpath, and `way` measures the way along
 /// track `j` between two of its places. Each place in `from` whose track has places in `to` costs
-/// one unit of `left`, as does the work of `way`; the places in `to` are sorted by track and order,
-/// and a binary search finds the nearest ones.
-pub(super) fn joined<P: Copy>(
+/// one unit of `left`, as does the work of `way`; the places in `to` are sorted in place by track
+/// and order, and a binary search finds the nearest ones.
+pub(super) fn joined<P>(
     from: &[(usize, P)],
-    to: &[(usize, P)],
+    to: &mut [(usize, P)],
     reach: f64,
     order: impl Fn(&P, &P) -> std::cmp::Ordering,
-    mut way: impl FnMut(usize, P, P, &mut usize) -> Result<f64, TooManyPieces>,
+    mut way: impl FnMut(usize, &P, &P, &mut usize) -> Result<f64, TooManyPieces>,
     left: &mut usize,
 ) -> Result<bool, TooManyPieces> {
-    let mut to = to.to_vec();
     to.sort_by(|a, b| a.0.cmp(&b.0).then(order(&a.1, &b.1)));
-    for &(j, a) in from {
-        let on = &to[to.partition_point(|&(i, _)| i < j)..to.partition_point(|&(i, _)| i <= j)];
+    for (j, a) in from {
+        let on = &to[to.partition_point(|(i, _)| i < j)..to.partition_point(|(i, _)| i <= j)];
         if on.is_empty() {
             continue;
         }
         gap_work(left, 1)?;
         // Along an open subpath, the nearest places on either side are the nearest along it.
-        let next = on.partition_point(|(_, b)| order(b, &a).is_lt());
-        for &(_, b) in [next.checked_sub(1), Some(next)].into_iter().flatten().filter_map(|i| on.get(i)) {
-            if way(j, a, b, left)? <= reach {
+        let next = on.partition_point(|(_, b)| order(b, a).is_lt());
+        for (_, b) in [next.checked_sub(1), Some(next)].into_iter().flatten().filter_map(|i| on.get(i)) {
+            if way(*j, a, b, left)? <= reach {
                 return Ok(true);
             }
         }
@@ -1989,7 +2057,7 @@ pub(super) fn joined<P: Copy>(
 
 /// Every place where an open subpath passes within `eps` of `p`: (track, place on it). A curve
 /// that passes `p` more than once, as a loop can, gives a place for each pass.
-fn contacts(tracks: &[Track], grid: &SegGrid, p: Point, eps: f64, left: &mut usize) -> Result<Vec<(usize, Place)>, TooManyPieces> {
+fn contacts(tracks: &[Track], grid: &SegGrid, p: Point, eps: f64, left: &mut usize) -> Result<Vec<(usize, Contact)>, TooManyPieces> {
     use kurbo::ParamCurveNearest;
     let at = kurbo::Rect::from_points(p, p);
     let mut out = vec![];
@@ -2005,7 +2073,7 @@ fn contacts(tracks: &[Track], grid: &SegGrid, p: Point, eps: f64, left: &mut usi
             let near = s.nearest(p, 1e-9);
             if near.distance_sq <= eps * eps {
                 gap_work(left, 16)?;
-                out.push((j, (k, near.t)));
+                out.push((j, Contact::new((k, near.t))));
             }
             continue;
         }
@@ -2029,7 +2097,7 @@ fn contacts(tracks: &[Track], grid: &SegGrid, p: Point, eps: f64, left: &mut usi
             let near = piece.nearest(p, 1e-9);
             if near.distance_sq <= eps * eps {
                 gap_work(left, 16)?;
-                out.push((j, (k, t0 + near.t * (t1 - t0))));
+                out.push((j, Contact::new((k, t0 + near.t * (t1 - t0)))));
             }
         }
     }

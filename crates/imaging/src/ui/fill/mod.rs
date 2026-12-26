@@ -871,18 +871,18 @@ impl ContentAwareFillWorkspace {
         self.canvas_id.is_some_and(|id| ToolHost::in_gesture(ctx, id))
     }
 
-    /// Cancels the gesture the current tool holds (a stroke, a lasso or a resize, or the Hand's or Zoom's drag)
-    /// through the host, and the canvas's own state if the host held none. Without a context (a request between
-    /// passes) only the canvas's own state is dropped.
+    /// Cancels the gesture on the canvas (a stroke, a lasso or a resize of the current tool, or a drag of the Hand or
+    /// Zoom, the momentary ones included) through the host, and the canvas's own state if the host held none. Without a
+    /// context (a request between passes) only the canvas's own state is dropped.
     fn cancel_gesture(&mut self, ctx: Option<&Context>, reason: CancelReason) {
         if let (Some(ctx), Some(id)) = (ctx, self.canvas_id) {
             // These tools request no URLs, so the cancel response has nothing to open.
             let _ = match self.tool {
-                FillTool::Hand => ToolHost::new().cancel(ctx, id, &mut self.hand, reason),
-                FillTool::Zoom => ToolHost::new().cancel(ctx, id, &mut self.zoom, reason),
+                FillTool::Hand => FullWindowCanvas::cancel(ctx, id, Some(&mut self.hand), reason),
+                FillTool::Zoom => FullWindowCanvas::cancel(ctx, id, Some(&mut self.zoom), reason),
                 FillTool::SamplingBrush | FillTool::Lasso | FillTool::PolygonalLasso => {
                     let mut tool = self.canvas.tool(self.tool, &mut self.options, &self.session, &self.limits, &self.cursor_options);
-                    ToolHost::new().cancel(ctx, id, &mut tool, reason)
+                    FullWindowCanvas::cancel(ctx, id, Some(&mut tool), reason)
                 }
             };
         }

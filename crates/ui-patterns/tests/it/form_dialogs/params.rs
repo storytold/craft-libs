@@ -329,6 +329,65 @@ fn a_hidden_caption_keeps_the_controls_name() {
     assert!(!paints("Width") && !paints("Range"), "hidden captions use no paint");
 }
 
+/// A range row under stacked sliders shows its caption icon and its help button, as an inline one does. The button
+/// stands past the slider and the number field, reports the row's link and does nothing while the row is disabled.
+#[trial]
+fn a_stacked_range_row_shows_its_caption_icon_and_help_button() {
+    let row = || Param::new("radius", "Radius", ParamKind::range(0.0, 100.0, 10.0, SliderScale::Linear)).enabled_when("on", true);
+    let shown = |param: Param| {
+        let values = Rc::new(RefCell::new(DialogFields::from_pairs([("on", true)])));
+        let links: Rc<RefCell<Vec<String>>> = Rc::default();
+        let (held, out) = (values.clone(), links.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let layout = craft_ui::form::SliderFieldLayout::Stacked;
+            let mut fields = held.borrow_mut();
+            let rows = ParamRows::new("Form", std::slice::from_ref(&param), Bind::bound(&mut *fields)).sliders(layout);
+            out.borrow_mut().extend(rows.show(ui).help_link);
+        });
+        fixture.settle();
+        (fixture, values, links)
+    };
+    let caption_left = |fixture: &Fixture| fixture.texts().iter().find(|text| text.text == "Radius").expect("the visible caption").rect.left();
+    let (plain, ..) = shown(row());
+    assert!(plain.by_label("Help").is_none(), "a row without a link has no help button");
+    let (decorated, ..) = shown(row().caption_icon(IconId::new("text_warp")));
+    assert!(caption_left(&decorated) > caption_left(&plain), "the icon occupies space before the caption");
+
+    let (mut fixture, values, links) = shown(row().help_link("help/radius"));
+    let help = fixture.by_label("Help").expect("the row's help button");
+    for role in [Role::SPIN_BUTTON, Role::SLIDER] {
+        let control = fixture.by_role(role);
+        assert_eq!(control.len(), 1, "one {role:?}");
+        assert!(control[0].rect.right() <= help.rect.left(), "the button stands past the {role:?}: {:?}, {:?}", control[0].rect, help.rect);
+    }
+    fixture.click(&help).settle();
+    assert_eq!(*links.borrow(), ["help/radius"], "a press reports the link");
+    values.borrow_mut().set("on", false);
+    fixture.settle();
+    fixture.click(&help).settle();
+    assert_eq!(links.borrow().len(), 1, "a disabled row's button reports nothing");
+}
+
+/// A stacked range row beside a radio option is its control alone, as an inline one is: it adds no help button.
+#[trial]
+fn a_stacked_range_row_beside_an_option_has_no_help_button() {
+    let params = vec![
+        Param::new("mode", "", ParamKind::radio(vec![("set".to_owned(), "Set:".into())], Some("set".to_owned()))).stacked_options(),
+        Param::new("radius", "Radius", ParamKind::range(0.0, 100.0, 10.0, SliderScale::Linear))
+            .help_link("help/radius")
+            .under_option("set")
+            .beside_previous(),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = Fixture::new(move |ui| {
+        let layout = craft_ui::form::SliderFieldLayout::Stacked;
+        let _ = ParamRows::new("Form", &params, Bind::bound(&mut *values.borrow_mut())).sliders(layout).show(ui);
+    });
+    fixture.settle();
+    assert_eq!(fixture.by_role(Role::SLIDER).len(), 1, "the range stands beside its option");
+    assert!(fixture.by_label("Help").is_none(), "the range beside an option adds no help button");
+}
+
 #[trial]
 fn a_choice_caption_icon_leaves_room_before_its_named_control() {
     let presets = vec![("arc".into(), "Arc".into()), ("flag".into(), "Flag".into())];

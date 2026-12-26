@@ -1,7 +1,7 @@
 //! The presets list and the popup slider of a number field.
 
 use super::value::{NumberPick, NumberValue};
-use super::{NumberField, PopupSliderEscape, PopupSliderPlace, RestoreSliderFocus, SLIDER, round_to, whole_bounds, whole_step};
+use super::{NumberField, OffsetPrecision, PopupSliderEscape, PopupSliderPlace, RestoreSliderFocus, SLIDER, round_to, whole_bounds, whole_step};
 use crate::contract::overlay::{Anchor, Dismiss, Place, PopupHandle};
 use crate::contract::{
     Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Pad, Pointer as _, Props as _, Remember as _, Show as _,
@@ -11,6 +11,7 @@ use crate::list::{List, ListRow};
 use crate::pickers::hover_preview;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
+use crate::value_drag::track::Committed;
 use crate::value_drag::{Slider, SliderScale};
 use craft_behavior::overlay::{Align, MinWidth, Side};
 use craft_behavior::{CancelReason, DisplayOrder, EditEvent, EditEvents, GesturePhase, ItemSource, Mixed, Selection};
@@ -243,6 +244,18 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 && !self.round_trip_f32;
             if let Some(decimals) = self.display_max_decimals.or(self.typing_decimals).filter(|_| shows_decimals) {
                 slider = slider.text_decimals(decimals.min(12));
+            }
+            // The typed decimals count the shown unit, not the slider's.
+            if let Some(decimals) = self.typed_places().filter(|_| self.lengths.is_none() && self.scale == 1.0) {
+                slider = slider.typed_decimals(decimals);
+            }
+            // A restoring slider's value is rounded to the commit decimals of the shown unit and held to the field's range,
+            // and then rounded to the decimals the host keeps.
+            if let Some(places) = places.filter(|_| restores) {
+                slider = slider.committed(Committed { places, scale, low: rule.low, high: rule.high });
+            }
+            if let OffsetPrecision::Stored(Some(decimals)) = self.offset_precision {
+                slider = slider.stored_decimals(decimals);
             }
             let slider = match grid {
                 Some(grid) => slider.pointer_model_step(grid),

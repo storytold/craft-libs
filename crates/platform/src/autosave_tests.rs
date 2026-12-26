@@ -174,6 +174,52 @@ fn leftovers_skip_live_instances() {
     assert!(!found[0].path.exists());
 }
 
+// A live run can hold a lock file that can be written but not read. Its copies are not offered.
+#[cfg(unix)]
+#[test]
+fn leftovers_skip_a_live_instance_whose_lock_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let first = RecoveryStore::open(&dir).unwrap();
+    first.write(1, &meta("a.psd", 3), b"first").unwrap();
+    let entries = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path());
+    let locks: Vec<PathBuf> = entries.filter(|path| path.extension().is_some_and(|e| e == "lock")).collect();
+    assert_eq!(locks.len(), 1);
+    std::fs::set_permissions(&locks[0], std::fs::Permissions::from_mode(0o222)).unwrap();
+    if std::fs::File::open(&locks[0]).is_ok() {
+        // This process bypasses file modes (root), so the unreadable lock cannot be made here.
+        return;
+    }
+
+    let second = RecoveryStore::open(&dir).unwrap();
+    assert!(second.leftovers().is_empty(), "the first run is still alive");
+    drop(first);
+    assert_eq!(second.leftovers().len(), 1);
+}
+
+// An earlier version locks the file that a link in place of the migration lock names, and can still
+// move the old folder. Nothing is moved, and no copy is written to the old folder.
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_the_migration_lock_keeps_the_old_folder_unused() {
+    let scratch = Scratch::new();
+    let (legacy, dir) = (scratch.0.join("old"), scratch.0.join("new").join("Recovery"));
+    let (linked, lock) = (scratch.0.join("linked"), scratch.0.join("new").join("recovery-migration.lock"));
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::create_dir_all(scratch.0.join("new")).unwrap();
+    std::fs::write(legacy.join("a.pcraft"), b"work").unwrap();
+    std::os::unix::fs::symlink(&linked, &lock).unwrap();
+    assert_eq!(adopt_legacy_recovery(&legacy, &dir), dir);
+    assert_eq!(std::fs::read(legacy.join("a.pcraft")).unwrap(), b"work");
+    assert!(!dir.exists() && !linked.exists());
+
+    // Without the link, the next launch moves the folder.
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(adopt_legacy_recovery(&legacy, &dir), dir);
+    assert_eq!(std::fs::read(dir.join("a.pcraft")).unwrap(), b"work");
+}
+
 // A discard that fails leaves the adopted copy with the document, so the next discard removes it.
 #[test]
 fn a_failed_discard_keeps_the_adopted_copy() {
