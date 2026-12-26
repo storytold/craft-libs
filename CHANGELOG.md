@@ -3106,6 +3106,13 @@ even when the embedding binary disables defaults.
 - Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
   a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
 
+### craft-media: a media file opens without blocking on every Unix system
+
+- `FileReader` opens a file with `O_NONBLOCK` on every Unix system. It did so on Linux, Android, macOS, iOS and the BSDs
+  only: on another one, such as illumos or Solaris, a clip that a named pipe had replaced made the open wait for a
+  writer. It is now refused there too. The flag comes from `libc`, a new dependency on Unix. The public API is the same,
+  and apps change nothing.
+
 ### craft-media: the sample description an MP4 track decodes
 
 - `isobmff::Track::decoded_entry` is the sample description `Track::codec_params` describes: the first sample's,
