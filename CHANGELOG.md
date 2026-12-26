@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-canvas: a rotation gesture turns the view after 5° and about the pointer
+
+- With `NavigationOptions::trackpad_rotate`, a trackpad rotation or a twist of touch fingers turns a `Canvas` view only
+  once the gesture has turned 5°, so a pinch that twists a little only zooms. The view then turns by the whole rotation
+  and follows the rest of the gesture. A trackpad gesture ends `GESTURE_GAP` after its last rotation, and a touch
+  gesture ends when the fingers lift or the canvas is not shown for a frame.
+- The view turns about the pointer for a trackpad, also while fingers rest on a touch screen, and about the middle of
+  the fingers for a touch. Before, it turned about the middle of the view. Off the document it turns about the
+  document's nearest point, as a pinch zooms, unless `zoom_at_pointer_off_document` is on. The view's `center` now
+  changes with its `rotation`, so an app that keeps the view a canvas reports has to keep both.
+- `Wheel::touch_center` is the middle of a touch's fingers.
+- `PageView` ignores `trackpad_rotate`: its pages do not turn.
+
 ### craft-theme: text contrast counts the alpha of a translucent color
 
 - `ensure_contrast` measures a translucent color as it shows over its background. One that is too faint there
@@ -54,6 +67,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
   picture.
 - A cropped picture in a `.doc` file that an earlier `write` saved now opens at its uncropped size, which is the size
   that file gives.
+
+### craft-font-manager: the date of a font list comes from craft-i18n instead of chrono
+
+- The fonts panel and the font sources work out the day a font list was issued with `craft_i18n::DateTime`, which uses
+  jiff, because chrono is unmaintained (RUSTSEC-2026-0543). They show the same UTC day as before, and the public API is
+  the same.
+
+### craft-cms: black point compensation fits the shadows of version 2 perceptual and saturation tables
+
+- With compensation on, a perceptual or saturation conversion into a version 2 gray, RGB or CMYK profile that has a
+  table for the intent now maps the source's black to the lightness where the table's shadows start. It used the
+  darkest color the device reaches, or device zero for gray and RGB, so shadows came out too light or lost detail.
+  Dark colors convert to slightly different values. Version 4 profiles, matrix profiles, the colorimetric intents and
+  conversions without compensation give the same values as before.
+- `black_point` returns that luminance for such a profile when `input` is false. `BlackPreserving` prints black alone as
+  light as the compensated conversion does, or with all of the black ink when that ink alone can't print as dark. It
+  returns `Unsupported` when the conversion prints a darker black more than 1 L\* lighter than a lighter one, and evens
+  out a smaller reversal. Two profiles with the same tables are never compensated to each other.
 
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
@@ -129,6 +160,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
   empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
 
+### Dialogs: a refused `ui.dialog.set` list leaves the other hosted dialogs as they were
+
+- When one of these dialogs refuses a field of a list, everything the fields before it changed goes back: Create Shape,
+  Divide Slice, Canvas Size, New Guide, New Guide Layout, New Document, the export format options, the recovery question,
+  Print, Layer Style, the adjustment dialogs, Keyboard Shortcuts, Hyperlink, Paragraph, Find and Replace, Check Spelling
+  and the file chooser. Some kept values of the list. Create Shape and Canvas Size read their old sizes in the list's
+  units.
+- What the list asked of the app is dropped with it: a chosen printer, a preset to apply, a contour to edit, a new
+  spelling search. A shown refusal of OK stays in Hyperlink and Paragraph.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
@@ -166,6 +207,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `guard::entities_expand_past` and `guard::too_wide` refuse entities that refer to one another more than 16 deep in
   whatever order the file declares them. In some orders they counted such entities as if they were not that deep.
 
+### craft-svg: the entity limit counts references to empty entities
+
+- `guard::entities_expand_past` is also true when a file's entity references, multiplied by the entities it declares,
+  come to more than 2^28. An XML reader goes through the declared entities at each reference, and a reference to an
+  entity with an empty value added nothing to the limit. `preflight` and `tree` refuse such a file with `Entities`. A
+  file that declares 250 entities may refer to them about a million times. There is no API change.
+- References to `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&apos;` add nothing to `guard::entities_expand_past` and
+  `guard::too_wide` in a file that declares these entities, as an XML reader does not use the declared values.
+
 ### craft-xml: a DTD's names end at XML's own white space
 
 - `dtd::parse` ends names only at a space, tab, carriage return or line feed, so a name keeps the other characters that
@@ -177,6 +227,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `dtd::parse` reads a `<!--` in a quoted string as text. It took it for the start of a comment.
 - `dtd::parse` expands no parameter entity reference inside a quoted string. An entity's value is expanded where the
   entity is referenced. A referenced value that held the string's quote ended the string early.
+
+### craft-xml: a limit on the problems that validation lists
+
+- `dtd::validate` lists at most 10,000 problems and 16 MiB of text. A document with more gets one last problem, with an
+  empty path, which says that the rest of the document wasn't checked.
+- A message shows at most 500 characters of a content model and of an element's children. A longer list ends in `…`.
+  When the list of children is cut, the message also names the first child that doesn't match, or says that
+  more is needed after the last one.
+- When the document can't be read, the message shows at most 500 characters of the error.
+- `dtd::validate` reports a missing attribute once when the DTD declares it more than once.
 
 ### craft-openpgp: `pgp` 0.23.1 and `rsa` 0.10.0, whose advisories are fixed
 
@@ -205,6 +265,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `KeyRing::insert` takes a subkey's revocation from a copy of the key that lacks the signature binding the subkey.
 - `secret::holds_secret` finds a binary secret key that comes after data of partial length, such as an encrypted
   message.
+
+### craft-openpgp: repeated User IDs and subkeys, and malformed signatures, in Public keys
+
+- When a key holds the same User ID more than once, a revocation on any copy counts, unless a newer certification on
+  any copy takes it back. Before, the address could stay in `PublicKey::addresses` and `KeyRing::for_address`.
+- A User ID or subkey that a key holds more than once is kept once, with the newest self-signature and the revocation
+  found on its copies. Before, the copies took up the room for User IDs and subkeys, and `KeyRing::insert` could leave
+  out a new subkey of the owner.
+- A signing subkey keeps working when its newest binding signature lacks the subkey's signature back to the primary key
+  and another of its binding signatures has it. The newest one still says when the subkey ends and whether it signs.
+  Before, `KeyRing::insert` could take a copy's binding for the newest one, and the subkey's signatures no longer
+  counted.
+- Of a subkey's binding signatures made in the same second, one that doesn't let it sign counts, then the one that ends
+  first, whatever order they come in. Before, it was the last one, and a copy of the key could change it.
+- A signing subkey whose signature back to the primary key uses MD5 no longer signs for the key.
+- `PublicKey::parse`, `parse_autocrypt` and `keys_in_message` leave out a key with a malformed revocation after a User ID
+  or a subkey, as they did for one after the primary key. One of version 2 or 3 is passed over, malformed or not, and so
+  is one after a user attribute or a subkey that can't be read.
+- A key is read, and told as revoked, when a revocation of the whole key checks and another one is malformed. A
+  malformed signature after the primary key that is no revocation is passed over. Before, both left out the key.
+- Each key of a binary block is read by itself. Before, a key could be left out because the one after it can't be read.
+- The documentation says that a revocation made by a Revocation Key (RFC 9580 §5.2.3.23, deprecated) is passed over.
 
 ### craft-svg: a drawing with many gradients opens in time that grows with their number
 
@@ -294,6 +376,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `LibraryAction` asks for. The panel keeps 200 small pictures, or as many as are in view when that is more, and empties
   its state when the account changes.
 - Its words are in the new set `LibraryWords`.
+
+### craft-menu: the Keyboard Shortcuts table keeps its width under a few short tabs
+
+- The table takes its share of a dialog that its buttons make wider than the table, the detail pane and the header.
+  With `Options::area_tabs` and one or two short areas it was as narrow as its column headings, and the shortcuts and
+  the add buttons had no room. Apps change nothing.
 
 ### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
 
@@ -942,6 +1030,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A confined folder is the one its path leads to when `set_confined_dirs` is called. Replacing the folder by a link
   later no longer takes the link's target in; call `set_confined_dirs` again for a folder that moved.
 
+### craft-ui-panels, craft-ui-patterns: a toolbar that leaves the bottom of the window resizes by steps again
+
+- A panel with a `DockGrid` that `DockArea` moves out of a frame, such as the bottom of the window, or out of a group it
+  shared with other panels gets a column of one step. A toolbar too tall for the app window at one step floats there at
+  the fewest steps whose tools fit. Its window shows the double arrow, is as tall as its tools and resizes by whole
+  steps. Before, the column had no steps: the window kept any size, with blank room below the tools or tools out of
+  sight. The outline of the drag is the size of that window, which opens under the pointer.
+- `DockArea` reports the `Action::SetColumnSteps` after the move in its actions. A toolbar column an app sets without
+  steps still keeps the width it was given, also when it moves or another toolbar joins or leaves it.
+- An app that moves such a panel with its own command, or with a `DockDropTarget` of its own, applies the action of
+  `DockSizes::missing_steps` after the move.
+- A panel dragged out or floated by a command opens under the chrome of its own window: one that keeps to the app window
+  (`PanelSpec::allow_native` off) has the band over its title row where other windows open as OS windows, and a compact
+  or a grip title row has no rule. Before, such a window opened with too little or too much room for its content.
+  `FloatSpace::with_window_chromes` gives a space the chrome by panel, and `chrome_of` and `for_window_of` read it.
+  Panels given to `FloatSpace::with_hidden_panels` do not count, unless the window holds no other.
+- The window is sized for what it shows: without the panels that only a revealed dock shows, and with the tab that an
+  open flyout shows.
+
 ### craft-ui-panels: a button after a dock group's tabs stays whole in a narrow group
 
 - Items placed with `HeaderPlace::End` keep at least the room of one control (`size.control.md`) beside a tab strip. In a
@@ -953,6 +1060,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - With `HeaderPlace::end_capped(0.0)` the items take one control at every width. The tab strip has the rest of the line,
   where a drag moves the group, and the drag band narrows before any title is cut.
 - Tab and assistive technology reach end-placed items after the tabs.
+
+### craft-ui-panels: the empty room of a dock header's end items drags the group
+
+- With `HeaderPlace::End` beside a tab strip, a drag where the `group_header` items leave their room empty moves the
+  group, and a double press there minimizes it. A press there only focused the group's panel before, such as in the
+  space next to the drag band when the shown panel has no items. It still does. A press on an item, a disabled
+  framework control or a label with a tooltip included, moves and minimizes no group. A disabled egui widget of the
+  app's own is not told from the empty room. Existing `header_place` and `group_header` code needs no edit.
+- A header whose items have a large share, such as `HeaderPlace::end(0.7)`, no longer repaints every other frame at the
+  widths where its shrunk tabs start to fit beside one control.
 
 ### craft-ui-panels: a press on a tool slot closes its open flyout
 
@@ -1427,6 +1544,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   lose the later ones, also when the drawing holds no bitmap objects. A caller that does not draw tiles sets it to 0:
   no picture is then decoded for a tile fill alone, and such a fill reads as no fill, with `Warning::TooDeep`. A fill
   whose picture a bitmap object has read first still shows it.
+- A `bitmap_bytes` below `tile_bytes` takes the place of `tile_bytes` in all of the above. A caller that lowered
+  `bitmap_bytes` before `tile_bytes` existed keeps a limit on tile fills, and 0 still decodes no picture at all.
 - Breaking: `Limits` gains a public field. A struct literal adds `tile_bytes` or ends with `..Limits::default()`.
 
 ### craft-pathops: gap bridges between closed contours that touch elsewhere
