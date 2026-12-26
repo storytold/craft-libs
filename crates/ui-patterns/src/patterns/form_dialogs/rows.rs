@@ -1218,7 +1218,9 @@ impl<'p> Pass<'p> {
             }
             if let Some(places) = option.truncated_range_display {
                 slider = slider.truncate_display(places);
-            } else if let Some(places) = row_places(ui, places, line.param.unit, step).filter(|_| option.length().is_none()) {
+            } else if let Some(places) =
+                row_places(ui, places, option.range_typed_decimals, line.param.unit, step).filter(|_| option.length().is_none())
+            {
                 slider = slider.field_decimals(FieldDecimals::AtMost(places));
             }
             if let Some(key) = &line.automation_key {
@@ -1255,18 +1257,26 @@ impl<'p> Pass<'p> {
                 slider = slider.unit(text.clone());
             }
             if layout == SliderFieldLayout::Stacked {
-                slider = slider.id_salt(line.key).enabled(line.enabled);
+                slider = slider.id_salt(line.key).enabled(line.enabled).reset_dot(option.resettable());
                 if let Some(tip) = line.param.tooltip_text() {
                     slider = slider.tooltip(tip.clone());
                 }
             }
             let shown = slider.show(ui);
-            let value = shown.edit.events.landed().copied();
             self.unparsed |= shown.edit.unparsed;
-            self.note(&shown.edit.events, |v| Some(line.param.range_value(v)));
+            // A press on the slider can commit a typed number in the same pass: each part's events round by its own rule.
+            let typed_events = shown.edit.events.len() - shown.slid_events;
+            let mut events = shown.edit.events.into_iter();
+            let typed: EditEvents<f64> = events.by_ref().take(typed_events).collect();
+            let slid: EditEvents<f64> = events.collect();
+            let typed_value = |v: f64| line.param.range_value_at(v, places);
+            let slid_value = |v: f64| line.param.slid_value_at(v, places);
+            self.note(&typed, |v| Some(typed_value(v)));
+            self.note(&slid, |v| Some(slid_value(v)));
             self.alert(shown.out_of_range);
-            if let Some(v) = value {
-                self.work.set(line.key, line.param.range_value(v));
+            let landed = slid.landed().map(|v| slid_value(*v)).or_else(|| typed.landed().map(|v| typed_value(*v)));
+            if let Some(value) = landed {
+                self.work.set(line.key, value);
             }
         };
         match layout {
@@ -1348,7 +1358,10 @@ impl<'p> Pass<'p> {
                 }
                 if let Some(places) = option.truncated_range_display {
                     field = field.truncate_display(places);
-                } else if let Some(places) = row_places(ui, places, kind, Some(step)).or(typed_display).filter(|_| lengths.is_none()) {
+                } else if let Some(places) = row_places(ui, places, option.range_typed_decimals, kind, Some(step))
+                    .or(typed_display.filter(|places| option.range_typed_decimals.is_none_or(|typed| typed <= *places)))
+                    .filter(|_| lengths.is_none())
+                {
                     field = field.display_max_decimals(places);
                 }
                 if let Some(key) = &line.automation_key {
@@ -1405,7 +1418,8 @@ impl<'p> Pass<'p> {
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
                 // A whole shown value keeps the precision the stored unit needs, so the row's decimals do not round it again.
-                let stored = |v: f64| line.param.range_value_at(v, places);
+                let slid = shown.slid;
+                let stored = |v: f64| if slid { line.param.slid_value_at(v, places) } else { line.param.range_value_at(v, places) };
                 self.note(&shown.edit.events, |v| v.map(stored));
                 if let Some(value) = shown.edit.value().copied().flatten() {
                     self.work.set(line.key, stored(value));
@@ -2414,20 +2428,24 @@ fn text_after_undo<'a>(ui: &Ui, field: TextField<'a>) -> TextField<'a> {
 
 /// The most decimals a range row's field moving by `step` shows when the row keeps `places` and the field's own look
 /// for its `unit` shows fewer at the app's precision ("35.26°" over 35.26 where degrees show one, "12.5%" where a
-/// percent shows none). Only the display changes: typing, keys and the wheel keep the field's own precision. `None`
+/// percent shows none, "0.12345" where a number without a unit kind shows three). Only the display changes: typing,
+/// keys and the wheel keep the field's own precision. A field with `typed` decimals ([`Param::typed_decimals`]) shows
+/// those, so a row with more of them than places keeps the field's look, which shows a finer endpoint whole. `None`
 /// leaves the field's own look.
-fn row_places(ui: &Ui, places: Option<u32>, unit: Option<UnitKind>, step: Option<f64>) -> Option<usize> {
-    let (unit, step) = (unit?, step?);
-    let step_places = decimals_for_step(step).min(12);
+fn row_places(ui: &Ui, places: Option<u32>, typed: Option<usize>, unit: Option<UnitKind>, step: Option<f64>) -> Option<usize> {
+    let step_places = decimals_for_step(step?).min(12);
     // The field's look ([`NumberField`]): its step's decimals in full at the stepped precision, a percent's own (one
-    // at most, none for a whole step), two at the hundredths precision, else the unit's.
-    let shown = match Env::of(ui).get::<NumberPrecision>() {
-        NumberPrecision::Stepped => step_places,
-        NumberPrecision::Measured | NumberPrecision::Hundredths if unit == UnitKind::Percent => 0,
-        _ if unit == UnitKind::Percent => step_places.min(1),
-        NumberPrecision::Hundredths => 2,
-        _ => *unit.decimals().end(),
+    // at most, none for a whole step), two at the hundredths precision, else the unit's; three without a unit kind.
+    let shown = match (Env::of(ui).get::<NumberPrecision>(), unit) {
+        (NumberPrecision::Stepped, _) => step_places,
+        (_, None) => 3,
+        (NumberPrecision::Measured | NumberPrecision::Hundredths, Some(UnitKind::Percent)) => 0,
+        (_, Some(UnitKind::Percent)) => step_places.min(1),
+        (NumberPrecision::Hundredths, _) => 2,
+        (_, Some(unit)) => *unit.decimals().end(),
     };
+    // Typing decimals of the row's own are the field's look at every precision.
+    let shown = typed.map_or(shown, |typed| typed.min(12));
     let places = usize::try_from(places?).ok()?.min(12);
     (places > shown).then_some(places)
 }

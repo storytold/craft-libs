@@ -4,6 +4,7 @@ use super::erased::ValueSteps;
 use super::scroll_owner::route_to_scroll_owner;
 use crate::contract::cx::CxCore;
 use crate::contract::{Component, Cx, EscapeEdit, Resolved};
+use crate::runtime::commands::CommandKind;
 use crate::runtime::focus::{self};
 use crate::runtime::keys;
 use craft_behavior::{CancelReason, GesturePhase, Input, Intent, PartRef};
@@ -16,12 +17,21 @@ pub(crate) fn takes_activation(resolved: &Resolved<'_>) -> bool {
 /// A key or AccessKit activation in this pass, with the modifiers held in it: the press that routed
 /// `Intent::Activate` carries them, and the pass's pointer frame reads them from the same input a pointer activation's
 /// modifiers come from (Alt+Enter adds the way Alt+click does).
-pub(crate) fn key_activation(ctx: &egui::Context) -> crate::contract::Activation {
-    crate::contract::Activation { by_key: true, mods: crate::runtime::pointer::frame_raw(ctx).mods, repeat: false }
+/// `repeat` tells an auto-repeat of a held key.
+pub(crate) fn key_activation(ctx: &egui::Context, repeat: bool) -> crate::contract::Activation {
+    crate::contract::Activation { by_key: true, mods: crate::runtime::pointer::frame_raw(ctx).mods, repeat }
 }
 
-/// Step 9, update, the part the library writes: the keyboard activation.
-pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
+/// Whether an activation flips what the framework itself knows to flip: a bound command that switches something on or
+/// off, which a focused part runs too, or the popup of the focused part.
+fn flips_bound(core: &CxCore<'_>) -> bool {
+    core.command.as_deref().is_some_and(|command| command.kind == CommandKind::Toggle || command.checked.is_some())
+        || core.active_now().is_some_and(|part| core.toggles.iter().any(|toggle| toggle.part == part))
+}
+
+/// Step 9, update, the part the library writes: the keyboard activation. While the activation flips something (`flips`,
+/// `Component::flips_on_activation`), the auto-repeats of a held key activate nothing.
+pub(crate) fn update_inputs(core: &mut CxCore<'_>, flips: bool) {
     // Only a pointer activation or a reported click can be cleared here. Keep routing
     // keyboard and accessibility intents even on passes with neither.
     if (core.activation.is_some() || core.response.flags.contains(egui::response::Flags::CLICKED))
@@ -31,8 +41,16 @@ pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
         core.activation = None;
         core.response.flags.remove(egui::response::Flags::CLICKED);
     }
-    if let Some((mods, place)) = core.intents.take_activation() {
-        let activation = crate::contract::Activation { by_key: true, mods, repeat: keys::is_repeat(&core.ctx, place) };
+    let flips = flips || flips_bound(core);
+    // A group member's activation comes with the core, not as an intent.
+    if flips && core.activation.is_some_and(|activation| activation.repeat) {
+        core.activation = None;
+    }
+    // A click in the pass of a repeat stands.
+    if let Some((mods, repeat)) = core.intents.take_activation(&core.ctx, flips)
+        && !(repeat && core.activation.is_some())
+    {
+        let activation = crate::contract::Activation { by_key: true, mods, repeat };
         if takes_activation(core.resolved) {
             core.activation = Some(activation);
         } else if core.resolved.enabled && core.resolved.read_only {
@@ -42,7 +60,9 @@ pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
     // An AccessKit click on a part is a click on the component as a pointer click on the part is: the response
     // reports it, and a toggling part or a part reader takes it as it takes the pointer's.
     if core.intents.any_access_click() && takes_activation(core.resolved) {
-        core.activation.get_or_insert(crate::contract::Activation { by_key: false, mods: craft_keymap::Mods::NONE, repeat: false });
+        if core.activation.is_none_or(|activation| activation.repeat) {
+            core.activation = Some(crate::contract::Activation { by_key: false, mods: craft_keymap::Mods::NONE, repeat: false });
+        }
         core.part_clicked = true;
     }
 }

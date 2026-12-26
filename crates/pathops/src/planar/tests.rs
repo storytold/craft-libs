@@ -1025,8 +1025,10 @@ fn gap_search_work_grows_by_the_same_amount_for_each_curve_through_a_gap_end() {
     assert!(loose >= 2 * 200 * 200, "each of the 400 ends reads every curve: {loose}");
     let shapes = with(3_000);
     let (found, [closed_3000, _]) = gap_search_work(&shapes, 0.05);
-    // Each curve adds its own work at `a`, and the far end of the gap a unit for listing it.
-    assert_eq!(closed_3000 - closed_200, 2_800 * (units + 1), "the same work for each curve");
+    // Each curve adds its own work at `a`, and the far end of the gap, which no curve comes near,
+    // a fraction of a unit for reading the cells that list it.
+    let added = closed_3000 - closed_200;
+    assert!((2_800 * units..2_800 * units + 2_800 / 8).contains(&added), "the same work for each curve: {added}, {units} each");
     assert!(closed_200 + 19_800 * (units + 1) < 1 << 20, "20,000 curves fit the closed-contour budget");
     assert_eq!(found, Err(TooManyPieces), "the loose-end search reports its limit");
     assert_eq!(try_find_gaps(&shapes, 0.05), Err(TooManyPieces));
@@ -1107,6 +1109,22 @@ fn gap_search_grid_charges_each_segment_of_the_finest_cells_once() {
     let (_, [listings, levels, _, read]) = gap_grid(&lines, 1.0, 1 << 20, Point::ZERO);
     assert_eq!(levels, 1, "{listings} listings in {levels} levels");
     assert_eq!(read, 200);
+}
+
+/// An open path that runs 1,000 times along a 250 pt line takes cells 4 pt wide when the grid may
+/// hold 70,000 listings, so the cells near a row of short lines above it list all of its segments
+/// though none is within range. A lookup there costs a small part of a unit for each one it reads,
+/// and so does the whole search, which finds the 99 gaps along the row.
+#[test]
+fn gap_search_grid_charges_little_for_segments_of_wider_cells_out_of_range() {
+    let retraced: Vec<(f64, f64)> = (0..=1_000).map(|i| (if i % 2 == 0 { 0.0 } else { 250.0 }, 0.0)).collect();
+    let mut shapes = vec![open(&retraced, 0)];
+    shapes.extend((0..100u32).map(|i| line((1.0 + 2.0 * f64::from(i), 9.5), (2.5 + 2.0 * f64::from(i), 9.5), 1)));
+    let (found, [listings, levels, loose, read]) = gap_grid(&shapes, 1.0, 70_000, Point::new(100.0, 3.0));
+    assert!(listings <= 70_000 && levels > 1, "{listings} listings in {levels} levels");
+    assert_eq!(found.map(|g| g.len()), Ok(99), "{loose} units of loose-end work");
+    assert!((1_000 / 64..1_000 / 8).contains(&read), "{read} units to read 1,000 segments 3 pt away");
+    assert!(loose < 200 * 1_000 / 4, "{loose} units for 200 ends and 1,000 segments");
 }
 
 /// 100 open diagonals from just under (1, 1) to (2, 2) measure one cell wide and high after

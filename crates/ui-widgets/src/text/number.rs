@@ -241,16 +241,21 @@ const DEFAULT_DECIMALS: usize = 3;
 /// also allows an f32 rounding of the value.
 const ON_GRID: f64 = 1e-9;
 
-/// Rounds bounds inward, allowing for a few ulps lost when converting lengths to their shown unit.
-fn whole_bounds(low: f64, high: f64) -> (f64, f64) {
+/// Rounds bounds in the shown unit inward, allowing for a few ulps lost when `scale` converted them to it. Bounds that
+/// took no conversion (a scale of 1) are exact.
+fn whole_bounds(low: f64, high: f64, scale: f64) -> (f64, f64) {
     if low > high {
         return (low, high);
     }
     let near_integer = |value: f64| {
         let integer = value.round();
-        if (value - integer).abs() <= 4.0 * f64::EPSILON * value.abs().max(1.0) { integer } else { value }
+        // A conversion loses a share of the value, so a bound just off zero is no rounded zero. The cap keeps a half
+        // that a huge number still holds from counting as rounding.
+        let lost = if scale == 1.0 { 0.0 } else { (4.0 * f64::EPSILON * value.abs()).min(0.25) };
+        if (value - integer).abs() <= lost { integer } else { value }
     };
-    (near_integer(low).ceil(), near_integer(high).floor())
+    // Adding zero turns the -0 that `ceil` gives for a low end between -1 and 0 into 0.
+    (near_integer(low).ceil() + 0.0, near_integer(high).floor())
 }
 
 /// The whole popup step in shown units, falling back to one when a step is fractional or invalid.
@@ -552,7 +557,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     offset_precision: OffsetPrecision,
     /// The field takes whole numbers only, as `commit_decimals(0)` does, and a typed number with a fraction is
     /// reported like one past the range ([`NumberOutput::out_of_range`]): it commits rounded to the nearest whole
-    /// number, half away from zero, then held to the range. The Enter that commits a reported value stays with the
+    /// number, half away from zero, then held to the whole numbers in the range (101 in 0 to 100.6 commits 100); a
+    /// range with no whole number in it holds it to its own ends. The Enter that commits a reported value stays with the
     /// field, so an enclosing dialog's default button waits until the host has shown its alert.
     #[prop]
     whole_only: bool,
@@ -688,6 +694,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     stepped: bool,
     /// A key, a step button or an assistive step ran this pass ([`NumberOutput::stepped`]).
     step_ran: bool,
+    /// The popup slider made this pass's edit ([`NumberOutput::slid`]).
+    slid: bool,
     /// The text a step of this pass put in, in the shown unit, for a field that applies on commit: the next step of
     /// the same pass starts from it, as the draft changes only in the next pass.
     drafted: Option<f64>,
@@ -842,6 +850,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             preset_preview: Preview::Unchanged,
             stepped: false,
             step_ran: false,
+            slid: false,
             drafted: None,
             leading: Vec::new(),
             trailing: Vec::new(),
@@ -1441,6 +1450,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             },
             truncate: self.truncate_typed,
             decimals: self.typed_places().filter(|_| !self.round_trip_f32 || self.whole_only),
+            shown_places: self.display_max_decimals,
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
             refuse_typed_letters: self.refuse_typed_letters,
@@ -1577,7 +1587,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// The built-in step for a whole-only popup, without moving to a fractional endpoint.
     fn whole_popup_step(&self, rule: &Rule, from: f64, notches: i32, scale: f64, as_is: bool) -> Option<f64> {
-        let (low, high) = whole_bounds(rule.low, rule.high);
+        let (low, high) = whole_bounds(rule.low, rule.high, self.scale);
         if low > high {
             return None;
         }
@@ -1650,7 +1660,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             let from = pending.or_else(|| self.shown_number(cx.value())).unwrap_or_else(|| rule.blank());
             let origin = if self.round_trip_f32 { from } else { 0.0 };
             let whole_popup = self.whole_only && self.popup_slider.is_some() && !self.step_keeps_decimals && self.stepper.is_none();
-            let (low, high) = if whole_popup { whole_bounds(rule.low, rule.high) } else { (rule.low, rule.high) };
+            let (low, high) = if whole_popup { whole_bounds(rule.low, rule.high, self.scale) } else { (rule.low, rule.high) };
             let step = if whole_popup { whole_step(rule.step) } else { rule.step };
             let fine_step = if whole_popup { (step / LARGE_STEPS).round().max(1.0) } else { step / LARGE_STEPS };
             let steps = ValueSteps::new(from - origin, low - origin, high - origin, step, step * LARGE_STEPS).fine(fine_step);
@@ -2250,7 +2260,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         if let Some(range) = self.popup_slider.as_ref().filter(|_| self.track > 0.0) {
             let mut shown = range.start() * scale..=range.end() * scale;
             if self.whole_only {
-                let (low, high) = whole_bounds(shown.start().min(*shown.end()).max(rule.low), shown.start().max(*shown.end()).min(rule.high));
+                let (start, end) = (shown.start().min(*shown.end()), shown.start().max(*shown.end()));
+                let (low, high) = whole_bounds(start.max(rule.low), end.min(rule.high), scale);
                 if low > high {
                     return Some(scrub);
                 }
@@ -2307,8 +2318,12 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             cx.focus_from_label_scrub();
         }
         let rule = self.rule();
-        let fine_shows = !self.whole_steps
-            && if self.round_trip_f32 { rule.high - rule.low <= 10.0 } else { self.decimals() >= decimals_for_step(rule.step / LARGE_STEPS) };
+        // `decimals_for_step` counts to twelve places, so a tenth under one unit of the last shown place, which rounding
+        // can lose, is told by its size. A stepper moves by amounts of its own, which the field's step does not tell.
+        let (tenth, decimals) = (rule.step / LARGE_STEPS, self.decimals());
+        let units = tenth * 10f64.powi(decimals as i32);
+        let tenth_shows = decimals >= decimals_for_step(tenth) && (units >= 1.0 - f64::from(f32::EPSILON) || self.stepper.is_some());
+        let fine_shows = !self.whole_steps && if self.round_trip_f32 { rule.high - rule.low <= 10.0 } else { tenth_shows };
         // A field that commits typed text applies its draft before any step (the text part does it in this pass); a
         // draft that does not parse stays, and no step source changes the value under it, as the keys do not.
         let refused = self.commit_typed && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
@@ -2364,6 +2379,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         if let Some(range) = self.popup_slider.clone() {
             self.show_slider(ui, cx, &range);
+        } else {
+            self.end_removed_slider(cx);
         }
     }
 
@@ -2480,6 +2497,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             .flatten()
             .map(|before| self.range_alert(before, Some(before)));
         NumberOutput {
+            // The slider's gesture can stay open over passes in which it edits nothing.
+            slid: self.slid && !edit.events.is_empty(),
             edit,
             stepped: self.step_ran,
             preset: self.picked,
