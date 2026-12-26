@@ -19,6 +19,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   opened, or the system passed the focus through another window as it closed, every menu closed with it. Apps change
   nothing.
 
+### craft-ui-contract: the window under a point is the one in front after a change of level
+
+- `WindowHost::viewports_under`, `viewport_at` and `viewports_at` follow a window whose level changes, by a command, its
+  builder or `WindowAction::SetLevel`. On Windows a window that stops staying on top comes in front of the focused one,
+  and a focused window sent to the bottom and back stays behind the others until it is pressed or takes the focus again.
+  On macOS a window comes in front at each level it takes. They listed the focused window first.
+- `runtime::windows::logic` takes note of the window commands the app sent before it while every window is hidden, so a
+  window shown, put on top or made to pass the pointer that way is listed as it stands.
+- On Windows a window opened with egui whose owner is replaced is listed at the level, and with the pointer passthrough,
+  its builder names. It kept those a command gave the window before it.
+- The focused window stays behind a window raised over it when the app moves or resizes it. Only a move by the user puts
+  it back in front. Apps change nothing.
+
 ### craft-ui-contract: a held key toggles something in a list once
 
 - The key of a toggle column (`ToggleColumn::key`, and so `LayersPanel::lock_key` and `visibility_key`) flips its column

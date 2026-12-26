@@ -7146,11 +7146,12 @@ fn a_window_opened_with_egui_lies_where_its_builder_puts_it() {
 }
 
 /// An egui command the app sends to a window it opened itself counts over the window's builder, which egui does not
-/// change with it, until the builder names another value or the backend replaces the window.
+/// change with it, until the builder names another value or the backend replaces the window. Made ordinary, the window
+/// lies in front of the focused main window on Windows and behind it on Linux.
 #[trial]
 fn a_command_to_a_window_opened_with_egui_counts_over_its_builder() {
     let other = ViewportId::from_hash_of("other");
-    for os in [Os::Windows, Os::Linux] {
+    for (os, ordinary) in [(Os::Windows, vec![other, ViewportId::ROOT]), (Os::Linux, vec![ViewportId::ROOT, other])] {
         let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
         let at = |rect: Rect, focused: bool| ViewportInfo {
             inner_rect: Some(rect),
@@ -7180,13 +7181,13 @@ fn a_command_to_a_window_opened_with_egui_counts_over_its_builder() {
             (ViewportCommand::Visible(true), vec![other, ViewportId::ROOT], "shown by a command"),
             (ViewportCommand::MousePassthrough(true), vec![ViewportId::ROOT], "made to pass the pointer by a command"),
             (ViewportCommand::MousePassthrough(false), vec![other, ViewportId::ROOT], "made to take the pointer by a command"),
-            (ViewportCommand::WindowLevel(egui::WindowLevel::Normal), vec![ViewportId::ROOT, other], "made ordinary by a command"),
+            (ViewportCommand::WindowLevel(egui::WindowLevel::Normal), ordinary.clone(), "made ordinary by a command"),
             (ViewportCommand::Visible(false), vec![ViewportId::ROOT], "hidden by a command"),
         ] {
             assert_eq!(under(&hidden, Some(command)), expected, "{case} on {os:?}");
         }
         let shown = hidden.with_visible(true);
-        assert_eq!(under(&shown, None), [ViewportId::ROOT, other], "shown by its builder, at the level the command gave it on {os:?}");
+        assert_eq!(under(&shown, None), ordinary, "shown by its builder, at the level the command gave it on {os:?}");
         let replaced = shown.with_taskbar(false);
         assert_eq!(under(&replaced, None), [other, ViewportId::ROOT], "replaced by a window at the builder's level on {os:?}");
     }
@@ -7267,6 +7268,314 @@ fn a_raised_window_lies_in_front_until_the_focus_moves() {
     let moved_to = Some(Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(300.0)));
     windows.child_info(ViewportInfo { inner_rect: moved_to, outer_rect: moved_to, ..info(300.0, false) });
     assert_eq!(under(), [first, second, ViewportId::ROOT], "after the focused first window moved");
+}
+
+/// The facts of an unfocused window that covers a square of the desktop, `size` wide, with its corner at (`at`, `at`).
+fn square(at: f32, size: f32) -> ViewportInfo {
+    let rect = Some(Rect::from_min_size(Pos2::new(at, at), Vec2::splat(size)));
+    ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(false), ..ViewportInfo::default() }
+}
+
+/// The windows under a point of the main window, the topmost first, after a few frames that open `opened` with egui. The
+/// app sends `command` in the first one.
+fn opened_under(windows: &Windows, opened: &[(ViewportId, ViewportBuilder)], command: Option<(ViewportId, ViewportCommand)>) -> Vec<ViewportId> {
+    let command = Cell::new(command);
+    after_frames(3, || {
+        windows.frame(vec![], vec![], |ui| {
+            for (window, builder) in opened {
+                ui.ctx().show_viewport_immediate(*window, builder.clone(), |_, _| {});
+            }
+            if let Some((window, command)) = command.take() {
+                ui.ctx().send_viewport_cmd_to(window, command);
+            }
+        })
+    });
+    WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0))
+}
+
+/// A window that stops staying on top comes in front of the focused window on Windows and macOS, until a press in the
+/// focused one, whether a command, its builder or `SetLevel` changes its level. On Linux it lies behind it.
+#[trial]
+fn a_window_that_stops_staying_on_top_lies_in_front_of_the_focused_one() {
+    enum By {
+        Command,
+        Builder,
+        SetLevel,
+    }
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    let top = || ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnTop);
+    let ordinary = || ViewportBuilder::default().with_window_level(egui::WindowLevel::Normal);
+    for (os, comes) in [(Os::Windows, true), (Os::Mac, true), (Os::Linux, false)] {
+        for (by, name) in [(By::Command, "a command"), (By::Builder, "its builder"), (By::SetLevel, "SetLevel")] {
+            let windows = windows_on(os);
+            windows.root_info(square(0.0, 600.0));
+            windows.child_info(square(0.0, 300.0));
+            let mut opened = [(first, ViewportBuilder::default()), (second, top())];
+            opened_under(&windows, &opened, None);
+            windows.focus(first);
+            assert_eq!(opened_under(&windows, &opened, None), [second, first, ViewportId::ROOT], "the second window stays on top on {os:?}");
+            let mut command = None;
+            match by {
+                By::Command => command = Some((second, ViewportCommand::WindowLevel(egui::WindowLevel::Normal))),
+                By::Builder => opened[1].1 = ordinary(),
+                By::SetLevel => {
+                    let set = WindowHost::of(&windows.ctx).act(second, WindowAction::SetLevel(WindowLevel::Normal));
+                    assert!(set, "the level is set on {os:?}");
+                }
+            }
+            let expected = if comes { [second, first, ViewportId::ROOT] } else { [first, second, ViewportId::ROOT] };
+            assert_eq!(opened_under(&windows, &opened, command), expected, "made ordinary by {name} on {os:?}");
+            windows.send(first, vec![press(Pos2::new(20.0, 20.0)), release(Pos2::new(20.0, 20.0))]);
+            assert_eq!(opened_under(&windows, &opened, None), [first, second, ViewportId::ROOT], "after a press in the focused window on {os:?}");
+        }
+    }
+}
+
+/// A window whose builder puts it on top in the frame that `SetLevel` makes it ordinary takes the builder's level first, so
+/// it comes in front of the focused one as it leaves that level.
+#[trial]
+fn a_level_set_as_the_builder_changes_it_counts_from_the_builders_level() {
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    for os in [Os::Windows, Os::Mac] {
+        let windows = windows_on(os);
+        windows.root_info(square(0.0, 600.0));
+        windows.child_info(square(0.0, 300.0));
+        let mut opened = [(first, ViewportBuilder::default()), (second, ViewportBuilder::default())];
+        opened_under(&windows, &opened, None);
+        windows.focus(first);
+        assert_eq!(opened_under(&windows, &opened, None), [first, second, ViewportId::ROOT], "both ordinary on {os:?}");
+        opened[1].1 = ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnTop);
+        assert!(WindowHost::of(&windows.ctx).act(second, WindowAction::SetLevel(WindowLevel::Normal)), "the level is set on {os:?}");
+        assert_eq!(opened_under(&windows, &opened, None), [second, first, ViewportId::ROOT], "through the topmost level on {os:?}");
+    }
+}
+
+/// On Windows a focused window sent to the bottom and back to the ordinary level lies behind the others until it is
+/// pressed or takes the focus again. On macOS it comes back in front of them.
+#[trial]
+fn a_focused_window_sent_to_the_bottom_and_back_lies_behind_on_windows() {
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    let opened = [(first, ViewportBuilder::default()), (second, ViewportBuilder::default())];
+    let (in_front, behind) = ([first, second, ViewportId::ROOT], [second, ViewportId::ROOT, first]);
+    for (os, back) in [(Os::Windows, behind), (Os::Mac, in_front)] {
+        let windows = windows_on(os);
+        windows.root_info(square(0.0, 600.0));
+        windows.child_info(square(0.0, 300.0));
+        opened_under(&windows, &opened, None);
+        windows.focus(first);
+        assert_eq!(opened_under(&windows, &opened, None), in_front, "with the focus on {os:?}");
+        let there_and_back = || {
+            let level = |level| Some((first, ViewportCommand::WindowLevel(level)));
+            assert_eq!(opened_under(&windows, &opened, level(egui::WindowLevel::AlwaysOnBottom)), behind, "at the bottom on {os:?}");
+            assert_eq!(opened_under(&windows, &opened, level(egui::WindowLevel::Normal)), back, "back at the ordinary level on {os:?}");
+        };
+        there_and_back();
+        windows.send(first, vec![press(Pos2::new(20.0, 20.0)), release(Pos2::new(20.0, 20.0))]);
+        assert_eq!(opened_under(&windows, &opened, None), in_front, "after a press in it on {os:?}");
+        there_and_back();
+        windows.focus(second);
+        opened_under(&windows, &opened, None);
+        windows.focus(first);
+        assert_eq!(opened_under(&windows, &opened, None), in_front, "after it took the focus again on {os:?}");
+    }
+}
+
+/// The commands an app sends from its logic while no pass runs, as eframe runs it while every window is hidden, count like
+/// those a pass puts out: they show a window, put it on top and let the pointer through.
+#[trial]
+fn a_command_sent_from_the_apps_logic_without_a_pass_counts() {
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let opened = [(other, ViewportBuilder::default().with_visible(false))];
+    let main = ViewportInfo { focused: Some(true), ..square(0.0, 600.0) };
+    windows.root_info(main.clone());
+    windows.child_info(square(0.0, 300.0));
+    assert_eq!(opened_under(&windows, &opened, None), [ViewportId::ROOT], "its builder hides the other window");
+    let from_logic = |commands: &[ViewportCommand]| {
+        let viewports = [(ViewportId::ROOT, main.clone()), (other, windows.facts(other))].into_iter().collect();
+        let output = windows.ctx.run_logic(&egui::RawInput { viewports, ..egui::RawInput::default() }, |ctx| {
+            for command in commands {
+                ctx.send_viewport_cmd_to(other, command.clone());
+            }
+            craft_ui::runtime::windows::logic(ctx);
+        });
+        assert_eq!(output.viewport_commands.get(&other).map(Vec::as_slice), Some(commands), "the commands reach the window");
+        WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0))
+    };
+    let shown = from_logic(&[ViewportCommand::Visible(true), ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)]);
+    assert_eq!(shown, [other, ViewportId::ROOT], "shown on top");
+    assert_eq!(opened_under(&windows, &opened, None), [other, ViewportId::ROOT], "in the frames after it");
+    assert_eq!(from_logic(&[ViewportCommand::MousePassthrough(true)]), [ViewportId::ROOT], "made to pass the pointer");
+}
+
+/// Windows replaces a window opened with egui when the window that owns it is replaced: the new one has the level and the
+/// pointer passthrough its builder names, not those a command gave the one before. On Linux the window stays.
+#[trial]
+fn a_window_replaced_with_its_owner_loses_what_commands_gave_it_on_windows() {
+    let (owner, owned) = (ViewportId::from_hash_of("owner"), ViewportId::from_hash_of("owned"));
+    let top = ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop);
+    for os in [Os::Windows, Os::Linux] {
+        for command in [top.clone(), ViewportCommand::MousePassthrough(true)] {
+            let windows = windows_on(os);
+            windows.root_info(ViewportInfo { focused: Some(true), ..square(0.0, 600.0) });
+            windows.child_info(square(0.0, 300.0));
+            let mut opened = [(owner, ViewportBuilder::default()), (owned, ViewportBuilder::default().with_owner(owner))];
+            let ordinary = |under: &[ViewportId]| under.first() == Some(&ViewportId::ROOT) && under.contains(&owned);
+            assert!(ordinary(&opened_under(&windows, &opened, None)), "an ordinary window on {os:?}");
+            assert!(!ordinary(&opened_under(&windows, &opened, Some((owned, command.clone())))), "after {command:?} on {os:?}");
+            opened[0].1 = ViewportBuilder::default().with_taskbar(false);
+            let under = opened_under(&windows, &opened, None);
+            assert_eq!(ordinary(&under), os == Os::Windows, "{command:?}, then its owner is replaced on {os:?}: {under:?}");
+        }
+    }
+}
+
+/// A focused window that the app moves or resizes, by a command or in its builder, does not come in front of a window
+/// raised over it. One that the user resizes does.
+#[trial]
+fn a_focused_window_the_app_moves_stays_behind_a_raised_one() {
+    let windows = windows_on(Os::Linux);
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    windows.root_info(square(0.0, 600.0));
+    windows.child_info(square(0.0, 300.0));
+    let mut opened = [(first, ViewportBuilder::default()), (second, ViewportBuilder::default())];
+    opened_under(&windows, &opened, None);
+    windows.focus(first);
+    opened_under(&windows, &opened, None);
+    assert!(WindowHost::of(&windows.ctx).act(second, WindowAction::Raise), "the window is raised");
+    let raised = [second, first, ViewportId::ROOT];
+    assert_eq!(opened_under(&windows, &opened, None), raised, "after the raise");
+    let place = |min: f32, size: f32| Some(Rect::from_min_size(Pos2::new(min, min), Vec2::splat(size)));
+    let to = Some((first, ViewportCommand::OuterPosition(Pos2::new(40.0, 40.0))));
+    assert_eq!(opened_under(&windows, &opened, to), raised, "moved by a command");
+    assert_eq!(windows.facts(first).outer_rect, place(40.0, 300.0), "the command moved the window");
+    let to = Some((first, ViewportCommand::InnerSize(Vec2::splat(250.0))));
+    assert_eq!(opened_under(&windows, &opened, to), raised, "resized by a command");
+    assert_eq!(windows.facts(first).outer_rect, place(40.0, 250.0), "the command resized the window");
+    opened[0].1 = ViewportBuilder::default().with_position(Pos2::new(60.0, 60.0));
+    assert_eq!(opened_under(&windows, &opened, None), raised, "moved by its builder");
+    assert_eq!(windows.facts(first).outer_rect, place(60.0, 250.0), "the builder moved the window");
+    // The window system resizes a window that is smaller than its new least size.
+    let to = Some((first, ViewportCommand::MinInnerSize(Vec2::splat(280.0))));
+    assert_eq!(opened_under(&windows, &opened, to), raised, "given a least size");
+    windows.child_info(square(60.0, 280.0));
+    assert_eq!(opened_under(&windows, &opened, None), raised, "resized to its least size");
+    // A size and the one before it, sent together, leave the window as it is: no size stays on its way.
+    let queue = |size: f32| windows.ctx.send_viewport_cmd_to(first, ViewportCommand::InnerSize(Vec2::splat(size)));
+    queue(200.0);
+    queue(280.0);
+    assert_eq!(opened_under(&windows, &opened, None), raised, "resized there and back");
+    windows.child_info(square(60.0, 200.0));
+    assert_eq!(opened_under(&windows, &opened, None), [first, second, ViewportId::ROOT], "resized by the user");
+}
+
+/// A move of the focused window ends only the raises before it: a window raised after it stays in front, also where the
+/// main window's listing of the moved window is older than that window's own pass.
+#[trial]
+fn a_window_raised_after_a_move_of_the_focused_one_stays_in_front() {
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+    let windows = windows_on(Os::Linux);
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    windows.root_info(square(0.0, 600.0));
+    windows.child_info(square(0.0, 300.0));
+    let opened = [(first, ViewportBuilder::default()), (second, ViewportBuilder::default())];
+    opened_under(&windows, &opened, None);
+    windows.focus(first);
+    opened_under(&windows, &opened, None);
+    // From here on the first window runs its passes apart from the main window's, whose input lists it where it was.
+    let main_pass_with = |builder: &ViewportBuilder| {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_deferred(first, builder.clone(), |_, _| {});
+            ui.ctx().show_viewport_immediate(second, ViewportBuilder::default(), |_, _| {});
+        });
+    };
+    let main_pass = || main_pass_with(&ViewportBuilder::default());
+    let own_pass_sized = |at: f32, size: f32| {
+        set_input(&windows.ctx, FrameInput::new(RootEnv::new()));
+        let own = ViewportInfo { focused: Some(true), ..square(at, size) };
+        let viewports = [(ViewportId::ROOT, square(0.0, 600.0)), (first, own), (second, square(0.0, 300.0))].into_iter().collect();
+        let mut output = windows.ctx.run_ui(egui::RawInput { viewport_id: first, viewports, ..egui::RawInput::default() }, |_| {});
+        output.textures_delta.clear();
+    };
+    let own_pass = |at: f32| own_pass_sized(at, 300.0);
+    let front = || WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0)).first().copied();
+    main_pass();
+    own_pass(0.0);
+    own_pass(10.0);
+    assert_eq!(front(), Some(first), "the focused window lies in front");
+    assert!(WindowHost::of(&windows.ctx).act(second, WindowAction::Raise), "the window is raised");
+    // The first of these passes puts the raise out, so the second is the first that a move could end it in.
+    main_pass();
+    main_pass();
+    assert_eq!(front(), Some(second), "after the raise");
+    own_pass(10.0);
+    assert_eq!(front(), Some(second), "after the moved window's next pass");
+    own_pass(20.0);
+    assert_eq!(front(), Some(first), "after another move");
+    assert!(WindowHost::of(&windows.ctx).act(second, WindowAction::Raise), "the window is raised again");
+    main_pass();
+    main_pass();
+    // The backend resizes the window as its builder says before the window's own pass runs with that builder.
+    main_pass_with(&ViewportBuilder::default().with_inner_size([200.0, 200.0]));
+    own_pass_sized(20.0, 200.0);
+    assert_eq!(front(), Some(second), "after its builder resized the focused window");
+    own_pass_sized(30.0, 200.0);
+    assert_eq!(front(), Some(first), "after a move of the resized window");
+    // A pass puts a raise out as it ends, so a move that the first window's next pass reports came after it.
+    windows.frame(vec![], vec![], |ui| {
+        ui.ctx().show_viewport_deferred(first, ViewportBuilder::default(), |_, _| {});
+        ui.ctx().show_viewport_immediate(second, ViewportBuilder::default(), |_, _| {});
+        WindowHost::of(ui.ctx()).act(second, WindowAction::Raise);
+    });
+    assert_eq!(front(), Some(second), "raised in the main window's pass");
+    own_pass_sized(40.0, 200.0);
+    assert_eq!(front(), Some(first), "after a move before the main window's next pass");
+    // The builder's level reaches the window without a pass of its own.
+    main_pass_with(&ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnBottom));
+    assert_ne!(front(), Some(first), "sent to the bottom by its builder");
+}
+
+/// A focused window that was sent to the bottom and back, and loses and takes the focus in passes of its own, comes in
+/// front of the others though the main window's pass never saw it without the focus.
+#[trial]
+fn a_window_sent_behind_comes_in_front_when_its_own_passes_take_the_focus_again() {
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+    let windows = windows_on(Os::Windows);
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    windows.root_info(square(0.0, 600.0));
+    windows.child_info(square(0.0, 300.0));
+    let opened = [(first, ViewportBuilder::default()), (second, ViewportBuilder::default())];
+    opened_under(&windows, &opened, None);
+    windows.focus(first);
+    opened_under(&windows, &opened, None);
+    // From here on the first window runs its passes apart from the main window's.
+    let main_pass = |level: Option<egui::WindowLevel>| {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_deferred(first, ViewportBuilder::default(), |_, _| {});
+            ui.ctx().show_viewport_immediate(second, ViewportBuilder::default(), |_, _| {});
+            if let Some(level) = level {
+                ui.ctx().send_viewport_cmd_to(first, ViewportCommand::WindowLevel(level));
+            }
+        });
+    };
+    let own_pass = |focused: bool| {
+        set_input(&windows.ctx, FrameInput::new(RootEnv::new()));
+        let own = ViewportInfo { focused: Some(focused), ..square(0.0, 300.0) };
+        let viewports = [(ViewportId::ROOT, square(0.0, 600.0)), (first, own), (second, square(0.0, 300.0))].into_iter().collect();
+        let mut output = windows.ctx.run_ui(egui::RawInput { viewport_id: first, viewports, ..egui::RawInput::default() }, |_| {});
+        output.textures_delta.clear();
+    };
+    let front = || WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0)).first().copied();
+    main_pass(Some(egui::WindowLevel::AlwaysOnBottom));
+    main_pass(Some(egui::WindowLevel::Normal));
+    own_pass(true);
+    main_pass(None);
+    assert_eq!(front(), Some(second), "back at the ordinary level with the focus it kept");
+    own_pass(false);
+    own_pass(true);
+    assert_eq!(front(), Some(first), "as its own pass takes the focus again");
+    main_pass(None);
+    assert_eq!(front(), Some(first), "after the main window's next pass");
 }
 
 /// A press in the focused window, and a move of it, ends another window's raise from the focused window's own pass on:

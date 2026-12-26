@@ -187,7 +187,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     });
     let (window_state, recreated) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let owner_recreated = os == Os::Windows && record.owner_recreations.is_some_and(|previous| previous != owner_recreations);
-        let recreated = builder_recreated(&mut record.builder, &builder, os) || owner_recreated;
+        let recreated = record.patch_builder(&builder, os) || owner_recreated;
         record.owner_recreations = owned.then_some(owner_recreations);
         if recreated {
             record.recreations += 1;
@@ -364,8 +364,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         }
         viewports::set_visible(ctx, viewport, true);
     }
-    let appeared = PerViewport::<Record>::with(ctx, viewport, |record| {
-        let leveled = record.stood_at.replace(standing.level) != Some(standing.level);
+    let (appeared, stood_at) = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let stood_at = record.stood_at.replace(standing.level);
+        let leveled = stood_at != Some(standing.level);
         if record.stood_away.is_some_and(|(stood, _)| stood != away) {
             record.stood_away = Some((away, Some(frame)));
         }
@@ -376,8 +377,13 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             Some(since) if !reveal && !leveled && !recreated => Some(since),
             _ => Some(frame),
         };
-        before.is_none() && record.in_front_since.is_some()
+        (before.is_none() && record.in_front_since.is_some(), stood_at)
     });
+    if recreated {
+        shared(ctx, |shared| shared.sunk.retain(|(window, _)| *window != viewport));
+    } else if let Some(before) = stood_at {
+        super::note_levels(ctx, viewport, before, &[standing.level]);
+    }
     // A dialog opened from another window of the app comes in front of it as it appears. No window has an owner the
     // window system keeps it above, and a window that appears is not always put in front of the one it was opened
     // from: Windows left such a dialog hidden behind its opener.
