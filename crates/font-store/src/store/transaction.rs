@@ -3,9 +3,11 @@
 use std::fs::TryLockError;
 use std::time::Duration;
 
-use super::folder::{BeforeMove, Folder, put_back};
+use super::folder::{
+    BeforeMove, Dir, Folder, STAGE_NAMES, create_staged, find_staged, move_staged, open_or_create_folder, open_stage, put_back, remove_stage,
+    remove_staged, sweep_stages,
+};
 use super::os_fonts::LEDGER;
-use super::own::is_link;
 use super::{
     AtomicU64, Error, Family, File, FontFile, FontStore, Index, InstalledFamily, InstalledFile, LOCK, MANIFEST, MAX_MANIFEST_BYTES, Manifest,
     Ordering, Path, PathBuf, STAGING, STALE, SystemTime, Write, io, read_limited, safe_dir, safe_file_name,
@@ -143,22 +145,25 @@ impl FontStore {
         removal: &Removal<'_>,
         before: BeforeMove<'_>,
     ) -> Result<(), Error> {
-        let mut taken = TakenOut::new(folder);
+        let mut taken = TakenOut::new(folder, &stage)?;
         let result = taken.take(moving, before).and_then(|()| self.record_removal(&stage, &mut taken, removal));
         if !taken.kept {
             return result.map_err(|error| self.put_removal_back(stage, taken, error));
         }
-        if result.is_err() {
+        let in_place = taken.stage.in_place();
+        // Closes the stage, which moves below.
+        drop(taken);
+        // What is at the path of a stage that was renamed isn't the store's.
+        if result.is_err() || !in_place {
             stage.keep_for_recovery();
             return result;
         }
         // Committed removals can be swept like install stages if cleanup is interrupted.
         if let Ok(cleanup) = Stage::new(&self.dir) {
-            let removed = cleanup.dir.join("removal");
             // Windows doesn't move a folder while a file in it is mapped, but it moves the files.
-            if std::fs::rename(&stage.dir, &removed).is_err() && std::fs::create_dir(&removed).is_ok() {
+            if move_staged((&stage.dir, STAGE_NAMES - 1), (&cleanup.dir.join("removal"), STAGE_NAMES)).is_err() {
                 for (_, to) in moving {
-                    let _ = to.file_name().map(|name| std::fs::rename(to, removed.join(name)));
+                    let _ = to.file_name().map(|name| move_staged((to, STAGE_NAMES), (&cleanup.dir.join(name), STAGE_NAMES)));
                 }
             }
         }
@@ -174,9 +179,14 @@ impl FontStore {
         let before = self.read_manifest();
         if let Some(ledger) = self.without_references(source, name, copies)? {
             let backup = stage.dir.join(LEDGER_BACKUP);
-            std::fs::copy(self.dir.join(LEDGER), &backup).map_err(io("backing up the OS font ledger"))?;
+            let back_up = || {
+                let (mut from, mut to) = (File::open(self.dir.join(LEDGER))?, create_staged(&taken.stage, &backup)?);
+                std::io::copy(&mut from, &mut to)?;
+                to.set_permissions(from.metadata()?.permissions())
+            };
+            back_up().map_err(io("backing up the OS font ledger"))?;
             if let Err(e) = self.write_ledger(&ledger) {
-                let _ = std::fs::remove_file(backup);
+                let _ = remove_staged(&taken.stage, &backup);
                 return Err(e);
             }
             taken.ledger = Some(backup);
@@ -189,7 +199,7 @@ impl FontStore {
         if let Err(restore) = self.write_manifest(&before) {
             // The manifest lists the files as removed, so they stay out, in the stage.
             taken.kept = true;
-            return Err(kept_in(stage, &error, "restoring manifest.json", std::io::Error::other(restore)));
+            return Err(kept_in(&taken.stage.place(), &error, "restoring manifest.json", std::io::Error::other(restore)));
         }
         Err(error)
     }
@@ -204,13 +214,21 @@ impl FontStore {
             }
         }
         if let Some(backup) = &taken.ledger {
-            if let Err(restore) = std::fs::rename(backup, self.dir.join(LEDGER)) {
+            if let Err(restore) = Folder::ByPath(self.dir.clone()).move_in(&taken.stage, backup, &self.dir.join(LEDGER)) {
                 failed.get_or_insert_with(|| ("restoring the OS font ledger".to_owned(), restore));
             }
             self.clear_ledger_cache();
         }
-        let Some((what, restore)) = failed else { return error };
-        let error = kept_in(&stage, &error, &what, restore);
+        let (place, in_place) = (taken.stage.place(), taken.stage.in_place());
+        // Closes the stage, which is deleted with `stage`.
+        drop(taken);
+        let Some((what, restore)) = failed else {
+            if !in_place {
+                stage.keep_for_recovery();
+            }
+            return error;
+        };
+        let error = kept_in(&place, &error, &what, restore);
         stage.keep_for_recovery();
         error
     }
@@ -232,13 +250,12 @@ impl FontStore {
         craft_atomic::atomic_write(&path, bytes).map_err(io(format!("saving {name}")))
     }
 
+    /// Deletes the old folders in [`STAGING`], and nothing when a link is in its place.
     pub(crate) fn sweep_staging(&self) {
-        for e in std::fs::read_dir(self.dir.join(STAGING)).into_iter().flatten().flatten() {
-            let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| SystemTime::now().duration_since(t).is_ok_and(|d| d > STALE));
-            if old {
-                let _ = std::fs::remove_dir_all(e.path());
-            }
-        }
+        sweep_stages(&self.dir.join(STAGING), |stage| {
+            let modified = stage.modified().map(|t| t.into_std());
+            modified.is_ok_and(|t| SystemTime::now().duration_since(t).is_ok_and(|d| d > STALE))
+        });
     }
 }
 
@@ -327,8 +344,8 @@ impl Stage {
     /// Allow distinct receipt exclusions in addition to 1,000 filesystem candidates.
     /// Bound total iterator reads too, including repeated excluded or malformed names.
     pub(crate) fn create_in(staging: &Path, excluded: &[String], names: impl Iterator<Item = String>) -> Result<Self, Error> {
-        std::fs::create_dir_all(staging).map_err(io("creating a temporary folder"))?;
-        Self::create_with(staging, excluded, names, |name| std::fs::create_dir(staging.join(name)))
+        let parent = open_or_create_folder(staging).map_err(io("creating a temporary folder"))?;
+        Self::create_with(staging, excluded, names, |name| parent.create_dir(Path::new(name)))
     }
 
     /// Take the first free name that `create` makes a folder for; `staging` is the display parent.
@@ -389,7 +406,7 @@ impl Stage {
     pub(super) fn write(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, Error> {
         let path = self.dir.join(format!("{name}.part"));
         let write = || -> std::io::Result<()> {
-            let mut f = File::options().write(true).create_new(true).open(&path)?;
+            let mut f = create_staged(&open_stage(&self.dir)?, &path)?;
             f.write_all(bytes)?;
             f.sync_all()
         };
@@ -409,7 +426,7 @@ impl Drop for Stage {
                     let _ = root.remove_stage(id, parent);
                 }
             } else {
-                let _ = std::fs::remove_dir_all(&self.dir);
+                let _ = remove_stage(&self.dir);
             }
         }
     }
@@ -417,8 +434,8 @@ impl Drop for Stage {
 
 /// The error of a removal that failed with `error`, and whose files stay in `stage` because
 /// `what` failed with `restore`.
-fn kept_in(stage: &Stage, error: &Error, what: &str, restore: std::io::Error) -> Error {
-    io(format!("Font removal failed ({error}). Backups are kept for recovery in {}. Failed while {what}", stage.dir.display()))(restore)
+fn kept_in(stage: &str, error: &Error, what: &str, restore: std::io::Error) -> Error {
+    io(format!("Font removal failed ({error}). Backups are kept for recovery in {stage}. Failed while {what}"))(restore)
 }
 
 /// What a removal records once the family's files are out of its folder.
@@ -434,6 +451,8 @@ pub(super) struct Removal<'a> {
 /// Files moved out of a family folder. [`FontStore::put_removal_back`] puts them back.
 pub(super) struct TakenOut<'a> {
     folder: &'a Folder,
+    /// The temporary folder, held open so that the files can go back from it.
+    pub(super) stage: Dir,
     /// Where each file was, and where it went.
     moved: Vec<(PathBuf, PathBuf)>,
     /// The ledger as it was, once the removal replaced it.
@@ -443,8 +462,9 @@ pub(super) struct TakenOut<'a> {
 }
 
 impl<'a> TakenOut<'a> {
-    pub(super) fn new(folder: &'a Folder) -> Self {
-        Self { folder, moved: Vec::new(), ledger: None, kept: false }
+    pub(super) fn new(folder: &'a Folder, stage: &Stage) -> Result<Self, Error> {
+        let stage = open_stage(&stage.dir).map_err(io("opening the temporary folder"))?;
+        Ok(Self { folder, stage, moved: Vec::new(), ledger: None, kept: false })
     }
 
     /// Moves each file in the folder from the first path to the second; one that isn't there is
@@ -454,7 +474,7 @@ impl<'a> TakenOut<'a> {
             if self.folder.find(from).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
                 continue;
             }
-            before(from, to).and_then(|()| self.folder.move_out(from, to)).map_err(io(format!("removing {}", from.display())))?;
+            before(from, to).and_then(|()| self.folder.move_out(from, &self.stage, to)).map_err(io(format!("removing {}", from.display())))?;
             self.moved.push((from.clone(), to.clone()));
         }
         Ok(())
@@ -462,14 +482,16 @@ impl<'a> TakenOut<'a> {
 
     fn put_back(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         // A link never goes back over something that took its place.
-        let link = matches!(self.folder, Folder::ByPath(_)) && is_link(to);
-        if link { put_back(to, from) } else { self.folder.move_in(to, from) }
+        let link = matches!(self.folder, Folder::ByPath(_)) && find_staged(&self.stage, to).is_ok_and(|m| m.is_symlink());
+        if link { put_back(&self.stage, to, from) } else { self.folder.move_in(&self.stage, to, from) }
     }
 }
 
 /// Staged files moved into a family folder, undone unless kept.
 pub(super) struct Commit {
     folder: Folder,
+    /// The temporary folder, held open so that the replaced files can go back from it.
+    stage: Dir,
     created_folder: bool,
     /// Each file moved in, and where the file it replaced went.
     moved: Vec<(PathBuf, Option<PathBuf>)>,
@@ -478,21 +500,22 @@ pub(super) struct Commit {
 
 impl Commit {
     pub(super) fn apply(mut folder: Folder, stage: &Path, staged: &[(String, PathBuf)], before: BeforeMove<'_>) -> Result<Self, Error> {
+        let opened = open_stage(stage).map_err(io("opening the temporary folder"))?;
         let created_folder = folder.create().map_err(io("creating the family folder"))?;
-        let mut commit = Self { folder, created_folder, moved: Vec::new(), kept: false };
+        let mut commit = Self { folder, stage: opened, created_folder, moved: Vec::new(), kept: false };
         for (name, from) in staged {
             let dest = commit.folder.path().join(name);
             before(from, &dest).map_err(io(format!("installing {name}")))?;
             let backup = if commit.folder.find(&dest).is_ok() {
                 let b = stage.join(format!("{name}.old"));
-                commit.folder.move_out(&dest, &b).map_err(io(format!("replacing {name}")))?;
+                commit.folder.move_out(&dest, &commit.stage, &b).map_err(io(format!("replacing {name}")))?;
                 Some(b)
             } else {
                 None
             };
-            if let Err(e) = commit.folder.move_in(from, &dest) {
+            if let Err(e) = commit.folder.move_in(&commit.stage, from, &dest) {
                 if let Some(b) = &backup {
-                    let _ = commit.folder.move_in(b, &dest);
+                    let _ = commit.folder.move_in(&commit.stage, b, &dest);
                 }
                 return Err(io(format!("installing {name}"))(e));
             }
@@ -514,6 +537,28 @@ impl Commit {
 
     pub(super) fn undo(self) {}
 
+    /// Moves `backup`, what the new file `dest` replaced, back over it, so that one of them is always
+    /// there. A folder can't take a file's place, and on Windows a link to one can't either: the new
+    /// file moves out first then, and comes back if what it replaced still can't. Neither goes over
+    /// something made there meanwhile.
+    fn restore(&self, backup: &Path, dest: &Path) -> std::io::Result<()> {
+        let back = self.folder.move_in(&self.stage, backup, dest);
+        // `put_back` goes by the path: on Windows the folder held can't leave it.
+        let by_path = cfg!(windows) || matches!(self.folder, Folder::ByPath(_));
+        let blocked = back.is_err()
+            && by_path
+            && find_staged(&self.stage, backup).is_ok_and(|m| !m.is_file())
+            && self.folder.find(dest).is_ok_and(|m| m.is_file());
+        if !blocked {
+            return back;
+        }
+        let aside = backup.with_extension("new");
+        self.folder.move_out(dest, &self.stage, &aside)?;
+        put_back(&self.stage, backup, dest).inspect_err(|_| {
+            let _ = put_back(&self.stage, &aside, dest);
+        })
+    }
+
     fn take_folder(&mut self) -> Folder {
         std::mem::replace(&mut self.folder, Folder::ByPath(PathBuf::new()))
     }
@@ -525,10 +570,10 @@ impl Drop for Commit {
             return;
         }
         for (dest, backup) in self.moved.iter().rev() {
-            let _ = self.folder.remove_file(dest);
-            if let Some(b) = backup {
-                let _ = self.folder.move_in(b, dest);
-            }
+            let _ = match backup {
+                Some(b) => self.restore(b, dest),
+                None => self.folder.remove_file(dest),
+            };
         }
         if self.created_folder {
             self.take_folder().remove_if_empty();
