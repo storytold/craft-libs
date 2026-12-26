@@ -148,7 +148,6 @@ pub struct AxisSliders<'a> {
     optical_size: OpticalSize,
     /// The axes (by tag) the selection mixes: each shows `Mixed` and is left out of the edit's held values.
     #[prop]
-    #[allow(dead_code)] // P3(type-w3): ty.X21a
     mixed: &'a [[u8; 4]],
     /// The text the number fields edit; see [`edit_target`](Self::edit_target).
     edit_target: Option<IdSalt>,
@@ -180,7 +179,7 @@ impl<'a> AxisSliders<'a> {
 
     /// Draws the sliders (and the instance list, if any) and reports the edit made this pass.
     pub fn show(self, ui: &mut Ui) -> AxisSlidersOutput {
-        let AxisSliders { label, axes, mut values, instances, weight, italic, optical_size, mixed: _, edit_target } = self;
+        let AxisSliders { label, axes, mut values, instances, weight, italic, optical_size, mixed, edit_target } = self;
         let drawn = Drawn { weight, italic };
         let env = Env::of(ui);
         let words = env.words::<AxisSlidersWords>();
@@ -189,7 +188,7 @@ impl<'a> AxisSliders<'a> {
         let shown = FieldGroup::new(label).show(ui, |ui, cx| {
             if !instances.is_empty() {
                 let held = read_bind(&mut values, cx).unwrap_or_default();
-                let current: AxisValues = axes.iter().map(|a| (a.tag, value_of(&held, a, drawn))).collect();
+                let current: AxisValues = axes.iter().filter(|a| !mixed.contains(&a.tag)).map(|a| (a.tag, value_of(&held, a, drawn))).collect();
                 let before = matching_instance(instances, &current).and_then(|m| instances.iter().position(|i| std::ptr::eq(i, m)));
                 let mut picked = before;
                 let entries: Vec<Entry<Option<usize>>> =
@@ -201,6 +200,7 @@ impl<'a> AxisSliders<'a> {
                     && let Some(chosen) = picked.and_then(|at| instances.get(at))
                 {
                     let mut after = held.clone();
+                    after.retain(|(tag, _)| !mixed.contains(tag));
                     for &(tag, value) in &chosen.coordinates {
                         set_value(&mut after, tag, value);
                     }
@@ -213,11 +213,11 @@ impl<'a> AxisSliders<'a> {
             for axis in shown_axes(axes, optical_size) {
                 let held = read_bind(&mut values, cx).unwrap_or_default();
                 let wide = axis.max - axis.min >= 10.0;
-                let mut value = f64::from(value_of(&held, axis, drawn));
+                let mut value = if mixed.contains(&axis.tag) { Mixed::Mixed } else { Mixed::Same(f64::from(value_of(&held, axis, drawn))) };
                 let name = Label::from(label_in(axis, &words));
                 let default = f64::from(axis.default.clamp(axis.min, axis.max));
-                let mut slider = SliderField::new(name.clone(), Bind::bound(&mut value).reset(default), f64::from(axis.min)..=f64::from(axis.max))
-                    .step(if wide { 1.0 } else { 0.01 });
+                let bind = Bind::bound_mixed(&mut value).reset(default);
+                let mut slider = SliderField::new(name.clone(), bind, f64::from(axis.min)..=f64::from(axis.max)).step(if wide { 1.0 } else { 0.01 });
                 if let Some(target) = edit_target {
                     slider = slider.edit_target(target);
                 }
@@ -226,6 +226,7 @@ impl<'a> AxisSliders<'a> {
                     let clamp = |v: f64| (v as f32).clamp(axis.min, axis.max);
                     let event = event.map(|v| {
                         let mut all = held.clone();
+                        all.retain(|(tag, _)| *tag == axis.tag || !mixed.contains(tag));
                         set_value(&mut all, axis.tag, clamp(v));
                         all
                     });
