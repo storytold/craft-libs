@@ -42,9 +42,10 @@ assert!(answer.contains("Pens"));
   safe portable file names, HTTPS on the model host only (and every redirect hop), a disclosure
   pinned to the accepted manifest, and a download loop that refuses without consent, holds one
   install lock per model folder, writes an exclusively created temporary file, bounds the body,
-  verifies size and digest, then renames. The next install reclaims any hidden
-  `.{name}.{pid}.{attempt}.part` left by an interrupted transfer, including from an abandoned
-  earlier revision. No weights are committed.
+  verifies size and digest, then renames. Temporary files live in the installer's own hidden
+  `.craft-ai-vlm-part.{name}.{pid}.{attempt}.part` namespace; the next install attempts (best
+  effort — listing or removal errors are ignored) to reclaim them, including one an abandoned
+  earlier revision left, and leaves files outside that namespace alone. No weights are committed.
 - `TABLE_PROMPT` asks for one JSON object (`headerDetected`, rectangular `rows`); `MATH_PROMPT`
   asks for one LaTeX expression. Both instruct "no prose, no markdown".
 

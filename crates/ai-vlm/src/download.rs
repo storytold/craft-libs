@@ -12,9 +12,10 @@
 //! left by an earlier revision does not establish readiness. Readiness is
 //! [`crate::manifest::check_dir`], which re-hashes every file against one manifest; an installer
 //! that replaces an installed revision in place is expected to be re-run until both files verify.
-//! The next install reclaims every hidden `.{name}.{pid}.{attempt}.part` temporary file in the
-//! folder, including one an abandoned earlier revision left, because the lock guarantees no live
-//! install owns any of them.
+//! The next install attempts (best effort) to reclaim every hidden
+//! `.craft-ai-vlm-part.{name}.{pid}.{attempt}.part` temporary file in the folder, including one
+//! an abandoned earlier revision left, because the lock guarantees no live install owns any of
+//! them; a listing or removal error is ignored, so a leftover may stay.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -171,6 +172,10 @@ impl<W: Write> Write for LimitedWriter<W> {
 /// by the operating system, which releases it if the holder exits.
 pub(crate) const LOCK: &str = ".craft-ai-vlm-install.lock";
 
+/// The installer's temporary-file namespace: every file it creates starts with this prefix, so
+/// cleanup selects only files it owns and leaves an app's own `.other.1.0.part` alone.
+const PART_PREFIX: &str = ".craft-ai-vlm-part.";
+
 /// The right to install into one directory, held from the first cache check to the sidecar.
 ///
 /// Without it two accepted manifests with the same file names and different digests can
@@ -198,7 +203,9 @@ fn open_lock(dir: &Path) -> Result<std::fs::File, DownloadError> {
 }
 
 /// Open an existing lock file without following a symlink substituted after the create attempt:
-/// on unix `O_NOFOLLOW` refuses it atomically, elsewhere the path is checked before the open.
+/// on unix `O_NOFOLLOW` refuses it atomically and on Windows `FILE_FLAG_OPEN_REPARSE_POINT`
+/// opens the entry itself, whose reparse-point attribute is then refused; other platforms check
+/// the path before the open.
 fn open_existing_lock(path: &Path) -> Result<std::fs::File, DownloadError> {
     #[cfg(unix)]
     {
@@ -212,7 +219,19 @@ fn open_existing_lock(path: &Path) -> Result<std::fs::File, DownloadError> {
             Err(error) => Err(error.into()),
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(false).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(DownloadError::UnsafeDestination(format!("{} (a reparse point)", path.display())));
+        }
+        Ok(file)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
             return Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", path.display())));
@@ -251,7 +270,7 @@ impl Drop for DirectoryLock {
     }
 }
 
-/// A hidden temporary file this call owns, created exclusively.
+/// A hidden temporary file this call owns in the installer's own namespace, created exclusively.
 ///
 /// The file is opened with `create_new`, so a name another process has taken — including a
 /// planted symlink, whose `exists()` is false while `create_new` still refuses it — is stepped
@@ -261,7 +280,7 @@ fn create_temp(dir: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::Fil
     let pid = std::process::id();
     let mut last = std::io::Error::other("no temporary file name was free");
     for attempt in 0..64u32 {
-        let path = dir.join(format!(".{name}.{pid}.{attempt}.part"));
+        let path = dir.join(format!("{PART_PREFIX}{name}.{pid}.{attempt}.part"));
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => last = error,
@@ -273,17 +292,17 @@ fn create_temp(dir: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::Fil
 
 /// Remove temporary files an install left behind, whatever manifest entry they belonged to.
 /// Called with the directory lock held, so no live install owns any of them: a process killed
-/// mid-transfer releases the lock but leaves its `.{name}.{pid}.{attempt}.part` file, and an app
-/// that abandons an interrupted revision for another one would otherwise strand that space.
-/// Only the exact shape `create_temp` produces is selected — hidden, `.part`-suffixed, with a
-/// numeric pid and attempt — so a file such as `.m.gguf.backup.part` or `.manifest.json.notes.part`
-/// is left alone.
+/// mid-transfer releases the lock but leaves its `PART_PREFIX{name}.{pid}.{attempt}.part` file,
+/// and an app that abandons an interrupted revision for another one would otherwise strand that
+/// space. Only files in the installer's own `PART_PREFIX` namespace with a numeric pid and
+/// attempt are selected, so an app's `.other.1.0.part` or `.m.gguf.backup.part` is left alone.
+/// Listing or removal errors are ignored: this is a best-effort cleanup, not a guarantee.
 fn remove_stale_parts(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let Some(rest) = name.strip_prefix('.').and_then(|rest| rest.strip_suffix(".part")) else { continue };
+        let Some(rest) = name.strip_prefix(PART_PREFIX).and_then(|rest| rest.strip_suffix(".part")) else { continue };
         let parts: Vec<&str> = rest.split('.').collect();
         let is_ours = parts.len() >= 3 && is_number(parts[parts.len() - 1]) && is_number(parts[parts.len() - 2]);
         if is_ours {
@@ -494,6 +513,9 @@ impl Transport for HttpTransport {
     fn fetch(&self, file: &ModelFile, sink: &mut dyn Write) -> Result<(), TransportError> {
         if !crate::manifest::model_url_allowed(&file.url) {
             return Err(TransportError::new("refusing a URL that is not HTTPS on an allowlisted model host"));
+        }
+        if file.bytes == 0 || file.bytes > crate::manifest::MAX_FILE_BYTES {
+            return Err(TransportError::new("refusing a file whose declared size is outside the manifest limit"));
         }
         let agent = Self::agent();
         let mut current = file.url.clone();
@@ -722,12 +744,12 @@ mod tests {
         std::fs::write(&victim, b"untouched").expect("victim");
         let pid = std::process::id();
         for attempt in 0..2 {
-            std::os::unix::fs::symlink(&victim, dir.path().join(format!(".m.gguf.{pid}.{attempt}.part"))).expect("plant a symlink");
+            std::os::unix::fs::symlink(&victim, dir.path().join(format!("{PART_PREFIX}m.gguf.{pid}.{attempt}.part"))).expect("plant a symlink");
         }
         // Called directly, without the stale-part cleanup an install runs first: the exclusive
         // create must step over both planted names and write through the file it opened.
         let (path, mut handle) = create_temp(dir.path(), "m.gguf").expect("a free name");
-        assert_eq!(path.file_name().and_then(|name| name.to_str()), Some(format!(".m.gguf.{pid}.2.part").as_str()));
+        assert_eq!(path.file_name().and_then(|name| name.to_str()), Some(format!("{PART_PREFIX}m.gguf.{pid}.2.part").as_str()));
         std::io::Write::write_all(&mut handle, b"weights").expect("write");
         drop(handle);
         assert_eq!(std::fs::read(&victim).expect("victim"), b"untouched", "create_temp wrote through the planted symlink");
@@ -745,8 +767,8 @@ mod tests {
         let victim = dir.path().join("victim");
         std::fs::write(&victim, b"untouched").expect("victim");
         let pid = std::process::id();
-        std::os::unix::fs::symlink(&victim, model.join(format!(".m.gguf.{pid}.0.part"))).expect("plant a symlink");
-        std::os::unix::fs::symlink(&victim, model.join(format!(".manifest.json.{pid}.0.part"))).expect("plant a symlink");
+        std::os::unix::fs::symlink(&victim, model.join(format!("{PART_PREFIX}m.gguf.{pid}.0.part"))).expect("plant a symlink");
+        std::os::unix::fs::symlink(&victim, model.join(format!("{PART_PREFIX}manifest.json.{pid}.0.part"))).expect("plant a symlink");
         let transport = FakeTransport { body: body.to_vec(), calls: std::cell::Cell::new(0) };
         let mut consent = Consent::new();
         consent.accept(&manifest).expect("accept");
@@ -764,19 +786,19 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let model = dir.path().join("model");
         std::fs::create_dir_all(&model).expect("mkdir");
-        let stale = model.join(".m.gguf.99999.0.part");
-        let stale_sidecar = model.join(".manifest.json.99999.0.part");
-        let abandoned_revision = model.join(".old-model.gguf.4242.0.part");
-        let prefix_sharing = model.join(".m.gguf.backup.part");
-        let sidecar_prefix_sharing = model.join(".manifest.json.notes.part");
-        let non_numeric = model.join(".m.gguf.x.0.part");
+        let stale = model.join(format!("{PART_PREFIX}m.gguf.99999.0.part"));
+        let stale_sidecar = model.join(format!("{PART_PREFIX}manifest.json.99999.0.part"));
+        let abandoned_revision = model.join(format!("{PART_PREFIX}old-model.gguf.4242.0.part"));
+        let foreign_shape = model.join(".other.1.0.part");
+        let prefix_sharing = model.join(format!("{PART_PREFIX}m.gguf.backup.part"));
+        let non_numeric = model.join(format!("{PART_PREFIX}m.gguf.x.0.part"));
         let visible = model.join("m.gguf.99999.0.part");
         for (path, bytes) in [
             (&stale, b"half a model".as_slice()),
             (&stale_sidecar, b"{}".as_slice()),
             (&abandoned_revision, b"old".as_slice()),
+            (&foreign_shape, b"keep".as_slice()),
             (&prefix_sharing, b"keep".as_slice()),
-            (&sidecar_prefix_sharing, b"keep".as_slice()),
             (&non_numeric, b"keep".as_slice()),
             (&visible, b"keep".as_slice()),
         ] {
@@ -788,8 +810,8 @@ mod tests {
         assert!(!stale.exists(), "the stale part file was not reclaimed");
         assert!(!stale_sidecar.exists(), "the stale sidecar part file was not reclaimed");
         assert!(!abandoned_revision.exists(), "an abandoned earlier revision's part file was not reclaimed");
-        for kept in [&prefix_sharing, &sidecar_prefix_sharing, &non_numeric, &visible] {
-            assert!(kept.is_file(), "a file that is not a temporary part file was removed: {}", kept.display());
+        for kept in [&foreign_shape, &prefix_sharing, &non_numeric, &visible] {
+            assert!(kept.is_file(), "a file the installer does not own was removed: {}", kept.display());
         }
         assert_eq!(std::fs::read(model.join("m.gguf")).expect("installed"), body);
     }
