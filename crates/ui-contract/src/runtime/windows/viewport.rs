@@ -502,26 +502,11 @@ pub(crate) struct PopupOpen<'a> {
 
 /// Opens the popup window of a layer opened in the running viewport (its opener) and runs `body` in its pass. The
 /// window is a viewport mount without a container: it opens at `open.rect` and follows it, and the opener gets the OS
-/// focus back when it closes ([`close_popup`]). When a window that takes the focus opens, the app is not away while the
-/// focus is on its way to it.
-pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&mut Ui)) {
+/// focus back when it closes ([`close_popup`]). Returns whether the window just opened, for [`popup_focus`].
+pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&mut Ui)) -> bool {
     let opener = crate::runtime::egui::pass::current_viewport(ctx);
     let viewport = viewports::viewport_id(open.id);
-    let (opening, gains_focus) = PerViewport::<Record>::with(ctx, viewport, |record| {
-        let took = std::mem::replace(&mut record.popup_takes_focus, open.spec.takes_focus);
-        (record.opener.replace(opener).is_none(), open.spec.takes_focus && !took)
-    });
-    // An open window is not activated by its builder: one that comes to take the focus (it faded in) is focused here.
-    if gains_focus && !opening {
-        act(ctx, viewport, WindowAction::Focus);
-    }
-    if gains_focus {
-        let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
-        shared(ctx, |shared| {
-            shared.focus_opening.retain(|(popup, _)| *popup != viewport);
-            shared.focus_opening.push((viewport, due));
-        });
-    }
+    let opening = PerViewport::<Record>::with(ctx, viewport, |record| record.opener.replace(opener).is_none());
     let mount = ViewportOpen {
         id: open.id,
         title: "",
@@ -537,6 +522,25 @@ pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&
         app_modal: false,
     };
     show_viewport(ctx, &mount, body);
+    opening
+}
+
+/// A popup that fades in needs an explicit focus request once its opener has checked for dismissal.
+pub(crate) fn popup_focus(ctx: &Context, viewport: ViewportId, opening: bool, takes_focus: bool) {
+    let took = PerViewport::<Record>::with(ctx, viewport, |record| std::mem::replace(&mut record.popup_takes_focus, takes_focus));
+    if took == takes_focus {
+        return;
+    }
+    if takes_focus && !opening {
+        act(ctx, viewport, WindowAction::Focus);
+    }
+    let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
+    shared(ctx, |shared| {
+        shared.focus_opening.retain(|(popup, _)| *popup != viewport);
+        if takes_focus {
+            shared.focus_opening.push((viewport, due));
+        }
+    });
 }
 
 /// Sends the popup window of layer `id` to `rect` (desktop points) where it is not there already: a layer whose size

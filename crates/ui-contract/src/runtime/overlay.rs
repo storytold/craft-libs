@@ -1235,7 +1235,7 @@ fn absorb_zone(top: &OpenEntry, members: &[OpenEntry]) -> Vec<Rect> {
     let mut root = top;
     let mut cursor = top;
     while let Some(parent) = cursor.parent.and_then(|id| members.iter().find(|entry| entry.id == id)) {
-        if parent.exiting || (parent.takes_keys() && !parent.absorbs) {
+        if !parent.interactable() || (parent.takes_keys() && !parent.absorbs) {
             break;
         }
         if parent.absorbs {
@@ -1246,11 +1246,7 @@ fn absorb_zone(top: &OpenEntry, members: &[OpenEntry]) -> Vec<Rect> {
     let mut included: SmallVec<[Id; 4]> = SmallVec::new();
     included.push(root.id);
     for member in members {
-        if !member.exiting
-            && member.rank != Rank::Tooltip
-            && member.parent.is_some_and(|parent| included.contains(&parent))
-            && !included.contains(&member.id)
-        {
+        if member.interactable() && member.parent.is_some_and(|parent| included.contains(&parent)) && !included.contains(&member.id) {
             included.push(member.id);
         }
     }
@@ -1402,7 +1398,7 @@ pub(crate) fn end_pass(ctx: &Context) {
         let top_family = families
             .iter()
             .rev()
-            .find_map(|members| members.iter().rev().find(|entry| !entry.exiting && entry.takes_keys()).map(|top| (top, members)));
+            .find_map(|members| members.iter().rev().find(|entry| entry.interactable() && entry.takes_keys()).map(|top| (top, members)));
         persist.absorb_zone = top_family.filter(|(top, _)| top.absorbs).map(|(top, members)| absorb_zone(top, members));
         // An asking layer's owner hears of a press beside its whole family and the family's anchors.
         persist.ask_zone = top_family.filter(|(top, _)| top.asks).map(|(_, members)| {

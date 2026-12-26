@@ -438,12 +438,12 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     }
     // The body reports in its parent's space: the popup's points are the opener's screen less the layer's place.
     let to_parent = overlay::parent_space(ctx, layer.id);
-    let takes_pointer = overlay.takes_pointer();
+    let takes_pointer = !layer.exiting && overlay.takes_pointer();
     let spec = WindowSpec::popup().takes_focus(takes_pointer && (scope.is_some() || overlay.rank.takes_keys())).passes_pointer(!takes_pointer);
     let known = measured.map(|size| Rect::from_min_size(unplaced.at, size));
     let open = PopupOpen { id: layer.id, spec: &spec, rect: known.map(|rect| rect.translate(popup.origin.to_vec2())) };
     let mut shown = None;
-    windows::show_popup(ctx, &open, |ui| {
+    let opening = windows::show_popup(ctx, &open, |ui| {
         let at = unplaced.at.to_vec2();
         overlay::note_parent_space(ui.ctx(), layer.id, egui::emath::TSTransform::from_translation(-at) * to_parent);
         shown = Some(show_in_popup(ui, layer, &unplaced, PopupFacts { min_width, scope, adopted }, &mut memory, &mut *body));
@@ -475,6 +475,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     overlay::record(ctx, entry);
     let viewport = crate::runtime::egui::viewports::viewport_id(layer.id);
     let dismissed = if layer.exiting { None } else { dismissed.or_else(|| popup_dismissal(ctx, layer, rect, anchor, viewport)) };
+    windows::popup_focus(ctx, viewport, opening, spec.takes_focus && dismissed.is_none());
     close_family(ctx, layer, layer.exiting || dismissed.is_some(), &mut memory);
     remember(layer, ctx, memory);
     LayerOut { dismissed }
