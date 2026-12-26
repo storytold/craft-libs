@@ -245,6 +245,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
 
+### craft-font-catalog, craft-font-manager: a family's names keep their languages, and Traditional Chinese its own
+
+- The font picker shows a family's name in the script of the interface. A Traditional Chinese interface showed the
+  Simplified name of a font that listed it first under another tag (`zh-SG` before `zh-MO`), and a Latin Serbian one
+  the Cyrillic name. Without a name in that script the picker still shows the language's other name.
+- `FaceInfo::localized_families` also lists a language in which the name equals `FaceInfo::family`, except English, so
+  an app can tell it from a language the font has no name in. A language that only repeats the English legacy name of
+  one weight (`Roboto Light`) is listed with the family name. An app that reads the list as names that differ from the
+  family compares each with `FaceInfo::family`.
+- A legacy name stays out of the list when the typographic records name the family in the same language under another
+  region (`de-AT` beside `de-DE`) or in its usual script without naming it (`sr-RS` beside
+  `sr-Cyrl-RS`). Simplified and Traditional Chinese count as two languages, and so does a language in a region that
+  writes it in another script (`sr-ME` beside `sr-RS`).
+
 ### craft-host: background jobs have a larger stack
 
 - `ThreadJobs` gives each job's thread an explicit stack size, larger than the platform default, so a job that reads a
