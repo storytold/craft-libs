@@ -713,6 +713,83 @@ fn a_question_on_white_is_a_black_mark_on_a_white_well_in_every_theme() {
     }
 }
 
+/// The dashes of mixed wells the frame draws with their centers inside `well`.
+fn dashes(shapes: &[Shape], well: Rect) -> usize {
+    shapes
+        .iter()
+        .filter(|shape| {
+            matches!(shape, Shape::Path(path) if path.points.len() == 2 && path.points[0].y == path.points[1].y
+                && well.contains(Rect::from_points(&path.points).center()))
+        })
+        .count()
+}
+
+/// A mixed swatch of any shape shows its caption in place of its mark, which would be drawn over the same spot, in an ink
+/// that reads on its well: the white one of `QuestionOnWhite`, also in the dark theme, or the sunken one. Without a
+/// caption, or with a blank one, it keeps its mark.
+#[trial]
+fn a_mixed_swatchs_caption_takes_the_place_of_its_mark_and_reads_on_its_well() {
+    // A hexagon with `stroke()` is filled too.
+    let filled = [(SwatchShape::Square, false), (SwatchShape::Round, false), (SwatchShape::Hexagon, false), (SwatchShape::Hexagon, true)];
+    for mode in [Mode::Light, Mode::Dark] {
+        for mark in [MixedMark::Dash, MixedMark::Question, MixedMark::QuestionOnWhite] {
+            for (shape, stroke) in filled {
+                let mut fixture = Fixture::new(move |ui| {
+                    Row::new().show(ui, |ui, _| {
+                        for (name, caption) in [("Captioned", Some("R")), ("Empty", Some("")), ("Blank", Some(" ")), ("Plain", None)] {
+                            let swatch = Swatch::new(name, Mixed::<Srgba>::Mixed).shape(shape).mixed_mark(mark);
+                            let swatch = if stroke { swatch.stroke() } else { swatch };
+                            if let Some(caption) = caption { swatch.caption(caption) } else { swatch }.show(ui);
+                        }
+                    });
+                });
+                fixture.theme(mode, Contrast::Standard).room(vec2(300.0, 100.0)).settle();
+                let name = format!("{mode:?}, {mark:?}, {shape:?}, stroke {stroke}");
+                let shapes = flat(fixture.frame_shapes());
+                let wells = fixture.by_role(Role::COLOR_WELL);
+                assert_eq!(wells.len(), 4, "{name}: four swatches");
+                let marks = |well: Rect| question_marks(&shapes, well) + dashes(&shapes, well);
+                assert_eq!(wells.iter().map(|well| marks(well.rect)).collect::<Vec<_>>(), [0, 1, 1, 1], "{name}: only a caption replaces the mark");
+
+                let well = wells[0].rect;
+                let white = mark == MixedMark::QuestionOnWhite;
+                if shape != SwatchShape::Hexagon {
+                    let shown = well_fills(&shapes, well).contains(&egui::Color32::from(Srgba::WHITE));
+                    assert_eq!(shown, white, "{name}: the captioned well keeps the fill of its mark");
+                }
+                let inks: Vec<_> = shapes
+                    .iter()
+                    .filter_map(|shape| match shape {
+                        Shape::Text(text) if text.galley.text().eq_ignore_ascii_case("r") => text.galley.job.sections.first(),
+                        _ => None,
+                    })
+                    .map(|section| craft_theme::Rgba::from(section.format.color))
+                    .collect();
+                assert_eq!(inks.len(), 1, "{name}: the caption is drawn once");
+                let behind = if white { Srgba::WHITE.to_rgba() } else { tokens(mode, Contrast::Standard).color.surface.sunken };
+                let ratio = craft_theme::contrast_ratio(inks[0], behind);
+                assert!(ratio >= 4.5, "{name}: the caption reads on its well: {ratio}");
+            }
+        }
+    }
+}
+
+/// A bar well is too narrow for its caption, so a mixed one keeps its mark and draws no ellipsis over it.
+#[trial]
+fn a_captioned_mixed_bar_well_keeps_its_mark() {
+    for mark in [MixedMark::Dash, MixedMark::Question, MixedMark::QuestionOnWhite] {
+        let mut fixture = Fixture::new(move |ui| {
+            Swatch::new("Bar", Mixed::<Srgba>::Mixed).shape(SwatchShape::Bar).mixed_mark(mark).caption("R").show(ui);
+        });
+        fixture.room(vec2(300.0, 100.0)).settle();
+        let well = fixture.by_role(Role::COLOR_WELL).first().expect("the swatch").rect;
+        let shapes = flat(fixture.frame_shapes());
+        assert_eq!(question_marks(&shapes, well) + dashes(&shapes, well), 1, "{mark:?}: the mark stays");
+        let texts = shapes.iter().filter(|shape| matches!(shape, Shape::Text(text) if text.galley.text() != "?")).count();
+        assert_eq!(texts, 0, "{mark:?}: no caption is drawn over the mark");
+    }
+}
+
 /// A focused round member swatch draws its ring as a circle round its well, a square one round its rect: the component's
 /// declared focus shape (`Cx::focus_shape`) reaches the ring.
 #[trial]
