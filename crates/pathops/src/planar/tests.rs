@@ -912,7 +912,7 @@ fn a_looping_curve_closes_a_gap_from_its_second_pass() {
 fn gap_end_matching_costs_one_unit_per_place_on_a_shared_path() {
     // Places here are lengths along their path, and the way between two is their difference.
     let joined = |from: &[(usize, f64)], to: &[(usize, f64)], reach: f64, left: &mut usize| {
-        joined(from, to, reach, f64::total_cmp, |_, a: f64, b: f64, _: &mut usize| Ok((a - b).abs()), left)
+        joined(from, &mut to.to_vec(), reach, f64::total_cmp, |_, a: &f64, b: &f64, _: &mut usize| Ok((a - b).abs()), left)
     };
     // 20,000 places at each end, each on a path of its own: no work and no match.
     let from: Vec<(usize, f64)> = (0..20_000).map(|j| (j, 0.0)).collect();
@@ -932,6 +932,46 @@ fn gap_end_matching_costs_one_unit_per_place_on_a_shared_path() {
         let mut left = 20_000;
         assert_eq!(joined(&from, &[to], 3.0, &mut left), Ok(found), "{to:?}");
     }
+}
+
+/// An open path traced 50 times round a tall loop passes both ends of a gap on each round, with a
+/// way of 21 pt between them where 8 pt would close it. Each pass of one end is compared with the
+/// passes of the other before and after it, and the lengths round each pass are measured once.
+#[test]
+fn gap_end_matching_measures_each_place_once() {
+    let mut points = [(0.0, -10.0), (0.0, 10.0), (1.0, 10.0), (1.0, -10.0)].repeat(50);
+    points.push((0.0, -10.0));
+    let gap = [Point::ZERO, Point::new(1.0, 0.0)];
+    let (spans, places, measured) = spanned_marks(&[open(&points, 0)], gap, 1.0).expect("within the work budget");
+    assert!(!spans, "every way round the loop is too long");
+    assert_eq!(places, 100, "the path passes each end 50 times");
+    assert_eq!(measured, places);
+}
+
+/// The crossings of a zigzag with a line are handed over one at a time as they are found, so the
+/// search keeps no list of them: when the caller stops at the first, only the walk along the 1,000
+/// segments and one comparison have been charged.
+#[test]
+fn gap_search_hands_over_each_crossing_as_it_is_found() {
+    let zigzag: Vec<(f64, f64)> = (0..=1_000).map(|i| (f64::from(i), if i % 2 == 0 { -1.0 } else { 1.0 })).collect();
+    let s = [open(&zigzag, 0), line((-1.0, 0.0), (1_001.0, 0.0), 1)];
+    let (all, whole) = first_crossings(&s, 1e-6, usize::MAX);
+    assert_eq!(all.len(), 1_000, "each segment crosses the line once");
+    let (first, stopped) = first_crossings(&s, 1e-6, 1);
+    assert_eq!(first, all[..1]);
+    assert_eq!(whole - stopped, 999, "the other comparisons have not been made");
+}
+
+/// A line crosses the diagonal of another line 7e-10 pt beyond its end. That crossing counts, at
+/// the end, when points that far apart are one, and does not count when they are not.
+#[test]
+fn gap_search_keeps_a_crossing_just_past_an_end_within_the_tolerance() {
+    let far = 2.0 * (1.0 + 5e-10);
+    let s = [line((0.0, far), (far, 0.0), 0), line((0.0, 0.0), (1.0, 1.0), 1)];
+    let (kept, _) = first_crossings(&s, 1e-6, usize::MAX);
+    assert!(matches!(kept.as_slice(), [((0, t), (0, u))] if (t - 0.5).abs() < 1e-9 && *u == 1.0), "{kept:?}");
+    let (kept, _) = first_crossings(&s, 1e-10, usize::MAX);
+    assert!(kept.is_empty(), "{kept:?}");
 }
 
 /// An open path that starts 1e16 pt away, where a float steps by 2, and then runs from one end of
