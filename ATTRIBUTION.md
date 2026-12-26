@@ -63,6 +63,13 @@ records the complete Python standard-library generation recipe; `receipt.json`
 records plaintext and compressed hashes. They replace references to upstream
 sample files that are not bundled. No upstream samples were copied or fetched.
 
+## MacBinary picture transfers
+
+The tests in `crates/image-codecs/src/macbinary/tests.rs` generate single-file
+MacBinary transfers in memory from synthetic fork bytes and a two-pixel PNG
+encoded by this crate. The inputs and generator are original, Codex-assisted
+work by the contributors to this reader, licensed MIT OR Apache-2.0.
+
 ## Full-block bzip2 regression inputs
 
 `crates/zip/tests/fixtures/bzip2/full-block-{1,9}.bz2` are original synthetic
