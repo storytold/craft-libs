@@ -34,7 +34,7 @@ mod sizing;
 
 use bar::panel_names;
 
-pub(super) use bar::{BarRecord, CHEVRON, ColumnGrip, bar_band, bar_name, bar_slots, describe_chevron, paint_chevron, show_bar};
+pub(super) use bar::{BarRecord, CHEVRON, ColumnGrip, bar_band, bar_name, bar_slots, describe_chevron, paint_chevron, points_right, show_bar};
 pub use sizing::{
     GroupSize, column_cells, column_scrolls, fit_widths, group_heights, scale_widths, stacked, stacked_height, stacked_saved_height, width_bounds,
 };

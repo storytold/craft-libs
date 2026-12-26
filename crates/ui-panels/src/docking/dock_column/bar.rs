@@ -61,7 +61,7 @@ const COLLAPSE: CustomVariant = CustomVariant::new::<IconButtonStyleKey>("craft_
 
 /// Whether the column's double arrow points to the right of the screen: towards the edge it keeps to when a click sends
 /// the column there (`towards_edge`), else away from it.
-fn points_right(edge: DockEdge, towards_edge: bool, rtl: bool) -> bool {
+pub(in crate::docking) fn points_right(edge: DockEdge, towards_edge: bool, rtl: bool) -> bool {
     let at_left = (edge == DockEdge::Start) != rtl;
     at_left != towards_edge
 }

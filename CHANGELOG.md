@@ -149,6 +149,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   is longer than 0.000001 and 1/10,000 of the gap length searched for, as they did before outlines that touch got a
   shared anchor. They left out every such gap up to 0.000014 long.
 
+### craft-ui-panels, craft-ui-patterns: a docked flyout can show a button that collapses it to its icon
+
+- `DockConfig::flyout_collapse_button` (off by default) puts a double arrow before the panel menu button of a collapsed
+  dock column's flyout. It points to the column; a press closes the flyout and focuses the icon of the panel it showed.
+
 ### craft-doc-binary: a cropped inline picture keeps its size
 
 - `read` shows a cropped inline picture at the size its file gives. The `mx` and `my` of [MS-DOC] `PICMID` are the ratio

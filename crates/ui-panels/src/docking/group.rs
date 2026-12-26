@@ -2,6 +2,7 @@
 //! button, over the body of the active panel. The band and the button are the group's own parts.
 
 use super::commands::DockCommands;
+use super::dock_column::points_right;
 use super::drop::{self, DragUnit, start_group_drag};
 use super::panels::{HeaderPlace, HeaderShare};
 use super::targets::{DockSizes, DockSpot, DockTargets, ZoneRule};
@@ -25,8 +26,9 @@ use crate::runtime::focus::{self, FocusRequest, FocusTarget};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{Remember as _, sub};
 use crate::sections::FooterBar;
-use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceKind, TypeRole};
+use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use crate::tabs::{PanelTabLook, Tab, TabKind, TabStrip, TornOff};
+use craft_behavior::dock::DockEdge;
 use craft_behavior::{CursorIcon, CursorPriority, DockSide, HitLevel, HitPriority, IconId, Metrics, PartKey, PressPhase, Proposal, Sense, keyed};
 use craft_theme::{ControlSize, Tokens};
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
@@ -267,6 +269,9 @@ fn host_items_key(body: Id) -> Id {
 pub(super) const MENU: PartKey = PartKey::new("panel_menu");
 /// The Float button of a group in a flyout, before the panel menu button: [`float_button`](DockGroup::float_button).
 const FLOAT: PartKey = PartKey::new("float");
+/// The double arrow of a group in a flyout, before the panel menu button:
+/// [`collapse_button`](DockGroup::collapse_button).
+const COLLAPSE: PartKey = PartKey::new("collapse");
 /// The close button at the trailing edge of a centered header.
 const CLOSE: PartKey = PartKey::new("close");
 /// Where the group menu hangs while a context request on a tab holds it open: the request's point.
@@ -370,6 +375,9 @@ pub struct DockGroupOutput {
     /// The Float button ([`float_button`](DockGroup::float_button)) was pressed this pass: the host floats the shown
     /// panel where the group is.
     pub float: bool,
+    /// The double arrow ([`collapse_button`](DockGroup::collapse_button)) was pressed this pass: the host closes the
+    /// flyout the group shows in.
+    pub collapse: bool,
     /// A panel tab was dragged out of the dock's windows.
     pub torn_off: Option<TornOff<PanelKey>>,
     /// A drag started on the group this pass: of the whole group on its band or its strip's empty room, or of a tab.
@@ -421,6 +429,7 @@ struct Reported {
     toggle_minimized: bool,
     title_double_pressed: bool,
     float: bool,
+    collapse: bool,
     torn_off: Option<TornOff<PanelKey>>,
     drag_started: bool,
     /// A drag started on the strip's empty room, which `finish` starts as a drag of the group.
@@ -509,6 +518,10 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// group shows in an iconic column's flyout, and the button floats its shown panel where the flyout is.
     #[prop(flag)]
     float_button: bool,
+    /// The header shows a double arrow before the panel menu button, which reports [`DockGroupOutput::collapse`]: the
+    /// group shows in the flyout of an iconic column at this edge, and the arrow points to the column.
+    #[prop(optional)]
+    collapse_button: Option<DockEdge>,
     /// The size of the panel menu button's glyph (`DockConfig::panel_menu_glyphs`).
     #[prop]
     panel_menu_glyphs: GlyphRole,
@@ -586,6 +599,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             menu_at_start: false,
             panel_menu_icon: IconId::new("more"),
             float_button: false,
+            collapse_button: None,
             panel_menu_glyphs: GlyphRole::Control,
             command_states: Vec::new(),
             extra: None,
@@ -745,6 +759,19 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         if self.float_button { cx.tokens.space.gap.item + cx.face(Self::float_face(cx.words::<DockWords>().float_panel.clone())).x } else { 0.0 }
     }
 
+    /// The face of the double arrow that collapses the flyout of a column at `edge`.
+    fn collapse_face(edge: DockEdge, rtl: bool, name: Label) -> IconButton<'static> {
+        IconButton::new(crate::collapse::chevrons(points_right(edge, true, rtl))).size(ControlSize::Sm).label(name)
+    }
+
+    /// The room the double arrow takes past the drag band, with the gap before it; none when it does not show.
+    fn collapse_room(&self, cx: &MeasureCx<'_, Self>) -> f32 {
+        // Both arrows are as wide, so the measure takes the one of a left-to-right layout.
+        self.collapse_button.map_or(0.0, |edge| {
+            cx.tokens.space.gap.item + cx.face(Self::collapse_face(edge, false, cx.words::<DockWords>().collapse_panel.clone())).x
+        })
+    }
+
     /// The least room the strip takes to show the shown tab's first letters: the tab as the strip builds it (icon,
     /// count, mark and close button) with only those letters of its title, and beside other tabs the overflow
     /// button, which is as wide as the tab is high.
@@ -838,10 +865,10 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         Sense::SURFACE
     }
 
-    /// The start-slot menu precedes the header. The end slot takes the band, the Float button, the trailing menu and
-    /// then Close, the menu last before Close. Centered titles align the buttons to the first line. A plain tab strip
-    /// puts the buttons at the strip's top, level with the tab labels' caps, as the "…" of the old tab strips did;
-    /// beside [`PanelTabLook::Pill`], [`PanelTabLook::PillCaption`], [`PanelTabLook::Block`] and
+    /// The start-slot menu precedes the header. The end slot takes the band, the Float button, the double arrow, the
+    /// trailing menu and then Close, the menu last before Close. Centered titles align the buttons to the first line. A
+    /// plain tab strip puts the buttons at the strip's top, level with the tab labels' caps, as the "…" of the old tab
+    /// strips did; beside [`PanelTabLook::Pill`], [`PanelTabLook::PillCaption`], [`PanelTabLook::Block`] and
     /// [`PanelTabLook::Underline`] tabs, in the strip's middle.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(mut slot) = cx.header_slot(HeaderEdge::End) else { return };
@@ -860,7 +887,8 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         let edge = self.menu_edge();
         let menu_room = if edge == HeaderEdge::End { self.menu_room(cx) } else { 0.0 };
         let float_room = self.float_room(cx);
-        let width = (slot.width() - menu_room - float_room).clamp(0.0, self.band_widths(cx.tokens).0);
+        let collapse_room = self.collapse_room(cx);
+        let width = (slot.width() - menu_room - collapse_room - float_room).clamp(0.0, self.band_widths(cx.tokens).0);
         let (band, rest) = flow.take_start(width);
         let sense = if self.movable { Sense::CLICK | Sense::DRAG } else { Sense::CLICK };
         let grip = cx.header_part(HeaderEdge::End, GRIP, band);
@@ -892,24 +920,26 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             Rect::from_min_size(egui::Pos2::new(end.left(), top), Vec2::new(end.width(), height))
         };
         // A trailing panel menu button takes the end, past the gap before it (none where the band takes that gap); the
-        // Float button the room before it.
+        // double arrow the room before it, and the Float button the room before that.
         let (menu, rest) = rest.take_end((menu_room - self.menu_gap(cx.tokens)).max(0.0));
-        if self.shows_menu_button() {
-            let button = if edge == HeaderEdge::Start {
-                let Some(mut start) = cx.header_slot(edge) else { return };
-                start.max.y = start.max.y.min(start.min.y + line);
-                Rect::from_center_size(start.center(), Vec2::new(start.width(), start.width().min(start.height())))
-            } else {
-                square(menu)
-            };
+        let shows_menu = self.shows_menu_button();
+        let menu_part = |cx: &mut PartsCx<'_, Self>, rect: Rect| {
             let _ = cx
-                .header_part(edge, MENU, button)
+                .header_part(edge, MENU, rect)
                 .sense(Sense::CLICK | Sense::FOCUS)
                 .focusable()
                 .toggles("panel_menu")
                 .tooltip(words.panel_menu.clone());
+        };
+        if shows_menu && edge == HeaderEdge::Start {
+            let Some(mut start) = cx.header_slot(edge) else { return };
+            start.max.y = start.max.y.min(start.min.y + line);
+            menu_part(cx, Rect::from_center_size(start.center(), Vec2::new(start.width(), start.width().min(start.height()))));
         }
-        let rest = if self.shows_menu_button() && edge == HeaderEdge::End { rest.take_end(gap).1 } else { rest };
+        let rest = if shows_menu && edge == HeaderEdge::End { rest.take_end(gap).1 } else { rest };
+        let (collapse, rest) = rest.take_end((collapse_room - gap).max(0.0));
+        let rest = if self.collapse_button.is_some() { rest.take_end(gap).1 } else { rest };
+        // Tab visits the parts in the order of these calls, which is their order on screen.
         if self.float_button {
             let float = rest.take_end((float_room - gap).max(0.0)).0;
             let _ = cx
@@ -917,6 +947,16 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
                 .sense(Sense::CLICK | Sense::FOCUS)
                 .focusable()
                 .tooltip(words.float_panel.clone());
+        }
+        if self.collapse_button.is_some() {
+            let _ = cx
+                .header_part(HeaderEdge::End, COLLAPSE, square(collapse))
+                .sense(Sense::CLICK | Sense::FOCUS)
+                .focusable()
+                .tooltip(words.collapse_panel.clone());
+        }
+        if shows_menu && edge == HeaderEdge::End {
+            menu_part(cx, square(menu));
         }
         if let Some(panel) = self.centered_close() {
             let width = (close_room - gap).max(0.0);
@@ -939,7 +979,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let words = cx.words::<DockWords>();
         // AccessKit traverses these sibling nodes in emission order.
-        let parts = if self.menu_edge() == HeaderEdge::Start { [MENU, GRIP, FLOAT, CLOSE] } else { [GRIP, FLOAT, MENU, CLOSE] };
+        let parts = if self.menu_edge() == HeaderEdge::Start { [MENU, GRIP, FLOAT, COLLAPSE, CLOSE] } else { [GRIP, FLOAT, COLLAPSE, MENU, CLOSE] };
         for part in parts.into_iter().filter(|part| cx.part_if_declared(*part).is_some()) {
             match part {
                 GRIP => {
@@ -959,6 +999,9 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
                 }
                 FLOAT => {
                     access.node(FLOAT, Role::BUTTON).name = Name::Text(words.float_panel.as_str().to_owned());
+                }
+                COLLAPSE => {
+                    access.node(COLLAPSE, Role::BUTTON).name = Name::Text(words.collapse_panel.as_str().to_owned());
                 }
                 CLOSE => {
                     if let Some(panel) = self.centered_close() {
@@ -1016,11 +1059,25 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         }
     }
 
-    /// The Float and panel menu buttons, over the header's band, and the group's frame, over the tabs and the body so
-    /// the strip's tabs meet it. The current group's outline goes over the body, so no surface the panel paints hides it.
+    /// The Float button, the double arrow and the panel menu button, over the header's band, and the group's frame,
+    /// over the tabs and the body so the strip's tabs meet it. The current group's outline goes over the body, so no
+    /// surface the panel paints hides it.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if cx.part_if_declared(FLOAT).is_some() {
             ui.face(FLOAT, Self::float_face(cx.words::<DockWords>().float_panel.clone()));
+        }
+        if let Some(edge) = self.collapse_button
+            && let Some(collapse) = cx.part_if_declared(COLLAPSE).map(|part| part.rect)
+        {
+            ui.face(COLLAPSE, Self::collapse_face(edge, cx.flow.is_rtl(), cx.words::<DockWords>().collapse_panel.clone()));
+            // A rule in the gap parts the arrow from the panel menu button beside it.
+            if self.menu_edge() == HeaderEdge::End
+                && let Some(menu) = cx.part_if_declared(MENU).map(|part| part.rect)
+            {
+                let (left, right) = if collapse.left() < menu.left() { (collapse, menu) } else { (menu, collapse) };
+                let x = (left.right() + right.left()) / 2.0;
+                ui.draw().rule(RuleKind::Divider, Pos2::new(x, collapse.top()), Pos2::new(x, collapse.bottom()));
+            }
         }
         if cx.part_if_declared(MENU).is_some() {
             ui.face(MENU, self.menu_face(cx.words::<DockWords>().panel_menu.clone()));
@@ -1062,6 +1119,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             }
         }
         self.reported.float |= cx.part_activated(FLOAT).is_some();
+        self.reported.collapse |= cx.part_activated(COLLAPSE).is_some();
         for handle in [GRIP, ITEMS_ROOM] {
             let Some(press) = cx.part_if_declared(handle).map(|part| part.press) else { continue };
             if handle == ITEMS_ROOM {
@@ -1130,6 +1188,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             toggle_minimized,
             title_double_pressed,
             float,
+            collapse,
             torn_off,
             drag_started,
             tabs,
@@ -1149,6 +1208,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             toggle_minimized,
             title_double_pressed,
             float,
+            collapse,
             torn_off,
             drag_started,
             tabs,
@@ -1165,14 +1225,14 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         Some(self.open.reborrow())
     }
 
-    /// The drag band, then the Float and panel menu buttons when they show, then a centered header's Close button, at
-    /// the header's end edge; a menu at the start edge reserves its room there. In a header too narrow for them, the
+    /// The drag band, then the Float button, the double arrow and the panel menu button when they show, then a centered
+    /// header's Close button, at the header's end edge; a menu at the start edge reserves its room there. In a header too narrow for them, the
     /// host's items and the tabs' room (`tabs_keep`), the band narrows to its least (`band_widths`), so the shown tab
     /// stays visible. Items after the tabs count with the room they reserve (`end_items_line`). Items before them count
     /// with the width the header last handed forward for them; before it has, they count as none.
     fn header_parts(&self, cx: &MeasureCx<'_, Self>) -> HeaderParts {
         let menu = self.menu_room(cx);
-        let float = self.float_room(cx);
+        let float = self.float_room(cx) + self.collapse_room(cx);
         let close = self.close_room(cx);
         let (band, least) = self.band_widths(cx.tokens);
         if self.menu_edge() == HeaderEdge::Start {
