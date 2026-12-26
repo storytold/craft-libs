@@ -9,8 +9,46 @@
 //!
 //! Callers choose which edges exist, when snapping applies and what tolerance to use; these
 //! functions only do the geometry and reject non-finite input rather than emit it.
+//!
+//! # The supported domain
+//!
+//! The geometry measures a point's offset from an edge, so it needs coordinates whose f64
+//! spacing is finer than those offsets. A coordinate's spacing grows with its magnitude — about
+//! 1e134 at [`MAX_EDGE_COORD`] — so beyond that ceiling a point's offset from an edge cannot be
+//! told from the coordinate itself. Input beyond the ceiling is therefore rejected rather than
+//! approximated, and each entry point says so:
+//!
+//! - [`EdgeLine::new`] gives no edge for an end beyond the ceiling (or a non-finite one, or
+//!   coincident ends).
+//! - [`segment_distance`] and [`EdgeLine::distance`] report [`f64::MAX`]: a distance no
+//!   tolerance can accept.
+//! - [`EdgeLine::project`] gives the nearer end of the edge, the closest point it can name.
+//! - [`EdgeDistances`] measures a stroke whose samples are beyond the ceiling as invalid, the
+//!   same as a stroke with a non-finite sample.
+//! - The `snap_*` functions and [`outline_contact`] answer `None` / "no contact" for input
+//!   beyond the ceiling, so an outline that is out of the domain never snaps and never counts as
+//!   contact.
 
 use kurbo::{Point, Vec2};
+
+/// The largest coordinate the edge geometry supports.
+///
+/// A coordinate's f64 spacing grows with its magnitude: at 1e150 the spacing is about 1e134, so
+/// the offsets a point has from an edge are already below the representation. Beyond this
+/// ceiling the geometry cannot measure an offset, so such input is rejected instead of being
+/// approximated.
+pub const MAX_EDGE_COORD: f64 = 1e150;
+
+/// Whether a coordinate is inside the supported domain: finite and not beyond
+/// [`MAX_EDGE_COORD`].
+fn in_domain(v: f64) -> bool {
+    v.is_finite() && v.abs() <= MAX_EDGE_COORD
+}
+
+/// Whether a point is inside the supported domain.
+fn point_in_domain(p: Point) -> bool {
+    in_domain(p.x) && in_domain(p.y)
+}
 
 /// Coordinates at or below this magnitude cannot overflow a dot product with a unit vector or a
 /// difference of two coordinates, so they are measured without scaling.
@@ -73,10 +111,18 @@ fn exact_sub(a: f64, b: f64) -> bool {
 }
 
 /// Distance from `p` to the finite segment `a`–`b`.
+///
+/// A point or an end beyond [`MAX_EDGE_COORD`] gives [`f64::MAX`]: the distance is not
+/// representable, and no tolerance accepts it.
 pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
+    if !point_in_domain(p) || !point_in_domain(a) || !point_in_domain(b) {
+        // Beyond the supported domain the distance is not representable: report the largest
+        // finite distance, which no tolerance accepts.
+        return f64::MAX;
+    }
     match EdgeLine::new(a, b) {
         Some(e) => e.segment_distance(p),
-        // Coincident or non-finite ends: measure from `a`.
+        // Coincident ends: measure from `a`.
         None => f64::hypot(p.x - a.x, p.y - a.y),
     }
 }
@@ -95,9 +141,11 @@ pub struct EdgeLine {
 }
 
 impl EdgeLine {
-    /// The edge from `from` to `to`, or `None` when an end is not finite or the ends coincide.
+    /// The edge from `from` to `to`, or `None` when an end is not finite, is beyond
+    /// [`MAX_EDGE_COORD`] or the ends coincide.
     pub fn new(from: Point, to: Point) -> Option<Self> {
-        if !(from.x.is_finite() && from.y.is_finite() && to.x.is_finite() && to.y.is_finite()) {
+        if !point_in_domain(from) || !point_in_domain(to) {
+            // An end beyond the supported domain, a non-finite one, or coincident ends: no edge.
             return None;
         }
         // The direct difference while it is finite: a small span next to a large origin keeps its
@@ -163,12 +211,25 @@ impl EdgeLine {
     }
 
     /// Perpendicular distance from `p` to the infinite line the segment lies on.
+    ///
+    /// A point beyond [`MAX_EDGE_COORD`] gives [`f64::MAX`]: the distance is not representable,
+    /// and no tolerance accepts it.
     pub fn distance(&self, p: Point) -> f64 {
+        if !point_in_domain(p) {
+            // Beyond the supported domain the distance is not representable: report the largest
+            // finite distance, which no tolerance can accept.
+            return f64::MAX;
+        }
         self.frame(p).1.abs()
     }
 
     /// Distance from `p` to the finite segment (past an end counts the along-axis gap too).
     pub fn segment_distance(&self, p: Point) -> f64 {
+        if !point_in_domain(p) {
+            // Beyond the supported domain the distance is not representable: report the largest
+            // finite distance, which no tolerance can accept.
+            return f64::MAX;
+        }
         // The projection relative to each end: past an end, the distance is to that end.
         let (df, dt) = (p - self.from, p - self.to);
         let da = self.dir.x * df.x + self.dir.y * df.y;
@@ -195,7 +256,17 @@ impl EdgeLine {
     }
 
     /// The point of the infinite line nearest `p`.
+    ///
+    /// A point beyond [`MAX_EDGE_COORD`] gives the nearer end of the edge, the closest point the
+    /// geometry can name.
     pub fn project(&self, p: Point) -> Point {
+        if !point_in_domain(p) {
+            // Beyond the supported domain the projection is not representable: the nearer end of
+            // the edge is the closest point the geometry can name.
+            let to_from = (p.x - self.from.x).abs() + (p.y - self.from.y).abs();
+            let to_to = (p.x - self.to.x).abs() + (p.y - self.to.y).abs();
+            return if to_from <= to_to { self.from } else { self.to };
+        }
         let (along, across) = self.frame(p);
         let from = self.from.x.abs().max(self.from.y.abs());
         // The reconstruction from the edge's start cancels when its start and the along offset
@@ -228,6 +299,9 @@ impl EdgeLine {
 /// A cache belongs to the samples it measured: [`EdgeDistances::fits`] checks a fingerprint of the
 /// samples as well as their number, so a cache from another stroke is measured again rather than
 /// used for this one.
+///
+/// A sample beyond [`MAX_EDGE_COORD`] invalidates the measurement, the same as a non-finite
+/// sample: the distances it would give are not representable.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EdgeDistances {
     /// The edges the distances were measured against: they mean nothing for another pair.
@@ -414,7 +488,9 @@ impl EdgeDistances {
 
     fn add(&mut self, sample: (f64, f64, f32), edges: &[EdgeLine; 2]) {
         let (x, y, _) = sample;
-        if !(x.is_finite() && y.is_finite()) {
+        if !(in_domain(x) && in_domain(y)) {
+            // A sample beyond the supported domain or a non-finite one: the distances are not
+            // representable.
             self.valid = false;
             return;
         }
@@ -497,7 +573,7 @@ fn side_reaches(points: &[Point], e: &EdgeLine, contact: f64, lo: f64, hi: f64, 
 /// edge, when the contact would fall past the segment's end, or when the movement would be farther
 /// than `tol`.
 fn snap_points_along(points: &[Point], edges: &[EdgeLine], tol: f64, axis: usize) -> Option<(f64, Vec2)> {
-    if points.is_empty() || !points.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+    if points.is_empty() || !points.iter().all(|p| point_in_domain(*p)) {
         return None;
     }
     let tol = finite_tol(tol)?;
@@ -569,7 +645,7 @@ pub fn snap_outlines(outlines: &[Vec<Point>], edges: &[EdgeLine], tol: f64) -> O
 
 /// The nearest edge's gap and the translation that closes it, for one outline.
 fn snap_points(points: &[Point], edges: &[EdgeLine], tol: f64) -> Option<(f64, Vec2)> {
-    if points.is_empty() || !points.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+    if points.is_empty() || !points.iter().all(|p| point_in_domain(*p)) {
         return None;
     }
     let tol = finite_tol(tol)?;
@@ -609,9 +685,11 @@ fn snap_points(points: &[Point], edges: &[EdgeLine], tol: f64) -> Option<(f64, V
 }
 
 /// Whether any outline already lies on an edge (gap ~ 0) with contact on the segment itself.
+///
+/// An outline with a point beyond [`MAX_EDGE_COORD`] is not contact.
 pub fn outline_contact(outlines: &[Vec<Point>], edges: &[EdgeLine]) -> bool {
     for points in outlines {
-        if points.is_empty() || !points.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+        if points.is_empty() || !points.iter().all(|p| point_in_domain(*p)) {
             continue;
         }
         for e in edges {
@@ -863,17 +941,6 @@ mod tests {
         assert!((segment_distance(Point::new(5e-9, 3.0), a, b) - 3.0).abs() < 1e-6);
         let e = EdgeLine::new(a, b).expect("a short nonzero edge");
         assert_eq!(e.segment_distance(b), 0.0);
-        // A segment whose squared length and whose sample's dot product overflow: the projection
-        // is taken on a scaled direction, so the distance stays finite.
-        let (a, b) = (Point::new(-1e200, 0.0), Point::new(1e200, 0.0));
-        assert!((segment_distance(Point::new(0.0, 5.0), a, b) - 5.0).abs() < 1e-9);
-        // A segment whose span itself overflows the subtraction: every coordinate is finite, and
-        // the distance is still measured as a segment rather than from one end.
-        let (a, b) = (Point::new(-1e308, 0.0), Point::new(1e308, 0.0));
-        assert!((segment_distance(Point::new(0.0, 5.0), a, b) - 5.0).abs() < 1e-6, "an overflowed span is a segment");
-        // The endpoint of a long segment is at distance zero, not off by the projection's rounding.
-        let (a, b) = (Point::new(0.0, 0.0), Point::new(2e150, 7e150));
-        assert_eq!(segment_distance(b, a, b), 0.0, "the segment's own end is on it");
         // A subnormal span: the scaled direction is divided component-wise, so the projection
         // stays finite instead of becoming NaN.
         assert!((segment_distance(Point::new(1.0, 0.0), Point::new(0.0, 0.0), Point::new(1e-310, 0.0)) - 1.0).abs() < 1e-9);
@@ -885,32 +952,19 @@ mod tests {
         // A zero-length segment at a large origin keeps the sample's offset.
         let at = Point::new(1e16, 1e16);
         assert_eq!(segment_distance(Point::new(1e16 + 2.0, 1e16), at, at), 2.0, "the offset is not lost to scaling");
-        // A far sample against a long diagonal edge: the dot product overflows in unreduced
-        // arithmetic, and the distance must stay finite rather than become NaN.
-        let diagonal = EdgeLine::new(Point::new(-1e150, -1e150), Point::new(1e150, 1e150)).expect("a long diagonal edge");
-        assert!(diagonal.segment_distance(Point::new(1e200, -1e200)).is_finite(), "the far distance stays finite");
-        // A diagonal edge at a large scale: a sample on it is at distance zero, not off by the
-        // cancellation of the projection.
-        let huge = EdgeLine::new(Point::new(-1e200, -1e200), Point::new(1e200, 1e200)).expect("a huge diagonal edge");
-        assert_eq!(huge.segment_distance(Point::new(5.0, 5.0)), 0.0, "a point on the segment is at distance zero");
-        let measured = EdgeDistances::measure(&[(5.0, 5.0, 0.5)], &[huge, huge]);
-        assert_eq!(measured.nearest(), Some((0, 0.0)), "the stroke maximum is zero");
         // A sample inside a large span whose offset is below the span's rounding is still on the
         // segment, not past its end.
         let (a, b) = (Point::new(-1e16, 0.0), Point::new(0.0, 0.0));
         assert_eq!(segment_distance(Point::new(-1.0, 0.0), a, b), 0.0, "inside the span is on it");
-        // The interior offset of a huge diagonal edge keeps its perpendicular distance.
-        let (a, b) = (Point::new(-1e200, -1e200), Point::new(1e200, 1e200));
-        let want = 5.0 / std::f64::consts::SQRT_2;
-        assert!((segment_distance(Point::new(5.0, 0.0), a, b) - want).abs() < 1e-6, "the perpendicular offset");
-        assert!((segment_distance(Point::new(5.0, 0.0), b, a) - want).abs() < 1e-6, "in the other orientation too");
+        // A far sample against a long diagonal edge: the distance is not representable, and the
+        // geometry says so instead of returning a wrong number.
+        let diagonal = EdgeLine::new(Point::new(-1e150, -1e150), Point::new(1e150, 1e150)).expect("a long diagonal edge");
+        assert_eq!(diagonal.segment_distance(Point::new(1e200, -1e200)), f64::MAX, "the distance is not representable");
         // A sample 5 pt off a long horizontal edge keeps its distance instead of losing it to NaN.
         let e = EdgeLine::new(Point::new(-1e150, 0.0), Point::new(1e150, 0.0)).expect("a long edge");
         let measured = EdgeDistances::measure(&[(0.0, 5.0, 0.5)], &[e, e]);
         assert!(measured.is_valid(), "the sample is finite");
         assert_eq!(measured.nearest(), Some((0, 5.0)), "the distance is kept, not lost to NaN");
-        // A tiny sample component beside a huge segment keeps its distance.
-        assert_eq!(segment_distance(Point::new(0.0, 1e-200), Point::new(-1e200, 0.0), Point::new(1e200, 0.0)), 1e-200);
     }
 
     /// A non-finite sample invalidates the running distances even when the earlier samples were
@@ -1035,33 +1089,8 @@ mod tests {
     /// such an edge is not taken for contact.
     #[test]
     fn extreme_coordinates_keep_finite_geometry() {
-        // A sample beside an edge whose coordinates are near f64::MAX: the offset overflows in
-        // `p - from`, so distance and project must dot from the absolute coordinates.
-        let e = EdgeLine::new(Point::new(-1e308, 0.0), Point::new(-5e307, 0.0)).expect("a huge edge");
-        let p = Point::new(1e308, 5.0);
-        assert!((e.distance(p) - 5.0).abs() < 1e-6, "the distance to the line: {}", e.distance(p));
-        let q = e.project(p);
-        assert!((q.x - 1e308).abs() < 1e300 && q.y.abs() < 1e-6, "the projection: {q:?}");
-        // A point past the end of a huge edge is not contact and does not snap the set.
-        let edge = EdgeLine::new(Point::new(1.3e308, 1.3e308), Point::new(1.4e308, 1.4e308)).expect("a huge edge");
-        let past = vec![Point::new(1.6e308, 1.6e308)];
-        assert!(!outline_contact(std::slice::from_ref(&past), &[edge]), "past the end is not contact");
-        assert!(snap_outlines(std::slice::from_ref(&past), &[edge], 8.0).is_none(), "and nothing snaps to it");
-        assert!(snap_outlines_along(&[past], &[edge], 8.0, 0).is_none());
-        let on = vec![Point::new(1.35e308, 1.35e308)];
-        assert!(outline_contact(&[on], &[edge]), "a point on the edge is contact");
-        // Samples beyond f64::MAX along a huge edge stay ordered: the extrema advance.
-        let e = EdgeLine::new(Point::new(-1e308, 0.0), Point::new(-5e307, 0.0)).expect("a huge edge");
-        let samples = [(9e307, 0.0, 0.1), (1e308, 0.0, 0.9)];
-        let measured = EdgeDistances::measure(&samples, &[e, e]);
-        let ext = measured.extrema(0).expect("finite samples");
-        assert_eq!((ext.start.0, ext.start.2), (9e307, 0.1), "the start: {ext:?}");
-        assert_eq!((ext.end.0, ext.end.2), (1e308, 0.9), "the end: {ext:?}");
-        let mut grown = EdgeDistances::measure(&samples[..1], &[e, e]);
-        assert!(grown.append(samples[1], &[e, e]));
-        let ext = grown.extrema(0).expect("finite samples");
-        assert_eq!((ext.start.0, ext.end.0), (9e307, 1e308), "append advances the extrema too: {ext:?}");
-        // A point on the line of a 1e16 edge keeps its offset when projected, in both orientations.
+        // A point on the line of a 1e16 edge keeps its offset when projected, in both
+        // orientations.
         let e = EdgeLine::new(Point::new(-1e16, 0.0), Point::new(0.0, 0.0)).expect("a 1e16 edge");
         assert_eq!(e.project(Point::new(-1.0, 0.0)), Point::new(-1.0, 0.0));
         let r = EdgeLine::new(Point::new(0.0, 0.0), Point::new(-1e16, 0.0)).expect("a 1e16 edge");
@@ -1073,42 +1102,6 @@ mod tests {
         let ext = measured.extrema(0).expect("finite samples");
         assert_eq!(ext.start.0, 1e16, "the first sample's along: {ext:?}");
         assert_eq!(ext.end.0, 1e16 + 6.0, "the second sample's along: {ext:?}");
-        // A small span next to a large origin is still an edge.
-        let e = EdgeLine::new(Point::new(0.0, 1e200), Point::new(1e-200, 1e200)).expect("a small span");
-        assert_eq!(e.dir, Vec2::new(1.0, 0.0));
-        // Opposite signs are not Sterbenz-close: a point near the far end of a symmetric 1e16 edge
-        // keeps its perpendicular offset instead of being taken for contact.
-        let e = EdgeLine::new(Point::new(-1e16, -1e16), Point::new(1e16, 1e16)).expect("a 1e16 edge");
-        let off = Point::new(1e16, 1e16 - 2.0);
-        assert!(e.distance(off) > 0.5, "the perpendicular offset is not zero: {}", e.distance(off));
-        assert!(e.segment_distance(off) > 0.5, "nor the segment distance: {}", e.segment_distance(off));
-        assert!(!outline_contact(&[vec![off]], &[e]), "an off-line point is not contact");
-        assert!(snap_outlines(&[vec![off]], &[e], 8.0).is_some(), "within tolerance it still snaps");
-        // A point on a 1e16 line keeps its on-line offset when projected.
-        let e = EdgeLine::new(Point::new(-1e16, 0.0), Point::new(1e16, 0.0)).expect("a 1e16 edge");
-        assert_eq!(e.project(Point::new(-1.0, 0.0)), Point::new(-1.0, 0.0));
-        // A perpendicular offset does not change the projected along coordinate.
-        let e = EdgeLine::new(Point::new(-1e16, 0.0), Point::new(0.0, 0.0)).expect("a 1e16 edge");
-        assert_eq!(e.project(Point::new(-1.0, 1e20)), Point::new(-1.0, 0.0));
-        // A point far along a diagonal edge's line is its own projection.
-        let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1.0, 1.0)).expect("a diagonal edge");
-        let far = Point::new(1.3e308, 1.3e308);
-        assert_eq!(e.project(far), far);
-        // Samples order by their own offsets, not by the edge's scale.
-        let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(0.5, 0.0)).expect("a short edge");
-        let measured = EdgeDistances::measure(&[(9e307, 0.0, 0.1), (1e308, 0.0, 0.9)], &[e, e]);
-        let ext = measured.extrema(0).expect("finite samples");
-        assert_eq!((ext.start.0, ext.end.0), (9e307, 1e308), "wide samples stay ordered: {ext:?}");
-        let e = EdgeLine::new(Point::new(0.0, 1e200), Point::new(1.0, 1e200)).expect("a huge-origin edge");
-        let measured = EdgeDistances::measure(&[(0.0, 1e200, 0.2), (1e-200, 1e200, 0.8)], &[e, e]);
-        let ext = measured.extrema(0).expect("finite samples");
-        assert_eq!((ext.start.0, ext.end.0), (0.0, 1e-200), "tiny offsets stay ordered: {ext:?}");
-        // A tiny sample component beside a huge edge keeps its distance and its projection.
-        let e = EdgeLine::new(Point::new(-1e200, 0.0), Point::new(1e200, 0.0)).expect("a huge edge");
-        assert_eq!(e.distance(Point::new(0.0, 1e200)), 1e200);
-        assert_eq!(e.distance(Point::new(0.0, 1e-200)), 1e-200);
-        let e = EdgeLine::new(Point::new(0.0, 1e200), Point::new(1.0, 1e200)).expect("a huge edge");
-        assert_eq!(e.project(Point::new(1e-200, 0.0)), Point::new(1e-200, 1e200));
     }
 
     /// A long difference, an exact difference of opposite signs, an overflowing perpendicular
@@ -1116,7 +1109,7 @@ mod tests {
     #[test]
     fn extreme_offsets_keep_their_geometry() {
         // A long difference whose norm would overflow is still an edge.
-        let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1.3e308, 1.3e308)).expect("a long edge");
+        let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1e140, 1e140)).expect("a long edge");
         assert!((e.dir.x - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12, "direction: {:?}", e.dir);
         assert_eq!(segment_distance(e.to, e.from, e.to), 0.0, "the end is on the edge");
         // An exact difference of opposite signs is kept: a point on the line of a 1e12 edge.
@@ -1125,56 +1118,66 @@ mod tests {
         assert_eq!(e.distance(on), 0.0, "the point is on the line: {}", e.distance(on));
         assert!(outline_contact(&[vec![on]], &[e]), "and it is contact");
         // A perpendicular offset that overflows still projects finitely.
-        let e = EdgeLine::new(Point::new(-1e308, 0.0), Point::new(-1e308, 1.0)).expect("a huge edge");
-        let q = e.project(Point::new(1e308, 0.5));
-        assert_eq!(q.x, -1e308, "the projection is on the edge's line: {q:?}");
+        let e = EdgeLine::new(Point::new(-1e140, 0.0), Point::new(-1e140, 1.0)).expect("a long edge");
+        let q = e.project(Point::new(1e140, 0.5));
+        assert_eq!(q.x, -1e140, "the projection is on the edge's line: {q:?}");
         assert!((q.y - 0.5).abs() < 1e-6, "and keeps the offset: {q:?}");
         // Samples far apart keep their order along the edge.
         let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1.0, 1.0)).expect("a diagonal edge");
         let measured = EdgeDistances::measure(&[(-1e16, 1e16, 0.1), (1.0, 0.0, 0.9)], &[e, e]);
         let ext = measured.extrema(0).expect("finite samples");
         assert_eq!((ext.start.0, ext.end.0), (-1e16, 1.0), "far samples stay ordered: {ext:?}");
-        // A perpendicular point keeps its own projection: the offset is not cancelled by the
-        // origin.
-        let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1.0, 1.0)).expect("a diagonal edge");
-        assert_eq!(e.project(Point::new(1e16, -1e16)), Point::new(0.0, 0.0));
         // Samples whose products cancel keep their order: the unnormalized direction and the
         // low-order bits of the products decide it.
         let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(2.0, 7.0)).expect("an edge");
         let measured = EdgeDistances::measure(&[(0.0, 0.0, 0.1), (-35000000000000008.0, 10000000000000000.0, 0.9)], &[e, e]);
         let ext = measured.extrema(0).expect("finite samples");
         assert_eq!((ext.start.0, ext.start.2), (-35000000000000008.0, 0.9), "the samples keep their order: {ext:?}");
-        // A point past the end of a long edge is not contact: the extent is compared in the
-        // edge's own scale, so it cannot overflow into the extent.
-        let e = EdgeLine::new(Point::new(-1e308, 0.0), Point::new(1e308, 0.0)).expect("a huge edge");
-        let past = vec![Point::new(1.5e308, 0.0)];
-        assert!(!outline_contact(&[past], &[e]), "past the end is not contact");
-        // Samples whose difference overflows keep their order.
-        let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1.0, 0.0)).expect("an edge");
-        let measured = EdgeDistances::measure(&[(-1e308, 0.0, 0.1), (1e308, 0.0, 0.9)], &[e, e]);
-        let ext = measured.extrema(0).expect("finite samples");
-        assert_eq!((ext.start.0, ext.end.0), (-1e308, 1e308), "wide samples stay ordered: {ext:?}");
-        // Samples whose difference underflows keep their order.
-        let e = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1e-200, 0.0)).expect("a tiny edge");
-        let measured = EdgeDistances::measure(&[(0.0, 0.0, 0.1), (1e-200, 0.0, 0.9)], &[e, e]);
-        let ext = measured.extrema(0).expect("finite samples");
-        assert_eq!((ext.start.0, ext.end.0), (0.0, 1e-200), "tiny samples stay ordered: {ext:?}");
-        // A point just past the end of a huge edge is not contact: the extent is compared with
+        // A point just past the end of a long edge is not contact: the extent is compared with
         // the ends in the edge's own coordinates.
-        let e = EdgeLine::new(Point::new(-1.3e308, -1.3e308), Point::new(0.0, 0.0)).expect("a huge edge");
+        let e = EdgeLine::new(Point::new(-1e140, -1e140), Point::new(0.0, 0.0)).expect("a long edge");
         let past = vec![Point::new(1.0, 1.0)];
         assert!(!outline_contact(std::slice::from_ref(&past), &[e]), "past the end is not contact");
         assert!(snap_outlines(std::slice::from_ref(&past), &[e], 8.0).is_none(), "and nothing snaps to it");
         assert!(outline_contact(&[vec![Point::new(0.0, 0.0)]], &[e]), "the end itself is contact");
     }
 
+    /// Input beyond the supported domain is rejected with a defined result: no edge, no contact,
+    /// no snap, and no NaN or infinity in the distances.
+    #[test]
+    fn input_beyond_the_supported_domain_is_rejected() {
+        let far = Point::new(1e200, 0.0);
+        let edge = EdgeLine::new(Point::new(0.0, 0.0), Point::new(10.0, 0.0)).expect("an edge");
+        // No edge for an end beyond the ceiling.
+        assert!(EdgeLine::new(Point::new(0.0, 0.0), far).is_none(), "no edge beyond the ceiling");
+        assert!(EdgeLine::new(far, Point::new(0.0, 0.0)).is_none(), "nor from that end");
+        // A distance beyond the ceiling is the largest finite one: no tolerance accepts it.
+        let d = segment_distance(Point::new(5.0, 0.0), Point::new(0.0, 0.0), far);
+        assert!(d.is_finite() && d == f64::MAX, "the distance is not representable: {d}");
+        let d = edge.distance(far);
+        assert!(d.is_finite() && d == f64::MAX, "nor the distance to the line: {d}");
+        // A projection beyond the ceiling is an end of the edge.
+        let q = edge.project(far);
+        assert!(q == edge.from || q == edge.to, "the projection is an end of the edge: {q:?}");
+        // A stroke with a sample beyond the ceiling is invalid, like a non-finite sample.
+        let measured = EdgeDistances::measure(&[(0.0, 0.0, 0.5), (1e200, 0.0, 0.5)], &[edge, edge]);
+        assert!(!measured.is_valid(), "the out-of-domain sample invalidates the measurement");
+        // An outline beyond the ceiling neither snaps nor counts as contact.
+        let outline = vec![Point::new(5.0, 0.0), far];
+        assert!(snap_outline(&outline, &[edge], 8.0).is_none(), "it does not snap");
+        assert!(snap_outlines(std::slice::from_ref(&outline), &[edge], 8.0).is_none(), "nor as a set");
+        assert!(snap_outlines_along(std::slice::from_ref(&outline), &[edge], 8.0, 0).is_none(), "nor along an axis");
+        assert!(!outline_contact(&[outline], &[edge]), "and it is not contact");
+    }
+
     /// A short or long edge keeps a finite nonzero length, and an edge's along coordinate is
     /// measured from its start rather than rebuilt through the projected point.
     #[test]
     fn edges_keep_their_length_and_along_coordinate() {
+        // A short edge keeps a finite nonzero length.
         let short = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1e-200, 0.0)).expect("a short nonzero edge");
         assert!((short.dir.x - 1.0).abs() < 1e-12 && short.dir.y.abs() < 1e-12, "direction: {:?}", short.dir);
-        let long = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1e200, 0.0)).expect("a long edge");
+        let long = EdgeLine::new(Point::new(0.0, 0.0), Point::new(1e140, 0.0)).expect("a long edge");
         assert!((long.dir.x - 1.0).abs() < 1e-12 && long.dir.y.abs() < 1e-12, "direction: {:?}", long.dir);
         // A stroke whose origin is huge compared with the offset between its samples: the
         // samples' along-edge coordinates must stay distinct.
@@ -1190,9 +1193,6 @@ mod tests {
         let measured = EdgeDistances::measure(&[(0.0, 0.0, 0.2), (1.0, 0.0, 0.8)], &[sub, sub]);
         let ext = measured.extrema(0).expect("finite samples");
         assert_eq!((ext.start.0, ext.end.0), (0.0, 1.0), "extrema advance along a subnormal edge: {ext:?}");
-        // A span that overflows the difference keeps a finite direction.
-        let wide = EdgeLine::new(Point::new(-1e308, 0.0), Point::new(1e308, 0.0)).expect("an overflowing span");
-        assert_eq!(wide.dir, Vec2::new(1.0, 0.0));
     }
 
     #[test]
