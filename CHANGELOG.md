@@ -1215,6 +1215,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A confined folder is the one its path leads to when `set_confined_dirs` is called. Replacing the folder by a link
   later no longer takes the link's target in; call `set_confined_dirs` again for a folder that moved.
 
+### craft-font-marks: a font in a confined folder is matched only from inside it
+
+- `FaceIndex::update` opens a font file found in a folder set with `Catalog::set_confined_dirs` with the same check as
+  the catalog's loads. A link put in the file's place after the scan, to a file of the same size and modification time,
+  gave the face the id of the font outside the folder. A rebuild of the index now leaves such a face out until its own
+  file is back. Apps change nothing.
+- `FaceInfo::read_suitcase_fonts` in craft-font-catalog reads every font of a face's Mac suitcase font with that check.
+  An app that calls `read_suitcase_fonts` with `FaceInfo::path` calls it instead.
+- `FaceInfo::is_confined` tells whether a face was found in a confined folder. An app that keeps what it reads of font
+  files by path keeps confined faces apart from the others.
+
 ### craft-ui-panels, craft-ui-patterns: a toolbar that leaves the bottom of the window resizes by steps again
 
 - A panel with a `DockGrid` that `DockArea` moves out of a frame, such as the bottom of the window, or out of a group it
