@@ -812,6 +812,8 @@ impl DialogHost {
                 continue;
             }
             let place = self.stack.ids().position(|open| open == id).unwrap_or_default();
+            // The overlay stack in a separate viewport cannot disable this window for a modal above it.
+            let blocked = self.stack.ids().skip(place + 1).any(|above| self.position_by_id(above).is_some_and(|i| !self.open[i].modeless()));
             // Each document window has its own host and opens the same dialog under the same key: its window's id
             // takes the document window's, or two documents' panels would share one OS window.
             let viewport = egui::ViewportId::from_hash_of(("craft_windowed_dialog", ctx.viewport_id(), id, serial));
@@ -829,8 +831,9 @@ impl DialogHost {
             if let Some(at) = at_pos {
                 builder = builder.with_position(at);
             }
+            builder = builder.with_close_button(!blocked);
             let shown = ctx.try_show_viewport_immediate(viewport, builder, |ui, _| {
-                let close = ui.input(|i| i.viewport().close_requested());
+                let close = !blocked && ui.input(|i| i.viewport().close_requested());
                 let DialogHost { stack, open, key_values, .. } = &mut *self;
                 let dialog = &mut open[at];
                 let opener = dialog.opener;
@@ -840,12 +843,16 @@ impl DialogHost {
                 let margin = egui::Margin::same(WINDOW_MARGIN);
                 let framed = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
                     let (shown, drawn) = crate::runtime::overlay::stack_place_from(ui, place, id, id.with(0usize), opener, |ui| {
-                        let answer = match values {
-                            Some(values) => {
-                                crate::runtime::env::with_env(ui, |overrides| overrides.values = values, |ui| dialog.show_erased(ui, stack))
-                            }
-                            None => dialog.show_erased(ui, stack),
-                        };
+                        let answer = crate::runtime::env::with_env(
+                            ui,
+                            |overrides| {
+                                overrides.enabled = Some(!blocked);
+                                if let Some(values) = values {
+                                    overrides.values = values;
+                                }
+                            },
+                            |ui| dialog.show_erased(ui, stack),
+                        );
                         (answer, ui.min_rect())
                     });
                     // The stack place is a child that takes no space in the frame; the frame measures what it drew.
