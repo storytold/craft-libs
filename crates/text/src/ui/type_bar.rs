@@ -1,7 +1,7 @@
 //! `TypeBar`: the type tool's options bar, the family, style, size, alignment, colour and panels buttons in one
 //! strip.
 
-use craft_behavior::{EditEvent, IconId, Preview};
+use craft_behavior::{EditEvent, EditEvents, IconId, Preview};
 use craft_theme::Srgba;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::choice::Swatch;
@@ -104,7 +104,7 @@ impl Outcome for TypeBarOutput {
 /// the colour well, Warp Text and the panels button. Show it as children of the app's `Bar::new(label,
 /// BarKind::Options)`. The alignment buttons show the vertical glyphs when `orientation` is `Some(Vertical)`. The size
 /// changes when its typed or stepped text commits (Enter, Tab, a click elsewhere), not on each key; Escape puts the
-/// text back.
+/// text back. Enter over an emptied size takes the smallest one, with no report.
 #[must_use = "show the bar with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct TypeBar<'a> {
@@ -264,6 +264,10 @@ impl<'a> TypeBar<'a> {
             };
             // The size changes when its typed or stepped text commits, not on each key.
             let (event, _, alerts) = lengths.row_with_alert(ui, size, decimals, report);
+            // Enter over an emptied size takes the smallest one, with no report (photocraft#28401). Leaving the field
+            // emptied keeps the size.
+            let smallest = alerts.emptied.then_some(*BAR_SIZE_RANGE.start());
+            let event: EditEvents<_> = event.into_iter().map(|event| event.map(|size| size.or(smallest))).collect();
             size_out_of_range = alerts.out_of_range;
             size_invalid_entry = alerts.invalid_entry;
             edits.extend(number_change(event, CharacterChange::Size).into_iter().map(|event| event.map(TypeBarChange::Character)));

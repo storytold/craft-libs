@@ -241,8 +241,21 @@ fn builder_from_gaps_impl(
     let filled = if has_open || bridged {
         None
     } else {
-        // Where an outline crosses itself its edges run through filled areas too.
-        crate::pathfinder::undivided_regions(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES).or_else(|| filled_faces(&inputs, precision))
+        // Where an outline crosses itself its edges run through filled areas too, and where
+        // outlines touch inside another shape only the map parts the areas on either side.
+        let parted = |regions: &[Region]| {
+            let mut spare: HashMap<&[usize], isize> = HashMap::new();
+            for r in regions {
+                *spare.entry(&r.sources).or_default() += 1;
+            }
+            for f in faces.iter().filter(|f| !f.sources.is_empty()) {
+                *spare.entry(&f.sources).or_default() -= 1;
+            }
+            spare.values().any(|&n| n < 0)
+        };
+        crate::pathfinder::undivided_regions(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES)
+            .filter(|r| !parted(r))
+            .or_else(|| filled_faces(&inputs, precision))
     };
     let regions = match filled {
         // The filled areas, then the gaps.
@@ -482,6 +495,7 @@ fn run_end(sp: &SubPath, p: Point, from: f64, ahead: bool, tol: f64) -> Option<f
         }
         // One curve can pass `p` twice, so look again before each pass found.
         let mut found = None;
+        #[expect(clippy::while_float, reason = "each turn but the last takes a pass by `p`, 1e-9 or more, off the stretch")]
         while hi - lo > 1e-12 {
             let near = seg.subsegment(lo - k as f64..hi - k as f64).nearest(p, 1e-9);
             if near.distance_sq.sqrt() > tol {

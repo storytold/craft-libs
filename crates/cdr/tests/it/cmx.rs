@@ -1,7 +1,9 @@
-//! Reading synthetic `.cmx` files built from the layouts in `PROVENANCE.md` (R53 to R63), and
+//! Reading synthetic `.cmx` files built from the layouts in `PROVENANCE.md` (R53 to R63, R106), and
 //! hostile ones.
 
-use craft_cdr::model::{Cap, Color, Geometry, Join, LeftOut, Object, Page, Shape};
+use std::sync::Arc;
+
+use craft_cdr::model::{Arrowheads, Cap, Color, Geometry, Join, LeftOut, Object, Page, Pt, Segment, Shape};
 use craft_cdr::synth_cmx::*;
 use craft_cdr::{Drawing, Error, Limits, Warning, is_cdr, is_cmx, read_cmx};
 use proptest::prelude::*;
@@ -321,14 +323,101 @@ fn gray_cmy_and_rgb_colors_of_the_older_fields() {
     }
 }
 
-#[test]
-fn outline_arrowheads_are_reported() {
+/// A file whose outlines name the arrowhead pair `pair`, with `heads` as its arrowheads and one
+/// layer of `curves`.
+fn arrowed(pair: (u16, u16), heads: &[Vec<u8>], curves: &[Vec<u8>]) -> Vec<u8> {
     let mut children = vec![cont(b'4', 1e-7)];
-    children.push(page(&[begin_page(None), begin_layer("L", None), square(&attrs(None, Some(1), false), 0, 0, 1000)]));
+    children.push(page(&[&[begin_page(None), begin_layer("L", None)][..], curves].concat()));
     children.extend(tables().into_iter().filter(|t| !t.starts_with(b"rota")));
-    children.push(arrowheads(&[(0, 2)]));
+    children.extend([arrowheads(&[pair]), arrowhead_table(heads)]);
+    riff(&children)
+}
+
+/// A line with outline `outline`.
+fn line(outline: u16) -> Vec<u8> {
+    curve(&attrs(None, Some(outline), false), &[(0, 0), (1000, 0)], &[0x04, 0x44])
+}
+
+/// A filled triangle whose line stops 5 outline widths from its end, and an open V.
+fn triangle_and_vee() -> [Vec<u8>; 2] {
+    [
+        arrowhead(&[(0.0, 0.0, 0x0C), (-6.0, 3.0, 0x44), (-6.0, -2.0, 0x44), (0.0, 0.0, 0x48)], 5.0),
+        arrowhead(&[(-4.0, 2.0, 0x04), (0.0, 0.0, 0x44), (-4.0, -2.0, 0x44)], 1.5),
+    ]
+}
+
+#[test]
+fn a_line_takes_the_arrowheads_its_outline_names() {
+    let d = read_checked(&arrowed((1, 2), &triangle_and_vee(), &[line(1), line(1)]), Limits::default()).unwrap();
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    let [one, two] = d.pages[0].layers[0].objects.as_slice() else { panic!("{:?}", d.pages) };
+    let Arrowheads { start: Some(start), end: Some(end) } = &shape(one).arrowheads else { panic!("{one:?}") };
+    let [t] = start.path.subpaths.as_slice() else { panic!("{start:?}") };
+    let corners = [Pt { x: -6.0, y: 3.0 }, Pt { x: -6.0, y: -2.0 }, Pt { x: 0.0, y: 0.0 }].map(Segment::Line);
+    assert_eq!((t.closed, t.start, t.segments.as_slice(), start.stop), (true, Pt { x: 0.0, y: 0.0 }, corners.as_slice(), 5.0));
+    assert!(!end.path.subpaths[0].closed && end.stop == 1.5, "{end:?}");
+    // Shapes share the arrowheads, which are decoded once.
+    assert!(shape(two).arrowheads.start.as_ref().is_some_and(|s| Arc::ptr_eq(s, start)));
+}
+
+#[test]
+fn shapes_without_ends_and_lines_without_an_outline_take_no_arrowheads() {
+    // The file holds no arrowheads, and none is looked for. Outline 2 draws no line.
+    let closed = square(&attrs(None, Some(1), false), 0, 0, 1000);
+    let d = read_checked(&arrowed((1, 2), &[], &[closed, line(2)]), Limits::default()).unwrap();
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    let objects = &d.pages[0].layers[0].objects;
+    assert_eq!(objects.len(), 2);
+    assert!(objects.iter().all(|o| shape(o).arrowheads == Arrowheads::default()), "{objects:?}");
+}
+
+#[test]
+fn an_arrowhead_that_cant_be_read_is_left_out_with_a_warning() {
+    let [triangle, vee] = triangle_and_vee();
+    // The V's field says it holds 40 points.
+    let mut cut = vee.clone();
+    cut[3] = 40;
+    let few = Limits { coordinates: 8, ..Limits::default() };
+    // The end's entry is missing, damaged, or past the coordinate limit after the line's 2 points
+    // and the triangle's 4.
+    for (heads, limits, warning) in [
+        (vec![triangle.clone()], Limits::default(), Warning::Arrowheads),
+        (vec![triangle.clone(), cut], Limits::default(), Warning::Damaged),
+        (vec![triangle, vee], few, Warning::TooDeep),
+    ] {
+        let d = read_checked(&arrowed((1, 2), &heads, &[line(1)]), limits).unwrap();
+        assert_eq!(d.warnings, vec![warning]);
+        let heads = &shape(&d.pages[0].layers[0].objects[0]).arrowheads;
+        assert!(heads.start.is_some() && heads.end.is_none(), "{warning:?}: {heads:?}");
+    }
+}
+
+/// Arrowheads whose length runs past the file cost the drawing its arrowheads, not the tables and
+/// the page after them.
+#[test]
+fn chunks_after_arrowheads_of_a_wrong_length_are_read() {
+    let mut heads = arrowhead_table(&[arrowhead(&[(-4.0, 2.0, 0x04), (0.0, 0.0, 0x44), (-4.0, -2.0, 0x44)], 1.5)]);
+    heads[4..8].copy_from_slice(&0x00ff_ffffu32.to_le_bytes());
+    let mut children = vec![cont(b'4', 1e-7), arrowheads(&[(0, 1)]), heads];
+    children.extend(tables().into_iter().filter(|t| !t.starts_with(b"rota")));
+    children.push(page(&[begin_page(None), begin_layer("L", None), line(1)]));
     let d = read_checked(&riff(&children), Limits::default()).unwrap();
-    assert_eq!(d.warnings, vec![Warning::Arrowheads]);
+    assert_eq!(d.warnings, vec![Warning::Damaged, Warning::Arrowheads]);
+    let s = shape(&d.pages[0].layers[0].objects[0]);
+    assert!(s.outline.is_some() && s.arrowheads == Arrowheads::default(), "{s:?}");
+}
+
+/// An outline that names an arrowhead pair past the end of the table is damage where a line would
+/// show it.
+#[test]
+fn an_arrowhead_pair_that_the_file_does_not_hold_is_damage() {
+    for (curve, warnings) in [(line(1), vec![Warning::Damaged]), (square(&attrs(None, Some(1), false), 0, 0, 1000), vec![])] {
+        let mut children = vec![cont(b'4', 1e-7), page(&[begin_page(None), begin_layer("L", None), curve])];
+        children.extend(tables().into_iter().filter(|t| !t.starts_with(b"rota")));
+        let d = read_checked(&riff(&children), Limits::default()).unwrap();
+        assert_eq!(d.warnings, warnings);
+        assert_eq!(shape(&d.pages[0].layers[0].objects[0]).arrowheads, Arrowheads::default());
+    }
 }
 
 #[test]
@@ -1317,6 +1406,16 @@ proptest! {
     #[test]
     fn never_panics_on_mutated_samples(edits in prop::collection::vec((any::<usize>(), any::<u8>()), 1..24)) {
         let mut b = sample();
+        let n = b.len();
+        for (at, v) in edits {
+            b[at % n] = v;
+        }
+        let _ = read_kept(&b, Limits::default());
+    }
+
+    #[test]
+    fn never_panics_on_mutated_arrowheads(edits in prop::collection::vec((any::<usize>(), any::<u8>()), 1..24)) {
+        let mut b = arrowed((1, 2), &triangle_and_vee(), &[line(1), line(1)]);
         let n = b.len();
         for (at, v) in edits {
             b[at % n] = v;

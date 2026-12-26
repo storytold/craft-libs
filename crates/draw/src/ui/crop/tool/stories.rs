@@ -251,7 +251,13 @@ fn ratio_and_size(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let output = tool_story(ui, data, ToolStory::new("Document", &picture), CropTool::new, settings, body, |run| {
         let mut events = run.shown.unwrap_or_default();
         if let Some(change) = ratio {
-            events.extend(run.tool.refit(run.document, &document, &units, change.editing));
+            if change.cancelled {
+                run.tool.cancel_refit(run.document, &document);
+            } else if change.swapped {
+                events.extend(run.tool.swap_frame(run.document, &document, &units));
+            } else {
+                events.extend(run.tool.refit(run.document, &document, &units, change.editing));
+            }
         }
         if straighten {
             run.tool.toggle_straighten();

@@ -22,10 +22,19 @@ impl Generator {
     /// Sends the approved request once. Nothing in this crate sends it again.
     ///
     /// Before that it asks ArtCraft whose session it is, what the picture costs now and how many
-    /// credits there are, and writes the record to the disk. `cancel` works until the request goes out.
-    /// After that it is ignored, since only the answer says whether credits were spent. This call can
-    /// take as long as [`crate::AccountConfig::generate_timeout`]. A price that changes while the
-    /// connection for the request is opened is not seen.
+    /// credits there are, and writes the record to the disk. This call can take as long as
+    /// [`crate::AccountConfig::generate_timeout`].
+    ///
+    /// The cancel, the age of the approval and the permission are looked at for the last time when the
+    /// connection for the request is open, right before it goes out. A cancel does not cut the opening
+    /// short. After the last look it is ignored, since only the answer says whether credits were spent. A
+    /// price that changes while the connection is opened is not seen.
+    ///
+    /// The record of a request that was not sent is deleted. When its file cannot be deleted, or another
+    /// window keeps the records locked for longer than a few seconds, the record counts as deleted in this
+    /// app only, and later calls of this method and of [`Self::advance`] try again. When the app ends before
+    /// that worked, the picture is [`super::JobState::Unsure`] at the next start, and
+    /// [`super::Records::allow_new_try`] closes the question.
     ///
     /// # Errors
     /// [`NotSent`] says why no request went out. After an answer there is no error, also when it could
@@ -48,13 +57,18 @@ impl Generator {
         still_wanted(&approval, cancel)?;
         let record = self.first_record(id, &approval, balance, clock_ahead);
         let _job = start_record(disk, &record)?;
-        if let Err(refused) = still_wanted(&approval, cancel) {
-            disk.delete(&record.id);
-            return Err(refused);
+        let cancel = cancel.clone();
+        let wanted = move || still_wanted(&approval, &cancel);
+        let signed = &self.inner.signed;
+        // Opening the connection takes time too, so it is asked again when that is done.
+        let sent = wanted().and_then(|()| signed.core.http.post_once(GENERATE, &generate_body(&record), &signed.session, wanted));
+        match sent {
+            Ok(answer) => self.note(record, answer),
+            Err(refused) => {
+                disk.delete(&record.id);
+                Err(refused)
+            }
         }
-        let body = generate_body(&record);
-        let answer = self.inner.signed.core.http.post_once(GENERATE, &body, &self.inner.signed.session);
-        self.note(record, answer)
     }
 
     /// Asks again for everything the person saw. Returns the balance, and how far ArtCraft's clock is
@@ -171,7 +185,8 @@ fn nothing_is_open(disk: &Disk) -> Result<(), NotSent> {
     if let Some(open) = records().find(|record| record.stage == Stage::Sending) {
         return Err(NotSent::Unanswered(open.id.clone()));
     }
-    if records().any(Record::holds_up_the_next) {
+    // While another window has the change lock, a deletion here can hide the picture that the window found.
+    if records().any(Record::holds_up_the_next) || disk.found_after_deletion().iter().any(Record::holds_up_the_next) {
         return Err(NotSent::Busy);
     }
     listed.not_read.map_or(Ok(()), |error| Err(NotSent::Record(error)))

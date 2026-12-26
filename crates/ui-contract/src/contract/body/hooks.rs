@@ -29,7 +29,9 @@ use crate::runtime::access::scope;
 use crate::runtime::access::{self, Politeness};
 use crate::runtime::commands;
 use crate::runtime::egui::{alloc, areas, child, pass, repaint, response, sizing, style};
-use crate::runtime::env::{AppValues, ArenaId, ColumnSweep, EnclosingPanel, Env, FooterSlotOf, Installed, Label, Message, RowLine, ThemeScope};
+use crate::runtime::env::{
+    AppValues, ArenaId, ColumnSweep, EnclosingPanel, Env, FooterSlotOf, Installed, Label, Message, RowLine, ScrollOwner, ThemeScope,
+};
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::{Driver, Presence, spec};
@@ -212,6 +214,10 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
 
     fn fills_width(&self, comp: &C) -> bool {
         self.sizing(comp.props(Internal::new())).fills_width()
+    }
+
+    fn takes_given_width(&self, comp: &C, place: &Env) -> bool {
+        self.takes_given_width_in(comp.props(Internal::new()), place)
     }
 
     fn fills_width_only(&self, comp: &C) -> bool {
@@ -2074,7 +2080,13 @@ impl BodyHooks<'_> {
         // places shows across its slot the same way, and so does a footer in its own band under a container that takes
         // its width from its content.
         if footer_in_end(props) || footer_in_body(props) || !self.wide() {
-            plan.footer_env = plan.region_env.derive_local(|scoped| scoped.content_column = true);
+            // A footer the body places scrolls with the body, so a control of it that takes the focus out of view is
+            // brought into view by the container, as one of the body is.
+            let owner = (footer_in_body(props) && plan.scroll.is_some()).then_some(ScrollOwner { id: plan.id, view: false });
+            plan.footer_env = plan.region_env.derive_local(|scoped| {
+                scoped.content_column = true;
+                scoped.scroll_owner = owner.or(scoped.scroll_owner);
+            });
         }
         // A container that passes its body on leaves the mark to the container it wraps.
         if plan.real && !props.passes_body {
@@ -2716,7 +2728,10 @@ impl BodyHooks<'_> {
         if !plan.is_open {
             return;
         }
-        let at = Rect::from_min_size(plan.regions.body.min, Vec2::INFINITY);
+        // Right to left the content starts at the right edge, which must be finite to give the content a width: the room
+        // is as wide as a scrolling region there, as the body's is (`regions`).
+        let width = if plan.rtl { crate::contract::MAX_EXTENT } else { f32::INFINITY };
+        let at = Rect::from_min_size(plan.regions.body.min, Vec2::new(width, f32::INFINITY));
         let mut footer_ui = plan.frame().region(ui, "footer", at);
         let share = plan.share(false);
         let (comp, core) = pass.split();
