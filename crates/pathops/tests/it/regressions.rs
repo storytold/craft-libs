@@ -405,3 +405,47 @@ fn a_self_crossing_operand_gets_the_exact_areas() {
         }
     }
 }
+
+/// The area of the triangle that `CUSP_FILL` fills: the edge from (-1296, -309.6) to
+/// (-1296, 1310.4), 1,620 long, and the point (0, 14.4), 1,296 to its right.
+const CUSP_TRIANGLE: f64 = 1296.0 * 1620.0 / 2.0;
+
+/// A fill of an EMF writer, in twips (found by fuzzing): an edge straight down, then a cubic whose
+/// last handle is its end point. That cubic is a straight line that runs through its end, 0.24 % of
+/// its length past it, and back to it.
+const CUSP_FILL: &str = "M -1296,-309.6 L -1296,1310.4 C 129.60000000000002,-115.20000000000002 0,14.4 0,14.4 L 0,14.4";
+
+/// What the union of `CUSP_FILL` sweeps the second time: its first sweep's contours, the triangle and
+/// the stretch past the end as a contour of its own, one cubic from (0, 14.4) out and back.
+const CUSP_CONTOURS: [&str; 2] = [
+    "M -1296,1310.4 L -1296,-309.6 L 0,14.4 C -23.00591715976337,37.40591715976332 -199.38461538461593,213.78461538461556 -1296,1310.4 Z ",
+    "M 0,14.4 C 6.901775147928988,7.4982248520710115 0,14.4 0,14.4 Z",
+];
+
+/// The union of `CUSP_FILL` under the non-zero rule is its triangle: the sweep cuts the contour of
+/// one cubic out and back into two pieces of that cubic, and every end of each can be merged with
+/// the next, which `linesweeper`'s `segs_to_path` must not take for a missing end.
+#[test]
+fn a_fill_whose_cubic_runs_past_its_end_and_back_is_its_triangle() {
+    let fill = PathData::from_bezpath(&BezPath::from_svg(CUSP_FILL).unwrap());
+    assert!(close(area(&fill, NZ), CUSP_TRIANGLE, 1e-9), "the fill's own area {}", area(&fill, NZ));
+    let united = try_unite_all_with(&[(&fill, NZ)], 0.1).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(united.subpaths.len(), 1, "one contour: {}", united.to_bezpath().to_svg());
+    assert!(close(area(&united, NZ), CUSP_TRIANGLE, 1e-9), "{}", united.to_bezpath().to_svg());
+}
+
+/// The second sweep of that union on its own, called with nothing around it to catch a panic, as on
+/// a build that aborts on one (WebAssembly): the contours of both inputs, and of the contour out and
+/// back alone, fill the triangle and nothing more.
+#[test]
+fn a_contour_of_one_cubic_out_and_back_is_swept_with_no_panic() {
+    use linesweeper::topology::Topology;
+    let both = BezPath::from_svg(&CUSP_CONTOURS.concat()).unwrap();
+    let alone = BezPath::from_svg(CUSP_CONTOURS[1]).unwrap();
+    for (input, want) in [(&both, CUSP_TRIANGLE), (&alone, 0.0)] {
+        let top = Topology::<i32>::from_path(input, 1e-6).unwrap();
+        let contours = top.contours(|w| *w != 0);
+        let filled: f64 = contours.contours().map(|c| c.path.area().abs()).sum();
+        assert!((filled - want).abs() < 1e-3, "{} fills {filled}, not {want}", input.to_svg());
+    }
+}
