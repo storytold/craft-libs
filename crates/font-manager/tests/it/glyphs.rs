@@ -519,9 +519,10 @@ fn enter_takes_no_other_glyph_after_the_font_or_the_category_changed() {
     fx.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(*inserted.borrow(), [(GlyphCell::Char('→'), font("Two"), true)], "the selected glyph, not the one now in its place");
 
-    let first = fx.by_label(&name(FIRST)).expect("a grid cell");
-    fx.click(&first).click(&first).settle();
-    assert_eq!(inserted.borrow().last(), Some(&(GlyphCell::Char(FIRST), font("One"), false)), "a grid cell is not a recent glyph");
+    // Not the first cell: its alternates button takes a click on the middle.
+    let cell = fx.by_label(&name('ā')).expect("a grid cell");
+    fx.click(&cell).click(&cell).settle();
+    assert_eq!(inserted.borrow().last(), Some(&(GlyphCell::Char('ā'), font("One"), false)), "a grid cell is not a recent glyph");
     let before = inserted.borrow().len();
     settings.borrow_mut().category = "Recently Used".to_owned();
     fx.frame(Vec::new()).settle();
