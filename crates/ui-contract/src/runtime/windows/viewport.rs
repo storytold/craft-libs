@@ -527,19 +527,26 @@ pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&
 
 /// A popup that fades in needs an explicit focus request once its opener has checked for dismissal.
 pub(crate) fn popup_focus(ctx: &Context, viewport: ViewportId, opening: bool, takes_focus: bool) {
-    let took = PerViewport::<Record>::with(ctx, viewport, |record| std::mem::replace(&mut record.popup_takes_focus, takes_focus));
+    let took = PerViewport::<Record>::with(ctx, viewport, |record| {
+        if takes_focus || !record.facts.is_some_and(|facts| facts.focus_reported) {
+            record.popup_returned = false;
+        }
+        std::mem::replace(&mut record.popup_takes_focus, takes_focus)
+    });
     if took == takes_focus {
         return;
     }
-    if takes_focus && !opening {
+    if !takes_focus {
+        return_popup_focus(ctx, viewport, false);
+        return;
+    }
+    if !opening {
         act(ctx, viewport, WindowAction::Focus);
     }
     let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
     shared(ctx, |shared| {
         shared.focus_opening.retain(|(popup, _)| *popup != viewport);
-        if takes_focus {
-            shared.focus_opening.push((viewport, due));
-        }
+        shared.focus_opening.push((viewport, due));
     });
 }
 
@@ -560,14 +567,23 @@ pub(crate) fn place_popup(ctx: &Context, id: Id, rect: Rect) {
 /// The layer `id` is hidden: when it showed in a popup window that still has the OS focus, the window it was opened
 /// from takes the focus back. Once per close; a layer that never showed in a popup does nothing.
 pub(crate) fn close_popup(ctx: &Context, id: Id) {
-    let viewport = viewports::viewport_id(id);
+    return_popup_focus(ctx, viewports::viewport_id(id), true);
+}
+
+/// A mounted popup can stop taking keys before it closes. Keep its opener through a later reveal.
+fn return_popup_focus(ctx: &Context, viewport: ViewportId, closing: bool) {
     shared(ctx, |shared| shared.focus_opening.retain(|(popup, _)| *popup != viewport));
-    let closed = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
+    let back = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
         let focused = record.facts.is_some_and(|facts| facts.focus_reported);
-        record.popup_takes_focus = false;
-        record.opener.take().filter(|_| focused)
+        let opener = record.opener.filter(|_| focused && !record.popup_returned);
+        record.popup_returned = focused && !closing;
+        if closing {
+            record.popup_takes_focus = false;
+            record.opener = None;
+        }
+        opener
     });
-    if let Some(opener) = closed.flatten() {
+    if let Some(opener) = back.flatten() {
         act(ctx, opener, WindowAction::Focus);
         let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
         shared(ctx, |shared| shared.focus_handoff = Some(due));

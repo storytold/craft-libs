@@ -188,6 +188,14 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     {
         return host_in_popup(ctx, layer, popup, body);
     }
+    // A blocking modal must keep its controls visible until its own exit motion starts.
+    let visible;
+    let layer = if layer.overlay.rank.is_modal() && !layer.exiting && layer.overlay.opacity <= 0.0 {
+        visible = layer.overlay.clone().opacity(1.0);
+        &Layer { overlay: &visible, ..*layer }
+    } else {
+        layer
+    };
     let appears = overlay::appears(ctx, layer.id, layer.exiting);
     let mut memory = recall_shown(layer, ctx, appears);
     let opened = opened_overlay(ctx, layer.overlay, memory.opening);

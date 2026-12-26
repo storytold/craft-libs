@@ -1534,6 +1534,37 @@ fn a_popup_window_that_fades_in_takes_the_focus_once_it_shows() {
 }
 
 #[trial]
+fn a_focused_popup_returns_focus_once_as_it_fades_out() {
+    for focused in [false, true] {
+        let windows = on_x11();
+        windows.root_info(focus(false));
+        windows.child_info(focus(true));
+        let closed = RefCell::new(Vec::new());
+        let frame = |opacity: Option<f32>| {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    if let Some(opacity) = opacity {
+                        let props = menu_layer_with(|overlay| overlay.opacity(opacity));
+                        Capture { common: Common::new(), props, closed: &closed }.id_salt("popup").show(ui, |_, _| {});
+                    }
+                });
+            })
+        };
+        let palette = builder_titled(&frame(None), "tool").0;
+        windows.focus(palette);
+        let popup = popup_window(&frame(Some(1.0)), palette).unwrap();
+        windows.focus(if focused { popup } else { palette });
+        frame(Some(1.0));
+        let out = frame(Some(0.0));
+        assert_eq!(popup_window(&out, palette), Some(popup));
+        assert_eq!(focus_requests(&out, palette), usize::from(focused), "popup focused: {focused}");
+        assert_eq!(focus_requests(&frame(Some(0.0)), palette), 0);
+        assert!(closed.borrow().is_empty());
+        assert_eq!(focus_requests(&frame(Some(1.0)), popup), 1, "the menu can take focus again");
+    }
+}
+
+#[trial]
 fn a_fading_popup_leaves_the_other_popups_focus_request_alone() {
     let windows = on_x11();
     windows.root_info(focus(false));
