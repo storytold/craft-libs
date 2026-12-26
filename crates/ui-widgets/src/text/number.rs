@@ -625,6 +625,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// whichever codec the field reads with: a rotation angle or an offset from a neutral value.
     #[prop(flag)]
     explicit_plus: bool,
+    /// [`explicit_plus`](Self::explicit_plus) only for a value of at least this as written (`NumberCodec::plus_from`):
+    /// Exposure's fields write "+1" and "+1.23" but "0.5". Off by default.
+    #[prop(quantity = "value")]
+    plus_from: Option<f64>,
     /// Typed text reads the locale's decimal mark only (`NumberCodec::strict_decimal`), whichever codec the field
     /// reads with: the other of dot and comma after a number commits the number in front of it and is reported in
     /// [`NumberOutput::invalid_entry`], instead of reading as a group mark or leaving the field as it was.
@@ -817,6 +821,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             truncate_display: None,
             fixed_decimals: None,
             explicit_plus: false,
+            plus_from: None,
             strict_decimal: false,
             invalid_entries: false,
             leading_plus_absolute: false,
@@ -1355,7 +1360,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
         let codec = if self.strict_decimal { codec.strict_decimal() } else { codec };
-        if self.explicit_plus { codec.explicit_plus() } else { codec }
+        match self.plus_from {
+            Some(least) => codec.plus_from(least),
+            None if self.explicit_plus => codec.explicit_plus(),
+            None => codec,
+        }
     }
 
     /// [`number_codec`](Self::number_codec) before the field's sign rule.
