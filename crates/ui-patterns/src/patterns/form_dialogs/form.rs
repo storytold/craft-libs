@@ -173,6 +173,8 @@ pub struct FormOutput<V> {
     /// The value after the pass when it differs from the bind's at the start of the pass or the dialog opened in this
     /// pass: a bind that does not write through applies it.
     pub value: Option<V>,
+    /// OK or an accepting extra button was picked in this pass and [`FormDialog::refuses_ok`] left the dialog open.
+    pub(super) ok_refused: bool,
     /// What the body asked of the host in this pass.
     pub requests: HostRequests,
     /// Whether the [`preview`](FormDialog::preview) check box is on after the pass; false without one. Holding the
@@ -240,6 +242,8 @@ pub struct FormDialog<'a, V: Value + Default> {
     /// The Preview check box when shown, over its owner's bind or (`None`) the footer's memory.
     preview: Option<Option<Bind<'a, bool>>>,
     extra_buttons: Vec<FooterButton>,
+    /// Set by the body while OK has to leave the dialog open ([`FormDialog::refuses_ok`]).
+    refuses_ok: Option<Rc<Cell<bool>>>,
     shaped: Option<Box<dyn FnOnce(Dialog<'a>) -> Dialog<'a> + 'a>>,
     answers: Vec<HostAnswer>,
     reset_with: Option<ResetWithFn<'a, V>>,
@@ -285,6 +289,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             footer_extra: None,
             preview: None,
             extra_buttons: Vec::new(),
+            refuses_ok: None,
             shaped: None,
             answers: Vec::new(),
             reset_with: None,
@@ -409,6 +414,14 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
     /// one step. Off by default.
     pub fn history(mut self, on: bool) -> Self {
         self.history = on;
+        self
+    }
+
+    /// While the body has `refuses` set, a pick of OK or of an accepting extra button leaves the dialog open and files
+    /// no answer; [`FormOutput::ok_refused`] says so. The buttons stay enabled, so the pick is still reported.
+    #[must_use]
+    pub(super) fn refuses_ok(mut self, refuses: Rc<Cell<bool>>) -> Self {
+        self.refuses_ok = Some(refuses);
         self
     }
 
@@ -555,6 +568,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             footer_extra,
             preview,
             extra_buttons,
+            refuses_ok,
             shaped,
             mut answers,
             reset_with,
@@ -682,6 +696,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                 }
             });
         }
+        if let Some(refuses) = refuses_ok.clone() {
+            dialog = dialog.close_guard(move |button, _| !(refuses.get() && accepts_button(button)));
+        }
         if let Some(shape) = shaped {
             dialog = shape(dialog);
         }
@@ -791,6 +808,10 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             _ => false,
         };
         let accepting_pick = picked == Some(0) || accepting_extra;
+        let ok_refused = accepting_pick && refuses_ok.is_some_and(|refuses| refuses.get());
+        if ok_refused {
+            accepts.set(false);
+        }
         let mut accepted = match closed {
             Some(CloseReason::Enter | CloseReason::Activated) if accepts.get() && hold.is_none() && (!no_ok || accepting_extra) => {
                 work.borrow().clone()
@@ -820,6 +841,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             response,
             closed,
             picked,
+            ok_refused,
             accepted,
             value: changed.take(),
             requests: requests.into_inner(),

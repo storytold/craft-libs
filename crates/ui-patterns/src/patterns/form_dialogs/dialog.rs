@@ -51,7 +51,9 @@ use egui::{Context, Id, Pos2, Rect, Response, Ui};
 use serde_json::Value;
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 #[cfg(feature = "suite")]
@@ -280,6 +282,10 @@ pub struct ParamDialogOutput {
     pub result: Option<ParamResult>,
     /// The rows' output of this pass, with the colour, path and eyedropper requests; `None` when the dialog is closed.
     pub rows: Option<ParamRowsOutput>,
+    /// OK was pressed over the emptied text of a row that alerts when empty ([`Param::alert_when_empty`]), in this pass:
+    /// the row has its value back and the dialog stays open. The host shows the invalid-entry alert
+    /// ([`Alert::invalid_entry`]).
+    pub emptied: Option<RangeAlert>,
     /// The values after the pass when they differ from the binding's or the dialog opened in this pass: a `values`
     /// binding that does not write through applies them, the opening snapshot included.
     pub values: Option<DialogFields>,
@@ -911,6 +917,12 @@ impl<'a> ParamDialog<'a> {
             });
         }
 
+        // OK over a row's emptied text leaves the dialog open. Only a dialog with a row that asks for it has the rule.
+        let refuses_ok = every.iter().any(|param| param.option().alert_when_empty()).then(|| Rc::new(Cell::new(false)));
+        if let Some(refuses) = &refuses_ok {
+            form = form.refuses_ok(Rc::clone(refuses));
+        }
+        let mut emptied = None;
         let mut live = Live::default();
         let mut rows = None;
         let mut shown_preview = ShownPreview::default();
@@ -1029,6 +1041,12 @@ impl<'a> ParamDialog<'a> {
             }
             *cx.memory::<Live>() = live.clone();
             *cx.memory::<FooterToggles>() = FooterToggles::from_rows(footer_owner, &footer_rows, values);
+            if let Some(refuses) = refuses_ok.as_ref().filter(|_| !crate::runtime::measure::active(ui.ctx())) {
+                let left = rows.as_mut().and_then(|rows: &mut ParamRowsOutput| rows.emptied.take());
+                let entry = cx.memory::<EmptiedEntry>();
+                refuses.set(entry.settle(left, !crate::runtime::pointer::held_in_any_window(ui.ctx()).is_empty()));
+                emptied.clone_from(&entry.alert);
+            }
             // OK and Enter wait while a row's text does not parse, and in the pass a typed value past a row's range was
             // clamped: the Enter or click that left the field shows the range alert over the open dialog, as the
             // reference does, rather than also answering OK with the clamped value (and losing the alert with the dialog).
@@ -1067,6 +1085,7 @@ impl<'a> ParamDialog<'a> {
             closed: shown.closed,
             result,
             rows,
+            emptied: emptied.filter(|_| shown.ok_refused),
             values: shown.value,
             preview_on: shown.preview_on,
             comparing: shown.comparing,
@@ -1092,6 +1111,26 @@ fn reset_target(opened: &DialogFields, reset_to: Option<&DialogFields>) -> Dialo
 
 #[derive(Clone, Default)]
 struct PresetRenameClash(bool);
+
+/// The emptied entry of a row that alerts when empty ([`Param::alert_when_empty`]), kept from the pass that left the
+/// row until the pointer press that left it has ended: a click on OK leaves the field at its press and picks OK at its
+/// release.
+#[derive(Clone, Default)]
+struct EmptiedEntry {
+    alert: Option<RangeAlert>,
+    /// Whether a button was down at the end of the last pass.
+    held: bool,
+}
+
+impl EmptiedEntry {
+    /// Takes this pass's entry `left` and drops the one of a press that ended before this pass. Returns whether there
+    /// is an entry an OK in this pass has to answer.
+    fn settle(&mut self, left: Option<RangeAlert>, held: bool) -> bool {
+        self.alert = left.or_else(|| self.alert.take().filter(|_| self.held));
+        self.held = held;
+        self.alert.is_some()
+    }
+}
 
 /// The presets row above the rows: a pick writes the preset's values over `values` as one edit, and the presets made,
 /// renamed or deleted come back in `events` for the host to store.
@@ -1798,9 +1837,8 @@ pub struct HostedParamDialog {
     /// The drawn color the host last gave ([`StackDialog::drawn_colors`]), over the one `build` gives; `None` until the
     /// host gives one.
     drawn_colors: Option<Option<DrawnColors>>,
-    /// The last range alert a row raised, with its title and the env the dialog showed in (which words it), until the
-    /// host takes it.
-    range_alert: Option<(Label, RangeAlert, Env)>,
+    /// The last alert a row raised, worded and titled, until the host takes it.
+    range_alert: Option<Alert<'static>>,
     /// The values the dialog opened with, passed to the form as the values Reset restores.
     opening: DialogFields,
     /// Whether the dialog has the Preview check box ([`ParamDialog::previews`] of `build`).
@@ -2343,11 +2381,11 @@ impl HostedParamDialog {
         self.requests.take_listing()
     }
 
-    /// The range alert of a value typed past a row's range and clamped, worded and titled
-    /// ([`ParamDialog::alert_title`]), once: the host opens it.
+    /// The range alert of a value typed past a row's range and clamped, or the invalid-entry alert of an OK over a
+    /// row's emptied text ([`Param::alert_when_empty`]), worded and titled ([`ParamDialog::alert_title`]), once: the
+    /// host opens it.
     pub fn take_range_alert(&mut self) -> Option<Alert<'static>> {
-        let (title, alert, env) = self.range_alert.take()?;
-        Some(Alert::range(title, &alert, &env))
+        self.range_alert.take()
     }
 
     /// Answers the listing request `key` with the `files` of its folder.
@@ -2611,8 +2649,11 @@ impl StackDialog for HostedParamDialog {
         if let Some(mut rows) = shown.rows {
             self.requests.absorb(&mut rows);
             if let Some(alert) = rows.out_of_range {
-                self.range_alert = Some((alert_title, alert, Env::of(ui)));
+                self.range_alert = Some(Alert::range(alert_title.clone(), &alert, &Env::of(ui)));
             }
+        }
+        if let Some(alert) = shown.emptied {
+            self.range_alert = Some(Alert::invalid_entry(alert_title, &alert, &Env::of(ui)));
         }
         if let Some(point) = shown.preview_click {
             self.requests.request_preview_click(point);
