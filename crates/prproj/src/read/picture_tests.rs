@@ -1,5 +1,6 @@
 //! Hand-written synthetic fixtures. MIT OR Apache-2.0; no private project data.
 use super::*;
+use crate::ImportOptions;
 
 fn fixture(component: &str, extra: &str) -> String {
     format!(
@@ -12,7 +13,7 @@ fn fixture(component: &str, extra: &str) -> String {
 <SubClip ObjectID="sa"><Name>first.mov</Name><Clip ObjectRef="ca"/></SubClip><SubClip ObjectID="sb"><Name>second.mov</Name><Clip ObjectRef="cb"/></SubClip>
 <VideoClip ObjectID="ca"><InPoint>0</InPoint><OutPoint>{two}</OutPoint></VideoClip><VideoClip ObjectID="cb"><InPoint>0</InPoint><OutPoint>{two}</OutPoint></VideoClip>
 <Media><Title>first.mov</Title><FilePath>first.mov</FilePath></Media><Media><Title>second.mov</Title><FilePath>second.mov</FilePath></Media>
-<VideoTransitionTrackItem ObjectID="d"><TransitionTrackItem><TrackItem><Start>{one}</Start><End>{three}</End></TrackItem><DisplayName>Dip to Black</DisplayName></TransitionTrackItem></VideoTransitionTrackItem>
+<VideoTransitionTrackItem ObjectID="d"><TransitionTrackItem><TrackItem><Start>{one}</Start><End>{three}</End></TrackItem><DisplayName>Dip to Black</DisplayName><MatchName>AE.ADBE Dip To Black</MatchName></TransitionTrackItem></VideoTransitionTrackItem>
 <VideoComponentChain ObjectID="chain"><Components><Component ObjectRef="fx"/></Components></VideoComponentChain>
 {component}{extra}</PremiereData>"#,
         one = TICKS_PER_SECOND,
@@ -33,7 +34,7 @@ fn transitions_are_not_media_and_shared_references_make_one_real_transition() {
     // Both sides name the one transition track item.
     assert_eq!(tail[0].object_id, "d");
     assert_eq!(tail[0].object_id, head[0].object_id);
-    assert_eq!(tail[0].name, "Dip to Black");
+    assert_eq!((tail[0].name.as_str(), tail[0].match_name.as_deref()), ("Dip to Black", Some("AE.ADBE Dip To Black")));
     assert_eq!(tail[0].start, Some(Tick(TICKS_PER_SECOND)));
     assert_eq!(tail[0].duration, Tick(2 * TICKS_PER_SECOND));
 }
@@ -47,6 +48,17 @@ fn lumetri(saturation: &str) -> String {
 <VideoComponentParam ObjectID="exposure"><ParameterID>11</ParameterID><StartKeyframe>-100,0.7,0,0</StartKeyframe></VideoComponentParam>"#
         ),
     )
+}
+
+#[test]
+fn a_project_saved_in_another_language_keeps_its_transition() {
+    let xml = fixture("", "").replace("<DisplayName>Dip to Black<", "<DisplayName>Schwarzblende<");
+    let mut report = Report::default();
+    let options = ImportOptions { base_dir: None, name: None, catalog: &craft_timeline::fx::Standard, namespace: "test" };
+    let imported = crate::import(xml.as_bytes(), &options, &mut report).unwrap();
+    let sequence = imported.project.items.values().find_map(|i| i.as_sequence()).unwrap();
+    assert_eq!(sequence.video_tracks[0].transitions[0].effect.effect, "dip_to_black");
+    assert!(!report.mentions("not supported"), "{report}");
 }
 
 #[test]

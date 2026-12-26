@@ -17,6 +17,7 @@ fn seed() -> Vec<u8> {
         end: Some(s(5)),
         head: false,
         name: "Cross Dissolve".into(),
+        match_name: None,
         duration: s(2),
     }];
     let mut b = clip("b", 4, 8);
@@ -26,6 +27,7 @@ fn seed() -> Vec<u8> {
         end: Some(s(5)),
         head: true,
         name: "Cross Dissolve".into(),
+        match_name: None,
         duration: s(2),
     }];
     b.motion.insert("Position".into(), "0.1:0.2".into());

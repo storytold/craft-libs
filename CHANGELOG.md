@@ -3464,6 +3464,11 @@ Breaking (migrate as shown):
   `FilePath` copy when that file exists; when it is missing its choice follows its own media cache, so the
   reader keeps a static `FilePath`-first order.
 
+### craft-prproj: transitions of a project saved in another language
+
+- `import` finds a transition by its `MatchName` when the catalog has none by its `DisplayName`, which follows the
+  language of the interface: a "Fondu au noir" came in as a cross dissolve. `SourceTransition` has a `match_name` field.
+
 ### craft-prproj (new)
 
 - `read` turns a Premiere project (`.prproj`, gzip or plain XML) into an app-free `Document`: bins and project items,
