@@ -32,6 +32,7 @@ pub(crate) mod floating_area;
 pub(crate) mod floating_rail;
 pub(crate) mod hidden;
 pub(crate) mod rail_look;
+pub(crate) mod side_edge;
 pub(crate) mod source_keys;
 pub(crate) mod sources;
 
