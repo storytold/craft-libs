@@ -18,6 +18,9 @@ fn deep_nesting_is_bounded() {
     // `*{n}{…}` column specs nested 100k deep, and repeats multiplying past what a table holds.
     assert!(text(&format!("\\begin{{tabular}}{{{}l{}}}x\\end{{tabular}}", "*{1}{".repeat(100_000), "}".repeat(100_000))).contains('x'));
     assert!(text(&format!("\\begin{{tabular}}{{{}p{{1cm}}{}}}x\\end{{tabular}}", "*{64}{".repeat(30), "}".repeat(30))).contains('x'));
+    // `\newtheorem` nested in each other's titles, and one title that never closes.
+    let nested: String = (0..1_000).map(|i| format!("\\newtheorem{{t{i}}}{{T ")).collect();
+    assert!(text(&format!("{nested}\\begin{{document}}x\\end{{document}}")).contains('x'));
     // An equation of unmatched `(` and one nested 100k deep convert (craft-math's
     // `hostile_math_is_linear_and_carries_no_commands` counts the characters read).
     assert_eq!(linear_to_latex(&"(".repeat(200_000)).len(), 200_000);
