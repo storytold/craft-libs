@@ -16,6 +16,28 @@ pub(crate) struct Repeat {
     pub(crate) collate: bool,
 }
 
+impl Repeat {
+    /// Whether each copy of `pages` pages is followed by a blank back, except the last.
+    fn blank_back(self, pages: usize) -> bool {
+        self.two_sided && pages % 2 == 1
+    }
+
+    /// The page of the caller's document that page `index` of the repeated PDF prints, and the
+    /// copy it belongs to, all counted from 0. A blank back has the page `pages`, one past the
+    /// document's last. `pages` and [`copies`](Self::copies) are at least 1.
+    pub(crate) fn source(self, pages: usize, index: usize) -> (usize, usize) {
+        if self.collate {
+            let per_copy = pages + usize::from(self.blank_back(pages));
+            return (index % per_copy, index / per_copy);
+        }
+        // Uncollated copies repeat a *physical sheet*. Swapping the order of the
+        // two loops at page level would pair the wrong fronts and backs.
+        let sides = if self.two_sided { 2 } else { 1 };
+        let run = sides * self.copies as usize;
+        (index / run * sides + index % sides, index % run / sides)
+    }
+}
+
 fn has_annotations(dict: &Dict) -> bool {
     get(dict, b"Annots").is_some_and(|a| !matches!(a, Obj::Null) && !matches!(a, Obj::Array(items) if items.is_empty()))
 }
@@ -141,7 +163,8 @@ impl Sheets<'_> {
                 out.extend_from_slice(b"\nendobj\n");
             }
         }
-        if let Some(Repeat { copies, two_sided, collate }) = repeat {
+        if let Some(repeat) = repeat {
+            let copies = repeat.copies;
             let refuse = |why: &str| Error::Spool(format!("the copies can't be written: {why}"));
             if get(&self.trailer, b"Encrypt").is_some() || self.sheets.iter().any(|s| s.annotated) {
                 return Ok(None);
@@ -149,7 +172,7 @@ impl Sheets<'_> {
             let Some(&Obj::Ref(root, root_generation)) = get(&self.trailer, b"Root") else {
                 return Ok(None);
             };
-            let blank = two_sided && self.sheets.len() % 2 == 1;
+            let blank = repeat.blank_back(self.sheets.len());
             let per_copy = self.sheets.len() + usize::from(blank);
             let count =
                 usize::try_from(copies).ok().and_then(|c| per_copy.checked_mul(c)).map(|n| n - usize::from(blank)).filter(|&n| n <= MAX_PAGES);
@@ -226,11 +249,8 @@ impl Sheets<'_> {
                 bodies.push(body);
             }
             let mut kids = Vec::with_capacity(count);
-            let sides = if two_sided { 2 } else { 1 };
             for index in 0..count {
-                // Uncollated copies repeat a *physical sheet*. Swapping the order of the
-                // two loops at page level would pair the wrong fronts and backs.
-                let source = if collate { index % per_copy } else { index / (sides * copies as usize) * sides + index % sides };
+                let (source, _) = repeat.source(self.sheets.len(), index);
                 let num = next;
                 next = next.checked_add(1).ok_or_else(|| refuse("too many objects"))?;
                 new_object(&mut out, num, 0, &mut written);
