@@ -3,10 +3,15 @@
 //! orientation, SDK level…). Simple and complex (bag) entries, sparse and 16-bit offset tables.
 
 use crate::Error;
-use crate::axml::{MAX_RETAINED_VALUE_BYTES, NameBudget, ResValue, StringPool, ValueBudget, chunk, report_partial_string_pool, warning_name};
+use crate::axml::{
+    MAX_RETAINED_VALUE_BYTES, NameBudget, PoolBudget, ResValue, StringPool, ValueBudget, chunk, push_warning, report_partial_string_pool,
+    warning_name,
+};
 use crate::bytes::Reader;
+use crate::visits::CountedName;
 use serde::Serialize;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 const RES_TABLE: u16 = 0x0002;
 const RES_PACKAGE: u16 = 0x0200;
@@ -23,9 +28,8 @@ const MAX_RETAINED_NAME_BYTES: usize = 256 << 20;
 const MAX_RETAINED_BAG_BYTES: usize = 256 << 20;
 /// Bytes one bag item keeps apart from its value: the item and its name, `@0x` and 8 digits.
 const BAG_ITEM_BYTES: usize = size_of::<BagItem>() + 11;
-/// Most warnings kept, apart from the one that each budget adds when it is spent. One damaged
-/// entry can stand in many slots, each of which reports it.
-const MAX_WARNINGS: usize = 1000;
+/// Most configurations listed for one type.
+const MAX_CONFIGS: usize = 4096;
 
 /// Limits for one table.
 #[derive(Debug, Clone, Copy)]
@@ -45,7 +49,7 @@ impl Default for Limits {
 const VALUE_BUDGET_WARNING: &str = "resource value budget reached; remaining values were omitted";
 const NAME_BUDGET_WARNING: &str = "resource name budget reached; types, configurations and entries whose names do not fit were omitted";
 const BAG_BUDGET_WARNING: &str = "resource bag budget reached; remaining bag items were omitted";
-const WARNINGS_OMITTED: &str = "too many warnings; the rest were omitted";
+const CONFIG_LIMIT_WARNING: &str = "too many configurations for one resource type; the rest were left out of its list";
 
 /// What is left of each budget while a table is decoded. Many slots can point at one entry, and
 /// every entry copies its names, so the copies can take far more memory than the file does.
@@ -55,6 +59,8 @@ struct Budgets {
     names_warned: bool,
     bag_items: usize,
     bags_warned: bool,
+    configs_warned: bool,
+    pools: PoolBudget,
 }
 
 impl Budgets {
@@ -65,6 +71,9 @@ impl Budgets {
             names_warned: false,
             bag_items: max_bag_bytes / BAG_ITEM_BYTES,
             bags_warned: false,
+            configs_warned: false,
+            // Set from the size of the table once its header is read.
+            pools: PoolBudget::new(0),
         }
     }
 
@@ -74,6 +83,15 @@ impl Budgets {
         if !self.names_warned {
             self.names_warned = true;
             table.warnings.push(NAME_BUDGET_WARNING.into());
+        }
+    }
+
+    /// Report once that a configuration was left out because its type lists [`MAX_CONFIGS`] already.
+    fn configs_full(&mut self, table: &mut Table) {
+        table.truncated = true;
+        if !self.configs_warned {
+            self.configs_warned = true;
+            table.warnings.push(CONFIG_LIMIT_WARNING.into());
         }
     }
 
@@ -99,6 +117,35 @@ pub struct TypeInfo {
     pub entry_count: u32,
     /// Configuration qualifiers that have values for this type ("default" for none).
     pub configs: Vec<String>,
+}
+
+/// The configurations of one type, each with its place in the order they were first seen.
+#[derive(Default)]
+struct Configs(HashMap<CountedName, usize>);
+
+impl Configs {
+    /// List `config` unless the type has it already.
+    fn add(&mut self, config: &CountedName, table: &mut Table, budgets: &mut Budgets) {
+        if self.0.contains_key(config) {
+            return;
+        }
+        if self.0.len() >= MAX_CONFIGS {
+            budgets.configs_full(table);
+            return;
+        }
+        match budgets.names.copy(&config.0) {
+            Some(copy) => {
+                self.0.insert(CountedName(copy), self.0.len());
+            }
+            None => budgets.names_spent(table),
+        }
+    }
+
+    fn into_names(self) -> Vec<String> {
+        let mut configs: Vec<(CountedName, usize)> = self.0.into_iter().collect();
+        configs.sort_unstable_by_key(|&(_, place)| place);
+        configs.into_iter().map(|(name, _)| name.0).collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -406,6 +453,7 @@ fn parse_with_budgets(data: &[u8], limits: Limits, mut budgets: Budgets) -> Resu
         return Err(Error::Truncated("resource table header".into()));
     }
     let data = data.get(..size).ok_or_else(|| Error::Truncated("resource table payload".into()))?;
+    budgets.pools = PoolBudget::new(size);
     let r = Reader::new(data);
     let mut table = Table::default();
     let mut global = StringPool::default();
@@ -416,7 +464,7 @@ fn parse_with_budgets(data: &[u8], limits: Limits, mut budgets: Budgets) -> Resu
             break;
         };
         match ct {
-            crate::axml::RES_STRING_POOL => match StringPool::parse(data, pos) {
+            crate::axml::RES_STRING_POOL => match StringPool::parse_with_budget(data, pos, &mut budgets.pools) {
                 Ok(p) => {
                     report_partial_string_pool(&p, "global string pool", |warning| table.warn(warning));
                     table.global_strings = p.declared;
@@ -472,7 +520,7 @@ fn parse_package(data: &[u8], pos: usize, cs: usize, global: &StringPool, table:
             table.warn(format!("package {name}: {label} string pool is outside its payload"));
             return StringPool::default();
         };
-        match StringPool::parse(data, start) {
+        match StringPool::parse_with_budget(data, start, &mut budgets.pools) {
             Ok(pool) => {
                 report_partial_string_pool(&pool, &format!("package {name}: {label} string pool"), |warning| table.warn(warning));
                 pool
@@ -483,10 +531,15 @@ fn parse_package(data: &[u8], pos: usize, cs: usize, global: &StringPool, table:
             }
         }
     };
-    let types = read_pool(type_strings, "type");
-    let keys = read_pool(key_strings, "key");
+    // One pool can hold both the types and the keys; it is decoded once.
+    let shared = type_strings == key_strings;
+    let types = read_pool(type_strings, if shared { "type and key" } else { "type" });
+    let own_keys = (!shared).then(|| read_pool(key_strings, "key"));
+    let keys = own_keys.as_ref().unwrap_or(&types);
     let mut package = Package { id, name: name.clone(), types: Vec::new(), keys: keys.declared, libraries: Vec::new() };
-    let p = Pkg { name: &name, id, types: &types, keys: &keys };
+    // The configurations of each type ID, which move into the package at its end.
+    let mut configs: HashMap<u8, Configs> = HashMap::new();
+    let p = Pkg { name: &name, id, types: &types, keys };
     let mut c = pos.saturating_add(hsize.max(8));
     while c < end {
         let Some((ct, ch, sz)) = chunk(&r, c) else {
@@ -519,31 +572,25 @@ fn parse_package(data: &[u8], pos: usize, cs: usize, global: &StringPool, table:
                     c += sz;
                     continue;
                 };
-                match package.types.iter_mut().find(|t| t.id == tid) {
-                    Some(t) => {
-                        if t.configs.len() < 4096 && !t.configs.contains(&cfg) {
-                            match budgets.names.copy(&cfg) {
-                                Some(cfg) => t.configs.push(cfg),
-                                None => budgets.names_spent(table),
-                            }
+                let cfg = CountedName(cfg);
+                if package.types.iter().any(|t| t.id == tid) {
+                    configs.entry(tid).or_default().add(&cfg, table, budgets);
+                } else if package.types.len() < 256 {
+                    let name = type_name(&p, local_tid);
+                    match budgets.names.take(name.len() + cfg.0.len()) {
+                        Some(()) => {
+                            package.types.push(TypeInfo {
+                                id: tid,
+                                name: name.into_owned(),
+                                entry_count: r.u32_le(c + 12).unwrap_or(0),
+                                configs: Vec::new(),
+                            });
+                            configs.insert(tid, Configs(HashMap::from([(CountedName(cfg.0.clone()), 0)])));
                         }
-                    }
-                    None => {
-                        if package.types.len() < 256 {
-                            let name = type_name(&p, local_tid);
-                            match budgets.names.take(name.len() + cfg.len()) {
-                                Some(()) => package.types.push(TypeInfo {
-                                    id: tid,
-                                    name: name.into_owned(),
-                                    entry_count: r.u32_le(c + 12).unwrap_or(0),
-                                    configs: vec![cfg.clone()],
-                                }),
-                                None => budgets.names_spent(table),
-                            }
-                        }
+                        None => budgets.names_spent(table),
                     }
                 }
-                parse_type(&r, c, (ch, sz), (cfg, locale), &p, tid, global, table, limits, budgets);
+                parse_type(&r, c, (ch, sz), (cfg.0, locale), &p, tid, global, table, limits, budgets);
             }
             (RES_TYPE_SPEC | RES_TYPE, None) if ch >= 16 => {
                 table.warn(format!("package {name}: type ID {local_tid} with offset {type_id_offset} is outside the one-byte type field"));
@@ -573,6 +620,9 @@ fn parse_package(data: &[u8], pos: usize, cs: usize, global: &StringPool, table:
             Some(x) => x,
             None => break,
         };
+    }
+    for t in &mut package.types {
+        t.configs = configs.remove(&t.id).map(Configs::into_names).unwrap_or_default();
     }
     table.packages.push(package);
 }
@@ -717,15 +767,10 @@ fn parse_type(
 }
 
 impl Table {
-    /// Mark the table partial and say why, unless it holds [`MAX_WARNINGS`] already.
+    /// Mark the table partial and say why, unless the list of warnings is full.
     fn warn(&mut self, warning: String) {
         self.truncated = true;
-        if self.warnings.len() < MAX_WARNINGS {
-            self.warnings.push(warning);
-        } else if self.warnings.get(MAX_WARNINGS..).is_some_and(|past| !past.iter().any(|w| w == WARNINGS_OMITTED)) {
-            // Past the cap there is only this notice and one warning for each budget, in any order.
-            self.warnings.push(WARNINGS_OMITTED.into());
-        }
+        push_warning(&mut self.warnings, warning);
     }
 
     /// String resources grouped by locale (`""` = default): (locale, key, value).
@@ -743,7 +788,9 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::axml::{MAX_WARNINGS, WARNINGS_OMITTED};
     use crate::fixtures as fx;
+    use crate::visits::count;
 
     #[test]
     fn incomplete_table_prefix_is_rejected() {
@@ -1193,6 +1240,45 @@ mod tests {
             assert!(partial.truncated, "{what}");
             assert_eq!(count_warnings(&partial, NAME_BUDGET_WARNING), 1, "{what}: {:?}", partial.warnings);
         }
+    }
+
+    /// A type chunk without entries for each number, which is its mobile country code.
+    fn country_chunks(codes: impl Iterator<Item = u16>) -> Vec<u8> {
+        let mut chunks = Vec::new();
+        for code in codes {
+            let mut c = type_chunk_at(1, &[], Vec::new());
+            c[24..26].copy_from_slice(&code.to_le_bytes());
+            chunks.extend(c);
+        }
+        chunks
+    }
+
+    #[test]
+    fn finding_a_configuration_does_not_compare_it_with_every_other() {
+        // 1,000 configurations, then each of them again from the last to the first.
+        let bytes = table_with_chunks(&["v"], "t", &["a"], country_chunks((1..=1000).chain((1..=1000).rev())));
+        let (t, compared) = count(|| parse(&bytes, Limits::default()).unwrap());
+        assert!(!t.truncated, "{:?}", t.warnings);
+        assert_eq!(t.packages[0].types[0].configs, (1..=1000).map(|code| format!("mcc{code}")).collect::<Vec<_>>());
+        // Each repeat is compared with its equal, and now and then with a name whose hash is close.
+        assert!((1000..4000).contains(&compared), "{compared} comparisons for 2,000 chunks");
+    }
+
+    #[test]
+    fn a_type_with_too_many_configurations_marks_the_table_partial() {
+        let max = MAX_CONFIGS as u16;
+        let with = |codes: &[u16]| {
+            let bytes = table_with_chunks(&["v"], "t", &["a"], country_chunks((1..=max).chain(codes.iter().copied())));
+            parse(&bytes, Limits::default()).unwrap()
+        };
+        let full = with(&[1, max]);
+        assert!(!full.truncated, "{:?}", full.warnings);
+        assert_eq!(full.packages[0].types[0].configs.len(), MAX_CONFIGS);
+
+        let partial = with(&[max + 1, max + 2, max + 3]);
+        assert!(partial.truncated);
+        assert_eq!(partial.warnings, [CONFIG_LIMIT_WARNING]);
+        assert_eq!(partial.packages[0].types[0].configs, full.packages[0].types[0].configs);
     }
 
     #[test]
