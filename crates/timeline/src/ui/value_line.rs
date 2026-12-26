@@ -343,14 +343,14 @@ impl LineDrag {
     /// Whether `press` is the one that began this drag. A drag whose release no line read can stay in the slot, and no
     /// later press is to go on with it. A press is known by its button and time: its origin is in its part's space,
     /// which the host may zoom or move during the press.
-    fn dragged_by(&self, press: PressPhase) -> bool {
+    fn begun_by(&self, press: PressPhase) -> bool {
         press.start().is_some_and(|start| (start.button, start.time.to_bits()) == (self.press.button, self.press.time.to_bits()))
     }
 }
 
 /// Whether `press` is the one whose line drag [`cancel_lost_drag`] ended.
 fn press_is_over<C: Component>(cx: &mut Cx<'_, C>, press: PressPhase) -> bool {
-    cx.press_slot::<LineDrag>().as_ref().is_some_and(|drag| drag.over && drag.dragged_by(press))
+    cx.press_slot::<LineDrag>().as_ref().is_some_and(|drag| drag.over && drag.begun_by(press))
 }
 
 impl Default for LineDrag {
@@ -971,7 +971,7 @@ impl<'a> ValueLine<'a> {
         let level_held = cx
             .press_slot::<LineDrag>()
             .as_ref()
-            .is_some_and(|drag| !drag.over && drag.owner == self.owner && matches!(drag.grab, Grab::Level { .. }) && drag.dragged_by(press.phase));
+            .is_some_and(|drag| !drag.over && drag.owner == self.owner && matches!(drag.grab, Grab::Level { .. }) && drag.begun_by(press.phase));
         let starts = match press.phase {
             PressPhase::Held { start, pos, .. } if !add_key && (pos.y - start.origin.y).abs() >= LEVEL_SLOP => Some(start),
             PressPhase::DragStart { start, .. } => Some(start),
@@ -1134,7 +1134,7 @@ impl<'a> ValueLine<'a> {
         mine: impl Fn(Grab) -> bool,
     ) -> Option<EditEvent<ValueLineEdit>> {
         let drag =
-            cx.press_slot::<LineDrag>().clone().filter(|drag| !drag.over && drag.owner == self.owner && mine(drag.grab) && drag.dragged_by(phase))?;
+            cx.press_slot::<LineDrag>().clone().filter(|drag| !drag.over && drag.owner == self.owner && mine(drag.grab) && drag.begun_by(phase))?;
         match phase {
             PressPhase::Drag { pos, .. } | PressPhase::Held { pos, .. } | PressPhase::DragStart { pos, .. } => {
                 if let Some(held) = cx.press_slot::<LineDrag>().as_mut() {
