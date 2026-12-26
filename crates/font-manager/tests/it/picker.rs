@@ -2902,8 +2902,8 @@ fn cjk_rig(family: &'static str, text: Rc<Cell<Option<&'static str>>>) -> Fixtur
     let mut settings = FontPickerSettings::default();
     settings.preview = FontPreviewSize::Large;
     let mut fx = Fixture::new(move |ui| {
-        let mut picker = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).settings(Bind::bound(&mut settings));
         let texts = text.get().map(|text| [SampleText::new("text", "Text", text)]);
+        let mut picker = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).settings(Bind::bound(&mut settings));
         if let Some(texts) = &texts {
             picker = picker.sample_texts(texts);
         }
