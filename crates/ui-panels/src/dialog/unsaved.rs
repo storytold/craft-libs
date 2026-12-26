@@ -472,7 +472,7 @@ impl StackDialog for HostedUnsavedChangesDialog {
         let refusal = self.held.refusal().map(|(reason, _)| reason.clone());
         let answer = self.question.present(ui, true, waiting, refusal, Some(Bind::bound(&mut self.open))).answer?;
         if self.hold_ok && answer.answer == self.question.accepting() {
-            self.held.file(answer);
+            self.held.file_press(ui.ctx(), answer);
             // The prompt wrote its open state closed as it answered; a held answer keeps the question open.
             self.open = true;
             return None;

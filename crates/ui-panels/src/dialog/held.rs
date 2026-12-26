@@ -1,7 +1,10 @@
 //! The held OK every hosted dialog family shares: OK files its answer for the app, which accepts or refuses it before
 //! the dialog closes (a check the app runs, a command that may fail, a save path it picks).
 
+use egui::{Context, Event, PointerButton};
+
 use crate::runtime::env::Label;
+use crate::runtime::keys;
 
 /// Where a dialog's held OK stands ([`StackDialog::held_state`](super::StackDialog::held_state)): an OK that files its
 /// answer for the app, which answers it before the dialog closes (a check the app runs, a save path it picks).
@@ -50,6 +53,14 @@ impl<T> HeldAnswer<T> {
         self.untaken = true;
         self.accepted = false;
         self.refused = None;
+    }
+
+    /// [`file`](HeldAnswer::file) for a press of OK in this pass, unless a held Enter or Space repeated it: an app that
+    /// refuses the answer in the pass that filed it leaves the focus on OK, where each auto-repeat presses it again.
+    pub fn file_press(&mut self, ctx: &Context, answer: T) {
+        if !repeated_press(ctx) {
+            self.file(answer);
+        }
     }
 
     /// An answer is filed and not refused: OK waits disabled, and a second OK files nothing.
@@ -130,6 +141,12 @@ impl<T> HeldAnswer<T> {
             (None, None) => None,
         }
     }
+}
+
+/// Whether only the auto-repeats of a held Enter or Space can have pressed a button in this pass, and no click.
+fn repeated_press(ctx: &Context) -> bool {
+    let click = |event: &Event| matches!(event, Event::PointerButton { button: PointerButton::Primary, pressed: false, .. });
+    keys::only_repeats_activate(ctx) && !keys::pass_events(ctx).iter().any(|(_, event)| click(event))
 }
 
 /// A hosted dialog with a held OK: the app opens it with [`held_ok`](HoldsOk::held_ok), takes the answer OK filed with

@@ -1166,7 +1166,7 @@ impl<S: DocumentSettings> StackDialog for HostedNewDocument<S> {
             // A held dialog files its answer and stays open until the host answers it.
             (Some(result), _) if self.hold => {
                 if !self.held.is_waiting() {
-                    self.held.file(result);
+                    self.held.file_press(ui.ctx(), result);
                 }
                 self.open = true;
                 None

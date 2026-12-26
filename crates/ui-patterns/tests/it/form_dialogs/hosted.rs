@@ -1383,3 +1383,96 @@ fn a_dialog_opened_over_an_open_dialog_is_in_the_tree_in_its_first_frame() {
         assert!(fixture.by_label("Move").is_none(), "the form under it is hidden there (alert: {alert})");
     }
 }
+
+/// A held Enter, or a held Space on the OK, answers a held OK once. The app turns the OK down, in the pass that filed it or later, by refusing it
+/// or by withdrawing it, with the OK or a text field focused; the key's auto-repeats file no second OK while the form waits for a
+/// deliberate press, and a click or the next fresh press does. An answer in the filing pass keeps the focus on the OK,
+/// where a repeated key would otherwise activate it again.
+#[trial]
+fn a_held_key_files_a_held_ok_once_until_a_fresh_press() {
+    for (key, focused) in [(Key::Enter, "Name"), (Key::Enter, "OK"), (Key::Space, "OK")] {
+        for at_once in [false, true] {
+            for withdraw in [false, true] {
+                held_key_files_once(key, focused, at_once, withdraw);
+            }
+        }
+    }
+}
+
+fn held_key_files_once(key: Key, focused: &str, at_once: bool, withdraw: bool) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let filed = Rc::new(std::cell::Cell::new(0));
+    let opened = Rc::new(std::cell::Cell::new(None));
+    let (shown, count, form_id) = (host.clone(), filed.clone(), opened.clone());
+    let turn_down = move |form: &mut HostedParamDialog| {
+        if withdraw {
+            form.withdraw_ok();
+        } else {
+            form.answer_ok(Err("Not yet".into()));
+        }
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        host.run(ui);
+        // The app reads the held OK right after the host ran and turns it down at once.
+        if at_once
+            && let Some(id) = form_id.get()
+            && let Some(form) = host.get_mut_by_id::<HostedParamDialog>(id)
+            && form.take_ok().is_some()
+        {
+            count.set(count.get() + 1);
+            turn_down(form);
+        }
+    });
+    let id = host.borrow_mut().open(
+        HostedParamDialog::new(fixture.ctx(), "held enter", DialogFields::new(), |fields| {
+            ParamDialog::new("held enter", "Held enter", vec![Param::new("name", "Name", ParamKind::text("Take"))]).values(Bind::bound(fields))
+        })
+        .held_ok(),
+    );
+    opened.set(Some(id));
+    fixture.settle();
+    let focus = |fixture: &mut Fixture| {
+        let target = fixture.by_label(focused).expect("the focused control");
+        fixture.access(AccessActionKind::Focus, &target).idle(2);
+    };
+    // A desktop window sends an auto-repeat as one more press, with no repeat flag.
+    let event = |pressed: bool| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Modifiers::NONE };
+    focus(&mut fixture);
+    // The OKs filed so far: those the app turned down in the filing pass, and one waiting for a later answer.
+    let take = |host: &Rc<RefCell<DialogHost>>| {
+        let later = host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open").take_ok().is_some();
+        filed.replace(0) + usize::from(later)
+    };
+    let case = format!("{key:?}, {focused} focused, at_once {at_once}, withdraw {withdraw}");
+    fixture.frame(vec![event(true)]).settle();
+    assert_eq!(take(&host), 1, "a fresh press files the OK ({case})");
+    let later = |fixture: &mut Fixture| {
+        if at_once {
+            return;
+        }
+        turn_down(host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open"));
+        fixture.settle();
+    };
+    later(&mut fixture);
+    for _ in 0..3 {
+        fixture.frame(vec![event(true)]).settle();
+    }
+    let ok = fixture.by_label("OK").expect("the OK button");
+    // A screen reader that only scrolls presses nothing.
+    let scroll = egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::ScrollIntoView,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        target_node: egui::accesskit::NodeId(ok.node.raw()),
+        data: None,
+    });
+    fixture.frame(vec![scroll, event(true)]).settle();
+    assert_eq!(take(&host), 0, "the held key's repeats file no second OK ({case})");
+    fixture.click(&ok).settle();
+    assert_eq!(take(&host), 1, "a click on OK files while the key is still down ({case})");
+    later(&mut fixture);
+    fixture.frame(vec![event(false)]).settle();
+    focus(&mut fixture);
+    fixture.frame(vec![event(true)]).settle();
+    assert_eq!(take(&host), 1, "a deliberate press after the release does ({case})");
+}

@@ -819,7 +819,7 @@ impl StackDialog for HostedPropertiesDialog {
             self.refusal = None;
         }
         if let Some(answer) = shown.held {
-            self.held.file(answer);
+            self.held.file_press(ui.ctx(), answer);
         }
         match (shown.result, shown.closed) {
             (_, Some(CloseReason::Activated)) if finish => Some(self.held.finish().map_or(DialogResult::Cancel, DialogResult::Ok)),

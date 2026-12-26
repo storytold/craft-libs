@@ -400,7 +400,7 @@ impl StackDialog for HostedPdfExport {
         }
         if let Some(result) = shown.held {
             let answer = self.answer(result.options, result.artboards);
-            self.held.file(answer);
+            self.held.file_press(ui.ctx(), answer);
         }
         match (shown.result, shown.closed) {
             (Some(result), _) => Some(DialogResult::Ok(self.answer(result.options, result.artboards))),

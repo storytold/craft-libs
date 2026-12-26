@@ -810,7 +810,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             if let (false, true, true, Some(values)) = (measuring_run, accepts.get(), accepting_pick, values.as_ref())
                 && !held.is_waiting()
             {
-                held.file(values.clone());
+                held.file_press(ui.ctx(), values.clone());
             }
             if finish && (accept_stays_open || closed == Some(CloseReason::Activated)) {
                 accepted = held.finish();
