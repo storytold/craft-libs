@@ -37,6 +37,8 @@ FLOW_VALUE = re.compile(r"""\s*(?:(?<!\S)\#[^\n]*
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}")
 # A variable of the shell.
 VARIABLE = re.compile(r"\$(?:\w+|[@*]|\{[^{}$`]*\})")
+# Bash's quotes in which a backslash escapes the next character.
+ANSI_QUOTED = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
 # The words of the shell that can come before a command.
 KEYWORDS = ("if", "elif", "then", "else", "while", "until", "do", "!", "{", "time")
 # Stand for a workflow expression, a variable or a command substitution, whose value is known only when the job runs. The
@@ -45,6 +47,10 @@ UNKNOWN, VALUE = "$EXPRESSION", "$VALUE"
 # The options that can come before the subcommand of cargo or nextest and take their value as the next word.
 VALUED = ("--config", "--color", "-Z", "-C", "--manifest-path", "--config-file", "--tool-config-file", "--user-config-file",
           "--profile", "-P")
+# Those after it, where a value known only when the job runs is no option of its own.
+VALUED_AFTER = VALUED + ("-p", "--package", "--exclude", "-F", "--features", "-j", "--jobs", "--test", "--bin", "--bench", "--example",
+                         "--target", "--target-dir", "--message-format", "--cargo-profile", "--archive-file", "-E", "--filterset",
+                         "--filter-expr", "--partition", "--retries", "--test-threads", "--build-jobs")
 
 
 def listed_crates():
@@ -93,6 +99,13 @@ def shell_lines(lines, first):
         yield start, held
 
 
+def unescaped(text):
+    """The text that a double-quoted YAML value or Bash's `$'..'` stands for."""
+    escapes = {"n": "\n", "t": "\t"}
+    return re.sub(r"\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U000[0-9A-Fa-f]{5}|U0010[0-9A-Fa-f]{4}|.)",
+                  lambda m: chr(int(m[1][1:], 16)) if len(m[1]) > 1 else escapes.get(m[1], m[1]), text)
+
+
 def value_lines(value, block=False):
     """The command lines of a YAML value that is plain, quoted or a folded `block`: one line up to a blank line or, between
     double quotes, a `\\n`. A block also keeps the line breaks around a line indented further than the others."""
@@ -105,8 +118,8 @@ def value_lines(value, block=False):
     value = re.sub(r"(?<!\n)\n(?!\n)", " ", value.strip()).replace("\0", "\n")
     quoted = None if block else QUOTED.fullmatch(value)
     if quoted:
-        value, escapes = quoted["text"][1:-1], {"n": "\n", "t": "\t"}
-        value = value.replace("''", "'") if quoted[0][0] == "'" else re.sub(r"\\(.)", lambda m: escapes.get(m[1], m[1]), value)
+        value = quoted["text"][1:-1]
+        value = value.replace("''", "'") if quoted[0][0] == "'" else unescaped(value)
     return [line for _, line in shell_lines(value.split("\n"), 0)]
 
 
@@ -198,6 +211,9 @@ def substituted(line):
             continue
         elif char == "\\" and quote != "'":
             end += 1
+        elif not quote and (text := ANSI_QUOTED.match(line, index)):
+            kept, index = kept + shlex.quote(unescaped(text[1])), text.end()
+            continue
         elif char in "'\"" and quote in ("", char):
             quote = "" if quote else char
         elif char == "#" and not quote and line[:index][-1:] in " \t;&|()":
@@ -297,7 +313,10 @@ def reached(words, listed):
         if not path.is_file() and re.match(r"\$[^/]+/.+/", manifest):
             return set()
     # Text that the shell splits into words can hold any option, such as `-p craft-audio`, also after `--features=`.
-    if any(UNKNOWN in word for word in words):
+    # So can a quoted value that stands alone, such as `--package=craft-audio`.
+    alone = [word for before, word in zip([""] + words, words)
+             if word.startswith("$") and before not in VALUED_AFTER and before[-1:] not in ("<", ">")]
+    if alone or any(UNKNOWN in word for word in words):
         return set(listed)
     specs = option_values(words, "-p", "--package")
     workspace = "--workspace" in words or "--all" in words
@@ -427,6 +446,10 @@ class WorkflowProfiles(unittest.TestCase):
             "cargo test -p craft-geom $args",
             'cargo test -p craft-geom "${args[@]}"',
             "echo ${v:-$(cargo test -p craft-audio)}",
+            'cargo test -p craft-geom "${{ matrix.selector }}"',
+            'cargo test -p craft-geom --lib "$selector"',
+            r"echo $'\'';cargo test -p craft-audio;echo 'a'",
+            r"bash -c $'cargo test -p craft\x2daudio'",
             "eval \"${{ matrix.full && 'cargo test -p craft-cms' || 'true' }}\"",
             'echo "$(printf "%s" "$(cargo test -p craft-cms)")"',
             "cargo nextest run -p craft-audio --profile release",
@@ -449,7 +472,9 @@ class WorkflowProfiles(unittest.TestCase):
             f"cargo {self.CONFIG} test -p craft-audio > log 2>&1",
             "cargo test -p craft-audio --config=.config/cargo-dev.toml --config=./.config/cargo-ci.toml",
             "cargo test -p craft-audio --config '.config\\cargo-dev.toml' --config '.config\\cargo-ci.toml'",
-            'cargo test -p craft-geom "$filter"',
+            'cargo test -p craft-geom -- "$filter"',
+            'cargo test -p craft-geom > "$log" 2>&1',
+            r"echo $'it\'s $(cargo test -p craft-audio)'",
             "cargo test -p craft-audio-tools",
             "cargo test --workspace --exclude 'craft-audio*' --exclude craft-cms",
             "cargo test --manifest-path crates/geom/Cargo.toml",
@@ -485,6 +510,8 @@ class WorkflowProfiles(unittest.TestCase):
             ('      - {"run":"cargo test -p craft-audio{0}"}\n', 1),
             ('      - { run: "echo start\\ncargo test -p craft-audio{0}" }\n', 1),
             ('      - run: "echo start\\ncargo test -p craft-audio{0}" # in quotes\n', 1),
+            ('      - run: "cargo test -p craft\\x2daudio{0}"\n', 1),
+            ('      - { run: "cargo test -p craft\\u002Daudio{0}" }\n', 1),
             ("    steps: [{ run: cargo test -p craft-audio{0} }]\n", 1),
             ("      - {\n          name: cargo test -p craft-audio,\n          run: cargo test -p craft-audio{0}\n        }\n", 3),
         ):
