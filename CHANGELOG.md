@@ -3261,6 +3261,15 @@ Breaking (migrate as shown):
   aren't read don't count. A file whose references would take over 268 million steps to look up is refused.
   `decode_thumbnail` returns the smallest thumbnail whose data can be read, of the eight smallest that are large enough.
 
+### craft-video: H.264 for a decoder with a known buffer
+
+- `h264::EncoderConfig::vbv_buffer_bits` (`None` by default) is the size in bits of the decoder's input buffer, for
+  `Cbr` and `Vbr`, as in the MPEG-2 encoder. A decoder that fills such a buffer at the maximum rate, and is full when it
+  decodes the first picture, has every picture in time, also where a picture comes up after black, a title or a still,
+  which could take several times the buffer. A picture too large for it is coded again with a coarser quantiser; only
+  one that is too large at QP 51 stays so. Without the setting the streams are the same as before (#10978).
+- Source compatibility: code that builds an `h264::EncoderConfig` field by field adds `vbv_buffer_bits: None`.
+
 ### craft-ui-contract: UTF-16 text insertion budgets
 
 - `TextOptions::max_utf16_units` adds an optional UTF-16 insertion budget; the default is unbounded and the existing

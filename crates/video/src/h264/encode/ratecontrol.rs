@@ -1,5 +1,7 @@
 //! Frame-level rate control: constant QP, constant quality (CRF-like), 1-pass ABR with VBV, and 2-pass VBR.
 
+use crate::h264::encode::buffer::Costs;
+use crate::h264::encode::lookahead::Complexity;
 use crate::h264::encode::nal::SliceType;
 
 pub fn qp2qscale(qp: f64) -> f64 {
@@ -435,6 +437,44 @@ impl RateControl {
             if self.vbv_fill < 0.0 {
                 self.vbv_fill = 0.0;
             }
+        }
+    }
+
+    /// Forget the coefficients measured on pictures far simpler than the next one (black, a still), of complexity
+    /// `cplx`: they say nothing about it. `seen` is the complexity of the last picture of each type.
+    pub fn forget_simpler(&mut self, cplx: Complexity, seen: &[f64; 3]) {
+        for t in [SliceType::I, SliceType::P, SliceType::B] {
+            let (k, c) = (type_idx(t), if t == SliceType::I { cplx.intra } else { cplx.inter });
+            if self.coef_n[k] > 0 && c as f64 > 4.0 * seen[t as usize].max(1.0) {
+                (self.coef[k], self.coef_n[k]) = (INITIAL_COEF[k], 0);
+            }
+        }
+    }
+
+    /// What the model expects the next picture, of type `t`, to take, and the pictures after it if they are like it
+    /// (see [`Costs`]).
+    pub fn costs(&self, t: SliceType, cplx: Complexity) -> Costs {
+        let cost = |t: SliceType, cplx: f64| self.coef[type_idx(t)] * cplx.max(1.0) / type_factor(t);
+        let (intra, inter) = (cplx.intra as f64, cplx.inter as f64);
+        // Before an I frame there may be another scene, or nothing, which the inter complexity is measured against.
+        let after = if t == SliceType::I { inter.min(0.5 * intra) } else { inter };
+        Costs {
+            next: cost(t, if t == SliceType::I { intra } else { inter }),
+            inter: (cost(SliceType::P, after) + self.b_per_p * cost(SliceType::B, after)) / (self.b_per_p + 1.0),
+            intra: cost(SliceType::I, intra),
+        }
+    }
+
+    /// The qscale of the P frames that go with a frame of type `t` at `qp` (the scale of [`Costs`]).
+    pub fn p_qscale(t: SliceType, qp: f64) -> f64 {
+        qp2qscale(qp) / type_factor(t)
+    }
+
+    /// The picture planned `ago` pictures after the oldest one not coded yet gets the QP `to` for its `from`: what the
+    /// second pass takes for spent on it goes with that.
+    pub fn requantise(&mut self, ago: usize, from: f64, to: f64) {
+        if let Some(bits) = self.inflight.get_mut(ago) {
+            *bits *= qp2qscale(from) / qp2qscale(to);
         }
     }
 

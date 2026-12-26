@@ -46,7 +46,6 @@ mod picture;
 mod rate;
 mod tables;
 mod transform;
-mod vbv;
 
 #[cfg(test)]
 mod tests;
@@ -56,11 +55,11 @@ use std::collections::VecDeque;
 use crate::mpeg2::ChromaFormat;
 use crate::mpeg2::headers::{DEFAULT_INTRA, PictureType, SCAN};
 use crate::mpeg2::mc::Frame;
+use crate::vbv::Vbv;
 
 use bitwriter::BitWriter;
 use picture::{Fallback, PicCtx, RowOut, RowPlanes, encode_row, qcode_for, qscale};
 use rate::RateCtl;
-use vbv::Vbv;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EncodeError {
