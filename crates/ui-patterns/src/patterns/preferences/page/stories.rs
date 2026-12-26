@@ -104,6 +104,13 @@ fn preferences_page_cards(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     laid_out(ui, data, PreferencesLayout::Cards)
 }
 
+/// The pages as a strip of equal-width tabs over the shown page in a sunken panel, with no search, page list or Reset
+/// Section: a tab press shows its page.
+#[story(PreferencesPage<'static>, covers = [], drive = Drive::Never)]
+fn preferences_page_tabs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    laid_out(ui, data, PreferencesLayout::Tabs)
+}
+
 /// A page of three titled groups in two columns: the tall group alone in the first column, the two short ones under
 /// each other in the second.
 struct Columned;

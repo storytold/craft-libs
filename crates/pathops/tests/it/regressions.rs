@@ -1,9 +1,9 @@
 //! Minimal failures found by the property suites (`props.rs`, `prop_pathops.rs`), kept as
 //! deterministic tests.
 
-use craft_geom::{Anchor, FillRule, PathData, SubPath};
+use craft_geom::{Anchor, FillRule, PathData, SubPath, shapes};
 use craft_pathops::*;
-use kurbo::{BezPath, Shape as _};
+use kurbo::{BezPath, Rect, Shape as _};
 
 const NZ: FillRule = FillRule::NonZero;
 
@@ -50,6 +50,170 @@ fn checked_boolean_refuses_a_lost_sliver_beside_a_retained_region() {
     assert!(!usual.subpaths.is_empty());
     let strict = try_boolean_checked(&left, NZ, &right, NZ, BoolOp::Intersect, DEFAULT_PRECISION);
     assert_eq!(strict.unwrap_err(), PathOpsError::Degenerate);
+}
+
+/// The closest two anchors of `paths` lie to each other, not counting those on one point but for
+/// rounding.
+fn closest_anchors(paths: &[&PathData]) -> f64 {
+    let at: Vec<kurbo::Point> = paths.iter().flat_map(|p| &p.subpaths).flat_map(|sp| &sp.anchors).map(|a| a.p).collect();
+    let pairs = at.iter().enumerate().flat_map(|(i, p)| at.iter().skip(i + 1).map(move |q| p.distance(*q)));
+    pairs.filter(|&d| d > 1e-9).fold(f64::INFINITY, f64::min)
+}
+
+/// Random numbers between two bounds, the same ones on every run.
+fn numbers() -> impl FnMut(f64, f64) -> f64 {
+    let mut r = 0x5eed_9a7f_1234_u64;
+    move |lo, hi| {
+        r ^= r << 13;
+        r ^= r >> 7;
+        r ^= r << 17;
+        lo + (hi - lo) * (r % 1_000_000) as f64 / 1e6
+    }
+}
+
+/// Two circles that cross, at random places and sizes.
+fn crossing_circles(count: usize) -> Vec<[Shape; 2]> {
+    let mut next = numbers();
+    let mut circle = |key| {
+        let (radius, center) = (next(10.0, 60.0), (next(0.0, 80.0), next(0.0, 80.0)));
+        (radius, kurbo::Point::from(center), key)
+    };
+    std::iter::repeat_with(|| [circle(0), circle(1)])
+        .filter(|[(r, p, _), (s, q, _)]| ((r - s).abs() + 1.0..r + s - 1.0).contains(&p.distance(*q)))
+        .map(|pair| pair.map(|(r, p, key)| Shape::new(shapes::ellipse(Rect::from_center_size(p, (2.0 * r, 2.0 * r))), NZ, key)))
+        .take(count)
+        .collect()
+}
+
+/// vectorcraft#14836: a circle and a rectangle whose left edge runs through the circle's center.
+/// The half circle that is left has one anchor at the top, not two on one spot.
+#[test]
+fn paths_that_cross_at_an_anchor_leave_one_anchor_there() {
+    let circle = shapes::ellipse(Rect::new(50.0, 50.0, 150.0, 150.0));
+    let rectangle = shapes::rectangle(Rect::new(100.0, 30.0, 180.0, 170.0));
+    let stack = [Shape::new(circle.clone(), NZ, 0), Shape::new(rectangle.clone(), NZ, 1)];
+    let half = boolean(&circle, NZ, &rectangle, NZ, BoolOp::Difference);
+    assert_eq!(half.anchor_count(), 3, "{half:?}");
+    assert!(half.subpaths[0].anchors.iter().any(|a| a.p == kurbo::Point::new(100.0, 50.0)), "{half:?}");
+    assert!(close(area(&half, NZ), area(&circle, NZ) / 2.0, 1e-6));
+    use PathfinderOp::{Divide, Exclude, Merge, MinusFront, Trim};
+    let (left, right) = (area(&half, NZ), area(&rectangle, NZ));
+    for (op, want) in [(MinusFront, left), (Exclude, right), (Divide, left + right), (Trim, left + right), (Merge, left + right)] {
+        let out = pathfinder(op, &stack);
+        let closest = closest_anchors(&out.iter().map(|s| &s.path).collect::<Vec<_>>());
+        assert!(closest > 1.0, "{op:?}: two anchors {closest} pt apart");
+        let covered: f64 = out.iter().map(|s| area(&s.path, s.rule)).sum();
+        assert!(close(covered, want, 1e-6), "{op:?} covers {covered}, want {want}");
+    }
+}
+
+/// vectorcraft#14836: what is left of the circle and of the rectangle when the Shape Builder erases
+/// the area both cover has one anchor at each crossing, whichever map its faces come from.
+#[test]
+fn what_an_erase_leaves_of_two_paths_has_one_anchor_at_each_crossing() {
+    let circle = shapes::ellipse(Rect::new(50.0, 50.0, 150.0, 150.0));
+    let rectangle = shapes::rectangle(Rect::new(100.0, 30.0, 180.0, 170.0));
+    let stack = [Shape::new(circle.clone(), NZ, 0), Shape::new(rectangle.clone(), NZ, 1)];
+    let half = area(&circle, NZ) / 2.0;
+    for (map, faces) in [("the planar map", shape_builder(&stack, true).regions), ("the arrangement", regions(&stack))] {
+        let both: Vec<&Region> = faces.iter().filter(|r| r.sources == [0, 1]).collect();
+        assert_eq!(both.len(), 1, "{map}: {faces:?}");
+        for (shape, anchors, want) in [(0, 3, half), (1, 7, area(&rectangle, NZ) - half)] {
+            let kept: Vec<&Region> = faces.iter().filter(|r| r.sources == [shape]).collect();
+            let left = FaceMerger::new(&stack).merge_rest(shape, &kept, &both);
+            assert_eq!(left.anchor_count(), anchors, "{map}, input {shape}: {left:?}\nfrom {kept:?}");
+            assert!(close(area(&left, NZ), want, 1e-6), "{map}, input {shape}: {left:?}");
+        }
+    }
+}
+
+/// A cut that takes 0.5 pt off the rounded bottom of a shape stays a cut 100,000 pt from the origin,
+/// where the allowance for rounding is wider than that. The cut's line runs on from the curve almost
+/// smoothly.
+#[test]
+fn a_shallow_cut_far_from_the_origin_is_kept() {
+    let (left, right, reach) = (99_000.0, 101_000.0, 2000.0 / 3.0);
+    let depth = -50.0 / 3.0;
+    let bowl = curved(&[[left, 50.0, left, 50.0, left + reach, depth], [right, 50.0, right - reach, depth, right, 50.0]]);
+    let cutter = shapes::rectangle(Rect::new(left, -10.0, right, 0.5));
+    let cut = boolean(&bowl, NZ, &cutter, NZ, BoolOp::Difference);
+    let bounds = cut.to_bezpath().bounding_box();
+    assert!((bounds.y0 - 0.5).abs() < 0.01, "{bounds:?}: {cut:?}");
+    assert_eq!(cut.anchor_count(), 4, "{cut:?}");
+}
+
+/// vectorcraft#14836: circles that cross anywhere leave one anchor at each crossing, in the same
+/// place in every face, so no gap opens between the faces.
+#[test]
+fn crossing_circles_leave_one_anchor_at_each_crossing() {
+    for pair in crossing_circles(150) {
+        let [a, b] = &pair;
+        let faces = pathfinder(PathfinderOp::Divide, &pair);
+        let united = unite_all(&[(&a.path, NZ), (&b.path, NZ)]);
+        // All of the regions but one, as the Shape Builder merges them, beside the one left.
+        let regions = regions(&pair);
+        let merger = FaceMerger::new(&pair);
+        let merged = regions.iter().enumerate().map(|(skip, left)| {
+            let rest = regions.iter().enumerate().filter(|(i, _)| *i != skip);
+            vec![merger.merge(&rest.map(|(_, r)| r).collect::<Vec<_>>()), left.path.clone()]
+        });
+        for (what, paths) in std::iter::once(("the faces", faces.iter().map(|s| s.path.clone()).collect()))
+            .chain(std::iter::once(("their union", vec![united.clone()])))
+            .chain(merged.map(|m| ("a merge beside the face left", m)))
+        {
+            let closest = closest_anchors(&paths.iter().collect::<Vec<_>>());
+            assert!(closest > DEFAULT_PRECISION / 16.0, "{what}: two anchors {closest} pt apart from {pair:?}");
+            let covered: f64 = paths.iter().map(|p| area(p, NZ)).sum();
+            assert!(close(covered, area(&united, NZ), 1e-7), "{what} covers {covered} from {pair:?}");
+        }
+    }
+}
+
+/// Where a curve runs nearly level, a contour can end it a little beside the sweep's own point and
+/// close the gap with a short line. A turned ellipse cut upright near its top gets one anchor there.
+#[test]
+fn a_cut_near_the_top_of_a_turned_ellipse_leaves_one_anchor() {
+    let mut next = numbers();
+    for _ in 0..100 {
+        let (w, h, turn) = (next(20.0, 60.0), next(20.0, 60.0), next(0.1, 1.4));
+        let mut ellipse = shapes::ellipse(Rect::from_center_size((0.0, 0.0), (2.0 * w, 2.0 * h)));
+        ellipse.transform(kurbo::Affine::rotate(turn));
+        let (s, c) = turn.sin_cos();
+        let top = (h * h - w * w) * s * c / (w * w * s * s + h * h * c * c).sqrt();
+        let x = top + next(-1.5, 1.5);
+        let half_plane = shapes::rectangle(Rect::new(x, -200.0, x + 300.0, 200.0));
+        let pair = [Shape::new(ellipse, NZ, 0), Shape::new(half_plane, NZ, 1)];
+        let faces = pathfinder(PathfinderOp::Divide, &pair);
+        let closest = closest_anchors(&faces.iter().map(|s| &s.path).collect::<Vec<_>>());
+        assert!(closest > DEFAULT_PRECISION / 16.0, "two anchors {closest} pt apart from {pair:?}");
+        let covered: f64 = faces.iter().map(|s| area(&s.path, NZ)).sum();
+        let united = unite_all(&[(&pair[0].path, NZ), (&pair[1].path, NZ)]);
+        assert!(close(covered, area(&united, NZ), 1e-6), "the faces cover {covered} from {pair:?}");
+    }
+}
+
+/// Two faces whose contours have the cuts of one crossing apart merge into an outline with one
+/// anchor there.
+#[test]
+fn merged_faces_leave_one_anchor_at_a_crossing_cut_twice() {
+    let circle = |x: f64, y: f64, size: f64, key| Shape::new(shapes::ellipse(Rect::new(x, y, x + size, y + size)), NZ, key);
+    let pair = [circle(5056.37, 5062.38, 40.65, 0), circle(5012.83, 5071.23, 94.16, 1)];
+    let regions = regions(&pair);
+    let merged = FaceMerger::new(&pair).merge(&[&regions[0], &regions[1]]);
+    assert!(close(area(&merged, NZ), area(&regions[0].path, NZ) + area(&regions[1].path, NZ), 1e-5));
+    let closest = closest_anchors(&[&merged]);
+    assert!(closest > DEFAULT_PRECISION / 16.0, "two anchors {closest} pt apart: {merged:?}");
+}
+
+/// Art smaller than a sweep's leftover edges are long keeps its anchors at a precision that fits it.
+#[test]
+fn tiny_art_keeps_its_anchors_at_a_finer_precision() {
+    let size = 2e-4;
+    let square = |x: f64| poly(&[(x, x), (x + size, x), (x + size, x + size), (x, x + size)]);
+    let (a, b) = (square(0.0), square(size / 2.0));
+    let left = try_boolean(&a, NZ, &b, NZ, BoolOp::Difference, 1e-6).unwrap();
+    assert_eq!(left.anchor_count(), 6, "{left:?}");
+    assert!((area(&left, NZ) / (0.75 * size * size) - 1.0).abs() < 0.05, "{left:?}");
 }
 
 fn poly(pts: &[(f64, f64)]) -> PathData {

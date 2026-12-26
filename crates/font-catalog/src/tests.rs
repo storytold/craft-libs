@@ -14,7 +14,7 @@ use crate::*;
 
 /// A test font: only the tables the catalog reads, and an empty `glyf` so it counts as drawable.
 #[derive(Clone)]
-struct Spec {
+pub(crate) struct Spec {
     family: &'static str,
     style: &'static str,
     /// Legacy family and style (name IDs 1 and 2); the names above are then typographic.
@@ -32,11 +32,11 @@ struct Spec {
     outlines: bool,
 }
 
-fn spec(family: &'static str, style: &'static str, weight: u16) -> Spec {
+pub(crate) fn spec(family: &'static str, style: &'static str, weight: u16) -> Spec {
     Spec { family, style, legacy: None, ja: None, legacy_ja: None, weight, width: 5, italic: false, fs_type: 0, instances: vec![], outlines: true }
 }
 
-fn font(s: &Spec) -> Vec<u8> {
+pub(crate) fn font(s: &Spec) -> Vec<u8> {
     let mut records = Vec::new();
     let mut add = |lang: u16, id: u16, text: String| records.push(NameRecord::new(3, 1, lang, NameId::new(id), text.into()));
     let ps = format!("{}-{}", s.family.replace(' ', ""), s.style.replace(' ', ""));
@@ -101,7 +101,7 @@ fn font(s: &Spec) -> Vec<u8> {
 }
 
 /// A font collection of `fonts`: their table directories, with offsets moved to the new file.
-fn collection(fonts: &[Vec<u8>]) -> Vec<u8> {
+pub(crate) fn collection(fonts: &[Vec<u8>]) -> Vec<u8> {
     let header = 12 + 4 * fonts.len();
     let mut out = Vec::new();
     out.extend_from_slice(b"ttcf");
@@ -127,7 +127,7 @@ fn collection(fonts: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-fn temp(name: &str) -> PathBuf {
+pub(crate) fn temp(name: &str) -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
     let d = std::env::temp_dir().join(format!("craft-font-catalog-{name}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&d);
@@ -135,13 +135,13 @@ fn temp(name: &str) -> PathBuf {
     d
 }
 
-fn write(path: &Path, data: impl AsRef<[u8]>) {
+pub(crate) fn write(path: &Path, data: impl AsRef<[u8]>) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, data).unwrap();
 }
 
 /// A Linux system under `root` with no fontconfig configuration and no other XDG folders.
-fn linux_env(root: &Path) -> FontEnv {
+pub(crate) fn linux_env(root: &Path) -> FontEnv {
     FontEnv {
         os: Os::Unix,
         root: root.to_path_buf(),
@@ -348,7 +348,7 @@ fn configuration_search_skips_unreadable_files() {
 /// A Linux system with fonts in a system folder, the Flatpak host folder, the user's folder and
 /// the font store, plus a collection, a lister's file without an extension, and files that aren't
 /// fonts.
-fn system(root: &Path) -> Arc<Catalog> {
+pub(crate) fn system(root: &Path) -> Arc<Catalog> {
     let sys = root.join("usr/share/fonts/test");
     write(&sys.join("TestSans-Regular.ttf"), font(&spec("Test Sans", "Regular", 400)));
     write(&sys.join("TestSans-Bold.ttf"), font(&spec("Test Sans", "Bold", 700)));
@@ -371,8 +371,13 @@ fn system(root: &Path) -> Arc<Catalog> {
         font(&Spec { instances: vec![("Regular", 400.0), ("Thin", 100.0), ("Black", 900.0)], ..spec("Test Variable", "Regular", 400) }),
     );
     write(&root.join("home/.local/share/craft-fonts/Store/StoreFace.ttf"), font(&spec("Store Face", "Regular", 400)));
+    write(&root.join("service/.hidden/f1"), font(&Spec { fs_type: 2, ..spec("Service Font", "Regular", 400) }));
+    system_catalog(root)
+}
+
+/// Another catalog of the fonts [`system`] wrote.
+pub(crate) fn system_catalog(root: &Path) -> Arc<Catalog> {
     let service = root.join("service/.hidden/f1");
-    write(&service, font(&Spec { fs_type: 2, ..spec("Service Font", "Regular", 400) }));
     Arc::new(Catalog::new(linux_env(root)).with_font_service(false).with_lister(Arc::new(move || vec![service.clone()])))
 }
 
@@ -432,6 +437,27 @@ fn the_stores_face_wins_over_its_copy_in_the_os_folder() {
     assert_eq!(styles.len(), 1);
     assert_eq!(styles[0].source, Source::Store);
     assert_eq!(cat.scanned_faces().iter().filter(|f| f.family == "Copied Sans").count(), 2);
+}
+
+#[test]
+fn the_build_the_stores_manifest_lists_wins_over_one_left_beside_it() {
+    let root = temp("store-builds");
+    let store = root.join("home/.local/share/craft-fonts");
+    let bytes = font(&spec("Made Sans", "Regular", 400));
+    for name in ["Made-1.ttf", "Made-2.ttf"] {
+        write(&store.join("own-app-made").join(name), &bytes);
+    }
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    // Whichever sorts first, and also when only the manifest changed since the last scan.
+    for listed in ["Made-2.ttf", "Made-1.ttf", "Made-2.ttf"] {
+        let manifest = format!(r#"{{"version":1,"families":[{{"dir":"own-app-made","files":[{{"name":"{listed}"}}]}}]}}"#);
+        write(&store.join("manifest.json"), manifest);
+        cat.rescan();
+        let styles = cat.styles("Made Sans");
+        assert_eq!(styles.len(), 1);
+        assert_eq!(styles[0].path, Some(store.join("own-app-made").join(listed)));
+        assert_eq!(cat.versions(&styles[0]).len(), 2);
+    }
 }
 
 #[test]
@@ -513,9 +539,103 @@ fn a_rescan_with_no_changes_keeps_the_generation() {
     assert!(cat.generation() > generation, "a new font file publishes a new generation");
 }
 
+/// A scan of many files reads them on several threads: each face still belongs to the file it was read from, with files
+/// that aren't fonts between them, and a rescan reads only what changed.
+#[test]
+fn a_scan_of_many_files_gives_each_file_its_own_faces() {
+    let root = temp("many");
+    let dir = root.join("home/.local/share/fonts");
+    let file = |i: usize| dir.join(format!("F{i:03}.ttf"));
+    for i in 0..300 {
+        match i % 10 {
+            3 => write(&file(i), b"not a font"),
+            7 => write(&dir.join(format!("F{i:03}.txt")), font(&spec("Text", "Regular", 400))),
+            _ => write(&file(i), font(&spec(format!("Family {i:03}").leak(), "Regular", 400))),
+        }
+    }
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    let faces = cat.scanned_faces();
+    assert_eq!(faces.len(), 240);
+    for face in &faces {
+        let number = face.family.strip_prefix("Family ").unwrap();
+        assert_eq!(face.path.as_deref(), Some(dir.join(format!("F{number}.ttf")).as_path()));
+    }
+
+    write(&file(5), font(&spec("Changed", "Regular", 400)));
+    std::fs::remove_file(file(6)).unwrap();
+    cat.rescan();
+    let families: HashSet<String> = cat.scanned_faces().into_iter().map(|f| f.family).collect();
+    assert_eq!(families.len(), 239);
+    assert!(families.contains("Changed") && !families.contains("Family 005") && !families.contains("Family 006"));
+}
+
+/// A scan with fewer file handles left than it has threads still reads every font. It runs in a process of its own,
+/// whose handles it can use up.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_scan_that_runs_out_of_file_handles_still_reads_every_font() {
+    const CHILD: &str = "CRAFT_FONT_CATALOG_FEW_HANDLES";
+    if std::env::var_os(CHILD).is_none() {
+        let name = "tests::a_scan_that_runs_out_of_file_handles_still_reads_every_font";
+        let child = std::process::Command::new("sh")
+            .args(["-c", "ulimit -n 128 && exec \"$0\" --exact \"$1\" --nocapture"])
+            .arg(std::env::current_exe().unwrap())
+            .arg(name)
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&child.stderr));
+        return;
+    }
+    let root = temp("few-handles");
+    let _remove = RemoveOnDrop(root.clone());
+    for i in 0..600 {
+        write(&root.join(format!("home/.local/share/fonts/F{i:03}.ttf")), font(&spec(format!("Family {i:03}").leak(), "Regular", 400)));
+    }
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let mut held: Vec<_> = std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect();
+    held.truncate(held.len() - 3);
+    cat.rescan();
+    drop(held);
+    assert_eq!(cat.scanned_faces().len(), 600);
+}
+
+/// A font that can't be opened is tried again by every rescan, though its size and modification time stay the same, and
+/// changes nothing until it opens.
+#[cfg(unix)]
+#[test]
+fn a_font_that_could_not_be_opened_is_read_once_it_can_be() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("unopened");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("home/.local/share/fonts/F.ttf");
+    write(&file, font(&spec("Family", "Regular", 400)));
+    let mode = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    if std::fs::File::open(&file).is_ok() {
+        eprintln!("skipped: this process can read mode-000 files");
+        return;
+    }
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    assert!(cat.scanned_faces().is_empty());
+    let generation = cat.generation();
+    cat.rescan();
+    assert_eq!(cat.generation(), generation, "a second failure changes nothing");
+
+    mode(0o644);
+    cat.rescan();
+    assert_eq!(cat.scanned_faces().len(), 1);
+    let generation = cat.generation();
+    cat.rescan();
+    assert_eq!(cat.generation(), generation, "read once");
+}
+
 /// Overwrites the file at `path` in place (same file, no rename), as a font editor exporting over the same name does,
 /// and moves its modification time `later` past the old one.
-fn rewrite_in_place(path: &Path, data: &[u8], later: Duration) {
+pub(crate) fn rewrite_in_place(path: &Path, data: &[u8], later: Duration) {
     use std::io::Write as _;
     let before = std::fs::metadata(path).unwrap().modified().unwrap();
     let mut file = std::fs::OpenOptions::new().write(true).truncate(true).open(path).unwrap();
@@ -854,33 +974,13 @@ fn a_rescan_does_not_open_an_added_font_path_that_is_now_a_fifo() {
     assert_eq!(cat.styles("Draft Sans").len(), 1, "the added face stays");
     let added = cat.add_file(&file, Source::Document, &Limits::default());
     assert!(matches!(added, Err(FontFileError::NotAFont)), "add_file refuses a FIFO as not a font");
-    // A FIFO swapped in after a caller's check is read as no font without waiting for a writer, on the targets whose
-    // `O_NONBLOCK` the open sets.
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-        target_os = "haiku"
-    ))]
+    // A FIFO swapped in after a caller's check is read as no font without waiting for a writer.
     assert!(read_faces(&file, Source::Document).is_empty());
 }
 
 /// Loading a face whose file is now a FIFO does not wait for a writer: bytes still held are used, as for a removed
 /// file, and with none held the load fails.
-#[cfg(any(
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly",
-    target_os = "haiku"
-))]
+#[cfg(unix)]
 #[test]
 fn loading_a_face_whose_file_is_now_a_fifo_does_not_wait() {
     use std::sync::atomic::AtomicBool;
@@ -915,6 +1015,64 @@ fn loading_a_face_whose_file_is_now_a_fifo_does_not_wait() {
     assert_eq!(&again.unwrap().bytes[..], &data[..], "the held bytes are used");
     drop(held);
     assert!(cat.load(&face).is_err(), "with no bytes held the load fails");
+}
+
+/// Every Unix system opens a font file with its own `O_NONBLOCK`: without it, opening a FIFO waits for a writer.
+#[cfg(unix)]
+#[test]
+fn a_font_file_is_opened_without_blocking() {
+    let root = temp("open-nonblocking");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("Draft-Regular.ttf");
+    write(&file, b"font");
+    let flags = rustix::fs::fcntl_getfl(open_font_file(&file).unwrap()).unwrap();
+    assert!(flags.contains(rustix::fs::OFlags::NONBLOCK), "{flags:?}");
+}
+
+/// A FIFO without a writer holds up a plain open for as long as the test runs.
+#[cfg(unix)]
+#[test]
+fn opening_a_font_file_refuses_a_fifo_and_a_folder_without_waiting() {
+    let root = temp("open-font-file");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("Draft-Regular.ttf");
+    write(&file, b"font");
+    assert!(open_font_file(&file).is_ok());
+    assert!(open_font_file(&root).is_err());
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&file).status().is_ok_and(|s| s.success());
+    assert!(made, "mkfifo made the FIFO");
+    assert!(open_font_file(&file).is_err());
+}
+
+#[test]
+fn a_suitcase_read_tells_a_file_that_cannot_be_read_from_one_without_fonts() {
+    let root = temp("suitcase-read");
+    let _remove = RemoveOnDrop(root.clone());
+    let (empty, plain) = (root.join("Empty"), root.join("Draft.ttf"));
+    write(&empty, Vec::new());
+    write(&plain, font(&spec("Draft Sans", "Regular", 400)));
+    assert!(read_suitcase_fonts(&empty).unwrap().is_empty());
+    assert!(read_suitcase_fonts(&plain).unwrap().is_empty(), "a font file with data is not a suitcase");
+    assert_eq!(read_suitcase_fonts(&root.join("Gone")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+}
+
+#[test]
+fn a_face_knows_when_its_file_was_saved_again() {
+    let file = temp("file-current").join("Draft-Regular.ttf");
+    write(&file, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::of_files(vec![file.clone()]);
+    let face = cat.styles("Draft Sans")[0].clone();
+    assert!(face.is_file_current());
+    write(&file, font(&spec("Draft Sans", "Extra Bold", 800)));
+    assert!(!face.is_file_current());
+    cat.rescan();
+    assert!(cat.styles("Draft Sans")[0].is_file_current());
+    std::fs::remove_file(&file).unwrap();
+    assert!(!face.is_file_current(), "a file that is gone is not current");
+
+    let added = cat.add_bytes(font(&spec("Bytes Sans", "Regular", 400)), Source::Document, &Limits::default()).unwrap();
+    assert!(added[0].is_file_current(), "a face with no file can't fall behind one");
 }
 
 /// Loading a face whose file was saved again but can't be read now uses the bytes still held, as for a removed file.
@@ -1051,7 +1209,7 @@ fn a_file_added_twice_keeps_each_place_among_the_added_faces() {
 }
 
 /// Removes a test's folder when dropped, also when the test fails.
-struct RemoveOnDrop(PathBuf);
+pub(crate) struct RemoveOnDrop(pub(crate) PathBuf);
 
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
@@ -1081,6 +1239,99 @@ fn an_app_folder_inside_a_system_folder_comes_first_among_the_compared_files() {
 
     rewrite_in_place(&file, &font(&Spec { fs_type: 8, ..spec("Draft Sans", "Regular", 400) }), Duration::from_secs(2));
     assert!(cat.installed_fonts_changed(), "a font in the app's folder saved again in place is a change");
+}
+
+/// A font store inside a system folder is walked as part of that folder, and its working folders are left out then too.
+/// Another folder of the same name is not one of them.
+#[test]
+fn a_font_store_inside_a_system_folder_hides_its_working_folders() {
+    let root = temp("store-in-system-folder");
+    let _remove = RemoveOnDrop(root.clone());
+    let system = root.join("home/.local/share/fonts");
+    let store = system.join("store");
+    write(&store.join("ofl/kept/Kept-Regular.ttf"), font(&spec("Kept Sans", "Regular", 400)));
+    write(&store.join(".removing/1-0/Removed-Regular.ttf"), font(&spec("Removed Sans", "Regular", 400)));
+    write(&store.join(".staging/1-1/removal/Staged-Regular.ttf"), font(&spec("Staged Sans", "Regular", 400)));
+    write(&system.join("mine/.removing/Mine-Regular.ttf"), font(&spec("Mine Sans", "Regular", 400)));
+    let cat = Catalog::new(FontEnv { font_store: Some(store), ..linux_env(&root) }).with_font_service(false);
+    cat.rescan();
+    assert_eq!(cat.families()[..], ["Kept Sans", "Mine Sans"]);
+}
+
+/// A family installed in a font store inside a system folder is a store change, also in a store folder that a system
+/// folder's link reaches before the store does. A system folder that a link in the store leads to is not the store's.
+#[cfg(unix)]
+#[test]
+fn a_font_store_inside_a_system_folder_reports_its_changes() {
+    let root = temp("nested-store-change");
+    let _remove = RemoveOnDrop(root.clone());
+    let system = root.join("home/.local/share/fonts");
+    let store = system.join("store");
+    write(&store.join("ofl/kept/Kept-Regular.ttf"), font(&spec("Kept Sans", "Regular", 400)));
+    write(&system.join("aside/Aside-Regular.ttf"), font(&spec("Aside Sans", "Regular", 400)));
+    std::os::unix::fs::symlink(store.join("ofl"), system.join("alias")).unwrap();
+    std::os::unix::fs::symlink(system.join("aside"), store.join("link")).unwrap();
+    let cat = Catalog::new(FontEnv { font_store: Some(store.clone()), ..linux_env(&root) }).with_font_service(false);
+    cat.rescan();
+    assert!(!cat.store_changed());
+
+    let mark = |folder: &Path| {
+        let was = std::fs::metadata(folder).unwrap().modified().unwrap();
+        write(&folder.join("new/New-Regular.ttf"), font(&spec("New Sans", "Regular", 400)));
+        std::fs::File::open(folder).unwrap().set_modified(was + Duration::from_secs(2)).unwrap();
+    };
+    mark(&system);
+    mark(&system.join("aside"));
+    assert!(!cat.store_changed(), "a change beside the store is not the store's");
+    mark(&store.join("ofl"));
+    assert!(cat.store_changed());
+}
+
+/// The font store's working folders stay out of the scan when a link in a system folder leads into them, and when a
+/// lister names a file in them.
+#[cfg(unix)]
+#[test]
+fn links_into_the_font_stores_working_folders_are_not_followed() {
+    use std::os::unix::fs::symlink;
+
+    let root = temp("links-into-working-folders");
+    let _remove = RemoveOnDrop(root.clone());
+    let system = root.join("home/.local/share/fonts");
+    let store = root.join("store");
+    write(&store.join("ofl/kept/Kept-Regular.ttf"), font(&spec("Kept Sans", "Regular", 400)));
+    write(&store.join(".removing/1-0/Folder-Regular.ttf"), font(&spec("Folder Sans", "Regular", 400)));
+    write(&store.join(".removing/2-0/deep/Deep-Regular.ttf"), font(&spec("Deep Sans", "Regular", 400)));
+    write(&store.join(".staging/1-1/File-Regular.ttf"), font(&spec("File Sans", "Regular", 400)));
+    std::fs::create_dir_all(&system).unwrap();
+    symlink(store.join(".removing"), system.join("folder")).unwrap();
+    symlink(store.join(".removing/2-0/deep"), system.join("deep")).unwrap();
+    symlink(store.join(".staging/1-1/File-Regular.ttf"), system.join("File-Regular.ttf")).unwrap();
+    let named = system.join("folder/1-0/Folder-Regular.ttf");
+    let env = FontEnv { font_store: Some(store), ..linux_env(&root) };
+    let cat = Catalog::new(env).with_font_service(false).with_lister(Arc::new(move || vec![named.clone()]));
+    cat.rescan();
+    assert_eq!(cat.families()[..], ["Kept Sans"]);
+}
+
+/// A font store created after the scan started is recognized when its path leads through a link.
+#[cfg(unix)]
+#[test]
+fn a_font_store_created_during_the_scan_is_recognized_through_a_link() {
+    use crate::catalog::{Found, Walk};
+
+    let root = temp("store-created-during-scan");
+    let _remove = RemoveOnDrop(root.clone());
+    let system = root.join("fonts");
+    write(&system.join("a/First-Regular.ttf"), b"not read by the walk");
+    std::os::unix::fs::symlink(&system, root.join("linked")).unwrap();
+    let mut walk = Walk::new(false, Some(root.join("linked/store")));
+    walk.dir(&system.join("a"), Source::System, 0, Found::default());
+
+    write(&system.join("store/ofl/Kept-Regular.ttf"), b"not read by the walk");
+    write(&system.join("store/.removing/1-0/Removed-Regular.ttf"), b"not read by the walk");
+    walk.dir(&system, Source::System, 0, Found::default());
+    let names: Vec<_> = walk.files.iter().filter_map(|file| file.path.file_name()?.to_str()).collect();
+    assert_eq!(names, ["First-Regular.ttf", "Kept-Regular.ttf"]);
 }
 
 #[test]
@@ -1338,6 +1589,583 @@ fn a_confined_folder_follows_only_links_that_stay_inside_it() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Every way to read a face of a confined folder gives the file that is in it.
+#[test]
+fn a_font_in_a_confined_folder_loads() {
+    use std::io::Read as _;
+    let root = temp("confined-load");
+    let _remove = RemoveOnDrop(root.clone());
+    let picked = root.join("picked");
+    let inside = font(&spec("Inside Face", "Regular", 400));
+    write(&picked.join("own/Inside.ttf"), &inside);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked.clone()]);
+    cat.set_confined_dirs(vec![picked]);
+    let (face, _) = cat.resolve("Inside Face", "Regular").unwrap();
+
+    assert_eq!(&*cat.load(&face).unwrap().bytes, inside);
+    assert!(!cat.load_single(&face).unwrap().bytes.is_empty());
+    let mut read = Vec::new();
+    face.open_file().unwrap().read_to_end(&mut read).unwrap();
+    assert_eq!(read, inside);
+}
+
+/// The manifest of a font store in a confined folder is read like its fonts: not through a link out of the folder.
+#[cfg(unix)]
+#[test]
+fn a_confined_stores_manifest_is_not_read_from_outside() {
+    let root = temp("confined-manifest");
+    let _remove = RemoveOnDrop(root.clone());
+    let store = root.join("home/.local/share/craft-fonts");
+    let bytes = font(&spec("Made Sans", "Regular", 400));
+    for name in ["Made-1.ttf", "Made-2.ttf"] {
+        write(&store.join("own-app-made").join(name), &bytes);
+    }
+    let manifest = r#"{"version":1,"families":[{"dir":"own-app-made","files":[{"name":"Made-2.ttf"}]}]}"#;
+    let (inside, outside) = (store.join("manifest.json"), root.join("elsewhere/manifest.json"));
+    write(&inside, manifest);
+    write(&outside, manifest);
+    let picked = |confined: bool| {
+        let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+        if confined {
+            cat.set_confined_dirs(vec![store.clone()]);
+        }
+        cat.styles("Made Sans")[0].path.clone().unwrap().file_name().unwrap().to_owned()
+    };
+    assert_eq!(picked(true), "Made-2.ttf", "the manifest in the folder decides");
+    std::fs::remove_file(&inside).unwrap();
+    std::os::unix::fs::symlink(&outside, &inside).unwrap();
+    assert_eq!(picked(false), "Made-2.ttf", "a store that isn't confined can keep its manifest elsewhere");
+    assert_eq!(picked(true), "Made-1.ttf", "without a manifest the first file by path is listed");
+}
+
+/// A store reached through a link into a confined folder keeps that check when the link leads elsewhere after the walk.
+#[cfg(unix)]
+#[test]
+fn a_store_link_moved_during_the_scan_gives_no_manifest_from_outside() {
+    use std::os::unix::fs::symlink;
+    let root = temp("confined-manifest-swap");
+    let _remove = RemoveOnDrop(root.clone());
+    let (picked, elsewhere) = (root.join("picked"), root.join("elsewhere"));
+    let store = root.join("home/.local/share/craft-fonts");
+    let bytes = font(&spec("Made Sans", "Regular", 400));
+    for name in ["Made-1.ttf", "Made-2.ttf"] {
+        write(&picked.join("own-app-made").join(name), &bytes);
+    }
+    write(&elsewhere.join("manifest.json"), r#"{"version":1,"families":[{"dir":"own-app-made","files":[{"name":"Made-2.ttf"}]}]}"#);
+    // The fonts stay the confined folder's, so that only the manifest comes from outside.
+    symlink(picked.join("own-app-made"), elsewhere.join("own-app-made")).unwrap();
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    symlink(&picked, &store).unwrap();
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_confined_dirs(vec![picked]);
+    crate::confined::AFTER_WALK.set(Some(Box::new(move || {
+        std::fs::remove_file(&store).unwrap();
+        symlink(elsewhere, store).unwrap();
+    })));
+    let styles = cat.styles("Made Sans");
+    assert!(crate::confined::AFTER_WALK.take().is_none(), "the scan ran the swap");
+    let listed = styles[0].path.as_deref().and_then(Path::file_name).unwrap();
+    assert_eq!(listed, "Made-1.ttf", "without a manifest the first file by path is listed");
+}
+
+/// A font store in a confined folder gives no font once a link out of the folder takes its place, and its return is a
+/// store change. A link in the store that leads into a working folder stays out of the scan there too.
+#[cfg(unix)]
+#[test]
+fn a_font_store_in_a_confined_folder_is_not_followed_out_of_it() {
+    use std::os::unix::fs::symlink;
+
+    let root = temp("confined-store");
+    let _remove = RemoveOnDrop(root.clone());
+    let (picked, elsewhere) = (root.join("picked"), root.join("elsewhere"));
+    let store = picked.join("store");
+    write(&store.join("ofl/kept/Kept-Regular.ttf"), font(&spec("Kept Sans", "Regular", 400)));
+    write(&store.join(".removing/1-0/Removed-Regular.ttf"), font(&spec("Removed Sans", "Regular", 400)));
+    symlink(store.join(".removing/1-0"), store.join("ofl/link")).unwrap();
+    write(&elsewhere.join("ofl/Outside.ttf"), font(&spec("Outside Face", "Regular", 400)));
+    let was = std::fs::metadata(&store).unwrap().modified().unwrap();
+    std::fs::File::open(&elsewhere).unwrap().set_modified(was + Duration::from_secs(2)).unwrap();
+    let cat = Catalog::new(FontEnv { font_store: Some(store.clone()), ..linux_env(&root) }).with_font_service(false);
+    cat.set_confined_dirs(vec![picked.clone()]);
+    assert_eq!(&*cat.families(), ["Kept Sans"]);
+
+    std::fs::rename(&store, picked.join("aside")).unwrap();
+    symlink(&elsewhere, &store).unwrap();
+    cat.rescan();
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
+    assert!(!cat.store_changed());
+
+    std::fs::remove_file(&store).unwrap();
+    std::fs::rename(picked.join("aside"), &store).unwrap();
+    assert!(cat.store_changed());
+    cat.rescan();
+    assert_eq!(&*cat.families(), ["Kept Sans"]);
+}
+
+/// A confined folder that didn't exist when it was set gives its fonts once it does.
+#[test]
+fn a_confined_folder_made_later_is_read() {
+    let root = temp("confined-later");
+    let _remove = RemoveOnDrop(root.clone());
+    let picked = root.join("later/picked");
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked.clone()]);
+    cat.set_confined_dirs(vec![picked.clone()]);
+    assert!(cat.families().is_empty());
+    write(&picked.join("Inside.ttf"), font(&spec("Inside Face", "Regular", 400)));
+    cat.rescan();
+    assert_eq!(&*cat.families(), ["Inside Face"]);
+}
+
+/// A catalog confined to `picked`, which holds `sub/Inside.ttf`, beside `elsewhere/Outside.ttf`; and a step that puts a
+/// link to `elsewhere` in the place of `picked/sub`, where the same file name leads to the outside font.
+#[cfg(unix)]
+fn confined_with_swap(root: &Path) -> (Catalog, impl FnOnce() + 'static) {
+    let (picked, elsewhere) = (root.join("picked"), root.join("elsewhere"));
+    write(&picked.join("sub/Inside.ttf"), font(&spec("Inside Face", "Regular", 400)));
+    write(&elsewhere.join("Inside.ttf"), font(&spec("Outside Face", "Regular", 400)));
+    let cat = Catalog::new(linux_env(root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked.clone()]);
+    cat.set_confined_dirs(vec![picked.clone()]);
+    let swap = move || {
+        std::fs::remove_dir_all(picked.join("sub")).unwrap();
+        std::os::unix::fs::symlink(elsewhere, picked.join("sub")).unwrap();
+    };
+    (cat, swap)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_during_the_scan_gives_no_font_from_outside() {
+    let root = temp("confined-scan-swap");
+    let _remove = RemoveOnDrop(root.clone());
+    let (cat, swap) = confined_with_swap(&root);
+    crate::confined::AFTER_WALK.set(Some(Box::new(swap)));
+    assert!(cat.families().is_empty(), "the file opened through the link is outside the confined folder: {:?}", cat.families());
+    assert!(crate::confined::AFTER_WALK.take().is_none(), "the scan ran the swap");
+
+    // The refusal isn't remembered as what the file holds: a file of the same size and time there later is read.
+    let (file, outside) = (root.join("picked/sub/Inside.ttf"), root.join("elsewhere/Inside.ttf"));
+    let time = std::fs::metadata(&outside).unwrap().modified().unwrap();
+    std::fs::remove_file(root.join("picked/sub")).unwrap();
+    write(&file, std::fs::read(&outside).unwrap());
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
+    cat.rescan();
+    assert_eq!(&*cat.families(), ["Outside Face"]);
+}
+
+/// Also a file an earlier scan read, when the one the link leads to has the same size and time.
+#[cfg(unix)]
+#[test]
+fn a_remembered_file_swapped_during_the_scan_is_left_out() {
+    let root = temp("confined-rescan-swap");
+    let _remove = RemoveOnDrop(root.clone());
+    let (cat, swap) = confined_with_swap(&root);
+    assert_eq!(&*cat.families(), ["Inside Face"]);
+    let (inside, outside) = (root.join("picked/sub/Inside.ttf"), root.join("elsewhere/Inside.ttf"));
+    let time = std::fs::metadata(&inside).unwrap().modified().unwrap();
+    std::fs::copy(&inside, &outside).unwrap();
+    std::fs::File::options().write(true).open(&outside).unwrap().set_modified(time).unwrap();
+    crate::confined::AFTER_WALK.set(Some(Box::new(swap)));
+    cat.rescan();
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
+}
+
+/// A confined folder that was a link when it was given keeps its first target, in a scan of the folder holding the link.
+#[cfg(unix)]
+#[test]
+fn a_confined_link_moved_to_another_folder_does_not_take_it_in() {
+    let root = temp("confined-link-moved");
+    let _remove = RemoveOnDrop(root.clone());
+    let link = root.join("around/picked");
+    write(&root.join("first/Inside.ttf"), font(&spec("Inside Face", "Regular", 400)));
+    write(&root.join("elsewhere/Outside.ttf"), font(&spec("Outside Face", "Regular", 400)));
+    std::fs::create_dir(root.join("around")).unwrap();
+    std::os::unix::fs::symlink(root.join("first"), &link).unwrap();
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![root.join("around")]);
+    cat.set_confined_dirs(vec![link.clone()]);
+    assert_eq!(&*cat.families(), ["Inside Face"]);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), &link).unwrap();
+    cat.rescan();
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
+}
+
+/// Also when a lister names the folder, or a file in it, in whatever spelling.
+#[cfg(unix)]
+#[test]
+fn a_confined_folder_a_lister_names_does_not_take_a_links_target_in() {
+    for named in ["picked/sub", "picked/sub/Inside.ttf", "alias/picked/sub", "elsewhere/../picked/sub/Inside.ttf"] {
+        let root = temp("confined-listed");
+        let _remove = RemoveOnDrop(root.clone());
+        write(&root.join("picked/sub/Inside.ttf"), font(&spec("Inside Face", "Regular", 400)));
+        write(&root.join("elsewhere/sub/Inside.ttf"), font(&spec("Outside Face", "Regular", 400)));
+        std::os::unix::fs::symlink(&root, root.join("alias")).unwrap();
+        let listed = root.join(named);
+        let cat = Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(move || vec![listed.clone()]));
+        cat.set_confined_dirs(vec![root.join("picked")]);
+        assert_eq!(&*cat.families(), ["Inside Face"]);
+        std::fs::rename(root.join("picked"), root.join("moved")).unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), root.join("picked")).unwrap();
+        cat.rescan();
+        assert!(cat.families().is_empty(), "{named}: {:?}", cat.families());
+    }
+}
+
+/// A path that goes through a confined folder to one beside it names the folder beside it.
+#[test]
+fn a_folder_reached_through_the_parent_of_a_confined_one_is_not_confined() {
+    let root = temp("confined-beside");
+    let _remove = RemoveOnDrop(root.clone());
+    std::fs::create_dir(root.join("picked")).unwrap();
+    write(&root.join("shared/Shared.ttf"), font(&spec("Shared Face", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![root.join("picked/../shared")]);
+    cat.set_confined_dirs(vec![root.join("picked")]);
+    assert_eq!(&*cat.families(), ["Shared Face"]);
+}
+
+/// Where letter case tells folders apart, a folder beside the confined one isn't confined for its name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_named_like_the_confined_one_in_other_case_is_not_confined() {
+    let root = temp("confined-case");
+    let _remove = RemoveOnDrop(root.clone());
+    std::fs::create_dir(root.join("picked")).unwrap();
+    write(&root.join("Picked/Other.ttf"), font(&spec("Other Face", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![root.join("Picked")]);
+    cat.set_confined_dirs(vec![root.join("picked")]);
+    assert_eq!(&*cat.families(), ["Other Face"]);
+}
+
+/// The folder a confined link led to stays confined too, for a lister that names it itself.
+#[cfg(unix)]
+#[test]
+fn the_folder_a_confined_link_led_to_does_not_take_a_links_target_in() {
+    let root = temp("confined-target-moved");
+    let _remove = RemoveOnDrop(root.clone());
+    write(&root.join("first/Inside.ttf"), font(&spec("Inside Face", "Regular", 400)));
+    write(&root.join("elsewhere/Inside.ttf"), font(&spec("Outside Face", "Regular", 400)));
+    std::os::unix::fs::symlink(root.join("first"), root.join("picked")).unwrap();
+    let listed = root.join("first");
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(move || vec![listed.clone()]));
+    cat.set_confined_dirs(vec![root.join("picked")]);
+    assert_eq!(&*cat.families(), ["Inside Face"]);
+    std::fs::rename(root.join("first"), root.join("moved")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), root.join("first")).unwrap();
+    cat.rescan();
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
+}
+
+/// Bytes read before the folder was confined aren't given to a face found in it since.
+#[cfg(unix)]
+#[test]
+fn a_confined_face_does_not_get_bytes_read_without_the_check() {
+    let root = temp("confined-held-bytes");
+    let _remove = RemoveOnDrop(root.clone());
+    let (cat, swap) = confined_with_swap(&root);
+    cat.set_confined_dirs(Vec::new());
+    let (face, _) = cat.resolve("Inside Face", "Regular").unwrap();
+    let held = cat.load(&face).unwrap();
+    let generation = cat.generation();
+    cat.set_confined_dirs(vec![root.join("picked")]);
+    cat.rescan();
+    assert_eq!(cat.changes_since(generation).changed, ["Inside Face"], "a caller holding the face takes the confined one");
+    let (face, _) = cat.resolve("Inside Face", "Regular").unwrap();
+    assert!(!Arc::ptr_eq(&cat.load(&face).unwrap().bytes, &held.bytes));
+    swap();
+    assert!(cat.load(&face).is_err(), "the bytes still held were read without the check");
+}
+
+/// Confining the folder of a face's other version changes the family, though the face it lists stays the same.
+#[test]
+fn a_version_that_becomes_confined_changes_its_family() {
+    let root = temp("confined-version");
+    let _remove = RemoveOnDrop(root.clone());
+    let (first, second) = (root.join("a"), root.join("z"));
+    let data = font(&spec("Twice Face", "Regular", 400));
+    write(&first.join("Face.ttf"), &data);
+    write(&second.join("Face.ttf"), &data);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![first.clone(), second.clone()]);
+    let (listed, _) = cat.resolve("Twice Face", "Regular").unwrap();
+    assert_eq!(listed.path, Some(first.join("Face.ttf")));
+    let generation = cat.generation();
+    cat.set_confined_dirs(vec![second]);
+    cat.rescan();
+    assert_eq!(cat.resolve("Twice Face", "Regular").unwrap().0.path, listed.path);
+    assert_eq!(cat.changes_since(generation).changed, ["Twice Face"], "a caller holding the other version takes the confined one");
+}
+
+/// An app folder below a confined folder stays confined when the app gives its folders again after a swap.
+#[cfg(unix)]
+#[test]
+fn an_app_folder_below_a_confined_one_given_again_stays_confined() {
+    let root = temp("confined-given-again");
+    let _remove = RemoveOnDrop(root.clone());
+    let (cat, swap) = confined_with_swap(&root);
+    swap();
+    cat.set_app_dirs(vec![root.join("picked/sub")]);
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_after_the_scan_gives_no_font_from_outside() {
+    let root = temp("confined-load-swap");
+    let _remove = RemoveOnDrop(root.clone());
+    let (cat, swap) = confined_with_swap(&root);
+    let (face, _) = cat.resolve("Inside Face", "Regular").unwrap();
+    swap();
+    fn refused<T>(read: Result<T, FontFileError>) -> bool {
+        matches!(read, Err(FontFileError::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied)
+    }
+    assert!(refused(cat.load(&face)), "load");
+    assert!(refused(cat.load_single(&face)), "load_single");
+    assert!(refused(face.open_file()), "open_file");
+    assert!(cat.load_family("Inside Face").is_empty(), "load_family");
+}
+
+/// How many times `load` opens a resource fork.
+fn fork_opens<T>(load: impl FnOnce() -> T) -> (T, usize) {
+    use crate::suitcase::tests::FORK_OPENS;
+    let before = FORK_OPENS.get();
+    let loaded = load();
+    (loaded, FORK_OPENS.get() - before)
+}
+
+#[test]
+fn the_faces_of_a_suitcase_load_from_one_read_of_its_fork() {
+    let root = temp("suitcase-one-read");
+    let _remove = RemoveOnDrop(root.clone());
+    let dir = root.join("fonts");
+    let fonts = [("Regular", 400), ("Medium", 500), ("Bold", 700)].map(|(style, weight)| font(&spec("Case", style, weight)));
+    let plain = font(&spec("Plain", "Regular", 400));
+    write(&dir.join("Plain.ttf"), &plain);
+    let size = crate::suitcase::tests::write_suitcase(&dir.join("Case"), &fonts);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![dir]);
+
+    // The first lookup scans, which reads the fork too.
+    assert_eq!(cat.styles("Case").len(), 3);
+    let (family, opens) = fork_opens(|| cat.load_family("Case"));
+    assert_eq!(opens, 1, "load_family");
+    assert_eq!(family.len(), 3);
+    for face in family.iter() {
+        assert_eq!(&*face.data.bytes, fonts[face.info.index as usize], "{}", face.info.style);
+        assert_eq!(face.data.index, 0);
+    }
+
+    // The faces keep their order, with a file that isn't a suitcase, a repeated face and one the suitcase doesn't hold.
+    let face = |family: &str, style: &str| cat.resolve(family, style).unwrap().0;
+    let bold = face("Case", "Bold");
+    let missing = FaceInfo { index: 3, ..bold.clone() };
+    let asked = [bold.clone(), face("Plain", "Regular"), missing, face("Case", "Regular"), bold];
+    let (loaded, opens) = fork_opens(|| cat.load_faces_within(&asked, size));
+    assert_eq!(opens, 1, "load_faces_within");
+    let [first, other, none, regular, again] = <[_; 5]>::try_from(loaded).unwrap();
+    let first = first.unwrap();
+    assert_eq!(&*first.bytes, fonts[2]);
+    assert_eq!(&*other.unwrap().bytes, plain);
+    assert!(matches!(none, Err(FontFileError::NotAFont)));
+    assert_eq!(&*regular.unwrap().bytes, fonts[0]);
+    assert!(Arc::ptr_eq(&first.bytes, &again.unwrap().bytes), "a face asked for twice has its bytes once");
+
+    // A fork one byte over the limit is refused for each of its faces, after one read.
+    let case = cat.styles("Case");
+    let (refused, opens) = fork_opens(|| cat.load_faces_within(&case, size - 1));
+    assert_eq!((refused.len(), opens), (3, 1));
+    for refused in refused {
+        assert!(matches!(refused, Err(FontFileError::TooLarge { size: s, max }) if s == size && max == size - 1));
+    }
+}
+
+/// Faces of one suitcase loaded one by one, as a font list's previews are, don't each read the whole fork.
+#[test]
+fn a_face_of_a_suitcase_loads_without_reading_the_forks_other_fonts() {
+    use crate::suitcase::tests::FORK_BYTES;
+    fn read<T>(load: impl FnOnce() -> T) -> (T, u64) {
+        let before = FORK_BYTES.get();
+        let loaded = load();
+        (loaded, FORK_BYTES.get() - before)
+    }
+    let root = temp("suitcase-own-font");
+    let _remove = RemoveOnDrop(root.clone());
+    let dir = root.join("fonts");
+    let fonts = [("Regular", 400), ("Medium", 500), ("Bold", 700)].map(|(style, weight)| font(&spec("Case", style, weight)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let size = crate::suitcase::tests::write_suitcase(&dir.join("Case"), &fonts);
+    // What the fork holds beside its fonts: its header, the lengths of its fonts and its map.
+    let rest = size - fonts.iter().map(|font| font.len() as u64).sum::<u64>();
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![dir]);
+    let faces = cat.styles("Case");
+    assert_eq!(faces.len(), 3);
+    for face in &faces {
+        let own = &fonts[face.index as usize];
+        for (call, (loaded, bytes)) in [
+            ("load", read(|| cat.load(face))),
+            ("load_within", read(|| cat.load_within(face, size))),
+            ("load_single", read(|| cat.load_single(face))),
+        ] {
+            assert_eq!(&*loaded.unwrap().bytes, own, "{call} {}", face.style);
+            assert!(bytes <= own.len() as u64 + rest, "{call} {} read {bytes} bytes of {size}", face.style);
+        }
+    }
+    let (refused, bytes) = read(|| cat.load_within(&faces[0], size - 1));
+    assert!(matches!(refused, Err(FontFileError::TooLarge { .. })));
+    assert_eq!(bytes, 0, "a fork over the limit is refused before it is read");
+}
+
+/// The one read of a suitcase is checked against the confined folder, for each face it is for.
+#[cfg(unix)]
+#[test]
+fn the_faces_of_a_confined_suitcase_are_refused_together_once_a_link_takes_the_folders_place() {
+    let root = temp("confined-suitcase-faces");
+    let _remove = RemoveOnDrop(root.clone());
+    let (picked, elsewhere) = (root.join("picked"), root.join("elsewhere"));
+    let fonts = [("Regular", 400), ("Bold", 700)].map(|(style, weight)| font(&spec("Case", style, weight)));
+    for dir in [picked.join("sub"), elsewhere.clone()] {
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::suitcase::tests::write_suitcase(&dir.join("Case"), &fonts);
+    }
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked.clone()]);
+    cat.set_confined_dirs(vec![picked.clone()]);
+    let faces = cat.styles("Case");
+    let (loaded, opens) = fork_opens(|| cat.load_faces_within(&faces, u64::MAX));
+    assert_eq!((loaded.iter().filter(|face| face.is_ok()).count(), opens), (2, 1));
+
+    std::fs::remove_dir_all(picked.join("sub")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, picked.join("sub")).unwrap();
+    let (refused, opens) = fork_opens(|| cat.load_faces_within(&faces, u64::MAX));
+    assert_eq!((refused.len(), opens), (2, 1));
+    for refused in refused {
+        assert!(matches!(refused, Err(FontFileError::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied));
+    }
+}
+
+/// Reading every font of a face's suitcase checks the file and its resource fork against the confined folder.
+#[cfg(unix)]
+#[test]
+fn the_fonts_of_a_confined_suitcase_are_not_read_through_a_link_out_of_its_folder() {
+    let root = temp("confined-suitcase-fonts");
+    let _remove = RemoveOnDrop(root.clone());
+    let (picked, elsewhere) = (root.join("picked"), root.join("elsewhere"));
+    let fonts = [("Regular", 400), ("Bold", 700)].map(|(style, weight)| font(&spec("Case", style, weight)));
+    for dir in [picked.join("sub"), elsewhere.clone()] {
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::suitcase::tests::write_suitcase(&dir.join("Case"), &fonts);
+    }
+    write(&picked.join("sub/Plain.ttf"), font(&spec("Plain", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked.clone()]);
+    cat.set_confined_dirs(vec![picked.clone()]);
+    let face = |family: &str| cat.resolve(family, "Regular").unwrap().0;
+    let (case, plain) = (face("Case"), face("Plain"));
+    let (read, opens) = fork_opens(|| case.read_suitcase_fonts());
+    assert_eq!((read.unwrap().as_slice(), opens), (fonts.as_slice(), 1));
+    assert!(plain.read_suitcase_fonts().unwrap().is_empty(), "a font file with data is not a suitcase");
+
+    fn refused<T>(read: Result<T, FontFileError>) -> bool {
+        matches!(read, Err(FontFileError::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied)
+    }
+    // The fork alone, which the tests keep in a file beside the font off macOS.
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::fs::remove_file(picked.join("sub/Case.fork")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("Case.fork"), picked.join("sub/Case.fork")).unwrap();
+        assert!(case.open_file().is_ok(), "the font file is still in the folder");
+        assert!(refused(case.read_suitcase_fonts()), "the resource fork");
+    }
+    std::fs::remove_dir_all(picked.join("sub")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, picked.join("sub")).unwrap();
+    assert!(refused(case.read_suitcase_fonts()), "the folder");
+}
+
+/// A suitcase font keeps its bytes in the file's resource fork, which is read apart from the file's data.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_suitcase_in_a_confined_folder_loads_until_a_link_takes_the_folders_place() {
+    let root = temp("confined-suitcase");
+    let _remove = RemoveOnDrop(root.clone());
+    let (picked, elsewhere) = (root.join("picked"), root.join("elsewhere"));
+    let suitcase = |file: &Path, family: &'static str| {
+        let bytes = font(&spec(family, "Regular", 400));
+        write(file, Vec::new());
+        std::fs::write(file.join("..namedfork/rsrc"), crate::suitcase::tests::fork_of(std::slice::from_ref(&bytes))).unwrap();
+        bytes
+    };
+    let inside = suitcase(&picked.join("sub/Suitcase"), "Inside Face");
+    suitcase(&elsewhere.join("Suitcase"), "Outside Face");
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked.clone()]);
+    cat.set_confined_dirs(vec![picked.clone()]);
+    let (face, _) = cat.resolve("Inside Face", "Regular").unwrap();
+    assert_eq!(&*cat.load(&face).unwrap().bytes, inside);
+    assert_eq!(&*cat.load_single(&face).unwrap().bytes, inside);
+
+    std::fs::remove_dir_all(picked.join("sub")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, picked.join("sub")).unwrap();
+    fn refused<T>(read: Result<T, FontFileError>) -> bool {
+        matches!(read, Err(FontFileError::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied)
+    }
+    assert!(refused(cat.load(&face)), "load");
+    assert!(refused(cat.load_single(&face)), "load_single");
+    cat.rescan();
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
+}
+
+/// The confined folder is the one its path led to when it was set, for the scans after it too.
+#[cfg(unix)]
+#[test]
+fn a_confined_folder_swapped_for_a_link_does_not_take_the_target_in() {
+    let root = temp("confined-root-swap");
+    let _remove = RemoveOnDrop(root.clone());
+    let (cat, _) = confined_with_swap(&root);
+    assert_eq!(&*cat.families(), ["Inside Face"]);
+    std::fs::rename(root.join("picked"), root.join("moved")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), root.join("picked")).unwrap();
+    cat.rescan();
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
+}
+
+/// Also when the scan comes to it from a folder that isn't confined, which other links may lead out of.
+#[cfg(unix)]
+#[test]
+fn a_confined_folder_inside_another_does_not_take_a_links_target_in() {
+    let root = temp("confined-nested-swap");
+    let _remove = RemoveOnDrop(root.clone());
+    let (around, picked) = (root.join("around"), root.join("around/picked"));
+    write(&picked.join("Inside.ttf"), font(&spec("Inside Face", "Regular", 400)));
+    write(&root.join("elsewhere/Outside.ttf"), font(&spec("Outside Face", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![around]);
+    cat.set_confined_dirs(vec![picked.clone()]);
+    assert_eq!(&*cat.families(), ["Inside Face"]);
+    std::fs::rename(&picked, root.join("moved")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), &picked).unwrap();
+    cat.rescan();
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
+}
+
+/// Opening a face whose file is now a FIFO doesn't wait for a writer.
+#[cfg(unix)]
+#[test]
+fn a_face_whose_file_became_a_fifo_is_not_opened() {
+    let root = temp("open-fifo");
+    let _remove = RemoveOnDrop(root.clone());
+    let (cat, _) = confined_with_swap(&root);
+    let (face, _) = cat.resolve("Inside Face", "Regular").unwrap();
+    let path = face.path.clone().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&path).status().is_ok_and(|s| s.success()), "mkfifo made the FIFO");
+    assert!(matches!(face.open_file(), Err(FontFileError::NotAFont)));
+}
+
 /// A FIFO named like a font, in a scanned folder or named by a lister, is skipped: opening it
 /// would block the scan until something writes to it. A link loop beside it ends too.
 #[cfg(unix)]
@@ -1408,6 +2236,122 @@ fn windows_codes(codes: &[u16]) -> Vec<u8> {
 
 fn utf16(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_be_bytes).collect()
+}
+
+/// A family with the same name in two languages (`明朝` in Japanese and in Traditional Chinese) lists it for each, so an
+/// app finds the name in either language, before the legacy name of a third one. A language that repeats the English
+/// legacy name of one weight has the family's own name.
+#[test]
+fn a_family_name_two_languages_share_is_listed_for_each() {
+    const JA: u16 = 0x0411;
+    const KO: u16 = 0x0412;
+    const ZH_CN: u16 = 0x0804;
+    const ZH_HK: u16 = 0x0C04;
+    const ZH_MO: u16 = 0x1404;
+    const DE: u16 = 0x0407;
+    const FR: u16 = 0x040C;
+    let record = |language, id, text| (3, 1, language, id, utf16(text));
+    let font = raw_name_font(&[
+        // The Macintosh English record names the family.
+        (1, 0, 0, 1, b"Test Mincho".to_vec()),
+        record(0x0409, 1, "Test Mincho Light"),
+        record(JA, 1, "明朝 Light"),
+        record(KO, 1, "명조 Light"),
+        // Traditional Chinese like the typographic name of Hong Kong.
+        record(ZH_MO, 1, "明朝 Light"),
+        // The English name of the weight, repeated for two more languages.
+        record(DE, 1, "Test Mincho Light"),
+        record(FR, 1, "Test Mincho Light"),
+        record(0x0409, 16, "Test Mincho"),
+        record(JA, 16, "明朝"),
+        record(ZH_CN, 16, "明体"),
+        record(ZH_HK, 16, "明朝"),
+        record(ZH_HK, 16, "明朝"),
+    ]);
+    let names =
+        [("ja-JP", "明朝"), ("zh-Hans", "明体"), ("zh-Hant", "明朝"), ("ko-KR", "명조 Light"), ("de-DE", "Test Mincho"), ("fr-FR", "Test Mincho")];
+    assert_eq!(tagged_names(&font), names.map(|(language, name)| (language.to_owned(), name.to_owned())));
+}
+
+/// The names of the one face of `font` in other languages, each after its language tag.
+fn tagged_names(font: &[u8]) -> Vec<(String, String)> {
+    let faces = crate::scan::data_faces(font, 1, None, Source::System);
+    faces[0].info.localized_families.iter().map(|l| (l.language.clone().unwrap_or_default(), l.name.clone())).collect()
+}
+
+/// A language in which the family has its English name lists that name, so an app can tell it from a language the font
+/// has no name in. The English name itself is not repeated.
+#[test]
+fn a_language_that_names_the_family_as_english_does_is_listed() {
+    let font = raw_name_font(&[
+        (3, 1, 0x0409, 1, utf16("Test Gothic")),
+        // British English, German and Simplified Chinese.
+        (3, 1, 0x0809, 1, utf16("Test Gothic")),
+        (3, 1, 0x0407, 1, utf16("Test Gothic")),
+        (3, 1, 0x0804, 1, utf16("测试黑体")),
+    ]);
+    let names = [("de-DE", "Test Gothic"), ("zh-Hans", "测试黑体")];
+    assert_eq!(tagged_names(&font), names.map(|(language, name)| (language.to_owned(), name.to_owned())));
+}
+
+/// The legacy name of one weight stays out where the typographic records name the family in the same language under
+/// another region (`de-AT` beside `de-DE`). Chinese in the other characters is another language: `zh-TW` keeps its
+/// legacy name beside a Simplified typographic one.
+#[test]
+fn a_typographic_family_name_covers_every_region_of_its_language() {
+    let font = raw_name_font(&[
+        (3, 1, 0x0409, 1, utf16("Test Gothic Light")),
+        (3, 1, 0x0C07, 1, utf16("Test Grotesk Leicht")),
+        (3, 1, 0x1004, 1, utf16("测试黑体 Light")),
+        (3, 1, 0x0404, 1, utf16("測試黑體")),
+        (3, 1, 0x0409, 16, utf16("Test Gothic")),
+        (3, 1, 0x0407, 16, utf16("Test Grotesk")),
+        (3, 1, 0x0804, 16, utf16("测试黑体")),
+    ]);
+    let names = [("de-DE", "Test Grotesk"), ("zh-Hans", "测试黑体"), ("zh-TW", "測試黑體")];
+    assert_eq!(tagged_names(&font), names.map(|(language, name)| (language.to_owned(), name.to_owned())));
+}
+
+/// A legacy name in another script than the typographic one of its language stays, whichever tags the font writes in its
+/// name table: a private-use subtag is no script, and a region can name one.
+#[test]
+fn a_legacy_family_name_in_another_script_is_listed() {
+    let listed = |typographic: (&str, &str), legacy: (&str, &str)| {
+        let records =
+            |own: &str, (language, name): (&str, &str)| [(Some("en".to_owned()), own.to_owned()), (Some(language.to_owned()), name.to_owned())];
+        let (typographic, legacy) = (records("Test Gothic", typographic), records("Test Gothic Light", legacy));
+        let names = crate::scan::localized_families("Test Gothic", Some(&typographic), &legacy);
+        names.into_iter().map(|n| n.name).collect::<Vec<_>>()
+    };
+    assert_eq!(listed(("zh-x-hant", "测试黑体"), ("zh-TW", "測試黑體")), ["测试黑体", "測試黑體"], "a private-use subtag");
+    assert_eq!(listed(("zh-u-co-stroke-tw", "测试黑体"), ("zh-TW", "測試黑體")), ["测试黑体", "測試黑體"], "an extension");
+    assert_eq!(listed(("zh-US", "測試黑體"), ("zh-SG", "测试黑体")), ["測試黑體", "测试黑体"], "Traditional Chinese in the United States");
+    assert_eq!(listed(("sr", "Тест"), ("sr-ME", "Test")), ["Тест", "Test"], "Latin Serbian in Montenegro");
+    assert_eq!(listed(("zh-US", "測試黑體"), ("zh-TW", "測試黑體 Light")), ["測試黑體"], "Traditional Chinese in two regions");
+    assert_eq!(listed(("ms-MY", "Ujian"), ("ms-BN", "Ujian Light")), ["Ujian"], "Latin Malay in two regions");
+    assert_eq!(listed(("kk-KZ", "Сынақ"), ("kk", "Сынақ Light")), ["Сынақ"], "a region with the usual script");
+    assert_eq!(listed(("sr-Cyrl-RS", "Тест"), ("sr-RS", "Тест Light")), ["Тест"], "the usual script, named by the typographic tag");
+    assert_eq!(listed(("sr", "Тест"), ("sr-Cyrl-CS", "Тест Light")), ["Тест"], "the usual script, named by the legacy tag");
+    assert_eq!(listed(("zh-Hani-CN", "测试黑体"), ("zh-Hani-TW", "測試黑體")), ["测试黑体", "測試黑體"], "Han without its forms");
+    assert_eq!(listed(("zh-Hani-TW", "測試黑體"), ("zh-Hant", "測試黑體 Light")), ["測試黑體"], "Han in a Traditional region");
+    assert_eq!(listed(("iu", "ᐆᒃᑑᑎ"), ("iu-Latn-CA", "Uuktuuti")), ["ᐆᒃᑑᑎ", "Uuktuuti"], "Inuktitut in syllabics and in Latin letters");
+}
+
+/// The script the catalog reads from a language tag without one is the one craft-i18n gives the tag, which the font
+/// picker reads the interface language with: from the region, or the language's usual script.
+#[test]
+fn languages_and_regions_have_the_script_craft_i18n_gives_them() {
+    use craft_i18n::{Han, han, scripts};
+    let pairs = || ('a'..='z').flat_map(|a| ('a'..='z').map(move |b| format!("{a}{b}")));
+    let by_region = ["az", "de", "ha", "kk", "ku", "ky", "ms", "pa", "sd", "sr", "tg", "ug", "uz", "wuu", "yue", "zh"];
+    let regions = by_region.iter().flat_map(|language| pairs().map(move |region| format!("{language}-{region}")));
+    let three_letters = ["bho", "ckb", "kok", "mai", "mni", "sah", "syr", "wuu", "yue"].map(str::to_owned);
+    let read = |tag: &str| (scripts(tag), han(tag) == Some(Han::Simplified));
+    for tag in pairs().chain(three_letters).chain(regions) {
+        let (language, script) = crate::scan::written_language(&tag);
+        let written = format!("{language}-{script}");
+        assert_eq!(read(&tag), read(&written), "{tag} is read as {written}");
+    }
 }
 
 /// A family named in a legacy Chinese, Japanese or Korean encoding (a Windows record of 16-bit codes, or a Macintosh
@@ -1555,6 +2499,24 @@ fn every_file_of_a_face_is_one_of_its_versions() {
 }
 
 #[test]
+fn faces_with_versions_lists_each_face_once_with_listed_faces_first() {
+    let root = temp("faces-with-versions");
+    let paths = ["a.ttf", "b.ttf", "c.ttf"].map(|name| root.join(name));
+    let regular = font(&spec("Test Sans", "Regular", 400));
+    write(&paths[0], regular.clone());
+    write(&paths[1], regular);
+    write(&paths[2], font(&spec("Test Sans", "Bold", 700)));
+    let cat = Catalog::of_files(paths.to_vec());
+
+    let listed = cat.faces();
+    assert_eq!(listed.len(), 2);
+    let all = cat.faces_with_versions();
+    assert!(all.starts_with(&listed));
+    assert_eq!(all.len(), paths.len());
+    assert_eq!(all.iter().map(|face| face.path.as_ref().unwrap()).collect::<HashSet<_>>(), paths.iter().collect());
+}
+
+#[test]
 fn a_background_scan_that_panics_lets_the_next_call_scan_again() {
     let root = temp("panic");
     let calls = Arc::new(AtomicUsize::new(0));
@@ -1698,6 +2660,38 @@ fn notify_when_ready_drains_on_sync_ensure_and_survives_panic_until_retry_succee
     assert!(cat.is_ready());
     assert_eq!(ready_calls.load(Ordering::Relaxed), 1, "pending readiness callback fires after successful retry");
     assert!(ready_seen_during_call.load(Ordering::Relaxed), "catalog is ready when readiness callback runs");
+}
+
+/// A target without threads (wasm32) can't start the scan's thread: the scan runs on the calling thread, so the catalog
+/// becomes ready, lists the faces the app added and wakes its waiters, instead of a font picker waiting for good
+/// (storytold/wordcraft#10441).
+#[test]
+fn without_threads_the_scan_runs_on_the_calling_thread() {
+    let root = temp("no_threads");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let lister: Lister = Arc::new(move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+        Vec::new()
+    });
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(lister));
+    let bundled: &'static [u8] = Box::leak(font(&spec("Bundled Sans", "Regular", 400)).into_boxed_slice());
+    cat.add_static(bundled, Source::Bundled).unwrap();
+    cat.add_bytes(font(&spec("User Serif", "Regular", 400)), Source::User, &Limits::default()).unwrap();
+    let woke = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&woke);
+    cat.notify_when_ready(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    let no_threads = |_| Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+    assert!(cat.start_scan_with(no_threads).is_none(), "no thread was started");
+    assert!(cat.is_ready(), "the scan ran without a thread");
+    assert_eq!(woke.load(Ordering::Relaxed), 1, "the waiters were woken");
+    let families = cat.families();
+    assert!(["Bundled Sans", "User Serif"].iter().all(|f| families.iter().any(|g| g == f)), "the added faces are listed: {families:?}");
+    // Asked again (a picker asks every frame until it is ready), nothing scans again.
+    assert!(cat.start_scan_with(no_threads).is_none());
+    assert_eq!(calls.load(Ordering::Relaxed), 1, "the catalog was scanned once");
 }
 
 /// An app's own fonts are in its binary: the catalog lists them from those bytes without a copy, and reads their faces
@@ -1848,6 +2842,18 @@ fn static_faces_do_not_count_toward_the_added_face_limit() {
 const UBUNTU: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf");
 
 #[test]
+fn color_bitmap_registration_preserves_outline_fonts_and_session_limits() {
+    let root = temp("bitmap-session-limits");
+    let bytes = std::fs::read(UBUNTU).unwrap();
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let limits = Limits { max_added_faces: 1, ..Limits::default() };
+    let faces = cat.add_bytes_with_color_bitmaps(bytes.clone(), Source::User, &limits).unwrap();
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].outlines, Outlines::TrueType);
+    assert!(matches!(cat.add_bytes_with_color_bitmaps(bytes, Source::User, &limits), Err(FontFileError::TooManyFaces { .. })));
+}
+
+#[test]
 fn a_face_of_a_collection_loads_alone_from_its_own_tables() {
     use skrifa::MetadataProvider as _;
     use skrifa::raw::TableProvider as _;
@@ -1889,4 +2895,39 @@ fn a_damaged_collection_gives_a_whole_face_or_an_error() {
     }
     let limited = crate::single_face::read(&mut std::io::Cursor::new(&ttc), ttc.len() as u64, 1, 64);
     assert!(matches!(limited, Err(FontFileError::TooLarge { .. })), "the font is held to the limit");
+}
+
+#[test]
+fn readers_never_hold_more_than_the_budget_together() {
+    use crate::catalog::ReadBudget;
+    use std::sync::atomic::AtomicU64;
+    let budget = ReadBudget::with_limit(100);
+    let (now, most) = (AtomicU64::new(0), AtomicU64::new(0));
+    std::thread::scope(|scope| {
+        for bytes in [60, 60, 40, 30, 100, 500, 0, 10] {
+            let (budget, now, most) = (&budget, &now, &most);
+            scope.spawn(move || {
+                let grant = budget.take(bytes);
+                let held = now.fetch_add(grant.bytes, Ordering::SeqCst) + grant.bytes;
+                most.fetch_max(held, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(5));
+                now.fetch_sub(grant.bytes, Ordering::SeqCst);
+            });
+        }
+    });
+    assert!(most.load(Ordering::SeqCst) <= 100);
+    assert_eq!(*budget.held.lock().unwrap(), 0);
+}
+
+#[test]
+fn a_read_larger_than_the_budget_goes_ahead_alone() {
+    use crate::catalog::ReadBudget;
+    let budget = ReadBudget::with_limit(100);
+    let big = budget.take(1000);
+    assert_eq!(big.bytes, 100);
+    drop(big);
+    let small = budget.take(10);
+    assert_eq!(*budget.held.lock().unwrap(), 10);
+    drop(small);
+    assert_eq!(*budget.held.lock().unwrap(), 0);
 }

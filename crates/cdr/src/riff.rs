@@ -71,11 +71,23 @@ pub(crate) struct Index<'a> {
     /// The lists past the depth limit that hold bytes, by source and start; their chunks were not
     /// read.
     cut: BTreeSet<(u32, u32)>,
+    /// The lists that lost chunks to damage or a limit.
+    lossy: BTreeSet<Owner>,
+    /// The lists that lost chunks to damage or a limit, objects perhaps among them, by source and
+    /// start. Those past the depth limit are in `cut` alone.
+    lost_lists: BTreeSet<(u32, u32)>,
 }
+
+/// The list that counts as having lost a chunk, by source and start, and whether the chunk was one
+/// of those it keeps for itself. A `lgob` or `trfl` list holds what the list around it keeps for
+/// itself, so that list is the one that lost it.
+type Owner = ((u32, u32), bool);
 
 /// A list still to be split into its children.
 struct Pending {
     entry: usize,
+    /// What counts as having lost the chunks this list loses.
+    owner: Owner,
     src: u32,
     /// Its children's bytes.
     start: usize,
@@ -83,6 +95,18 @@ struct Pending {
     /// The size pool of a compressed list's stream (`start..end` in source 0).
     pool: Option<(usize, usize)>,
     depth: usize,
+}
+
+/// What a list lost while it was split into its children.
+#[derive(Default)]
+struct Lost {
+    /// How many chunks the table held at the first loss that may have taken a `lgob` or `trfl`
+    /// list of its own.
+    list_at: Option<usize>,
+    /// Whether its `bbox` was lost, no later than that.
+    bbox: bool,
+    /// Whether a `loda` (or `lobj`) among its own chunks was lost.
+    loda: bool,
 }
 
 /// What reading one chunk header gives.
@@ -154,9 +178,11 @@ impl<'a> Index<'a> {
             shared_left: Cell::new(budget.limits.member),
             vrsn: None,
             cut: BTreeSet::new(),
+            lossy: BTreeSet::new(),
+            lost_lists: BTreeSet::new(),
         };
         ix.chunks.push(Chunk { id: *b"RIFF", form, src: 0, start: 12, len: 0, first: 0, count: 0 });
-        let mut queue = vec![Pending { entry: 0, src: 0, start: 12, end, pool: None, depth: 0 }];
+        let mut queue = vec![Pending { entry: 0, owner: ((0, 12), false), src: 0, start: 12, end, pool: None, depth: 0 }];
         while let Some(p) = queue.pop() {
             ix.split(p, &mut queue, budget, warn)?;
         }
@@ -211,6 +237,26 @@ impl<'a> Index<'a> {
         !self.cut.is_empty() && self.cut.contains(&(c.src, c.start))
     }
 
+    /// Whether list `c`, or a `lgob` or `trfl` list in it, lost chunks to damage or a limit, those
+    /// that a list in it with too large a size takes for its own included. What the other lists it
+    /// holds lost does not count.
+    pub(crate) fn is_lossy(&self, c: &Chunk) -> bool {
+        self.lossy.contains(&((c.src, c.start), false)) || self.lost_own(c)
+    }
+
+    /// Whether list `c` lost chunks of its `lgob` or `trfl` list, which hold what it keeps for
+    /// itself, a `trfd` of its own, or what may have been one of those lists.
+    pub(crate) fn lost_own(&self, c: &Chunk) -> bool {
+        self.lossy.contains(&((c.src, c.start), true))
+    }
+
+    /// Whether list `c` lost chunks that may have been objects: a list in it, or the chunks from an
+    /// unreadable one to its end. A lost chunk that is not a list, such as its flags, is no object,
+    /// and what its `lgob` or `trfl` list lost is none either.
+    pub(crate) fn lost_objects(&self, c: &Chunk) -> bool {
+        self.lost_lists.contains(&(c.src, c.start))
+    }
+
     pub(crate) fn root(&self) -> Option<&Chunk> {
         self.chunks.first()
     }
@@ -237,14 +283,39 @@ impl<'a> Index<'a> {
         }
     }
 
+    /// Records that list `p` lost the chunk at `at`, and the chunks after it when `rest`. A `trfd`
+    /// is one the list keeps for itself. `held` is how many chunks the table held before that loss.
+    fn lose(&mut self, p: &Pending, at: usize, rest: bool, held: usize, lost: &mut Lost) {
+        let id: [u8; 4] = self.span(p.src, at, at.saturating_add(4).min(p.end)).and_then(|b| b.try_into().ok()).unwrap_or_default();
+        self.lossy.insert((p.owner.0, p.owner.1 || id == *b"trfd"));
+        lost.loda |= id == *b"loda" || id == *b"lobj";
+        lost.bbox |= lost.list_at.is_none() && id == *b"bbox";
+        if rest || id == LIST {
+            lost.list_at.get_or_insert(held);
+            self.lose_objects(p.owner);
+        }
+    }
+
+    /// Records that the list `owner` names lost chunks that may have been objects, unless they were
+    /// among those it keeps for itself.
+    fn lose_objects(&mut self, (list, own): Owner) {
+        if !own {
+            self.lost_lists.insert(list);
+        }
+    }
+
     /// Split list `p` into its children, appended to the table together; their lists are queued.
     fn split(&mut self, p: Pending, queue: &mut Vec<Pending>, budget: &mut Budget, warn: &mut Vec<Warning>) -> Result<(), Error> {
+        let owner = |c: &Chunk| if c.is_list(b"lgob") || c.is_list(b"trfl") { (p.owner.0, true) } else { ((c.src, c.start), false) };
         let first = self.chunks.len();
         let mut at = p.start;
         let mut lists = Vec::new();
+        let mut lost = Lost::default();
         while at < p.end {
+            let from = at;
             let Some((read, next, cut)) = self.read_chunk(p.src, at, p.end, p.pool) else {
                 push(warn, Warning::Damaged);
+                self.lose(&p, from, true, self.chunks.len(), &mut lost);
                 break;
             };
             if cut {
@@ -256,16 +327,22 @@ impl<'a> Index<'a> {
             budget.take_chunk()?;
             let chunk = match read {
                 Read::Chunk(chunk) => chunk,
-                Read::Lost => {
-                    push(warn, Warning::Damaged);
-                    continue;
-                }
-                Read::PastLimit => continue,
-                Read::SharedPastLimit => {
-                    push(warn, Warning::TooDeep);
+                Read::Lost | Read::PastLimit | Read::SharedPastLimit => {
+                    match read {
+                        Read::Lost => push(warn, Warning::Damaged),
+                        Read::SharedPastLimit => push(warn, Warning::TooDeep),
+                        _ => {}
+                    }
+                    self.lose(&p, from, cut, self.chunks.len(), &mut lost);
                     continue;
                 }
             };
+            if cut {
+                // What came after it in this list reads as its own.
+                self.lose(&p, from, true, self.chunks.len() + 1, &mut lost);
+                self.lossy.insert(owner(&chunk));
+                self.lose_objects(owner(&chunk));
+            }
             if p.entry == 0 && chunk.id == *b"vrsn" && self.vrsn.is_none() {
                 let at = chunk.start as usize;
                 self.vrsn = Some(self.span(chunk.src, at, at + chunk.len as usize).and_then(|b| Rd::new(b).u16()));
@@ -274,6 +351,19 @@ impl<'a> Index<'a> {
                 lists.push(self.chunks.len());
             }
             self.chunks.push(chunk);
+        }
+        if let Some(lost_at) = lost.list_at {
+            // It keeps its `loda` and its `trfl` list in one place, among its own chunks or in a
+            // `lgob` list (R22), before its box and its objects (R95), which may be in a `gobj`
+            // list. A `loda` or a box that was lost itself shows as much as one that was read.
+            let own = self.chunks.get(first..).unwrap_or_default();
+            let before = self.chunks.get(first..lost_at).unwrap_or_default();
+            let comes_after = |c: &Chunk| c.id == *b"bbox" || [b"obj ", b"grp ", b"lnkg", b"gobj"].into_iter().any(|form| c.is_list(form));
+            let matrix = lost.bbox || own.iter().any(|c| c.is_list(b"trfl") || c.id == *b"trfd") || before.iter().any(comes_after);
+            let loda = lost.loda || own.iter().any(|c| c.id == *b"loda" || c.id == *b"lobj");
+            if !(matrix && loda || own.iter().any(|c| c.is_list(b"lgob"))) {
+                self.lossy.insert((p.owner.0, true));
+            }
         }
         let count = (self.chunks.len() - first) as u32;
         if let Some(parent) = self.chunks.get_mut(p.entry) {
@@ -292,18 +382,25 @@ impl<'a> Index<'a> {
                 push(warn, Warning::TooDeep);
                 if c.len > 0 {
                     self.cut.insert((c.src, c.start));
+                    self.lossy.insert(owner(&c));
                 }
                 continue;
             }
             let (start, end) = (c.start as usize, c.start as usize + c.len as usize);
             if c.form == CMPR && p.pool.is_none() {
                 match self.inflate_cmpr(c.src, start, end) {
-                    Ok((s, e, pool)) => queue.push(Pending { entry: i, src: 0, start: s, end: e, pool: Some(pool), depth: p.depth + 1 }),
+                    Ok((s, e, pool)) => {
+                        queue.push(Pending { entry: i, owner: owner(&c), src: 0, start: s, end: e, pool: Some(pool), depth: p.depth + 1 });
+                    }
                     Err(Error::Limit(what)) => return Err(Error::Limit(what)),
-                    Err(_) => push(warn, Warning::Damaged),
+                    Err(_) => {
+                        push(warn, Warning::Damaged);
+                        self.lossy.insert(owner(&c));
+                        self.lose_objects(owner(&c));
+                    }
                 }
             } else {
-                queue.push(Pending { entry: i, src: c.src, start, end, pool: p.pool, depth: p.depth + 1 });
+                queue.push(Pending { entry: i, owner: owner(&c), src: c.src, start, end, pool: p.pool, depth: p.depth + 1 });
             }
         }
         Ok(())

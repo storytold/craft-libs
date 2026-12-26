@@ -17,6 +17,8 @@ publish = false
 [package.metadata.craft]
 reads = [
     ".",
+    "crates/artcraft-ui/src",
+    "crates/artcraft-ui/tests/it",
     "crates/automation/src",
     "crates/automation/tests/it",
     "crates/behavior",

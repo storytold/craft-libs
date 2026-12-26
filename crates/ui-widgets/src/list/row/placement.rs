@@ -35,6 +35,8 @@ pub(super) struct Sizes {
     pub(super) gap: f32,
     trailing_pad: f32,
     pub(super) min_label: f32,
+    /// The least width of a label that elides before its row's indent narrows ([`TreeLeaves::NoDisclosure`]).
+    short_label: f32,
     thumbs: [f32; 3],
     thumb_pad: f32,
     /// The width of the frame drawn on a thumbnail slot's edge, inside which the picture lies.
@@ -113,6 +115,7 @@ impl Sizes {
                 LabelLeast::Standard => MIN_LABEL_HEIGHTS * control.height,
                 LabelLeast::Short => small.height,
             },
+            short_label: small.height,
             thumbs: [thumbs.sm, thumbs.md, thumbs.lg],
             thumb_pad: if tight { tokens.space.gap.tight } else { tokens.space.gap.stack },
             thumb_frame: tokens.stroke.thin,
@@ -443,6 +446,8 @@ impl ListRow<'_> {
                 check_box: toggle.check_box,
                 cell: if cells { crate::runtime::access::sub_node_id(id, TOGGLE_CELL.at(at as u64)) } else { id },
                 key: toggle.key.clone(),
+                // `toggle_parts` tips every cell: with its own tooltip, its column's key, or its name.
+                tipped: true,
             })
             .collect();
         crate::contract::put_toggle_names(cx.ui.ctx(), cx.resolved.id, names);
@@ -469,24 +474,58 @@ impl ListRow<'_> {
 
     /// The width of the line of components under the text, with the gaps between them.
     pub(super) fn below_width(&self, sizes: &Sizes) -> f32 {
-        let widths: Vec<f32> = self.below.iter().filter_map(|below| below.size).map(|size| size.ideal.x).collect();
-        widths.iter().sum::<f32>() + sizes.gap * widths.len().saturating_sub(1) as f32
+        let (count, width) =
+            self.below.iter().filter_map(|below| below.size).fold((0usize, -0.0_f32), |(count, width), size| (count + 1, width + size.ideal.x));
+        width + sizes.gap * count.saturating_sub(1) as f32
     }
 
-    /// The height of the progress line, a caption line at the bottom of the label band; 0 without progress.
+    /// The height of the progress line, a caption line at the bottom of the label band, or the height of the component
+    /// at its end where that is taller; 0 without progress.
     pub(super) fn progress_line(&self, sizes: &Sizes) -> f32 {
-        if self.progress.is_some() { sizes.detail_line } else { 0.0 }
+        if self.progress.is_some() { sizes.detail_line.max(self.progress_field_size().y) } else { 0.0 }
     }
 
-    /// The part of the label band the progress bar takes, for wrapped lines `lines` high as `text_block` takes them:
-    /// the band's bottom line, or on a card the line between the label and the detail.
-    pub(super) fn progress_band(&self, label: Rect, sizes: &Sizes, lines: f32) -> Rect {
+    /// The measured size of the component at the end of the progress line; zero without one.
+    fn progress_field_size(&self) -> Vec2 {
+        self.progress_field.as_ref().and_then(|field| field.size).map_or(Vec2::ZERO, |size| size.ideal)
+    }
+
+    /// The width the component at the end of the progress line takes from the bar, with the gap before it.
+    pub(super) fn progress_field_width(&self, sizes: &Sizes) -> f32 {
+        let width = self.progress_field_size().x;
+        if width > 0.0 { width + sizes.gap } else { 0.0 }
+    }
+
+    /// The progress line in the label band, for wrapped lines `lines` high as `text_block` takes them: the band's bottom
+    /// line, or on a card the line between the label and the detail.
+    fn progress_row(&self, label: Rect, sizes: &Sizes, lines: f32) -> Rect {
         let line = self.progress_line(sizes);
         let top = match self.progress_layout {
             ProgressLayout::Line => label.bottom() - line,
             ProgressLayout::Card => self.text_block(label, sizes, lines).1 + self.label_height(sizes),
         };
         Rect::from_x_y_ranges(label.x_range(), top..=top + line)
+    }
+
+    /// The part of the progress line the bar takes: all of it, less the component at its end edge and the gap before
+    /// that, with the bar's caption line centred in the line's height.
+    pub(super) fn progress_band(&self, label: Rect, sizes: &Sizes, lines: f32, rtl: bool) -> Rect {
+        let row = self.progress_row(label, sizes, lines);
+        let field = self.progress_field_width(sizes).min(row.width());
+        let x = if rtl { row.left() + field..=row.right() } else { row.left()..=row.right() - field };
+        let top = row.center().y - sizes.detail_line / 2.0;
+        Rect::from_x_y_ranges(x, top..=top + sizes.detail_line.min(row.height()))
+    }
+
+    /// Where the component at the end of the progress line stands: at the line's end edge, centred in its height, as
+    /// wide as it measures up to the line's width; `None` without one or without progress.
+    pub(super) fn progress_field_rect(&self, label: Rect, sizes: &Sizes, lines: f32, rtl: bool) -> Option<Rect> {
+        self.progress?;
+        let size = self.progress_field.as_ref()?.size?.ideal;
+        let row = self.progress_row(label, sizes, lines);
+        let width = size.x.min(row.width());
+        let x = if rtl { row.left() } else { row.right() - width };
+        Some(Rect::from_min_size(Pos2::new(x, row.center().y - size.y / 2.0), Vec2::new(width, size.y)))
     }
 
     /// The label's line, or its field's height.
@@ -517,7 +556,22 @@ impl ListRow<'_> {
         if self.sub_row {
             return 0;
         }
-        self.depth.map_or(0, |depth| tree_steps(depth, self.group.is_some()))
+        self.depth.map_or(0, |depth| tree_steps(depth, !self.passes_disclosure()))
+    }
+
+    /// Whether the row's indent passes its parent's disclosure column: a nested leaf, except in a list whose rows have
+    /// no such column ([`TreeLeaves::NoDisclosure`]).
+    fn passes_disclosure(&self) -> bool {
+        self.group.is_none() && self.leaves != TreeLeaves::NoDisclosure
+    }
+
+    /// Whether the row's label elides before its indent narrows: a nested row of a list without disclosures
+    /// ([`TreeLeaves::NoDisclosure`]) whose label band holds nothing but text that elides. A rename editor, a component,
+    /// a progress bar or wrapped lines there keep the label's least width.
+    fn keeps_indent(&self) -> bool {
+        let nested = self.leaves == TreeLeaves::NoDisclosure && self.depth.is_some_and(|depth| depth > 0);
+        let component = self.renaming || self.label_field.is_some() || self.label_has_field();
+        nested && !component && self.progress.is_none() && self.below.is_empty() && self.lines.is_none()
     }
 
     /// Whether the row holds the disclosure column: a group, and under [`TreeLeaves::Aligned`] a top-level leaf, whose
@@ -573,7 +627,7 @@ impl ListRow<'_> {
         // A leaf's extra step (`tree_steps`) passes its parent's disclosure column, an icon slot wide; the others are
         // levels.
         let steps = self.steps();
-        let past_disclosure = usize::from(steps > 0 && self.group.is_none());
+        let past_disclosure = usize::from(steps > 0 && self.passes_disclosure());
         // A fitted thumbnail's clip room is its marker column alone (`place_in`).
         let clip_step = usize::from(self.clipped && self.fit.is_none());
         (steps - past_disclosure + clip_step) as f32 * sizes.indent + past_disclosure as f32 * sizes.icon
@@ -774,24 +828,32 @@ impl ListRow<'_> {
         }
         // A row that lacks room for the label's least width narrows its kept items and its indent by the shrink rule of
         // every row: each toward its least (the indent's is none) by the same share of what it can give.
-        let units: Vec<ShrinkUnit> = items
-            .iter()
-            .zip(&kept)
-            .filter(|(_, kept)| **kept)
-            .map(|(item, _)| ShrinkUnit::new(item.width, item.least))
-            .chain(std::iter::once(ShrinkUnit::new(indent_full, 0.0)))
-            .collect();
-        let gaps = kept.iter().filter(|kept| **kept).count() as f32 * sizes.gap;
-        let mut given = shrink_widths(&units, base + column + leading_width + sizes.min_label + gaps, end, ShrinkOrder::Even);
+        let mut units: Vec<ShrinkUnit> =
+            items.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(item, _)| ShrinkUnit::new(item.width, item.least)).collect();
+        let gaps = units.len() as f32 * sizes.gap;
+        let before_label = base + column + leading_width;
+        let (indent_unit, least_label) = if self.keeps_indent() {
+            // The indent keeps the width it has beside the items at their least and the short label, so the items and
+            // then the label give way before it and every level keeps its step.
+            let items_least: f32 = items.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(item, _)| item.least).sum();
+            let room = end - before_label - gaps - items_least;
+            let short = sizes.min_label.min(sizes.short_label);
+            let indent = indent_full.min((room - short).max(0.0));
+            (ShrinkUnit::new(indent, indent), sizes.min_label.min((room - indent).max(short)))
+        } else {
+            (ShrinkUnit::new(indent_full, 0.0), sizes.min_label)
+        };
+        units.push(indent_unit);
+        let mut given = shrink_widths(&units, before_label + least_label + gaps, end, ShrinkOrder::Even);
         let indent_given = given.pop().unwrap_or(0.0);
         let used = gaps + given.iter().sum::<f32>();
         let label_end = end - used;
         // A row without columns keeps its label's least width and runs past its end, where the collection clips it; a
         // label column's cell is the label's hard end, so it elides there instead of running into the next column.
         let in_cell = self.label_span(cells_of).is_some();
-        let overflow = if in_cell { 0.0 } else { (base + column + leading_width + sizes.min_label - label_end).max(0.0) };
+        let overflow = if in_cell { 0.0 } else { (before_label + least_label - label_end).max(0.0) };
         let label_end = label_end + overflow;
-        let indent = indent_given.min((label_end - base - column - leading_width - sizes.min_label).max(0.0));
+        let indent = indent_given.min((label_end - before_label - least_label).max(0.0));
         let label_start = base + indent + column + leading_width;
         // A row whose trailing items follow its label stands them a gap past the label's text, while they fit before the
         // end; the label keeps the room up to them.
@@ -902,6 +964,11 @@ pub enum TreeLeaves {
     /// A top-level leaf keeps an empty disclosure column, so its label lines up with the labels of the groups beside
     /// it: a font menu's families with and without styles.
     Aligned,
+    /// The rows are indented by depth and none of them opens or closes, so there is no disclosure column to pass: each
+    /// level is one indent step past the one above. A nested row's label elides before its indent narrows, so the
+    /// levels keep their steps in a narrow list; a row with more than a name in its label band (a rename editor, a
+    /// component, a progress bar, wrapped lines) narrows its indent first. The option lists of `Select` and `ComboBox`.
+    NoDisclosure,
 }
 
 /// The width of a character of a trailing text under fixed sizes.
@@ -922,6 +989,7 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
         gap: 4.0,
         trailing_pad: 8.0,
         min_label: 60.0,
+        short_label: 18.0,
         thumbs: [24.0, 32.0, 48.0],
         thumb_pad: 4.0,
         thumb_frame: 1.0,

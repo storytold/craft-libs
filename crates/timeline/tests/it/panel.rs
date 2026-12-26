@@ -184,6 +184,7 @@ impl TimelineModel for Sequence {
                 source_patch: (self.source_patch == Some(*id)).then(|| SourcePatch::new(PATCHED_SOURCE, true)),
                 actions: self.actions.iter().find(|(track, _)| track == id).map(|(_, actions)| *actions).unwrap_or(&[]),
                 detail: self.detail,
+                custom: None,
             })
             .collect()
     }
@@ -1808,6 +1809,23 @@ fn a_move_let_go_as_it_starts_is_committed() {
     }
 }
 
+/// The release can supply the last change of speed even if no intermediate move arrived.
+#[trial]
+fn a_stretch_returned_to_its_origin_on_release_commits_no_change() {
+    let mut panel = panel();
+    panel.set(|s| s.tool = TimelineTool::RateStretch);
+    let edge = panel.at(V1, 6.0) - Vec2::new(EDGE_INSET, 0.0);
+    panel.fixture.drag_hold_at(edge, Vec2::new(-TRIM_TRAVEL, 0.0));
+    assert!(panel.clip_events().iter().any(|event| {
+        matches!(event, EditEvent::Update { value: ClipEdit::Trim { kind: TrimKind::Stretch, delta, .. }, .. } if *delta < Tick::ZERO)
+    }));
+    panel.fixture.release_at(edge);
+    assert_eq!(panel.commits(), 1);
+    assert!(panel.clip_events().iter().any(|event| {
+        matches!(event, EditEvent::Commit { after: ClipEdit::Trim { kind: TrimKind::Stretch, delta, .. }, .. } if *delta == Tick::ZERO)
+    }));
+}
+
 /// A trim goes on to its release though its preview carries the clip out of the time in view, where the host lists it no
 /// more.
 #[trial]
@@ -2713,4 +2731,12 @@ fn a_shift_click_still_adds_to_the_selection() {
     panel.fixture.click_at(on);
     panel.fixture.hold(Modifiers::NONE);
     assert_eq!(panel.selection(), vec![ClipId(1), ClipId(3)]);
+
+    // Both selected clip buttons report pressed, including the one without focus.
+    panel.fixture.settle();
+    let tree = panel.fixture.tree();
+    for id in [ClipId(1), ClipId(2), ClipId(3)] {
+        let clip = keyed_target(&panel.fixture, &format!("timeline.clip.{}", id.0));
+        assert_eq!(tree.toggled_of(clip.node), Some(craft_behavior::Mixed::Same(panel.selection().contains(&id))), "{id:?}");
+    }
 }

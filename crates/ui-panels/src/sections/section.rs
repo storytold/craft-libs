@@ -327,7 +327,7 @@ impl Container for Section<'_> {
         }
         if let Some(rows) = self.menu.as_mut() {
             let title = cx.env.resolve(&cx.label());
-            self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu_of(title.as_str()));
+            self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu_of(title.as_str()), None);
         }
     }
 }

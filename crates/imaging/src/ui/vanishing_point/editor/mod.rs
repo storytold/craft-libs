@@ -302,7 +302,7 @@ pub(super) enum DragStart {
 /// so far with Create Plane, the selected plane, the drag, the events not yet taken. It runs on the workspace's canvas
 /// and, without a frame, on any canvas: one [`VanishingPointPass`] per pass gives the canvas its
 /// [`tool`](VanishingPointPass::tool) and its [`planes`](VanishingPointPass::planes).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct VanishingPointEditor {
     pub(super) tool: VanishingTool,
     pub(super) pending: Vec<[f64; 2]>,

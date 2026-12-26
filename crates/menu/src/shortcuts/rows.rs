@@ -9,7 +9,7 @@ use craft_keymap::command::CommandRef;
 use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, Overrides};
 
 use crate::shortcuts::words::{Say, around_chord};
-use crate::shortcuts::{Area, Layout, Options};
+use crate::shortcuts::{Area, ClickCells, FixedRow, Layout, Options};
 
 /// One entry of the Show menu.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -174,6 +174,8 @@ pub(crate) enum Line {
 /// The lines for one query, area, filter and set of overrides.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Built {
+    /// Changes on a rebuild, even when a binding edit leaves the same rows in the same order.
+    pub revision: u64,
     pub lines: Vec<Line>,
     /// Command and fixed rows shown (headers not counted); 0 shows "No matching commands".
     pub matches: usize,
@@ -212,12 +214,36 @@ pub(crate) struct View<'a> {
     pub opened: &'a BTreeSet<String>,
 }
 
+/// What the app's rules say about a catalog entry the shown area lists: [`Options::visible`] and the area's `rows` let
+/// it in, and these are its places in the area.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Placed {
+    /// [`Area::order`]'s answer.
+    order: Option<usize>,
+    /// [`Area::tree_rank`]'s answer; 0 without one.
+    tree_rank: usize,
+}
+
+/// For each catalog entry, its places in `area`, or `None` when the area does not list it. The app's rules may read
+/// state of the app's own, so the same functions can answer differently on another pass.
+fn placed(keymap: &Keymap, options: &Options, area: &AreaId) -> Vec<Option<Placed>> {
+    let own = app_area(options, area);
+    let (order, tree_rank) = (own.and_then(|a| a.order), own.and_then(|a| a.tree_rank));
+    let place = |b: &CommandDef| Placed { order: order.and_then(|f| f(b)), tree_rank: tree_rank.map_or(0, |f| f(b)) };
+    keymap.catalog().iter().map(|b| lists(area, b, options).then(|| place(b))).collect()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Key {
     query: String,
     match_case: bool,
-    folder: Folder,
+    /// The language and direction of the labels and shortcut texts.
+    language: String,
+    rtl: bool,
     area: AreaId,
+    /// The answers of the app's rules, not the rules' addresses: a rule that reads the app's state answers
+    /// differently from the same address.
+    placed: Vec<Option<Placed>>,
     filter: Filter,
     collapsed: BTreeSet<String>,
     opened: BTreeSet<String>,
@@ -229,18 +255,21 @@ struct Key {
     presentation: Vec<Presentation>,
     /// The dialog's layout: a tree and the shortcut lines are the table's only.
     layout: Layout,
+    /// Whether clicks have a column of their own.
+    clicks: ClickCells,
+    sort_by_label: bool,
+    fixed: Vec<FixedRow>,
 }
 
-/// How an area lists its rows, for [`Key::presentation`]: function addresses tell one order or rank function from
-/// another.
+/// How an area lists its rows, for [`Key::presentation`]. What its rules answer is in [`Key::placed`].
 #[derive(Clone, Debug, PartialEq)]
 struct Presentation {
     id: &'static str,
     icons: bool,
-    order: Option<usize>,
+    /// The area has an order rule: even one that ranks nothing drops the group headers.
+    ordered: bool,
     tree: bool,
     tree_order: &'static [&'static str],
-    tree_rank: Option<usize>,
     key_rows: bool,
 }
 
@@ -252,16 +281,16 @@ fn presentation(options: &Options) -> Vec<Presentation> {
         .map(|a| Presentation {
             id: a.id,
             icons: a.show_icons,
-            order: a.order.map(|f| f as usize),
+            ordered: a.order.is_some(),
             tree: a.tree,
             tree_order: a.tree_order,
-            tree_rank: a.tree_rank.map(|f| f as usize),
             key_rows: a.key_rows,
         })
         .collect()
 }
 
-/// The built lines, rebuilt only when the view, the keymap's overrides or its holds, or an area's presentation change.
+/// The built lines, rebuilt only when the view, the language, the keymap's overrides or its holds, the options the
+/// lines read, or the answers of the app's rules change.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RowCache {
     key: Option<Key>,
@@ -270,11 +299,14 @@ pub(crate) struct RowCache {
 
 impl RowCache {
     pub(crate) fn get(&mut self, keymap: &Keymap, options: &Options, text: &Say, view: &View) -> &Built {
+        let placed = placed(keymap, options, view.area);
         let fresh = self.key.as_ref().is_some_and(|k| {
             k.query == view.query
                 && k.match_case == view.match_case
-                && k.folder == text.folder()
+                && k.language == text.language()
+                && k.rtl == text.rtl()
                 && k.area == *view.area
+                && k.placed == placed
                 && k.filter == view.filter
                 && k.collapsed == *view.collapsed
                 && k.opened == *view.opened
@@ -283,14 +315,21 @@ impl RowCache {
                 && k.holds == keymap.holds()
                 && k.presentation == presentation(options)
                 && k.layout == options.layout
+                && k.clicks == options.clicks
+                && k.sort_by_label == options.sort_by_label
+                && k.fixed == options.fixed
         });
         if !fresh {
-            self.built = build(keymap, options, text, view);
+            let revision = self.built.revision.wrapping_add(1);
+            self.built = build(keymap, options, text, view, &placed);
+            self.built.revision = revision;
             self.key = Some(Key {
                 query: view.query.to_string(),
                 match_case: view.match_case,
-                folder: text.folder(),
+                language: text.language().to_owned(),
+                rtl: text.rtl(),
                 area: view.area.clone(),
+                placed,
                 filter: view.filter,
                 collapsed: view.collapsed.clone(),
                 opened: view.opened.clone(),
@@ -299,6 +338,9 @@ impl RowCache {
                 holds: keymap.holds(),
                 presentation: presentation(options),
                 layout: options.layout,
+                clicks: options.clicks,
+                sort_by_label: options.sort_by_label,
+                fixed: options.fixed.clone(),
             });
         }
         &self.built
@@ -313,10 +355,14 @@ fn is_tool(b: &CommandDef) -> bool {
     matches!(b.kind, CommandKind::Tool { .. })
 }
 
-/// The catalog entries the table lists ([`Options::visible`]).
-fn listed<'k>(keymap: &'k Keymap, options: &Options) -> impl Iterator<Item = &'k CommandDef> + Clone {
-    let visible = options.visible;
-    keymap.catalog().iter().filter(move |b| visible.is_none_or(|f| f(b)))
+/// Whether `area` lists `b`, before any search or filter.
+pub(crate) fn lists(area: &AreaId, b: &CommandDef, options: &Options) -> bool {
+    is_listed(options, b) && in_area(area, b, options)
+}
+
+/// Whether the table may list `b` ([`Options::visible`]).
+fn is_listed(options: &Options, b: &CommandDef) -> bool {
+    options.visible.is_none_or(|f| f(b))
 }
 
 /// The Show entries, in catalog order, leaving out areas with no rows; with [`Options::keep_empty_areas`], an app's
@@ -324,15 +370,16 @@ fn listed<'k>(keymap: &'k Keymap, options: &Options) -> impl Iterator<Item = &'k
 /// entries and Fixed Keys; with [`Options::scope_areas`], Application and each declared panel scope in place of the
 /// built-in areas.
 pub(crate) fn areas(keymap: &Keymap, options: &Options, text: &Say) -> Vec<AreaEntry> {
+    // Asked once per entry: the dialog reads its Show entries again on each pass.
+    let listed: Vec<&CommandDef> = keymap.catalog().iter().filter(|b| is_listed(options, b)).collect();
     let mut out = if options.own_areas {
         Vec::new()
     } else if options.scope_areas {
         scope_areas(keymap, text)
     } else {
-        built_in_areas(keymap, options, text)
+        built_in_areas(&listed, keymap.scopes(), text)
     };
-    let catalog = listed(keymap, options);
-    for a in options.areas.iter().filter(|a| options.keep_empty_areas || catalog.clone().any(a.rows)) {
+    for a in options.areas.iter().filter(|a| options.keep_empty_areas || listed.iter().any(|b| (a.rows)(b))) {
         out.push(AreaEntry { id: AreaId::App(a.id), label: text.segment(a.label).into_owned() });
     }
     if !options.fixed.is_empty() {
@@ -357,33 +404,40 @@ pub(crate) fn area_of(areas: &[AreaEntry], b: &CommandDef, options: &Options) ->
     areas.iter().find(|area| in_area(&area.id, b, options)).map_or(AreaId::All, |area| area.id.clone())
 }
 
-/// All Commands, each menu, Tools, each panel and Other, leaving out areas with no rows.
-fn built_in_areas(keymap: &Keymap, options: &Options, text: &Say) -> Vec<AreaEntry> {
-    let catalog = listed(keymap, options);
+/// All Commands, each menu, Tools, each panel and Other over the `listed` entries, leaving out areas with no rows.
+fn built_in_areas(listed: &[&CommandDef], scopes: &craft_keymap::Scopes, text: &Say) -> Vec<AreaEntry> {
     let mut out = vec![AreaEntry { id: AreaId::All, label: text.words().all_commands.as_str().to_owned() }];
     let mut menus: Vec<&str> = Vec::new();
-    for m in catalog.clone().filter_map(top_menu) {
-        if !menus.contains(&m) {
+    // The panel scopes with rows, in catalog order.
+    let mut used: Vec<&str> = Vec::new();
+    let (mut tools, mut other) = (false, false);
+    for b in listed {
+        let (menu, tool) = (top_menu(b), is_tool(b));
+        if let Some(m) = menu
+            && !menus.contains(&m)
+        {
             menus.push(m);
         }
+        if !b.scope.is_app() && !used.contains(&b.scope.as_str()) {
+            used.push(b.scope.as_str());
+        }
+        tools |= tool;
+        other |= menu.is_none() && !tool;
     }
     for m in menus {
         let label = text.words().menu_menu.fill(&[("menu", &text.segment(m))]);
         out.push(AreaEntry { id: AreaId::Menu(m.to_string()), label });
     }
-    if catalog.clone().any(is_tool) {
+    if tools {
         out.push(AreaEntry { id: AreaId::Tools, label: text.words().tools.as_str().to_owned() });
     }
-    let mut panels: Vec<&str> = keymap.scopes().panels().iter().map(String::as_str).collect();
-    for b in catalog.clone().filter(|b| !b.scope.is_app()) {
-        if !panels.contains(&b.scope.as_str()) {
-            panels.push(b.scope.as_str());
-        }
+    // The declared panels in their order, then the scopes the keymap does not declare.
+    let declared: Vec<&str> = scopes.panels().iter().map(String::as_str).collect();
+    let undeclared = used.iter().filter(|p| !declared.contains(p));
+    for p in declared.iter().filter(|p| used.contains(p)).chain(undeclared) {
+        out.push(AreaEntry { id: AreaId::Panel((*p).to_string()), label: panel_label(text, scopes, p) });
     }
-    for p in panels.into_iter().filter(|p| catalog.clone().any(|b| b.scope.as_str() == *p)) {
-        out.push(AreaEntry { id: AreaId::Panel(p.to_string()), label: panel_label(text, keymap.scopes(), p) });
-    }
-    if catalog.clone().any(|b| top_menu(b).is_none() && !is_tool(b)) {
+    if other {
         out.push(AreaEntry { id: AreaId::Other, label: text.words().other.as_str().to_owned() });
     }
     out
@@ -526,7 +580,8 @@ fn tool_key_counts<'a>(keymap: &Keymap, catalog: &'a [CommandDef], bindings: &[V
     counts
 }
 
-fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
+/// The lines of `view`, over the entries `places` lists ([`placed`] for the view's area).
+fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View, places: &[Option<Placed>]) -> Built {
     let platform = keymap.platform();
     let catalog = keymap.catalog();
     let mut built = Built::default();
@@ -547,39 +602,29 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
         build_fixed(keymap, options, text, view, &query, &mut built);
         return built;
     }
-    let selected_areas: Vec<_> = match view.area {
-        AreaId::App(id) => options.areas.iter().filter(|a| a.id == *id).collect(),
-        _ => Vec::new(),
-    };
-    let selected_area = selected_areas.first().copied();
-    let in_selected_area = |b: &CommandDef| match view.area {
-        AreaId::App(_) => selected_areas.iter().any(|a| (a.rows)(b)),
-        _ => in_area(view.area, b, options),
-    };
-    let order_fn = selected_area.and_then(|a| a.order);
+    let selected_area = app_area(options, view.area);
+    let ordered = selected_area.is_some_and(|a| a.order.is_some());
     let show_icons = selected_area.is_some_and(|a| a.show_icons);
     // An app's own entry that lists no catalog entry at all: its empty table says the category has none yet, which a
     // query that finds nothing does not. A built-in entry with no rows keeps today's message.
-    built.category_empty = matches!(view.area, AreaId::App(_)) && !listed(keymap, options).any(in_selected_area);
+    built.category_empty = matches!(view.area, AreaId::App(_)) && places.iter().all(Option::is_none);
 
     let bindings: Vec<Vec<Binding>> = catalog.iter().map(|b| keymap.bindings(&b.command)).collect();
     let tool_keys = tool_key_counts(keymap, catalog, &bindings);
     // The tree and the shortcut lines are the table's: the Commands list of `Layout::CommandLists` is one flat entry
     // per command, with no header to open.
-    let own = app_area(options, view.area).filter(|_| options.layout == Layout::Table);
+    let own = selected_area.filter(|_| options.layout == Layout::Table);
     let key_rows = own.is_some_and(|area| area.key_rows);
     // An entry listed as a tree gathers its rows with their menus and its rank first, and places them once sorted.
     let mut tree_rows: Option<Vec<(usize, Vec<String>, Row)>> = own.is_some_and(|area| area.tree).then(Vec::new);
-    let submenus = match view.area {
-        AreaId::Menu(m) => listed(keymap, options).any(|b| top_menu(b) == Some(m.as_str()) && b.paths.first().is_some_and(|p| p.len() >= 3)),
-        _ => false,
-    };
+    let submenus = matches!(view.area, AreaId::Menu(_))
+        && catalog.iter().zip(places).any(|(b, place)| place.is_some() && b.paths.first().is_some_and(|p| p.len() >= 3));
 
     // Groups in first-seen order within their rank.
     let mut groups: Vec<(u8, Option<String>, Vec<Row>)> = Vec::new();
-    for (index, (b, list)) in catalog.iter().zip(&bindings).enumerate() {
-        let hidden = options.visible.is_some_and(|f| !f(b));
-        if hidden || !in_selected_area(b) || !query.matches(b, list, text, keymap.scopes(), platform) {
+    for (index, ((b, list), place)) in catalog.iter().zip(&bindings).zip(places).enumerate() {
+        let Some(place) = place else { continue };
+        if !query.matches(b, list, text, keymap.scopes(), platform) {
             continue;
         }
         let key = b.command.key();
@@ -595,7 +640,7 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             continue;
         }
         let (mut rank, mut header, depth) = group(view.area, b, submenus, text, keymap.scopes());
-        if order_fn.is_some() {
+        if ordered {
             rank = 0;
             header = None;
         }
@@ -611,7 +656,7 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             }
             Chip { binding: x.clone(), text: t, changed: !defaults.contains(x) }
         };
-        let click_column = options.clicks == super::ClickCells::Column;
+        let click_column = options.clicks == ClickCells::Column;
         let chips = list.iter().filter(|x| !x.trigger.is_hold() && !(click_column && x.trigger.is_click())).map(chip).collect();
         let hold_chips = list.iter().filter(|x| x.trigger.is_hold()).map(chip).collect();
         let click_chips = if click_column { list.iter().filter(|x| x.trigger.is_click()).map(chip).collect() } else { Vec::new() };
@@ -623,14 +668,13 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             _ => false,
         };
         let unparsed = keymap.unparsed_texts(&b.command).into_iter().map(str::to_owned).collect();
-        let order = order_fn.and_then(|f| f(b));
         let row = Row {
             index,
             command: b.command.clone(),
             key,
             label: text.command(b),
             icon: if show_icons { b.icon.as_deref().map(str::to_owned) } else { None },
-            order,
+            order: place.order,
             prefix,
             chips,
             hold_chips,
@@ -644,10 +688,9 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             shown: None,
         };
         if let Some(tree_rows) = tree_rows.as_mut() {
-            let rank = own.and_then(|area| area.tree_rank).map_or(0, |rank| rank(b));
             let menus = path.get(..path.len().saturating_sub(1)).unwrap_or_default().to_vec();
             // The menus above the command are rows of the tree, not a dim path before its name.
-            tree_rows.push((rank, menus, Row { prefix: Vec::new(), ..row }));
+            tree_rows.push((place.tree_rank, menus, Row { prefix: Vec::new(), ..row }));
             continue;
         }
         match groups.iter_mut().find(|(r, h, _)| *r == rank && *h == header) {
@@ -668,7 +711,7 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
     }
     groups.sort_by_key(|(rank, _, _)| *rank);
     for (_, header, mut rows) in groups {
-        if order_fn.is_some() {
+        if ordered {
             rows.sort_by_key(|r| (r.order.is_none(), r.order));
         } else if options.sort_by_label {
             rows.sort_by_cached_key(|r| r.label.to_lowercase());
