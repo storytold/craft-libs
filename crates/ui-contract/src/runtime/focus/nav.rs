@@ -456,6 +456,7 @@ impl State {
             self.own_arrival = asked.then(|| stop.key());
             // A focus move that an app command's key made shows where the focus went.
             self.visible |= asked && self.keyed;
+            self.tab_into = self.tab_into.filter(|(_, opener)| *opener == stop.key());
         }
         self.focused.insert(stop.root, stop.key());
         self.focus_now = Some(stop.root);
@@ -609,8 +610,9 @@ impl State {
     pub(super) fn tab(&mut self, forward: bool, all_controls: bool, dialog_tab: TabReach) -> Vec<Act> {
         let (current, entries, after) = self.tab_entries(all_controls, dialog_tab);
         // From an opener that kept the focus (`tab_into`), the first field inside the scope it opened comes next.
-        if let Some((scope, _)) = self.tab_into.take()
+        if let Some((scope, opener)) = self.tab_into.take()
             && forward
+            && self.stop_of_focus().is_some_and(|rec| rec.stop.key() == opener)
             && let Some(field) = entries.iter().map(Entry::arrival).find(|rec| rec.stop.text && self.in_scope(rec.scope, Some(scope))).cloned()
         {
             return self.focus_stop(field);
@@ -1398,16 +1400,15 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
     state.press.rotate(input.focused);
     let mut acts = Vec::new();
     let mut announcements = Vec::new();
+    // It holds only while the focus stays on the opener and the scope shows and does not play its exit.
+    if let Some((scope, opener)) = state.tab_into {
+        let open = state.last_scopes.contains_key(&scope) && !state.exiting(Some(scope));
+        if !open || state.stop_of_focus().is_none_or(|rec| rec.stop.key() != opener) {
+            state.tab_into = None;
+        }
+    }
     if let Some((target, origin)) = state.pending.take() {
         acts.extend(state.apply_target(target, origin));
-    }
-    // It holds only while the focus stays on the opener and the scope shows and does not play its exit.
-    if let Some((scope, opener)) = state.tab_into
-        && (!state.last_scopes.contains_key(&scope)
-            || state.exiting(Some(scope))
-            || state.stop_of_focus().is_none_or(|rec| rec.stop.key() != opener))
-    {
-        state.tab_into = None;
     }
     for forward in input.nav.tabs {
         // The stop the Tab leaves is the one focus is on now: a request this pass applied above may have moved it on

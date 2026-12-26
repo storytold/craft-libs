@@ -95,8 +95,8 @@ fn a_flyout_takes_the_key_focus_only_when_the_keyboard_opens_it() {
     );
 }
 
-/// A second collapsed panel, whose icon is the Tab stop after `PANEL`'s.
-const NEXT: usize = 22;
+/// Collapsed panels, each a group of its own, whose icons follow each other in Tab order.
+const PANELS: [usize; 3] = [PANEL, 22, 23];
 
 /// A flyout's body that holds only a text field over the shared text.
 struct FieldBody(Rc<RefCell<String>>);
@@ -107,10 +107,10 @@ impl DockPanels<usize> for FieldBody {
     }
 }
 
-/// A dock whose end column, collapsed to icons, holds two panels of only a text field: the fixture, the centres of the
-/// two icons in Tab order and the field's text.
-fn field_dock(pointer_keeps_focus: bool) -> (Fixture, [Pos2; 2], Rc<RefCell<String>>) {
-    let mut iconic = Column::new(vec![Group::new(vec![PANEL], 0), Group::new(vec![NEXT], 0)]).with_width(240.0);
+/// A dock whose end column, collapsed to icons, holds `PANELS`, each only a text field: the fixture, the centres of the
+/// icons in Tab order and the field's text.
+fn field_dock(pointer_keeps_focus: bool) -> (Fixture, [Pos2; 3], Rc<RefCell<String>>) {
+    let mut iconic = Column::new(PANELS.map(|panel| Group::new(vec![panel], 0)).to_vec()).with_width(240.0);
     iconic.iconic = true;
     let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::dock(DockEdge::End, vec![iconic])), Vec::new())));
     let specs = Tracked::new(Named);
@@ -121,24 +121,23 @@ fn field_dock(pointer_keeps_focus: bool) -> (Fixture, [Pos2; 2], Rc<RefCell<Stri
         DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, config).show(ui);
     });
     fixture.room(Vec2::new(1200.0, 600.0)).settle();
-    let icon = |panel: usize| fixture.by_label(&format!("Panel {panel}")).expect("the panel's icon").rect.center();
-    let icons = [icon(PANEL), icon(NEXT)];
+    let icons = PANELS.map(|panel| fixture.by_label(&format!("Panel {panel}")).expect("the panel's icon").rect.center());
     (fixture, icons, text)
 }
 
-/// [`field_dock`] with the first panel's flyout opened by Enter on its icon, which keeps the focus.
-fn opened_by_enter() -> (Fixture, [Pos2; 2], Rc<RefCell<String>>) {
+/// [`field_dock`] with the flyout of the middle panel opened by Enter on its icon, which keeps the focus.
+fn opened_by_enter() -> (Fixture, [Pos2; 3], Rc<RefCell<String>>) {
     let (mut fixture, icons, text) = field_dock(false);
     for _ in 0..16 {
-        if on_icon(&fixture, icons[0]) {
+        if on_icon(&fixture, icons[1]) {
             break;
         }
         fixture.key(Key::Tab, Modifiers::NONE).settle();
     }
-    assert!(on_icon(&fixture, icons[0]), "Tab reaches the icon");
+    assert!(on_icon(&fixture, icons[1]), "Tab reaches the icon");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert!(fixture.by_label("Search").is_some(), "Enter opens the flyout");
-    assert!(on_icon(&fixture, icons[0]), "no caret goes into the field as the flyout opens");
+    assert!(on_icon(&fixture, icons[1]), "no caret goes into the field as the flyout opens");
     (fixture, icons, text)
 }
 
@@ -147,7 +146,7 @@ fn opened_by_enter() -> (Fixture, [Pos2; 2], Rc<RefCell<String>>) {
 fn tab_enters_a_flyout_that_holds_only_a_text_field() {
     let (mut fixture, icons, text) = opened_by_enter();
     fixture.key(Key::Tab, Modifiers::NONE).idle(2);
-    assert!(!on_icon(&fixture, icons[1]), "Tab does not go on to the next icon");
+    assert!(!on_icon(&fixture, icons[2]), "Tab does not go on to the next icon");
     fixture.type_text("x").idle(1);
     assert_eq!(*text.borrow(), "x", "the field Tab reached takes the typed text");
 }
@@ -157,11 +156,11 @@ fn tab_enters_a_flyout_that_holds_only_a_text_field() {
 fn tab_goes_on_from_an_icon_the_focus_came_back_to() {
     let (mut fixture, icons, text) = opened_by_enter();
     fixture.key(Key::Tab, Modifiers::SHIFT).idle(2);
-    assert!(!on_icon(&fixture, icons[0]), "Shift+Tab leaves the icon");
+    assert!(on_icon(&fixture, icons[0]), "Shift+Tab goes back to the icon before");
     fixture.key(Key::Tab, Modifiers::NONE).idle(2);
-    assert!(on_icon(&fixture, icons[0]), "Tab comes back to the icon");
+    assert!(on_icon(&fixture, icons[1]), "Tab comes back to the flyout's icon");
     fixture.key(Key::Tab, Modifiers::NONE).idle(2);
-    assert!(on_icon(&fixture, icons[1]), "and goes on to the next one");
+    assert!(on_icon(&fixture, icons[2]), "and goes on to the next one");
     assert_eq!(*text.borrow(), "", "nothing goes into the field");
 }
 
@@ -169,8 +168,8 @@ fn tab_goes_on_from_an_icon_the_focus_came_back_to() {
 #[trial]
 fn tab_stays_out_of_a_field_flyout_a_pointer_opened_beside_the_icon() {
     let (mut fixture, icons, _) = field_dock(true);
-    fixture.click_at(icons[0]).settle();
+    fixture.click_at(icons[1]).settle();
     assert!(fixture.by_label("Search").is_some(), "the click opens the flyout");
     fixture.key(Key::Tab, Modifiers::NONE).idle(2);
-    assert!(on_icon(&fixture, icons[1]), "Tab goes on to the next icon");
+    assert!(on_icon(&fixture, icons[2]), "Tab goes on to the next icon");
 }
