@@ -22,7 +22,7 @@ ureq = { version = "3.4", default-features = false, features = ["rustls-no-provi
 
 # With `generate` only: durable files for the records and the pictures, the identifier of a request, and folder names.
 craft-atomic = { workspace = true, optional = true }
-getrandom = { version = "0.3", optional = true }
+getrandom = { version = "0.4", optional = true }
 sha2 = { version = "0.10", optional = true }
 
 # The local time in the name of a picture, read from the system's time zone files with `generate`. Windows has its own
