@@ -1963,7 +1963,7 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
             }
             crate::contract::CollectionEvent::Picked { key, .. } => row.sent.send(TabEvent::Picked(key)),
             // The collection calls all room beside its tabs empty, the overflow button and a tab that peeks out too.
-            crate::contract::CollectionEvent::EmptyContextMenu { at } => {
+            crate::contract::CollectionEvent::EmptyContextMenu { at, .. } => {
                 let taken = strip.overflow.iter().map(|(rect, _)| rect).chain(strip.peek.iter().map(|(_, rect)| rect)).any(|rect| rect.contains(at));
                 if !taken {
                     row.sent.send(TabEvent::EmptyMenu(at));
