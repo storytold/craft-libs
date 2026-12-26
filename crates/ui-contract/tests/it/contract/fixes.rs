@@ -167,6 +167,75 @@ impl Component for InertPointer {
     }
 }
 
+/// A composite that paints one `InertPointer` through `PaintUi::labelled` across its rect.
+#[derive(Component)]
+struct PaintsLabelled {
+    #[common]
+    common: Common,
+    inert: bool,
+}
+
+impl Component for PaintsLabelled {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: PaintsLabelledStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(300.0, 40.0)
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        use craft_ui::contract::SideLabel;
+        ui.labelled("control", cx.rect, "Painted name".into(), SideLabel::new(), InertPointer { common: Common::new(), inert: self.inert });
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn an_inert_control_shown_through_labelled_takes_no_row_and_paints_no_label() {
+    use craft_ui::contract::SideLabel;
+
+    let rows = |inert: bool| {
+        let mut frames = Frames::new();
+        let log = Log::default();
+        let mut taken = None;
+        frames.frame(vec![], |ui| {
+            let at = Rect::from_min_size(ui.cursor().min, Vec2::new(300.0, 200.0));
+            Hooked::new(&log).show_at(ui, at, |ui, cx| {
+                let before = ui.cursor().min.y;
+                cx.labelled(ui, "control", "Hidden name".into(), SideLabel::new(), InertPointer { common: Common::new(), inert });
+                if !is_measuring(ui.ctx()) && !ui.is_sizing_pass() {
+                    taken = Some(ui.cursor().min.y - before);
+                }
+            });
+        });
+        let painted = frames.texts().iter().any(|text| text.text == "Hidden name");
+        (taken, painted)
+    };
+    let (shown, shown_label) = rows(false);
+    assert!(shown.is_some_and(|taken| taken > 0.0) && shown_label, "a live control takes its row and shows its label");
+    let (inert, inert_label) = rows(true);
+    assert_eq!(inert, Some(0.0), "an inert control takes no row");
+    assert!(!inert_label, "an inert control's label is not painted");
+
+    let painted = |inert: bool| {
+        let mut frames = Frames::new();
+        frames.frame(vec![], |ui| {
+            PaintsLabelled { common: Common::new(), inert }.show(ui);
+        });
+        frames.texts().iter().any(|text| text.text == "Painted name")
+    };
+    assert!(painted(false), "a live control painted through PaintUi::labelled shows its label");
+    assert!(!painted(true), "an inert one does not");
+}
+
 /// An inert leaf that keeps the `cx.rect` its `finish` sees.
 #[derive(Component)]
 struct InertRect<'a> {
