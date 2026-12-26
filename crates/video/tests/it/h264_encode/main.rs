@@ -9,6 +9,7 @@ mod ffmpeg_oracle;
 mod high10_oracle;
 mod pinned_decisions;
 mod semi_planar_oracle;
+mod slice_limit;
 mod thread_count;
 mod vbr_overshoot;
 mod vbr_spread;
