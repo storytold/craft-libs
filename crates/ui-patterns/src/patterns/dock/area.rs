@@ -14,6 +14,7 @@ use crate::docking::stack::{StackSection, StackSections, section_heights};
 use crate::docking::tree::FrameRules;
 use crate::docking::{
     Arrangement, CardInset, close_requests, cross_window, end_replaced_drags, float_drop, float_follow_ups, forget_flyouts, native, open_requests,
+    retain_flyouts,
 };
 use crate::docking::{
     ColumnArrow, ColumnBar, DividerKind, DockColumn, DockCommandNames, DockCommandWords, DockCommands, DockConfig, DockDropTarget, DockDropped,
@@ -697,25 +698,77 @@ fn window_dock(dock: Id, window: u64) -> Id {
     dock.with(("floating", window))
 }
 
-/// The ids of the floating windows the area's workspace held when it last showed, kept in the session memory under the
-/// area's id, so a panic in the area's run does not lose them.
-#[derive(Clone, Default)]
-struct HeldWindows(Vec<u64>);
+/// Where the docked column `at` of the dock on `edge` stands among the area's columns.
+fn docked_place(edge: DockEdge, at: usize) -> (&'static str, DockEdge, usize) {
+    ("docked", edge, at)
+}
 
-impl HeldWindows {
-    /// Takes the windows `layout` holds now, and drops what the columns of the closed ones kept of their flyouts. A
-    /// window the host only hides is still in the layout.
-    fn update<P>(ctx: &Context, dock: Id, layout: &Layout<P>) {
-        let id = crate::runtime::memory::sub(dock, "held windows");
-        let closed = crate::runtime::memory::with_session::<HeldWindows, _>(ctx, id, |held| {
-            let closed: Vec<u64> = held.0.iter().copied().filter(|id| !layout.floating.iter().any(|window| window.id == *id)).collect();
-            if !closed.is_empty() || held.0.len() != layout.floating.len() {
-                held.0 = layout.floating.iter().map(|window| window.id).collect();
+/// The id of the area's column at `place`: a [`docked_place`], or a window's.
+fn column_id(dock: Id, place: impl Hash + Debug) -> Id {
+    dock.with(("column", place))
+}
+
+/// The id of the icons of the column `column`, while it is collapsed.
+fn iconic_id(column: Id) -> Id {
+    column.with("iconic column")
+}
+
+/// The columns of the dock on `edge` under `node`.
+fn docked_columns<P>(node: &Node<P>, edge: DockEdge) -> &[Column<P>] {
+    match node {
+        Node::Dock { side, columns, .. } if *side == edge => columns,
+        Node::Split { first, second, .. } => {
+            let found = docked_columns(first, edge);
+            if found.is_empty() { docked_columns(second, edge) } else { found }
+        }
+        _ => &[],
+    }
+}
+
+/// The ids of the floating windows the area's workspace held when it last showed, and the panels of each column of its
+/// Start and End docks, kept in the session memory under the area's id, so a panic in the area's run does not lose them.
+#[derive(Clone, Default)]
+struct HeldColumns {
+    windows: Vec<u64>,
+    docked: [Vec<Vec<PanelKey>>; 2],
+}
+
+impl HeldColumns {
+    /// Takes the columns `layout` holds now, and drops what those that left it kept of their flyouts. A window, a dock or a
+    /// panel the host only hides is still in the layout. A docked column's id counts the columns that show before it, so
+    /// what one keeps goes when its dock has fewer columns than that, or no longer holds the panel whose flyout it names.
+    fn update<P: Hash>(ctx: &Context, dock: Id, layout: &Layout<P>) {
+        let id = crate::runtime::memory::sub(dock, "held columns");
+        let docks = [DockEdge::Start, DockEdge::End].map(|edge| (edge, layout.root.as_ref().map_or(&[][..], |root| docked_columns(root, edge))));
+        let (closed, changed) = crate::runtime::memory::with_session::<HeldColumns, _>(ctx, id, |held| {
+            let closed: Vec<u64> = held.windows.iter().copied().filter(|id| !layout.floating.iter().any(|window| window.id == *id)).collect();
+            if !closed.is_empty() || held.windows.len() != layout.floating.len() {
+                held.windows = layout.floating.iter().map(|window| window.id).collect();
             }
-            closed
+            let mut changed = false;
+            for (held, (_, columns)) in held.docked.iter_mut().zip(&docks) {
+                let same = |(held, column): (&Vec<PanelKey>, &Column<P>)| column.panels().map(PanelKey::of).eq(held.iter().copied());
+                if held.len() != columns.len() || !held.iter().zip(*columns).all(same) {
+                    *held = columns.iter().map(|column| column.panels().map(PanelKey::of).collect()).collect();
+                    changed = true;
+                }
+            }
+            (closed, changed)
         });
         for window in closed {
             forget_flyouts(ctx, window_dock(dock, window));
+        }
+        if !changed {
+            return;
+        }
+        // A dock an edge reveals shows its columns under a registry of its own.
+        for registry in [dock, revealed_dock_registry(dock, DockEdge::Start), revealed_dock_registry(dock, DockEdge::End)] {
+            retain_flyouts(ctx, registry, |column, panel| {
+                docks.iter().any(|(edge, columns)| {
+                    (0..columns.len()).any(|at| iconic_id(column_id(registry, docked_place(*edge, at))) == column)
+                        && columns.iter().flat_map(|column| column.panels()).any(|held| PanelKey::of(held) == panel)
+                })
+            });
         }
     }
 }
@@ -1328,9 +1381,9 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
         let model = derived(&ctx, id, &key, || LeastWidths::read(&ctx, id, |least| DockModel::of(&held, specs, locked, least)));
         let error = model.error.clone();
         let current = if error.is_none() { held } else { Arc::default() };
-        // A workspace the area cannot show still holds its windows.
+        // A workspace the area cannot show still holds its columns.
         if error.is_none() {
-            HeldWindows::update(&ctx, id, current.layout());
+            HeldColumns::update(&ctx, id, current.layout());
         }
         let rights = &model.rights;
         let policy = |panel: &P| rights.get(panel).copied().unwrap_or(Permissions::ALL);
@@ -3096,7 +3149,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 self.report.placed.push(Placed { panel: first.clone(), rect: cell });
             }
             let card = plan.cards.get(at).copied().flatten();
-            let place = ("docked", plan.edge, at);
+            let place = docked_place(plan.edge, at);
             let at = ColumnAt { cell, edge: plan.edge, bar: ColumnBar::Own, within: plan.within, open: plan.open.clone(), card, bare: false };
             self.shown_column(ui, &name, column, at, place);
         }
@@ -3106,7 +3159,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// version, else run in this pass. `place` names the column among the area's: its dock edge and index, or its
     /// window, so the ids inside stay while its tabs move.
     fn shown_column(&mut self, ui: &mut Ui, name: &Label, column: &Column<P>, at: ColumnAt<P>, place: impl Hash + Debug) {
-        let id = self.dock.with(("column", place));
+        let id = column_id(self.dock, place);
         let (Some(key), Some(first)) = (self.column_key(ui.ctx(), column, &at), column.panels().next().cloned()) else {
             self.column(ui, name, column, at, id);
             return;
@@ -3844,7 +3897,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     None => open,
                 };
                 let shown = IconicColumn::new(name.clone(), dock, column, open, &spec)
-                    .id(placement_id.with("iconic column"))
+                    .id(iconic_id(placement_id))
                     .edge(edge)
                     .opens(opens)
                     .bar(bar)

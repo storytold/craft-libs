@@ -73,7 +73,7 @@ struct FlyoutRecord {
 /// The flyout records of the columns that have one, each with its column's dock, by the column's id. One map for the
 /// context, in the session memory, which a copy of the context's memory takes along: a panic in a column's run loses the
 /// slots of the column's memory that the run had read, and a column hidden for half a second loses them all. The records
-/// of a floating window's column go when the window closes ([`forget_flyouts`]).
+/// of a column that is gone for good go when its host calls [`forget_flyouts`].
 #[derive(Clone, Default)]
 struct FlyoutRecords(IdMap<(Id, FlyoutRecord)>);
 
@@ -96,13 +96,38 @@ impl FlyoutRecords {
             }
         });
     }
+
+    /// Notes that the popup of the cell `open.0` shows the flyout of the panel `open.1`.
+    fn note_open(ctx: &egui::Context, (dock, column): (Id, Id), open: (usize, PanelKey)) {
+        Self::with(ctx, |records| {
+            let (_, record) = records.0.entry(column).or_insert((dock, FlyoutRecord::default()));
+            record.open = Some(open);
+        });
+    }
 }
 
-/// Drops what the iconic columns of `dock` keep of their flyouts while they are hidden. A host whose floating windows
-/// each have a dock of their own calls it when a window closes for good.
-#[doc(hidden)]
+/// Drops what the iconic columns of `dock` keep of their flyouts while they are hidden. A host that shows
+/// [`IconicColumn`]s of its own calls it when it removes them all for good; `DockArea` does so for its own columns.
 pub fn forget_flyouts(ctx: &egui::Context, dock: Id) {
     FlyoutRecords::with(ctx, |records| records.0.retain(|_, (of, _)| *of != dock));
+}
+
+/// Drops what the [`IconicColumn`] with the id `column` keeps of its flyouts while it is hidden. A host that removes one
+/// column of a dock for good calls it; [`forget_flyouts`] does it for all of them.
+pub fn forget_column_flyouts(ctx: &egui::Context, column: Id) {
+    FlyoutRecords::with(ctx, |records| records.0.remove(&column));
+}
+
+/// Drops what an iconic column of `dock` keeps of its flyouts when `keeps` takes, with the column's id, none of the panels
+/// it names.
+#[doc(hidden)]
+pub fn retain_flyouts(ctx: &egui::Context, dock: Id, keeps: impl Fn(Id, PanelKey) -> bool) {
+    FlyoutRecords::with(ctx, |records| {
+        records.0.retain(|column, (of, record)| {
+            let mut named = record.open.map(|(_, panel)| panel).into_iter().chain(record.ended);
+            *of != dock || named.any(|panel| keeps(*column, panel))
+        });
+    });
 }
 
 /// How many iconic columns have a flyout record.
@@ -626,6 +651,24 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         self.column.groups.iter().enumerate().flat_map(|(group, g)| (0..g.panels.len()).map(move |panel| (group, panel))).collect()
     }
 
+    /// The cell of the panel that the value `open` names.
+    fn cell_of(&self, open: &Option<P>) -> Option<usize> {
+        let open = open.as_ref()?;
+        self.column.panels().position(|panel| panel == open)
+    }
+
+    /// The value the binding's check leaves when `proposed` replaces `bound`.
+    fn taken(&mut self, bound: Option<P>, proposed: Option<P>) -> Option<P> {
+        if proposed == bound {
+            return bound;
+        }
+        match self.open.reborrow().validity(&proposed) {
+            Validity::Refuse(_) => bound,
+            Validity::Fix(fixed) => fixed,
+            _ => proposed,
+        }
+    }
+
     fn panel(&self, group: usize, panel: usize) -> Option<&P> {
         self.column.groups.get(group).and_then(|group| group.panels.get(panel))
     }
@@ -892,15 +935,13 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         // A toggle of an icon (click, Enter, Alt+Down) changed a popup this pass: the user chose. Otherwise the
         // bound value is the truth and the popups follow it.
         let toggled = handles.iter().filter(|handle| handle.changed(cx)).count() > 0;
-        let open_at =
-            |panel: &Option<P>| panel.as_ref().and_then(|open| flat.iter().position(|(group, panel)| self.panel(*group, *panel) == Some(open)));
         // A flyout that `overlay::end_popups` closed counts as closed, unless the user toggled it in this pass; the bound
         // value that still names its panel is cleared instead of opening it again. The panel is the one the popup
         // showed: another one may stand at its cell now.
         let ended: Vec<bool> = handles.iter().map(|handle| handle.ended(cx) && !handle.changed(cx)).collect();
         let mut opens: Vec<bool> = handles.iter().zip(&ended).map(|(handle, ended)| !ended && handle.is_open(cx)).collect();
         let bound = cx.value().cloned().flatten();
-        let bound_at = open_at(&bound);
+        let bound_at = self.cell_of(&bound);
         let bound_key = bound.as_ref().map(PanelKey::of);
         let kept = FlyoutRecords::read(&ctx, cx.core.id);
         let closing = kept.open.filter(|(at, _)| popup.at(*at).ended(cx) && !popup.at(*at).changed(cx));
@@ -932,7 +973,10 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         {
             cx.set(chosen);
         }
-        let at = open_at(&cx.value().cloned().flatten()).filter(|at| !(bound_ended && bound_at == Some(*at)));
+        // The binding's check judges the change only after this step: the popups follow the value it will leave, so the
+        // content of a panel that it refuses or replaces never runs.
+        let taken = self.taken(bound, cx.value().cloned().flatten());
+        let at = self.cell_of(&taken).filter(|at| !(bound_ended && bound_at == Some(*at)));
         for (index, handle) in handles.iter().enumerate() {
             let want = at == Some(index);
             if opens[index] != want {
@@ -948,12 +992,10 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         if at.is_some_and(|at| ended[at]) {
             request_repaint(&ctx);
         }
-        // A cell whose close still waits keeps the panel the host closed: a panic later in this run leaves the close for
-        // the next.
-        let open = at
-            .filter(|at| !ended[*at])
-            .and_then(|at| flat.get(at).and_then(|(group, panel)| self.panel(*group, *panel)).map(|panel| (at, PanelKey::of(panel))))
-            .or(closing);
+        // The record names a panel only once its popup shows it (`overlay`): a run that a panic ends before that leaves the
+        // panel the popup showed last. A cell whose close still waits keeps the panel the host closed, as the next run
+        // takes the close then.
+        let open = if at.is_some_and(|at| !ended[at]) { kept.open } else { closing };
         // The panel counts as ended until a later pass finds the value changed: a panic later in this run loses the clear.
         let ended = bound_key.filter(|_| bound_ended);
         if ended.is_some() && !shown_since {
@@ -1071,6 +1113,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let expanded = sizes.expanded_width(self.column, &others);
         let plans: Vec<Option<FlyoutPlan<P>>> =
             (0..self.flat().len()).map(|at| self.flyout_plan(at, column, bounds, right, (expanded, least), &sizes)).collect();
+        let (ids, open_cell) = ((self.dock, cx.core.id), self.shown);
         let Some(view) = self.view.as_mut() else { return };
         let mut dismissed = false;
         let mut resized = None;
@@ -1086,7 +1129,15 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
                 Some(growth) => flyout.growth(growth),
                 None => flyout,
             };
-            let shown = flyout.show_popup(ui, popup.at(at), Anchor::Point(top_left), |ui, body, place| view(&group, place, ui, body));
+            // The flyout of another cell only fades out.
+            let open = group.active_panel().filter(|_| open_cell == Some(at)).map(|panel| (at, PanelKey::of(panel)));
+            let shown = flyout.show_popup(ui, popup.at(at), Anchor::Point(top_left), |ui, body, place| {
+                // Before the content, which may panic.
+                if let Some(open) = open {
+                    FlyoutRecords::note_open(ui.ctx(), ids, open);
+                }
+                view(&group, place, ui, body)
+            });
             let Some(shown) = shown else { continue };
             dismissed |= shown.dismissed;
             if let Some(change) = shown.placed
