@@ -3980,13 +3980,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 // resized. The heights of those that would change are saved, so they and the divider stay where the move
                 // showed them. A saved height changes how the others share the room, so the groups are laid out again after
                 // each. One that would make the column scroll, as in a window made shorter meanwhile, is not saved. A group
-                // that got a height or left the column since keeps what it has.
+                // that got a height, was minimized or left the column since keeps what it has, and so does one that is now
+                // the last open group.
                 if let Some(unsized_groups) = ended.filter(|_| !column_scrolls(least_of(&moved), cell.height())) {
                     let body = cell.with_max_y(cell.bottom() - insets);
+                    let filling = moved.groups.iter().rposition(|group| !group.minimized).unwrap_or(0);
                     loop {
                         let next = group_rects(&moved, &spec, body, bar, &scene.sizes);
                         let changed = unsized_groups.iter().find_map(|(panel, height)| {
-                            let at = moved.groups.iter().position(|group| group.height.is_none() && group.panels.contains(panel))?;
+                            let unsized_group = |group: &Group<P>| group.height.is_none() && !group.minimized && group.panels.contains(panel);
+                            let at = moved.groups[..filling].iter().position(unsized_group)?;
                             ((next.get(at)?.height() - height).abs() > 0.1).then_some((at, panel, *height))
                         });
                         let Some((at, panel, height)) = changed else { break };

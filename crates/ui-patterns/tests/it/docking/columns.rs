@@ -1880,11 +1880,12 @@ fn last_grip(shown: &ShownViews) -> Pos2 {
 
 /// The heights a drag showed for the groups that were never resized are saved at its release in the arrangement it ran
 /// in alone: another arrangement that replaced it before the release keeps its groups as they are, and so does a group
-/// the host gave a height in the meantime.
+/// the host gave a height or minimized in the meantime.
 #[trial]
 fn a_drags_shown_heights_do_not_reach_what_the_host_changed_before_the_release() {
     type Change = fn(&mut Workspace<u32>);
-    let changes: [(&str, Change, Option<f32>); 2] = [
+    let changes: [(&str, Change, Option<f32>); 3] = [
+        ("a minimized group", |workspace| drop(workspace.apply(Action::set_minimized(10, true), false, |_| Permissions::ALL)), None),
         ("another arrangement", |workspace| workspace.replace(Arc::unwrap_or_clone(floor_workspace([None, Some(250.0), None]))), None),
         ("a height of its own", |workspace| drop(workspace.apply(Action::resize_group(10, Some(150.0)), false, |_| Permissions::ALL)), Some(150.0)),
     ];
