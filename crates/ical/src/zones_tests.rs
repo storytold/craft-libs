@@ -111,6 +111,107 @@ fn a_definition_gives_each_time_its_offset() {
 }
 
 #[test]
+fn a_sparse_yearly_onset_is_not_forgotten() {
+    // Daylight begins on 29 February: in 2020 and 2024, not in between. Asked in 2027, the
+    // last beginning is 2024, after the standard part began in 2023.
+    let text = "BEGIN:VTIMEZONE
+TZID:X
+BEGIN:DAYLIGHT
+DTSTART:20200229T020000
+RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29
+TZOFFSETFROM:+0100
+TZOFFSETTO:+0200
+END:DAYLIGHT
+BEGIN:STANDARD
+DTSTART:20230101T020000
+TZOFFSETFROM:+0200
+TZOFFSETTO:+0100
+END:STANDARD
+END:VTIMEZONE
+";
+    let zone = only(text);
+    assert_eq!(zone.offset_at(utc(at(2027, 6, 1, 12, 0))), 7200);
+    assert_eq!(zone.offset_for_wall(at(2027, 6, 1, 12, 0)), 7200);
+    // COUNT counts beginnings, not years: two 29 Februaries are 2020 and 2024, and 2028 is
+    // not a third.
+    let counted = only(&text.replace("BYMONTHDAY=29", "BYMONTHDAY=29;COUNT=2"));
+    assert_eq!(counted.offset_at(utc(at(2024, 6, 1, 12, 0))), 7200);
+    // And no third beginning in 2028: with the standard part beginning in 2027, it is the
+    // last beginning by 2028.
+    let counted = only(&text.replace("BYMONTHDAY=29", "BYMONTHDAY=29;COUNT=2").replace("DTSTART:20230101T020000", "DTSTART:20270101T020000"));
+    assert_eq!(counted.offset_at(utc(at(2028, 6, 1, 12, 0))), 3600);
+    // A fifth Monday of January: 2024, 2028 and 2029 have one, the years around 2032 do not.
+    let fifth = only(
+        &text
+            .replace("DTSTART:20200229T020000", "DTSTART:20240129T020000")
+            .replace("RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29", "RRULE:FREQ=YEARLY;BYMONTH=1;BYDAY=5MO")
+            .replace("DTSTART:20230101T020000", "DTSTART:20260101T020000"),
+    );
+    assert_eq!(fifth.offset_at(utc(at(2032, 6, 1, 12, 0))), 7200);
+}
+
+#[test]
+fn a_counted_onset_is_not_forgotten_far_in_the_future() {
+    // COUNT=2 on 29 February begins in 2020 and 2024; asked in 2100, that 2024 beginning
+    // is still the last one, after the standard part began in 2023.
+    let text = "BEGIN:VTIMEZONE
+TZID:X
+BEGIN:DAYLIGHT
+DTSTART:20200229T020000
+RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29;COUNT=2
+TZOFFSETFROM:+0100
+TZOFFSETTO:+0200
+END:DAYLIGHT
+BEGIN:STANDARD
+DTSTART:20230101T020000
+TZOFFSETFROM:+0200
+TZOFFSETTO:+0100
+END:STANDARD
+END:VTIMEZONE
+";
+    let zone = only(text);
+    assert_eq!(zone.offset_at(utc(at(2100, 6, 1, 12, 0))), 7200);
+    assert_eq!(zone.offset_for_wall(at(2100, 6, 1, 12, 0)), 7200);
+    // DTSTART counts toward COUNT even when it is not a rule onset: COUNT=2 begins at
+    // DTSTART in June 2020 and on 1 March 2021, so the standard part beginning in June
+    // 2021 is the last beginning.
+    let missed = only(
+        &text
+            .replace("DTSTART:20200229T020000", "DTSTART:20200601T020000")
+            .replace("BYMONTH=2;BYMONTHDAY=29", "BYMONTH=3;BYMONTHDAY=1")
+            .replace("DTSTART:20230101T020000", "DTSTART:20210601T020000"),
+    );
+    assert_eq!(missed.offset_at(utc(at(2100, 6, 1, 12, 0))), 3600);
+    // One look walks at most 64 years twice for a yearly part, and a counted part scans
+    // at most 40 years per counted beginning (the longest gap a sparse rule has).
+    assert_eq!(zone.cost(), (8 + 128 + 40 * 2) + 8);
+}
+
+#[test]
+fn an_onset_in_the_year_after_until_is_not_forgotten() {
+    // The 1 January 2022 onset, by the +0200 offset before it, is the instant
+    // 31 December 2021 23:00 UTC, within UNTIL that evening. Asked in 2100, long after
+    // the standard part began in June 2021, that onset is still the last beginning.
+    let text = "BEGIN:VTIMEZONE
+TZID:X
+BEGIN:DAYLIGHT
+DTSTART:20200101T010000
+RRULE:FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=1;UNTIL=20211231T233000Z
+TZOFFSETFROM:+0200
+TZOFFSETTO:+0300
+END:DAYLIGHT
+BEGIN:STANDARD
+DTSTART:20210601T020000
+TZOFFSETFROM:+0300
+TZOFFSETTO:+0100
+END:STANDARD
+END:VTIMEZONE
+";
+    let zone = only(text);
+    assert_eq!(zone.offset_at(utc(at(2100, 6, 1, 12, 0))), 10800);
+}
+
+#[test]
 fn definitions_of_every_shape_are_read() {
     // Listed dates, a rule that ends, a rule by the day of the month, a part with no rule.
     let text = "BEGIN:VTIMEZONE\nTZID:Example/Odd\nX-LIC-LOCATION:Europe/Berlin\n\
@@ -290,4 +391,20 @@ proptest! {
         }
         let _ = zones.get(&text);
     }
+}
+
+#[test]
+fn a_huge_count_is_charged_for_the_years_a_look_scans() {
+    // COUNT=500000 from 2020: a look near DTSTART scans a year or two, not half a
+    // million beginnings, so it must not eat the whole budget on its own.
+    let text = "BEGIN:VTIMEZONE\nTZID:X\nBEGIN:DAYLIGHT\nDTSTART:20200301T020000\nRRULE:FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=1;COUNT=500000\nTZOFFSETFROM:+0100\nTZOFFSETTO:+0200\nEND:DAYLIGHT\nEND:VTIMEZONE\n";
+    let zones = TimeZones::collect(text);
+    let zone = zones.get("X").unwrap();
+    assert!(zone.cost() <= WORK_BUDGET, "cost {} over budget", zone.cost());
+    assert!(zones.spend(zone.cost_for_wall(at(2020, 6, 1, 12, 0))));
+    assert!(zones.spend(zone.cost_at(utc(at(2020, 6, 1, 12, 0)))));
+    // A far look scans more years and is charged more, but still within budget.
+    assert!(zone.cost_at(utc(at(9999, 6, 1, 12, 0))) > zone.cost_at(utc(at(2020, 6, 1, 12, 0))));
+    assert!(zone.cost_at(utc(at(9999, 6, 1, 12, 0))) <= WORK_BUDGET);
+    assert_eq!(zone.offset_for_wall(at(2020, 6, 1, 12, 0)), 7200);
 }

@@ -94,11 +94,44 @@ impl Part {
     fn in_year(&self, year: i32) -> Option<NaiveDateTime> {
         let rule = self.yearly?;
         let first = self.start.year();
-        if year < first || self.count.is_some_and(|count| i64::from(year) - i64::from(first) >= i64::from(count)) {
+        if year < first {
             return None;
         }
         let begins = rule.date(year)?.and_time(self.start.time());
-        (begins >= self.start && self.until.is_none_or(|until| self.instant_of(begins) <= until)).then_some(begins)
+        if begins < self.start {
+            return None;
+        }
+        // COUNT counts beginnings, not years, and DTSTART is the first of them even when
+        // it is not a rule onset: a rule for 29 February with COUNT=2 begins in two leap
+        // years, however many years apart they are. A rule that begins every year is
+        // counted by subtraction; a sparse one (a day some years lack, a fifth weekday)
+        // by looking, stopping as soon as the count is reached.
+        let dtstart = u32::from(rule.date(first).map(|date| date.and_time(self.start.time())) != Some(self.start));
+        if let Some(count) = self.count {
+            let sparse = match rule {
+                Yearly::Day { day, .. } => day > 28,
+                Yearly::Nth { nth, .. } => nth.abs() > 4,
+            };
+            let before = if sparse {
+                let mut seen = 0u32;
+                for earlier in first..year {
+                    if rule.date(earlier).is_some_and(|date| date.and_time(self.start.time()) >= self.start) {
+                        seen += 1;
+                        if seen >= count {
+                            break;
+                        }
+                    }
+                }
+                seen.saturating_add(dtstart)
+            } else {
+                let missed_first = rule.date(first).is_none_or(|date| date.and_time(self.start.time()) < self.start);
+                u32::try_from(year - first - i32::from(missed_first)).unwrap_or(u32::MAX).saturating_add(dtstart)
+            };
+            if before >= count {
+                return None;
+            }
+        }
+        self.until.is_none_or(|until| self.instant_of(begins) <= until).then_some(begins)
     }
 
     /// The last beginning at or before `limit`, as `key` measures beginnings.
@@ -112,15 +145,52 @@ impl Part {
         };
         take(self.start);
         self.dates.iter().copied().for_each(&mut take);
-        // The year of the time asked about and the years beside it; and where the rule ends.
-        let last = self.until.map(|until| from_timestamp(until, 0).year());
-        let counted = self.count.map(|count| self.start.year().saturating_add(i32::try_from(count).unwrap_or(i32::MAX)).saturating_sub(1));
-        for year in [Some(year.saturating_add(1)), Some(year), Some(year.saturating_sub(1)), last, last.map(|y| y.saturating_sub(1)), counted]
-            .into_iter()
-            .flatten()
-        {
-            if let Some(begins) = self.in_year(year) {
+        // A counted rule ends at its count-th beginning, which a sparse rule (or one whose
+        // first year is missed) reaches years after start plus count: count the beginnings,
+        // DTSTART first even when it is not a rule onset, taking each one, and stop at the
+        // year after the time asked about. Asked far past the end, the count-th beginning
+        // is still the last one. A rule with no onset for 64 years has none coming (the
+        // longest gap a sparse rule has is 40 years), so the scan stops there too. The
+        // scan has then seen every beginning there is to see, so no walk follows it.
+        if let (Some(rule), Some(count)) = (self.yearly, self.count.filter(|count| *count > 0)) {
+            let mut seen = u32::from(rule.date(self.start.year()).map(|date| date.and_time(self.start.time())) != Some(self.start));
+            let mut last_onset = self.start.year();
+            for onset_year in self.start.year()..=year.saturating_add(1) {
+                if seen >= count || onset_year.saturating_sub(last_onset) > 64 {
+                    break;
+                }
+                let Some(begins) = rule.date(onset_year).map(|date| date.and_time(self.start.time())).filter(|begins| *begins >= self.start) else {
+                    continue;
+                };
+                if self.until.is_some_and(|until| self.instant_of(begins) > until) {
+                    break;
+                }
+                seen += 1;
+                last_onset = onset_year;
                 take(begins);
+            }
+        }
+        // An uncounted rule: walk back year by year from the year after the time asked
+        // about, and from where the rule ends, to the first beginning at or before the
+        // limit. A sparse rule (29 February, a fifth weekday) may not have begun for
+        // years: the longest gap such a rule has is the 40 years between fifth weekdays
+        // of a February, so 64 years back always reaches a beginning when one is there
+        // to reach. The walk from UNTIL starts in the year after it: an onset early in
+        // that year, by a positive offset before it, is an instant within UNTIL.
+        if self.yearly.is_some() && self.count.is_none() {
+            let last = self.until.map(|until| from_timestamp(until, 0).year().saturating_add(1));
+            for from in [Some(year.saturating_add(1)), last].into_iter().flatten() {
+                for year in (from.saturating_sub(63)..=from).rev() {
+                    if year < self.start.year() {
+                        break;
+                    }
+                    if let Some(begins) = self.in_year(year)
+                        && key(self, begins) <= limit
+                    {
+                        take(begins);
+                        break;
+                    }
+                }
             }
         }
         best
@@ -147,9 +217,51 @@ impl VTimezone {
         &self.place
     }
 
-    /// What one look at the definition costs, in units of [`WORK_BUDGET`].
+    /// What one look at the definition costs, in units of [`WORK_BUDGET`], at the
+    /// furthest time a look can ask about: each part and date, and for a yearly part
+    /// the years one look may scan — two walks of 64 years for an uncounted rule, and
+    /// for a counted one at most 40 years (the longest gap a sparse rule has) per
+    /// counted beginning, plus the same 128 for the scan's ends. A look at a known
+    /// time costs no more than this, and usually far less: charge
+    /// [`cost_for_wall`](Self::cost_for_wall) or [`cost_at`](Self::cost_at) for it.
     pub fn cost(&self) -> u64 {
-        self.parts.iter().fold(0u64, |sum, part| sum.saturating_add(8).saturating_add(part.dates.len() as u64))
+        self.cost_in_year(NaiveDateTime::MAX.year())
+    }
+
+    /// What [`offset_for_wall`](Self::offset_for_wall) at `wall` costs, in units of
+    /// [`WORK_BUDGET`]: as [`cost`](Self::cost), but a counted rule is charged for the
+    /// years its scan can reach by then, not for every beginning it declares. A rule
+    /// with `COUNT=500000` asked about near its `DTSTART` scans a year or two.
+    pub fn cost_for_wall(&self, wall: NaiveDateTime) -> u64 {
+        self.cost_in_year(wall.year())
+    }
+
+    /// What [`offset_at`](Self::offset_at) at `instant` costs, in units of
+    /// [`WORK_BUDGET`]; see [`cost_for_wall`](Self::cost_for_wall).
+    pub fn cost_at(&self, instant: i64) -> u64 {
+        self.cost_in_year(from_timestamp(instant, 0).year())
+    }
+
+    fn cost_in_year(&self, year: i32) -> u64 {
+        self.parts.iter().fold(0u64, |sum, part| {
+            let yearly = match (part.yearly, part.count) {
+                (None, _) => 0,
+                (Some(_), None) => 128,
+                (Some(_), Some(count)) => {
+                    // The scan in `latest` runs from the part's first year to the year
+                    // after the time asked about, stopping at the count-th beginning
+                    // and just past UNTIL: charge the years it can reach, capped by
+                    // 40 years per counted beginning.
+                    let mut end = year.saturating_add(1);
+                    if let Some(until) = part.until {
+                        end = end.min(from_timestamp(until, 0).year().saturating_add(1));
+                    }
+                    let scanned = u64::try_from(end.saturating_sub(part.start.year()).saturating_add(1)).unwrap_or(0);
+                    128u64.saturating_add(40u64.saturating_mul(u64::from(count)).min(scanned))
+                }
+            };
+            sum.saturating_add(8).saturating_add(part.dates.len() as u64).saturating_add(yearly)
+        })
     }
 
     fn offset_by(&self, limit: i64, year: i32, key: &dyn Fn(&Part, NaiveDateTime) -> i64) -> i32 {
