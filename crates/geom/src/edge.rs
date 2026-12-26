@@ -69,19 +69,64 @@ impl EdgeLine {
 
 /// How far a stroke's samples reach from two edges, how far they project along each edge, and
 /// whether every sample is finite, kept as the stroke grows. The whole-stroke tests then cost one
-/// measurement per sample instead of scanning the stroke again on every event.
+/// measurement per sample instead of measuring the stroke again on every event.
+///
+/// A cache belongs to the samples it measured: [`EdgeDistances::fits`] checks a fingerprint of the
+/// samples as well as their number, so a cache from another stroke is measured again rather than
+/// used for this one.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EdgeDistances {
     /// The edges the distances were measured against: they mean nothing for another pair.
     measured: Option<[EdgeLine; 2]>,
     /// How many samples were measured: a cache for a different stroke means nothing.
     samples: usize,
+    /// Which samples were measured: their fingerprint, so a cache of another stroke is not
+    /// mistaken for this one's.
+    fingerprint: Fingerprint,
     /// Whether every measured sample had finite coordinates.
     valid: bool,
     /// The farthest sample's distance to each of the two edges.
     max: [f64; 2],
     /// The extent of the samples projected along each edge, with each end's pressure.
     extrema: [Option<Extrema>; 2],
+}
+
+/// The identity of a set of samples: two FNV-1a lanes over the samples' bit patterns.
+///
+/// The distances are kept as a stroke grows, so the cache has to know which samples it
+/// measured: two strokes of the same length against the same edges are otherwise
+/// indistinguishable, and the cache of one would be taken for the other's. Only the
+/// fingerprint is kept, not the samples, so the cache stays as small as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Fingerprint(u64, u64);
+
+impl Fingerprint {
+    /// The fingerprint of no samples: two distinct FNV-1a offset bases.
+    const EMPTY: Self = Self(0xcbf2_9ce4_8422_2325, 0x9e37_79b9_7f4a_7c15);
+
+    /// The fingerprint of `samples`.
+    fn of(samples: &[(f64, f64, f32)]) -> Self {
+        samples.iter().fold(Self::EMPTY, |f, sample| f.extend(*sample))
+    }
+
+    /// The fingerprint of these samples with one more sample at the end.
+    ///
+    /// Extending the fingerprint of a prefix gives the fingerprint of the whole list, so a
+    /// growing stroke's fingerprint is kept up to date without hashing it again.
+    fn extend(self, sample: (f64, f64, f32)) -> Self {
+        let (mut a, mut b) = (self.0, self.1);
+        for bits in [sample.0.to_bits(), sample.1.to_bits(), u64::from(sample.2.to_bits())] {
+            a = (a ^ bits).wrapping_mul(0x0000_0100_0000_01b3);
+            b = (b ^ bits.rotate_left(29)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        Fingerprint(a, b)
+    }
+}
+
+impl Default for Fingerprint {
+    fn default() -> Self {
+        Self::EMPTY
+    }
 }
 
 /// The two samples that reached least and most along an edge, with each one's pressure.
@@ -104,31 +149,46 @@ struct Extrema {
 impl EdgeDistances {
     /// The distances of a stroke's samples, measured against `edges`.
     pub fn measure(samples: &[(f64, f64, f32)], edges: &[EdgeLine; 2]) -> Self {
-        let mut out = Self { measured: Some(*edges), samples: samples.len(), valid: true, max: [0.0; 2], extrema: [None, None] };
+        let mut out = Self {
+            measured: Some(*edges),
+            samples: samples.len(),
+            fingerprint: Fingerprint::EMPTY,
+            valid: true,
+            max: [0.0; 2],
+            extrema: [None, None],
+        };
         for sample in samples {
+            out.fingerprint = out.fingerprint.extend(*sample);
             out.add(*sample, edges);
         }
         out
     }
 
-    /// Add the newest sample of a stroke to the running distances. The stroke is measured again
-    /// only when the edges have moved since the last sample, so a growing stroke costs one
-    /// measurement per event.
+    /// Add the samples a stroke gained to the running distances: `samples` is the whole stroke,
+    /// and the cache measures the samples past the ones it already holds. The stroke is measured
+    /// again when the edges have moved or when `samples` is not the measured stroke grown at the
+    /// end, so a growing stroke costs one measurement per sample.
     pub fn push(&mut self, samples: &[(f64, f64, f32)], edges: &[EdgeLine; 2]) {
-        if !self.matches(edges) {
+        if !self.matches(edges) || samples.len() < self.samples {
             *self = Self::measure(samples, edges);
             return;
         }
-        self.samples = samples.len();
-        if let Some(sample) = samples.last() {
+        let first_new = self.samples;
+        for sample in &samples[first_new..] {
+            self.fingerprint = self.fingerprint.extend(*sample);
             self.add(*sample, edges);
         }
+        self.samples = samples.len();
     }
 
     /// Whether these distances describe exactly `samples` against `edges`, so they can be used
     /// without measuring the stroke again.
+    ///
+    /// The samples are identified by a fingerprint of their bytes and not only by their
+    /// number: a cache of another stroke, even one with as many samples against the same
+    /// edges, is not this stroke's.
     pub fn fits(&self, samples: &[(f64, f64, f32)], edges: &[EdgeLine; 2]) -> bool {
-        self.measured == Some(*edges) && self.samples == samples.len()
+        self.measured == Some(*edges) && self.samples == samples.len() && self.fingerprint == Fingerprint::of(samples)
     }
 
     /// Whether the distances were measured against `edges`.
@@ -588,9 +648,50 @@ mod tests {
         running.push(&samples, &edges);
         assert!(!running.is_valid(), "the NaN sample invalidated the distances");
         assert!(!EdgeDistances::measure(&samples, &edges).is_valid());
-        let more = [(260.0, 174.0, 0.5)];
+        let more = [(240.0, 174.0, 0.3), (f64::NAN, 174.0, 0.4), (260.0, 174.0, 0.5)];
         running.push(&more, &edges);
         assert!(!running.is_valid(), "a later finite sample cannot restore a stale measurement");
+    }
+
+    /// A cache describes the samples it measured, not every stroke of the same length: another
+    /// stroke against the same edges is not this one's, so its nearest edge is not reused.
+    #[test]
+    fn a_cache_of_another_stroke_is_not_taken_for_this_ones() {
+        // Two horizontal edges at y=10 (first) and y=0 (second), x from 0 to 10.
+        let edges = horizontal(5.0, 5.0, 5.0, 5.0);
+        let stroke = [(1.0, 0.0, 0.5)];
+        let other = [(1.0, 100.0, 0.5)];
+        let cache = EdgeDistances::measure(&stroke, &edges);
+        assert!(cache.fits(&stroke, &edges), "the cache describes the stroke it measured");
+        assert!(!cache.fits(&other, &edges), "another stroke of the same length is not this one");
+        // The cached nearest edge is the measured stroke's; measuring the other stroke finds the
+        // other edge, so reusing the cache would give the wrong geometry.
+        assert_eq!(cache.nearest(), Some((1, 0.0)), "the sample sits on the second edge");
+        assert_eq!(EdgeDistances::measure(&other, &edges).nearest(), Some((0, 90.0)), "the other stroke is nearest the first edge");
+        // A push of another stroke of the same length leaves the cache describing the measured
+        // stroke rather than taking the other one in.
+        let mut running = EdgeDistances::measure(&stroke, &edges);
+        running.push(&other, &edges);
+        assert!(!running.fits(&other, &edges), "the other stroke does not fit the cache");
+        assert!(running.fits(&stroke, &edges), "the cache still describes the measured stroke");
+        // A list shorter than the measured stroke is another stroke: it is measured as its own.
+        let mut running = EdgeDistances::measure(&[(1.0, 0.0, 0.5), (2.0, 0.0, 0.5)], &edges);
+        running.push(&stroke, &edges);
+        assert!(running.fits(&stroke, &edges), "the shorter list is measured as its own stroke");
+    }
+
+    /// A push that brings several new samples measures every one of them, and the cache fits the
+    /// whole stroke afterwards.
+    #[test]
+    fn a_push_measures_every_new_sample() {
+        let edges = horizontal(300.0, 200.0, 480.0, 26.0);
+        let samples: Vec<(f64, f64, f32)> = vec![(240.0, 174.0, 0.1), (300.0, 160.0, 0.4), (340.0, 172.0, 0.9)];
+        let mut running = EdgeDistances::measure(&samples[..1], &edges);
+        running.push(&samples, &edges);
+        let whole = EdgeDistances::measure(&samples, &edges);
+        assert_eq!(running.nearest(), whole.nearest(), "the samples in between are measured too");
+        assert_eq!(running.extrema(1), whole.extrema(1));
+        assert!(running.fits(&samples, &edges));
     }
 
     /// The extrema keep the sample that reached each end along the edge, with its pressure,
