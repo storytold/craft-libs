@@ -8,12 +8,15 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
-# The facade tests read the manifest of every crate under `crates/`.
+# The facade tests read the manifest and the crate roots of every crate under `crates/`.
 [package.metadata.craft]
 reads-every-member = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+syn = { version = "2", features = ["full"] }
 
 [dependencies]
 craft-behavior = { workspace = true }

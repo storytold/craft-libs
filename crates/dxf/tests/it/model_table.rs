@@ -45,6 +45,17 @@ fn a_table_and_its_cells() {
 }
 
 #[test]
+fn a_table_leaves_out_application_defined_groups() {
+    let t = read(
+        "0|ACAD_TABLE|102|{APP|100|AcDbTable|2|Private|342|FF|102|}|100|AcDbTable|342|5A|102|{APP|91|7|171|1|102|}|91|1|92|2
+171|1|102|{APP|171|1|2|private|140|9.0|1000|private|102|}|1|a|140|2.5|171|1|1|b",
+    );
+    assert_eq!((t.block, t.style, t.rows, t.columns), (None, Some(0x5A), 1, 2));
+    let cells: Vec<_> = t.cells.iter().map(|c| (c.text.as_str(), c.text_height)).collect();
+    assert_eq!(cells, [("a", Some(2.5)), ("b", None)]);
+}
+
+#[test]
 fn a_size_a_table_cannot_have_keeps_nothing() {
     for (r, c) in [(0, 5), (5, 0), (MAX_SIDE + 1, 1), (2000, 2000)] {
         let t = read(&format!("0|ACAD_TABLE|100|AcDbTable|91|{r}|92|{c}|141|1.0|142|1.0|171|1|1|x"));
@@ -65,7 +76,7 @@ fn a_table_style() {
         "0|SECTION|2|OBJECTS|0|TABLESTYLE|5|5A|100|AcDbTableStyle|3|Plain|70|0|71|0|40|0.06|41|0.07|280|0|281|1
 7|Standard|140|0.18|170|5|62|1|63|7|283|1|90|512|91|1|274|-2|275|50|284|1|285|0|64|2|65|0
 7|Bold|140|0.25|170|2|62|0|283|0
-7|Title|140|0.3
+7|Header|140|0.3
 1001|CADCRAFT|1000|CELLSTYLES|0|ENDSEC|0|EOF",
     );
     let d = Document::read(&t);
@@ -85,12 +96,75 @@ fn a_table_style() {
         (Some(Lineweight::ByBlock), Some(Lineweight::Hundredths(50)), Some(true), Some(false))
     );
     assert_eq!((data.borders[0].color, data.borders[1].color, data.borders[2].color), (Some(Color::Index(2)), Some(Color::ByBlock), None));
-    let header = &s.cell_types[1];
-    assert_eq!((header.text_style.as_str(), header.fill, header.text_color), ("Bold", None, Some(Color::ByBlock)));
+    let title = &s.cell_types[1];
+    assert_eq!((title.text_style.as_str(), title.fill, title.text_color), ("Bold", None, Some(Color::ByBlock)));
     assert_eq!(s.cell_types[2].text_height, Some(0.3));
     let bare = tags("0|SECTION|2|OBJECTS|0|TABLESTYLE|0|ENDSEC|0|EOF");
     let empty = Document::read(&bare);
     assert!(TableStyle::read(empty.objects_of("TABLESTYLE").next().expect("the style")).cell_types.is_empty());
+}
+
+/// In the first fixture line for a cell type (the data cell type), the groups follow the DWG
+/// library's order. Each border's true color (422 to 427) follows its index, and the true colors
+/// of the text (420) and fill (421) follow the borders.
+#[test]
+fn a_table_style_with_true_colors() {
+    let t = tags(
+        "0|SECTION|2|OBJECTS|0|TABLESTYLE|5|5A|100|AcDbTableStyle|3|Plain
+7|Standard|62|8|63|9|283|1|274|-2|284|1|64|250|422|1056816|275|-2|285|1|65|3|279|-2|289|1|69|251|427|4210752|420|66051|421|16711935
+7|Bold|62|2|63|9|283|0|421|255
+7|Header|283|1|421|255|426|65280
+0|ENDSEC|0|EOF",
+    );
+    let d = Document::read(&t);
+    let s = TableStyle::read(d.objects_of("TABLESTYLE").next().expect("the style"));
+    let [data, title, header] = s.cell_types.as_slice() else { panic!("three cell types") };
+    assert_eq!((data.text_color, data.fill), (Some(Color::Rgb([1, 2, 3])), Some(Color::Rgb([255, 0, 255]))));
+    // The second border has an index alone, the third has neither.
+    assert_eq!(
+        [0, 1, 2, 5].map(|k| data.borders[k].color),
+        [Some(Color::Rgb([16, 32, 48])), Some(Color::Index(3)), None, Some(Color::Rgb([64, 64, 64]))]
+    );
+    assert_eq!((title.text_color, title.fill), (Some(Color::Index(2)), None), "a fill that is off stays off");
+    assert_eq!((header.fill, header.borders[4].color), (Some(Color::Rgb([0, 0, 255])), Some(Color::Rgb([0, 255, 0]))), "without an index");
+}
+
+#[test]
+fn a_table_style_color_that_is_no_number_is_skipped() {
+    let t = tags(
+        "0|SECTION|2|OBJECTS|0|TABLESTYLE|5|5A|100|AcDbTableStyle|3|Plain
+7|Standard|62|1|420|red|63|blue|421|blue|283|1|64|3|422|green|65|green
+7|Bold|62|red|63|5|421|blue|283|1
+0|ENDSEC|0|EOF",
+    );
+    let d = Document::read(&t);
+    let s = TableStyle::read(d.objects_of("TABLESTYLE").next().expect("the style"));
+    let data = &s.cell_types[0];
+    assert_eq!((data.text_color, data.borders[0].color), (Some(Color::Index(1)), Some(Color::Index(3))), "the index stays");
+    assert_eq!((data.fill, data.borders[1].color), (Some(Color::Index(7)), None), "a fill without a color is index 7");
+    let title = &s.cell_types[1];
+    assert_eq!(title.text_color, None);
+    assert_eq!(title.fill, Some(Color::Index(5)));
+}
+
+/// An application-defined group may hold any code, the text style (7) that starts a cell type included.
+#[test]
+fn a_table_style_leaves_out_application_defined_groups() {
+    let t = tags(
+        "0|SECTION|2|OBJECTS|0|TABLESTYLE|5|5A|102|{APP|100|AcDbTableStyle|7|Before|102|}|100|AcDbTableStyle|102|{APP|3|Private|102|}|3|Plain
+7|Standard|102|{APP|7|Private|62|9|420|255|421|255|422|255|102|}|62|1|63|2|283|1|64|3
+7|Bold|62|4|420|66051|102|{APP|420|255|102|}
+0|ENDSEC|0|EOF",
+    );
+    let d = Document::read(&t);
+    let s = TableStyle::read(d.objects_of("TABLESTYLE").next().expect("the style"));
+    assert_eq!(s.description, "Plain");
+    let [data, title] = s.cell_types.as_slice() else { panic!("two cell types") };
+    assert_eq!(
+        (data.text_style.as_str(), data.text_color, data.fill, data.borders[0].color),
+        ("Standard", Some(Color::Index(1)), Some(Color::Index(2)), Some(Color::Index(3)))
+    );
+    assert_eq!((title.text_style.as_str(), title.text_color), ("Bold", Some(Color::Rgb([1, 2, 3]))), "a true color outside them still wins");
 }
 
 #[test]

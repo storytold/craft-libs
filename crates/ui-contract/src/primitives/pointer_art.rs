@@ -97,6 +97,8 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
         RingTone::Dark => (Color32::BLACK, Color32::from_white_alpha(TONED_HALO_ALPHA)),
         // design: allow[raw-colour/const](a brush ring toned by its backdrop is black or white for contrast over the artwork under it)
         RingTone::Light => (Color32::WHITE, Color32::from_black_alpha(TONED_HALO_ALPHA)),
+        // design: allow[raw-colour/const](a brush ring in fixed black and white has contrast over arbitrary artwork)
+        RingTone::BlackOnWhite => (Color32::BLACK, Color32::WHITE),
         _ if monochrome || matches!(cursor, PaintedCursor::BlackArrow | PaintedCursor::BadgedArrow { .. }) => {
             // design: allow[raw-colour/const](the monochrome drawing cursor uses fixed black and white for contrast over arbitrary artwork)
             if black { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) }

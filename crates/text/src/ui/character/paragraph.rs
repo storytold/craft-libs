@@ -186,7 +186,7 @@ impl Outcome for ParagraphControlsOutput {
 ///
 /// - The four justify buttons are disabled on point text ([`point_text`](Self::point_text)): justification needs a
 ///   paragraph box or area type (Photoshop greys them).
-/// - Ranges in points: indents −1296–1296, space before and after 0–1296.
+/// - Ranges in points: indents and space before and after −1296–1296.
 #[must_use = "show the controls with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct ParagraphControls<'a> {
@@ -275,7 +275,7 @@ impl<'a> ParagraphControls<'a> {
             Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
                 let start = LengthRow {
                     label: words.start_indent.clone(),
-                    side: mark(GlyphLabel::text("→|"), None, FieldLayout::Inside),
+                    side: mark(GlyphLabel::text("→|"), Some(words.start_indent.clone()), FieldLayout::Inside),
                     value: values.start_indent,
                     range: INDENT_RANGE,
                     presets: &[],
@@ -285,7 +285,7 @@ impl<'a> ParagraphControls<'a> {
                 edits.extend(number_change(event, ParagraphChange::StartIndent));
                 let end = LengthRow {
                     label: words.end_indent.clone(),
-                    side: mark(GlyphLabel::text("|←"), None, FieldLayout::Inside),
+                    side: mark(GlyphLabel::text("|←"), Some(words.end_indent.clone()), FieldLayout::Inside),
                     value: values.end_indent,
                     range: INDENT_RANGE,
                     presets: &[],
@@ -295,7 +295,7 @@ impl<'a> ParagraphControls<'a> {
                 edits.extend(number_change(event, ParagraphChange::EndIndent));
                 let first = LengthRow {
                     label: words.first_line_indent.clone(),
-                    side: mark(GlyphLabel::text("¶→"), None, FieldLayout::Inside),
+                    side: mark(GlyphLabel::text("¶→"), Some(words.first_line_indent.clone()), FieldLayout::Inside),
                     value: values.first_line_indent,
                     range: INDENT_RANGE,
                     presets: &[],
@@ -304,12 +304,13 @@ impl<'a> ParagraphControls<'a> {
                 let (event, _) = lengths.row(ui, first);
                 edits.extend(number_change(event, ParagraphChange::FirstLineIndent));
             });
+            // These two also take negative values, unlike the Format Text controls and the style options (SPACE_RANGE).
             Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
                 let before = LengthRow {
                     label: words.space_before.clone(),
-                    side: mark(GlyphLabel::text("↑¶"), None, FieldLayout::Inside),
+                    side: mark(GlyphLabel::text("↑¶"), Some(words.space_before.clone()), FieldLayout::Inside),
                     value: values.space_before,
-                    range: SPACE_RANGE,
+                    range: INDENT_RANGE,
                     presets: &[],
                     disabled: None,
                 };
@@ -317,9 +318,9 @@ impl<'a> ParagraphControls<'a> {
                 edits.extend(number_change(event, ParagraphChange::SpaceBefore));
                 let after = LengthRow {
                     label: words.space_after.clone(),
-                    side: mark(GlyphLabel::text("¶↓"), None, FieldLayout::Inside),
+                    side: mark(GlyphLabel::text("¶↓"), Some(words.space_after.clone()), FieldLayout::Inside),
                     value: values.space_after,
-                    range: SPACE_RANGE,
+                    range: INDENT_RANGE,
                     presets: &[],
                     disabled: None,
                 };

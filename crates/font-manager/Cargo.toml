@@ -37,7 +37,6 @@ screen-testing = ["ui", "craft-ui/testing", "dep:epaint_default_fonts", "egui/de
 tempfile = { version = "3", optional = true, default-features = false }
 craft-font-catalog = { workspace = true }
 craft-font-info = { workspace = true }
-chrono = { workspace = true }
 craft-i18n = { workspace = true }
 # The pinned built-in indexes compiled in, for browsing offline.
 craft-font-store = { workspace = true, features = ["bundled-index"] }

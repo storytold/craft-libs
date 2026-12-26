@@ -1585,6 +1585,29 @@ fn shift_keeps_an_anchor_drag_on_the_axis_or_the_diagonal() {
     }
 }
 
+// ⇧ pressed during a segment drag, under every tool that drags one: a move within the axis band stays on that
+// axis, one past it takes the shorter offset on both axes (measured, storytold/photocraft#33465).
+#[trial]
+fn shift_keeps_a_segment_drag_on_the_axis_or_the_diagonal() {
+    let cases = [((30.0, 15.0), Vec2::new(30.0, 0.0)), ((10.0, 40.0), Vec2::new(0.0, 40.0)), ((30.0, 28.0), Vec2::new(28.0, 28.0))];
+    for tool in [BezierTool::DeleteAnchor, BezierTool::Direct, BezierTool::Convert] {
+        for ((dx, dy), want) in cases {
+            let mut h = two_paths();
+            h.update(|st| st.tool = tool);
+            let segment = h.screen(p(110.0, 60.0));
+            // Convert takes no segment press with ⇧ down: it comes once the drag is under way.
+            h.press_at(segment);
+            h.move_to(segment + vec2(dx, dy) * 0.5);
+            h.fixture.hold(egui::Modifiers::SHIFT);
+            h.move_to(segment + vec2(dx, dy));
+            h.release_at(segment + vec2(dx, dy));
+            h.fixture.hold(egui::Modifiers::NONE);
+            let Some(PathEdit::BendSegment { by, .. }) = h.last_change() else { panic!("{tool:?}: a segment move: {:?}", h.last_change()) };
+            assert!((by - want).hypot() < 1e-3, "{tool:?} ({dx}, {dy}) moves {by:?}, wants {want:?}");
+        }
+    }
+}
+
 // ⇧ during a handle drag turns the handle to the nearest 45° about its anchor, also when pressed mid-drag: about 20°
 // lands on the axis, about 40° on the diagonal, and photocraft#15760's measured (-78, +140) on (-78, +78); without ⇧
 // the handle follows the pointer.
@@ -3208,6 +3231,66 @@ fn space_release_applies_only_an_alt_modifier_still_held(space_key: fn(bool) -> 
         assert_eq!(st.seen.iter().filter(|s| **s == Seen::Commit).count(), 1);
         assert!(!st.seen.contains(&Seen::Cancel) && !st.seen.contains(&Seen::Set));
     }
+}
+
+// Space during Convert Point's drag moves the converted anchor with its handles; letting it go
+// resumes pulling the handles from there. With ⌥ at the press the handle that stays travels along too.
+#[trial]
+fn space_moves_the_converted_anchor_with_its_handles() {
+    let key = |pressed| egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: Some(egui::Key::Space),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for alone in [false, true] {
+        let mut h = harness_with(vec![path_a(), path_b()], true);
+        h.update(|st| {
+            st.tool = BezierTool::Convert;
+            st.canvas_tool = Some(PathTool::ConvertPoint);
+            st.momentary = Some(Momentary::new(NavigationOptions::default()));
+        });
+        let at = h.screen(p(140.0, 200.0));
+        if alone {
+            h.fixture.hold(egui::Modifiers::ALT);
+        }
+        h.press_at(at);
+        h.fixture.hold(egui::Modifiers::NONE);
+        h.move_to(at + vec2(50.0, 30.0));
+        h.fixture.frame(vec![key(true)]);
+        h.move_to(at + vec2(50.0, -10.0));
+        let moved = h.state.borrow().paths[1].subpaths[0].knots[1];
+        let still = |at: Point| if alone { at } else { Point::new(90.0, 130.0) };
+        assert!(near(moved.anchor, p(140.0, 160.0)) && near(moved.out_ctrl, p(190.0, 190.0)), "{moved:?}");
+        assert!(near(moved.in_ctrl, still(p(140.0, 160.0))), "{moved:?}");
+        h.fixture.frame(vec![key(false)]);
+        assert_eq!(h.state.borrow().paths[1].subpaths[0].knots[1], moved, "letting Space go moves nothing");
+        let end = at + vec2(60.0, -10.0);
+        h.move_to(end);
+        h.release_at(end);
+        let st = h.state.borrow();
+        let k = st.paths[1].subpaths[0].knots[1];
+        assert!(near(k.anchor, moved.anchor) && near(k.out_ctrl, p(200.0, 190.0)), "{k:?}");
+        assert!(near(k.in_ctrl, if alone { moved.in_ctrl } else { p(80.0, 130.0) }) && k.smooth != alone, "{k:?}");
+        assert_eq!(st.seen.iter().filter(|s| **s == Seen::Commit).count(), 1);
+    }
+    // Space before any handle was pulled: the anchor's own handles travel with it.
+    let mut h = harness_with(vec![path_a(), path_b()], true);
+    h.update(|st| {
+        st.tool = BezierTool::Convert;
+        st.canvas_tool = Some(PathTool::ConvertPoint);
+        st.momentary = Some(Momentary::new(NavigationOptions::default()));
+    });
+    let before = h.state.borrow().paths[0].subpaths[0].knots[2];
+    let at = h.screen(before.anchor);
+    h.press_at(at);
+    h.fixture.frame(vec![key(true)]);
+    h.move_to(at + vec2(30.0, 20.0));
+    h.release_at(at + vec2(30.0, 20.0));
+    let k = h.state.borrow().paths[0].subpaths[0].knots[2];
+    let by = Vec2::new(30.0, 20.0);
+    assert!(near(k.anchor, before.anchor + by) && near(k.out_ctrl, before.out_ctrl + by) && near(k.in_ctrl, before.in_ctrl + by), "{k:?}");
 }
 
 // Without an overlay-owned press, the same held key still gives the canvas its ordinary hand drag.
