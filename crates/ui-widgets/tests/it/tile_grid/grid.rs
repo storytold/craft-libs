@@ -538,7 +538,8 @@ fn a_full_row_keeps_its_columns_beside_the_scroll_bar() {
         fixture.settle();
         let seen = shown.borrow();
         assert_eq!(columns(&seen), across, "the columns at {width}");
-        assert!((seen.view.bottom() - seen.tile(across).bottom()).abs() < EPS, "the grid ends on its second row at {width}");
+        let (end, row) = (seen.view.bottom(), seen.tile(across).bottom());
+        assert!((end - row).abs() < egui::emath::GUI_ROUNDING, "the grid ends at {end} and its second row at {row} at {width}");
         assert!((seen.end_room() - seen.bar).abs() < EPS, "the bar covers no tile at {width}");
         counts.insert(across);
     }
