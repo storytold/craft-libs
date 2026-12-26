@@ -223,6 +223,12 @@ pub struct SignatureDraft {
     pub initials: bool,
     /// Replacing a saved one (the title says Change).
     pub editing: bool,
+    /// The name the signature is saved under, for an app that keeps several ("Signature 2", "Work"). `Some` shows a
+    /// Name field above the tabs that starts with this text, and the pad answers with what the field then holds,
+    /// trimmed (`SignaturePadResult::label`). `None`, the default and what [`new`](Self::new) gives, shows no field.
+    /// The pad doesn't check the name: Apply depends on the signature alone ([`ready`](Self::ready)), so an empty
+    /// name, or one already in use, is the app's to handle.
+    pub label: Option<String>,
 }
 
 impl SignatureDraft {
@@ -256,7 +262,7 @@ impl SignatureDraft {
         false
     }
 
-    /// Clear: strokes, text and image (and the scan).
+    /// Clear: strokes, text and image (and the scan). The [`label`](Self::label) stays.
     pub fn clear(&mut self) {
         self.strokes.clear();
         self.text.clear();

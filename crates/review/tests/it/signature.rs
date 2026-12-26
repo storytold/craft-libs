@@ -1,4 +1,5 @@
-//! The signature pad: stroke undo, image import by Browse… and by a drop, and the stored form of the settings.
+//! The signature pad: stroke undo, image import by Browse… and by a drop, the Name field, and the stored form of the
+//! settings.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -7,9 +8,9 @@ use std::sync::Arc;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use craft_host::{AppInfo, Host, InlineJobs, Jobs, ManualJobs, MemorySections, Picked, ScriptedFiles, Section};
 use craft_review::signature::{MAX_IMAGE_BYTES, SavedSignature, SignatureDraft, SignatureImage, SignatureTab};
-use craft_review::ui::{ScanEvent, SignaturePadDialog, SignatureSettings};
+use craft_review::ui::{ScanEvent, SignaturePadDialog, SignaturePadResult, SignatureSettings};
 use craft_ui::contract::Role;
-use craft_ui::dialog::{DialogStack, StackDialog as _};
+use craft_ui::dialog::{DialogResult, DialogStack, StackDialog as _};
 use craft_ui::popover::DropVeil;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, Frames, trial};
@@ -34,18 +35,19 @@ fn assert_paper_gone(rgba: &[u8]) {
     assert!(alpha(4) > 0 && alpha(4) <= 128, "half-transparent ink is not raised: {}", alpha(4));
 }
 
-/// The dialog under test and the context it last ran in.
+/// The dialog under test, the context it last ran in, and its answer once it gave one.
 struct Pad {
     dialog: SignaturePadDialog,
     stack: DialogStack,
     ctx: Option<egui::Context>,
+    answer: Option<DialogResult<SignaturePadResult>>,
 }
 
 fn pad(draft: SignatureDraft) -> Rc<RefCell<Pad>> {
     let dialog = SignaturePadDialog::new(draft);
     let mut stack = DialogStack::default();
     stack.push(dialog.id(), None);
-    Rc::new(RefCell::new(Pad { dialog, stack, ctx: None }))
+    Rc::new(RefCell::new(Pad { dialog, stack, ctx: None, answer: None }))
 }
 
 /// Clear must also reach scan-owned state so a later scan pass cannot restore the cleared image.
@@ -67,12 +69,14 @@ fn clearing_a_scan_does_not_let_the_scan_restore_the_image() {
     assert!(saved(&pad).is_none(), "the cleared scan must not restore a pending result");
 }
 
-/// Shows the dialog in `ui`.
+/// Shows the dialog in `ui` until it answers, as the dialog host does.
 fn show(pad: &RefCell<Pad>, ui: &mut Ui) {
     let mut pad = pad.borrow_mut();
-    let Pad { dialog, stack, ctx } = &mut *pad;
+    let Pad { dialog, stack, ctx, answer } = &mut *pad;
     *ctx = Some(ui.ctx().clone());
-    let _ = dialog.show(ui, stack);
+    if answer.is_none() {
+        *answer = dialog.show(ui, stack);
+    }
 }
 
 /// What Apply would save now; `None` while Apply is disabled.
@@ -241,6 +245,82 @@ fn a_drop_reaches_the_veils_body_once_after_resolution() {
     assert_eq!(*seen.borrow(), [0], "the next frame's first pass delivers once, not its rerun");
     frames.idle(3, &mut frame);
     assert_eq!(*seen.borrow(), [0], "later frames see no drop");
+}
+
+/// The pad opened on `draft`, settled.
+fn opened(draft: SignatureDraft) -> (Rc<RefCell<Pad>>, Fixture) {
+    let pad = pad(draft);
+    let shown = Rc::clone(&pad);
+    let mut fx = Fixture::new(move |ui| show(&shown, ui));
+    fx.room(vec2(900.0, 900.0)).settle();
+    (pad, fx)
+}
+
+/// A signature typed as "Ana Reyes", saved under the name `label`.
+fn named(label: &str) -> SignatureDraft {
+    SignatureDraft { label: Some(label.to_owned()), ..SignatureDraft::new(false, "Ana Reyes") }
+}
+
+/// Clicks the footer button `label` and returns the pad's answer.
+fn finish(pad: &RefCell<Pad>, fx: &mut Fixture, label: &str) -> DialogResult<SignaturePadResult> {
+    let button = fx.by_label(label).unwrap_or_else(|| panic!("the pad has {label}"));
+    fx.click(&button).settle();
+    pad.borrow().answer.clone().unwrap_or_else(|| panic!("{label} answers"))
+}
+
+/// The name Apply answers with.
+fn applied_name(answer: DialogResult<SignaturePadResult>) -> Option<String> {
+    match answer {
+        DialogResult::Ok(result) => result.label,
+        other => panic!("Apply answers with the signature, not {other:?}"),
+    }
+}
+
+/// Without a label the pad has no Name field and answers with no name, as it did before it could name one.
+#[trial]
+fn without_a_label_the_pad_shows_no_name_field_and_answers_no_name() {
+    let (pad, mut fx) = opened(SignatureDraft::new(false, "Ana Reyes"));
+    assert!(fx.by_label("Name").is_none(), "no Name field without a label");
+    assert_eq!(applied_name(finish(&pad, &mut fx, "Apply")), None);
+}
+
+/// A label shows the Name field holding it, and the pad opens there, so the keyboard reaches the name first.
+#[trial]
+fn a_label_opens_the_pad_in_a_name_field_that_holds_it() {
+    let (_pad, fx) = opened(named("Signature 2"));
+    let field = fx.by_label("Name").expect("a label shows the Name field");
+    assert_eq!(fx.tree().value_of(field.node), Some("Signature 2"), "the field starts with the label");
+    assert_eq!(fx.tree().focused_key(), field.node, "the pad opens in the Name field");
+}
+
+/// Typing over the label replaces it, Tab leaves the field, and Apply answers with the typed name, trimmed.
+#[trial]
+fn a_name_typed_over_the_label_comes_back_trimmed_on_apply() {
+    let (pad, mut fx) = opened(named("Signature 2"));
+    let field = fx.by_label("Name").expect("a label shows the Name field");
+    fx.type_text("  Work  ").settle();
+    assert_eq!(fx.tree().value_of(field.node), Some("  Work  "), "typing replaces the label, which opened selected");
+    fx.key(Key::Tab, Modifiers::NONE).settle();
+    assert_ne!(fx.tree().focused_key(), field.node, "Tab leaves the Name field");
+    assert_eq!(applied_name(finish(&pad, &mut fx, "Apply")).as_deref(), Some("Work"));
+}
+
+/// An emptied name doesn't hold Apply back: the pad answers with it empty and leaves the name's rules to the app.
+#[trial]
+fn an_emptied_name_still_applies_and_comes_back_empty() {
+    let (pad, mut fx) = opened(named("Signature 2"));
+    fx.key(Key::Backspace, Modifiers::NONE).settle();
+    let field = fx.by_label("Name").expect("a label shows the Name field");
+    assert_eq!(fx.tree().value_of(field.node), Some(""), "Backspace deletes the selected label");
+    assert_eq!(applied_name(finish(&pad, &mut fx, "Apply")).as_deref(), Some(""));
+}
+
+/// Cancel answers with nothing, the edited name included.
+#[trial]
+fn cancel_answers_without_the_edited_name() {
+    let (pad, mut fx) = opened(named("Signature 2"));
+    fx.type_text("Work").settle();
+    assert_eq!(finish(&pad, &mut fx, "Cancel"), DialogResult::Cancel);
 }
 
 /// What a settings file can hold under the signatures key: the form [`SignatureSettings`] writes, with any text in it.
