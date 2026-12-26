@@ -1206,6 +1206,10 @@ pub struct CharacterControls<'a> {
     /// does not say, and every row stays enabled.
     #[prop]
     editing_text: Option<bool>,
+    /// OpenType buttons to disable, by [feature tag](OPENTYPE_FEATURES) and localized reason. Disabling a button preserves
+    /// its value. Tags omitted from this list stay editable. The default list is empty.
+    #[prop]
+    disabled_opentype: &'a [(&'a str, Label)],
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
@@ -1257,6 +1261,7 @@ impl<'a> CharacterControls<'a> {
             preview_font_choices: false,
             grouped_menus: false,
             editing_text: None,
+            disabled_opentype: &[],
             anti_alias_methods: &TextAntiAlias::BAR,
             opentype_rows: &[],
             color_placeholder: None,
@@ -1723,7 +1728,12 @@ impl<'a> CharacterControls<'a> {
                     .zip(OPENTYPE_ICONS)
                     .zip(names)
                     .map(|((&tag, icon), name)| {
-                        Toggle::new(name, icon, Some(values.opentype.contains(&tag)), Box::new(move |on| CharacterChange::OpenType { tag, on }))
+                        let button =
+                            Toggle::new(name, icon, Some(values.opentype.contains(&tag)), Box::new(move |on| CharacterChange::OpenType { tag, on }));
+                        match self.disabled_opentype.iter().find(|(feature, _)| *feature == tag) {
+                            Some((_, reason)) => button.disabled(reason),
+                            None => button,
+                        }
                     })
                     .chain(opentype_rows.iter().map(|row| row.toggle(values)))
                     .collect();
