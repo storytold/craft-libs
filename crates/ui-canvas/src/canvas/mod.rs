@@ -1176,8 +1176,8 @@ impl<'a> Canvas<'a> {
     }
 
     /// A middle press over content may not reach the background arena. The innermost canvas at the press
-    /// origin can own the fallback, but not a bar, or, except under [`MiddlePress::CanvasOverControls`], a control that
-    /// actually holds the middle press.
+    /// origin can own the fallback, but not a bar, or a part under the pointer that holds a press: except under
+    /// [`MiddlePress::CanvasOverControls`], where a control holding the middle press itself lets the pan through.
     fn middle_drag_over_content(&self, cx: &Cx<'_, Self>, motion: &mut ViewMotion) -> (Vec2, bool) {
         let ctx = &cx.response.ctx;
         let input = crate::runtime::pointer::frame(ctx);
@@ -1230,9 +1230,11 @@ impl<'a> Canvas<'a> {
         let (Some(content), Some(at)) = (motion.middle_content.as_mut(), input.pos) else {
             return (released / scale, false);
         };
-        // A part holding this button owns it even when it doesn't belong to the canvas background, unless the navigation
-        // says such controls do nothing with it.
-        if self.navigation.middle_press != MiddlePress::CanvasOverControls
+        // A part holding a press owns it even when it doesn't belong to the canvas background. Where the navigation says
+        // controls do nothing with the middle button, that is only so while another button's drag is under way.
+        let lets_through =
+            self.navigation.middle_press == MiddlePress::CanvasOverControls && !input.buttons.intersects(Buttons::PRIMARY | Buttons::SECONDARY);
+        if !lets_through
             && content.last_drag_pos.is_none()
             && content.hit_owners.iter().any(|id| crate::runtime::pointer::pressed_part(ctx, *id).is_some())
         {

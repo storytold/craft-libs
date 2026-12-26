@@ -85,7 +85,8 @@ pub enum MiddlePress {
     Canvas,
     /// The canvas's as under [`Canvas`](Self::Canvas), and a middle drag also pans the view where it begins on a control
     /// over the artwork that would hold the press, such as a guide: for an app whose controls there do nothing with the
-    /// middle button (one that does would act while the view pans). Scroll bars keep the press, and under
+    /// middle button (one that does would act while the view pans). While a drag of the primary or secondary button holds a
+    /// part under the pointer, the view stays, as under `Canvas`. Scroll bars keep the press, and under
     /// [`MiddleButton::AutoScroll`](craft_behavior::MiddleButton::AutoScroll) nothing changes. A single shape leaves the
     /// middle button to what is under it with [`Sense::PASSES_MIDDLE`](craft_behavior::Sense::PASSES_MIDDLE) instead.
     CanvasOverControls,
