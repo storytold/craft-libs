@@ -1754,12 +1754,12 @@ impl KeyMoves {
     const NUDGES: NudgeMods =
         NudgeMods::NONE.with(Mods::CMD).with(Mods::CTRL).with(Mods { shift: true, ..Mods::CMD }).with(Mods { shift: true, ..Mods::CTRL });
 
-    /// Page Up and Down a screen less a key line (a row when not continuous, and with Cmd), Home and End the first
-    /// and last page, Up and Down a key line (not continuous, a turn once the row is at its edge that way), Left and
-    /// Right a key line sideways while the current page or spread has more to show that way, else a turn of a page or
-    /// spread; Cmd with Left or Right turns at once. Home and End with Shift or Cmd, and Page
-    /// Up, Page Down, Up and Down with Shift and Cmd together, go to the first or last page; Alt, and Shift alone with
-    /// the other keys, leave them to nothing.
+    /// Page Up and Down a screen less a key line (a row when not continuous, and with Cmd), Home the top of the first
+    /// page and End the bottom of the last, Up and Down a key line (not continuous, a turn once the row is at its edge
+    /// that way), Left and Right a key line sideways while the current page or spread has more to show that way, else a
+    /// turn of a page or spread; Cmd with Left or Right turns at once. Home and End with Shift or Cmd, and Page Up, Page
+    /// Down, Up and Down with Shift and Cmd together, go to the same ends; Alt, and Shift alone with the other keys,
+    /// leave them to nothing.
     fn of(
         keys: BodyKeys,
         nudge: Option<(Vec2, Mods)>,
@@ -1770,9 +1770,13 @@ impl KeyMoves {
         line: f64,
     ) -> KeyMoves {
         let last = geo.layout.rects.len().saturating_sub(1);
-        let top = |page: usize| Some(GoTo::Top { page, fraction: 0.0 });
         let mut moves = KeyMoves::default();
-        let end = |forward: bool| if forward && state.continuous { (true, None) } else { (false, top(if forward { last } else { 0 })) };
+        let end = |forward: bool| match (forward, state.continuous) {
+            (true, true) => (true, None),
+            // The last page's bottom, as in a continuous view; the clamp keeps the page filling the view.
+            (true, false) => (false, Some(GoTo::Top { page: last, fraction: 1.0 })),
+            (false, _) => (false, Some(GoTo::Top { page: 0, fraction: 0.0 })),
+        };
         let to_end = match keys.page {
             Some((step @ (NavMove::Start | NavMove::End), mods)) if !mods.fine => Some(step == NavMove::End),
             Some((step @ (NavMove::PageUp | NavMove::PageDown), mods)) if mods.extend && mods.lead && !mods.fine => Some(step == NavMove::PageDown),

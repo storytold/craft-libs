@@ -1367,6 +1367,38 @@ fn page_keys_turn_and_go_to_the_ends_in_a_view_that_is_not_continuous() {
     assert_eq!(state.borrow().current, 0, "Home goes to the first page");
 }
 
+/// End shows the bottom of a last page taller than the view, and Home the top of the first, also when the view shows a
+/// page or a spread at a time (storytold/pdfcraft#10734).
+#[trial]
+fn end_shows_the_last_pages_bottom_in_a_view_that_is_not_continuous() {
+    for display in [PageDisplay::Single, PageDisplay::TwoUp] {
+        let (mut fixture, state, out) = layout_rig(
+            5,
+            state_with(|s| {
+                s.continuous = false;
+                s.display = display;
+                s.fit = Fit::None;
+                s.zoom = 3.0;
+            }),
+        );
+        focus_canvas(&mut fixture);
+        // Where page `page` starts and ends down the view, and the view's height.
+        let span = |page: usize| {
+            let out = out.borrow();
+            (out.rects[page].y0 - out.offset.1, out.rects[page].y1 - out.offset.1, f64::from(out.view.height()))
+        };
+        fixture.key(Key::End, Modifiers::NONE);
+        fixture.idle(2);
+        assert_eq!(state.borrow().current, 4, "End goes to the last page");
+        let (top, bottom, height) = span(4);
+        assert!(top < 0.0 && bottom > height / 2.0 && bottom <= height, "{display:?}: its end shows: {top}..{bottom} in {height}");
+        fixture.key(Key::Home, Modifiers::NONE);
+        fixture.idle(2);
+        let (top, bottom, height) = span(0);
+        assert!((0.0..height / 2.0).contains(&top) && bottom > height, "{display:?}: Home shows the start: {top}..{bottom} in {height}");
+    }
+}
+
 /// With nothing focused the window's document canvas is its key target: the page keys and the arrows no tool takes
 /// page the view, as they do while it has the focus. They used to reach only the window, where no view read them.
 #[trial]
