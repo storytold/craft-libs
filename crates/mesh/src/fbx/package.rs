@@ -67,7 +67,7 @@ impl<'a> Package<'a> {
 }
 
 /// Resolve a safe relative path inside a package.
-fn below(path: &str) -> Option<String> {
+pub(super) fn below(path: &str) -> Option<String> {
     let path = path.replace('\\', "/");
     if path.starts_with('/') || path.contains(':') {
         return None;

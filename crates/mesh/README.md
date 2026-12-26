@@ -10,7 +10,7 @@ a `Scene` into bytes. One Cargo feature per format, all on by default.
 | `ply` | PLY, ASCII and both binary byte orders | yes | binary little endian | none |
 | `gltf` | glTF 2.0 (`.gltf`) and GLB | yes | GLB | `serde_json` (a dependency with every feature) |
 | `threemf` | 3MF, core and materials extension | yes | no | `craft-opc`, `craft-xml` |
-| `fbx` | FBX 6.x and 7.x, binary and ASCII | yes | no | `zlib-rs`, `craft-zip`, `rayon` (not on wasm32) |
+| `fbx` | FBX 6.x and 7.x, binary and ASCII | yes | static binary FBX 7.4 | `zlib-rs`, `craft-zip`, `rayon` (not on wasm32) |
 | `dae` | COLLADA (`.dae`), scenes, transforms, cameras | yes | no | `craft-xml` |
 | `abc` | Alembic (`.abc`), Ogawa container | yes | no | none |
 
@@ -136,6 +136,9 @@ mesh, and textures that end at one image share it. `Document::axes_to_y_up` and
 FBX 6.x files (a `Model` holds its mesh, `Properties60`, objects connected by name) give
 geometry, transforms, the hierarchy and materials. Not read: FBX 5 and older, 6.x textures,
 animation, skin deformers, blend shapes, cameras, lights, NURBS.
+`fbx::write_binary` writes placed mesh polygons in Y-up metres, per-corner normals and UV sets,
+per-face Phong material assignments, and named diffuse, normal and emissive image references.
+The app supplies the referenced image files.
 
 Not read (glTF): required geometry extensions (Draco, meshopt) are `Error::Unsupported`. Points
 and lines are left out and counted in a warning, as are the morph targets of a mesh with more than
