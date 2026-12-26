@@ -17,15 +17,15 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-const ROOM: Vec2 = Vec2::new(800.0, 500.0);
-const SLACK: f32 = 0.5;
+pub(super) const ROOM: Vec2 = Vec2::new(800.0, 500.0);
+pub(super) const SLACK: f32 = 0.5;
 
 /// Each group's rect as the area last showed it, by the group's panels.
-type Shown = Rc<RefCell<HashMap<Vec<usize>, Rect>>>;
+pub(super) type Shown = Rc<RefCell<HashMap<Vec<usize>, Rect>>>;
 
 /// Records the rect of every group the area shows and leaves the group to the dock.
-struct Panels {
-    shown: Shown,
+pub(super) struct Panels {
+    pub(super) shown: Shown,
 }
 
 impl DockPanels<usize> for Panels {
@@ -39,14 +39,14 @@ impl DockPanels<usize> for Panels {
     }
 }
 
-struct Bed {
-    fixture: Fixture,
-    workspace: Rc<RefCell<Arc<Workspace<usize>>>>,
-    shown: Shown,
+pub(super) struct Bed {
+    pub(super) fixture: Fixture,
+    pub(super) workspace: Rc<RefCell<Arc<Workspace<usize>>>>,
+    pub(super) shown: Shown,
 }
 
 /// `[1, 2]` beside `[3]`.
-fn row() -> Node<usize> {
+pub(super) fn row() -> Node<usize> {
     Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![1, 2], 0), Node::tabs(vec![3], 0))
 }
 
@@ -73,7 +73,7 @@ fn bed_with(root: Node<usize>, specs: impl PanelSpecs<usize> + 'static) -> Bed {
     Bed { fixture, workspace, shown }
 }
 
-fn tab(bed: &Bed, panel: usize) -> Rect {
+pub(super) fn tab(bed: &Bed, panel: usize) -> Rect {
     let tree = bed.fixture.tree();
     let name = format!("Panel {panel}");
     bed.fixture
@@ -85,7 +85,7 @@ fn tab(bed: &Bed, panel: usize) -> Rect {
 }
 
 /// Drags the tab of `panel` to `to` and returns the mark shown there, then releases it.
-fn drop_tab(bed: &mut Bed, panel: usize, to: Pos2) -> DropMark {
+pub(super) fn drop_tab(bed: &mut Bed, panel: usize, to: Pos2) -> DropMark {
     let from = tab(bed, panel).center();
     bed.fixture.frame(vec![moved(from)]);
     bed.fixture.frame(vec![press(from)]);
@@ -100,7 +100,7 @@ fn drop_tab(bed: &mut Bed, panel: usize, to: Pos2) -> DropMark {
 }
 
 /// Presses the tab of `panel` and drags it to `to`, holding the button there.
-fn hold_tab_at(bed: &mut Bed, panel: usize, to: Pos2) {
+pub(super) fn hold_tab_at(bed: &mut Bed, panel: usize, to: Pos2) {
     let from = tab(bed, panel).center();
     hold_at(bed, from, to);
 }
@@ -123,14 +123,14 @@ fn hold_at(bed: &mut Bed, from: Pos2, to: Pos2) {
 }
 
 /// The rect the area shows the group of `panel` in.
-fn group_rect(bed: &Bed, panel: usize) -> Rect {
+pub(super) fn group_rect(bed: &Bed, panel: usize) -> Rect {
     let layout = bed.workspace.borrow().layout().clone();
     let place = layout.place(&panel).expect("the panel is docked");
     let Some(Node::Tabs { panels, .. }) = layout.node_of(&place) else { panic!("panel {panel} is in a tab group") };
     *bed.shown.borrow().get(panels).unwrap_or_else(|| panic!("the group {panels:?} was shown"))
 }
 
-fn same(a: Rect, b: Rect) -> bool {
+pub(super) fn same(a: Rect, b: Rect) -> bool {
     (a.min - b.min).length() <= SLACK && (a.max - b.max).length() <= SLACK
 }
 

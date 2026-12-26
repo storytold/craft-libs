@@ -3691,6 +3691,17 @@ Breaking (migrate as shown):
   that limit. The tools' `ToolContext::snap` and `snap_to`, the ruler's zero point, the gradient, connector and object
   handles, and the slice and artboard drags use them. Targets without the limit pull as before.
 
+### craft-ui-contract, craft-ui-panels, craft-ui-patterns: a dock can mark drops with lines
+
+- `DockConfig::drop_marks` picks how a dock marks where a dragged panel would land. `DropMarks::Regions`, the default,
+  marks the area the panel takes, as before. `DropMarks::Lines` marks a line along the edge it docks at, as long as the
+  column or row it makes, a frame around the group and a tint over its tab strip for a tab join, and nothing for a
+  float. `DockDropTarget::marks` is the same choice for a target an app builds itself.
+- `DropMark::Slot` is an area of which only a line is painted, or nothing. `DropMark::Tabs` is a group a payload joins:
+  its frame, its tab strip and the place of the tab.
+- The line of a tab dropped on the free room of a tab strip shows after the last tab, where the tab goes in. It used to
+  show at the start of the strip.
+
 ### craft-draw: a transform box can read out its drags in whole pixels
 
 - `BoxReadout`, set once at the app's root, picks how a `TransformBox` writes the readout beside the pointer. `Compact`
