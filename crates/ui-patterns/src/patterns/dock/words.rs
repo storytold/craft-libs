@@ -5,9 +5,10 @@ craft_ui::words! {
     /// list manager's Rename and Delete.
     pub struct WorkspaceDialogWords {
         new_title: "newWorkspaceDialog.title" = "New Workspace";
+        save: "newWorkspaceDialog.save" = "Save";
         name: "newWorkspaceDialog.name" = "Name";
         built_in: "newWorkspaceDialog.builtIn" = "A built-in workspace has this name.";
-        replaces: "newWorkspaceDialog.replaces" = "A saved workspace has this name. OK replaces it.";
+        replaces: "newWorkspaceDialog.replaces" = "A saved workspace has this name. Save replaces it.";
         capture: "newWorkspaceDialog.capture" = "Capture";
         capture_note: "newWorkspaceDialog.captureNote" = "Panel locations are always saved in the workspace.";
         shortcuts: "newWorkspaceDialog.shortcuts" = "Keyboard Shortcuts";

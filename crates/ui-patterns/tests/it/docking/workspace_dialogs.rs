@@ -43,19 +43,19 @@ fn new_workspace_refuses_a_built_in_name_and_answers_a_new_one_with_its_captures
     let set = workspaces();
     let mut fixture = Fixture::new(move |ui| seen.borrow_mut().extend(NewWorkspaceDialog::new(&set).show(ui).accepted));
     fixture.idle(30);
-    assert!(disabled(&fixture, "OK"), "OK waits for a name");
+    assert!(disabled(&fixture, "Save"), "Save waits for a name");
     let name = fixture.by_label("Name").expect("the dialog asks for a name");
     fixture.click(&name).idle(4);
     fixture.type_text("essentials").idle(4);
     assert!(shows(&fixture, "A built-in workspace has this name."), "a built-in's name says why it is refused");
-    assert!(disabled(&fixture, "OK"), "and OK refuses it");
+    assert!(disabled(&fixture, "Save"), "and Save refuses it");
     fixture.type_text(" 2").idle(4);
     let toolbar = fixture.by_label("Toolbar").expect("the Capture group offers Toolbar");
     fixture.click(&toolbar).idle(4);
-    let ok = fixture.by_label("OK").unwrap();
-    fixture.click(&ok).idle(10);
+    let save = fixture.by_label("Save").unwrap();
+    fixture.click(&save).idle(10);
     let answers = answers.borrow();
-    assert_eq!(answers.len(), 1, "OK answers once");
+    assert_eq!(answers.len(), 1, "Save answers once");
     assert_eq!(answers[0].name, "essentials 2");
     assert_eq!(answers[0].keeps, WorkspaceKeeps::new(false, false, true), "the boxes that were on are the captures");
 }
