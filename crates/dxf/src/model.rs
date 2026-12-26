@@ -87,6 +87,15 @@ impl<'a> Groups<'a> {
     pub fn handle(&self, code: i32) -> Option<u64> {
         self.first(code).and_then(|t| parse_handle(&t.str()))
     }
+    /// The handle an object gives in a group 330 of its own, which follows its owner's 330: the
+    /// first 330 of the groups after the object's subclass marker, or the last one of a record
+    /// that has no marker (`marked` is false) and is read whole.
+    fn own_330(&self, marked: bool) -> Option<u64> {
+        if marked {
+            return self.handle(330);
+        }
+        outside_app(self.0).filter(|(_, t)| t.code == 330).last().and_then(|(_, t)| parse_handle(&t.str()))
+    }
     /// The point at `code` (x), `code + 10` (y) and `code + 20` (z); 0 for what is missing.
     pub fn point(&self, code: i32) -> Point {
         [self.f_or(code, 0.0), self.f_or(code + 10, 0.0), self.f_or(code + 20, 0.0)]

@@ -237,14 +237,12 @@ impl Layout {
     /// The typed form of a LAYOUT record. Its own groups follow the `AcDbLayout` marker (the
     /// plot settings before it reuse the codes); a record without the marker is read whole.
     pub fn read(r: &Record<'_>) -> Option<Layout> {
-        let start = subclass_at(r.tags, "AcDbLayout").unwrap_or(0);
-        let own = Groups(r.tags.get(start..).unwrap_or(&[]));
+        let marker = subclass_at(r.tags, "AcDbLayout");
+        let own = Groups(r.tags.get(marker.unwrap_or(0)..).unwrap_or(&[]));
         let name = own.name(1)?;
         let corner = |x: i32, y: i32| Some([own.f(x)?, own.f(y)?]);
-        // A LAYOUT has two 330s, its dictionary and its block record: the block record is the
-        // one among its own groups, or the last where there is no marker.
-        let block_record =
-            own.handle(330).or_else(|| outside_app(r.tags).filter(|(_, t)| t.code == 330).last().and_then(|(_, t)| parse_handle(&t.str())));
+        // A LAYOUT has two 330s, its dictionary and its block record.
+        let block_record = own.own_330(marker.is_some());
         Some(Layout { handle: r.handle(), name, tab_order: own.i_or(71, 0), block_record, limits: corner(10, 20).zip(corner(11, 21)) })
     }
 }

@@ -247,7 +247,7 @@ pub struct OsnapRef {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DimAssoc {
     pub handle: Option<u64>,
-    /// Group 330 after the marker: the dimension.
+    /// Group 330 after the marker, or the last 330 before the references without one: the dimension.
     pub dimension: Option<u64>,
     /// Group 90: bit n is set when the nth definition point has a reference (in the order the
     /// references follow).
@@ -262,8 +262,8 @@ pub struct DimAssoc {
 
 impl DimAssoc {
     pub fn read(r: &Record<'_>) -> DimAssoc {
-        let start = subclass_at(r.tags, "AcDbDimAssoc").unwrap_or(0);
-        let tail = r.tags.get(start..).unwrap_or(&[]);
+        let marker = subclass_at(r.tags, "AcDbDimAssoc");
+        let tail = r.tags.get(marker.unwrap_or(0)..).unwrap_or(&[]);
         let starts: Vec<usize> = outside_app(tail).filter(|(_, t)| t.code == 1).map(|(i, _)| i).collect();
         let head = Groups(tail.get(..starts.first().copied().unwrap_or(tail.len())).unwrap_or(tail));
         let refs = starts
@@ -284,7 +284,7 @@ impl DimAssoc {
             .collect();
         DimAssoc {
             handle: r.handle(),
-            dimension: head.handle(330),
+            dimension: head.own_330(marker.is_some()),
             flags: head.i_or(90, 0),
             trans_space: head.i_or(70, 0) != 0,
             rotated_type: head.i_or(71, 0),

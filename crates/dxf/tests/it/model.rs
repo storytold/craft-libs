@@ -389,6 +389,27 @@ fn table_records_and_objects_leave_out_application_defined_groups() {
 }
 
 #[test]
+fn an_objects_own_330_is_not_its_owner() {
+    for (record, want) in [
+        ("0|LAYOUT|5|22|330|1A|100|AcDbPlotSettings|1|Final|100|AcDbLayout|1|Sheet|330|1B", Some(0x1B)),
+        ("0|LAYOUT|5|22|330|1A|1|Sheet|71|1|330|1B", Some(0x1B)),
+        ("0|LAYOUT|5|22|330|1A|1|Sheet|330|1B|102|{APP|330|FF|102|}", Some(0x1B)),
+        ("0|LAYOUT|5|22|330|1A|100|AcDbLayout|1|Sheet|71|1", None),
+    ] {
+        let t = tags(record);
+        assert_eq!(Layout::read(&records(&t)[0]).expect("a layout").block_record, want, "{record}");
+    }
+    for (record, want) in [
+        ("0|DIMASSOC|5|46|330|77|100|AcDbDimAssoc|330|D1|90|1|1|AcDbOsnapPointRef|331|A1", Some(0xD1)),
+        ("0|DIMASSOC|5|46|330|77|330|D1|90|1|1|AcDbOsnapPointRef|331|A1", Some(0xD1)),
+        ("0|DIMASSOC|5|46|330|77|100|AcDbDimAssoc|90|1|1|AcDbOsnapPointRef|331|A1", None),
+    ] {
+        let t = tags(record);
+        assert_eq!(DimAssoc::read(&records(&t)[0]).dimension, want, "{record}");
+    }
+}
+
+#[test]
 fn names_do_not_come_from_application_defined_groups() {
     let private = tags(PRIVATE).iter().map(|t| format!("{}|{}", t.code, t.str())).collect::<Vec<_>>().join("|");
     let t = tags(&format!(

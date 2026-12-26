@@ -24,6 +24,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the group; an XRECORD, whose 102 groups are its data, has to be read from the tags.
 - After a `102 {` that nothing closes, `outside_app` leaves out only the handles right after it (330 and 360). It left out
   the rest of the record.
+- `Layout::block_record` and `DimAssoc::dimension` are no longer the record's owner. A record without a subclass marker
+  gave its first group 330, and a LAYOUT with a marker but no 330 after it gave its dictionary; that one now gives `None`.
 
 ### craft-dxf: a table style keeps its true colors
 
