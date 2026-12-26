@@ -109,6 +109,7 @@ The host handles these `DockEvent`s:
 | `new_dock_zones` | on | The start and end edges of the docked area take a drop as a new dock. |
 | `close_others_item`, `maximize_item` | off | Group menu items Close Other Panels in Group and Maximize Frame. |
 | `float_on_empty_drop` | on | A release over no drop target floats what the drag carries. Off: it cancels the drag. |
+| `drop_marks` | `DropMarks::Regions` | How a drag marks where it lands. `Regions`: the area the panel takes. `Lines`: a line along the edge it docks at, a frame and a tinted tab strip for a tab join, no mark for a float. |
 | `title_bar_docks` | on | Dragging a floating window's title bar onto a target docks the whole window. |
 | `close_menu_items`, `close_button` | on | Built-in Close items, and the close action on floating windows. |
 | `tab_close_buttons` | off | Close buttons on tabs (middle click closes too), for tabs that act as documents. |

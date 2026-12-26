@@ -32,7 +32,7 @@ use crate::buttons::{Button, IconButton, Link};
 use crate::choice::{Checkbox, Switch};
 use crate::contract::{Bind, CommandSet, Gap, LeastWidth, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
 use crate::dialog::Dialog;
-use crate::display::{Badge, Picture, PictureSize, Text};
+use crate::display::{Badge, EmptyFace, Picture, PictureSize, Text};
 use crate::layout_components::{Row, Stack};
 use crate::list::{ThumbAspect, ThumbSize};
 use crate::primitives::{ContentPainterCx, PaintShape, StrokeWidth};
@@ -42,15 +42,16 @@ use crate::runtime::memory::{SaveKey, key_salt, saved_value, set_saved_value};
 use crate::runtime::open::{OpenRequest, request_open};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
-use crate::sections::{DialogRole, FooterButton};
+use crate::sections::{DialogRole, FooterButton, HeaderStrength, Section};
 use crate::style::TypeRole;
 use craft_behavior::IconId;
 use craft_theme::Mode;
 use craft_theme::variant::{Emphasis, Tone, Variant};
-use egui::{Color32, ColorImage, Context, CornerRadius, Ui, ViewportId};
+use egui::{Color32, ColorImage, Context, CornerRadius, Rangef, Ui, ViewportId};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fmt;
+use std::panic::RefUnwindSafe;
 use std::sync::Arc;
 
 craft_ui::words! {
@@ -125,6 +126,7 @@ pub struct WhatsNewPicture {
 enum Art {
     Svg(&'static [u8]),
     Image(Arc<ColorImage>),
+    Decoded(Arc<dyn Fn() -> Arc<ColorImage> + Send + Sync + RefUnwindSafe>),
 }
 
 impl WhatsNewPicture {
@@ -139,6 +141,13 @@ impl WhatsNewPicture {
         WhatsNewPicture { light: Art::Image(image), dark: None }
     }
 
+    /// The picture `decode` gives, for a long list: it is called when the entry scrolls into view, for the theme in use,
+    /// and again after the texture was dropped or for another size. As with [`image`](Self::image), an entry's picture
+    /// stays the same while the app runs.
+    pub fn decoded(decode: impl Fn() -> Arc<ColorImage> + Send + Sync + RefUnwindSafe + 'static) -> Self {
+        WhatsNewPicture { light: Art::Decoded(Arc::new(decode)), dark: None }
+    }
+
     /// The picture for dark themes, in place of this one.
     #[must_use]
     pub fn dark(mut self, dark: WhatsNewPicture) -> Self {
@@ -146,16 +155,20 @@ impl WhatsNewPicture {
         self
     }
 
-    fn show(&self, ui: &mut Ui, id: &str) {
+    /// Shows the picture of the entry `id`. One that is not `in_view` takes its room without asking for its image.
+    fn show(&self, ui: &mut Ui, id: &str, in_view: bool) {
         let dark = Env::of(ui).view().mode() == Mode::Dark;
         let (art, in_dark) = match &self.dark {
             Some(art) if dark => (art, true),
             _ => (&self.light, false),
         };
+        let key = key_salt(&("craft_ui.whats_new", id, in_dark));
         let picture = match art {
             Art::Svg(svg) => Picture::svg("", svg),
-            Art::Image(image) => Picture::sized("", key_salt(&("craft_ui.whats_new", id, in_dark)), |side| reduced(image, side)),
+            Art::Image(image) => Picture::sized("", key, |side| reduced(image, side)),
+            Art::Decoded(decode) => Picture::sized("", key, |side| reduced(&decode(), side)),
         };
+        let picture = if in_view { picture } else { picture.empty_face(EmptyFace::Waiting) };
         // A picture of the interface can have the dialog's own background: the frame shows where it ends.
         let frame = |cx: &ContentPainterCx, rect| {
             cx.with_draw(|draw| {
@@ -225,6 +238,7 @@ pub struct WhatsNewEntry {
     name: String,
     line: String,
     picture: WhatsNewPicture,
+    section: Option<String>,
 }
 
 impl WhatsNewEntry {
@@ -232,7 +246,15 @@ impl WhatsNewEntry {
     /// every release and language: the list keeps it to know the entry was seen, and the dialog's output names the entry
     /// by it.
     pub fn new(id: impl Into<Arc<str>>, name: impl Into<String>, line: impl Into<String>, picture: WhatsNewPicture) -> Self {
-        WhatsNewEntry { id: id.into(), name: name.into(), line: line.into(), picture }
+        WhatsNewEntry { id: id.into(), name: name.into(), line: line.into(), picture, section: None }
+    }
+
+    /// Puts the entry under the heading `title`, in the user's language. Entries with the same heading that follow one
+    /// another stand under one, so a long list keeps the entries of a section together.
+    #[must_use]
+    pub fn section(mut self, title: impl Into<String>) -> Self {
+        self.section = Some(title.into());
+        self
     }
 
     /// The entry's id.
@@ -428,7 +450,8 @@ type SettingFn<'a> = Box<dyn Fn(&str) -> Option<bool> + 'a>;
 /// The What's New list: for each entry its picture, its name (with a New badge the first time it is shown), its line
 /// and Show Me. An entry with a setting also has a badge that says whether the setting is on and a Turn On switch. The
 /// pictures have the shape 3:2 and the height of the theme's large sample (`size.thumb.sample.lg`). The list scrolls
-/// when it is taller than its room; the check box for the dot and the link to the release notes stay in the footer.
+/// when it is taller than its room; the check box for the dot and the link to the release notes stay in the footer. A
+/// heading stands over the entries of a section ([`WhatsNewEntry::section`]).
 ///
 /// It leaves the app usable behind it. Showing it marks every entry seen; the badges stay until it closes. Without
 /// entries it does not show.
@@ -507,10 +530,27 @@ impl<'a> WhatsNewDialog<'a> {
                 }
             }
             let fresh = fresh.0.clone();
+            let show_all = |ui: &mut Ui, entries: &[WhatsNewEntry]| {
+                Stack::new().gap(Gap::Section).fill_width().show(ui, |ui, _| {
+                    for entry in entries {
+                        let on = settings.as_ref().and_then(|setting| setting(&entry.id));
+                        show_entry(ui, entry, fresh.contains(&entry.id), on, &words, &out);
+                    }
+                });
+            };
             Stack::new().gap(Gap::Section).fill_width().show(ui, |ui, _| {
-                for entry in &whats_new.entries {
-                    let on = settings.as_ref().and_then(|setting| setting(&entry.id));
-                    show_entry(ui, entry, fresh.contains(&entry.id), on, &words, &out);
+                for (at, entries) in whats_new.entries.chunk_by(|a, b| a.section == b.section).enumerate() {
+                    let Some((first, title)) = entries.first().and_then(|first| Some((first, first.section.clone()?))) else {
+                        show_all(ui, entries);
+                        continue;
+                    };
+                    let mut section =
+                        Section::fixed(title).strength(HeaderStrength::Heading).header_gap(Gap::Section).id_salt(("section", &first.id));
+                    if at == 0 {
+                        // The dialog's own title row ends in a rule.
+                        section = section.quiet_header();
+                    }
+                    section.show(ui, |ui, _| show_all(ui, entries));
                 }
             });
             if out.borrow().show_me.is_some() {
@@ -528,8 +568,13 @@ impl<'a> WhatsNewDialog<'a> {
 
 /// One entry: the picture at the start edge, and beside it the name with its badges, the line and the controls.
 fn show_entry(ui: &mut Ui, entry: &WhatsNewEntry, fresh: bool, setting: Option<bool>, words: &WhatsNewWords, out: &RefCell<WhatsNewOutput>) {
+    // The picture starts where the row does. One out of view is not decoded; one a picture's height from it is, so it
+    // is there when it scrolls in.
+    let height = Env::of(ui).tokens.size.thumb.sample.lg;
+    let (top, view) = (ui.cursor().min.y, ui.clip_rect().y_range().expand(height));
+    let in_view = view.intersects(Rangef::new(top, top + height));
     Row::new().gap(Gap::Section).fill_width().id_salt(&entry.id).label(entry.name.clone()).show(ui, |ui, _| {
-        entry.picture.show(ui, &entry.id);
+        entry.picture.show(ui, &entry.id, in_view);
         Stack::new().fill_width().show(ui, |ui, _| {
             Row::new().fill_width().wrap(true).show(ui, |ui, _| {
                 Text::new(entry.name.clone()).role(TypeRole::BodyStrong).show(ui);

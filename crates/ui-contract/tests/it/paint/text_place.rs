@@ -3,6 +3,7 @@
 
 use craft_theme::{Contrast, Mode};
 use craft_ui::contract::{Common, Component, Cx, PaintUi, Role, Show as _};
+use craft_ui::fonts::{FontRef, I18nScripts, SystemFonts, UiFonts, deflated_default_definitions};
 use craft_ui::primitives::{Draw, DrawEnv, FlagMark, HAlign, PaintRecord, TextRun};
 use craft_ui::runtime::env::Direction;
 use craft_ui::style::{Ink, StyleCx};
@@ -10,9 +11,17 @@ use craft_ui::testing::{Fixture, Frames, style, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::emath::TSTransform;
 use egui::epaint::Primitive;
-use egui::{Pos2, Rect, Response, Shape, Vec2, pos2, vec2};
-use std::cell::RefCell;
+use egui::{Pos2, Rangef, Rect, Response, Shape, Vec2, pos2, vec2};
+use std::cell::{Cell, RefCell};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+
+/// The framework's Arabic test face, for the label below.
+const ARABIC: &[u8] = include_bytes!("../../fonts/NotoSansArabic-test.ttf");
+/// An Arabic label that starts with an alef, a letter as narrow as the pixels a row can be drawn past its width.
+const LABEL: &str = "التقسيمات الفرعية";
+/// Sizes of the label, as shares of its role's: at some of them its glyphs are as wide as its width rounded up, so they
+/// start a pixel before it.
+const SIZES: [f32; 5] = [1.0, 1.04, 1.18, 1.25, 1.39];
 
 const AT: Rect = Rect { min: Pos2::new(10.0, 10.0), max: Pos2::new(310.0, 40.0) };
 
@@ -76,20 +85,26 @@ fn mark_shown(scale: f32, view: TSTransform, angle: f32, room: Rect) -> Rect {
 
 /// [`mark_shown`], or `None` where no mark is painted.
 fn mark_painted(scale: f32, view: TSTransform, angle: f32, room: Rect) -> Option<Rect> {
+    text_painted(Frames::new(), (scale, view, Direction::Ltr), "?", |draw| draw.mark_within(&TextRun::new("?").rotated(angle), room))
+}
+
+/// Where `text`, which `paint` paints on a layer under the given view, shows on the screen at the given pixels per point
+/// and in the given direction, or `None` where it is not painted.
+fn text_painted(mut frames: Frames, (scale, view, direction): (f32, TSTransform, Direction), text: &str, paint: impl Fn(&Draw<'_>)) -> Option<Rect> {
     let tokens = style::tokens(Mode::Dark, Contrast::Standard);
-    let mut frames = Frames::new();
     frames.pixels_per_point(scale);
     frames.record_paint();
     frames.frame(Vec::new(), |ui| {
         ui.ctx().set_transform_layer(ui.layer_id(), view);
         let record = RefCell::new(PaintRecord::default());
-        let env = DrawEnv { tokens: &tokens, direction: Direction::Ltr, ink: Ink::default(), mark: FlagMark::default() };
-        Draw::new(ui.painter(), &record, env).mark_within(&TextRun::new("?").rotated(angle), room);
+        let env = DrawEnv { tokens: &tokens, direction, ink: Ink::default(), mark: FlagMark::default() };
+        paint(&Draw::new(ui.painter(), &record, env));
     });
     let mut paint = frames.take_paint().expect("the frame's paint is kept");
     paint.textures_delta.clear();
-    let marks: Vec<_> = paint.shapes.into_iter().filter(|clipped| matches!(&clipped.shape, Shape::Text(text) if text.galley.text() == "?")).collect();
-    assert!(marks.len() <= 1, "one mark at most: {marks:?}");
+    let marks: Vec<_> =
+        paint.shapes.into_iter().filter(|clipped| matches!(&clipped.shape, Shape::Text(shown) if shown.galley.text() == text)).collect();
+    assert!(marks.len() <= 1, "one text at most: {marks:?}");
     if marks.is_empty() {
         return None;
     }
@@ -122,6 +137,121 @@ fn a_mark_shows_inside_its_room_on_the_pixels_of_the_screen() {
                 assert!(off <= 0.52, "{case}: {shown:?} is {off} pixels from the middle of {room:?}");
             }
         }
+    }
+}
+
+/// Frames set in the interface face and the Arabic test face.
+fn arabic_frames() -> Frames {
+    let frames = Frames::new();
+    let egui_face = |name: &str| (**deflated_default_definitions().font_data.get(name).expect("an egui default face")).clone();
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+        .app_face("arabic", egui::FontData::from_static(ARABIC), &[FontRef::proportional()])
+        .system_fonts(SystemFonts::Off)
+        .install(&frames.ctx);
+    frames
+}
+
+/// The pixels `text`, at `size` times its role's size, shows on in a right-to-left paragraph, and the pixels of the rect it
+/// is painted in, both across the screen: the rect starts at `left` and is as wide as the text and `spare` more points.
+fn start_shown(scale: f32, view: TSTransform, (text, size): (&str, f32), left: f32, spare: f32) -> (Rangef, Rangef) {
+    let room = Cell::new(Rect::NOTHING);
+    let shown = text_painted(arabic_frames(), (scale, view, Direction::Rtl), text, |draw| {
+        let run = TextRun::new(text).size_scale(size);
+        let size = draw.layout(&run, f32::INFINITY).size();
+        room.set(Rect::from_min_size(pos2(left, 20.0), size + vec2(spare, 0.0)));
+        draw.text(room.get(), &run);
+    });
+    let edges = (view * room.get()).x_range() * scale;
+    (shown.expect("the text").x_range() * scale, Rangef::new(edges.min.round(), edges.max.round()))
+}
+
+/// Right-to-left text as wide as its rect shows whole wherever the pixels between the rounded
+/// edges of the rect hold it, at any fraction of a pixel the rect starts at, on a layer that is moved or zoomed too.
+#[trial]
+fn right_to_left_text_that_fits_the_pixels_of_its_rect_shows_whole() {
+    let views = [TSTransform::IDENTITY, TSTransform::new(vec2(3.3, -2.6), 1.0), TSTransform::new(vec2(3.3, -2.6), 1.5)];
+    for (scale, view) in [1.0, 1.25, 2.0].into_iter().flat_map(|scale| views.map(|view| (scale, view))) {
+        // The rows of a zoomed layout do not start on whole pixels.
+        let needed = if view.scaling == 1.0 { 0.0 } else { 1.0 };
+        let mut held = 0;
+        for (size, left) in SIZES.into_iter().flat_map(|size| [20.0, 20.25, 20.5, 20.75].map(|left| (size, left))) {
+            let (shown, room) = start_shown(scale, view, (LABEL, size), left, 0.0);
+            if shown.span() + needed <= room.span() + 0.02 {
+                held += 1;
+                let whole = shown.min >= room.min - 0.02 && shown.max <= room.max + 0.02;
+                assert!(whole, "{scale} pixels per point, {view:?}, {size} of its size from {left}: {shown:?} is inside {room:?}");
+            }
+        }
+        assert!(held > 0, "{scale} pixels per point, {view:?}: some rects hold the text");
+    }
+}
+
+/// Latin text in a right-to-left paragraph reads from the left: where its glyphs reach past both ends of its width, the
+/// room before it shows its first letter, and the text does not move into that room for its last one.
+#[trial]
+fn latin_text_does_not_give_up_its_first_letter_for_its_last() {
+    // The hook of the "j" reaches past the start of the width and the arc of the "f" past its end.
+    let (shown, room) = start_shown(1.0, TSTransform::IDENTITY, ("jf", 1.0), 20.0, 1.0);
+    assert!(shown.span() > room.span(), "the rect is too narrow for both ends: {shown:?} in {room:?}");
+    assert!(shown.min >= room.min - 0.02, "the first letter is whole: {shown:?} in {room:?}");
+}
+
+/// A turned run does not run along the width of its rect, so the pixels of that width do not move it.
+#[trial]
+fn a_turned_right_to_left_run_stays_at_its_aligned_place() {
+    let places = |angle: f32| {
+        let moved = Cell::new(0);
+        text_painted(arabic_frames(), (1.0, TSTransform::IDENTITY, Direction::Rtl), LABEL, |draw| {
+            let places = SIZES.into_iter().flat_map(|size| [20.0, 20.25, 20.5, 20.75].map(|left| (size, left)));
+            let off = places.filter(|&(size, left)| {
+                let run = TextRun::new(LABEL).size_scale(size).rotated(angle);
+                let layout = draw.layout(&run, f32::INFINITY);
+                let rect = Rect::from_min_size(pos2(left, 20.0), layout.size());
+                (draw.text_x(rect, &run, &layout) - left).abs() > 0.02
+            });
+            moved.set(off.count());
+        });
+        moved.get()
+    };
+    assert!(places(0.0) > 0, "some upright runs move to the pixels of their rect");
+    assert_eq!(places(FRAC_PI_2), 0, "no turned run moves");
+}
+
+/// A right-to-left run turned to rise ends with its first letter at the top. The letter shows inside the length of the
+/// layout, which is all the room a caller gives the run (a mixer strip's upward name).
+#[trial]
+fn a_turned_right_to_left_run_keeps_its_first_letter_inside_its_length() {
+    let mut longer = 0;
+    for (scale, size) in [1.0, 1.25, 2.0].into_iter().flat_map(|scale| SIZES.map(|size| (scale, size))) {
+        // On whole pixels at every scale.
+        let corner = pos2(40.0, 240.0);
+        let length = Cell::new(0.0);
+        let shown = text_painted(arabic_frames(), (scale, TSTransform::IDENTITY, Direction::Rtl), LABEL, |draw| {
+            let layout = draw.layout(&TextRun::new(LABEL).size_scale(size).rotated(-FRAC_PI_2), f32::INFINITY);
+            length.set(layout.size().x);
+            draw.galley(corner, &layout);
+        });
+        let shown = shown.expect("the text");
+        let reach = (corner.y - shown.top()) * scale;
+        let pixels = (length.get() * scale + 0.01).floor();
+        assert!(reach > pixels / 2.0, "{scale} pixels per point, {size} of its size: the run rises {reach} from its corner");
+        assert!(reach <= pixels + 0.03, "{scale} pixels per point, {size} of its size: the run reaches {reach} of its {pixels} pixels");
+        longer += usize::from(shown.height() * scale > pixels + 0.03);
+    }
+    assert!(longer > 0, "the glyphs of some runs are longer than the whole pixels of their layout");
+}
+
+/// A right-to-left mark on a zoomed layer, whose glyphs start a pixel before its layout, sits in the middle of its room.
+#[trial]
+fn a_right_to_left_mark_on_a_zoomed_layer_sits_in_the_middle() {
+    let room = Rect::from_center_size(pos2(200.0, 120.0), Vec2::splat(300.0));
+    let view = TSTransform::from_scaling(2.5);
+    for (scale, size) in [1.0, 1.25, 2.0].into_iter().flat_map(|scale| SIZES.map(|size| (scale, size))) {
+        let run = TextRun::new(LABEL).size_scale(size);
+        let shown = text_painted(arabic_frames(), (scale, view, Direction::Rtl), LABEL, |draw| draw.mark_within(&run, room));
+        let off = (shown.expect("the mark").center().x - (view * room).center().x).abs() * scale;
+        assert!(off <= 0.52, "{scale} pixels per point, {size} of its size: {off} pixels from the middle");
     }
 }
 

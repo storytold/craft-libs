@@ -3914,9 +3914,9 @@ version = "0.1.0"
 dependencies = [
  "brotli 9.1.1",
  "brotli-decompressor 6.3.1",
- "chrono",
  "craft-tiff",
  "craft-xml",
+ "jiff",
  "proptest",
  "quick-xml 0.41.0",
  "serde",

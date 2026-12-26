@@ -6909,6 +6909,262 @@ fn a_window_gets_the_focus_back_from_a_palette_once_its_owner_is_restored() {
     }
 }
 
+/// A palette shown again after a restore reports the focus while the system reports the app inactive: the main window does
+/// not ask for a focus that another app may have, nor once the app is active again, which the user did by choosing the
+/// palette. The same holds when the palette reports no focus until the app is active again. While the app stays active, the
+/// main window asks unless the user pressed the palette.
+#[trial]
+fn a_palette_gives_no_focus_back_while_the_app_is_inactive() {
+    for (left, late, pressed, asked) in [(true, false, false, 0), (true, true, false, 0), (false, false, false, 1), (false, false, true, 0)] {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system.clone()));
+        let frame = |minimized: bool, root_focused: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(minimized), focused: Some(root_focused), ..ViewportInfo::default() });
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            })
+        };
+        system.set_app_active(Some(true));
+        let tool = builder_titled(&after_frames(4, || frame(false, true)), "tool").0;
+        after_frames(3, || frame(true, false));
+        let shown = (0..3).any(|_| frame(false, true).commands.contains(&(tool, ViewportCommand::Visible(true))));
+        assert!(shown, "premise: the main window restored: the palette is shown again");
+        if !late {
+            windows.focus(tool);
+        }
+        if left {
+            system.set_app_active(Some(false));
+            let away: usize = (0..2).map(|_| focus_requests(&frame(false, false), ViewportId::ROOT)).sum();
+            assert_eq!(away, 0, "the app is inactive: the main window does not ask for the focus");
+        }
+        windows.focus(tool);
+        system.set_app_active(Some(true));
+        if pressed {
+            let at = Pos2::new(10.0, 10.0);
+            windows.send(tool, vec![moved(at), press(at), release(at)]);
+        }
+        let back: usize = (0..4).map(|_| focus_requests(&frame(false, false), ViewportId::ROOT)).sum();
+        let case = format!("left the app: {left}, focused the palette late: {late}, pressed it: {pressed}");
+        assert_eq!(back, asked, "{case}: how often the main window asks for the focus");
+    }
+}
+
+/// The app becomes active in the pass that shows a palette again, after the main window's pass has read that it is not. That
+/// older report ends no focus return: the main window asks for the focus once the palette has it. It also asks when the app
+/// becomes active only in the pass in which the palette takes the focus. When the user leaves the app after the pass that
+/// found it active, the return ends, and the main window does not ask once the app is active again, also when that is in
+/// the pass in which the palette takes the focus.
+#[trial]
+fn a_report_from_before_a_palette_was_shown_again_ends_no_focus_return() {
+    for (active_as_shown, takes_early, leaves, asked) in
+        [(true, false, false, 1), (false, true, false, 1), (true, true, false, 0), (true, false, true, 0)]
+    {
+        let case = format!(
+            "active in the pass that shows the palette: {active_as_shown}, the palette takes the focus under an inactive report: {takes_early}, \
+             leaves the app: {leaves}"
+        );
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system.clone()));
+        let activates = Cell::new(false);
+        let frame = |minimized: bool, root_focused: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(minimized), ..focus(root_focused) });
+            windows.frame(vec![], vec![], |ui| {
+                if activates.get() {
+                    system.set_app_active(Some(true));
+                }
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            })
+        };
+        system.set_app_active(Some(true));
+        let tool = builder_titled(&after_frames(4, || frame(false, true)), "tool").0;
+        after_frames(3, || frame(true, false));
+        activates.set(active_as_shown);
+        let shown = (0..3).any(|_| {
+            system.set_app_active(Some(false));
+            frame(false, true).commands.contains(&(tool, ViewportCommand::Visible(true)))
+        });
+        assert!(shown, "premise: {case}: the main window restored: the palette is shown again");
+        let mut back = 0;
+        if takes_early {
+            activates.set(true);
+            system.set_app_active(Some(false));
+            windows.focus(tool);
+            back += focus_requests(&frame(false, false), ViewportId::ROOT);
+        }
+        activates.set(false);
+        if leaves {
+            system.set_app_active(Some(false));
+            assert_eq!(focus_requests(&frame(false, false), ViewportId::ROOT), 0, "{case}: the app is inactive: the main window does not ask");
+        }
+        system.set_app_active(Some(true));
+        windows.focus(tool);
+        back += (0..4).map(|_| focus_requests(&frame(false, false), ViewportId::ROOT)).sum::<usize>();
+        assert_eq!(back, asked, "{case}: how often the main window asks for the focus");
+    }
+}
+
+/// A popup window that has the focus closes in a pass that began with a report of an inactive app, and the app is active by
+/// then. The window it was opened from asks for the focus once the next report finds the app active. It does not when that
+/// report finds the app inactive, when a deferred window whose own pass has not run since has the focus by then, or when
+/// the popup window opens again.
+#[trial]
+fn a_popup_window_closed_under_an_old_report_gives_its_focus_back_after_the_next_one() {
+    let other = ViewportId::from_hash_of("deferred window");
+    for (leaves, taken, reopens, asked) in [(false, false, false, 1), (true, false, false, 0), (false, true, false, 0), (false, false, true, 0)] {
+        let case = format!("leaves the app: {leaves}, another window takes the focus: {taken}, the popup opens again: {reopens}");
+        let system = Arc::new(FakeSystem::new());
+        let shell = ShellInfo::default().os(Os::Windows).backend(Backend::X11).caps(Caps::native(Os::Windows));
+        let windows = Windows::with(InstallSpec::new(shell, system.clone()));
+        windows.child_info(focus(false));
+        let (open, activates, deferred, closed) = (Cell::new(false), Cell::new(false), Cell::new(false), RefCell::new(Vec::new()));
+        let frame = || {
+            let mut is_open = open.get();
+            windows.root_info(focus(false));
+            windows.frame(vec![], vec![], |ui| {
+                if activates.take() {
+                    system.set_app_active(Some(true));
+                }
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    let sheet = Sheet { common: Common::new(), props: menu_layer(), open: Some(Bind::bound(&mut is_open)), closed: &closed };
+                    sheet.id_salt("popup").show(ui, |_, _| {});
+                });
+                // The root's input lists a window only once its own pass has run in a frame.
+                if deferred.get() {
+                    ui.ctx().show_viewport_deferred(other, ViewportBuilder::default(), |_, _| {});
+                } else {
+                    ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+                }
+            })
+        };
+        system.set_app_active(Some(true));
+        let palette = builder_titled(&after_frames(4, frame), "tool").0;
+        let popup_in = |out: &Out| out.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, palette, other].contains(id));
+        windows.focus(palette);
+        after_frames(3, frame);
+        open.set(true);
+        let Some(popup) = popup_in(&after_frames(2, frame)) else { panic!("premise: {case}: the layer shows in a popup window") };
+        windows.focus(popup);
+        after_frames(2, frame);
+        deferred.set(true);
+        assert_eq!(popup_in(&after_frames(2, frame)), Some(popup), "premise: {case}: the popup window is open with the focus");
+        open.set(false);
+        activates.set(true);
+        system.set_app_active(Some(false));
+        let closing = frame();
+        assert_eq!(popup_in(&closing), None, "premise: {case}: the popup window closed");
+        assert_eq!(focus_requests(&closing, palette), 0, "{case}: the palette waits for the next report");
+        if leaves {
+            system.set_app_active(Some(false));
+            assert_eq!(focus_requests(&frame(), palette), 0, "{case}: the app is inactive: the palette does not ask");
+        }
+        if taken {
+            windows.focus(other);
+        }
+        open.set(reopens);
+        system.set_app_active(Some(true));
+        let outs: Vec<Out> = (0..4).map(|_| frame()).collect();
+        assert_eq!(popup_in(&outs[0]).is_some(), reopens, "premise: {case}: whether the popup window shows");
+        let back: usize = outs.iter().map(|out| focus_requests(out, palette)).sum();
+        assert_eq!(back, asked, "{case}: how often the palette asks for the focus");
+    }
+}
+
+/// A palette shown again takes the focus from a deferred window, whose own pass comes some frames later and gives it the
+/// focus back. When the user pressed the palette meanwhile, the palette keeps the focus.
+#[trial]
+fn a_press_in_a_palette_ends_the_focus_return_of_a_window_whose_pass_comes_later() {
+    let window = ViewportId::from_hash_of("deferred window");
+    for (pressed, asked) in [(false, 1), (true, 0)] {
+        let windows = windows_on(Os::Windows);
+        let deferred = Cell::new(false);
+        let frame = |minimized: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(minimized), ..focus(false) });
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+                // The root's input lists a window only once its own pass has run in a frame.
+                if deferred.get() {
+                    ui.ctx().show_viewport_deferred(window, ViewportBuilder::default(), |_, _| {});
+                } else {
+                    ui.ctx().show_viewport_immediate(window, ViewportBuilder::default(), |_, _| {});
+                }
+            })
+        };
+        windows.focus(window);
+        let tool = builder_titled(&after_frames(4, || frame(false)), "tool").0;
+        after_frames(3, || frame(true));
+        let shown = (0..3).any(|_| frame(false).commands.contains(&(tool, ViewportCommand::Visible(true))));
+        assert!(shown, "premise: pressed: {pressed}: the main window restored: the palette is shown again");
+        deferred.set(true);
+        windows.focus(tool);
+        frame(false);
+        if pressed {
+            let at = Pos2::new(10.0, 10.0);
+            windows.send(tool, vec![moved(at), press(at), release(at)]);
+        }
+        let last = after_frames(4, || frame(false));
+        let mut viewports: egui::ViewportIdMap<ViewportInfo> = last.builders.iter().map(|(id, _)| (*id, windows.facts(*id))).collect();
+        viewports.insert(ViewportId::ROOT, focus(false));
+        viewports.insert(window, ViewportInfo { parent: Some(ViewportId::ROOT), ..focus(false) });
+        let time = Some(windows.ctx.input(|input| input.time));
+        let out = windows.ctx.run_ui(egui::RawInput { viewport_id: window, viewports, time, ..Default::default() }, |_| {});
+        let commands = out.viewport_output.get(&window).map(|viewport| viewport.commands.clone()).unwrap_or_default();
+        out.drop_without_applying_deltas();
+        let requests = commands.iter().filter(|command| **command == ViewportCommand::Focus).count();
+        assert_eq!(requests, asked, "pressed: {pressed}: how often the deferred window asks for the focus in its own pass");
+    }
+}
+
+/// A palette opened from a deferred window, shown again after a restore, reports the focus in a pass that runs without the
+/// main window's. The app was active in the main window's last pass, and the user has switched to another app since: the
+/// main window does not ask for the focus, then or once the app is active again. While the app stays active, it asks once.
+#[trial]
+fn a_palette_in_a_deferred_window_gives_no_focus_back_under_an_old_report_of_an_active_app() {
+    let panel = ViewportId::from_hash_of("panel");
+    for (left, asked) in [(false, 1), (true, 0)] {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system.clone()));
+        system.set_app_active(Some(true));
+        let frame = |minimized: bool, root_focused: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(minimized), ..focus(root_focused) });
+            windows.frame(vec![], vec![], |ui| ui.ctx().show_viewport_deferred(panel, ViewportBuilder::default(), |_, _| {}))
+        };
+        // Runs the panel's pass after the main window's, which sent out `last`, and returns the commands it sends to `to`.
+        let panel_pass = |last: &Out, root_focused: bool, to: ViewportId| -> Vec<ViewportCommand> {
+            let mut viewports: egui::ViewportIdMap<ViewportInfo> = last.builders.iter().map(|(id, _)| (*id, windows.facts(*id))).collect();
+            viewports.insert(ViewportId::ROOT, focus(root_focused));
+            viewports.insert(panel, ViewportInfo { parent: Some(ViewportId::ROOT), ..focus(false) });
+            let time = Some(windows.ctx.input(|input| input.time));
+            let out = windows.ctx.run_ui(egui::RawInput { viewport_id: panel, viewports, time, ..Default::default() }, |ui| {
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            });
+            let commands = out.viewport_output.get(&to).map(|viewport| viewport.commands.clone()).unwrap_or_default();
+            out.drop_without_applying_deltas();
+            commands
+        };
+        windows.focus(ViewportId::from_hash_of("no window"));
+        for _ in 0..4 {
+            panel_pass(&frame(false, true), true, ViewportId::ROOT);
+        }
+        let tool = builder_titled(&frame(false, true), "tool").0;
+        for _ in 0..3 {
+            panel_pass(&frame(true, false), false, ViewportId::ROOT);
+        }
+        let shown = (0..3).any(|_| panel_pass(&frame(false, true), true, tool).contains(&ViewportCommand::Visible(true)));
+        assert!(shown, "premise: left the app: {left}: the main window restored: the palette is shown again");
+        let last = frame(false, true);
+        windows.focus(tool);
+        system.set_app_active(Some(!left));
+        let requests = panel_pass(&last, false, ViewportId::ROOT).into_iter().filter(|command| *command == ViewportCommand::Focus).count();
+        assert_eq!(requests, asked, "left the app: {left}: how often the main window asks for the focus in the panel's pass");
+        if left {
+            let away = focus_requests(&frame(false, false), ViewportId::ROOT);
+            system.set_app_active(Some(true));
+            let back: usize = (0..3).map(|_| focus_requests(&frame(false, false), ViewportId::ROOT)).sum();
+            assert_eq!((away, back), (0, 0), "how often the main window asks while the app is inactive and once it is active again");
+        }
+    }
+}
+
 /// A palette shown again after a restore reports the focus, and a third window takes it before the pass of the window that
 /// had it: that window does not ask for the focus. Without the third window it asks once.
 #[trial]
