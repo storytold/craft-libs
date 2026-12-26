@@ -3803,7 +3803,9 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "craft-media-testkit",
+ "libc",
  "proptest",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
