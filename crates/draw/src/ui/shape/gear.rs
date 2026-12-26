@@ -107,9 +107,10 @@ impl<'a> BoxConstraintsPopover<'a> {
         let _ = Popover::new(words.shape_options.clone(), open.reborrowed()).opened_by(&gear).show(ui, |ui, _| {
             // Like the body's rows, the section starts clean on each run of a pass.
             let mut shown = path_options;
+            let line = craft_theme::Srgba::from(env.tokens.color.overlay.line);
             if shown.is_some() {
                 Text::new(paths.title.clone()).show(ui);
-                preview = preview_fields(ui, &paths, &words, &mut shown, None, PATH_OPTIONS_COLOR_KEY);
+                preview = preview_fields(ui, &paths, &words, &mut shown, Some(line), PATH_OPTIONS_COLOR_KEY);
                 edited = shown.filter(|_| preview.1);
             }
             FieldGroup::new(words.shape_options.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| body.show(ui));

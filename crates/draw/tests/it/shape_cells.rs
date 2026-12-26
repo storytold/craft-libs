@@ -312,10 +312,12 @@ fn the_ellipse_gear_words_the_square_as_a_circle_and_edits_the_path_options() {
             held.1 = next;
         }
     });
-    fixture.settle();
+    fixture.room(vec2(900.0, 700.0)).settle();
     assert!(fixture.by_label("Square").is_none(), "the Ellipse has no Square");
     let circle = fixture.by_label("Circle (draw diameter or radius)").expect("the Circle radio");
     fixture.click(&circle).settle();
+    let thickness = fixture.by_label("Thickness").expect("the path thickness").rect;
+    assert!(thickness.width() < 300.0, "the popover fits its rows, not the window: {thickness:?}");
     type_into(&mut fixture, "Thickness", "3");
     let (constraints, paths) = *host.borrow();
     assert_eq!(constraints, BoxConstraints { constraint: BoxConstraint::Square, ..Default::default() });

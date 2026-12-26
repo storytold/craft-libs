@@ -151,7 +151,8 @@ pub(super) fn preview_fields(
     picker: &'static str,
 ) -> (Option<ColorRequest>, bool, Option<RangeAlert>) {
     let (mut pick_color, mut changed, mut alert) = (None, false, None);
-    FieldGroup::new(paths.title.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
+    // The Pen gear's rows: an inspector group would stretch the fields to the whole window.
+    FieldGroup::new(paths.title.clone()).show(ui, |ui, _| {
         let enabled = value.is_some();
         let mut options = value.unwrap_or_default();
         Field::new(paths.thickness.clone()).enabled(enabled).show(ui, |ui, _| {
