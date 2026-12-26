@@ -7,7 +7,7 @@ pub(crate) mod stories;
 pub(crate) mod warp_toggle_greyed_tests;
 
 use super::session::{Interpolation, TransformEdit, TransformPhase, TransformSession, TransformSettings, TransformWarp};
-use super::transform_fields::{TransformFields, TransformGroups, TransformRow, size_unit_of};
+use super::transform_fields::{TransformFields, TransformGroups, size_unit_of};
 use craft_behavior::kurbo::Point;
 use craft_behavior::{EditEvent, IconId, Mixed, RulerUnits};
 use craft_ui::bars::{Bar, BarKind};
@@ -244,11 +244,9 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
                 }
             } else {
                 let unit = current.size_unit.unwrap_or(UnitKind::Percent);
-                let mut row = TransformRow::new(*session.state(), session.skew_v());
-                row.half_turn_scales = session.half_turn_scales();
                 let entries: Option<Vec<Entry<UnitKind>>> =
                     size_units.map(|rows| rows.iter().map(|entry| entry.clone().checked(entry.value() == Some(&unit))).collect());
-                let mut fields = TransformFields::new(label.clone(), Bind::given(row), session.rect(), Bind::given(current.aspect_linked))
+                let mut fields = TransformFields::new(label.clone(), Bind::given(session.row()), session.rect(), Bind::given(current.aspect_linked))
                     .bar()
                     .groups(groups)
                     .relative(Bind::given(current.relative_position))

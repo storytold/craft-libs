@@ -234,3 +234,26 @@ fn grouped_quarter_turns_read_the_pair_and_undo_together_to_the_start() {
     h.fixture.settle();
     assert_eq!(readout(&h), [-100.0, -100.0, 0.0], "redo brings back the pair's readout");
 }
+/// A box leaned by a typed H skew still reads two quarter turns the same way as the pair.
+#[trial]
+fn two_quarter_turns_of_a_box_with_a_typed_skew_read_the_pair() {
+    let mut h = host(true);
+    type_into(&mut h, "Horizontal skew", "10");
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    assert_eq!(readout(&h), [-100.0, -100.0, 0.0]);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    let raw = h.session.borrow().state().parts(FRAME, 0.0);
+    assert!((value(&h, "Width") - raw.w * 100.0).abs() < 0.01, "a third turn ends the pair");
+}
+/// A typed skew after the pair keeps no half turn through a flip: the readout is the corners'.
+#[trial]
+fn a_flip_after_a_typed_skew_on_a_pair_reads_the_corners() {
+    let mut h = host(true);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    type_into(&mut h, "Horizontal skew", "10");
+    preset(&mut h, TransformPreset::FlipHorizontal);
+    let [w, height, angle] = readout(&h);
+    assert!((w - 100.0).abs() < 0.01 && (height + 100.0).abs() < 0.01 && angle.abs() < 0.01, "{w} {height} {angle}");
+}

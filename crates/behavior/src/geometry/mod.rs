@@ -25,7 +25,7 @@ pub use marquee::{Constraint, MarqueeGesture, MarqueeRect, fixed_size_pixels, ma
 pub use move_gesture::{ConstrainStyle, MoveGesture, MoveValue, StrokeLock};
 pub use outside::outside_pieces;
 pub use quad::{
-    BoxAllow, BoxDrag, BoxHandles, BoxPart, BoxRules, BoxState, Homography, Parts, SKEW_LIMIT, ScaleOrigin, ScaleRule, TransformMode, drag,
+    BoxAllow, BoxDrag, BoxHandles, BoxPart, BoxRules, BoxState, Homography, Parts, Reading, SKEW_LIMIT, ScaleOrigin, ScaleRule, TransformMode, drag,
 };
 pub use selection_op::SelectionOperation;
 pub use snap::{
