@@ -52,6 +52,11 @@ list them in the Window menu. The items the
 layout adds itself run a `Builtin` command (Hide, Hide Others, Minimize, Quit), which the crate
 handles.
 
+## What's New
+
+`HelpMenu::whats_new(!whats_new.is_empty())` adds **What's New…**, which runs `help.whatsNew`. The app
+opens `craft_ui::patterns::whats_new::WhatsNewDialog` for it. An app without entries has no row.
+
 ## Bug reporting
 
 Set `HelpMenu::report_issue_repo("owner/repo")` to use the app's GitHub Issues page, or

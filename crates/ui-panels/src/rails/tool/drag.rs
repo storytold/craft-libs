@@ -153,7 +153,8 @@ pub(crate) struct RailDrop {
     pub rect: Rect,
     pub slots: Vec<SlotDrop>,
     pub count: usize,
-    /// The button the last accepted drop goes beside, whose edge the mark lines.
+    /// The button the last accepted drop goes beside, whose edge the mark lines; none for a button scrolled out of the
+    /// rail, where the mark is the rail.
     pub beside: Cell<Option<SlotDrop>>,
 }
 
@@ -166,7 +167,7 @@ impl DropTarget<ToolDrag> for RailDrop {
             return None;
         }
         let nearest = self.slots.iter().min_by(|a, b| a.rect.distance_sq_to_pos(at).total_cmp(&b.rect.distance_sq_to_pos(at))).copied();
-        self.beside.set(nearest);
+        self.beside.set(nearest.filter(|slot| slot.rect.intersects(self.rect)));
         let before = match nearest {
             Some(slot) => {
                 let leading = if slot.rtl { at.x > slot.rect.center().x } else { at.x < slot.rect.center().x };
