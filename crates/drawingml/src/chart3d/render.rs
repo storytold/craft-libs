@@ -643,6 +643,7 @@ pub fn pie_faces(plot: Rect, view: &View3D, values: &[f64], colors: &[Rgba], fir
 /// then the bevel highlight on top of it.
 pub fn extrude_outline(outline: &[Point], depth: f64, shape: Option<&Shape3D>, scene: Option<&Scene3D>, fill: Rgba) -> Mesh {
     let mut mesh = Mesh::default();
+    let outline = clean_outline(outline);
     if outline.len() < 3 {
         return mesh;
     }
@@ -658,11 +659,22 @@ pub fn extrude_outline(outline: &[Point], depth: f64, shape: Option<&Shape3D>, s
         }
     }
     if let Some(bevel) = shape.and_then(|s| s.bevel_top.as_ref()).filter(|b| b.width > 0.0 && b.height > 0.0) {
-        // Keep the inset below half the outline's narrowest point, so a thin shape's rim cannot
-        // leave the front face.
-        let inset = (bevel.width.min(bevel.height) / 4.0).clamp(0.5, 6.0).min(narrowest_gap(outline) * 0.5);
-        let rim = if inset > 1e-6 { inward_offset(outline, inset) } else { Vec::new() };
-        if rim.len() >= 3 {
+        // The rim must stay inside the outline: shrink the inset until the offset polygon is
+        // contained and keeps its edge directions, so a thin neck or a tight curve cannot push
+        // the highlight past the front face.
+        let mut inset = (bevel.width.min(bevel.height) / 4.0).clamp(0.5, 6.0);
+        let mut rim = inset_inside(&outline, inset);
+        for _ in 0..8 {
+            if rim.is_some() {
+                break;
+            }
+            inset *= 0.5;
+            if inset < 1e-3 {
+                break;
+            }
+            rim = inset_inside(&outline, inset);
+        }
+        if let Some(rim) = rim.filter(|r| r.len() >= 3) {
             // The highlight is a rim band: one quad per outline edge joining it to the matching
             // inset edge, so the front face shows through the interior. It is nearer than the
             // opaque front face, so it paints on top of it.
@@ -676,34 +688,67 @@ pub fn extrude_outline(outline: &[Point], depth: f64, shape: Option<&Shape3D>, s
             }
         }
     }
-    mesh.push(Face::Polygon { points: outline.to_vec(), fill: shading.color(fill, FaceKind::Front), stroke: None, depth: 0.0 });
+    mesh.push(Face::Polygon { points: outline, fill: shading.color(fill, FaceKind::Front), stroke: None, depth: 0.0 });
     mesh.finish()
 }
 
-/// The distance from `p` to the segment `a`-`b`.
-fn distance_to_segment(p: Point, a: Point, b: Point) -> f64 {
-    let dx = b[0] - a[0];
-    let dy = b[1] - a[1];
-    let len2 = dx * dx + dy * dy;
-    let t = if len2 > 0.0 { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
-    let q = [a[0] + t * dx, a[1] + t * dy];
-    (p[0] - q[0]).hypot(p[1] - q[1])
+/// Drops repeated vertices (including a closing point that repeats the first), so an outline
+/// with a duplicated end closes cleanly.
+fn clean_outline(outline: &[Point]) -> Vec<Point> {
+    let same = |a: Point, b: Point| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9;
+    let mut out: Vec<Point> = Vec::with_capacity(outline.len());
+    for &p in outline {
+        if out.last().copied().is_some_and(|last| same(last, p)) {
+            continue;
+        }
+        out.push(p);
+    }
+    while out.len() > 1 && same(out[0], *out.last().unwrap_or(&out[0])) {
+        out.pop();
+    }
+    out
 }
 
-/// The narrowest gap between a vertex and a non-adjacent edge: how far the outline can be offset
-/// inward before it leaves the shape.
-fn narrowest_gap(points: &[Point]) -> f64 {
-    let n = points.len();
-    let mut smallest = f64::INFINITY;
+/// Whether `p` is inside the simple polygon `polygon` (ray casting).
+fn point_in_polygon(p: Point, polygon: &[Point]) -> bool {
+    let n = polygon.len();
+    let mut inside = false;
+    let mut j = n - 1;
     for i in 0..n {
-        for j in 0..n {
-            if j == i || j == (i + n - 1) % n {
-                continue;
+        let (a, b) = (polygon[i], polygon[j]);
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            let x = (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0];
+            if p[0] < x {
+                inside = !inside;
             }
-            smallest = smallest.min(distance_to_segment(points[i], points[j], points[(j + 1) % n]));
+        }
+        j = i;
+    }
+    inside
+}
+
+/// The inward offset of `points` by `inset`, or `None` when it would leave the outline or turn an
+/// edge around (a thin neck or a tight concave corner).
+fn inset_inside(points: &[Point], inset: f64) -> Option<Vec<Point>> {
+    let rim = inward_offset(points, inset);
+    let n = rim.len();
+    if n < 3 {
+        return None;
+    }
+    for i in 0..n {
+        if !rim[i][0].is_finite() || !rim[i][1].is_finite() || !point_in_polygon(rim[i], points) {
+            return None;
+        }
+        let j = (i + 1) % n;
+        let outline_edge = [points[j][0] - points[i][0], points[j][1] - points[i][1]];
+        let rim_edge = [rim[j][0] - rim[i][0], rim[j][1] - rim[i][1]];
+        let along = outline_edge[0] * rim_edge[0] + outline_edge[1] * rim_edge[1];
+        let turned = outline_edge[0] * rim_edge[1] - outline_edge[1] * rim_edge[0];
+        if along <= 0.0 || turned.abs() > along.abs() * 2.0 {
+            return None;
         }
     }
-    smallest
+    Some(rim)
 }
 
 /// Moves every vertex of a closed polygon inward by `inset`, following each edge's inward normal
@@ -765,7 +810,7 @@ mod tests {
 
     /// A perspective view (right-angle axes off).
     fn facing() -> View3D {
-        View3D { rot_x: 15, height_percent: 100, rot_y: 20, depth_percent: 100, right_angle_axes: false, perspective: Some(30) }
+        View3D { rot_x: 15, height_percent: None, rot_y: 20, depth_percent: 100, right_angle_axes: false, perspective: Some(30) }
     }
 
     #[test]
@@ -803,7 +848,7 @@ mod tests {
     #[test]
     fn negative_elevation_mirrors_the_depth_offset() {
         let plot = Rect::new(10.0, 20.0, 400.0, 300.0);
-        let mut view = View3D { rot_x: 30, height_percent: 100, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
+        let mut view = View3D { rot_x: 30, height_percent: None, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
         let up = depth_offset(&view, plot.w, plot.h);
         view.rot_x = -30;
         let down = depth_offset(&view, plot.w, plot.h);
@@ -869,7 +914,7 @@ mod tests {
     #[test]
     fn bars_stay_inside_the_reserved_depth_band() {
         let plot = Rect::new(0.0, 0.0, 300.0, 300.0);
-        let view = View3D { rot_x: 90, height_percent: 100, rot_y: 0, depth_percent: 200, right_angle_axes: true, perspective: None };
+        let view = View3D { rot_x: 90, height_percent: None, rot_y: 0, depth_percent: 200, right_angle_axes: true, perspective: None };
         let spans = vec![vec![(0.0, 1.0)]];
         let mesh = bar_faces(&Bars {
             plot,
@@ -1073,13 +1118,14 @@ mod tests {
             })
             .sum();
         let front_area = area(front_points);
-        assert!(band > 0.0 && band < front_area * 0.2, "the highlight is a rim band, not a filled face: {band} of {front_area}");
+        assert!(band > front_area * 0.02, "the highlight keeps a visible width: {band} of {front_area}");
+        assert!(band < front_area * 0.2, "the highlight is a rim band, not a filled face: {band} of {front_area}");
     }
 
     #[test]
     fn negative_elevation_exposes_the_underside_caps() {
         let plot = Rect::new(0.0, 0.0, 400.0, 300.0);
-        let view = View3D { rot_x: -30, height_percent: 100, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
+        let view = View3D { rot_x: -30, height_percent: None, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
         let shading = Shading::new(None, None);
         let spans = vec![vec![(0.0, 1.0)]];
         let top = shading.color(colored_series()[0], FaceKind::Top);
@@ -1116,7 +1162,7 @@ mod tests {
     #[test]
     fn overhead_pie_shows_the_full_disc_without_a_wall() {
         let plot = Rect::new(0.0, 0.0, 300.0, 240.0);
-        let view = View3D { rot_x: 90, height_percent: 100, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
+        let view = View3D { rot_x: 90, height_percent: None, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
         let colors = colored_series();
         let mesh = pie_faces(plot, &view, &[1.0, 1.0, 1.0, 1.0], &colors, 0.0);
         let wall = |c: Rgba| shade(c, 0.62);
@@ -1159,7 +1205,7 @@ mod tests {
         let wall = |c: Rgba| shade(c, 0.62);
         let is_wall = |fill: Rgba| fill == wall(colors[0]) || fill == wall(colors[1]);
         for rot_x in [-30i16, 30] {
-            let view = View3D { rot_x, height_percent: 100, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
+            let view = View3D { rot_x, height_percent: None, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
             for values in [vec![1.0], vec![1.0, 1.0]] {
                 let mesh = pie_faces(plot, &view, &values, &colors, 0.0);
                 let tops: Vec<&[Point]> = mesh
@@ -1216,13 +1262,73 @@ mod tests {
         let mesh = extrude_outline(&outline, 4.0, Some(&shape), None, [200, 200, 200, 255]);
         let rim: Vec<&Face> = mesh.faces.iter().filter(|f| f.depth() < 0.0).collect();
         assert_eq!(rim.len(), outline.len());
+        let mut band = 0.0;
         for face in rim {
             let Face::Polygon { points, .. } = face else { panic!() };
+            band += polygon_area(points);
             for p in points {
                 assert!(p[0] >= -1e-6 && p[0] <= 1.0 + 1e-6, "highlight vertex {p:?} leaves the 1 pt wide outline");
                 assert!(p[1] >= -1e-6 && p[1] <= 40.0 + 1e-6, "highlight vertex {p:?} leaves the outline");
             }
         }
+        assert!(band > 4.0, "the thin outline keeps a visible band, got {band}");
+    }
+
+    fn polygon_area(points: &[Point]) -> f64 {
+        let mut twice = 0.0;
+        for i in 0..points.len() {
+            let j = (i + 1) % points.len();
+            twice += points[i][0] * points[j][1] - points[j][0] * points[i][1];
+        }
+        twice.abs() / 2.0
+    }
+
+    #[test]
+    fn bevel_highlight_handles_curves_chamfers_and_closing_points() {
+        let shape = Shape3D { bevel_top: Some(Bevel::circle()), ..Shape3D::default() };
+        let fill = [200, 200, 200, 255];
+        // A flattened circle: dense vertices along the curve are not a narrow neck, so the band
+        // keeps its width and stays inside the disc.
+        let disc: Vec<Point> = (0..720)
+            .map(|i| {
+                let t = i as f64 / 720.0 * std::f64::consts::TAU;
+                [50.0 + 50.0 * t.cos(), 50.0 * t.sin()]
+            })
+            .collect();
+        let mesh = extrude_outline(&disc, 4.0, Some(&shape), None, fill);
+        let rim: Vec<&Face> = mesh.faces.iter().filter(|f| f.depth() < 0.0).collect();
+        assert_eq!(rim.len(), disc.len());
+        let mut band = 0.0;
+        for face in &rim {
+            let Face::Polygon { points, .. } = face else { panic!() };
+            band += polygon_area(points);
+            for p in &points[2..] {
+                assert!(point_in_polygon(*p, &disc), "the rim leaves the disc at {p:?}");
+            }
+        }
+        let disc_area = std::f64::consts::PI * 50.0 * 50.0;
+        assert!(band > disc_area * 0.03, "the dense curve keeps a visible band: {band} of {disc_area}");
+
+        // A short chamfer keeps its band and stays inside.
+        let chamfer = [[0.0, 0.0], [40.0, 0.0], [40.0, 29.0], [39.0, 30.0], [0.0, 30.0]];
+        let mesh = extrude_outline(&chamfer, 4.0, Some(&shape), None, fill);
+        let rim: Vec<&Face> = mesh.faces.iter().filter(|f| f.depth() < 0.0).collect();
+        assert_eq!(rim.len(), chamfer.len());
+        let front = mesh.faces.iter().find(|f| f.depth() == 0.0).unwrap();
+        let Face::Polygon { points: front_points, .. } = front else { panic!() };
+        let band: f64 = rim
+            .iter()
+            .map(|f| {
+                let Face::Polygon { points, .. } = f else { panic!() };
+                polygon_area(points)
+            })
+            .sum();
+        assert!(band > polygon_area(front_points) * 0.02, "the chamfered shape keeps a visible band: {band}");
+
+        // A repeated closing point produces the same solid as the closed outline.
+        let closed = [[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0], [0.0, 0.0]];
+        let open = [[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]];
+        assert_eq!(extrude_outline(&closed, 4.0, Some(&shape), None, fill), extrude_outline(&open, 4.0, Some(&shape), None, fill));
     }
 
     #[test]
@@ -1237,12 +1343,17 @@ mod tests {
             let e = 1e-6;
             (p[0] >= -e && p[0] <= 40.0 + e && p[1] >= -e && p[1] <= 10.0 + e) || (p[0] >= -e && p[0] <= 10.0 + e && p[1] >= -e && p[1] <= 40.0 + e)
         };
-        for face in rim {
+        let mut band = 0.0;
+        for face in &rim {
             let Face::Polygon { points, .. } = face else { panic!() };
+            band += polygon_area(points);
             for p in points {
                 assert!(inside(*p), "highlight vertex {p:?} leaves the outline");
             }
         }
+        let front = mesh.faces.iter().find(|f| f.depth() == 0.0).unwrap();
+        let Face::Polygon { points: front_points, .. } = front else { panic!() };
+        assert!(band > polygon_area(front_points) * 0.02, "the concave outline keeps a visible band: {band}");
     }
 
     #[test]

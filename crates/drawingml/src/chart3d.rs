@@ -138,9 +138,10 @@ pub struct Scene3D {
 pub struct View3D {
     /// Rotation about the horizontal axis, Excel's −90…90 elevation.
     pub rot_x: i16,
-    /// Height as a percentage of the chart's width (`c:hPercent`, Excel 5…500); the 3-D renderer
-    /// takes the plot's size from the caller's rectangle.
-    pub height_percent: u16,
+    /// Height as a percentage of the chart's width (`c:hPercent`, Excel 5…500); `None` when the
+    /// chart takes its automatic height, so an absent element round-trips absent. The 3-D
+    /// renderer takes the plot's size from the caller's rectangle.
+    pub height_percent: Option<u16>,
     /// Rotation about the vertical axis, Excel's 0…360.
     pub rot_y: i16,
     /// Depth as a percentage of the chart's width (Excel 20…2000).
@@ -154,7 +155,7 @@ pub struct View3D {
 impl Default for View3D {
     fn default() -> Self {
         // Excel's 3-D column default.
-        Self { rot_x: 15, height_percent: 100, rot_y: 20, depth_percent: 100, right_angle_axes: true, perspective: None }
+        Self { rot_x: 15, height_percent: None, rot_y: 20, depth_percent: 100, right_angle_axes: true, perspective: None }
     }
 }
 
@@ -164,6 +165,13 @@ fn int_child(e: &El, name: &str) -> Option<i64> {
 
 fn flag_child(e: &El, name: &str, default: bool) -> bool {
     e.child(Local(name)).and_then(|c| c.attr_local("val")).map_or(default, |v| matches!(v.trim(), "1" | "true" | "on" | "yes"))
+}
+
+/// Reads a percentage child whose value is a plain percentage number (`150`) or the strict form
+/// (`150%`), as `ST_HPercent` and `ST_DepthPercent` allow.
+fn percent_child(e: &El, name: &str) -> Option<f64> {
+    let raw = e.child(Local(name))?.attr_local("val")?.trim();
+    value::to_f64(raw.strip_suffix('%').unwrap_or(raw))
 }
 
 /// Reads `a:rot` into degrees.
@@ -223,9 +231,9 @@ pub fn scene3d(e: &El) -> Scene3D {
 pub fn view3d(e: &El) -> View3D {
     View3D {
         rot_x: int_child(e, "rotX").unwrap_or(15).clamp(-90, 90) as i16,
-        height_percent: int_child(e, "hPercent").unwrap_or(100).clamp(5, 500) as u16,
+        height_percent: percent_child(e, "hPercent").map(|v| v.round().clamp(5.0, 500.0) as u16),
         rot_y: int_child(e, "rotY").unwrap_or(20).clamp(0, 360) as i16,
-        depth_percent: int_child(e, "depthPercent").unwrap_or(100).clamp(20, 2000) as u16,
+        depth_percent: percent_child(e, "depthPercent").map_or(100, |v| v.round().clamp(20.0, 2000.0) as u16),
         right_angle_axes: flag_child(e, "rAngAx", true),
         perspective: int_child(e, "perspective").filter(|v| (0..=240).contains(v)).map(|v| v as u16),
     }
@@ -328,7 +336,9 @@ pub fn write_scene3d(w: &mut Writer, s: &Scene3D) {
 pub fn write_view3d(w: &mut Writer, v: &View3D) {
     w.open("c:view3D", &[]);
     w.empty("c:rotX", &[("val", &v.rot_x.clamp(-90, 90).to_string())]);
-    w.empty("c:hPercent", &[("val", &v.height_percent.clamp(5, 500).to_string())]);
+    if let Some(h) = v.height_percent {
+        w.empty("c:hPercent", &[("val", &h.clamp(5, 500).to_string())]);
+    }
     w.empty("c:rotY", &[("val", &v.rot_y.clamp(0, 360).to_string())]);
     w.empty("c:depthPercent", &[("val", &v.depth_percent.clamp(20, 2000).to_string())]);
     w.empty("c:rAngAx", &[("val", if v.right_angle_axes { "1" } else { "0" })]);
@@ -397,7 +407,10 @@ mod tests {
         )
         .unwrap();
         let view = view3d(d.path(&[Local("chart"), Local("view3D")]).unwrap());
-        assert_eq!(view, View3D { rot_x: 15, height_percent: 150, rot_y: 20, depth_percent: 120, right_angle_axes: false, perspective: Some(30) });
+        assert_eq!(
+            view,
+            View3D { rot_x: 15, height_percent: Some(150), rot_y: 20, depth_percent: 120, right_angle_axes: false, perspective: Some(30) }
+        );
         let sp = d.child(Local("spPr")).unwrap();
         let scene = scene3d(sp.child(Local("scene3d")).unwrap());
         assert_eq!(scene.camera.preset, "perspectiveAbove");
@@ -456,6 +469,23 @@ mod tests {
     }
 
     #[test]
+    fn height_percent_accepts_percentage_and_round_trips_absence() {
+        let d = parse(br#"<c:view3D xmlns:c="c"><c:hPercent val="150%"/><c:depthPercent val="150%"/></c:view3D>"#).unwrap();
+        let view = view3d(&d);
+        assert_eq!(view.height_percent, Some(150));
+        assert_eq!(view.depth_percent, 150);
+        let mut w = Writer::new();
+        write_view3d(&mut w, &view);
+        let x = w.finish();
+        assert!(x.contains("<c:hPercent val=\"150\"/><c:rotY val=\"20\"/><c:depthPercent val=\"150\"/>"), "{x}");
+        // An absent `c:hPercent` stays absent, so automatic height is not turned into 100%.
+        let mut w = Writer::new();
+        write_view3d(&mut w, &View3D::default());
+        let x = w.finish();
+        assert!(!x.contains("c:hPercent"), "{x}");
+    }
+
+    #[test]
     fn perspective_keeps_the_full_schema_range() {
         let d = parse(br#"<c:view3D xmlns:c="c"><c:perspective val="180"/></c:view3D>"#).unwrap();
         let view = view3d(&d);
@@ -508,9 +538,7 @@ mod tests {
         let mut w = Writer::new();
         write_view3d(&mut w, &View3D::default());
         let x = w.finish();
-        assert!(x.starts_with(
-            "<c:view3D><c:rotX val=\"15\"/><c:hPercent val=\"100\"/><c:rotY val=\"20\"/><c:depthPercent val=\"100\"/><c:rAngAx val=\"1\"/>"
-        ));
+        assert!(x.starts_with("<c:view3D><c:rotX val=\"15\"/><c:rotY val=\"20\"/><c:depthPercent val=\"100\"/><c:rAngAx val=\"1\"/>"));
         let mut w = Writer::new();
         write_scene3d(&mut w, &Scene3D::default());
         let x = w.finish();
