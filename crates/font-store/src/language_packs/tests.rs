@@ -650,6 +650,48 @@ fn network_off_pins_and_checksums_are_enforced() {
     }
     store.disable_network().unwrap();
     assert!(matches!(store.install_pack_from(false, &index, &nl, &Cancel::new(), &mut |_| {}), Err(Error::NetworkOff)));
+
+    store.enable_network().unwrap();
+    let commits = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&commits);
+    let cancel = Cancel::with_commit_notification(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    assert!(store.install_pack_from(false, &index, &bad_sha, &cancel, &mut |_| {}).is_err());
+    assert_eq!(commits.load(Ordering::SeqCst), 0);
+    store.install_pack_from(false, &index, &nl, &cancel, &mut |_| assert!(cancel.can_cancel())).unwrap();
+    assert_eq!(commits.load(Ordering::SeqCst), 1);
+    assert!(!cancel.can_cancel());
+}
+
+#[test]
+fn canceling_a_pack_install_stops_waiting_for_the_store_lock() {
+    const HANG: Duration = Duration::from_secs(10);
+
+    let (mut store, _server, pin, _) = setup("cancel-lock");
+    let index = store.fetch_pack_index_from(&IndexSource::Pinned(pin), &Cancel::new()).unwrap();
+    let dir = store.dir().to_path_buf();
+    let lock = store.lock().unwrap();
+    let cancel = Cancel::new();
+    let flag = cancel.clone();
+    let (contended, waiting) = std::sync::mpsc::channel();
+    let (done, finished) = std::sync::mpsc::channel();
+    store.lock_contended = Some(contended);
+    let installer = std::thread::spawn(move || {
+        let result = store.install_pack_from(false, &index, index.pack("nl").unwrap(), &flag, &mut |_| {});
+        done.send(result).unwrap();
+    });
+
+    let reached_lock = waiting.recv_timeout(HANG);
+    cancel.cancel();
+    let result = finished.recv_timeout(HANG);
+    drop(lock);
+    let result = result.expect("the installer stopped while the lock was held");
+    installer.join().unwrap();
+    reached_lock.expect("the installer reached the held lock");
+    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+    assert!(!dir.join(LANGUAGE_PACKS).join("nl").exists());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

@@ -54,10 +54,19 @@ impl BodyHooks<'_> {
         let id = core.id;
         // A layer's content starts from its opener's scope with the layer-local fields fresh, in a measure under the
         // opener's env as in the run under the layer's.
-        if matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow) {
+        let layer = matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow);
+        if layer {
             scoped.start_layer();
-            let floor = self.layer_floor(props, &scoped.tokens);
+            let floor = self.layer_floor((&core.ctx, id), props, &scoped.tokens);
             scoped.inherited_mut().values.set(crate::contract::overlay::LayerFloor(floor));
+        }
+        // A labeled row's toggle belongs with those of the rows beside it. A container with a header is a group of its own.
+        if props.toggle_sweep {
+            scoped.sweep_group = Some(id);
+        } else if props.header.is_some() {
+            scoped.sweep_group = None;
+        } else if props.label.is_some() && !layer {
+            scoped.sweep_group = core.pointer_group.or(scoped.sweep_group);
         }
         // The container's own `enabled(false)` greys everything inside it, as a scope would.
         scoped.enabled &= core.resolved.enabled;

@@ -1,19 +1,22 @@
 //! Dock columns: room sharing between groups, and a dock side's total width shared between its columns.
 
-use craft_behavior::Axis;
-use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace, node_at};
+use craft_behavior::dock::{
+    Action, Column, DockEdge, DockPlacement, Floating, Group, Layout, Node, Permissions, SplitSize, StackEntry, Target, Workspace, node_at,
+};
+use craft_behavior::{Axis, CancelReason, EditEvent, EditPolicy, Mixed};
 use craft_theme::{AppSizes, SizeValue};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, BodyCx, Pad, PlainData, Role, Show as _, ShowContainer as _, SizeLimits, Tracked};
+use craft_ui::contract::{Bind, BodyCx, Pad, PlainData, Role, Show as _, ShowContainer as _, SizeLimits, Tracked, Validity};
 use craft_ui::display::Text;
 use craft_ui::docking::{
-    ColumnCards, DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupAt, GroupSize, IconicMode, PanelSpec, PanelSpecs, group_heights,
+    ColumnCards, DividerKind, DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupAt, GroupSize, IconicMode, PanelSpec, PanelSpecs,
+    SourceKind, group_heights,
 };
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::dock::DockArea;
-use craft_ui::runtime::env::{Direction, RootEnv};
+use craft_ui::runtime::env::{Direction, Message, RootEnv};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Modifiers, Pos2, Rect, Ui, Vec2};
+use egui::{Modifiers, PointerButton, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1601,8 +1604,11 @@ impl PanelSpecs<u32> for FloorSpecs {
     }
 }
 
+/// The first panel, the rect and the clip of each group's view in the last pass.
+type ShownViews = Rc<RefCell<Vec<(u32, Rect, Rect)>>>;
+
 struct FloorViews {
-    shown: Rc<RefCell<Vec<(u32, Rect, Rect)>>>,
+    shown: ShownViews,
     apart: bool,
 }
 
@@ -1628,11 +1634,877 @@ impl DockPanels<u32> for FloorViews {
     }
 }
 
+/// A workspace with a dock column of three open groups with the saved heights `saved`.
+fn floor_workspace(saved: [Option<f32>; 3]) -> Arc<Workspace<u32>> {
+    let mut groups: Vec<_> = (10..13).map(|panel| Group::new(vec![panel], 0)).collect();
+    for (group, saved) in groups.iter_mut().zip(saved) {
+        group.height = saved;
+    }
+    let dock = Node::dock(DockEdge::End, vec![Column::new(groups)]);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), dock);
+    Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))
+}
+
+/// The area of [`floor_workspace`], whose resizes the host applies each pass, and the views it showed last.
+fn floor_area(saved: [Option<f32>; 3]) -> (Fixture, ShownViews) {
+    let (fixture, shown, _) = hosted_floor_area(saved);
+    (fixture, shown)
+}
+
+/// The workspace a host draws: while it is `None`, the host draws no area.
+type HostedWorkspace = Rc<RefCell<Option<Arc<Workspace<u32>>>>>;
+
+/// [`floor_area`], with the workspace the host draws.
+fn hosted_floor_area(saved: [Option<f32>; 3]) -> (Fixture, ShownViews, HostedWorkspace) {
+    let hosted = Rc::new(RefCell::new(Some(floor_workspace(saved))));
+    let host = Rc::clone(&hosted);
+    let shown = ShownViews::default();
+    let mut panels = FloorViews { shown: Rc::clone(&shown), apart: false };
+    let specs = Tracked::new(FloorSpecs);
+    let fixture = Fixture::new(move |ui| {
+        panels.shown.borrow_mut().clear();
+        let mut hosted = host.borrow_mut();
+        let Some(workspace) = hosted.as_mut() else { return };
+        let out = DockArea::new("Filling group", Bind::given(Arc::clone(workspace)), &specs, &mut panels, DockConfig::default()).show(ui);
+        for action in out.actions {
+            drop(Arc::make_mut(workspace).apply(action, false, |_| Permissions::ALL));
+        }
+    });
+    (fixture, shown, hosted)
+}
+
+/// The height saved for a column's last open group, left from an earlier drag or a taller window, does not make the
+/// column scroll over blank room: the group fills what the others leave. The column scrolls once the groups' least
+/// heights do not fit, and then the last group is shorter than the height saved for it.
+#[trial]
+fn a_column_does_not_scroll_for_the_height_saved_for_its_last_group() {
+    let saved = 400.0;
+    let (mut fixture, shown) = floor_area([None, None, Some(saved)]);
+    for (height, fits) in [(1000.0, true), (500.0, true), (200.0, false), (500.0, true)] {
+        fixture.room(Vec2::new(900.0, height)).settle();
+        let views = shown.borrow();
+        assert_eq!(views.iter().all(|(_, rect, clip)| clip.contains_rect(*rect)), fits, "room {height}: {views:?}");
+        let (_, last, _) = views.iter().find(|(panel, _, _)| *panel == 12).expect("the last group's view runs");
+        assert!(height > 500.0 || last.height() < saved, "room {height}: the last group takes the room left: {last:?}");
+    }
+}
+
+/// While the divider above the last group of a scrolled column is dragged up, the column keeps its height, so the
+/// divider stays under the pointer: the scroll does not shift it, however long the pointer rests. The release lets the
+/// column take its new, shorter height.
+#[trial]
+fn a_scrolled_columns_divider_stays_under_the_pointer() {
+    // The first group was never resized: it takes none of the room the drag frees.
+    let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(500.0), None]);
+    fixture.room(Vec2::new(900.0, 400.0)).settle();
+    let view = |panel: u32| shown.borrow().iter().find(|(shown, _, _)| *shown == panel).expect("the group's view runs").1;
+    fixture.frame(vec![pointer::moved(Pos2::new(view(10).center().x, 200.0))]);
+    for _ in 0..12 {
+        fixture.frame(vec![pointer::wheel(-200.0)]);
+    }
+    fixture.settle();
+    let (above, last) = (view(11), view(12));
+    assert!(last.bottom() <= 400.0, "the column is scrolled to its end: {last:?}");
+    let grip = Pos2::new(above.center().x, above.bottom());
+    let up = Vec2::new(0.0, -60.0);
+    fixture.drag_hold_at(grip, up);
+    for _ in 0..8 {
+        fixture.frame(Vec::new());
+    }
+    let held = view(11);
+    assert!((held.bottom() - (grip.y + up.y)).abs() < 1.0, "the divider is at the pointer: {held:?} for {}", grip.y + up.y);
+    assert!((above.height() - held.height() + up.y).abs() < 1.0, "the group above it shrinks by the drag: {above:?} to {held:?}");
+    fixture.release_at(grip + up).settle();
+    let (released, last) = (view(11), view(12));
+    assert!((released.height() - held.height()).abs() < 1.0, "the release keeps the dragged height: {released:?} for {held:?}");
+    assert!((last.bottom() - 400.0).abs() < 1.0, "no room is left under the last group: {last:?}");
+    assert_eq!(saved_height(&hosted, 2), None, "the room the last group took during the drag is not saved for it");
+
+    // The column still scrolls, so the divider goes back down and the column gets longer.
+    let grip = Pos2::new(released.center().x, released.bottom());
+    let down = Vec2::new(0.0, 40.0);
+    fixture.drag_hold_at(grip, down);
+    for _ in 0..8 {
+        fixture.frame(Vec::new());
+    }
+    let grown = view(11);
+    assert!((grown.height() - released.height() - down.y).abs() < 1.0, "the group grows by the drag: {released:?} to {grown:?}");
+    fixture.release_at(grip + down).settle();
+    assert!((view(11).height() - grown.height()).abs() < 1.0, "the release keeps it: {:?}", view(11));
+
+    // The middle button drags a divider too.
+    for _ in 0..12 {
+        fixture.frame(vec![pointer::wheel(-200.0)]);
+    }
+    fixture.settle();
+    let above = view(11);
+    let grip = Pos2::new(above.center().x, above.bottom());
+    let middle = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Middle, pressed, modifiers: Modifiers::NONE };
+    fixture.frame(vec![pointer::moved(grip)]).frame(vec![middle(grip, true)]);
+    fixture.frame(vec![pointer::moved(grip + up / 2.0)]).frame(vec![pointer::moved(grip + up)]);
+    for _ in 0..8 {
+        fixture.frame(Vec::new());
+    }
+    let held = view(11);
+    assert!((above.height() - held.height() + up.y).abs() < 1.0, "the middle button's drag: {above:?} to {held:?}");
+    fixture.frame(vec![middle(grip + up, false)]).settle();
+}
+
+/// A drag that makes a scrolling column's groups fit leaves them as it shows them: at the release the column stops
+/// scrolling, and a group above the divider that was never resized does not take a share of the free room.
+#[trial]
+fn a_drag_that_ends_a_columns_scroll_keeps_the_groups_heights() {
+    // The passes between the last move and the release: none in a quick drag.
+    for rests in [0, 8] {
+        let (mut fixture, shown) = floor_area([None, Some(500.0), None]);
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        let view = |panel: u32| shown.borrow().iter().find(|(shown, _, _)| *shown == panel).expect("the group's view runs").1;
+        let fits = || shown.borrow().iter().all(|(_, rect, clip)| clip.contains_rect(*rect));
+        assert!(!fits(), "the column scrolls: {:?}", shown.borrow());
+        let (unsized_group, above) = (view(10), view(11));
+        let grip = Pos2::new(above.center().x, above.bottom());
+        let up = Vec2::new(0.0, -250.0);
+        fixture.drag_hold_at(grip, up / 50.0).frame(vec![pointer::moved(grip + up)]);
+        for _ in 0..rests {
+            fixture.frame(Vec::new());
+        }
+        fixture.release_at(grip + up).settle();
+        assert!(fits(), "the column no longer scrolls: {:?}", shown.borrow());
+        let released = [view(10), view(11)];
+        assert!((released[0].height() - unsized_group.height()).abs() < 1.0, "rests {rests}: {unsized_group:?} to {released:?}");
+        assert!((released[1].height() - above.height() - up.y).abs() < 1.0, "rests {rests}: {above:?} to {released:?}");
+    }
+}
+
+/// A drag that makes a scrolling column's groups fit and goes back before the release resizes only the groups at the
+/// divider: in a taller window the group that was never resized takes its share of the room as before the drag.
+#[trial]
+fn a_drag_up_and_back_leaves_an_unsized_group_unsized() {
+    let (mut fixture, shown) = floor_area([None, Some(500.0), None]);
+    let unsized_group = || shown.borrow().iter().find(|(panel, _, _)| *panel == 10).expect("the group's view runs").1.height();
+    let (tall, short) = (Vec2::new(900.0, 1000.0), Vec2::new(900.0, 700.0));
+    fixture.room(tall).settle();
+    let share = unsized_group();
+    fixture.room(short).settle();
+    assert!(unsized_group() < share - 1.0, "the group is at its minimum while the column scrolls");
+    let above = shown.borrow().iter().find(|(panel, _, _)| *panel == 11).expect("the group's view runs").1;
+    let grip = Pos2::new(above.center().x, above.bottom());
+    fixture.drag_hold_at(grip, Vec2::new(0.0, -250.0));
+    fixture.frame(vec![pointer::moved(grip)]).frame(Vec::new());
+    fixture.release_at(grip).settle();
+    fixture.room(tall).settle();
+    assert!((unsized_group() - share).abs() < 1.0, "the group still shares the room: {} for {share}", unsized_group());
+}
+
+/// A window that grows and shrinks back during a drag does not end it: the divider stays under the pointer, the column
+/// and its scroll are as before, and a group that was never resized gets no saved height until the release.
+#[trial]
+fn a_window_resized_during_a_drag_does_not_end_it() {
+    // The drag starts with the column at its top, or scrolled to its end.
+    for (height, scrolled, up) in [(700.0, false, 100.0), (500.0, true, 60.0)] {
+        let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(500.0), None]);
+        let view = |panel: u32| shown.borrow().iter().find(|(shown, _, _)| *shown == panel).expect("the group's view runs").1;
+        let fits = || shown.borrow().iter().all(|(_, rect, clip)| clip.contains_rect(*rect));
+        let saved = || {
+            let hosted = hosted.borrow();
+            end_columns(hosted.as_ref().expect("the host draws a workspace").layout())[0].groups[0].height
+        };
+        let (tall, short) = (Vec2::new(900.0, 1000.0), Vec2::new(900.0, height));
+        fixture.room(short).settle();
+        assert!(!fits(), "the column scrolls: {:?}", shown.borrow());
+        if scrolled {
+            fixture.frame(vec![pointer::moved(Pos2::new(view(10).center().x, 200.0))]);
+            for _ in 0..12 {
+                fixture.frame(vec![pointer::wheel(-200.0)]);
+            }
+            fixture.settle();
+        }
+        let grip = Pos2::new(view(11).center().x, view(11).bottom());
+        let to = grip - Vec2::new(0.0, up);
+        fixture.drag_hold_at(grip, to - grip);
+        let held = [view(10), view(11), view(12)];
+        for room in [tall, short] {
+            fixture.room(room).frame(Vec::new()).frame(Vec::new());
+            assert_eq!(saved(), None, "room {room}: the drag has not ended");
+            assert!((view(10).height() - held[0].height()).abs() < 1.0, "room {room}: {:?} for {:?}", view(10), held[0]);
+            assert!((view(11).bottom() - to.y).abs() < 1.0, "room {room}: the divider is at the pointer: {:?} for {}", view(11), to.y);
+        }
+        for (panel, held) in (10..).zip(held) {
+            assert!((view(panel).height() - held.height()).abs() < 1.0, "the column is as before: {:?} for {held:?}", view(panel));
+        }
+
+        // In the taller window the groups fit, so the divider stops at the last group's minimum. The release saves the
+        // heights the drag shows.
+        fixture.room(tall).frame(vec![pointer::moved(Pos2::new(to.x, 995.0))]).frame(Vec::new());
+        assert!(fits(), "the last group stays in view: {:?}", shown.borrow());
+        fixture.frame(vec![pointer::moved(to)]).frame(Vec::new());
+        fixture.release_at(to).settle();
+        assert!(saved().is_some_and(|height| (height - held[0].height()).abs() < 1.0), "the release saves it: {:?}", saved());
+        assert!((view(11).bottom() - to.y).abs() < 1.0, "the release leaves the divider there: {:?} for {}", view(11), to.y);
+    }
+}
+
+/// A drag that ends while the host draws no area leaves nothing for the workspace drawn there next: its groups keep the
+/// heights saved for them, and a group without one shares the room.
+#[trial]
+fn a_drag_that_ends_without_the_area_changes_no_heights_of_the_next_workspace() {
+    for first in [Some(300.0), None] {
+        let next = [first, Some(400.0), None];
+        let (mut plain, shown) = floor_area(next);
+        plain.room(Vec2::new(900.0, 1000.0)).settle();
+        let heights = |shown: &ShownViews| shown.borrow().iter().map(|(_, rect, _)| rect.height()).collect::<Vec<_>>();
+        let want = heights(&shown);
+        assert_eq!(want.len(), 3, "all three groups are drawn");
+
+        let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(500.0), None]);
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        let above = shown.borrow().iter().find(|(panel, _, _)| *panel == 11).expect("the group's view runs").1;
+        let grip = Pos2::new(above.center().x, above.bottom());
+        let up = Vec2::new(0.0, -100.0);
+        fixture.drag_hold_at(grip, up).frame(Vec::new());
+        *hosted.borrow_mut() = None;
+        fixture.frame(Vec::new()).release_at(grip + up).settle();
+        *hosted.borrow_mut() = Some(floor_workspace(next));
+        fixture.room(Vec2::new(900.0, 1000.0)).settle();
+        assert_eq!(heights(&shown), want, "saved {first:?}");
+    }
+}
+
+/// The height saved for the group at `index` of the hosted workspace's column.
+fn saved_height(hosted: &HostedWorkspace, index: usize) -> Option<f32> {
+    end_columns(hosted.borrow().as_ref().expect("the host draws a workspace").layout())[0].groups[index].height
+}
+
+/// The middle of the divider under the group of panel 11, the one above the last group.
+fn last_grip(shown: &ShownViews) -> Pos2 {
+    let above = shown.borrow().iter().find(|(panel, _, _)| *panel == 11).expect("the group's view runs").1;
+    Pos2::new(above.center().x, above.bottom())
+}
+
+/// The heights a drag showed for the groups that were never resized are saved at its release in the arrangement it ran
+/// in alone: another arrangement that replaced it before the release keeps its groups as they are, and so does a group
+/// the host gave a height or minimized in the meantime.
+#[trial]
+fn a_drags_shown_heights_do_not_reach_what_the_host_changed_before_the_release() {
+    type Change = fn(&mut Workspace<u32>);
+    let changes: [(&str, Change, Option<f32>); 3] = [
+        ("a minimized group", |workspace| drop(workspace.apply(Action::set_minimized(10, true), false, |_| Permissions::ALL)), None),
+        ("another arrangement", |workspace| workspace.replace(Arc::unwrap_or_clone(floor_workspace([None, Some(250.0), None]))), None),
+        ("a height of its own", |workspace| drop(workspace.apply(Action::resize_group(10, Some(150.0)), false, |_| Permissions::ALL)), Some(150.0)),
+    ];
+    for (name, change, expected) in changes {
+        let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(500.0), None]);
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        let (grip, up) = (last_grip(&shown), Vec2::new(0.0, -250.0));
+        fixture.drag_hold_at(grip, up);
+        change(Arc::make_mut(hosted.borrow_mut().as_mut().expect("the host draws a workspace")));
+        fixture.release_at(grip + up).settle();
+        assert!(shown.borrow().iter().all(|(_, rect, clip)| clip.contains_rect(*rect)), "{name}: the groups fit: {:?}", shown.borrow());
+        assert_eq!(saved_height(&hosted, 0), expected, "{name}");
+    }
+}
+
+/// The keys move a scrolling column's last divider as the pointer does: when the move ends the scroll, the group above
+/// that was never resized keeps the height it showed, so the divider stays where the key put it.
+#[trial]
+fn a_key_that_ends_a_columns_scroll_keeps_the_groups_heights() {
+    let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(500.0), None]);
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    let fits = || shown.borrow().iter().all(|(_, rect, clip)| clip.contains_rect(*rect));
+    assert!(!fits(), "the column scrolls: {:?}", shown.borrow());
+    focus_last_divider(&mut fixture, &shown);
+    let unsized_group = || shown.borrow().iter().find(|(panel, _, _)| *panel == 10).expect("the group's view runs").1.height();
+    let before = unsized_group();
+    fixture.key(egui::Key::Home, Modifiers::NONE).settle();
+    assert!(fits(), "the column no longer scrolls: {:?}", shown.borrow());
+    let above = saved_height(&hosted, 1);
+    assert!(above.is_some_and(|height| height < 200.0), "the key takes the group above the divider to its minimum: {above:?}");
+    assert!((unsized_group() - before).abs() < 1.0, "the group above keeps its height: {} for {before}", unsized_group());
+}
+
+/// Tabs to the divider above the last group.
+fn focus_last_divider(fixture: &mut Fixture, shown: &ShownViews) {
+    let grip = last_grip(shown);
+    let focused = |fixture: &Fixture| {
+        let node = craft_ui::testing::access::focused_key(fixture.tree());
+        fixture.by_role(Role::SPLITTER).into_iter().any(|divider| divider.node == node && divider.rect.expand(1.0).contains(grip))
+    };
+    for _ in 0..24 {
+        if focused(fixture) {
+            break;
+        }
+        fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert!(focused(fixture), "Tab reaches the last divider");
+}
+
+/// In a column that shows its last group shorter than the height saved for it, a move of the divider above that group
+/// saves the shorter height. The group that was never resized does not take a new share of the room then, so the
+/// divider stays where the key or the pointer put it.
+#[trial]
+fn a_divider_above_a_shortened_last_group_stays_where_it_is_put() {
+    for keyed in [true, false] {
+        let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(300.0), Some(800.0)]);
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        let view = |panel: u32| shown.borrow().iter().find(|(shown, _, _)| *shown == panel).expect("the group's view runs").1;
+        assert!(shown.borrow().iter().all(|(_, rect, clip)| clip.contains_rect(*rect)), "the groups fit: {:?}", shown.borrow());
+        let (unsized_group, above) = (view(10).height(), view(11).height());
+        if keyed {
+            focus_last_divider(&mut fixture, &shown);
+            // Home would go on to the divider's limit, where the group of panel 10 gives way too.
+            fixture.key(egui::Key::PageUp, Modifiers::NONE).settle();
+            assert!(view(11).height() < above - 1.0, "the key moves the divider: {} for {above}", view(11).height());
+        } else {
+            let (grip, up) = (last_grip(&shown), Vec2::new(0.0, -100.0));
+            fixture.drag_hold_at(grip, up);
+            for _ in 0..8 {
+                fixture.frame(Vec::new());
+            }
+            assert!((view(11).bottom() - (grip.y + up.y)).abs() < 1.0, "the divider is at the pointer: {:?}", view(11));
+            fixture.release_at(grip + up).settle();
+            assert!((view(11).height() - above - up.y).abs() < 1.0, "the group above it shrinks by the drag: {:?}", view(11));
+        }
+        assert!((view(10).height() - unsized_group).abs() < 1.0, "keyed {keyed}: {} for {unsized_group}", view(10).height());
+        let saved = saved_height(&hosted, 2);
+        assert!(saved.is_some_and(|saved| (saved - view(12).height()).abs() < 1.0), "keyed {keyed}: the last group shows {saved:?}");
+    }
+}
+
+/// Home takes that divider to its limit: every group above it gives way to its minimum, the group that was never resized
+/// too, and they stay there while the last group fills the rest.
+#[trial]
+fn home_on_a_divider_above_a_shortened_last_group_takes_every_group_above_to_its_minimum() {
+    let heights = |shown: &ShownViews| {
+        [10, 11, 12].map(|panel: u32| shown.borrow().iter().find(|(shown, _, _)| *shown == panel).expect("the group's view runs").1.height())
+    };
+    // A column too short for its groups scrolls and shows those without a saved height at their minimum.
+    let (mut short, short_shown) = floor_area([None; 3]);
+    short.room(Vec2::new(900.0, 200.0)).settle();
+    let least = heights(&short_shown);
+    let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(300.0), Some(800.0)]);
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    let before = heights(&shown);
+    focus_last_divider(&mut fixture, &shown);
+    fixture.key(egui::Key::Home, Modifiers::NONE).settle();
+    let after = heights(&shown);
+    for group in [0, 1] {
+        assert!(after[group] < before[group] - 1.0, "group {group} gives way: {after:?} for {before:?}");
+        assert!((after[group] - least[group]).abs() < 1.0, "group {group} is at its minimum: {after:?} for {least:?}");
+    }
+    fixture.key(egui::Key::PageUp, Modifiers::NONE).settle();
+    assert_eq!(heights(&shown), after, "the divider is at its limit, so another key up moves nothing");
+    let given = before[0] + before[1] - after[0] - after[1];
+    assert!((after[2] - before[2] - given).abs() < 1.0, "the last group takes what they gave: {after:?} for {before:?}");
+    let saved = [0, 1, 2].map(|group| saved_height(&hosted, group));
+    let shows = |(saved, shown): (&Option<f32>, &f32)| saved.is_some_and(|saved| (saved - shown).abs() < 1.0);
+    assert!(saved.iter().zip(&after).all(shows), "the shown heights are saved: {saved:?} for {after:?}");
+}
+
+/// The same drag, back to where it began before the release, saves no height for the group that was never resized.
+#[trial]
+fn a_drag_and_back_above_a_shortened_last_group_leaves_an_unsized_group_unsized() {
+    let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(300.0), Some(800.0)]);
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    let (grip, up) = (last_grip(&shown), Vec2::new(0.0, -100.0));
+    fixture.drag_hold_at(grip, up);
+    assert_eq!(saved_height(&hosted, 0), None, "the drag has not ended");
+    fixture.frame(vec![pointer::moved(grip)]).frame(Vec::new());
+    fixture.release_at(grip).settle();
+    assert_eq!(saved_height(&hosted, 0), None, "the group still shares the room");
+}
+
+/// In a column with room for all its groups, a move of the divider above the last group that leaves the group above the
+/// divider taller than its minimum moves no other group above it. A group that was never resized takes no new share of the room, during the drag or at its end, so the
+/// divider stays where the pointer or the key put it.
+#[trial]
+fn a_divider_in_a_column_that_fits_moves_no_other_group() {
+    for middle in [None, Some(300.0)] {
+        for keyed in [false, true] {
+            let (mut fixture, shown, hosted) = hosted_floor_area([None, middle, None]);
+            fixture.room(Vec2::new(900.0, 1000.0)).settle();
+            let view = |panel: u32| shown.borrow().iter().find(|(shown, _, _)| *shown == panel).expect("the group's view runs").1;
+            let (unsized_group, above) = (view(10).height(), view(11).height());
+            if keyed {
+                focus_last_divider(&mut fixture, &shown);
+                // Home would go on to the divider's limit, where the group of panel 10 gives way too.
+                fixture.key(egui::Key::PageUp, Modifiers::NONE).settle();
+                assert!(view(11).height() < above - 1.0, "{middle:?}: the key moves the divider: {} for {above}", view(11).height());
+            } else {
+                let (grip, up) = (last_grip(&shown), Vec2::new(0.0, -100.0));
+                fixture.drag_hold_at(grip, up).idle(4);
+                assert!((view(11).bottom() - (grip.y + up.y)).abs() < 1.0, "{middle:?}: the divider is at the pointer: {:?}", view(11));
+                assert!((view(10).height() - unsized_group).abs() < 1.0, "{middle:?}: {} for {unsized_group}", view(10).height());
+                assert_eq!(saved_height(&hosted, 0), None, "{middle:?}: the drag has not ended");
+                fixture.release_at(grip + up).settle();
+                assert!((view(11).height() - above - up.y).abs() < 1.0, "{middle:?}: the group shrinks by the drag: {:?}", view(11));
+            }
+            assert!((view(10).height() - unsized_group).abs() < 1.0, "{middle:?}, keyed {keyed}: {} for {unsized_group}", view(10).height());
+        }
+    }
+}
+
+/// A drag there that goes back to where it began before the release saves no height for the group that was never resized.
+#[trial]
+fn a_drag_and_back_in_a_column_that_fits_leaves_an_unsized_group_unsized() {
+    let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(300.0), None]);
+    fixture.room(Vec2::new(900.0, 1000.0)).settle();
+    let grip = last_grip(&shown);
+    fixture.drag_hold_at(grip, Vec2::new(0.0, -100.0));
+    fixture.frame(vec![pointer::moved(grip)]).frame(Vec::new());
+    fixture.release_at(grip).settle();
+    assert_eq!(saved_height(&hosted, 0), None, "the group still shares the room");
+}
+
+/// A drag along the divider changes no height, so its release saves none, in a window made taller meanwhile too.
+#[trial]
+fn a_drag_along_a_divider_in_a_column_that_fits_saves_no_height() {
+    let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(300.0), None]);
+    fixture.room(Vec2::new(900.0, 1000.0)).settle();
+    let (grip, along) = (last_grip(&shown), Vec2::new(40.0, 0.0));
+    fixture.drag_hold_at(grip, along);
+    fixture.room(Vec2::new(900.0, 1200.0)).idle(2);
+    fixture.release_at(grip + along).settle();
+    assert_eq!([0, 1].map(|group| saved_height(&hosted, group)), [None, Some(300.0)], "no group was resized");
+}
+
+/// The last move of a quick drag can come in the frame of its release: the divider goes to where the button went up, in
+/// a column that fits and in one scrolled to its end, wherever the pointer went after that. A click on it moves nothing.
+#[trial]
+fn a_divider_takes_the_move_that_comes_with_the_release() {
+    for (saved, room, up) in [([None, None, None], 1000.0, -100.0), ([None, Some(500.0), None], 400.0, -60.0)] {
+        let (mut fixture, shown, _) = hosted_floor_area(saved);
+        fixture.room(Vec2::new(900.0, room)).settle();
+        let view = |panel: u32| shown.borrow().iter().find(|(shown, _, _)| *shown == panel).expect("the group's view runs").1;
+        fixture.frame(vec![pointer::moved(Pos2::new(view(10).center().x, 200.0))]);
+        for _ in 0..12 {
+            fixture.frame(vec![pointer::wheel(-200.0)]);
+        }
+        fixture.settle();
+        let (first, above) = (view(10).height(), view(11).height());
+        let (grip, up) = (last_grip(&shown), Vec2::new(0.0, up));
+        let near = grip + Vec2::new(0.0, 1.0);
+        fixture.frame(vec![pointer::moved(grip)]).frame(vec![pointer::press(grip)]).frame(vec![pointer::moved(near), pointer::release(near)]);
+        fixture.settle();
+        assert!((view(11).height() - above).abs() < 0.1, "room {room}: a click moves nothing: {} for {above}", view(11).height());
+
+        let to = grip + up;
+        fixture.advance(1.0).drag_hold_at(grip, up / 2.0);
+        fixture.frame(vec![pointer::moved(to), pointer::release(to), pointer::moved(to + up)]).settle();
+        assert!((view(11).height() - above - up.y).abs() < 1.0, "room {room}: {} for {}", view(11).height(), above + up.y);
+        assert!((view(10).height() - first).abs() < 1.0, "room {room}: the first group keeps its height: {} for {first}", view(10).height());
+    }
+}
+
+/// A window made shorter during a drag above a shortened last group does not make the column scroll while its groups fit:
+/// neither during the drag, whose start needed more height, nor at the release, which leaves out a height that no longer
+/// fits.
+#[trial]
+fn a_window_made_shorter_during_a_drag_starts_no_scroll_while_the_groups_fit() {
+    // The room the window shrinks to, how far the divider goes up, and whether the unsized group's height still fits.
+    for (room, up, kept) in [(500.0, 150.0, true), (550.0, 10.0, false)] {
+        let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(300.0), Some(800.0)]);
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        let unsized_group = shown.borrow().iter().find(|(panel, _, _)| *panel == 10).expect("the group's view runs").1.height();
+        let fits = || shown.borrow().iter().all(|(_, rect, clip)| clip.contains_rect(*rect));
+        let to = last_grip(&shown) - Vec2::new(0.0, up);
+        fixture.drag_hold_at(last_grip(&shown), Vec2::new(0.0, -up));
+        fixture.room(Vec2::new(900.0, room)).frame(Vec::new()).frame(Vec::new());
+        assert!(fits(), "room {room}: the drag starts no scroll: {:?}", shown.borrow());
+        fixture.release_at(to).settle();
+        assert!(fits(), "room {room}: the release starts no scroll: {:?}", shown.borrow());
+        let saved = saved_height(&hosted, 0);
+        assert_eq!(saved.is_some_and(|height| (height - unsized_group).abs() < 1.0), kept, "room {room}: {saved:?} for {unsized_group}");
+    }
+}
+
+/// A key that moves a divider in the pass that releases a drag ends the drag too: in a window that grew during it, the
+/// group that was never resized keeps the height the drag showed.
+#[trial]
+fn a_key_in_the_pass_of_a_release_keeps_the_heights_the_drag_showed() {
+    let (mut fixture, shown, hosted) = hosted_floor_area([None, Some(500.0), None]);
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    // A drag of the divider leaves key focus where it is.
+    focus_last_divider(&mut fixture, &shown);
+    let unsized_group = shown.borrow().iter().find(|(panel, _, _)| *panel == 10).expect("the group's view runs").1.height();
+    let (grip, up) = (last_grip(&shown), Vec2::new(0.0, -100.0));
+    fixture.drag_hold_at(grip, up).room(Vec2::new(900.0, 1000.0)).frame(Vec::new()).frame(Vec::new());
+    assert_eq!(saved_height(&hosted, 0), None, "the drag has not ended");
+    let home = |pressed| egui::Event::Key { key: egui::Key::Home, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    fixture.frame(vec![pointer::release(grip + up), home(true)]).frame(vec![home(false)]).settle();
+    let above = saved_height(&hosted, 1);
+    assert!(above.is_some_and(|height| height < 200.0), "the key takes the group above the divider to its minimum: {above:?}");
+    let saved = saved_height(&hosted, 0);
+    assert!(saved.is_some_and(|height| (height - unsized_group).abs() < 1.0), "the drag's height is saved: {saved:?} for {unsized_group}");
+}
+
+type SharedWorkspace = Arc<Workspace<u32>>;
+
+/// A dock area over [`FloorSpecs`] that writes its own workspace, and what it reported.
+struct RecordedArea {
+    fixture: Fixture,
+    shown: ShownViews,
+    workspace: Rc<RefCell<SharedWorkspace>>,
+    /// The events of `DockAreaOutput::edit`, in order.
+    edits: Rc<RefCell<Vec<EditEvent<SharedWorkspace>>>>,
+    /// The inner edge of the dock column in the last pass.
+    edge: Rc<Cell<Option<Rect>>>,
+}
+
+fn recorded_area(start: &SharedWorkspace, policy: EditPolicy) -> RecordedArea {
+    checked_area(start, policy, |_| Validity::Ok)
+}
+
+/// The check of a binding on the workspace.
+type WorkspaceCheck = fn(&SharedWorkspace) -> Validity<SharedWorkspace>;
+
+fn checked_area(start: &SharedWorkspace, policy: EditPolicy, check: WorkspaceCheck) -> RecordedArea {
+    hosted_area(start, Some(policy), check)
+}
+
+/// A [`RecordedArea`] bound with `policy` and `check`, or with no policy over a given workspace, whose edits the host
+/// applies.
+fn hosted_area(start: &SharedWorkspace, policy: Option<EditPolicy>, check: WorkspaceCheck) -> RecordedArea {
+    let workspace = Rc::new(RefCell::new(Arc::clone(start)));
+    let shown = ShownViews::default();
+    let edits: Rc<RefCell<Vec<EditEvent<SharedWorkspace>>>> = Rc::default();
+    let edge: Rc<Cell<Option<Rect>>> = Rc::default();
+    let (held, recorded, column_edge) = (Rc::clone(&workspace), Rc::clone(&edits), Rc::clone(&edge));
+    let mut panels = FloorViews { shown: Rc::clone(&shown), apart: false };
+    let specs = Tracked::new(FloorSpecs);
+    let mut fixture = Fixture::new(move |ui| {
+        panels.shown.borrow_mut().clear();
+        let mut workspace = held.borrow().clone();
+        let bind = match policy {
+            Some(policy) => Bind::bound(&mut workspace).policy(policy).check(check),
+            None => Bind::given(Arc::clone(&workspace)),
+        };
+        let out = DockArea::new("Recorded edits", bind, &specs, &mut panels, DockConfig::default()).show(ui);
+        if policy.is_none() {
+            for event in &out.edit {
+                event.apply(&mut workspace);
+            }
+        }
+        *held.borrow_mut() = workspace;
+        recorded.borrow_mut().extend(out.edit);
+        let is_edge = |kind: &SourceKind<u32>| matches!(kind, SourceKind::Divider(DividerKind::ColumnEdge(_)));
+        column_edge.set(out.sources.iter().find(|source| is_edge(&source.kind)).map(|source| source.rect));
+    });
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    RecordedArea { fixture, shown, workspace, edits, edge }
+}
+
+impl RecordedArea {
+    /// The `before` and `after` of the only gesture recorded since the last call: one `Begin`, its updates and one `Commit`.
+    fn gesture(&self, name: &str) -> (SharedWorkspace, SharedWorkspace) {
+        let events = std::mem::take(&mut *self.edits.borrow_mut());
+        let [EditEvent::Begin { id, .. }, updates @ .., EditEvent::Commit { id: ended, before: Mixed::Same(before), after, .. }] = events.as_slice()
+        else {
+            panic!("{name}: one gesture from its begin to its commit: {events:?}")
+        };
+        assert_eq!(ended, id, "{name}: the commit ends the gesture that began");
+        assert!(updates.len() > 1, "{name}: the drag proposes a size as it moves");
+        assert!(updates.iter().all(|event| matches!(event, EditEvent::Update { id: update, .. } if update == id)), "{name}: {updates:?}");
+        (Arc::clone(before), Arc::clone(after))
+    }
+}
+
+/// A drag of a divider in a dock column or an accordion is one gesture of the area's edit, also for a host that takes
+/// the commit alone: the commit holds the sizes the release saves, and its `before` is the workspace the drag began
+/// with, whose sizes the user had not set.
+#[trial]
+fn a_column_divider_drag_is_one_gesture() {
+    let start = floor_workspace([None, Some(500.0), None]);
+    let sections = Arc::new(Workspace::new(Layout::new(Some(Node::stack(vec![StackEntry::new(10), StackEntry::new(12)])), Vec::new())));
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        for divider in ["groups", "column edge", "sections"] {
+            let name = format!("{divider}, {policy:?}");
+            let start = if divider == "sections" { &sections } else { &start };
+            let mut area = recorded_area(start, policy);
+            let (grip, by) = match divider {
+                "groups" => (last_grip(&area.shown), Vec2::new(0.0, -250.0)),
+                "column edge" => (area.edge.get().expect("the column shows its edge").center(), Vec2::new(-40.0, 0.0)),
+                _ => {
+                    let dividers = area.fixture.by_role(Role::SPLITTER);
+                    (dividers.first().expect("the accordion shows its divider").rect.center(), Vec2::new(0.0, 40.0))
+                }
+            };
+            area.fixture.drag_hold_at(grip, by).release_at(grip + by).settle();
+            let (before, after) = area.gesture(&name);
+            assert_eq!(before, *start, "{name}: the commit goes back to the drag's start");
+            assert_ne!(after, before, "{name}: the drag changes the workspace");
+            assert_eq!(after, *area.workspace.borrow(), "{name}: the commit holds what the release saved");
+            if divider == "groups" {
+                let heights: Vec<_> = end_columns(after.layout())[0].groups.iter().map(|group| group.height).collect();
+                assert!(heights[1].is_some_and(|height| height < 400.0), "{name}: the group above the divider shrinks: {heights:?}");
+                assert!(heights[0].is_some(), "{name}: the commit holds the height the release saves: {heights:?}");
+            }
+        }
+    }
+}
+
+/// A key moves a divider in one edit, with the heights the area saves with it.
+#[trial]
+fn a_key_on_a_column_divider_is_one_edit() {
+    let start = floor_workspace([None, Some(500.0), None]);
+    let mut area = recorded_area(&start, EditPolicy::WriteThrough);
+    focus_last_divider(&mut area.fixture, &area.shown);
+    area.fixture.key(egui::Key::Home, Modifiers::NONE).settle();
+    let events = area.edits.borrow();
+    let [EditEvent::Set { before, after, .. }] = events.as_slice() else { panic!("one edit: {events:?}") };
+    assert_eq!(*before, Mixed::Same(Arc::clone(&start)));
+    assert_eq!(*after, *area.workspace.borrow());
+    assert!(end_columns(after.layout())[0].groups[0].height.is_some(), "the height the move saves is in the edit");
+}
+
+/// A drag whose commit the binding's check refuses ends with the sizes it began with.
+#[trial]
+fn a_refused_column_divider_drag_goes_back() {
+    let start = floor_workspace([None, Some(500.0), None]);
+    let check = |workspace: &SharedWorkspace| {
+        let kept = end_columns(workspace.layout())[0].groups[1].height == Some(500.0);
+        if kept { Validity::Ok } else { Validity::Refuse(Message::new("The group keeps its height")) }
+    };
+    let mut area = checked_area(&start, EditPolicy::WriteThrough, check);
+    let (grip, up) = (last_grip(&area.shown), Vec2::new(0.0, -100.0));
+    area.fixture.drag_hold_at(grip, up);
+    assert_ne!(*area.workspace.borrow(), start, "the drag shows as it moves");
+    area.fixture.release_at(grip + up).settle();
+    let events = area.edits.borrow();
+    let last = events.last().expect("the drag was reported");
+    assert!(matches!(last, EditEvent::Cancel { reason: CancelReason::Refused, before: Some(_), .. }), "{events:?}");
+    assert_eq!(*area.workspace.borrow(), start);
+}
+
+/// A divider key reports no edit when the binding's check refuses the move or restores the starting size.
+#[trial]
+fn a_column_divider_key_reports_no_edit_when_the_check_keeps_the_height() {
+    let start = floor_workspace([None, Some(500.0), None]);
+    let checks: [(&str, WorkspaceCheck); 2] = [
+        ("refused", |workspace| {
+            let kept = end_columns(workspace.layout())[0].groups[1].height == Some(500.0);
+            if kept { Validity::Ok } else { Validity::Refuse(Message::new("The group keeps its height")) }
+        }),
+        ("fixed to the starting height", |_| Validity::Fix(floor_workspace([None, Some(500.0), None]))),
+    ];
+    for (name, check) in checks {
+        let mut area = checked_area(&start, EditPolicy::WriteThrough, check);
+        focus_last_divider(&mut area.fixture, &area.shown);
+        area.fixture.key(egui::Key::Home, Modifiers::NONE).settle();
+        assert_eq!(*area.workspace.borrow(), start, "{name}: the workspace keeps its starting value");
+        assert!(area.edits.borrow().is_empty(), "{name}: no edit was reported: {:?}", area.edits.borrow());
+    }
+}
+
+/// The width the user gave the dock column of [`floor_workspace`].
+fn dock_width(workspace: &SharedWorkspace) -> Option<f32> {
+    end_columns(workspace.layout())[0].width
+}
+
+fn with_dock_width(workspace: &SharedWorkspace, width: f32) -> SharedWorkspace {
+    let mut sized = Arc::clone(workspace);
+    Arc::make_mut(&mut sized).apply(Action::resize_column(11, width), false, |_| Permissions::ALL).expect("the column takes the width");
+    sized
+}
+
+/// The check that keeps the dock column at most `most` wide.
+fn at_most(workspace: &SharedWorkspace, most: f32) -> Validity<SharedWorkspace> {
+    if dock_width(workspace).is_some_and(|width| width > most) { Validity::Fix(with_dock_width(workspace, most)) } else { Validity::Ok }
+}
+
+/// A binding's check may give a divider drag another size than the pointer proposed. The drag goes on at that size and
+/// ends with one commit of it, or without one when the check never lets the size leave the drag's start.
+#[trial]
+fn a_check_that_holds_a_column_edge_keeps_its_drag() {
+    let start = with_dock_width(&floor_workspace([None, Some(500.0), None]), 280.0);
+    let by = Vec2::new(-80.0, 0.0);
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let mut area = checked_area(&start, policy, |workspace| at_most(workspace, 320.0));
+        let grip = area.edge.get().expect("the column shows its edge").center();
+        area.fixture.drag_hold_at(grip, by).release_at(grip + by).settle();
+        let (before, after) = area.gesture("a check that stops the edge on its way");
+        assert_eq!(before, start, "{policy:?}");
+        assert_eq!(dock_width(&after), Some(320.0), "{policy:?}");
+        assert_eq!(after, *area.workspace.borrow(), "{policy:?}");
+
+        let mut area = checked_area(&start, policy, |workspace| at_most(workspace, 280.0));
+        let grip = area.edge.get().expect("the column shows its edge").center();
+        area.fixture.drag_hold_at(grip, by).release_at(grip + by).settle();
+        let events = area.edits.borrow();
+        let last = events.last().expect("the drag was reported");
+        assert!(matches!(last, EditEvent::Cancel { reason: CancelReason::Unchanged, .. }), "{policy:?}: nothing to undo: {events:?}");
+        assert_eq!(*area.workspace.borrow(), start, "{policy:?}");
+    }
+}
+
+/// The binding's check runs once on the commit of a divider drag: the binding holds the value the commit reports, also
+/// where the check would change its own answer again. The commit goes back to the drag's start, without what the check
+/// changed beside the width.
+#[trial]
+fn a_column_divider_commit_is_checked_once() {
+    let start = with_dock_width(&floor_workspace([None, Some(500.0), None]), 280.0);
+    let by = Vec2::new(-40.0, 0.0);
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let mut area = checked_area(&start, policy, |workspace| match dock_width(workspace) {
+            Some(width) => {
+                let mut fixed = with_dock_width(workspace, width + 5.0);
+                let height = Action::resize_group(10, Some(120.0));
+                Arc::make_mut(&mut fixed).apply(height, false, |_| Permissions::ALL).expect("the group takes the height");
+                Validity::Fix(fixed)
+            }
+            None => Validity::Ok,
+        });
+        let grip = area.edge.get().expect("the column shows its edge").center();
+        area.fixture.drag_hold_at(grip, by).release_at(grip + by).settle();
+        let (before, after) = area.gesture("a check that adds to the width");
+        assert_eq!(before, start, "{policy:?}: an undo takes back what the check changed too");
+        assert_eq!(dock_width(&after), dock_width(&area.workspace.borrow()), "{policy:?}: the binding holds the commit");
+    }
+}
+
+/// A host that takes back what a divider drag did, as an undo to an earlier step of the drag does, ends the drag. The
+/// divider sets nothing more until the button is up, and the next drag is a gesture of its own.
+#[trial]
+fn a_column_divider_drag_the_host_takes_back_stays_ended() {
+    let start = floor_workspace([None, Some(500.0), None]);
+    let up = Vec2::new(0.0, -100.0);
+    for (host, policy) in [("bound with WriteThrough", Some(EditPolicy::WriteThrough)), ("given", None)] {
+        for (restore, previous_pass) in [("restore the start of the last pass", true), ("restore the drag's start", false)] {
+            let name = format!("{host}, {restore}");
+            let mut area = hosted_area(&start, policy, |_| Validity::Ok);
+            let grip = last_grip(&area.shown);
+            area.fixture.drag_hold_at(grip, up);
+            let earlier = Arc::clone(&area.workspace.borrow());
+            area.fixture.frame(vec![pointer::moved(grip + up * 1.5)]);
+            assert_ne!(*area.workspace.borrow(), earlier, "{name}: the drag goes on");
+            let restored = if previous_pass { earlier } else { Arc::clone(&start) };
+            *area.workspace.borrow_mut() = Arc::clone(&restored);
+            area.fixture.frame(vec![pointer::moved(grip + up * 0.5)]).idle(2);
+            assert_eq!(*area.workspace.borrow(), restored, "{name}: the held divider leaves the host's sizes");
+            area.fixture.release_at(grip + up * 0.5).settle();
+            assert_eq!(*area.workspace.borrow(), restored, "{name}: the release saves nothing");
+            {
+                let events = area.edits.borrow();
+                let last = events.last().unwrap_or_else(|| panic!("{name}: expected a drag event"));
+                let ended = matches!(last, EditEvent::Cancel { reason: CancelReason::HostChanged, before: None, .. });
+                assert!(ended, "{name}: no gesture follows the end of the drag: {events:?}");
+            }
+
+            area.edits.borrow_mut().clear();
+            let grip = last_grip(&area.shown);
+            area.fixture.drag_hold_at(grip, up).release_at(grip + up).settle();
+            area.gesture(&format!("{name}: the next drag"));
+        }
+    }
+}
+
+/// The commit of a divider drag keeps what the host changed meanwhile on both sides, so an undo takes back the drag
+/// alone. A drag in an arrangement that another one replaced, or whose group or whole column the host moved or whose group
+/// it gave another height, ends without an undo of the host's change.
+#[trial]
+fn a_column_divider_drag_keeps_the_hosts_edits() {
+    let start = floor_workspace([None, Some(500.0), None]);
+    let up = Vec2::new(0.0, -100.0);
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let mut area = recorded_area(&start, policy);
+        let grip = last_grip(&area.shown);
+        area.fixture.drag_hold_at(grip, up);
+        let minimize = Action::set_minimized(10, true);
+        Arc::make_mut(&mut *area.workspace.borrow_mut()).apply(minimize.clone(), false, |_| Permissions::ALL).expect("the group minimizes");
+        area.fixture.release_at(grip + up).settle();
+        let (before, after) = area.gesture("a minimized group");
+        let mut minimized = Workspace::clone(&start);
+        minimized.apply(minimize, false, |_| Permissions::ALL).expect("the group minimizes");
+        assert_eq!(*before, minimized, "{policy:?}: the drag's sizes go back and the group stays minimized");
+        let groups = &end_columns(after.layout())[0].groups;
+        assert!(groups[0].minimized, "{policy:?}: the commit keeps the group minimized");
+        assert!(groups[1].height.is_some_and(|height| height < 450.0), "{policy:?}: the commit keeps the drag: {groups:?}");
+    }
+
+    let host_changed =
+        |event: &EditEvent<SharedWorkspace>| matches!(event, EditEvent::Cancel { reason: CancelReason::HostChanged, before: None, .. });
+    let away = Action::move_panel(11, Target::at(10, DockPlacement::tab(None)));
+    for change in [away, Action::resize_group(11, Some(450.0)), Action::resize_group(11, Some(500.0))] {
+        let mut area = recorded_area(&start, EditPolicy::WriteThrough);
+        let grip = last_grip(&area.shown);
+        area.fixture.drag_hold_at(grip, up);
+        let applied = Arc::make_mut(&mut *area.workspace.borrow_mut()).apply(change.clone(), false, |_| Permissions::ALL);
+        assert!(applied.is_ok(), "{change:?}: {applied:?}");
+        area.fixture.release_at(grip + up).settle();
+        let events = area.edits.borrow();
+        assert!(events.iter().any(host_changed), "{change:?}: the drag ends: {events:?}");
+    }
+
+    // The whole column moves, so its groups still hold the panels they held.
+    for policy in [EditPolicy::WriteThrough, EditPolicy::OnCommit] {
+        let mut area = recorded_area(&start, policy);
+        let grip = last_grip(&area.shown);
+        area.fixture.drag_hold_at(grip, up);
+        let to_start = Action::move_column(11, Target::new_dock(DockEdge::Start));
+        Arc::make_mut(&mut *area.workspace.borrow_mut()).apply(to_start, false, |_| Permissions::ALL).expect("the column moves");
+        let moved = Arc::clone(&area.workspace.borrow());
+        area.fixture.release_at(grip + up).settle();
+        let events = area.edits.borrow();
+        assert!(events.last().is_some_and(host_changed), "{policy:?}: the drag ends with the move: {events:?}");
+        assert_eq!(*area.workspace.borrow(), moved, "{policy:?}: the moved column keeps the host's sizes");
+    }
+
+    let mut area = recorded_area(&start, EditPolicy::WriteThrough);
+    let grip = last_grip(&area.shown);
+    area.fixture.drag_hold_at(grip, up);
+    let other = floor_workspace([None, Some(250.0), None]);
+    Arc::make_mut(&mut *area.workspace.borrow_mut()).replace(Arc::unwrap_or_clone(Arc::clone(&other)));
+    area.fixture.release_at(grip + up).settle();
+    let events = area.edits.borrow();
+    let last = events.last().expect("the drag was reported");
+    assert!(host_changed(last), "the drag ends: {events:?}");
+    assert_eq!(*area.workspace.borrow(), other, "the new arrangement is as the host gave it");
+}
+
+/// A dock command that runs during a divider drag is an edit of its own: the drag commits what it did before it, so an
+/// undo history that closes the open gesture on a `Set` keeps both.
+#[trial]
+fn a_dock_command_during_a_column_divider_drag_follows_its_commit() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, fire};
+
+    let start = floor_workspace([None, Some(500.0), None]);
+    let mut area = recorded_area(&start, EditPolicy::WriteThrough);
+    let grip = last_grip(&area.shown);
+    let by = Vec2::new(0.0, -100.0);
+    area.fixture.drag_hold_at(grip, by);
+    assert!(area.edits.borrow().iter().any(|event| matches!(event, EditEvent::Begin { .. })), "the drag began");
+
+    assert!(fire(area.fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "a panel can close");
+    area.fixture.idle(2);
+    let panels = |workspace: &SharedWorkspace| workspace.layout().panels().len();
+    assert_eq!(panels(&area.workspace.borrow()), 3, "a panel closed while the divider was held");
+    area.fixture.release_at(grip + by).settle();
+
+    let events = area.edits.borrow();
+    let mut open = None;
+    let mut closed_panel = false;
+    for event in events.iter() {
+        match event {
+            EditEvent::Begin { id, .. } => {
+                assert!(open.replace(*id).is_none(), "another gesture began before the open gesture ended: {events:?}");
+            }
+            EditEvent::Commit { id, .. } | EditEvent::Cancel { id, .. } => assert_eq!(open.take(), Some(*id), "{events:?}"),
+            EditEvent::Set { before, after, .. } => {
+                assert!(open.is_none(), "a Set arrived before the open gesture ended: {events:?}");
+                closed_panel |= matches!(before, Mixed::Same(before) if panels(before) > panels(after));
+            }
+            _ => {}
+        }
+    }
+    assert!(open.is_none(), "every gesture ended: {events:?}");
+    assert!(closed_panel, "the dock command recorded a Set: {events:?}");
+}
+
 /// The scrolling sizing path reaches host views too, including those drawn apart from the dock tree.
 #[trial]
 fn scrolling_host_views_keep_saved_heights_and_viewport_clips() {
     for apart in [false, true] {
-        for saved_at in [0, 2] {
+        for saved_at in [0, 1] {
             let mut groups: Vec<_> = (10..13).map(|panel| Group::new(vec![panel], 0)).collect();
             groups[saved_at].height = Some(400.0);
             let column = Column::new(groups);

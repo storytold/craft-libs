@@ -4,7 +4,7 @@
 
 use super::{Erased, ErasedPass, Host, HostCx, LeafHooks, Measuring, ShapeHooks, ShowAt, TypeFacts, blank_core, paint_ui};
 use crate::contract::PaintUi;
-use crate::contract::cx::{CxCore, PartsCx};
+use crate::contract::cx::{CxCore, PartsCx, paint_in_axis_order};
 use crate::contract::steps::{self, MeasureIn, PartsStep, ShapeKind};
 use crate::contract::{
     Access, BodyCx, Collection, Common, Component, Container, Cx, Inner, Internal, ItemFn, Meta, OverlayUi, Resolved, Show, TipFn, Validity, ValueOf,
@@ -16,8 +16,9 @@ use crate::runtime::env::{AppValues, Env, Message, ThemeScope};
 use crate::runtime::focus;
 use crate::runtime::layout_memory::Inputs;
 use crate::runtime::memory::{MemoryStage, sub};
-use crate::runtime::overlay::CloseReason;
+use crate::runtime::overlay::{self, CloseReason, Rank};
 use crate::runtime::reads::{self, BindKey};
+use crate::runtime::windows;
 use crate::style::{Flags, StateSet, StyleCx, StyleView, UiTokens};
 use craft_behavior::{EditEvent, Flow, ItemSource, KeyRole, PartRef, Proposal, Roving, Sense};
 use craft_theme::Variant;
@@ -260,6 +261,10 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
         self.hooks.fills_width(self.comp.get_ref())
     }
 
+    fn takes_given_width(&self, place: &Env) -> bool {
+        self.hooks.takes_given_width(self.comp.get_ref(), place)
+    }
+
     fn overflow(&self) -> f32 {
         self.hooks.overflow()
     }
@@ -436,11 +441,15 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     fn paint(&mut self, ui: &mut Ui, env: &Env) {
-        self.comp.paint(&mut paint_ui(ui, env, self.cx.core, self.cx.style), self.cx);
+        paint_in_axis_order(ui, env, self.cx.core.resolved.ltr_axis, |ui, env| {
+            self.comp.paint(&mut paint_ui(ui, env, self.cx.core, self.cx.style), self.cx);
+        });
     }
 
     fn paint_over(&mut self, ui: &mut Ui, env: &Env) {
-        self.comp.paint_over(&mut paint_ui(ui, env, self.cx.core, self.cx.style), self.cx);
+        paint_in_axis_order(ui, env, self.cx.core.resolved.ltr_axis, |ui, env| {
+            self.comp.paint_over(&mut paint_ui(ui, env, self.cx.core, self.cx.style), self.cx);
+        });
     }
 
     fn settle_values(&mut self) -> steps::ValueEdit {
@@ -461,6 +470,14 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
 
     fn shows_label(&self) -> bool {
         self.comp.shows_label()
+    }
+
+    fn tooltip_anchor(&self) -> Option<Rect> {
+        self.comp.tooltip_anchor(self.cx)
+    }
+
+    fn flips_on_activation(&self) -> bool {
+        self.comp.flips_on_activation(self.cx, self.cx.core.active_now())
     }
 
     fn activated(&self) -> bool {
@@ -570,7 +587,7 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     /// Reports a selection part's activation before the pipeline checks whether to fire the command.
     fn settle(&mut self) {
         if let Some(click) = C::SELECTION_ACTIVATION.and_then(|part| self.cx.selection_click(part)) {
-            self.cx.core.activation = Some(crate::contract::Activation { by_key: false, mods: click.mods });
+            self.cx.core.activation = Some(crate::contract::Activation { by_key: false, mods: click.mods, repeat: false });
             self.cx.core.response.flags.insert(egui::response::Flags::CLICKED);
             self.cx.core.response.interact_pointer_pos_or_nan = click.pos;
         }
@@ -657,13 +674,32 @@ pub(crate) fn show_container<C: Container, R>(
         inner = Some(body(ui, cx));
     };
     held(slot).adapt(&place);
+    let popup_run = begin_popup_run(held(slot), ui, None);
     let mut hooks = crate::contract::body::BodyHooks::of(held(slot), &mut call);
     let mut typed = Typed::owned(slot, &mut *hooks);
     super::run(&mut typed, ui, at, tip, place);
     let output = typed.output();
+    if let Some(outer) = popup_run {
+        overlay::end_popup_run(ui.ctx(), outer);
+    }
     let id = crate::contract::Outcome::response(&output).id;
     let settle = ran.then(|| crate::contract::settle::SettleAt { ctx: ui.ctx().clone(), body: sub(id, "body"), owner: id });
     Inner { output, inner, settle }
+}
+
+/// Notes that `comp` runs under `id`, or the id its next `show` takes, when it is a popup layer, the fallback layer of a
+/// viewport mount included and its OS window not: what `overlay::end_popup_run` takes after it.
+fn begin_popup_run<C: Container>(comp: &C, ui: &Ui, id: Option<Id>) -> Option<usize> {
+    use crate::contract::Mount;
+    let mount = &comp.props(Internal::new()).mount;
+    if !matches!(mount, Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } if overlay.rank == Rank::Popup) {
+        return None;
+    }
+    let id = id.unwrap_or_else(|| next_id(comp, ui));
+    if matches!(mount, Mount::Viewport { spec, .. } if windows::mount_window(ui.ctx(), id, spec.as_ref())) {
+        return None;
+    }
+    Some(overlay::begin_popup_run(ui.ctx(), id))
 }
 
 /// The id the next `show` of `comp` in `ui` takes, read as `measure_in` reads it: nothing is registered and the
@@ -755,12 +791,18 @@ pub(crate) fn measure_container<C: Container, R>(
     id: Option<Id>,
     under: Option<&crate::contract::cx::Under>,
 ) -> Vec2 {
+    let popup_run = begin_popup_run(comp, ui, id);
     let mut call = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
         body(ui, cx);
     };
-    comp.adapt(&crate::runtime::env::Env::of(ui));
+    let place = Env::of(ui);
+    comp.adapt(&under.map_or_else(|| place.clone(), |under| crate::contract::cx::child_env(&place, under)));
     let mut hooks = crate::contract::body::BodyHooks::of(comp, &mut call);
-    measure_shape(comp, ui, id, proposal, under, &mut *hooks, super::MeasureFor::Component)
+    let size = measure_shape(comp, ui, id, proposal, under, &mut *hooks, super::MeasureFor::Component);
+    if let Some(outer) = popup_run {
+        overlay::end_popup_run(ui.ctx(), outer);
+    }
+    size
 }
 
 /// A measuring run's extent: the shape's `measured_extent` under a `Cx` that senses nothing and writes only to the
@@ -811,7 +853,11 @@ pub(crate) fn paint_face<C: Show>(
     debug_assert!(common.tooltip.is_none(), "a face instance carries no tooltip; use `PartBuilder::tooltip`");
     let step1 = steps::env(&ctx, env, &common, steps::variants::<C>(common.variant, env), |command| face.command_enabled(command));
     let scx = steps::style_cx(&ctx, env, &step1);
-    let scx = source.ink.map_or(scx, |ink| scx.hosted(ink, source.muted));
+    let scx = match source.ink {
+        Some(ink) if source.on_fill => scx.hosted_on_fill(ink),
+        Some(ink) => scx.hosted(ink, source.muted),
+        None => scx,
+    };
     let style = steps::style::<C>(&ctx, &scx, face.style_key());
     let id = face_id(source.id, part);
     let resolved = steps::resolved(id, &step1, &common);
@@ -823,7 +869,7 @@ pub(crate) fn paint_face<C: Show>(
     let mut stage = MemoryStage::open_peek(&ctx, id);
     stage.face = true;
     let rect = source.result.rect;
-    let flow = Flow::new(rect, env.direction.is_rtl());
+    let flow = Flow::new(rect, env.direction.is_rtl() && !resolved.ltr_axis);
     let part_state = steps::part_state(source.result, source.faded || (step1.enabled && source.enabled), source.focus);
     // The face reads its bound command (marked, checked, hint) as a shown component does.
     let mut core = blank_core(env.view(), &resolved, &mut stage, ctx.clone(), env.ink, source.response.clone(), step1.command.clone());
@@ -854,10 +900,10 @@ pub(crate) fn paint_face<C: Show>(
     cx.core.stated = true;
     cx.core.ink = steps::surface_ink(StyleView::surface(&*style), &state, env.ink);
     steps::paint_surface(ui, env, cx.core, &*style);
-    {
+    paint_in_axis_order(ui, env, resolved.ltr_axis, |ui, env| {
         let results = HashMap::new();
         let mut pui = PaintUi {
-            ui: &mut *ui,
+            ui,
             env,
             ink: cx.core.ink,
             // A face of an inactive part paints its data as `draw_part` does for the host.
@@ -882,6 +928,11 @@ pub(crate) fn paint_face<C: Show>(
             shown: None,
         };
         face.paint(&mut pui, &cx);
+    });
+    // The faces of a disabled composite lie inside its own outline; one disabled alone draws its own.
+    if source.enabled && face.sense().takes_press() {
+        let ink = source.ink.filter(|_| source.on_fill).map(|ink| state.resolve(ink));
+        steps::paint_disabled_outline(ui, env, cx.core, &*style, None, ink);
     }
     let (baseline, elided) = {
         let paint = cx.core.paint.borrow();
@@ -915,6 +966,7 @@ pub(crate) fn paint_face<C: Show>(
         value: access.value,
         color: access.color,
         orientation: access.orientation,
+        ltr_axis: resolved.ltr_axis,
     };
     (baseline, elided, Some(record))
 }
@@ -950,7 +1002,7 @@ pub(crate) fn member_prepare<C: Show>(ui: &Ui, env: &Env, id: Id, (row, clip): (
     let mut parts = PartsStep { decls: Default::default(), rovings: Vec::new(), scrolls: Vec::new(), text: Default::default() };
     if C::PARTS {
         let resolved = steps::resolved(id, &step1, &common);
-        let flow = Flow::new(row, env.direction.is_rtl());
+        let flow = Flow::new(row, env.direction.is_rtl() && !resolved.ltr_axis);
         let content_rect = flow.inset(item.padding(row, &style));
         let input = MeasureIn { ui, env, proposal: Proposal::Ideal, room: None };
         let mut pcx = PartsCx {
@@ -1012,8 +1064,8 @@ pub(crate) fn member_show<C: Show>(
 ) -> MemberShown<C::Output> {
     let ctx = ui.ctx().clone();
     let MemberPrep { mut item, common, step1, style, shown, mixed, decls, sense, tooltip } = prep;
-    let rtl = env.direction.is_rtl();
     let resolved = steps::resolved(id, &step1, &common);
+    let rtl = env.direction.is_rtl() && !resolved.ltr_axis;
     let enabled = node.enabled && step1.enabled;
     let faded = !enabled && C::DISABLED == crate::contract::DisabledLook::Faded;
     let hovered = sensed.response.hovered() && !faded;
@@ -1071,10 +1123,17 @@ pub(crate) fn member_show<C: Show>(
     let fade = steps::fade(ui, env, cx.core);
     steps::paint_surface(ui, env, cx.core, &*style);
     steps::paint_part_layers(ui, env, cx.core);
-    item.paint(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
-    item.paint_over(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
+    paint_in_axis_order(ui, env, resolved.ltr_axis, |ui, env| {
+        item.paint(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
+        item.paint_over(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
+    });
     steps::unfade(ui, cx.core, fade);
     ui.set_clip_rect(outer_clip);
+    // A separator, a spacer or a caption is no control, so it has no outline.
+    let part_pressed = || cx.core.faded && decls.parts().iter().any(|part| part.sense.takes_press());
+    if !enabled && (node.item_sense.takes_press() || part_pressed()) {
+        steps::paint_disabled_outline(ui, env, cx.core, &*style, steps::own_shape(cx.core, decls.parts()), None);
+    }
     if node.reported {
         let mut access = Access::default();
         #[cfg(feature = "testing")]
@@ -1114,6 +1173,7 @@ fn report_member(
     sub.expanded = access.expanded;
     sub.position = Some(node.position);
     sub.flags = node.flags | (core.state.flags & Flags::READ_ONLY);
+    sub.ltr_axis = core.resolved.ltr_axis;
     // The item's own key names the member node whole: the item has no node of its own to carry it.
     if let Some(key) = &node.automation_key {
         sub.full_key(key.clone());

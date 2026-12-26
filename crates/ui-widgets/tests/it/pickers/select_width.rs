@@ -77,6 +77,35 @@ fn a_content_sized_select_fits_its_widest_entry() {
     assert_eq!(shown, Some(false), "the content-sized select shows its widest entry whole inside its box");
 }
 
+/// A select sized to its content has room for the picked entry's icon beside the widest entry's whole name. A field has
+/// it whichever entry is picked, with or without an icon of its own.
+#[trial]
+fn a_content_sized_select_fits_its_widest_entry_with_its_icon() {
+    let icon = craft_ui::primitives::IconSpec::disc;
+    for look in [SelectLook::default(), SelectLook::Quiet] {
+        let rects = Rc::new(Cell::new([egui::Rect::NOTHING; 3]));
+        let seen = rects.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let plain = [Entry::new(0u8, "One"), Entry::new(1u8, "Twelve and more")];
+            // Only the widest entry has an icon, so the short pick shows none: a box sized by the picked entry's icon alone
+            // would be narrower there.
+            let with_icons = [Entry::new(0u8, "One"), Entry::new(1u8, "Twelve and more").icon(icon())];
+            let show = |ui: &mut egui::Ui, name: &'static str, entries: &[Entry<u8>], held: u8| {
+                Select::new(name, Bind::given(held), entries).look(look).sizing(Sizing::Content).show(ui).response.rect
+            };
+            seen.set([show(ui, "Plain", &plain, 1), show(ui, "Icons", &with_icons, 1), show(ui, "Short", &with_icons, 0)]);
+        });
+        fixture.settle();
+        let [plain, icons, short] = rects.get();
+        assert!(icons.width() > plain.width(), "{look:?}: the icon has its own room: {icons:?} {plain:?}");
+        if look == SelectLook::default() {
+            assert_eq!(short.width(), icons.width(), "{look:?}: the box keeps its width whichever entry is picked");
+        }
+        let shown = fixture.texts().iter().find(|run| run.text == "Twelve and more" && icons.contains_rect(run.rect)).map(|run| run.elided);
+        assert_eq!(shown, Some(false), "{look:?}: the name beside the icon is whole");
+    }
+}
+
 #[trial]
 fn a_content_sized_select_ignores_a_placeholder_replaced_by_an_unlisted_label() {
     let widths = Rc::new(Cell::new([0.0; 2]));
@@ -115,6 +144,25 @@ fn quiet_width(held: u8) -> f32 {
 fn a_quiet_select_fits_the_entry_it_shows() {
     let (short, long) = (quiet_width(0), quiet_width(1));
     assert!(short > 0.0 && short < long, "the quiet select is narrower showing the short entry: {short} against {long}");
+}
+
+/// A quiet select showing an entry with a swatch is wider by the swatch, so the entry's name still fits.
+#[trial]
+fn a_quiet_select_has_room_for_the_swatch_of_the_entry_it_shows() {
+    let widths = Rc::new(Cell::new([0.0f32; 2]));
+    let seen = widths.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        // Wider than the least box and narrower than the widest one.
+        let named = || Entry::new(0u8, "Headline and text");
+        let marked = named().swatch(craft_theme::Srgba::rgb(0.2, 0.4, 0.8));
+        seen.set([("Plain", named()), ("Marked", marked)].map(|(label, entry)| {
+            let entries = [entry];
+            Select::new(label, Bind::given(0u8), &entries).look(SelectLook::Quiet).show(ui).response.rect.width()
+        }));
+    });
+    fixture.settle();
+    let [plain, marked] = widths.get();
+    assert!(marked > plain + 4.0, "the swatch adds its room: {marked} against {plain}");
 }
 
 /// A quiet select showing a short entry is at least `size.length.short` wide on its own; in a row that is short of

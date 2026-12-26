@@ -4,7 +4,7 @@
 use crate::runtime::egui::areas::Layer;
 use crate::runtime::egui::sizing::{self, Rerun};
 use crate::runtime::egui::{access, memory};
-use crate::runtime::env::{Env, Scoped};
+use crate::runtime::env::{AppValues, Env, Scoped};
 use crate::runtime::reads::BindKey;
 use crate::runtime::shift::{Clip, Shift};
 use egui::{Align, Context, Direction, Id, Layout, RecordShift, Rect, Ui, UiBuilder, Vec2};
@@ -143,7 +143,7 @@ impl LiveRoom {
             return rect;
         }
         // The content shows in the env captured here: the view keys on the geometry it hands down, as if it read it.
-        crate::runtime::replay::note_app_values(&ctx, &[crate::runtime::env::AppValues::whole_scope()]);
+        crate::runtime::replay::note_app_values(&ctx, &[AppValues::whole_scope(), AppValues::enclosing_panel()]);
         let env = Env::of(ui);
         let style = Arc::clone(ui.style());
         memory::put(&ctx, key.with("env"), RoomEnv(env, style));
@@ -199,7 +199,8 @@ impl LiveRoom {
         let place = memory::peek_copy::<Left>(&ctx, key).filter(|left| left.pass == pass)?.place;
         let RoomEnv(env, style) = memory::peek_clone::<RoomEnv>(&ctx, key.with("env"))?;
         // The content is a layout room of its own, under the reading-width cap and the scroll view around the room. It
-        // reads the shell and the keyboard layout of this pass: a replay of the view keeps the ones of its last run.
+        // reads the shell, the keyboard layout and the caret blink of this pass: a replay of the view keeps the ones of
+        // its last run.
         let root = Env::root_of(&ctx);
         let env = env.derive_local(|scoped| {
             start_content(scoped);
@@ -207,6 +208,7 @@ impl LiveRoom {
                 let inherited = scoped.inherited_mut();
                 inherited.shell = Arc::clone(&root.shell);
                 inherited.keyboard = Arc::clone(&root.keyboard);
+                inherited.motion.caret = root.motion.caret;
             }
         });
         let layout = content_layout(place.layout);

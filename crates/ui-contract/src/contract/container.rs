@@ -16,7 +16,7 @@ use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
 use egui::Rect;
 
-pub use crate::runtime::env::{InBar, PaneEdge, PressKeepsFocus, ThemeScope};
+pub use crate::runtime::env::{EnterConfirms, InBar, PaneEdge, PressKeepsFocus, ThemeScope};
 pub use crate::style::BandFill;
 
 /// Where a container lives.
@@ -773,12 +773,22 @@ pub struct EndRegion {
     /// ideal widths, before any body unit narrows or leaves. Ranks of units nested in the region's units count with
     /// theirs, as `fit_rank` says.
     pub fit: bool,
+    /// Whether the region comes right after the body's content, `gap` from it, while both fit the line; the room left
+    /// over is then past the region. When they do not fit, the region keeps the line's end edge and the body scrolls or
+    /// narrows before it, as without this.
+    pub after_body: bool,
 }
 
 impl EndRegion {
     /// An end region as high as the line, `space.gap.tight` from the body, with no rule.
     pub const fn new() -> Self {
-        EndRegion { full_height: false, gap: Gap::Tight, rule: false, fit: false }
+        EndRegion { full_height: false, gap: Gap::Tight, rule: false, fit: false, after_body: false }
+    }
+
+    /// Whether the region comes right after the body's content while both fit the line.
+    pub const fn after_body(mut self, on: bool) -> Self {
+        self.after_body = on;
+        self
     }
 
     /// Whether the region joins the body's fit.
@@ -872,7 +882,8 @@ pub enum ScrollAxes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScrollIndicator {
-    /// A scroll bar over the view's end edge, and fades at the edges past which content is hidden.
+    /// A scroll bar over the view's end edge, and fades at the edges past which content is hidden, unless the scroll
+    /// turns them off ([`Scroll::unfaded`]).
     Bar,
     /// A strip with an arrow above the view and one below it while the content overflows along y, as a menu shows:
     /// resting the pointer on a strip scrolls toward it. The strips take their height from the view, never width.
@@ -915,6 +926,8 @@ pub struct Scroll {
     pub past_end: PastEnd,
     /// The distance a vertical overlay bar keeps from the container's end edge, in points ([`Scroll::clear`]).
     pub clear: f32,
+    /// Whether the content fades at the edges past which more of it is hidden ([`Scroll::unfaded`]).
+    pub fades: bool,
 }
 
 impl Scroll {
@@ -927,6 +940,7 @@ impl Scroll {
             at_rest: false,
             past_end: PastEnd::None,
             clear: 0.0,
+            fades: true,
         }
     }
 
@@ -971,6 +985,13 @@ impl Scroll {
     /// resizes its column. A bar of another indicator stays at the edge.
     pub const fn clear(mut self, clear: f32) -> Scroll {
         self.clear = clear;
+        self
+    }
+
+    /// Cuts the content off at the edges of the view without a fade, for content whose colors must show as they are,
+    /// such as color swatches. The bar still shows that more is hidden. Scroll strips have no fades in any case.
+    pub const fn unfaded(mut self) -> Scroll {
+        self.fades = false;
         self
     }
 
@@ -1142,7 +1163,8 @@ pub struct ContainerProps {
     /// fills the width of a form and fits its content in a bar. Setting `sizing` clears it.
     pub content_in_bar: bool,
     /// Centre an unwrapped row's line in the height it is given, including the room shared with
-    /// a taller sibling. Fixed extents centre their line regardless of this preference.
+    /// a taller sibling, and in its [`least_height`](Self::least_height). Fixed extents centre their line regardless of
+    /// this preference.
     pub center_line: bool,
     /// The height the body offers its children in flow, in place of the flow's (unbounded in a scrolling body): the
     /// most a child takes. Every child takes its content height, a child that fills or scrolls at most this height,
@@ -1242,6 +1264,8 @@ pub struct ContainerProps {
     pub label_column: bool,
     /// The labelled rows of a named body read the label column of the group around ([`joins_labels`](Self::joins_labels)).
     pub joins_labels: bool,
+    /// One drag sets every check box under the container it crosses ([`toggle_sweep`](Self::toggle_sweep)).
+    pub toggle_sweep: bool,
     /// A lead slot before a beside label (`Container::lead`), for one icon-only control (an inspector's keyframe
     /// toggle). It hangs in the room before the row's start edge (an inspector's indent under a section's disclosure),
     /// so every label of a group keeps its column whether or not its field has a lead; the room is the caller's.
@@ -1357,6 +1381,7 @@ impl ContainerProps {
             collection_body: false,
             label_column: false,
             joins_labels: false,
+            toggle_sweep: false,
             lead: false,
             fit_rank: None,
             labels: None,
@@ -1680,6 +1705,15 @@ impl ContainerProps {
     /// body keeps that column.
     pub const fn joins_labels(mut self, on: bool) -> Self {
         self.joins_labels = on;
+        self
+    }
+
+    /// Makes the check boxes under the container one group: a drag that starts on one of them sets each it crosses.
+    /// Nested stacks, columns and labeled rows are part of the group. A container inside with its own `toggle_sweep`
+    /// or a header, a collection's row and a popup, dialog or window opened inside keep their own check boxes apart.
+    /// Without `toggle_sweep`, a group is the check boxes in one layout and in the labeled rows of that layout.
+    pub const fn toggle_sweep(mut self, on: bool) -> Self {
+        self.toggle_sweep = on;
         self
     }
 

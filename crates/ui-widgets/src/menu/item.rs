@@ -9,7 +9,7 @@ use crate::display::Kbd;
 use crate::list::RowStyleCx as _;
 use crate::primitives::{IconSpec, StrokeWidth, TextRun, glyph};
 use crate::runtime::access::PopupKind;
-use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
+use crate::runtime::commands::{CommandKind, CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::{EnvView, Label};
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
@@ -119,10 +119,11 @@ impl RowInput {
         let moving = crate::runtime::pointer::position_changed(&cx.core.ctx);
         // A disabled row's response is never hovered, yet the pointer on it still closes another row's open submenu:
         // the pass's resolution of what lies under the pointer answers for it.
-        let hovered = cx.response.hovered() || crate::runtime::pointer::hovers(&cx.core.ctx, cx.id);
+        // While the press that opened the menu is held only its opener hovers: the row under the drag stands in for it.
+        let hovered = cx.response.hovered() || crate::runtime::pointer::hovers(&cx.core.ctx, cx.id) || cx.opening_drag_over();
         let focused = cx.is_focused();
         let keyboard = level.keyboard();
-        let by_key = cx.activation().is_some_and(|activation| activation.by_key);
+        let key = cx.activation().filter(|activation| activation.by_key);
         let id = cx.id;
         let rest = cx.memory::<Rest>();
         let gained = focused && !rest.focused;
@@ -131,10 +132,10 @@ impl RowInput {
         rest.keyboard = keyboard;
         let opened = focused && crate::runtime::focus::focus_came_with_open(&cx.core.ctx);
         let lit = level.active_enabled();
-        let withheld = started && by_key && opened && lit != Some(id);
+        let withheld = started && key.is_some() && opened && lit != Some(id);
         if withheld {
             match lit {
-                Some(row) => level.run(row),
+                Some(row) => level.run(cx.core.ctx.cumulative_pass_nr(), row, key.is_some_and(|key| key.repeat)),
                 None => {
                     let ctx = &cx.core.ctx;
                     if let Some(menu) = crate::runtime::focus::running_menu(ctx) {
@@ -358,6 +359,36 @@ pub enum MenuIcons {
 impl crate::runtime::env::EnvValue for MenuIcons {
     fn root() -> Self {
         MenuIcons::Shown
+    }
+}
+
+/// The side of the icons and marks in menu rows as a percentage of the control's icon: 100 (the default) keeps the
+/// control's. Larger icons make the rows higher by as much. A tool rail sets it for its slots' flyouts, so their rows
+/// show the tools at the rail's own size (`RailDensity::scaled`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+pub struct MenuIconScale(u16);
+
+impl Default for MenuIconScale {
+    fn default() -> Self {
+        MenuIconScale(100)
+    }
+}
+
+impl MenuIconScale {
+    /// Icons at `percent` of the control's icon, from 100 to 300; one outside them becomes the nearer end.
+    pub const fn new(percent: u16) -> Self {
+        MenuIconScale(match percent {
+            0..=99 => 100,
+            100..=300 => percent,
+            _ => 300,
+        })
+    }
+
+    /// The side of a row's icon where the control's is `side`; a scaled side is in whole points, and no less than
+    /// `side`.
+    fn side(self, side: f32) -> f32 {
+        if self.0 == 100 { side } else { (side * f32::from(self.0) / 100.0).round().max(side.ceil()) }
     }
 }
 
@@ -602,6 +633,13 @@ impl<'a> MenuItem<'a> {
         self.icon.clone().or_else(|| MenuItem::command_icon(command))
     }
 
+    /// Whether each run of the row switches something on or off: its toggle command, or the entry of a marked row that
+    /// leaves its menu open. Any other row, such as one that zooms in, runs again while its key is held.
+    fn switches(&self, command: Option<&ResolvedCommand>) -> bool {
+        command.is_some_and(|command| command.kind == CommandKind::Toggle || command.checked.is_some())
+            || (self.keep_open && (self.mixed || self.check.is_some() || self.entry.is_some()))
+    }
+
     /// The mark in the mark column: the caller's own, the bound command's, or the entry's. A `mixed` row shows the
     /// dash whatever the bound command reports: the dash is the caller's statement about its targets.
     fn mark(&self, command: Option<&ResolvedCommand>, level: &MenuLevel) -> Option<Mark> {
@@ -733,7 +771,7 @@ impl<'a> MenuItem<'a> {
 
     /// The row's columns, for a label line `line` high.
     fn columns(&self, cx: &MeasureCx<'_, Self>, level: &MenuLevel, line: f32) -> Columns {
-        let side = cx.icon();
+        let side = cx.style.icon.side;
         let command = cx.command();
         let lead = self.lead_column(cx.ui.ctx(), (side, cx.gap()), command, level, &cx.env);
         let sample = self.sample_column(cx.ui.ctx(), line, cx.style.shortcut_gap.max(cx.gap()));
@@ -861,12 +899,16 @@ impl Component for MenuItem<'_> {
                 .when(Flags::SELECTED, c(chosen_ink))
         };
         let control = cx.control();
+        let side = cx.env::<MenuIconScale>().side(control.icon);
+        // A larger icon keeps the margin above and below it that the control's icon has.
+        let mut metrics = row_metrics(cx, key.compact);
+        metrics.min_size.y += (side - control.icon).max(0.0);
         MenuItemStyle {
             surface,
             focus: cx.focus_look(),
-            metrics: row_metrics(cx, key.compact),
+            metrics,
             text: TextLook::new(TypeRole::Body, ink(normal)),
-            icon: IconLook::new(control.icon, ink(normal)),
+            icon: IconLook::new(side, ink(normal)),
             detail: TextLook::new(TypeRole::Caption, ink(muted)),
             shortcut_gap: tokens.space.gap.section,
             submenu_gap: tokens.space.gap.tight,
@@ -889,7 +931,7 @@ impl Component for MenuItem<'_> {
         let padding = metrics.padding;
         // The label line paint finds (`label_line`): the row is at least its least height, and the sample is as high
         // as that line.
-        let line = label.y.max(cx.icon()).max(metrics.min_size.y - padding.top - padding.bottom - detail.y);
+        let line = label.y.max(cx.style.icon.side).max(metrics.min_size.y - padding.top - padding.bottom - detail.y);
         let columns = self.columns(cx, &level, line);
         let gap = cx.gap();
         let step = |width: f32, gap: f32| if width > 0.0 { width + gap } else { 0.0 };
@@ -925,6 +967,10 @@ impl Component for MenuItem<'_> {
         let placed = self.place(&columns, line, rtl, cx.style.shortcut_gap.max(cx.gap()));
         let (rect, _) = Flow::new(placed.trail, rtl).take_end(columns.trail);
         cx.part(SHORTCUT, rect);
+    }
+
+    fn flips_on_activation(&self, cx: &Cx<'_, Self>, _: Option<craft_behavior::PartRef>) -> bool {
+        self.switches(cx.command.as_deref())
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -983,7 +1029,7 @@ impl Component for MenuItem<'_> {
         // A disabled row is never active.
         let (active, active_highlight) = level.row_activity(cx.id);
         self.active = enabled && active;
-        self.active_highlight = enabled && (active_highlight || (!self.submenu && cx.opening_drag_over()));
+        self.active_highlight = enabled && (active_highlight || cx.opening_drag_over());
         // A crossed row waits for the rest to end: one pass when it does.
         if heading
             && let Some(rested) = rested
@@ -991,7 +1037,8 @@ impl Component for MenuItem<'_> {
         {
             frame::request_repaint_after(&ctx, AIM_REST - rested);
         }
-        let typed = enabled && level.take_run(cx.id);
+        // A field that drives the menu hands the row its held key's repeats too.
+        let typed = enabled && level.take_run(cx.id).is_some_and(|repeat| !(repeat && self.switches(cx.command.as_deref())));
         self.withheld = first_key;
         let asked = enabled && (typed || (cx.activation().is_some() && !first_key));
         if self.submenu {

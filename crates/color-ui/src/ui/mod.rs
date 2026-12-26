@@ -66,7 +66,7 @@ pub use harmony::{
     HarmonyWheel, HarmonyWheelOutput, HarmonyWords,
 };
 pub use hex::{HexPair, HexPairField, PairCodec};
-pub use hud::{ColorHud, ColorHudOutput};
+pub use hud::{ColorHud, ColorHudOutput, HudGeometry};
 pub use info::{InfoColor, InfoDocumentSizes, InfoMeasure, InfoPanel, InfoReadings, InfoWords};
 pub use lut_picker::{LutChoice, LutPicker, LutPickerOutput, LutWords};
 pub use paint_chip::{

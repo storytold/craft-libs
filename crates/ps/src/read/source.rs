@@ -46,7 +46,7 @@ pub enum Kind {
     Bytes(Rc<Vec<u8>>),
     /// A window onto a string's storage, read in place (`token`, executing a string).
     Shared {
-        buf: Rc<std::cell::RefCell<Vec<u8>>>,
+        buf: Rc<crate::read::obj::Storage<u8>>,
         off: usize,
         len: usize,
     },
@@ -454,7 +454,15 @@ impl Sources {
                     }
                     first = false;
                     if c == b'~' {
-                        let _ = self.read_depth(up, depth + 1);
+                        // A line may end between the `~` and the `>`. A byte that is neither
+                        // whitespace nor `>` is left for the source's next reader.
+                        let mut end = self.read_depth(up, depth + 1);
+                        while end.is_some_and(is_ws) {
+                            end = self.read_depth(up, depth + 1);
+                        }
+                        if end.is_some_and(|c| c != b'>') {
+                            self.unread(up);
+                        }
                         more = false;
                         break;
                     }
@@ -895,6 +903,29 @@ mod tests {
         let f = add_filter(&mut s, id, b"SubFileDecode", &p);
         assert_eq!(all(&mut s, f), b"aEND");
         assert_eq!(all(&mut s, id), b"tailENDrest");
+    }
+
+    #[test]
+    fn ascii85_filter_reads_an_end_mark_split_over_two_lines() {
+        // What the source goes on with: right after the `>`, or at the byte that is not one.
+        for (end, rest) in
+            [("~>rest", "rest"), ("~\n>rest", "rest"), ("~ \r\n>\nrest", "\nrest"), ("~rest", "rest"), ("~\nrest", "rest"), ("~", ""), ("~\n", "")]
+        {
+            // A whole group and a short last one.
+            let text = format!("87cURDZ{end}");
+            let mut s = Sources::default();
+            let id = s.add(Source::bytes(text.as_bytes().to_vec()));
+            let f = add_filter(&mut s, id, b"ASCII85Decode", &FilterParams::default());
+            assert_eq!(all(&mut s, f), b"Hello", "{text:?}");
+            assert_eq!(all(&mut s, id), rest.as_bytes(), "{text:?}");
+            // The same through another filter, which keeps the byte given back.
+            let hex: String = text.bytes().map(|b| format!("{b:02x}")).collect();
+            let id = s.add(Source::bytes(format!("{hex}>").into_bytes()));
+            let up = add_filter(&mut s, id, b"ASCIIHexDecode", &FilterParams::default());
+            let f = add_filter(&mut s, up, b"ASCII85Decode", &FilterParams::default());
+            assert_eq!(all(&mut s, f), b"Hello", "{text:?} in hexadecimal");
+            assert_eq!(all(&mut s, up), rest.as_bytes(), "{text:?} in hexadecimal");
+        }
     }
 
     fn ascii85(data: &[u8]) -> String {

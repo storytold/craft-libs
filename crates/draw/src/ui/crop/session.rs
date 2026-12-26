@@ -265,6 +265,20 @@ pub(super) fn fitted_ratio(rect: Rect, ratio: f64) -> Option<Rect> {
     (fitted.x1 > fitted.x0 && fitted.y1 > fitted.y0 && [fitted.x0, fitted.y0, fitted.x1, fitted.y1].iter().all(|v| v.is_finite())).then_some(fitted)
 }
 
+/// `frame` at `ratio` (width over height) and at its turn: the width stays and the height follows about the centre. A
+/// frame inside `canvas` stays there: it moves back in, and shrinks only when the canvas is too small for it, so the
+/// whole canvas gives the largest centred frame inside it. One already past the canvas is not held to it. `None` as
+/// [`fitted_ratio`].
+pub(super) fn width_kept_ratio(frame: CropBox, ratio: f64, canvas: Rect) -> Option<CropBox> {
+    let fitted = fitted_ratio(frame.rect, ratio)?;
+    let rect = frame.rect.abs();
+    if fitted == rect {
+        return Some(CropBox::new(rect, frame.angle));
+    }
+    let next = CropBox::new(Rect::from_center_size(rect.center(), (rect.width(), rect.width() / ratio)), frame.angle);
+    if frame.kept_inside(canvas) == Some(frame) { next.kept_inside(canvas) } else { next.is_finite().then_some(next) }
+}
+
 impl CropSession {
     fn current(&self) -> CropStep {
         CropStep { frame: self.frame, default_frame: self.default_frame, from_selection: self.from_selection }
@@ -423,8 +437,8 @@ impl CropSession {
     }
 
     /// A key, refit or Straighten set the frame: one box step named `label`, reported as the `Set` the
-    /// tool mirrors. The frame is no longer the default unless `keep_default` (a refit of the untouched
-    /// default frame to a ratio alone). Either way it is no longer the selection's bounds.
+    /// tool mirrors. The frame is no longer the default unless `keep_default`. Either way it is no longer the
+    /// selection's bounds.
     pub fn set(&mut self, frame: CropBox, keep_default: bool, label: &str) -> EditEvent<CropBox> {
         self.settle();
         // The history starts from the frame as it is now: made after the change, it would take the new frame as its

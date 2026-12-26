@@ -356,8 +356,29 @@ pub struct SystemClipboard {
     deferred_bounded: super::bounded::Bounded,
 }
 
-/// The app's decoder for encoded bitmaps ([`SystemClipboard::decoder`]).
+/// Identity of a system clipboard offer captured before handing a paste to a worker.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+pub struct SystemClipboardOffer {
+    #[cfg(any(windows, target_os = "macos"))]
+    sequence: u64,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    native: offer::UnixOffer,
+}
+
+/// The text, artwork format and file paths read from one captured offer.
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+#[derive(Default)]
+pub struct SystemPaste {
+    /// Advertised SVG, when present.
+    pub svg: Option<Vec<u8>>,
+    /// Plain clipboard text, when present.
+    pub text: Option<String>,
+    /// Native file list, when present.
+    pub files: Option<Vec<PathBuf>>,
+}
+
+/// The app's decoder for encoded bitmaps ([`SystemClipboard::decoder`]).
+#[cfg(any(feature = "drag-out", all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
 pub(crate) type Decode = Box<dyn Fn(&[u8]) -> Option<ClipboardImage> + Send>;
 
 /// The number of the process's last successful write to the system clipboard, by any `SystemClipboard`. A write holds
@@ -405,6 +426,86 @@ const IMAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 impl SystemClipboard {
+    /// Starts tracking offers on platforms that deliver clipboard changes to a worker.
+    /// Call when installing paste support, so capturing an offer later performs no I/O.
+    /// On Linux without a [`wayland_display`](Self::wayland_display) this asks the compositor `WAYLAND_DISPLAY` names for
+    /// data control and waits a bounded time for its answer. While `WAYLAND_SOCKET` is set too, it tracks nothing.
+    /// On the BSDs a worker asks, and nothing waits for it. While `WAYLAND_SOCKET` is set, only a read asks there.
+    /// Calling again starts tracking once that is unset, and replaces an observer whose worker stopped.
+    pub fn track_offers(&mut self) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.offer.track_offers();
+    }
+
+    /// Captures the current offer without opening the clipboard or requesting a payload.
+    /// Returns `None` when the platform cannot identify the offer. On the BSDs in a Wayland session, that is until the
+    /// compositor has answered [`track_offers`](Self::track_offers) or a read that it has no data control.
+    pub fn capture_offer(&self) -> Option<SystemClipboardOffer> {
+        #[cfg(any(windows, target_os = "macos"))]
+        return offer::sequence().map(|sequence| SystemClipboardOffer { sequence });
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return self.offer.capture_unix_offer().map(|native| SystemClipboardOffer { native });
+        #[cfg(not(any(windows, unix)))]
+        None
+    }
+
+    /// Reads the files from a previously captured offer, with the normal file count limits.
+    /// Returns [`ClipboardError::Changed`] if that offer has been replaced. Call from the paste worker.
+    pub fn read_files_from(&mut self, captured: &SystemClipboardOffer, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        #[cfg(any(windows, target_os = "macos"))]
+        return self.with_captured_offer(captured, |clipboard| clipboard.read_files(limit));
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return self.offer.read_unix_files(&captured.native, limit);
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = (captured, limit);
+            Err(ClipboardError::Unavailable)
+        }
+    }
+
+    /// Reads the SVG, text and file list of one captured offer on the paste worker.
+    /// Each field uses its ordinary format limits. A stale offer fails the whole read, and so does a format on offer
+    /// whose transfer fails or gets no answer, so that the paste doesn't use another format in its place unnoticed.
+    /// An empty SVG counts as absent.
+    pub fn read_paste_from(&mut self, captured: &SystemClipboardOffer, text_limit: u64, file_limit: usize) -> Result<SystemPaste, ClipboardError> {
+        #[cfg(any(windows, target_os = "macos"))]
+        return self.with_captured_offer(captured, |clipboard| {
+            let text = clipboard.read(&[TEXT], text_limit)?.and_then(|text| String::from_utf8(text.data).ok());
+            // `read` fails for an empty SVG, which would lose the text and the files.
+            let svg = offer::read_encoded(&mut clipboard.offer, SVG, text_limit, &mut None)?.filter(|svg| !svg.is_empty());
+            let files = if svg.is_none() { clipboard.read_files(file_limit)? } else { None };
+            Ok(SystemPaste { svg, text, files })
+        });
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return self.offer.read_unix_paste(&captured.native, text_limit, file_limit);
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = (captured, text_limit, file_limit);
+            Err(ClipboardError::Unavailable)
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn with_captured_offer<T>(
+        &mut self,
+        captured: &SystemClipboardOffer,
+        read: impl FnOnce(&mut Self) -> Result<T, ClipboardError>,
+    ) -> Result<T, ClipboardError> {
+        // The session prevents another writer while the file list is copied. Delayed
+        // rendering can advance Windows' sequence during that same session.
+        #[cfg(windows)]
+        let _session = if offer::in_session() { None } else { Some(offer::ClipboardSession::open()?) };
+        if offer::sequence() != Some(captured.sequence) {
+            return Err(ClipboardError::Changed);
+        }
+        let result = read(self);
+        #[cfg(target_os = "macos")]
+        if offer::sequence() != Some(captured.sequence) {
+            return Err(ClipboardError::Changed);
+        }
+        result
+    }
+
     /// Read a Windows DIB bitmap without retrying an already rejected registered PNG.
     /// `limit` bounds the decoded RGBA pixels, as in `read_image`.
     #[cfg(windows)]
@@ -556,21 +657,15 @@ impl SystemClipboard {
             // The offer is read first, so a list the offer holds is read even when arboard can't
             // open. With nothing on offer, no clipboard at all answers Unavailable, as the other
             // reads do.
-            let listed = offer::read_uri_list(&mut self.offer, FILE_LIST_BYTES)?.map(|list| parse_uri_list(&list, limit));
-            if listed.as_deref().is_some_and(all_paths_exist) {
-                return Ok(listed);
-            }
-            let gnome = if listed.as_ref().is_none_or(Vec::is_empty) {
-                offer::read_gnome_copied_files(&mut self.offer, FILE_LIST_BYTES)?.map(|list| parse_gnome_copied_files(&list, limit))
-            } else {
-                None
-            };
-            if gnome.as_deref().is_some_and(all_paths_exist) {
-                return Ok(gnome);
-            }
-            let fallback = listed.filter(|files| !files.is_empty()).or_else(|| gnome.filter(|files| !files.is_empty()));
-            if let Some(files) = resolve_portal_or_fallback(offer::read_portal_files(&mut self.offer, limit), fallback)? {
-                return Ok(Some(files));
+            let files = unix_copied_files(
+                &mut self.offer,
+                limit,
+                |offer| offer::read_uri_list(offer, FILE_LIST_BYTES),
+                |offer| offer::read_gnome_copied_files(offer, FILE_LIST_BYTES),
+                |offer| offer::read_portal_files(offer, limit),
+            )?;
+            if files.is_some() {
+                return Ok(files);
             }
             if !offer::uses_wayland_data_device(&mut self.offer) {
                 self.open()?;
@@ -587,6 +682,31 @@ impl SystemClipboard {
             }
         }
     }
+}
+
+/// Reads local URI paths first, with the GNOME and FileTransfer formats as fallbacks.
+#[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+pub(super) fn unix_copied_files<S>(
+    source: &mut S,
+    limit: usize,
+    uri: impl FnOnce(&mut S) -> Result<Option<Vec<u8>>, ClipboardError>,
+    gnome: impl FnOnce(&mut S) -> Result<Option<Vec<u8>>, ClipboardError>,
+    portal: impl FnOnce(&mut S) -> Result<Option<Vec<PathBuf>>, ClipboardError>,
+) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+    let listed = uri(source)?.map(|list| parse_uri_list(&list, limit));
+    if listed.as_deref().is_some_and(all_paths_exist) {
+        return Ok(listed);
+    }
+    let gnome = if listed.as_ref().is_none_or(Vec::is_empty) { gnome(source)?.map(|list| parse_gnome_copied_files(&list, limit)) } else { None };
+    if gnome.as_deref().is_some_and(all_paths_exist) {
+        return Ok(gnome);
+    }
+    let fallback = listed.filter(|files| !files.is_empty()).or_else(|| gnome.filter(|files| !files.is_empty()));
+    let portal = portal(source);
+    if matches!(portal, Err(ClipboardError::Changed)) {
+        return portal;
+    }
+    resolve_portal_or_fallback(portal, fallback)
 }
 
 /// Whether a non-empty file list has every path locally accessible without portal retrieval.

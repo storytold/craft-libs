@@ -24,7 +24,7 @@ use craft_ui::display::Divider;
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::menu::Menu;
-use craft_ui::pickers::{Anchor9, ReferencePoint, ReferencePointLook, Select};
+use craft_ui::pickers::{ReferencePoint, ReferencePointLook, Select};
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::text::{NumberField, link_toggle};
@@ -117,6 +117,19 @@ impl TransformField {
             TransformField::SkewV => "skew-v",
         }
     }
+
+    /// The side a size field sets: 0 for W, 1 for H.
+    fn axis(self) -> Option<usize> {
+        match self {
+            TransformField::W => Some(0),
+            TransformField::H => Some(1),
+            _ => None,
+        }
+    }
+
+    fn is_size(self) -> bool {
+        self.axis().is_some()
+    }
 }
 
 /// The part of the row an event came from.
@@ -162,15 +175,144 @@ impl TransformRow {
     }
 }
 
-/// What each field's running gesture began from, so every value it reports is made from that row and is read against
-/// the start box of that moment: the row and the start box.
+/// What each field's running gesture began from, so every value it reports is made from one row and is read against
+/// the start box of that moment; and the box behind one that W or H collapsed.
 #[derive(Clone, Debug, Default)]
-struct Bases([Option<(GestureId, TransformRow, Rect)>; 7]);
+struct Bases {
+    /// The running gesture of each field.
+    running: [Option<Base>; 7],
+    /// The last row with a flat side that an edit left. It stays after the box opens, for an undo back to it.
+    flat: Option<OpenRow>,
+    /// Whether the fields still show `flat`: only then, and with the same start box, is a flat box elsewhere the same one,
+    /// moved by the app.
+    showing: bool,
+    /// The flat row that a gesture left when the app ended it without restoring a row. The next pass keeps it when the app
+    /// still holds it, and `flat` when the app holds that one, as after an undo.
+    left: Option<OpenRow>,
+    /// The start box of the last pass.
+    start: Option<Rect>,
+}
+
+/// A row whose box keeps its size while W or H is 0, or too small to scale back up from. The corners of such a box hold
+/// no size, angle or skew that can be read back, so the fields read and edit the open box, and the app gets the
+/// flattened one.
+#[derive(Clone, Copy, Debug)]
+struct OpenRow {
+    /// The row with the flat sides left as they were.
+    open: TransformRow,
+    /// The box that gives the app's flat one when its flat sides are scaled about its reference point: the open box,
+    /// until a reference point is picked while a side is flat. The pick moves the open box to the point and leaves this
+    /// one in place, because a perspective box flattens to another line from each point. Edits change both alike.
+    fold: BoxState,
+    /// The box the app holds, as the last edit gave it or where the app moved it.
+    held: BoxState,
+    /// The sides that were flat when a reference point was picked: `fold` holds the point elsewhere along them than the
+    /// open box does.
+    aside: [bool; 2],
+    /// The share of the open box's W and H that a flat side has: 0, or next to it.
+    flat: [Option<f64>; 2],
+    /// Whether the link flattened one side with the other, so that they also open together.
+    together: bool,
+}
+
+impl OpenRow {
+    /// `row` with no flat side.
+    fn new(row: TransformRow) -> Self {
+        Self { open: row, fold: row.state, held: row.state, aside: [false; 2], flat: [None; 2], together: false }
+    }
+
+    fn is_flat(&self) -> bool {
+        self.flat.iter().any(Option::is_some)
+    }
+
+    /// The row the app holds.
+    fn row(&self) -> TransformRow {
+        TransformRow { state: self.held, ..self.open }
+    }
+
+    /// The row with [`held`](Self::held) made from its boxes again, after an edit of them.
+    fn folded(self) -> Self {
+        let [w, h] = self.flat.map(|share| share.unwrap_or(1.0));
+        Self { held: if self.is_flat() { self.fold.scaled_about_pivot(w, h) } else { self.open.state }, ..self }
+    }
+
+    /// The row with its boxes moved so that the app holds `held`, when `held` is this row or, with `anywhere`, this row
+    /// moved.
+    fn moved_to(&self, held: &TransformRow, anywhere: bool) -> Option<Self> {
+        let (from, to) = (&self.held, &held.state);
+        if self.open.skew_v != held.skew_v || (from != to && !anywhere) {
+            return None;
+        }
+        let by = to.pivot - from.pivot;
+        // How far a moved corner can round, so that a side of any size of its own is no moved flat one.
+        let points = [from, to].into_iter().flat_map(|state| state.quad.into_iter().chain([state.pivot]));
+        let largest = points.flat_map(|at| [at.x, at.y]).fold(0.0f64, |most, at| most.max(at.abs()));
+        let rounding = largest * 16.0 * f64::EPSILON;
+        let same = from.quad.iter().zip(&to.quad).all(|(from, to)| (*to - (*from + by)).hypot() <= rounding);
+        let open = TransformRow { state: self.open.state.moved(by), ..self.open };
+        same.then(|| Self { open, fold: self.fold.moved(by), held: *to, ..*self })
+    }
+}
+
+/// The rows and the start box of a gesture. The rows differ only when a step or the end of another gesture came first in
+/// the pass the gesture began.
+#[derive(Clone, Copy, Debug)]
+struct Base {
+    id: GestureId,
+    /// The row the gesture began from, which its cancel restores.
+    began: OpenRow,
+    /// The row its boxes are made from: the pass's.
+    from: OpenRow,
+    /// The row whose value the field was given. The field keeps getting this value: another one would read as the app
+    /// changing it, which cancels the gesture.
+    given: OpenRow,
+    /// The start box.
+    rect: Rect,
+    /// The flat row kept when the gesture began: one that the gesture only passes through does not replace it.
+    kept: Option<OpenRow>,
+}
 
 impl Bases {
-    /// The row the gesture `id` of `field` began from; `fallback` when it has no record.
-    fn origin(&self, field: TransformField, id: GestureId, fallback: &TransformRow) -> TransformRow {
-        self.0[field as usize].filter(|(of, ..)| *of == id).map_or(*fallback, |(_, row, _)| row)
+    /// The record of the gesture `id` of `field`.
+    fn of(&self, field: TransformField, id: GestureId) -> Option<Base> {
+        self.running[field as usize].filter(|base| base.id == id)
+    }
+
+    /// The app's row `held` as the fields edit it: with the open box while it is the last flat row an edit left, also
+    /// where the app moves that row. An undo can show another row, and a redo or a later undo this one again. `start` is
+    /// the box before the transform.
+    fn open(&mut self, held: TransformRow, start: Rect) -> OpenRow {
+        let same_start = self.start == Some(start);
+        self.start = Some(start);
+        let left = self.left.take();
+        let kept = self.flat.and_then(|flat| flat.moved_to(&held, self.showing && same_start));
+        let kept = kept.or_else(|| left.and_then(|left| left.moved_to(&held, same_start)));
+        self.showing = kept.is_some();
+        self.flat = kept.or(self.flat);
+        kept.unwrap_or(OpenRow::new(held))
+    }
+
+    /// Ends the gesture `id` of `field` and gives its record. `restores` is false for a cancel that restores nothing: the
+    /// app then holds the row the gesture left or another one, which the next pass shows.
+    fn end(&mut self, field: TransformField, id: GestureId, restores: bool) -> Option<Base> {
+        let base = self.of(field, id);
+        self.running[field as usize] = None;
+        if let Some(base) = &base {
+            if !restores && self.showing {
+                self.left = self.flat;
+                self.showing = false;
+            }
+            self.flat = base.kept;
+        }
+        base
+    }
+
+    /// Takes `left`, the row an edit left, and keeps it when it has a flat side.
+    fn keep(&mut self, left: OpenRow) {
+        self.showing = left.is_flat();
+        if self.showing {
+            self.flat = Some(left);
+        }
     }
 }
 
@@ -187,8 +329,12 @@ pub struct TransformFieldsOutput {
     /// The edits of the row, in order: every field's value after the box maths, one gesture per field gesture. A
     /// binding that writes through has them already; a given one applies them.
     pub events: EditEvents<TransformRow>,
-    /// The unit picked from the W and H menu this pass; the host keeps it with its settings.
+    /// The unit picked from the W and H menu this pass; the host keeps it with its settings. With
+    /// `TransformFields::length_units` set, W and H picks are [`length_unit_picked`](Self::length_unit_picked) instead.
     pub unit_picked: Option<UnitKind>,
+    /// The unit picked this pass from the menu of one length field (see `TransformFields::length_units`), and the
+    /// field: X, Y, W or H. The host keeps it and shows the field in it from the next pass on.
+    pub length_unit_picked: Option<(TransformField, UnitKind)>,
     /// The aspect link was toggled to this state.
     pub linked: Option<bool>,
     /// The interpolation picked this pass.
@@ -221,6 +367,7 @@ impl Outcome for TransformFieldsOutput {
 ///   [rulers'](Self::rulers) zero in their units and move the box with it; W and H scale it about the reference point, as a
 ///   percentage of the box before the transform or as a length ([`size_unit`](Self::size_unit)); the angle and the two
 ///   skews turn and lean it about the reference point. A flipped box reads as a negative W or H and keeps its sign.
+///   W or H of a side with no length, as a straight line has, changes nothing.
 ///   With [`relative`](Self::relative) on, X and Y are the reference point's offset instead of its position.
 ///   Limits: position ±300 000 document units, angle −180° to 180°, skew ±89°, scale as far as the box stays
 ///   within the position limit.
@@ -232,7 +379,9 @@ impl Outcome for TransformFieldsOutput {
 ///   reports is made from the row it began from, so a perspective box does not drift. A cancelled gesture restores
 ///   the whole row, the V skew included.
 /// - **W and H unit.** With [`size_units`](Self::size_units), a secondary click, the Menu key or Shift+F10 on W or H
-///   opens a menu of the units; a pick is [`TransformFieldsOutput::unit_picked`].
+///   opens a menu of the units; a pick is [`TransformFieldsOutput::unit_picked`]. With
+///   [`length_units`](Self::length_units), X, Y, W and H each open the menu for their own unit, in place of that menu
+///   when both are set; a pick, on W and H too, is [`TransformFieldsOutput::length_unit_picked`].
 /// - **Panel form** (the default): two field columns that fill the width, the link's column between them: W, the
 ///   link and H on one row, X and Y on the next, the angle, then the H and V skews; the compact reference point, when
 ///   shown, leads the first row. [`groups`](Self::groups) leaves out the rows of hidden groups. With
@@ -259,6 +408,10 @@ pub struct TransformFields<'a> {
     interpolation: Option<Bind<'a, Interpolation>>,
     unavailable: &'a [Interpolation],
     size_units: Option<&'a [Entry<UnitKind>]>,
+    /// The units menu of each length field, set by [`length_units`](Self::length_units).
+    length_units: Option<&'a [Entry<UnitKind>]>,
+    /// The document's resolution, set by [`pixels_per_inch`](Self::pixels_per_inch).
+    pixels_per_inch: Option<f64>,
     enabled: bool,
     relative: Option<Bind<'a, bool>>,
     reference_toggle: Option<Bind<'a, bool>>,
@@ -267,6 +420,10 @@ pub struct TransformFields<'a> {
     edit_target: Option<egui::IdSalt>,
     /// The decimals of the length fields, set by [`length_decimals`](Self::length_decimals).
     length_decimals: Option<fn(UnitKind) -> usize>,
+    /// The decimals of X and Y alone, set by [`position_decimals`](Self::position_decimals).
+    position_decimals: Option<fn(UnitKind) -> usize>,
+    /// The step of the length fields, set by [`length_steps`](Self::length_steps).
+    length_steps: Option<fn(UnitKind) -> f64>,
 }
 
 impl<'a> TransformFields<'a> {
@@ -287,12 +444,16 @@ impl<'a> TransformFields<'a> {
             interpolation: None,
             unavailable: &[],
             size_units: None,
+            length_units: None,
+            pixels_per_inch: None,
             enabled: true,
             relative: None,
             reference_toggle: None,
             document: None,
             edit_target: None,
             length_decimals: None,
+            position_decimals: None,
+            length_steps: None,
         }
     }
 
@@ -339,7 +500,8 @@ impl<'a> TransformFields<'a> {
         self
     }
 
-    /// The Δ toggle between X and Y: X and Y show and move the reference point's offset while it is on.
+    /// The Δ toggle between X and Y: X and Y show and move the reference point's offset while it is on. It
+    /// is disabled while the reference point is on none of the box's nine points.
     pub fn relative(mut self, on: Bind<'a, bool>) -> Self {
         self.relative = Some(on);
         self
@@ -371,9 +533,27 @@ impl<'a> TransformFields<'a> {
         self
     }
 
-    /// The units of the W and H menu, the current one checked.
+    /// The units of the W and H menu, the current one checked. An empty list opens no menu, not even the edit menu.
     pub fn size_units(mut self, units: &'a [Entry<UnitKind>]) -> Self {
         self.size_units = Some(units);
+        self
+    }
+
+    /// Gives X, Y, W and H each a units menu of their own, in place of the edit menu and of the W and H menu of
+    /// [`size_units`](Self::size_units): the field's unit is checked and a pick is
+    /// [`TransformFieldsOutput::length_unit_picked`]. The host shows each field in its own unit through the two axes
+    /// of [`rulers`](Self::rulers) (X, Y) and [`SizeUnit::length`] (W, H). An empty list opens no menu at all, for
+    /// fields that only read for now.
+    pub fn length_units(mut self, units: &'a [Entry<UnitKind>]) -> Self {
+        self.length_units = Some(units);
+        self
+    }
+
+    /// The document's resolution, which a length typed in another unit converts through. Without it the resolution is
+    /// the one the X ruler's unit implies, and 72 for a ruler in pixels. A value that is not finite or not above 0
+    /// counts as no call; one below 1 converts as 1, as in [`UnitKind::to_pixels`].
+    pub fn pixels_per_inch(mut self, resolution: f64) -> Self {
+        self.pixels_per_inch = Some(resolution).filter(|v| v.is_finite() && *v > 0.0);
         self
     }
 
@@ -393,10 +573,27 @@ impl<'a> TransformFields<'a> {
     }
 
     /// The most decimals X, Y and a length W or H show for their unit, in place of the unit's own
-    /// ([`UnitKind::decimals`]): `rule(UnitKind::Millimetres)` returning 4 shows a 100 pt side as 35.2778 mm. A
-    /// one-step value within half the last decimal shown of the current one is no change.
+    /// ([`UnitKind::decimals`]): `rule(UnitKind::Millimetres)` returning 4 shows a 100 pt side as 35.2778 mm. An
+    /// entered value within half the last decimal shown of the current one is no change.
     pub fn length_decimals(mut self, rule: fn(UnitKind) -> usize) -> Self {
         self.length_decimals = Some(rule);
+        self
+    }
+
+    /// What an arrow key, a wheel notch or a scrubbed point changes X, Y and a length W or H by, in the field's unit, in
+    /// place of one whole unit: with [`UnitKind::step`] a field in centimeters moves by 0.1 cm and one in millimeters by
+    /// 1 mm. Each field asks `rule` for its own unit. A step smaller than the last decimal shown is that decimal, and one
+    /// that is not a positive number keeps the whole unit. Percentages, the angle and the skews keep their step of 1.
+    pub fn length_steps(mut self, rule: fn(UnitKind) -> f64) -> Self {
+        self.length_steps = Some(rule);
+        self
+    }
+
+    /// The most decimals X and Y show for their unit, in place of [`length_decimals`](Self::length_decimals) and the
+    /// unit's own; W and H keep theirs. `rule(UnitKind::Pixels)` returning 2 shows a reference point on a half pixel
+    /// as 257.5.
+    pub fn position_decimals(mut self, rule: fn(UnitKind) -> usize) -> Self {
+        self.position_decimals = Some(rule);
         self
     }
 
@@ -417,12 +614,16 @@ impl<'a> TransformFields<'a> {
             interpolation,
             unavailable,
             size_units,
+            length_units,
+            pixels_per_inch,
             enabled,
             relative,
             reference_toggle,
             document,
             edit_target,
             length_decimals,
+            position_decimals,
+            length_steps,
         } = self;
         let env = Env::of(ui);
         let mut cells = Cells {
@@ -435,6 +636,8 @@ impl<'a> TransformFields<'a> {
             interpolation,
             unavailable,
             size_units,
+            length_units,
+            pixels_per_inch,
             start,
             size_unit,
             rulers,
@@ -448,6 +651,8 @@ impl<'a> TransformFields<'a> {
             document,
             edit_target,
             length_decimals,
+            position_decimals,
+            length_steps,
             out: Out::default(),
         };
         let response = if bar {
@@ -455,8 +660,20 @@ impl<'a> TransformFields<'a> {
         } else {
             FieldGroup::new(label).enabled(enabled).show(ui, |ui, cx| cells.rows(ui, cx)).output
         };
-        let Out { events, sources, unit_picked, linked, interpolation, relative, reference_shown, submitted, link } = cells.out;
-        TransformFieldsOutput { response, events, unit_picked, linked, interpolation, relative, reference_shown, sources, submitted, link }
+        let Out { events, sources, unit_picked, length_unit_picked, linked, interpolation, relative, reference_shown, submitted, link } = cells.out;
+        TransformFieldsOutput {
+            response,
+            events,
+            unit_picked,
+            length_unit_picked,
+            linked,
+            interpolation,
+            relative,
+            reference_shown,
+            sources,
+            submitted,
+            link,
+        }
     }
 }
 
@@ -468,6 +685,7 @@ struct Out {
     submitted: Option<(TransformField, craft_keymap::Mods)>,
     link: Option<TransformField>,
     unit_picked: Option<UnitKind>,
+    length_unit_picked: Option<(TransformField, UnitKind)>,
     linked: Option<bool>,
     interpolation: Option<Interpolation>,
     relative: Option<bool>,
@@ -485,6 +703,8 @@ struct Cells<'a> {
     interpolation: Option<Bind<'a, Interpolation>>,
     unavailable: &'a [Interpolation],
     size_units: Option<&'a [Entry<UnitKind>]>,
+    length_units: Option<&'a [Entry<UnitKind>]>,
+    pixels_per_inch: Option<f64>,
     start: Rect,
     size_unit: SizeUnit,
     rulers: CanvasRulers,
@@ -498,6 +718,8 @@ struct Cells<'a> {
     document: Option<craft_behavior::kurbo::Size>,
     edit_target: Option<egui::IdSalt>,
     length_decimals: Option<fn(UnitKind) -> usize>,
+    position_decimals: Option<fn(UnitKind) -> usize>,
+    length_steps: Option<fn(UnitKind) -> f64>,
     out: Out,
 }
 
@@ -536,7 +758,8 @@ fn empty(ui: &mut Ui) {
 
 /// The pass's shared facts, read before the cells.
 struct Pass {
-    before: TransformRow,
+    /// The row before the pass.
+    open: OpenRow,
     conversion: Conversion,
     bases: Bases,
     /// The row binding read no value: the fields show nothing, while gestures still start from the start box.
@@ -562,17 +785,21 @@ impl Cells<'_> {
             document: self.document,
             relative,
             length_decimals: self.length_decimals,
+            pixels_per_inch: self.pixels_per_inch,
+            position_decimals: self.position_decimals,
+            length_steps: self.length_steps,
         };
         // A new edit target's fields read its own row and start box: the gestures begun for the old target are forgotten.
         let shown = cx.memory::<ShownTarget>();
         let target_changed = shown.0 != self.edit_target;
-        let bases = if !target_changed {
+        let mut bases = if !target_changed {
             cx.memory::<Bases>().clone()
         } else {
             shown.0 = self.edit_target;
             Bases::default()
         };
-        Pass { before, conversion, bases, blank }
+        let open = bases.open(before, self.start);
+        Pass { open, conversion, bases, blank }
     }
 
     /// Writes `event` to the row and adds it, with the part it came from, to the pass's.
@@ -611,24 +838,27 @@ impl Cells<'_> {
     fn field(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &mut Pass, field: TransformField, form: Form) {
         let (side, name) = self.side_and_name(field, form);
         let sizing = form.sizing();
-        // A running gesture of this field is shown the value it began from, read against the start box it began with:
+        // A running gesture of this field is shown the value of the pass it began in, read against its start box then:
         // the host's write-back of the gesture's own values, or a start box it moves with them, must not look like the
         // app changing the field under it.
-        let running = pass.bases.0[field as usize];
-        let began = running.map(|(.., rect)| Conversion { rect, ..pass.conversion.clone() });
+        let running = pass.bases.running[field as usize];
+        let began = running.map(|base| Conversion { rect: base.rect, ..pass.conversion.clone() });
         let conversion = began.as_ref().unwrap_or(&pass.conversion);
         let (kind, decimals) = conversion.format(field);
         let bound = conversion.bound(field);
-        let basis = running.map_or(pass.before, |(_, row, _)| row);
-        let current = conversion.shown_row(&basis, field);
+        let step = conversion.step(field);
+        let given = running.map_or(pass.open, |base| base.given);
+        let current = conversion.shown_open(&given, field);
         let codec = conversion.codec(&self.units, field);
         let unit = Label::from(self.units.symbol(kind));
         let percent = kind == UnitKind::Percent;
-        let menu = self.size_units.filter(|_| matches!(field, TransformField::W | TransformField::H));
+        let own_units = self.length_units.filter(|_| field.is_size() || matches!(field, TransformField::X | TransformField::Y));
+        let menu = own_units.or(self.size_units.filter(|_| field.is_size()));
         let mut events = EditEvents::new();
         let mut picked = None;
         let mut submit = None;
         let mut link_pressed = false;
+        let mut stepped = false;
         let shown_value = (!pass.blank).then_some(current);
         Field::new(name.clone()).id_salt(field.key()).enabled(self.enabled).side(side).sizing(sizing).show(ui, |ui, _| {
             let mut number = NumberField::new(name.clone(), Bind::given(shown_value))
@@ -637,6 +867,9 @@ impl Cells<'_> {
                 .unit(unit.clone())
                 .scrub_by_label()
                 .sizing(sizing);
+            if let Some(step) = step {
+                number = number.step(step);
+            }
             if percent {
                 number = number.commit_decimals(decimals);
             }
@@ -650,12 +883,17 @@ impl Cells<'_> {
             events = shown.edit.events.clone();
             submit = shown.edit.submitted.then_some(shown.edit.submit_mods);
             link_pressed = shown.link;
-            if let Some(entries) = menu {
+            stepped = shown.stepped;
+            if let Some(entries) = menu.filter(|entries| !entries.is_empty()) {
                 let entries: Vec<Entry<UnitKind>> = entries.iter().map(|entry| entry.clone().checked(entry.value() == Some(&kind))).collect();
                 picked = Menu::context(name.clone(), &shown.edit.response).values().pick(ui, &entries).picked;
             }
         });
-        self.out.unit_picked = self.out.unit_picked.or(picked);
+        if own_units.is_some() {
+            self.out.length_unit_picked = self.out.length_unit_picked.or(picked.map(|unit| (field, unit)));
+        } else {
+            self.out.unit_picked = self.out.unit_picked.or(picked);
+        }
         if let Some(mods) = submit {
             self.out.submitted = self.out.submitted.or(Some((field, mods)));
         }
@@ -663,27 +901,61 @@ impl Cells<'_> {
             self.out.link = self.out.link.or(Some(field));
         }
         let places = i32::try_from(decimals).unwrap_or(0);
+        let rounding = 0.5 * 10f64.powi(-places);
+        // A one-step value that the field's rounding leaves where it was is no change, unless a step made it: a step to
+        // the next multiple may be shorter than the rounding (7.0556, shown as 7.06, goes up to 7.06), and dropping it
+        // would leave every later press at the same value. On a side too thin to show, a step to 0 would collapse the box
+        // and one to the end of the range would scale the linked side to its limit: neither applies.
+        let steps_to = |value: f64| stepped && !(field.is_size() && (value == 0.0 || value.abs() >= bound));
+        // Each value counts as an edit from the one before it, so Up and Down in one pass end where they began, and a
+        // gesture begins from the last one. Every box is made from the pass's. A step that ends a gesture counts from the
+        // value the gesture left: `current` is the one it was given at first.
+        let (mut held, mut row) = (current, pass.open);
         for event in events {
-            let lifted = lift(&mut pass.bases, &pass.before, conversion, field, event, current, 0.5 * 10f64.powi(-places));
-            if let Some(lifted) = lifted {
-                self.report(cx, lifted, TransformSource::Field(field));
+            match event {
+                EditEvent::Set { after: Some(value), .. } => {
+                    let least = if steps_to(value) { rounding * STEP_NOISE } else { rounding };
+                    if (value - held).abs() < least {
+                        continue;
+                    }
+                    held = value;
+                }
+                EditEvent::Commit { after: Some(value), .. } | EditEvent::Cancel { before: Some(Mixed::Same(Some(value))), .. } => held = value,
+                _ => {}
             }
+            let Some((lifted, left)) = lift(&mut pass.bases, &row, &pass.open, &given, conversion, field, event) else { continue };
+            if let Some(left) = left {
+                pass.bases.keep(left);
+                if !matches!(lifted, EditEvent::Update { .. }) {
+                    row = left;
+                }
+            }
+            self.report(cx, lifted, TransformSource::Field(field));
         }
     }
 
     /// The reference point picker, taking input when `live`; a pick moves the reference point to that point of the box.
-    fn reference(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &Pass, compact: bool, live: bool) {
-        let anchor = pass.before.state.anchor_of_pivot().unwrap_or(Anchor9::Centre);
+    /// A reference point on none of the nine points picks no cell.
+    fn reference(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &mut Pass, compact: bool, live: bool) {
+        let anchor = pass.open.open.state.anchor_of_pivot();
         let mut picker =
-            ReferencePoint::new(self.words.reference.clone(), Bind::given(Some(anchor))).enabled(self.enabled && live).look(self.reference_look);
+            ReferencePoint::new(self.words.reference.clone(), Bind::given(anchor)).enabled(self.enabled && live).look(self.reference_look);
         if compact {
             picker = picker.compact();
         }
         let shown = picker.show(ui);
         let Some(picked) = shown.value().copied().flatten() else { return };
-        let before = pass.before;
-        let state = BoxState::new(before.state.quad, before.state.point_at(picked));
-        let event = EditEvent::set(Mixed::Same(before), TransformRow { state, ..before }, self.name.clone(), None);
+        let before = pass.open;
+        // The open box moves so that its picked point is on the flat one, which stays where it is.
+        let (open, shown) = (before.open.state, before.row().state);
+        let (from, pivot) = (open.point_at(picked), shown.point_at(picked));
+        let state = BoxState::new(open.quad, from).moved(pivot - from);
+        let fold = if before.is_flat() { BoxState::new(before.fold.quad, pivot) } else { state };
+        let aside = [0, 1].map(|axis| before.aside[axis] || before.flat[axis].is_some());
+        let held = BoxState::new(shown.quad, pivot);
+        let left = OpenRow { open: TransformRow { state, ..before.open }, fold, held, aside, ..before };
+        pass.bases.keep(left);
+        let event = EditEvent::set(Mixed::Same(before.row()), left.row(), self.name.clone(), None);
         self.report(cx, event, TransformSource::Reference);
     }
 
@@ -715,13 +987,14 @@ impl Cells<'_> {
         }
     }
 
-    /// The Δ toggle between X and Y; shown when the host gave the `relative` binding.
-    fn relative_toggle(&mut self, ui: &mut Ui) {
+    /// The Δ toggle between X and Y; shown when the host gave the `relative` binding. Disabled, keeping its state, while
+    /// the reference point is on none of the box's nine points.
+    fn relative_toggle(&mut self, ui: &mut Ui, pass: &Pass) {
         let Some(bind) = self.relative.as_mut() else { return };
         let toggled = ToggleButton::new(self.words.relative.clone(), bind.reborrowed())
             .icon(IconId::new("triangle"))
             .icon_only()
-            .enabled(self.enabled)
+            .enabled(self.enabled && pass.open.open.state.anchor_of_pivot().is_some())
             .show(ui);
         if let Some(on) = toggled.value().copied() {
             self.out.relative = Some(on);
@@ -864,7 +1137,7 @@ impl Cells<'_> {
 
     /// The panel form's leading cell of a row, while the reference point shows: the point on the first row, an empty
     /// cell below it.
-    fn lead(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &Pass, first: &mut bool) {
+    fn lead(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &mut Pass, first: &mut bool) {
         if !self.groups.reference {
             return;
         }
@@ -889,11 +1162,11 @@ impl Cells<'_> {
         };
         if divide(ui, groups.reference) {
             let live = self.reference_check(ui, cx);
-            self.reference(ui, cx, &pass, true, live);
+            self.reference(ui, cx, &mut pass, true, live);
         }
         if groups.position {
             self.field(ui, cx, &mut pass, TransformField::X, Form::Bar);
-            self.relative_toggle(ui);
+            self.relative_toggle(ui, &pass);
             self.field(ui, cx, &mut pass, TransformField::Y, Form::Bar);
             any.set(true);
         }
@@ -918,45 +1191,45 @@ impl Cells<'_> {
     }
 }
 
-/// A field's event as an event of the row. Every value of a gesture is made from the row the gesture began from; a
-/// cancel restores that row only while the fields still hold the gesture's base and the field's cancel restores
-/// something (a new edit target clears the bases, also when the earlier target is shown again; a document that moved
-/// restores nothing). A one-step value that the field's rounding leaves where it was (within `tolerance` of `current`)
-/// is no change.
+/// The share of a field's rounding under which a step is no change: the float noise of a skew read back at its limit.
+const STEP_NOISE: f64 = 1e-6;
+
+/// A field's event as an event of the row, and the row it leaves when it changes the row. `before` is the row the event
+/// starts from, `from` the one its box is made from and `given` the one whose value the field was given this pass. Every
+/// value of a gesture is made from the `from` it began with; a cancel restores the row it began from only while the
+/// fields still hold the gesture's base and the field's cancel restores something (a new edit target clears the bases,
+/// also when the earlier target is shown again; a document that moved restores nothing).
 fn lift(
     bases: &mut Bases,
-    before: &TransformRow,
+    before: &OpenRow,
+    from: &OpenRow,
+    given: &OpenRow,
     conversion: &Conversion,
     field: TransformField,
     event: EditEvent<Option<f64>>,
-    current: f64,
-    tolerance: f64,
-) -> Option<EditEvent<TransformRow>> {
-    let slot = field as usize;
+) -> Option<(EditEvent<TransformRow>, Option<OpenRow>)> {
     match event {
         EditEvent::Begin { id, label, doc_key, .. } => {
-            bases.0[slot] = Some((id, *before, conversion.rect));
-            Some(EditEvent::begin(id, Mixed::Same(*before), label, doc_key))
+            bases.running[field as usize] = Some(Base { id, began: *before, from: *from, given: *given, rect: conversion.rect, kept: bases.flat });
+            Some((EditEvent::begin(id, Mixed::Same(before.row()), label, doc_key), None))
         }
         EditEvent::Update { id, value: Some(value), .. } => {
-            let origin = bases.origin(field, id, before);
-            Some(EditEvent::update(id, conversion.row(&origin, field, value)))
+            let from = bases.of(field, id).map_or(*from, |base| base.from);
+            let left = conversion.edit_open(&from, field, value);
+            Some((EditEvent::update(id, left.row()), Some(left)))
         }
         EditEvent::Commit { id, after: Some(value), .. } => {
-            let origin = bases.origin(field, id, before);
-            bases.0[slot] = None;
-            Some(EditEvent::commit(id, Mixed::Same(origin), conversion.row(&origin, field, value)))
+            let (began, from) = bases.end(field, id, true).map_or((*before, *from), |base| (base.began, base.from));
+            let left = conversion.edit_open(&from, field, value);
+            Some((EditEvent::commit(id, Mixed::Same(began.row()), left.row()), Some(left)))
         }
         EditEvent::Cancel { id, reason, before: restored, .. } => {
-            let origin = restored.and_then(|_| bases.0[slot].filter(|(of, ..)| *of == id).map(|(_, row, _)| Mixed::Same(row)));
-            bases.0[slot] = None;
-            Some(EditEvent::cancel(id, reason, origin))
+            let began = bases.end(field, id, restored.is_some()).filter(|_| restored.is_some()).map(|base| base.began);
+            Some((EditEvent::cancel(id, reason, began.map(|began| Mixed::Same(began.row()))), began))
         }
         EditEvent::Set { after: Some(value), label, doc_key, .. } => {
-            if (value - current).abs() < tolerance {
-                return None;
-            }
-            Some(EditEvent::set(Mixed::Same(*before), conversion.row(before, field, value), label, doc_key))
+            let left = conversion.edit_open(from, field, value);
+            Some((EditEvent::set(Mixed::Same(before.row()), left.row(), label, doc_key), Some(left)))
         }
         _ => None,
     }

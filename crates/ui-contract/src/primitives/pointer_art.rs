@@ -17,7 +17,7 @@ pub(crate) use art::Art;
 #[doc(hidden)]
 pub use art::raster_builds;
 use art::{Mark, Outline};
-use craft_behavior::{CountMark, CursorBadge, OutlineWeight, PaintedCursor, PointerGlyph, RingTone};
+use craft_behavior::{CountMark, CursorBadge, CursorIcon, OutlineWeight, PaintedCursor, PointerGlyph, RingTone};
 use craft_i18n::Direction;
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 use fit::Fit;
@@ -97,6 +97,8 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
         RingTone::Dark => (Color32::BLACK, Color32::from_white_alpha(TONED_HALO_ALPHA)),
         // design: allow[raw-colour/const](a brush ring toned by its backdrop is black or white for contrast over the artwork under it)
         RingTone::Light => (Color32::WHITE, Color32::from_black_alpha(TONED_HALO_ALPHA)),
+        // design: allow[raw-colour/const](a brush ring in fixed black and white has contrast over arbitrary artwork)
+        RingTone::BlackOnWhite => (Color32::BLACK, Color32::WHITE),
         _ if monochrome || matches!(cursor, PaintedCursor::BlackArrow | PaintedCursor::BadgedArrow { .. }) => {
             // design: allow[raw-colour/const](the monochrome drawing cursor uses fixed black and white for contrast over arbitrary artwork)
             if black { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) }
@@ -169,6 +171,7 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
             let hotspot = icon.as_ref().and_then(SvgIcon::tip).unwrap_or(*hotspot);
             tool(&pen, icon, hotspot, *badge, side);
         }
+        PaintedCursor::Badged { base: CursorIcon::Crosshair, badge, .. } => self::badge(&pen, v(CROSSHAIR_BADGE), *badge),
         PaintedCursor::Badged { badge, .. } => badge_beside(&pen, *badge),
         PaintedCursor::Turn { toward, .. } => turn(&pen, *toward),
         PaintedCursor::Distort { dir, .. } => distort(&pen, *dir),
@@ -176,7 +179,13 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
         PaintedCursor::TypeOn { path, .. } => type_on(&pen, *path),
         PaintedCursor::IBeam => i_beam_pointer(&pen),
         PaintedCursor::Locator => locator(&pen),
-        PaintedCursor::Arrow { hollow, toward, .. } => arrow(&pen, *hollow, *toward),
+        PaintedCursor::Arrow { hollow, toward, badge, .. } => {
+            // The arrow goes on top: a wide mark never covers it.
+            if let Some(badge) = badge {
+                self::badge(&pen, v(ARROW_BADGE), *badge);
+            }
+            arrow(&pen, *hollow, *toward);
+        }
         PaintedCursor::AnchorSelection { selected, .. } => anchor_selection(&pen, *selected, fit.or(badge_fit)),
         PaintedCursor::BlackArrow => arrow(&pen, false, None),
         PaintedCursor::BadgedArrow { badge, .. } => {
@@ -207,6 +216,9 @@ const TONED_HALO_ALPHA: u8 = 64;
 pub(crate) const ICON_UNITS: f32 = 24.0;
 /// Where a badge sits beside a system pointer arrow: toward its lower right.
 const BADGE_BESIDE: [f32; 2] = [12.0, 12.0];
+/// Where a badge sits beside the system crosshair: between its right and lower arms, which leave more room than the
+/// arrow's body.
+const CROSSHAIR_BADGE: [f32; 2] = [8.0, 9.0];
 /// Half the side of a badge glyph.
 const BADGE_HALF: f32 = 3.5;
 /// The scissors badge: how far its blades' ends sit from the axis, and the radius of its handle rings, as fractions of
@@ -720,16 +732,21 @@ pub(crate) fn tool(pen: &Pen, icon: Option<SvgIcon>, hotspot: Vec2, badge: Optio
     }
 }
 
-/// `icon` in `rect` in the mark colour, over copies of it a hairline off in each of eight directions in the halo.
+/// `icon` in `rect` in the mark colour, over copies of it a hairline off in each of eight directions in the halo. The
+/// white parts of an icon that has them (a page behind its lines) take the halo's color.
 fn icon_on_halo(pen: &Pen, rect: Rect, icon: SvgIcon) {
+    let marks = icon.marks();
+    // The halo may be translucent, so a fill would show through the white parts.
+    let icon = if marks.is_some() { icon.unfilled() } else { icon };
     for dx in [-1.0, 0.0, 1.0] {
         for dy in [-1.0, 0.0, 1.0] {
-            if dx != 0.0 || dy != 0.0 {
+            // The copy in place is under the marks: the others leave out the middle of a white part finer than the hairline.
+            if dx != 0.0 || dy != 0.0 || marks.is_some() {
                 pen.push(Mark::Icon(rect.translate(Vec2::new(dx, dy) * pen.thin), icon.clone(), pen.halo));
             }
         }
     }
-    pen.push(Mark::Icon(rect, icon, pen.fill));
+    pen.push(Mark::Icon(rect, marks.unwrap_or(icon), pen.fill));
 }
 
 /// The I-beam centred on the pointer: its stem, two serifs and the short tick across the stem that marks the baseline

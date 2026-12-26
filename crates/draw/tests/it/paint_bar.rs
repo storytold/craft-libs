@@ -42,7 +42,14 @@ struct Host {
 /// The bar's host, English whatever the machine's locale is: the trials type digits and read the digits the fields
 /// paint, so the number format has to be the one they write.
 fn english_host() -> Arc<craft_host::Host> {
-    Arc::new(craft_host::Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).lang(Lang::EN).build())
+    region_host("en")
+}
+
+/// An English host whose number format is the region `tag`'s, whatever the machine's region is.
+fn region_host(tag: &str) -> Arc<craft_host::Host> {
+    let (i18n, _) = craft_i18n::I18n::from_owned(Vec::new(), &["en"]);
+    i18n.set_format(craft_i18n::Format::from_tag(tag));
+    Arc::new(craft_host::Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).lang(Lang::EN).i18n(Arc::new(i18n)).build())
 }
 
 fn harness(tool: PaintTool, eraser: EraserMode, prepare: impl FnOnce(&mut PaintValues<u32>)) -> (Fixture, Rc<RefCell<Host>>) {
@@ -97,6 +104,13 @@ fn harness_with(tool: PaintTool, eraser: EraserMode, bar_fields: bool, prepare: 
 /// `number` with the system's decimal mark, which the fields read.
 fn local(number: &str) -> String {
     let mark = craft_i18n::Region::system().decimal.filter(|c| *c == ',').unwrap_or('.');
+    number.replace('.', &mark.to_string())
+}
+
+/// `number` with the decimal mark of [`english_host`]'s format, which the fields of [`harness`] read whatever the
+/// system's mark is.
+fn host_local(number: &str) -> String {
+    let (mark, _) = craft_i18n::Format::from_tag("en").separators();
     number.replace('.', &mark.to_string())
 }
 
@@ -755,6 +769,31 @@ fn opacity_and_flow_hold_one_to_a_hundred_percent_and_smoothing_still_takes_zero
     assert!(host.alerts.is_empty(), "and reports nothing: {:?}", host.alerts);
 }
 
+/// storytold/photocraft#28397: the Brush's Flow and Smoothing, emptied and committed, keep their value and report the
+/// field's range once. Its Opacity and the other tools' fields keep their value and report nothing.
+#[trial]
+fn an_emptied_brush_flow_or_smoothing_keeps_its_value_and_reports_the_range() {
+    let cases = [
+        (PaintTool::Brush, "Flow", Some(1.0..=100.0)),
+        (PaintTool::Brush, "Smoothing", Some(0.0..=100.0)),
+        (PaintTool::Brush, "Opacity", None),
+        (PaintTool::Eraser, "Flow", None),
+        (PaintTool::Pencil, "Smoothing", None),
+    ];
+    for (tool, label, range) in cases {
+        let (mut fixture, host) = harness(tool, EraserMode::Brush, |v| {
+            v.opacity = 0.5;
+            v.flow = 0.5;
+            v.smoothing.amount = 0.5;
+        });
+        type_into(&mut fixture, label, "");
+        let host = host.borrow();
+        assert_eq!(value_of(&host.values, label), 0.5, "{tool:?} {label}: keeps its value");
+        let reported: Vec<_> = host.alerts.iter().map(|alert| alert.range.clone()).collect();
+        assert_eq!(reported, Vec::from_iter(range), "{tool:?} {label}: what it reports");
+    }
+}
+
 /// storytold/photocraft#16807 and #16814: with `bar_fields` Opacity steps from 53 % by ten to 63 % on Shift+Up, takes
 /// no step from Page Up, and a drag on the field leaves it; without, Shift+Up goes to the next multiple of ten.
 #[trial]
@@ -848,7 +887,7 @@ fn the_eraser_has_an_angle_field_before_erase_to_history() {
     assert!(order.is_sorted(), "the gear, the Angle, Erase to History, then Pressure for Size: {order:?}");
 
     for mode in [EraserMode::Brush, EraserMode::Pencil] {
-        for (typed, kept, alerts, invalid) in [("400".to_owned(), 180.0, 1, 0), ("-45".to_owned(), -45.0, 0, 0), (local("45.5"), 45.0, 0, 1)] {
+        for (typed, kept, alerts, invalid) in [("400".to_owned(), 180.0, 1, 0), ("-45".to_owned(), -45.0, 0, 0), (host_local("45.5"), 45.0, 0, 1)] {
             let (mut fixture, host) = harness(PaintTool::Eraser, mode, |v| v.angle = 30.0);
             page_to_end(&mut fixture);
             type_into(&mut fixture, "Angle", &typed);
@@ -1051,7 +1090,8 @@ fn absolute_plus_in_opacity_is_opt_in_and_does_not_change_flow() {
     }
 }
 
-/// The bar of `tool` over `opacity`, with Opacity and Flow taking only digits, `-` and `%` as typed when `whole` is set.
+/// The bar of `tool` over `opacity`, with Opacity and Flow taking only digits, `-`, `%` and the locale's decimal separator
+/// as typed when `whole` is set.
 fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture, Rc<RefCell<Host>>) {
     let mut values = PaintValues::new(0u32);
     values.opacity = opacity;
@@ -1076,16 +1116,37 @@ fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture,
             alerts.extend(out.out_of_range);
         });
     });
+    fixture.host(english_host());
     fixture.in_room(Room::Window).settle();
     (fixture, host)
 }
 
-/// With whole-percent typing on (photocraft#17610), a letter or a decimal separator typed into Opacity or Flow never
-/// reaches the field, while digits, `-` and `%` still go in: "a7b" commits 7 and "5.5" commits 55, where the bar
-/// without it reads something else; "-1.5%" reads as -15 and reports the range alert, and "abc" leaves the text and
-/// the value as they were with no alert. A rejected key leaves focus free to move on with Tab.
+/// Whole-percent typing keeps the locale's own decimal separator and drops the other one (photocraft#28391): the own
+/// one rounds to a whole percent (5.5 to 6), the other never reaches the text (55), both without an alert.
 #[trial]
-fn whole_percent_typing_drops_letters_and_the_separator_from_opacity_and_flow() {
+fn whole_percent_typing_drops_only_the_separator_the_locale_does_not_use() {
+    for (region, own, other) in [("en", "5.5", "5,5"), ("de", "5,5", "5.5")] {
+        for label in ["Opacity", "Flow"] {
+            for (typed, kept) in [(own, 0.06), (other, 0.55)] {
+                let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, true, 0.5);
+                fixture.host(region_host(region));
+                fixture.settle();
+                type_into(&mut fixture, label, typed);
+                let host = host.borrow();
+                let value = if label == "Opacity" { host.values.opacity } else { host.values.flow };
+                assert!((value - kept).abs() < 1e-9, "{label} {typed}, region {region}: {value} != {kept}");
+                assert!(host.alerts.is_empty(), "{label} {typed}, region {region}: no alert");
+            }
+        }
+    }
+}
+
+/// With whole-percent typing on (photocraft#17610), a letter or the separator the locale does not use typed into Opacity
+/// or Flow never reaches the field, while digits, `-` and `%` still go in: "a7b" commits 7 and "5,5" commits 55; the
+/// bar without it reads the letters otherwise; "-1.5%" reads below the range and reports the range alert, and "abc" leaves
+/// the text and the value as they were with no alert. A rejected key leaves focus free to move on with Tab.
+#[trial]
+fn whole_percent_typing_drops_letters_and_the_other_separator_from_opacity_and_flow() {
     let typed_value = |label: &str, whole: bool, start: f64, typed: &str| {
         let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, whole, start);
         type_into(&mut fixture, label, typed);
@@ -1095,7 +1156,7 @@ fn whole_percent_typing_drops_letters_and_the_separator_from_opacity_and_flow() 
     };
     for label in ["Opacity", "Flow"] {
         for (start, typed, kept, alerts, filter_matters) in
-            [(0.01, "a7b", 0.07, 0, true), (0.07, "5.5", 0.55, 0, true), (1.0, "-1.5%", 0.01, 1, false), (0.42, "abc", 0.42, 0, false)]
+            [(0.01, "a7b", 0.07, 0, true), (0.07, "5,5", 0.55, 0, true), (1.0, "-1.5%", 0.01, 1, false), (0.42, "abc", 0.42, 0, false)]
         {
             let (value, reported) = typed_value(label, true, start, typed);
             assert!((value - kept).abs() < 1e-9, "{label} {typed}: {value} != {kept}");
@@ -1111,7 +1172,7 @@ fn whole_percent_typing_drops_letters_and_the_separator_from_opacity_and_flow() 
     let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
     fixture.click(&field);
     fixture.key(Key::A, Modifiers::COMMAND);
-    fixture.type_text("x.");
+    fixture.type_text("x,");
     fixture.settle();
     let typing = fixture.focused();
     let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
@@ -1132,8 +1193,9 @@ fn whole_percent_typing_leaves_smoothing_as_it_was() {
     assert!(amount < 0.1, "Smoothing reads the separator: {amount}");
 }
 
-/// Whole-percent typing filters only typed keys (photocraft#17610 measured typing alone): a pasted or composed "5.5"
-/// in Opacity or Flow, over 42 %, keeps its separator and reads as the bar without the filter reads it, never as 55.
+/// Whole-percent typing filters only typed keys (photocraft#17610 measured typing alone): a pasted or composed "5,5"
+/// (the separator the English host does not use) in Opacity or Flow, over 42 %, reads as the bar without the filter
+/// reads it, never as 55, which the typed-key rule would make of it.
 #[trial]
 fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
     const START: f64 = 0.42;
@@ -1146,51 +1208,71 @@ fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
             fixture.frame(frame);
         }
         fixture.settle();
+        // The draft before the commit: it must hold the text, so a path that discards the input cannot pass by
+        // leaving the starting value.
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}"));
+        let draft = fixture.tree().value_of(field.node).map(|text| text.to_string()).unwrap_or_default();
         fixture.key(Key::Enter, Modifiers::NONE);
         fixture.settle();
         let host = host.borrow();
-        if label == "Opacity" { host.values.opacity } else { host.values.flow }
+        (if label == "Opacity" { host.values.opacity } else { host.values.flow }, draft)
     };
-    let paste = || vec![vec![Event::Paste("5.5".to_owned())]];
-    let compose = || {
-        vec![
-            vec![Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None })],
-            vec![Event::Ime(ImeEvent::Commit("5.5".to_owned()))],
-        ]
+    let paste_of = |text: &'static str| move || vec![vec![Event::Paste(text.to_owned())]];
+    let compose_of = |text: &'static str| {
+        move || {
+            vec![
+                vec![Event::Ime(ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None })],
+                vec![Event::Ime(ImeEvent::Commit(text.to_owned()))],
+            ]
+        }
     };
+    let paste = paste_of("5,5");
+    let compose = compose_of("5,5");
     for label in ["Opacity", "Flow"] {
         for (how, events) in [("paste", &paste as &dyn Fn() -> Vec<Vec<Event>>), ("composition", &compose)] {
-            let filtered = entered(label, true, events);
-            let unfiltered = entered(label, false, events);
-            assert!((filtered - START).abs() > 1e-9, "{label} {how} of 5.5 changed the value: {filtered}");
-            assert!(filtered < 0.1, "{label} {how} of 5.5 dropped the separator: {filtered}");
+            let (filtered, draft) = entered(label, true, events);
+            let (unfiltered, _) = entered(label, false, events);
+            assert!(draft.contains("5,5"), "{label} {how} of 5,5 never reached the field: {draft:?}");
+            assert!((filtered - 0.55).abs() > 1e-9, "{label} {how} of 5,5 was filtered as typed keys: {filtered}");
             assert!((filtered - unfiltered).abs() < 1e-9, "{label} {how}: {filtered} != {unfiltered} without the filter");
+        }
+        // A valid "5.5" must reach the field and change the committed value, so the cases above cannot pass on a
+        // path that discards everything.
+        let paste_valid = paste_of("5.5");
+        let compose_valid = compose_of("5.5");
+        for (how, events) in [("paste", &paste_valid as &dyn Fn() -> Vec<Vec<Event>>), ("composition", &compose_valid)] {
+            let (filtered, draft) = entered(label, true, events);
+            let (unfiltered, _) = entered(label, false, events);
+            assert!(draft.contains("5.5"), "{label} {how} of 5.5 never reached the field: {draft:?}");
+            assert!((filtered - START).abs() > 1e-9, "{label} {how} of 5.5 left the value at {START}: {filtered}");
+            assert!((filtered - unfiltered).abs() < 1e-9, "{label} {how} of 5.5: {filtered} != {unfiltered} without the filter");
         }
         // A host may deliver a composition's text as a typed text in the pass the composition ends (the web host can):
         // that text keeps its separator too and never reads as 55.
         let at_once = || {
             vec![vec![
-                Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None }),
-                Event::Text("5.5".to_owned()),
-                Event::Ime(ImeEvent::Commit("5.5".to_owned())),
+                Event::Ime(ImeEvent::Preedit { text: "5,5".to_owned(), active_range_chars: None }),
+                Event::Text("5,5".to_owned()),
+                Event::Ime(ImeEvent::Commit("5,5".to_owned())),
             ]]
         };
-        let filtered = entered(label, true, &at_once);
-        let unfiltered = entered(label, false, &at_once);
-        assert!((filtered - 0.55).abs() > 1e-9, "{label} one-pass composition of 5.5 never reads as 55: {filtered}");
+        let (filtered, draft) = entered(label, true, &at_once);
+        let (unfiltered, _) = entered(label, false, &at_once);
+        assert!(draft.contains("5,5"), "{label} one-pass composition of 5,5 never reached the field: {draft:?}");
+        assert!((filtered - 0.55).abs() > 1e-9, "{label} one-pass composition of 5,5 never reads as 55: {filtered}");
         assert!((filtered - unfiltered).abs() < 1e-9, "{label} one-pass composition: {filtered} != {unfiltered} without the filter");
         // The same with an empty end, so the typed text is the composition's only payload.
         let text_only = || {
             vec![vec![
-                Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None }),
-                Event::Text("5.5".to_owned()),
+                Event::Ime(ImeEvent::Preedit { text: "5,5".to_owned(), active_range_chars: None }),
+                Event::Text("5,5".to_owned()),
                 Event::Ime(ImeEvent::Commit(String::new())),
             ]]
         };
-        let filtered = entered(label, true, &text_only);
-        let unfiltered = entered(label, false, &text_only);
-        assert!((filtered - START).abs() > 1e-9, "{label} composed text alone changed the value: {filtered}");
-        assert!(filtered < 0.1, "{label} composed text alone kept its separator: {filtered}");
+        let (filtered, draft) = entered(label, true, &text_only);
+        let (unfiltered, _) = entered(label, false, &text_only);
+        assert!(draft.contains("5,5"), "{label} composed text alone never reached the field: {draft:?}");
+        assert!((filtered - 0.55).abs() > 1e-9, "{label} composed text alone was filtered as typed keys: {filtered}");
         assert!((filtered - unfiltered).abs() < 1e-9, "{label} composed text alone: {filtered} != {unfiltered} without the filter");
     }
 }
@@ -1216,7 +1298,7 @@ fn whole_percent_typing_drops_letters_without_an_alert() {
 }
 
 /// An IME deletion alone is no composition (a mobile keyboard's backspace can arrive as one): typing that shares its
-/// pass is still filtered, so ".5" typed after "55" in the same pass drops the separator and reads 555, which the
+/// pass is still filtered, so "a5" typed after "55" in the same pass drops the letter and reads 555, which the
 /// field holds at 100 %.
 #[trial]
 fn whole_percent_typing_filters_text_typed_beside_an_ime_deletion() {
@@ -1226,12 +1308,12 @@ fn whole_percent_typing_filters_text_typed_beside_an_ime_deletion() {
     fixture.key(Key::A, Modifiers::COMMAND);
     fixture.type_text("55");
     fixture.settle();
-    fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurrounding { before_chars: 0, after_chars: 0 }), Event::Text(".5".to_owned())]);
+    fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurrounding { before_chars: 0, after_chars: 0 }), Event::Text("a5".to_owned())]);
     fixture.settle();
     fixture.key(Key::Enter, Modifiers::NONE);
     fixture.settle();
     let opacity = host.borrow().values.opacity;
-    assert!((opacity - 1.0).abs() < 1e-9, "the separator typed beside a deletion is dropped (555 holds at 100 %): {opacity}");
+    assert!((opacity - 1.0).abs() < 1e-9, "the letter typed beside a deletion is dropped (555 holds at 100 %): {opacity}");
 }
 
 /// The Opacity field takes the document key the host gives it (photocraft#17611): asking for the keyboard there
@@ -1402,7 +1484,7 @@ fn the_mixer_bars_smoothing_and_angle_keep_their_measured_ranges() {
 
     // (typed, kept, range alerts, invalid-entry alerts)
     let cases: [(String, f64, usize, usize); 4] =
-        [("400".into(), 180.0, 1, 0), ("-200".into(), -180.0, 1, 0), (local("45.5"), 45.0, 0, 1), ("abc".into(), 12.0, 0, 1)];
+        [("400".into(), 180.0, 1, 0), ("-200".into(), -180.0, 1, 0), (host_local("45.5"), 45.0, 0, 1), ("abc".into(), 12.0, 0, 1)];
     for (typed, kept, alerts, invalid) in cases {
         let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| v.angle = 12.0);
         page_to_end(&mut fixture);
@@ -1414,5 +1496,32 @@ fn the_mixer_bars_smoothing_and_angle_keep_their_measured_ranges() {
         for alert in host.alerts.iter().chain(&host.invalid) {
             assert_eq!(alert.range, -180.0..=180.0, "Angle: {typed:?}: the alert names -180 to 180");
         }
+    }
+}
+
+/// photocraft#27463: while the host's smoothing is off, the Smoothing field is greyed on every bar and neither typing
+/// nor a drag on its handle edits it; switched on again it holds the same amount. The options gear stays usable.
+#[trial]
+fn smoothing_switched_off_greys_only_its_field() {
+    for tool in [PaintTool::Brush, PaintTool::Pencil, PaintTool::Eraser, PaintTool::MixerBrush] {
+        let (mut fixture, host) = harness(tool, EraserMode::Brush, |v| {
+            v.smoothing.enabled = false;
+            v.smoothing.amount = 0.4;
+        });
+        if tool == PaintTool::MixerBrush {
+            page_to_end(&mut fixture);
+        }
+        assert!(disabled(&fixture, "Smoothing"), "{tool:?}: greyed while off");
+        assert!(!disabled(&fixture, "Smoothing options"), "{tool:?}: the gear stays usable");
+        type_into(&mut fixture, "Smoothing", "80");
+        fixture.drag_at(handle_of(&fixture, "Smoothing"), egui::Vec2::new(60.0, 0.0)).settle();
+        assert!(host.borrow().edits.is_empty(), "{tool:?}: a greyed field takes no input");
+
+        host.borrow_mut().values.smoothing.enabled = true;
+        fixture.idle(3);
+        assert!(!disabled(&fixture, "Smoothing"), "{tool:?}: usable again once on");
+        assert_eq!(host.borrow().values.smoothing.amount, 0.4, "{tool:?}: with the same amount");
+        type_into(&mut fixture, "Smoothing", "80");
+        assert!(host.borrow().values.smoothing.amount > 0.4, "{tool:?}: and it takes input");
     }
 }

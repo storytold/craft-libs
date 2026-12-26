@@ -8,7 +8,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
@@ -22,6 +22,10 @@ const MAX_TYPES: usize = 128;
 
 /// The pasteboard's change count recorded after this process's last write, by any `SystemClipboard` of the process.
 static CHANGE: Mutex<Option<isize>> = Mutex::new(None);
+
+pub(in crate::clipboard) fn sequence() -> Option<u64> {
+    autoreleasepool(|_| u64::try_from(NSPasteboard::generalPasteboard().changeCount()).ok())
+}
 
 /// The pasteboard needs no state of its own: the general pasteboard and [`CHANGE`] are the process's.
 pub(super) struct State;

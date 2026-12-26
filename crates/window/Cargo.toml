@@ -14,6 +14,9 @@ ui = ["dep:egui"]
 # and Core Graphics' key state. `native_menu`: the application menu bar
 # on macOS (other platforms build the same API as no-ops).
 appkit = ["dep:objc2", "dep:objc2-app-kit", "dep:objc2-core-graphics", "dep:objc2-foundation", "dep:muda", "dep:craft-appkit"]
+# `watch_caps_lock`: Caps Lock in a native Wayland window, read on the window's own connection (Linux). It links
+# libwayland-client, so a build without it needs no Wayland development files and reads Caps Lock on X11 only.
+wayland = ["dep:craft-wayland", "dep:raw-window-handle"]
 
 [dependencies]
 egui = { workspace = true, optional = true }
@@ -25,10 +28,17 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 # Only Linux and the BSDs probe a Wayland compositor; everywhere else the frame is the OS's.
-# `caps_lock` reads the XKB lock state of an X11 window (XWayland included) over x11rb.
+# `caps_lock` reads the XKB lock state of an X11 window (XWayland included) over x11rb, and `native::X11Window` marks a
+# floating window as the main window's, whose handle `raw-window-handle` gives.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
 wayland-client = "0.31"
 x11rb = { version = "0.13", default-features = false, features = ["xkb"] }
+raw-window-handle = "0.6"
+
+# `watch_caps_lock` (feature `wayland`); craft-wayland holds the `unsafe` calls.
+[target.'cfg(target_os = "linux")'.dependencies]
+craft-wayland = { workspace = true, optional = true }
+raw-window-handle = { version = "0.6", optional = true }
 
 # `mac::set_movable` (`NSWindow.movable`), `mac::measure` (button frames, OS version), `system::SystemWindows`
 # (`NSEvent` pointer, buttons and modifiers, `NSScreen` for the primary screen, `CGEventSourceKeyState` for a key),
@@ -37,7 +47,7 @@ x11rb = { version = "0.13", default-features = false, features = ["xkb"] }
 craft-appkit = { workspace = true, optional = true }
 muda = { version = "0.21.2", default-features = false, optional = true }
 objc2 = { version = "0.6.4", default-features = false, features = ["std"], optional = true }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSPanel", "NSColorPanel", "NSColor", "NSColorSpace", "NSResponder", "NSScreen", "NSTextInputContext", "NSUserInterfaceLayout", "NSView", "NSWindow"], optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSButton", "NSCell", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSPanel", "NSColorPanel", "NSColor", "NSColorSpace", "NSResponder", "NSScreen", "NSTextInputContext", "NSUserInterfaceLayout", "NSView", "NSWindow"], optional = true }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEventSource", "CGEventTypes", "CGRemoteOperation"], optional = true }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSEnumerator", "NSGeometry", "NSLocale", "NSProcessInfo", "NSString"], optional = true }
 
@@ -59,8 +69,9 @@ path = "tests/mac_screens.rs"
 harness = false
 required-features = ["appkit"]
 
-# `mac_screens` lists the displays through Core Graphics, as winit does.
+# `mac_screens` lists the displays through Core Graphics, as winit does, and opens windows around a view controller.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSViewController"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDirectDisplay"] }
 
 [target.'cfg(windows)'.dev-dependencies]

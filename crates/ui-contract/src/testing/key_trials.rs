@@ -1,15 +1,19 @@
 //! Trials of the bare-Tab chrome toggle: when a Tab press toggles a window's panels and when it moves focus.
 
 use crate::runtime::commands::{AppCatalog, ChromeCommand, CommandInput, CommandSet as _, EditCommands, TypingRule};
+use crate::runtime::egui::fixture::{focus as focus_in_egui, layer_of};
 use crate::runtime::env::RootEnv;
-use crate::runtime::focus::{FocusTarget, KeyUse, request};
+use crate::runtime::focus::{
+    FocusTarget, KeyUse, enter_row, focused_stop, give_back_bar, host_empty_canvas, leave_row, request, roving_move, take_for_bar,
+};
 use crate::runtime::frame::{ChromeToggle, take_output};
 use crate::runtime::keys::{focus_holds, intents_of, take_shortcuts};
-use crate::testing::focus::{Stop, egui_focused, key_release, named_id, press_shape, register_stop, widget};
+use crate::runtime::replay;
+use crate::testing::focus::{Group, Stop, egui_focused, key_release, named_id, press_part, press_shape, register_group, register_stop, widget};
 use crate::testing::input::{key_press, key_repeat};
-use crate::testing::pointer::click;
+use crate::testing::pointer::{click, moved, press as pointer_press, release};
 use crate::testing::{Frames, trial};
-use craft_behavior::{Input, Intent, Sense};
+use craft_behavior::{Arrows, Input, Intent, MoveMods, NavMove, NavShape, PartKey, PartRef, Roving, Sense};
 use craft_keymap::{Chord, Overrides};
 use egui::{Id, Key, Modifiers, Rect, Ui, ViewportId};
 use std::cell::Cell;
@@ -117,6 +121,244 @@ fn tab_toggles_from_a_pressed_component_and_moves_focus_from_a_requested_one() {
     assert_ne!(egui_focused(&frames.ctx), Some(id("other")), "focus left the component");
 }
 
+/// How the user reached a component decides its Tab, also after a menu bar took the focus from it and gave it back: a
+/// pressed one leaves Tab to the panels' toggle, one a request reached last moves the focus on, and a press on one that
+/// has the focus already makes it a pressed one.
+#[trial]
+fn a_component_the_menu_bar_gives_the_focus_back_to_keeps_what_tab_does_there() {
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&at);
+    let mut show = move |ui: &mut Ui| {
+        let rect = widget(ui, id("button"));
+        register_stop(ui.ctx(), Stop::new(id("button"), KeyUse::of(Input::Pointer)));
+        press_shape(ui, rect, Sense::CLICK | Sense::TAKE_FOCUS, id("button"));
+        seen.set(rect);
+        stop(ui, "bar", KeyUse::of(Input::Pointer));
+        stop(ui, "canvas", KeyUse::CANVAS);
+    };
+    let through_the_bar = |frames: &mut Frames, show: &mut dyn FnMut(&mut Ui)| {
+        take_for_bar(&frames.ctx, id("bar"), FocusTarget::Id(id("bar")));
+        frames.frame(Vec::new(), &mut *show);
+        assert_eq!(egui_focused(&frames.ctx), Some(id("bar")), "the bar takes the focus");
+        assert!(give_back_bar(&frames.ctx), "the bar has a component to give the focus back to");
+        frames.frame(Vec::new(), &mut *show);
+        take_output(&frames.ctx);
+        assert_eq!(egui_focused(&frames.ctx), Some(id("button")), "the button has the focus again");
+    };
+    let mut frames = shown(true, &mut show);
+    click(&mut frames, at.get().center(), &mut show);
+    through_the_bar(&mut frames, &mut show);
+    assert_eq!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE), [(ViewportId::ROOT, ChromeToggle::Panels)], "a pressed component");
+
+    focus_on(&mut frames, &mut show, "canvas");
+    focus_on(&mut frames, &mut show, "button");
+    through_the_bar(&mut frames, &mut show);
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "a requested component");
+    assert_eq!(egui_focused(&frames.ctx), Some(id("bar")), "Tab moved the focus on");
+
+    focus_on(&mut frames, &mut show, "button");
+    click(&mut frames, at.get().center(), &mut show);
+    take_output(&frames.ctx);
+    assert_eq!(
+        press(&mut frames, &mut show, Key::Tab, Modifiers::NONE),
+        [(ViewportId::ROOT, ChromeToggle::Panels)],
+        "a press on the requested component that has the focus"
+    );
+}
+
+/// The app gives its own widget the focus through egui, so nothing says how the user reached it and Tab moves on. A
+/// press on the widget then makes it a pressed one.
+#[trial]
+fn a_press_on_the_app_s_own_focused_widget_leaves_tab_to_the_panels() {
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&at);
+    let mut show = move |ui: &mut Ui| {
+        seen.set(widget(ui, id("own")));
+        stop(ui, "button", KeyUse::of(Input::Pointer));
+        stop(ui, "canvas", KeyUse::CANVAS);
+    };
+    for pressed in [false, true] {
+        let mut frames = shown(true, &mut show);
+        focus_in_egui(&frames.ctx, id("own"));
+        frames.frame(Vec::new(), &mut show);
+        assert_eq!(egui_focused(&frames.ctx), Some(id("own")), "the app's widget has the focus");
+        if pressed {
+            click(&mut frames, at.get().center(), &mut show);
+        }
+        take_output(&frames.ctx);
+        let toggles = press(&mut frames, &mut show, Key::Tab, Modifiers::NONE);
+        assert_eq!(toggles.len(), usize::from(pressed), "Tab hides the panels (after a press: {pressed})");
+        assert_eq!(egui_focused(&frames.ctx) == Some(id("own")), pressed, "the focus stays (after a press: {pressed})");
+    }
+}
+
+/// A press on an arena beside its members, such as on a disabled button of a dock, reaches no member: the one the
+/// keyboard focused still passes Tab on.
+#[trial]
+fn a_press_beside_the_focused_member_of_an_arena_leaves_its_tab() {
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&at);
+    let mut show = move |ui: &mut Ui| {
+        seen.set(widget(ui, id("arena")));
+        register_stop(ui.ctx(), Stop::new(id("member"), KeyUse::of(Input::Pointer)).root(id("arena")));
+        stop(ui, "canvas", KeyUse::CANVAS);
+    };
+    let mut frames = shown(true, &mut show);
+    focus_on(&mut frames, &mut show, "member");
+    assert_eq!(focused_stop(&frames.ctx), Some((id("member"), None)), "the member has the focus");
+    click(&mut frames, at.get().center(), &mut show);
+    take_output(&frames.ctx);
+    assert_eq!(focused_stop(&frames.ctx), Some((id("member"), None)), "the press leaves the focus there");
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "Tab hides no panel");
+    assert_ne!(focused_stop(&frames.ctx), Some((id("member"), None)), "Tab moves the focus on");
+}
+
+/// A press on a component beside its parts, such as on a gap or a disabled part, reaches no part: the one the keyboard
+/// focused still passes Tab on. A press on the part itself leaves Tab to the panels.
+#[trial]
+fn a_press_beside_the_focused_part_of_a_component_leaves_its_tab() {
+    let part = PartRef::from(PartKey::new("cell"));
+    let focused = Some((id("cells"), Some(part)));
+    for on_part in [false, true] {
+        let at = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&at);
+        let mut show = move |ui: &mut Ui| {
+            let rect = widget(ui, id("cells"));
+            register_stop(ui.ctx(), Stop::new(id("cells"), KeyUse::of(Input::Pointer)).part(part));
+            if on_part {
+                press_part(ui, rect, Sense::CLICK | Sense::TAKE_FOCUS, id("cells"), part);
+            }
+            seen.set(rect);
+            stop(ui, "canvas", KeyUse::CANVAS);
+        };
+        let mut frames = shown(true, &mut show);
+        request(&frames.ctx, FocusTarget::Part(id("cells"), part));
+        frames.frame(Vec::new(), &mut show);
+        assert_eq!(focused_stop(&frames.ctx), focused, "the part has the focus");
+        click(&mut frames, at.get().center(), &mut show);
+        take_output(&frames.ctx);
+        assert_eq!(focused_stop(&frames.ctx), focused, "the press leaves the focus there (on the part: {on_part})");
+        let toggles = press(&mut frames, &mut show, Key::Tab, Modifiers::NONE);
+        assert_eq!(toggles.len(), usize::from(on_part), "Tab hides the panels (a press on the part: {on_part})");
+        assert_eq!(focused_stop(&frames.ctx) == focused, on_part, "the focus stays (a press on the part: {on_part})");
+    }
+}
+
+/// An arrow or Escape that leaves a row's child for its list is the keyboard reaching the list: Tab moves the focus on
+/// from there, though a press had focused the list first.
+#[trial]
+fn a_list_the_keyboard_comes_back_to_from_a_row_moves_tab_on() {
+    for out in ["the first child's back arrow", "leaving the row"] {
+        let at = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&at);
+        let mut show = move |ui: &mut Ui| {
+            let rect = widget(ui, id("list"));
+            register_stop(ui.ctx(), Stop::new(id("list"), KeyUse::of(Input::Pointer)));
+            press_shape(ui, rect, Sense::CLICK | Sense::TAKE_FOCUS, id("list"));
+            seen.set(rect);
+            register_group(ui.ctx(), Group::new(id("row"), Roving::new(NavShape::Flat)).row(id("list")));
+            widget(ui, id("eye"));
+            register_stop(ui.ctx(), Stop::new(id("eye"), KeyUse::of(Input::Pointer)).in_group(id("row")));
+            stop(ui, "canvas", KeyUse::CANVAS);
+        };
+        let mut frames = shown(true, &mut show);
+        click(&mut frames, at.get().center(), &mut show);
+        assert!(enter_row(&frames.ctx, id("row")), "the row has a child");
+        frames.frame(Vec::new(), &mut show);
+        assert_eq!(egui_focused(&frames.ctx), Some(id("eye")), "the row's child has the focus");
+        if out == "leaving the row" {
+            assert!(leave_row(&frames.ctx, (id("eye"), None)).is_some());
+        } else {
+            assert!(roving_move(&frames.ctx, (id("eye"), None), NavMove::Back, MoveMods::default(), true).is_some());
+        }
+        frames.frame(Vec::new(), &mut show);
+        take_output(&frames.ctx);
+        assert_eq!(egui_focused(&frames.ctx), Some(id("list")), "{out}: the list has the focus");
+        assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "{out}: Tab hides no panel");
+        assert_ne!(egui_focused(&frames.ctx), Some(id("list")), "{out}: Tab moves the focus on");
+    }
+}
+
+/// The stop Down goes to from the stop `from`, where a group of `inner` rules is nested in a group of placed rows. Each
+/// stop of `stops` has its name, its full place and whether the nested group holds it; only what lies above `visible`
+/// shows.
+fn down_in_nested_group(inner: Roving, stops: &[(&'static str, Rect, bool)], from: &str, visible: f32) -> Option<Id> {
+    let mut show = |ui: &mut Ui| {
+        register_group(ui.ctx(), Group::new(id("rows"), Roving::new(NavShape::PlacedRows)));
+        register_group(ui.ctx(), Group::new(id("nested"), inner).parent(id("rows")));
+        for &(name, _, nested) in stops {
+            widget(ui, id(name));
+            let group = if nested { "nested" } else { "rows" };
+            register_stop(ui.ctx(), Stop::new(id(name), KeyUse::of(Input::Pointer)).in_group(id(group)));
+        }
+        ui.set_clip_rect(Rect::everything_above(visible));
+        for &(name, place, _) in stops {
+            press_shape(ui, place, Sense::CLICK, id(name));
+        }
+    };
+    let mut frames = shown(false, &mut show);
+    focus_on(&mut frames, &mut show, from);
+    assert_eq!(egui_focused(&frames.ctx), Some(id(from)));
+    assert!(roving_move(&frames.ctx, (id(from), None), NavMove::Down, MoveMods::default(), true).is_some(), "a group takes the move");
+    frames.frame(Vec::new(), &mut show);
+    egui_focused(&frames.ctx)
+}
+
+/// A spatial group in a group of placed rows weighs the visible part of its members, as it does on its own: Down goes to
+/// a tall control whose visible part is under the lead, not to the one beside it, though the middle of the whole tall
+/// control is farther.
+#[trial]
+fn a_spatial_group_in_placed_rows_goes_by_what_shows_of_its_members() {
+    let stops = [
+        ("lead", Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(20.0, 20.0)), true),
+        ("tall", Rect::from_min_size(egui::pos2(0.0, 30.0), egui::vec2(20.0, 170.0)), true),
+        ("beside", Rect::from_min_size(egui::pos2(20.0, 30.0), egui::vec2(20.0, 20.0)), true),
+    ];
+    assert_eq!(down_in_nested_group(Roving::new(NavShape::Spatial), &stops, "lead", 60.0), Some(id("tall")));
+}
+
+/// A move the nested group leaves to the group of placed rows goes by the whole shape of each member: Down reaches the
+/// control under the lead at the foot of a tall one, though it is out of view and the tall one shows.
+#[trial]
+fn a_move_out_of_a_nested_group_goes_by_the_whole_members_of_the_placed_rows() {
+    let sideways = Roving::new(NavShape::Flat).arrows(Arrows::Horizontal);
+    let stops = [
+        ("lead", Rect::from_min_size(egui::pos2(24.0, 0.0), egui::vec2(20.0, 20.0)), true),
+        ("tall", Rect::from_min_size(egui::pos2(0.0, 24.0), egui::vec2(20.0, 176.0)), false),
+        ("foot", Rect::from_min_size(egui::pos2(24.0, 150.0), egui::vec2(20.0, 20.0)), false),
+    ];
+    assert_eq!(down_in_nested_group(sideways, &stops, "lead", 60.0), Some(id("foot")));
+}
+
+/// Each window keeps how its own components were reached: a press in one window turns no Tab of another window's
+/// component into the panels' toggle.
+#[trial]
+fn a_press_in_one_window_changes_no_tab_of_another() {
+    let mut show = with_canvas;
+    let mut frames = shown(true, &mut show);
+    let child = ViewportId::from_hash_of("child window");
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&at);
+    let palette = move |ui: &mut Ui| {
+        let rect = widget(ui, id("swatch"));
+        register_stop(ui.ctx(), Stop::new(id("swatch"), KeyUse::of(Input::Pointer)));
+        press_shape(ui, rect, Sense::CLICK | Sense::TAKE_FOCUS, id("swatch"));
+        seen.set(rect);
+        stop(ui, "child canvas", KeyUse::CANVAS);
+    };
+    frames.frame_in_viewport(child, Vec::new(), &palette);
+    focus_on(&mut frames, &mut show, "button");
+    let point = at.get().center();
+    for event in [moved(point), pointer_press(point), release(point)] {
+        frames.frame_in_viewport(child, vec![event], &palette);
+    }
+    take_output(&frames.ctx);
+    let tab = || vec![key_press(Key::Tab, Modifiers::NONE), key_release(Key::Tab, Modifiers::NONE)];
+    frames.frame_in_viewport(child, tab(), &palette);
+    assert_eq!(take_output(&frames.ctx).chrome_toggles, [(child, ChromeToggle::Panels)], "the window whose component was pressed");
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "the window whose component was requested");
+}
+
 /// A text field keeps Tab for going to the next field however it got the focus: clicking into a value, typing and
 /// pressing Tab commits it and moves on, as in Photoshop.
 #[trial]
@@ -138,6 +380,29 @@ fn tab_moves_focus_from_a_pressed_text_field() {
     assert!(focus_holds(&frames.ctx, Chord::plain(craft_keymap::Key::Tab)), "the field's Tab moves focus");
     assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "a pressed text field toggles nothing");
     assert_ne!(egui_focused(&frames.ctx), Some(id("field")), "focus left the field");
+}
+
+/// A component that declares `KeyUse::tab_moves_on` keeps Tab for moving the focus after a press focused it, where
+/// another pressed control leaves it to the panels' toggle (storytold/photocraft#27802).
+#[trial]
+fn tab_moves_focus_from_a_pressed_component_that_declares_it() {
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&at);
+    let mut show = move |ui: &mut Ui| {
+        let rect = widget(ui, id("dropdown"));
+        register_stop(ui.ctx(), Stop::new(id("dropdown"), KeyUse::of(Input::Pointer).with_tab_moves_on()));
+        press_shape(ui, rect, Sense::CLICK | Sense::TAKE_FOCUS, id("dropdown"));
+        seen.set(rect);
+        stop(ui, "other", KeyUse::of(Input::Pointer));
+        stop(ui, "canvas", KeyUse::CANVAS);
+    };
+    let mut frames = shown(true, &mut show);
+    click(&mut frames, at.get().center(), &mut show);
+    take_output(&frames.ctx);
+    assert_eq!(egui_focused(&frames.ctx), Some(id("dropdown")), "the press focused the dropdown");
+    assert!(focus_holds(&frames.ctx, Chord::plain(craft_keymap::Key::Tab)), "the dropdown's Tab moves focus");
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "Tab toggles nothing");
+    assert_eq!(egui_focused(&frames.ctx), Some(id("other")), "focus went to the next stop");
 }
 
 /// Read-only text a press focused to select from (a label's selection part, a stop only a press reaches) is no text
@@ -180,6 +445,92 @@ fn a_repeated_tab_toggles_nothing_and_moves_no_focus() {
     frames.frame(vec![key_repeat(Key::Tab, Modifiers::NONE)], &mut show);
     assert!(take_output(&frames.ctx).chrome_toggles.is_empty());
     assert_eq!(egui_focused(&frames.ctx), None);
+}
+
+/// A window whose document area shows no document toggles its panels with Tab, though it has no canvas; Shift+Tab, a Tab
+/// from a control the keyboard focused and a window that no longer shows the empty area move the focus.
+#[trial]
+fn tab_in_a_window_with_an_empty_document_area_toggles_the_panels() {
+    let empty = Rc::new(Cell::new(true));
+    let shows = Rc::clone(&empty);
+    let mut show = move |ui: &mut Ui| {
+        without_canvas(ui);
+        if shows.get() {
+            host_empty_canvas(ui.ctx());
+        }
+    };
+    let mut frames = shown(true, &mut show);
+    for _ in 0..2 {
+        assert_eq!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE), [(ViewportId::ROOT, ChromeToggle::Panels)], "nothing focused");
+        assert_eq!(egui_focused(&frames.ctx), None, "the press moved no focus");
+    }
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::SHIFT).is_empty(), "Shift+Tab toggles nothing");
+    assert_eq!(egui_focused(&frames.ctx), Some(id("slider")), "Shift+Tab moves the focus to the last control");
+    focus_on(&mut frames, &mut show, "button");
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "a control the keyboard focused");
+    assert_eq!(egui_focused(&frames.ctx), Some(id("slider")), "Tab moves the focus on");
+
+    let mut frames = shown(true, &mut show);
+    let tabs = [Modifiers::SHIFT, Modifiers::NONE].map(|mods| [key_press(Key::Tab, mods), key_release(Key::Tab, mods)]);
+    frames.frame(tabs.concat(), &mut show);
+    assert!(take_output(&frames.ctx).chrome_toggles.is_empty(), "a Tab in the frame of the Shift+Tab that moved the focus moves it on");
+
+    let mut frames = shown(true, &mut show);
+    empty.set(false);
+    frames.idle(1, &mut show);
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "the area no longer shows empty");
+    assert_eq!(egui_focused(&frames.ctx), Some(id("button")), "Tab moves the focus into the window");
+}
+
+/// With the menu bar outside the window (macOS), hiding the panels can leave a window with no stop: Tab still brings the
+/// panels back, and Shift+Tab, or Tab in an app that turned the toggle off, stays the app's own.
+#[trial]
+fn tab_in_an_empty_document_area_with_no_stop_toggles_the_panels() {
+    let reached = Rc::new(Cell::new(false));
+    let sink = Rc::clone(&reached);
+    let mut show = move |ui: &mut Ui| {
+        host_empty_canvas(ui.ctx());
+        sink.set(ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::Tab, pressed: true, .. }))));
+    };
+    let mut frames = shown(true, &mut show);
+    assert_eq!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE), [(ViewportId::ROOT, ChromeToggle::Panels)]);
+    assert!(!reached.get(), "the toggling Tab does not reach the app");
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::SHIFT).is_empty());
+    assert!(reached.get(), "Shift+Tab reaches the app");
+
+    let mut frames = shown(false, &mut show);
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty());
+    assert!(reached.get(), "with the toggle off, Tab reaches the app");
+
+    let mut overrides = Overrides::default();
+    overrides.insert(ChromeCommand::TogglePanels.id(), vec!["F9".to_owned()]);
+    let mut frames = shown(true, &mut show);
+    frames.commands(CommandInput::new().overrides(Arc::new(overrides)));
+    frames.frame(Vec::new(), &mut show);
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty());
+    assert!(reached.get(), "with the command on another key, Tab reaches the app");
+}
+
+/// A settled view that declared the empty document area declares it again when it replays.
+#[trial]
+fn a_replayed_view_declares_its_empty_document_area_again() {
+    let mut frames = shown(true, &mut without_canvas);
+    let mut record = None;
+    frames.frame(Vec::new(), |ui| {
+        without_canvas(ui);
+        replay::open(ui.ctx());
+        host_empty_canvas(ui.ctx());
+        record = Some(replay::close(ui.ctx(), layer_of(ui)));
+    });
+    let mut show = move |ui: &mut Ui| {
+        without_canvas(ui);
+        if let Some(record) = &record {
+            replay::replay(ui.ctx(), record, &egui::RecordShift::none(Rect::EVERYTHING));
+        }
+    };
+    frames.frame(Vec::new(), &mut show);
+    take_output(&frames.ctx);
+    assert_eq!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE), [(ViewportId::ROOT, ChromeToggle::Panels)]);
 }
 
 #[trial]

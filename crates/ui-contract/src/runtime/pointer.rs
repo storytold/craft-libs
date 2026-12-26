@@ -799,6 +799,16 @@ pub fn mods(ctx: &Context) -> Mods {
     with_pass_raw(ctx, |pointer| pointer.frame.as_ref().map_or(Mods::NONE, |frame| frame.mods))
 }
 
+/// The modifiers held in `viewport` in its latest pass, as [`mods`] gives those of the running one; none once the viewport
+/// is closed. A canvas asks it for a momentary hold that began in another window.
+#[doc(hidden)]
+pub fn mods_in(ctx: &Context, viewport: ViewportId) -> Mods {
+    crate::runtime::replay::note_input(ctx, Input::Modifiers);
+    PerViewport::<Stamped<Arc<PassPointer>>>::with_existing(ctx, viewport, |record| record.value().frame.as_ref().map(|frame| frame.mods))
+        .flatten()
+        .unwrap_or(Mods::NONE)
+}
+
 /// The press state of a pass: the buttons held, and the primary press and the release the pass brought.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -1404,16 +1414,16 @@ pub(crate) fn sensing_parts(ctx: &Context, root: Id, sense: craft_behavior::Sens
 }
 
 /// The bounds of every component and part in last pass's shape record, keyed as focus stops are, by owner and part
-/// (`None` for the component's own shapes). A move along a declared column uses the full shape of
-/// each member. Other spatial moves measure the union of the shapes clipped to the viewport.
-pub(crate) fn stop_bounds(ctx: &Context, column_move: bool) -> std::collections::HashMap<(Id, Option<PartRef>), Rect> {
+/// (`None` for the component's own shapes). A move along a declared column or in a group of placed rows uses the full
+/// shape of each member (`whole`). Other spatial moves measure the union of the shapes clipped to the viewport.
+pub(crate) fn stop_bounds(ctx: &Context, whole: bool) -> std::collections::HashMap<(Id, Option<PartRef>), Rect> {
     let viewport = pass::current_viewport(ctx);
     PerViewport::<Shapes>::with(ctx, viewport, |record| {
         let mut bounds = std::collections::HashMap::new();
         for root in record.last.values().flat_map(|roots| roots.values()) {
             for (shape, placed) in root.shapes.iter().zip(&root.placed) {
                 let full = shape.shape.bounds();
-                let rect = if column_move { full } else { full.intersect(placed.clip) };
+                let rect = if whole { full } else { full.intersect(placed.clip) };
                 bounds.entry((shape.owner, shape.part)).and_modify(|all: &mut Rect| *all = all.union(rect)).or_insert(rect);
             }
         }
@@ -1608,6 +1618,11 @@ impl Under {
         self.hover_top.filter(|(_, owner)| *owner == root).map(|(winner, _)| winner)
     }
 
+    /// Whether a shape of the component `id` hovers: a press winner, or the shape that hovers beside them.
+    fn hovers(&self, id: Id) -> bool {
+        [self.press.click, self.press.drag, self.hover_top].into_iter().flatten().any(|(winner, _)| winner.owner == id)
+    }
+
     /// Whether a shape of `root` lies under the point.
     pub(crate) fn contains(&self, root: Id) -> bool {
         self.over.contains(&root)
@@ -1617,7 +1632,8 @@ impl Under {
 /// The press winners at `at` for egui's press targets `targets` ([`Under::press`]): the pass's hover answer when the
 /// press is at the hover point, else found once per point and targets. A secondary press (`button`) is resolved among
 /// the shapes that sense `Sense::CONTEXT_CLICK` alone: a shape on top that takes no context click passes it to the next
-/// one under it, so a box that only drags leaves a right-click to the page beneath.
+/// one under it, so a box that only drags leaves a right-click to the page beneath. A middle press likewise passes the
+/// shapes that sense `Sense::PASSES_MIDDLE`.
 pub(crate) fn press_winners(ctx: &Context, at: Pos2, targets: PressTargets, button: PointerButton) -> PressWinners {
     let held = frame_raw(ctx).mods;
     let mods = if button == PointerButton::Primary {
@@ -1637,7 +1653,8 @@ fn press_winners_with(ctx: &Context, at: Pos2, targets: PressTargets, button: Po
     let found = PerViewport::<Shapes>::with(ctx, viewport, |record| {
         // Hover is qualified by held modifiers, not the modifiers saved with a button down. Reusing it after
         // Alt was released in the same input batch would give the press back to the control under the region.
-        let hover = (!record.last_qualified || (button == PointerButton::Primary && mods == held))
+        // The hover answer is a primary press's: a middle press can pass over the shapes that won it.
+        let hover = (button != PointerButton::Middle && (!record.last_qualified || (button == PointerButton::Primary && mods == held)))
             .then_some(&record.hover)
             .and_then(|hover| hover.as_ref())
             .filter(|(point, asked, _)| *point == at && *asked == targets)
@@ -1765,12 +1782,13 @@ pub(crate) fn parts_under(ctx: &Context, root: Id) -> SmallVec<[PartRef; 4]> {
 /// container reads it for the components in its body before they run. While a press is open it holds for none: only
 /// the press's target hovers, and that target reads it from its press.
 pub fn hovers(ctx: &Context, id: Id) -> bool {
-    with_hover(ctx, pass::current_viewport(ctx), |under, captured| {
-        !captured
-            && under.is_some_and(|under| {
-                [under.press.click, under.press.drag, under.hover_top].into_iter().flatten().any(|(winner, _)| winner.owner == id)
-            })
-    })
+    with_hover(ctx, pass::current_viewport(ctx), |under, captured| !captured && under.is_some_and(|under| under.hovers(id)))
+}
+
+/// Whether a shape of the component `id` would show hover ([`hovers`]) if no press were open: a row of a menu reads it
+/// under the held press that opened the menu, whose target is the menu's opener.
+pub(crate) fn hovers_under_press(ctx: &Context, id: Id) -> bool {
+    with_hover(ctx, pass::current_viewport(ctx), |under, _| under.is_some_and(|under| under.hovers(id)))
 }
 
 /// Whether a shape of the root or member `id` lies under the running pass's hover point, on top or not.
@@ -1903,14 +1921,18 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
             {
                 top = Some((rank, winner, root));
             }
-            let takes_context = |index: &usize| {
+            let takes_button = |index: &usize| {
                 let sense = entry.shapes[*index].sense;
-                !sense.takes_press() || sense.contains(craft_behavior::Sense::CONTEXT_CLICK)
+                match button {
+                    PointerButton::Secondary => !sense.takes_press() || sense.contains(craft_behavior::Sense::CONTEXT_CLICK),
+                    PointerButton::Middle => !sense.contains(craft_behavior::Sense::PASSES_MIDDLE),
+                    _ => true,
+                }
             };
-            let context_kept: Vec<usize>;
-            let pressable: &[usize] = if context {
-                context_kept = kept.iter().copied().filter(takes_context).collect();
-                &context_kept
+            let button_kept: Vec<usize>;
+            let pressable: &[usize] = if matches!(button, PointerButton::Secondary | PointerButton::Middle) {
+                button_kept = kept.iter().copied().filter(takes_button).collect();
+                &button_kept
             } else {
                 &kept
             };

@@ -1,7 +1,7 @@
 //! Running the label step: for a container's row or a leaf child, with its label scope.
 
 use super::leaf::{LabelLeaf, colon, reset_cell, reset_slot};
-use super::place::{Placed, decide, hidden_control, label_gap};
+use super::place::{Placed, decide, hidden_control, label_gap, with_tolerance};
 use super::props::{FieldLayout, LabelKind, SideLabel};
 use crate::contract::Props;
 use crate::contract::Show;
@@ -110,7 +110,7 @@ pub(crate) struct LeafLabel<'a> {
 /// child's own (a disabled field's label does not scrub), the size, and the inside label of `side`.
 pub(crate) fn leaf_under<C: Show>(env: &Env, side: &SideLabel, child: &C, (enabled, size): (bool, craft_theme::ControlSize)) -> Under {
     let enabled = enabled && child.common(crate::contract::Internal::new()).enabled.unwrap_or(true);
-    Under { enabled, size, inside: super::props::inside(env.view(), side, enabled) }
+    Under { inside: super::props::inside(env.view(), side, enabled), ..Under::new(enabled, size) }
 }
 
 /// A leaf child's label step that has run: the rect left for the child and the scope the caller closes.
@@ -482,6 +482,9 @@ fn flow_leaf_row<C: Show>(
     } else {
         decided_control.max.x.max(decided_label.max.x) - avail.min.x
     };
+    // A label or control the step let run past the room by a rounding still takes no more than the room: a wider slot
+    // would start a new line in a wrapping row.
+    let extent = if !egui_cell && extent <= with_tolerance(ui.ctx(), avail.width()) { extent.min(avail.width()) } else { extent };
     // The child's own height: a stacked label pushes the control down, and a label taller than the control reaches
     // below it.
     let height = (decided_control.bottom().max(decided_label.bottom()) - row.top()).max(ideal.y);

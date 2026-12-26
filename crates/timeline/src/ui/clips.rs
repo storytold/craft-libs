@@ -703,6 +703,9 @@ pub(super) enum LaneStep {
     Set(ClipEdit),
     /// The drag's edit now, beginning the gesture if none runs.
     Propose(ClipEdit),
+    /// The drag's first live edit, with the resting edit the gesture began from: a lane on its own begins (and cancels
+    /// or undoes) from `rest`, not from the pointer-derived `edit`; a track row proposes `edit`.
+    Start { rest: ClipEdit, edit: ClipEdit },
     /// The drag was released, optionally with a final edit from the release position.
     Commit(Option<ClipEdit>),
     /// The press ended without a release.
@@ -1158,6 +1161,9 @@ pub struct ClipLane<'a> {
     /// takes the clip even over its handles. An enabled handle reports its press in [`ClipLaneEvents::handle_press`].
     #[prop]
     sweep_handles: bool,
+    // TrackRow can report an initial preview separately from the gesture baseline.
+    // A standalone lane has just one event at drag start, so it keeps its resting edit.
+    pub(super) live_moves: bool,
     /// Choose clips whose ordinary Draw or Selection edge drags change speed instead of trimming.
     /// The lane keeps its body tool, gain and fade handles and value lines. The choice is latched
     /// on press, and the final position on release is included in the stretch.
@@ -1324,6 +1330,7 @@ impl<'a> ClipLane<'a> {
             backdrop_cursor: None,
             no_modifier_trims: false,
             sweep_handles: false,
+            live_moves: false,
             stretch_edges: None,
             snap: None,
             locked: false,
@@ -1446,6 +1453,7 @@ impl<'a> ClipLane<'a> {
             stretch_edges: self.stretch_edges,
             tool: self.tool,
             snap: self.snap,
+            live_moves: self.live_moves,
             tolerance: look.snap_reach,
             name_band: look.name_band,
             least_picture: look.zones.edge,
@@ -1548,6 +1556,19 @@ impl<'a> ClipLane<'a> {
             }
         }
         let trims = self.tool.trims(&look.zones);
+        // A live preview can move the body out of this lane altogether. Keep its original
+        // pointer capture, without a second visible or accessible copy at the source.
+        if self.live_moves
+            && !self.locked
+            && cx.gesture_running()
+            && let Some(Pressed { grab: Grab::Body(id), .. }) = cx.press_slot::<Pressed>()
+            && geometry.info(id).and_then(|clip| geometry.body(clip)).is_none()
+        {
+            cx.part(CLIP.at(id.0), lane)
+                .sense(Sense::DRAG)
+                .priority(BACKDROP_PRIORITY)
+                .pointer_only("the active body drag belongs to the original lane until release");
+        }
         let cuts = (trims && !self.locked && !self.edges_inside).then(|| CutOwners::new(&self.clips));
         for clip in &self.clips {
             let Some(body) = geometry.body(clip) else { continue };
@@ -2086,7 +2107,17 @@ impl<'a> ClipLane<'a> {
                 {
                     events.select = Some(SelectionChange::Set(vec![clip]));
                 }
-                events.step = Some(LaneStep::Propose(rest));
+                // A diagonal drag can cross a track and a snap line on its first motion.
+                // Report both coordinates from that motion in the same preview.
+                if self.live_moves
+                    && events.pointer_y.is_some()
+                    && let Some((edit, snapped)) = geometry.edit(&pressed, x, mods)
+                {
+                    events.step = Some(LaneStep::Start { rest, edit });
+                    events.snapped_at = snapped;
+                } else {
+                    events.step = Some(LaneStep::Propose(rest));
+                }
             }
             PressPhase::Drag { .. } => {
                 if let Some((edit, snapped)) = geometry.edit(&pressed, x, mods) {
@@ -2097,7 +2128,7 @@ impl<'a> ClipLane<'a> {
             PressPhase::Release { click: false, .. } => {
                 // The last motion can share a frame with button-up. A stretch back to the press
                 // restores the original speed even if clamping left the displayed edge in place.
-                let last = if matches!(rest, ClipEdit::Trim { kind: TrimKind::Stretch, .. }) {
+                let last = if (self.live_moves && events.pointer_y.is_some()) || matches!(rest, ClipEdit::Trim { kind: TrimKind::Stretch, .. }) {
                     geometry.edit(&pressed, x, mods).map(|(edit, _)| edit)
                 } else {
                     None
@@ -2528,6 +2559,7 @@ impl<'a> ClipLane<'a> {
             if dash > 0.0 {
                 draw.faded(Opacity::SECONDARY, |draw| {
                     let mut y = body.top();
+                    #[expect(clippy::while_float, reason = "one turn for each dash of a clip's height")]
                     while y < body.bottom() {
                         let end = (y + dash).min(body.bottom());
                         draw.stroke(&PaintShape::Path(vec![pos2(centre.x, y), pos2(centre.x, end)]), StrokeWidth::Hairline, look.through_mark);
@@ -2562,7 +2594,8 @@ impl<'a> ClipLane<'a> {
     }
 
     /// The lane on its own turns the step of its clip gesture into an edit event under its own gesture id: the drag
-    /// begins from the edit its start proposes, each changed proposal updates it, the release commits the last one and
+    /// begins from the edit its start proposes (a live move: the resting edit, its pointer-derived edit following in
+    /// the next pass), each changed proposal updates it, the release commits the last one and
     /// a cancelled press cancels it. A read-only or disabled lane edits nothing.
     fn own_edit(step: LaneStep, cx: &mut Cx<'_, Self>) -> Option<EditEvent<ClipEdit>> {
         if cx.resolved.read_only || !cx.resolved.enabled {
@@ -2582,8 +2615,16 @@ impl<'a> ClipLane<'a> {
                 *cx.press_slot::<OwnGesture>() = Some(OwnGesture { id: Some(id), before: Some(edit.clone()), now: Some(edit) });
                 Some(event)
             }
-            (LaneStep::Propose(edit), Some((_, _, now))) if now == edit => None,
-            (LaneStep::Propose(edit), Some((id, _, _))) => {
+            // A live move begins from the resting edit, so a cancel or an undo restores it; the pointer-derived edit
+            // is proposed by the next pass of the drag, which differs from the held one.
+            (LaneStep::Start { rest, .. }, None) => {
+                let id = next_gesture_id(&cx.response.ctx);
+                let event = EditEvent::begin(id, Mixed::Same(rest.clone()), label, None);
+                *cx.press_slot::<OwnGesture>() = Some(OwnGesture { id: Some(id), before: Some(rest.clone()), now: Some(rest) });
+                Some(event)
+            }
+            (LaneStep::Propose(edit) | LaneStep::Start { edit, .. }, Some((_, _, now))) if now == edit => None,
+            (LaneStep::Propose(edit) | LaneStep::Start { edit, .. }, Some((id, _, _))) => {
                 if let Some(gesture) = cx.press_slot::<OwnGesture>().as_mut() {
                     gesture.now = Some(edit.clone());
                 }
@@ -2791,6 +2832,7 @@ pub(super) fn stripes(draw: &craft_ui::primitives::Draw<'_>, body: Rect, look: &
     }
     let height = body.height();
     let mut x = body.left() - height;
+    #[expect(clippy::while_float, reason = "one turn for each stripe across a lane, a quarter of a control's height apart")]
     while x < body.right() {
         let (from, to) = (x.max(body.left()), (x + height).min(body.right()));
         if from < to {
@@ -2822,6 +2864,7 @@ struct Lane<'a> {
     stretch_edges: Option<&'a dyn Fn(ClipId) -> bool>,
     tool: TimelineTool,
     snap: Option<&'a SnapTargets>,
+    live_moves: bool,
     tolerance: f32,
     /// The height of the band a clip's name takes at its top.
     name_band: f32,
@@ -3249,7 +3292,9 @@ impl Lane<'_> {
                     let dragged: Vec<Held> = pressed.moving.iter().filter_map(|id| held(*id)).collect();
                     let first = dragged.iter().map(|info| info.range.start).min()?;
                     let last = dragged.iter().map(|info| info.range.end()).max()?;
-                    let raw = self.rate_snap(moved);
+                    // Rounding the movement to a frame before applying a coarser grid can
+                    // put a pointer that crossed the midpoint back in the previous cell.
+                    let raw = if self.live_moves && self.snap.is_some_and(SnapTargets::quantises) { moved } else { self.rate_snap(moved) };
                     // The moved clips' own edges are no targets: they move with the drag.
                     let (start, start_hit) = self.snapped(first + raw, &pressed.moving);
                     let (offset, hit) = if start != first + raw {

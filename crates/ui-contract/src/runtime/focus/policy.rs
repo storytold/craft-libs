@@ -31,8 +31,9 @@ pub enum Initial {
     Control,
     /// `Control` when the scope appears while a stop has the keyboard (its focus ring shows), else focus stays: a
     /// floating tool window the app opens from a keyed control takes the focus, and one opened by the pointer, or
-    /// restored with nothing focused, leaves it. Only a stop that had the keyboard is the scope's opener, which a
-    /// restoring scope gives the focus back to.
+    /// restored with nothing focused, or hidden by the shell and shown again, leaves it. Only a stop that had the
+    /// keyboard is the scope's opener, which a restoring scope gives the focus back to. One the shell hides after a press
+    /// in it gives the focus back only to the document canvas or a control on it.
     KeyboardControl,
     /// The stop registered as the default.
     Default,
@@ -432,6 +433,9 @@ pub struct KeyUse {
     /// The component keeps plain Tab (`KeepKeys::Tab`) but not Shift+Tab, which moves the focus out of it as from any
     /// stop: a canvas text editor whose host has no Tab keys of its own types Tab and leaves on Shift+Tab.
     pub shift_tab_leaves: bool,
+    /// A bare Tab moves the focus off the component however it got the focus, as from a text field, in a window whose
+    /// Tab otherwise hides the panels from a control a press focused (`RootEnv::tab_toggles_chrome`).
+    pub tab_moves_on: bool,
 }
 
 /// Where a dialog with the default first focus (`Initial::FirstField`) puts the focus when it opens.
@@ -484,6 +488,7 @@ impl KeyUse {
         quiet_alt: false,
         command_keys: false,
         shift_tab_leaves: false,
+        tab_moves_on: false,
     };
     /// A divider between panes: it takes the arrows as moves of its value, but it is no document and no canvas tool, so
     /// it marks no window as showing a document and takes no nudges.
@@ -531,12 +536,19 @@ impl KeyUse {
             quiet_alt: false,
             command_keys: false,
             shift_tab_leaves: false,
+            tab_moves_on: false,
         }
     }
 
     /// The same use letting Shift+Tab move the focus out while it keeps plain Tab (`shift_tab_leaves`).
     pub const fn with_shift_tab_leaves(mut self) -> Self {
         self.shift_tab_leaves = true;
+        self
+    }
+
+    /// The same use letting a bare Tab move the focus on also after a press gave it (`tab_moves_on`).
+    pub const fn with_tab_moves_on(mut self) -> Self {
+        self.tab_moves_on = true;
         self
     }
 
@@ -657,8 +669,8 @@ impl KeyUse {
     }
 
     /// Whether the focused component keeps an arrow pressed with `mods` (`nudge_mods`). A component that takes the
-    /// arrows as nudges (a canvas) keeps every one while it has the focus; its `nudge_mods` speak for the window with
-    /// nothing focused.
+    /// arrows as nudges (a canvas) keeps every one while it has the focus, except that a document canvas leaves an arrow
+    /// with Cmd, Ctrl or Alt to an enabled command bound to it; its `nudge_mods` speak for the window with nothing focused.
     pub const fn keeps_arrow_mods(&self, mods: Mods) -> bool {
         self.nudge || self.nudge_mods.contains(mods)
     }

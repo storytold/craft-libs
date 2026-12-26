@@ -11,6 +11,7 @@ use craft_automation::control::{ControlChannel, ControlRequest, ControlResponse,
 use craft_automation::protocol::{MAX_RESPONSE_BYTES, write_reply};
 use craft_automation::security::{CHALLENGE_METHOD, MAX_CONNECTIONS, MAX_REQUEST_BYTES, ProofRole, generate_nonce, handshake_proof, proof_matches};
 use craft_automation::server::{self, ServeOptions, ServerLimits};
+use craft_testkit::port::ReservedPort;
 use craft_ui::runtime::motion;
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::testing::trial;
@@ -559,20 +560,22 @@ fn ping(addr: SocketAddr) -> Value {
     read_json(&mut reader).expect("a reply")
 }
 
-/// A server on port 0 reports the port it bound, serves, and after it is dropped the port binds again at once; dropping
-/// one server leaves another one serving.
+/// A server serves on the port it was asked for, and after it is dropped the port binds again at once; dropping one
+/// server leaves another one serving. A server on port 0 reports the port it bound.
 #[trial]
 fn a_listening_server_stops_when_dropped_and_frees_its_port() {
-    let (rx, server) = server::listen(0, TOKEN.into(), host()).expect("started");
+    let reserved = ReservedPort::new().expect("a port");
+    let (rx, server) = server::listen(reserved.port(), TOKEN.into(), host()).expect("started");
     let (other_rx, other) = server::listen(0, TOKEN.into(), host()).expect("started");
     let addr = server.addr;
-    assert_ne!(addr.port(), 0);
+    assert_eq!(addr.port(), reserved.port());
+    assert_ne!(other.addr.port(), 0);
     let handler = answer_one_ping(rx);
     assert_eq!(ping(addr), json!({"id": 2, "ok": true, "result": "pong"}));
     handler.join().expect("handler ran");
 
     drop(server);
-    TcpListener::bind(addr).expect("the port is free once the server is dropped");
+    reserved.listen().expect("the port is free once the server is dropped");
 
     let handler = answer_one_ping(other_rx);
     assert_eq!(ping(other.addr), json!({"id": 2, "ok": true, "result": "pong"}));

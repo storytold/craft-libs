@@ -60,11 +60,16 @@ mod flyout;
 pub(crate) mod iconic;
 
 pub use dock_column::{
-    ColumnArrow, ColumnBar, DockColumn, DockColumnOutput, DockColumnStyle, GroupSize, GroupView, column_cells, fit_widths, group_heights,
-    group_rects, scale_widths, stacked, stacked_height, width_bounds,
+    ColumnArrow, ColumnBar, DockColumn, DockColumnOutput, DockColumnStyle, GroupSize, GroupView, column_cells, column_scrolls, fit_widths,
+    group_heights, group_rects, scale_widths, stacked, stacked_height, stacked_saved_height, width_bounds,
 };
 pub use flyout::{Flyout, FlyoutOutput, FlyoutShown, FlyoutStyle, GroupAt};
-pub use iconic::{FlyoutResize, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicColumnStyle, IconicMode, IconicSizes};
+#[doc(hidden)]
+pub use iconic::place_flyouts;
+pub use iconic::{
+    FlyoutResize, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicColumnStyle, IconicMode, IconicSizes, forget_column_flyouts,
+    forget_flyouts,
+};
 pub use window_menu::{WindowMenuRows, WindowMenuRowsOutput};
 
 use crate::contract::{
@@ -263,6 +268,9 @@ pub struct PanelDrag {
     pub from: PanelKey,
     /// The size of that group where the drag started: a float of the panel takes it.
     pub source: Option<Vec2>,
+    /// The size under its chrome of the window a float of a toolbar opens ([`FloatSpace::fitted`]), which it takes
+    /// instead of `source` and of the panel's own float size; `None` for a panel whose window takes the size it is given.
+    pub fitted: Option<Vec2>,
     /// The arrangement the drag started on, when it started in a dock area.
     pub(crate) started: Option<drop::Arrangement>,
 }
@@ -365,6 +373,8 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     /// Whether the root split shows only its first body when both bodies' least sizes do not fit
     /// ([`Self::first_alone_when_tight`]).
     first_alone: bool,
+    /// The area shows no divider ([`Self::without_dividers`]).
+    bare: bool,
 }
 
 impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> {
@@ -387,6 +397,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
             fold: None,
             asked: None,
             first_alone: false,
+            bare: false,
         }
         .label(label)
     }
@@ -448,6 +459,14 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
         self
     }
 
+    /// Shows no divider, for a host that shows its groups after this area: a second area over the same layout, shown
+    /// after them with an empty body, has the dividers. `revision` moves with this, too.
+    #[must_use]
+    pub fn without_dividers(mut self) -> Self {
+        self.bare = true;
+        self
+    }
+
     /// The layout as shown in `rect`: with [`Self::first_alone_when_tight`] and a root split whose bodies do not fit,
     /// the layout with only the root's first child; else `None`, the layout itself. A folded pair keeps its fold
     /// handle, so its fold button stays to unfold it.
@@ -476,7 +495,11 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
     /// where [`Self::alone`] says so.
     fn laid_out(&self, layout: &Layout<P>, rect: Rect, sizes: &DockSizes, rtl: bool) -> SplitFrames<P> {
         let alone = self.alone(layout, rect, sizes);
-        SplitFrames::of(alone.as_ref().unwrap_or(layout), rect, sizes, &self.rules, rtl, self.folded())
+        let mut frames = SplitFrames::of(alone.as_ref().unwrap_or(layout), rect, sizes, &self.rules, rtl, self.folded());
+        if self.bare {
+            frames.handles.clear();
+        }
+        frames
     }
 }
 
@@ -749,6 +772,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     /// nothing.
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {
         cx.part_activated(FOLD).is_some()
+    }
+
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == FOLD)
     }
 
     /// The handles: edge parts above the groups, each its own Tab stop that the arrow keys move. A pair with a fold

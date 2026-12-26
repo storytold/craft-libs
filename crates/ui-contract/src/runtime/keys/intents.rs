@@ -48,6 +48,10 @@ pub struct Intents {
     /// Whether each of `items` is the move of a Left or Right press, read by index; an AccessKit Increment or
     /// Decrement gives a Forward or Back of no key.
     horizontal_keys: Vec<bool>,
+    /// Whether each of `items` is an edit command a hold binding fired (`keys::Item::from_hold`), read by index.
+    held_edits: Vec<bool>,
+    /// The one of `items` the pipeline took as the component's activation.
+    activation: Option<usize>,
     /// Only focusable numeric parts opt into the default move fallback; other parts have their own access actions.
     numeric_parts: Vec<PartRef>,
     took_arrows: Vec<NavMove>,
@@ -65,7 +69,9 @@ impl Intents {
     /// Makes the first activation consumed by the component pipeline available in arrival order again.
     /// A component can then read it with navigation through [`take_where`](Self::take_where).
     pub fn restore_activation(&mut self) {
-        self.pass_on(Intent::Activate);
+        if let Some(at) = self.activation.take() {
+            self.items[at].1 = false;
+        }
     }
 
     /// Takes an AccessKit Click on the component's own node or on `part`'s, once per pass: a text part reports it as
@@ -145,11 +151,38 @@ impl Intents {
         }
     }
 
-    /// Takes keyboard activation and returns the modifiers of the press that caused it.
-    pub(crate) fn take_activation(&mut self) -> Option<Mods> {
-        let at = self.items.iter().position(|(item, taken)| !taken && item.same_kind(&Intent::Activate))?;
+    /// Takes keyboard activation and returns the modifiers of the press that caused it, and whether it was an
+    /// auto-repeat of a held key: the first press, or with none the first repeat. With `presses`, every repeat is taken
+    /// and none returned, so no later reader gets one.
+    pub(crate) fn take_activation(&mut self, ctx: &Context, presses: bool) -> Option<(Mods, bool)> {
+        let mut found: Option<(usize, Mods, bool)> = None;
+        for (at, (item, taken)) in self.items.iter_mut().enumerate() {
+            if *taken || !item.same_kind(&Intent::Activate) {
+                continue;
+            }
+            let source = self.sources.get(at).copied().flatten();
+            let repeat = super::is_repeat(ctx, source.map(|source| source.place));
+            if repeat && presses {
+                *taken = true;
+            } else if found.is_none_or(|(_, _, found_repeat)| found_repeat && !repeat) {
+                found = Some((at, source.map_or(Mods::NONE, |source| source.mods), repeat));
+            }
+        }
+        let (at, mods, repeat) = found?;
         self.items[at].1 = true;
-        Some(self.sources.get(at).and_then(|source| *source).map_or(Mods::NONE, |source| source.mods))
+        self.activation = Some(at);
+        Some((mods, repeat))
+    }
+
+    /// Takes the pass's `intent`s up to the first that a press gave, leaving out the auto-repeats of a held key: for an
+    /// intent that toggles something. Returns whether there was such a press.
+    pub fn take_press(&mut self, ctx: &Context, intent: &Intent) -> bool {
+        while let Some((_, place)) = self.take_where_placed(|held| held == intent) {
+            if !super::is_repeat(ctx, place) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Leaves an intent this pass's taker took to the enclosing scope, in the same pass: the next taker gets it. No
@@ -280,10 +313,15 @@ impl Intents {
 
     /// Takes the next edit command.
     pub fn take_edit(&mut self) -> Option<EditCommand> {
+        self.take_edit_from().map(|(command, _)| command)
+    }
+
+    /// Takes the next edit command, as [`take_edit`](Self::take_edit) does, with whether a hold binding fired it.
+    pub(crate) fn take_edit_from(&mut self) -> Option<(EditCommand, bool)> {
         let at = self.items.iter().position(|(item, taken)| !taken && matches!(item, Intent::Edit(_)))?;
         self.items[at].1 = true;
         match self.items[at].0 {
-            Intent::Edit(command) => Some(command),
+            Intent::Edit(command) => Some((command, self.held_edits.get(at).copied().unwrap_or(false))),
             _ => None,
         }
     }
@@ -345,8 +383,8 @@ impl Intents {
     /// newline with its Shift, Tab and Shift+Tab, and Escape as a cancel. An arrow move the editor's `keep` does not
     /// keep stays for the component's navigation (18.4), and with `KeepKeys::None` so do Home, End and the page keys:
     /// the editor is a part of a grid that navigates until a cell opens. With it, the place among the frame's events of
-    /// the press or text it came from, `None` for an intent of no one event.
-    pub(crate) fn take_editor_input(&mut self, keep: focus::KeepKeys) -> Option<(EditorInput, Option<usize>)> {
+    /// the press or text it came from, `None` for an intent of no one event, and whether a hold binding fired it.
+    pub(crate) fn take_editor_input(&mut self, keep: focus::KeepKeys) -> Option<(EditorInput, Option<usize>, bool)> {
         let kept = |item: &Intent| match item {
             Intent::Move(NavMove::Up | NavMove::Down, _) => keep.keeps_vertical_arrows() || keep == focus::KeepKeys::Tab,
             Intent::Move(NavMove::Back | NavMove::Forward, _) => keep != focus::KeepKeys::None,
@@ -356,7 +394,8 @@ impl Intents {
         let at = self.items.iter().position(|(item, taken)| !taken && kept(item) && editor_input_of(item, None).is_some())?;
         self.items[at].1 = true;
         let source = self.sources.get(at).copied().flatten();
-        editor_input_of(&self.items[at].0, source).map(|input| (input, source.map(|source| source.place)))
+        let from_hold = self.held_edits.get(at).copied().unwrap_or(false);
+        editor_input_of(&self.items[at].0, source).map(|input| (input, source.map(|source| source.place), from_hold))
     }
 
     /// Whether an `Intent::Access` request with a target part is waiting to be taken.
@@ -435,6 +474,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
     let sources = routed.items.iter().map(|item| item.source).collect();
     let reported = routed.items.iter().map(|item| item.reported.clone()).collect();
     let horizontal_keys = routed.items.iter().map(|item| item.horizontal && matches!(item.intent, Intent::Move(..))).collect();
+    let held_edits = routed.items.iter().map(|item| item.from_hold).collect();
     let items = routed
         .items
         .into_iter()
@@ -448,6 +488,8 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         sources,
         reported,
         horizontal_keys,
+        held_edits,
+        activation: None,
         numeric_parts: routed.numeric_parts,
         took_arrows: Vec::new(),
         scalar_moves: routed.scalar_moves.into_iter().map(|movement| (movement, false)).collect(),

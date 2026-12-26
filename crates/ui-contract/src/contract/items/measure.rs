@@ -6,10 +6,10 @@ use super::{header, rows};
 use crate::contract::body::EnvFacts;
 use crate::contract::collection::{CollectionProps, Line, RowState};
 use crate::contract::run::{Measuring, ShowAt};
-use crate::contract::{Collection, Internal, ItemCx, Props, Show as _};
+use crate::contract::{Collection, Internal, ItemCx, Props, Resolved, Show as _};
 use crate::runtime::access::SetPosition;
 use crate::runtime::env::ArenaId;
-use crate::runtime::env::{Env, EnvView, ItemFacts, ScrollOwner};
+use crate::runtime::env::{Direction, Env, EnvView, ItemFacts, ScrollOwner};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::style::{Flags, SurfaceKind};
@@ -50,7 +50,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             0.0
         };
         let empty = match comp.items().empty.as_ref() {
-            Some(_) if self.source.is_empty() => comp.empty_width(at.0, scx),
+            Some(_) if self.source.is_empty() => Self::measure_empty(at, scx, |ui, scx| comp.empty_width(ui, scx)),
             _ => 0.0,
         };
         rows.max(empty).max(comp.ideal_width(item, Self::line(at.0.ctx(), id), scx)).min(room.x)
@@ -103,7 +103,8 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             return;
         }
         self.header.measure(at.scx, comp.column_lead(at.scx));
-        self.largest_in(comp, (at.ui, at.place), id, room);
+        let kept = Self::kept_env(at.place, at.resolved);
+        self.largest_in(comp, (at.ui, kept.as_ref().unwrap_or(at.place)), id, room);
         if let Some(container) = labelled {
             let least = layout_memory::measured(at.ui.ctx(), least_id(id)).map_or(0.0, |measured| measured.took.x);
             let pad = 2.0 * Self::props_pad(comp, &at.env.tokens);
@@ -115,7 +116,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// the room (`Measured::serves`), else what the measure kept from an earlier pass gives while the items' inputs
     /// hold, else the rows built and measured now, recorded there and kept. The widest cell of each `Content` column,
     /// or its header label when wider, is recorded with it (`header::content_id`). The caller measures the header first.
-    /// `env` is the env `ui`'s children are placed under.
+    /// `env` is the env `ui`'s children are placed under, in the direction the rows lay out in (`kept_env`).
     pub(super) fn largest_in(&mut self, comp: &C, (ui, env): (&Ui, &Env), id: Id, room: Vec2) -> Vec2 {
         let ctx = ui.ctx().clone();
         let key = sub(id, "largest");
@@ -289,6 +290,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                 scoped.item = Some(item_id);
                 scoped.row = Some(rows::row_group(item_id));
                 scoped.item_facts = Some(std::sync::Arc::new(facts));
+                scoped.sweep_group = None;
             }),
         );
         let measured = measure(&mut |proposal| crate::runtime::measure::cell_widths(&ctx, || item.measure_in(ui, proposal)), detail, fits);
@@ -313,7 +315,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         let (row, max_rows, striped) = (props.row_height.of(measuring.scx), props.max_rows, props.striped);
         let tree = matches!(layout.nav(), craft_behavior::NavShape::Tree);
         let known = self.known(comp, true);
-        let env = Self::rows_env(comp, measuring.env, id, measuring.resolved.size, comp.props(Internal::new()).surface);
+        let kept = Self::kept_env(measuring.env, measuring.resolved);
+        let placed = kept.as_ref().unwrap_or(measuring.env);
+        let env = Self::rows_env(comp, placed, id, measuring.resolved.size, comp.props(Internal::new()).surface);
         let widths = layout.auto_widths();
         let height_key = layout.height_cache_key();
         let mut memory = None;
@@ -433,6 +437,34 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         let len = self.source.len();
         let position = SetPosition::new(at - self.source.section_stops_before(at)).of(len - self.source.section_stops_before(len)).columns(columns);
         if tree { position.level(self.source.depth(at) + 1) } else { position }
+    }
+
+    /// `env`, the env a collection is placed in, as what the collection lays out (its header labels, its rows, the body
+    /// below them, its empty state) sees it: turned left to right when its axis keeps that order (`Props::ltr_axis`),
+    /// and disabled when the collection is, as a container's regions are. `None` when neither changes `env`.
+    pub(super) fn kept_env(env: &Env, resolved: &Resolved<'_>) -> Option<Env> {
+        let turned = resolved.ltr_axis && env.direction.is_rtl();
+        let disabled = env.enabled && !resolved.enabled;
+        (turned || disabled).then(|| {
+            env.derive(|scoped| {
+                if turned {
+                    scoped.direction = Direction::Ltr;
+                }
+                scoped.enabled &= resolved.enabled;
+            })
+        })
+    }
+
+    /// What `ask` says of the empty state measured in the direction of `env`, the env it is shown under (`kept_env`):
+    /// `ui` and `scx` have the direction the collection is placed in.
+    pub(super) fn measure_empty((ui, env): (&Ui, &Env), scx: &StyleCx<'_>, ask: impl FnOnce(&Ui, &StyleCx<'_>) -> f32) -> f32 {
+        if scx.direction == env.direction {
+            return ask(ui, scx);
+        }
+        let installed = Env::install_for(ui, env.clone());
+        let asked = ask(ui, &scx.directed_by(env));
+        Env::restore(ui.ctx(), installed);
+        asked
     }
 
     /// The env the rows lay out under, from the collection's env `env`: the collection's arena, the child size (else

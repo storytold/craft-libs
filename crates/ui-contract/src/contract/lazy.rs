@@ -215,7 +215,7 @@ impl Lazy {
         // Scroll owners with queued moves wake the settled regions holding them, as routed intents do.
         let settled = if memo && (real || !children_on_line(&ctx, &env, id, sizing)) {
             let moving = crate::contract::steps::scroll_owner::move_targets(&ctx);
-            lazy::settled(&ctx, owner, id, call, view, (key, &env.values), &moving)
+            lazy::settled(&ctx, owner, id, call, view, (key, &env), &moving)
         } else {
             None
         };
@@ -337,7 +337,7 @@ impl Lazy {
                 if let Some(record) = &record {
                     layout_memory::extend_app_value_reads(&mut reads, &record.facts.app_values);
                 }
-                Key::Memo(inputs, lazy::geometry_key(&ctx, &env.values, &reads))
+                Key::Memo(inputs, lazy::geometry_key(&ctx, &env, &reads))
             }
             Key::None => Key::None,
         };

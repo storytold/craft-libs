@@ -1,7 +1,9 @@
-//! `SliderField`'s typed range, reversed limits, and drafts that are no number.
+//! `SliderField`'s typed range, reversed limits, drafts that are no number, and its place in a ribbon.
 
+use craft_ui::buttons::{ControlPlace, RibbonLook};
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::form::SliderField;
+use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::Cell;
@@ -55,6 +57,40 @@ impl Rig {
         let slider = self.fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
         self.fixture.tree().numeric_of(slider.node).and_then(|numeric| numeric.value)
     }
+}
+
+/// A typed number that commits in the pass of a press on the slider stays the number field's event, and the slider's own
+/// events count as the slider's.
+#[trial]
+fn a_slider_field_tells_the_sliders_events_from_a_typed_commit_in_the_same_pass() {
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::pointer::{moved, press};
+    use craft_ui::value_drag::TrackPress;
+
+    let value = Rc::new(Cell::new(1.0));
+    let parts = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (held, seen) = (Rc::clone(&value), Rc::clone(&parts));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let shown = SliderField::new("Strength", Bind::bound(&mut now), 0.0..=10.0).track_press(TrackPress::OnPress).show(ui);
+        let typed = shown.edit.events.len() - shown.slid_events;
+        let events = shown.edit.events.iter().enumerate();
+        seen.borrow_mut().push(events.filter_map(|(at, event)| event.value().map(|v| (*v, at >= typed))).collect::<Vec<_>>());
+        held.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Strength").expect("the number field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3");
+    parts.borrow_mut().clear();
+    let track = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider").rect;
+    let at = track.left_center() + Vec2::new(track.width() * 0.8, 0.0);
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE), moved(at), press(at)]).settle();
+    fixture.release_at(at).settle();
+    let parts = parts.borrow();
+    let both = parts.iter().find(|pass| pass.len() > 1).unwrap_or_else(|| panic!("one pass holds both edits: {parts:?}"));
+    assert_eq!(both.first(), Some(&(3.0, false)), "the typed 3 is the number field's: {both:?}");
+    assert!(both[1..].iter().all(|(v, slid)| *slid && *v > 5.0), "the press on the track is the slider's: {both:?}");
 }
 
 /// A value typed past the track but inside the typed range is kept, with no alert, and the slider shows the track's
@@ -139,4 +175,24 @@ fn a_slider_field_with_reversed_limits_takes_typed_values_between_them() {
     rig.type_in("0.25");
     assert_eq!(rig.value.get(), 0.25, "a value between reversed limits was not taken");
     assert!(!rig.alerted.get(), "a value between reversed limits raised a range alert");
+}
+
+/// In a ribbon whose fields are higher than a control, a stacked field's number field is as high as they are, and the slider
+/// stands under it.
+#[trial]
+fn a_stacked_number_field_is_as_high_as_a_ribbons_fields() {
+    let mut fixture = Fixture::new(|ui| {
+        with_env(
+            ui,
+            |scope| {
+                scope.values.set(ControlPlace::Ribbon).set(RibbonLook::new(32, 16).row(40));
+            },
+            |ui| SliderField::new("Strength", Bind::given(0.5), 0.0..=1.0).show(ui),
+        );
+    });
+    fixture.settle();
+    let field = fixture.by_label("Strength").expect("the number field").rect;
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider").rect;
+    assert!(field.height() > 39.5, "the number field {field:?} has the ribbon's row height");
+    assert!(field.bottom() <= slider.top() + 0.5, "the slider {slider:?} is under the field {field:?}");
 }

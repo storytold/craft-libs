@@ -1,6 +1,7 @@
 //! Unsaved drafts across runs: each dirty editable session's draft is a record, written on the suite's autosave timer
 //! and restored, without asking, at the next start. The records are files in the app's recovery folder, or, where there
-//! is no folder (the web), one item of the settings store.
+//! is no folder (the web), items of the browser's storage, one per record. A host with files of its own can keep them in
+//! one item of the settings store.
 //!
 //! A record is a small JSON envelope: the theme's id, the stamp of the file the draft is based on, the path of that
 //! file when it is outside the library, the base and the draft as theme file text, and, for each companion the theme
@@ -8,7 +9,8 @@
 //! by document id: each document gets one for the run, and a restored record's key is adopted, so the next write
 //! replaces it. The settings item keys a library theme's record by the theme's id and a theme file's record by
 //! `<id>:<path>`, so two documents of one theme keep separate records. A theme file's record kept under the bare id
-//! moves to `<id>:<path>` with the next change of the item.
+//! moves to `<id>:<path>` with the next change of the item. Browser storage keeps a library theme's record under the
+//! theme's id and a theme file's under `:<path>`.
 
 use crate::session::RestoredCompanion;
 use crate::{Companion, CompanionFile, CompanionSource, SessionKey, Sessions, ThemeSession, ThemeSource};
@@ -24,11 +26,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 mod backend;
+mod items;
 #[cfg(feature = "testing")]
 pub mod testing;
 use backend::{Backend, SettingsBox};
 use craft_platform::autosave::{Autosave, AutosaveDoc};
-use craft_settings::SettingsFiles;
+use craft_platform::logs::crash;
+use craft_settings::{Items, SettingsFiles};
+use items::ItemsBox;
 use std::path::PathBuf;
 
 /// The extension of a draft record.
@@ -37,8 +42,8 @@ pub const EXTENSION: &str = "themedraft";
 /// How long after a change a draft is written at the latest.
 pub const INTERVAL: Duration = Duration::from_secs(1);
 
-/// The most the browser's storage item of the drafts may hold; a write that would pass it fails, and the host shows
-/// the failure once.
+/// The most bytes the draft records may take in the browser's storage; a write that would pass it fails, and the host
+/// shows the failure once.
 #[cfg(target_arch = "wasm32")]
 pub const BROWSER_LIMIT: usize = 2 << 20;
 
@@ -147,7 +152,39 @@ impl Record {
 struct Written {
     doc: u64,
     revision: u64,
+    /// The lane's generation as the write was started.
+    generation: u64,
     result: Result<(), String>,
+}
+
+/// Why a write failed whose job ended without a result.
+const NOT_FINISHED: &str = "the background write did not finish";
+/// Why a write failed that panicked.
+const PANICKED: &str = "the background write stopped unexpectedly";
+
+/// Reports how a write job went. Dropped without a result (the host could not start the job, or the job panicked
+/// outside the write), it reports the write as failed, so the timer writes the draft again. [`Drafts::collect`] does not
+/// tell the timer about a job that a discard or a flush has replaced.
+struct WriteReport {
+    doc: u64,
+    revision: u64,
+    generation: u64,
+    /// None once the result is sent.
+    sent: Option<Sender<Written>>,
+}
+
+impl WriteReport {
+    fn send(&mut self, result: Result<(), String>) {
+        if let Some(sent) = self.sent.take() {
+            let _ = sent.send(Written { doc: self.doc, revision: self.revision, generation: self.generation, result });
+        }
+    }
+}
+
+impl Drop for WriteReport {
+    fn drop(&mut self) {
+        self.send(Err(NOT_FINISHED.to_owned()));
+    }
 }
 
 /// The drafts of a run: the record store, the autosave timer and the document id of each theme.
@@ -161,10 +198,16 @@ pub struct Drafts {
     written: Receiver<Written>,
     /// The revision of the last write job of each document.
     started: BTreeMap<u64, u64>,
+    /// The lane's generation of each document's write job that has not reported yet.
+    running: BTreeMap<u64, u64>,
+    /// When the host looks at how the running write jobs went; none while there are none.
+    look: Option<Instant>,
+    /// What the last write of each document said when it failed; a retry that fails the same way is not noted again.
+    failing: BTreeMap<u64, String>,
     /// The documents whose last removal failed, or was left to a write that was running.
     unremoved: BTreeSet<u64>,
-    /// What the last failed write or removal said, for the host to show once.
-    note: Option<String>,
+    /// What the last failed write or removal said, for the host to show once, and the document when a write job said it.
+    note: Option<(Option<u64>, String)>,
 }
 
 impl Drafts {
@@ -174,16 +217,24 @@ impl Drafts {
         Ok(Drafts::over(Backend::Recovery(Box::new(craft_platform::autosave::RecoveryStore::open(dir)?))))
     }
 
-    /// The drafts in one item of the settings kept in `dir` of `files`: the way the web keeps them, in browser
-    /// storage (`Drafts::open_browser` on wasm). An error when that item cannot be written.
+    /// The drafts in one item of the settings kept in `dir` of `files`. An error when that item cannot be written.
+    /// Browser storage has no lock across tabs, so there use [`Drafts::in_items`].
     pub fn in_settings(dir: impl Into<PathBuf>, files: Arc<dyn SettingsFiles>) -> std::io::Result<Drafts> {
         Ok(Drafts::over(Backend::Settings(Box::new(SettingsBox::open(dir.into(), files)?))))
+    }
+
+    /// The drafts in `items`, one item per draft under keys that start with `prefix`: the way the web keeps them, in
+    /// browser storage (`Drafts::open_browser` on wasm). Nothing else may keep an item under `prefix`. A write
+    /// that would take the drafts over `limit` bytes together fails; two tabs that write at the same moment can pass it.
+    /// An error when the items cannot be listed.
+    pub fn in_items(prefix: impl Into<String>, items: Arc<dyn Items>, limit: usize) -> std::io::Result<Drafts> {
+        Ok(Drafts::over(Backend::Items(Box::new(ItemsBox::open(prefix.into(), items, limit)?))))
     }
 
     /// The drafts in the browser's local storage, under [`BROWSER_LIMIT`] bytes.
     #[cfg(target_arch = "wasm32")]
     pub fn open_browser() -> std::io::Result<Drafts> {
-        Drafts::in_settings("craft-theme-drafts", Arc::new(craft_settings::LocalStorageFiles::new(BROWSER_LIMIT)))
+        Drafts::in_items("craft-theme-drafts/records/", Arc::new(craft_settings::LocalStorage), BROWSER_LIMIT)
     }
 
     fn over(store: Backend) -> Drafts {
@@ -196,6 +247,9 @@ impl Drafts {
             sent,
             written,
             started: BTreeMap::new(),
+            running: BTreeMap::new(),
+            look: None,
+            failing: BTreeMap::new(),
             unremoved: BTreeSet::new(),
             note: None,
         }
@@ -217,6 +271,7 @@ impl Drafts {
     /// Removes the record of `doc` without waiting: a write of it that is running removes it as it finishes, and one
     /// that has not started writes nothing. It takes the place of an earlier removal that failed.
     fn remove(&mut self, doc: u64) {
+        self.failing.remove(&doc);
         if self.lane(doc).remove(&self.store, doc) {
             self.unremoved.remove(&doc);
             self.timer.discarded(doc, Ok(()));
@@ -234,16 +289,28 @@ impl Drafts {
         let failed: Vec<(u64, String)> = self.lanes.iter().filter_map(|(&doc, lane)| Some((doc, lane.failed().take()?))).collect();
         self.store.collecting();
         while let Ok(written) = self.written.try_recv() {
+            if self.running.get(&written.doc) == Some(&written.generation) {
+                self.running.remove(&written.doc);
+            }
             if written.result.is_ok() {
                 // The written record replaced the one a failed removal left.
                 self.unremoved.remove(&written.doc);
+                self.failing.remove(&written.doc);
             }
-            if let Some(note) = self.timer.finished(written.doc, written.revision, written.result) {
-                self.note = Some(note);
+            if self.lanes.get(&written.doc).is_none_or(|lane| lane.generation.load(Ordering::SeqCst) != written.generation) {
+                // The discard or the flush that replaced the write ended it for the timer, which may be waiting for a
+                // later write of the same revision.
+                continue;
+            }
+            if let Some(note) = self.timer.finished(written.doc, written.revision, written.result)
+                && self.failing.get(&written.doc) != Some(&note)
+            {
+                self.failing.insert(written.doc, note.clone());
+                self.set_note(Some(written.doc), note);
             }
         }
         for (doc, error) in failed {
-            self.note = Some(format!("A theme draft could not be removed: {error}"));
+            self.set_note(None, format!("A theme draft could not be removed: {error}"));
             self.unremoved.insert(doc);
             self.timer.discarded(doc, Err(error));
         }
@@ -252,8 +319,9 @@ impl Drafts {
     /// The sessions of the drafts earlier runs left, read through `files`, the newest record of each document. Each
     /// record's key is adopted, so the session's next write replaces it; an older record of the same theme is removed,
     /// and so is a record no session comes from, with a note. A record that cannot be read now stays for the next run.
-    /// A record that another window of the app has changed, moved or removed since this one read the settings item is
-    /// left to that window.
+    /// A record in the settings item or in browser storage that another window of the app has changed, moved or removed
+    /// since this one read it is left to that window. A record in browser storage is read once more to tell; when that
+    /// read fails, the record stays for a later restore, with a note.
     pub fn restore(&mut self, files: &dyn Files) -> Vec<ThemeSession> {
         let mut restored: Vec<ThemeSession> = Vec::new();
         for left in self.store.leftovers(files) {
@@ -264,7 +332,7 @@ impl Drafts {
                 } else {
                     "A theme draft could not be restored"
                 };
-                self.note = Some(note.to_owned());
+                self.set_note(None, note.to_owned());
                 continue;
             };
             if restored.iter().any(|kept| kept.key() == session.key()) {
@@ -272,8 +340,13 @@ impl Drafts {
                 continue;
             }
             let doc = self.doc(session.key());
-            if !self.store.adopt(doc, &left) {
-                continue;
+            match self.store.adopt(doc, &left) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    self.set_note(None, format!("A theme draft could not be restored: {error}"));
+                    continue;
+                }
             }
             self.timer.mark_autosaved(doc, session.revision());
             restored.push(session);
@@ -282,7 +355,9 @@ impl Drafts {
     }
 
     /// Writes the drafts the timer says are due, on `jobs`, and discards the records of drafts that turned clean.
-    /// Returns when the next write is due, for the host's `tick`.
+    /// A write that fails, also because its job could not start or panicked, is noted by the tick that reads it, and its
+    /// draft is written again at the next interval; a retry that fails the same way is not noted again. Returns when the next write is due, or when to look at how a running
+    /// one went, for the host's `tick`: a write job does not wake the host.
     pub fn tick(&mut self, now: Instant, sessions: &Sessions, jobs: &dyn Jobs) -> Option<Instant> {
         self.collect();
         let editable: Vec<&ThemeSession> = sessions.iter().filter(|session| !session.is_read_only()).collect();
@@ -290,6 +365,8 @@ impl Drafts {
             .iter()
             .map(|session| AutosaveDoc { id: self.doc(session.key()), revision: session.revision(), dirty: session.is_dirty() })
             .collect();
+        // A draft that is clean or closed has no write to try again.
+        self.failing.retain(|&doc, _| docs.iter().any(|d| d.id == doc && d.dirty));
         // The timer drops a removal to make again while the draft is dirty; it is asked for again once the edit is undone.
         for &doc in &self.unremoved {
             if !docs.iter().any(|d| d.id == doc && d.dirty) {
@@ -304,35 +381,42 @@ impl Drafts {
             let Some((session, revision)) = editable.iter().zip(&docs).find(|(_, d)| d.id == doc).map(|(session, d)| (*session, d.revision)) else {
                 continue;
             };
+            let lane = self.lane(doc);
+            let generation = lane.generation.load(Ordering::SeqCst);
+            let mut report = WriteReport { doc, revision, generation, sent: Some(self.sent.clone()) };
             let bytes = match record_bytes(session) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    let _ = self.sent.send(Written { doc, revision, result: Err(error) });
+                    report.send(Err(error));
                     continue;
                 }
             };
             let (name, key) = (session.id().as_str().to_owned(), record_key(session));
-            let (store, sent) = (Arc::clone(&self.store), self.sent.clone());
-            let lane = self.lane(doc);
-            let started = lane.generation.load(Ordering::SeqCst);
+            let store = Arc::clone(&self.store);
             self.started.insert(doc, revision);
+            self.running.insert(doc, generation);
             jobs.spawn(
                 "theme-draft",
                 Box::new(move || {
                     let held = lane.hold(&store, doc);
-                    if lane.generation.load(Ordering::SeqCst) != started {
+                    if lane.generation.load(Ordering::SeqCst) != generation {
                         lane.let_go(held, &store, doc);
                         return;
                     }
-                    let result = store.write(doc, &name, &key, revision, &bytes);
+                    // A panic is a failed write, and is not kept for the app's error window, which would open again with
+                    // each retry.
+                    let result = crash::catch(|| store.write(doc, &name, &key, revision, &bytes)).unwrap_or_else(|_| Err(PANICKED.to_owned()));
                     // Sent before letting go, so a flush that waited for this write reads it.
-                    let _ = sent.send(Written { doc, revision, result });
+                    report.send(result);
                     lane.let_go(held, &store, doc);
                 }),
             );
         }
         self.collect();
-        self.timer.deadline()
+        // A write that a discard or a flush has replaced has nothing left to look at.
+        self.running.retain(|doc, generation| self.lanes.get(doc).is_some_and(|lane| lane.generation.load(Ordering::SeqCst) == *generation));
+        self.look = (!self.running.is_empty()).then(|| self.look.filter(|&at| at > now).unwrap_or(now + INTERVAL));
+        self.timer.deadline().into_iter().chain(self.look).min()
     }
 
     /// Writes the record of every editable session with changes now, on this thread: what the app does as it quits, so
@@ -381,6 +465,7 @@ impl Drafts {
             match result {
                 Ok(()) => {
                     self.unremoved.remove(&doc);
+                    self.failing.remove(&doc);
                     self.timer.mark_autosaved(doc, revision);
                 }
                 Err(error) => {
@@ -389,7 +474,7 @@ impl Drafts {
                     if let Some(&started) = self.started.get(&doc) {
                         let _ = self.timer.finished(doc, started, Err(error.clone()));
                     }
-                    self.note = Some(error);
+                    self.set_note(None, error);
                 }
             }
         }
@@ -405,9 +490,19 @@ impl Drafts {
         }
     }
 
-    /// What the last failed write or removal said, once.
+    /// What the last failed write, removal or restore said, once.
     pub fn take_note(&mut self) -> Option<String> {
-        self.note.take()
+        self.note.take().map(|(_, note)| note)
+    }
+
+    /// Sets the note, said by a write job of `doc` or by something else. The failure of another document's write that the
+    /// host has not read is lost with the note it replaces, so its next retry notes it again.
+    fn set_note(&mut self, doc: Option<u64>, note: String) {
+        if let Some((Some(lost), _)) = self.note.replace((doc, note))
+            && doc != Some(lost)
+        {
+            self.failing.remove(&lost);
+        }
     }
 }
 
@@ -486,7 +581,7 @@ impl Lane {
     }
 }
 
-/// The key of `session`'s record in the settings item.
+/// The key of `session`'s record in the settings item; browser storage makes its key from it.
 fn record_key(session: &ThemeSession) -> String {
     key_of(session.id().as_str(), session.path().map(|path| &**path))
 }

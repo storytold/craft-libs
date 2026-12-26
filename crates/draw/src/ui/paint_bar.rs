@@ -101,6 +101,9 @@ impl<M> PaintValues<M> {
 #[derive(Clone, Copy, Debug, PartialEq, craft_ui::contract::MemoProps)]
 #[non_exhaustive]
 pub struct Smoothing {
+    /// Smoothing is on. While it is off the Smoothing field is greyed: it shows the amount and takes no input. The
+    /// options keep following the amount alone.
+    pub enabled: bool,
     /// The amount, 0 to 1.
     pub amount: f64,
     /// Pulled string mode.
@@ -114,9 +117,9 @@ pub struct Smoothing {
 }
 
 impl Default for Smoothing {
-    /// No smoothing, every option off.
+    /// Smoothing on at no amount, every option off.
     fn default() -> Self {
-        Smoothing { amount: 0.0, pulled_string: false, catch_up: false, catch_up_on_end: false, adjust_for_zoom: false }
+        Smoothing { enabled: true, amount: 0.0, pulled_string: false, catch_up: false, catch_up_on_end: false, adjust_for_zoom: false }
     }
 }
 
@@ -210,8 +213,8 @@ pub const MIXER_COMBINATIONS: [Option<(f64, f64, f64)>; 13] = [
 /// The index of the first combination of each group (Dry, Moist, Wet, Very Wet); a separator goes above each.
 pub const MIXER_GROUP_STARTS: [usize; 4] = [1, 4, 7, 10];
 
-/// The percents a field of the bar holds, whether it takes input, whether it takes only digits, `-` and `%` as
-/// typed, the tooltip over the control, and whether a disabled field shows an empty field instead of its value, which
+/// The percents a field of the bar holds, whether it takes input, whether it takes only digits, `-`, `%` and the
+/// locale's decimal separator as typed, the tooltip over the control, and whether a disabled field shows an empty field instead of its value, which
 /// the Mixer Brush's Mix does while Wet is 0.
 struct Percents {
     range: RangeInclusive<f64>,
@@ -225,6 +228,8 @@ struct Percents {
     tip: Option<Label>,
     /// Show an empty field while the field is disabled, and keep the value it holds.
     blank_when_disabled: bool,
+    /// Empty text that commits is reported out of range; the value stays either way.
+    alert_emptied: bool,
 }
 
 impl Percents {
@@ -239,6 +244,7 @@ impl Percents {
             key: None,
             tip: None,
             blank_when_disabled: false,
+            alert_emptied: false,
         }
     }
 
@@ -253,7 +259,7 @@ impl Percents {
         Percents { pointer_caret: on, ..self }
     }
 
-    /// The same percents, taking only digits, `-` and `%` as typed when `whole` is set.
+    /// The same percents, taking only digits, `-`, `%` and the locale's decimal separator as typed when `whole` is set.
     fn whole_typing(self, whole: bool) -> Self {
         Percents { whole, ..self }
     }
@@ -266,6 +272,11 @@ impl Percents {
     /// The same percents, showing an empty field while disabled.
     fn blank_when_disabled(self) -> Self {
         Percents { blank_when_disabled: true, ..self }
+    }
+
+    /// The same percents, reporting empty text that commits as out of range when `on` is set.
+    fn alert_emptied(self, on: bool) -> Self {
+        Percents { alert_emptied: on, ..self }
     }
 }
 
@@ -343,7 +354,8 @@ pub struct PaintBarOutput<M> {
     pub mixer_load: bool,
     /// Clean Brush was chosen from the load swatch's menu.
     pub mixer_clean: bool,
-    /// A value was typed out of range, the last one this pass.
+    /// A value was typed out of range, the last one this pass. The Brush's Flow or Smoothing emptied and committed is
+    /// reported here too: the field keeps its value, and `typed` and `kept` are both that value.
     pub out_of_range: Option<RangeAlert>,
     /// A keystroke left a percent field's text outside its range in the pass it was typed, before any commit; the
     /// last one this pass. `Some` here means `values` holds the range's end the field wrote, not what was typed, so
@@ -422,9 +434,9 @@ impl<'a, M: Value> PaintBar<'a, M> {
         self
     }
 
-    /// Whether Opacity and Flow take only digits, `-` and `%` as typed, so a letter or a decimal separator never
-    /// reaches them ("a7b" types as 7, "5.5" as 55). Off by default; Smoothing and the Mixer Brush's fields always
-    /// take any text.
+    /// Whether Opacity and Flow take only digits, `-`, `%` and the locale's decimal separator as typed, so a letter or
+    /// the other separator never reaches them: "a7b" types as 7, and with a decimal comma "5.5" as 55 while "5,5" rounds
+    /// to 6. Off by default; Smoothing and the Mixer Brush's fields always take any text.
     pub fn whole_percent_typing(mut self, on: bool) -> Self {
         self.whole_percent_typing = on;
         self
@@ -491,7 +503,7 @@ impl<'a, M: Value> PaintBar<'a, M> {
                 // own brush, as on the Brush's bar, and carry the Mixer Brush bar's tooltips; the Angle reads typed text
                 // as the Brush's does (a fraction keeps its whole part, text that is no number keeps the angle).
                 pass.tipped_toggle(ui, "sparkles", &words.build_up, &words.build_up_tip, pass.values.build_up, |v, x| v.build_up = x);
-                let smoothing = Percents::any(true).tip(&words.smoothing_tip);
+                let smoothing = Percents::any(pass.values.smoothing.enabled).tip(&words.smoothing_tip);
                 pass.percent(ui, "smoothing", &words.smoothing, smoothing, pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
                 pass.smoothing_options(ui, cx, &words, Some(&words.smoothing_options_tip));
                 pass.angle(ui, &words, AngleEntry::Checked, true);
@@ -522,11 +534,12 @@ impl<'a, M: Value> PaintBar<'a, M> {
             pass.percent(ui, "opacity", &words.opacity, opacity, pass.values.opacity, |v, x| v.opacity = x);
             pass.toggle(ui, PRESSURE, &words.pressure_opacity, sized, pass.values.pressure_opacity, |v, x| v.pressure_opacity = x);
             if tool != PaintTool::Pencil {
-                let flow = Percents::from_one(sized && soft, brush).whole_typing(whole_percent_typing);
+                let flow = Percents::from_one(sized && soft, brush).whole_typing(whole_percent_typing).alert_emptied(brush);
                 pass.percent(ui, "flow", &words.flow, flow, pass.values.flow, |v, x| v.flow = x);
                 pass.toggle(ui, "sparkles", &words.build_up, sized && soft, pass.values.build_up, |v, x| v.build_up = x);
             }
-            pass.percent(ui, "smoothing", &words.smoothing, Percents::any(true), pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
+            let smoothing = Percents::any(pass.values.smoothing.enabled).alert_emptied(brush);
+            pass.percent(ui, "smoothing", &words.smoothing, smoothing, pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
             pass.smoothing_options(ui, cx, &words, None);
             // Measured on the reference application: the Eraser's Angle follows the gear as the Brush's does, and in Block
             // mode it is greyed out with an empty field.
@@ -625,7 +638,7 @@ impl<M: Value> Pass<'_, M> {
     /// A percent field over a fraction 0..1, holding `percents`: the range its values stay in (in shown percent), whether
     /// it takes input, its tooltip and what it shows while it is disabled.
     fn percent(&mut self, ui: &mut Ui, salt: &'static str, caption: &Label, percents: Percents, current: f64, set: fn(&mut PaintValues<M>, f64)) {
-        let Percents { range, enabled, pointer_caret, leading_plus_absolute, whole, key, tip, blank_when_disabled } = percents;
+        let Percents { range, enabled, pointer_caret, leading_plus_absolute, whole, key, tip, blank_when_disabled, alert_emptied } = percents;
         let bar = self.bar_fields;
         let bar_steps = self.bar_steps;
         // The body may run more than once in a pass and only the run that reads the input reports its events, so every
@@ -664,8 +677,9 @@ impl<M: Value> Pass<'_, M> {
             for event in field.edit.events.clone() {
                 sink.0.push(event);
             }
-            if field.out_of_range.is_some() {
-                sink.1 = field.out_of_range;
+            let alert = field.out_of_range.or(field.emptied.filter(|_| alert_emptied));
+            if alert.is_some() {
+                sink.1 = alert;
             }
             if field.live_out_of_range.is_some() {
                 sink.2 = field.live_out_of_range;

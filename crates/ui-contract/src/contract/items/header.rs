@@ -10,7 +10,7 @@ use crate::contract::cx::CxCore;
 use crate::contract::reorder::{self, Gap};
 use crate::contract::{
     Collection, Common, Component, Cx, DragPreview, DropMark, DropTarget, Focus as _, MeasureCx, PaintUi, PartsCx, Pointer as _, Props as _, Role,
-    Show as _, WordSetCx as _,
+    Show as _, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{DataMode, DataWidth, PaintShape, Wrap};
 use crate::primitives::{IconSpec, TextRun, has_icon};
@@ -22,7 +22,9 @@ use crate::runtime::env::{Env, Label};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::words::HeaderWords;
-use crate::style::{ComponentStyle, ResizeLineLook, StateSet, StyleColor, StyleCx, TypeRole, resize_line_look, scroll_bar_thickness};
+use crate::style::{
+    ComponentStyle, ResizeLineLook, StateSet, Stateful, States, StyleColor, StyleCx, TypeRole, resize_line_look, scroll_bar_thickness,
+};
 use craft_behavior::grid::resolve_columns;
 use craft_behavior::{
     Axis, ColumnKey, ColumnWidth, CursorIcon, DropOperation, Flow, HitLevel, HitPriority, IconId, Insets, Intent, Metrics, NavMove, NavShape,
@@ -753,7 +755,9 @@ impl Header {
         commands::register_instance(&ctx, ColumnCommands::SCOPE, id);
         let active =
             cx.active_part().filter(|part| part.key == HEADER).and_then(|part| self.cells.iter().position(|cell| Some(cell.hash) == part.index));
-        let keyed = active.is_some() && (cx.intents.take(Intent::Activate) || cx.activation().is_some_and(|activation| activation.by_key));
+        // A sort by key flips the order, so a held key sorts once.
+        let keyed = active.is_some()
+            && (cx.intents.take_press(&ctx, &Intent::Activate) || cx.activation().is_some_and(|activation| activation.by_key && !activation.repeat));
         let remove_at = cx.active_part().filter(|part| part.key == REMOVE).and_then(|part| part.index);
         let keyed_remove = remove_at.is_some() && (cx.intents.take(Intent::Activate) || cx.activation().is_some_and(|activation| activation.by_key));
         for at in 0..self.cells.len() {
@@ -1007,6 +1011,7 @@ impl Header {
                 env.derive_local(|scoped| {
                     scoped.arena = None;
                     if hosted {
+                        scoped.sweep_group = None;
                         scoped.row = Some(group);
                     }
                 }),
@@ -1163,15 +1168,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 }
 
 /// The style of a header label: the sort mark's size and its gap after the text, the label's ink (the sorted
-/// column's reads stronger) and the column edge's line.
+/// column's reads stronger, and either is `text.disabled` in a disabled collection) and the column edge's line.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 struct HeaderTextStyle {
     #[style(metrics)]
     metrics: Metrics,
     mark: f32,
     gap: f32,
-    ink: StyleColor,
-    sorted: StyleColor,
+    ink: Stateful<StyleColor>,
+    sorted: Stateful<StyleColor>,
     edge: ResizeLineLook,
 }
 
@@ -1254,7 +1259,8 @@ impl HeaderText<'_> {
         let draw = ui.draw();
         let draw = if mark.enabled { draw } else { draw.data(DataMode::Inactive) };
         let side = cx.style.mark.min(mark.rect.width()).min(mark.rect.height());
-        draw.icon(Rect::from_center_size(mark.rect.center(), Vec2::splat(side)), &IconSpec::svg(IconId::new("close")));
+        let icon = IconSpec::svg(IconId::new("close")).color(cx.resolve(&cx.style.sorted));
+        draw.icon(Rect::from_center_size(mark.rect.center(), Vec2::splat(side)), &icon);
     }
 
     /// The line of the column's end edge, inside the cell `rect`: the grip's line under the pointer and while dragged,
@@ -1284,12 +1290,14 @@ impl Component for HeaderText<'_> {
 
     fn style(cx: &StyleCx<'_>, _: HeaderTextStyleKey) -> HeaderTextStyle {
         let text = &cx.tokens.color.text;
+        let off = cx.color(text.disabled);
+        let ink = |rest: StyleColor| Stateful::new(rest).off(States::new(rest, rest, rest, off));
         HeaderTextStyle {
             metrics: Metrics::new(),
             mark: cx.tokens.size.icon.sm,
             gap: cx.tokens.space.gap.stack,
-            ink: cx.color(text.muted),
-            sorted: cx.color(text.normal),
+            ink: ink(cx.color(text.muted)),
+            sorted: ink(cx.color(text.normal)),
             edge: resize_line_look(cx.tokens),
         }
     }
@@ -1322,7 +1330,7 @@ impl Component for HeaderText<'_> {
         let padded = Flow::new(cx.rect, rtl).inset(Insets::horizontal(self.inset));
         let lead = self.lead.min(padded.width());
         let inner = Flow::new(Flow::new(padded, rtl).span(lead, padded.width() - lead), rtl);
-        let ink = if self.sort.is_some() { cx.style.sorted } else { cx.style.ink };
+        let ink = cx.resolve(if self.sort.is_some() { &cx.style.sorted } else { &cx.style.ink });
         let run = self.run(cx.core.resolved.label).color(ink);
         let header_icon = self.header_icon.as_ref().filter(|icon| has_icon(icon));
         // The mark follows the label's end; a label too long for the cell is cut to leave the mark its room. An
@@ -1342,7 +1350,7 @@ impl Component for HeaderText<'_> {
         if let Some((descending, side, gap)) = mark {
             let slot = Flow::new(rest.span(gap, side), rtl);
             let id = IconId::new(if descending { "arrow_down" } else { "arrow_up" });
-            ui.draw().icon(slot.align(Vec2::splat(side), Align::Min, Align::Center), &IconSpec::svg(id));
+            ui.draw().icon(slot.align(Vec2::splat(side), Align::Min, Align::Center), &IconSpec::svg(id).color(ink));
         }
         self.paint_remove(ui, cx);
         self.paint_edge(ui, cx, rtl);

@@ -727,6 +727,39 @@ fn whole_entered(host: Option<Arc<Host>>, text: &str, paste: bool, whole: bool, 
     (value.into_inner(), alert.into_inner())
 }
 
+/// The output says a step ran in the pass of an arrow key, and not for typed text, its commit or an idle pass.
+#[trial]
+fn the_output_tells_a_step_from_typed_text() {
+    let mut frames = Frames::new();
+    let value = RefCell::new(Some(50.0));
+    let steps = Cell::new(0);
+    let at = Cell::new(Pos2::ZERO);
+    let id = Cell::new(egui::Id::NULL);
+    let mut show = |ui: &mut Ui| {
+        let out = NumberField::new("Opacity", Bind::bound(&mut *value.borrow_mut())).show(ui);
+        at.set(out.response.rect.center());
+        id.set(out.response.id);
+        steps.set(steps.get() + usize::from(out.stepped));
+    };
+    frames.idle(3, &mut show);
+    click(&mut frames, at.get(), &mut show);
+    frames.frame(vec![key_press(Key::A, Modifiers::COMMAND)], &mut show);
+    frames.frame(vec![Event::Text("60".into())], &mut show);
+    frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    assert_eq!((*value.borrow(), steps.get()), (Some(60.0), 0), "typing and Enter are no step");
+    click(&mut frames, at.get(), &mut show);
+    frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    assert_eq!(*value.borrow(), Some(61.0));
+    assert!(steps.get() > 0, "the arrow key is a step");
+    steps.set(0);
+    let set = craft_ui::testing::focus::set_value(id.get(), 30.0);
+    frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE), set], &mut show);
+    frames.idle(3, &mut show);
+    assert_eq!((*value.borrow(), steps.get()), (Some(30.0), 0), "a value set whole after a step in the same pass is no step");
+}
+
 /// A host whose number format is the region `tag`'s, whatever the machine's region is.
 fn region_host(tag: &str) -> Arc<Host> {
     // English is the source language, not a catalog: one catalog loaded, the format set apart.
@@ -776,6 +809,41 @@ fn a_whole_only_field_rounds_a_typed_fraction_and_reports_it() {
         assert!(alert.is_some(), "{text} is reported");
     }
     assert_eq!(whole_typed(Some(region_host("en")), "42"), (Some(42.0), None), "a whole number in range reports nothing");
+}
+
+/// A whole-only field with a fractional range end commits the last whole number inside that end, also where the field
+/// keeps exact ends for its steps. A range with no whole number in it holds the entry to its own ends.
+#[trial]
+fn a_whole_only_field_commits_a_whole_number_at_a_fractional_range_end() {
+    use craft_ui::testing::Fixture;
+
+    let committed = |range: RangeInclusive<f64>, text: &str, exact: bool| {
+        let value = std::rc::Rc::new(Cell::new(Some(*range.start())));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = NumberField::new("Amount", Bind::bound(&mut now)).range(range.clone()).whole_only(true);
+            let field = if exact { field.stored_offsets(Some(0)) } else { field };
+            field.show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Amount").expect("the field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+        value.get().expect("the committed value")
+    };
+    for exact in [false, true] {
+        assert_eq!(committed(0.0..=100.6, "101", exact), 100.0, "past the high end, exact={exact}");
+        assert_eq!(committed(0.0..=100.6, "100.55", exact), 100.0, "rounded past the high end, exact={exact}");
+        assert_eq!(committed(-20.4..=0.0, "-21", exact), -20.0, "past the low end, exact={exact}");
+        let zero = committed(-0.4..=5.0, "-3", exact);
+        assert!(zero == 0.0 && zero.is_sign_positive(), "a low end above -1 commits 0, exact={exact}: {zero:?}");
+        assert_eq!(committed(0.2..=0.8, "3", exact), 0.8, "no whole number to hold, exact={exact}");
+        // A low end just above a whole number leaves that number out.
+        assert_eq!(committed(1.0f64.next_up()..=1.8, "3", exact), 1.8, "no whole number above one, exact={exact}");
+        assert_eq!(committed(f64::EPSILON..=0.8, "3", exact), 0.8, "no whole number above zero, exact={exact}");
+        assert_eq!(committed(f64::EPSILON..=5.6, "-3", exact), 1.0, "past a low end just above zero, exact={exact}");
+    }
 }
 
 /// A field that refuses a typed decimal separator ignores ".", "," and the Arabic "\u{66b}": "5.5" typed is 55, with
@@ -1497,8 +1565,8 @@ enum KeyField {
     NamedOpen,
 }
 
-/// `key` typed over the whole text of a `kind` field showing 25: whether the pass refused it, and the text before and
-/// after.
+/// `key` typed over the whole text of a `kind` field showing 25, in the English number format whatever the machine's
+/// region is: whether the pass refused it, and the text before and after.
 fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
     use craft_behavior::{NumberCodec, Reader};
     use craft_ui::runtime::frame;
@@ -1525,7 +1593,7 @@ fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
         };
         shown_id.set(shown);
     });
-    fixture.settle();
+    fixture.host(region_host("en")).settle();
     let field = fixture.by_label("Share").expect("the field");
     fixture.click(&field).settle();
     fixture.key(Key::A, Modifiers::COMMAND).settle();
@@ -1544,20 +1612,22 @@ fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
 #[trial]
 fn a_whole_percent_field_takes_a_typed_key_only_if_its_draft_keeps_it() {
     use KeyField::{AbsoluteWholePercent, Named, NamedOpen, SignedZoom, WholePercent, Zoom};
-    let rows: [(KeyField, &str, bool); 17] = [
+    let rows: [(KeyField, &str, bool); 19] = [
         (WholePercent, "7", true),
         (WholePercent, "+", false),
         (AbsoluteWholePercent, "+", true),
         (AbsoluteWholePercent, "+7", true),
-        (AbsoluteWholePercent, ".", false),
+        (AbsoluteWholePercent, ".", true),
+        (AbsoluteWholePercent, ",", false),
         (WholePercent, "-", true),
         (WholePercent, "%", true),
-        (WholePercent, ".", false),
+        (WholePercent, ".", true),
+        (WholePercent, ",", false),
         (WholePercent, "a", false),
         (Zoom, "5", true),
         (Zoom, "%", false),
         (Zoom, "-", false),
-        (Zoom, ".", false),
+        (Zoom, ".", true),
         (SignedZoom, "-", true),
         (Named, "5", true),
         (Named, "m", false),
@@ -6372,6 +6442,70 @@ fn whole_field_without_a_popup_can_scrub_to_fractional_bounds() {
     let field = fixture.by_label("Amount").expect("the field");
     fixture.drag_at(field.center(), Vec2::new(30.0, 0.0)).settle();
     assert_eq!(model.get(), Some(0.8), "the scrub keeps the configured upper bound");
+}
+
+/// A popup slider taken away during its drag commits the drag once and closes. Once the field has a slider again it is
+/// closed, and no pass reports an edit of the slider until it makes one.
+#[trial]
+fn a_popup_slider_removed_during_its_drag_commits_it_and_comes_back_closed() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+
+    // A press on the arrow of an open popup closes it and still drags the value.
+    for (restores, by_arrow, opened) in
+        [(false, false, true), (true, false, true), (false, true, false), (true, true, false), (false, true, true), (true, true, true)]
+    {
+        let model = std::rc::Rc::new(Cell::new(Some(50.0)));
+        let (removed, slid) = (std::rc::Rc::new(Cell::new(false)), std::rc::Rc::new(Cell::new(false)));
+        let ends = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let (host, host_removed, host_slid, host_ends) = (model.clone(), removed.clone(), slid.clone(), ends.clone());
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut value = host.get();
+            let escape = if restores { PopupSliderEscape::Restore } else { PopupSliderEscape::KeepLast };
+            let field = NumberField::new("Amount", Bind::bound(&mut value)).range(0.0..=100.0).popup_slider_escape(escape);
+            let field = if host_removed.get() { field } else { field.popup_slider(0.0..=100.0) };
+            let shown = field.show(ui);
+            assert!(!shown.slid || !shown.edit.events.is_empty(), "a pass without an edit reports no slider edit, restores={restores}");
+            host_slid.set(host_slid.get() || shown.slid);
+            let ended = |event: &&EditEvent<_>| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. });
+            host_ends.borrow_mut().extend(shown.edit.events.iter().filter(ended).map(|event| (event.clone(), shown.slid)));
+            host.set(value);
+        });
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        if opened {
+            fixture.click(&chevron).settle();
+        }
+        let (from, by) = if by_arrow {
+            (chevron.center(), Vec2::new(30.0, 0.0))
+        } else {
+            let track = fixture.by_role(Role::SLIDER).first().expect("the popup slider").rect;
+            (track.center(), Vec2::new(track.width() * 0.25, 0.0))
+        };
+        let case = format!("restores={restores}, by arrow={by_arrow}, opened={opened}");
+        fixture.drag_hold_at(from, by).settle();
+        assert_eq!(slid.get(), !by_arrow, "a drag of the arrow is the field's own scrub, {case}");
+        let held = model.get();
+        assert!(held.is_some_and(|value| value > 50.0), "the drag moved the value, {case}");
+        assert!(ends.borrow().is_empty(), "the drag still runs, {case}");
+
+        removed.set(true);
+        fixture.frame(Vec::new()).settle();
+        fixture.release_at(from + by).settle();
+        assert!(
+            matches!(ends.borrow().as_slice(), [(EditEvent::Commit { .. }, slid)] if *slid != by_arrow),
+            "the drag commits once, {case}: {:?}",
+            ends.borrow()
+        );
+        assert_eq!(model.get(), held, "the dragged value stays, {case}");
+        slid.set(false);
+        fixture.frame(Vec::new()).settle();
+        assert!(!slid.get(), "a field without a slider reports none of its edits, {case}");
+        removed.set(false);
+        fixture.frame(Vec::new()).settle();
+        assert!(fixture.by_role(Role::SLIDER).is_empty(), "the slider comes back closed, {case}");
+        assert!(!slid.get(), "the slider that is back made no edit, {case}");
+    }
 }
 
 // A popup child owns a separate drag; the field's target cancellation must retire it as well.

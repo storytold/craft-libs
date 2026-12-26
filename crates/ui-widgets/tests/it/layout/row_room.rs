@@ -4,7 +4,7 @@
 
 use craft_behavior::Mixed;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, FieldLayout, Show as _, ShowContainer as _};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::testing::{Fixture, trial};
@@ -159,4 +159,56 @@ fn leaves_that_do_not_fill_keep_their_places_in_a_row_sized_from_its_content() {
         let kept = (left - whole_left).abs() <= SLACK && (width - whole_width).abs() <= SLACK;
         assert!(kept, "a filling leaf that fits moved its neighbours: {beside:?} from {whole:?}");
     }
+}
+
+/// The rects `children` returns for the buttons it shows in a row sized from its content, in a room `width` wide.
+fn buttons_in_row<const N: usize>(width: f32, children: fn(&mut egui::Ui) -> [Rect; N]) -> [Rect; N] {
+    let seen = Rc::new(Cell::new([Rect::NOTHING; N]));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().show(ui, |ui, _| out.set(children(ui)));
+    });
+    fixture.room(Vec2::new(width, ROOM.y)).settle();
+    seen.get()
+}
+
+/// A field in a row sized from its content narrows, and wraps what it holds, to leave the control after it its room.
+#[trial]
+fn a_field_in_a_content_sized_row_leaves_the_control_after_it_its_room() {
+    let children = |ui: &mut egui::Ui| {
+        let choices = Cell::new([Rect::NOTHING; 2]);
+        Field::new("Size").layout(FieldLayout::Above).show(ui, |ui, _| {
+            Row::new().wrap(true).show(ui, |ui, _| {
+                choices.set(["First choice", "Second choice"].map(|label| Button::new(label).show(ui).rect));
+            });
+        });
+        let [first, second] = choices.get();
+        [first, second, Button::new("Apply").show(ui).rect]
+    };
+    let [first, second, _] = buttons_in_row(ROOM.x, children);
+    assert!(second.left() >= first.right(), "the field's buttons share a line in a wide room: {first:?} {second:?}");
+    // A room that the field fills with its buttons on one line.
+    let width = second.right() + 1.0;
+    let [first, second, apply] = buttons_in_row(width, children);
+    assert!(apply.is_positive() && apply.right() <= width + SLACK, "the control after the field ends at {} past the room {width}", apply.right());
+    for button in [first, second] {
+        assert!(button.is_positive() && button.right() <= apply.left() + SLACK, "{button:?} runs into {apply:?}");
+    }
+}
+
+/// A field in a row sized from its content asks for all its content needs, also where the controls before it leave it
+/// less: they narrow, and the content ends inside the room.
+#[trial]
+fn a_field_at_the_end_of_a_content_sized_row_narrows_the_controls_before_it() {
+    let children = |ui: &mut egui::Ui| {
+        let long = Button::new("A button with a long label").show(ui).rect;
+        let ok = Cell::new(Rect::NOTHING);
+        Field::new("Go").layout(FieldLayout::Above).show(ui, |ui, _| ok.set(Button::new("OK").show(ui).rect));
+        [long, ok.get()]
+    };
+    let [wide, natural] = buttons_in_row(ROOM.x, children);
+    let width = natural.left() + natural.width() / 4.0;
+    let [long, ok] = buttons_in_row(width, children);
+    assert!(ok.is_positive() && ok.right() <= width + SLACK, "the field's button ends at {} past the room {width}", ok.right());
+    assert!(long.width() < wide.width() - SLACK, "the button before the field kept its width {}", long.width());
 }

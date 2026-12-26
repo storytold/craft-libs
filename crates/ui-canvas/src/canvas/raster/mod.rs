@@ -32,7 +32,7 @@ use crate::primitives::{
 };
 use crate::runtime::env::Label;
 use crate::runtime::memory::Remember as _;
-use crate::style::{ComponentStyle, StyleCx};
+use crate::style::{ComponentStyle, RuleLook, RuleWidth, StyleCx};
 use craft_behavior::geometry::quad::Homography;
 use craft_behavior::kurbo::{Point as Point64, Rect as Rect64};
 use craft_behavior::{CanvasView, Metrics, PixelSize};
@@ -321,7 +321,7 @@ impl Outcome for RasterDisplayOutput {
 ///   document space (a size-changing preview centred off the document's origin, a plane in perspective): the
 ///   checkerboard and the edge then lie on the mapped area, for a source and a painted picture alike.
 /// - **Edge.** [`outlined`](Self::outlined) draws the divider rule just outside the picture's area, so an image
-///   reads apart from the surface around it.
+///   reads apart from the surface around it; [`outline_color`](Self::outline_color) gives it a colour of the app's.
 /// - **Turned views.** A rotated or mirrored view draws each texture as one quad on the view's mapped corners.
 /// - **Sampling.** A full-resolution texture is sharp at whole-number device zooms and from 2× up, and filtered
 ///   between 1× and 2× off a whole number, the GPU canvas's rule, so a mirrored view an app draws here looks as its
@@ -342,6 +342,9 @@ pub struct RasterDisplay<'a> {
     /// The divider rule just outside the document's edge.
     #[prop(flag)]
     outlined: bool,
+    /// The colour of the [`outlined`](Self::outlined) edge in every theme: the divider rule's when none.
+    #[prop]
+    outline_color: Option<Color32>,
     /// How far the picture reaches past the document's edge.
     #[prop]
     extent: Extent,
@@ -443,6 +446,7 @@ impl<'a> RasterDisplay<'a> {
             picture,
             checkerboard: None,
             outlined: false,
+            outline_color: None,
             extent: Extent::Document,
             region_fill: None,
             under_controls: false,
@@ -757,12 +761,18 @@ impl Component for RasterDisplay<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let Some(shown) = &self.shown else { return };
+        let space = canvas_space(&cx.env);
+        let Some(shown) = &self.shown else {
+            // With nothing to show it has no outline either, as a picture painted without one.
+            if let Some(canvas) = space.and_then(|space| space.canvas()) {
+                super::drawn_surround::keep_outline(&cx.response.ctx, canvas, None, false);
+            }
+            return;
+        };
         let painter = ui.content_painter(cx);
         // A display that paints under the controls marks where its shapes start; they move into the canvas's picture
         // slot at the end, in show order with every other picture. Outside a canvas, or in a space with no slot, it
         // paints in place.
-        let space = canvas_space(&cx.env);
         let first = (self.under_controls && space.and_then(|space| space.picture_slot()).is_some()).then(|| PaintSlot::reserve(&painter.painter));
         // The picture's area on screen: the document, or the mapped area. A mapped area with nothing of the unit
         // square in it has no checkerboard and no edge.
@@ -873,10 +883,14 @@ impl Component for RasterDisplay<'_> {
                 }
             }
         }
+        let mark = self.outlined.then(|| PaintSlot::reserve(&painter.painter));
         if self.outlined
             && let Some(corners) = corners
         {
-            painter.with_draw(|draw| edge(draw, corners));
+            painter.with_draw(|draw| edge(draw, corners, self.outline_color));
+        }
+        if let Some(canvas) = space.and_then(|space| space.canvas()) {
+            super::drawn_surround::keep_outline(painter.painter.ctx(), canvas, mark, first.is_some());
         }
         if let (Some(first), Some(space)) = (first, space) {
             let ctx = painter.painter.ctx().clone();
@@ -911,12 +925,13 @@ fn sharp(factor: u32, view: &CanvasView, pixels_per_point: f32) -> bool {
 }
 
 /// The divider rule just outside `corners`, a convex quad on screen: each side moved out by half the rule's width and
-/// run on by half a width at each end, so the corners close.
-fn edge(draw: &Draw<'_>, corners: [Pos2; 4]) {
+/// run on by half a width at each end, so the corners close. `color` takes the place of the rule's own.
+fn edge(draw: &Draw<'_>, corners: [Pos2; 4], color: Option<Color32>) {
     if !corners.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
         return;
     }
-    let half = draw.rule_width(RuleKind::Divider) / 2.0;
+    let width = draw.rule_width(RuleKind::Divider);
+    let half = width / 2.0;
     let centre = (corners.iter().fold(Vec2::ZERO, |sum, p| sum + p.to_vec2()) / 4.0).to_pos2();
     for (at, &from) in corners.iter().enumerate() {
         let to = corners[(at + 1) % corners.len()];
@@ -926,7 +941,11 @@ fn edge(draw: &Draw<'_>, corners: [Pos2; 4]) {
         }
         let normal = along.rot90();
         let out = if normal.dot(from.lerp(to, 0.5) - centre) < 0.0 { -normal } else { normal };
-        draw.rule(RuleKind::Divider, from + (out - along) * half, to + (out + along) * half);
+        let (from, to) = (from + (out - along) * half, to + (out + along) * half);
+        match color {
+            Some(color) => draw.rule_with(&RuleLook { color, width: RuleWidth::Points(width) }, from, to),
+            None => draw.rule(RuleKind::Divider, from, to),
+        }
     }
 }
 

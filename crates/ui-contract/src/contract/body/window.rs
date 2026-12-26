@@ -1106,6 +1106,29 @@ impl BodyHooks<'_> {
     }
 }
 
+/// How far each line of a corner grip's mark crosses the corner, in points along both edges.
+const CORNER_MARK: [f32; 3] = [3.0, 6.0, 9.0];
+
+/// Paints the mark of each corner grip `move_parts` declared, where the overlay asks for it (`Resize::corner_marks`):
+/// diagonal lines across the corner, `space.gap.tight` inside the frame, in `text.muted`, which the theme keeps
+/// readable on a surface (`line.grip` is quieter than the 3:1 a control needs).
+pub(super) fn paint_corner_marks(ui: &egui::Ui, props: &ContainerProps, env: &crate::runtime::env::Env, core: &CxCore<'_>) {
+    if !overlay_of(props).is_some_and(|overlay| overlay.resize.corner_marks) {
+        return;
+    }
+    let tokens = &env.tokens;
+    let stroke = egui::Stroke::new(tokens.stroke.thin, crate::style::rgba_color(tokens.color.text.muted));
+    for (index, (dx, dy, _)) in GRIPS.into_iter().enumerate().filter(|(_, (dx, dy, _))| *dx != 0 && *dy != 0) {
+        let Some(grip) = core.results.get(&(GRIP, Some(index as u64))) else { continue };
+        let inward = -Vec2::new(f32::from(dx), f32::from(dy));
+        // The grip's own outer corner is the frame's.
+        let corner = grip.rect.center() - inward * grip.rect.size() / 2.0 + inward * tokens.tokens().space.gap.tight;
+        for reach in CORNER_MARK {
+            ui.painter().line_segment([corner + Vec2::new(inward.x * reach, 0.0), corner + Vec2::new(0.0, inward.y * reach)], stroke);
+        }
+    }
+}
+
 /// The move band of a container whose header drags: an inline header's band spans the header's whole line (header,
 /// body and end region), beneath the line's children, so every free point of the line drags; a header on a line of
 /// its own is the band. With `to_edges` (a layer: a dialog, a floating group; or a dialog in an OS window of its own) a
