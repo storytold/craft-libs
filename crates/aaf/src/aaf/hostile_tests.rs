@@ -35,7 +35,7 @@ fn index(count: u32, size: u8, keys: &[u8]) -> Vec<u8> {
 
 fn read_keys(sf: u16, index: Vec<u8>) -> Result<Vec<Vec<u8>>, String> {
     match store::read(&weak_collection_file(sf, index))?.get(PID) {
-        Some(Value::WeakVec(_, _, keys)) => Ok(keys.clone()),
+        Some(Value::WeakVec(_, _, keys) | Value::WeakSet(_, _, keys)) => Ok(keys.clone()),
         other => panic!("not a weak collection: {other:?}"),
     }
 }
