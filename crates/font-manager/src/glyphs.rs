@@ -513,13 +513,26 @@ impl Marked {
         Some(at)
     }
 
-    /// Takes the selection from the grid: one glyph is selected in the panel, there or in the row.
-    fn clear_grid(&mut self) {
+    /// The row was shown, with the selection `before` it. One glyph is selected in the panel: a pick there takes the
+    /// selection from the grid.
+    fn row_shown(&mut self, before: &Selection<usize>) {
+        if self.recent == *before || self.recent.lead.is_none() {
+            return;
+        }
         self.on = None;
         if self.selection.lead.is_some() {
             self.selection = Selection::default();
             self.grid_turn += 1;
         }
+    }
+
+    /// The grid was shown with `cells`, with the selection `before` it: a pick there takes the selection from the row.
+    fn grid_shown(&mut self, before: &Selection<usize>, cells: &[GlyphCell], ctx: &Context) {
+        let Some(at) = self.selection.lead else { return };
+        if self.selection != *before {
+            self.clear_row(ctx);
+        }
+        self.on = cells.get(at).copied().or(self.on);
     }
 
     /// Takes the selection from the row, which is drawn already.
@@ -612,6 +625,12 @@ fn selection_text(words: &GlyphsWords, source: &dyn GlyphSource, selected: Optio
         Some((GlyphCell::Glyph(gid), _)) => words.unencoded.fill(&[("gid", &gid.to_string()), ("count", &count)]),
         None => count,
     }
+}
+
+/// The grid's zoom for the `saved` one: within [`ZOOM`], its default for an unusable value.
+fn cell_zoom(saved: f32) -> f64 {
+    let zoom = ZOOM.range();
+    if saved.is_finite() && saved > 0.0 { f64::from(saved).clamp(*zoom.start(), *zoom.end()) } else { ZOOM.default_value() }
 }
 
 /// Names the list a grid shows, for `rows_stamp`: its category and, for the recents, their order. The keyboard lead is a
@@ -840,12 +859,7 @@ impl<'a> GlyphsPanel<'a> {
             if state.category.is_empty() {
                 state.category = CATEGORIES[0].to_owned();
             }
-            let zoom = ZOOM.range();
-            let size = if state.zoom.is_finite() && state.zoom > 0.0 {
-                f64::from(state.zoom).clamp(*zoom.start(), *zoom.end())
-            } else {
-                ZOOM.default_value()
-            };
+            let size = cell_zoom(state.zoom);
             let (held_family, held_style) = (read_bind(&mut family, cx).unwrap_or_default(), read_bind(&mut style, cx).unwrap_or_default());
             let (mut face_family, mut face_style) = (held_family.clone(), held_style.clone());
 
@@ -891,9 +905,7 @@ impl<'a> GlyphsPanel<'a> {
                     strip.show_items(ui, &Cells(&recent_chars), &mut |key, _| recent_tile(&ctx, source, &words, recent_face, &recent[*key], &plain));
                 events.extend(shown.response.events);
             });
-            if marked.recent != selected && marked.recent.lead.is_some() {
-                marked.clear_grid();
-            }
+            marked.row_shown(&selected);
             for event in events {
                 if let CollectionEvent::Activate(key) = event
                     && let Some(entry) = recent.get(key)
@@ -1073,10 +1085,7 @@ impl<'a> GlyphsPanel<'a> {
                 }
             }
 
-            if marked.selection != selected && marked.selection.lead.is_some() {
-                marked.clear_row(&ctx);
-            }
-            marked.on = marked.selection.lead.and_then(|at| cells.get(at).copied()).or(marked.on);
+            marked.grid_shown(&selected, &cells, &ctx);
 
             // The alternates popup, hung from the pointer where the corner action was pressed.
             let mut popup = std::mem::take(cx.memory::<Popup>());
