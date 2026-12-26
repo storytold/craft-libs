@@ -5,7 +5,7 @@ use super::native::{WindowAction, act, keep_borderless, native_of, route_hit_tes
 use super::placement::{content_room, record_placement, saved_placement};
 use super::shell::{app_id, base_shell, os_of, refresh, shell_of, window_icon, window_info};
 use super::spec::{AppState, Standing, WindowLevel, WindowSpec, frame_of_spec, owned_by_opener};
-use super::{Record, in_family, modal_family, refuse_close_under_modal, shared};
+use super::{Record, in_family, lies_over_desktop, modal_family, refuse_close_under_modal, shared};
 use crate::runtime::egui::viewports;
 use crate::runtime::frame::PerViewport;
 use craft_behavior::Monitor;
@@ -488,6 +488,16 @@ pub(super) fn shown_palette_level(ctx: &Context, window: ViewportId) -> Option<e
     .flatten()
 }
 
+/// The level the window system has `window` at: the one its mount last built it at, else, for a window no mount opened,
+/// the one a command gave it, else the one its builder names, else the ordinary one.
+pub(super) fn applied_level(ctx: &Context, window: ViewportId) -> egui::WindowLevel {
+    PerViewport::<Record>::with_existing(ctx, window, |record| {
+        record.stood_at.or(record.sent_level).or_else(|| record.built.and_then(|built| built.level))
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
 /// Gives the focus back to the window that had it when the app's state showed `viewport` again, once `viewport`
 /// reports the focus within [`super::FOCUS_HANDOFF_WAIT`] of being shown. A third window that reports the focus first
 /// ends the wait.
@@ -573,7 +583,7 @@ fn return_focus(ctx: &Context, to: ViewportId, from: ViewportId, facts: &viewpor
 /// the backend keeps for the window: the first builder, patched with each later one (`ViewportBuilder::patch`). A first
 /// build replaces nothing. The tool-window, owner and modal flags count only when `os` is Windows, as `patch` counts
 /// them in a Windows build.
-fn builder_recreated(kept: &mut Option<egui::ViewportBuilder>, builder: &egui::ViewportBuilder, os: Os) -> bool {
+pub(super) fn builder_recreated(kept: &mut Option<egui::ViewportBuilder>, builder: &egui::ViewportBuilder, os: Os) -> bool {
     let mut patch = builder.clone();
     let Some(kept) = kept else {
         *kept = Some(patch);
@@ -708,9 +718,26 @@ fn hides_with_minimized_owner(ctx: &Context, viewport: ViewportId) -> bool {
 
 /// The window's chain of OS owners, starting with its immediate owner.
 pub(super) fn os_owners(ctx: &Context, window: ViewportId) -> Vec<ViewportId> {
+    owner_chain(ctx, window, |record| record.owner.filter(|_| record.has_os_owner))
+}
+
+/// The windows the window system keeps `window` above ([`Record::kept_above_owner`]). On Windows they are its chain of OS
+/// owners ([`os_owners`]), the owners named by the builders of windows no mount opened included; a windowless root and a
+/// closed window own none. On X11 a window marked as belonging to the root window has that one, and elsewhere no window
+/// has any.
+pub(super) fn owners_below(ctx: &Context, window: ViewportId) -> Vec<ViewportId> {
+    let (os, windowless, open) = (os_of(ctx), super::windowless_root(ctx), viewports::reported(ctx));
+    let has_window = |owner: &ViewportId| if *owner == ViewportId::ROOT { !windowless } else { open.iter().any(|(id, _)| id == owner) };
+    owner_chain(ctx, window, |record| {
+        let built = || record.built?.owner.filter(|owner| os == Os::Windows && has_window(owner));
+        record.owner.filter(|_| record.kept_above_owner(os)).or_else(built)
+    })
+}
+
+fn owner_chain(ctx: &Context, window: ViewportId, owner_of: impl Fn(&Record) -> Option<ViewportId>) -> Vec<ViewportId> {
     let mut owners = Vec::new();
     let mut current = window;
-    while let Some(Some(owner)) = PerViewport::<Record>::with_existing(ctx, current, |record| record.owner.filter(|_| record.has_os_owner)) {
+    while let Some(Some(owner)) = PerViewport::<Record>::with_existing(ctx, current, |record| owner_of(record)) {
         if owner == window || owners.contains(&owner) {
             break;
         }
@@ -972,8 +999,9 @@ fn opening_geometry(ctx: &Context, open: &ViewportOpen<'_>, chrome: WindowChrome
     let monitor = monitor_of(&monitors, outer_px)?;
     let (frame, corner) = if chrome == WindowChrome::Native {
         let measured = (outer.size() - inner.size()).max(Vec2::ZERO);
-        let opener_chrome = window_info(ctx, opener, &base_shell(ctx)).chrome;
-        (if opener_chrome == WindowChrome::Native { measured } else { measured.max(NATIVE_FRAME) }, outer.min)
+        // A root over the desktop reports a native frame, and has none to measure.
+        let framed = window_info(ctx, opener, &base_shell(ctx)).chrome == WindowChrome::Native && !lies_over_desktop(ctx, opener);
+        (if framed { measured } else { measured.max(NATIVE_FRAME) }, outer.min)
     } else {
         (Vec2::ZERO, inner.min)
     };

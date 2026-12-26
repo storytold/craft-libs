@@ -646,6 +646,8 @@ pub(crate) trait ErasedPass<'a> {
     /// The binding's validity message when it warns or refuses, and whether it warns.
     fn validity(&self) -> Option<(&crate::runtime::env::Message, bool)>;
     fn shows_label(&self) -> bool;
+    /// `Component::tooltip_anchor`.
+    fn tooltip_anchor(&self) -> Option<Rect>;
     fn activated(&self) -> bool;
     /// Whether the pass's events moved the value.
     fn changed(&self) -> bool;
@@ -778,6 +780,27 @@ fn own_sense(e: &dyn ErasedPass<'_>, resolved: &Resolved, inert: bool, keeps: bo
     if sense.is_empty() && resolved.tooltip.is_some() && e.shape() == ShapeKind::Leaf { Sense::HOVER } else { sense }
 }
 
+/// Changes the stop's `keys` to those of its region: in one that leaves Enter to its dialog (`EnterConfirms`), a closed
+/// dropdown gives up Enter and keeps Space. An editable combo box is a text stop, whose Enter is its own.
+// It edits in place: the caller's frame counts on the stack of nested containers.
+fn leave_enter(env: &Env, facts: &TypeFacts, keys: &mut focus::KeyUse) {
+    let dropdown = facts.role == Role::COMBO_BOX && !focus::takes_letters(keys) && keys.activate == focus::ActivateKeys::Both;
+    if dropdown && env.values.get::<crate::contract::EnterConfirms>().0 {
+        keys.activate = focus::ActivateKeys::Space;
+    }
+}
+
+/// In a region that leaves Enter to its dialog (`EnterConfirms`), a press on a control that takes no Enter takes the
+/// focus. A text field keeps its own rule: a scrub over it leaves the focus alone. `keys` are those its stop registers
+/// with, before `leave_enter`.
+fn press_confirms(env: &Env, facts: &TypeFacts, mut keys: focus::KeyUse, resolved: &Resolved, own: &mut Sense) {
+    leave_enter(env, facts, &mut keys);
+    let stop = resolved.enabled && own.contains(Sense::FOCUS) && own.takes_press() && !own.contains(Sense::KEEP_FOCUS);
+    if stop && !keys.activate.enter() && !focus::takes_letters(&keys) && env.values.get::<crate::contract::EnterConfirms>().0 {
+        *own |= Sense::TAKE_FOCUS;
+    }
+}
+
 /// The widget that holds the component's text or editor and the keys it keeps, when it has either. `drafting` is
 /// whether the text part holds a draft.
 fn text_holder(id: Id, parts: &PartsStep, base: focus::KeyUse, drafting: bool) -> (Option<Id>, Option<focus::KeyUse>) {
@@ -845,7 +868,8 @@ fn stops_step(at: StopsStep<'_>, e: &mut dyn ErasedPass<'_>, facts: &TypeFacts, 
     let (bound, resets) = e.bound();
     let resettable = !facts.text() && resets;
     let text = holder_widget.is_some();
-    let keys = text_keys.unwrap_or_else(|| e.keys());
+    let mut keys = text_keys.unwrap_or_else(|| e.keys());
+    leave_enter(env, facts, &mut keys);
     // A stop in the body of a canvas with a view is on a document; the canvas's own role says it itself.
     let role = e.key_role().nudge(keys.nudge);
     let role = role.document(role.document || env.in_view_body());
@@ -900,6 +924,7 @@ fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, ke
     let released = root_sense.contains(Sense::CLICK)
         && crate::runtime::overlay::released_inside(
             ctx,
+            ui.layer_id(),
             crate::runtime::egui::areas::layer_to_screen(ctx, ui.layer_id()) * rect.intersect(ui.clip_rect()),
         );
     (clicked || released).then(|| Activation {
@@ -1259,7 +1284,8 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     let drafting = parts.text.decl.is_some() && crate::contract::text::draft(e.core().memory, id).is_some();
     let (holder_widget, text_keys) = text_holder(id, &parts, keys, drafting);
     let keeps = env.values.get::<crate::contract::PressKeepsFocus>().0 && !facts.press_takes_focus && !focus::takes_letters(&keys);
-    let own = own_sense(e, resolved, inert, keeps);
+    let mut own = own_sense(e, resolved, inert, keeps);
+    press_confirms(env, facts, text_keys.unwrap_or(keys), resolved, &mut own);
     if keeps {
         parts.decls.keep_focus();
     }
@@ -1619,6 +1645,14 @@ fn paint_over_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostSte
     e.paint_over(ui, env);
     steps::unfade(ui, e.core(), fade);
     ui.set_clip_rect(h.outer_clip);
+    // A collection takes the presses of its items, so an item declares none itself. The parts of a data control that
+    // fades (a color wheel, a curve) take its presses; those of a composite show their own disabled look.
+    let part_pressed = || p.facts.faded && decls.iter().any(|part| part.sense.takes_press());
+    if e.shape() == ShapeKind::Item || e.comp_sense().takes_press() || part_pressed() {
+        // A collection gives its focus ring the shape of its lead item, not its own.
+        let shape = if e.shape() == ShapeKind::Item { None } else { steps::own_shape(e.core_ref(), decls) };
+        steps::paint_disabled_outline(ui, env, e.core_ref(), p.style, shape, None);
+    }
     if e.shape() == ShapeKind::Item && h.line.filter(|_| p.facts.rule && !h.cut).is_none() {
         steps::paint_focus(ui, e.core_ref(), p.style);
     }
@@ -1672,9 +1706,16 @@ fn report_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
             owns: e.roving().map(|_| steps::body_group(id)),
         },
     );
-    let shows_label = e.shows_label();
-    let tip_in =
-        tooltip::TipIn { ui: &*ui, env, rich: p.tip.take(), parts: &h.parts.decls, shows_label, canvas_control: facts.canvas_control, message };
+    let tip_in = tooltip::TipIn {
+        ui: &*ui,
+        env,
+        rich: p.tip.take(),
+        parts: &h.parts.decls,
+        shows_label: e.shows_label(),
+        canvas_control: facts.canvas_control,
+        anchor: e.tooltip_anchor(),
+        message,
+    };
     tooltip::run(e.core_ref(), tip_in);
     // Activations accumulate across the passes of a viewport mount; step 17 fires the bound command once, with the
     // injected source when there is one.

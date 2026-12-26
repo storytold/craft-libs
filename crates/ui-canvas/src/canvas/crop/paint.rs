@@ -16,7 +16,8 @@ pub(super) struct Scene<'a, 'b> {
     pub drag: Option<&'a Drag>,
     pub picked: Option<BoxPart>,
     pub refused: bool,
-    /// The crop has started (`CropOverlay::started`): the shield and the guide show and the outline is solid.
+    /// The crop has started (`CropOverlay::started`): the shield and the guide show and the outline is solid. Before
+    /// that a selection's frame (`CropOverlay::offers_selection`) has the solid outline and a lighter shield.
     pub started: bool,
     pub overlay: &'a CropOverlay<'b>,
 }
@@ -48,9 +49,15 @@ fn paint_frame(draw: &Draw<'_>, cx: &Cx<'_, CropOverlay<'_>>, scene: &Scene<'_, 
         return;
     }
     let editing = scene.drag.is_some();
-    if scene.started
-        && let Some(fill) = overlay.shield.fill_on(scene.space, style.canvas.egui(), editing)
-    {
+    let offered = !scene.started && overlay.offers_selection();
+    let fill = if scene.started {
+        overlay.shield.fill_on(scene.space, style.canvas.egui(), editing)
+    } else if offered {
+        overlay.shield.offered_on(scene.space, style.canvas.egui())
+    } else {
+        None
+    };
+    if let Some(fill) = fill {
         // A picture's crop dims only its own source, so the shield's outer quad is the source on screen, not the canvas.
         let corners = match overlay.scope {
             CropScope::Object { source } => {
@@ -65,7 +72,7 @@ fn paint_frame(draw: &Draw<'_>, cx: &Cx<'_, CropOverlay<'_>>, scene: &Scene<'_, 
         draw.stroke(&PaintShape::Polygon(cut.to_vec()), StrokeWidth::Thin, style.guide);
     }
     let line = if scene.refused { style.invalid } else { style.line };
-    if scene.started {
+    if scene.started || offered {
         draw.stroke(&PaintShape::Polygon(q.to_vec()), StrokeWidth::Thin, line);
     } else {
         let mut ring = q.to_vec();

@@ -218,6 +218,68 @@ fn a_style_sheet_that_names_elements_and_cannot_be_read_is_refused() {
     assert!(try_parse(&sheet(".a{fill:red}", " media='print'"), &shallow()).is_ok());
 }
 
+/// One rule set of this many selectors and declarations.
+fn rule_set(selectors: usize, declarations: usize) -> String {
+    format!("{}{{{}}}", ["a"].repeat(selectors).join(","), "b:c;".repeat(declarations))
+}
+
+#[test]
+fn style_sheets_past_what_the_parser_keeps_are_refused() {
+    let drawing = |css: &str| svg(&format!("{css}<rect width='1' height='1'/>"));
+    let refused = |text: &str| matches!(try_parse(text, &shallow()), Err(Error::Stylesheet(_)));
+    let past = format!("<style>{}</style>", rule_set(2000, 2000));
+    assert!(refused(&drawing(&past)));
+    assert!(matches!(text(drawing(&past).as_bytes(), &shallow()), Err(Error::Stylesheet(_))));
+    // Four times 1,000 rules of 999 declarations are 4,000,000 in all and fit. A sheet of another type is not read.
+    let part = format!("<style>{}</style>", rule_set(1000, 999));
+    let other = format!("<style type='text/plain'>{}</style>", rule_set(2000, 2000));
+    let full = drawing(&format!("{}{other}", part.repeat(4)));
+    assert!(try_parse(&full, &shallow()).is_ok());
+    assert!(refused(&drawing(&format!("{}<style>a{{b:c}}</style>", part.repeat(4)))));
+    // The caller's own sheet counts with the drawing's.
+    let options = usvg::Options { style_sheet: Some("a{b:c}".into()), ..options() };
+    assert!(matches!(parse_text(&full, &shallow(), &options), Err(Error::Stylesheet(_))));
+}
+
+#[test]
+fn many_sheets_with_rules_that_go_before_others_are_refused() {
+    let checked = |first: &str, others: &str| {
+        let sheets = format!("<style>{first}</style>{}", format!("<style>{others}</style>").repeat(2000));
+        check_styles(&roxmltree::Document::parse(&svg(&sheets)).unwrap(), None)
+    };
+    // 60,000 rules in front of 2,000 sheets are 120,000,000 rules to put in order again when each has to go before them.
+    let many = "#a{b:c}".repeat(60_000);
+    assert!(matches!(checked(&many, "a{b:c}"), Err(Error::Stylesheet(_))));
+    assert_eq!(checked(&many, "#a{b:c}"), Ok(()));
+    assert_eq!(checked("#a{b:c}", "a{b:c}"), Ok(()));
+    // Only the rules that move count: here one for each sheet.
+    assert_eq!(checked(&format!("{}#a{{b:c}}", "a{b:c}".repeat(60_000)), ".a{b:c}"), Ok(()));
+}
+
+#[test]
+fn an_embedded_svg_with_too_many_styles_is_a_resource_refusal() {
+    let text = svg(&embed(&svg(&format!("<style>{}</style>", rule_set(2000, 2000)))));
+    let resolver = ImageResolver::new(shallow());
+    let options = usvg::Options { image_href_resolver: resolver.resolver(), ..Default::default() };
+    parse_text(&text, &shallow(), &options).unwrap();
+    let usage = resolver.usage();
+    assert_eq!((usage.svg_limit_images, usage.svg_resource_limit_images, usage.invalid_svg_images), (1, 1, 0));
+    #[cfg(feature = "tree-render")]
+    {
+        let resolver = ValidatedImageResolver::new(shallow());
+        resolver.parse_preflight(preflight(&text, &shallow()).unwrap(), usvg::Options::default()).unwrap();
+        let usage = resolver.usage();
+        assert_eq!((usage.svg_limit_images, usage.svg_resource_limit_images, usage.invalid_svg_images), (1, 1, 0));
+    }
+}
+
+#[test]
+fn a_run_of_comments_in_a_selector_leaves_the_rule_in_place() {
+    let text = svg(&format!("<style>rect{}.a{{display:none}}</style><rect class='a' width='1' height='1'/>", "/**/".repeat(200_000)));
+    let tree = try_parse(&text, &shallow()).unwrap();
+    assert!(tree.root().children().is_empty());
+}
+
 #[test]
 fn embedded_svgs_are_read_within_their_budgets() {
     let inner = svg("<rect width='1' height='1'/>");

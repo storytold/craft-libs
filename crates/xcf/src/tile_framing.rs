@@ -10,6 +10,44 @@ impl TileFrames {
     pub(super) fn ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
         self.ranges.iter().cloned()
     }
+
+    /// The primary tile stream must occupy a single gap between owner records.
+    /// Its last frame has only an upper bound, so trim that bound at the next record.
+    pub(super) fn exclude_owner(&mut self, owner: &Range<usize>) -> Result<()> {
+        let first = self.ranges.first().ok_or_else(|| invalid("missing first tile"))?.start;
+        let last = self.ranges.last_mut().ok_or_else(|| invalid("missing last tile"))?;
+        if first < owner.end && owner.start <= last.start {
+            return Err(invalid("tile stream overlaps a source record"));
+        }
+        if last.start < owner.start {
+            last.end = last.end.min(owner.start);
+        }
+        Ok(())
+    }
+
+    /// Only a corroborated unused level can shorten an input. An exact raw
+    /// span between consecutive primary pointers already accounts for every
+    /// byte, so an unused pointer inside such a span cannot displace its pixels.
+    pub(super) fn bound_dummy(&mut self, dummy: Range<usize>, raw_size: impl FnOnce(usize) -> Option<usize>) {
+        let index = self.ranges.partition_point(|frame| frame.end <= dummy.start);
+        let has_next = index + 1 < self.ranges.len();
+        let Some(frame) = self.ranges.get(index) else { return };
+        if frame.start < dummy.start && has_next && raw_size(index) == Some(frame.len()) {
+            return;
+        }
+        for frame in self.ranges.iter_mut().skip(index).take_while(|frame| frame.start < dummy.end) {
+            frame.end = dummy.start.max(frame.start);
+        }
+    }
+}
+
+pub(super) fn level_end(level_start: usize, pointer_bytes: usize, tile_count: usize) -> Result<usize> {
+    let table_start = level_start.checked_add(8).ok_or_else(|| invalid("XCF tile table offset overflows"))?;
+    tile_count
+        .checked_add(1)
+        .and_then(|entries| entries.checked_mul(pointer_bytes))
+        .and_then(|table_bytes| table_start.checked_add(table_bytes))
+        .ok_or_else(|| invalid("XCF tile table size overflows"))
 }
 
 pub(super) fn read(
