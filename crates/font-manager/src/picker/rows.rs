@@ -1457,6 +1457,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     };
     let preview = settings.as_ref().map_or(FontPreviewSize::None, |s| s.preview);
     let (size, sample_size) = (preview.thumb(), cx.style.sample(preview));
+    // Samples turned off in the settings take the format badges with them. A host that binds no settings keeps the badges,
+    // and so does a list too narrow for its samples.
+    let badges = !plain && settings.as_ref().is_none_or(|s| s.preview != FontPreviewSize::None);
     let list_size =
         ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &language_code, expanded.as_slice()));
     let kept_line = cx.style.kept_line;
@@ -1657,7 +1660,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                                     line = line.group(*open);
                                 }
                                 line = match row.format {
-                                    Some(format) if !plain => {
+                                    Some(format) if badges => {
                                         line.trailing_named(Label::from(format.badge().to_owned()), format_label(format, &words))
                                     }
                                     Some(_) => line,
