@@ -5,15 +5,15 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::geometry::quad::{self, BoxAllow, BoxDrag, BoxPart, BoxRules, BoxState, ScaleRule, TransformMode};
+use craft_behavior::geometry::quad::{self, BoxAllow, BoxDrag, BoxPart, BoxRules, BoxState, Parts, Reading, ScaleRule, TransformMode};
 use craft_behavior::geometry::{SNAP_PX, SnapKind, SnapKinds, SnapLine, SnapSuspend};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
-    Axis, CancelReason, CanvasView, Cursor, CursorBadge, CursorIcon, CursorPriority, GesturePhase, HitLevel, HitPriority, HitShape, Intent, Metrics,
-    NavShape, PaintedCursor, PartKey, PartRef, PointerButton, PressPhase, Roving, Sense, resize_cursor,
+    Axis, CancelReason, CanvasView, Cursor, CursorBadge, CursorIcon, CursorPriority, GesturePhase, HitLevel, HitPriority, HitShape, IconId, Intent,
+    Metrics, NavShape, PaintedCursor, PartKey, PartRef, PointerButton, PressPhase, Roving, Sense, resize_cursor,
 };
 use craft_keymap::Mods;
-use craft_ui::canvas::{CanvasSpace, GestureSnap, RulerText, Snap, canvas_snap, canvas_space, readout};
+use craft_ui::canvas::{CanvasSpace, GestureSnap, ReadoutLead, RulerText, Snap, canvas_snap, canvas_space, readout_rows};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
@@ -151,7 +151,8 @@ pub enum RotateZone {
     Knob,
     /// Only within `points` screen points of the box's sides (PhotoCraft's type box with ⌘ held). The whole outside is
     /// still the box's: a press further out starts nothing and applies nothing, and reaches neither the content under
-    /// the box nor the tool, and the pointer there is the arrow.
+    /// the box nor the tool, and the pointer there is the arrow. It does not limit the strips of
+    /// [`TransformReach::RotateOnly`].
     #[non_exhaustive]
     Border {
         /// The reach outside the sides, in screen points.
@@ -339,9 +340,28 @@ pub enum TransformReach {
         /// The reach outside the frame, in screen points.
         points: f32,
     },
+    /// [`MoveOnly`](Self::MoveOnly) for a frame that turns instead: a plain press within `points` screen points outside
+    /// the frame rotates the box about its reference point. PhotoCraft's paragraph text while it is typed in. It takes
+    /// no press where the content refuses rotating. The pointer over the strips follows the rotate zone: the grab
+    /// pointer under [`RotateZone::Knob`], the turn pointer under [`RotateZone::Handle`] and [`RotateZone::Band`], and
+    /// under [`RotateZone::Outside`] what the plain outside shows, the
+    /// [rotate pointer's reach](TransformBox::rotate_pointer_reach) included. [`RotateZone::Border`] does not cut the
+    /// strips short: past its reach a press there still turns the box, and they show the turn pointer.
+    #[non_exhaustive]
+    RotateOnly {
+        /// The reach outside the frame, in screen points.
+        points: f32,
+    },
     /// The box paints its frame and handles but declares no part, takes no key and has no menu: every press reaches
     /// what lies under it, the tool.
     Shown,
+}
+
+impl TransformReach {
+    /// The reach that only rotates the box, within `points` screen points outside the frame.
+    pub const fn rotate_only(points: f32) -> Self {
+        TransformReach::RotateOnly { points }
+    }
 }
 
 /// What a line's two end controls are ([`LineLook::ends`]).
@@ -690,6 +710,10 @@ pub struct TransformBox<'a> {
     state: Bind<'a, BoxState>,
     start: DocRect,
     skew_v: f64,
+    /// How the session's fields read the box before the drag: the readout of a drag then shows what they will. `None`
+    /// (the default): read with the V skew alone.
+    #[prop(vis = "pub(super)")]
+    held_reading: Option<Reading>,
     press_data: Option<PressData>,
     /// The mode, scaling rule, aspect link, what the content allows and the rotate step.
     #[prop]
@@ -800,6 +824,7 @@ impl<'a> TransformBox<'a> {
             state,
             start,
             skew_v,
+            held_reading: None,
             press_data: None,
             rules: BoxRules::default(),
             reference_point: true,
@@ -936,10 +961,11 @@ impl<'a> TransformBox<'a> {
         Self::new(label, state, start, 0.0).rules(rules).reference_point(false).inside_moves(false).rotate_zone(RotateZone::Band)
     }
 
-    /// The width of the move strips outside the frame when the box offers only them; `None` for the whole box.
+    /// The width of the strips outside the frame when the box offers only them, to move or to turn it; `None` for the
+    /// whole box.
     fn move_only(&self) -> Option<f32> {
         match self.reach {
-            TransformReach::MoveOnly { points } => Some(points),
+            TransformReach::MoveOnly { points } | TransformReach::RotateOnly { points } => Some(points),
             TransformReach::Box | TransformReach::Shown => None,
         }
     }
@@ -987,9 +1013,27 @@ impl<'a> TransformBox<'a> {
         self.move_only().is_none() && !self.reference_point && self.inside_moves && self.rules.allows(BoxPart::Inside)
     }
 
-    /// The width of the strips outside the frame, when they are move parts.
+    /// What a press on the strips outside the frame is: the outside where they turn the box, else the inside.
+    fn ring_part(&self) -> BoxPart {
+        if matches!(self.reach, TransformReach::RotateOnly { .. }) { BoxPart::Outside } else { BoxPart::Inside }
+    }
+
+    /// Whether a press on the outside at `at`, on the screen, rotates the box whose corners are `quad`. A rotate-only
+    /// reach turns the box from every point of its strips, whatever the rotate zone says; else the zone decides.
+    fn outside_rotates_at(&self, quad: &[Point; 4], at: Pos2) -> bool {
+        self.move_only().is_some() || self.rotate_zone.rotates_at(quad, at)
+    }
+
+    /// Whether the part `reference` is hit exactly as declared, never grown to the pointer's target size: the control
+    /// bands, and the strips of a rotate-only reach, which must stay within their configured reach and off the frame's
+    /// inside.
+    fn hits_exactly(&self, reference: PartRef) -> bool {
+        self.uses_control_bands() || (reference.key == MOVE_RING && matches!(self.reach, TransformReach::RotateOnly { .. }))
+    }
+
+    /// The width of the strips outside the frame, when they are parts.
     fn ring_reach(&self) -> Option<f32> {
-        self.move_only().filter(|&points| points > 0.0 && self.rules.allows(BoxPart::Inside))
+        self.move_only().filter(|&points| points > 0.0 && self.rules.allows(self.ring_part()))
     }
 
     /// Whether the box declares, draws and names a rotate knob: the knob zone on a box drawn as a box, where the rules
@@ -1201,7 +1245,8 @@ impl<'a> TransformBox<'a> {
             }
             (BoxDrag::Rotate, BoxPart::Outside) if within_reach == Some(true) => turn(),
             (BoxDrag::Rotate, BoxPart::Outside) if within_reach == Some(false) => CursorIcon::Default.into(),
-            (BoxDrag::Rotate, BoxPart::Outside) if !dragging && !self.rotate_zone.rotates_at(&screen.quad, pointer) => CursorIcon::Default.into(),
+            // Where a press does nothing: past a border zone's reach, which a rotate-only reach's strips have none of.
+            (BoxDrag::Rotate, BoxPart::Outside) if !dragging && !self.outside_rotates_at(&screen.quad, pointer) => CursorIcon::Default.into(),
             (BoxDrag::Rotate, BoxPart::Outside) => {
                 if self.uses_control_bands() && self.rotate_zone == RotateZone::Band {
                     return PaintedCursor::turn(band_turn_direction(&screen.quad.map(pos), pointer)).into();
@@ -1227,11 +1272,23 @@ impl<'a> TransformBox<'a> {
         }
     }
 
-    /// The rows of the readout of a drag of `part`: the box `now` against the box `at_press`.
-    fn readout_rows(&self, cx: &Cx<'_, Self>, space: &CanvasSpace, part: BoxPart, now: &BoxState, at_press: &BoxState) -> Vec<(Label, String)> {
+    /// How the fields read the box `now` of a drag that began on `at_press`.
+    fn reading(&self, now: &BoxState, at_press: &BoxState) -> Reading {
+        self.held_reading.map_or(Reading::new(self.skew_v, false), |held| now.reading_after(at_press, held, self.start))
+    }
+
+    /// The rows of the readout of a drag of `part` that does `kind`: the box `now` against the box `at_press`.
+    fn readout_rows(
+        &self,
+        cx: &Cx<'_, Self>,
+        space: &CanvasSpace,
+        (part, kind): (BoxPart, Option<BoxDrag>),
+        now: &BoxState,
+        at_press: &BoxState,
+    ) -> Vec<(ReadoutLead, String)> {
         let words = cx.words::<TransformBoxWords>();
         let units = cx.env.units();
-        let row = |label: &Label, value: String| (label.clone(), value);
+        let row = |label: &Label, value: String| (ReadoutLead::from(label.clone()), value);
         let compact = cx.env.get::<BoxReadout>() == BoxReadout::Compact;
         let length = |ruler: &RulerText, value: f64| {
             if compact && ruler.kind == UnitKind::Pixels {
@@ -1245,9 +1302,13 @@ impl<'a> TransformBox<'a> {
             || (matches!(part, BoxPart::Corner(_) | BoxPart::Edge(_)) && self.rules.effective_mode() == TransformMode::Rotate);
         if rotating {
             // The Angle field's reading, which a distorted box takes from its longer side.
-            let angle = now.parts(self.start, self.skew_v).angle;
+            let angle = now.parts_read(self.start, self.reading(now, at_press)).angle;
             let label = if compact { Label::default() } else { words.readout_angle.clone() };
-            return vec![(label, units.text(UnitKind::Degrees, fixed(angle, 1), 1..=1))];
+            return vec![row(&label, units.text(UnitKind::Degrees, fixed(angle, 1), 1..=1))];
+        }
+        if matches!(kind, Some(BoxDrag::Skew | BoxDrag::SlideCorner | BoxDrag::Distort | BoxDrag::Perspective)) {
+            let skew = shown_skew(&now.parts_read(self.start, self.reading(now, at_press)));
+            return vec![(SKEW_ICON.into(), units.text(UnitKind::Degrees, fixed(skew, 1), 1..=1))];
         }
         match part {
             BoxPart::Inside => {
@@ -1260,14 +1321,14 @@ impl<'a> TransformBox<'a> {
                     let arrow = |ruler: &RulerText, by: f64, back: &'static str, on: &'static str| {
                         let distance = length(ruler, by.abs());
                         let backwards = by < 0.0 && distance != length(ruler, 0.0);
-                        (Label::from(if backwards { back } else { on }), distance)
+                        row(&Label::from(if backwards { back } else { on }), distance)
                     };
                     return vec![arrow(&across_x, moved.x, "←", "→"), arrow(&across_y, moved.y, "↑", "↓")];
                 }
                 vec![row(&words.readout_dx, length(&across_x, moved.x)), row(&words.readout_dy, length(&across_y, moved.y))]
             }
             BoxPart::Corner(_) | BoxPart::Edge(_) if now.is_parallelogram() => {
-                let parts = now.parts(self.start, self.skew_v);
+                let parts = now.parts_read(self.start, self.reading(now, at_press));
                 let percent = |v: f64| units.text(UnitKind::Percent, fixed(v * 100.0, 1), 1..=1);
                 // Size in the rulers' unit, as the move rows are; a percent ruler keeps the share of the start box.
                 let rulers = space.rulers();
@@ -1292,8 +1353,10 @@ impl<'a> TransformBox<'a> {
             return Vec::new();
         }
         if self.move_only().is_some() {
-            let parts = if self.ring_reach().is_some() { 0..8 } else { 0..0 };
-            return parts.map(|part| (MOVE_RING.at(part), BoxPart::Inside)).collect();
+            // The strips are polled while they have a width, declared or not: a press already on one still reads its
+            // release when a mode change stops declaring them mid-drag, so the gesture ends with a commit.
+            let parts = if self.move_only().is_some_and(|points| points > 0.0) { 0..8 } else { 0..0 };
+            return parts.map(|part| (MOVE_RING.at(part), self.ring_part())).collect();
         }
         let mut parts: Vec<_> = self.keyboard_parts().into_iter().map(|part| (BOX.at(part.index()), part)).collect();
         if self.line.is_some() {
@@ -1357,8 +1420,9 @@ impl<'a> TransformBox<'a> {
                 self.press_focused = true;
             }
             match press.phase {
-                // Past a border zone's reach the outside keeps the press and does nothing with it.
-                PressPhase::Down { start, .. } if part == BoxPart::Outside && !self.rotate_zone.rotates_at(&screen.quad, start.origin) => {}
+                // Past a border zone's reach the outside keeps the press and does nothing with it; a rotate-only
+                // reach has no such limit inside its strips.
+                PressPhase::Down { start, .. } if part == BoxPart::Outside && !self.outside_rotates_at(&screen.quad, start.origin) => {}
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
                     let at_press = AtPress { state: Some(*shown), data: self.press_data.clone() };
                     *cx.press_slot::<AtPress>() = Some(at_press.clone());
@@ -1461,7 +1525,8 @@ impl<'a> TransformBox<'a> {
         let style = cx.style;
         let (next, lines) = self.proposal(space, snap, grip, pos, mods);
         self.report.snapped = lines;
-        grip.rotating = self.rules.drag_kind(grip.part, drag_mods(mods, suspend_key(snap))) == Some(BoxDrag::Rotate);
+        let kind = self.rules.drag_kind(grip.part, drag_mods(mods, suspend_key(snap)));
+        grip.rotating = kind == Some(BoxDrag::Rotate);
         if grip.rotating {
             // Only this pass's pointer phase advances the sum; a second pass has no movement event.
             let step = (next.angle() - grip.last.angle() + 180.0).rem_euclid(360.0) - 180.0;
@@ -1470,8 +1535,8 @@ impl<'a> TransformBox<'a> {
         }
         grip.last = next;
         cx.propose(next);
-        let rows = self.readout_rows(cx, space, grip.part, &next, &grip.start);
-        readout(&*cx, pos, &rows);
+        let rows = self.readout_rows(cx, space, (grip.part, kind), &next, &grip.start);
+        readout_rows(&*cx, pos, &rows);
         let acting = drag_mods(mods, suspend_key(snap));
         let cursor = self.cursor(&CursorLook { space, screen: &on_screen(&space.view, &next), style }, grip.part, pos, acting, true);
         cx.cursor(cursor, CursorPriority::Drag);
@@ -1590,7 +1655,7 @@ impl TransformBox<'_> {
         self.screen_parts(state, view, within, &look, |reference, part, shape, priority| {
             shapes.push(
                 craft_behavior::Shape::new(shape, Sense::DRAG | Sense::CLICK, part, Some(reference), priority, 0)
-                    .min_across(if self.uses_control_bands() { 0.0 } else { style.tokens.size.hit.target }),
+                    .min_across(if self.hits_exactly(reference) { 0.0 } else { style.tokens.size.hit.target }),
             );
         });
         craft_behavior::resolve(&shapes, at, craft_behavior::ResolveFor::Press).and_then(|winner| winner.owner)
@@ -1611,7 +1676,7 @@ impl TransformBox<'_> {
         if self.move_only().is_some() {
             if let Some(points) = self.ring_reach() {
                 ring_shapes(&quad, points, |index, shape| {
-                    declare(MOVE_RING.at(index), Some(BoxPart::Inside), shape, HitPriority::new(HitLevel::Body, RING_SUB));
+                    declare(MOVE_RING.at(index), Some(self.ring_part()), shape, HitPriority::new(HitLevel::Body, RING_SUB));
                 });
             }
             return;
@@ -2160,8 +2225,8 @@ impl Component for TransformBox<'_> {
         self.screen_parts(&state, &space.view, rect, style, |reference, part, shape, priority| {
             let sense = Sense::DRAG | Sense::CLICK | Sense::PASSES_MIDDLE | context | part.map_or(Sense::empty(), slop_sense);
             let builder = cx.part(reference, shape).sense(sense).priority(priority);
-            // Explicit measured bands must not grow into adjacent resize/rotate zones.
-            let builder = if self.uses_control_bands() { builder.exact_hit() } else { builder };
+            // Explicit measured bands and rotate-only strips must not grow past their reach.
+            let builder = if self.hits_exactly(reference) { builder.exact_hit() } else { builder };
             if reference.key == BOX {
                 let focus = if part == Some(BoxPart::Inside) { FocusShape::Rect } else { FocusShape::Circle };
                 builder.sense(sense | Sense::TAKE_FOCUS).focus_shape(focus).focusable();
@@ -2170,6 +2235,7 @@ impl Component for TransformBox<'_> {
                 let by_key = match reference.key {
                     EDGE => EDGE_BY_KEY,
                     CORNER_REACH => CORNER_BY_KEY,
+                    MOVE_RING if part == Some(BoxPart::Outside) => ROTATE_BY_KEY,
                     CENTRE | MOVE_RING => MOVE_BY_KEY,
                     LINE_END => LINE_END_BY_KEY,
                     _ => ROTATE_BY_KEY,
@@ -3128,6 +3194,14 @@ pub(crate) mod hit_trials {
             assert_eq!(seen.borrow().3, 0, "neither hover nor a shown-box drag emits an edit");
         }
     }
+
+    /// The readout shows the V skew only while the H skew reads 0 at the field's two decimals, else the H skew.
+    #[trial]
+    fn the_shown_skew_is_the_v_skew_only_while_the_h_skew_reads_zero() {
+        assert_eq!(shown_skew(&Parts::new(1.0, 1.0, 0.0, 0.0, -5.7)), -5.7, "an edge slid along itself");
+        assert_eq!(shown_skew(&Parts::new(1.0, 1.0, 0.0, 0.001, 8.0)), 8.0, "an H skew under the field's two decimals");
+        assert_eq!(shown_skew(&Parts::new(1.0, 1.0, 0.0, 11.3, 8.0)), 11.3, "an H skew");
+    }
 }
 
 /// `state` as the view draws it, in screen points.
@@ -3510,6 +3584,16 @@ fn on_pixel_grid(state: BoxState) -> BoxState {
     }
     let snapped = BoxState::new(rounded, state.pivot);
     state.anchor_of_pivot().map_or(snapped, |anchor| BoxState::new(rounded, snapped.point_at(anchor)))
+}
+
+/// The icon of the skew angle in the readout of a drag, the suite's slanted box: one icon for the H and the V skew, as
+/// measured in the reference application (storytold/photocraft#28335).
+const SKEW_ICON: IconId = IconId::new("skew_horizontal");
+
+/// The skew a drag's readout shows, in degrees: the H skew, or the V skew while the H skew field, which has two
+/// decimals, shows 0.
+fn shown_skew(parts: &Parts) -> f64 {
+    if fixed(parts.skew_h, 2) == 0.0 { parts.skew_v } else { parts.skew_h }
 }
 
 /// `v` rounded to `places` decimals, with no negative zero (a hair below zero never reads "-0").

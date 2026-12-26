@@ -19,6 +19,10 @@ use egui::{Rect, Response, Ui};
 /// How long the picked setting's row stays highlighted, in seconds.
 const HIGHLIGHT_SECONDS: f64 = 2.0;
 
+/// The passes the scroll to the picked setting's row takes when each is longer than the scroll: one asks for it, one
+/// finds the row, one starts the motion and one ends it.
+const REVEAL_PASSES: u8 = 4;
+
 /// The most of the window the panel covers; more results scroll in it.
 const PANEL_SHARE: ViewportShare = ViewportShare::new(0.5, 0.6);
 
@@ -32,6 +36,9 @@ pub(super) struct Located {
     key: String,
     /// When the highlight ends, in pass time; `None` until its page first shows.
     until: Option<f64>,
+    /// The passes left before the time of the highlight runs, so that the scroll to the row ends in a window whose first
+    /// passes are slower than the highlight.
+    passes: u8,
     /// Whether the results panel made the pick, in the window's session. A pick the host queues from code, before
     /// the window shows or while it is hidden, is not.
     in_session: bool,
@@ -39,7 +46,7 @@ pub(super) struct Located {
 
 impl Located {
     pub(super) fn new(page: &str, key: &str) -> Self {
-        Located { page: page.to_owned(), key: key.to_owned(), until: None, in_session: false }
+        Located { page: page.to_owned(), key: key.to_owned(), until: None, passes: REVEAL_PASSES, in_session: false }
     }
 
     /// Ties the pick to the session that made it: `forget_session` drops it when the window appears again.
@@ -49,10 +56,11 @@ impl Located {
     }
 }
 
-/// Drops the pick the results panel made in an earlier session of the window, which the host stopped showing before
-/// the pick's reveal began. A pick the host queued from code stays.
-pub(super) fn forget_session(state: &mut PreferencesState) {
-    state.located.take_if(|located| located.in_session);
+/// Drops a pick of the results panel, and a pick of the host whose highlight time passed while the window was hidden.
+/// A pick the host queued and a highlight in progress stay: the opening frame can run again.
+pub(super) fn forget_session(cx: &BodyCx<'_>, state: &mut PreferencesState) {
+    let now = cx.now();
+    state.located.take_if(|located| located.in_session || located.until.is_some_and(|until| now >= until));
 }
 
 /// The row to highlight in this pass.
@@ -66,14 +74,17 @@ pub(super) struct Mark {
 /// Ends a highlight whose time is over, and gives the pass time.
 pub(super) fn expire(cx: &BodyCx<'_>, state: &mut PreferencesState) -> f64 {
     let now = cx.now();
-    state.located.take_if(|located| located.until.is_some_and(|until| now >= until));
+    state.located.take_if(|located| located.passes == 0 && located.until.is_some_and(|until| now >= until));
     now
 }
 
 /// Asks for the pass that ends a running highlight.
 pub(super) fn wake(cx: &BodyCx<'_>, state: &PreferencesState) {
-    if let Some(until) = state.located.as_ref().and_then(|located| located.until) {
-        cx.wake_at(until);
+    if let Some(located) = &state.located
+        && let Some(until) = located.until
+    {
+        // The passes of the scroll follow at once, so a page with nothing to scroll does not wait for them.
+        cx.wake_at(if located.passes > 0 { cx.now() } else { until });
     }
 }
 
@@ -103,8 +114,11 @@ pub(super) fn mark<H: PreferencesModel + ?Sized>(
             state.located = None;
             return None;
         };
-        located.until = Some(now + HIGHLIGHT_SECONDS);
         announce(ui.ctx(), words.page_shown.fill(&[("setting", label), ("page", title)]), Politeness::Polite);
+    }
+    if located.passes > 0 && !ui.is_sizing_pass() {
+        located.passes -= 1;
+        located.until = Some(now + HIGHLIGHT_SECONDS);
     }
     Some(Mark { key: located.key.clone(), reveal })
 }

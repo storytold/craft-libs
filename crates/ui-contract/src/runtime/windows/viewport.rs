@@ -1049,6 +1049,130 @@ pub(crate) fn place_popup(ctx: &Context, id: Id, rect: Rect) {
     PerViewport::<Record>::with(ctx, viewport, |record| record.known = Some(rect));
 }
 
+/// Keeps the popup windows of each palette, and the windows shown from inside them, in front of the palette and in the
+/// order they last came forward in, a window shown from another above it. The window system puts a palette in front of
+/// its own popups when a press or the focus reaches it or the app raises it, as they share a level. Runs at the end of
+/// the root pass. `windows` lists the windows shown through mounts and the root window, if any. `stacked` also lists
+/// the windows the app opened with egui itself.
+///
+/// What one frame's output tells several windows reaches them in no set order, so one window of a palette comes in front
+/// in each frame, the lowest covered one first, and the ones above it follow. None takes the focus. Nothing is sent to a
+/// window the window system keeps above the one beneath it or that stands at another level, nor while another app or a
+/// native dialog is in front. If a discarded pass left out a window, restacking waits for its replacement pass.
+pub(super) fn stack_popups(ctx: &Context, windows: &[ViewportId], stacked: &[ViewportId]) {
+    if shared(ctx, |shared| !shared.left_out.is_empty()) {
+        return;
+    }
+    let times = |window: ViewportId| {
+        PerViewport::<Record>::with_existing(ctx, window, |record| (record.in_front_since, record.came_forward.max(record.pressed_in)))
+    };
+    let came = |window: ViewportId| {
+        let (since, forward) = times(window)?;
+        since.map(|since| forward.map_or(since, |forward| since.max(forward)))
+    };
+    let owner_of = |window: ViewportId| PerViewport::<Record>::with_existing(ctx, window, |record| record.owner).flatten();
+    let of_popup = |window: ViewportId| owner_of(window).is_some_and(|owner| in_popup(ctx, window, owner));
+    let shown: Vec<(ViewportId, u64)> =
+        windows.iter().filter(|window| of_popup(**window)).filter_map(|window| Some((*window, came(*window)?))).collect();
+    let mut stack = shared(ctx, |shared| std::mem::take(&mut shared.popup_stack));
+    stack.retain(|(window, _)| shown.iter().any(|(id, _)| id == window));
+    if shown.is_empty() {
+        return;
+    }
+    let opened = shown.iter().filter(|(window, _)| stack.iter().all(|(id, _)| id != window)).copied();
+    let known = stack.iter().filter_map(|held| shown.iter().find(|(id, _)| *id == held.0).filter(|now| **now != *held).copied());
+    let mut forward: Vec<(ViewportId, u64)> = known.chain(opened).collect();
+    forward.sort_by_key(|(_, at)| *at);
+    for (window, at) in forward {
+        // The windows shown from inside it stay above it.
+        let (inside, others): (Vec<_>, Vec<_>) =
+            stack.into_iter().filter(|(id, _)| *id != window).partition(|(id, _)| owner_chain(ctx, *id, |record| record.owner).contains(&window));
+        stack = others;
+        stack.push((window, at));
+        stack.extend(inside);
+    }
+    let blocked = crate::runtime::frame::external_modal_open(ctx) || shared(ctx, |shared| shared.app.away) || reported_inactive(ctx);
+    if !blocked {
+        // The root's listing has a window the app opened with egui itself only from the frame after its first pass.
+        let mut stacked = stacked.to_vec();
+        let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
+        PerViewport::<Record>::each_viewport(ctx, |window, record| {
+            if record.kind.is_none() && record.facts_frame == Some(frame) && window != ViewportId::ROOT && !stacked.contains(&window) {
+                stacked.push(window);
+            }
+        });
+        raise_covered_popups(ctx, windows, &stacked, &mut stack, times, of_popup);
+    }
+    shared(ctx, |shared| shared.popup_stack = stack);
+}
+
+/// Brings the lowest covered window of each palette in `stack` in front ([`stack_popups`]), unless a press, the focus or
+/// an app raise brought a shown topmost window outside that palette's family forward after the window that covers it.
+/// In the same root frame, the window that reports focus takes precedence over one that does not.
+/// `times` gives the root frame in which a window last appeared, took its level or was restacked, and the frame of its
+/// last press, focus gain or app raise. `of_popup` identifies popup windows and windows shown from inside them.
+fn raise_covered_popups(
+    ctx: &Context,
+    windows: &[ViewportId],
+    stacked: &[ViewportId],
+    stack: &mut [(ViewportId, u64)],
+    times: impl Fn(ViewportId) -> Option<(Option<u64>, Option<u64>)>,
+    of_popup: impl Fn(ViewportId) -> bool,
+) {
+    let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
+    let focused = |record: &Record| record.focus_in_pass == Some(true);
+    let topmost = |window: ViewportId| applied_level(ctx, window) == egui::WindowLevel::AlwaysOnTop;
+    let palette_of = |window: ViewportId| owner_chain(ctx, window, |record| record.owner).into_iter().find(|owner| !of_popup(*owner));
+    let mut settled: Vec<ViewportId> = Vec::new();
+    for at in 0..stack.len() {
+        let (window, own) = stack[at];
+        let Some(palette) = palette_of(window).filter(|palette| topmost(window) && !settled.contains(palette)) else { continue };
+        // The root frame in which `beneath` came in front of the window, if it did. One that appeared or took its level in
+        // the window's own frame may stand above it; a press or a focus of that frame came before the window did.
+        let covered_in = |beneath: ViewportId| {
+            let (leveled, forward) = times(beneath)?;
+            let since = leveled.filter(|since| *since >= own).max(forward.filter(|since| *since > own))?;
+            let has_focus = PerViewport::<Record>::with_existing(ctx, beneath, |record| focused(record)) == Some(true);
+            Some((since, has_focus))
+        };
+        let kept_above = owners_below(ctx, window);
+        let family = stack[..at].iter().map(|(below, _)| *below).filter(|below| palette_of(*below) == Some(palette));
+        let beneath = std::iter::once(palette).chain(family).filter(|below| topmost(*below) && !kept_above.contains(below));
+        let Some((covered, covering_focused)) = beneath.filter_map(covered_in).max() else { continue };
+        settled.push(palette);
+        // A repair here would also cover a topmost window that a press, the focus or the app brought forward since.
+        let elsewhere = |other: &ViewportId| *other != palette && palette_of(*other) != Some(palette) && topmost(*other);
+        let newer = |other: &ViewportId| {
+            PerViewport::<Record>::with_existing(ctx, *other, |record| {
+                let shown = record.in_front_since.is_some() || (!windows.contains(other) && !record.hidden_by_app());
+                let forward = record.came_forward.max(record.pressed_in);
+                let won = shown && forward == Some(covered) && focused(record) && !covering_focused;
+                if won {
+                    // It stays the later one when the focus moves on.
+                    record.pressed_in = Some(covered + 1);
+                }
+                won || (shown && forward > Some(covered))
+            }) == Some(true)
+        };
+        if stacked.iter().any(|other| elsewhere(other) && newer(other)) {
+            continue;
+        }
+        // On Windows a window that leaves the topmost level takes the windows it owns and its owners out of it too.
+        let linked = |other: &ViewportId| topmost(*other) && (kept_above.contains(other) || owners_below(ctx, *other).contains(&window));
+        if os_of(ctx) == Os::Windows && windows.iter().any(linked) {
+            continue;
+        }
+        if covered < frame {
+            stack[at].1 = frame;
+            PerViewport::<Record>::with(ctx, window, |record| record.in_front_since = Some(frame));
+            viewports::restack(ctx, window, egui::WindowLevel::AlwaysOnTop);
+            super::note_raised(ctx, window, egui::WindowLevel::AlwaysOnTop);
+        }
+        // This window comes in front in the next frame, or the one above it does.
+        crate::runtime::egui::repaint::request_of(ctx, ViewportId::ROOT);
+    }
+}
+
 /// The layer `id` is hidden: when it showed in a popup window that still has the OS focus, the window it was opened
 /// from takes the focus back, unless a native dialog holds the input or that window is minimized or hidden by a minimized
 /// one ([`minimized_with_owner`]). A focus still on its way to the popup window, which has not reported one since it
