@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-artcraft-account: an app can erase the picture records of an account
+
+- `Records::erase` deletes an account's records of pictures, with their descriptions, while no other window can change
+  one and write it back. It returns how many records stay: those of pictures that are not done yet or that a window
+  works on, and damaged ones. An app that deleted the files in the records folder itself calls this instead.
+- A window that could not save its last change of a finished picture's record no longer writes that record back after
+  another window deleted it.
+- `Records::erase` and `Records::open` also delete the staging files that a crash left in the records folder. Such a
+  file could keep a description for good.
+
 ### craft-theme: text contrast counts the alpha of a translucent color
 
 - `ensure_contrast` measures a translucent color as it shows over its background. One that is too faint there
