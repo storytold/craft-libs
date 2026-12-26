@@ -892,14 +892,14 @@ async fn watch_connection(
     let mut portal = Known { portal_contrast, motion, gnome_motion, kde_motion, portal_text_scale, gnome_text_scale, ..Known::default() };
     let earlier = desktop.known.get();
     // The bus is there without the portal too, and then every read fails.
-    let answered =combined(standard, gnome).is_some() || portal != Known::default();
+    let answered = combined(standard, gnome).is_some() || portal != Known::default();
     if contrast.is_none() {
         // A read that failed does not say that the key is gone, so what the portal said earlier stands.
         portal.portal_contrast = earlier.portal_contrast;
     }
     portal.publish_final(shared);
     // With no answer but that the contrast key is missing, only the earlier contrast goes.
-    let first = if answered{ portal } else { Known { portal_contrast: portal.portal_contrast, ..earlier } };
+    let first = if answered { portal } else { Known { portal_contrast: portal.portal_contrast, ..earlier } };
     // The desktop's own schemas answer before the theme settles `wait_first`, so the first frame has them too. The
     // caret's reads go on beside them.
     let ((), caret) = first_of_two(desktop.begin(Some(first)), caret).await;
