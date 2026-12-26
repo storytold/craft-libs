@@ -24,6 +24,7 @@ mod emphasis_marks;
 mod empty_hyperlink_field;
 mod fixtures;
 mod font_table;
+mod generated_lists;
 mod glossary;
 mod heading_levels;
 mod kashida;

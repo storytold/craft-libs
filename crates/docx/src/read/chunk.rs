@@ -97,6 +97,9 @@ impl Reader<'_> {
         let unlisted = nested.total.saturating_sub(list_len);
         self.doc.missing_pictures.add_unlisted(&part, unlisted);
         self.doc.missing_pictures.truncated |= nested.truncated;
+        // A chunk is a story of its own, so a range field it leaves open ends with it: drop its
+        // unpaired markers now, or the host would pair one with a field's end round the chunk.
+        doc.balance_field_ranges();
         let mut blocks = self.doc.adopt_blocks(doc, keep, &mut self.next_perm);
         // Bookmarks and comment marks read before the chunk stay before it.
         self.flush_pending_before(sc, out, &mut blocks);
@@ -130,7 +133,7 @@ impl Reader<'_> {
         if let Err(e) = self.pkg.charge(spent) {
             log::warn!("docx: nested document chunk outspent the container's element budget: {e}");
         }
-        let (doc, left, bytes, graphic, _) = match read {
+        let (doc, left, bytes, link_bytes, graphic, _) = match read {
             Ok(read) => read,
             Err(e) => {
                 log::warn!("docx: unreadable nested document chunk: {e}");
@@ -140,6 +143,7 @@ impl Reader<'_> {
         };
         self.chunks.left = left;
         self.chunks.bytes = bytes;
+        self.chunks.link_bytes = link_bytes;
         self.chunks.graphic = graphic;
         // Its comments, and those its own chunks brought in, come along with their extensions.
         let extensions: usize = doc.comments.values().filter_map(|c| c.extensions.as_ref()).map(String::len).sum();
@@ -155,6 +159,9 @@ pub(crate) struct ChunkState<'a> {
     pub left: usize,
     /// Chunk bytes (nested packages unpacked) left in the file's budget.
     pub bytes: u64,
+    /// Bytes of copied link targets left in the file's budget ([`super::MAX_LINK_BYTES`]): nested
+    /// documents' links count against it too.
+    pub link_bytes: usize,
     /// Graphic work left in the file's budget ([`super::MAX_GRAPHIC_WORK`]): nested documents'
     /// charts and diagrams count against it too.
     pub graphic: usize,
@@ -176,6 +183,7 @@ impl<'a> ChunkState<'a> {
         ChunkState {
             left: MAX_CHUNKS,
             bytes: MAX_TOTAL,
+            link_bytes: super::MAX_LINK_BYTES,
             graphic: super::MAX_GRAPHIC_WORK,
             elements: crate::xml::MAX_ELEMENTS_TOTAL,
             extensions: super::meta::MAX_COMMENT_EXTENSIONS,
@@ -436,5 +444,45 @@ mod tests {
         assert_eq!(read(&outer, super::super::meta::MAX_COMMENT_EXTENSIONS).len(), 3, "all three lists fit the whole budget");
         // What the first nested document kept is spent for the second.
         assert_eq!(read(&outer, 2 * one).len(), 2, "nested documents get no budget of their own");
+    }
+
+    #[test]
+    fn links_across_paragraphs_copy_their_targets_within_the_files_budget() {
+        // A link over ten paragraphs holds ten copies of its target, one for each run.
+        let run = "<w:r><w:t>x</w:t></w:r>";
+        let field = |target: &str, result: &str| {
+            format!(
+                r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>HYPERLINK {target}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r></w:p>{result}<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+            )
+        };
+        let long = format!("https://example.com/{}", "a".repeat(80));
+        let ten = field(&long, &format!("<w:p>{run}</w:p>").repeat(10));
+        let rel = ("rIdC", "aFChunk", "afchunk.docx");
+        let nested = package(&ten, rel, ("word/afchunk.docx", b""));
+        let both = package(&format!(r#"<w:altChunk r:id="rIdC"/>{ten}"#), rel, ("word/afchunk.docx", &nested));
+        // A link goes inside content controls, not round them, so twenty of them in one paragraph
+        // make twenty linked runs. A short link round that field must not take its text.
+        let controls = format!("<w:p>{}</w:p>", format!("<w:sdt><w:sdtContent>{run}</w:sdtContent></w:sdt>").repeat(20));
+        let around = package(&field("https://example.com/", &field(&long, &controls)), rel, ("word/afchunk.docx", b""));
+        // The bytes of targets the body's runs hold, and the fields in it.
+        let links = |d: &Document| {
+            let runs = d.body.iter().filter_map(|b| b.as_para()).flat_map(|p| &p.runs);
+            (runs.filter_map(|r| r.props.link.as_ref()).map(String::len).sum::<usize>(), d.field_ranges(craft_wordmodel::StoryRef::Body).len())
+        };
+        let read = |file: &[u8]| {
+            let state = ChunkState { link_bytes: 15 * long.len(), ..ChunkState::new(None) };
+            super::super::read_opened_in(&Package::open(file).unwrap(), state).unwrap().0
+        };
+        // The nested document's field takes the budget its container's needs.
+        for (file, left) in [(both, (10 * long.len(), 1)), (around, (0, 2))] {
+            let d = read(&file);
+            assert_eq!(links(&d), left);
+            // A save keeps the fields that found no room and writes the link that was made as an
+            // ordinary one. Its copies still count, so the saved file has no more room for them.
+            let saved = crate::write(&d).unwrap();
+            assert_eq!(links(&read(&saved)), left, "read again");
+            // Read with room for them, they are links.
+            assert_eq!(links(&crate::read(&saved).unwrap()), (20 * long.len(), 0));
+        }
     }
 }
