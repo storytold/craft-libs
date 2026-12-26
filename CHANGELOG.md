@@ -164,6 +164,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - The check that leaves out a CRW capture time before 1970 or after 2200 uses jiff, because chrono is unmaintained
   (RUSTSEC-2026-0543). `Camera::capture_unix` has the same values as before, and the public API is the same.
 
+### craft-pdf: the text of a PDF date is worked out with jiff instead of chrono
+
+- `cos::pdf_date` and `cos::civil_from_days` find the day with jiff, because chrono is unmaintained (RUSTSEC-2026-0543).
+  They return the same values as before for every input, and the public API is the same.
+
 ### craft-cms: black point compensation fits the shadows of version 2 perceptual and saturation tables
 
 - With compensation on, a perceptual or saturation conversion into a version 2 gray, RGB or CMYK profile that has a
