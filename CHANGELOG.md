@@ -10,12 +10,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
 
-### craft-ui-panels: "Apply to All" for the last unsaved document
-
-- `UnsavedChangesDialog::closes_several(true)` shows the "Apply to All" box also when `remaining` is one, for a command
-  that closes several documents of which only the last asked about is modified. The default keeps the box to several
-  modified documents, and a revert never shows it.
-
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
@@ -66,6 +60,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `offset_path` and `try_offset_path` no longer drop a whole island of an inset when its middle lies in the space a
   bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
   and for the space past the butt end of an open path that runs into its own loop.
+
+### craft-ui-panels: "Apply to All" for the last unsaved document
+
+- `UnsavedChangesDialog::closes_several(true)` shows the "Apply to All" box also when `remaining` is one, for a command
+  that closes several documents of which only the last asked about is modified. The default keeps the box to several
+  modified documents, and a revert never shows it.
 
 ### craft-barcode: Code 128 and QR Code symbols from text
 
