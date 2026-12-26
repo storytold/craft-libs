@@ -201,7 +201,7 @@ fn sony_raws_without_a_cfa_ifd_are_still_raws() {
     assert_eq!(sony("ILCE-7M4", 8, 6, raw_block()), None, "the A100's layout under another model");
 }
 
-// --- containers that are recognised but not decoded, with a preview ---
+// --- private container signatures and preview support ---
 
 #[test]
 fn private_containers_are_recognised_by_their_magic() {
@@ -212,10 +212,11 @@ fn private_containers_are_recognised_by_their_magic() {
     assert_eq!(RawFormat::Crw.is_supported(), cfg!(feature = "crw"));
     assert!(RawFormat::Dng.is_supported());
     assert_eq!(RawFormat::Mrw.is_supported(), cfg!(feature = "mrw"));
-    assert!(!RawFormat::X3f.is_supported());
+    assert_eq!(RawFormat::X3f.is_supported(), cfg!(feature = "x3f"));
     // a CRW signature with no heap behind it is corrupt, not a panic
     #[cfg(feature = "crw")]
     assert!(matches!(decode(b"II\x1a\0\0\0HEAPCCDR\0\0"), Err(RawError::Corrupt(_))));
+    #[cfg(not(feature = "x3f"))]
     assert!(matches!(decode(b"FOVb\x02\0\x02\0"), Err(RawError::Unsupported(w)) if w.contains("X3f")));
     // too short for the CIFF signature
     assert_eq!(probe(b"II\x1a\0\0\0HEAP"), None);
