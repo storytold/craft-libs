@@ -1293,7 +1293,11 @@ fn new_results_top(slots: &[Slot], searched: Option<u64>, shown: &mut Option<u64
         *shown = searched;
         return None;
     }
-    let first = slots.iter().find(|slot| !matches!(slot, Slot::Gap(_) | Slot::Heading(_) | Slot::HostHeading { .. }))?;
+    // A notice is text the list's highlight never takes, and a reveal would put the highlight on it.
+    let first = slots.iter().find(|slot| {
+        !matches!(slot, Slot::Gap(_) | Slot::Heading(_) | Slot::HostHeading { .. })
+            && !matches!(slot, Slot::Host { row, .. } if matches!(row.kind, HostFontKind::Notice))
+    })?;
     *shown = searched;
     if moved_off() { None } else { Some(first.key()) }
 }
@@ -1306,16 +1310,18 @@ fn waiting_moves(ctx: &egui::Context, id: egui::Id) -> Vec<NavMove> {
 
 /// Whether the list, with its highlight on the first row that can be picked, ends a pass that holds `moves` on another
 /// row. `entering`: the first Down enters the results, so it leaves the highlight on the first row. A move that has
-/// nowhere to go (Up on the first row, Down on the only row) leaves it where it is.
-fn leaves_first_row(source: &Slots<'_>, moves: &[NavMove], entering: bool) -> bool {
+/// nowhere to go (Up on the first row, Down on the only row) leaves it where it is. A page key moves `page` rows.
+fn leaves_first_row(source: &Slots<'_>, moves: &[NavMove], entering: bool, page: usize) -> bool {
     let rows: Vec<usize> = (0..source.len()).filter(|&at| source.enabled(at) && !source.is_section(at)).collect();
     let last = rows.len().saturating_sub(1);
     let (mut at, mut entering) = (0, entering);
     for step in moves {
         match step {
             NavMove::Down if entering => entering = false,
-            NavMove::Down | NavMove::PageDown => at = (at + 1).min(last),
-            NavMove::Up | NavMove::PageUp => at = at.saturating_sub(1),
+            NavMove::Down => at = (at + 1).min(last),
+            NavMove::PageDown => at = (at + page).min(last),
+            NavMove::Up => at = at.saturating_sub(1),
+            NavMove::PageUp => at = at.saturating_sub(page),
             NavMove::Start => at = 0,
             NavMove::End => at = last,
             // An open family in the tree takes Forward to its first style; a style takes Back to its family.
@@ -1658,7 +1664,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 let searched = (open && !query.trim().is_empty()).then_some(stamp);
                 let moved_off = || {
                     let source = Slots { slots: &slots, style_search, row: sample_size.row, opens: !similar_view };
-                    leaves_first_row(&source, &waiting_moves(ui.ctx(), families), enters_results)
+                    // The page the list's navigation takes: the whole rows that fit its height, less one.
+                    let page = if sample_size.row > 0.0 { ((height / sample_size.row) as usize).saturating_sub(1).max(1) } else { 1 };
+                    leaves_first_row(&source, &waiting_moves(ui.ctx(), families), enters_results, page)
                 };
                 let first_result = if sizing { None } else { new_results_top(&slots, searched, &mut search_shown, moved_off) };
                 let revealed = current.filter(|_| brings_current).map(|at| slots[at].key()).or(first_result);

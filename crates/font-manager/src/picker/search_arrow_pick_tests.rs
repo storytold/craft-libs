@@ -186,40 +186,39 @@ fn keys_in_one_pass_count_as_they_do_one_by_one() {
     }
 }
 
-/// What Enter picks after `text` is typed into an open list that shows the results of `first`, and `downs` Down presses
-/// follow: in one pass with the text, or one by one after it.
-fn picked_after(search_styles: bool, (first, text): (&str, &str), downs: usize, in_one_pass: bool) -> Vec<(String, Option<String>)> {
+/// What Enter picks after `text` is typed into an open list that shows the results of `first`, and the `keys` follow: in one pass with the text, or one by one after it.
+fn picked_after(search_styles: bool, (first, text): (&str, &str), keys: &[Key], in_one_pass: bool) -> Vec<(String, Option<String>)> {
     let (mut fx, seen) = focused(search_styles, &[epaint_default_fonts::UBUNTU_LIGHT]);
     fx.type_text(first).settle();
     if in_one_pass {
         let pressed = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
-        let events = std::iter::once(Event::Text(text.to_owned())).chain(std::iter::repeat_n(pressed(Key::ArrowDown), downs));
+        let events = std::iter::once(Event::Text(text.to_owned())).chain(keys.iter().map(|key| pressed(*key)));
         fx.frame(events.collect());
         fx.settle();
     } else {
         fx.type_text(text).settle();
-        press(&mut fx, &vec![Key::ArrowDown; downs]);
+        press(&mut fx, keys);
     }
     press(&mut fx, &[Key::Enter]);
     seen.borrow().picks.clone()
 }
 
-/// A slow pass can hold the typed text and Down: the first result shown does not take the highlight back from the row
-/// Down reached, so Enter picks that row, as it does when the keys come one by one.
+/// A slow pass can hold the typed text and keys that move the highlight: the first result shown does not take the
+/// highlight back from the row they reached, so Enter picks that row, as it does when the keys come one by one.
 #[trial]
-fn a_down_in_the_pass_of_the_typing_is_not_undone() {
-    // One Down is enough without style search; with it the first Down only enters the results.
+fn keys_in_the_pass_of_the_typing_are_not_undone() {
     // "n" lists Inter and Ubuntu, and so does "nt".
     let typed = ("n", "t");
-    for (search_styles, downs) in [(false, 1), (false, 2), (true, 2), (true, 3)] {
-        let one_by_one = picked_after(search_styles, typed, downs, false);
-        assert_eq!(one_by_one.len(), 1, "styles {search_styles}, Down {downs}: one pick");
-        assert_ne!(
-            one_by_one,
-            picked_after(search_styles, typed, 0, false),
-            "styles {search_styles}, Down {downs}: Down moved on from the first row"
-        );
-        assert_eq!(picked_after(search_styles, typed, downs, true), one_by_one, "styles {search_styles}, Down {downs}");
+    let (down, up, page_down) = (Key::ArrowDown, Key::ArrowUp, Key::PageDown);
+    // One Down is enough without style search; with it the first Down only enters the results.
+    let cases =
+        [(false, vec![down]), (false, vec![down, down]), (true, vec![down, down]), (true, vec![down, down, down]), (true, vec![page_down, up])];
+    for (search_styles, keys) in cases {
+        let one_by_one = picked_after(search_styles, typed, &keys, false);
+        let label = format!("styles {search_styles}, {keys:?}");
+        assert_eq!(one_by_one.len(), 1, "{label}: one pick");
+        assert_ne!(one_by_one, picked_after(search_styles, typed, &[], false), "{label}: the keys moved on from the first row");
+        assert_eq!(picked_after(search_styles, typed, &keys, true), one_by_one, "{label}");
     }
 }
 
