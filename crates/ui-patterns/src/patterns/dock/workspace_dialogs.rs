@@ -19,6 +19,7 @@ use crate::patterns::form_dialogs::{
 use crate::pickers::Select;
 use crate::runtime::access::part_key;
 use crate::runtime::env::{Env, Label};
+use crate::runtime::focus::Initial;
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
 use crate::sections::GroupBox;
@@ -178,6 +179,8 @@ impl Outcome for DeleteWorkspaceDialogOutput {
 ///   the first saved workspace.
 /// - The accepting button reads Delete and is refused while nothing deletable is picked. Enter presses it and Escape
 ///   cancels.
+/// - It opens with the list focused: the arrow keys, Home and End change the pick without opening the list, Space opens
+///   it, and Enter on the closed list presses Delete.
 /// - The host deletes the answer with `WorkspaceSet::delete_live`, passing its live workspace, which switches to the
 ///   first built-in when the answer is the current workspace (`WorkspaceSet::delete` where the current one is never
 ///   offered).
@@ -218,6 +221,8 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
             Some(bound) => FormDialog::new(words.delete_title.clone(), bound),
             None => FormDialog::<String>::own(words.delete_title.clone()),
         };
+        // The body has no text field, so the default first focus would go to OK.
+        form = form.initial_focus(Initial::Control);
         if let Some(open) = open {
             form = form.opened(open);
         }
@@ -231,7 +236,8 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
                 value.clone_from(first);
             }
             Field::new(label.clone()).show(ui, |ui, _| {
-                if let Some(picked) = Select::new(label.clone(), Bind::given(value.clone()), &entries).show(ui).value() {
+                let list = Select::new(label.clone(), Bind::given(value.clone()), &entries).enter_submits(true);
+                if let Some(picked) = list.show(ui).value() {
                     value.clone_from(picked);
                 }
             });
