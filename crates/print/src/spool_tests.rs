@@ -562,7 +562,7 @@ fn job_options_survive_the_process_boundary() {
     };
     assert_eq!(across(&expected), Ok(expected));
     for duplex in [None, Some(Duplex::Off), Some(Duplex::LongEdge), Some(Duplex::ShortEdge)] {
-        for scaling in [Scaling::Exact, Scaling::ShrinkToFit] {
+        for scaling in [Scaling::Exact, Scaling::ShrinkToFit, Scaling::ActualSize] {
             let job = Job { duplex, scaling, ..job() };
             assert_eq!(across(&job), Ok(job.clone()), "{duplex:?} {scaling:?}");
         }
