@@ -21,7 +21,7 @@ use serde_json::json;
 use crate::consent::Consent;
 use crate::manifest::{ManifestError, ModelFile, ModelManifest, VerifyError, sha256_hex, verify_path};
 
-/// A transport failure: DNS, TLS, an HTTP status, or a body that stopped.
+/// A transport failure: DNS, TLS, an HTTP status, an over-long body, or a body that stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransportError {
     message: String,
@@ -52,7 +52,10 @@ impl std::error::Error for TransportError {}
 /// Where a model file comes from. Implementations write the body to `sink`; the caller bounds
 /// how many bytes the sink accepts.
 pub trait Transport {
-    fn fetch(&self, url: &str, sink: &mut dyn Write) -> Result<(), TransportError>;
+    /// Fetch `file.url` into `sink`. A transport must write at most `file.bytes` bytes and refuse
+    /// a body that is larger, and it must apply the URL policy to every redirect hop. Acceptance
+    /// and the directory-wide install belong to [`download_with`], not to a transport.
+    fn fetch(&self, file: &ModelFile, sink: &mut dyn Write) -> Result<(), TransportError>;
 }
 
 /// Why a model download could not finish.
@@ -96,6 +99,28 @@ impl From<ManifestError> for DownloadError {
 impl From<std::io::Error> for DownloadError {
     fn from(error: std::io::Error) -> Self {
         DownloadError::Io(error)
+    }
+}
+
+/// A writer that refuses a byte past `remaining`: the bound [`Transport::fetch`] applies even
+/// when a caller does not wrap the sink itself.
+struct BoundedWriter<'a> {
+    inner: &'a mut dyn Write,
+    remaining: u64,
+}
+
+impl Write for BoundedWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.len() as u64 > self.remaining {
+            return Err(std::io::Error::other("body larger than the manifest's size"));
+        }
+        let written = self.inner.write(buf)?;
+        self.remaining = self.remaining.saturating_sub(written as u64);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
     }
 }
 
@@ -145,16 +170,35 @@ pub(crate) struct DirectoryLock {
 fn open_lock(dir: &Path) -> Result<std::fs::File, DownloadError> {
     let path = dir.join(LOCK);
     // `create_new` is exclusive, so a planted symlink (dangling or not) makes it fail instead
-    // of being followed; an existing lock file was checked not to be a symlink.
+    // of being followed.
     match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
         Ok(file) => Ok(file),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-                return Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", path.display())));
-            }
-            Ok(std::fs::OpenOptions::new().read(true).write(true).create(false).open(&path)?)
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => open_existing_lock(&path),
         Err(error) => Err(error.into()),
+    }
+}
+
+/// Open an existing lock file without following a symlink substituted after the create attempt:
+/// on unix `O_NOFOLLOW` refuses it atomically, elsewhere the path is checked before the open.
+fn open_existing_lock(path: &Path) -> Result<std::fs::File, DownloadError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        match std::fs::OpenOptions::new().read(true).write(true).create(false).custom_flags(libc::O_NOFOLLOW).open(path) {
+            Ok(file) => Ok(file),
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+                Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", path.display())))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", path.display())));
+        }
+        Ok(std::fs::OpenOptions::new().read(true).write(true).create(false).open(path)?)
     }
 }
 
@@ -301,7 +345,7 @@ pub fn download_with<T: Transport>(
 
 fn fetch_one<T: Transport>(transport: &T, file: &ModelFile, part: &Path, handle: std::fs::File, destination: &Path) -> Result<(), DownloadError> {
     let mut writer = LimitedWriter { inner: std::io::BufWriter::new(handle), remaining: file.bytes, exceeded: false };
-    let fetched = transport.fetch(&file.url, &mut writer);
+    let fetched = transport.fetch(file, &mut writer);
     let flushed = writer.flush();
     let exceeded = writer.exceeded;
     drop(writer);
@@ -327,7 +371,7 @@ fn fetch_one<T: Transport>(transport: &T, file: &ModelFile, part: &Path, handle:
 ///
 /// The sidecar's temporary file is created exclusively, so a planted symlink at its name is
 /// stepped over instead of written through, and the bytes go to the file this call opened.
-pub fn write_sidecar(dir: &Path, manifest: &ModelManifest) -> Result<(), std::io::Error> {
+fn write_sidecar(dir: &Path, manifest: &ModelManifest) -> Result<(), std::io::Error> {
     let body = json!({
         "id": manifest.id,
         "revision": manifest.revision,
@@ -432,12 +476,12 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "download"))]
 impl Transport for HttpTransport {
-    fn fetch(&self, url: &str, sink: &mut dyn Write) -> Result<(), TransportError> {
-        if !crate::manifest::model_url_allowed(url) {
+    fn fetch(&self, file: &ModelFile, sink: &mut dyn Write) -> Result<(), TransportError> {
+        if !crate::manifest::model_url_allowed(&file.url) {
             return Err(TransportError::new("refusing a URL that is not HTTPS on an allowlisted model host"));
         }
         let agent = Self::agent();
-        let mut current = url.to_string();
+        let mut current = file.url.clone();
         for hop in 0..=MAX_REDIRECTS {
             let mut response = agent.get(&current).call().map_err(|error| TransportError::new(error.to_string()))?;
             if response.status().is_redirection() {
@@ -452,7 +496,8 @@ impl Transport for HttpTransport {
                 current = Self::redirect_target(&current, location)?;
                 continue;
             }
-            std::io::copy(&mut response.body_mut().as_reader(), sink).map_err(|error| TransportError::new(error.to_string()))?;
+            let mut limited = BoundedWriter { inner: &mut *sink, remaining: file.bytes };
+            std::io::copy(&mut response.body_mut().as_reader(), &mut limited).map_err(|error| TransportError::new(error.to_string()))?;
             return Ok(());
         }
         Err(TransportError::new("too many redirects"))
@@ -470,7 +515,7 @@ mod tests {
     }
 
     impl Transport for FakeTransport {
-        fn fetch(&self, _url: &str, sink: &mut dyn Write) -> Result<(), TransportError> {
+        fn fetch(&self, _file: &ModelFile, sink: &mut dyn Write) -> Result<(), TransportError> {
             self.calls.set(self.calls.get() + 1);
             sink.write_all(&self.body).map_err(|error| TransportError::new(error.to_string()))
         }
@@ -584,6 +629,28 @@ mod tests {
         std::fs::write(target.join(LOCK), b"").expect("write");
         download_with(&consent, &manifest, &target, &transport, &mut |_, _| {}).expect("a leftover lock file does not block an install");
         assert_eq!(std::fs::read(target.join("m.gguf")).expect("installed"), b"weights");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_substituted_symlink_at_the_lock_path_is_not_followed_by_the_existing_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, b"unrelated").expect("victim");
+        let lock = dir.path().join(LOCK);
+        std::os::unix::fs::symlink(&victim, &lock).expect("plant a symlink");
+        // The create attempt fails with AlreadyExists; the existing-file open must not follow.
+        assert!(matches!(open_lock(dir.path()), Err(DownloadError::UnsafeDestination(_))));
+        assert!(matches!(open_existing_lock(&lock), Err(DownloadError::UnsafeDestination(_))));
+    }
+
+    #[test]
+    fn a_body_past_the_manifest_size_is_refused_by_the_bounded_writer() {
+        let mut sink = Vec::new();
+        let mut bounded = BoundedWriter { inner: &mut sink, remaining: 4 };
+        assert!(std::io::Write::write_all(&mut bounded, b"1234").is_ok());
+        assert!(std::io::Write::write_all(&mut bounded, b"5").is_err(), "a byte past the declared size is refused");
+        assert_eq!(sink, b"1234");
     }
 
     #[cfg(unix)]

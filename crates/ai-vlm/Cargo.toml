@@ -18,6 +18,10 @@ sha2 = "0.11"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = { version = "3", features = ["json"], optional = true }
 
+[target.'cfg(unix)'.dependencies]
+# `O_NOFOLLOW` for opening an existing install lock file without following a substituted symlink.
+libc = "0.2"
+
 [features]
 default = ["http"]
 # The OpenAI-compatible HTTP transport (and the local llama.cpp server adapter).
