@@ -2465,6 +2465,12 @@ fn arrow_keys_nudge_the_selected_anchors_and_shift_nudges_farther() {
     let Some(PathEdit::MoveAnchors { by: far, .. }) = h.last_change() else { panic!("{:?}", h.last_change()) };
     assert!(far.x > small.x, "{small:?} {far:?}");
     assert_eq!(h.state.borrow().changes.len(), 2, "one edit per press");
+    // Add Anchor's arrows move its selected anchor too (PhotoCraft #33092).
+    h.update(|st| (st.tool, st.selection) = (BezierTool::AddAnchor, sel(1, &[(0, 1)])));
+    h.fixture.key(egui::Key::ArrowRight, egui::Modifiers::NONE).settle();
+    let st = h.state.borrow();
+    assert!(matches!(st.changes.last(), Some(PathEdit::MoveAnchors { anchors, .. }) if *anchors == [kr(1)]), "{:?}", st.changes);
+    assert_eq!(st.changes.len(), 3);
 }
 
 // Escape on a focused anchor leaves the anchor selection and the targeted path under Direct, Convert and Curvature; it
