@@ -1,6 +1,6 @@
 //! Recurrence rules (RFC 5545 §3.3.10): the common subset a calendar keeps.
 
-use chrono::{Datelike, NaiveDate, NaiveDateTime, Weekday};
+use jiff::civil::{Date, DateTime, Weekday};
 
 use crate::lines::prefix;
 use crate::values::{When, format_date, valid_time};
@@ -55,7 +55,7 @@ pub struct Recurrence {
     /// Ends after this many occurrences.
     pub count: Option<u32>,
     /// Ends on this day (inclusive).
-    pub until: Option<NaiveDate>,
+    pub until: Option<Date>,
 }
 
 impl Recurrence {
@@ -66,18 +66,19 @@ impl Recurrence {
 }
 
 /// The days of the week, Monday first.
-pub const WEEKDAYS: [Weekday; 7] = [Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu, Weekday::Fri, Weekday::Sat, Weekday::Sun];
+pub const WEEKDAYS: [Weekday; 7] =
+    [Weekday::Monday, Weekday::Tuesday, Weekday::Wednesday, Weekday::Thursday, Weekday::Friday, Weekday::Saturday, Weekday::Sunday];
 
 /// `MO`, `TU`… as iCalendar writes a weekday.
 pub fn weekday_code(day: Weekday) -> &'static str {
     match day {
-        Weekday::Mon => "MO",
-        Weekday::Tue => "TU",
-        Weekday::Wed => "WE",
-        Weekday::Thu => "TH",
-        Weekday::Fri => "FR",
-        Weekday::Sat => "SA",
-        Weekday::Sun => "SU",
+        Weekday::Monday => "MO",
+        Weekday::Tuesday => "TU",
+        Weekday::Wednesday => "WE",
+        Weekday::Thursday => "TH",
+        Weekday::Friday => "FR",
+        Weekday::Saturday => "SA",
+        Weekday::Sunday => "SU",
     }
 }
 
@@ -192,17 +193,17 @@ pub fn format_rrule(r: &Recurrence) -> String {
 
 /// The rule of an event that starts at `start`: the start's weekday and month are spelled out
 /// where the rule leans on them, and `UNTIL` has the start's value type.
-pub fn format_for(r: &Recurrence, start: NaiveDateTime, all_day: bool) -> String {
+pub fn format_for(r: &Recurrence, start: DateTime, all_day: bool) -> String {
     format(r, Some((valid_time(start), all_day)), None)
 }
 
 /// The rule of a timed event whose start is written in a zone: as [`format_for`], with `UNTIL`
 /// as the instant `until` in UTC, which is how RFC 5545 has it beside such a start.
-pub fn format_zoned(r: &Recurrence, start: NaiveDateTime, until: Option<Timestamp>) -> String {
+pub fn format_zoned(r: &Recurrence, start: DateTime, until: Option<Timestamp>) -> String {
     format(r, Some((valid_time(start), false)), until)
 }
 
-fn format(r: &Recurrence, start: Option<(NaiveDateTime, bool)>, until_at: Option<Timestamp>) -> String {
+fn format(r: &Recurrence, start: Option<(DateTime, bool)>, until_at: Option<Timestamp>) -> String {
     let mut out = format!("FREQ={}", r.freq.as_str());
     if r.interval > 1 {
         out.push_str(&format!(";INTERVAL={}", r.interval));
@@ -261,8 +262,8 @@ mod tests {
     use super::*;
     use crate::values::at_midnight;
 
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    fn d(y: i16, m: i8, day: i8) -> Date {
+        Date::new(y, m, day).unwrap()
     }
 
     fn rule(freq: Freq) -> Recurrence {
@@ -274,15 +275,18 @@ mod tests {
         assert_eq!(parse_rrule("FREQ=DAILY"), Some(rule(Freq::Daily)));
         assert_eq!(
             parse_rrule("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE"),
-            Some(Recurrence { interval: 2, by_day: vec![Weekday::Mon, Weekday::Wed], ..rule(Freq::Weekly) })
+            Some(Recurrence { interval: 2, by_day: vec![Weekday::Monday, Weekday::Wednesday], ..rule(Freq::Weekly) })
         );
         assert_eq!(
             parse_rrule("freq=weekly;byday=fr,mo;count=10;wkst=su"),
-            Some(Recurrence { by_day: vec![Weekday::Fri, Weekday::Mon], count: Some(10), ..rule(Freq::Weekly) })
+            Some(Recurrence { by_day: vec![Weekday::Friday, Weekday::Monday], count: Some(10), ..rule(Freq::Weekly) })
         );
         assert_eq!(
             parse_rrule("FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR"),
-            Some(Recurrence { by_day: vec![Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu, Weekday::Fri], ..rule(Freq::Daily) })
+            Some(Recurrence {
+                by_day: vec![Weekday::Monday, Weekday::Tuesday, Weekday::Wednesday, Weekday::Thursday, Weekday::Friday],
+                ..rule(Freq::Daily)
+            })
         );
         assert_eq!(parse_rrule("FREQ=MONTHLY;INTERVAL=3"), Some(Recurrence { interval: 3, ..rule(Freq::Monthly) }));
         assert_eq!(parse_rrule("FREQ=YEARLY"), Some(rule(Freq::Yearly)));
@@ -292,24 +296,24 @@ mod tests {
 
     #[test]
     fn positions_come_from_ordinals_or_bysetpos() {
-        let second_tue = Recurrence { by_day: vec![Weekday::Tue], nth: Some(2), ..rule(Freq::Monthly) };
+        let second_tue = Recurrence { by_day: vec![Weekday::Tuesday], nth: Some(2), ..rule(Freq::Monthly) };
         assert_eq!(parse_rrule("FREQ=MONTHLY;BYDAY=2TU"), Some(second_tue.clone()));
         assert_eq!(parse_rrule("FREQ=MONTHLY;BYDAY=+2TU"), Some(second_tue.clone()));
         assert_eq!(parse_rrule("FREQ=MONTHLY;BYDAY=TU;BYSETPOS=2"), Some(second_tue));
-        let last_fri = Recurrence { by_day: vec![Weekday::Fri], nth: Some(-1), ..rule(Freq::Monthly) };
+        let last_fri = Recurrence { by_day: vec![Weekday::Friday], nth: Some(-1), ..rule(Freq::Monthly) };
         assert_eq!(parse_rrule("FREQ=MONTHLY;BYDAY=-1FR"), Some(last_fri.clone()));
         assert_eq!(parse_rrule("FREQ=MONTHLY;BYSETPOS=-1;BYDAY=FR"), Some(last_fri));
         // The fourth Thursday of November: the month restates the start.
         assert_eq!(
             parse_rrule("FREQ=YEARLY;BYMONTH=11;BYDAY=4TH"),
-            Some(Recurrence { by_day: vec![Weekday::Thu], nth: Some(4), ..rule(Freq::Yearly) })
+            Some(Recurrence { by_day: vec![Weekday::Thursday], nth: Some(4), ..rule(Freq::Yearly) })
         );
         assert_eq!(
             parse_rrule("FREQ=MONTHLY;BYDAY=1MO,1FR"),
-            Some(Recurrence { by_day: vec![Weekday::Mon, Weekday::Fri], nth: Some(1), ..rule(Freq::Monthly) })
+            Some(Recurrence { by_day: vec![Weekday::Monday, Weekday::Friday], nth: Some(1), ..rule(Freq::Monthly) })
         );
         // Positions mean nothing in a weekly rule.
-        assert_eq!(parse_rrule("FREQ=WEEKLY;BYDAY=2TU"), Some(Recurrence { by_day: vec![Weekday::Tue], ..rule(Freq::Weekly) }));
+        assert_eq!(parse_rrule("FREQ=WEEKLY;BYDAY=2TU"), Some(Recurrence { by_day: vec![Weekday::Tuesday], ..rule(Freq::Weekly) }));
     }
 
     #[test]
@@ -317,7 +321,7 @@ mod tests {
         // Two positions: the first is kept.
         assert_eq!(
             parse_rrule("FREQ=MONTHLY;BYDAY=1MO,3MO,1WE"),
-            Some(Recurrence { by_day: vec![Weekday::Mon, Weekday::Wed], nth: Some(1), ..rule(Freq::Monthly) })
+            Some(Recurrence { by_day: vec![Weekday::Monday, Weekday::Wednesday], nth: Some(1), ..rule(Freq::Monthly) })
         );
         // The last working day, the second-to-last Friday, Friday the 13th and the like: plain monthly.
         for r in [
@@ -332,7 +336,10 @@ mod tests {
         // The 20th Monday of the year.
         assert_eq!(parse_rrule("FREQ=YEARLY;BYDAY=20MO"), Some(rule(Freq::Yearly)));
         // Every Monday and Thursday of every month is weekly; every other month isn't.
-        assert_eq!(parse_rrule("FREQ=MONTHLY;BYDAY=MO,TH"), Some(Recurrence { by_day: vec![Weekday::Mon, Weekday::Thu], ..rule(Freq::Weekly) }));
+        assert_eq!(
+            parse_rrule("FREQ=MONTHLY;BYDAY=MO,TH"),
+            Some(Recurrence { by_day: vec![Weekday::Monday, Weekday::Thursday], ..rule(Freq::Weekly) })
+        );
         assert_eq!(parse_rrule("FREQ=MONTHLY;INTERVAL=2;BYDAY=MO"), Some(Recurrence { interval: 2, ..rule(Freq::Monthly) }));
         assert_eq!(parse_rrule("FREQ=YEARLY;BYMONTH=3,6,9"), Some(rule(Freq::Yearly)));
     }
@@ -350,6 +357,15 @@ mod tests {
         let east = parse_with("FREQ=DAILY;UNTIL=20261230T220000Z", Some(&|_| 600)).unwrap();
         assert_eq!(east.until, Some(d(2026, 12, 31)));
         assert_eq!(parse_with("FREQ=DAILY;UNTIL=20261231", Some(&|_| -300)).unwrap().until, Some(d(2026, 12, 31)));
+        // The first and the last day iCalendar can write, which an offset does not leave.
+        assert_eq!(until("FREQ=DAILY;UNTIL=00010101"), Some(d(1, 1, 1)));
+        assert_eq!(until("FREQ=DAILY;UNTIL=99991231T235959Z"), Some(d(9999, 12, 31)));
+        assert_eq!(parse_with("FREQ=DAILY;UNTIL=99991231T235959Z", Some(&|_| 840)).unwrap().until, Some(d(9999, 12, 31)));
+        assert_eq!(parse_with("FREQ=DAILY;UNTIL=00010101T000000Z", Some(&|_| -720)).unwrap().until, Some(d(1, 1, 1)));
+        // Days and times that do not exist, and a year after 9999.
+        for bad in ["20260229", "20261131", "00001231", "100000101", "20261231T240000Z"] {
+            assert_eq!(until(&format!("FREQ=DAILY;UNTIL={bad}")), None, "{bad}");
+        }
     }
 
     #[test]
@@ -373,52 +389,80 @@ mod tests {
     #[test]
     fn junk_parts_are_ignored() {
         let got = parse_rrule("FREQ=WEEKLY;INTERVAL=0;COUNT=many;BYDAY=MO,XX,,7,MO,é;BYSETPOS=x;X-THING=1;novalue").unwrap();
-        assert_eq!(got, Recurrence { by_day: vec![Weekday::Mon], ..rule(Freq::Weekly) });
+        assert_eq!(got, Recurrence { by_day: vec![Weekday::Monday], ..rule(Freq::Weekly) });
         assert_eq!(parse_rrule("FREQ=DAILY;INTERVAL=99999999999;COUNT=99999999999").unwrap(), rule(Freq::Daily));
         assert_eq!(parse_rrule("FREQ=DAILY;COUNT=0").unwrap().count, Some(0));
         let long = format!("FREQ=WEEKLY;BYDAY={}", "MO,".repeat(100_000));
-        assert_eq!(parse_rrule(&long).unwrap().by_day, [Weekday::Mon]);
+        assert_eq!(parse_rrule(&long).unwrap().by_day, [Weekday::Monday]);
     }
 
     #[test]
     fn formats_rules() {
         assert_eq!(format_rrule(&rule(Freq::Daily)), "FREQ=DAILY");
         assert_eq!(
-            format_rrule(&Recurrence { interval: 2, by_day: vec![Weekday::Mon, Weekday::Wed, Weekday::Mon], ..rule(Freq::Weekly) }),
+            format_rrule(&Recurrence { interval: 2, by_day: vec![Weekday::Monday, Weekday::Wednesday, Weekday::Monday], ..rule(Freq::Weekly) }),
             "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE"
         );
         assert_eq!(format_rrule(&Recurrence { count: Some(10), ..rule(Freq::Yearly) }), "FREQ=YEARLY;COUNT=10");
         assert_eq!(format_rrule(&Recurrence { until: Some(d(2026, 12, 31)), ..rule(Freq::Monthly) }), "FREQ=MONTHLY;UNTIL=20261231");
-        assert_eq!(format_rrule(&Recurrence { by_day: vec![Weekday::Tue], nth: Some(2), ..rule(Freq::Monthly) }), "FREQ=MONTHLY;BYDAY=2TU");
+        assert_eq!(format_rrule(&Recurrence { by_day: vec![Weekday::Tuesday], nth: Some(2), ..rule(Freq::Monthly) }), "FREQ=MONTHLY;BYDAY=2TU");
         assert_eq!(
-            format_rrule(&Recurrence { by_day: vec![Weekday::Mon, Weekday::Fri], nth: Some(-1), ..rule(Freq::Monthly) }),
+            format_rrule(&Recurrence { by_day: vec![Weekday::Monday, Weekday::Friday], nth: Some(-1), ..rule(Freq::Monthly) }),
             "FREQ=MONTHLY;BYDAY=-1MO,-1FR"
         );
         assert_eq!(format_rrule(&Recurrence { nth: Some(3), ..rule(Freq::Monthly) }), "FREQ=MONTHLY;BYSETPOS=3");
         // Interval 0 reads as 1, and the model ignores the days of a monthly rule without a position.
-        assert_eq!(format_rrule(&Recurrence { interval: 0, by_day: vec![Weekday::Mon], nth: Some(0), ..rule(Freq::Monthly) }), "FREQ=MONTHLY");
+        assert_eq!(format_rrule(&Recurrence { interval: 0, by_day: vec![Weekday::Monday], nth: Some(0), ..rule(Freq::Monthly) }), "FREQ=MONTHLY");
     }
 
     #[test]
     fn an_event_s_rule_spells_out_what_the_start_implies() {
-        let tuesday = d(2026, 10, 13).and_hms_opt(9, 0, 0).unwrap();
+        let tuesday = d(2026, 10, 13).at(9, 0, 0, 0);
         let r = Recurrence { nth: Some(2), until: Some(d(2027, 6, 30)), ..rule(Freq::Monthly) };
         assert_eq!(format_for(&r, tuesday, false), "FREQ=MONTHLY;BYDAY=2TU;UNTIL=20270630T235959");
         assert_eq!(format_for(&r, tuesday, true), "FREQ=MONTHLY;BYDAY=2TU;UNTIL=20270630");
-        let thanksgiving = Recurrence { by_day: vec![Weekday::Thu], nth: Some(4), ..rule(Freq::Yearly) };
+        let thanksgiving = Recurrence { by_day: vec![Weekday::Thursday], nth: Some(4), ..rule(Freq::Yearly) };
         assert_eq!(format_for(&thanksgiving, at_midnight(d(2026, 11, 26)), true), "FREQ=YEARLY;BYMONTH=11;BYDAY=4TH");
         assert_eq!(format_for(&Recurrence { nth: Some(i8::MIN), ..rule(Freq::Yearly) }, tuesday, false), "FREQ=YEARLY;BYMONTH=10;BYDAY=-1TU");
         // What it writes reads back as the same series.
         assert_eq!(parse_rrule("FREQ=YEARLY;BYMONTH=11;BYDAY=4TH"), Some(thanksgiving));
-        // A start in a year iCalendar can't write is moved into the years it can.
-        let written = format_for(&Recurrence { nth: Some(1), until: Some(NaiveDate::MAX), ..rule(Freq::Yearly) }, NaiveDateTime::MAX, true);
+        // The last day there is: a Friday.
+        let written = format_for(&Recurrence { nth: Some(1), until: Some(Date::MAX), ..rule(Freq::Yearly) }, DateTime::MAX, true);
         assert_eq!(written, "FREQ=YEARLY;BYMONTH=12;BYDAY=1FR;UNTIL=99991231");
+        // A start in a year iCalendar can't write is moved into the years it can: to 1 January of the year 1, a Monday.
+        let written = format_for(&Recurrence { nth: Some(1), until: Some(Date::MIN), ..rule(Freq::Yearly) }, d(-4, 6, 15).at(9, 0, 0, 0), true);
+        assert_eq!(written, "FREQ=YEARLY;BYMONTH=1;BYDAY=1MO;UNTIL=00010101");
+    }
+
+    #[test]
+    fn a_start_gives_its_own_weekday() {
+        let rule = Recurrence { nth: Some(1), ..rule(Freq::Monthly) };
+        // 12 October 2026 is a Monday.
+        for (day, code) in (12i8..).zip(["MO", "TU", "WE", "TH", "FR", "SA", "SU"]) {
+            assert_eq!(format_for(&rule, d(2026, 10, day).at(23, 59, 59, 0), false), format!("FREQ=MONTHLY;BYDAY=1{code}"));
+        }
+        assert_eq!(format_for(&rule, at_midnight(d(1, 1, 1)), true), "FREQ=MONTHLY;BYDAY=1MO");
+        assert_eq!(format_for(&rule, at_midnight(d(2000, 2, 29)), true), "FREQ=MONTHLY;BYDAY=1TU");
+        // The days are listed from Monday on, and read from their codes in any letter case.
+        assert_eq!(WEEKDAYS.map(weekday_code), ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]);
+        assert_eq!(["mo", "Tu", " WE ", "th", "FR", "sa", "SU"].map(weekday_of_code), WEEKDAYS.map(Some));
+    }
+
+    #[test]
+    fn a_zoned_series_ends_at_an_instant() {
+        let r = Recurrence { until: Some(d(2026, 12, 31)), ..rule(Freq::Daily) };
+        let start = d(2026, 10, 13).at(9, 0, 0, 0);
+        // The end of 31 December in New York.
+        assert_eq!(format_zoned(&r, start, Some(1_798_779_599)), "FREQ=DAILY;UNTIL=20270101T045959Z");
+        assert_eq!(format_zoned(&r, start, None), "FREQ=DAILY;UNTIL=20261231T235959");
+        assert_eq!(format_zoned(&rule(Freq::Daily), start, Some(1_798_779_599)), "FREQ=DAILY");
     }
 
     /// Every shape the model gives a meaning: weekly and daily rules with any days, monthly and
     /// yearly rules with a position (and then any days) or without.
     fn shapes() -> Vec<Recurrence> {
-        let day_sets: [&[Weekday]; 5] = [&[], &[Weekday::Tue], &[Weekday::Sun, Weekday::Mon], &[Weekday::Fri, Weekday::Mon, Weekday::Wed], &WEEKDAYS];
+        let day_sets: [&[Weekday]; 5] =
+            [&[], &[Weekday::Tuesday], &[Weekday::Sunday, Weekday::Monday], &[Weekday::Friday, Weekday::Monday, Weekday::Wednesday], &WEEKDAYS];
         let mut out = Vec::new();
         for freq in [Freq::Daily, Freq::Weekly, Freq::Monthly, Freq::Yearly] {
             for interval in [1, 2, 13, u32::MAX] {
@@ -453,10 +497,10 @@ mod tests {
             assert_eq!(parse_rrule(&text), Some(r.clone()), "{text}");
             // And as an event writes it: the start is a Tuesday, so a missing day reads back as Tuesday.
             for all_day in [false, true] {
-                let text = format_for(&r, d(2026, 10, 13).and_hms_opt(9, 30, 0).unwrap(), all_day);
+                let text = format_for(&r, d(2026, 10, 13).at(9, 30, 0, 0), all_day);
                 let mut want = r.clone();
                 if want.nth.is_some() && want.by_day.is_empty() {
-                    want.by_day = vec![Weekday::Tue];
+                    want.by_day = vec![Weekday::Tuesday];
                 }
                 assert_eq!(parse_rrule(&text), Some(want), "{text}");
             }
@@ -468,11 +512,11 @@ mod tests {
         let normal = |r: &Recurrence| parse_rrule(&format_rrule(r)).unwrap();
         // Interval 0 is 1, duplicate days are one, position 0 is none, any negative position is the last.
         assert_eq!(normal(&Recurrence { interval: 0, ..rule(Freq::Weekly) }).interval, 1);
-        assert_eq!(normal(&Recurrence { by_day: vec![Weekday::Mon; 100], ..rule(Freq::Weekly) }).by_day, [Weekday::Mon]);
-        assert_eq!(normal(&Recurrence { nth: Some(0), by_day: vec![Weekday::Mon], ..rule(Freq::Monthly) }), rule(Freq::Monthly));
-        assert_eq!(normal(&Recurrence { nth: Some(-7), by_day: vec![Weekday::Mon], ..rule(Freq::Monthly) }).nth, Some(-1));
+        assert_eq!(normal(&Recurrence { by_day: vec![Weekday::Monday; 100], ..rule(Freq::Weekly) }).by_day, [Weekday::Monday]);
+        assert_eq!(normal(&Recurrence { nth: Some(0), by_day: vec![Weekday::Monday], ..rule(Freq::Monthly) }), rule(Freq::Monthly));
+        assert_eq!(normal(&Recurrence { nth: Some(-7), by_day: vec![Weekday::Monday], ..rule(Freq::Monthly) }).nth, Some(-1));
         // A position no month has isn't read back.
-        assert_eq!(normal(&Recurrence { nth: Some(9), by_day: vec![Weekday::Mon], ..rule(Freq::Monthly) }), rule(Freq::Monthly));
+        assert_eq!(normal(&Recurrence { nth: Some(9), by_day: vec![Weekday::Monday], ..rule(Freq::Monthly) }), rule(Freq::Monthly));
         // A position means nothing in a weekly rule.
         assert_eq!(normal(&Recurrence { nth: Some(2), ..rule(Freq::Weekly) }), rule(Freq::Weekly));
     }
@@ -481,7 +525,7 @@ mod tests {
         let freq = prop_oneof![Just(Freq::Daily), Just(Freq::Weekly), Just(Freq::Monthly), Just(Freq::Yearly)];
         let days = proptest::sample::subsequence(WEEKDAYS.to_vec(), 0..=7).prop_shuffle();
         let nth = proptest::option::of(prop_oneof![1i8..=5, Just(-1i8)]);
-        let until = proptest::option::of((1i32..=9999, 1u32..=12, 1u32..=28).prop_map(|(y, m, day)| d(y, m, day)));
+        let until = proptest::option::of((1i16..=9999, 1i8..=12, 1i8..=28).prop_map(|(y, m, day)| d(y, m, day)));
         (freq, 1u32.., days, nth, proptest::option::of(any::<u32>()), until).prop_map(|(freq, interval, by_day, nth, count, until)| {
             let monthly = matches!(freq, Freq::Monthly | Freq::Yearly);
             let nth = if monthly { nth } else { None };

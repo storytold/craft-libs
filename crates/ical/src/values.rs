@@ -1,11 +1,12 @@
 //! Property values: dates and times, durations and escaped text.
 //!
-//! Times are `chrono` values. An instant is an `i64` of seconds since 1970-01-01T00:00:00Z, and an
+//! Times are `jiff::civil` values. An instant is an `i64` of seconds since 1970-01-01T00:00:00Z, and an
 //! offset of a zone is minutes east of UTC where this crate takes one from a caller and seconds
 //! where a `VTIMEZONE` gives one. Every date and time this crate makes lies in the years 1 to 9999,
 //! the years iCalendar can write.
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use jiff::SignedDuration;
+use jiff::civil::{Date, DateTime, Time};
 
 /// Seconds in a day.
 pub const DAY: i64 = 86_400;
@@ -17,38 +18,44 @@ const MAX_DURATION: i64 = 10_000 * 366 * DAY;
 const MIN_CIVIL: i64 = -62_135_596_800;
 const MAX_CIVIL: i64 = 253_402_300_799;
 
-/// Seconds since 1970-01-01T00:00:00 on the same wall clock (no zone applied).
-pub fn civil_seconds(t: NaiveDateTime) -> i64 {
-    t.and_utc().timestamp()
+/// 1970-01-01T00:00:00.
+pub(crate) const EPOCH: DateTime = DateTime::constant(1970, 1, 1, 0, 0, 0, 0);
+
+/// Seconds since 1970-01-01T00:00:00 on the same wall clock (no zone applied). A fraction of a
+/// second is dropped, before 1970 too.
+pub fn civil_seconds(t: DateTime) -> i64 {
+    // By way of the civil days: a `jiff::Timestamp` ends before the last day of the year 9999.
+    let days = t.date().duration_since(EPOCH.date()).as_secs();
+    days + i64::from(t.hour()) * 3600 + i64::from(t.minute()) * 60 + i64::from(t.second())
 }
 
 /// The wall-clock time `secs` seconds after 1970-01-01T00:00:00, kept in the years 1 to 9999.
-pub fn from_civil_seconds(secs: i64) -> NaiveDateTime {
-    DateTime::from_timestamp(secs.clamp(MIN_CIVIL, MAX_CIVIL), 0).map(|t| t.naive_utc()).unwrap_or_default()
+pub fn from_civil_seconds(secs: i64) -> DateTime {
+    EPOCH.checked_add(SignedDuration::from_secs(secs.clamp(MIN_CIVIL, MAX_CIVIL))).unwrap_or(EPOCH)
 }
 
 /// The instant a wall clock shows in a zone `offset_minutes` east of UTC.
-pub fn to_timestamp(t: NaiveDateTime, offset_minutes: i32) -> i64 {
+pub fn to_timestamp(t: DateTime, offset_minutes: i32) -> i64 {
     civil_seconds(t).saturating_sub(i64::from(offset_minutes).saturating_mul(60))
 }
 
 /// The wall clock at the instant `ts` in a zone `offset_minutes` east of UTC.
-pub fn from_timestamp(ts: i64, offset_minutes: i32) -> NaiveDateTime {
+pub fn from_timestamp(ts: i64, offset_minutes: i32) -> DateTime {
     from_civil_seconds(ts.saturating_add(i64::from(offset_minutes).saturating_mul(60)))
 }
 
 /// Midnight at the start of `d`.
-pub fn at_midnight(d: NaiveDate) -> NaiveDateTime {
-    d.and_time(chrono::NaiveTime::MIN)
+pub fn at_midnight(d: Date) -> DateTime {
+    d.to_datetime(Time::midnight())
 }
 
 /// A date and time in the years iCalendar can write: one outside them is moved to the nearest end.
-pub(crate) fn valid_time(t: NaiveDateTime) -> NaiveDateTime {
+pub(crate) fn valid_time(t: DateTime) -> DateTime {
     from_civil_seconds(civil_seconds(t))
 }
 
 /// A date from `YYYY-MM-DD` or `YYYYMMDD`, years 1 to 9999.
-fn parse_iso_date(s: &str) -> Option<NaiveDate> {
+fn parse_iso_date(s: &str) -> Option<Date> {
     let digits: String = match s.len() {
         8 => s.to_string(),
         10 if s.as_bytes().get(4) == Some(&b'-') && s.as_bytes().get(7) == Some(&b'-') => s.chars().filter(char::is_ascii_digit).collect(),
@@ -57,22 +64,22 @@ fn parse_iso_date(s: &str) -> Option<NaiveDate> {
     if digits.len() != 8 || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let year: i32 = digits.get(0..4)?.parse().ok()?;
+    let year: i16 = digits.get(0..4)?.parse().ok()?;
     if year < 1 {
         return None;
     }
-    NaiveDate::from_ymd_opt(year, digits.get(4..6)?.parse().ok()?, digits.get(6..8)?.parse().ok()?)
+    Date::new(year, digits.get(4..6)?.parse().ok()?, digits.get(6..8)?.parse().ok()?).ok()
 }
 
 /// A DATE or DATE-TIME value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum When {
     /// `20261012`: a whole day.
-    Date(NaiveDate),
+    Date(Date),
     /// `20261012T090000`: a wall-clock time, floating or in a named zone.
-    Local(NaiveDateTime),
+    Local(DateTime),
     /// `20261012T090000Z`.
-    Utc(NaiveDateTime),
+    Utc(DateTime),
 }
 
 impl When {
@@ -97,15 +104,15 @@ impl When {
         if !matches!(digits.len(), 4 | 6) || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        let part = |at: usize| digits.get(at..at.saturating_add(2)).and_then(|d| d.parse::<u32>().ok());
+        let part = |at: usize| digits.get(at..at.saturating_add(2)).and_then(|d| d.parse::<i8>().ok());
         // A leap second (60) is read as the last second of the minute.
         let second = if digits.len() == 6 { part(4)?.min(59) } else { 0 };
-        let t = date.and_hms_opt(part(0)?, part(2)?, second)?;
+        let t = date.to_datetime(Time::new(part(0)?, part(2)?, second, 0).ok()?);
         Some(if utc { When::Utc(t) } else { When::Local(t) })
     }
 
     /// The date and time as written, whatever the zone.
-    pub fn wall(self) -> NaiveDateTime {
+    pub fn wall(self) -> DateTime {
         match self {
             When::Date(d) => at_midnight(d),
             When::Local(t) | When::Utc(t) => t,
@@ -114,7 +121,7 @@ impl When {
 
     /// The local wall-clock time: a UTC time is converted, anything else is taken as written.
     /// `offset_at(instant)` is minutes east of UTC.
-    pub fn local(self, offset_at: &dyn Fn(i64) -> i32) -> NaiveDateTime {
+    pub fn local(self, offset_at: &dyn Fn(i64) -> i32) -> DateTime {
         match self {
             When::Utc(t) => {
                 let ts = to_timestamp(t, 0);
@@ -175,13 +182,15 @@ pub fn parse_duration(s: &str) -> Option<i64> {
 }
 
 /// `20261012`.
-pub fn format_date(d: NaiveDate) -> String {
-    valid_time(at_midnight(d)).format("%Y%m%d").to_string()
+pub fn format_date(d: Date) -> String {
+    let d = valid_time(at_midnight(d));
+    format!("{:04}{:02}{:02}", d.year(), d.month(), d.day())
 }
 
 /// `20261012T090000` (floating).
-pub fn format_local(t: NaiveDateTime) -> String {
-    valid_time(t).format("%Y%m%dT%H%M%S").to_string()
+pub fn format_local(t: DateTime) -> String {
+    let t = valid_time(t);
+    format!("{}T{:02}{:02}{:02}", format_date(t.date()), t.hour(), t.minute(), t.second())
 }
 
 /// `20261012T130000Z`.
@@ -267,12 +276,12 @@ pub fn split_list(s: &str, max: usize) -> Vec<&str> {
 mod tests {
     use super::*;
 
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    fn d(y: i16, m: i8, day: i8) -> Date {
+        Date::new(y, m, day).unwrap()
     }
 
-    fn at(y: i32, m: u32, day: u32, h: u32, min: u32, s: u32) -> NaiveDateTime {
-        d(y, m, day).and_hms_opt(h, min, s).unwrap()
+    fn at(y: i16, m: i8, day: i8, h: i8, min: i8, s: i8) -> DateTime {
+        d(y, m, day).at(h, min, s, 0)
     }
 
     #[test]
@@ -284,6 +293,55 @@ mod tests {
         assert_eq!(When::parse("2026-10-12T09:00:00Z"), Some(When::Utc(at(2026, 10, 12, 9, 0, 0))));
         // A leap second.
         assert_eq!(When::parse("20161231T235960Z"), Some(When::Utc(at(2016, 12, 31, 23, 59, 59))));
+    }
+
+    #[test]
+    fn dates_at_the_edges_of_the_calendar() {
+        for (text, want) in [
+            ("00010101", Some(d(1, 1, 1))),
+            ("00040229", Some(d(4, 2, 29))),
+            ("2000-02-29", Some(d(2000, 2, 29))),
+            ("99991231", Some(d(9999, 12, 31))),
+            // 29 February in years without one.
+            ("19000229", None),
+            ("20230229", None),
+            ("2100-02-29", None),
+            // The year 0 and years after 9999.
+            ("00000229", None),
+            ("100000101", None),
+            ("10000-01-01", None),
+            ("+99991231", None),
+            // Months and days that do not exist.
+            ("20260012", None),
+            ("20269912", None),
+            ("20260400", None),
+            ("20260431", None),
+            ("20260499", None),
+        ] {
+            assert_eq!(When::parse(text), want.map(When::Date), "{text}");
+        }
+        // Midnight and the last second of the day; a second past 59 is the last of its minute.
+        assert_eq!(When::parse("00010101T000000"), Some(When::Local(at(1, 1, 1, 0, 0, 0))));
+        assert_eq!(When::parse("99991231T235959Z"), Some(When::Utc(at(9999, 12, 31, 23, 59, 59))));
+        assert_eq!(When::parse("20261012T090099"), Some(When::Local(at(2026, 10, 12, 9, 0, 59))));
+        for bad in ["20261012T240000Z", "20261012T990000", "20261012T006000", "20261012T009900"] {
+            assert_eq!(When::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn values_keep_their_text() {
+        for text in ["00010101", "08151210", "20000229", "20261012", "99991231"] {
+            let Some(When::Date(date)) = When::parse(text) else { panic!("{text} is not a date") };
+            assert_eq!(format_date(date), text);
+        }
+        for text in ["00010101T000000", "08151210T010203", "20000229T235959", "99991231T235959"] {
+            let Some(When::Local(time)) = When::parse(text) else { panic!("{text} is not a floating time") };
+            assert_eq!(format_local(time), text);
+            let Some(utc @ When::Utc(_)) = When::parse(&format!("{text}Z")) else { panic!("{text}Z is not a UTC time") };
+            // A UTC time is its instant, whatever zone is asked.
+            assert_eq!(format_utc(utc.timestamp(&|_| 600)), format!("{text}Z"));
+        }
     }
 
     #[test]
@@ -331,8 +389,34 @@ mod tests {
         let zone = |ts: i64| if ts < change { -240 } else { -300 };
         assert_eq!(When::parse("20261101T000000").unwrap().timestamp(&zone), to_timestamp(at(2026, 11, 1, 4, 0, 0), 0));
         assert_eq!(When::parse("20261101T120000").unwrap().timestamp(&zone), to_timestamp(at(2026, 11, 1, 17, 0, 0), 0));
-        // A hostile offset is survived.
-        let _ = utc.local(&|_| i32::MIN);
+        // The hour the clocks skip and the hour that comes twice (New York, 2026).
+        let forward = to_timestamp(at(2026, 3, 8, 7, 0, 0), 0);
+        let zone = |ts: i64| if (forward..change).contains(&ts) { -240 } else { -300 };
+        for (text, hour, minute) in [
+            ("20260308T015959", 6, 59),
+            // 02:30 is not on the clock: read by the offset after the change, and so 01:30 before it.
+            ("20260308T023000", 6, 30),
+            ("20260308T030059", 7, 0),
+            // 01:30 comes twice: the first of the two.
+            ("20261101T013000", 5, 30),
+            ("20261101T005959", 4, 59),
+        ] {
+            let when = When::parse(text).unwrap();
+            let day = when.wall().date();
+            let second = when.wall().second();
+            assert_eq!(when.timestamp(&zone), to_timestamp(day.at(hour, minute, second, 0), 0), "{text}");
+        }
+        assert_eq!(When::parse("20260308T070000Z").unwrap().local(&zone), at(2026, 3, 8, 3, 0, 0));
+        assert_eq!(When::parse("20260308T065959Z").unwrap().local(&zone), at(2026, 3, 8, 1, 59, 59));
+        assert_eq!(When::parse("20261101T053000Z").unwrap().local(&zone), at(2026, 11, 1, 1, 30, 0));
+        assert_eq!(When::parse("20261101T063000Z").unwrap().local(&zone), at(2026, 11, 1, 1, 30, 0));
+        // An offset does not take a time out of the years 1 to 9999.
+        assert_eq!(When::parse("99991231T230000Z").unwrap().local(&|_| 840), at(9999, 12, 31, 23, 59, 59));
+        assert_eq!(When::parse("00010101T010000Z").unwrap().local(&|_| -720), at(1, 1, 1, 0, 0, 0));
+        // Nor does a hostile one, and an instant may lie outside them.
+        assert_eq!(utc.local(&|_| i32::MIN), at(1, 1, 1, 0, 0, 0));
+        assert_eq!(utc.local(&|_| i32::MAX), at(6109, 11, 4, 15, 7, 0));
+        assert_eq!(to_timestamp(at(9999, 12, 31, 23, 59, 59), -60), MAX_CIVIL + 3600);
         let _ = local.timestamp(&|_| i32::MAX);
     }
 
@@ -362,12 +446,13 @@ mod tests {
         assert_eq!(format_utc(i64::MAX), "99991231T235959Z");
         assert_eq!(format_utc(i64::MIN), "00010101T000000Z");
         // Years iCalendar can't write are moved to the nearest it can.
-        for hostile in [NaiveDate::MIN, NaiveDate::MAX, d(0, 1, 1), d(-4, 2, 29), d(10_000, 2, 29)] {
-            assert!(When::parse(&format_date(hostile)).is_some(), "{hostile:?}");
-            assert!(When::parse(&format_local(at_midnight(hostile))).is_some(), "{hostile:?}");
+        for hostile in [Date::MIN, d(0, 1, 1), d(0, 12, 31), d(-4, 2, 29)] {
+            assert_eq!(format_date(hostile), "00010101", "{hostile:?}");
+            assert_eq!(format_local(at_midnight(hostile)), "00010101T000000", "{hostile:?}");
         }
-        assert_eq!(format_date(NaiveDate::MAX), "99991231");
-        assert_eq!(format_local(NaiveDateTime::MIN), "00010101T000000");
+        assert_eq!(format_date(Date::MAX), "99991231");
+        assert_eq!(format_local(DateTime::MAX), "99991231T235959");
+        assert_eq!(format_local(DateTime::MIN), "00010101T000000");
         // Civil seconds are the same clock read as UTC, and are kept in the years 1 to 9999.
         assert_eq!(civil_seconds(at(1970, 1, 2, 0, 0, 1)), DAY + 1);
         assert_eq!(from_civil_seconds(DAY + 1), at(1970, 1, 2, 0, 0, 1));
@@ -375,6 +460,29 @@ mod tests {
         assert_eq!(from_civil_seconds(i64::MIN), at(1, 1, 1, 0, 0, 0));
         assert_eq!(from_timestamp(0, -300), at(1969, 12, 31, 19, 0, 0));
         assert_eq!(to_timestamp(at(1969, 12, 31, 19, 0, 0), -300), 0);
+    }
+
+    #[test]
+    fn civil_seconds_across_the_calendar() {
+        for (time, seconds) in [
+            (at_midnight(Date::MIN), -377_705_116_800),
+            (at(0, 2, 29, 0, 0, 0), -62_162_121_600),
+            (at(1, 1, 1, 0, 0, 0), MIN_CIVIL),
+            (at(1900, 3, 1, 0, 0, 0), -2_203_891_200),
+            (at(1969, 12, 31, 23, 59, 59), -1),
+            (at(2000, 2, 29, 0, 0, 0), 951_782_400),
+            (at(9999, 12, 31, 23, 59, 59), MAX_CIVIL),
+        ] {
+            assert_eq!(civil_seconds(time), seconds, "{time}");
+            if time.year() >= 1 {
+                assert_eq!(from_civil_seconds(seconds), time, "{time}");
+            }
+        }
+        // A fraction of a second is dropped, before 1970 as after it.
+        assert_eq!(civil_seconds(d(1969, 12, 31).at(23, 59, 59, 500_000_000)), -1);
+        assert_eq!(civil_seconds(d(1970, 1, 1).at(0, 0, 1, 999_999_999)), 1);
+        assert_eq!(civil_seconds(DateTime::MAX), MAX_CIVIL);
+        assert_eq!(format_local(d(1969, 12, 31).at(23, 59, 59, 999_999_999)), "19691231T235959");
     }
 
     #[test]
