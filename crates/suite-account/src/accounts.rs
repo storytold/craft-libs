@@ -564,9 +564,21 @@ pub(crate) fn encode(path: &Path, accounts: &Accounts) -> Result<Vec<u8>, Error>
 /// Without them a list that this crate wrote always fits. `None` takes a file whose rows did not have
 /// all their fields and that is full to the last bytes.
 pub(crate) fn encode_leaving(path: &Path, accounts: &Accounts, id: &str) -> Option<Vec<u8>> {
+    encode_without(path, accounts, id, &DETAILS)
+}
+
+/// [`encode_leaving`] for the list once the token of `id` is cleared and its tombstone is gone. The row
+/// keeps its `last_used`, which can decide the account its service uses.
+pub(crate) fn encode_forgotten(path: &Path, accounts: &Accounts, id: &str) -> Option<Vec<u8>> {
+    encode_without(path, accounts, id, &["display", "email", "added", "linked"])
+}
+
+/// [`encode`], or what fits instead: the list without line breaks, and then without these `fields` in the
+/// row of `id` too.
+fn encode_without(path: &Path, accounts: &Accounts, id: &str, fields: &[&str]) -> Option<Vec<u8>> {
     encode(path, accounts)
         .or_else(|_| capped(path, serde_json::to_vec(accounts)))
-        .or_else(|_| capped(path, without_details(accounts, id).and_then(|list| serde_json::to_vec(&list))))
+        .or_else(|_| capped(path, without_fields(accounts, id, fields).and_then(|list| serde_json::to_vec(&list))))
         .ok()
 }
 
@@ -575,14 +587,14 @@ pub(crate) fn encode_leaving(path: &Path, accounts: &Accounts, id: &str) -> Opti
 /// adds at most 59: a tombstone of 58 with its comma, and a digit of the row's generation.
 const DETAILS: [&str; 5] = ["display", "email", "added", "last_used", "linked"];
 
-/// The list as JSON, with the row of `id` without its [`DETAILS`].
-fn without_details(accounts: &Accounts, id: &str) -> serde_json::Result<serde_json::Value> {
+/// The list as JSON, with the row of `id` without these `fields`.
+fn without_fields(accounts: &Accounts, id: &str, fields: &[&str]) -> serde_json::Result<serde_json::Value> {
     use serde_json::Value;
     let mut list = serde_json::to_value(accounts)?;
     let rows = list.get_mut("accounts").and_then(Value::as_array_mut).into_iter().flatten();
     for row in rows.filter_map(Value::as_object_mut).filter(|row| row.get("id").and_then(Value::as_str) == Some(id)) {
-        for field in DETAILS {
-            row.remove(field);
+        for field in fields {
+            row.remove(*field);
         }
     }
     Ok(list)

@@ -816,7 +816,7 @@ fn forgetting_says_so_when_a_refresh_can_still_store_its_token() {
 }
 
 /// The generation after 9 takes one more byte, which the list has no room for. The row then goes without
-/// the details a sign-in fills in again.
+/// the details a sign-in fills in again. It keeps its last use, which can decide the account in use.
 #[test]
 fn an_account_of_a_full_list_can_be_forgotten() {
     for generation in [0, 9] {
@@ -832,13 +832,86 @@ fn an_account_of_a_full_list_can_be_forgotten() {
         let expected = if generation == 0 {
             Account { generation: 1, ..row }
         } else {
-            Account { generation: 10, id: row.id, service: row.service, user: row.user, ..Account::default() }
+            Account { generation: 10, id: row.id, service: row.service, user: row.user, last_used: NOW, ..Account::default() }
         };
         assert_eq!(left.accounts, [expected], "generation {generation}");
         assert!(left.tombstones.is_empty(), "generation {generation}");
         let refreshed = store.update_token(&id, generation, &secret("refreshed"), NOW + 10);
         assert!(matches!(refreshed, Err(Error::StaleGeneration { .. })), "generation {generation}: {refreshed:?}");
     }
+}
+
+/// An earlier build wrote the list, without the account in use at each service. There is room for the
+/// tombstone and not for those.
+#[test]
+fn an_account_of_a_full_list_from_an_earlier_build_can_be_forgotten() {
+    let computer = Computer::new();
+    let store = computer.installed();
+    let id = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
+    let mut list = store.accounts().unwrap();
+    list.active_by_service.clear();
+    list.accounts[0].display.clear();
+    list.accounts[0].email = None;
+    let other = "https://pictures.example.com";
+    list.accounts.push(Account { id: accounts::handle(other, "pat"), service: other.to_owned(), user: "pat".to_owned(), ..Account::default() });
+    let room = usize::try_from(accounts::MAX_BYTES).unwrap() - serde_json::to_vec(&list).unwrap().len();
+    list.accounts[1].display = "x".repeat(room);
+    std::fs::write(store.path().unwrap(), serde_json::to_vec(&list).unwrap()).unwrap();
+
+    store.forget(&id).unwrap();
+    assert_eq!(computer.keychain.count(), 0);
+    list.accounts[0].generation += 1;
+    assert_eq!(store.accounts().unwrap(), list, "the next generation, and no tombstone");
+}
+
+/// Another program wrote a row without all its fields. The list has room for the next generation only
+/// without the time the account was last used.
+#[test]
+fn an_account_can_be_forgotten_when_the_list_has_room_for_the_generation_alone() {
+    let computer = Computer::new();
+    let store = computer.installed();
+    let signed_in = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap();
+    let Account { id, service, user, .. } = signed_in;
+    let row = Account { id, service, user, added: NOW, last_used: NOW, generation: 9, ..Account::default() };
+    let mut list = Accounts { accounts: vec![row.clone(), Account { id: "other".to_owned(), ..Account::default() }], ..Accounts::default() };
+    let mut json = serde_json::to_value(&list).unwrap();
+    for field in ["service", "user", "email", "added", "last_used"] {
+        json["accounts"][1].as_object_mut().unwrap().remove(field);
+    }
+    let room = usize::try_from(accounts::MAX_BYTES).unwrap() - serde_json::to_vec(&json).unwrap().len();
+    list.accounts[1].display = "x".repeat(room);
+    json["accounts"][1]["display"] = list.accounts[1].display.clone().into();
+    let path = store.path().unwrap();
+    std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    list.accounts[0].generation = 10;
+    assert!(accounts::encode_forgotten(&path, &list, &row.id).is_none() && accounts::encode_leaving(&path, &list, &row.id).is_some());
+
+    store.forget(&row.id).unwrap();
+    assert_eq!(computer.keychain.count(), 0);
+    let left = store.accounts().unwrap();
+    assert_eq!(left.accounts[0], Account { generation: 10, added: 0, last_used: 0, ..row });
+    assert!(left.tombstones.is_empty());
+}
+
+/// Another program wrote the rows without all their fields, so not even the smallest form of the list
+/// fits. A refresh could go through once another change makes room.
+#[test]
+fn forgetting_says_so_when_the_list_has_no_room_for_a_change() {
+    let computer = Computer::new();
+    let store = computer.installed();
+    let id = store.sign_in(&sam(), &secret("a-session"), NOW).unwrap().id;
+    let list = |display: &str| {
+        format!(r#"{{"format":1,"accounts":[{{"id":"{id}","service":"{SERVICE}","user":"{USER}"}},{{"id":"other","display":"{display}"}}]}}"#)
+    };
+    let room = usize::try_from(accounts::MAX_BYTES).unwrap() - list("").len();
+    let full = list(&"x".repeat(room));
+    let path = store.path().unwrap();
+    std::fs::write(&path, &full).unwrap();
+
+    let forgotten = store.forget(&id);
+    assert!(matches!(forgotten, Err(Error::Io(_))), "{forgotten:?}");
+    assert_eq!(computer.keychain.count(), 0, "the entry is cleared all the same");
+    assert!(std::fs::read(&path).unwrap() == full.as_bytes(), "the list is as it was");
 }
 
 /// A list that only fits once the account is gone is no reason to keep the account. The next

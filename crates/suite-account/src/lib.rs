@@ -849,7 +849,7 @@ impl<S: TokenStore> Store<S> {
     /// and the answer is [`Error::Io`], because a refresh under way can still store its token.
     ///
     /// In a list so close to the size limit that a longer generation does not fit, the row is without its
-    /// name, address, times and link until the next sign-in.
+    /// name, address, link and the time it was added until the next sign-in.
     pub fn forget(&self, id: &str) -> Result<(), Error> {
         let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
         let path = paths::file(dir);
@@ -891,10 +891,18 @@ fn clear_and_move_on(path: &Path, id: &str, clear: impl FnOnce() -> Result<(), E
         let generation = list.tombstone_generation(id).max(Some(row.generation)).unwrap_or(row.generation);
         list.bury(id, generation)?;
         let leaving = accounts::encode_leaving(path, &list, id);
+        let mut settled = list.clone();
         if let Some(row) = list.get(id).cloned() {
-            list.put_back(row);
+            settled.put_back(row);
         }
-        Ok::<_, Error>(Some((before, leaving, accounts::encode_leaving(path, &list, id))))
+        // `put_back` also records the account in use at each service. A list with room for the tombstone
+        // can have none for those, and is then written without them. The last form always fits when the
+        // tombstone did. It goes without the row's `last_used` too, or a refresh could store its token.
+        list.tombstones.retain(|tombstone| tombstone.id != id);
+        let after = accounts::encode_forgotten(path, &settled, id)
+            .or_else(|| accounts::encode_forgotten(path, &list, id))
+            .or_else(|| accounts::encode_leaving(path, &list, id));
+        Ok::<_, Error>(Some((before, leaving, after)))
     };
     // A list that cannot be read, or an account at the highest generation, refuses every refresh.
     let Ok(Some((before, leaving, after))) = lists() else { return clear() };
@@ -906,8 +914,9 @@ fn clear_and_move_on(path: &Path, id: &str, clear: impl FnOnce() -> Result<(), E
         }
         return Err(why);
     }
-    // A list too large to write refuses a refresh too.
-    match after.map_or(Ok(()), |json| accounts::write_encoded(path, &json)) {
+    // A list too large to write refuses a refresh as well, until another change makes room in it.
+    let too_large = || Err(Error::Io("the account list is too large to write".to_owned()));
+    match after.map_or_else(too_large, |json| accounts::write_encoded(path, &json)) {
         Err(e) if guarded => {
             log::warn!("an account whose token was cleared stays marked as leaving until the next sign-in: {e}");
             Ok(())
