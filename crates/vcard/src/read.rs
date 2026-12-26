@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::{Contact, Labeled, PostalAddress};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 use crate::lines::{ContentLine, Lines};
 use crate::text::{base64_bytes, component, multi, quoted_printable, single, split, unescape};
@@ -266,30 +266,30 @@ fn phone_label(types: &[String]) -> &'static str {
 }
 
 /// `1985-04-12`, `19850412`, or either with a time after it; `None` without a year (`--0412`).
-fn birthday(value: &str) -> Option<NaiveDate> {
+fn birthday(value: &str) -> Option<Date> {
     parse_iso(value.trim().split(['T', 't', ' ']).next()?)
 }
 
 /// A date from `YYYY-MM-DD` or `YYYYMMDD`, years 1 to 9999.
-fn parse_iso(s: &str) -> Option<NaiveDate> {
+fn parse_iso(s: &str) -> Option<Date> {
     let s = s.trim();
     let digits: String = s.chars().filter(char::is_ascii_digit).collect();
     if digits.len() != 8 || s.chars().any(|c| !c.is_ascii_digit() && c != '-') {
         return None;
     }
-    let year: i32 = digits.get(0..4)?.parse().ok()?;
+    let year: i16 = digits.get(0..4)?.parse().ok()?;
     if year < 1 {
         return None;
     }
-    NaiveDate::from_ymd_opt(year, digits.get(4..6)?.parse().ok()?, digits.get(6..8)?.parse().ok()?)
+    Date::new(year, digits.get(4..6)?.parse().ok()?, digits.get(6..8)?.parse().ok()?).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    fn d(y: i16, m: i8, day: i8) -> Date {
+        Date::new(y, m, day).unwrap()
     }
 
     /// One contact from the properties of a 3.0 card.
@@ -601,6 +601,58 @@ ADR;TYPE=dom,postal,parcel:;;1 Main St;Riverton\nitem2.ADR:;;2 Side St\nitem2.X-
         assert!(
             empty.emails.is_empty() && empty.phones.is_empty() && empty.websites.is_empty() && empty.categories.is_empty() && empty.notes.is_empty()
         );
+    }
+
+    #[test]
+    fn birthdays_at_the_edges_of_the_calendar() {
+        for (text, want) in [
+            ("0001-01-01", Some((1, 1, 1))),
+            ("00040229", Some((4, 2, 29))),
+            ("2000-02-29", Some((2000, 2, 29))),
+            ("9999-12-31", Some((9999, 12, 31))),
+            // 29 February in years without one.
+            ("1900-02-29", None),
+            ("2023-02-29", None),
+            ("21000229", None),
+            // Years before 1 and after 9999.
+            ("0000-01-01", None),
+            ("00000229", None),
+            ("10000-01-01", None),
+            ("+9999-12-31", None),
+            // Months and days that do not exist.
+            ("1985-00-12", None),
+            ("1985-13-12", None),
+            ("1985-99-12", None),
+            ("1985-04-00", None),
+            ("1985-04-31", None),
+            ("1985-04-99", None),
+            // A date with a part missing.
+            ("1985", None),
+            ("1985-04", None),
+            ("--04-12", None),
+            ("---12", None),
+        ] {
+            assert_eq!(birthday(text), want.map(|(y, m, day)| d(y, m, day)), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_time_and_offset_beside_a_birthday_never_move_it() {
+        for text in [
+            "1985-04-12T00:30:00+14:00",
+            "1985-04-12T23:30:00-05:00",
+            "19850412T233000-0500",
+            "19850412t003000Z",
+            // The time is not read, so one that does not exist changes nothing.
+            "1985-04-12T25:61:61Z",
+            "1985-04-12T",
+            "1985-04-12 [America/New_York]",
+        ] {
+            assert_eq!(birthday(text), Some(d(1985, 4, 12)), "{text}");
+        }
+        // With no `T` between them, the offset is part of a date that cannot be read.
+        assert_eq!(birthday("1985-04-12Z"), None);
+        assert_eq!(birthday("1985-04-12+02:00"), None);
     }
 
     #[test]
