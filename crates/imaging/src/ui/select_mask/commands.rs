@@ -71,6 +71,9 @@ pub enum SelectMaskCommands {
     /// Flips Add and Subtract while the current tool edits.
     #[command(modal = "in_dialogs", label = "Add or Subtract", default = "E")]
     ToggleMode,
+    /// Adds the whole image to the working mask.
+    #[command(modal = "in_dialogs", label = "Select All", default = "Cmd+A")]
+    SelectAll,
 }
 
 impl SelectMaskCommands {
@@ -88,7 +91,7 @@ impl SelectMaskCommands {
         }
     }
 
-    /// The tool the command picks; `None` for the brush size commands.
+    /// The tool the command picks; `None` for commands that keep the current tool.
     pub const fn tool(self) -> Option<SelectMaskTool> {
         Some(match self {
             SelectMaskCommands::Quick => SelectMaskTool::Quick,
@@ -99,7 +102,7 @@ impl SelectMaskCommands {
             SelectMaskCommands::PolygonalLasso => SelectMaskTool::PolygonalLasso,
             SelectMaskCommands::Hand => SelectMaskTool::Hand,
             SelectMaskCommands::Zoom => SelectMaskTool::Zoom,
-            SelectMaskCommands::Smaller | SelectMaskCommands::Larger | SelectMaskCommands::ToggleMode => return None,
+            SelectMaskCommands::Smaller | SelectMaskCommands::Larger | SelectMaskCommands::ToggleMode | SelectMaskCommands::SelectAll => return None,
         })
     }
 }
