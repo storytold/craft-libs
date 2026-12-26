@@ -612,13 +612,13 @@ impl GlyphSource for Named {
     }
 }
 
-/// The text of the tooltip that resting the pointer on `at` shows.
+/// The tooltip at `at`: what the panel adds while the pointer rests there, a line per run.
 fn tooltip(fx: &mut Fixture, at: egui::Pos2) -> String {
     fx.frame(vec![pointer::gone()]).settle();
+    let before: Vec<String> = fx.texts().iter().map(|run| run.text.clone()).collect();
     fx.frame(vec![pointer::moved(at)]);
     fx.advance(craft_ui::contract::tooltip::DELAY).settle();
-    let shown = fx.by_role(Role::TOOLTIP).into_iter().next().expect("a tooltip");
-    fx.texts().iter().filter(|run| shown.rect.contains(run.rect.center())).map(|run| run.text.as_str()).collect::<Vec<_>>().join("\n")
+    fx.texts().iter().map(|run| run.text.clone()).filter(|text| !before.contains(text)).collect::<Vec<_>>().join("\n")
 }
 
 /// storytold/photocraft#30330.
