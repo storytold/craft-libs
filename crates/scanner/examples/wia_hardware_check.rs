@@ -296,9 +296,7 @@ mod check {
                 });
             }
         }
-        summary.settings.push(
-            "format: chosen by the driver, as the public Settings has no format option; each file names its format".into(),
-        );
+        summary.settings.push("format: chosen by the driver, as the public Settings has no format option; each file names its format".into());
         // The device is reopened only when every scan it ran has released its folder; the first scan that did not says why.
         let mut settle = Settled::Ready;
         if caps.sources().contains(&Source::Glass) {
@@ -598,12 +596,8 @@ mod check {
     fn incomplete_check(returned: &[Digest], kept: Option<&[Digest]>) -> Check {
         const NAME: &str = "feeder: incomplete page from the cancel";
         let kept_files: &[Digest] = kept.unwrap_or(&[]);
-        let seen: Vec<&str> = returned
-            .iter()
-            .chain(kept_files)
-            .filter(|digest| digest.end_marker == Some(false))
-            .map(|digest| digest.name.as_str())
-            .collect();
+        let seen: Vec<&str> =
+            returned.iter().chain(kept_files).filter(|digest| digest.end_marker == Some(false)).map(|digest| digest.name.as_str()).collect();
         if !seen.is_empty() {
             return Check::new(NAME, Verdict::Fail, format!("incomplete file(s) among those returned or kept: {}", seen.join(", ")));
         }
