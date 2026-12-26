@@ -925,6 +925,7 @@ fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, ke
     let released = root_sense.contains(Sense::CLICK)
         && crate::runtime::overlay::released_inside(
             ctx,
+            ui.layer_id(),
             crate::runtime::egui::areas::layer_to_screen(ctx, ui.layer_id()) * rect.intersect(ui.clip_rect()),
         );
     (clicked || released).then(|| Activation {
