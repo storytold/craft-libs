@@ -171,6 +171,11 @@ pub(super) struct BodyHooks<'b> {
     /// width, where content whose height follows its width (wrapped text) may fit without the bar.
     lane_overflows: Option<(f32, f32)>,
     view: Option<Rect>,
+    /// Where the body ends in the container's own height, unbounded before the parts step finds it. A container that
+    /// hugs its height offers its body more room than that.
+    body_end: f32,
+    /// Whether a footer follows the body (`Regions::footed`), from the parts step.
+    footed: bool,
     /// The scroll taker and reset room from the parts step, registered after sensing settles the clip.
     scroll_wheel: Option<(WheelTaker<Id>, WheelRoom)>,
     /// The viewport that read this body's scroll position in the real pass.
@@ -315,6 +320,8 @@ impl<'b> BodyHooks<'b> {
             view_moves: None,
             lane_overflows: None,
             view: None,
+            body_end: f32::INFINITY,
+            footed: false,
             scroll_wheel: None,
             scroll_reader: None,
             save: None,

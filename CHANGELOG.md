@@ -1912,6 +1912,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - Breaking: `Shape` gains a public field, so a struct literal adds `tiles: None` or starts from `Shape::new`.
 - `write` refuses a drawing with tiles, and `write_cmx` leaves them out and sets `Written::left_out`.
 
+### craft-ui-contract: a short container's horizontal scroll bar stays in it
+
+- A container that hugs its height in a taller room, such as a `Bar`, shows its horizontal scroll bar, which was cut
+  off because it lay at the bottom of the room. The empty room below the container no longer takes the wheel or a press
+  for it, and the edge fades end with the container's body.
+
 ### craft-cdr: tile fills have a memory limit of their own
 
 - The pictures of tile fills count toward the new `Limits::tile_bytes` (320 MiB, 160 MiB on wasm32) and no longer toward

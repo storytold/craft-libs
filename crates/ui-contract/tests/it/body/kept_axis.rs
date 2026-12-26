@@ -84,7 +84,7 @@ fn view() -> Rect {
 }
 
 /// A sideways mouse wheel by `dx` points: a negative one asks for content further to the right.
-pub(super) fn sideways(dx: f32) -> Event {
+pub(crate) fn sideways(dx: f32) -> Event {
     Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: vec2(dx, 0.0),

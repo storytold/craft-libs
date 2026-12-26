@@ -379,7 +379,7 @@ fn a_bar_too_short_for_its_members_takes_the_wheel_from_its_first_frame() {
     let rects = Cell::new((Rect::NOTHING, Rect::NOTHING));
     let scene = |ui: &mut Ui| rule_bar(ui, width, &rects);
     let mut frames = Frames::new();
-    frames.frame(vec![pointer::moved(Pos2::new(width / 2.0, 40.0))], scene);
+    frames.frame(vec![pointer::moved(Pos2::new(width / 2.0, 16.0))], scene);
     let hidden = rects.get().1;
     assert!(!hidden.is_positive(), "the first frame shows the second button at {hidden:?} in a bar that ends inside it");
     let wheel = egui::Event::MouseWheel {
