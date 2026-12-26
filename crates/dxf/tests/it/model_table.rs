@@ -45,6 +45,17 @@ fn a_table_and_its_cells() {
 }
 
 #[test]
+fn a_table_leaves_out_application_defined_groups() {
+    let t = read(
+        "0|ACAD_TABLE|102|{APP|100|AcDbTable|2|Private|342|FF|102|}|100|AcDbTable|342|5A|102|{APP|91|7|171|1|102|}|91|1|92|2
+171|1|102|{APP|171|1|2|private|140|9.0|1000|private|102|}|1|a|140|2.5|171|1|1|b",
+    );
+    assert_eq!((t.block, t.style, t.rows, t.columns), (None, Some(0x5A), 1, 2));
+    let cells: Vec<_> = t.cells.iter().map(|c| (c.text.as_str(), c.text_height)).collect();
+    assert_eq!(cells, [("a", Some(2.5)), ("b", None)]);
+}
+
+#[test]
 fn a_size_a_table_cannot_have_keeps_nothing() {
     for (r, c) in [(0, 5), (5, 0), (MAX_SIDE + 1, 1), (2000, 2000)] {
         let t = read(&format!("0|ACAD_TABLE|100|AcDbTable|91|{r}|92|{c}|141|1.0|142|1.0|171|1|1|x"));
@@ -134,6 +145,26 @@ fn a_table_style_color_that_is_no_number_is_skipped() {
     let title = &s.cell_types[1];
     assert_eq!(title.text_color, None);
     assert_eq!(title.fill, Some(Color::Index(5)));
+}
+
+/// An application-defined group may hold any code, the text style (7) that starts a cell type included.
+#[test]
+fn a_table_style_leaves_out_application_defined_groups() {
+    let t = tags(
+        "0|SECTION|2|OBJECTS|0|TABLESTYLE|5|5A|102|{APP|100|AcDbTableStyle|7|Before|102|}|100|AcDbTableStyle|102|{APP|3|Private|102|}|3|Plain
+7|Standard|102|{APP|7|Private|62|9|420|255|421|255|422|255|102|}|62|1|63|2|283|1|64|3
+7|Bold|62|4|420|66051|102|{APP|420|255|102|}
+0|ENDSEC|0|EOF",
+    );
+    let d = Document::read(&t);
+    let s = TableStyle::read(d.objects_of("TABLESTYLE").next().expect("the style"));
+    assert_eq!(s.description, "Plain");
+    let [data, title] = s.cell_types.as_slice() else { panic!("two cell types") };
+    assert_eq!(
+        (data.text_style.as_str(), data.text_color, data.fill, data.borders[0].color),
+        ("Standard", Some(Color::Index(1)), Some(Color::Index(2)), Some(Color::Index(3)))
+    );
+    assert_eq!((title.text_style.as_str(), title.text_color), ("Bold", Some(Color::Rgb([1, 2, 3]))), "a true color outside them still wins");
 }
 
 #[test]

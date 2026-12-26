@@ -7,8 +7,10 @@
 //! From CADCraft's `cadcraft-io` (`dxf_read/entities.rs` `acad_table` and `dxf_table.rs`
 //! `read_table_style`, 5a6aa9b6).
 
+use std::borrow::Cow;
+
 use super::document::Record;
-use super::{Color, Groups, Lineweight, Point};
+use super::{Color, Groups, Lineweight, Point, outside_app};
 use crate::Tag;
 
 /// Most rows, and most columns, a table keeps.
@@ -60,6 +62,22 @@ pub struct Table {
     pub cells: Vec<TableCell>,
 }
 
+/// The tags from the subclass marker `100 <marker>` (from the start without one) up to the extended
+/// data. Neither is looked for in application-defined groups, which may hold any code.
+fn from_marker<'a>(tags: &'a [Tag], marker: &str) -> &'a [Tag] {
+    let is_marker = |t: &Tag| t.code == 100 && t.str_ref().is_some_and(|s| s.trim() == marker);
+    let start = outside_app(tags).find(|(_, t)| is_marker(t)).map_or(0, |(i, _)| i);
+    let tail = tags.get(start..).unwrap_or(&[]);
+    let end = outside_app(tail).find(|(_, t)| t.code >= 1000).map_or(tail.len(), |(i, _)| i);
+    tail.get(..end).unwrap_or(&[])
+}
+
+/// The tags without the application-defined groups among them, which may hold any code. Only tags
+/// that have such a group are copied.
+fn own_tags(tags: &[Tag]) -> Cow<'_, [Tag]> {
+    if tags.iter().any(|t| t.code == 102) { Cow::Owned(outside_app(tags).map(|(_, t)| t.clone()).collect()) } else { Cow::Borrowed(tags) }
+}
+
 impl Table {
     /// The cell at `row`, `column`, when the file has it.
     pub fn cell(&self, row: usize, column: usize) -> Option<&TableCell> {
@@ -71,12 +89,15 @@ impl Table {
     /// by 0, with no cells, row heights or column widths. A file states its size, and only cells
     /// it holds are kept, so a large declared size costs nothing.
     pub fn read(tags: &[Tag]) -> Table {
-        let all = Groups(tags);
-        let start = tags.iter().position(|t| t.code == 100 && t.str_ref().is_some_and(|s| s.trim() == "AcDbTable")).unwrap_or(0);
-        let tail = tags.get(start..).unwrap_or(&[]);
-        let first_cell = tail.iter().position(|t| t.code == 171).unwrap_or(tail.len());
-        let head = Groups(tail.get(..first_cell).unwrap_or(&[]));
-        let side = |code: i32| usize::try_from(head.i_or(code, 0)).ok().filter(|n| *n <= MAX_SIDE).unwrap_or(0);
+        // The groups the table takes from the whole record: a large record is not copied.
+        let first = |code: i32| outside_app(tags).find(|(_, t)| t.code == code).map(|(_, t)| t.clone());
+        let own: Vec<Tag> = [2, 342, 10, 20, 30, 11, 21, 31].into_iter().filter_map(first).collect();
+        let all = Groups(&own);
+        let tail = from_marker(tags, "AcDbTable");
+        let first_cell = outside_app(tail).find(|(_, t)| t.code == 171).map_or(tail.len(), |(i, _)| i);
+        let head = tail.get(..first_cell).unwrap_or(&[]);
+        let numbers = |code: i32| outside_app(head).filter(move |(_, t)| t.code == code).map(|(_, t)| t);
+        let side = |code: i32| numbers(code).next().and_then(|t| usize::try_from(t.i64()).ok()).filter(|n| *n <= MAX_SIDE).unwrap_or(0);
         let (mut rows, mut columns) = (side(91), side(92));
         let cells_max = rows.saturating_mul(columns);
         if cells_max == 0 || cells_max > MAX_CELLS {
@@ -89,21 +110,17 @@ impl Table {
             direction: all.point_opt(11).unwrap_or([1.0, 0.0, 0.0]),
             rows,
             columns,
-            row_heights: head.0.iter().filter(|t| t.code == 141).take(rows).map(Tag::f64).collect(),
-            column_widths: head.0.iter().filter(|t| t.code == 142).take(columns).map(Tag::f64).collect(),
+            row_heights: numbers(141).take(rows).map(Tag::f64).collect(),
+            column_widths: numbers(142).take(columns).map(Tag::f64).collect(),
             cells: Vec::new(),
         };
         // Cells, row by row, each from a 171 group; extended data ends the last one.
         let body = tail.get(first_cell..).unwrap_or(&[]);
-        let body = body.get(..body.iter().position(|t| t.code >= 1000).unwrap_or(body.len())).unwrap_or(&[]);
-        let starts: Vec<usize> = body.iter().enumerate().filter(|(_, t)| t.code == 171).map(|(i, _)| i).take(rows * columns).collect();
-        for (k, s) in starts.iter().enumerate() {
-            let end = starts
-                .get(k + 1)
-                .copied()
-                .unwrap_or_else(|| body.get(s + 1..).and_then(|r| r.iter().position(|t| t.code == 171)).map_or(body.len(), |p| s + 1 + p));
-            let cell = body.get(*s..end).unwrap_or(&[]);
-            t.cells.push(read_cell(cell));
+        // One start more than there are cells to keep: it ends the last one kept.
+        let starts: Vec<usize> = outside_app(body).filter(|(_, t)| t.code == 171).map(|(i, _)| i).take(rows * columns + 1).collect();
+        for (k, s) in starts.iter().enumerate().take(rows * columns) {
+            let end = starts.get(k + 1).copied().unwrap_or(body.len());
+            t.cells.push(read_cell(&own_tags(body.get(*s..end).unwrap_or(&[]))));
         }
         t
     }
@@ -187,9 +204,8 @@ pub struct TableStyle {
 
 impl TableStyle {
     pub fn read(r: &Record<'_>) -> TableStyle {
-        let start = r.tags.iter().position(|t| t.code == 100 && t.str_ref().is_some_and(|s| s.trim() == "AcDbTableStyle")).unwrap_or(0);
-        let body = r.tags.get(start..).unwrap_or(&[]);
-        let body = body.get(..body.iter().position(|t| t.code >= 1000).unwrap_or(body.len())).unwrap_or(&[]);
+        let own = own_tags(from_marker(r.tags, "AcDbTableStyle"));
+        let body = own.as_ref();
         // Groups up to the first cell type (code 7) are the style's own.
         let head_end = body.iter().position(|t| t.code == 7).unwrap_or(body.len());
         let head = Groups(body.get(..head_end).unwrap_or(&[]));

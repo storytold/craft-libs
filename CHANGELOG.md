@@ -10,6 +10,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   (422 to 427), and `Drawing` writes them after the nearest index. Both had the index alone.
 - `Color::of` and `TableStyle::read` skip a color group whose value is not a number. With a bad true color
   the index holds; `Color::of` gave black.
+- `Table::read` and `TableStyle::read` leave out application-defined groups (`102 {` to `102 }`), whose codes belong to
+  the application. A group in one could be read as a color, a text or the start of a cell.
 - The documentation of `CellTypeStyle::borders` and `TableStyle::cell_types` gives the order the file has: top, inside
   horizontal, bottom, left, inside vertical and right, and data, title and header. The values stay where they were. An app
   that followed the old text should check which border and which cell type it takes.
