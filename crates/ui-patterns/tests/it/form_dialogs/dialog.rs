@@ -2589,6 +2589,31 @@ fn a_preset_row_fills_the_values_and_names_new_presets() {
     assert!(on_dialog(&host, HostedParamDialog::take_preset_events).is_some_and(|events| events.is_empty()), "a pick reports no edit of the presets");
 }
 
+// An app explains and drives the presets row by keys under the dialog's: the list and the buttons beside it.
+#[trial]
+fn the_preset_row_of_a_parameter_dialog_is_keyed_under_the_dialog() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let ctx = fixture.ctx().clone();
+    host.borrow_mut().open(HostedParamDialog::new(&ctx, "blur", DialogFields::new(), blur));
+    let rows = vec![PresetRow::item("hard".to_owned(), "Hard", 0)];
+    let values = vec![("hard".to_owned(), DialogFields::from_pairs([("radius", 60.0)]))];
+    on_dialog(&host, |dialog| dialog.set_presets(rows, values, Vec::new()));
+    fixture.idle(6);
+    let keyed = |fixture: &Fixture, key: &str| {
+        let node = fixture.tree().keys().into_iter().find(|node| fixture.tree().key_of(*node) == Some(key));
+        node.and_then(|node| fixture.target(node))
+    };
+    let list = keyed(&fixture, "blur.preset").expect("the list is keyed");
+    fixture.click(&list).idle(4);
+    let hard = fixture.by_label("Hard").expect("the key's list shows the preset");
+    fixture.click(&hard).idle(6);
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("radius")).flatten(), Some(60.0), "the pick wrote the preset's values");
+    let save = keyed(&fixture, "blur.presets.save").expect("New is keyed");
+    fixture.click(&save).idle(4);
+    assert!(keyed(&fixture, "blur.presets.name").is_some(), "the key's button asks for a name");
+}
+
 /// A Blur dialog that keeps its values for the run.
 fn run_only(fields: &mut DialogFields) -> ParamDialog<'_> {
     blur(fields).remember(SaveKey::new("trial.run-only")).remember_for(Lifetime::Run)

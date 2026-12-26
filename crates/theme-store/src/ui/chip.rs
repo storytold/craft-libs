@@ -140,7 +140,8 @@ impl Sampled {
 /// dot near the bottom end corner, all resolved for the row's mode. The outline is the accent when chosen, the muted
 /// ink under the pointer, else the card border. A round badge in the top end corner holds a star, filled in the accent
 /// for a favourite and as a muted outline while the pointer is over the chip; its tooltip says what a click does, and a
-/// click on the badge reports `favorite_clicked` and does not pick the theme. The chip is a member of the
+/// click on the badge reports `favorite_clicked` and does not pick the theme. A keyed chip's star has the automation key
+/// `<chip key>.favorite`. The chip is a member of the
 /// [`RadioGroup`](craft_ui::choice::RadioGroup) it is shown in: the group picks it on a click or Space, moves between
 /// chips with the arrow keys and takes Tab to the chosen one. [`member`](ThemeChip::member) makes it stand for another
 /// value of the group than the theme's id (the Dark and the Light chip of one theme), and
@@ -365,7 +366,9 @@ impl<V: Value + 'static> Component for ThemeChip<'_, V> {
         }
         if self.star.is_some() {
             let action = if self.favorite { &words.remove_favorite } else { &words.add_favorite };
-            access.node(STAR, Role::BUTTON).name = Name::Text(format!("{}: {}", action.as_str(), cx.resolved.label));
+            let node = access.node(STAR, Role::BUTTON);
+            node.name = Name::Text(format!("{}: {}", action.as_str(), cx.resolved.label));
+            node.automation_key("favorite");
         }
     }
 

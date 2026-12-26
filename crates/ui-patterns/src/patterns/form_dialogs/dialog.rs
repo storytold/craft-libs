@@ -958,7 +958,7 @@ impl<'a> ParamDialog<'a> {
             FooterToggles::apply(ui.ctx(), footer_owner, &footer_rows, values);
             if let Some(presets) = &presets {
                 let rename_clash = &mut cx.memory::<PresetRenameClash>().0;
-                show_presets(ui, &presets_label, presets, values, &mut preset_events, rename_clash);
+                show_presets(ui, &key, &presets_label, presets, values, &mut preset_events, rename_clash);
             }
             if let Some(canvas) = canvas {
                 cx.keep_view_open(canvas);
@@ -1097,6 +1097,7 @@ struct PresetRenameClash(bool);
 /// renamed or deleted come back in `events` for the host to store.
 fn show_presets(
     ui: &mut Ui,
+    key: &str,
     label: &Label,
     presets: &ParamPresets<'_>,
     values: &mut DialogFields,
@@ -1121,13 +1122,20 @@ fn show_presets(
         Listed { rows: presets.rows, built_in: presets.built_in, name_taken: Env::of(ui).words::<PresetWords>().name_taken.clone() },
         PresetFns::new(|listed: &Listed<'_>, _| listed.rows.to_vec()).can_rename(editable).can_delete(editable).rename_problem(rename_problem),
     );
-    let picker = PresetPicker::new(label.clone(), Bind::given(current), &source, Bind::kept()).field(PickerField::Name);
+    // The list is `<dialog key>.preset`, the row's buttons `<dialog key>.presets.<button>`.
+    let picker = PresetPicker::new(label.clone(), Bind::given(current), &source, Bind::kept())
+        .field(PickerField::Name)
+        .automation_key(crate::runtime::access::part_key(key, "preset"));
     let taken: Vec<&str> = presets.built_in.iter().map(String::as_str).chain(presets.rows.iter().map(|row| row.label.as_str())).collect();
     let check = NameCheck::new(taken, |taken, name| {
         let name = name.to_lowercase();
         taken.iter().any(|other| other.trim().to_lowercase() == name).then_some(PresetError::NameTaken)
     });
-    let shown = NamedPresetRow::new(label.clone(), picker).check_name(check).built_in(|name: &String| presets.built_in.contains(name)).show(ui);
+    let shown = NamedPresetRow::new(label.clone(), picker)
+        .check_name(check)
+        .built_in(|name: &String| presets.built_in.contains(name))
+        .automation_key(crate::runtime::access::part_key(key, "presets"))
+        .show(ui);
     if !shown.events.is_empty() {
         *rename_clash = false;
     }

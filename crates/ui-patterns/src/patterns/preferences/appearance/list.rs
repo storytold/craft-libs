@@ -1,7 +1,7 @@
 //! The Appearance group's theme list (design 1.3): Built-in and Installed sections, a row per theme with its
 //! thumbnail, the mode tags, who uses it, the favourite star and the row menu.
 
-use super::group::AppearanceWords;
+use super::group::{AppearanceWords, keyed};
 use super::thumbnail::ThemeThumbnails;
 use crate::buttons::Button;
 use crate::contract::{
@@ -97,15 +97,15 @@ enum MenuPick {
 }
 
 /// The theme list and the unreadable files under it: edits `now` and returns the action asked for.
-/// `edited` is the choice the rows show, `dark` the mode in effect.
+/// `edited` is the choice the rows show, `dark` the mode in effect, `key` the list's automation key.
 pub(super) fn theme_list(
     ui: &mut Ui,
     cx: &mut BodyCx<'_>,
     suite: &SuiteView,
     now: &mut AppearanceDraft,
-    edited: &SuiteChoice,
-    dark: bool,
+    (edited, dark): (&SuiteChoice, bool),
     words: &AppearanceWords,
+    key: Option<Arc<str>>,
 ) -> Option<AppearanceAction> {
     let snapshot = &suite.snapshot;
     let builtins = builtins();
@@ -149,7 +149,7 @@ pub(super) fn theme_list(
     if let Some(id) = reveal {
         list = list.reveal(Key::Theme(id));
     }
-    let out = list.show_items(ui, &rows, &mut |key, item| {
+    let out = keyed(list, key).show_items(ui, &rows, &mut |key, item| {
         let id = match key {
             Key::Heading(installed) => return ListRow::new(if *installed { words.installed.clone() } else { words.built_in.clone() }).caption_head(),
             Key::NoneInstalled => return ListRow::new(words.none_installed.clone()).check(false).ink(RowInk::Dimmed),
@@ -247,11 +247,12 @@ pub(super) fn theme_list(
 }
 
 /// Import Theme… and the drop hint after it, in the control column under the list: whether Import was pressed.
-pub(super) fn import_row(ui: &mut Ui, suite: &SuiteView, words: &AppearanceWords) -> bool {
+pub(super) fn import_row(ui: &mut Ui, suite: &SuiteView, words: &AppearanceWords, key: Option<Arc<str>>) -> bool {
     let mut pressed = false;
     uncaptioned(words.import.clone()).id_salt("import_row").show(ui, |ui, _| {
         Row::new().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
-            pressed = clicked(&Button::new(words.import.clone()).id_salt("import").enabled(!suite.importing).show(ui));
+            let import = Button::new(words.import.clone()).id_salt("import").enabled(!suite.importing);
+            pressed = clicked(&keyed(import, key.clone()).show(ui));
             Text::new(words.drop_hint.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         });
     });

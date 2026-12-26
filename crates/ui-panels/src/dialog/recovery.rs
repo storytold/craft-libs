@@ -136,6 +136,8 @@ enum Offer {
 /// - The session list (`sessions`), FilmCraft's: one dialog for every document, which lists them under the chosen
 ///   one's message when there are several, and adds Not Now, which closes it and keeps every copy. The answer names
 ///   the chosen row (`RecoveryChoice::document`); after a Discard the app opens the list of those left.
+///
+/// The answers have the automation keys `recovery.discard`, `recovery.later` (Not Now) and `recovery.recover`.
 #[derive(crate::contract::Pattern)]
 #[pattern(dialog)]
 pub struct RecoveryDialog {
@@ -233,7 +235,18 @@ impl RecoveryDialog {
         }
         replies.push(Reply::plain(words.recovery_recover.clone(), DialogRole::Accept).enabled(reason.is_none(), reason));
         let recover_at = replies.len() - 1;
-        let mut prompt = Prompt::new(words.recovery_title.clone(), message).answers(buttons(&env, replies)).dismissable();
+        let answers = buttons(&env, replies)
+            .into_iter()
+            .enumerate()
+            .map(|(at, button)| {
+                button.key(match at {
+                    0 => "discard",
+                    at if at == recover_at => "recover",
+                    _ => "later",
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut prompt = Prompt::new(words.recovery_title.clone(), message).answers(answers).automation_key("recovery").dismissable();
         if document.protected {
             prompt = prompt.paragraph(words.recovery_protected.clone());
         }

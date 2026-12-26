@@ -8,12 +8,14 @@ use crate::display::{Shade, Text};
 use crate::form::Field;
 use crate::layout_components::{Row, Stack};
 use crate::pickers::Select;
+use crate::runtime::access::part_key;
 use crate::runtime::env::{Env, Label, system_appearance};
 use craft_theme::{ContrastChoice, Mode, ModeChoice, MotionChoice, Size, SuiteChoice, TextSize, TypeRole};
 #[cfg(doc)]
 use craft_theme_store::SuiteClient;
 use craft_theme_store::{AppearanceAction, AppearanceDraft, SelectionChange, SuiteView, Target};
 use egui::{Response, Ui};
+use std::sync::Arc;
 
 craft_ui::words! {
     /// The words of the Appearance group.
@@ -159,17 +161,23 @@ pub struct AppearanceGroup<'a> {
     /// Shows the UI Font Size row (on by default).
     #[prop]
     text_size: bool,
+    /// Names the group's rows for automation under `key`: `<key>.applyTo`, `<key>.sameAsAll` (Use the Same as All
+    /// Apps, or Keep the app's Own), `<key>.mode`, `<key>.theme` (the list), `<key>.import`, `<key>.size`,
+    /// `<key>.textSize`, `<key>.contrast` and `<key>.motion`.
+    #[prop(into)]
+    keys: Option<Arc<str>>,
 }
 
 impl<'a> AppearanceGroup<'a> {
     /// The group over the app's view `suite` (from `SuiteFollow::view` or [`SuiteClient::app_view`]), editing `draft`.
     pub fn new(suite: &'a SuiteView, draft: Bind<'a, AppearanceDraft>) -> Self {
-        AppearanceGroup { suite, draft, text_size: true }
+        AppearanceGroup { suite, draft, text_size: true, keys: None }
     }
 
     /// Shows the group.
     pub fn show(self, ui: &mut Ui) -> AppearanceGroupOutput {
-        let AppearanceGroup { suite, draft, text_size } = self;
+        let AppearanceGroup { suite, draft, text_size, keys } = self;
+        let key = |part: &str| keys.as_deref().map(|keys| part_key(keys, part));
         let words = Env::of(ui).words::<AppearanceWords>();
         let system_dark = system_appearance(ui.ctx()).appearance.mode == Some(Mode::Dark);
         let app = suite.app.display_name();
@@ -179,7 +187,7 @@ impl<'a> AppearanceGroup<'a> {
         let mut shown = Stack::new().label(words.appearance.clone()).show(ui, |ui, cx| {
             let before = held.read(cx).unwrap_or_default();
             let mut now = before.clone();
-            apply_to(ui, suite, &mut now, &words, &app);
+            apply_to(ui, suite, &mut now, &words, &app, &key);
             let this_app = now.target == Target::ThisApp;
             let base = if this_app && !now.same_as_all_apps { &suite.shown } else { &suite.suite };
             let edited = now.change.applied_to(base);
@@ -195,7 +203,7 @@ impl<'a> AppearanceGroup<'a> {
                 Entry::new(ModeChoice::Light, words.mode_light.clone()),
                 Entry::new(ModeChoice::Dark, words.mode_dark.clone()),
             ];
-            if let Some(mode) = pick(ui, &words.mode, "mode", mode, &modes, now_caption, only(|own| own.mode.is_some())) {
+            if let Some(mode) = pick(ui, &words.mode, ("mode", key("mode")), mode, &modes, now_caption, only(|own| own.mode.is_some())) {
                 now.change.mode = Some(mode);
             }
             let dark = match mode {
@@ -204,13 +212,15 @@ impl<'a> AppearanceGroup<'a> {
                 _ => system_dark,
             };
             Field::new(words.theme.clone()).id_salt("theme").show(ui, |ui, cx| {
-                action = action.take().or(theme_list(ui, cx, suite, &mut now, &edited, dark, &words));
+                action = action.take().or(theme_list(ui, cx, suite, &mut now, (&edited, dark), &words, key("theme")));
             });
-            if import_row(ui, suite, &words) {
+            if import_row(ui, suite, &words, key("import")) {
                 action = Some(AppearanceAction::Import);
             }
             let sizes = [Entry::new(Size::Compact, words.compact.clone()), Entry::new(Size::Comfortable, words.comfortable.clone())];
-            if let Some(size) = pick(ui, &words.size, "size", edited.size.unwrap_or_default(), &sizes, None, only(|own| own.size.is_some())) {
+            if let Some(size) =
+                pick(ui, &words.size, ("size", key("size")), edited.size.unwrap_or_default(), &sizes, None, only(|own| own.size.is_some()))
+            {
                 now.change.size = Some(size);
             }
             if text_size {
@@ -221,7 +231,9 @@ impl<'a> AppearanceGroup<'a> {
                     Entry::new(TextSize::Large, words.text_large.clone()),
                 ];
                 let text_only = only(|own| own.text_size.is_some());
-                if let Some(step) = pick(ui, &words.text_size, "text_size", edited.text_size.unwrap_or_default(), &steps, None, text_only) {
+                if let Some(step) =
+                    pick(ui, &words.text_size, ("text_size", key("textSize")), edited.text_size.unwrap_or_default(), &steps, None, text_only)
+                {
                     now.change.text_size = Some(step);
                 }
             }
@@ -231,7 +243,9 @@ impl<'a> AppearanceGroup<'a> {
                 Entry::new(ContrastChoice::High, words.contrast_high.clone()),
             ];
             let contrast_only = only(|own| own.contrast.is_some());
-            if let Some(contrast) = pick(ui, &words.contrast, "contrast", edited.contrast.unwrap_or_default(), &contrasts, None, contrast_only) {
+            if let Some(contrast) =
+                pick(ui, &words.contrast, ("contrast", key("contrast")), edited.contrast.unwrap_or_default(), &contrasts, None, contrast_only)
+            {
                 now.change.contrast = Some(contrast);
             }
             let motions = [
@@ -239,9 +253,15 @@ impl<'a> AppearanceGroup<'a> {
                 Entry::new(MotionChoice::Full, words.motion_full.clone()),
                 Entry::new(MotionChoice::Reduced, words.motion_reduced.clone()),
             ];
-            if let Some(motion) =
-                pick(ui, &words.motion, "motion", edited.motion.unwrap_or_default(), &motions, None, only(|own| own.motion.is_some()))
-            {
+            if let Some(motion) = pick(
+                ui,
+                &words.motion,
+                ("motion", key("motion")),
+                edited.motion.unwrap_or_default(),
+                &motions,
+                None,
+                only(|own| own.motion.is_some()),
+            ) {
                 now.change.motion = Some(motion);
             }
             (now != before).then_some((before, now))
@@ -258,7 +278,7 @@ impl<'a> AppearanceGroup<'a> {
 }
 
 /// The Apply to row and its status line (design 1.4).
-fn apply_to(ui: &mut Ui, suite: &SuiteView, now: &mut AppearanceDraft, words: &AppearanceWords, app: &str) {
+fn apply_to(ui: &mut Ui, suite: &SuiteView, now: &mut AppearanceDraft, words: &AppearanceWords, app: &str, key: &dyn Fn(&str) -> Option<Arc<str>>) {
     let targets = [Entry::new(Target::ThisApp, app.to_owned()), Entry::new(Target::AllApps, words.all_apps.clone())];
     let has_own = suite.own != SuiteChoice::default();
     let pressed = now.same_as_all_apps;
@@ -276,9 +296,8 @@ fn apply_to(ui: &mut Ui, suite: &SuiteView, now: &mut AppearanceDraft, words: &A
         }
     };
     Field::new(words.apply_to.clone()).id_salt("apply_to").show(ui, |ui, _| {
-        if let Some(target) =
-            Segmented::new(words.apply_to.clone(), Bind::given(now.target), &targets).layout(SegmentedLayout::Row).show(ui).value().copied()
-        {
+        let choice = Segmented::new(words.apply_to.clone(), Bind::given(now.target), &targets).layout(SegmentedLayout::Row);
+        if let Some(target) = keyed(choice, key("applyTo")).show(ui).value().copied() {
             now.target = target;
         }
     });
@@ -287,7 +306,7 @@ fn apply_to(ui: &mut Ui, suite: &SuiteView, now: &mut AppearanceDraft, words: &A
             Text::new(status.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             if has_own {
                 let label = if pressed { words.keep_own.fill(&[("app", app)]) } else { words.use_same.as_str().to_owned() };
-                if clicked(&Button::new(label).id_salt("same_as_all").show(ui)) {
+                if clicked(&keyed(Button::new(label).id_salt("same_as_all"), key("sameAsAll")).show(ui)) {
                     now.same_as_all_apps = !pressed;
                 }
             }
@@ -312,11 +331,11 @@ fn untouched(own: &SuiteChoice, change: &SelectionChange) -> SuiteChoice {
 }
 
 /// A row of `label` and a select over `entries`, `after` it a caption and `only` at the row's end; the option picked
-/// this pass.
+/// this pass. The second part is the select's id salt and its automation key.
 fn pick<T: craft_behavior::Value + 'static>(
     ui: &mut Ui,
     label: &Label,
-    key: &'static str,
+    (key, automation_key): (&'static str, Option<Arc<str>>),
     current: T,
     entries: &[Entry<T>],
     after: Option<Label>,
@@ -332,11 +351,20 @@ fn pick<T: craft_behavior::Value + 'static>(
     };
     field.show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
-            picked = Select::new(label.clone(), Bind::given(current.clone()), entries).id_salt(key).show(ui).value().cloned();
+            let select = Select::new(label.clone(), Bind::given(current.clone()), entries).id_salt(key);
+            picked = keyed(select, automation_key.clone()).show(ui).value().cloned();
             if let Some(after) = &after {
                 Text::new(after.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             }
         });
     });
     picked
+}
+
+/// `component` keyed with `key` when the group has keys.
+pub(super) fn keyed<C: craft_ui::contract::Props>(component: C, key: Option<Arc<str>>) -> C {
+    match key {
+        Some(key) => component.automation_key(key),
+        None => component,
+    }
 }
