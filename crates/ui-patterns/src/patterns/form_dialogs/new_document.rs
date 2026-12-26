@@ -136,6 +136,8 @@ craft_ui::words! {
         default_size_named: template "newDocument.defaultSize" = "Default {app} Size";
         /// A card's size line: `{width}`, `{height}`, `{unit}` and `{resolution}`.
         size_line: template "newDocument.sizeLine" = "{width} × {height} {unit} @ {resolution}";
+        /// A built-in preset's hover text: `{title}` and `{size}`.
+        preset_detail: template "newDocument.presetDetail" = "{title} · {size}";
         /// A recent card's hover text: `{title}`, `{size}`, `{mode}` and `{background}`.
         recent_detail: template "newDocument.recentDetail" = "{title} · {size} · {mode} · {background}";
         /// A saved preset's second line: `{size}`, `{mode}` and `{depth}`.
