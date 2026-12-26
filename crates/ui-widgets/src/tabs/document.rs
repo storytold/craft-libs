@@ -44,7 +44,8 @@ pub struct DocumentTab<D> {
     pub detail: Option<Label>,
     /// The accessible name of the close button, for a tab whose close cancels the opening.
     pub close_label: Option<Label>,
-    /// Hover text; `DocumentTabs::show` passes it as the tab's tooltip. A tab whose label is cut shows the full label, then this text on the next line.
+    /// Hover text; `DocumentTabs::show` passes it as the tab's tooltip. A tab whose label is cut shows the full label,
+    /// then this text on the next line; a text that begins with the full label shows alone.
     pub tooltip: Option<Label>,
     /// The tab can be dragged and key-moved, and other tabs can be dropped past it (default true).
     pub movable: bool,
