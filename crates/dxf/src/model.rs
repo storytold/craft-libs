@@ -169,6 +169,9 @@ pub fn outside_app(tags: &[Tag]) -> impl Iterator<Item = (usize, &Tag)> {
     })
 }
 
+/// How far a true color group is after its index group: 420 for 62, 421 for 63, 422 for 64.
+const TRUE_COLOR: i32 = 420 - 62;
+
 /// A colour as a record gives it: group 62 (index), overridden by 420 (true colour).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Color {
@@ -195,13 +198,17 @@ impl Color {
         let [_, r, g, b] = u32::try_from(v & 0xff_ffff).unwrap_or(0).to_be_bytes();
         Color::Rgb([r, g, b])
     }
-    /// The colour of a record: its 420 when it has one, else its 62.
+    /// The record's color comes from group 420 if its value is a number.
+    /// Otherwise, it comes from group 62 if its value is a number.
+    /// If neither value is a number, the color is ByLayer.
     pub fn of(g: &Groups<'_>) -> Color {
-        match (g.i(420), g.i(62)) {
-            (Some(tc), _) => Color::from_true(tc),
-            (None, Some(v)) => Color::from_index(v),
-            (None, None) => Color::ByLayer,
-        }
+        Color::at(g, 62).unwrap_or_default()
+    }
+    /// The color of an index group and of its true color group, [`TRUE_COLOR`] codes after it. The
+    /// true color wins. A group whose value is not a number is skipped; `None` when neither is left.
+    fn at(g: &Groups<'_>, index: i32) -> Option<Color> {
+        let number = |code: i32| g.first(code).and_then(Tag::checked_i64);
+        number(index + TRUE_COLOR).map(Color::from_true).or_else(|| number(index).map(Color::from_index))
     }
 }
 

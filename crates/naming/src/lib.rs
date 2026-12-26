@@ -10,6 +10,7 @@
 //!
 //! The values come from a [`NameInput`]; which date, folder or metadata an app fills in is the
 //! app's choice.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use serde::Serialize;
 

@@ -528,6 +528,47 @@ fn space_previews_and_ctrl_space_toggles_the_lead() {
     assert_eq!(selection.borrow().items, vec![0], "Ctrl+Space again takes it out");
 }
 
+/// Space and Ctrl+Space toggle the lead's pick once however long they are held, and a Space that previews reports one
+/// preview. A desktop window sends the repeats as presses with no release between them and no repeat mark.
+#[trial]
+fn a_held_space_toggles_or_previews_the_lead_once() {
+    use craft_ui::contract::SpaceAction;
+    let ctrl_space = craft_behavior::keys::COLLECTION_TOGGLE_CHORD.to_egui_input(craft_keymap::egui::platform(&Frames::new().ctx));
+    let space = (Key::Space, Modifiers::NONE);
+    for (action, (key, mods)) in [(SpaceAction::Activate, space), (SpaceAction::Activate, ctrl_space), (SpaceAction::Preview, space)] {
+        for (how, repeat) in [("marked", input::key_repeat(key, mods)), ("unmarked", input::key_press(key, mods))] {
+            let words = Words::flat(&labels());
+            let seen = Seen::default();
+            let selection = RefCell::new(Selection::<usize>::single(0));
+            let mut frames = Frames::new();
+            let mut show = |ui: &mut Ui| {
+                let mut held = selection.borrow().clone();
+                show_words(ui, List::new(SelectMode::Multi).space(action).selection(Bind::bound(&mut held)), &words, &seen);
+                *selection.borrow_mut() = held;
+            };
+            frames.idle(2, &mut show);
+            focus_list(&mut frames, &seen, &mut show);
+            press(&mut frames, Key::ArrowDown, Modifiers::COMMAND, &mut show);
+            seen.events.borrow_mut().clear();
+            let count = || {
+                let events = seen.events.borrow();
+                let previews = events.iter().filter(|event| matches!(event, CollectionEvent::Preview(_))).count();
+                if action == SpaceAction::Preview { previews } else { seen.selections().len() }
+            };
+            frames.frame(vec![input::key_press(key, mods)], &mut show);
+            let picked = selection.borrow().items.clone();
+            assert_eq!(count(), 1, "the press of {key:?} with {mods:?} acts ({action:?})");
+            frames.frame(vec![repeat.clone()], &mut show);
+            frames.frame(vec![repeat.clone(), repeat], &mut show);
+            assert_eq!(count(), 1, "the {how} repeats of {key:?} with {mods:?} do nothing ({action:?})");
+            assert_eq!(selection.borrow().items, picked, "the {how} repeats leave the pick of the press");
+            frames.frame(vec![craft_ui::testing::focus::key_release(key, mods)], &mut show);
+            press(&mut frames, key, mods, &mut show);
+            assert_eq!(count(), 2, "the next press of {key:?} with {mods:?} acts again ({action:?})");
+        }
+    }
+}
+
 /// In a list that wraps, Down on the last row goes to the first and Up on the first to the last.
 #[trial]
 fn arrows_wrap_at_the_ends_of_a_wrapping_list() {
