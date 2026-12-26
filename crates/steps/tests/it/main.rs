@@ -1,0 +1,9 @@
+mod adapter_loopcraft;
+mod adapter_soundcraft;
+mod bake;
+mod common;
+mod euclid;
+mod probability;
+mod ratchet;
+mod rows;
+mod swing;

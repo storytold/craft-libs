@@ -518,6 +518,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   results as before.
 - `mac_custom_papers` gives a space for each Unicode line or paragraph separator inside a paper's name.
 
+### craft-steps: step sequencer rows for SoundCraft and LoopCraft
+
+- New crate. `Row` holds steps with velocity, chance and 1 to 4 hits, and has its own length and play direction.
+  `euclid` spreads hits evenly, `Swing` delays every second step by an amount the app sets, and `bake` or
+  `Row::step_hits` give the notes. The same seed always gives the same result.
+
 ### craft-draw, craft-ui-widgets: the transform fields can step by their unit, and a step no longer stalls
 
 - `TransformFields::length_steps` sets what an arrow key, a wheel notch or a scrubbed point changes X, Y and a length W
