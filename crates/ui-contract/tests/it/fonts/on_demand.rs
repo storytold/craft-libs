@@ -3,7 +3,8 @@
 //! lookup keeps its script waiting; registered faces are drawn at regular weight; a CJK face keeps each family's
 //! rows, and served documents get its baseline copy; the Han preference follows the UI language and then the OS
 //! locale; the deflated defaults are egui's default faces, led by Inter; the deflated egui definitions are those
-//! defaults without Inter; and an installed Ethiopic face (macOS Kefa III) is found.
+//! defaults without Inter; an installed Ethiopic face (macOS Kefa III) is found; and the installed Windows Lao faces
+//! (Lao UI, DokChampa) are Lao candidates.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1292,6 +1293,24 @@ fn the_installed_kefa_iii_is_an_ethiopic_candidate() {
     }
     let files = SystemCandidates.files("Ethi", None);
     assert!(files.iter().any(|path| path.file_name() == kefa.file_name()), "KefaIII.ttf is installed but not an Ethiopic candidate: {files:?}");
+}
+
+/// Windows's Lao faces: Lao UI on current releases, DokChampa on older ones.
+const WINDOWS_LAO: [&str; 2] = ["LaoUI.ttf", "dokchamp.ttf"];
+
+#[trial]
+fn the_installed_windows_lao_faces_are_lao_candidates() {
+    let fonts = std::path::Path::new(&std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into())).join("Fonts");
+    let installed: Vec<&str> = WINDOWS_LAO.into_iter().filter(|file| fonts.join(file).is_file()).collect();
+    if installed.is_empty() {
+        eprintln!("skipped: none of {WINDOWS_LAO:?} is installed");
+        return;
+    }
+    let files = SystemCandidates.files("Laoo", None);
+    for file in installed {
+        let found = files.iter().any(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.eq_ignore_ascii_case(file)));
+        assert!(found, "{file} is installed but not a Lao candidate: {files:?}");
+    }
 }
 
 #[trial]
