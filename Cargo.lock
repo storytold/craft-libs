@@ -4439,6 +4439,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "windows",
  "winprint",
  "winsafe",
 ]
