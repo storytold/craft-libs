@@ -20,7 +20,7 @@ use crate::runtime::overlay::CloseReason;
 use crate::runtime::reads::{self, BindKey, Sample};
 use crate::runtime::{commands, focus, inspect, keys, memory};
 use crate::style::{Ink, StateSet, StyleCx, StyleView, UiTokens};
-use craft_behavior::{Flow, Input, KeyRole, NavMove, PartRef, PressState, Proposal, Roving, Sense};
+use craft_behavior::{Flow, Input, KeyRole, NavMove, PartRef, PressState, Proposal, Roving, Sense, WheelRoom};
 use craft_theme::Variant;
 use egui::{Context, Id, Pos2, Rect, Response, Ui, Vec2};
 use std::any::TypeId;
@@ -1203,6 +1203,7 @@ fn refresh_text_target(
             decls: Default::default(),
             rovings: Vec::new(),
             scrolls: Vec::new(),
+            wheel_room: None,
             text: super::text::TextStep { commit_now, ..Default::default() },
         };
         let input = MeasureIn { ui, env, proposal: Proposal::Ideal, room: p.room };
@@ -1214,7 +1215,15 @@ fn refresh_text_target(
 /// Registers the wheel taker of a component that is not inert. Body and collection hooks register their scroll takers
 /// with the final clip. A body root that senses the wheel itself (a canvas) also registers here. A collection that
 /// senses the wheel itself registers with its own notch in the item hook.
-fn register_own_wheel(e: &mut dyn ErasedPass<'_>, ui: &mut Ui, env: &Env, facts: &TypeFacts, (id, rect): (Id, Rect), own: Sense) {
+fn register_own_wheel(
+    e: &mut dyn ErasedPass<'_>,
+    ui: &mut Ui,
+    env: &Env,
+    facts: &TypeFacts,
+    (id, rect): (Id, Rect),
+    own: Sense,
+    room: Option<WheelRoom>,
+) {
     let registers = match e.shape() {
         ShapeKind::Leaf => true,
         ShapeKind::Body => own.intersects(Sense::WHEEL | Sense::WHEEL_X),
@@ -1230,6 +1239,7 @@ fn register_own_wheel(e: &mut dyn ErasedPass<'_>, ui: &mut Ui, env: &Env, facts:
         Some((mods, shares)) => taker.only_with_on(mods, shares),
         None => taker,
     });
+    let sensed = sensed.map(|taker| room.map_or(taker, |room| taker.scrolls(true).room(room)));
     steps::register_wheel(ui, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel, env.wheel_area);
 }
 
@@ -1272,7 +1282,8 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     p.trace.mark(Step::Parts);
     let flow = Flow::new(rect, rtl);
     let content_rect = flow.inset(steps::padding(e.padding(rect), resolved.pad));
-    let mut parts = PartsStep { decls: Default::default(), rovings: Vec::new(), scrolls: Vec::new(), text: super::text::TextStep::default() };
+    let mut parts =
+        PartsStep { decls: Default::default(), rovings: Vec::new(), scrolls: Vec::new(), wheel_room: None, text: super::text::TextStep::default() };
     if !inert && facts.text() {
         parts.text.commit_now = focus::commit_now(&ctx) == Some(id);
     }
@@ -1419,7 +1430,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         e.sensed();
     }
     if !inert {
-        register_own_wheel(e, ui, env, facts, (id, rect), own);
+        register_own_wheel(e, ui, env, facts, (id, rect), own, parts.wheel_room);
     }
     if inert {
         if node {
@@ -1689,7 +1700,13 @@ fn report_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
     if (facts.parts || e.declares_parts()) && e.parts_value_changed() {
         let flow = Flow::new(h.rect, h.rtl);
         let content_rect = flow.inset(steps::padding(e.padding(h.rect), resolved.pad));
-        let mut current = PartsStep { decls: Default::default(), rovings: Vec::new(), scrolls: Vec::new(), text: super::text::TextStep::default() };
+        let mut current = PartsStep {
+            decls: Default::default(),
+            rovings: Vec::new(),
+            scrolls: Vec::new(),
+            wheel_room: None,
+            text: super::text::TextStep::default(),
+        };
         let input = MeasureIn { ui: &*ui, env, proposal: Proposal::Ideal, room: p.room };
         e.parts(h.rect, flow, content_rect, &mut current, &input, h.rtl);
         for decl in current.decls.parts() {

@@ -11,7 +11,7 @@ use craft_behavior::{
 };
 use craft_keymap::Mods;
 use craft_theme::Flags;
-use egui::{Id, Rect};
+use egui::{Id, Rect, Vec2};
 use std::fmt::Debug;
 use std::ops::Deref;
 
@@ -363,6 +363,7 @@ pub struct PartsCx<'a, C: Component> {
     pub(crate) decls: &'a mut Decls,
     pub(crate) rovings: &'a mut Vec<Roving>,
     pub(crate) scrolls: &'a mut Vec<ScrollDecl>,
+    pub(crate) wheel_room: &'a mut Option<craft_behavior::WheelRoom>,
     pub(crate) text: &'a mut crate::contract::text::TextStep,
     pub(crate) last_state: (bool, bool),
     pub(crate) measure: MeasureCx<'a, C>,
@@ -582,11 +583,28 @@ impl<C: Component> PartsCx<'_, C> {
     /// Notes a region the component scrolls itself: `view` shows it and cuts what lies outside, `content` is the whole
     /// of what scrolls through it, laid out where the scroll puts it. A text the view cuts lies in the region, not
     /// past the component's edge, as with a scroll area the framework shows. A bar declared with
-    /// [`PartsCx::scroll`] moves the region; this names what it moves.
+    /// [`PartsCx::scroll`] moves the region; this names what it moves. A wheel the component senses is
+    /// the region's: with Shift it goes sideways, and at the end of the content it goes on to the region around it.
     pub fn scroll_view(&mut self, view: Rect, content: Rect) {
+        *self.wheel_room = Some(wheel_room(view, content));
         let ui = self.measure.ui;
         if !ui.is_sizing_pass() {
             crate::runtime::egui::widgets::note_scroll_region(ui.ctx(), view.intersect(ui.clip_rect()), content);
         }
     }
+}
+
+/// How far `content` still scrolls through `view` each way.
+fn wheel_room(view: Rect, content: Rect) -> craft_behavior::WheelRoom {
+    let (left, right) = room_along(view.x_range(), content.x_range());
+    let (up, down) = room_along(view.y_range(), content.y_range());
+    craft_behavior::WheelRoom::new(Vec2::new(left, up), Vec2::new(right, down))
+}
+
+/// How far `content` runs past the start and the end of `view` on one axis.
+fn room_along(view: egui::Rangef, content: egui::Rangef) -> (f32, f32) {
+    // The coordinates of a very long content are rounded, and what that leaves at an end is no room.
+    let rounding = 4.0 * f32::EPSILON * content.min.abs().max(content.max.abs());
+    let room = |past: f32| if past > rounding { past } else { 0.0 };
+    (room(view.min - content.min), room(content.max - view.max))
 }
