@@ -256,6 +256,9 @@ struct State {
     tool_clicks: usize,
     /// The anchor tool the canvas runs under the overlay, if any.
     canvas_tool: Option<PathTool>,
+    convert_point_hover_cursor: bool,
+    read_only: bool,
+    enabled: bool,
     /// Resolves this selected tool each pass, as an app does, retaining its cursor origin.
     resolved_from: Option<PathTool>,
     /// Whether the host says a pen draft is open ([`BezierOverlay::drawing`]), if it does.
@@ -346,6 +349,9 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         lone_selects: 0,
         tool_clicks: 0,
         canvas_tool: None,
+        convert_point_hover_cursor: false,
+        read_only: false,
+        enabled: true,
         resolved_from: None,
         drawing: None,
         momentary: None,
@@ -412,6 +418,8 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 None => overlay,
             };
             let overlay = overlay
+                .read_only(st.read_only)
+                .enabled(st.enabled)
                 .tool(tool)
                 .handles(st.handles)
                 .anchors(st.anchors)
@@ -429,7 +437,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 if let Some(momentary) = st.momentary.as_mut() {
                     host = host.momentary(momentary);
                 }
-                reply = Some(host.run(ui, &pass, &mut AnchorTool::new(tool)));
+                reply = Some(host.run(ui, &pass, &mut AnchorTool::new(tool).convert_point_hover_cursor(st.convert_point_hover_cursor)));
             }
             output
         });
@@ -1437,6 +1445,55 @@ fn a_convert_anchor_reach_in_device_pixels_holds_on_every_display_scale() {
     let at = h.screen(p(290.0, 100.0)) + vec2(6.0, 0.0);
     h.drag(at, vec2(0.0, FAR));
     assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { path: 1, side: HandleSide::Out, .. })), "{:?}", h.last_change());
+}
+
+/// The opted-in caret follows the same device-pixel admission as a real Convert press, not the wider theme hit part.
+#[trial]
+fn the_convert_point_caret_matches_the_anchor_press_reach_without_narrowing_handles() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    let anchor = p(60.0, 60.0);
+    for ppp in [1.0, 2.0] {
+        let mut h = two_paths();
+        h.fixture.pixels_per_point(ppp);
+        h.update(|st| {
+            st.resolved_from = Some(PathTool::ConvertPoint);
+            st.canvas_tool = Some(PathTool::ConvertPoint);
+            st.convert_point_hover_cursor = true;
+            st.anchor_reach_px = Some(5.01);
+            st.selection = sel(1, &[(0, 0)]);
+        });
+        let outside = h.screen(anchor) - vec2(6.0 / ppp, 0.0);
+        h.move_to(outside);
+        h.fixture.frame(Vec::new());
+        assert!(matches!(h.state.borrow().hover, Some(BezierHit::Anchor { .. })), "the theme part still owns the ring");
+        h.drag(outside, vec2(0.0, FAR));
+        assert!(h.last_change().is_none(), "the press in the ring does not convert");
+        h.move_to(outside);
+        h.fixture.frame(Vec::new());
+        assert_eq!(craft_ui::runtime::cursor::current(h.fixture.ctx()), Some(Cursor::Painted(PaintedCursor::arrow(false))));
+        let inside = h.screen(anchor) - vec2(5.0 / ppp, 0.0);
+        h.move_to(inside);
+        h.fixture.frame(Vec::new());
+        assert!(matches!(craft_ui::runtime::cursor::current(h.fixture.ctx()), Some(Cursor::Painted(PaintedCursor::Tool { badge: None, .. }))));
+        h.drag(inside, vec2(0.0, FAR));
+        assert!(matches!(h.last_change(), Some(PathEdit::Convert { path: 1, knot, out: Some(_), .. }) if knot == kr(0)));
+    }
+
+    let mut h = two_paths();
+    h.fixture.pixels_per_point(2.0);
+    h.update(|st| {
+        st.resolved_from = Some(PathTool::ConvertPoint);
+        st.canvas_tool = Some(PathTool::ConvertPoint);
+        st.convert_point_hover_cursor = true;
+        st.anchor_reach_px = Some(5.01);
+        st.selection = sel(1, &[(0, 2)]);
+    });
+    let at = h.screen(p(290.0, 100.0)) + vec2(6.0, 0.0);
+    h.move_to(at);
+    h.fixture.frame(Vec::new());
+    assert!(matches!(craft_ui::runtime::cursor::current(h.fixture.ctx()), Some(Cursor::Painted(PaintedCursor::Tool { badge: None, .. }))));
+    h.drag(at, vec2(0.0, FAR));
+    assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { path: 1, side: HandleSide::Out, .. })));
 }
 
 /// With a revision the overlay keeps its parts from pass to pass; the Convert reach in device pixels is part of what
@@ -3535,6 +3592,201 @@ fn handle_lines_lie_under_the_anchor_marks() {
         let first_mark = *marks.first().unwrap_or_else(|| panic!("{what} is painted"));
         assert!(first_mark > last_line, "{what} (from triangle {first_mark}) is painted over every handle line (the last at {last_line})");
     }
+}
+
+/// Convert Point reports only the visible convertible points, through the resolved tool and real hover path.
+#[trial]
+fn convert_point_cursor_follows_visible_points_and_modifiers() {
+    use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor};
+    let mut h = two_paths();
+    h.update(|st| {
+        st.resolved_from = Some(PathTool::ConvertPoint);
+        st.canvas_tool = Some(PathTool::ConvertPoint);
+        st.convert_point_hover_cursor = true;
+        st.selection = sel(1, &[(0, 2)]);
+    });
+    let at = |h: &mut Harness, point: Point, mods: egui::Modifiers| {
+        let screen = h.screen(point);
+        h.fixture.hold(mods).frame(vec![pointer::moved(screen)]).frame(Vec::new());
+        craft_ui::runtime::cursor::current(h.fixture.ctx())
+    };
+    let (anchor, handle, segment, empty) = (p(160.0, 60.0), p(230.0, 20.0), p(110.0, 60.0), p(320.0, 250.0));
+    for mods in [egui::Modifiers::NONE, egui::Modifiers::ALT, egui::Modifiers::SHIFT] {
+        for point in [anchor, handle] {
+            assert!(matches!(at(&mut h, point, mods), Some(Cursor::Painted(PaintedCursor::Tool { badge: None, .. }))), "{point:?}, {mods:?}");
+        }
+    }
+    for point in [segment, empty] {
+        assert_eq!(at(&mut h, point, egui::Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::arrow(false))));
+        assert_eq!(at(&mut h, point, egui::Modifiers::ALT), Some(Cursor::Painted(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add))));
+    }
+    for point in [anchor, handle, segment, empty] {
+        assert_eq!(at(&mut h, point, egui::Modifiers::COMMAND), Some(Cursor::Painted(PaintedCursor::arrow(false))), "Command over {point:?}");
+    }
+    h.update(|st| st.precise = true);
+    for mods in [egui::Modifiers::NONE, egui::Modifiers::ALT, egui::Modifiers::COMMAND] {
+        for point in [anchor, handle, segment, empty] {
+            assert_eq!(at(&mut h, point, mods), Some(Cursor::Painted(PaintedCursor::Crosshair)));
+        }
+    }
+}
+
+#[trial]
+fn convert_point_cursor_is_an_arrow_without_drawn_points_or_target() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    let mut h = two_paths();
+    h.update(|st| {
+        st.resolved_from = Some(PathTool::ConvertPoint);
+        st.canvas_tool = Some(PathTool::ConvertPoint);
+        st.convert_point_hover_cursor = true;
+        st.selection = PathSelection::new(Some(2), Vec::new(), None).shown(Some(vec![0]));
+    });
+    let at = |h: &mut Harness, point| {
+        h.move_to(h.screen(point));
+        h.fixture.frame(Vec::new());
+        craft_ui::runtime::cursor::current(h.fixture.ctx())
+    };
+    let arrow = Some(Cursor::Painted(PaintedCursor::arrow(false)));
+    assert_eq!(at(&mut h, p(200.0, 220.0)), arrow, "a hidden subpath anchor is not a caret target");
+    h.update(|st| st.anchors = AnchorsShown::Hidden);
+    assert_eq!(at(&mut h, p(60.0, 200.0)), arrow);
+    h.update(|st| st.paths.clear());
+    assert_eq!(at(&mut h, p(60.0, 200.0)), arrow);
+}
+
+#[trial]
+fn convert_point_cursor_opt_in_preserves_legacy_hosts_and_pen_alt() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    let mut h = two_paths();
+    h.update(|st| {
+        st.tool = BezierTool::Convert;
+        st.canvas_tool = Some(PathTool::ConvertPoint);
+    });
+    // An unhinted Convert overlay does not request a cursor on its parts. The canvas tool's
+    // legacy caret is reported only on the background, where the tool host receives hover.
+    for point in [p(160.0, 60.0), p(110.0, 60.0)] {
+        h.move_to(h.screen(point));
+        h.fixture.frame(Vec::new());
+        assert_eq!(craft_ui::runtime::cursor::current(h.fixture.ctx()), None, "legacy overlay over {point:?}");
+    }
+    h.move_to(h.screen(p(320.0, 250.0)));
+    h.fixture.frame(Vec::new());
+    assert!(matches!(craft_ui::runtime::cursor::current(h.fixture.ctx()), Some(Cursor::Painted(PaintedCursor::Tool { badge: None, .. }))));
+    // Pen + Alt uses the same Convert edit tool, but does not opt into Convert Point cursors.
+    h.update(|st| st.canvas_tool = None);
+    let at = h.screen(p(160.0, 60.0));
+    h.fixture.hold(egui::Modifiers::ALT).frame(vec![pointer::moved(at)]).frame(Vec::new());
+    let before = craft_ui::runtime::cursor::current(h.fixture.ctx());
+    h.update(|st| st.resolved_from = Some(PathTool::Pen));
+    h.fixture.hold(egui::Modifiers::ALT).frame(vec![pointer::moved(at)]).frame(Vec::new());
+    assert_eq!(craft_ui::runtime::cursor::current(h.fixture.ctx()), before);
+    assert!(h.state.borrow().changes.is_empty(), "hover does not edit geometry");
+}
+
+/// A host lock resolves to read-only on the effective overlay; hover must agree with the refused press.
+#[trial]
+fn convert_point_read_only_and_disabled_targets_never_advertise_a_conversion() {
+    use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor};
+    for (read_only, enabled) in [(true, true), (false, false)] {
+        for point in [p(260.0, 60.0), p(230.0, 20.0)] {
+            let mut h = two_paths();
+            h.update(|st| {
+                st.resolved_from = Some(PathTool::ConvertPoint);
+                st.canvas_tool = Some(PathTool::ConvertPoint);
+                st.convert_point_hover_cursor = true;
+                st.selection = sel(1, &[(0, 2)]);
+                st.read_only = read_only;
+                st.enabled = enabled;
+            });
+            let screen = h.screen(point);
+            for (mods, cursor) in [
+                (egui::Modifiers::NONE, PaintedCursor::arrow(false)),
+                (egui::Modifiers::SHIFT, PaintedCursor::arrow(false)),
+                (egui::Modifiers::ALT, PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add)),
+                (egui::Modifiers::COMMAND, PaintedCursor::arrow(false)),
+            ] {
+                h.fixture.hold(mods).frame(vec![pointer::moved(screen)]).frame(Vec::new());
+                assert_eq!(
+                    craft_ui::runtime::cursor::current(h.fixture.ctx()),
+                    Some(Cursor::Painted(cursor)),
+                    "read_only={read_only}, enabled={enabled}, {point:?}, {mods:?}"
+                );
+            }
+            h.update(|st| st.precise = true);
+            h.fixture.hold(egui::Modifiers::COMMAND).frame(vec![pointer::moved(screen)]).frame(Vec::new());
+            assert_eq!(craft_ui::runtime::cursor::current(h.fixture.ctx()), Some(Cursor::Painted(PaintedCursor::Crosshair)));
+            h.update(|st| st.precise = false);
+            h.fixture.hold(egui::Modifiers::NONE);
+            let before = h.state.borrow().paths.clone();
+            h.press_at(screen);
+            h.release_at(screen);
+            let state = h.state.borrow();
+            assert_eq!(state.paths, before, "the read-only/disabled target's geometry is unchanged");
+            assert!(state.seen.is_empty(), "no Set or committed edit is accepted: {:?}", state.seen);
+        }
+    }
+}
+
+#[trial]
+fn convert_point_editable_target_keeps_the_caret_and_actual_anchor_conversion() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    let mut h = two_paths();
+    h.update(|st| {
+        st.resolved_from = Some(PathTool::ConvertPoint);
+        st.canvas_tool = Some(PathTool::ConvertPoint);
+        st.convert_point_hover_cursor = true;
+        st.selection = sel(1, &[(0, 2)]);
+    });
+    let point = h.screen(p(260.0, 60.0));
+    h.move_to(point);
+    h.fixture.frame(Vec::new());
+    assert!(matches!(craft_ui::runtime::cursor::current(h.fixture.ctx()), Some(Cursor::Painted(PaintedCursor::Tool { badge: None, .. }))));
+    let before = h.state.borrow().paths.clone();
+    h.press_at(point);
+    h.release_at(point);
+    let state = h.state.borrow();
+    assert_ne!(state.paths, before, "the smooth anchor really becomes a corner");
+    assert!(state.seen.contains(&Seen::Set), "the editable control accepts the conversion");
+    let knot = &state.paths[0].subpaths[0].knots[2];
+    assert_eq!(knot.in_ctrl, knot.anchor);
+    assert_eq!(knot.out_ctrl, knot.anchor);
+}
+
+/// Command-Option still converts a shown point with the opt-in, but not on a segment or a refused target.
+#[trial]
+fn opted_convert_point_command_option_keeps_the_point_caret_and_conversion() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    let mods = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+    let mut h = two_paths();
+    h.update(|st| {
+        st.resolved_from = Some(PathTool::ConvertPoint);
+        st.canvas_tool = Some(PathTool::ConvertPoint);
+        st.convert_point_hover_cursor = true;
+        st.selection = sel(1, &[(0, 2)]);
+    });
+    let anchor = p(260.0, 60.0);
+    for point in [anchor, p(230.0, 20.0)] {
+        assert!(matches!(cursor_over(&mut h, point, mods), Some(Cursor::Painted(PaintedCursor::Tool { badge: None, .. }))));
+    }
+    let arrow = Some(Cursor::Painted(PaintedCursor::arrow(false)));
+    for point in [p(110.0, 60.0), p(320.0, 250.0)] {
+        assert_eq!(cursor_over(&mut h, point, mods), arrow, "off-point Command-Option shows the arrow");
+    }
+    h.update(|st| st.read_only = true);
+    assert_eq!(cursor_over(&mut h, anchor, mods), arrow, "refused Command-Option must not advertise a conversion");
+    h.update(|st| st.read_only = false);
+    assert!(matches!(cursor_over(&mut h, anchor, mods), Some(Cursor::Painted(PaintedCursor::Tool { badge: None, .. }))));
+    let at = h.screen(anchor);
+    h.fixture.hold(mods);
+    h.press_at(at);
+    h.release_at(at);
+    h.fixture.hold(egui::Modifiers::NONE);
+    let state = h.state.borrow();
+    assert!(matches!(state.changes.last(), Some(PathEdit::Convert { path: 1, out: None, .. })));
+    assert_eq!(state.seen.iter().filter(|seen| **seen == Seen::Set).count(), 1);
+    let knot = &state.paths[0].subpaths[0].knots[2];
+    assert_eq!(knot.in_ctrl, knot.anchor);
+    assert_eq!(knot.out_ctrl, knot.anchor);
 }
 
 /// An open wave of four smooth anchors. The third one's in handle is short, so its end lies within a press's reach of

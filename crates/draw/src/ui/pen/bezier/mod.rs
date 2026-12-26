@@ -596,8 +596,10 @@ pub struct BezierOverlay<'a> {
     /// Delete Anchor's black arrow (or the precise crosshair) over Direct's parts, and over those DirectConvert does not
     /// convert. With the Pen or the Curvature Pen selected and command held alone, off the paths it is Direct
     /// Selection's hollow arrow (or the crosshair) while no pen draft is open ([`drawing`](Self::drawing)).
-    /// It changes no presses, selection or edits. Unset by default; all other source/effective-tool combinations keep
-    /// their existing cursors.
+    /// It changes no presses, selection or edits. Unset by default; Convert Point opts into a caret only
+    /// over shown editable points, with its arrow (plus under Alt) elsewhere. Pair that hint with
+    /// `AnchorTool::convert_point_hover_cursor(true)` for off-overlay hover. Command-Option inherits DirectConvert's
+    /// caret on points. Other source/effective-tool combinations keep their existing cursors.
     #[prop]
     cursor_tool: Option<PathTool>,
     /// Whether a pen draft is open: the `drawing` the host gives [`PathMode::resolve`](super::PathMode::resolve). Only
@@ -898,16 +900,19 @@ impl<'a> BezierOverlay<'a> {
         out
     }
 
+    /// The wider theme hit part still takes a press in this ring, but Convert refuses the edit.
+    /// Both the actual press and its caret use the same device-pixel boundary.
+    fn beyond_convert_anchor_reach(&self, item: &Item, at: Pos2) -> bool {
+        match self.anchor_reach_px {
+            Some(px) if self.tool == BezierTool::Convert && item.kind == Kind::Anchor => item.at.distance(at) > px / self.pixels_per_point.max(0.01),
+            _ => false,
+        }
+    }
+
     /// What a press on `item` that hit `hit` takes: [`press_target`](Self::press_target), or nothing for a press on an
     /// anchor past the Convert reach ([`anchor_reach_px`](Self::anchor_reach_px)).
     fn item_press_target(&mut self, item: &Item, hit: BezierHit, start: PressStart, mods: Mods, paths: &[EditPath]) -> Target {
-        let beyond = match self.anchor_reach_px {
-            Some(px) if self.tool == BezierTool::Convert && item.kind == Kind::Anchor => {
-                item.at.distance(start.origin) > px / self.pixels_per_point.max(0.01)
-            }
-            _ => false,
-        };
-        if beyond { Target::Nothing } else { self.press_target(hit, start, mods, paths) }
+        if self.beyond_convert_anchor_reach(item, start.origin) { Target::Nothing } else { self.press_target(hit, start, mods, paths) }
     }
 
     /// Whether the press on `item` is the tool's.
@@ -1303,7 +1308,7 @@ impl<'a> BezierOverlay<'a> {
         let snap = canvas_snap(&cx.env);
         let view = &self.view_of(space);
         let space_held = space.space_held();
-        let mut hovered: Option<(u8, BezierHit, Mods)> = None;
+        let mut hovered: Option<(u8, BezierHit, Mods, bool)> = None;
         let mut pressed = false;
         let mut open = false;
         for item in &scene.items {
@@ -1320,7 +1325,7 @@ impl<'a> BezierOverlay<'a> {
                     Kind::Segment => 0,
                 };
                 if hovered.is_none_or(|(best, ..)| rank > best) {
-                    hovered = Some((rank, item.hit(paths, view, at), press.mods));
+                    hovered = Some((rank, item.hit(paths, view, at), press.mods, self.beyond_convert_anchor_reach(item, at)));
                 }
             }
             if let Some(at) = context_click(&press) {
@@ -1333,7 +1338,8 @@ impl<'a> BezierOverlay<'a> {
                 if matches!(press.phase, PressPhase::Down { .. }) || cx.press_slot::<PressCursor>().is_none() {
                     let hit = item.hit(paths, view, start.origin);
                     let tool = tools::cursor_tool(self.tool, self.cursor_tool, Some(&hit), press.mods);
-                    let cursor = |precise| tools::hover_cursor(tool, hit, press.mods, precise, self.selection);
+                    let editable = cx.resolved.enabled && !cx.resolved.read_only && !self.beyond_convert_anchor_reach(item, start.origin);
+                    let cursor = |precise| tools::hover_cursor(tool, self.cursor_tool, hit, press.mods, precise, editable, self.selection);
                     *cx.press_slot::<PressCursor>() = Some(PressCursor { usual: cursor(false), precise: cursor(true) });
                 }
             }
@@ -1400,24 +1406,35 @@ impl<'a> BezierOverlay<'a> {
         if !open && cx.press_slot::<PressCursor>().is_some() {
             *cx.press_slot::<PressCursor>() = None;
         }
-        if let Some((_, hit, mods)) = hovered {
-            self.report.hover = Some(hit);
-            self.hover_mark = tools::hover_mark(self.tool, hit, mods, self.selection);
-            let cursor = match cx.press_slot::<PressCursor>().clone() {
-                Some(kept) => {
-                    if space.precise() {
-                        kept.precise
-                    } else {
-                        kept.usual
-                    }
+        if let Some((_, hit, mods, beyond_reach)) = hovered {
+            self.report_pointer_hover(cx, hit, mods, space.precise(), beyond_reach);
+        }
+    }
+
+    /// Reports the hovered part and uses the cursor latched by an open press, if any.
+    fn report_pointer_hover(&mut self, cx: &mut Cx<'_, Self>, hit: BezierHit, mods: Mods, precise: bool, beyond_reach: bool) {
+        self.report.hover = Some(hit);
+        self.hover_mark = tools::hover_mark(self.tool, hit, mods, self.selection);
+        let cursor = match cx.press_slot::<PressCursor>().clone() {
+            Some(kept) => {
+                if precise {
+                    kept.precise
+                } else {
+                    kept.usual
                 }
-                None => {
-                    tools::hover_cursor(tools::cursor_tool(self.tool, self.cursor_tool, Some(&hit), mods), hit, mods, space.precise(), self.selection)
-                }
-            };
-            if let Some(cursor) = cursor {
-                cx.cursor(cursor, CursorPriority::Part);
             }
+            None => tools::hover_cursor(
+                tools::cursor_tool(self.tool, self.cursor_tool, Some(&hit), mods),
+                self.cursor_tool,
+                hit,
+                mods,
+                precise,
+                cx.resolved.enabled && !cx.resolved.read_only && !beyond_reach,
+                self.selection,
+            ),
+        };
+        if let Some(cursor) = cursor {
+            cx.cursor(cursor, CursorPriority::Part);
         }
     }
 

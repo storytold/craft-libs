@@ -19,7 +19,7 @@ pub(super) fn cursor_tool(tool: BezierTool, source: Option<PathTool>, hit: Optio
 }
 
 /// The cursor off the parts while the overlay is Direct Selection, which covers the canvas there and so owns the cursor
-/// the host tool shows without a path: Delete Anchor's, and with the pens ⌘'s hollow arrow
+/// the host tool shows without a path: Delete Anchor's, Convert Point's off-point arrow, and with the pens ⌘'s hollow arrow
 /// ([`PenTool`](crate::ui::pen::PenTool) shows the same). `None` keeps the default arrow, as ⌘⌥ and ⌘ on an open draft
 /// do with the pens. `drawing` is whether a draft is open; unset, a path that takes no copies is one.
 pub(super) fn marquee_cursor(
@@ -32,6 +32,9 @@ pub(super) fn marquee_cursor(
 ) -> Option<PaintedCursor> {
     if cursor_tool(tool, source, None, mods) == BezierTool::DeleteAnchor {
         return Some(cursor_of(PathTool::DeleteAnchor, mods, precise, !paths.is_empty()));
+    }
+    if source == Some(PathTool::ConvertPoint) {
+        return Some(crate::ui::pen::anchor_tool::convert_point_cursor(mods, precise, false));
     }
     let pens = matches!(source, Some(PathTool::Pen | PathTool::Curvature));
     let directs = pens && mods.cmd && !mods.alt && !drawing.unwrap_or_else(|| paths.iter().any(|path| !path.copies));
@@ -190,7 +193,31 @@ pub(super) fn hover_mark(tool: BezierTool, hit: BezierHit, mods: Mods, selection
 /// The cursor over the hit. Delete Anchor shows a minus over a shown anchor, a plus over a segment under Alt,
 /// and Direct Selection's arrow under the command modifier. Add Anchor keeps its part cursors. Precise stays a crosshair.
 /// DirectConvert shows Convert Point's cursor over an anchor or a handle, which a press converts.
-pub(super) fn hover_cursor(tool: BezierTool, hit: BezierHit, mods: Mods, precise: bool, selection: &PathSelection) -> Option<Cursor> {
+pub(super) fn hover_cursor(
+    tool: BezierTool,
+    source: Option<PathTool>,
+    hit: BezierHit,
+    mods: Mods,
+    precise: bool,
+    editable: bool,
+    selection: &PathSelection,
+) -> Option<Cursor> {
+    // Pen + Alt also edits with Convert, but retains the Pen tool's own cursor policy.
+    if source == Some(PathTool::ConvertPoint)
+        && (matches!(tool, BezierTool::Convert | BezierTool::DirectConvert) || (tool == BezierTool::Direct && mods.cmd))
+    {
+        // Match the resolved press refusal: a locked, disabled or beyond-reach target cannot convert.
+        let shown_point = editable
+            && match hit {
+                BezierHit::Anchor { path, knot } | BezierHit::Handle { path, knot, .. } => selection.shows(path, knot.subpath),
+                _ => false,
+            };
+        // The command-option chord takes the existing DirectConvert route. Its point caret
+        // wins over the command-only arrow; off-point and refused hits keep that arrow.
+        let cursor_mods = if tool == BezierTool::DirectConvert && shown_point { Mods::NONE } else { mods };
+        let cursor = crate::ui::pen::anchor_tool::convert_point_cursor(cursor_mods, precise, shown_point);
+        return Some(Cursor::Painted(cursor));
+    }
     if tool == BezierTool::DeleteAnchor {
         let cursor = match hit {
             _ if precise => PaintedCursor::Crosshair,
