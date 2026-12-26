@@ -118,6 +118,9 @@ pub struct PerspectiveWarp<'a> {
     planes: Bind<'a, Vec<Plane>>,
     mode: PlaneMode,
     generation: u64,
+    /// Draw plane borders and grid lines in Warp mode. Corner handles remain interactive either way.
+    #[prop]
+    show_outline: bool,
     report: Report,
 }
 
@@ -125,7 +128,7 @@ impl<'a> PerspectiveWarp<'a> {
     /// The planes named `label` over `planes`, in `mode`, of the session at `generation`
     /// ([`PerspectiveSession::generation`]).
     pub fn new(label: impl Into<Label>, planes: Bind<'a, Vec<Plane>>, mode: PlaneMode, generation: u64) -> Self {
-        PerspectiveWarp { common: Common::new(), planes, mode, generation, report: Report::default() }.label(label)
+        PerspectiveWarp { common: Common::new(), planes, mode, generation, show_outline: true, report: Report::default() }.label(label)
     }
 
     fn warp(&self) -> bool {
@@ -449,17 +452,20 @@ impl Component for PerspectiveWarp<'_> {
         let draw = ui.draw();
         let (style, warp) = (&cx.style, self.warp());
         for plane in planes {
-            for k in 1..3 {
-                let t = f64::from(k) / 3.0;
-                for (a, b) in [((t, 0.0), (t, 1.0)), ((0.0, t), (1.0, t))] {
-                    let line = vec![space.view.to_screen(plane.point(a.0, a.1, warp)), space.view.to_screen(plane.point(b.0, b.1, warp))];
-                    draw.stroke(&PaintShape::Path(line), StrokeWidth::Hairline, style.line);
+            let vertices = corners(plane, warp).map(|c| space.view.to_screen(c));
+            if !warp || self.show_outline {
+                for k in 1..3 {
+                    let t = f64::from(k) / 3.0;
+                    for (a, b) in [((t, 0.0), (t, 1.0)), ((0.0, t), (1.0, t))] {
+                        let line = vec![space.view.to_screen(plane.point(a.0, a.1, warp)), space.view.to_screen(plane.point(b.0, b.1, warp))];
+                        draw.stroke(&PaintShape::Path(line), StrokeWidth::Hairline, style.line);
+                    }
                 }
+                let mut outline = vertices.to_vec();
+                outline.push(vertices[0]);
+                draw.stroke(&PaintShape::Path(outline), StrokeWidth::Thin, style.line);
             }
-            let mut outline: Vec<Pos2> = corners(plane, warp).iter().map(|&c| space.view.to_screen(c)).collect();
-            outline.push(outline[0]);
-            draw.stroke(&PaintShape::Path(outline.clone()), StrokeWidth::Thin, style.line);
-            for &at in &outline[..4] {
+            for at in vertices {
                 let disc = PaintShape::Circle(at, style.corner / 2.0);
                 draw.fill(&disc, style.corner_fill);
                 draw.stroke(&disc, StrokeWidth::Thin, style.line);
