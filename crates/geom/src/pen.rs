@@ -56,14 +56,23 @@ impl Rect {
     }
 }
 
+/// Indices of at most [`MAX_GESTURE_POINTS`] × 8 points spread evenly over `len`, the final point
+/// included, so a long stroke's release endpoint is not cut off by the work limit.
+fn bounded_indices(len: usize) -> impl Iterator<Item = usize> {
+    let limit = MAX_GESTURE_POINTS.saturating_mul(8);
+    let (count, step) = if len > limit { (limit, (len - 1) as f32 / (limit - 1) as f32) } else { (len, 1.0) };
+    let last = len.saturating_sub(1);
+    (0..count).map(move |k| ((k as f32 * step).round() as usize).min(last))
+}
+
 /// Page points a gesture is recognised from: non-finite entries dropped, coordinates clamped to
 /// the page, runs of identical points and tiny steps dropped, and the count capped at
 /// [`MAX_GESTURE_POINTS`] by even sampling.
 pub fn clean(points: &[[f32; 2]], w: f32, h: f32) -> Vec<[f32; 2]> {
     let (pw, ph) = (w.clamp(1.0, MAX_COORD), h.clamp(1.0, MAX_COORD));
     let mut v: Vec<[f32; 2]> = Vec::new();
-    for p in points.iter().take(MAX_GESTURE_POINTS.saturating_mul(8)) {
-        let [x, y] = *p;
+    for i in bounded_indices(points.len()) {
+        let Some(&[x, y]) = points.get(i) else { break };
         if !x.is_finite() || !y.is_finite() {
             continue;
         }
@@ -122,12 +131,19 @@ fn shoelace(p: &[[f32; 2]]) -> f32 {
     twice
 }
 
-/// `n` points spread evenly along the path `p`, its ends included.
+/// `n` points spread evenly along the path `p`, its ends included. An empty path has none to
+/// sample; a zero-length path repeats its coincident point `n` times.
 pub fn sample(p: &[[f32; 2]], n: usize) -> Vec<[f32; 2]> {
     let (Some(first), Some(last)) = (p.first().copied(), p.last().copied()) else { return Vec::new() };
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![first];
+    }
     let total = path_len(p);
-    if n < 2 || total <= 0.0 {
-        return vec![first, last];
+    if total <= 0.0 {
+        return vec![first; n];
     }
     let step = total / (n - 1) as f32;
     let mut out = Vec::with_capacity(n);
@@ -160,6 +176,9 @@ pub fn doubled_back(p: &[[f32; 2]], size: f32) -> bool {
         }
     }
     let (Some(way_out), Some(way_back)) = (p.get(..=turn), p.get(turn..)) else { return false };
+    if path_len(way_back) <= 0.0 {
+        return false;
+    }
     let back = sample(way_back, RETRACE_SAMPLES);
     let Some(rest) = back.get(1..).filter(|r| !r.is_empty()) else { return false };
     let tol = (RETRACE_RATIO * size).clamp(RETRACE_MIN, RETRACE_MAX);
@@ -183,7 +202,7 @@ pub fn loop_shape(p: &[[f32; 2]]) -> bool {
     if gap > 0.25 * perim || perim < 2.0 * size {
         return false;
     }
-    if doubled_back(p, size) {
+    if b.w <= 0.0 || b.h <= 0.0 || doubled_back(p, size) {
         return false;
     }
     shoelace(p).abs() >= 0.18 * b.w * b.h
@@ -394,7 +413,8 @@ pub fn curved(p: &[[f32; 2]]) -> bool {
 pub fn vertical_extent(points: &[[f32; 2]], h: f32) -> Option<(f32, f32)> {
     let h = h.clamp(1.0, MAX_COORD);
     let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
-    for [_, y] in points.iter().take(MAX_GESTURE_POINTS.saturating_mul(8)) {
+    for i in bounded_indices(points.len()) {
+        let Some(&[_, y]) = points.get(i) else { break };
         if !y.is_finite() {
             continue;
         }
@@ -453,6 +473,14 @@ mod tests {
     }
 
     #[test]
+    fn clean_and_vertical_extent_keep_the_stroke_tail_past_the_work_limit() {
+        let mut pts = vec![[0.0, 0.0]; MAX_GESTURE_POINTS * 8];
+        pts.push([100.0, 100.0]);
+        assert_eq!(clean(&pts, 200.0, 200.0), vec![[0.0, 0.0], [100.0, 100.0]]);
+        assert_eq!(vertical_extent(&pts, 200.0), Some((0.0, 100.0)));
+    }
+
+    #[test]
     fn clean_drops_non_finite_entries_and_clamps_to_the_page() {
         let pts = [[-5.0, 500.0], [f32::NAN, 0.0], [1000.0, 500.0], [10.0, 10.0]];
         assert_eq!(clean(&pts, 100.0, 200.0), vec![[0.0, 200.0], [100.0, 200.0], [10.0, 10.0]]);
@@ -467,6 +495,16 @@ mod tests {
         assert_eq!((sampled[0], sampled[4]), ([0.0, 0.0], [10.0, 0.0]));
         assert!((sampled[2][0] - 5.0).abs() < 1e-4);
         assert_eq!(sample(&[], 5), Vec::<[f32; 2]>::new());
+    }
+
+    #[test]
+    fn sample_honors_the_requested_count_on_degenerate_paths() {
+        assert!(sample(&[[2.0, 3.0]], 0).is_empty());
+        assert_eq!(sample(&[[2.0, 3.0]], 1), vec![[2.0, 3.0]]);
+        assert_eq!(sample(&[[2.0, 3.0]], 4), vec![[2.0, 3.0]; 4]);
+        assert_eq!(sample(&[[2.0, 3.0], [2.0, 3.0]], 48), vec![[2.0, 3.0]; 48]);
+        assert!(sample(&across(0.0, 10.0, 0.0), 0).is_empty());
+        assert_eq!(sample(&across(0.0, 10.0, 0.0), 1), vec![[0.0, 0.0]]);
     }
 
     #[test]
@@ -490,6 +528,20 @@ mod tests {
         let ellipse = loop_around(Rect::new(100.0, 100.0, 50.0, 12.0));
         assert!(!doubled_back(&ellipse, bbox(&ellipse).w.max(bbox(&ellipse).h)));
         assert!(loop_shape(&ellipse));
+    }
+
+    #[test]
+    fn doubled_back_requires_a_nonzero_return_leg() {
+        assert!(!doubled_back(&[[0.0, 0.0], [100.0, 0.0]], 100.0), "the turn is the last point");
+        assert!(!doubled_back(&[[5.0, 5.0]], 100.0), "a singleton stroke has no return leg");
+    }
+
+    #[test]
+    fn loop_shape_rejects_zero_area_bounds() {
+        let flat = [[100.0, 100.0], [200.0, 100.0], [0.0, 100.0], [100.0, 100.0]];
+        assert!(!loop_shape(&flat), "a flat line encloses no area");
+        let upright = [[100.0, 100.0], [100.0, 200.0], [100.0, 0.0], [100.0, 100.0]];
+        assert!(!loop_shape(&upright), "a vertical line encloses no area");
     }
 
     #[test]
