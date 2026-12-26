@@ -425,9 +425,9 @@ pub enum PathEdit {
         t: f64,
         /// How far the point at `t` moves, in document units.
         by: Vec2,
-        /// Keep the two facing handles on their original rays, without changing opposite handles
-        /// or anchors. Straight segments, retracted handles and near-anchor parameters keep the
-        /// ordinary bend. False for the existing [`bend_segment`](Self::bend_segment) constructor.
+        /// Change only the lengths of the two facing handles along their own lines, whatever `t` is; a handle can pass
+        /// through its anchor and a retracted one stays retracted. Straight segments keep the ordinary bend. False for
+        /// the [`bend_segment`](Self::bend_segment) constructor.
         constrain: bool,
     },
     /// Convert Point: `None` makes a corner with retracted handles; `Some(out)` a smooth point
@@ -570,9 +570,9 @@ impl PathEdit {
         PathEdit::BendSegment { path, segment, t, by, constrain: false }
     }
 
-    /// Bend a curved segment by changing only the lengths of its two facing handles along
-    /// their original rays. Anchors, opposite handles and smooth flags stay unchanged. Straight,
-    /// retracted-handle and near-anchor cases retain [`bend_segment`](Self::bend_segment)'s result.
+    /// Bend a curved segment by changing only the lengths of its two facing handles along their own lines; a drag can
+    /// take a handle through its anchor to the other side. Anchors, opposite handles and smooth flags stay unchanged,
+    /// and `t` makes no difference. A straight segment moves as with [`bend_segment`](Self::bend_segment).
     pub fn bend_segment_constrained(path: u64, segment: KnotRef, t: f64, by: Vec2) -> Self {
         PathEdit::BendSegment { path, segment, t, by, constrain: true }
     }
