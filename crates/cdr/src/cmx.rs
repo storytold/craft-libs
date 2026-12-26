@@ -146,7 +146,7 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool)
         return Err(Error::Unsupported("big-endian CMX files"));
     }
     let mut warn = Vec::new();
-    let chunks = chunks(bytes, budget, &mut warn, recover)?;
+    let (chunks, too_deep) = chunks(bytes, budget, &mut warn, recover, pattern)?;
     let cont = first_of(&chunks, b"cont").map(|c| c.body).ok_or(Error::Damaged("CMX header"))?;
     match cont.get(52) {
         Some(b'4') => {}
@@ -167,6 +167,10 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool)
     for c in order {
         if pattern && !pages.is_empty() {
             break;
+        }
+        if pattern && too_deep.is_some_and(|at| at < c.start) {
+            // The first page lies in a list past the depth limit, so this one is not the first.
+            return Err(Error::Limit("first page of a pattern"));
         }
         if !c.recovered {
             pages.push((c.start, PageRead::new(&tables, unit, budget, &mut warn).read(c)?));
@@ -195,6 +199,9 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool)
             Err(e) => return Err(e),
         }
     }
+    if pattern && pages.is_empty() && too_deep.is_some() {
+        return Err(Error::Limit("first page of a pattern"));
+    }
     pages.sort_by_key(|(start, _)| *start);
     let mut left_out = LeftOut::default();
     for (_, (_, on_page)) in &pages {
@@ -206,7 +213,16 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool, pattern: bool)
 
 /// The chunks of the file in order, those inside `LIST` chunks in place (R53). With `recover`, the
 /// reader may resume after stray bytes at a page inside the first chunk id found ([`inner_page`]).
-fn chunks<'a>(b: &'a [u8], budget: &mut Budget, warn: &mut Vec<Warning>, recover: bool) -> Result<Vec<Chunk<'a>>, Error> {
+/// For a `pattern`, also where the first page past the depth limit starts, when no page that
+/// [`read_drawing`] takes comes before it: a page after it is not the first of the file. The lists
+/// past the limit are walked for it by the same rules, and their chunks count toward the limits.
+fn chunks<'a>(
+    b: &'a [u8],
+    budget: &mut Budget,
+    warn: &mut Vec<Warning>,
+    recover: bool,
+    pattern: bool,
+) -> Result<(Vec<Chunk<'a>>, Option<usize>), Error> {
     let declared = u32_at(b, 4).and_then(|n| (n as usize).checked_add(8)).unwrap_or(b.len());
     if declared > b.len() {
         // The file was cut short of the size its header gives.
@@ -214,6 +230,9 @@ fn chunks<'a>(b: &'a [u8], budget: &mut Budget, warn: &mut Vec<Warning>, recover
     }
     let end = declared.min(b.len());
     let mut out = Vec::new();
+    let mut too_deep = None;
+    // Whether lists past the depth limit are walked for the first page.
+    let mut seeking = pattern;
     // Where the chunks start that only a recovery reads ([`rejoins`]).
     let mut extra = BTreeSet::new();
     // The work the recoveries may still spend ([`PROBE_FLOOR`]).
@@ -269,20 +288,40 @@ fn chunks<'a>(b: &'a [u8], budget: &mut Budget, warn: &mut Vec<Warning>, recover
             if id == LIST {
                 if depth >= budget.limits.depth {
                     push(warn, Warning::TooDeep);
-                    pos = next;
-                    continue;
+                    if !seeking {
+                        pos = next;
+                        continue;
+                    }
                 }
                 stack.push((next, end, depth, in_recovered));
                 stack.push((start + 4, stop, depth + 1, recovered));
                 break;
             }
+            let page = id == *b"page";
+            if depth > budget.limits.depth {
+                // Nothing here is read; only whether a page lies here matters.
+                if page && seeking {
+                    seeking = false;
+                    too_deep = Some(start);
+                }
+                if !seeking {
+                    break;
+                }
+                pos = next;
+                continue;
+            }
             if let Some(body) = b.get(start..stop) {
-                out.push(Chunk { id, body, start, recovered });
+                let chunk = Chunk { id, body, start, recovered };
+                // A recovered page that would be passed over is not the first one ([`read_drawing`]).
+                if page && seeking {
+                    seeking = recovered && !matches!(judgement(&chunk, budget), Ok((true, false, _) | (_, false, true)) | Err(Error::Limit(_)));
+                }
+                out.push(chunk);
             }
             pos = next;
         }
     }
-    Ok(out)
+    Ok((out, too_deep))
 }
 
 /// Is `t` a chunk id: an ASCII letter, then three ASCII letters, digits or spaces (R53)?

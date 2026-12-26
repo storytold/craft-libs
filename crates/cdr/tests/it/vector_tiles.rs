@@ -210,6 +210,63 @@ fn a_first_page_left_out_at_a_limit_does_not_give_its_place_to_the_next() {
     assert!(left_out > 0);
 }
 
+/// The first page of this pattern lies in lists nested deeper than anything else in the file. At a
+/// depth limit that leaves it out, the tiles do not show the page after it. A list as deep that
+/// holds no page does not take the pattern away.
+#[test]
+fn a_first_page_past_the_depth_limit_does_not_give_its_place_to_the_next() {
+    const LISTS: usize = 40;
+    let page = |fill: u16| {
+        let square = cmx::square(&cmx::attrs(Some(fill), None, false), 0, 0, 127_000);
+        let begin = cmx::begin_page(Some((2_540_000, 2_540_000)));
+        cmx::page(&[begin, cmx::begin_layer("Art", None), square, cmx::end_layer(), cmx::end_page()])
+    };
+    let nested = |inner: Vec<u8>| (0..LISTS).fold(inner, |inner, _| cmx::list(b"pgs ", &[inner]));
+    let v = V(700);
+    let read_with = |pages: &[Vec<u8>], limits: Limits| {
+        let mut children = vec![cmx::cont(b'4', 1e-7)];
+        children.extend_from_slice(pages);
+        children.extend(cmx::tables());
+        let patterns = vec![synth::vpat(9, &cmx::riff(&children))];
+        let bytes = drawing(700, v.vector_pattern(1, TILE, PART, false), patterns, vec![shape(v, 72.0, 36.0, AT)]);
+        read(&bytes, limits).ok().map(|d| {
+            let color = only(&d).vector_tiles.as_ref().map(|t| {
+                let [Object::Shape(s)] = t.objects.as_slice() else { panic!("{:?}", t.objects) };
+                s.fill.clone()
+            });
+            (color, d.warnings)
+        })
+    };
+    let read_at = |pages: &[Vec<u8>], depth: usize| read_with(pages, Limits { depth, ..Limits::default() }).unwrap();
+    let red = Some(Some(Color::Rgb([1.0, 0.0, 0.0])));
+    // The limit counts the lists of the pattern's own file.
+    let two = [nested(page(1)), page(3)];
+    assert_eq!(read_at(&two, LISTS), (red.clone(), vec![]));
+    assert_eq!(read_at(&two, LISTS - 1), (None, vec![Warning::TooDeep]));
+    // Also when no other page follows.
+    assert_eq!(read_at(&two[..1], LISTS - 1), (None, vec![Warning::TooDeep]));
+    // A first page that only the recovery after stray bytes reads, inside a chunk passed over.
+    let stray = [&[0u8, 0][..], &cmx::chunk(b"junk", &page(1))].concat();
+    let two = [nested(stray.clone()), page(3)];
+    assert_eq!(read_at(&two, LISTS), (red.clone(), vec![Warning::Damaged]));
+    assert_eq!(read_at(&two, LISTS - 1), (None, vec![Warning::TooDeep]));
+    // Once such a page is found, the lists after it take the same of the limits whatever they hold.
+    let fewest = |chunks_in_list: usize| {
+        let pages = [stray.clone(), nested(cmx::chunk(b"DISP", &[0; 4]).repeat(chunks_in_list))];
+        let shows = |chunks: usize| {
+            let read = read_with(&pages, Limits { depth: LISTS - 1, chunks, ..Limits::default() });
+            read.is_some_and(|(color, _)| color == red)
+        };
+        (1..500).find(|&chunks| shows(chunks)).unwrap()
+    };
+    assert_eq!(fewest(1), fewest(100));
+    // The first page is within the limit; a list without a page, or one after it, is not. The
+    // letters `page` inside another chunk are no page.
+    let other = nested(cmx::chunk(b"DISP", b"\0\0\0\0page\0\0\0\0"));
+    assert_eq!(read_at(&[other, page(1)], LISTS - 1), (red.clone(), vec![Warning::TooDeep]));
+    assert_eq!(read_at(&[page(1), nested(page(3))], LISTS - 1), (red, vec![Warning::TooDeep]));
+}
+
 /// Only the first page of a pattern's drawing is shown: the objects of the ones after it do not
 /// count toward the limits.
 #[test]
