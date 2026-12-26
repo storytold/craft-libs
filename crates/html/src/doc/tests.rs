@@ -2854,7 +2854,14 @@ fn display_block_makes_inline_elements_paragraphs() {
         (two("display:block;display:inline flow-root"), "onetwo"),
         (two("display:block;display:initial"), "onetwo"),
         (two("display:block;display:var(--x)"), "onetwo"),
+        (two("display:block;display:VAR(--x)"), "onetwo"),
+        (two("display:block;display:inline var(--x)"), "onetwo"),
         (two("display:block;display:var/**/(--x)"), "one|two"),
+        (two("display:block;display:notvar(--x)"), "one|two"),
+        (two("display:block;display:not-var(--x)"), "one|two"),
+        (two("display:block;display:#var(--x)"), "one|two"),
+        (two("display:block;display:'var(--x)'"), "one|two"),
+        (two("display:block;display:url(var(--x))"), "one|two"),
         (two("display:block;display:flex list-item"), "one|two"),
         (two("display:block;display:inline flow-root list-item"), "onetwo"),
         (two("display: /* layout */ block"), "one|two"),
@@ -2955,5 +2962,49 @@ fn a_comment_joins_no_tokens() {
     }
     for value in ["/**/9pt", "9pt/**/", "9pt/* a *//* b */"] {
         assert_eq!(size(&format!("font-size:12pt;font-size:{value}")), Some(9.0), "{value}");
+    }
+}
+
+/// A `/*` in a string, in a `url()` without quotes or after a backslash is text, in a `style` attribute and in a style
+/// sheet: the declarations after it still count.
+#[test]
+fn a_comment_starts_in_no_string_or_url() {
+    let first = |html: &str| match parse(html).blocks.first() {
+        Some(FBlock::Para(p)) => p.inlines.iter().find_map(|i| if let Inline::Text(_, f) = i { Some(f.clone()) } else { None }),
+        _ => None,
+    };
+    let both = |css: &str| {
+        let inline = first(&format!("<span style=\"{}\">x</span>", css.replace('"', "&quot;")));
+        let sheet = first(&format!("<style>.t{{{css}}}</style><span class=\"t\">x</span>"));
+        [inline, sheet].map(|f| f.unwrap_or_default())
+    };
+    for f in both("font-family:\"Example/*Family\";font-size:24pt") {
+        assert_eq!((f.font.as_deref(), f.size), (Some("Example/*Family"), Some(24.0)));
+    }
+    for before in [
+        "font-family:'Example/*Family'",
+        r#"font-family:"a\"/*b""#,
+        r"font-family:'a\'/*b'",
+        "background:url(a/*b.png)",
+        "background:URL( a/*b.png )",
+        r"background:url(a\)/*b.png)",
+        "background:url('a/*b.png')",
+        r"font-family:a\/*b",
+        // Real comments, also beside strings and with quotes of their own.
+        "font-family:'a'/* ' */",
+        "font-family:/* \" */'a/*b'/* url( */",
+        "background:url(a.png)/* ) */",
+        "background:url(/*a*/'b')/* c */",
+        "background:nourl(/* ) */)",
+        // A string nothing closes ends with its line.
+        "font-family:'a\n/* ' */",
+    ] {
+        for f in both(&format!("{before};font-size:24pt")) {
+            assert_eq!(f.size, Some(24.0), "{before}");
+        }
+        // The comment after it goes.
+        for f in both(&format!("{before};font-size:/* 9pt */24pt/*;font-size:9pt*/")) {
+            assert_eq!(f.size, Some(24.0), "{before}");
+        }
     }
 }

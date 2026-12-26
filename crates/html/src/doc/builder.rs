@@ -236,8 +236,20 @@ fn is_display(value: &str) -> bool {
                 | "-ms-flexbox"
                 | "-ms-inline-flexbox"
         )
-        || value.contains("var(")
+        || has_var(value)
         || (words && outer <= 1 && inner <= 1 && item <= usize::from(flows))
+}
+
+/// Whether `value` calls `var()`: not a longer name (`notvar(`), nor the text of a string or a `url()`.
+fn has_var(value: &str) -> bool {
+    let mut at = 0;
+    while let Some((before, rest)) = value.split_at_checked(at).filter(|(_, rest)| !rest.is_empty()) {
+        if calls(before, rest, "var") {
+            return true;
+        }
+        at += unit_len(before, rest);
+    }
+    false
 }
 
 /// Loads the bytes of an image an `img` names by a source other than a `data:` URI (a path
@@ -503,11 +515,50 @@ pub(super) fn parse_sheet(css: &str, out: &mut Sheet) {
     }
 }
 
+/// Whether `c` can stand in a CSS name.
+fn is_name_char(c: char) -> bool {
+    !c.is_ascii() || c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '\\')
+}
+
+/// Whether `rest`, which follows `before`, starts with a call of the function `name`, in any case. `#name(` and
+/// `@name(` are other tokens.
+fn calls(before: &str, rest: &str, name: &str) -> bool {
+    rest.get(..name.len()).is_some_and(|word| word.eq_ignore_ascii_case(name))
+        && rest.get(name.len()..).is_some_and(|after| after.starts_with('('))
+        && !before.ends_with(|c| is_name_char(c) || matches!(c, '#' | '@'))
+}
+
+/// The length of what CSS reads whole at the start of `rest`, which follows `before`: a string, a `url()` without
+/// quotes, an escaped character, or else one character. A `/*` inside one of them starts no comment
+/// (css-syntax-3 §4.3).
+fn unit_len(before: &str, rest: &str) -> usize {
+    let Some(first) = rest.chars().next() else { return 0 };
+    let close = match first {
+        '"' | '\'' => first,
+        '\\' => return 1 + rest.chars().nth(1).map_or(0, char::len_utf8),
+        // With quotes it is a function with a string in it.
+        'u' | 'U' if calls(before, rest, "url") && !rest.get(4..).unwrap_or("").trim_start().starts_with(['"', '\'']) => ')',
+        _ => return first.len_utf8(),
+    };
+    let mut escaped = false;
+    for (i, c) in rest.char_indices().skip(1) {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            _ if c == close => return i + c.len_utf8(),
+            // A string nothing closes ends with its line.
+            '\n' | '\r' | '\x0c' if close != ')' => return i,
+            _ => {}
+        }
+    }
+    rest.len()
+}
+
 /// Whether CSS would read the end of `before` and the start of `after` as one token if nothing stood between them: two
 /// parts of a name (`bl` `ock`), a function (`var` `(`), a number (`1` `.5`, `.` `5`) or a color (`#` `fff`).
 /// `span` `.t` and `.a` `.b` stay the two tokens they are.
 fn joins(before: &str, after: &str) -> bool {
-    let ident = |c: char| !c.is_ascii() || c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '\\');
+    let ident = is_name_char;
     let digit = |c: char| c.is_ascii_digit();
     let fraction = || after.strip_prefix('.').is_some_and(|rest| rest.starts_with(digit));
     let number = || before.rsplit(|c| !ident(c)).next().is_some_and(|word| word.starts_with(digit));
@@ -518,18 +569,23 @@ fn joins(before: &str, after: &str) -> bool {
         || (fraction() && number())
 }
 
-/// `css` without its comments. One between two tokens that would read as one (`joins`) leaves a space.
+/// `css` without its comments; a `/*` in a string or a `url()` starts none (`unit_len`). One between two tokens that
+/// would read as one (`joins`) leaves a space.
 fn strip_comments(css: &str) -> String {
     let mut text = String::with_capacity(css.len());
     let mut rest = css;
-    while let Some(i) = rest.find("/*") {
-        text.push_str(rest.get(..i).unwrap_or(""));
-        rest = rest.get(i + 2..).and_then(|r| r.find("*/").and_then(|j| r.get(j + 2..))).unwrap_or("");
-        if joins(&text, rest) {
-            text.push(' ');
+    while !rest.is_empty() {
+        if let Some(comment) = rest.strip_prefix("/*") {
+            rest = comment.split_once("*/").map_or("", |(_, after)| after);
+            if joins(&text, rest) {
+                text.push(' ');
+            }
+        } else {
+            let (unit, after) = rest.split_at_checked(unit_len(&text, rest)).unwrap_or((rest, ""));
+            text.push_str(unit);
+            rest = after;
         }
     }
-    text.push_str(rest);
     text
 }
 
