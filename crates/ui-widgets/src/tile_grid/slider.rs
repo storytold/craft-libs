@@ -129,13 +129,15 @@ enum Ends {
 /// The tile size slider: a small picture glyph button, a `Slider` over [`TileZoom::range`] and a large picture glyph
 /// button. The value is the factor `TileGrid::zoom` takes; a double click on the slider restores the binding's reset
 /// value, the zoom's default without one. The buttons step `Out` and `In` by the zoom; a `Range` zoom's step is also the slider's arrow and wheel
-/// step, and a `Ladder` zoom's rungs are the slider's marks. The label names the slider.
+/// step, unless [`ThumbnailSlider::button_step`] gives the buttons their own, and a `Ladder` zoom's rungs are the slider's marks. The label names the slider.
 #[derive(crate::contract::Component)]
 pub struct ThumbnailSlider<'a> {
     #[common]
     common: Common,
     value: Bind<'a, f64>,
     zoom: TileZoom,
+    /// What a step button adds or takes, when it is not the zoom's own step.
+    button_step: Option<f64>,
     ends: Ends,
     placed: Option<Placed>,
 }
@@ -143,13 +145,30 @@ pub struct ThumbnailSlider<'a> {
 impl<'a> ThumbnailSlider<'a> {
     /// A slider of the tile size `value` stepping by `zoom`, named `label`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, f64>, zoom: TileZoom) -> Self {
-        ThumbnailSlider { common: Common::new(), value, zoom, ends: Ends::Buttons, placed: None }.label(label)
+        ThumbnailSlider { common: Common::new(), value, zoom, button_step: None, ends: Ends::Buttons, placed: None }.label(label)
     }
 
     /// The slider's track alone, with no step buttons at its ends: a media bin's footer, whose tile size also steps
     /// by the zoom keys (Cmd/Ctrl + / - / 0).
     pub fn bare(label: impl Into<Label>, value: Bind<'a, f64>, zoom: TileZoom) -> Self {
         ThumbnailSlider { ends: Ends::Bare, ..Self::new(label, value, zoom) }
+    }
+
+    /// The factor a press of a step button adds or takes on a `Range` zoom, in place of the zoom's step, which stays
+    /// the slider's: a wide range takes few presses and keeps a fine slider. A `Ladder` steps by its rungs.
+    /// A step that is not a positive number is ignored.
+    #[must_use]
+    pub fn button_step(mut self, step: f64) -> Self {
+        self.button_step = Some(step).filter(|step| step.is_finite() && *step > 0.0);
+        self
+    }
+
+    /// The zoom the step buttons step by.
+    fn button_zoom(&self) -> TileZoom {
+        match (self.zoom, self.button_step) {
+            (TileZoom::Range { min, max, default, .. }, Some(step)) => TileZoom::Range { min, max, step, default },
+            (zoom, _) => zoom,
+        }
     }
 
     fn track(&self, shown: Mixed<f64>, name: Label) -> crate::value_drag::Slider<'static> {
@@ -225,7 +244,7 @@ impl Component for ThumbnailSlider<'_> {
         }
         let current = cx.value().copied().unwrap_or_else(|| self.zoom.default_value());
         for (key, step) in [(OUT, ZoomStep::Out), (IN, ZoomStep::In)] {
-            let next = self.zoom.step(current, step);
+            let next = self.button_zoom().step(current, step);
             if cx.part_activated(key).is_some() && next != current {
                 cx.set(next);
             }
