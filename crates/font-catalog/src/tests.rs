@@ -1983,6 +1983,43 @@ fn the_faces_of_a_suitcase_load_from_one_read_of_its_fork() {
     }
 }
 
+/// Faces of one suitcase loaded one by one, as a font list's previews are, don't each read the whole fork.
+#[test]
+fn a_face_of_a_suitcase_loads_without_reading_the_forks_other_fonts() {
+    use crate::suitcase::tests::FORK_BYTES;
+    fn read<T>(load: impl FnOnce() -> T) -> (T, u64) {
+        let before = FORK_BYTES.get();
+        let loaded = load();
+        (loaded, FORK_BYTES.get() - before)
+    }
+    let root = temp("suitcase-own-font");
+    let _remove = RemoveOnDrop(root.clone());
+    let dir = root.join("fonts");
+    let fonts = [("Regular", 400), ("Medium", 500), ("Bold", 700)].map(|(style, weight)| font(&spec("Case", style, weight)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let size = crate::suitcase::tests::write_suitcase(&dir.join("Case"), &fonts);
+    // What the fork holds beside its fonts: its header, the lengths of its fonts and its map.
+    let rest = size - fonts.iter().map(|font| font.len() as u64).sum::<u64>();
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![dir]);
+    let faces = cat.styles("Case");
+    assert_eq!(faces.len(), 3);
+    for face in &faces {
+        let own = &fonts[face.index as usize];
+        for (call, (loaded, bytes)) in [
+            ("load", read(|| cat.load(face))),
+            ("load_within", read(|| cat.load_within(face, size))),
+            ("load_single", read(|| cat.load_single(face))),
+        ] {
+            assert_eq!(&*loaded.unwrap().bytes, own, "{call} {}", face.style);
+            assert!(bytes <= own.len() as u64 + rest, "{call} {} read {bytes} bytes of {size}", face.style);
+        }
+    }
+    let (refused, bytes) = read(|| cat.load_within(&faces[0], size - 1));
+    assert!(matches!(refused, Err(FontFileError::TooLarge { .. })));
+    assert_eq!(bytes, 0, "a fork over the limit is refused before it is read");
+}
+
 /// The one read of a suitcase is checked against the confined folder, for each face it is for.
 #[cfg(unix)]
 #[test]
