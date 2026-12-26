@@ -1156,6 +1156,33 @@ fn write_embedded_fonts(x: &mut Exp, o: &mut Out) -> Vec<WrittenFont> {
     out
 }
 
+/// The `p:sldId` of each slide, in slide order. A slide keeps the id it was read with while that
+/// id is valid (ECMA-376 Part 1, 19.7.13 ST_SlideId: 256 to 2^31 - 1) and no earlier slide has
+/// it: of two slides sharing one (a copy keeps its original's), the first keeps it. Every other
+/// slide gets an unused id above the highest.
+fn slide_file_ids(p: &Presentation) -> Vec<u32> {
+    const VALID: std::ops::RangeInclusive<u32> = 256..=0x7FFF_FFFF;
+    let mut used = std::collections::HashSet::new();
+    let kept: Vec<Option<u32>> = p.slides.iter().map(|s| s.file_id.filter(|id| VALID.contains(id) && used.insert(*id))).collect();
+    let mut next = used.iter().max().map_or(*VALID.start(), |m| m.saturating_add(1));
+    kept.into_iter()
+        .map(|id| {
+            id.unwrap_or_else(|| {
+                if !VALID.contains(&next) || used.contains(&next) {
+                    // Taken, or past the top of the range: the next free id from here, wrapping round to
+                    // the bottom once, so a run of clashes after a wrap scans each id once.
+                    let from = next.clamp(*VALID.start(), *VALID.end());
+                    next = (from..=*VALID.end()).chain(*VALID.start()..from).find(|i| !used.contains(i)).unwrap_or(*VALID.start());
+                }
+                let id = next;
+                used.insert(id);
+                next = id.saturating_add(1);
+                id
+            })
+        })
+        .collect()
+}
+
 fn presentation_xml(x: &mut Exp, o: &mut Out, masters: &[(u64, String)], notes: Option<&str>, handout: Option<&str>, slides: &[String]) -> Vec<u8> {
     let fonts = write_embedded_fonts(x, o);
     let p = x.p;
@@ -1181,10 +1208,11 @@ fn presentation_xml(x: &mut Exp, o: &mut Out, masters: &[(u64, String)], notes: 
         w.tag("p:handoutMasterId").attr("r:id", h).empty();
         w.close();
     }
+    let slide_ids = slide_file_ids(p);
     if !slides.is_empty() {
         w.open("p:sldIdLst", &[]);
-        for (i, rid) in slides.iter().enumerate() {
-            w.tag("p:sldId").attr("id", 256 + i).attr("r:id", rid).empty();
+        for (id, rid) in slide_ids.iter().zip(slides) {
+            w.tag("p:sldId").attr("id", id).attr("r:id", rid).empty();
         }
         w.close();
     }
@@ -1239,8 +1267,8 @@ fn presentation_xml(x: &mut Exp, o: &mut Out, masters: &[(u64, String)], notes: 
             for (i, (name, list)) in sections.iter().enumerate() {
                 inner.tag("p14:section").attr("name", name).attr("id", craft_drawingml::table::styles::guid(&format!("section:{i}:{name}"))).open();
                 inner.open("p14:sldIdLst", &[]);
-                for si in list {
-                    inner.tag("p14:sldId").attr("id", 256 + si).empty();
+                for id in list.iter().filter_map(|si| slide_ids.get(*si)) {
+                    inner.tag("p14:sldId").attr("id", id).empty();
                 }
                 inner.close();
                 inner.close();

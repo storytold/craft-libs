@@ -639,6 +639,7 @@ fn read_slides(
         let layout =
             part.rels.first("slideLayout").and_then(|r| layout_by_part.get(&craft_opc::normalize(&r.target)).copied()).unwrap_or(fallback_layout);
         let mut slide = read_slide(imp, &part, doc, *id, layout);
+        slide.file_id = Some(*file_id);
         if let Some(notes) = slide_notes(imp, &part, &mut owned_parts) {
             slide.notes = notes;
             slide.has_notes_slide = true;
