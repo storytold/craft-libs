@@ -59,7 +59,17 @@ impl OpenAiVision {
         if !(lower.starts_with("http://") || lower.starts_with("https://")) {
             return Err(VlmError::InvalidRequest("the endpoint must start with http:// or https://".into()));
         }
-        Ok(format!("{}/chat/completions", endpoint.trim_end_matches('/')))
+        // Append the route to the path, before any query string: an Azure endpoint carries
+        // `?api-version=…` and the route has to sit in front of it.
+        let (base, query) = match endpoint.split_once('?') {
+            Some((base, query)) => (base, Some(query)),
+            None => (endpoint, None),
+        };
+        let base = base.trim_end_matches('/');
+        Ok(match query {
+            Some(query) => format!("{base}/chat/completions?{query}"),
+            None => format!("{base}/chat/completions"),
+        })
     }
 
     fn body(&self, request: &crate::request::ValidatedImage<'_>) -> Result<Vec<u8>, VlmError> {
@@ -97,8 +107,7 @@ impl Recognizer for OpenAiVision {
             .client
             .post_json(&url, self.token.as_deref(), &body, MAX_RESPONSE_BYTES)
             .map_err(|error: HttpError| VlmError::Http(error.message().to_string()))?;
-        let value: Json =
-            serde_json::from_slice(&bytes).map_err(|error| VlmError::BadResponse(format!("the reply is not JSON: {error}")))?;
+        let value: Json = serde_json::from_slice(&bytes).map_err(|error| VlmError::BadResponse(format!("the reply is not JSON: {error}")))?;
         parse_completion(&value)
     }
 }
@@ -114,11 +123,7 @@ pub fn parse_completion(value: &Json) -> Result<String, VlmError> {
     let text = match content {
         Json::String(text) => text.clone(),
         // Some compatible servers answer with an array of typed parts.
-        Json::Array(parts) => parts
-            .iter()
-            .filter_map(|part| part.get("text").and_then(Json::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        Json::Array(parts) => parts.iter().filter_map(|part| part.get("text").and_then(Json::as_str)).collect::<Vec<_>>().join("\n"),
         _ => return Err(VlmError::BadResponse("message.content is not text".into())),
     };
     let text = clean_text(&text, MAX_ANSWER_CHARS);
@@ -161,11 +166,8 @@ pub fn is_loopback(endpoint: &str) -> bool {
     let Some((_, rest)) = trimmed.split_once("://") else { return false };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host_port = authority.rsplit('@').next().unwrap_or("");
-    let host = if let Some(rest) = host_port.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        host_port.split(':').next().unwrap_or("")
-    };
+    let host =
+        if let Some(rest) = host_port.strip_prefix('[') { rest.split(']').next().unwrap_or("") } else { host_port.split(':').next().unwrap_or("") };
     host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
@@ -175,7 +177,7 @@ mod tests {
     use crate::http::HttpError;
     use std::sync::Mutex;
 
-    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1];
 
     #[derive(Default)]
     struct FakeHttp {
@@ -219,6 +221,20 @@ mod tests {
     }
 
     #[test]
+    fn a_query_bearing_endpoint_keeps_its_query_after_the_completion_path() {
+        let client = Arc::new(FakeHttp { reply: reply("x"), ..Default::default() });
+        let adapter = OpenAiVision::with_client(
+            "https://resource.openai.azure.com/openai/deployments/qwen-vl?api-version=2024-02-01",
+            Some("secret".into()),
+            "qwen-vl",
+            client.clone(),
+        );
+        adapter.recognize(&VisionRequest { image: PNG, media_type: "image/png", prompt: "read" }).expect("answer");
+        let calls = client.calls.lock().expect("calls");
+        assert_eq!(calls[0].0, "https://resource.openai.azure.com/openai/deployments/qwen-vl/chat/completions?api-version=2024-02-01");
+    }
+
+    #[test]
     fn a_truncated_completion_is_refused() {
         let client = Arc::new(FakeHttp {
             reply: json!({"choices": [{"message": {"content": "partial"}, "finish_reason": "length"}]}).to_string().into_bytes(),
@@ -237,9 +253,7 @@ mod tests {
     fn hostile_image_bytes_never_reach_the_transport() {
         let client = Arc::new(FakeHttp { reply: reply("x"), ..Default::default() });
         let adapter = OpenAiVision::with_client("https://api.example.com/v1", None, "m", client.clone());
-        let error = adapter
-            .recognize(&VisionRequest { image: b"<html>", media_type: "image/png", prompt: "read" })
-            .expect_err("refused");
+        let error = adapter.recognize(&VisionRequest { image: b"<html>", media_type: "image/png", prompt: "read" }).expect_err("refused");
         assert!(matches!(error, VlmError::InvalidRequest(_)));
         assert!(client.calls.lock().expect("calls").is_empty());
     }

@@ -84,6 +84,34 @@ impl Recognizer for FakeRecognizer {
         if answer.is_empty() {
             return Err(VlmError::Unavailable("the fake recognizer has no answer left".into()));
         }
-        Ok(clean_text(&answer, MAX_ANSWER_CHARS))
+        let cleaned = clean_text(&answer, MAX_ANSWER_CHARS);
+        if cleaned.is_empty() {
+            return Err(VlmError::BadResponse("the model returned an empty answer".into()));
+        }
+        Ok(cleaned)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1];
+
+    fn request() -> VisionRequest<'static> {
+        VisionRequest { image: PNG, media_type: "image/png", prompt: "read the table" }
+    }
+
+    #[test]
+    fn a_whitespace_only_answer_is_refused_like_a_real_backend() {
+        let fake = FakeRecognizer::new(" \n\t");
+        assert!(matches!(fake.recognize(&request()), Err(VlmError::BadResponse(_))));
+    }
+
+    #[test]
+    fn an_exhausted_script_is_an_error() {
+        let fake = FakeRecognizer::scripted(["one"]);
+        assert_eq!(fake.recognize(&request()).expect("first"), "one");
+        assert!(matches!(fake.recognize(&request()), Err(VlmError::Unavailable(_))));
     }
 }
