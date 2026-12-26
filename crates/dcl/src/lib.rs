@@ -15,6 +15,37 @@
 //! Quoted text decodes the DCL escapes for quotes, backslashes, newlines, and tabs.
 //! Any other backslash sequence is an error. `//` and `/* */` comments are ignored outside
 //! strings. A diagnostic carries a 1-based line and column.
+//!
+//! # Supported subset
+//!
+//! This parser accepts a subset of DCL, not the whole language.
+//!
+//! ## ASCII only
+//!
+//! The source must be ASCII. Any byte of 128 or more is an error, wherever it appears: in a
+//! name, a quoted value or label, an `@include` path, a `//` or `/* */` comment, or between
+//! tokens. The text is not decoded as another encoding, and a comment does not make non-ASCII
+//! text acceptable. Convert the text to ASCII before parsing. A column counts one ASCII byte.
+//!
+//! Names start with an ASCII letter and continue with ASCII letters, digits, and `_`. Raw control
+//! characters in quoted text are an error, except tab and line feed. In quoted text, a carriage
+//! return followed by a line feed is read as one line feed; a lone carriage return is an error.
+//!
+//! ## Numbers
+//!
+//! A number is an attribute value only. The grammar is an optional `-`, one or more digits, and
+//! then optionally a `.` with zero or more digits.
+//!
+//! - Without a `.`, the value is [`AttributeValue::Int`], a signed 32-bit integer. A value
+//!   outside that range is an error. Leading zeros are allowed and read as decimal: `007` is 7.
+//! - With a `.`, the value is [`AttributeValue::Real`], an `f64`. `1.` is a real, 1.0. A value
+//!   that does not fit a finite `f64` is an error.
+//! - A number longer than [`MAX_STRING_BYTES`] bytes is an error.
+//!
+//! These forms are errors: a leading `+` or `.` (`+1`, `.5`, `-.5`), an exponent (`1e3`), a
+//! hexadecimal or digit-separated number (`0x10`, `1_0`), and a number followed by letters or
+//! another `.` (`12abc`, `1.5.2`). A word value, such as `true` or `Left`, uses only letters and
+//! digits, so `a_b` is an error there.
 
 /// Largest source the parser will scan, in bytes.
 pub const MAX_INPUT_BYTES: usize = 1 << 20;
