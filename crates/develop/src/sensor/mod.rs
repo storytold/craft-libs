@@ -159,17 +159,17 @@ impl RawDevelopExt for RawImage {
     }
 
     fn develop(&self, method: Method) -> Result<Rgb32f> {
-        Ok(develop_full(self, self.normalized()?, method, None))
+        Ok(develop_full(self, self.normalized()?, method, None, GUARD_CLIP))
     }
 
     fn develop_balanced(&self, method: Method, wb: [f32; 3]) -> Result<Rgb32f> {
-        Ok(develop_full(self, self.normalized()?, method, Some(wb)))
+        Ok(develop_full(self, self.normalized()?, method, Some(wb), GUARD_CLIP))
     }
 
     fn develop_balanced_masked(&self, method: Method, wb: [f32; 3], clip: f32) -> Result<(Rgb32f, Option<Vec<u8>>)> {
         let n = self.normalized()?;
         let mask = raw_clip_mask(self, &n, method, clip);
-        Ok((develop_full(self, n, method, Some(wb)), mask))
+        Ok((develop_full(self, n, method, Some(wb), clip), mask))
     }
 
     fn finish_demosaiced(&self, mut rgb: Rgb32f) -> Rgb32f {
@@ -198,12 +198,19 @@ impl RawDevelopExt for RawImage {
     }
 }
 
-fn develop_full(raw: &RawImage, mut n: Normalized, method: Method, wb: Option<[f32; 3]>) -> Rgb32f {
+/// Samples at or above this level count as clipped for the X-Trans demosaic when the caller names no clip level.
+const GUARD_CLIP: f32 = 0.99;
+
+fn develop_full(raw: &RawImage, mut n: Normalized, method: Method, wb: Option<[f32; 3]>, clip: f32) -> Rgb32f {
+    let clipped = demosaic::clipped_samples(&n, method, clip);
     let gains = wb.and_then(balance_gains).filter(|&gains| scale_mosaic(&mut n, method, gains));
     let window =
         if raw.opcodes.list3.is_empty() && method == Method::Ahd { demosaic::ahd_window(&n, raw.develop_crop(n.width, n.height)) } else { None };
     let windowed = window.is_some();
-    let mut rgb = window.unwrap_or_else(|| demosaic(&n, method));
+    let mut rgb = window.unwrap_or_else(|| match &clipped {
+        Some(c) => demosaic::demosaic_clipped(&n, method, c),
+        None => demosaic(&n, method),
+    });
     drop(n);
     if let Some(gains) = gains {
         par_rows(&mut rgb.data, rgb.width, |_, row| {

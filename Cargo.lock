@@ -2593,6 +2593,7 @@ dependencies = [
  "craft-color-transform",
  "craft-crop-geom",
  "craft-develop-model",
+ "craft-jpeg",
  "craft-raw",
  "craft-render-parity",
  "craft-testkit",
