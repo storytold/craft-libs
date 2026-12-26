@@ -564,7 +564,7 @@ impl<'a> TextStyleOptions<'a> {
                     StyleAttribute::Kerning => include_row(ui, &words, columns, attribute, on, |ui| {
                         let shown = c.kerning.map(kerning_shown);
                         let side = if shares {
-                            mark(GlyphLabel::icon(IconId::new("text_cursor")), Some(cw.kerning.clone()), FieldLayout::Inside)
+                            mark(GlyphLabel::icon(IconId::new("text_cursor")), Some(cw.kerning_hint.clone()), FieldLayout::Inside)
                         } else {
                             text_side(&cw.kerning)
                         };
