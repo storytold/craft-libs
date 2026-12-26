@@ -515,3 +515,55 @@ fn a_link_to_a_bare_fragment_stays_an_internal_fragment_and_a_web_link_stays_ext
     assert!(links.contains(&("#_ftn1", false)), "{links:?}");
     assert!(links.contains(&("https://example.com/", true)), "{links:?}");
 }
+
+/// The core properties a file states besides the ones edited in File ▸ Properties — its
+/// language, status, identifier, version and when it was last printed — are kept on a save.
+#[test]
+fn core_properties_survive_a_save() {
+    let mut p = deck();
+    p.props.title = "Bericht".into();
+    p.props.language = "de-DE".into();
+    p.props.content_status = "Final".into();
+    p.props.identifier = "urn:example:42".into();
+    p.props.version = "3.1".into();
+    p.props.last_printed = "2026-11-30T08:15:00Z".into();
+    let bytes = craft_pptx::export(&p, &Plain).unwrap();
+    let back = craft_pptx::import(&bytes, &Plain).unwrap();
+    assert_eq!(back.props, p.props);
+    // Left empty, they are not written.
+    let bytes = craft_pptx::export(&deck(), &Plain).unwrap();
+    let back = craft_pptx::import(&bytes, &Plain).unwrap();
+    assert_eq!(back.props, craft_pptx::Properties::default());
+    // `cp:lastPrinted` is an xsd:dateTime: the end of a day, `24:00:00`, is kept, and a date with
+    // no time is not written.
+    for (value, kept) in [
+        ("2026-11-30T24:00:00Z", true),
+        ("2026-11-30T24:00:00.000Z", true),
+        (" 2026-11-30T08:15:00Z\n", true),
+        ("2026-11-30", false),
+        ("2026-11-30T25:00:00Z", false),
+        ("2026-11-30T24:00:00.5Z", false),
+        ("2026-11-30T08:15:00+03:00", true),
+        ("2026-11-30T08:15:00.25", true),
+        ("2026-11-30T08:15:00garbage", false),
+        ("2026-11-30T24:00:00garbage", false),
+        ("2026-11-30T08:15:00+3:00", false),
+        ("2026-11-30T08:15:00+14:00", true),
+        ("2026-11-30T08:15:00-14:00", true),
+        ("2026-11-30T08:15:00+14:01", false),
+        ("2026-11-30T08:15:00-14:01", false),
+        ("2026-02-31T08:15:00Z", false),
+        ("2026-02-31T24:00:00Z", false),
+        ("2026-02-29T08:15:00Z", false),
+        ("2028-02-29T08:15:00Z", true),
+        ("2026-02-28T24:00:00Z", true),
+        // A non-ASCII letter where the year is: not written, and no panic.
+        ("aaaéaaaaaT08:15:00", false),
+        ("2026-1é-3T08:15:00", false),
+    ] {
+        let mut p = deck();
+        p.props.last_printed = value.into();
+        let back = craft_pptx::import(&craft_pptx::export(&p, &Plain).unwrap(), &Plain).unwrap();
+        assert_eq!(back.props.last_printed, if kept { value } else { "" }, "{value}");
+    }
+}

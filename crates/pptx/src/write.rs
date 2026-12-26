@@ -523,6 +523,51 @@ fn valid_date(s: &str) -> bool {
     }
 }
 
+/// Whether `s` is a whole `xsd:dateTime` (`cp:lastPrinted`): a date and a time, not a date
+/// alone, then an optional fraction of a second and an optional zone (`Z` or `+hh:mm`), and
+/// nothing else, read after the XML whitespace around it as XML Schema collapses it. `24:00:00`
+/// ends the day, as XML Schema allows, with no fraction of a second other than zeros.
+fn valid_date_time(s: &str) -> bool {
+    let s = s.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
+    if s.as_bytes().get(10) != Some(&b'T') || s.get(19..).is_none() {
+        return false;
+    }
+    let mut rest = &s[19..];
+    let mut fraction_zero = true;
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return false;
+        }
+        fraction_zero = fraction.bytes().take(digits).all(|b| b == b'0');
+        rest = &fraction[digits..];
+    }
+    let zone_ok = match rest.as_bytes() {
+        [] | [b'Z'] => true,
+        [b'+' | b'-', h1, h2, b':', m1, m2] => {
+            [h1, h2, m1, m2].iter().all(|b| b.is_ascii_digit())
+                && match (rest[1..3].parse::<u32>(), rest[4..6].parse::<u32>()) {
+                    // `±14:00` is the widest offset XML Schema allows.
+                    (Ok(h), Ok(m)) => m <= 59 && (h < 14 || (h == 14 && m == 0)),
+                    _ => false,
+                }
+        }
+        _ => false,
+    };
+    if !zone_ok {
+        return false;
+    }
+    // `valid_date` checks the ranges; chrono checks the day is in its month (no February 31).
+    let n = |r: std::ops::Range<usize>| s.get(r).and_then(|v| v.parse().ok());
+    let in_calendar = matches!((n(0..4), n(5..7), n(8..10)), (Some(y), Some(m), Some(d))
+        if chrono::NaiveDate::from_ymd_opt(y as i32, m, d).is_some());
+    in_calendar
+        && match s.get(11..19) {
+            Some("24:00:00") => fraction_zero && valid_date(&format!("{}00:00:00", &s[..11])),
+            _ => valid_date(&s[..19]),
+        }
+}
+
 /// A copy of the presentation with every slide pointing at a layout that exists.
 fn sanitized<'p>(p: &'p Presentation, defaults: &dyn Defaults) -> std::borrow::Cow<'p, Presentation> {
     let mut need = p.masters.is_empty() || p.masters.iter().any(|m| m.layouts.is_empty());
@@ -1345,6 +1390,10 @@ fn core_xml(p: &Presentation) -> Vec<u8> {
         ("dc:description", &pr.comments),
         ("cp:category", &pr.category),
         ("cp:lastModifiedBy", &pr.last_modified_by),
+        ("dc:language", &pr.language),
+        ("cp:contentStatus", &pr.content_status),
+        ("dc:identifier", &pr.identifier),
+        ("cp:version", &pr.version),
     ] {
         if !v.is_empty() {
             w.leaf(tag, &[], v);
@@ -1359,6 +1408,10 @@ fn core_xml(p: &Presentation) -> Vec<u8> {
             w.text(v);
             w.close();
         }
+    }
+    // An xsd:dateTime with no type attribute (ECMA-376 Part 2, 11.1).
+    if valid_date_time(&pr.last_printed) {
+        w.leaf("cp:lastPrinted", &[], &pr.last_printed);
     }
     w.close();
     w.into_bytes()

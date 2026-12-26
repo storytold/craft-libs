@@ -1023,6 +1023,16 @@ pub struct Properties {
     pub modified: String,
     pub last_modified_by: String,
     pub revision: u32,
+    /// `dc:language`: the language of the content, as a tag (`de-DE`).
+    pub language: String,
+    /// `cp:contentStatus`: the status, such as Draft or Final.
+    pub content_status: String,
+    /// `dc:identifier`: an identifier of the presentation.
+    pub identifier: String,
+    /// `cp:version`: the version number, as text.
+    pub version: String,
+    /// `cp:lastPrinted`: when it was last printed, as written.
+    pub last_printed: String,
 }
 
 /// One typeface embedded in the presentation (`p:embeddedFont`). Each slot is a font file in
