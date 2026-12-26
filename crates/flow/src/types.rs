@@ -1035,6 +1035,9 @@ pub struct TableExtra {
     /// Its columns run right to left: the first stands at the right edge (Word's
     /// `w:bidiVisual`, ODT's `style:writing-mode="rl-tb"` on the table, RTF's `\taprtl`).
     pub rtl: bool,
+    /// Where it floats, with the text around it (Word's `w:tblpPr`, RTF's `\tposx` and the words
+    /// around it).
+    pub float: Option<craft_wordmodel::props::TableFloat>,
 }
 
 // Each cell `FTable::insert_covered` walks past to find a grid column.

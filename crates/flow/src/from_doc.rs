@@ -1490,10 +1490,13 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
             space: [t.props.space_before, t.props.space_after],
             header_rows: t.rows.iter().take_while(|r| r.props.header).count(),
             rtl: t.props.bidi_visual,
+            float: t.props.float,
         }
     });
-    // The others still get its direction (RTF's `\taprtl`), when it runs right to left.
-    let extra = extra.or_else(|| t.props.bidi_visual.then(|| super::types::TableExtra { rtl: true, ..Default::default() }));
+    // The others still get its direction and where it floats (RTF's `\taprtl` and `\tposx`), when
+    // it runs right to left or floats.
+    let placed = t.props.bidi_visual || t.props.float.is_some();
+    let extra = extra.or_else(|| placed.then(|| super::types::TableExtra { rtl: t.props.bidi_visual, float: t.props.float, ..Default::default() }));
     // Kept whole for formats that ask for it: its header rows count even without the rest.
     let extra = extra.map(Box::new);
     let kept = (tracked.paras && depth == 0).then(|| doc.kept.of("odt").and_then(|k| k.table(t)).cloned()).flatten();
