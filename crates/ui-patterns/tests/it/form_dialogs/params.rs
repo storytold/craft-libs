@@ -2178,6 +2178,147 @@ fn a_length_row_reads_with_its_codec() {
     assert!(plain.zip(coded).is_some_and(|(plain, coded)| coded > plain), "the codec read the typed text: {plain:?} against {coded:?}");
 }
 
+/// A length row that keeps the typed unit shows its value in that unit once the entry is committed and reads the next
+/// bare number in it, while the stored value stays in the stored unit (photocraft#29451).
+#[trial]
+fn a_length_row_keeps_the_typed_unit() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0);
+    let params = vec![Param::number("width", "Width", 50.5, 1.0, 2).length(lengths).length_decimals(2).keep_typed_unit()];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params.clone(), &values);
+    let shows = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|run| run.text == text);
+    assert!((shows(&fixture, "50.5") || shows(&fixture, "50,5")) && shows(&fixture, "px"), "the row opens in its own unit, with its decimals");
+    let mut enter = |text: &str| {
+        let field = fixture.by_label("Width").expect("the length row");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+        (values.borrow().number("width").expect("a value"), shows(&fixture, "in"))
+    };
+    let (typed, kept) = enter("2in");
+    assert!((typed - 144.0).abs() < 1e-6 && kept, "2in is 144 px and stays in inches: {typed}");
+    let (bare, kept) = enter("3");
+    assert!((bare - 216.0).abs() < 1e-6 && kept, "a bare 3 is 3 in: {bare}");
+    // The unit is a field of the row: a length unit is taken, another kind is refused.
+    let mut fields = values.borrow().clone();
+    set_param_field(&params, &mut fields, "width.unit", json!("centimetres")).expect("a length unit");
+    assert!(set_param_field(&params, &mut fields, "width.unit", json!("degrees")).is_err(), "an angle is no length");
+    assert_eq!(fields.number("width"), Some(bare), "the unit leaves the stored value");
+}
+
+/// A row keeps a typed unit only with a length and no codec: otherwise it has no unit key, automation refuses the
+/// unit, and the edits of a row that keeps one carry the unit it held before.
+#[trial]
+fn a_kept_typed_unit_needs_a_length_and_no_codec() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0);
+    let coded = craft_behavior::NumberCodec::new(craft_behavior::Reader::new().bare(2.0), 2);
+    let plain = Param::number("plain", "Plain", 1.0, 0.0, 2).keep_typed_unit();
+    let with_codec = Param::number("coded", "Coded", 1.0, 0.0, 2).length(lengths).codec(coded).keep_typed_unit();
+    let late = Param::number("late", "Late", 1.0, 0.0, 2).keep_typed_unit().length(lengths);
+    assert_eq!((plain.unit_key(), with_codec.unit_key(), late.unit_key()), (None, None, Some("late.unit")));
+    let params = vec![plain, with_codec, late];
+    let mut fields = DialogFields::new();
+    for field in ["plain.unit", "coded.unit"] {
+        assert!(set_param_field(&params, &mut fields, field, json!("inches")).is_err(), "{field} is no unit field");
+    }
+    set_param_field(&params, &mut fields, "late.unit", json!("inches")).expect("a length row takes its unit");
+    // Units of the row's own come first.
+    let units = || vec![NumberUnit::new("cm", UnitKind::Centimetres, "Centimeters", 72.0 / 2.54)];
+    let menu = Param::number_with_units("menu", "Menu", 1.0, 1.0, 2, units()).length(lengths).keep_typed_unit();
+    let shared = Param::number_in_units("shared", "Shared", 1.0, 1.0, 2, "units", units()).length(lengths).keep_typed_unit();
+    assert_eq!((menu.unit_key(), shared.unit_key()), (Some("menu.unit"), None));
+    let params = vec![menu, shared];
+    for field in ["menu.unit", "shared.unit"] {
+        assert!(set_param_field(&params, &mut fields, field, json!("inches")).is_err(), "inches is no unit of {field}");
+    }
+
+    let row = Param::number("width", "Width", 50.5, 1.0, 2).length(lengths).keep_typed_unit();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let (mut fixture, log) = logged_rows(vec![row], &values, false);
+    let field = fixture.by_label("Width").expect("the length row");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("2in").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().text("width.unit"), Some("inches"));
+    let ended = log.borrow().iter().find_map(|event| match event {
+        EditEvent::Commit { before: craft_behavior::Mixed::Same(before), after, .. }
+        | EditEvent::Set { before: craft_behavior::Mixed::Same(before), after, .. } => Some((before.clone(), after.clone())),
+        _ => None,
+    });
+    let (before, after) = ended.expect("the entry is an edit");
+    assert_eq!(before.text("width.unit"), None, "the unit before the edit is the one the row held");
+    assert_eq!(after.text("width.unit"), Some("inches"));
+    assert_eq!(before.number("width"), Some(50.5));
+
+    // A mixed unit is still marked mixed before the edit.
+    let row = Param::number("width", "Width", 50.5, 1.0, 2).length(lengths).keep_typed_unit();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set_mixed("width.unit");
+    let (mut fixture, log) = logged_rows(vec![row], &values, false);
+    let field = fixture.by_label("Width").expect("the length row");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("2in").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!values.borrow().is_mixed("width.unit"), "the typed unit answers the mark");
+    let marked = log.borrow().iter().find_map(|event| match event {
+        EditEvent::Commit { before: craft_behavior::Mixed::Same(before), .. }
+        | EditEvent::Set { before: craft_behavior::Mixed::Same(before), .. } => Some(before.is_mixed("width.unit")),
+        _ => None,
+    });
+    assert_eq!(marked, Some(true));
+}
+
+/// Automation takes only a kept unit the row can convert to: inches on a pixel row without a usable resolution is
+/// refused, the row's own unit and a convertible one are taken.
+#[trial]
+fn a_kept_typed_unit_must_convert_to_the_stored_unit() {
+    use craft_ui::runtime::env::LengthUnits;
+    let row = |pixels_per_inch: f64, stored: UnitKind| {
+        Param::number("width", "Width", 1.0, 0.0, 2).length(LengthUnits::new(stored, stored, pixels_per_inch)).keep_typed_unit()
+    };
+    let mut fields = DialogFields::new();
+    for ppi in [0.0, -72.0, f64::NAN, f64::INFINITY] {
+        let params = vec![row(ppi, UnitKind::Pixels)];
+        assert!(set_param_field(&params, &mut fields, "width.unit", json!("inches")).is_err(), "inches need pixels per inch, not {ppi}");
+        set_param_field(&params, &mut fields, "width.unit", json!("pixels")).expect("the stored unit always converts");
+        assert!(set_param_field(&params, &mut fields, "width.unit", json!("degrees")).is_err(), "an angle is no length");
+    }
+    let params = vec![row(0.0, UnitKind::Inches)];
+    set_param_field(&params, &mut fields, "width.unit", json!("centimetres")).expect("lengths convert without pixels");
+    assert!(set_param_field(&params, &mut fields, "width.unit", json!("pixels")).is_err(), "pixels need a resolution");
+    let params = vec![row(96.0, UnitKind::Pixels)];
+    set_param_field(&params, &mut fields, "width.unit", json!("inches")).expect("a usable resolution converts");
+    // The unit goes with the row's key: a key changed after the opt-in leaves neither name writable.
+    let mut renamed = row(96.0, UnitKind::Pixels);
+    renamed.key = "height".into();
+    assert_eq!(renamed.unit_key(), None);
+    let params = vec![renamed];
+    for field in ["width.unit", "height.unit"] {
+        assert!(set_param_field(&params, &mut fields, field, json!("inches")).is_err(), "{field} is no unit field of the renamed row");
+    }
+}
+
+/// The row's step and unit label go with its own unit: a kept typed unit steps by its own step, by one on a whole-only
+/// row, after its symbol.
+#[trial]
+fn a_kept_typed_unit_steps_by_its_own_step() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0);
+    for (whole, inches) in [(false, 2.1), (true, 3.0)] {
+        let row = Param::number("width", "Width", 10.0, 5.0, 2).length(lengths).unit_label("dots").keep_typed_unit();
+        let row = if whole { row.whole_only() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_label("Width").expect("the length row");
+        fixture.click(&field).settle();
+        let width = || values.borrow().number("width").expect("a value");
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert!((width() - 15.0).abs() < 1e-6, "the row's own step in its own unit, whole {whole}: {}", width());
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("2in").key(Key::Enter, Modifiers::NONE).settle();
+        let field = fixture.by_label("Width").expect("the length row");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert!((width() - inches * 72.0).abs() < 1e-6, "the inch's step, whole {whole}: {}", width());
+        assert!(!fixture.texts().iter().any(|run| run.text == "dots"), "inches are not labelled with the row's own unit");
+    }
+}
+
 // A popup-slider range row reads typed text with the row's codec when it has one (photocraft#19646).
 #[trial]
 fn a_popup_range_row_reads_with_its_codec() {
