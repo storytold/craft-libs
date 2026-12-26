@@ -2118,3 +2118,23 @@ fn a_draft_that_takes_no_press_is_drawn_by_the_overlay_alone() {
     assert!(!painted_through(&mut pen, middle), "a draft that takes no press is not drawn by the pen");
     assert_eq!(pen.draft().knots.len(), 3, "and stays open");
 }
+
+// With Rubber Band on, hovering a segment of the draft previews the curve the click makes there: an anchor inserted in
+// the segment, not one appended after the last anchor.
+#[trial]
+fn the_rubber_band_over_a_segment_of_the_draft_is_the_curve_the_click_inserts() {
+    let mut pen = curvature_drawing();
+    pen.fixture.tool_mut().path_options(options_with(true));
+    let on = point_on(&pen.draft(), 1, 0.5);
+    let at = pen.at(on.x, on.y);
+    pen.move_to(at, Modifiers::NONE);
+    let shown = dashes_of(&painted(&mut pen));
+    assert!(!shown.is_empty(), "a preview shows over the segment");
+    pen.click(at, Modifiers::NONE);
+    let solved = pen.draft();
+    assert_eq!(solved.knots.len(), 6, "the click inserted an anchor");
+    for i in 0..5 {
+        let curve = cubic(&pen, &solved.knots[i], &solved.knots[i + 1]);
+        assert!(gap_along(&curve, &shown) < 6.0, "the preview runs along segment {i} of the curve the click made: {shown:?}");
+    }
+}

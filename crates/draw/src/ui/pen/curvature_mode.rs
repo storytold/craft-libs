@@ -186,7 +186,12 @@ impl PenTool {
             if let Some(preview) = self.alt_preview(draft, &pointer, view, super::tool::reach(cx)) {
                 dashed_draft(draw, look, &preview, view);
             } else {
-                let line = preview_curve(draft, self.kept, view, cx.snap(view.to_doc(pointer.pos)), !alt_corner);
+                // The click makes the curve `press_curve` makes: an anchor inserted on a segment, else one appended.
+                let mut next = draft.clone();
+                if self.insert_on_segment(&mut next, &pointer, view, super::tool::reach(cx), alt_corner).is_none() {
+                    next.knots.push(Knot { smooth: !alt_corner, ..Knot::corner(cx.snap(view.to_doc(pointer.pos))) });
+                }
+                let line = preview_curve(next, self.kept, view);
                 draw.dashed(&line, Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
             }
         }
@@ -222,15 +227,13 @@ fn dashed_draft(draw: &Draw<'_>, look: &PenStyle, draft: &EditSubpath, view: &Ca
     }
 }
 
-/// The screen line of the curve the next click would draw: the draft with a smooth anchor at `at`, the document
-/// point the click puts it (snapped), and its handles reflowed, over every segment that click changes. The first
-/// `kept` anchors keep their handles, so the line starts at the last of them, where a resumed draft carries on from,
-/// and at the first anchor with none kept.
-fn preview_curve(draft: &EditSubpath, kept: usize, view: &CanvasView, at: Point, smooth: bool) -> Vec<Pos2> {
-    let mut next = draft.clone();
-    next.knots.push(Knot { smooth, ..Knot::corner(at) });
+/// The screen line of the curve the next click would draw: `next`, the draft with the click's smooth anchor added
+/// (inserted or appended, as `press_curve` does), its handles reflowed, over every segment that click changes. The
+/// first `kept` anchors keep their handles, so the line starts at the last of them, where a resumed draft carries on
+/// from, and at the first anchor with none kept.
+fn preview_curve(mut next: EditSubpath, kept: usize, view: &CanvasView) -> Vec<Pos2> {
     next.reflow_kept(kept);
-    // `kept` counts anchors of `draft`, and `next` has one more than `draft`, so the start is within range.
+    // `kept` counts anchors of the draft, and `next` has one more than the draft, so the start is within range.
     let from = kept.saturating_sub(1).min(next.knots.len() - 1);
     let mut line = Vec::new();
     for pair in next.knots[from..].windows(2) {
