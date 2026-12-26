@@ -23,6 +23,7 @@ pub struct CropPresetList<'a> {
     #[prop]
     selection_entry: bool,
     /// Shows Selection as the chosen entry (`CropTool::shows_selection_entry`); it takes effect with the entry offered.
+    /// The stored ratio or size then does not show, and goes with the first pick.
     #[prop]
     selection_chosen: bool,
 }
@@ -78,6 +79,10 @@ impl<'a> CropPresetList<'a> {
         let words = env.words::<CropBarWords>();
         let units = env.units();
         let has_document = document.size.width > 0.0 && document.size.height > 0.0;
+        let stored = settings.clone();
+        if selection_chosen {
+            settings.clear();
+        }
         let mut entries = Vec::new();
         if selection_entry {
             entries.push(Entry::new(CropPresetChoice::Selection, words.selection.clone()));
@@ -102,14 +107,20 @@ impl<'a> CropPresetList<'a> {
         let pick = Select::new(words.presets.clone(), Bind::given(current), &entries).show(ui);
         let response = pick.response().clone();
         let mut out = CropPresetListOutput { response, ratio: None, new_preset: false, delete_preset: false, selection: false };
-        let Some(choice) = pick.value().copied() else { return out };
+        let choice = pick.value().copied();
         match choice {
-            CropPresetChoice::NewPreset => out.new_preset = true,
-            CropPresetChoice::DeletePreset => out.delete_preset = true,
-            choice => {
+            None | Some(CropPresetChoice::NewPreset | CropPresetChoice::DeletePreset) => {
+                out.new_preset = choice == Some(CropPresetChoice::NewPreset);
+                out.delete_preset = choice == Some(CropPresetChoice::DeletePreset);
+                *settings = stored;
+            }
+            Some(choice) => {
                 out.selection = choice == CropPresetChoice::Selection;
-                if settings.choose(choice, document, user_presets) {
-                    out.ratio = Some(CropRatioChange { editing: false });
+                settings.choose(choice, document, user_presets);
+                // The bar has already emptied the fields while Selection is chosen: a pick counts even when it leaves
+                // them so, or the stored ratio or size would come back.
+                if *settings != stored || (selection_chosen && !out.selection) {
+                    out.ratio = Some(CropRatioChange { editing: false, cancelled: false });
                 }
             }
         }

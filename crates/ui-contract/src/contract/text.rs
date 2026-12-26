@@ -526,12 +526,12 @@ impl<C: Component> PartsCx<'_, C> {
 }
 
 /// Serves the AccessKit requests aimed at the text part: `SetTextSelection` moves the selection, `SetValue` replaces
-/// the draft and commits it, and `ReplaceSelectedText` replaces the selection as typed text does and commits the
-/// draft. The requests apply in the order they came. A selection's character indices refer to the text AccessKit last
-/// read, composing text included; edits made earlier in the same pass (input method edits and replacements, each at
-/// the range it changed) shift them onto the draft. Input method edits from before a selection request apply at the
-/// selection they were made in. Returns whether a request set the selection or the caret, which focus arriving in
-/// this pass then keeps.
+/// the draft and commits it (a value none of which fits the UTF-16 budget changes nothing), and `ReplaceSelectedText`
+/// replaces the selection as typed text does and commits the draft. The requests apply in the order they came. A
+/// selection's character indices refer to the text AccessKit last read, composing text included; edits made earlier in
+/// the same pass (input method edits and replacements, each at the range it changed) shift them onto the draft. Input
+/// method edits from before a selection request apply at the selection they were made in. Returns whether a request
+/// set the selection or the caret, which focus arriving in this pass then keeps.
 fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, decl: &TextPart, read_only: bool) -> bool {
     let (ctx, id) = (core.ctx.clone(), core.id);
     let mut selected = false;
@@ -583,9 +583,11 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
             }
         } else if let Some(text) = text_access::requested_value(&request)
             && !read_only
+            // A value none of which fits the UTF-16 budget is refused: the request changes nothing.
+            && let Some(text) = utf16_insert("", 0..0, &text, decl.options.max_utf16_units)
         {
-            end_composition(&ctx, state, widget, decl, place, edits);
-            let text = if let Some(limit) = decl.options.max_utf16_units { utf16_insert("", 0..0, &text, Some(limit)).to_owned() } else { text };
+            end_composition(&ctx, state, widget, decl, place, edits, false);
+            let text = text.to_owned();
             edits.extend(Splice::diff(state.draft.as_deref().unwrap_or(&decl.shown), &text));
             state.draft = Some(text);
             state.dirty = true;
@@ -619,7 +621,7 @@ fn insert_access(
     edits: &mut Vec<Splice>,
     text: String,
 ) {
-    end_composition(ctx, state, widget, decl, place, edits);
+    end_composition(ctx, state, widget, decl, place, edits, true);
     let insert = if decl.options.multiline() { text } else { text.replace(['\n', '\r'], " ") };
     let filtered: String = insert.chars().filter(|c| (decl.filter)(*c)).collect();
     if filtered != insert {
@@ -662,9 +664,13 @@ fn insert_access(
     let (lo, hi) = (caret.min(anchor).min(end), caret.max(anchor).min(end));
     let room = decl.options.limit.map_or(usize::MAX, |limit| limit.saturating_sub(end - (hi - lo)));
     let insert: String = filtered.chars().take(room).collect();
-    let insert = utf16_insert(base, lo..hi, &insert, decl.options.max_utf16_units);
-    edits.push(Splice { start: lo, removed: hi - lo, inserted: insert.chars().count() });
-    state.draft = Some(adapter::replace_selected(ctx, widget, base, insert, decl.options.max_utf16_units));
+    let draft = if let Some(insert) = utf16_insert(base, lo..hi, &insert, decl.options.max_utf16_units) {
+        edits.push(Splice { start: lo, removed: hi - lo, inserted: insert.chars().count() });
+        adapter::replace_selected(ctx, widget, base, insert, decl.options.max_utf16_units)
+    } else {
+        base.to_owned()
+    };
+    state.draft = Some(draft);
     state.dirty = true;
     state.end = Some(End::Blur);
 }
@@ -704,17 +710,35 @@ fn apply_ime_before(
 /// events replaces its text: the input method's edits from before the request apply to the draft over `shown` (the
 /// value's own text), the composing text is not put into the new text, and the input method is told to end the
 /// composition. Committed text the input method sent after the request stays queued for the adapter.
-fn end_composition(ctx: &egui::Context, state: &mut TextState, widget: egui::Id, decl: &TextPart, place: Option<usize>, changes: &mut Vec<Splice>) {
+///
+/// The characters the composing text was shown in place of are deleted with it. With `keep_replaced` they stay, selected
+/// as the composition started over them, for the text the request enters to replace: a request whose text is refused
+/// then leaves them in place.
+fn end_composition(
+    ctx: &egui::Context,
+    state: &mut TextState,
+    widget: egui::Id,
+    decl: &TextPart,
+    place: Option<usize>,
+    changes: &mut Vec<Splice>,
+    keep_replaced: bool,
+) {
     apply_ime_before(ctx, state, widget, decl, place, true, changes);
     let _ = crate::runtime::ime::take_leaving(ctx, widget);
     let dropped = state.preedit.take();
     if let Some(preedit) = &dropped {
-        let mut text = state.draft.clone().unwrap_or_else(|| decl.shown.clone());
-        if adapter::drop_replaced(ctx, preedit, &mut text, widget) {
-            state.draft = Some(text);
+        let removed = preedit.text.chars().count();
+        if keep_replaced {
+            let replaced = adapter::select_replaced(ctx, preedit, state.draft.as_deref().unwrap_or(&decl.shown), widget);
+            changes.push(Splice { start: replaced.start, removed, inserted: replaced.len() });
+        } else {
+            let mut text = state.draft.clone().unwrap_or_else(|| decl.shown.clone());
+            if adapter::drop_replaced(ctx, preedit, &mut text, widget) {
+                state.draft = Some(text);
+            }
+            let start = preedit.at.min(state.draft.as_deref().unwrap_or(&decl.shown).chars().count());
+            changes.push(Splice { start, removed, inserted: 0 });
         }
-        let start = preedit.at.min(state.draft.as_deref().unwrap_or(&decl.shown).chars().count());
-        changes.push(Splice { start, removed: preedit.text.chars().count(), inserted: 0 });
     }
     if dropped.is_some() || crate::runtime::ime::composing(ctx, widget) {
         crate::runtime::ime::request_interrupt(ctx, widget);

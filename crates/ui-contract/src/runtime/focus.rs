@@ -1788,6 +1788,27 @@ pub fn release_keyboard(ctx: &Context) {
     crate::runtime::egui::repaint::request_of(ctx, viewport(ctx));
 }
 
+/// [`release_keyboard`], for a command that fires in the same pass: the focused component gives up the focus at once, not
+/// at the pass's end, so a command fired after it (an edit command the palette's docked face picks) is offered to no
+/// component and reaches the window. A text part being edited commits its draft as on any focus loss. Outside a pass it
+/// is [`release_keyboard`].
+#[doc(hidden)]
+pub fn release_keyboard_now(ctx: &Context) {
+    if !with(ctx, |state| state.in_pass) {
+        release_keyboard(ctx);
+        return;
+    }
+    let focused = egui_focus::focused(ctx);
+    with(ctx, |state| {
+        commit_focused_stop(state);
+        state.focus_now = None;
+    });
+    if let Some(widget) = focused {
+        egui_focus::surrender(ctx, widget);
+    }
+    crate::runtime::egui::repaint::request_of(ctx, viewport(ctx));
+}
+
 /// Whether this pass's `commit_now` was asked for by a close, a chord or a drop rather than by the press.
 pub(crate) fn commit_asked(ctx: &Context) -> bool {
     with(ctx, |state| state.press.commit_asked)
@@ -1868,6 +1889,11 @@ pub(crate) fn record(ctx: &Context, viewport: ViewportId) -> FocusedRecord {
 /// The menu bar the last pass of `viewport` registered for the menu-bar keys.
 pub(crate) fn menu_bar(ctx: &Context, viewport: ViewportId) -> Option<Id> {
     with_viewport(ctx, viewport, |state| state.record.menu_bar)
+}
+
+/// Whether a `request` made outside a pass in `viewport` still waits for the next pass's begin hook to move focus.
+pub(crate) fn request_pending_in(ctx: &Context, viewport: ViewportId) -> bool {
+    with_viewport(ctx, viewport, |state| state.pending.is_some())
 }
 
 /// Whether the focused owner in `viewport` takes text editing keys, including a document editor.

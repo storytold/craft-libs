@@ -231,25 +231,36 @@ impl DockPanels<usize> for Holding {
 }
 
 /// The open menu of a tab behind shows the host's hold on its panel as it is now, though no input reaches the menu or
-/// its group: the views over them key on that panel's version too. In a dock column and in a row under the canvas.
+/// its group: the views over them key on that panel's version too. In a dock column, in a row under the canvas and in the
+/// flyout of an iconic column.
 #[trial]
 fn the_menu_of_a_tab_behind_follows_the_hold_on_its_panel() {
     let column = || Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![0, 1], 0)])]);
     let docked = Node::split(Axis::X, SplitSize::FixedFirst(EXPANDED_COLUMN), column(), Node::tabs(vec![CANVAS], 0));
     let under = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![CANVAS], 0), Node::tabs(vec![0, 1], 0));
-    for root in [docked, under] {
+    let mut iconic = Column::new(vec![Group::new(vec![0, 1], 0)]);
+    iconic.iconic = true;
+    let collapsed = Node::dock(DockEdge::Start, vec![iconic]);
+    let collapsed = Node::split(Axis::X, SplitSize::FixedFirst(ICONIC_COLUMN), collapsed, Node::tabs(vec![CANVAS], 0));
+    for (root, in_flyout) in [(docked, false), (under, false), (collapsed, true)] {
         let held = Rc::new(Cell::new(false));
         let shown = Rc::clone(&held);
         let specs = Tracked::new(Specs::default());
         let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let mut flyout = None;
         let mut fixture = Fixture::new(move |ui| {
             let mut current = workspace.borrow().clone();
             let mut panels = Holding { held: Rc::clone(&shown) };
-            DockArea::new("Dock", Bind::bound(&mut current), &specs, &mut panels, option_on()).show(ui);
+            DockArea::new("Dock", Bind::bound(&mut current), &specs, &mut panels, option_on()).flyout(Bind::bound(&mut flyout)).show(ui);
             *workspace.borrow_mut() = current;
         });
         fixture.room(Vec2::new(1200.0, 600.0)).settle();
-        let tab = fixture.by_label("Panel 1").expect("the group's second tab");
+        if in_flyout {
+            let icon = fixture.by_label("Panel 0").expect("the collapsed column's icon");
+            fixture.click(&icon).idle(3);
+        }
+        let tabs = fixture.by_role(Role::TAB);
+        let tab = tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some("Panel 1")).expect("the group's second tab");
         right_click(&mut fixture, tab.center());
         // Away from the menu and its group, over the canvas.
         fixture.frame(vec![pointer::moved(Pos2::new(1100.0, 100.0))]);

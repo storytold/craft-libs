@@ -208,11 +208,10 @@ fn a_link_reports_the_popup_it_opens_and_whether_it_is_open() {
     }
 }
 
-/// In a sentence each row of the link's own `Link` node, not the paragraph, reports the popup it opens. The first row,
-/// which holds the Tab stop, also reports whether it is open, and AccessKit's Expand and Collapse there open and close
-/// it; a click on a later row opens it too.
+/// In a sentence each row of the link's own `Link` node, not the paragraph, reports the popup it opens and whether it
+/// is open. AccessKit's Expand and Collapse on any row open and close it, as a click there does.
 #[trial]
-fn a_link_in_a_sentence_reports_its_popup_on_every_row_and_its_state_on_the_first() {
+fn a_link_in_a_sentence_opens_and_closes_its_popup_from_every_row() {
     let open = Rc::new(Cell::new(false));
     let state = open.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -237,22 +236,23 @@ fn a_link_in_a_sentence_reports_its_popup_on_every_row_and_its_state_on_the_firs
     let tree = fixture.tree();
     for &row in &links {
         assert_eq!(tree.has_popup_of(row), Some(PopupKind::Menu), "each row of the link reports the popup it opens");
-    }
-    assert_eq!(tree.expanded_of(links[0]), Some(false), "the first row reports that the popup is closed");
-    for &row in &links[1..] {
-        assert_eq!(tree.expanded_of(row), None, "a later row, with no Expand or Collapse of its own, reports no open state");
+        assert_eq!(tree.expanded_of(row), Some(false), "each row of the link reports that the popup is closed");
     }
     let row = |fixture: &Fixture, at: usize| {
         let node = rows(fixture)[at];
         Target { node, rect: fixture.tree().bounds_of(node).expect("the row's bounds") }
     };
-    let first = row(&fixture, 0);
-    fixture.access(AccessActionKind::Expand, &first).settle();
-    assert!(open.get(), "Expand on the first row opens the popup");
-    assert_eq!(fixture.tree().expanded_of(row(&fixture, 0).node), Some(true), "the first row reports the popup open");
-    let first = row(&fixture, 0);
-    fixture.access(AccessActionKind::Collapse, &first).settle();
-    assert!(!open.get(), "Collapse on the first row closes the popup");
+    for at in [0, links.len() - 1] {
+        let target = row(&fixture, at);
+        fixture.access(AccessActionKind::Expand, &target).settle();
+        assert!(open.get(), "Expand on row {at} opens the popup");
+        for shown in 0..links.len() {
+            assert_eq!(fixture.tree().expanded_of(row(&fixture, shown).node), Some(true), "row {shown} reports the popup open");
+        }
+        let target = row(&fixture, at);
+        fixture.access(AccessActionKind::Collapse, &target).settle();
+        assert!(!open.get(), "Collapse on row {at} closes the popup");
+    }
     let last = row(&fixture, links.len() - 1);
     fixture.access(AccessActionKind::Click, &last).settle();
     assert!(open.get(), "a click on a later row opens the popup");

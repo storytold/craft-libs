@@ -3,13 +3,15 @@
 //! under another. A picture takes the width it is given; a check box with its label after it takes the two's width.
 
 use craft_behavior::{ColumnWidth, Mixed};
+use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::pickers::ComboBox;
+use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::testing::{Frames, shrink_least_runs, trial};
-use craft_ui::text::TextField;
+use craft_ui::text::{NumberField, TextField};
 use craft_ui::value_drag::PointPicker;
 use egui::{Rect, Ui, Vec2};
 use std::cell::Cell;
@@ -140,6 +142,91 @@ fn labelled_check_boxes_stand_two_to_a_line() {
     assert!(beside(underline, strike), "Strikethrough stands beside Underline: {underline:?} {strike:?}");
     assert!(underline.top() >= bold.bottom() - SNAP, "the second pair is on the next line");
     assert!((italic.left() - strike.left()).abs() <= SNAP, "the second column starts at one edge");
+}
+
+/// The room and the rect of a button that fills its width under a content-sized grid of `columns` holding `cells`.
+fn button_after(columns: &'static [ColumnWidth], width: f32, direction: Direction, cells: impl Fn(&mut Ui)) -> (Rect, Rect) {
+    let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
+    let mut frames = Frames::new();
+    frames.idle(4, |ui| {
+        let room = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(width, 600.0));
+        with_env(
+            ui,
+            |o| o.direction = Some(direction),
+            |ui| {
+                Stack::new().fill().show_at(ui, room, |ui, _| {
+                    Grid::new(columns).show(ui, |ui, _| cells(ui));
+                    seen.set((room, Button::new("Apply").sizing(Sizing::FillWidth).show(ui).rect));
+                });
+            },
+        );
+    });
+    seen.get()
+}
+
+/// A content-sized grid with a fill column measures no wider than its room, so what fills its width after the grid ends
+/// at the room, in both directions. The grid holds label and field pairs that fit beside each other, or a wrapping
+/// label that asks the columns for their least. Regression: the button ran past the room by the label columns' widths.
+#[trial]
+fn what_follows_a_content_sized_grid_with_a_fill_column_keeps_to_the_room() {
+    const PAIRS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill(1.0), ColumnWidth::Content, ColumnWidth::fill(1.0)];
+    let fields = |ui: &mut Ui| {
+        for label in ["X", "Y", "In", "Angle"] {
+            Text::new(label).show(ui);
+            NumberField::new(label, Bind::given(Some(10.0))).show(ui);
+        }
+    };
+    let wrapping = |ui: &mut Ui| {
+        Text::new(LONG).show(ui);
+        Text::new(WORD).show(ui);
+    };
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for width in [260.0, 500.0] {
+            for (what, (room, button)) in [
+                ("fields", button_after(PAIRS, width, direction, fields)),
+                ("wrapping label", button_after(SIDE_AND_MAIN, width, direction, wrapping)),
+            ] {
+                let ends = (button.left() - room.left()).abs() <= SNAP && (button.right() - room.right()).abs() <= SNAP;
+                assert!(ends, "{what} in {width}, {direction:?}: the button spans the room {room:?}: {button:?}");
+            }
+        }
+    }
+}
+
+/// A block in a content-sized grid that is wider than the room keeps its whole extent, so what fills its width after the
+/// grid ends where the block ends, in both directions. The block runs past the cell of a column that gives way, or takes
+/// no cell and ends past the cells or between the room's end and where the first sweep ends them. Regression: the grid
+/// measured narrower than the block by what its content column took off the fill column.
+#[trial]
+fn what_runs_past_the_cells_of_a_content_sized_grid_counts_whole() {
+    const GIVING: &[ColumnWidth] = &[ColumnWidth::fill(1.0).giving_way(), ColumnWidth::Content];
+    const ROOM: f32 = 500.0;
+    const IN_CELL: f32 = 600.0;
+    const OUTSIDE: f32 = 750.0;
+    // Past the room by less than `WORD` is wide, which is how far past it the first sweep places the field's end.
+    const WITHIN: f32 = 510.0;
+    let in_cell = |ui: &mut Ui| {
+        Stack::new().show(ui, |ui, _| {
+            ui.allocate_space(Vec2::new(IN_CELL, 10.0));
+        });
+        Text::new(LONG).show(ui);
+    };
+    let outside = |ui: &mut Ui, wide: f32| {
+        Text::new(WORD).show(ui);
+        NumberField::new(WORD, Bind::given(Some(10.0))).show(ui);
+        ui.allocate_space(Vec2::new(wide, 10.0));
+    };
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for (what, wide, (room, button)) in [
+            ("in a cell", IN_CELL, button_after(GIVING, ROOM, direction, in_cell)),
+            ("outside the cells", OUTSIDE, button_after(SIDE_AND_MAIN, ROOM, direction, |ui| outside(ui, OUTSIDE))),
+            ("outside, short of the swept cells", WITHIN, button_after(SIDE_AND_MAIN, ROOM, direction, |ui| outside(ui, WITHIN))),
+        ] {
+            assert!((button.width() - wide).abs() <= SNAP, "{what}, {direction:?}: the button is as wide as the block: {button:?}");
+            let start = if direction == Direction::Rtl { button.right() - room.right() } else { button.left() - room.left() };
+            assert!(start.abs() <= SNAP, "{what}, {direction:?}: the button starts at the start of the room {room:?}: {button:?}");
+        }
+    }
 }
 
 /// A combo box narrows below its widest option, as a text field narrows below its text: in a grid of two fill columns

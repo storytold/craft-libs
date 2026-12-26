@@ -793,8 +793,7 @@ fn draw(svg: &[u8], style_sheet: Option<&str>, own: Option<f32>, px: u32, stroke
     if let Some(own) = own {
         // Every `stroke-width` scales by the same factor, so a set's thinner details stay thinner.
         let units = stroke_px * view.width() / px as f32;
-        let text = svg_tree::icon_text(svg)?;
-        tree = svg_tree::parse_styled(scale_stroke_widths(&text, units / own).as_bytes(), style_sheet)?;
+        tree = svg_tree::parse_scaled(svg, style_sheet, units / own)?;
     }
     let (sx, sy) = (px as f32 / view.width(), px as f32 / view.height());
     let transform =
@@ -805,87 +804,11 @@ fn draw(svg: &[u8], style_sheet: Option<&str>, own: Option<f32>, px: u32, stroke
 /// Bytes drawing one icon may allocate, its target included.
 const ICON_DRAW_BUDGET: u64 = 64 << 20;
 
-/// `svg` with the value of each `stroke-width` attribute multiplied by `factor`.
-///
-/// Only attributes of start tags count. The value may be in double or single quotes, with white space around the
-/// `=`. Other attributes, such as `data-stroke-width`, and the text of comments, CDATA sections, processing
-/// instructions and character data are copied as they are.
-fn scale_stroke_widths(svg: &str, factor: f32) -> String {
-    /// Markup that holds no attributes: its opening and its closing.
-    const OTHER_MARKUP: [(&str, &str); 4] = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>"), ("<!", ">")];
-    let mut out = String::with_capacity(svg.len());
-    let mut rest = svg;
-    while let Some(open) = rest.find('<') {
-        out.push_str(&rest[..open]);
-        rest = &rest[open..];
-        let other = OTHER_MARKUP.iter().find(|(opening, _)| rest.starts_with(opening));
-        rest = match other {
-            Some((opening, closing)) => {
-                let end = rest[opening.len()..].find(closing).map_or(rest.len(), |at| opening.len() + at + closing.len());
-                out.push_str(&rest[..end]);
-                &rest[end..]
-            }
-            None => scale_tag_stroke_width(rest, factor, &mut out),
-        };
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Copies the tag at the start of `rest`, which starts with `<`, to `out` with its `stroke-width` value multiplied
-/// by `factor`, and gives what follows the tag.
-fn scale_tag_stroke_width<'a>(rest: &'a str, factor: f32, out: &mut String) -> &'a str {
-    let is_space = |c: char| c.is_ascii_whitespace();
-    let name_end = rest[1..].find(|c: char| is_space(c) || c == '/' || c == '>').map_or(rest.len(), |at| 1 + at);
-    out.push_str(&rest[..name_end]);
-    let mut rest = &rest[name_end..];
-    loop {
-        let trimmed = rest.trim_start_matches(is_space);
-        out.push_str(&rest[..rest.len() - trimmed.len()]);
-        rest = trimmed;
-        let Some(first) = rest.chars().next() else { return rest };
-        if first == '>' {
-            out.push(first);
-            return &rest[1..];
-        }
-        let name_len = rest.find(|c: char| is_space(c) || c == '=' || c == '/' || c == '>').unwrap_or(rest.len());
-        if name_len == 0 {
-            // A `/` or a stray `=` or quote: copied, and the tag goes on after it.
-            out.push(first);
-            rest = &rest[first.len_utf8()..];
-            continue;
-        }
-        let name = &rest[..name_len];
-        let after_name = rest[name_len..].trim_start_matches(is_space);
-        let Some(after_equals) = after_name.strip_prefix('=') else {
-            out.push_str(name);
-            rest = &rest[name_len..];
-            continue;
-        };
-        let value = after_equals.trim_start_matches(is_space);
-        out.push_str(&rest[..rest.len() - value.len()]);
-        rest = value;
-        let Some(quote) = rest.chars().next().filter(|&c| c == '"' || c == '\'') else { continue };
-        let body = &rest[1..];
-        let Some(end) = body.find(quote) else {
-            out.push_str(rest);
-            return "";
-        };
-        out.push(quote);
-        match body[..end].trim().parse::<f32>() {
-            Ok(width) if name == "stroke-width" => out.push_str(&format!("{:.3}", width * factor)),
-            _ => out.push_str(&body[..end]),
-        }
-        out.push(quote);
-        rest = &body[end + 1..];
-    }
-}
-
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod trials {
     use super::{
         APPS, AppIcons, Class, ColorImage, Entry, IconSet, Icons, Layer, PoisonError, app_icon, draw, image, lookup, rasterise_entry,
-        register_app_icons, runs_of, scale_stroke_widths,
+        register_app_icons, runs_of,
     };
     use crate::testing::trial;
 
@@ -953,30 +876,22 @@ pub(crate) mod trials {
     }
 
     #[trial]
-    fn scale_stroke_widths_scales_both_quote_styles_and_leaves_other_attributes() {
-        assert_eq!(scale_stroke_widths(r#"<path stroke-width="2"/>"#, 1.5), r#"<path stroke-width="3.000"/>"#);
-        assert_eq!(scale_stroke_widths("<path stroke-width='2'/>", 1.5), "<path stroke-width='3.000'/>");
-        assert_eq!(
-            scale_stroke_widths("<path\tstroke-width = '2'/><path\nstroke-width=\"4\"/>", 0.5),
-            "<path\tstroke-width = '1.000'/><path\nstroke-width=\"2.000\"/>"
-        );
+    fn draw_matches_an_icon_s_style_rules_against_its_own_stroke_widths() {
+        /// The width a rule names is the first line's own, and also what the second line scales to at half the size.
+        const RULED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><style>path[stroke-width='2'] { stroke: none }</style><path d="M4 6 H20" fill="none" stroke="black" stroke-width="2"/><path d="M4 18 H20" fill="none" stroke="black" stroke-width="4"/></svg>"#;
+        let drawn = image(draw(RULED, None, Some(2.0), 24, 1.0, false), 24, Layer::Silhouette, || String::from("style rule test"));
+        assert_eq!(texel_alpha(&drawn, 12, 5), 0, "the rule hides the line of width 2");
+        assert_ne!(texel_alpha(&drawn, 12, 17), 0, "the rule leaves the line of width 4");
+    }
 
-        let others = r#"<path stroke-linejoin="round" stroke-dashoffset='2' width="12" data-stroke-width='2' data-stroke-width="2"/>"#;
-        assert_eq!(scale_stroke_widths(others, 1.5), others);
-        assert_eq!(scale_stroke_widths("<path stroke-width='wide'/>", 1.5), "<path stroke-width='wide'/>");
-
-        // Text that only looks like the attribute is copied, and the real attribute after it still scales.
-        assert_eq!(
-            scale_stroke_widths(r#"<path data-note="Set stroke-width='2" stroke-width="2"/>"#, 1.5),
-            r#"<path data-note="Set stroke-width='2" stroke-width="3.000"/>"#
-        );
-        assert_eq!(
-            scale_stroke_widths(
-                "<svg><!-- stroke-width='2 --><![CDATA[ stroke-width='2 ]]><g> stroke-width='2 </g><path stroke-width='2'/></svg>",
-                1.5
-            ),
-            "<svg><!-- stroke-width='2 --><![CDATA[ stroke-width='2 ]]><g> stroke-width='2 </g><path stroke-width='3.000'/></svg>"
-        );
+    #[trial]
+    fn draw_scales_the_strokes_of_an_icon_at_the_size_limit() {
+        const LINE: &str =
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 12 H20" fill="none" stroke="black" stroke-width="2"/>"#;
+        const END: &str = "</svg>";
+        let padding = (1 << 20) - LINE.len() - END.len();
+        let full = [LINE, &" ".repeat(padding), END].concat();
+        assert!(draw(full.as_bytes(), None, Some(2.0), 24, 1.5, false).is_ok());
     }
 
     #[trial]
