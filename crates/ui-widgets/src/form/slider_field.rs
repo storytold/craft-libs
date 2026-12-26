@@ -270,11 +270,10 @@ pub struct SliderField<'a> {
     #[prop(flag)]
     explicit_plus: bool,
     /// The number field takes whole numbers only ([`NumberField::whole_only`]): a typed number with a fraction commits
-    /// rounded to the nearest whole number, then held to the range, and is reported like one past the range, in
-    /// [`SliderFieldOutput::out_of_range`]. A fractional range end stays a value the field holds: the range wins over
-    /// the rounding, and with `stored_offsets` a value typed at or past such an end commits the end itself. A drag on
-    /// the number field's body scrubs by whole numbers too. A drag on the slider or a step is unchanged: a fractional
-    /// [`step`](Self::step) still moves them, while a typed value does not snap to it.
+    /// rounded to the nearest whole number, then held to the whole numbers in the range, and is reported like one past
+    /// the range, in [`SliderFieldOutput::out_of_range`]. A drag on the number field's body scrubs by whole numbers
+    /// too, but one with `stored_offsets` that reaches a fractional range end holds that end. A drag on the slider or a
+    /// step is unchanged: a fractional [`step`](Self::step) still moves them, while a typed value does not snap to it.
     #[prop(flag)]
     whole_only: bool,
     /// A typed decimal separator never reaches the number field's text ([`NumberField::refuse_typed_decimal`]): typing

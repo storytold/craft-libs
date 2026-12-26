@@ -2561,6 +2561,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 - `Param::refuse_typed_decimal` applies to a range row without a popup slider too (`SliderField::refuse_typed_decimal`).
   Such a row used to ignore the option.
+- `Param::explicit_plus` writes a range row's positive value with its plus sign, and such a field reads a typed "+30" as
+  30. `Param::whole_only_inline_range` and `SliderField::whole_only` make a range row without a popup slider take whole
+  numbers only.
+- A whole-only number field with `stored_offsets` scrubs by whole numbers without a popup slider too. A scrub to a
+  fractional range end holds that end.
 
 ### craft-ui-widgets: a whole-only field does not snap a typed value to a fractional step
 
