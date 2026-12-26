@@ -27,7 +27,7 @@ use crate::runtime::memory::{Remember as _, sub};
 use crate::sections::FooterBar;
 use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use crate::tabs::{PanelTabLook, Tab, TabKind, TabStrip, TornOff};
-use craft_behavior::{CursorIcon, CursorPriority, DockSide, IconId, Metrics, PartKey, PressPhase, Proposal, Sense, keyed};
+use craft_behavior::{CursorIcon, CursorPriority, DockSide, HitLevel, HitPriority, IconId, Metrics, PartKey, PressPhase, Proposal, Sense, keyed};
 use craft_theme::{ControlSize, Tokens};
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 use std::borrow::Cow;
@@ -238,6 +238,10 @@ impl<P: Clone + Send + Sync + 'static> Component for GroupGrip<P> {
 /// The band at the header's end the group is dragged by.
 const GRIP: PartKey = PartKey::new("grip");
 
+/// The header's line under a tab strip and the host's items after it ([`HeaderPlace::End`]): it drags the group as the
+/// band does, where the items leave their room empty. The tabs and the items keep their presses.
+const ITEMS_ROOM: PartKey = PartKey::new("items_room");
+
 /// The width of the band a group is dragged by: an icon's room with the panel padding on each side. The strip keeps it
 /// free at its end, so long tab names shrink before the band narrows, as in the old dock headers; beside
 /// [`PanelTabLook::Underline`] tabs the band narrows first (`DockGroup::tabs_keep`).
@@ -282,6 +286,10 @@ struct ShowHidden(bool);
 /// request on a tab in the last pass, or a host's request ([`ask_menu`]).
 #[derive(Clone, Copy, Default)]
 struct MenuAsked(Option<Pos2>);
+
+/// Whether the open press on [`ITEMS_ROOM`] went down where the host's items leave the room empty; false once it ends.
+#[derive(Clone, Copy, Default)]
+struct RoomPress(bool);
 
 /// Asks the group `group` (its component id, from the dock's group registry) to open its panel menu at `at`: the group
 /// reads it in this pass if it has not run yet, else in the next (`open_panel_menu`).
@@ -417,6 +425,8 @@ struct Reported {
     drag_started: bool,
     /// A drag started on the strip's empty room, which `finish` starts as a drag of the group.
     empty_drag: bool,
+    /// A primary press went down on the room of the host's items ([`ITEMS_ROOM`]) and no item took it.
+    room_pressed: bool,
     tabs: Vec<(PanelKey, Rect, Id)>,
     overflow: Option<(Rect, Id)>,
 }
@@ -761,9 +771,15 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
     /// The room the header keeps for the tabs before the drag band narrows. Block and Underline keep every tab's
     /// whole title, so the band is at its least before any title is cut. Other looks keep the shown tab's least
     /// room. Items after the tabs ([`HeaderPlace::End`]) fill the space the tabs leave, so those headers also
-    /// use the shown tab's least room to avoid depending on their own leftover width.
+    /// use the shown tab's least room to avoid depending on their own leftover width. Items capped at no share
+    /// (`HeaderPlace::end_capped(0.0)`) take one control whatever the tabs leave, so there the tabs keep their titles.
     fn tabs_keep(&self, cx: &MeasureCx<'_, Self>) -> f32 {
-        let items_follow = self.extra.is_some() && matches!(self.place, HeaderPlace::End { .. });
+        let fills = |place| match place {
+            HeaderPlace::End { share, when: HeaderShare::Always } => share > 0.0,
+            HeaderPlace::End { .. } => true,
+            _ => false,
+        };
+        let items_follow = self.extra.is_some() && fills(self.place);
         if !matches!(self.tab_look, PanelTabLook::Block | PanelTabLook::Underline) || items_follow {
             return self.shown_tab_least(cx);
         }
@@ -774,6 +790,31 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             panel_strip(Label::default(), self.tab_look).ideal_width(cx.ui, tabs.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &[], &env)));
         // A whole point up, so no rounding of the line leaves the strip a hair short of the titles.
         whole.ceil()
+    }
+
+    /// The shortest line on which the tabs have the room they keep (`tabs_keep`) beside items placed after them with
+    /// `share` of the line. It reads the tabs and the tokens alone, never the line the header got: the items' room
+    /// follows that line, so a line kept from their room would change with every pass.
+    fn end_items_line(&self, cx: &MeasureCx<'_, Self>, share: f32) -> f32 {
+        let env = crate::runtime::env::Env::of(cx.ui);
+        let (tabs, gap) = (self.tabs_keep(cx), env.tokens.space.gap.item);
+        let control = StyleCx::of_env(cx.ui.ctx(), &env).control().height;
+        let beside_control = tabs + gap + control;
+        let beside_share = (tabs + gap) / (1.0 - share);
+        if beside_share <= beside_control {
+            return beside_control;
+        }
+        // The items give up their share where every tab at its least fits beside one control (`header`), which a
+        // shorter line may reach than one with room for the whole share.
+        let panels = self.panels.as_slice();
+        let (listed, marks) = (strip_tabs(panels, self.closable), tab_marks(cx.ui.ctx(), panels));
+        let shown = shown_tab(panels, self.active);
+        let shown_at = listed.iter().position(|tab| tab.key == shown);
+        let dressed = listed.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &[], &env));
+        let least = panel_strip(Label::default(), self.tab_look).shrunk_width(cx.ui, dressed, shown_at).ceil();
+        // Half a point over, so no rounding of the line leaves the items a hair short of the control. The tabs at their
+        // least may need less than `tabs`, which counts the overflow button and the shown tab's count.
+        beside_share.min(least.max(tabs) + gap + control + 0.5)
     }
 
     /// Starts a drag of the whole group: its drop region shows the group's name.
@@ -832,6 +873,17 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         } else {
             grip.sense(sense | Sense::FOCUS).focusable()
         };
+        if !self.titled && self.extra.is_some() && matches!(self.place, HeaderPlace::End { .. }) {
+            let rect = cx.flow.rect();
+            let line = if cx.flow.is_rtl() { slot.right()..=rect.right() } else { rect.left()..=slot.left() };
+            // The tabs' line alone: a caption and the panel's strip under it are in the header too.
+            let bottom = slot.bottom().min(slot.top() + cx.tokens.size.panel_header);
+            let room = Rect::from_x_y_ranges(line, slot.top()..=bottom);
+            if room.is_positive() {
+                let part = cx.part(ITEMS_ROOM, room).sense(sense).priority(HitPriority::new(HitLevel::Background, 0));
+                let _ = part.exact_hit().keyboard_via(GRIP);
+            }
+        }
         // An icon button is square: its side is its room past the gap before it, at most the slot's height.
         let plain = !self.centered_title && self.tab_look == PanelTabLook::Plain;
         let square = |end: Rect| {
@@ -1010,9 +1062,28 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             }
         }
         self.reported.float |= cx.part_activated(FLOAT).is_some();
-        if let Some(grip) = cx.part_if_declared(GRIP).map(|grip| grip.press) {
-            self.reported.toggle_minimized |= grip.double_pressed();
-            if self.movable && matches!(grip.phase, PressPhase::DragStart { .. }) {
+        for handle in [GRIP, ITEMS_ROOM] {
+            let Some(press) = cx.part_if_declared(handle).map(|part| part.press) else { continue };
+            if handle == ITEMS_ROOM {
+                // The host's items lie over their room: a press on a disabled one, on one that only drags or on an
+                // app's own egui widget reaches the room too, and moves no group. The press keeps the answer of the
+                // pass it went down in: the focus it gives the panel may change the items under the pointer. An item that
+                // clicks and passes its drag (`Sense::PASSES_DRAG`) hands the room a `DragStart` with no `Down` before
+                // it, so the answer goes when its press ends.
+                let empty = if matches!(press.phase, PressPhase::Down { .. }) {
+                    let own = cx.press_is_own(&press);
+                    self.reported.room_pressed = own;
+                    own && !cx.press_under_hover(&press)
+                } else {
+                    press.phase.button_down() && cx.memory::<RoomPress>().0
+                };
+                cx.memory::<RoomPress>().0 = empty;
+                if !empty {
+                    continue;
+                }
+            }
+            self.reported.toggle_minimized |= press.double_pressed();
+            if self.movable && matches!(press.phase, PressPhase::DragStart { .. }) {
                 self.start_drag(cx);
             }
         }
@@ -1097,8 +1168,8 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
     /// The drag band, then the Float and panel menu buttons when they show, then a centered header's Close button, at
     /// the header's end edge; a menu at the start edge reserves its room there. In a header too narrow for them, the
     /// host's items and the tabs' room (`tabs_keep`), the band narrows to its least (`band_widths`), so the shown tab
-    /// stays visible. The host's items count with the width the header last handed forward for them; before it has,
-    /// they count as none.
+    /// stays visible. Items after the tabs count with the room they reserve (`end_items_line`). Items before them count
+    /// with the width the header last handed forward for them; before it has, they count as none.
     fn header_parts(&self, cx: &MeasureCx<'_, Self>) -> HeaderParts {
         let menu = self.menu_room(cx);
         let float = self.float_room(cx);
@@ -1112,8 +1183,14 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         if self.titled {
             return parts;
         }
-        let host = self.extra.as_ref().and_then(|_| layout_memory::width(cx.ui.ctx(), host_items_key(sub(cx.id, "body")))).unwrap_or(0.0);
-        parts.end_narrows(least + button, host + self.tabs_keep(cx))
+        let keep = match self.place {
+            HeaderPlace::End { share, .. } if self.extra.is_some() => self.end_items_line(cx, share.clamp(0.0, 1.0)),
+            _ => {
+                let host = self.extra.as_ref().and_then(|_| layout_memory::width(cx.ui.ctx(), host_items_key(sub(cx.id, "body")))).unwrap_or(0.0);
+                host + self.tabs_keep(cx)
+            }
+        };
+        parts.end_narrows(least + button, keep)
     }
 
     fn footer(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
@@ -1335,6 +1412,8 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 };
                 let line_rect = ui.available_rect_before_wrap();
                 let mut items_width = 0.0;
+                // Items after the tabs, with their room: they show after the tab row, so Tab reaches them in that order.
+                let mut end_items = None;
                 // The panels' toggle commands resolve here, outside the memoized row, so the marks are part of its key
                 // and a mark that comes or goes repaints the row.
                 let marks = if titled { Vec::new() } else { tab_marks(ui.ctx(), self.panels.as_slice()) };
@@ -1354,11 +1433,11 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                         layout_memory::emit_width(ui.ctx(), host_items_key(cx.id), took.max(0.0));
                     }
                     // The items run once, at the line's end in the room the tabs leave at their ideal widths, and in
-                    // at least `share` of the line where the tabs need more: a row aligned to the end sets their row
-                    // flush against the end parts, and the row fills that room, so the room is what the tab row gives
-                    // up. The tabs' width is a measure that runs nothing, so the tab row still runs once, after the
-                    // items. The room, not the width the row reports, is handed forward: a sizing run's row reports
-                    // none, and handing that forward made every real run's width a change, a discard pass each frame.
+                    // at least `share` of the line where the tabs need more. Their row fills that room, so the room is
+                    // what the tab row gives up: the items stand beside the tab row, and what they leave of it is empty
+                    // before the end parts. The tabs' width is a measure that runs nothing, so the tab row still runs
+                    // once, before the items. The room is not handed forward: it follows the line, and the drag band
+                    // narrows by what `end_items_line` works out from the tabs.
                     (Some(hook), Some((share, when))) => {
                         let listed = strip_tabs(self.panels.as_slice(), self.closable);
                         let strip = panel_strip(Label::default(), self.tab_look);
@@ -1369,21 +1448,22 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                         // A whole point up, so no rounding of the line leaves the strip a hair short of its least.
                         let tabs_least = strip.shrunk_width(ui, dressed(), shown_at).ceil();
                         let line_width = line_rect.width();
+                        // Never less than one control: in less room an icon button reaches under the header's end
+                        // parts, which take its presses. On a line shorter than two controls it is half the line.
+                        let control = StyleCx::of_env(ui.ctx(), &env).control().height.min(line_width / 2.0);
                         let held = match when {
                             HeaderShare::Always => line_width * share,
                             _ => (line_width - tabs_ideal - gap).max(line_width * share).min(line_width),
-                        };
-                        // The tabs shrink before any overflows: where every tab fits at its least, the items give up
-                        // the room of their share the tabs need. Where even that does not fit, the items keep it.
+                        }
+                        .max(control);
+                        // The tabs shrink before any overflows: where every tab fits at its least beside one control,
+                        // the items give up the room of their share the tabs need. Where a tab overflows even so, the
+                        // items keep it.
                         let beside_least = line_width - tabs_least - gap;
-                        let width = if beside_least >= 0.0 { held.min(beside_least) } else { held };
+                        let width = if beside_least >= control { held.min(beside_least) } else { held };
                         let room = craft_behavior::Flow::new(line_rect, rtl).take_end(width).0;
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
-                            Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| items().fill_width().show(ui, |ui, _| hook.run(ui, cx)))
-                        });
+                        end_items = Some((hook, room));
                         items_width = room.width();
-                        let took = if items_width > 0.0 { items_width + gap } else { 0.0 };
-                        layout_memory::emit_width(ui.ctx(), host_items_key(cx.id), took);
                     }
                     (None, _) => {}
                 }
@@ -1446,7 +1526,13 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 // one of its memo inputs, so it reruns only when the items' width changes.
                 let before_items = if items_width > 0.0 { items_width + gap } else { 0.0 };
                 let tabs = craft_behavior::Flow::new(line_rect, rtl).take_start((line_rect.width() - before_items).max(0.0)).0;
-                ui.scope_builder(egui::UiBuilder::new().max_rect(tabs).layout(layout), |ui| view.show(ui)).inner
+                let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(tabs).layout(layout), |ui| view.show(ui)).inner;
+                if let Some((hook, room)) = end_items {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                        Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| items().fill_width().show(ui, |ui, _| hook.run(ui, cx)))
+                    });
+                }
+                shown
             })
             .inner;
         if title_below && let Some(panel) = shown {
@@ -1461,7 +1547,8 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         self.extra = extra;
         self.reported.title_double_pressed |= title_double_pressed.get();
         // A press on the group's empty body focuses its panel, as in Photoshop; an app's own egui body keeps its presses.
-        if surface_pressed
+        // A press on the empty room of the header's items focuses it too.
+        if (surface_pressed || self.reported.room_pressed)
             && !self.host_body
             && let Some((strip, _, _)) = &strip
         {
@@ -1828,7 +1915,7 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
         .can_close(move |key: &PanelKey| tabs.iter().any(|tab| &tab.key == key && tab.closes))
         .can_drag(move |key: &PanelKey| tabs.iter().any(|tab| &tab.key == key))
         .drag_payload(move |drag: &ListDrag<PanelKey>| {
-            (!documents.contains(&drag.grabbed)).then_some(PanelDrag { panel: drag.grabbed, from, source: None, started: None })
+            (!documents.contains(&drag.grabbed)).then_some(PanelDrag { panel: drag.grabbed, from, source: None, fitted: None, started: None })
         });
     // A panel's document tabs reorder within that panel's documents; the dock reports the move and the host reorders its
     // spec. Panel tabs keep moving through the dock's tab spots.

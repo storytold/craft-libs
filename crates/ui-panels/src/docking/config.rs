@@ -140,6 +140,7 @@ pub struct DockConfig {
     /// Right-clicking a docked group's tab opens a tab menu of its own instead of the group's panel menu: the Close
     /// rows `close_menu_items` shows, the Minimize row `group_order_items` shows, a separator, and the column's
     /// Collapse to Icons and Auto-Collapse Iconic Panels rows, with the host's [`tab_rows`] rows after them.
+    /// A tab group in a row under the canvas gets the same menu without Collapse to Icons.
     /// The menu of a docked column's icon gets the host's `tab_rows` rows after its own too. The panel menu button keeps
     /// the full menu either way; floating groups, accordion sections and iconic flyouts keep today's context menu.
     ///
@@ -167,8 +168,9 @@ pub struct DockConfig {
     /// control of the flyout's panel.
     pub flyout_pointer_keeps_focus: bool,
     /// The header of an iconic column's flyout shows a Float button before the panel menu button, when the shown panel
-    /// may move and float; a press floats the panel in a window where the flyout stood and closes the flyout. Off: the
-    /// flyout's header has no Float button.
+    /// may move and float and the host does not hold its Float command
+    /// ([`DockPanels::dock_command_enabled`](super::DockPanels::dock_command_enabled)); a press floats the panel in a
+    /// window where the flyout stood and closes the flyout. Off: the flyout's header has no Float button.
     pub flyout_float_button: bool,
     /// Where a panel menu lists the dock's own rows: after the host's rows ([`DockMenuOrder::HostFirst`]), or before
     /// them, closing first ([`DockMenuOrder::DockFirst`]).

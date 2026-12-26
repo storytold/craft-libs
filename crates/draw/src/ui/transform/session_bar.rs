@@ -8,6 +8,7 @@ pub(crate) mod warp_toggle_greyed_tests;
 
 use super::session::{Interpolation, TransformEdit, TransformPhase, TransformSession, TransformSettings, TransformWarp};
 use super::transform_fields::{TransformFields, TransformGroups, TransformRow, size_unit_of};
+use craft_behavior::kurbo::Point;
 use craft_behavior::{EditEvent, IconId, Mixed, RulerUnits};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::IconButton;
@@ -85,7 +86,8 @@ impl<W> Outcome for TransformBarOutput<W> {
 /// - Box phase, in Tab order: the [`TransformFields`] strip (the unlabelled Show Reference Point check, the reference
 ///   point, disabled while the check is off, X, Y, W, link, H, angle, H and V skew, interpolation), the optional
 ///   [`after_fields`](Self::after_fields) slot, the app's [`extra`](Self::extra) group, a rule and the Free Transform /
-///   Warp switch (an icon button, pressed in the Warp phase); then, pinned at the reading end, cancel and commit.
+///   Warp switch (an icon button, pressed in the Warp phase); then cancel and commit, right after the switch while the
+///   bar has room and in view at the reading end while a shorter bar's fields scroll.
 /// - Warp phase: the app's [`warp_fields`](Self::warp_fields) group in place of the fields, a rule, the switch and
 ///   Reset warp; then cancel and commit.
 /// - [`groups`](Self::groups) narrows the strip. The switch is hidden for content that cannot warp (Content-Aware
@@ -106,6 +108,7 @@ pub struct TransformBar<'a, W> {
     after_fields: Option<BarSlot<'a>>,
     extra: Option<BarSlot<'a>>,
     units: (RulerText, RulerText),
+    position_zero: Point,
     size_units: Option<&'a [Entry<UnitKind>]>,
     unavailable: &'a [Interpolation],
     warp_greyed: bool,
@@ -125,6 +128,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             after_fields: None,
             extra: None,
             units: (pixels, pixels),
+            position_zero: Point::ZERO,
             size_units: None,
             unavailable: &[],
             warp_greyed: false,
@@ -154,6 +158,13 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
     /// The app's own group after the fields and the [`after_fields`](Self::after_fields) slot.
     pub fn extra(mut self, slot: BarSlot<'a>) -> Self {
         self.extra = Some(slot);
+        self
+    }
+
+    /// The document point X and Y count from, such as the corner of an artboard; the document's origin by default. A
+    /// relative position ignores it.
+    pub fn position_zero(mut self, zero: Point) -> Self {
+        self.position_zero = zero;
         self
     }
 
@@ -203,6 +214,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             mut after_fields,
             mut extra,
             units,
+            position_zero,
             size_units,
             unavailable,
             warp_greyed,
@@ -219,7 +231,8 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         let mut unit_picked = None;
         let mut switched = false;
         let warp_allowed = session.allows().warp;
-        let shown = Bar::new(label.clone(), BarKind::Options).commit_cancel(commit.clone(), cancel.clone()).show(ui, |ui, cx| {
+        let bar = Bar::new(label.clone(), BarKind::Options).commit_cancel(commit.clone(), cancel.clone()).end_after_members();
+        let shown = bar.show(ui, |ui, cx| {
             let current = match settings.reborrow().read(cx) {
                 Some(Mixed::Same(held)) => held,
                 _ => TransformSettings::default(),
@@ -239,7 +252,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
                     .bar()
                     .groups(groups)
                     .relative(Bind::given(current.relative_position))
-                    .rulers(craft_ui::canvas::CanvasRulers::new(units.0, units.1, craft_behavior::kurbo::Point::ZERO))
+                    .rulers(craft_ui::canvas::CanvasRulers::new(units.0, units.1, position_zero))
                     .size_unit(size_unit_of(unit, units.0, points))
                     .interpolation(Bind::given(session.interpolation()))
                     .unavailable_interpolations(unavailable)

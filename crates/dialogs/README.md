@@ -116,6 +116,12 @@ self.dialogs.show_pending(Some(frame));
   it calls rfd.
 - `Unavailable` means no dialog could be shown, it stopped without an answer, or a macOS Save sheet did
   not take the name of the format chosen in its Format menu; report it as an error, not as Cancel.
+  With `FilePanels::pump_with` (feature `ui`) the in-app chooser opens instead. After a Save panel that
+  opened, it starts with the name, the folder and the file type the user gave that panel. On Linux and the
+  BSDs that panel does not tell the type picked, so the chooser starts on the type the panel started on. A
+  folder in the document portal is not used.
+- `ui::UnavailableWords::sentence` is the text for the user. It names the packages to install only on
+  Linux and the BSDs.
 - `set_override` answers every request without a native dialog, for tests and automation. The
   answers still arrive through `take_answers` after `show_pending`.
 - Filter extensions match in any letter case on every platform. On Linux and the BSDs, where rfd

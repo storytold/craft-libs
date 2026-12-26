@@ -471,6 +471,9 @@ pub const STATE_CUE_MIN: (f64, f64) = (0.0, NON_TEXT_MIN.1);
 /// row of a popup) against the surface it sits on: WCAG 1.4.11,
 /// required in high contrast only. Standard contrast keeps the theme's own edges.
 pub const CONTROL_EDGE_MIN: (f64, f64) = (0.0, 3.0);
+/// Text of a disabled control: required in high contrast only, at the standard text minimum, so it can be read there
+/// and still stands below enabled text.
+pub const DISABLED_TEXT_MIN: (f64, f64) = (0.0, TEXT_MIN.0);
 
 const TEXT_BGS: &[Bg] = &[
     Token(T::SurfaceBackground),
@@ -483,6 +486,18 @@ const TEXT_BGS: &[Bg] = &[
     Token(T::SurfaceControl),
     Token(T::StateHover),
     Token(T::StatePressed),
+];
+/// Where disabled text stands: the surfaces and the disabled fill. The hover and pressed fills are left out, since a
+/// disabled control takes neither.
+const DISABLED_TEXT_BGS: &[Bg] = &[
+    Token(T::SurfaceBackground),
+    Token(T::SurfacePanel),
+    Token(T::SurfaceChrome),
+    Token(T::SurfaceRaised),
+    Token(T::SurfaceSunken),
+    Token(T::SurfaceTitle),
+    Token(T::SurfaceControl),
+    Token(T::StateDisabledFill),
 ];
 const SELECTED_BGS: &[Bg] = &[Token(T::StateSelected), Token(T::StateSelectedHover)];
 const CONTROL_BGS: &[Bg] = &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::SurfaceSunken)];
@@ -579,6 +594,10 @@ pub(super) const RULES: &[PairRule] = &[
         STATE_CUE_MIN.0,
         STATE_CUE_MIN.1,
     ),
+    // Disabled text is exempt in WCAG, and Standard keeps the theme's own gray. High contrast holds it to the standard
+    // text minimum, below the 7:1 of enabled text: the disabled state shows in the control's broken outline too. After
+    // every rule that moves a surface, so it goes no further from its own gray than the final surfaces need.
+    rule(&[T::TextDisabled], DISABLED_TEXT_BGS, DISABLED_TEXT_MIN.0, DISABLED_TEXT_MIN.1),
     // Guide and smart-guide colours have no pair: they are the user's choice, as in the apps'
     // preferences, and a bare line on an image can't promise a ratio. `overlay.line` neither, for
     // the same reason.

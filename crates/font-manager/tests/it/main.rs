@@ -12,6 +12,8 @@ pub(crate) mod panel;
 pub(crate) mod picker;
 pub(crate) mod picker_store;
 pub(crate) mod properties;
+#[path = "../support/reports.rs"]
+pub(crate) mod reports;
 
 craft_ui::registry!();
 

@@ -319,7 +319,7 @@ fn inline_pictures_round_trip() {
             h: 72.0,
             alt: "A green bar".into(),
             float: Default::default(),
-            crop: [0.0; 4],
+            crop: [0.125, 0.0, 0.25, 0.5],
             ole: None,
             fx: Default::default(),
         },
@@ -329,8 +329,9 @@ fn inline_pictures_round_trip() {
     d.body = vec![para_block(p)];
     let r = round(&d);
     let q = r.body[0].as_para().unwrap();
-    let Some(InlineObject::Image { media, w, h, alt, .. }) = q.objects.first() else { panic!("no picture: {:?}", q.objects) };
+    let Some(InlineObject::Image { media, w, h, alt, crop, .. }) = q.objects.first() else { panic!("no picture: {:?}", q.objects) };
     assert!((w - 144.0).abs() < 0.1 && (h - 72.0).abs() < 0.1, "{w}×{h}");
+    assert_eq!(*crop, [0.125, 0.0, 0.25, 0.5]);
     assert_eq!(alt, "A green bar");
     assert_eq!(r.media.get(media).map(|m| m.as_slice()), Some(bytes.as_slice()));
 }

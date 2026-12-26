@@ -926,7 +926,8 @@ fn turns(ctx: &Context, frame: &PointerFrame) -> SmallVec<[Turn; 3]> {
             .rotation(rotation)
             .touch_rotation(touch_rotation)
             .touch_pan(touch_pan)
-            .touch_fingers(touch_fingers);
+            .touch_fingers(touch_fingers)
+            .touch_center(touch.map(|touch| touch.center));
         let device_end = wheel_in.is_some() && matches!(read.phase, WheelPhase::End | WheelPhase::Cancel);
         let held = input::pass_held_mods(ctx, HeldSpan::FromWheel(span));
         Turn { side, span, captured, read, share, device_end, held, passed: input::pass_held_mods(ctx, HeldSpan::Pass(span)) }
@@ -1005,6 +1006,7 @@ fn join(first: Wheel, next: Wheel, owns: bool, notch: Vec2, value: bool) -> Whee
     share.touch_rotation += first.touch_rotation;
     share.touch_pan += first.touch_pan;
     share.touch_fingers = share.touch_fingers.max(first.touch_fingers);
+    share.touch_center = share.touch_center.or(first.touch_center);
     // A device's end that moves nothing says nothing of the motion after it.
     if !still(&first) && first.source.fingers() && !share.source.fingers() {
         share.source = first.source;

@@ -123,6 +123,20 @@ impl<K: Clone + Eq + Hash> PresetState<K> {
         }
     }
 
+    /// Opens every group the row `key` stands in, so the row shows; without such a row nothing changes.
+    pub fn open_around(&mut self, rows: &[PresetRow<K>], key: &K, default_open: DefaultOpen) {
+        let Some(at) = rows.iter().position(|r| r.key == *key) else {
+            return;
+        };
+        let mut depth = rows[at].depth;
+        for above in (0..at).rev() {
+            if rows[above].is_group() && rows[above].depth < depth {
+                depth = rows[above].depth;
+                self.set_open(rows, above, default_open, true);
+            }
+        }
+    }
+
     /// Flips the group at `at`.
     pub fn toggle(&mut self, rows: &[PresetRow<K>], at: usize, default_open: DefaultOpen) {
         let open = !self.is_open(rows, at, default_open);

@@ -209,14 +209,27 @@ fn os_stacks<'a>(commands: impl IntoIterator<Item = (ViewportId, &'a ViewportCom
     });
 }
 
+/// What `output` says to each viewport: the root's first, then the children's in the order their windows opened, then
+/// those the window system refused, in the order the trial refused them. egui keeps them in the order of their ids,
+/// which are hashes that change with the crates built together.
+fn in_opening_order(output: &FullOutput) -> Vec<(ViewportId, &egui::ViewportOutput)> {
+    let mut order = vec![ViewportId::ROOT];
+    BUILDERS.with(|kept| order.extend(kept.borrow().iter().map(|(id, _)| *id)));
+    REFUSED.with(|refused| order.extend(refused.borrow().iter().map(|(id, _)| *id)));
+    let mut viewports: Vec<_> = output.viewport_output.iter().map(|(id, viewport)| (*id, viewport)).collect();
+    viewports.sort_by_key(|(id, _)| order.iter().position(|listed| listed == id).unwrap_or(order.len()));
+    viewports
+}
+
 fn keep_commands(output: &FullOutput) {
-    os_stacks(output.viewport_output.iter().flat_map(|(id, viewport)| viewport.commands.iter().map(|command| (*id, command))));
+    let viewports = in_opening_order(output);
+    os_stacks(viewports.iter().flat_map(|(id, viewport)| viewport.commands.iter().map(|command| (*id, command))));
     COMMANDS.with(|kept| {
         let mut kept = kept.borrow_mut();
-        for (id, viewport) in &output.viewport_output {
+        for (id, viewport) in viewports {
             for command in &viewport.commands {
-                os_applies(*id, command);
-                kept.push((*id, command.clone()));
+                os_applies(id, command);
+                kept.push((id, command.clone()));
             }
         }
     });
@@ -243,8 +256,9 @@ fn has_own_facts(ctx: &Context, ids: egui::ViewportIdPair) -> bool {
 
 /// Patches the window of `ids.this` with `builder`, as an integration does before the child's pass: the fields that
 /// changed go to the window as commands. The first builder opens the window; one with its own facts ([`has_own_facts`])
-/// opens where the builder puts it, with focus unless the builder opens it inactive.
-fn patch_window(ctx: &Context, ids: egui::ViewportIdPair, builder: ViewportBuilder) {
+/// opens where the builder puts it, with focus unless the builder opens it inactive. Returns the moves among the commands,
+/// which the window system carries out after the child's pass: the pass's input reads the window where it was before.
+fn patch_window(ctx: &Context, ids: egui::ViewportIdPair, builder: ViewportBuilder) -> Vec<ViewportCommand> {
     let id = ids.this;
     let commands = BUILDERS.with(|kept| {
         let mut kept = kept.borrow_mut();
@@ -270,12 +284,18 @@ fn patch_window(ctx: &Context, ids: egui::ViewportIdPair, builder: ViewportBuild
         }
     });
     os_stacks(commands.iter().map(|command| (id, command)));
+    let mut moves = Vec::new();
     COMMANDS.with(|kept| {
         for command in commands {
-            os_applies(id, &command);
+            if matches!(command, ViewportCommand::OuterPosition(_)) {
+                moves.push(command.clone());
+            } else {
+                os_applies(id, &command);
+            }
             kept.borrow_mut().push((id, command));
         }
     });
+    moves
 }
 
 /// The window OS files hover over and drop on in [`Windows::frame_with_files`].
@@ -327,7 +347,7 @@ fn render_child(ctx: &Context, viewport: egui::ImmediateViewport<'_>) {
         });
         return;
     }
-    patch_window(ctx, viewport.ids, viewport.builder);
+    let moves = patch_window(ctx, viewport.ids, viewport.builder);
     let mut callback = viewport.viewport_ui_cb;
     let this = viewport.ids.this;
     let mut events: Vec<Event> = CHILD_EVENTS.with(|events| {
@@ -370,6 +390,9 @@ fn render_child(ctx: &Context, viewport: egui::ImmediateViewport<'_>) {
     input.viewports.insert(viewport.ids.this, info);
     let mut output = ctx.run_ui(input, |ui| callback(ui));
     paint_textures(viewport.ids.this, &mut output.textures_delta);
+    for command in &moves {
+        os_applies(this, command);
+    }
     keep_commands(&output);
     keep_tree(&mut output, viewport.ids.this);
 }
@@ -463,9 +486,11 @@ pub struct PaintedText {
 /// What a frame sent out.
 #[non_exhaustive]
 pub struct Out {
-    /// The window commands of every pass of the frame.
+    /// The window commands of every pass of the frame, in pass order. Those of one pass are in the order of `builders`,
+    /// though a window system gets them in no set order.
     pub commands: Vec<(ViewportId, ViewportCommand)>,
-    /// How each viewport asked to open or change its window.
+    /// How each viewport asked to open or change its window: the root first, then the children in the order their windows
+    /// opened, then those the window system refused.
     pub builders: Vec<(ViewportId, ViewportBuilder)>,
     /// The AccessKit tree each viewport's pass produced, in pass order: the children's first, as they run inside the
     /// root's pass.
@@ -488,6 +513,7 @@ pub struct Windows {
     root_info: RefCell<ViewportInfo>,
     root: RefCell<RootEnv>,
     app_modal: Cell<Option<ViewportId>>,
+    external_modal: Cell<bool>,
     window_input: Cell<WindowInput>,
     commands: RefCell<CommandInput>,
 }
@@ -532,6 +558,7 @@ impl Windows {
             root_info: RefCell::new(ViewportInfo::default()),
             root: RefCell::new(RootEnv::default()),
             app_modal: Cell::new(None),
+            external_modal: Cell::new(false),
             window_input: Cell::new(WindowInput::Live),
             commands: RefCell::new(CommandInput::new()),
         }
@@ -612,6 +639,11 @@ impl Windows {
     /// The window in which the app's own egui code shows a modal (`FrameInput::app_modal`), from the next frame on.
     pub fn app_modal(&self, viewport: Option<ViewportId>) {
         self.app_modal.set(viewport);
+    }
+
+    /// Whether a native dialog outside the app holds the input (`FrameInput::external_modal`), from the next frame on.
+    pub fn external_modal(&self, open: bool) {
+        self.external_modal.set(open);
     }
 
     /// The window-input policy every following frame's input gives, as a host's `FrameInput::window_input` does.
@@ -703,6 +735,7 @@ impl Windows {
                 &self.ctx,
                 FrameInput::new(self.root.borrow().clone())
                     .app_modal(self.app_modal.get())
+                    .external_modal(self.external_modal.get())
                     .window_input(self.window_input.get())
                     .commands(self.commands.borrow().clone()),
             );
@@ -733,7 +766,7 @@ impl Windows {
         paint_textures(ViewportId::ROOT, &mut output.textures_delta);
         keep_commands(&output);
         keep_tree(&mut output, ViewportId::ROOT);
-        let builders = output.viewport_output.iter().map(|(id, viewport)| (*id, viewport.builder.clone())).collect();
+        let builders = in_opening_order(&output).into_iter().map(|(id, viewport)| (id, viewport.builder.clone())).collect();
         let root_repaint = output.viewport_output.get(&ViewportId::ROOT).map_or(std::time::Duration::MAX, |viewport| viewport.repaint_delay);
         Out {
             commands: COMMANDS.with(|kept| std::mem::take(&mut *kept.borrow_mut())),

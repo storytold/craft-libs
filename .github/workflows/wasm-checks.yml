@@ -13,6 +13,7 @@ on:
       - 'crates/doc/**'
       - 'crates/ecproj-format/**'
       - 'crates/font-catalog/**'
+      - 'crates/font-manager/**'
       - 'crates/font-store/**'
       - 'crates/jpeg/**'
       - 'crates/pbr/**'
@@ -33,6 +34,7 @@ on:
       - 'crates/doc/**'
       - 'crates/ecproj-format/**'
       - 'crates/font-catalog/**'
+      - 'crates/font-manager/**'
       - 'crates/font-store/**'
       - 'crates/jpeg/**'
       - 'crates/pbr/**'
@@ -83,6 +85,8 @@ jobs:
           python scripts/ci-deny-warnings.py cargo check --target wasm32-unknown-unknown --locked -p craft-jpeg
       - name: Check craft-doc (all features)
         run: python scripts/ci-deny-warnings.py cargo check -p craft-doc --all-features --locked --target wasm32-unknown-unknown
+      - name: Check craft-font-manager's panel
+        run: python scripts/ci-deny-warnings.py cargo check --target wasm32-unknown-unknown --locked -p craft-font-manager --features ui
 
   wasm-msrv:
     name: Format crates WASM (1.95)

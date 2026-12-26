@@ -83,7 +83,7 @@ pub use crop::{
 pub use crop::{
     CropPresetList, CropPresetListOutput, CropSizeTarget, PerspectiveCropBar, PerspectiveCropBarOutput, PerspectiveCropPass, PerspectiveInput,
 };
-pub use crop::{PerspectiveCropQuad, PerspectiveQuad};
+pub use crop::{PerspectiveCropQuad, PerspectiveCropZone, PerspectiveQuad};
 pub use gradient::{
     FocusOutline, GradientGroup, GradientItem, GradientLine, GradientMap, GradientMapEditor, GradientMapOutput, GradientOverlay, GradientPalette,
     GradientRef, GradientSwatch, GradientTile, LineGradient, LinePart, RampSampler,

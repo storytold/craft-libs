@@ -140,9 +140,26 @@ impl<'h> Prune<'h> {
         Prune { hide, keep: Some(Tracked::new(keep)) }
     }
 
+    /// The prune of the floating windows under `shell`, by which a unit that floats shows its panels, also one a revealed
+    /// dock shows whole. While the shell hides every window it is the host's `hide`, by which they show again.
+    pub(super) fn floating(hide: HidePanels<'h>, shell: Option<&ShellCx>, overlays: bool) -> Self {
+        let resolved = shell.map_or(hide, |shell| Shows::of(shell, overlays).resolved(hide, None));
+        Prune { hide: if matches!(resolved, HidePanels::All) { hide } else { resolved }, keep: None }
+    }
+
     /// The panels the area hides.
     pub(super) fn hide(&self) -> HidePanels<'_> {
         self.keep.as_ref().map_or(self.hide, HidePanels::Except)
+    }
+
+    /// Whether the area shows `panel` where its layout has it; a `protected` one always shows.
+    pub(super) fn shows<P: Hash>(&self, panel: &P, protected: &dyn Fn(&P) -> bool) -> bool {
+        match self.hide() {
+            HidePanels::All => protected(panel),
+            HidePanels::Except(keep) => protected(panel) || keep.contains(&PanelKey::of(panel)),
+            // `None`, and a way of hiding this code does not know, hide nothing.
+            _ => true,
+        }
     }
 }
 

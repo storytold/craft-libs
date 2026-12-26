@@ -58,11 +58,12 @@ pub struct CropBarOutput {
     /// The help button was pressed this pass: the host opens a `HostedAlert` (the `fill_help_*` words of
     /// [`CropBarWords`]).
     pub help: bool,
-    /// A value typed into a ratio field or W x H x Resolution outside its range: the field keeps the nearest limit
-    /// and the host raises the range alert.
+    /// A value typed into a ratio field or Resolution outside its range, or into W or H over it: the field keeps the
+    /// nearest limit and the host raises the range alert.
     pub out_of_range: Option<craft_ui::text::RangeAlert>,
     /// A ratio field or W or H took text with the other decimal mark ("1,5" where the decimal mark is the dot): the
-    /// field keeps the number in front of the mark and the host raises the invalid-entry alert (`Alert::restored`).
+    /// field keeps the number in front of the mark and the host raises the invalid-entry alert (`Alert::restored`). So
+    /// does a length under W's or H's range, which brings back the length from before the edit.
     pub invalid_entry: Option<craft_ui::text::RangeAlert>,
     /// Reset was pressed this pass.
     pub reset: bool,
