@@ -26,6 +26,7 @@ def block(text, name):
 LINT_SOURCE = """
 if [ "$RUNNER_OS" = Linux ]; then
   python3 scripts/test-workspace-concurrency.py
+  python3 scripts/test-wasm-test-targets.py
   python3 scripts/test-workspace-tests.py
   python3 scripts/test-ci-deny-warnings.py
   cargo run --locked -q -p craft-design-lint -- time-bounds

@@ -7,7 +7,9 @@ fn every_message_is_in_the_registry_once() {
     let sources: Vec<(&str, &str, usize)> = vec![
         ("open", include_str!("open.rs"), crate::open::TEXTS.len()),
         ("watch", include_str!("watch.rs"), crate::watch::TEXTS.len()),
+        #[cfg(not(target_arch = "wasm32"))]
         ("temp", include_str!("temp.rs"), crate::temp::TEXTS.len()),
+        #[cfg(not(target_arch = "wasm32"))]
         ("default_app", include_str!("default_app.rs"), crate::default_app::TEXTS.len()),
         #[cfg(feature = "clipboard")]
         ("clipboard", include_str!("clipboard/types.rs"), crate::clipboard::TEXTS.len()),

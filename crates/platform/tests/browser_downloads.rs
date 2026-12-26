@@ -29,6 +29,7 @@ impl Drop for Restore {
 async fn successful_download_releases_its_url_after_the_click() -> Result<(), JsValue> {
     setup();
     let _restore = Restore;
+    crate::browser::reset_pacer();
     download_bytes("export.txt", "text/plain", b"content", DownloadOptions { revoke_after_ms: 5 })?;
     assert_eq!(clicked_count(), 1);
     assert_eq!(last_name(), "export.txt");
