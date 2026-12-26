@@ -68,6 +68,34 @@ fn words_only_descriptions_hold_leave_room_for_the_label_word_a_typo_stands_for(
     assert_eq!(find(entries, "rectangle"), vec![1]);
 }
 
+#[trial]
+fn a_short_chinese_japanese_or_korean_word_of_a_description_is_found() {
+    let entries = || {
+        vec![
+            entry("t0", "Zip").with_words("점의 수 및 소실점"),
+            entry("t1", "Zzz").with_words("更改所选图层的字号"),
+            entry("t2", "Www").with_words("ガイドを切り替えます"),
+            entry("t3", "新建图层"),
+        ]
+    };
+    assert_eq!(find(entries(), "수"), vec![0], "a Hangul word of one syllable");
+    assert_eq!(find(entries(), "실점"), vec![0], "two syllables inside a word");
+    assert!(find(entries(), "실").is_empty(), "one syllable inside a word finds nothing");
+    assert_eq!(find(entries(), "图层"), vec![3, 1], "a word inside a run without spaces, after the label that holds it");
+    assert_eq!(find(entries(), "字"), vec![1], "one Han character inside a run");
+    assert_eq!(find(entries(), "切り"), vec![2], "two characters inside a run");
+    assert_eq!(find(entries(), "ガ"), vec![2], "one kana with a voicing mark that a word starts with");
+    assert!(find(entries(), "り").is_empty(), "one kana inside a run finds nothing");
+    assert!(find(entries(), "イ").is_empty(), "nor does the one after a voicing mark");
+}
+
+#[trial]
+fn a_latin_word_of_one_or_two_letters_is_not_searched_in_a_description() {
+    let entries = || vec![entry("t0", "Zip").with_words("move by x or go 图层"), entry("t1", "Go"), entry("t2", "Box")];
+    assert_eq!(find(entries(), "go"), vec![1], "only the label");
+    assert_eq!(find(entries(), "x"), vec![2], "only the label");
+}
+
 /// Entries 0, 3 and 5 start with `word`; 1 and 4 hold it after a shorter word, so their labels are shorter; 2 does not
 /// hold it. The word's entries are first, between and last among those that hold it.
 fn starts_and_holds(word: &str) -> Vec<HelpEntry> {

@@ -43,8 +43,8 @@ const LABEL_TYPO: u8 = 12;
 const PATH_TYPO: u8 = 14;
 const NONE: u8 = u8::MAX;
 
-/// The words of the description words the index leaves out, besides words of 2 characters or fewer and words with no
-/// letter.
+/// The words of the description words the index leaves out, besides words with no letter and words of 2 characters or
+/// fewer without a [`spaceless`] letter.
 const STOP_WORDS: &[&str] = &["the", "and", "ids", "true", "false", "null"];
 
 /// The most words a query word with a typo meets ([`SearchIndex::typos`]), nearest first.
@@ -76,6 +76,9 @@ struct Names {
     ids: Vec<String>,
     /// Every name and id, one per line: the text the substring rule searches.
     haystack: String,
+    /// The description words when they hold a [`spaceless`] letter, otherwise empty: the text [`in_description`] words
+    /// are searched in.
+    description: String,
     /// The initials of each label, of two or more letters.
     initials: Vec<String>,
     /// The entry's [`HelpEntry::with_tie_order`].
@@ -162,22 +165,42 @@ fn stems(word: &str) -> Vec<String> {
     vec![]
 }
 
+/// Is `c` a Han character?
+fn han(c: char) -> bool {
+    matches!(u32::from(c), 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF)
+}
+
 /// Is `c` a letter of a script written without spaces between words (Han, kana or Hangul)?
 fn spaceless(c: char) -> bool {
-    matches!(
-        u32::from(c),
-        0x1100..=0x11FF
-            | 0x3040..=0x30FF
-            | 0x3130..=0x318F
-            | 0x31F0..=0x31FF
-            | 0x3400..=0x4DBF
-            | 0x4E00..=0x9FFF
-            | 0xA960..=0xA97F
-            | 0xAC00..=0xD7FF
-            | 0xF900..=0xFAFF
-            | 0xFF66..=0xFFDC
-            | 0x20000..=0x323AF
-    )
+    han(c)
+        || matches!(
+            u32::from(c),
+            0x1100..=0x11FF
+                | 0x3040..=0x30FF
+                | 0x3130..=0x318F
+                | 0x31F0..=0x31FF
+                | 0xA960..=0xA97F
+                | 0xAC00..=0xD7FF
+                | 0xFF66..=0xFFDC
+        )
+}
+
+/// Is `c` a kana voicing mark? Folding splits `が` into `か` and its mark, which is no letter.
+fn voicing(c: char) -> bool {
+    matches!(c, '\u{3099}' | '\u{309A}')
+}
+
+/// Does `c` belong to the letter before it in folded text: a [`voicing`] mark, or the vowel or final consonant of a
+/// Hangul syllable, which folding splits into its jamo?
+fn continues_letter(c: char) -> bool {
+    voicing(c) || matches!(u32::from(c), 0x1160..=0x11FF | 0xD7B0..=0xD7FF)
+}
+
+/// Is the folded query word `word` also looked for inside the words of a description? It is when it has a
+/// [`spaceless`] letter, as such a word often stands in a run without spaces, and has a Han character or more than one
+/// letter. One kana or Hangul syllable is in too many descriptions.
+fn in_description(word: &str) -> bool {
+    word.chars().any(spaceless) && (word.chars().any(han) || word.chars().filter(|&c| !continues_letter(c)).count() > 1)
 }
 
 /// The most edits a query word may be away from a word it meets as a typo: 1 for a word of 4 to 7 characters, 2 for a
@@ -252,13 +275,13 @@ fn add_words(found: &mut Vec<(String, usize, u8)>, text: &str, entry: usize, fie
     }
 }
 
-/// The words of the folded description `text` the index holds: split at every character that is not a letter, a digit
-/// or an apostrophe, without apostrophes at either end, and leaving out words of 2 characters or fewer, words with no
-/// letter and [`STOP_WORDS`].
+/// The words of the folded description `text` the index holds: split at every character that is not a letter, a digit,
+/// a [`voicing`] mark or an apostrophe, without apostrophes at either end, and leaving out words with no letter, words
+/// of 2 characters or fewer without a [`spaceless`] letter, and [`STOP_WORDS`].
 fn description_words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !(c.is_alphanumeric() || c == '\''))
+    text.split(|c: char| !(c.is_alphanumeric() || voicing(c) || c == '\''))
         .map(|w| w.trim_matches('\''))
-        .filter(|w| w.chars().count() > 2 && w.chars().any(char::is_alphabetic) && !STOP_WORDS.contains(w))
+        .filter(|w| (w.chars().count() > 2 || w.chars().any(spaceless)) && w.chars().any(char::is_alphabetic) && !STOP_WORDS.contains(w))
 }
 
 /// `text` folded, with each run of whitespace made one space.
@@ -314,15 +337,17 @@ impl SearchIndex {
             for id in &ids {
                 found.extend(words(id).map(|w| (w.to_string(), at, ID)));
             }
-            if let Some(text) = entry.words() {
-                for w in description_words(&fold(text)) {
-                    found.push((w.to_string(), at, DESCRIPTION));
-                    found.extend(stems(w).into_iter().map(|s| (s, at, DESCRIPTION_STEMMED)));
-                }
+            let mut description = entry.words().map(fold).unwrap_or_default();
+            for w in description_words(&description) {
+                found.push((w.to_string(), at, DESCRIPTION));
+                found.extend(stems(w).into_iter().map(|s| (s, at, DESCRIPTION_STEMMED)));
+            }
+            if !description.chars().any(spaceless) {
+                description = String::new();
             }
             let haystack = pairs.iter().map(|(_, full)| full.as_str()).chain(ids.iter().map(String::as_str)).collect::<Vec<_>>().join("\n");
             let label_len = pairs.first().map_or(0, |(label, _)| label.chars().count());
-            names.push(Names { names: pairs, ids, haystack, initials, tie_order: entry.tie_order, label_len });
+            names.push(Names { names: pairs, ids, haystack, description, initials, tie_order: entry.tie_order, label_len });
         }
         found.sort_unstable();
         found.dedup();
@@ -367,8 +392,9 @@ impl SearchIndex {
 
     /// The best grade ([`LABEL_WORD`] to [`DESCRIPTION_WORD`], without [`SUBSTRING`]) `word` gets in each entry,
     /// [`NONE`] where it is no word, shares no English stem form with a word of the label, path or description words,
-    /// means the same as none of them, and starts no word of the entry. The words it starts are found by a binary
-    /// search of the sorted words; a stem form matches only a word or stem form equal to it.
+    /// means the same as none of them, starts no word of the entry, and is no [`in_description`] word that is text in
+    /// its description. The words it starts are found by a binary search of the sorted words; a stem form matches only
+    /// a word or stem form equal to it.
     fn grades(&self, word: &str) -> Vec<u8> {
         let mut out = vec![NONE; self.entries.len()];
         let mut mark = |postings: &[Posting], grade: &dyn Fn(u8) -> Option<u8>| {
@@ -430,6 +456,13 @@ impl SearchIndex {
                 DESCRIPTION | DESCRIPTION_STEMMED => Some(DESCRIPTION_WORD),
                 _ => None,
             });
+        }
+        if in_description(word) {
+            for (g, e) in out.iter_mut().zip(&self.entries) {
+                if *g == NONE && e.description.contains(word) {
+                    *g = DESCRIPTION_WORD;
+                }
+            }
         }
         out
     }
@@ -545,8 +578,9 @@ type RankKey = (bool, bool, u8, u8, u32, u8, Reverse<u32>, usize, u8, usize);
 ///
 /// An entry matches when every word of the query is text in one of its names or ids, when every word is or starts a
 /// word of its label, path, description words or id, shares an English stem form with a word of its label, path or
-/// description words, or means the same as one, or when the query is the initials of a label. A query word that is no
-/// word, stem form or word start of any entry also matches the words of labels and paths it is a typo of. Entries where
+/// description words, or means the same as one, or when the query is the initials of a label. A word with Han, kana or
+/// Hangul letters also matches inside a word of the description, except one kana or Hangul letter. A query word that is
+/// no word, stem form or word start of any entry also matches the words of labels and paths it is a typo of. Entries where
 /// a word matched only through a description come after every other entry, and before them those where a word matched
 /// only through a typo. The rest are ordered by how the whole query matches, the worst grade a word gets, the sum of
 /// the grades, how the whole query matches when read through the words of the same meaning, the use grade of the
