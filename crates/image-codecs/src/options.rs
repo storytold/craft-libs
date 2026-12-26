@@ -305,6 +305,13 @@ pub struct EncodeOptions {
     pub exr_chromaticities: Option<[[f32; 2]; 4]>,
     /// DPX bits per sample. `None` follows the image: 8 for 8-bit, 16 otherwise.
     pub dpx_bits: Option<DpxBits>,
+    /// Optional deterministic seed for DICOM SOP Study, Series and Instance UIDs.
+    ///
+    /// `None` (the default) generates a fresh Study, Series and SOP Instance identity on each
+    /// native encode call so separate captures never collide as duplicates; on `wasm32`, `None`
+    /// returns an encode error because no host entropy source is assumed. Set `Some(seed)` to
+    /// explicitly reproduce the same UIDs when re-encoding an existing instance (or on `wasm32`).
+    pub dicom_uid_seed: Option<u128>,
     /// DDS compression and mip chain.
     pub dds: DdsOptions,
     /// Embed the ICC profile when the format supports it.
@@ -337,6 +344,7 @@ impl Default for EncodeOptions {
             exr_compression: ExrCompression::Zip16,
             exr_chromaticities: None,
             dpx_bits: None,
+            dicom_uid_seed: None,
             dds: DdsOptions::default(),
             embed_icc: true,
             embed_metadata: true,
