@@ -95,6 +95,7 @@ pub enum Paper {
 /// Scan an automatic source ([`Source::Auto`], [`Source::AutoDuplex`]) from the feeder, one or both sides, then from
 /// the glass if the feeder proves empty before any page arrived. Any other source scans as asked, and any other
 /// failure, such as a jam, is the scan's error.
+#[cfg(any(target_os = "linux", windows, test))]
 pub(crate) fn feeder_then_glass<T>(source: Source, mut scan: impl FnMut(Source) -> Result<T, ScanError>) -> Result<T, ScanError> {
     let Some(feeder) = source.feeder_part() else { return scan(source) };
     match scan(feeder) {

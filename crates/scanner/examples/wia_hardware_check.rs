@@ -16,7 +16,7 @@
 //! compared with anything the driver wrote on its own. An end marker shows only that a file was not cut short; it is not
 //! a decode. A page count is checked only for PNG and JPEG, one image per file; other formats are NOT CHECKED. The format
 //! is the driver's choice, as the public `Settings` has no format option. The run uses the `windows_scan` API and the
-//! crate's public types, and `chrono` for timestamps; it adds no dependency. On other platforms it prints that it is
+//! crate's public types, and the standard clock for timestamps; it adds no dependency. On other platforms it prints that it is
 //! unsupported and exits.
 
 use std::process::ExitCode;
@@ -35,7 +35,6 @@ fn main() -> ExitCode {
 
 #[cfg(windows)]
 mod check {
-    use chrono::Utc;
     use craft_scanner::windows_scan::{self, WindowsScan, WindowsScanner};
     use craft_scanner::{Capabilities, ScanError, ScanEvent, Settings, Source, StopOutcome};
     use std::io::{self, BufRead, Read, Write};
@@ -251,7 +250,7 @@ mod check {
     }
 
     fn now() -> String {
-        Utc::now().to_rfc3339()
+        format!("unix-seconds {}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
     }
 
     /// The git revision named by the second argument, else `CRAFT_SCANNER_REV`, else "not recorded".
@@ -380,7 +379,7 @@ mod check {
     }
 
     fn scratch_folder() -> Result<PathBuf, String> {
-        let root = std::env::temp_dir().join(format!("craft-wia-check-{}", Utc::now().format("%Y%m%d-%H%M%S")));
+        let root = std::env::temp_dir().join(format!("craft-wia-check-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())));
         std::fs::create_dir_all(&root).map_err(|e| format!("could not create the scan folder: {e}"))?;
         Ok(root)
     }
