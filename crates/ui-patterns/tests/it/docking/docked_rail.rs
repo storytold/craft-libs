@@ -158,6 +158,23 @@ fn dragging_a_docked_rails_bar_scrolls_it() {
     }
 }
 
+/// The inner edge takes the last move of a drag that comes in the frame of its release.
+#[trial]
+fn the_edge_of_a_docked_rail_takes_the_move_that_comes_with_the_release() {
+    for (direction, sign) in [(Direction::Ltr, 1.0), (Direction::Rtl, -1.0)] {
+        let (mut fixture, workspace) = docked(direction, None);
+        let step = DockSizes::of(fixture.ctx()).rail_step;
+        let (rail, _) = rail_and_first(&fixture);
+        let edge = if direction == Direction::Rtl { rail.left() } else { rail.right() };
+        let from = Pos2::new(edge - sign, rail.center().y);
+        let to = from + Vec2::new(sign * (step + 10.0), 0.0);
+        fixture.drag_hold_at(from, Vec2::new(sign * 8.0, 0.0));
+        assert_eq!(steps(&workspace.borrow()), Some(1), "{direction:?}: the drag is short of a step");
+        fixture.frame(vec![moved(to), release(to), moved(from)]).settle();
+        assert_eq!(steps(&workspace.borrow()), Some(2), "{direction:?}: the release widens the column by a step");
+    }
+}
+
 /// A drag on the inner edge of a docked rail's column, anywhere in the reach of the edge, still widens the column while
 /// the rail shows its scroll bar.
 #[trial]

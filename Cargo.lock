@@ -4580,11 +4580,11 @@ dependencies = [
 name = "craft-raw"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "craft-crw",
  "craft-metadata",
  "craft-testkit",
  "craft-tiff",
+ "jiff",
  "jpeg-encoder 0.7.1",
  "jxl-oxide",
  "miniz_oxide 0.9.1",
@@ -5434,7 +5434,6 @@ name = "craft-update"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "chrono",
  "craft-host",
  "craft-testkit",
  "craft-theme",
@@ -5444,6 +5443,7 @@ dependencies = [
  "egui",
  "flate2",
  "image",
+ "jiff",
  "log",
  "plist",
  "rustix 1.1.6",
