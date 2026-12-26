@@ -129,18 +129,24 @@ impl RowInfo {
     /// The table's default cell margins, when the row sets any. Sides the default padding leaves
     /// out: no space above or below the text, and half the cell gap beside it.
     fn default_margins(&self) -> Option<[f32; 4]> {
+        let set = self.default_padding.iter().any(Option::is_some);
+        set.then(|| self.row_margins())
+    }
+
+    /// The row's default cell margins, with the sides it leaves out as in [`Self::default_margins`].
+    fn row_margins(&self) -> [f32; 4] {
         let [t, l, b, r] = self.default_padding;
         let gap = self.gap_half.unwrap_or(0.0);
-        let set = self.default_padding.iter().any(Option::is_some);
-        set.then(|| [t.unwrap_or(0.0), l.unwrap_or(gap), b.unwrap_or(0.0), r.unwrap_or(gap)])
+        [t.unwrap_or(0.0), l.unwrap_or(gap), b.unwrap_or(0.0), r.unwrap_or(gap)]
     }
 
     /// Cell `i`'s own padding (top, left, bottom, right) in a table with the default margins
-    /// `table`. The model has no defaults for a row, so where this row's differ from the table's
-    /// its cells carry them as their own; a row that sets none takes the table's.
+    /// `table`. [MS-DOC] gives each row its own defaults and the model has none for a row, so
+    /// where this row's differ from the table's its cells carry them as their own. A row that
+    /// sets none has every side left out, not another row's.
     fn cell_padding(&self, i: u8, table: Option<[f32; 4]>) -> [Option<f32>; 4] {
         let mut sides = self.padding.iter().find(|(k, _)| *k == i).map_or([None; 4], |(_, p)| *p);
-        if let Some(row) = self.default_margins() {
+        if let Some(row) = self.default_margins().or_else(|| table.map(|_| self.row_margins())) {
             for (k, (side, w)) in sides.iter_mut().zip(row).enumerate() {
                 if side.is_none() && table.is_none_or(|t| t[k] != w) {
                     *side = Some(w);
@@ -638,7 +644,10 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
                 flush_cell(&mut cells, &mut cell);
             }
             if info.ttp {
-                let row = build_row(std::mem::take(&mut cells), &info, props.cell_margins, old_margins.unwrap_or(props.cell_margins));
+                // The table's old margins are those before its own revision; a row changed in
+                // another one had the current margins before it.
+                let old = old_margins.filter(|_| info.fmt_rev == tbl_rev).unwrap_or(props.cell_margins);
+                let row = build_row(std::mem::take(&mut cells), &info, props.cell_margins, old);
                 rows.push(row);
             }
         } else {

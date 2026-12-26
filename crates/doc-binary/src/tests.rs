@@ -2995,8 +2995,9 @@ fn a_rows_own_default_padding_stays_with_its_cells() {
         // Only the top differs from the table's.
         ([default(1, 9), default(14, 3)].concat(), [(None, Some([Some(9.0), None, None, None])); 2]),
         (default(15, 3), [none; 2]),
-        // No defaults: the table's.
-        (Vec::new(), [none; 2]),
+        // No defaults: not the first row's, but no space above or below and half the gap beside.
+        (Vec::new(), [(Some([0.0; 4]), None); 2]),
+        (grpprl(&[(0x9602, &100i16.to_le_bytes())]), [(Some([0.0, 5.0, 0.0, 5.0]), None); 2]),
     ];
     for (second, want) in cases {
         let t = table_of_rows(&[default(15, 3), second]);
@@ -3010,10 +3011,11 @@ fn a_rows_own_default_padding_stays_with_its_cells() {
 #[test]
 fn a_tracked_change_of_a_rows_default_padding_is_its_cells() {
     let default = |points: u16| padding_sprm(0xD634, (0, 1), 15, points);
-    let tracked = |before: u16, after: u16| {
-        let mark = [vec![1u8, 0, 0], 0x07C3_2B21u32.to_le_bytes().to_vec()].concat();
+    let tracked_at = |dttm: u32, before: u16, after: u16| {
+        let mark = [vec![1u8, 0, 0], dttm.to_le_bytes().to_vec()].concat();
         [default(before), grpprl(&[(0x3668, &[1])]), default(after), sprm_cb(0xD667, &mark)].concat()
     };
+    let tracked = |before: u16, after: u16| tracked_at(0x07C3_2B21, before, after);
     let old = |c: &craft_wordmodel::table::Cell| c.props.fmt_change.as_deref().map(|f| f.old.margins);
 
     // Every row changes with the table: nothing is the cells' own, before or after.
@@ -3031,6 +3033,13 @@ fn a_tracked_change_of_a_rows_default_padding_is_its_cells() {
     assert_eq!((t.rows[0].cells[0].props.margins, old(&t.rows[0].cells[0])), (None, None));
     for c in &t.rows[1].cells {
         assert_eq!((c.props.margins, old(c)), (Some([9.0; 4]), Some(None)));
+    }
+
+    // The second row changes in another revision: its old padding is not the table's old one.
+    let t = table_of_rows(&[tracked(3, 6), tracked_at(0x07C3_2B22, 3, 9)]);
+    assert_eq!(t.props.fmt_change.as_deref().map(|c| c.old.cell_margins), Some(Some([3.0; 4])));
+    for c in &t.rows[1].cells {
+        assert_eq!((c.props.margins, old(c)), (Some([9.0; 4]), Some(Some([3.0; 4]))));
     }
 }
 
