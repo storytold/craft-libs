@@ -147,7 +147,9 @@ impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
                 let name = name.select_all(selecting).show(ui);
                 if selecting {
                     focus::request(ui.ctx(), FocusTarget::Id(name.response.id));
+                    // A measuring run selects nothing: the real run that follows still has to.
                     if focus::is_focused(ui.ctx(), name.response.id)
+                        && !crate::runtime::measure::active(ui.ctx())
                         && let Some(on) = select.as_deref_mut()
                     {
                         *on = false;
