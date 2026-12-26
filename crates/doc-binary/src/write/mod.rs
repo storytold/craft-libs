@@ -10,7 +10,8 @@
 //! tables become paragraphs of their cell), sections with headers and footers, footnotes and
 //! endnotes, fields and hyperlinks, bookmarks, inline pictures, tracked insertions and deletions,
 //! and the document properties. Floating pictures are written in line; shapes, charts, text
-//! boxes and comments are left out, each kind logged once per save.
+//! boxes and comments are left out, and a paragraph or table row with more formatting than fits
+//! loses some of it (in a row, the cells' own padding first), each kind logged once per save.
 
 mod fkp;
 mod grpprl;
@@ -332,6 +333,7 @@ fn log_dropped(d: &story::Dropped) {
         (d.floating_pictures, "floating pictures are placed in line with the text"),
         (d.pictures, "pictures in formats a .doc can't hold are left out"),
         (d.equations, "equations are written as their linear text"),
+        (d.cut_formatting, "paragraphs or table rows have more formatting than fits, and lose some of it"),
     ] {
         if n > 0 {
             log::warn!(".doc save: {n} × {what}");

@@ -2912,6 +2912,181 @@ fn word97_shd80_clear_fill_shows_its_background() {
 }
 
 #[test]
+fn cell_padding_sprms_set_the_sides_they_name() {
+    // storytold/wordcraft#7304. CSSAOperand: itcFirst, itcLim, grfbrc (top 1, left 2, bottom
+    // 4, right 8), ftsWidth (3 = twips), wWidth.
+    let cssa = |a: u8, b: u8, sides: u8, fts: u8, w: u16| [vec![a, b, sides, fts], w.to_le_bytes().to_vec()].concat();
+    let papx = [
+        sprm_cb(0xD634, &cssa(0, 2, 1 | 2, 3, 240)),
+        sprm_cb(0xD632, &cssa(1, 2, 1, 3, 360)),
+        sprm_cb(0xD632, &cssa(1, 2, 2, 3, 480)),
+        // A width that isn't in twips says nothing.
+        sprm_cb(0xD632, &cssa(1, 2, 8, 0, 999)),
+    ]
+    .concat();
+    let row = crate::table::decode(&papx);
+    let (defaults, own) = row.padding_of(1);
+    assert_eq!(defaults, [Some(12.0), Some(12.0), None, None]);
+    assert_eq!(own, Some([Some(18.0), Some(24.0), None, None]));
+    assert_eq!(row.padding_of(0).1, None, "the override stays in its cell range");
+}
+
+#[test]
+fn vertical_merges_come_from_the_cell_descriptors_unless_a_sprm_sets_them() {
+    use craft_wordmodel::props::VMerge;
+    // Cells 0 and 1 start a merge in their TC80s, cell 2 continues one.
+    let mut def = t_def_table(&[0, 1440, 2880, 4320]);
+    let tc80 = def.len() - 3 * 20;
+    for (i, flag) in [3u8, 3, 1].into_iter().enumerate() {
+        def[tc80 + i * 20] = flag << 5;
+    }
+    let row = |papx: &[u8]| {
+        let row_end = [grpprl(&[(0x2416, &[1]), (0x2417, &[1]), (0x6649, &1i32.to_le_bytes())]), papx.to_vec()].concat();
+        let in_tbl = grpprl(&[(0x2416, &[1]), (0x6649, &1i32.to_le_bytes())]);
+        let spec = one_section("A\u{7}B\u{7}C\u{7}\u{7}\r", Vec::new(), vec![(5, 0, in_tbl), (6, 0, row_end), (7, 0, Vec::new())]);
+        let doc = read(&struct_doc(&spec)).expect("opens");
+        let cells = &doc.body[0].as_table().expect("table").rows[0].cells;
+        cells.iter().map(|c| c.props.vmerge).collect::<Vec<_>>()
+    };
+    assert_eq!(row(&def), [VMerge::Restart, VMerge::Restart, VMerge::Continue]);
+    // A sprm that clears a merge does so before the descriptors as well as after them.
+    let unmerge_second = sprm_cb(0xD62B, &[1, 0]);
+    let cleared = [VMerge::Restart, VMerge::None, VMerge::Continue];
+    assert_eq!(row(&[def.clone(), unmerge_second.clone()].concat()), cleared);
+    assert_eq!(row(&[unmerge_second.clone(), def.clone()].concat()), cleared);
+    // A merge set after a clear still counts.
+    let continue_second = sprm_cb(0xD62B, &[1, 1]);
+    assert_eq!(row(&[unmerge_second, def, continue_second].concat()), [VMerge::Restart, VMerge::Continue, VMerge::Continue]);
+}
+
+/// A CSSA padding sprm: itcFirst, itcLim, grfbrc (top 1, left 2, bottom 4, right 8), twips.
+fn padding_sprm(op: u16, (first, lim): (u8, u8), sides: u8, points: u16) -> Vec<u8> {
+    sprm_cb(op, &[vec![first, lim, sides, 3], (points * 20).to_le_bytes().to_vec()].concat())
+}
+
+/// A table of two-cell rows, each row end with one of these runs of table sprms; changes tracked
+/// in them are Ada's.
+fn table_of_rows(rows: &[Vec<u8>]) -> craft_wordmodel::table::Table {
+    let in_tbl = grpprl(&[(0x2416, &[1]), (0x6649, &1i32.to_le_bytes())]);
+    let mut papx = Vec::new();
+    for (i, sprms) in rows.iter().enumerate() {
+        let start = 5 * i as u32;
+        papx.push((start, 0, in_tbl.clone()));
+        let row_end = grpprl(&[(0x2416, &[1]), (0x2417, &[1]), (0x6649, &1i32.to_le_bytes())]);
+        papx.push((start + 4, 0, [row_end, t_def_edges(&[0, 1440, 2880]), sprms.clone()].concat()));
+    }
+    papx.push((5 * rows.len() as u32, 0, Vec::new()));
+    let text: &'static str = format!("{}\r", "A\u{7}B\u{7}\u{7}".repeat(rows.len())).leak();
+    let mut spec = one_section(text, Vec::new(), papx);
+    spec.extra_pairs.push((51, sttbf_bkmk(&["Ada"])));
+    read(&struct_doc(&spec)).expect("opens").body[0].as_table().expect("table").clone()
+}
+
+#[test]
+fn a_rows_own_default_padding_stays_with_its_cells() {
+    let default = |sides: u8, points: u16| padding_sprm(0xD634, (0, 1), sides, points);
+    let none = (None, None);
+    let nine = (Some([9.0; 4]), None);
+    // (the second row's sprms, its two cells' own whole and partial margins)
+    let cases = [
+        (default(15, 9), [nine; 2]),
+        // The second cell has its own top.
+        ([default(15, 9), padding_sprm(0xD632, (1, 2), 1, 20)].concat(), [nine, (Some([20.0, 9.0, 9.0, 9.0]), None)]),
+        // Only the top differs from the table's.
+        ([default(1, 9), default(14, 3)].concat(), [(None, Some([Some(9.0), None, None, None])); 2]),
+        (default(15, 3), [none; 2]),
+        // No defaults: not the first row's, but no space above or below and half the gap beside.
+        (Vec::new(), [(Some([0.0; 4]), None); 2]),
+        (grpprl(&[(0x9602, &100i16.to_le_bytes())]), [(Some([0.0, 5.0, 0.0, 5.0]), None); 2]),
+    ];
+    for (second, want) in cases {
+        let t = table_of_rows(&[default(15, 3), second]);
+        assert_eq!(t.props.cell_margins, Some([3.0; 4]), "the first row's");
+        let own = |r: usize| t.rows[r].cells.iter().map(|c| (c.props.margins, c.props.partial_margins)).collect::<Vec<_>>();
+        assert_eq!(own(0), [none; 2]);
+        assert_eq!(own(1), want);
+    }
+}
+
+#[test]
+fn a_tracked_change_of_a_rows_default_padding_is_its_cells() {
+    let default = |points: u16| padding_sprm(0xD634, (0, 1), 15, points);
+    let tracked_at = |dttm: u32, before: u16, after: u16| {
+        let mark = [vec![1u8, 0, 0], dttm.to_le_bytes().to_vec()].concat();
+        [default(before), grpprl(&[(0x3668, &[1])]), default(after), sprm_cb(0xD667, &mark)].concat()
+    };
+    let tracked = |before: u16, after: u16| tracked_at(0x07C3_2B21, before, after);
+    let old = |c: &craft_wordmodel::table::Cell| c.props.fmt_change.as_deref().map(|f| f.old.margins);
+
+    // Every row changes with the table: nothing is the cells' own, before or after.
+    let t = table_of_rows(&[tracked(3, 6), tracked(3, 6)]);
+    assert_eq!(t.props.cell_margins, Some([6.0; 4]));
+    assert_eq!(t.props.fmt_change.as_deref().map(|c| c.old.cell_margins), Some(Some([3.0; 4])));
+    for c in t.rows.iter().flat_map(|r| &r.cells) {
+        assert_eq!((c.props.margins, old(c)), (None, None));
+    }
+
+    // Only the second row changes: from the table's margins to its own.
+    let t = table_of_rows(&[default(3), tracked(3, 9)]);
+    assert_eq!(t.props.cell_margins, Some([3.0; 4]));
+    assert_eq!(t.props.fmt_change, None);
+    assert_eq!((t.rows[0].cells[0].props.margins, old(&t.rows[0].cells[0])), (None, None));
+    for c in &t.rows[1].cells {
+        assert_eq!((c.props.margins, old(c)), (Some([9.0; 4]), Some(None)));
+    }
+
+    // The second row changes in another revision: its old padding is not the table's old one.
+    let t = table_of_rows(&[tracked(3, 6), tracked_at(0x07C3_2B22, 3, 9)]);
+    assert_eq!(t.props.fmt_change.as_deref().map(|c| c.old.cell_margins), Some(Some([3.0; 4])));
+    for c in &t.rows[1].cells {
+        assert_eq!((c.props.margins, old(c)), (Some([9.0; 4]), Some(Some([3.0; 4]))));
+    }
+}
+
+#[test]
+fn a_tracked_default_padding_change_keeps_the_old_padding() {
+    // Default padding: itcFirst, itcLim, grfbrc (top 1, left 2, bottom 4, right 8), twips.
+    let padding = |sides: u8, w: u16| sprm_cb(0xD634, &[vec![0, 1, sides, 3], w.to_le_bytes().to_vec()].concat());
+    let gap = |w: i16| grpprl(&[(0x9602, &w.to_le_bytes())]);
+    let table = |before: Vec<u8>, after: Vec<u8>| {
+        let mut rm = vec![1u8, 0, 0];
+        rm.extend_from_slice(&0x07C3_2B21u32.to_le_bytes());
+        let papx_row = [
+            grpprl(&[(0x2416, &[1]), (0x2417, &[1]), (0x6649, &1i32.to_le_bytes())]),
+            t_def_edges(&[0, 1440]),
+            before,
+            grpprl(&[(0x3668, &[1])]),
+            after,
+            sprm_cb(0xD667, &rm),
+        ]
+        .concat();
+        let in_tbl = grpprl(&[(0x2416, &[1]), (0x6649, &1i32.to_le_bytes())]);
+        let mut spec = one_section("A\u{7}\u{7}\r", Vec::new(), vec![(1, 0, in_tbl), (2, 0, papx_row), (3, 0, Vec::new())]);
+        spec.extra_pairs.push((51, sttbf_bkmk(&["Ada"])));
+        read(&struct_doc(&spec)).expect("opens").body[0].as_table().expect("table").clone()
+    };
+    let old_margins = |t: &craft_wordmodel::table::Table| t.props.fmt_change.as_deref().map(|c| c.old.cell_margins);
+
+    // 12 pt to 24 pt on every side.
+    let t = table(padding(15, 240), padding(15, 480));
+    assert_eq!(t.props.cell_margins, Some([24.0; 4]));
+    assert_eq!(old_margins(&t), Some(Some([12.0; 4])));
+
+    // Sides the padding leaves out follow the cell gap, each version its own.
+    let t = table([gap(100), padding(1, 240)].concat(), gap(200));
+    assert_eq!(t.props.cell_margins, Some([12.0, 10.0, 0.0, 10.0]));
+    assert_eq!(old_margins(&t), Some(Some([12.0, 5.0, 0.0, 5.0])));
+
+    // Padding added by the change: there was none before it.
+    let t = table(Vec::new(), padding(15, 480));
+    assert_eq!(old_margins(&t), Some(None));
+
+    // The same padding again is no change.
+    let t = table(padding(15, 240), padding(15, 240));
+    assert_eq!(old_margins(&t), None);
+}
+
+#[test]
 fn shd_arrays_keep_to_their_cell_ranges() {
     // sprmTDefTableShd and sprmTDefTableShdRaw cover cells 0-21; their 2nd and 3rd forms
     // cover 22-43 and 44-62. An over-long first array must not reach cell 22.
