@@ -13,7 +13,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::{MixedMark, StrokeWidth, TextRun};
 use craft_ui::runtime::drag;
 use craft_ui::runtime::env::Direction;
-use craft_ui::style::{DataChannel, Flags, Ink, State, StateMix, StateSet, SurfaceKind, UiTokens, Variant};
+use craft_ui::style::{DataChannel, Flags, Ink, State, StateMix, StateSet, SurfaceKind, UiTokens, Variant, rgba_color};
 use craft_ui::testing::style::{paint_frame, tokens, with_cx};
 use craft_ui::testing::{Fixture, Frames, pointer, trial};
 use egui::emath::GuiRounding as _;
@@ -753,9 +753,12 @@ fn a_mixed_swatchs_caption_takes_the_place_of_its_mark_and_reads_on_its_well() {
 
                 let well = wells[0].rect;
                 let white = mark == MixedMark::QuestionOnWhite;
+                let behind = if white { Srgba::WHITE.to_rgba() } else { tokens(mode, Contrast::Standard).color.surface.sunken };
                 if shape != SwatchShape::Hexagon {
-                    let shown = well_fills(&shapes, well).contains(&egui::Color32::from(Srgba::WHITE));
-                    assert_eq!(shown, white, "{name}: the captioned well keeps the fill of its mark");
+                    // The sunken surface of a light theme can be white as well, so the fill is compared with the marked well's.
+                    let fills = well_fills(&shapes, well);
+                    assert!(fills.contains(&rgba_color(behind)), "{name}: the captioned well has the fill of its mark, {behind:?}: {fills:?}");
+                    assert_eq!(fills, well_fills(&shapes, wells[3].rect), "{name}: the captioned well is painted as the marked one");
                 }
                 let inks: Vec<_> = shapes
                     .iter()
@@ -766,7 +769,6 @@ fn a_mixed_swatchs_caption_takes_the_place_of_its_mark_and_reads_on_its_well() {
                     .map(|section| craft_theme::Rgba::from(section.format.color))
                     .collect();
                 assert_eq!(inks.len(), 1, "{name}: the caption is drawn once");
-                let behind = if white { Srgba::WHITE.to_rgba() } else { tokens(mode, Contrast::Standard).color.surface.sunken };
                 let ratio = craft_theme::contrast_ratio(inks[0], behind);
                 assert!(ratio >= 4.5, "{name}: the caption reads on its well: {ratio}");
             }

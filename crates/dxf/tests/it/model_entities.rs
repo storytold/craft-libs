@@ -157,6 +157,9 @@ fn caret_encoding() {
     assert_eq!(t[1].str(), "p^ q", "only an ATTDEF's 3 is a prompt");
     map_text_groups("LINE", &mut t, |_| String::new());
     assert_eq!(t[0].str(), "a^b");
+    let mut t = vec![Tag::s(102, "{APP"), Tag::s(1, "p^ q"), Tag::s(102, "}"), Tag::s(1, "a^ b")];
+    map_text_groups("TEXT", &mut t, decode_line);
+    assert_eq!(t.iter().map(Tag::str).collect::<Vec<_>>(), ["{APP", "p^ q", "}", "a^b"], "an application's own text is left alone");
 }
 
 #[test]
