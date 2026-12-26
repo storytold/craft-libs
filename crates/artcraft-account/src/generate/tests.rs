@@ -683,10 +683,15 @@ fn a_lock_on_a_job_does_not_bring_back_a_request_that_another_window_deleted() {
         if soon {
             let refused = desk.records.allow_new_try(&started.id, Actor::Person).unwrap_err();
             assert_eq!(refused.kind, ErrorKind::Gone);
+            assert!(!file.with_extension("lock").exists());
+
+            let refused = desk.records.allow_new_try(&started.id, Actor::Person).unwrap_err();
+            assert_eq!(refused.kind, ErrorKind::Gone);
+            assert!(!file.with_extension("lock").exists());
         } else {
             assert!(disk.lock_job(&started.id).is_ok());
+            assert!(file.with_extension("lock").exists(), "the lock creates its file");
         }
-        assert!(file.with_extension("lock").exists(), "the lock creates its file");
         disk.write_newer();
         assert!(!file.exists(), "waits for the lock: {soon}");
         assert!(desk.records.jobs().unwrap().jobs.is_empty());

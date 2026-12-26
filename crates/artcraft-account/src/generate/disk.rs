@@ -259,6 +259,9 @@ impl Disk {
     /// window can hold the lock only to look at the job.
     pub fn lock_job_soon(&self, id: &JobId) -> Result<Held, Error> {
         self.forget_deleted(id);
+        if !matches!(self.memory().newer.get(id), Some(Some(_))) && self.has_no_files(id) {
+            return Err(no_such_job());
+        }
         self.lock_soon(&self.lock_file(id), &mut LockTime::new()).map_err(|refused| match refused {
             NoLock::Held => Error::new(ErrorKind::InvalidRequest, "another window is working on this picture"),
             NoLock::Failed(error) => error,
@@ -353,9 +356,12 @@ impl Disk {
     /// lock file of the job is gone too. Without the record alone, the question about the request stays open.
     /// A copy with a job is kept, since the paid picture may be known only here.
     fn was_deleted(&self, newer: &Newer) -> bool {
+        newer.from.is_some() && newer.record.job.is_none() && self.has_no_files(&newer.record.id)
+    }
+
+    fn has_no_files(&self, id: &JobId) -> bool {
         let is_gone = |file: PathBuf| matches!(fs::exists(file), Ok(false));
-        let id = &newer.record.id;
-        newer.from.is_some() && newer.record.job.is_none() && is_gone(self.record_file(id)) && is_gone(self.lock_file(id))
+        is_gone(self.record_file(id)) && is_gone(self.lock_file(id))
     }
 
     /// Forgets a change of a record that another window deleted. A lock on the job creates its lock file
