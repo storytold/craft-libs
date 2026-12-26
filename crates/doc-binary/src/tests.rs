@@ -2110,10 +2110,8 @@ fn an_open_bookmark_closes_in_the_cell_before_an_empty_row_end() {
     walk.emit_through(0, &mut cell);
     cell.push('x', craft_wordmodel::props::CharProps::default());
     let para = |text: String, objects| craft_wordmodel::para::Paragraph { text, objects, ..Default::default() };
-    let mut out = vec![
-        ParaOut { para: para(cell.text, cell.objects), end_cp: 2, row: row(false) },
-        ParaOut { para: para(String::new(), Vec::new()), end_cp: 3, row: row(true) },
-    ];
+    let mut out =
+        vec![ParaOut { para: para(cell.text, cell.objects), row: row(false) }, ParaOut { para: para(String::new(), Vec::new()), row: row(true) }];
     walk.close_open(&mut super::ParaBuild::default(), &mut out);
     let blocks = super::table::assemble(out);
     let table = blocks.iter().find_map(|b| b.as_table()).expect("the row is a table");

@@ -1,5 +1,6 @@
 use super::char_props::{NumChange, PropChange};
 use super::color::Rgb;
+use super::color_source::{BlockColorSources, put, put_borders};
 use super::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -524,6 +525,10 @@ pub struct ParaProps {
     pub shading_auto: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub borders: Option<Borders>,
+    /// The theme colours `shading` and the borders' colours came from, as the file gave them
+    /// ([`BlockColorSources`]), so saving writes them back; see [`super::CharProps::color_sources`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_sources: Option<Box<BlockColorSources>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suppress_hyphens: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -600,14 +605,35 @@ impl ParaProps {
 
     fn overlay_layout(&mut self, patch: &ParaProps) {
         overlay_fields!(self, patch; style, align, kashida, indent_left, indent_right, indent_first, indent_left_chars, indent_right_chars, indent_first_chars,
-            space_before, space_after, space_before_auto, space_after_auto, line_spacing, contextual_spacing, mirror_indents, adjust_right_indent, tabs, borders);
-        if let Some(color) = patch.shading {
-            self.shading = Some(color);
-            self.shading_auto = false;
-        } else if patch.shading_auto {
-            self.shading = None;
-            self.shading_auto = true;
+            space_before, space_after, space_before_auto, space_after_auto, line_spacing, contextual_spacing, mirror_indents, adjust_right_indent, tabs);
+        // The shading, a colour or automatic, and the borders go with their theme colour records
+        // that count, as a run's colours do (`CharProps::overlay`; a `nil` shading sets nothing
+        // here either); the borders replace the inherited ones whole.
+        let theirs = patch.held_color_sources();
+        if patch.shading.is_some() || patch.shading_auto || theirs.shading.as_ref().is_some_and(|s| !s.is_nil()) {
+            self.shading = patch.shading;
+            self.shading_auto = patch.shading_auto && patch.shading.is_none();
+            put(&mut self.color_sources, |s| &mut s.shading, theirs.shading, BlockColorSources::is_empty);
         }
+        if patch.borders.is_some() || !theirs.borders.is_empty() {
+            self.borders = patch.borders;
+            put_borders(&mut self.color_sources, theirs.borders);
+        }
+    }
+
+    /// Set the shading as a colour chosen (`None` inherits): the theme colour it had goes, and so
+    /// does an automatic shading (`shading_auto`).
+    pub fn set_shading(&mut self, shading: Option<Rgb>) {
+        self.shading = shading;
+        self.shading_auto = false;
+        put(&mut self.color_sources, |s| &mut s.shading, None, BlockColorSources::is_empty);
+    }
+
+    /// Set the borders, their colours chosen: the theme colours they had go. A change of a
+    /// border's width or style alone keeps its theme colour: change it in place.
+    pub fn set_borders(&mut self, borders: Option<Borders>) {
+        self.borders = borders;
+        put_borders(&mut self.color_sources, Default::default());
     }
 
     fn overlay_pagination(&mut self, patch: &ParaProps) {
