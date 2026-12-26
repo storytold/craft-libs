@@ -358,6 +358,36 @@ fn the_footer_stays_inside_the_panel_under_a_grid_that_fills_it() {
     assert!(grid <= zoom.rect.top(), "the glyph grid ends at {grid}, below the footer's top {}", zoom.rect.top());
 }
 
+/// storytold/photocraft#30284: one click on a recent glyph inserted it, and a double-click inserted it twice.
+#[trial]
+fn a_recent_glyph_is_selected_by_a_click_and_inserted_once_by_a_double_click() {
+    // Neither glyph is in the grid, so a label names the recent cell only.
+    let settings = Rc::new(RefCell::new(GlyphsPanelSettings::default()));
+    settings.borrow_mut().recent = ["€", "→"].map(str::to_owned).to_vec();
+    let inserted = Rc::new(RefCell::new(Vec::<GlyphCell>::new()));
+    let (held, reported) = (Rc::clone(&settings), Rc::clone(&inserted));
+    let (mut family, mut style) = ("Plain".to_owned(), "Regular".to_owned());
+    let mut fx = Fixture::new(move |ui| {
+        let mut settings = held.borrow_mut();
+        let out = GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut *settings))
+            .can_insert(true)
+            .show(ui);
+        reported.borrow_mut().extend(out.activated);
+    });
+    fx.in_room(Room::Window).settle();
+
+    let arrow = fx.by_label(&name('→')).expect("the second recent glyph");
+    fx.click(&arrow);
+    assert!(selected(&fx, '→'), "a click highlights the cell");
+    assert!(inserted.borrow().is_empty(), "a click inserts nothing");
+    assert_eq!(settings.borrow().recent, ["€", "→"], "a click keeps the order");
+
+    // The second click of the double-click.
+    fx.click(&arrow).settle();
+    assert_eq!(*inserted.borrow(), [GlyphCell::Char('→')], "a double-click inserts the glyph once");
+    assert_eq!(settings.borrow().recent, ["→", "€"], "the glyph moves to the front, without a duplicate");
+}
+
 #[trial]
 fn the_zoom_slider_in_the_footer_writes_the_settings() {
     let settings = Rc::new(RefCell::new(GlyphsPanelSettings::default()));

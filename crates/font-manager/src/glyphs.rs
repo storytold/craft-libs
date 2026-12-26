@@ -441,6 +441,7 @@ fn cell_tile<'s>(
 ///
 /// - Keys: the grid is one Tab stop; arrows move the focused cell, Page Up/Down a screen, Home/End to the ends,
 ///   Enter inserts. Hovering a cell shows its character and code point as a tooltip.
+/// - A click selects a cell, in the grid and in the recently used row; a double-click inserts it.
 /// - A cell is drawn from [`GlyphSource::glyph`] at the zoom size, cached per face and cell. The grid shows
 ///   only the current category; a cell the source returns no image for stays empty.
 /// - A cell the source says has alternates shows a corner action that opens a popup of them; a pick is reported
@@ -640,7 +641,6 @@ impl<'a> GlyphsPanel<'a> {
                 .zoom(GridZoom::Fixed(RECENT_ZOOM))
                 .caption(CaptionPlace::None)
                 .select(SelectMode::Single)
-                .activate(ActivateOn::Click)
                 .sizing(craft_ui::contract::Sizing::FillWidth)
                 .surface(SurfaceKind::Sunken)
                 .pad(Pad::Control)
