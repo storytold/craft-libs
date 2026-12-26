@@ -18,7 +18,7 @@ mod words;
 
 pub use events::{EventLevel, EventList, EventListLayout, EventListStyle, EventLog, EventLogState, LevelCounts, LogEvent, LogListLook};
 pub use findings::{Finding, Findings, FindingsList, FindingsListStyle, FindingsSummary, FindingsSummaryStyle, Severity, summary_text};
-pub use predicate::{DragTest, DropTest, MoveTest, RowNameCheck, RowTest, RowText};
+pub use predicate::{DragTest, DropTest, MoveTest, RowNameCheck, RowTab, RowTest, RowText};
 pub use row::{
     CellStatus, ChosenOption, CommandHighlight, HoverTint, HueTarget, LabelLeast, LabelUnderline, LeadAlign, LeadColumn, ListRow, ListRowStyle,
     ProgressLayout, RowDragSpot, RowEvent, RowInk, RowLines, RowOutput, RowProgress, RowRun, RowStyleCx, SelectedTint, StripeLook, ThumbAspect,
