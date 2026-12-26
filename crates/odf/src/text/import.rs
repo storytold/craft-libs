@@ -952,6 +952,7 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     body.markup = &content;
     body.spaces_left = spaces_left;
     body.repeat_budget = repeat_budget;
+    body.last_conn_id = parts.last_conn_id;
     super::xml::events_at(&content, |ev, at| body.feed_at(ev, at));
     let mut blocks = body.take_blocks();
     // The file's own definitions: what kept paragraphs refer to, and the style definitions
@@ -959,6 +960,14 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     let mut kept_defs = super::kept::defs(&content, true);
     kept_defs.extend(meta_xml.as_deref().map(super::kept::meta_defs).unwrap_or_default());
     kept_defs.extend(styles_xml.as_deref().map(|x| super::kept::defs(x, false)).unwrap_or_default());
+    // The id that each shape has in the file, by its drawing id: written anew the shape keeps it, as
+    // markup written as read may name it (see `Writer::conn_attrs`).
+    let shapes = body.conn_ids.iter().filter(|(_, id)| body.shape_places.contains_key(id));
+    kept_defs.extend(shapes.map(|(name, id)| (format!("shape:{id}"), format!("<draw:g xml:id=\"{}\"/>", super::writer::x(name)).into())));
+    // A header's or footer's shape doesn't keep its id, but no new shape gets its drawing id either, as a
+    // connector there may name it: `Document::next_shape_id` goes on from the last one given. (Where that
+    // is a shape's above, this changes nothing.)
+    kept_defs.push((format!("shape:{}", body.last_conn_id), "".into()));
     let hidden_controls = body.take_hidden_controls();
     let (mut named_odt, mut named) = custom_styles(&mut blocks, &styles, Vec::new());
     for b in parts.blocks_mut() {
@@ -974,13 +983,15 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     }
     let char_defs = char_styles.iter().filter_map(|(o, _)| styles.named_text(o)).collect();
     // An open section with nothing in it (after a column section at the end) isn't one: the
-    // section before it ends the document.
+    // section before it ends the document. Its page name goes too: a save uses the file's page
+    // names only while there is one for each section.
     let mut last = body.sec;
     if blocks.len() <= body.sec_from
         && let Some(FBlock::Para(p)) = blocks.last_mut()
         && let Some(s) = p.section.take()
     {
         last = *s;
+        body.section_masters.pop();
     }
     if blocks.is_empty() {
         blocks.push(FBlock::Para(Para::default()));

@@ -705,9 +705,11 @@ impl Document {
         out
     }
 
-    /// A drawing id no shape uses yet (for gluing a connector to a shape that has none).
+    /// A drawing id no shape uses yet (for gluing a connector to a shape that has none), nor had in
+    /// the file: a connector, or markup written as read, may still name a shape that was deleted.
     pub fn next_shape_id(&self) -> u32 {
-        let mut max = 0u32;
+        let read = self.kept.get().into_iter().flat_map(|k| k.defs.keys()).filter_map(|key| key.strip_prefix("shape:")?.parse().ok());
+        let mut max = read.max().unwrap_or(0u32);
         let mut see = |o: &InlineObject| match o {
             InlineObject::Shape { extra, .. } => max = max.max(extra.id),
             InlineObject::Group { children, .. } => {

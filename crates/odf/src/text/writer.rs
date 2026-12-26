@@ -237,7 +237,7 @@ pub(super) struct Writer {
     note_parent: Option<&'static str>,
     /// Prefix of every name it makes (styles, lists, tables, pictures): headers and footers are
     /// written by a second writer whose styles go in `styles.xml`, apart from the body's.
-    pub(super) prefix: &'static str,
+    pub(super) prefix: String,
     /// Automatic text styles: properties XML → name.
     text_styles: Vec<(String, String)>,
     /// Automatic paragraph styles: (parent, properties XML, master page) → name.
@@ -349,8 +349,8 @@ pub(super) struct Writer {
 
 impl Writer {
     /// A writer whose names all start with `prefix`.
-    pub(super) fn with_prefix(prefix: &'static str) -> Self {
-        Writer { prefix, ..Default::default() }
+    pub(super) fn with_prefix(prefix: &str) -> Self {
+        Writer { prefix: prefix.to_string(), ..Default::default() }
     }
 
     pub(in crate::text) fn text_style(&mut self, f: &Fmt) -> Option<String> {
@@ -583,7 +583,7 @@ impl Writer {
                 }
                 // A field around content: an index's is its element (see `index_at`).
                 Inline::FieldStart(_) | Inline::FieldEnd => {}
-                Inline::CommentEnd(id) => out.push_str(&format!("<office:annotation-end office:name=\"{}\"/>", annotation_name(self.prefix, *id))),
+                Inline::CommentEnd(id) => out.push_str(&format!("<office:annotation-end office:name=\"{}\"/>", annotation_name(&self.prefix, *id))),
                 Inline::Field { instr, result, fmt, locked } => {
                     match self
                         .field_element(instr, result)

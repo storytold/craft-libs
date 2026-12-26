@@ -38,6 +38,7 @@ mod polygons;
 mod rotation;
 mod rtl;
 mod ruby;
+mod sessions;
 mod settings;
 mod shapes;
 mod spacing;

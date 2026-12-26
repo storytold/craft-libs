@@ -16,8 +16,8 @@ impl Writer {
         let reopen = self.open_ins.as_ref().map(|(m, _)| m.clone());
         self.close_ins(out);
         let mut attrs = match c.parent {
-            Some(p) => format!(" loext:parent-name=\"{}\"", annotation_name(self.prefix, p)),
-            None => format!(" office:name=\"{}\"", annotation_name(self.prefix, id)),
+            Some(p) => format!(" loext:parent-name=\"{}\"", annotation_name(&self.prefix, p)),
+            None => format!(" office:name=\"{}\"", annotation_name(&self.prefix, id)),
         };
         if c.resolved {
             attrs.push_str(" loext:resolved=\"true\"");

@@ -5,7 +5,7 @@
 //! list styles, data styles and font faces. They are kept as read, by name: `auto:` for
 //! `content.xml`'s automatic styles, `common:` for `styles.xml`'s common styles, `font:` for
 //! font faces. On save, the ones a written paragraph needs (and what they need in turn) go back
-//! in; WordCraft's own automatic styles take another prefix, so names can't meet.
+//! in; WordCraft's own automatic styles take a prefix that no name kept holds, so names can't meet.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -512,30 +512,86 @@ pub(super) fn changed(then: &BTreeMap<String, u64>, now: &BTreeMap<String, u64>)
 /// automatic styles as read, WordCraft's own added where the file had none by that name. For a
 /// document whose page setup is as read.
 pub(super) fn with_pages_as_read(styles: &str, defs: &BTreeMap<String, Arc<str>>, order: &[String]) -> String {
-    let keep_file = |_: &str, d: &str, _: Option<&str>| Some(d.to_string());
+    // A flat file has one list of automatic styles, for its pages and its text (`auto:`). One that
+    // an earlier save made for the text, and that nothing in `styles.xml` names, is written with the
+    // text while that uses it: here they would pile up.
+    let in_styles = defs.iter().filter(|(k, _)| ["common", "sauto", "master"].iter().any(|group| k.starts_with(group)));
+    let named: BTreeSet<String> = in_styles.flat_map(|(_, d)| names(d)).collect();
+    let of_text = |k: &str, d: &str| {
+        let name = raw_attr(d, "style:name").map(attr_text).unwrap_or_default();
+        let in_both = k.strip_prefix("sauto:").is_some_and(|k| defs.contains_key(&format!("auto:{k}")));
+        in_both && super::package::numbered(&name) && !named.contains(&*name)
+    };
+    let keep_file = |k: &str, d: &str, _: Option<&str>| (!of_text(k, d)).then(|| d.to_string());
     let as_is = |_: &str, d: &str| d.to_string();
     let s = with_as_read(styles, "office:automatic-styles", "sauto", defs, order, &keep_file, &as_is);
     with_as_read(&s, "office:master-styles", "master", defs, order, &keep_file, &as_is)
 }
 
-/// Attribute names whose values name a definition kept markup may refer to.
+/// Attribute names whose values name a definition kept markup may refer to: a font face, or what an
+/// attribute of the ODF 1.3 schema's type `styleNameRef` can name among the automatic styles.
 fn refers(attr: &str) -> bool {
-    attr.ends_with("style-name") || attr.starts_with("style:font-name") || attr == "style:list-style-name"
+    attr.ends_with("style-name")
+        || attr.starts_with("style:font-name")
+        || attr == "style:list-style-name"
+        || matches!(attr, "style:page-layout-name" | "text:style-override" | "style:leader-text-style" | "style:text-line-through-text-style")
 }
 
 /// The names `xml` refers to (the values of its style- and font-name attributes).
 pub(super) fn names(xml: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    super::xml::events(xml.as_bytes(), |ev| {
-        if let Ev::Start(_, a) = ev {
-            for (k, v) in a {
-                if refers(&k) && !v.is_empty() {
-                    out.insert(v);
-                }
-            }
+    super::xml::all_attrs(xml, |k, v| {
+        if refers(&k) && !v.is_empty() {
+            out.insert(v);
         }
     });
     out
+}
+
+/// Calls `f` with each id that a drawing in `xml` has (`true`) and with each by which one there refers to a drawing
+/// (`false`), as `xml` writes them, in order. (A glue point's `draw:id` is none: it is a number in its shape.)
+pub(super) fn drawing_ids(xml: &str, mut f: impl FnMut(&str, bool)) {
+    if !xml.contains("<draw:") && !xml.contains("<dr3d:") {
+        return;
+    }
+    events_at(xml.as_bytes(), |ev, (from, end)| {
+        let drawing = matches!(&ev, Ev::Start(q, _) if (q.starts_with("draw:") || q.starts_with("dr3d:")) && q != "draw:glue-point");
+        let Some(tag) = xml.get(from..end).filter(|_| drawing) else { return };
+        let attrs = [("xml:id", true), ("draw:id", true), ("draw:start-shape", false), ("draw:end-shape", false), ("draw:caption-id", false)];
+        let mut ids: Vec<(&str, bool)> = attrs.into_iter().filter_map(|(attr, has)| Some((raw_attr(tag, attr)?, has))).collect();
+        ids.sort_by_key(|(id, _)| id.as_ptr());
+        ids.into_iter().for_each(|(id, has)| f(id, has));
+    });
+}
+
+/// `xml` with each of its [`drawing_ids`] as `to` has it (`None`: as it is).
+pub(super) fn with_ids(xml: &str, to: &dyn Fn(&str) -> Option<String>) -> String {
+    let (mut out, mut done) = (String::with_capacity(xml.len()), 0);
+    drawing_ids(xml, |id, _| {
+        let Some(new) = to(&attr_text(id)) else { return };
+        // `id` is a piece of `xml`.
+        let at = id.as_ptr() as usize - xml.as_ptr() as usize;
+        out.push_str(xml.get(done..at).unwrap_or(""));
+        out.push_str(&new);
+        done = at + id.len();
+    });
+    out.push_str(xml.get(done..).unwrap_or(""));
+    out
+}
+
+/// The number after each `mark` in the names and ids `xml` gives or refers to (the values of its
+/// attributes), added to `out`: 0 where none follows.
+pub(super) fn numbers_after(mark: &str, xml: &str, out: &mut BTreeSet<u64>) {
+    // (A name may be spelled with character references.)
+    if !xml.contains(mark) && !xml.contains("&#") {
+        return;
+    }
+    super::xml::all_attrs(xml, |_, v| {
+        for rest in v.split(mark).skip(1) {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            out.insert(rest.get(..digits).and_then(|n| n.parse().ok()).unwrap_or(0));
+        }
+    });
 }
 
 /// Most package files kept definitions may refer to.
@@ -1059,6 +1115,14 @@ mod tests {
         // One is defined where an element of its kind has the name, not the other kind.
         let ours = r#"<office:styles><style:style style:name="N" style:family="paragraph"/></office:styles>"#;
         assert!(defined(ours, &d["common:N"]) && !defined(ours, &d["common:N|list"]));
+    }
+
+    #[test]
+    fn only_the_ids_of_drawings_are_changed() {
+        // However the file spells them, but nothing that only looks like one.
+        let xml = r#"<text:p xml:id="a">xml:id="a"<draw:rect draw:name=' xml:id="a"' draw:id = 'a' xml:id="&#97;"/><draw:connector draw:end-shape="b" draw:start-shape="a"/></text:p>"#;
+        let new = with_ids(xml, &|id| (id == "a").then(|| "n".to_string()));
+        assert_eq!(new, xml.replace("= 'a'", "= 'n'").replace("&#97;", "n").replace(r#"start-shape="a""#, r#"start-shape="n""#));
     }
 
     #[test]
