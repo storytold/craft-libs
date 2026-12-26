@@ -1522,7 +1522,8 @@ impl Param {
 
     /// An arrow or Page key on a plain [`number`](Param::number) row adds or takes away its step from the value as it is
     /// (`NumberField::step_keeps_decimals`): by 100, 101 goes up to 201 and 12.5 to 112.5, where the row otherwise goes to
-    /// the next multiple of the step first. The row's bounds still hold. Other row kinds are unchanged.
+    /// the next multiple of the step first. The row's bounds still hold. The sum is rounded as the field's
+    /// is, to nine decimals or to the step's own where it has more. Other row kinds are unchanged.
     #[must_use]
     pub fn step_keeps_decimals(mut self) -> Self {
         self.options.get_or_insert_default().step_keeps_decimals = true;
