@@ -365,6 +365,9 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
                 let (start, end) = if rel(lo_a) < rel(hi_a) { (lo_a, hi_a) } else { (hi_a, lo_a) };
                 let end = if end < start { end + std::f64::consts::TAU } else { end };
                 let band_a = if spec.horizontal { lo_a } else { hi_a };
+                // Take the signed equivalent (e.g. 358° to -2°) so both far-band arcs run the
+                // short way to the back centre instead of wrapping around the rim.
+                let band_a = if band_a > std::f64::consts::PI { band_a - std::f64::consts::TAU } else { band_a };
                 // The far/back sliver of the curved wall, from the silhouette to the back center.
                 // It shares the rim's depth with the cap, so it is pushed first.
                 let mut band = arc(band_a, std::f64::consts::FRAC_PI_2, cap_end, 6);
@@ -1136,6 +1139,57 @@ mod tests {
                 // exact silhouette the shaft reaches.
                 assert!((c0 - b0).abs() < 1.0 && (c1 - b1).abs() < 1.0, "horizontal={horizontal}: cap {c0}..{c1} vs shaft {b0}..{b1}");
             }
+        }
+
+        // A steep perspective view separates a sampled silhouette from a linear-depth tangent:
+        // the projected rim's true extreme must match the shaft's within a fraction of a point.
+        let steep = View3D { rot_x: 0, height_percent: None, rot_y: 20, depth_percent: 2000, right_angle_axes: false, perspective: Some(240) };
+        let spans = vec![vec![(0.0, 1.0)]];
+        let mesh =
+            bar_faces(&Bars { plot, view: &steep, shading, spans: &spans, colors: &colored_series(), horizontal: false, shape: BarShape::Cylinder });
+        let body = mesh
+            .faces
+            .iter()
+            .filter_map(|f| match f {
+                Face::Polygon { points, fill: f, .. } if *f == front => Some(points.iter().copied()),
+                _ => None,
+            })
+            .flatten()
+            .map(|p| p[0])
+            .fold(f64::NEG_INFINITY, f64::max);
+        // One bar in one category: u in 0.16..0.84, z in 0.02..0.596 (slot 0.72).
+        let proj = Projection::new(&steep, plot);
+        let rim = (0..720)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / 720.0;
+                proj.project(0.5 + 0.34 * a.cos(), 0.84, 0.308 + 0.288 * a.sin())[0]
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!((body - rim).abs() < 0.08, "shaft extreme {body} vs projected rim extreme {rim}");
+    }
+
+    #[test]
+    fn cylinder_far_band_takes_the_short_arc() {
+        let plot = Rect::new(0.0, 0.0, 400.0, 300.0);
+        // The reported case: a horizontal cylinder with a 358° silhouette, whose far band used to
+        // interpolate 268° the long way around the rim.
+        let view = View3D { rot_x: -30, height_percent: None, rot_y: 90, depth_percent: 100, right_angle_axes: true, perspective: None };
+        let shading = Shading::new(None, None);
+        let spans = vec![vec![(0.0, 1.0)]];
+        let color = colored_series()[0];
+        let side = shading.color(color, FaceKind::Side);
+        let mesh =
+            bar_faces(&Bars { plot, view: &view, shading, spans: &spans, colors: &colored_series(), horizontal: true, shape: BarShape::Cylinder });
+        let Face::Polygon { points: band, .. } =
+            mesh.faces.iter().find(|f| matches!(f, Face::Polygon { fill, .. } if *fill == side)).expect("the cylinder has a side band")
+        else {
+            panic!()
+        };
+        // The cap-side arc has six 15° steps here; a long-way interpolation makes each chord
+        // several times longer.
+        for w in band[..7].windows(2) {
+            let step = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+            assert!(step < 40.0, "far-band step is {step} pt, so the arc wrapped the long way");
         }
     }
 
