@@ -12,7 +12,7 @@ use egui::{Color32, ColorImage, Context};
 use std::any::Any;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 /// The frames the failed revision is asked for after its failure is stored.
 const ASKED_AGAIN: usize = 4;
@@ -585,6 +585,43 @@ fn asset_inputs_survive_catalog_reload_and_retired_work_cannot_overwrite_the_new
     source.revision = old.revision().get();
     thumb_frame(&mut frames, &thumbs, &source, 0);
     assert_eq!(source.runs.load(Ordering::Relaxed), 2);
+}
+
+/// A source that records the side each render is asked at.
+struct RecordedSides(Arc<Mutex<Vec<(u32, u32)>>>);
+
+impl ThumbSource<u32> for RecordedSides {
+    fn revision(&self, _key: &u32, _request: &ThumbRequest) -> Revision {
+        Revision::new(1)
+    }
+
+    fn render(&self, key: &u32, request: &ThumbRequest) -> ThumbRender {
+        self.0.lock().expect("sides").push((*key, request.side));
+        ThumbRender::Ready(ColorImage::filled([1, 1], Color32::WHITE))
+    }
+}
+
+/// Lowering a request past `max_side` rounds the limit down to 16 for cell requests only: an exact request keeps
+/// the whole limit, so a page picture is not scaled off its texel grid.
+#[trial]
+fn exact_requests_keep_a_max_side_that_is_not_a_multiple_of_16() {
+    for (max_side, cell_side) in [(514, 512), (3000, 2992)] {
+        let mut frames = Frames::new();
+        let ctx = frames.ctx.clone();
+        let thumbs = Thumbnails::<u32>::in_context(&ctx, max_side, ThumbnailOptions::new().max_side(max_side));
+        let sides = Arc::new(Mutex::new(Vec::new()));
+        let source = RecordedSides(Arc::clone(&sides));
+        frames.frame(Vec::new(), |ui| {
+            let ctx = ui.ctx();
+            let ask = |key, request| {
+                assert!(matches!(thumbs.state(ctx, &source, &key, &request, Priority::VISIBLE), TextureState::Ready(_)));
+            };
+            ask(1, ThumbRequest::exact(max_side as f32, 1.0));
+            ask(2, ThumbRequest::for_cell(max_side as f32, 1.0));
+            ask(3, ThumbRequest::exact(max_side as f32 + 100.0, 1.0));
+        });
+        assert_eq!(*sides.lock().expect("sides"), [(1, max_side), (2, cell_side), (3, max_side)], "at max_side {max_side}");
+    }
 }
 
 #[trial]

@@ -31,6 +31,8 @@ pub struct ThumbRequest {
     /// view and shows its detail. The region is part of the picture's revision, so each region has its own
     /// texture.
     pub region: Option<Rect>,
+    /// The side is exact rather than a cell side rounded up to a multiple of 16.
+    exact: bool,
 }
 
 /// Requested sides are multiples of this many pixels.
@@ -47,17 +49,18 @@ impl ThumbRequest {
         let pixels = points * pixels_per_point;
         let steps = if pixels.is_finite() { (pixels / SIZE_STEP as f32).ceil().max(1.0) as u32 } else { 1 };
         let side = steps.saturating_mul(SIZE_STEP).min(MAX_TEXTURE / SIZE_STEP * SIZE_STEP);
-        ThumbRequest { side, pixels_per_point, region: None }
+        ThumbRequest { side, pixels_per_point, region: None, exact: false }
     }
 
     /// The request for a picture shown texel for texel, `points` long on its longer side on a screen of
     /// `pixels_per_point`: the side is that length in whole pixels, at least 1 and at most `MAX_TEXTURE`. A page view
     /// asks this way, since a [`for_cell`](Self::for_cell) side up to 15 pixels longer would be scaled down onto the
-    /// page and blur its text; each pixel the length changes asks for a new picture.
+    /// page and blur its text; each pixel the length changes asks for a new picture. [`Thumbnails::state`] lowers a
+    /// side past its [`ThumbnailOptions::max_side`] to that limit, not to a multiple of 16.
     pub fn exact(points: f32, pixels_per_point: f32) -> ThumbRequest {
         let pixels = points * pixels_per_point;
         let side = if pixels.is_finite() { pixels.round().clamp(1.0, MAX_TEXTURE as f32) as u32 } else { 1 };
-        ThumbRequest { side, pixels_per_point, region: None }
+        ThumbRequest { side, pixels_per_point, region: None, exact: true }
     }
 
     /// The request for the part `region` of the frame (fractions of the frame, 0 to 1).
@@ -117,7 +120,8 @@ pub trait ThumbSource<K> {
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct ThumbnailOptions {
-    /// The longest side any request is lowered to, rounded down to 16: 512; a page grid sets more.
+    /// The longest side any request is lowered to: 512; a page grid sets more. A cell request's side is rounded
+    /// down to a multiple of 16, an exact request's to the limit itself.
     pub max_side: u32,
     /// Budgets of the texture store: `TextureStoreOptions::thumbnails`.
     pub store: TextureStoreOptions,
@@ -385,11 +389,11 @@ impl<K: TextureKey> Thumbnails<K> {
 
     /// What `key` shows now; renders or queues it when its revision has no picture yet.
     ///
-    /// In order: the request's side is lowered to `max_side` (rounded down to 16); the revision is
-    /// `source.revision(key, request)` combined with the side and the region; the loader is asked and its answer
-    /// returned when it has one. Otherwise, in a measuring run, while [held](Self::hold) or past the pass's render
-    /// budget, the key's stand-in is returned as `Loading` (past the budget with a repaint request). Otherwise
-    /// `source.render`:
+    /// In order: the request's side is lowered to `max_side` (rounded down to 16 for a cell request, the limit
+    /// itself for an exact one); the revision is `source.revision(key, request)` combined with the side and the
+    /// region; the loader is asked and its answer returned when it has one. Otherwise, in a measuring run, while
+    /// [held](Self::hold) or past the pass's render budget, the key's stand-in is returned as `Loading` (past the
+    /// budget with a repaint request). Otherwise `source.render`:
     /// `Ready` is put in the store (counted against the budget), `Blank` is stored as `Empty`, and `Later` is
     /// submitted at `priority` (counted against the budget when the loader's jobs run inline, on this thread).
     pub fn state(&self, ctx: &Context, source: &dyn ThumbSource<K>, key: &K, request: &ThumbRequest, priority: Priority) -> TextureState {
@@ -415,7 +419,8 @@ impl<K: TextureKey> Thumbnails<K> {
 
     fn resolve(&self, ctx: &Context, source: &dyn ThumbSource<K>, key: &K, request: &ThumbRequest, priority: Priority) -> TextureState {
         let max_side = self.lock().options.max_side;
-        let side = request.side.min((max_side / SIZE_STEP * SIZE_STEP).max(SIZE_STEP));
+        let limit = if request.exact { max_side.max(1) } else { (max_side / SIZE_STEP * SIZE_STEP).max(SIZE_STEP) };
+        let side = request.side.min(limit);
         let request = ThumbRequest { side, ..*request };
         let revision = Revision::of(&(source.revision(key, &request), side, region_bits(request.region)));
         if let Some(state) = self.loader.ask(ctx, key, revision, priority) {

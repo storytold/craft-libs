@@ -35,6 +35,7 @@ pub mod reading;
 pub mod setup;
 pub mod sync_views;
 pub mod table;
+mod texel;
 pub mod text_selection;
 pub mod thumbnails;
 pub mod view;
