@@ -373,3 +373,22 @@ fn the_worker_reports_a_file_replaced_by_a_rename() {
     assert_eq!(changes.len(), 1, "the replaced file is reported once");
     assert_eq!(changes[0].bytes.as_deref().map(Vec::as_slice), Some(&b"<svg>two, longer</svg>"[..]));
 }
+
+// A changed file longer than the reload ceiling (a sparse file costs no disk) is not read: no
+// buffer of its logical length is reserved and the open version stays.
+#[test]
+fn a_changed_file_past_the_reload_ceiling_is_not_read() {
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.pdf", "%%EOF");
+    let complete: Complete = std::sync::Arc::new(|_: &[u8]| true);
+    let mut watch = FileWatch::new(Wake::none()).inline().read(ReadPolicy::Whole { tail: 8, complete });
+    watch.known_now(1, &path);
+    watch.set([(1, path.clone())]);
+    settle(&mut watch);
+    assert!(watch.take_changes().is_empty());
+
+    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(MAX_RELOAD_BYTES as u64 + 1).unwrap();
+    settle(&mut watch);
+    settle(&mut watch);
+    assert!(watch.take_changes().is_empty(), "a file past the ceiling is not delivered");
+}

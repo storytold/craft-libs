@@ -180,6 +180,11 @@ pub enum ReadPolicy {
     },
 }
 
+/// The largest file [`ReadPolicy::Whole`] reads (2 GiB, the size of the largest file the PDF and
+/// Office formats address with 32-bit offsets). A larger changed file is reported as not ready, so
+/// the open version stays and no buffer of the file's logical length is reserved.
+pub const MAX_RELOAD_BYTES: usize = 2 << 30;
+
 /// [`ReadPolicy::Whole`]'s check of a file's last bytes.
 pub type Complete = Arc<dyn Fn(&[u8]) -> bool + Send + Sync>;
 
@@ -727,7 +732,12 @@ fn read_whole(path: &Path, stamp: FileStamp, tail: usize, complete: &Complete) -
     if !FileStamp::from_open_file(&file, &meta).matches(stamp) {
         return Version::Busy;
     }
+    // A file past the ceiling is not read: its logical length (a sparse file costs no disk) must not
+    // decide the allocation. The open version stays.
     let Ok(size) = usize::try_from(meta.len()) else { return Version::Incomplete };
+    if size > MAX_RELOAD_BYTES {
+        return Version::Incomplete;
+    }
     let mut end = vec![0u8; size.min(tail)];
     let Ok(back) = i64::try_from(end.len()) else { return Version::Incomplete };
     if file.seek(SeekFrom::End(-back)).is_err() || file.read_exact(&mut end).is_err() {
@@ -741,7 +751,8 @@ fn read_whole(path: &Path, stamp: FileStamp, tail: usize, complete: &Complete) -
     if bytes.try_reserve_exact(size).is_err() {
         return Version::Incomplete;
     }
-    if file.seek(SeekFrom::Start(0)).is_err() || file.read_to_end(&mut bytes).is_err() {
+    // The read is bounded again: the file may have grown since `meta`.
+    if file.seek(SeekFrom::Start(0)).is_err() || (&mut file).take(size as u64 + 1).read_to_end(&mut bytes).is_err() {
         return Version::Busy;
     }
     // Still that version, under that name: a writer may have replaced the file meanwhile.
