@@ -61,6 +61,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   jiff, because chrono is unmaintained (RUSTSEC-2026-0543). They show the same UTC day as before, and the public API is
   the same.
 
+### craft-pcap: packet times are written with jiff instead of chrono
+
+- `iso8601` writes a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It returns the same text as
+  before for every value, and the public API is the same.
+
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
