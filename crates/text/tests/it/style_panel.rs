@@ -386,6 +386,12 @@ fn an_alt_click_that_keeps_the_overrides_acts_as_a_click() {
         assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(2, false)], "the key comes late: {late}");
         assert_eq!(state.borrow().0.items, [2], "the key comes late: {late}");
     }
+
+    // The first click of an Alt double click is such a click; the second opens Style Options.
+    fixture.advance(1.0).hold(Modifiers::ALT);
+    fixture.click(&strong).click(&strong).idle(4);
+    fixture.hold(Modifiers::NONE).idle(2);
+    assert_eq!(state.borrow().1, [TextStyleAction::apply(2, false), TextStyleAction::Options(2)]);
 }
 
 /// Without `alt_click_tip` a row's description leaves Alt-click out; the default keeps it ([`ROW_TIP`]).

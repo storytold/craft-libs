@@ -139,7 +139,7 @@ pub enum TextStyleAction {
     Apply {
         /// The id of the style to apply.
         id: u64,
-        /// Whether to clear the local overrides (Alt held).
+        /// Whether to clear the local overrides (Alt held, where [`TextStylesPanel::layer_clicks`] gives Alt no other meaning).
         clear_overrides: bool,
     },
     /// Clear Override, with a target whose style is overridden.
@@ -472,7 +472,7 @@ pub struct TextStylesPanel<'a> {
     four_button_footer: bool,
     /// The clicks for a type target that is a whole layer: Shift-click applies the style and keeps the overrides, as a
     /// click does (with [`highlighting`](Self::highlighting) it still selects a range), and Alt-click neither applies the
-    /// style nor selects the row. Keys, AccessKit's click, double clicks and several modifiers held together act as
+    /// style nor selects the row, unless [`alt_click_keeps`](Self::alt_click_keeps) is on too. Keys, AccessKit's click, double clicks and several modifiers held together act as
     /// without it.
     #[prop]
     layer_clicks: bool,
@@ -702,8 +702,9 @@ impl<'a> TextStylesPanel<'a> {
                 };
                 // The modifiers of the click this pass ends, as the list reads them. A plain or Alt-click picks its row on
                 // release, so a list that selects nothing in that pass leaves the selection as it is. Reading the pointer
-                // frame makes a memoized view around the panel run on every pointer move, so only `layer_clicks` reads it.
-                let clicked = layer_clicks.then(|| craft_ui::runtime::pointer::frame(ui.ctx()));
+                // frame makes a memoized view around the panel run on every pointer move, so it is read only for `layer_clicks`, and
+                // only in a pass with a release.
+                let clicked = (layer_clicks && pointer.release.is_some()).then(|| craft_ui::runtime::pointer::frame(ui.ctx()));
                 // The first click into a window without focus can come before that window learns which keys are held: a click
                 // that names no modifier takes the held ones.
                 let by = clicked
