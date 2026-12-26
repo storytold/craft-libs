@@ -608,6 +608,14 @@ impl Cursor {
     }
 }
 
+/// The room in points between the keyframe arrows and the reset button, over the row's usual gap.
+const NAVIGATOR_APART: f32 = 2.0;
+/// A keyframe arrow's share of a row control's width: their glyphs are small, and they read as one group. This puts
+/// their targets under 24 by 24 points with no room around them (WCAG 2.5.8), so that their centres can stand closer.
+const NAVIGATOR_NARROW: f32 = 0.75;
+/// The keyframe arrows and diamond draw a step larger than the row's other glyphs.
+const NAVIGATOR_SIZE: ControlSize = ControlSize::Md;
+
 impl Places {
     /// The parts of `row` in its list cell `list`, its value `need` wide at least.
     fn of(list: Rect, row: &PropertyRowInfo<'_>, sizes: &RowSizes, need: f32, rtl: bool) -> Places {
@@ -641,9 +649,16 @@ impl Places {
                 places.stopwatch = animation.map(|_| stopwatch);
                 places.reset = reset.then(|| cursor.trail(sizes.side));
                 if navigator.is_some() {
-                    places.next = Some(cursor.trail(sizes.side));
-                    places.add = Some(cursor.trail(sizes.side));
-                    places.previous = Some(cursor.trail(sizes.side));
+                    // The keyframe arrows stand together, a little apart from the reset button.
+                    if *reset {
+                        cursor.right -= NAVIGATOR_APART;
+                    }
+                    cursor.gap = 0.0;
+                    let arrow = sizes.side * NAVIGATOR_NARROW;
+                    places.next = Some(cursor.trail(arrow));
+                    places.add = Some(cursor.trail(arrow));
+                    cursor.gap = sizes.gap;
+                    places.previous = Some(cursor.trail(arrow));
                 }
                 let (name, value) = cursor.value_column(list, sizes, need);
                 places.value = Some(value);
@@ -801,17 +816,17 @@ fn show_controls(
                     IconSpec::svg(IconId::new("diamond"))
                 };
                 if let (true, Some(rect)) = (animated, places.previous)
-                    && clicked(&step(row, "prevKeyframe", &keys.previous, left, state.has_previous).show_at(ui, rect))
+                    && clicked(&step(row, "prevKeyframe", &keys.previous, left, state.has_previous).size(NAVIGATOR_SIZE).show_at(ui, rect))
                 {
                     report(RowEvent::Previous);
                 }
                 if let Some(rect) = places.add
-                    && clicked(&step(row, "addKeyframe", &keys.add_remove, diamond, true).show_at(ui, rect))
+                    && clicked(&step(row, "addKeyframe", &keys.add_remove, diamond, true).size(NAVIGATOR_SIZE).show_at(ui, rect))
                 {
                     report(RowEvent::ToggleKey);
                 }
                 if let (true, Some(rect)) = (animated, places.next)
-                    && clicked(&step(row, "nextKeyframe", &keys.next, right, state.has_next).show_at(ui, rect))
+                    && clicked(&step(row, "nextKeyframe", &keys.next, right, state.has_next).size(NAVIGATOR_SIZE).show_at(ui, rect))
                 {
                     report(RowEvent::Next);
                 }

@@ -22,7 +22,7 @@ use craft_ui::contract::{
     Role, Styled as _, WordSetCx as _,
 };
 use craft_ui::controls::disclosure::{DisclosureGlyph, DropdownArrow};
-use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth, TextRun};
+use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun};
 use craft_ui::runtime::access::Numeric;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::{Label, WordSet as _};
@@ -2358,10 +2358,33 @@ impl<'a> ClipLane<'a> {
         }
     }
 
-    /// Paints the lane: the label tint, the selected gap, each clip with its content, the In/Out wash, the names, the
-    /// stripes of a locked track, the value lines, the transitions, and the brackets of the selected edit points and of
-    /// the edge under the pointer.
-    pub(super) fn lane_paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &Cx<'_, C>) {
+    /// Paints what lies under the clips: the label tint, the selected gap and, when `ruled`, the track's bottom rule.
+    fn paint_ground(&self, ui: &mut PaintUi<'_>, geometry: &Lane<'_>, look: &ClipLook, tint: Option<Color32>, ruled: bool) {
+        let lane = geometry.lane;
+        if let Some(tint) = tint {
+            ui.draw().data_fill(&PaintShape::Rect(lane, CornerRadius::ZERO), DataColor::new(tint));
+        }
+        if let Some(gap) = self.gap.and_then(|range| geometry.span(range)) {
+            ui.draw().fill(&PaintShape::Rect(gap, CornerRadius::ZERO), look.gap);
+        }
+        // A video editor's tracks stay ruled apart where no clip is: over the tint and the selected gap, under the clips.
+        if ruled {
+            ui.draw().edge_rule(RuleKind::Divider, lane, RectSide::Bottom);
+        }
+    }
+
+    /// Paints the lane: the label tint, the selected gap, the track's bottom rule when `ruled`, each clip with its
+    /// content, the In/Out wash, the names, the stripes of a locked track, the value lines, the transitions, and the
+    /// brackets of the selected edit points and of the edge under the pointer.
+    pub(super) fn lane_paint<C: ContentPainter>(
+        &self,
+        ui: &mut PaintUi<'_>,
+        lane: Rect,
+        axis: &TimeAxis,
+        look: &ClipLook,
+        ruled: bool,
+        cx: &Cx<'_, C>,
+    ) {
         let music = look.music && self.fill == ClipFill::Label;
         let palette = label_palette(&cx.env);
         let label_fill = |label: MarkerColor| DataColor::new(palette.0[usize::from(label.0) % palette.0.len()]);
@@ -2379,13 +2402,8 @@ impl<'a> ClipLane<'a> {
             ClipFill::Neutral => &look.neutral_name,
         };
         let geometry = self.geometry(axis, lane, look);
-        if let Some(label) = self.track_label {
-            let tint = palette.0[usize::from(label.0) % palette.0.len()].gamma_multiply(Opacity::WASH);
-            ui.draw().data_fill(&PaintShape::Rect(lane, CornerRadius::ZERO), DataColor::new(tint));
-        }
-        if let Some(gap) = self.gap.and_then(|range| geometry.span(range)) {
-            ui.draw().fill(&PaintShape::Rect(gap, CornerRadius::ZERO), look.gap);
-        }
+        let tint = self.track_label.map(|label| palette.0[usize::from(label.0) % palette.0.len()].gamma_multiply(Opacity::WASH));
+        self.paint_ground(ui, &geometry, look, tint, ruled);
         let hairline = ui.content_painter(cx).stroke_width(StrokeWidth::Hairline);
         // A copy's ghost paints after the clips, over the ones it lands on.
         let shown = self.clips.iter().map(|clip| (clip, false)).chain(self.copies.iter().map(|clip| (clip, true)));
@@ -2764,7 +2782,7 @@ impl Component for ClipLane<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if let Some(axis) = time_axis(&cx.env) {
             let time = axis.time_rect(cx.rect);
-            self.lane_paint(ui, time, &axis, &cx.style.clip, cx);
+            self.lane_paint(ui, time, &axis, &cx.style.clip, false, cx);
             self.paint_scale(ui, cx.rect, time, &cx.style.clip, cx);
         }
     }

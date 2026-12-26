@@ -1915,7 +1915,8 @@ impl Component for TrackRow<'_> {
             if cx.env.get::<TimelineLook>() == TimelineLook::Music {
                 ui.draw().edge_rule(RuleKind::Divider, lane, RectSide::Bottom);
             }
-            self.lane.lane_paint(ui, lane, &axis, &style.clip, cx);
+            // A video editor's tracks stay ruled apart across their lanes, under the clips.
+            self.lane.lane_paint(ui, lane, &axis, &style.clip, video, cx);
             // The cell cursor rings its cell over the clips, in the focus ring every component draws.
             if let (Some(at), Some(divisions)) = (self.cursor, time_divisions(&cx.env))
                 && let Some(cell) = cell_cursor::outline(&*divisions, &axis, at, lane)

@@ -125,6 +125,8 @@ struct Sequence {
     snap: bool,
     /// Whether the playhead snaps too.
     snap_playhead: bool,
+    /// The selected gap.
+    gap: Option<(TrackId, TimeRange)>,
 }
 
 impl TimelineModel for Sequence {
@@ -150,6 +152,10 @@ impl TimelineModel for Sequence {
 
     fn in_out(&self) -> (Option<Tick>, Option<Tick>) {
         self.in_out
+    }
+
+    fn selected_gap(&self) -> Option<(TrackId, TimeRange)> {
+        self.gap
     }
 
     fn transitions(&self, track: TrackId, visible: TimeRange) -> Vec<craft_timeline::ui::TransitionInfo> {
@@ -358,6 +364,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         detail: None,
         snap: false,
         snap_playhead: true,
+        gap: None,
     }));
     let shown = sequence.clone();
     let mut fixture = Fixture::new(move |ui| show(&shown, ui));
@@ -373,6 +380,64 @@ fn named(tracks: &[(TrackId, TrackKind, &str)]) -> Vec<(TrackId, TrackKind, Stri
 /// V2 and V1 over A1.
 fn panel() -> Panel {
     panel_with(named(&[(V2, TrackKind::Video, "V2"), (V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1")]), None)
+}
+
+/// Under `TimelineLook::Video` each track's bottom rule runs on across its lane, so tracks stay apart where no clip is.
+#[trial]
+fn a_video_look_rules_every_track_across_its_lane() {
+    let mut panel = panel();
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video);
+    panel.fixture.settle();
+    let shapes = panel.fixture.frame_shapes();
+    let rows = panel.sequence.borrow().rows.clone();
+    assert!(!rows.is_empty(), "the panel shows tracks");
+    for row in rows {
+        let ruled = shapes.iter().any(|shape| {
+            let line = shape.visual_bounding_rect();
+            line.height() <= 2.0
+                && line.left() <= row.lane_left + 1.0
+                && line.right() >= row.rect.right() - 1.0
+                && (line.bottom() - row.rect.bottom()).abs() <= 2.0
+        });
+        assert!(ruled, "no line under {:?} across its lane", row.track);
+    }
+}
+
+/// Under `TimelineLook::Video` a selected gap's fill leaves the track's bottom rule showing: the rule paints after it.
+#[trial]
+fn a_video_look_rules_a_track_over_its_selected_gap() {
+    let mut panel = panel();
+    // V2, not V1: the rule between the video and audio panes runs along V1's bottom and would stand in for the track's.
+    panel.set(|sequence| {
+        sequence.clips = vec![(ClipId(1), V2, span(2.0, 6.0)), (ClipId(3), V2, span(8.0, 12.0))];
+        sequence.gap = Some((V2, span(6.0, 8.0)));
+    });
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video);
+    panel.fixture.settle();
+    let shapes = panel.fixture.frame_shapes();
+    let row = panel.sequence.borrow().rows.iter().find(|row| row.track == V2).cloned().expect("V2 is shown");
+    let (gap_left, gap_right) = (panel.at(V2, 6.0).x, panel.at(V2, 8.0).x);
+    let fill = shapes
+        .iter()
+        .position(|shape| {
+            let rect = shape.visual_bounding_rect();
+            (rect.left() - gap_left).abs() <= 1.0
+                && (rect.right() - gap_right).abs() <= 1.0
+                && (rect.bottom() - row.rect.bottom()).abs() <= 2.0
+                && rect.height() > 2.0
+        })
+        .expect("the selected gap is filled");
+    let rule = shapes
+        .iter()
+        .rposition(|shape| {
+            let line = shape.visual_bounding_rect();
+            line.height() <= 2.0
+                && line.left() <= row.lane_left + 1.0
+                && line.right() >= row.rect.right() - 1.0
+                && (line.bottom() - row.rect.bottom()).abs() <= 2.0
+        })
+        .expect("V2 is ruled across its lane");
+    assert!(rule > fill, "the gap's fill ({fill}) covers V2's rule ({rule})");
 }
 
 /// The key that names one node on screen, as its target.
