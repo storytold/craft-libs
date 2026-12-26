@@ -19,6 +19,7 @@ use crate::patterns::form_dialogs::{
 use crate::pickers::Select;
 use crate::runtime::access::part_key;
 use crate::runtime::env::{Env, Label};
+use crate::runtime::keys;
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::pointer;
 use crate::runtime::words::CommonWords;
@@ -294,11 +295,13 @@ fn can_pick<P>(set: &WorkspaceSet<P>, all_saved: Option<bool>, picked: &str) -> 
     }
 }
 
-/// Whether the primary button went up in this pass with Alt held. A focused OK that Enter presses closes the dialog as a
-/// click does; the release tells the two apart.
+/// Whether the primary button went up in this pass with Alt held and no key went down. A focused OK that Enter presses
+/// closes the dialog as a click does; the release tells the two apart. With both in one pass the key may have pressed
+/// OK and the release may have been elsewhere, so that is no click.
 fn released_with_alt(ctx: &egui::Context) -> bool {
     let frame = pointer::frame(ctx);
-    frame.release == Some(PointerButton::Primary) && frame.click_mods.alt
+    let key_pressed = || keys::pass_events(ctx).iter().any(|(_, event)| matches!(event, egui::Event::Key { pressed: true, .. }));
+    frame.release == Some(PointerButton::Primary) && frame.click_mods.alt && !key_pressed()
 }
 
 /// The `Rejects` message of `field` for `value`.
@@ -418,18 +421,20 @@ pub struct HostedDeleteWorkspace<P> {
     value: String,
     open: bool,
     all_saved: Option<bool>,
-    alt_click: bool,
+    /// Whether OK was clicked with Alt held, once the dialog closed.
+    alt_click: Option<bool>,
 }
 
-/// The action [`HostedDeleteWorkspace`] leaves in the host when OK was clicked with Alt held.
+/// The field of the action [`HostedDeleteWorkspace`] leaves in the host as it closes: whether OK was clicked with Alt
+/// held. Each one that closes leaves its own, so the last tells about the answer the host keeps.
 const ALT_CLICK: &str = "altClick";
 
 impl<P> HostedDeleteWorkspace<P> {
     /// Whether OK of the last Delete Workspace was clicked with Alt held
-    /// ([`DeleteWorkspaceDialogOutput::alt_click`]), once. Read it before every [`DialogHost::take`] of the answer, so
-    /// one that was never taken does not count for the next dialog.
+    /// ([`DeleteWorkspaceDialogOutput::alt_click`]), once. Read it before [`DialogHost::take`] takes the answer. An
+    /// earlier dialog whose answer was never taken does not count.
     pub fn take_alt_click(host: &mut DialogHost) -> bool {
-        host.take_actions(dialog_id(DELETE_KEY)).iter().any(|action| action == ALT_CLICK)
+        host.take_actions(dialog_id(DELETE_KEY)).last().is_some_and(|action| action[ALT_CLICK] == true)
     }
 }
 
@@ -442,7 +447,7 @@ impl<P: Clone> HostedDeleteWorkspace<P> {
             set: set.clone(),
             open: true,
             all_saved: None,
-            alt_click: false,
+            alt_click: None,
         }
     }
 
@@ -468,7 +473,9 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
             dialog = dialog.all_saved(enabled);
         }
         let shown = dialog.show(ui);
-        self.alt_click = shown.alt_click;
+        if shown.closed.is_some() {
+            self.alt_click = Some(shown.alt_click);
+        }
         match (shown.accepted, shown.closed) {
             (Some(id), _) => Some(DialogResult::Ok(id)),
             (None, Some(_)) => Some(DialogResult::Cancel),
@@ -477,7 +484,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
     }
 
     fn take_actions(&mut self) -> Vec<serde_json::Value> {
-        if std::mem::take(&mut self.alt_click) { vec![ALT_CLICK.into()] } else { Vec::new() }
+        self.alt_click.take().map(|alt| serde_json::json!({ ALT_CLICK: alt })).into_iter().collect()
     }
 
     fn key(&self) -> Option<&str> {
@@ -486,7 +493,9 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
 
     /// The answer OK gives: the picked id while it is a saved workspace the set lets go, or All Saved Workspaces.
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
-        can_pick(&self.set, self.all_saved, &self.value).then(|| self.value.clone())
+        let answer = can_pick(&self.set, self.all_saved, &self.value).then(|| self.value.clone())?;
+        self.alt_click = Some(false);
+        Some(answer)
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {

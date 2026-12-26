@@ -191,6 +191,59 @@ fn the_hosted_delete_workspace_tells_a_click_with_alt_from_enter() {
     }
 }
 
+/// A host with Delete Workspace open, and the fixture that shows it.
+fn hosted_delete() -> (Rc<RefCell<DialogHost>>, Fixture) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    host.borrow_mut().open(HostedDeleteWorkspace::new(&workspaces()));
+    fixture.idle(10);
+    (host, fixture)
+}
+
+/// Whether OK was an Alt-click, and the answer, taken as an app takes them.
+fn taken(host: &RefCell<DialogHost>) -> (bool, Option<String>) {
+    type Hosted = HostedDeleteWorkspace<u32>;
+    let mut host = host.borrow_mut();
+    (Hosted::take_alt_click(&mut host), host.take::<Hosted>().and_then(DialogResult::ok))
+}
+
+// The first answer is never taken: opening the dialog again drops it, and its Alt-click with it.
+#[trial]
+fn an_alt_click_does_not_count_for_the_answer_of_the_next_delete_workspace() {
+    for confirmed in [false, true] {
+        let (host, mut fixture) = hosted_delete();
+        fixture.hold(Modifiers::ALT);
+        let ok = fixture.by_label("OK").unwrap();
+        fixture.click(&ok).hold(Modifiers::NONE).idle(10);
+        host.borrow_mut().open(HostedDeleteWorkspace::new(&workspaces()));
+        fixture.idle(10);
+        if confirmed {
+            let ctx = fixture.ctx().clone();
+            assert!(host.borrow_mut().confirm::<HostedDeleteWorkspace<u32>>(&ctx));
+        } else {
+            let ok = fixture.by_label("OK").unwrap();
+            fixture.click(&ok);
+        }
+        fixture.idle(10);
+        assert_eq!(taken(&host), (false, Some("review".to_owned())), "confirmed: {confirmed}");
+    }
+}
+
+#[trial]
+fn enter_with_an_alt_release_elsewhere_in_the_same_pass_is_no_alt_click() {
+    let (host, mut fixture) = hosted_delete();
+    let away = egui::pos2(5.0, 5.0);
+    let modifiers = Modifiers::ALT;
+    let button = |pressed| egui::Event::PointerButton { pos: away, button: egui::PointerButton::Primary, pressed, modifiers };
+    let enter = egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers };
+    fixture.hold(modifiers).frame(vec![egui::Event::PointerMoved(away)]);
+    fixture.frame(vec![button(true)]).frame(vec![enter, button(false)]);
+    fixture.hold(Modifiers::NONE).idle(10);
+    assert_eq!(taken(&host), (false, Some("review".to_owned())));
+}
+
 #[trial]
 fn the_hosted_new_workspace_refuses_a_built_in_name_and_answers_through_the_host() {
     type Hosted = HostedNewWorkspace<u32>;
