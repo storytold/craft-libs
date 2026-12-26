@@ -212,7 +212,13 @@ fn open_existing_lock(path: &Path) -> Result<std::fs::File, DownloadError> {
         use std::os::unix::fs::OpenOptionsExt;
 
         match std::fs::OpenOptions::new().read(true).write(true).create(false).custom_flags(libc::O_NOFOLLOW).open(path) {
-            Ok(file) => Ok(file),
+            Ok(file) => {
+                if file.metadata().map(|meta| meta.is_file()).unwrap_or(false) {
+                    Ok(file)
+                } else {
+                    Err(DownloadError::UnsafeDestination(format!("{} (not a regular file)", path.display())))
+                }
+            }
             Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
                 Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", path.display())))
             }
@@ -233,8 +239,10 @@ fn open_existing_lock(path: &Path) -> Result<std::fs::File, DownloadError> {
     }
     #[cfg(not(any(unix, windows)))]
     {
-        if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            return Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", path.display())));
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err(DownloadError::UnsafeDestination(format!("{} (not a regular file)", path.display()))),
+            Err(_) => {}
         }
         Ok(std::fs::OpenOptions::new().read(true).write(true).create(false).open(path)?)
     }
@@ -287,8 +295,16 @@ fn open_lock_read_only(dir: &Path) -> Result<std::fs::File, DownloadError> {
     {
         use std::os::unix::fs::OpenOptionsExt;
 
-        match std::fs::OpenOptions::new().read(true).create(false).custom_flags(libc::O_NOFOLLOW).open(&path) {
-            Ok(file) => Ok(file),
+        // `O_NONBLOCK`: a FIFO at the lock path must not make this read-only open wait for a
+        // writer; the metadata check on the opened handle refuses a non-regular file.
+        match std::fs::OpenOptions::new().read(true).create(false).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path) {
+            Ok(file) => {
+                if file.metadata().map(|meta| meta.is_file()).unwrap_or(false) {
+                    Ok(file)
+                } else {
+                    Err(DownloadError::UnsafeDestination(format!("{} (not a regular file)", path.display())))
+                }
+            }
             Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
                 Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", path.display())))
             }
@@ -297,8 +313,10 @@ fn open_lock_read_only(dir: &Path) -> Result<std::fs::File, DownloadError> {
     }
     #[cfg(not(unix))]
     {
-        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            return Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", path.display())));
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err(DownloadError::UnsafeDestination(format!("{} (not a regular file)", path.display()))),
+            Err(_) => {}
         }
         Ok(std::fs::OpenOptions::new().read(true).create(false).open(&path)?)
     }

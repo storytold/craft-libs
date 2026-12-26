@@ -537,6 +537,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_read_only_fifo_at_the_lock_path_is_not_ready_and_does_not_block() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let manifest = manifest();
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("model.gguf"), b"model bytes").expect("write");
+        let lock = dir.path().join(crate::download::LOCK);
+        let made = std::process::Command::new("mkfifo").arg(&lock).status().expect("mkfifo runs");
+        assert!(made.success());
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).expect("read-only fifo");
+        let state = check_dir(&manifest, dir.path()).state;
+        assert!(matches!(state, ModelState::Corrupt | ModelState::Incomplete), "{state:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_symlink_at_the_lock_path_is_not_ready() {
         let manifest = manifest();
         let dir = tempfile::tempdir().expect("tempdir");

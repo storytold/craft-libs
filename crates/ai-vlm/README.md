@@ -41,7 +41,9 @@ assert!(answer.contains("Pens"));
   accepts. A relative model root is resolved once to an absolute path. A plain
   `http://localhost` endpoint is rewritten to `127.0.0.1` so the client dials the address the
   command binds; `https://localhost` keeps its hostname for certificate checks, and an
-  IPv6-only server is reached with `http://[::1]:port/v1`.
+  IPv6-only server is reached with `http://[::1]:port/v1`. For `https://localhost` the generated
+  command still binds `127.0.0.1`, so a server started from it must listen there; use
+  `https://127.0.0.1:port/v1` with a matching certificate or an app-managed server otherwise.
 - `ModelManifest`, `Consent`, `download` — the `crates/asr` policy: pinned sizes and SHA-256,
   safe portable file names, HTTPS on the model host only (and every redirect hop), a disclosure
   pinned to the accepted manifest, and a download loop that refuses without consent, holds one

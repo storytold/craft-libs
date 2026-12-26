@@ -208,9 +208,13 @@ impl LocalVlm {
     /// safe file name inside the model folder. `--host` and `--port` come from the endpoint this
     /// adapter connects to (an IPv6 endpoint such as `http://[::1]:8080/v1` binds `::1` on 8080;
     /// an endpoint without a port uses the scheme default), so the command can only serve the
-    /// address the adapter dials. This builder does not check readiness: the app must confirm
-    /// [`LocalVlm::status`] reports [`ModelState::Ready`] before running the command. The app
-    /// decides whether to run it; this crate never does.
+    /// address the adapter dials. For an `https://localhost` endpoint the command still binds
+    /// `127.0.0.1` while the client dials the hostname, so a server started from this command
+    /// must also listen on `127.0.0.1` (an endpoint such as `https://127.0.0.1:port/v1` with a
+    /// matching certificate, or a server the app manages itself, avoids the difference). This
+    /// builder does not check readiness: the app must confirm [`LocalVlm::status`] reports
+    /// [`ModelState::Ready`] before running the command. The app decides whether to run it; this
+    /// crate never does.
     pub fn server_command(&self) -> Vec<String> {
         let mut args = vec!["llama-server".to_string()];
         if let Some(model) = self.manifest.files.first().and_then(|file| file.safe_name().map(|name| self.dir.join(name))) {
