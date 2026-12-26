@@ -157,6 +157,10 @@ pub enum FieldArrangement {
 }
 
 /// What the row edits and reports: the box and the V skew it reads with.
+///
+/// A row that a W or H of 0 left also carries the open box behind the flat one. An app that keeps the whole row, in its
+/// undo steps too, gets that box back when W or H is set again, in whichever fields show the row. An app that keeps only
+/// `state` and `skew_v` gets it back while the same fields stay shown and an undo goes back to the last flat box only.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct TransformRow {
@@ -166,13 +170,35 @@ pub struct TransformRow {
     pub skew_v: f64,
     /// A session-origin readout branch, kept in the field's existing gesture basis. Not document geometry.
     pub(super) half_turn_scales: bool,
+    /// The open box behind `state` while W or H is 0 or next to it. It counts only while `skew_v` is the one it was
+    /// recorded with and `state` the flat box it was recorded for, there or moved.
+    pub(super) flat: Option<FlatBox>,
 }
 
 impl TransformRow {
     /// The box `state` read with the V skew `skew_v`.
     pub fn new(state: BoxState, skew_v: f64) -> Self {
-        Self { state, skew_v, half_turn_scales: false }
+        Self { state, skew_v, half_turn_scales: false, flat: None }
     }
+
+    /// Whether the row carries the open box behind the flat box `state` is.
+    pub(super) fn carries_flat_box(&self) -> bool {
+        OpenRow::carried(self).is_some()
+    }
+}
+
+/// What a flat row carries of its [`OpenRow`]: the fields of the same names, with the open row's box as `open` and how
+/// that box is read, its `skew_v` and `half_turn_scales`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct FlatBox {
+    open: BoxState,
+    skew_v: f64,
+    half_turn_scales: bool,
+    fold: BoxState,
+    held: BoxState,
+    aside: [bool; 2],
+    flat: [Option<f64>; 2],
+    together: bool,
 }
 
 /// What each field's running gesture began from, so every value it reports is made from one row and is read against
@@ -198,7 +224,7 @@ struct Bases {
 /// flattened one.
 #[derive(Clone, Copy, Debug)]
 struct OpenRow {
-    /// The row with the flat sides left as they were.
+    /// The row with the flat sides left as they were. It carries no flat box itself.
     open: TransformRow,
     /// The box that gives the app's flat one when its flat sides are scaled about its reference point: the open box,
     /// until a reference point is picked while a side is flat. The pick moves the open box to the point and leaves this
@@ -218,16 +244,27 @@ struct OpenRow {
 impl OpenRow {
     /// `row` with no flat side.
     fn new(row: TransformRow) -> Self {
-        Self { open: row, fold: row.state, held: row.state, aside: [false; 2], flat: [None; 2], together: false }
+        let open = TransformRow { flat: None, ..row };
+        Self { open, fold: row.state, held: row.state, aside: [false; 2], flat: [None; 2], together: false }
+    }
+
+    /// `row` with the open box it carries, while the app holds the flat box that was recorded with it, there or moved.
+    fn carried(row: &TransformRow) -> Option<Self> {
+        let FlatBox { open, skew_v, half_turn_scales, fold, held, aside, flat, together } = row.flat?;
+        let open = TransformRow { state: open, skew_v, half_turn_scales, flat: None };
+        Self { open, fold, held, aside, flat, together }.moved_to(row, true)
     }
 
     fn is_flat(&self) -> bool {
         self.flat.iter().any(Option::is_some)
     }
 
-    /// The row the app holds.
+    /// The row the app holds, which carries the open box while a side is flat.
     fn row(&self) -> TransformRow {
-        TransformRow { state: self.held, ..self.open }
+        let Self { open, fold, held, aside, flat, together } = *self;
+        let TransformRow { state, skew_v, half_turn_scales, .. } = open;
+        let carried = FlatBox { open: state, skew_v, half_turn_scales, fold, held, aside, flat, together };
+        TransformRow { state: held, flat: self.is_flat().then_some(carried), ..open }
     }
 
     /// The row with [`held`](Self::held) made from its boxes again, after an edit of them.
@@ -278,15 +315,20 @@ impl Bases {
         self.running[field as usize].filter(|base| base.id == id)
     }
 
-    /// The app's row `held` as the fields edit it: with the open box while it is the last flat row an edit left, also
-    /// where the app moves that row. An undo can show another row, and a redo or a later undo this one again. `start` is
-    /// the box before the transform.
+    /// The app's row `held` as the fields edit it: with the open box it carries, or when it carries none, as in an app that
+    /// does not keep the whole row, with the open box while it is the last flat row an edit left, also where the app moves
+    /// that row. An undo can show another row, and a redo or a later undo this one again. `start` is the box before the
+    /// transform.
     fn open(&mut self, held: TransformRow, start: Rect) -> OpenRow {
         let same_start = self.start == Some(start);
         self.start = Some(start);
         let left = self.left.take();
-        let kept = self.flat.and_then(|flat| flat.moved_to(&held, self.showing && same_start));
-        let kept = kept.or_else(|| left.and_then(|left| left.moved_to(&held, same_start)));
+        let kept = if held.flat.is_some() {
+            OpenRow::carried(&held)
+        } else {
+            let kept = self.flat.and_then(|flat| flat.moved_to(&held, self.showing && same_start));
+            kept.or_else(|| left.and_then(|left| left.moved_to(&held, same_start)))
+        };
         self.showing = kept.is_some();
         self.flat = kept.or(self.flat);
         kept.unwrap_or(OpenRow::new(held))

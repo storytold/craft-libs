@@ -314,7 +314,7 @@ impl Conversion {
             } else {
                 false
             };
-        TransformRow { state, skew_v, half_turn_scales }
+        TransformRow { state, skew_v, half_turn_scales, flat: None }
     }
 
     /// What `field` shows for `row`: a flat side's share of the open box's value, and the open box's value for the rest.

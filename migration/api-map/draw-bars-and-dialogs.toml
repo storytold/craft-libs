@@ -1305,6 +1305,7 @@ name = "TransformEdit"
 old = "craft_draw::ui::transform::TransformEdit"
 new = "craft_draw::ui::transform::TransformEdit"
 status = "same"
+note = "`Fields` holds a boxed event: `TransformEdit::Fields(Box<EditEvent<TransformRow>>)`."
 
 [[type]]
 name = "TransformRequest"

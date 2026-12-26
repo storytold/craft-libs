@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: a transform box left at a width of 0 opens again after an undo and in other fields
+
+- A `TransformRow` that a W or H of 0 left in `TransformFields` carries the open box, and so does each undo step of a
+  `TransformSession`. The next value typed into W or H brings the box back with its size, angle and skew after an undo or
+  redo to that row, after the fields were hidden or showed another edit target, and in the bar when the panel form left
+  it at 0. The box stayed flat in those cases, or opened with the angle of a later flat box.
+- An app has to keep the whole `TransformRow` for this. For one that keeps only `state` and `skew_v`, the fields open the
+  last flat box as before.
+- `TransformEdit::Fields` holds a `Box<EditEvent<TransformRow>>`. An app that builds one wraps the event in `Box::new`,
+  and one that passes the bar's edits to `TransformSession::apply` changes nothing.
+
 ### craft-pathops: a merged face has one anchor where a curve is cut at its top
 
 - `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
