@@ -18,6 +18,7 @@ pub(crate) mod color_balance_lab;
 pub(crate) mod color_range;
 pub(crate) mod contour_field;
 pub(crate) mod curve;
+pub(crate) mod curve_channel_colors;
 pub(crate) mod curve_display_options;
 pub(crate) mod curve_field_levels;
 pub(crate) mod curve_hover_readout;

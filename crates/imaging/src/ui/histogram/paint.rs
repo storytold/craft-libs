@@ -8,7 +8,8 @@ use craft_ui::primitives::{ContentPainterCx, Draw};
 use craft_ui::style::{DataChannel, RuleKind, StyleCx, SurfaceKind, SurfaceStyle};
 use egui::{Color32, CornerRadius, Mesh, Pos2, Rect, Shape, Stroke, pos2};
 
-/// The alpha (0..=255) of a curve graph's tone backdrop, on `text.muted`: half strength.
+/// The alpha (0..=255) of a curve graph's tone backdrop, on `text.muted` or on a red, green or blue channel's colour:
+/// half strength.
 const BACKDROP_ALPHA: u8 = 0x80;
 
 /// The quarter grid of a plot: vertical divider rules at ¼, ½ and ¾ of `area`'s width, and with `across` horizontal
@@ -43,7 +44,8 @@ pub struct HistogramInks {
     /// The tone look's outline in the neutral channel: `text.normal`, so it stands out from the `text.muted` neutral
     /// fill.
     outline_neutral: Color32,
-    /// The tone look behind a curve, in every channel: `text.muted` at half opacity.
+    /// The tone look behind a curve: `text.muted` at half opacity, except in a red, green or blue channel, which is
+    /// tinted in its own colour.
     backdrop: Color32,
     /// Width of the outlines: `stroke.thin`.
     line: f32,
@@ -87,7 +89,7 @@ impl HistogramInks {
         self.scope
     }
 
-    /// The tone look behind a curve.
+    /// The neutral tone look behind a curve.
     pub fn backdrop(&self) -> Color32 {
         self.backdrop
     }
@@ -221,7 +223,13 @@ pub fn plot_shapes(rect: Rect, data: &HistogramData, look: HistogramLook, inks: 
     }
     match (&data.plot, look) {
         (Plot::Tone { bins, channel }, HistogramLook::Tone | HistogramLook::Backdrop) => {
-            let color = if look == HistogramLook::Backdrop { inks.backdrop } else { inks.tone(*channel) };
+            let color = match (look, channel) {
+                (HistogramLook::Backdrop, ChannelColor::Channel(DataChannel::Red | DataChannel::Green | DataChannel::Blue)) => {
+                    inks.tone(*channel).gamma_multiply(f32::from(BACKDROP_ALPHA) / 255.0)
+                }
+                (HistogramLook::Backdrop, _) => inks.backdrop,
+                _ => inks.tone(*channel),
+            };
             vec![Shape::mesh(tone_mesh(rect, &tone_heights(bins, data.scale), color, axis))]
         }
         (Plot::Channels { channels, blend }, HistogramLook::Rgb) => {

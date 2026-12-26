@@ -138,7 +138,7 @@ pub enum HistogramAxis {
 pub enum HistogramLook {
     /// One channel as a filled area in its colour.
     Tone,
-    /// One grey, `text.muted` at half opacity, in every channel, to sit behind a curve.
+    /// One half-opacity fill to sit behind a curve: the channel's colour for red, green and blue, else `text.muted`.
     Backdrop,
     /// Overlapping ribbons: filled bands with exact overlap colours and an outline each.
     Rgb,
