@@ -35,8 +35,12 @@ FLOW_VALUE = re.compile(r"""\s*(?:(?<!\S)\#[^\n]*
                               |(?:(?P<quote>["']?)(?P<key>[\w-]+)(?P=quote)\s*:\s*)?(?:&[\w-]+\s+)?
                                (?P<value>"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:(?!\s\#)[^,\[\]{}])+))""", re.S | re.X)
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}")
-# Stand for a workflow expression or a command substitution, whose value is known only when the job runs. The shell splits
-# the first one into words, and the second one, in double quotes, is one word.
+# A variable of the shell.
+VARIABLE = re.compile(r"\$(?:\w+|[@*]|\{[^{}$`]*\})")
+# The words of the shell that can come before a command.
+KEYWORDS = ("if", "elif", "then", "else", "while", "until", "do", "!", "{", "time")
+# Stand for a workflow expression, a variable or a command substitution, whose value is known only when the job runs. The
+# shell splits the first one into words, and the second one, in double quotes, is one word.
 UNKNOWN, VALUE = "$EXPRESSION", "$VALUE"
 # The options that can come before the subcommand of cargo or nextest and take their value as the next word.
 VALUED = ("--config", "--color", "-Z", "-C", "--manifest-path", "--config-file", "--tool-config-file", "--user-config-file",
@@ -91,9 +95,14 @@ def shell_lines(lines, first):
 
 def value_lines(value, block=False):
     """The command lines of a YAML value that is plain, quoted or a folded `block`: one line up to a blank line or, between
-    double quotes, a `\\n`."""
-    value = "\n".join(part.strip() for part in value.strip().split("\n"))
-    value = re.sub(r"(?<!\n)\n(?!\n)", " ", value)
+    double quotes, a `\\n`. A block also keeps the line breaks around a line indented further than the others."""
+    parts = value.strip("\n").split("\n")
+    base = min((len(part) - len(part.lstrip()) for part in parts if part.strip()), default=0)
+    further = [block and bool(part.strip()) and part[:base + 1].isspace() for part in parts]
+    value = parts[0].strip()
+    for index in range(1, len(parts)):
+        value += ("\0" if any(further[index - 1:index + 1]) else "\n") + parts[index].strip()
+    value = re.sub(r"(?<!\n)\n(?!\n)", " ", value.strip()).replace("\0", "\n")
     quoted = None if block else QUOTED.fullmatch(value)
     if quoted:
         value, escapes = quoted["text"][1:-1], {"n": "\n", "t": "\t"}
@@ -170,9 +179,9 @@ def closing(line, index, quote):
 
 
 def substituted(line):
-    """The line without its workflow expressions and command substitutions, and the commands in them. Each one outside
-    quotes becomes UNKNOWN. In double quotes a substitution becomes VALUE. The shell runs none in single quotes or in a
-    comment, and an expression in quotes stays, since a shell that takes the text as its script can split it."""
+    """The line without its workflow expressions, variables and command substitutions, and the commands in them. Each one
+    outside quotes becomes UNKNOWN. In double quotes a substitution becomes VALUE. The shell runs none in single quotes or
+    in a comment, and an expression in quotes stays, since a shell that takes the text as its script can split it."""
     kept, commands, index, quote = "", [], 0, ""
     while index < len(line):
         char, end, expression = line[index], index + 1, EXPRESSION.match(line, index)
@@ -182,6 +191,8 @@ def substituted(line):
                 commands += re.findall(r"'([^']*)'", expression[1])
                 kept, index = kept + UNKNOWN, end
                 continue
+            if quote == '"':
+                commands += [text for literal in re.findall(r"'([^']*)'", expression[1]) for text in substituted(literal)[1]]
             # The quotes in it are no quotes of the shell.
             kept, index = kept + expression[0].replace("'", "\0"), end
             continue
@@ -204,6 +215,10 @@ def substituted(line):
                 commands.append(line[index + 1:close].replace("\\`", "`"))
             else:  # PowerShell's escape of the next character.
                 end += 1
+        # In double quotes only a list, `"$@"` or `"${args[@]}"`, is more than one word.
+        elif quote != "'" and (variable := VARIABLE.match(line, index)) and (not quote or "@" in variable[0]):
+            kept, index = kept + UNKNOWN, variable.end()
+            continue
         kept, index = kept + line[index:end], end
     return kept, commands
 
@@ -235,6 +250,8 @@ def simple_commands(line):
 
 def evaluated(command):
     """The command, or the ones in the text that `eval` runs."""
+    while command and command[0] in KEYWORDS:
+        command = command[1:]
     if command[:1] == ["eval"]:
         yield from simple_commands(" ".join(command[1:]))
     else:
@@ -271,21 +288,24 @@ def test_arguments(words):
 
 def reached(words, listed):
     """The listed crates whose tests these arguments build."""
+    manifests = option_values(words, "--manifest-path")
+    if manifests:
+        # A path in a variable's directory still names the crate by its place under crates/.
+        manifest = posixpath.normpath(manifests[-1])
+        path = ROOT / re.sub(r"^.*?(?=crates/)", "", manifest)
+        # A copy in a folder of a variable's directory is outside this workspace, whatever the other arguments are.
+        if not path.is_file() and re.match(r"\$[^/]+/.+/", manifest):
+            return set()
     # Text that the shell splits into words can hold any option, such as `-p craft-audio`, also after `--features=`.
     if any(UNKNOWN in word for word in words):
         return set(listed)
     specs = option_values(words, "-p", "--package")
-    manifests = option_values(words, "--manifest-path")
     workspace = "--workspace" in words or "--all" in words
     if manifests and not specs and not workspace:
-        # A path in a variable's directory still names the crate by its place under crates/.
-        manifest = posixpath.normpath(manifests[-1])
-        path = ROOT / re.sub(r"^.*?(?=crates/)", "", manifest)
         if not path.is_file():
-            # A copy in a folder of a variable's directory is outside this workspace. A path that is
-            # one variable, `$GITHUB_WORKSPACE/Cargo.toml`, or relative to a directory not known here
+            # A path that is one variable, `$GITHUB_WORKSPACE/Cargo.toml`, or relative to a directory not known here
             # may name any crate.
-            return set() if re.match(r"\$[^/]+/.+/", manifest) else set(listed)
+            return set(listed)
         package = tomllib.loads(path.read_text(encoding="utf-8")).get("package")
         if package is not None:
             return {package["name"]} & listed
@@ -316,7 +336,7 @@ def findings(text, workflow, listed, files):
             if words is None or is_release(words):
                 continue
             crates = reached(words, listed)
-            passed = option_values(words, "--config")
+            passed = [value.replace("\\", "/") for value in option_values(words, "--config")]
             missing = [name for name in files if not any(("/" + value).endswith("/" + name) for value in passed)]
             if crates and missing:
                 crates = ", ".join(sorted(crates)) if crates != listed else "every crate"
@@ -402,6 +422,11 @@ class WorkflowProfiles(unittest.TestCase):
             "cargo nextest ${{ matrix.options }} run -p craft-audio",
             'Write-Output "`t"; cargo test -p craft-audio; Write-Output "`t"',
             "eval 'cargo test -p craft-geom' --workspace",
+            "if eval 'cargo test -p craft-audio'; then true; fi",
+            "output=\"${{ matrix.capture && '$(cargo test -p craft-audio)' || '' }}\"",
+            "cargo test -p craft-geom $args",
+            'cargo test -p craft-geom "${args[@]}"',
+            "echo ${v:-$(cargo test -p craft-audio)}",
             "eval \"${{ matrix.full && 'cargo test -p craft-cms' || 'true' }}\"",
             'echo "$(printf "%s" "$(cargo test -p craft-cms)")"',
             "cargo nextest run -p craft-audio --profile release",
@@ -423,10 +448,13 @@ class WorkflowProfiles(unittest.TestCase):
             f"cargo test --workspace {self.CONFIG}",
             f"cargo {self.CONFIG} test -p craft-audio > log 2>&1",
             "cargo test -p craft-audio --config=.config/cargo-dev.toml --config=./.config/cargo-ci.toml",
+            "cargo test -p craft-audio --config '.config\\cargo-dev.toml' --config '.config\\cargo-ci.toml'",
+            'cargo test -p craft-geom "$filter"',
             "cargo test -p craft-audio-tools",
             "cargo test --workspace --exclude 'craft-audio*' --exclude craft-cms",
             "cargo test --manifest-path crates/geom/Cargo.toml",
             'cargo test --manifest-path "$copy/linesweeper/Cargo.toml"',
+            'cargo test --manifest-path "$copy/$backend/Cargo.toml" "$@" "${used[@]}"',
             "cargo test -p craft-cms --release -- --nocapture",
             "cargo nextest run -p craft-cms --cargo-profile release",
             "cargo nextest run --archive-file a.tar.zst --profile ci",
@@ -477,6 +505,9 @@ class WorkflowProfiles(unittest.TestCase):
                 self.assertEqual(len(self.lines(form.replace("{0}", "--locked"))), 1)
         # A blank line in a folded block starts the next command.
         folded = f"      command: >-\n        cargo test -p craft-audio\n\n        cargo test -p craft-cms {self.CONFIG}\n"
+        self.assertEqual(self.lines(folded), [1])
+        # So does the line after one that is indented further.
+        folded = f"      command: >-\n        if true; then\n          cargo test -p craft-audio\n          echo {self.CONFIG}\n        fi\n"
         self.assertEqual(self.lines(folded), [1])
 
     def test_an_exception_has_a_reason_and_covers_one_command(self):
