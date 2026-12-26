@@ -322,9 +322,11 @@ struct CellsCache {
     cells: Arc<Vec<GlyphCell>>,
 }
 
-/// The highlighted glyph of the main grid and the host's last mark. Kept for the session, so a
-/// panel that was closed and opened again shows the same highlight. The grid selects positions, so `glyph` says which
-/// glyph is meant: it stays while the shown list lacks it, and `selection` is then empty.
+/// The tile selection of the main grid and the host's last mark in the shown cells.
+///
+/// Kept for the session, so a panel that was closed and opened again shows the same highlight. The grid selects
+/// positions, so `glyph` says which glyph is meant: it stays while the shown list lacks it, and `selection` is then
+/// empty.
 #[derive(Clone, Default)]
 struct Marked {
     selection: Selection<usize>,
