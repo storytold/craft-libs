@@ -773,6 +773,19 @@ fn steps_after_half_a_notch(frames: &[&[Event]]) -> (f32, bool) {
 
 /// The notches and the phase of each share that `steps_after_half_a_notch` counts, from the half notch on.
 fn steps_in_order_after_half_a_notch(frames: &[&[Event]]) -> Vec<(f32, WheelPhase)> {
+    let steps = |share: &Wheel| {
+        let axis = usize::from(share.scroll.y != 0.0);
+        match share.phase {
+            WheelPhase::End | WheelPhase::Cancel => 0.0,
+            _ if share.scroll[axis] == 0.0 => 0.0,
+            _ => share.lines[axis].abs() * share.scroll[axis].signum() * if share.mods.shift { 10.0 } else { 1.0 },
+        }
+    };
+    shares_after_half_a_notch(frames).iter().map(|share| (steps(share), share.phase)).collect()
+}
+
+/// The shares that `steps_after_half_a_notch` counts, from the half notch on.
+fn shares_after_half_a_notch(frames: &[&[Event]]) -> Vec<Wheel> {
     let seen = RefCell::new(Vec::new());
     let mut show_frame = |ui: &mut Ui| {
         let control = Stepper { common: Common::new(), took: &seen }.id_salt("ending_turn_control").show(ui);
@@ -793,15 +806,7 @@ fn steps_in_order_after_half_a_notch(frames: &[&[Event]]) -> Vec<(f32, WheelPhas
     for _ in 0..3 {
         runner.frame(Vec::new(), &mut show_frame);
     }
-    let steps = |share: &Wheel| {
-        let axis = usize::from(share.scroll.y != 0.0);
-        match share.phase {
-            WheelPhase::End | WheelPhase::Cancel => 0.0,
-            _ if share.scroll[axis] == 0.0 => 0.0,
-            _ => share.lines[axis].abs() * share.scroll[axis].signum() * if share.mods.shift { 10.0 } else { 1.0 },
-        }
-    };
-    seen.borrow().iter().map(|share| (steps(share), share.phase)).collect()
+    seen.take()
 }
 
 /// A value control counts each turn's notches on its own, whether the end of one and the start of the next come in one
@@ -861,6 +866,27 @@ fn turns_of_one_pass_step_under_their_own_modifiers_and_on_their_own_axes() {
         assert_eq!(steps, count, "CONTROL: {name}, each event in a pass of its own");
         let together: Vec<&[Event]> = passes.iter().map(Vec::as_slice).collect();
         assert_eq!(steps_after_half_a_notch(&together), (count, ends), "{name}, in one pass");
+    }
+}
+
+/// When the notches of the turns of a pass come in a share each, a share's scroll is that of its own notches: the first
+/// one leaves out what the shares after it bring.
+#[trial]
+fn the_shares_of_two_turns_in_a_pass_scroll_by_their_own_notches() {
+    let turn = |x: f32, y: f32, phase, mods| wheel_event(MouseWheelUnit::Point, Vec2::new(x, y) * NOTCH, phase, mods);
+    let (go, end) = (TouchPhase::Move, TouchPhase::End);
+    let (plain, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+    let down = Vec2::new(0.0, -1.0);
+    for (name, pass, expected) in [
+        ("under Shift", vec![turn(0.0, -0.5, end, plain), turn(0.0, -1.0, go, shift)], vec![down, down]),
+        ("back", vec![turn(0.0, -0.5, end, plain), turn(0.0, 1.0, go, plain)], vec![down, -down]),
+        ("to the left", vec![turn(0.0, -0.5, end, plain), turn(-1.0, 0.0, go, plain)], vec![down, Vec2::new(-1.0, 0.0)]),
+        ("three turns", vec![turn(0.0, -0.5, end, plain), turn(0.0, -1.0, end, shift), turn(0.0, -1.0, go, plain)], vec![down, down, down]),
+    ] {
+        let shares = shares_after_half_a_notch(&[pass.as_slice()]);
+        let steps: Vec<_> = shares.iter().filter(|share| share.lines != Vec2::ZERO).map(|share| (share.lines, share.scroll)).collect();
+        let expected: Vec<_> = expected.into_iter().map(|notches| (notches, notches * NOTCH)).collect();
+        assert_eq!(steps, expected, "{name}");
     }
 }
 

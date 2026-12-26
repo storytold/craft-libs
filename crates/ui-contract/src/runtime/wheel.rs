@@ -1420,9 +1420,10 @@ pub(crate) fn carry(ctx: &Context, id: Id, wheel: Wheel) -> Wheel {
                     // The share has the modifiers of its last turn, which scale no notch of an earlier one.
                     let step = steps.remove(0);
                     (out.lines, out.mods) = (step.notches, step.mods);
-                    // Its `Start` is the one of the steps after this one, whose gesture may be a later one.
+                    // Its `Start` and part of its scroll are those of the steps after this one, whose gesture may be a
+                    // later one.
                     if waits {
-                        out.phase = step.phase;
+                        (out.scroll, out.phase) = (step.notches * notch, step.phase);
                         state.waiting.push(Waiting { owner: id, steps, share: motionless(&wheel), serial });
                     }
                 }
