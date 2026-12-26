@@ -169,6 +169,13 @@ pub(in crate::docking) fn show_bar<P: Clone + Hash + Send + Sync + 'static>(
     record
 }
 
+/// The panel the open column menu's host rows were last built for, a shown slot of the bar's grip: a command from those
+/// rows reaches the bar a pass after the click and runs only if the column's first panel is still that one.
+const ROWS_FOR: &str = "menu_rows_for";
+
+#[derive(Clone, Copy, Default)]
+struct RowsFor(Option<PanelKey>);
+
 /// The props of a column bar's view.
 #[derive(MemoProps)]
 struct BarProps<'a, P> {
@@ -220,7 +227,13 @@ fn column_bar<P: Clone + Hash + Send + Sync + 'static>(props: &mut BarProps<'_, 
     if after.is_some() {
         menu = menu.command_scope(DockCommands::SCOPE);
     }
+    // The panel the host's rows are built for: the column's first.
+    let first = PanelKey::of(&props.unit);
+    let rows_id = sub(owner, ROWS_FOR);
     let menu = menu.show(ui, |ui, cx| {
+        if after.is_some() {
+            with_shown(&ctx, owner, rows_id, |rows: &mut RowsFor| rows.0 = Some(first));
+        }
         // The states come before the rows that read them.
         for (command, state) in after.and_then(|after| after.states).into_iter().flat_map(|states| states()) {
             cx.publish(command, state);
@@ -231,10 +244,15 @@ fn column_bar<P: Clone + Hash + Send + Sync + 'static>(props: &mut BarProps<'_, 
         // The host's rows follow the bar's own, so a separator they start with shows between the two.
         (own_picked, PanelMenu::new(rows, Vec::new()).follows_rows(true).show_hidden(show_hidden).show(ui))
     });
-    // A command reaches the menu the pass after its row ran, when the menu has closed: taken here, not in its body.
+    // A command reaches the menu the pass after its row ran, when the menu has closed: taken here, not in its body. It
+    // is for the panel the row was built for: where the column's first panel has changed since, the command is dropped
+    // and not run on the panel that is first now.
     if after.is_some() {
+        let built_for = with_shown(&ctx, owner, rows_id, |rows: &mut RowsFor| rows.0);
         while let Some((command, _)) = take_around::<DockCommands>(&ctx, menu.output.response.id, &CommandChain::default()) {
-            props.sent.send(BarEvent::AfterCommand(command));
+            if built_for.is_none_or(|built_for| built_for == first) {
+                props.sent.send(BarEvent::AfterCommand(command));
+            }
         }
     }
     // Show All Menu Items keeps the menu open, with every row from the next pass on; a closed menu hides them again.
