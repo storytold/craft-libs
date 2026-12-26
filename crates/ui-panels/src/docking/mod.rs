@@ -79,7 +79,7 @@ use crate::runtime::focus::{ActivateKeys, KeyUse};
 use crate::runtime::memory::sub;
 use crate::style::{ComponentStyle, FocusLook, StyleCx};
 use craft_behavior::dock::{DockEdge, Layout, Node, SplitSize};
-use craft_behavior::{Axis, EditEvents, Flow, HitLevel, HitPriority, Metrics, PartKey, Sense};
+use craft_behavior::{Axis, EditEvents, Flow, GesturePhase, HitLevel, HitPriority, Metrics, PartKey, Sense};
 use divider::{Divider, Drag};
 use egui::{Pos2, Rect, Response, Vec2};
 use std::fmt::Debug;
@@ -98,7 +98,8 @@ const FOLD: PartKey = PartKey::new("fold");
 /// Where a divider's pointer drag started. Each move of the drag is measured from it, so a pane a move pushed gets its
 /// room back when the pointer returns. The divider's place is not kept: each move takes it from where `layout` puts the
 /// divider now, as the area's rect, the fold and the rules can change during the drag. When `alone` changes, the layout
-/// shown is another one, so the drag starts over from it. A layout the host changes cancels the drag's gesture.
+/// shown is another one, so the drag starts over from it. A layout the host changes cancels the drag's gesture, and a
+/// release in that pass moves nothing.
 #[derive(Clone)]
 struct DragStart<P> {
     /// Whether the first body showed alone.
@@ -844,11 +845,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
             let coord = match dragged {
                 Some(Drag::Start(coord) | Drag::To(coord)) => Some(coord),
                 // The final moves can share a pass with the release. In that case the press reports
-                // only Release, at the button-up position even if the pointer has since moved away.
-                Some(Drag::Release) if cx.gesture().is_some() => match cx.part(HANDLE.at(at as u64)).press.phase {
-                    craft_behavior::PressPhase::Release { pos, .. } => Some(divider.along(rect, rtl, pos)),
-                    _ => None,
-                },
+                // only Release, at the button-up position even if the pointer has since moved away. A gesture this pass
+                // cancelled takes no position, so the release leaves the host's layout as it is.
+                Some(Drag::Release) if cx.gesture().is_some_and(|phase| phase != GesturePhase::Cancel) => {
+                    match cx.part(HANDLE.at(at as u64)).press.phase {
+                        craft_behavior::PressPhase::Release { pos, .. } => Some(divider.along(rect, rtl, pos)),
+                        _ => None,
+                    }
+                }
                 _ => None,
             };
             // Every move applies the pointer's whole travel to the layout the press found, not to the one the last move

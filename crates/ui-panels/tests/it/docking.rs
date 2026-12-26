@@ -370,6 +370,8 @@ struct ThreePanes {
     fixture: Fixture,
     rects: Rc<RefCell<Vec<(usize, Rect)>>>,
     folded: Rc<Cell<bool>>,
+    layout: Rc<RefCell<Layout<usize>>>,
+    revision: Rc<Cell<u128>>,
 }
 
 impl ThreePanes {
@@ -392,7 +394,7 @@ impl ThreePanes {
         let revision = Rc::new(Cell::new(0u128));
         let folded = Rc::new(Cell::new(false));
         let mut fixture = Fixture::new({
-            let (layout, rects, folded) = (layout.clone(), rects.clone(), folded.clone());
+            let (layout, rects, folded, revision) = (layout.clone(), rects.clone(), folded.clone(), revision.clone());
             move |ui| {
                 let floor = Env::of(ui).tokens.size.control.md;
                 let limits = move |_: &usize| SizeLimits::at_least(vec2(floor, floor));
@@ -409,7 +411,7 @@ impl ThreePanes {
             }
         });
         fixture.room(vec2(600.0, 200.0)).settle();
-        Self { fixture, rects, folded }
+        Self { fixture, rects, folded, layout, revision }
     }
 
     fn rect(&self, panel: usize) -> Rect {
@@ -456,8 +458,36 @@ fn a_divider_dragged_out_and_back_in_one_press_gives_every_pane_its_size_back() 
     }
 }
 
-/// A divider stays under the pointer when the area's pair folds during its drag: the drag starts over from the divider's
-/// place beside the folded pane, not from where it was before the fold.
+/// A layout the host changes during a divider drag stays as the host made it when the next pass holds the release, alone
+/// or with a last move: the change cancels the drag, so the release puts nothing over it.
+#[trial]
+fn a_layout_the_host_changes_during_a_divider_drag_survives_the_release() {
+    use craft_ui::testing::pointer;
+
+    for release_with_a_move in [false, true] {
+        let mut panes = ThreePanes::new(false);
+        let start = panes.divider_after(1);
+        panes.fixture.drag_hold_at(start, vec2(20.0, 0.0));
+        panes.fixture.frame(Vec::new());
+        let opened = {
+            let mut layout = panes.layout.borrow_mut();
+            let Some(Node::Split { first, .. }) = layout.root.as_mut() else { panic!("the root is a split") };
+            **first = Node::tabs(vec![0, 3], 0);
+            layout.clone()
+        };
+        panes.revision.set(panes.revision.get() + 1);
+        let to = start + vec2(if release_with_a_move { 40.0 } else { 20.0 }, 0.0);
+        let mut events = vec![pointer::release(to)];
+        if release_with_a_move {
+            events.insert(0, pointer::moved(to));
+        }
+        panes.fixture.frame(events).settle();
+        assert_eq!(*panes.layout.borrow(), opened, "the host's layout stays, release with a move: {release_with_a_move}");
+    }
+}
+
+/// A divider stays under the pointer when the area's pair folds during its drag: each move is measured from where the
+/// press's layout puts the divider beside the folded pane, not from where it was before the fold.
 #[trial]
 fn a_divider_stays_under_the_pointer_when_the_pair_folds_during_its_drag() {
     use craft_ui::testing::pointer;
@@ -474,8 +504,8 @@ fn a_divider_stays_under_the_pointer_when_the_pair_folds_during_its_drag() {
     panes.fixture.release_at(to).settle();
 }
 
-/// A divider stays under the pointer when the area grows during its drag: the drag starts over from the divider's place
-/// in the grown area, not from where it was before the area grew.
+/// A divider stays under the pointer when the area grows during its drag: each move is measured from where the press's
+/// layout puts the divider in the grown area, not from where it was before the area grew.
 #[trial]
 fn a_divider_stays_under_the_pointer_when_the_area_grows_during_its_drag() {
     use craft_ui::contract::Bind;
