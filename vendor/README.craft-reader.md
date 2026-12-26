@@ -659,3 +659,7 @@ Ported from approved PdfCraft head `8b1d5f96a8f293e7280169b2d57fbbc8d93c7e41` (M
 The interpreter expands complete, unmasked one-bit DeviceGray rows directly to grayscale samples for the default or inverted Decode array. It avoids the intermediate component and RGB buffers. Images with masks, transfer functions, other Decode arrays or incomplete samples keep their existing decoding path. A synthetic PDF regression in `crates/pdf/tests/interpretation.rs` exercises the actual interpreter and checks row padding, inversion and the existing masked and truncated cases.
 
 If the grayscale buffer cannot be reserved, the interpreter reports an image decoding failure and permits a later request to retry. Vendor unit tests exercise the warning and the successful retry followed by a cache hit using a deterministic reservation failure.
+
+## Text of an embedded Identity CID font without /ToUnicode (PdfCraft #1699)
+
+Ported from storytold/pdfcraft#1901. `Type0Font::char_code_to_unicode` in hayro-interpret `font/cid.rs` ends in `unicode_from_embedded_glyph` (marked `PdfCraft patch`): for an embedded OpenType/TrueType program, when `/ToUnicode` and the UCS2 CMap give nothing for a code, the glyph the code draws (CID, then `/CIDToGIDMap`) is looked up in the font's own `cmap`, reversed once per font; controls and Private Use Area code points are skipped and the lowest code point wins when several share a glyph. It applies to every character collection, Adobe-Identity included. Tests: `crates/pdf/tests/interpretation/embedded_font_text.rs`.

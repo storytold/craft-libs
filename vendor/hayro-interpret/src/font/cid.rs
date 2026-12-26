@@ -53,6 +53,8 @@ pub(crate) struct Type0Font {
     /// PdfCraft patch: whether the CIDs belong to an Adobe character collection (Japan1, GB1,
     /// CNS1, Korea1), whose glyph numbering no substitute other than a CID-keyed CFF font shares.
     adobe_collection: bool,
+    /// PdfCraft patch: the embedded font's glyphs back to characters, built on first use.
+    glyph_to_char: OnceLock<HashMap<GlyphId, char>>,
     /// PdfCraft patch (107): for a substitute of a font of an Adobe collection, which CIDs are
     /// the vertical forms of their characters, drawn with the substitute's vertical glyphs.
     vertical_forms: Option<VerticalForms>,
@@ -217,6 +219,7 @@ impl Type0Font {
             to_unicode_is_cid_indexed,
             ucs2,
             adobe_collection,
+            glyph_to_char: OnceLock::new(),
             vertical_forms,
             identity_to_unicode,
             mac_glyph_order,
@@ -624,7 +627,38 @@ impl Type0Font {
             return Some(s);
         }
 
-        None
+        self.unicode_from_embedded_glyph(code)
+    }
+
+    /// PdfCraft patch: the text of a code when `/ToUnicode` is missing or does not cover it, as
+    /// other readers read it: the glyph the code draws (CID, then `/CIDToGIDMap`), looked up in
+    /// the embedded font's own `cmap`, which maps Unicode to glyphs. Controls and Private Use
+    /// Area code points are skipped.
+    fn unicode_from_embedded_glyph(&self, code: u32) -> Option<BfString> {
+        if self.fallback {
+            return None;
+        }
+        let FontType::OpenType(t) = &self.font_type else {
+            return None;
+        };
+        let gid = self.map_code(code);
+        if gid == GlyphId::NOTDEF {
+            return None;
+        }
+        let map = self.glyph_to_char.get_or_init(|| {
+            let mut map: HashMap<GlyphId, char> = HashMap::new();
+            for (cp, glyph) in t.font_ref().charmap().mappings() {
+                // A symbol (3,0) `cmap` gives its glyphs Private Use Area code points, which are no
+                // text; nor are controls, which some fonts map to the space glyph.
+                let private_use = |c: char| matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}');
+                if let Some(c) = char::from_u32(cp).filter(|&c| !c.is_control() && !private_use(c)) {
+                    // Several code points can share a glyph (space and no-break space): keep the lowest.
+                    map.entry(glyph).and_modify(|old| *old = (*old).min(c)).or_insert(c);
+                }
+            }
+            map
+        });
+        map.get(&gid).copied().map(BfString::Char)
     }
 }
 
