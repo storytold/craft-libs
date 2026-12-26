@@ -140,9 +140,9 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
   - `fn column_shift(&self, _from: usize, _to: usize) -> isize`. `RaggedGrid`: how many columns a vertical move from row `from` to row `to` shifts the column by, for rows that are offset against each other (a honeycomb's). 0 for rows that line up.
   - `fn columns(&self) -> usize`. `Cell`: the cells of every position (a row of a sheet).
   - `fn first_column(&self) -> Option<usize>`. `WrappedGrid`: the column of position 0 when the grid has blank cells before it (the leading days of a calendar month), `None` for a grid that fills from its first column.
-  - `fn rect(&self, _at: usize) -> Option<Rect>`. `Spatial`: where the position sits, in any one coordinate space.
+  - `fn rect(&self, _at: usize) -> Option<Rect>`. `Spatial` and `PlacedRows`: where the position sits, in any one coordinate space.
   - `fn is_empty(&self) -> bool`. Whether there are no positions.
-- `craft_behavior::NavShape`: `pub enum NavShape { Flat, Tree, WrappedGrid { columns: usize }, BoundedGrid { columns: usize }, ColumnFlow { rows: usize }, RaggedGrid, RaggedTree, Cell, Spatial }`. The geometry a collection's keyboard navigation follows.
+- `craft_behavior::NavShape`: `pub enum NavShape { Flat, Tree, WrappedGrid { columns: usize }, BoundedGrid { columns: usize }, ColumnFlow { rows: usize }, RaggedGrid, RaggedTree, Cell, Spatial, PlacedRows }`. The geometry a collection's keyboard navigation follows.
   - `pub const fn wrapped_grid(columns: usize) -> Self`. Equal-width cells that wrap at `columns`.
   - `pub const fn bounded_grid(columns: usize) -> Self`. Equal-width cells in `columns` columns whose Left and Right stop at the row ends.
   - `pub const fn column_flow(rows: usize) -> Self`. Rows that flow down columns of `rows` rows.
@@ -1550,9 +1550,9 @@ The navigation core (spec 9.5): shapes, the key-free outline, stepping, roving g
   - `fn column_shift(&self, _from: usize, _to: usize) -> isize`. `RaggedGrid`: how many columns a vertical move from row `from` to row `to` shifts the column by, for rows that are offset against each other (a honeycomb's). 0 for rows that line up.
   - `fn columns(&self) -> usize`. `Cell`: the cells of every position (a row of a sheet).
   - `fn first_column(&self) -> Option<usize>`. `WrappedGrid`: the column of position 0 when the grid has blank cells before it (the leading days of a calendar month), `None` for a grid that fills from its first column.
-  - `fn rect(&self, _at: usize) -> Option<Rect>`. `Spatial`: where the position sits, in any one coordinate space.
+  - `fn rect(&self, _at: usize) -> Option<Rect>`. `Spatial` and `PlacedRows`: where the position sits, in any one coordinate space.
   - `fn is_empty(&self) -> bool`. Whether there are no positions.
-- `craft_behavior::nav::NavShape`: `pub enum NavShape { Flat, Tree, WrappedGrid { columns: usize }, BoundedGrid { columns: usize }, ColumnFlow { rows: usize }, RaggedGrid, RaggedTree, Cell, Spatial }`. The geometry a collection's keyboard navigation follows.
+- `craft_behavior::nav::NavShape`: `pub enum NavShape { Flat, Tree, WrappedGrid { columns: usize }, BoundedGrid { columns: usize }, ColumnFlow { rows: usize }, RaggedGrid, RaggedTree, Cell, Spatial, PlacedRows }`. The geometry a collection's keyboard navigation follows.
   - `pub const fn wrapped_grid(columns: usize) -> Self`. Equal-width cells that wrap at `columns`.
   - `pub const fn bounded_grid(columns: usize) -> Self`. Equal-width cells in `columns` columns whose Left and Right stop at the row ends.
   - `pub const fn column_flow(rows: usize) -> Self`. Rows that flow down columns of `rows` rows.
@@ -1595,7 +1595,7 @@ The navigation core (spec 9.5): shapes, the key-free outline, stepping, roving g
 - `craft_behavior::nav::WheelRule`: `pub enum WheelRule { Scaled, Bar }`. How a single-value control reads the wheel's part notches and modifiers ([`wheel_step_by`]).
 - `craft_behavior::nav::lead_step`: `pub const fn lead_step(mv: NavMove, mods: MoveMods) -> Option<NavMove>`. The step Left or Right with the lead modifier makes, physical as the arrows are: Ctrl+Left and Ctrl+Right (Back and Forward with the lead), and Cmd+Left and Cmd+Right on macOS, which the key table makes a move to the start or end of the line.
 - `craft_behavior::nav::snap_to_step`: `pub fn snap_to_step(value: f64, step: f64, origin: f64, range: RangeInclusive<f64>) -> f64`. `value` clamped to `range`, then on the nearest of the stops `origin + k * step` and the ends of `range`; a tie goes to the larger stop.
-- `craft_behavior::nav::step`: `pub fn step(shape: NavShape, outline: &dyn NavOutline, state: &mut NavState, mv: NavMove, mods: MoveMods) -> NavStep`. Steps the lead of a navigation of `shape` over `outline` by `mv`. `mods.extend` keeps the anchor at the old lead; any other move clears it. `RaggedGrid` reads `row_len`, `Cell` reads `columns` and `Spatial` reads `rect` from the outline.
+- `craft_behavior::nav::step`: `pub fn step(shape: NavShape, outline: &dyn NavOutline, state: &mut NavState, mv: NavMove, mods: MoveMods) -> NavStep`. Steps the lead of a navigation of `shape` over `outline` by `mv`. `mods.extend` keeps the anchor at the old lead; any other move clears it. `RaggedGrid` reads `row_len`, `Cell` reads `columns`, and `Spatial` and `PlacedRows` read `rect` from the outline.
 - `craft_behavior::nav::step_until_changed`: `pub fn step_until_changed<T: PartialEq + Copy>(from: T, step: impl Fn(T) -> T, same: impl Fn(T) -> bool) -> T`. The value `step` reaches from `from`, stepped again while a step still moves it and `same` says the value is the same one as `from` to the control: a control that reports quantised values (a web-safe colour) steps on to the next value that differs, or as far as it can go.
 - `craft_behavior::nav::step_value`: `pub fn step_value(steps: &ValueSteps, axes: ValueAxes, mv: NavMove, mods: MoveMods) -> StepResult`. Maps a move to the new value of a slider, dial, rating, resize handle or colour pad. `Forward`, `Up` and `PageUp` increase; `Start` and `End` go to the ends.
 - `craft_behavior::nav::wheel_notches`: `pub fn wheel_notches(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bool, rule: WheelRule) -> Option<WheelNotches>`. The notches of a wheel share, read as [`wheel_step_by`] reads them: the direction, the count of notches and the scale of each.
@@ -1708,6 +1708,7 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
 - `craft_behavior::press::PressCancel`: `pub enum PressCancel { Escape, FocusLost, Disabled, Removed, Host, Gesture }`. Why a captured press ended without a release.
 - `craft_behavior::press::PressMachine`: `pub struct PressMachine<T>`. The press lifecycle of one root: the press winner it picked, kept until release or cancel.
   - `pub const fn new() -> Self`. A machine with no press.
+  - `pub const fn final_move(&self) -> bool`. Whether the last [`step`] reported the `Release` of a drag at a place none of its phases reported: the drag's last move came in the pass of the release.
   - `pub fn let_go(&mut self, at: Pos2)`. Ends the open press for its target with its button still down, as a release at `at` that is no click: the press goes on as another target's ([`take_over`]), and the target it leaves ends what it began as on the button's release.
   - `pub fn remove(&mut self)`. Ends the open press because its owner was not shown for a pass: it holds the pointer no more, and the next [`step`], when the owner is shown again, reports its `Cancel` with [`PressCancel::Removed`] once, so the owner ends what the press began.
   - `pub fn removal_pending(&self) -> bool`. Whether a press [`remove`] ended still waits to report its `Cancel`.
@@ -1736,6 +1737,8 @@ Pointer values and the press lifecycle (8.1, 8.2), egui-free: the runtime conver
   - `pub const fn new(phase: PressPhase) -> Self`. A state in `phase` with no modifiers, sample, capture or aside context request.
   - `pub const fn with_dragged(mut self, dragged: bool) -> Self`. Whether the press has passed slop as a drag.
   - `pub const fn passed_slop(&self) -> bool`. Whether the press passed slop and began a drag: true from the drag's start until the press ends, a `Cancel` of a press that dragged included, so a cancel reader tells it from a press that never moved.
+  - `pub const fn with_final_move(mut self, final_move: bool) -> Self`. Whether the drag's last move shares the pass of its release ([`PressMachine::final_move`]).
+  - `pub const fn final_move(&self) -> bool`. Whether the phase is the `Release` of a drag at a place no earlier phase of it reported: a drag that follows the pointer takes the release's position too.
   - `pub const fn context(mut self, at: Option<Pos2>) -> Self`. The aside secondary press that came up on the part at `at` in this pass.
   - `pub const fn mods(mut self, mods: Mods) -> Self`. The modifiers held.
   - `pub const fn sample(mut self, sample: Option<PointerSample>) -> Self`. The pen sample of the contact.
@@ -2023,9 +2026,10 @@ Wheel gesture values, as craft-behavior's copy of egui's types so the wheel spli
 - `craft_behavior::wheel::GESTURE_GAP`: `pub const GESTURE_GAP: f64`. The seconds between wheel events that still belong to one gesture.
 - `craft_behavior::wheel::SidewaysWheel`: `pub enum SidewaysWheel { Plain, Command }`. The vertical wheel a sideways zone (`WheelTaker::sideways`) takes ahead of the scroll regions inside it.
   - `pub const fn of(mods: Mods) -> Self`. The sideways wheel `mods` hold: [`Command`] with Cmd or Ctrl, else [`Plain`].
-- `craft_behavior::wheel::Wheel`: `pub struct Wheel { pub scroll: Vec2, pub lines: Vec2, pub scroll_fine: bool, pub zoom: f32, pub pinch_zoom: bool, pub zoom_lines: Vec2, pub zoom_points: Vec2, pub zoom_fine: bool, pub zoom_gathered: Vec2, pub mods: Mods, pub unit: WheelUnit, pub phase: WheelPhase, pub source: WheelSource, pub at: Option<Pos2>, pub zooms: bool, pub touch_zoom: f32, pub rotation: f32, pub touch_rotation: f32, pub touch_pan: Vec2, pub touch_fingers: u8, pub gathered: Vec2, pub moved: bool, pub held: Mods, pub modal: bool, pub claimed: bool, pub claimed_gathered: Vec2, pub claimed_zoom_gathered: Vec2, pub claimed_spent: Vec2 }`. One wheel event, or the sum of one pass's, as a taker reads it with `take_wheel`.
+- `craft_behavior::wheel::Wheel`: `pub struct Wheel { pub scroll: Vec2, pub lines: Vec2, pub scroll_fine: bool, pub zoom: f32, pub pinch_zoom: bool, pub zoom_lines: Vec2, pub zoom_points: Vec2, pub zoom_fine: bool, pub zoom_gathered: Vec2, pub mods: Mods, pub unit: WheelUnit, pub phase: WheelPhase, pub source: WheelSource, pub at: Option<Pos2>, pub zooms: bool, pub touch_zoom: f32, pub rotation: f32, pub touch_rotation: f32, pub touch_pan: Vec2, pub touch_fingers: u8, pub touch_center: Option<Pos2>, pub gathered: Vec2, pub moved: bool, pub held: Mods, pub modal: bool, pub claimed: bool, pub claimed_gathered: Vec2, pub claimed_zoom_gathered: Vec2, pub claimed_spent: Vec2 }`. One wheel event, or the sum of one pass's, as a taker reads it with `take_wheel`.
   - `pub const fn new(scroll: Vec2, mods: Mods, unit: WheelUnit, phase: WheelPhase) -> Self`. A scroll of `scroll` points with no zoom.
   - `pub const fn touch_fingers(mut self, n: u8) -> Self`. The same gesture with `n` touch fingers (`Wheel::touch_fingers`).
+  - `pub const fn touch_center(mut self, center: Option<Pos2>) -> Self`. The same gesture with the middle of its touch fingers at `center` (`Wheel::touch_center`).
   - `pub const fn zoom(mut self, zoom: f32) -> Self`. The same gesture with zoom factor `zoom`.
   - `pub const fn pinch_zoom(mut self, pinch: bool) -> Self`. Whether the pass included an explicit pinch zoom, independently of a zoom-modifier wheel factor.
   - `pub const fn zoom_lines(mut self, lines: Vec2) -> Self`. The same gesture with `lines` wheel lines of motion that zoom (`Wheel::zoom_lines`).
@@ -2111,6 +2115,8 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn lead_to(&self) -> Option<&Self::Key>`. A one-shot request to move the lead to an item, taken before the pass's keys act on the lead.
   - `fn item_layout(&self, source: &dyn ItemSource<Self::Key>, width: f32, cx: &StyleCx<'_>) -> Self::ItemLayout`. The layout of `source` at `width`.
   - `fn item_layout_in_room(&self, _previous: Option<Self::ItemLayout>, source: &dyn ItemSource<Self::Key>, room: Vec2, _item: Option<Vec2>, cx: &StyleCx<'_>,) -> Self::ItemLayout`. The layout of `source` in `room`, given the layout of the last pass.
+  - `fn layout_beside_bar(&self, _layout: &Self::ItemLayout, _bar: f32) -> Option<Self::ItemLayout>`. `layout` made `bar` narrower and no higher, for rows that lie beside the scroll bar while it shows: a grid whose tiles fill the width answers it, so the bar covers no tile.
+  - `fn layout_settled(&self, _layout: &Self::ItemLayout)`. Told which layout the rows use once `layout_beside_bar` gave one: that layout, also where its rows then fit and no scroll bar shows, or the one across the full width where the rows fit at that width.
   - `fn measures_items(&self) -> bool`. Whether the layout sizes its items from their own measure: the items step measures every item at its ideal size and hands the largest to `item_layout_in_room` and `ideal_width`.
   - `fn width_from_items(&self) -> bool`. Whether the width the collection asks for, where its body does not give it one, holds its widest row.
   - `fn dress_inputs(&self) -> u64`. What `dress` reads of the collection, hashed: a kept measure of the items serves only while it is the same.
@@ -2971,7 +2977,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn node(self, role: crate::runtime::access::Role, name: impl Into<String>) -> Self`. The part reports an access node of `role`, named `name`, for a part the component paints no face for.
   - `pub fn pointer_only(self, reason: &'static str) -> Self`. A part with no focus stop names its keyboard path: the intent or command that does the same.
   - `pub fn holds_drafts(self) -> Self`. The part's area keeps a focused text draft unapplied on a press.
-  - `pub fn toggles(self, popup: &'static str) -> Self`. The part opens and closes the component's popup `popup` (the name given to `cx.popup`): a press on it toggles the popup, so press, drag and release over a row picks it, and a click leaves it open (`on_click` acts on the release instead), AccessKit Expand and Collapse on its sub-node open and close it, Alt+Down from the part (or from the component when no toggling part is focused) opens the first toggled popup that is closed and Alt+Up closes the open ones, and the sub-node reports `expanded`.
+  - `pub fn toggles(self, popup: &'static str) -> Self`. The part opens and closes the component's popup `popup` (the name given to `cx.popup`): a press of the primary button on it toggles the popup, so press, drag and release over a row picks it, and a click leaves it open (`on_click` acts on the release instead), AccessKit Expand and Collapse on its sub-node open and close it, Alt+Down from the part (or from the component when no toggling part is focused) opens the first toggled popup that is closed and Alt+Up closes the open ones, and the sub-node reports `expanded`.
   - `pub fn keyboard_via(self, part: PartKey) -> Self`. A part with no focus stop of its own does the same as the focusable part `part` of this component, which carries the keyboard path.
 - `craft_ui::contract::PartsCx`: `pub struct PartsCx<'a, C: Component> { pub clip: Rect, pub content_rect: Rect, pub flow: Flow }`. Step 7's context: the step-5 read view plus the rect geometry and the part builders.
   - `pub fn header_slot(&self, edge: crate::contract::HeaderEdge) -> Option<Rect>`. The slot at `edge` of the header's line that `Container::header_parts` keeps for the container's own parts; `None` when it keeps none there.
@@ -3077,7 +3083,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn keep_view_open(&mut self, canvas: Id)`. Keeps the view of `canvas` (the canvas component's id) usable under the modal layer: the wheel scrolls and zooms it, and a middle press pans it, as in Photoshop's Color Picker and Levels dialogs; Space held over the canvas adds the primary press for the pan.
 - `craft_ui::contract::Savable`: re-export of `craft_ui::runtime::memory::Savable`.
 - `craft_ui::contract::SaveKey`: re-export of `craft_ui::runtime::memory::SaveKey`.
-- `craft_ui::contract::Scroll`: `pub struct Scroll { pub axes: ScrollAxes, pub anchor: ScrollAnchor, pub notch: Notch, pub indicator: ScrollIndicator, pub at_rest: bool, pub past_end: PastEnd, pub clear: f32 }`. A scrolling body.
+- `craft_ui::contract::Scroll`: `pub struct Scroll { pub axes: ScrollAxes, pub anchor: ScrollAnchor, pub notch: Notch, pub indicator: ScrollIndicator, pub at_rest: bool, pub past_end: PastEnd, pub clear: f32, pub fades: bool }`. A scrolling body.
   - `pub const fn past_end(mut self, past_end: PastEnd) -> Scroll`. Leaves room after the content, so the last `Lazy` child can start at the view's start.
   - `pub const fn strips(mut self) -> Scroll`. Shows the overflow along y as scroll strips instead of a bar.
   - `pub const fn has_strips(&self) -> bool`. Whether the overflow along y shows as scroll strips.
@@ -3085,6 +3091,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub const fn has_overlay(&self) -> bool`. Whether the overflow shows as an overlay bar.
   - `pub const fn at_rest(mut self) -> Scroll`. Shows an overlay bar whenever the content overflows, also while the pointer is away from the container.
   - `pub const fn clear(mut self, clear: f32) -> Scroll`. Keeps a vertical overlay bar `clear` points inside the container's end edge, as far as the end padding reaches, for a container whose edge something else takes the pointer at: a docked rail's lies under the divider that resizes its column.
+  - `pub const fn unfaded(mut self) -> Scroll`. Cuts the content off at the edges of the view without a fade, for content whose colors must show as they are, such as color swatches.
   - `pub const fn overlay_hides_at_rest(&self) -> bool`. Whether the overlay bar shows only while the pointer is over the container or presses the bar.
   - `pub const fn vertical() -> Scroll`. Scrolls along y.
   - `pub const fn horizontal() -> Scroll`. Scrolls along x.
@@ -4689,7 +4696,7 @@ The theme styles' `right_to_left`, colors and font coverage transfer function.
   - `pub fn effective_tone(&self, warn: bool) -> Tone`. The tone the message shows in: its own, else `Warn` when it belongs to a `Validity::Warn` (`warn`), else `Bad`.
 - `craft_ui::runtime::env::MotionPolicy`: `pub struct MotionPolicy { pub mode: MotionMode, pub tokens: MotionTokens }`. The motion mode in effect, carried in `Env.motion`.
   - `pub const fn new(mode: MotionMode, tokens: MotionTokens) -> Self`. The policy that runs animations at `mode` with `tokens`, and blinks a caret at [`CaretBlink::DEFAULT`].
-- `craft_ui::runtime::env::Overrides`: `pub struct Overrides { pub size: Option<ControlSize>, pub enabled: Option<bool>, pub read_only: Option<bool>, pub wheel: Option<WheelScope>, pub motion: Option<MotionMode>, pub direction: Option<Direction>, pub flow: Option<Direction>, pub words: Option<WordsOverride>, pub values: AppValues, pub id_salt: Option<egui::Id> }`. Changes to the inherited values for a stretch of code.
+- `craft_ui::runtime::env::Overrides`: `pub struct Overrides { pub size: Option<ControlSize>, pub enabled: Option<bool>, pub read_only: Option<bool>, pub wheel: Option<WheelScope>, pub motion: Option<MotionMode>, pub direction: Option<Direction>, pub flow: Option<Direction>, pub words: Option<WordsOverride>, pub values: AppValues, pub id_salt: Option<egui::Id>, pub scope_id: Option<egui::Id> }`. Changes to the inherited values for a stretch of code.
 - `craft_ui::runtime::env::PageBandRoom`: `pub struct PageBandRoom { pub rect: Rect, pub start: f32, pub end: f32 }`. The room of the page band while a full-window page shows: the title-bar-high strip at the window's top and the room the window's ends take in it.
   - `pub const fn new(rect: Rect, start: f32, end: f32) -> Self`. The band at `rect`, the window's start end taking `start` of it and its end end `end`.
 - `craft_ui::runtime::env::PaneEdge`: `pub enum PaneEdge { Center, Start, End, Top, Bottom }`. Where a shell pane sits.

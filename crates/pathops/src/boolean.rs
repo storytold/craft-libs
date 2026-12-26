@@ -620,7 +620,8 @@ pub(crate) fn segs_to_subpath(segs: &[Seg], closed: bool) -> Option<SubPath> {
 }
 
 /// Merge segments that were split from one curve (or collinear lines) back together, dropping
-/// degenerate pieces. `closed` segments form a loop.
+/// degenerate pieces. A line that lies on an input curve beside a piece of it is a piece of that
+/// curve too. `closed` segments form a loop.
 pub(crate) fn tidy_segments(segs: Vec<Seg>, closed: bool, tidy: &Tidy) -> Vec<Seg> {
     let scale = segs.iter().map(|s| s.c.p0.distance(s.c.p3)).fold(0.0, f64::max);
     let tiny = (scale * 1e-9).max(1e-9);
@@ -637,7 +638,7 @@ pub(crate) fn tidy_segments(segs: Vec<Seg>, closed: bool, tidy: &Tidy) -> Vec<Se
     }
     // Joint i sits at the start of segment i.
     let mergeable = |a: &Seg, b: &Seg| -> bool {
-        if a.line != b.line || tidy.is_kept(b.c.p0) {
+        if tidy.is_kept(b.c.p0) {
             return false;
         }
         let ta = end_tangent(&a.c);
@@ -645,8 +646,20 @@ pub(crate) fn tidy_segments(segs: Vec<Seg>, closed: bool, tidy: &Tidy) -> Vec<Se
         ta.dot(tb) > 0.9998 && ta.cross(tb).abs() < 0.02
     };
     if closed {
-        // Rotate so we start at a real corner (if there is one).
-        if let Some(k) = (0..n).find(|&i| !mergeable(&segs[(i + n - 1) % n], &segs[i])) {
+        // Rotate so we start at a real corner, or else where a line runs smoothly into a curve that
+        // it is no piece of (if there is one).
+        let joint = |i: usize| (segs[(i + n - 1) % n], segs[i]);
+        let corner = (0..n).find(|&i| {
+            let (a, b) = joint(i);
+            !mergeable(&a, &b)
+        });
+        let start = corner.or_else(|| {
+            (0..n).find(|&i| {
+                let (a, b) = joint(i);
+                a.line != b.line && try_merge(&[a, b], tidy).is_none()
+            })
+        });
+        if let Some(k) = start {
             segs.rotate_left(k);
         }
     }
@@ -674,6 +687,12 @@ fn try_merge(run: &[Seg], tidy: &Tidy) -> Option<Seg> {
     let precision = tidy.precision;
     let first = run[0].c;
     let last = run[run.len() - 1].c;
+    // The sweep cuts a curve that runs level at its end by its height, which can be off the end by
+    // more than a stub is long, and a second sweep makes the piece between them a level line. Such
+    // a line joins its curve only where it lies on it.
+    if run.iter().any(|s| s.line != run[0].line) {
+        return exact_merge(run, tidy).map(|c| Seg { c, line: false });
+    }
     if run[0].line {
         let chord = last.p3 - first.p0;
         let len = chord.hypot();
@@ -697,6 +716,15 @@ fn try_merge(run: &[Seg], tidy: &Tidy) -> Option<Seg> {
     Some(Seg { c, line: false })
 }
 
+/// Is `piece` within `tol` of `curve` at its ends and at the eighths between them?
+fn lies_on(piece: &Seg, curve: &CubicBez, tol: f64) -> bool {
+    use kurbo::{ParamCurve, ParamCurveNearest};
+    (0..=8).map(|k| f64::from(k) / 8.0).all(|t| {
+        let p = if piece.line { piece.c.p0.lerp(piece.c.p3, t) } else { piece.c.eval(t) };
+        curve.nearest(p, 1e-12).distance_sq.sqrt() <= tol
+    })
+}
+
 /// If every piece of `run` lies on one input cubic, return the exact sub-curve spanning the run.
 /// Only the input curves whose bounds hold both ends of the run are tested
 /// ([`Tidy::curves_around`]).
@@ -706,6 +734,10 @@ fn exact_merge(run: &[Seg], tidy: &Tidy) -> Option<CubicBez> {
     let b = run[run.len() - 1].c.p3;
     let scale = 1.0 + a.x.abs().max(a.y.abs()).max(b.x.abs()).max(b.y.abs());
     let tol = 1e-6 * scale;
+    // Far from the origin `tol` is wider than the precision, and a line can be a cut across the
+    // curve. The faces of a merge are swept twice, each time with a tolerance as in `eps_for` that
+    // moves a point by up to four times as much.
+    let line_tol = (tidy.precision * 0.5).max(8.0 * (scale * f64::EPSILON * 64.0).max(1e-6));
     for c in tidy.curves_around(a, b) {
         #[cfg(test)]
         EXACT_MERGE_CURVES.with(|n| n.set(n.get() + 1));
@@ -737,7 +769,14 @@ fn exact_merge(run: &[Seg], tidy: &Tidy) -> Option<CubicBez> {
         if (length(&sub) - run.iter().map(|s| length(&s.c)).sum::<f64>()).abs() > slack * run.len() as f64 {
             continue;
         }
-        return Some(CubicBez::new(a, sub.p1, sub.p2, b));
+        let merged = CubicBez::new(a, sub.p1, sub.p2, b);
+        // Another input curve through the same ends can be within `tol` too, so the curved pieces
+        // beside a line are measured as well.
+        let on_merged = |s: &Seg| lies_on(s, &merged, if s.line { line_tol } else { line_tol.max(tidy.precision) });
+        if run.iter().any(|s| s.line) && !run.iter().all(on_merged) {
+            continue;
+        }
+        return Some(merged);
     }
     None
 }
@@ -1498,6 +1537,39 @@ mod tests {
         assert!(exact_merge(&halves.map(|c| Seg { c, line: false }), &tidy).is_some());
     }
 
+    /// The short line the sweep leaves at the level end of a curve joins the curve, also when a finer
+    /// precision is asked for than the sweep has.
+    #[test]
+    fn a_short_line_at_the_level_end_of_a_curve_joins_it_at_any_precision() {
+        let c = CubicBez::new((-10.0, 10.0), (-10.0, 4.5), (-5.0, 0.0), (0.0, 0.0));
+        let outline = BezPath::from_vec(vec![kurbo::PathEl::MoveTo(c.p0), kurbo::PathEl::CurveTo(c.p1, c.p2, c.p3)]);
+        // The cut is 0.007 before the end.
+        let piece = c.subsegment(0.0..1.0 - 0.007 / 15.0);
+        let run = [Seg { c: piece, line: false }, Seg::line(piece.p3, c.p3)];
+        for precision in [0.0, 1e-6, DEFAULT_PRECISION] {
+            let joined = try_merge(&run, &Tidy::keeping(precision, [&outline])).expect("the line is on the curve");
+            assert!(!joined.line && joined.c.p2.distance(c.p2) < 1e-4, "at {precision}: {joined:?}");
+        }
+    }
+
+    /// Far from the origin the tolerance for the middle of a piece is wider than the gap between two
+    /// shallow curves through the same ends. A line still joins the curve that its neighbor is a
+    /// piece of, whichever of the two is listed first.
+    #[test]
+    fn a_short_line_joins_the_curve_of_its_neighbor_beside_another_through_the_same_ends() {
+        let shallow = |h: f64| CubicBez::new((100_000.0, 0.0), (100_033.0, h), (100_067.0, h), (100_100.0, 0.0));
+        let outline = |c: &CubicBez| BezPath::from_vec(vec![kurbo::PathEl::MoveTo(c.p0), kurbo::PathEl::CurveTo(c.p1, c.p2, c.p3)]);
+        // The middles of the two are 0.5 apart.
+        let (own, other) = (shallow(1.0 / 3.0), shallow(-1.0 / 3.0));
+        let piece = own.subsegment(0.0..0.9995);
+        let run = [Seg { c: piece, line: false }, Seg::line(piece.p3, own.p3)];
+        for listed in [[&own, &other], [&other, &own]] {
+            let outlines = listed.map(outline);
+            let joined = try_merge(&run, &Tidy::keeping(DEFAULT_PRECISION, &outlines)).expect("the line is on the curve");
+            assert!(!joined.line && joined.c.p1.distance(own.p1) < 1e-3, "{joined:?}");
+        }
+    }
+
     /// A contour of one curve keeps its outline when its ends are a rounding error apart.
     #[test]
     fn a_one_curve_loop_with_ends_a_rounding_error_apart_stays() {
@@ -1623,6 +1695,32 @@ mod tests {
         lens.curve_to(upper.p2, upper.p1, upper.p0);
         lens.close_path();
         assert_eq!(tidy.repair(&lens), lens);
+    }
+
+    /// An outline without a corner, whose lines run smoothly into its curves, comes out the same
+    /// wherever its contour starts. In the middle of an arc too, whose pieces are then joined.
+    #[test]
+    fn a_smooth_outline_is_tidied_the_same_from_any_start() {
+        // A capsule: two lines, and two half circles in four pieces each.
+        let arc = |x: f64, k: u32| {
+            let at = |k: u32| std::f64::consts::FRAC_PI_4 * f64::from(k) - std::f64::consts::FRAC_PI_2;
+            let point = |a: f64| Point::new(x + 5.0 * a.cos(), 5.0 * a.sin());
+            let reach = 5.0 * 4.0 / 3.0 * (std::f64::consts::PI / 16.0).tan();
+            let along = |a: f64| kurbo::Vec2::new(-a.sin(), a.cos()) * reach;
+            let (a, b) = (at(k), at(k + 1));
+            Seg { c: CubicBez::new(point(a), point(a) + along(a), point(b) - along(b), point(b)), line: false }
+        };
+        let mut segs = vec![Seg::line(Point::new(0.0, -5.0), Point::new(20.0, -5.0))];
+        segs.extend((0..4).map(|k| arc(20.0, k)));
+        segs.push(Seg::line(Point::new(20.0, 5.0), Point::new(0.0, 5.0)));
+        segs.extend((4..8).map(|k| arc(0.0, k)));
+        for start in 0..segs.len() {
+            let mut turned = segs.clone();
+            turned.rotate_left(start);
+            let tidied = tidy_segments(turned, true, &Tidy::free(DEFAULT_PRECISION));
+            assert_eq!(tidied.iter().filter(|s| s.line).count(), 2, "from {start}: {tidied:?}");
+            assert_eq!(tidied.len(), 6, "from {start}: {tidied:?}");
+        }
     }
 
     #[test]

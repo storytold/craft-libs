@@ -562,6 +562,19 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
         Ok(())
     }
 
+    /// Sets the fields in turn, each over the value the ones before it left. A refusal puts back the value, whether it
+    /// was edited, and the Preview box, picker, channel and clipping display as they were before the first.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.value.clone(), self.edited, self.preview, self.picker, self.channel, self.clipping);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.value, self.edited, self.preview, self.picker, self.channel, self.clipping) = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn cancelled(&mut self, _: &Context) {
         self.picker = None;
     }

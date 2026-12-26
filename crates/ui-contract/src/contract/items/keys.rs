@@ -6,6 +6,7 @@ use super::{ItemsHooks, Placement, Typing};
 use crate::contract::collection::{CollectionEvent, CollectionProps, LeadSource, OpenChange, SelectMode, SpaceAction, ToggleColumn};
 use crate::contract::{Collection, Cx};
 use crate::runtime::frame;
+use crate::runtime::keys;
 use crate::runtime::memory::sub;
 use craft_behavior::{
     ColumnKey, EditCommand, Granularity, Intent, ItemLayout, MoveMods, NavMove, NavState, NavStep, Outline, SelectionChange, TypeAhead, nav,
@@ -139,16 +140,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         true
     }
 
-    /// Space, Ctrl+Space, the toggle columns' keys and activation at the lead.
+    /// Space, Ctrl+Space, the toggle columns' keys and activation at the lead. A key that toggles acts at its press, not
+    /// again at the auto-repeats while it is held.
     pub(super) fn intent_actions(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, lead_at: Option<usize>, header_held: bool) {
+        let ctx = cx.core.ctx.clone();
         if !header_held
-            && cx.core.intents.take(Intent::Space)
+            && (if Self::space_toggles(comp, props) { cx.core.intents.take_press(&ctx, &Intent::Space) } else { cx.core.intents.take(Intent::Space) })
             && let Some(row) = lead_at
         {
             self.space_key(comp, cx, props, row);
         }
         if !header_held
-            && cx.core.intents.take(Intent::TogglePick)
+            && cx.core.intents.take_press(&ctx, &Intent::TogglePick)
             && let Some(row) = lead_at
         {
             self.pick_by(comp, row, false, true, PickBy::Keys);
@@ -286,6 +289,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
+    /// Whether Space toggles something: a cell, a pick of several, or the preview, which a second Space closes.
+    fn space_toggles(comp: &C, props: &CollectionProps) -> bool {
+        match props.space {
+            SpaceAction::Activate => !matches!(Self::select_mode(comp), SelectMode::None | SelectMode::Single),
+            SpaceAction::ToggleCell | SpaceAction::Preview => true,
+            SpaceAction::ActivateLead | SpaceAction::None => false,
+        }
+    }
+
     /// Space on the lead row `row`, as `CollectionProps.space` says.
     fn space_key(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, row: usize) {
         match props.space {
@@ -316,13 +328,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// The keys of the toggle columns, claimed while the collection has focus: each flips its column at the lead. When
-    /// the lead's cell is closed and the lead is selected, the selected rows with an open cell flip.
+    /// the lead's cell is closed and the lead is selected, the selected rows with an open cell flip. The auto-repeats of a
+    /// held key are taken and flip nothing.
     fn column_keys(&mut self, cx: &mut Cx<'_, C>, lead_at: Option<usize>) {
         let keyed: Vec<_> = self.header.toggle_columns().filter_map(|(column, toggle)| Some((toggle.key?, column, toggle))).collect();
         for (chord, column, toggle) in keyed {
             crate::contract::Focus::claim(cx, chord);
-            while crate::runtime::keys::take_claimed(&cx.core.ctx, cx.core.id, chord) {
-                if let Some(row) = lead_at.and_then(|lead| self.toggle_from(lead, &column, toggle)) {
+            while let Some((_, place)) = keys::take_first_claimed_placed(&cx.core.ctx, cx.core.id, &[chord]) {
+                if !keys::is_repeat(&cx.core.ctx, place)
+                    && let Some(row) = lead_at.and_then(|lead| self.toggle_from(lead, &column, toggle))
+                {
                     self.toggle_column(cx, row, column.clone(), toggle);
                 }
             }

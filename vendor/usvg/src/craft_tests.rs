@@ -1,0 +1,225 @@
+// Copyright 2026 the Craft Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Tests of the local changes that `README.craft.md` lists.
+
+use std::cell::Cell;
+
+use crate::{Options, Tree};
+
+std::thread_local! {
+    /// The resources and roots looked up while the lists of a tree are built.
+    static LOOKUPS: Cell<usize> = const { Cell::new(0) };
+    /// The pairs of them compared.
+    static COMPARISONS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Adds a lookup to the work of this thread.
+pub(crate) fn count_lookup() {
+    LOOKUPS.with(|c| c.set(c.get() + 1));
+}
+
+/// Adds a comparison to the work of this thread.
+pub(crate) fn count_comparison() {
+    COMPARISONS.with(|c| c.set(c.get() + 1));
+}
+
+/// The tree of a drawing with `content`, with the lookups and the comparisons it took.
+fn parse(content: &str) -> (Tree, usize, usize) {
+    LOOKUPS.with(|c| c.set(0));
+    COMPARISONS.with(|c| c.set(0));
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{content}</svg>"#
+    );
+    let tree = Tree::from_str(&svg, &Options::default()).unwrap();
+    (tree, LOOKUPS.with(Cell::get), COMPARISONS.with(Cell::get))
+}
+
+/// Checks a drawing of 1000 rectangles, each with a resource of its own: `resource` has the content
+/// and the end tag of an element `tag`, `attribute` applies it, and `ids` reads its list.
+fn assert_each_is_listed(
+    tag: &str,
+    resource: &str,
+    attribute: &str,
+    ids: impl Fn(&Tree) -> Vec<String>,
+) {
+    let n = 1000;
+    let mut content = String::new();
+    for i in 0..n {
+        content += &format!(r#"<{tag} id="r{i}" {resource}"#);
+        content += &format!(r#"<rect width="5" height="5" {attribute}="url(#r{i})"/>"#);
+    }
+    let (tree, lookups, comparisons) = parse(&content);
+
+    let expected: Vec<_> = (0..n).map(|i| format!("r{i}")).collect();
+    assert_eq!(ids(&tree), expected, "{tag}");
+    assert!(lookups >= n, "{tag}: {lookups} lookups");
+    // A comparison of each with every earlier one takes 499,500. A hash set compares only the few
+    // that share a part of their hash.
+    assert!(comparisons <= n, "{tag}: {comparisons} comparisons");
+}
+
+const STOPS: &str = r#"<stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>"#;
+
+#[test]
+fn many_gradients_are_not_compared_with_each_other() {
+    let linear = format!("x2=\"0.5\">{STOPS}</linearGradient>");
+    assert_each_is_listed("linearGradient", &linear, "fill", |tree| {
+        let list = tree.linear_gradients().iter();
+        list.map(|g| g.id().to_string()).collect()
+    });
+    let radial = format!("r=\"0.4\">{STOPS}</radialGradient>");
+    assert_each_is_listed("radialGradient", &radial, "stroke", |tree| {
+        let list = tree.radial_gradients().iter();
+        list.map(|g| g.id().to_string()).collect()
+    });
+}
+
+#[test]
+fn many_patterns_are_not_compared_with_each_other() {
+    let pattern = r#"width="0.5" height="0.5"><rect width="2" height="2"/></pattern>"#;
+    assert_each_is_listed("pattern", pattern, "fill", |tree| {
+        let list = tree.patterns().iter();
+        list.map(|p| p.id().to_string()).collect()
+    });
+}
+
+#[test]
+fn many_clip_paths_are_not_compared_with_each_other() {
+    let clip = r#"><rect width="2" height="2"/></clipPath>"#;
+    assert_each_is_listed("clipPath", clip, "clip-path", |tree| {
+        let list = tree.clip_paths().iter();
+        list.map(|c| c.id().to_string()).collect()
+    });
+}
+
+#[test]
+fn many_masks_are_not_compared_with_each_other() {
+    let mask = r#"><rect width="2" height="2" fill="white"/></mask>"#;
+    assert_each_is_listed("mask", mask, "mask", |tree| {
+        let list = tree.masks().iter();
+        list.map(|m| m.id().to_string()).collect()
+    });
+}
+
+#[test]
+fn many_filters_are_not_compared_with_each_other() {
+    let filter = r#"><feGaussianBlur stdDeviation="1"/></filter>"#;
+    assert_each_is_listed("filter", filter, "filter", |tree| {
+        let list = tree.filters().iter();
+        list.map(|f| f.id().to_string()).collect()
+    });
+}
+
+/// A shared gradient without a place of its own gets one copy for each shape, and each is listed.
+#[test]
+fn a_gradient_copied_for_each_shape_is_not_compared_with_the_copies() {
+    let n = 1000;
+    let shapes = r#"<rect width="5" height="5" fill="url(#g)"/>"#.repeat(n);
+    let content = format!(r#"<linearGradient id="g">{STOPS}</linearGradient>{shapes}"#);
+    let (tree, lookups, comparisons) = parse(&content);
+    assert_eq!(tree.linear_gradients().len(), n);
+    assert!(lookups >= n, "{lookups} lookups");
+    assert!(comparisons <= n, "{comparisons} comparisons");
+}
+
+#[test]
+fn a_resource_used_many_times_is_listed_once() {
+    let shapes = r#"<rect width="5" height="5" fill="url(#g)" clip-path="url(#c)"/>"#.repeat(3);
+    let content = format!(
+        r#"<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="5">{STOPS}</linearGradient>
+        <clipPath id="d"><rect width="3" height="3"/></clipPath>
+        <clipPath id="c" clip-path="url(#d)"><rect width="4" height="4"/></clipPath>{shapes}
+        <rect width="5" height="5" clip-path="url(#d)"/>"#
+    );
+    let (tree, ..) = parse(&content);
+    let gradients: Vec<_> = tree.linear_gradients().iter().map(|g| g.id()).collect();
+    assert_eq!(gradients, ["g"]);
+    let clips: Vec<_> = tree.clip_paths().iter().map(|c| c.id()).collect();
+    assert_eq!(clips, ["c", "d"]);
+}
+
+/// The kind and the id of each linear gradient, pattern, clip path, mask and filter `tree` lists.
+fn listed(tree: &Tree) -> Vec<String> {
+    let gradients = tree.linear_gradients().iter();
+    let patterns = tree.patterns().iter();
+    let clips = tree.clip_paths().iter();
+    let masks = tree.masks().iter();
+    let filters = tree.filters().iter();
+    gradients
+        .map(|g| format!("linearGradient {}", g.id()))
+        .chain(patterns.map(|p| format!("pattern {}", p.id())))
+        .chain(clips.map(|c| format!("clipPath {}", c.id())))
+        .chain(masks.map(|m| format!("mask {}", m.id())))
+        .chain(filters.map(|f| format!("filter {}", f.id())))
+        .collect()
+}
+
+/// Checks 200 rectangles that share one resource with 200 shapes in it, which share a resource too.
+/// `expected` is what `listed` returns for the drawing.
+fn assert_shared_content_is_read_once(
+    defs: &str,
+    inner: &str,
+    tag: &str,
+    attributes: &str,
+    expected: &[&str],
+) {
+    let n = 200;
+    let shape = r#"<rect width="5" height="5""#;
+    let content = format!(
+        r#"{defs}{tag}{}</{}>{}"#,
+        format!("{shape} {inner}/>").repeat(n),
+        tag.trim_start_matches('<').split(' ').next().unwrap(),
+        format!("{shape} {attributes}/>").repeat(n),
+    );
+    let (tree, lookups, _) = parse(&content);
+    // Each of the four walks looks up the shared resource and its root for every rectangle, and
+    // reads the content once. Content read again for every rectangle takes over 40,000.
+    assert!(lookups >= n, "{tag}: {lookups} lookups");
+    assert!(lookups <= 20 * n, "{tag}: {lookups} lookups");
+    assert_eq!(listed(&tree), expected, "{tag}");
+}
+
+#[test]
+fn the_content_of_a_shared_resource_is_read_once() {
+    let gradient = format!(
+        r#"<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="5">{STOPS}</linearGradient>"#
+    );
+    assert_shared_content_is_read_once(
+        &gradient,
+        r#"fill="url(#g)""#,
+        r#"<pattern id="s" patternUnits="userSpaceOnUse" width="9" height="9">"#,
+        r#"fill="url(#s)""#,
+        &["linearGradient g", "pattern s"],
+    );
+    assert_shared_content_is_read_once(
+        r#"<clipPath id="c"><rect width="3" height="3"/></clipPath>"#,
+        r#"clip-path="url(#c)""#,
+        r#"<clipPath id="s">"#,
+        r#"clip-path="url(#s)""#,
+        &["clipPath s", "clipPath c"],
+    );
+    // A mask or a filter with a place of its own is shared. One without gets a copy for each shape.
+    let place = r#"x="0" y="0" width="9" height="9""#;
+    let mask = format!(r#"<mask id="s" maskUnits="userSpaceOnUse" {place}>"#);
+    let nested_mask = format!(
+        r#"<mask id="m" maskUnits="userSpaceOnUse" {place}><rect width="3" height="3" fill="white"/></mask>"#
+    );
+    assert_shared_content_is_read_once(
+        &nested_mask,
+        r#"fill="white" mask="url(#m)""#,
+        &mask,
+        r#"mask="url(#s)""#,
+        &["mask s", "mask m"],
+    );
+    let nested_filter = format!(
+        r#"<filter id="f" filterUnits="userSpaceOnUse" {place}><feGaussianBlur stdDeviation="1"/></filter>"#
+    );
+    assert_shared_content_is_read_once(
+        &nested_filter,
+        r#"fill="white" filter="url(#f)""#,
+        &mask,
+        r#"mask="url(#s)""#,
+        &["mask s", "filter f"],
+    );
+}
