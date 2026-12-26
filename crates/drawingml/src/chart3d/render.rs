@@ -79,7 +79,7 @@ fn valid(face: &Face) -> bool {
 /// elevation lifts it, a negative elevation pushing the back plane down) and its length stays
 /// between 0.18 and 0.25 of the plot's shorter side, so depth stays visible without the back wall
 /// or a short bar's cap swallowing the plot. The chart's depth percentage scales the length
-/// within that band; see [`depth_share`].
+/// within that band (see `depth_share`).
 pub fn depth_offset(view: &View3D, width: f64, height: f64) -> [f64; 2] {
     let side = width.min(height);
     if !(side.is_finite() && side > 0.0) {
