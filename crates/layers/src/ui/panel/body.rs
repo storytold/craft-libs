@@ -122,6 +122,9 @@ pub(super) fn show_body<T: LayerTree>(
             accepts_part_drop(tree, list_id, drag, at)
         }))
         .edge_press(Mods::ALT, |above: &LayerRowKey<T::Id>, below: &LayerRowKey<T::Id>| clip_cursor(tree, above, below));
+    if let Some(units) = cx.rename_max_utf16_units {
+        list = list.rename_max_utf16_units(units);
+    }
     if cx.rename_tab_selects {
         list = list.rename_tab(|key| match key {
             LayerRowKey::Layer(id) => match tree.info(id) {

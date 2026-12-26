@@ -54,6 +54,8 @@ pub(crate) struct Preedit {
     /// How many characters of the draft from `at` the composing text is shown in place of: the selection the
     /// composition started over. The draft keeps them until the composition ends, so the app sees one edit.
     over: usize,
+    /// Whether the caret stood before the anchor in that selection.
+    backwards: bool,
     /// The draft `at` and `over` count in.
     draft: String,
     pub text: String,
@@ -522,20 +524,22 @@ fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: 
     }
 }
 
-/// Inserts `insert` over the selection `(a, b)` (characters); returns the caret and accepted character count.
-fn replace(text: &mut String, selection: (usize, usize), insert: &str, max_utf16_units: Option<usize>) -> (usize, usize) {
+/// Inserts `insert` over the selection `(a, b)` (characters); returns the caret and accepted character count, or `None`
+/// with `text` unchanged when nothing of `insert` fits.
+fn replace(text: &mut String, selection: (usize, usize), insert: &str, max_utf16_units: Option<usize>) -> Option<(usize, usize)> {
     let len = text.chars().count();
     let (lo, hi) = (selection.0.min(selection.1).min(len), selection.0.max(selection.1).min(len));
     let (start, end) = (byte_of(text, lo), byte_of(text, hi));
-    let insert = utf16_insert(text, lo..hi, insert, max_utf16_units);
+    let insert = utf16_insert(text, lo..hi, insert, max_utf16_units)?;
     let inserted = insert.chars().count();
     text.replace_range(start..end, insert);
-    (lo + inserted, inserted)
+    Some((lo + inserted, inserted))
 }
 
-/// Replaces `selection` and moves the widget's caret after the accepted text; returns the accepted character count.
+/// Replaces `selection` and moves the widget's caret after the accepted text; returns the accepted character count. When
+/// nothing of `insert` fits, the text and the widget's selection stay.
 fn replace_selection(ctx: &Context, widget: Id, text: &mut String, selection: (usize, usize), insert: &str, max_utf16_units: Option<usize>) -> usize {
-    let (caret, inserted) = replace(text, selection, insert, max_utf16_units);
+    let Some((caret, inserted)) = replace(text, selection, insert, max_utf16_units) else { return 0 };
     text_edit::select(ctx, widget, caret, caret);
     inserted
 }
@@ -554,7 +558,7 @@ fn paste(input: &AdapterIn<'_>, state: &mut TextState, text: &mut String, widget
     let end = before.chars().count();
     let (lo, hi) = (a.min(b).min(end), a.max(b).min(end));
     // A UTF-16 budget cuts the clipboard text first; the filter below only drops characters, so it stays within it.
-    let pasted = utf16_insert(&before, lo..hi, pasted, input.options.max_utf16_units);
+    let Some(pasted) = utf16_insert(&before, lo..hi, pasted, input.options.max_utf16_units) else { return };
     let inserted = pasted.chars().count();
     let Some(limit) = input.options.limit.filter(|&limit| end - (hi - lo) + inserted > limit) else {
         replace_selection(input.ctx, widget, text, (lo, hi), pasted, input.options.max_utf16_units);
@@ -605,7 +609,8 @@ fn paste(input: &AdapterIn<'_>, state: &mut TextState, text: &mut String, widget
 }
 
 /// Applies the IME engine's edits to the draft, recording changes in displayed-text coordinates. Committed text
-/// takes only what the UTF-16 budget `max_utf16_units` leaves room for, and its change records that much.
+/// takes only what the UTF-16 budget `max_utf16_units` leaves room for, and its change records that much. The changes
+/// already in `changes` stay as they are: callers slice it at the length it had.
 pub(crate) fn apply_ime(
     ctx: &Context,
     state: &mut TextState,
@@ -616,6 +621,8 @@ pub(crate) fn apply_ime(
     changes: &mut Vec<Splice>,
 ) -> bool {
     let mut changed = false;
+    // Where the changes of a composition that started among `edits` begin, while they are the last ones.
+    let mut composed_from = None;
     let selection = |text: &str| {
         let end = text.chars().count();
         text_edit::selection(ctx, widget).map_or((end, end), |(caret, anchor)| (caret.min(end), anchor.min(end)))
@@ -636,17 +643,14 @@ pub(crate) fn apply_ime(
                 // The composing text is shown in place of the selection it starts over, which leaves the draft when the
                 // composition ends, committed or cancelled.
                 let old = state.preedit.as_ref();
-                let replaced = old.map_or_else(
-                    || {
-                        let (caret, anchor) = selection(text);
-                        caret.min(anchor)..caret.max(anchor)
-                    },
-                    |p| p.replaced(text),
-                );
+                let (caret, anchor) = selection(text);
+                let backwards = old.map_or(caret < anchor, |p| p.backwards);
+                let replaced = old.map_or_else(|| caret.min(anchor)..caret.max(anchor), |p| p.replaced(text));
                 if old.map_or("", |p| p.text.as_str()) != composing.as_ref() {
                     if old.is_none() {
                         // The widget's history stands still while text is composed (`text_edit::show`).
                         text_edit::add_undo(ctx, widget, text);
+                        composed_from = Some(changes.len());
                     }
                     // What the text showed there: the marked text so far, or the selection the composition starts over.
                     let shown = old.map_or(replaced.len(), |p| p.text.chars().count());
@@ -664,28 +668,40 @@ pub(crate) fn apply_ime(
                 if composing.is_empty() {
                     changed |= state.preedit.take().is_some_and(|preedit| drop_replaced(ctx, &preedit, text, widget));
                 } else {
-                    state.preedit = Some(Preedit { at: replaced.start, over: replaced.len(), draft: text.clone(), text: composing.to_string() });
+                    state.preedit =
+                        Some(Preedit { at: replaced.start, over: replaced.len(), backwards, draft: text.clone(), text: composing.to_string() });
                 }
             }
             EditorInput::ImeCommit => {}
             EditorInput::Text(typed) => {
                 let first_change = changes.len();
+                let composed_from = composed_from.take();
                 let preedit = state.preedit.take();
                 let end = text.chars().count();
                 let at = preedit.as_ref().map(|p| p.replaced(text)).map_or_else(|| selection(text), |replaced| (replaced.start, replaced.end));
                 let (lo, hi) = (at.0.min(at.1).min(end), at.0.max(at.1).min(end));
-                let accepted = utf16_insert(text, lo..hi, &typed, max_utf16_units);
-                let inserted = accepted.chars().count();
                 let removed = preedit.as_ref().map_or(hi - lo, |p| p.text.chars().count());
-                match preedit.as_ref().map(|p| p.text.as_str()) {
-                    // The composing text shown is committed as it stands.
-                    Some(marked) if marked == accepted => {}
-                    // An identical commit cut by the budget keeps its displayed prefix. Only the removed suffix shifts
-                    // reported selections, including selections inside that retained prefix.
-                    Some(marked) if marked == &*typed => changes.push(Splice::replacement(lo + inserted, removed.saturating_sub(inserted), 0)),
-                    _ => changes.push(Splice::replacement(lo, removed, inserted)),
+                if let Some(accepted) = utf16_insert(text, lo..hi, &typed, max_utf16_units) {
+                    let inserted = accepted.chars().count();
+                    match preedit.as_ref().map(|p| p.text.as_str()) {
+                        // The composing text shown is committed as it stands.
+                        Some(marked) if marked == accepted => {}
+                        // An identical commit cut by the budget keeps its displayed prefix. Only the removed suffix shifts
+                        // reported selections, including selections inside that retained prefix.
+                        Some(marked) if marked == &*typed => changes.push(Splice::replacement(lo + inserted, removed.saturating_sub(inserted), 0)),
+                        _ => changes.push(Splice::replacement(lo, removed, inserted)),
+                    }
+                    replace_selection(ctx, widget, text, at, &typed, max_utf16_units);
+                } else if let Some(preedit) = &preedit {
+                    let (caret, anchor) = if preedit.backwards { (lo, hi) } else { (hi, lo) };
+                    text_edit::select(ctx, widget, anchor, caret);
+                    match composed_from.filter(|_| kept.is_none()) {
+                        // The composition came and went here and leaves no change: a selection reported for the
+                        // characters it was shown in place of keeps them selected.
+                        Some(from) => changes.truncate(from),
+                        None => changes.push(Splice::replacement(lo, removed, hi - lo)),
+                    }
                 }
-                replace_selection(ctx, widget, text, at, &typed, max_utf16_units);
                 if let Some((caret, anchor)) = kept {
                     let (anchor, caret) = Splice::selection(&changes[first_change..], anchor, caret);
                     text_edit::select(ctx, widget, anchor, caret);
@@ -710,6 +726,7 @@ pub(crate) fn apply_ime(
                 let saved = state.composing_selection.filter(|saved| {
                     state.preedit.as_ref().is_some_and(|preedit| saved.span == preedit.span(text)) && saved.matches_draft((caret, anchor))
                 });
+                composed_from = None;
                 let first_change = changes.len();
                 // The input method deletes two stretches, not one: `[lo - gone_before, lo)` before the selection and
                 // `[hi, hi + gone_after)` after it. The characters between the stretches remain selected.
@@ -1610,6 +1627,18 @@ pub(crate) fn drop_replaced(ctx: &Context, preedit: &Preedit, text: &mut String,
         text_edit::select(ctx, widget, shift(anchor), shift(caret));
     }
     true
+}
+
+/// Selects again in `widget` the characters of the draft `text` the composing text of the ended composition `preedit` was
+/// shown in place of, with the direction the composition started over, and returns them. The draft keeps them: what is
+/// entered next replaces them, or leaves them selected when it is refused.
+pub(crate) fn select_replaced(ctx: &Context, preedit: &Preedit, text: &str, widget: Id) -> std::ops::Range<usize> {
+    let replaced = preedit.replaced(text);
+    if !replaced.is_empty() {
+        let (caret, anchor) = if preedit.backwards { (replaced.start, replaced.end) } else { (replaced.end, replaced.start) };
+        text_edit::select(ctx, widget, anchor, caret);
+    }
+    replaced
 }
 
 /// The draft with the composing text at its place, instead of the characters it is shown in place of.

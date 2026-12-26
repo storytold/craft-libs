@@ -1878,6 +1878,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   same place whatever the type: the Name field and the Effect, Mode, Attribute and Color dropdowns are that wide, and
   Selected, Artboard and Group leave the room empty. The Objects type and a bar without a switch are laid out as before.
 
+### craft-layers, craft-ui-contract, craft-ui-widgets: a rename can have a length limit
+
+- `LayersPanel::rename_max_utf16_units(units)` limits the text the name field takes, and `rename_max_utf16_units` does
+  so for the rename editor of a `List`, a `Table` or a `TileGrid`. Longer text is cut at a whole character, without a
+  message. A name that is longer already opens and commits whole. Without the call there is no limit, as before.
+- A text field with a UTF-16 limit keeps the selected text, selected, when nothing of the text entered over it fits.
+  A value set through assistive technology none of which fits leaves the field as it was.
+
 ### craft-layers: Tab in the filter bar's dropdowns moves the focus
 
 - `LayerFilterBar`'s type and criterion dropdowns keep Tab for moving the focus after a click on them, also in an app

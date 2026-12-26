@@ -276,6 +276,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     // every text it is shown.
     let history = preedit.is_some().then(|| read_state(ui.ctx(), id, TextEditState::undoer).unwrap_or_default());
     let mut edits = Vec::new();
+    let mut refused = None;
+    let selected = self::selection(ui.ctx(), id);
     let output = {
         let ui = &mut super::alloc::child(ui, egui::UiBuilder::new().max_rect(placed));
         super::style::set_text_edit_unfloored(ui);
@@ -328,7 +330,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         let shown = if read_only {
             build!(&mut read)
         } else {
-            let mut tracked = TrackedText { text, edits: &mut edits, max_utf16_units };
+            let mut tracked = TrackedText { text, edits: &mut edits, max_utf16_units, removed: String::new(), refused: &mut refused };
             build!(&mut tracked)
         };
         // egui gives a widget of a disabled `Ui` no focus stop and drops its focus, and so does one that is not
@@ -345,6 +347,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         }
         shown
     };
+    reselect_refused(ui.ctx(), id, refused, selected);
     if let Some(history) = history
         && let Some(mut state) = TextEditState::load(ui.ctx(), id)
     {
@@ -410,6 +413,14 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         galley_pos: output.galley_pos,
         elided: elided.get(),
     }
+}
+
+/// Selects the characters `refused`, `(start, end)`, that text was entered over in the widget `id` when none of it fit:
+/// egui put the caret after them. `before` is the selection the pass began with, whose direction they keep.
+fn reselect_refused(ctx: &Context, id: Id, refused: Option<(usize, usize)>, before: Option<(usize, usize)>) {
+    let Some((start, end)) = refused.filter(|&(_, end)| selection(ctx, id) == Some((end, end))) else { return };
+    let (caret, anchor) = before.filter(|&(caret, anchor)| (caret.min(anchor), caret.max(anchor)) == (start, end)).unwrap_or((end, start));
+    select(ctx, id, anchor, caret);
 }
 
 /// Moves the selection of the widget `id`, counted in the characters of the cut line `shown`, to the same characters of
@@ -588,6 +599,12 @@ struct TrackedText<'a> {
     text: &'a mut String,
     edits: &'a mut Vec<(usize, usize, usize)>,
     max_utf16_units: Option<usize>,
+    /// What the last deletion removed. egui enters text over a selection as a deletion, empty with no selection, and
+    /// then an insertion.
+    removed: String,
+    /// The characters text was entered over, `(start, end)`, when nothing of it fit and they stayed, until a later
+    /// deletion or insertion changes the text: more refused text in the same pass leaves them.
+    refused: &'a mut Option<(usize, usize)>,
 }
 
 impl egui::TextBuffer for TrackedText<'_> {
@@ -604,9 +621,19 @@ impl egui::TextBuffer for TrackedText<'_> {
     }
 
     fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
-        let text = utf16_insert(self.text, at.0..at.0, text, self.max_utf16_units);
+        let removed = std::mem::take(&mut self.removed);
+        let Some(text) = utf16_insert(self.text, at.0..at.0, text, self.max_utf16_units) else {
+            // Nothing fits: the deletion before it is taken back.
+            let kept = egui::TextBuffer::insert_text(self.text, &removed, at);
+            if kept != 0 {
+                self.edits.pop();
+                *self.refused = Some((at.0, at.0 + kept));
+            }
+            return kept;
+        };
         let inserted = egui::TextBuffer::insert_text(self.text, text, at);
         if inserted != 0 {
+            *self.refused = None;
             self.edits.push((at.0, 0, inserted));
         }
         inserted
@@ -615,10 +642,21 @@ impl egui::TextBuffer for TrackedText<'_> {
     fn delete_char_range(&mut self, range: Range<egui::text::CharIndex>) {
         let len = self.text.chars().count();
         let (start, end) = (range.start.0.min(len), range.end.0.min(len));
+        self.removed = self.text.chars().skip(start).take(end.saturating_sub(start)).collect();
         egui::TextBuffer::delete_char_range(self.text, range);
         if end > start {
+            *self.refused = None;
             self.edits.push((start, end - start, 0));
         }
+    }
+
+    /// egui's own redo (Ctrl+Y) puts back a text the field had, which can be longer than the limit.
+    fn replace_with(&mut self, text: &str) {
+        self.removed.clear();
+        *self.refused = None;
+        self.edits.push((0, self.text.chars().count(), 0));
+        self.edits.push((0, 0, text.chars().count()));
+        text.clone_into(self.text);
     }
 }
 
