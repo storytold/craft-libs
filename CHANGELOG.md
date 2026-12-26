@@ -109,6 +109,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `iso8601` writes a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It returns the same text as
   before for every value, and the public API is the same.
+
+### craft-update: release times are read with jiff instead of chrono
+
+- `parse_rfc3339` reads a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It accepts the same texts
+  and returns the same seconds as before, and the public API is the same.
+
 ### craft-cms: black point compensation fits the shadows of version 2 perceptual and saturation tables
 
 - With compensation on, a perceptual or saturation conversion into a version 2 gray, RGB or CMYK profile that has a
