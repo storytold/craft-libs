@@ -161,8 +161,9 @@ impl Pointer for CxCore<'_> {
 
     fn take_wheel(&mut self) -> Option<Wheel> {
         let mut wheel = wheel::take(&self.ctx, self.id)?;
-        if let (Some(at), Some(map)) = (wheel.at, areas::layer_map(&self.ctx, self.response.layer_id)) {
-            wheel.at = Some(map.to_layer(at));
+        if let Some(map) = areas::layer_map(&self.ctx, self.response.layer_id) {
+            wheel.at = wheel.at.map(|at| map.to_layer(at));
+            wheel.touch_center = wheel.touch_center.map(|center| map.to_layer(center));
         }
         if !self.wheel_blocked() {
             return Some(wheel);
