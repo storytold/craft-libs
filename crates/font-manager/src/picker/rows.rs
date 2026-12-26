@@ -942,9 +942,10 @@ impl ListSize {
     }
 
     /// The list's height beside something `beside` points high: [`ListSize::height`], and where that stops short of it,
-    /// a cut row fills the rest as far as the list has rows, so no empty strip stays while more fonts follow.
-    fn height_beside(&self, room: f32, row: f32, beside: f32) -> f32 {
-        self.height(room, row).max(beside.min(room).min(self.entries as f32 * row))
+    /// a cut row fills the rest as far as the list has rows, so no empty strip stays while more fonts follow. A style
+    /// search can list more rows, `listed`, than the unfiltered list.
+    fn height_beside(&self, room: f32, row: f32, beside: f32, listed: usize) -> f32 {
+        self.height(room, row).max(beside.min(room).min(self.entries.max(listed) as f32 * row))
     }
 }
 
@@ -1451,7 +1452,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let style_search = found.styles.is_some();
     let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len(), script: FontScript::of_language(&language_code) };
     let shown_host = host_rows(picker.host, &query, &folder);
-    // The sections at the top, the recents, the language's group and the emoji families, show when the list opens.
+    // The sections at the top, the recents, the language's group and the emoji families, show when the list opens, unless
+    // the current row lies further down.
     let has_recents = !plain && found.families.first().is_some_and(|row| listed_again(row) || row.emoji);
     // The `Toolbar` layout's similar view lists the ranked families only, with no styles to open between them. The
     // `Chips` layout and the plain list keep their tree.
@@ -1551,8 +1553,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 // filter it keeps the menu's rect: the list takes the room the column took when it last showed.
                 let similar_collapse = !hide_classes && !chips && filters.as_ref().is_some_and(|filters| filters.similar.is_some());
                 let before = ui.available_size();
-                let class_shown = filters.is_some() && !hide_classes && !similar_collapse && !chips;
-                if let (Some(filters), true) = (filters.as_mut(), class_shown) {
+                if let (Some(filters), false, false, false) = (filters.as_mut(), hide_classes, similar_collapse, chips) {
                     let column = class_column(ui, filters, &words);
                     classes_room = Some(egui::Vec2::new(before.x - ui.available_size().x, column.height()));
                 }
@@ -1590,19 +1591,19 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 // A fitted remembered popup can clip its body before the layout's available room ends.
                 // Give the list its actual visible height so keyboard scrolling uses the drawn viewport.
                 let room_height = if resizable && !sizing { room.y.min((ui.clip_rect().bottom() - ui.cursor().min.y).max(0.0)) } else { room.y };
-                // The class column beside the list can be higher than the whole rows that fit.
-                let column = if class_shown { classes_room.map_or(0.0, |room| room.y) } else { kept.y };
+                // The class column beside the list can be higher than the whole rows that fit. Hiding it keeps the height.
+                let column = classes_room.filter(|_| has_filters && !chips).map_or(0.0, |room| room.y);
                 let beside = if resizable && !sizing { room_height } else { column };
-                let height = list_size.height_beside(room_height, sample_size.row, beside);
-                // An opened list starts at its top and brings the current row into view, until its height stands: the
-                // first passes can still change it.
-                let brings_current = open && !sizing && !current_shown && query.trim().is_empty();
+                let height = list_size.height_beside(room_height, sample_size.row, beside, slots.len());
+                // An opened list brings the current row into view until its height stands: the first passes can still
+                // change it. A search ends that, so clearing the query later moves nothing.
+                current_shown |= open && !query.trim().is_empty();
+                let brings_current = open && !sizing && !current_shown;
                 if brings_current {
-                    let stands = (height - list_height).abs() < 0.5;
-                    current_shown = stands && (current.is_some() || !information_loading);
+                    current_shown = (height - list_height).abs() < 0.5;
                     list_height = height;
-                    if !stands {
-                        ui.ctx().request_repaint();
+                    if !current_shown {
+                        craft_ui::runtime::frame::request_repaint(ui.ctx());
                     }
                 }
                 let mut list = |ui: &mut egui::Ui| {
@@ -1633,7 +1634,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         family_rows = family_rows.reveal(slots[at].key());
                     }
                     // Rows past the list's height fill it to its foot, where a list as high as its rows ends on a whole one.
-                    if slots.len() as f32 * sample_size.row > height {
+                    if slots.len() as f32 * sample_size.row > height.min(ui.available_height()) {
                         family_rows = family_rows.sizing(Sizing::Fill);
                     }
                     let rows = family_rows

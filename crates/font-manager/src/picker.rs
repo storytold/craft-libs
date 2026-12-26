@@ -1037,7 +1037,8 @@ struct Typing {
     rows_width: Option<f32>,
     /// The fixed menu controls and a usable minimum list height measured on the last shown pass.
     popup_floor: Option<egui::Vec2>,
-    /// The open list has brought the current row into view; false while it is closed and until its height stands.
+    /// The open list no longer brings the current row into view: its height stands, or a search began. False while it
+    /// is closed.
     current_shown: bool,
     /// How high the list was in the last pass that brought the current row into view.
     list_height: f32,
