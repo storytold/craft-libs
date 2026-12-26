@@ -2771,3 +2771,265 @@ fn a_start_override_sets_the_ol_start() {
     assert_eq!(html.matches("<ol").count(), 2, "{html}");
     assert!(html.contains("<ol start=\"5\">"), "{html}");
 }
+
+/// Each paragraph, in cells too, as a line: heading level, spacing and alignment it states, then
+/// its anchors (`#id`) and runs (`*` bold, `^` highlighted, `<url>` linked).
+fn shown(blocks: &[FBlock]) -> Vec<String> {
+    let mut out = Vec::new();
+    for block in blocks {
+        match block {
+            FBlock::Para(p) => {
+                let mut s = String::new();
+                if let Kind::Heading(n) = p.kind {
+                    s += &format!("h{n} ");
+                }
+                for (key, v) in [("left", p.spacing.left), ("before", p.spacing.before)] {
+                    s += &v.map(|v| format!("{key}={v} ")).unwrap_or_default();
+                }
+                if p.align == Some(Align::Right) {
+                    s += "right ";
+                }
+                for i in &p.inlines {
+                    match i {
+                        Inline::Anchor(id) => s += &format!("#{id} "),
+                        Inline::Text(t, f) => {
+                            let link = f.link.as_ref().map(|l| format!("<{l}>")).unwrap_or_default();
+                            let (bold, mark) = (if f.bold { "*" } else { "" }, if f.highlight.is_some() { "^" } else { "" });
+                            s += &format!("{bold}{mark}{link}{t}");
+                        }
+                        _ => {}
+                    }
+                }
+                out.push(s);
+            }
+            FBlock::Table(t) => t.rows.iter().flatten().for_each(|c| out.extend(shown(&c.blocks))),
+        }
+    }
+    out
+}
+
+/// The anchors of many empty blocks are looked at a number of times that grows with their number, not with its square.
+#[test]
+fn many_empty_display_blocks_are_read_once() {
+    let blocks = 2_000;
+    let html = "<a id=\"x\" style=\"display:block\"></a>".repeat(blocks) + "end";
+    super::builder::WAITING_READS.set(0);
+    let flow = parse(&html);
+    assert_eq!(flow.blocks.len(), 1);
+    let reads = super::builder::WAITING_READS.get();
+    assert!((blocks..=2 * blocks).contains(&reads), "{reads} reads for {blocks} blocks");
+}
+
+/// Preserved white space between empty blocks, which grows into one text behind a waiting anchor, is read once too; text
+/// added to it later still ends the paragraph.
+#[test]
+fn preserved_blanks_between_display_blocks_are_read_once() {
+    let blocks = 2_000;
+    let gap = " \t  ";
+    let empty = format!("{gap}<span style=\"display:block\"></span>").repeat(blocks);
+    for (open, close) in [("<div style=\"white-space:pre-wrap\">", "</div>"), ("<pre>", "</pre>")] {
+        super::builder::WAITING_READS.set(0);
+        let flow = parse(&format!("{open}<a id=\"x\"></a>{empty}one<span style=\"display:block\">two</span>{close}"));
+        let reads = super::builder::WAITING_READS.get();
+        let blanks = blocks * gap.len();
+        assert!((blanks..=2 * blanks).contains(&reads), "{open}: {reads} reads for {blanks} blanks");
+        let texts: Vec<String> = flow
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                FBlock::Para(p) => Some(p.text().trim().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["one", "two"], "{open}");
+    }
+}
+
+/// `display: block` on an inline element (storytold/wordcraft#6193); `|` separates paragraphs.
+#[test]
+fn display_block_makes_inline_elements_paragraphs() {
+    // Each element named here is written as `<span style="display:…">…</span>`.
+    let b = |t: &str| format!("<span style=\"display:block\">{t}</span>");
+    let two = |css: &str| format!("<span style=\"{css}\">one</span><span style=\"{css}\">two</span>");
+    let sheet = |css: &str, class: &str| format!("<style>{css}</style><span class=\"{class}\">one</span><span class=\"{class}\">two</span>");
+    let (one, both, empty) = (b("one"), b("one") + &b("two"), b(""));
+    let cases = [
+        // What Firefox puts on the clipboard.
+        ("<span style=\"display: block;\">one</span>\n  <span style=\"display: block;\">two</span>".into(), "one|two"),
+        (format!("<p>before {} after</p><p>next</p>", b("mid")), "before|mid|after|next"),
+        (format!("{}\n \t{empty}\r\n{} {}", b("a"), b(" "), b("b")), "a|b"),
+        (format!("<ul><li>x{both}</li></ul>"), "x\none\ntwo"),
+        (format!("<table><tr><td>{both}</td><td>c</td></tr></table>"), "one|two|c"),
+        (format!("<span style=\"display:block\">a<div>in</div>b{}d</span>e", b("c")), "a|in|b|c|d|e"),
+        (format!("<a href=\"http://x/\">{both}</a>"), "<http://x/>one|<http://x/>two"),
+        (format!("<pre>a{}c</pre>d", b("b")), "a|b|c|d"),
+        ("<b>x<span style=\"display:block\">y</b>z</span>w</span><span style=\"display:block\">v".into(), "*x|*y|zw|v"),
+        ("<span style=\"display:block\"><i>a</span>b</i>".into(), "a|b"),
+        ("<b style=\"display:block\">one</b><a style=\"display:block\" href=\"http://x/\">two</a>".into(), "*one|<http://x/>two"),
+        (format!("<mark style=\"display:block\">hi</mark><mark>{one}</mark>"), "^hi|^one"),
+        // Values and the cascade: the last declaration wins, `!important` ones after the others.
+        (two("display:block;display:inline"), "onetwo"),
+        (two("display:inline;DISPLAY:Block"), "one|two"),
+        (two("display:block !important;display:inline"), "one|two"),
+        // CSS drops a value it doesn't know, and the one before it counts.
+        (two("display:block;display:bogus"), "one|two"),
+        (two("display:block;display:bl/**/ock"), "one|two"),
+        (two("display:block;display:block inline"), "one|two"),
+        (two("display:block;display:"), "one|two"),
+        (two("display:block;display:inline flow-root"), "onetwo"),
+        (two("display:block;display:initial"), "onetwo"),
+        (two("display:block;display:var(--x)"), "onetwo"),
+        (two("display:block;display:VAR(--x)"), "onetwo"),
+        (two("display:block;display:inline var(--x)"), "onetwo"),
+        (two("display:block;display:var/**/(--x)"), "one|two"),
+        (two("display:block;display:notvar(--x)"), "one|two"),
+        (two("display:block;display:not-var(--x)"), "one|two"),
+        (two("display:block;display:#var(--x)"), "one|two"),
+        (two("display:block;display:'var(--x)'"), "one|two"),
+        (two("display:block;display:url(var(--x))"), "one|two"),
+        (two("display:block;display:flex list-item"), "one|two"),
+        (two("display:block;display:inline flow-root list-item"), "onetwo"),
+        (two("display: /* layout */ block"), "one|two"),
+        (two("display:/**/block"), "one|two"),
+        (two("display:inline;display:bl/**/ock"), "onetwo"),
+        (sheet(".t{display:block}", "t"), "one|two"),
+        (sheet(".t{display:block!important}", "t\" style=\"display:inline"), "one|two"),
+        (sheet(".t{display:block}", "t\" style=\"display:inline"), "onetwo"),
+        (sheet(".t{display:inline;display:bl/*a*//*b*/ock}", "t"), "onetwo"),
+        (sheet(".t{display:/**/block}", "t"), "one|two"),
+        (sheet("span/**/.t{display:block}", "t"), "one|two"),
+        (sheet(".a/**/.b{display:block}", "a b"), "one|two"),
+        (sheet("s/**/pan.t{display:block}", "t"), "onetwo"),
+        // Margins, indents and alignment: the element's own, else the split paragraph's.
+        (
+            "<p>Intro <a id=\"t\" style=\"display:block;text-align:right;margin-top:12pt\">Target</a> after</p>".into(),
+            "Intro|before=12 right #t Target|after",
+        ),
+        (format!("<p style=\"margin-left:36pt;margin-top:12pt\">{}</p>", b("Quoted")), "left=36 before=12 Quoted"),
+        (format!("<div style=\"margin-left:36pt\">{}</div>", b("Quoted")), "left=36 Quoted"),
+        (
+            "<p style=\"margin-left:36pt;margin-top:12pt\"><span style=\"display:block;margin-top:4pt\">Quoted</span></p>".into(),
+            "left=36 before=4 Quoted",
+        ),
+        // Anchors alone make no paragraph.
+        ("<h2><a id=\"x\" style=\"display:block\"></a>Title</h2>".into(), "h2 #x Title"),
+        ("<h2><a id=\"x\"></a><span style=\"display:block\">Title</span></h2>".into(), "h2 #x Title"),
+        (format!("<h2>{}Title</h2>", b("<a id=\"x\"></a>")), "h2 #x Title"),
+        ("<ul><li>Prev</li><li><a id=\"y\" style=\"display:block\"></a>Item</li></ul>".into(), "Prev|#y Item"),
+        ("<table><tr><td><a id=\"z\" style=\"display:block\"></a></td></tr></table>".into(), "#z "),
+        // An empty block's margins and alignment end with it.
+        (
+            "<div style=\"text-align:right\"><a id=\"e\" style=\"display:block;text-align:center;margin-left:40px\"></a>plain</div>".into(),
+            "right #e plain",
+        ),
+        ("<a id=\"e\" style=\"display:block;text-align:right;margin-left:36pt\"></a>plain text".into(), "#e plain text"),
+        (
+            "<span style=\"display:block;text-align:right\"><a id=\"e\" style=\"display:block;margin-left:36pt\"></a>in</span>out".into(),
+            "right #e in|out",
+        ),
+        ("<ul><li>Prev</li><li><a id=\"y\" style=\"display:block;margin-left:90pt\"></a>Item</li></ul>".into(), "Prev|#y Item"),
+        // One that waits takes the margins and the alignment of the block it goes into.
+        (
+            "Text<div><a id=\"w\"></a><span style=\"display:block;margin-left:36pt;text-align:right\">Title</span>rest</div>".into(),
+            "Text|left=36 right #w Title|rest",
+        ),
+        ("<ul><li>Prev</li><li><a id=\"y\"></a><span style=\"display:block\">Item</span></li></ul>".into(), "Prev|#y Item"),
+    ];
+    for (html, want) in cases {
+        assert_eq!(shown(&parse(&html).blocks).join("|"), want, "{html}");
+    }
+    for css in ["color:red", "display:inline", "display:none", "display:contents", "display:inline-block"] {
+        assert_eq!(shown(&parse(&two(css)).blocks), vec!["onetwo"], "{css}");
+    }
+    for reset in ["initial", "unset", "revert"] {
+        assert_eq!(shown(&parse(&two(&format!("display:block;display:{reset}"))).blocks), vec!["onetwo"], "{reset}");
+    }
+    // A block inside an inline box stays on its line.
+    for display in [
+        "inline-block",
+        "inline-flex",
+        "inline-table",
+        "inline-grid",
+        "table-cell",
+        "inline flow-root",
+        "inline\tflow-root",
+        "inline\n flow-root",
+        "flow-root inline",
+        "flex inline",
+        "grid inline",
+        "table inline",
+        "-webkit-inline-box",
+    ] {
+        let html = format!("<p>Hello <span style=\"display:{display}\">{}</span> world</p>", b("badge"));
+        assert_eq!(shown(&parse(&html).blocks), vec!["Hello badge world"], "{display}");
+    }
+    // `inline flow` is `inline`: a block inside it ends the line.
+    let plain = format!("<p>a<span style=\"display:flow inline\">{}</span>c</p>", b("b"));
+    assert_eq!(shown(&parse(&plain).blocks), vec!["a", "b", "c"]);
+    // A page's heading keeps its automatic margins, and a span's margin still replaces its
+    // paragraph's; a block of its own keeps its line height.
+    let span = format!("<p style=\"margin-top:9pt\"><span style=\"margin-top:2pt\">{one}</span></p>");
+    let page = import_page(&format!("<h1>{}</h1>{span}<span style=\"display:block;line-height:2\">x</span>", b("T")), &|_| None);
+    let props: Vec<_> = page.body.iter().filter_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(&p.props) } else { None }).collect();
+    assert_eq!((props[0].space_before_auto, props[0].space_after_auto), (Some(true), Some(true)));
+    assert_eq!((props[1].space_before, props[2].line_spacing), (Some(2.0), Some(LineSpacing::Multiple(2.0))));
+}
+
+/// A comment between two tokens doesn't make them one: the declaration stays invalid, and the one before it counts.
+#[test]
+fn a_comment_joins_no_tokens() {
+    let size = |css: &str| match parse(&format!("<span style=\"{css}\">x</span>")).blocks.first() {
+        Some(FBlock::Para(p)) => p.inlines.iter().find_map(|i| if let Inline::Text(_, f) = i { f.size } else { None }),
+        _ => None,
+    };
+    for value in ["1/**/.5pt", "1./**/5pt", "./**/5pt", "+/**/5pt", "+/**/.5pt", "1/**/5pt"] {
+        assert_eq!(size(&format!("font-size:12pt;font-size:{value}")), Some(12.0), "{value}");
+    }
+    for value in ["/**/9pt", "9pt/**/", "9pt/* a *//* b */"] {
+        assert_eq!(size(&format!("font-size:12pt;font-size:{value}")), Some(9.0), "{value}");
+    }
+}
+
+/// A `/*` in a string, in a `url()` without quotes or after a backslash is text, in a `style` attribute and in a style
+/// sheet: the declarations after it still count.
+#[test]
+fn a_comment_starts_in_no_string_or_url() {
+    let first = |html: &str| match parse(html).blocks.first() {
+        Some(FBlock::Para(p)) => p.inlines.iter().find_map(|i| if let Inline::Text(_, f) = i { Some(f.clone()) } else { None }),
+        _ => None,
+    };
+    let both = |css: &str| {
+        let inline = first(&format!("<span style=\"{}\">x</span>", css.replace('"', "&quot;")));
+        let sheet = first(&format!("<style>.t{{{css}}}</style><span class=\"t\">x</span>"));
+        [inline, sheet].map(|f| f.unwrap_or_default())
+    };
+    for f in both("font-family:\"Example/*Family\";font-size:24pt") {
+        assert_eq!((f.font.as_deref(), f.size), (Some("Example/*Family"), Some(24.0)));
+    }
+    for before in [
+        "font-family:'Example/*Family'",
+        r#"font-family:"a\"/*b""#,
+        r"font-family:'a\'/*b'",
+        "background:url(a/*b.png)",
+        "background:URL( a/*b.png )",
+        r"background:url(a\)/*b.png)",
+        "background:url('a/*b.png')",
+        r"font-family:a\/*b",
+        // Real comments, also beside strings and with quotes of their own.
+        "font-family:'a'/* ' */",
+        "font-family:/* \" */'a/*b'/* url( */",
+        "background:url(a.png)/* ) */",
+        "background:url(/*a*/'b')/* c */",
+        "background:nourl(/* ) */)",
+        // A string nothing closes ends with its line.
+        "font-family:'a\n/* ' */",
+    ] {
+        for f in both(&format!("{before};font-size:24pt")) {
+            assert_eq!(f.size, Some(24.0), "{before}");
+        }
+        // The comment after it goes.
+        for f in both(&format!("{before};font-size:/* 9pt */24pt/*;font-size:9pt*/")) {
+            assert_eq!(f.size, Some(24.0), "{before}");
+        }
+    }
+}
