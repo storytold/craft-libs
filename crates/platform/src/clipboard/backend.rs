@@ -514,6 +514,14 @@ impl SystemClipboard {
         offer::read_dib_image(limit)
     }
 
+    /// A clipboard whose offer is `fake`, so a test drives [`read`](ClipboardBackend::read) without an OS clipboard.
+    #[cfg(all(test, unix, not(target_os = "macos")))]
+    pub(super) fn with_fake_offer(fake: offer::FakeOffer) -> Self {
+        let mut clipboard = Self::new();
+        clipboard.offer.set_fake(fake);
+        clipboard
+    }
+
     /// A clipboard that connects to the system clipboard on first use.
     pub fn new() -> Self {
         Self {

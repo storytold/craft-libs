@@ -64,8 +64,20 @@ jobs:
       - run: cargo check -p craft-audio --no-default-features --features lossless-encode --locked --target wasm32-unknown-unknown
   features:
     timeout-minutes: 10
-    name: Audio tests without symphonia and lossless-encode only
+    name: Audio tests with ${{ matrix.full }} or ${{ matrix.lib }} only
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # `full` runs every test of the crate with that feature, `lib` its unit tests.
+        include:
+          - full: lossless-encode
+            lib: pcm-encode
+          - full: decode-native
+            lib: flac-encode
+    env:
+      FULL: ${{ matrix.full }}
+      LIB: ${{ matrix.lib }}
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@v2.24.0
@@ -77,10 +89,8 @@ jobs:
       - uses: step-security/dtolnay-rust-toolchain@v1.0.0
         with:
           toolchain: stable
-      - run: cargo test -p craft-audio --no-default-features --features lossless-encode --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
-      - run: cargo test -p craft-audio --no-default-features --features pcm-encode --locked --lib --config .config/cargo-dev.toml --config .config/cargo-ci.toml
-      - run: cargo test -p craft-audio --no-default-features --features flac-encode --locked --lib --config .config/cargo-dev.toml --config .config/cargo-ci.toml
-      - run: cargo test -p craft-audio --no-default-features --features decode-native --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
+      - run: cargo test -p craft-audio --no-default-features --features "$FULL" --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
+      - run: cargo test -p craft-audio --no-default-features --features "$LIB" --locked --lib --config .config/cargo-dev.toml --config .config/cargo-ci.toml
   test:
     timeout-minutes: 20
     name: Audio tests with ffmpeg oracles and the Opus conformance vectors

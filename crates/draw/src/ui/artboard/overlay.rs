@@ -10,8 +10,8 @@ use craft_behavior::geometry::{Directions, SnapKinds, SnapLine, lock_direction};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::press::MULTI_CLICK_TIME;
 use craft_behavior::{
-    Axis, Cursor, CursorIcon, GestureId, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving,
-    Sense, resize_cursor,
+    Axis, CancelReason, Cursor, CursorIcon, GestureId, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton,
+    PressPhase, Roving, Sense, resize_cursor,
 };
 use craft_keymap::{Chord, Key, Mods};
 use craft_ui::canvas::{CanvasSpace, Snap, canvas_snap, canvas_space};
@@ -152,8 +152,9 @@ enum Held {
         by: Option<DocVec>,
         lock: ShiftLock,
     },
-    /// Board `index`, whose rect was `rect` at the press, resized by `handle`.
-    Resize { index: usize, rect: DocRect, handle: [i8; 2], run: Run<DocRect> },
+    /// Board `index`, whose rect was `rect` at the press, resized by `handle`; `name` and `count` are its name and the
+    /// number of boards then ([`Held::end_lost_resize`]).
+    Resize { index: usize, name: String, count: usize, rect: DocRect, handle: [i8; 2], run: Run<DocRect> },
     /// Shift-press inside board `toggle`: a new board when it drags, else the board toggles in the selection.
     New { toggle: usize, run: Run<DocRect>, start: Point },
 }
@@ -164,6 +165,23 @@ impl Held {
         if let Self::Move { lock, .. } = self {
             lock.armed |= on_label && !shift;
         }
+    }
+
+    /// The press is a resize.
+    fn resizes(&self) -> bool {
+        matches!(self, Held::Resize { .. })
+    }
+
+    /// Ends a resize whose board can take it no longer: locked since the press, or `index` may name another board or
+    /// none (the number of boards changed, or the name there did). Returns its `Cancel` when the resize had begun; the
+    /// rest of the press does nothing.
+    fn end_lost_resize(&mut self, items: &[ArtboardItem]) -> Option<ArtboardEvent> {
+        let Held::Resize { index, name, count, .. } = self else { return None };
+        if items.len() == *count && items.get(*index).is_some_and(|item| !item.locked && item.name == *name) {
+            return None;
+        }
+        let Held::Resize { index, run, .. } = std::mem::take(self) else { return None };
+        run.cancel(CancelReason::HostChanged).map(|event| ArtboardEvent::Resize { index, event })
     }
 
     fn began(&self) -> bool {
@@ -281,6 +299,7 @@ impl<'a> ArtboardOverlay<'a> {
         let rules = self.press_rules();
         let mut held: Held = cx.press_slot::<Held>().clone().unwrap_or_default();
         let mut live = cx.press_slot::<Held>().is_some();
+        self.events.extend(held.end_lost_resize(self.items));
         let snapping = |mods: Mods| {
             EdgeSnap::new(
                 move |along: Axis, position: f64, across: (f64, f64)| {
@@ -396,7 +415,7 @@ impl<'a> ArtboardOverlay<'a> {
                             let rect = drawn_rect(start, to);
                             if run.began() && rect.width() >= 1.0 && rect.height() >= 1.0 {
                                 self.events.extend(run.commit(rect).into_iter().map(ArtboardEvent::Draw));
-                            } else if let Some(event) = run.cancel(craft_behavior::CancelReason::Dismissed) {
+                            } else if let Some(event) = run.cancel(CancelReason::Dismissed) {
                                 self.events.push(ArtboardEvent::Draw(event));
                             } else {
                                 let mut indices = self.selected.to_vec();
@@ -426,25 +445,29 @@ impl<'a> ArtboardOverlay<'a> {
                 _ => {}
             }
         }
-        if let Some(active) = self.handles_shown() {
-            let rect = self.items[active].rect;
+        // A resize that began stays followed to its release or cancel when the handles are no longer shown (several
+        // boards selected since): the press still reads its handle's result.
+        let shown = self.handles_shown();
+        if shown.is_some() || held.resizes() {
             for (h, handle) in HANDLES.into_iter().enumerate() {
                 let Some(result) = cx.part_if_declared(HANDLE.at(h as u64)) else { continue };
                 let press = result.press;
                 match press.phase {
                     PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
+                        let Some(active) = shown else { continue };
+                        let ArtboardItem { ref name, rect, .. } = self.items[active];
                         let run = Run::new(mint(cx), label(&words.resize_board), rect);
-                        held = Held::Resize { index: active, rect, handle, run };
+                        held = Held::Resize { index: active, name: name.clone(), count: self.items.len(), rect, handle, run };
                         live = true;
                     }
                     PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
-                        if let Held::Resize { index, rect, handle, run } = &mut held {
+                        if let Held::Resize { index, rect, handle, run, .. } = &mut held {
                             let now = resize_to(&space.view, *rect, *handle, pos, press.mods, &snapping(press.mods));
                             self.events.extend(run.follow(now).into_iter().map(|event| ArtboardEvent::Resize { index: *index, event }));
                         }
                     }
                     PressPhase::Release { pos, .. } => {
-                        if let Held::Resize { index, rect, handle, run } = std::mem::take(&mut held)
+                        if let Held::Resize { index, rect, handle, run, .. } = std::mem::take(&mut held)
                             && run.began()
                         {
                             let now = resize_to(&space.view, rect, handle, pos, press.mods, &snapping(press.mods));
