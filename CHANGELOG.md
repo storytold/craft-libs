@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-text: a styles panel can keep its base style from being redefined
+
+- `TextStylesPanel::keep_base(true)` takes Redefine away for the base style (style 0), with and without overrides: on the
+  footer button, in the panel menu and in its row's menu. Style Options and Duplicate stay. Off by default.
+
 ### craft-ui-widgets: large document tabs are only taller
 
 - `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,

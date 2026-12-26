@@ -179,6 +179,42 @@ fn redefine_unchanged_sets_where_text_without_overrides_offers_redefine() {
     }
 }
 
+/// With `keep_base` nothing in the panel redefines the base style, overridden or not, while its other commands stay and
+/// the other styles are redefined as before (storytold/photocraft#31494).
+#[trial]
+fn a_kept_base_style_is_never_redefined() {
+    for (current, overridden) in [(0, false), (0, true), (1, true)] {
+        let case = format!("style {current}, overridden {overridden}");
+        let state: Actions = Rc::default();
+        let shared = state.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let rows = [TextStyleRow::new(0, "Base"), TextStyleRow::new(1, "Heading"), TextStyleRow::new(2, "Quote")];
+            let mut guard = shared.borrow_mut();
+            let (selection, actions) = &mut *guard;
+            let out = TextStylesPanel::new("Paragraph Styles", TextStyleKind::Paragraph, &rows, Bind::bound(selection))
+                .current(Some(current), overridden)
+                .keep_base(true)
+                .target(true)
+                .show(ui);
+            actions.extend(out.action);
+        });
+        fixture.idle(10);
+        let offered = current != 0;
+        let footer = fixture.by_label("Redefine style by current selection").expect("the footer's Redefine");
+        assert_eq!(fixture.tree().is_disabled_key(footer.node), !offered, "the footer button: {case}");
+        assert_eq!(commands::fire(fixture.ctx(), TextStyleCommand::Redefine, FireSource::Menu), offered, "the panel menu: {case}");
+        for command in [TextStyleCommand::Options, TextStyleCommand::Duplicate] {
+            assert!(commands::fire(fixture.ctx(), command, FireSource::Menu), "{command:?} stays: {case}");
+        }
+        fixture.idle(4);
+        state.borrow_mut().1.clear();
+        if !overridden {
+            assert_eq!(menu_ran(&mut fixture, &state, "Base", "Redefine Style"), vec![], "the base row's menu: {case}");
+            assert_eq!(menu_ran(&mut fixture, &state, "Quote", "Redefine Style"), vec![TextStyleAction::Redefine(2)], "a row's menu: {case}");
+        }
+    }
+}
+
 /// The selection the panel shows and the actions it reported.
 type Actions = Rc<RefCell<(Selection<u64>, Vec<TextStyleAction>)>>;
 
