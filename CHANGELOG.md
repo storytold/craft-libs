@@ -98,6 +98,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   control point is away from them is kept, since it has extent. Only segments whose every point rounds equal are
   skipped.
 
+### craft-font-catalog: the faces of a Mac suitcase font load from one read of its resource fork
+
+- `Catalog::load_faces_within` loads several faces with the byte limit of `load_within` for each file. It opens and reads
+  a suitcase font's resource fork once for all its faces, and checks a fork in a confined folder at that opening. A fork
+  that can't be read, is over the limit or is outside the folder gives each of those faces the error.
+- `Catalog::load_family` reads such a fork once too. It read the whole fork, up to 256 MiB, again for each face.
+- `load` and `load_within` still read the fork at each call. An app that loads several faces at once calls
+  `load_faces_within`.
+
 ### craft-ui-contract: the rows of a disabled list look disabled
 
 - `enabled(false)` on a collection (`List`, `Table`, `TileGrid` and the others) now reaches everything it lays out, as it
