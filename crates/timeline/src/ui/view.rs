@@ -31,6 +31,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 pub(super) const MOVE_CAPTURE: PartKey = PartKey::new("clipMoveCapture");
+pub(super) const MARQUEE_CAPTURE: PartKey = PartKey::new("marqueeCapture");
 
 craft_ui::words! {
     /// The panel's names and tooltips, English by default (FilmCraft's).
@@ -573,6 +574,8 @@ pub struct TimelineView<'a> {
     /// with a rule across its time area.
     #[prop]
     level_scale: &'a [(f32, Label)],
+    /// The vertical wheel this pass held back from the panes, for [`carried_wheel`].
+    carried: f32,
     /// The width of the level scale's gutter, measured from its names in the pass's `parts`; the pass's later steps
     /// read it.
     gutter: f32,
@@ -738,6 +741,23 @@ impl EnvValue for InAltWheel {
     }
 }
 
+/// The wheel's share for the tracks that came this pass while the view held a marquee's press, in points: the press's
+/// owner takes the whole wheel, so the panes under it hear none of it and the panel scrolls them by this.
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui::contract::MemoProps)]
+#[memo_props(every_pass = "the wheel the timeline takes in this pass")]
+struct InCarriedWheel(f32);
+
+impl EnvValue for InCarriedWheel {
+    fn root() -> Self {
+        InCarriedWheel(0.0)
+    }
+}
+
+/// [`InCarriedWheel`] of the `TimelineView` around the component, 0 outside one.
+pub(super) fn carried_wheel(env: &EnvView<'_>) -> f32 {
+    env.get::<InCarriedWheel>().0
+}
+
 /// What Alt+wheel does in the `TimelineView` around the component: [`AltWheel::Zoom`] outside one.
 pub fn alt_wheel(env: &EnvView<'_>) -> AltWheel {
     env.get::<InAltWheel>().0
@@ -828,6 +848,7 @@ impl<'a> TimelineView<'a> {
             bands: &[],
             level_scale: &[],
             gutter: 0.0,
+            carried: 0.0,
         }
         .label(label)
     }
@@ -964,6 +985,10 @@ impl<'a> TimelineView<'a> {
         if !area.contains(held.origin) || on_bar || pos.distance(held.origin) <= frame.slop {
             return;
         }
+        // The timeline scrolls for the clip moves and marquees it controls itself.
+        if [MOVE_CAPTURE, MARQUEE_CAPTURE].into_iter().any(|part| cx.part_if_declared(part).is_some_and(|result| result.press.phase.is_drag())) {
+            return;
+        }
         let reach = frame.target;
         let toward = if pos.x < area.left() + reach {
             -1.0
@@ -1062,6 +1087,14 @@ impl<'a> TimelineView<'a> {
         let x = if (0.0..=width).contains(&x) { x } else { width / 2.0 };
         view.zoom_clamped(factor, anchor, width, TimeView::least_zoom(self.end, width), self.max_zoom());
         self.anim.anchor = Some((anchor, x));
+    }
+
+    /// The vertical wheel in `wheel` that scrolls the tracks: what [`wheel`](Self::wheel) neither zooms nor scrolls time by.
+    fn tracks_share(&self, wheel: &Wheel) -> f32 {
+        let pinched = (f64::from(wheel.zoom) - 1.0).abs() > PINCH_EPSILON;
+        let zooms = pinched || wheel.zooms || (wheel.mods.alt && self.alt_wheel == AltWheel::Zoom);
+        let time = wheel.mods.shift || (wheel.mods.cmd || wheel.mods.ctrl) != (self.wheel_scroll == WheelScroll::Time);
+        if zooms || time || wheel.scroll.x.abs() > wheel.scroll.y.abs() { 0.0 } else { wheel.scroll.y }
     }
 
     /// Reads this pass's wheel into `next`.
@@ -1298,6 +1331,7 @@ impl Component for TimelineView<'_> {
             .fold(0.0, f32::max);
         if self.props.arena {
             cx.part(MOVE_CAPTURE, Rect::from_min_size(rect.min, egui::Vec2::ZERO)).pointer_only("clip moves are controlled by the timeline");
+            cx.part(MARQUEE_CAPTURE, Rect::from_min_size(rect.min, egui::Vec2::ZERO)).pointer_only("marquees are controlled by the timeline");
         }
         if !self.shows_bar() {
             return;
@@ -1362,6 +1396,9 @@ impl Component for TimelineView<'_> {
             // The wheel's own point: over a child (the ruler) the view itself has no hover.
             let pointer = wheel.at.unwrap_or_else(|| cx.rect.center());
             let at = next.time_at(pointer.x.max(left), left);
+            if cx.part_if_declared(MARQUEE_CAPTURE).is_some_and(|result| result.press.phase.is_drag()) {
+                self.carried = self.tracks_share(&wheel);
+            }
             self.wheel(wheel, &mut next, at, width);
         }
         self.keys(cx, &mut next, width);
@@ -1417,6 +1454,7 @@ impl Component for TimelineView<'_> {
         values.set(InDivisions(self.divisions.clone(), self.division_look));
         values.set(InTimeKeys(self.time_keys));
         values.set(InAltWheel(self.alt_wheel));
+        values.set(InCarriedWheel(self.carried));
         values.set(InLevelScale((!self.level_scale.is_empty()).then(|| Arc::from(self.level_scale))));
     }
 
