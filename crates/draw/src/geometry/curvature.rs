@@ -80,6 +80,7 @@ fn in_line(anchor: Point, kept: Point, bent: Point) -> Option<Point> {
 /// - `corners[i]` true keeps anchor `i`'s handles on the anchor (a corner point); an index past
 ///   `corners` is smooth.
 /// - Fewer than three anchors give straight segments: every handle on its anchor.
+/// - An anchor where the path runs straight back has both handles on itself.
 /// - A handle towards a coincident point is on the anchor, never NaN.
 ///
 /// The result has one entry per anchor.
@@ -169,6 +170,15 @@ impl Arc {
 /// Directions and areas below this share of their lengths count as flat.
 const FLAT: f64 = 1e-9;
 
+/// The frame at `b` when the path runs straight back there. It is the one an ever narrower turn comes to, across the
+/// path and without a radius, which leaves `b` no handles, so the curve does not jump as the anchors come into line.
+fn fold(a: Point, b: Point, c: Point) -> Option<Frame> {
+    let (u, v) = (a - b, c - b);
+    let lengths = (u.hypot2() * v.hypot2()).sqrt();
+    let back = u.dot(v) > 0.0 && v.cross(u).abs() <= FLAT * lengths;
+    back.then(|| Frame::new(Vec2::new(-u.y, u.x), 1.0 / (FLAT * FLAT * lengths.sqrt()))).flatten()
+}
+
 /// The curve's frame at every one of three or more `anchors`.
 fn frames(anchors: &[Point], closed: bool) -> Vec<Frame> {
     let n = anchors.len();
@@ -190,6 +200,11 @@ fn frames(anchors: &[Point], closed: bool) -> Vec<Frame> {
         let last = if closed { i + n + 2 } else { (i + 2).min(n - 1) };
         let run: Vec<Point> = (first..=last).map(at).collect();
         let slot = if closed { 2 } else { k - first };
+        if k == i
+            && let Some(tip) = fold(at(i + n - 1), at(i), at(i + 1))
+        {
+            return tip;
+        }
         let chord = || Frame::new(at(i + 1) - at(i + n - 1), 0.0).or_else(|| Frame::new(at(i + 1) - at(i), 0.0));
         let base = kappa_frame(&run, slot).or_else(chord).unwrap_or(Frame { tangent: Vec2::ZERO, curvature: 0.0 });
         arcs[i].map_or(base, |arc| arc.blend(base, at(k), share(i, &arc)))

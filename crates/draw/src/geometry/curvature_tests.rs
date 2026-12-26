@@ -87,6 +87,24 @@ fn a_straight_run_that_starts_to_bend_has_no_kink() {
     }
 }
 
+// Anchors that come into line where the path runs back on itself: the handles do not jump as the fold becomes exact.
+#[trial]
+fn an_exact_fold_has_the_handles_of_a_narrow_one() {
+    let xs = [0.0, 100.0, 10.0, 200.0];
+    for closed in [false, true] {
+        let handles = |moved: usize, y: f64| {
+            let anchors: Vec<Point> = xs.iter().enumerate().map(|(i, &x)| p(x, if i == moved { y } else { 0.0 })).collect();
+            curvature_handles(&anchors, &[], closed)
+        };
+        let exact = handles(0, 0.0);
+        for (moved, y) in (0..xs.len()).flat_map(|i| [(i, 1e-5), (i, -1e-5)]) {
+            for (i, (a, b)) in exact.iter().zip(handles(moved, y)).enumerate() {
+                assert!(a.0.distance(b.0) < 0.1 && a.1.distance(b.1) < 0.1, "closed {closed}, anchor {moved} at {y}: {i} {a:?} {b:?}");
+            }
+        }
+    }
+}
+
 // Coincident, collinear and doubled-back anchors give finite handles no longer than their segment.
 #[trial]
 fn degenerate_anchors_give_finite_handles() {
