@@ -1490,6 +1490,7 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
             space: [t.props.space_before, t.props.space_after],
             header_rows: t.rows.iter().take_while(|r| r.props.header).count(),
             rtl: t.props.bidi_visual,
+            float: t.props.float,
         }
     });
     // The others still get its direction (RTF's `\taprtl`), when it runs right to left.

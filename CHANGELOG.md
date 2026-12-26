@@ -2174,6 +2174,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A field that turns read-only while text is composed in it shows its value again, without the composing text, also when
   the focus has just left it.
 
+### craft-odf: a floating table stays floating in an ODT
+
+- A table with a position and text wrapping is saved in a frame of its own, as other programs write one, and keeps
+  its place, width and distances from the text. A frame that holds only a table opens as a floating table; one with
+  other text, a link, a border, a fill or padding stays a text box.
+- A floating table with a note, a comment or a text box in it is still saved in line with the text.
+- Breaking: `craft_flow::TableExtra` has a new field, `float`: where the table floats.
+
 ### craft-ui-widgets
 
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
