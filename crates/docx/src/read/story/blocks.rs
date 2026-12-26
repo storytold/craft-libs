@@ -218,6 +218,7 @@ impl Reader<'_> {
         if let Some(ppr) = e.child("w:pPr") {
             let (mut props, mark) = self.pc.ppr(ppr);
             crate::read::props::resolve_level_only(&self.doc.styles, &mut props, "Normal");
+            crate::read::props::resolve_unset_level(&self.doc.styles, &self.doc.numbering, &mut props, "Normal");
             para.props = props;
             para.mark = mark;
             // A tracked paragraph mark (ECMA-376 §17.13.5.16 / §17.13.5.15): `w:ins` / `w:del`
@@ -244,6 +245,7 @@ impl Reader<'_> {
                     .map(|o| {
                         let mut old = self.pc.ppr(o).0;
                         crate::read::props::resolve_level_only(&self.doc.styles, &mut old, "Normal");
+                        crate::read::props::resolve_unset_level(&self.doc.styles, &self.doc.numbering, &mut old, "Normal");
                         old.formatting()
                     })
                     .unwrap_or_default();
