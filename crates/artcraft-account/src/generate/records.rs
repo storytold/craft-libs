@@ -92,7 +92,8 @@ impl fmt::Debug for Records {
 }
 
 impl Records {
-    /// Opens the records of `account`, and deletes those of rows that were removed 30 days ago.
+    /// Opens the records of `account`, and deletes those of removed rows that did not change for 30 days.
+    /// A record that [`Self::unfinished`] lists stays until its work is done.
     ///
     /// # Errors
     /// [`ErrorKind::Storage`] when the folder cannot be read. A folder that is not there yet is empty.

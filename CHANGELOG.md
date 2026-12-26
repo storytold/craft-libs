@@ -412,6 +412,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Records::unfinished` lists the pictures with work left without a session, also those whose row the person removed. An
   app that decided from `Records::jobs` at its start whether to go on with a picture calls this instead, since `jobs`
   leaves the removed rows out.
+- `Records::open` no longer deletes the record of a row that was removed 30 days ago while that picture has work left,
+  such as one that was paid and not downloaded.
 - `Generator::submit` looks at the cancel, the age of the approval and the permission once more when the connection for
   the paid request is open. A cancel that came while the connection was opened did not stop the request before.
 - The crate needs `ureq` 3.5 or later.

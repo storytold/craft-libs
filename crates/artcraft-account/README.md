@@ -168,6 +168,8 @@ match generator.submit(approval, &cancel)? {
   `NotYet`. Until it is `Private`, other people may see the picture at ArtCraft. `follow` goes on with the marking.
 - `Records::unfinished` gives the same list without a session, so an app can ask at its start whether to open one.
   `Records::jobs` does not say that: it leaves out the rows the person removed, and those can have work left.
+- `Records::open` deletes the record of a removed row that did not change for 30 days. One with work left stays, with
+  its description, until the work is done.
 - One picture is made at a time, across all windows of the app. After `Records::stop_waiting` another one can start,
   and the first is still saved.
 - `download_again` and `make_private` cost no credits.

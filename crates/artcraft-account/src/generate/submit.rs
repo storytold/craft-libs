@@ -30,6 +30,12 @@ impl Generator {
     /// short. After the last look it is ignored, since only the answer says whether credits were spent. A
     /// price that changes while the connection is opened is not seen.
     ///
+    /// The record of a request that was not sent is deleted. When its file cannot be deleted, or another
+    /// window keeps the records locked for longer than a few seconds, the record counts as deleted in this
+    /// app only, and later calls of this method and of [`Self::advance`] try again. When the app ends before
+    /// that worked, the picture is [`super::JobState::Unsure`] at the next start, and
+    /// [`super::Records::allow_new_try`] closes the question.
+    ///
     /// # Errors
     /// [`NotSent`] says why no request went out. After an answer there is no error, also when it could
     /// not be written down. Then [`super::Job::unsaved`] is true.
