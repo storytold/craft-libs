@@ -289,6 +289,7 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
         return mesh;
     }
     let projection = Projection::new(spec.view, spec.plot);
+    let [dx, dy] = projection.offset();
     let slot = projection.depth_extent() / nser as f64;
     for si in (0..nser).rev() {
         let Some(spans) = spec.spans.get(si) else { continue };
@@ -316,6 +317,16 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
                 let lat_r = (lat1 - lat0) / 2.0;
                 let zc = (z0 + z1) / 2.0;
                 let rz = (z1 - z0) / 2.0;
+                // The end the view sees is the one the depth offset moves away from the body: the
+                // top (or right) end when the back plane recedes up/right, the bottom (or left)
+                // end when the elevation or rotation is negative.
+                let (cap_end, base_end) = if spec.horizontal {
+                    if dx < 0.0 { (ax0, ax1) } else { (ax1, ax0) }
+                } else if dy < 0.0 {
+                    (ax1, ax0)
+                } else {
+                    (ax0, ax1)
+                };
                 let arc = |from: f64, to: f64, along: f64, n: usize| -> Vec<Point> {
                     (0..=n)
                         .map(|k| {
@@ -331,49 +342,52 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
                 };
                 // The right/back sliver of the curved wall, from the right silhouette to the back.
                 // It shares the rim's depth with the cap, so it is pushed first.
-                let mut band = arc(0.0, std::f64::consts::FRAC_PI_2, ax1, 6);
-                band.push(across(ax0, z1));
-                band.append(&mut arc(std::f64::consts::FRAC_PI_2, 0.0, ax0, 6));
-                mesh.push(Face::Polygon { points: band, fill: side_fill, stroke: None, depth: projection.depth(lat_c, ax0, z1) });
-                // The full cap ellipse sits behind the body; the body's curved top edge covers its
+                let mut band = arc(0.0, std::f64::consts::FRAC_PI_2, cap_end, 6);
+                band.push(across(base_end, z1));
+                band.append(&mut arc(std::f64::consts::FRAC_PI_2, 0.0, base_end, 6));
+                mesh.push(Face::Polygon { points: band, fill: side_fill, stroke: None, depth: projection.depth(lat_c, base_end, z1) });
+                // The full cap ellipse sits behind the body; the body's curved edge covers its
                 // near half, so the cap reads as one continuous rim instead of a floating disc. It
                 // is pushed after the band so it paints over the band where their depths tie.
                 mesh.push(Face::Polygon {
-                    points: arc(0.0, std::f64::consts::TAU, ax1, 24),
+                    points: arc(0.0, std::f64::consts::TAU, cap_end, 24),
                     fill: top_fill,
                     stroke: None,
-                    depth: projection.depth(lat_c, ax1, z1),
+                    depth: projection.depth(lat_c, cap_end, z1),
                 });
                 // The near half of the base rim, up the right silhouette, then the near half of
                 // the top rim. Both rims share the silhouette's mid-depth, so the body stays a
                 // cylinder instead of flaring out to the front plane's corners.
-                let mut body = arc(-std::f64::consts::PI, 0.0, ax0, 24);
-                body.extend(arc(0.0, -std::f64::consts::PI, ax1, 24));
+                let mut body = arc(-std::f64::consts::PI, 0.0, base_end, 24);
+                body.extend(arc(0.0, -std::f64::consts::PI, cap_end, 24));
                 // No outline: the body, cap and side band meet along shared rims, and a stroke
                 // would draw the near half of the cap as a separate white arc.
-                mesh.push(Face::Polygon { points: body, fill: front, stroke: None, depth: projection.depth(lat_c, ax0, zc) });
+                mesh.push(Face::Polygon { points: body, fill: front, stroke: None, depth: projection.depth(lat_c, base_end, zc) });
             } else {
+                // The same rule picks the exposed vertical and horizontal ends of the box.
+                let side_u = if dx < 0.0 { u0 } else { u1 };
+                let top_w = if dy < 0.0 { w1 } else { w0 };
                 mesh.push(Face::Polygon {
                     points: vec![
-                        projection.project(u1, w0, z0),
-                        projection.project(u1, w1, z0),
-                        projection.project(u1, w1, z1),
-                        projection.project(u1, w0, z1),
+                        projection.project(side_u, w0, z0),
+                        projection.project(side_u, w1, z0),
+                        projection.project(side_u, w1, z1),
+                        projection.project(side_u, w0, z1),
                     ],
                     fill: side_fill,
                     stroke: None,
-                    depth: projection.depth(u1, w1, z1),
+                    depth: projection.depth(side_u, w1, z1),
                 });
                 mesh.push(Face::Polygon {
                     points: vec![
-                        projection.project(u0, w1, z0),
-                        projection.project(u1, w1, z0),
-                        projection.project(u1, w1, z1),
-                        projection.project(u0, w1, z1),
+                        projection.project(u0, top_w, z0),
+                        projection.project(u1, top_w, z0),
+                        projection.project(u1, top_w, z1),
+                        projection.project(u0, top_w, z1),
                     ],
                     fill: top_fill,
                     stroke: None,
-                    depth: projection.depth(u0, w1, z1),
+                    depth: projection.depth(u0, top_w, z1),
                 });
             }
             // The box's front face sits at the front of the series slot and is stroked; the
@@ -393,12 +407,13 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
             }
             if spec.shading.has_bevel() && spec.shape != BarShape::Cylinder {
                 let (iu, iw) = ((u1 - u0) * 0.16, (w1 - w0) * 0.16);
+                let rim_w = if dy < 0.0 { w1 - iw } else { w0 + iw };
                 mesh.push(Face::Polygon {
                     points: vec![
-                        projection.project(u0 + iu, w1 - iw, z0),
-                        projection.project(u1 - iu, w1 - iw, z0),
-                        projection.project(u1 - iu, w1 - iw, (z0 + z1) / 2.0),
-                        projection.project(u0 + iu, w1 - iw, (z0 + z1) / 2.0),
+                        projection.project(u0 + iu, rim_w, z0),
+                        projection.project(u1 - iu, rim_w, z0),
+                        projection.project(u1 - iu, rim_w, (z0 + z1) / 2.0),
+                        projection.project(u0 + iu, rim_w, (z0 + z1) / 2.0),
                     ],
                     fill: shade(top_fill, 1.12),
                     stroke: None,
@@ -546,6 +561,11 @@ pub fn pie_faces(plot: Rect, view: &View3D, values: &[f64], colors: &[Rgba], fir
     let mut a = first_slice_deg.to_radians() - std::f64::consts::FRAC_PI_2;
     let mut wedges = Vec::with_capacity(values.len());
     for (j, v) in values.iter().enumerate() {
+        // Keep the slice's original index for its colour; a non-finite or empty slice has no
+        // wedge and must not reach the period bounds below.
+        if !(v.is_finite() && *v > 0.0) {
+            continue;
+        }
         let sweep = (v / total) * std::f64::consts::TAU;
         wedges.push((j, a, a + sweep));
         a += sweep;
@@ -641,9 +661,17 @@ pub fn extrude_outline(outline: &[Point], depth: f64, shape: Option<&Shape3D>, s
             })
             .collect();
         if rim.len() >= 3 {
-            // The highlight lies inside the front outline, so it is nearer than the front face:
-            // a larger depth would paint it first and let the opaque front hide it.
-            mesh.push(Face::Polygon { points: rim, fill: shade(shading.color(fill, FaceKind::Top), 1.12), stroke: None, depth: -0.1 });
+            // The highlight is a rim band: one quad per outline edge joining it to the matching
+            // inset edge, so the front face shows through the interior. It is nearer than the
+            // opaque front face, so it paints on top of it.
+            let highlight = shade(shading.color(fill, FaceKind::Top), 1.12);
+            for i in 0..outline.len() {
+                let j = (i + 1) % outline.len();
+                let quad = vec![outline[i], outline[j], rim[j], rim[i]];
+                if quad.iter().all(|p| p[0].is_finite() && p[1].is_finite()) {
+                    mesh.push(Face::Polygon { points: quad, fill: highlight, stroke: None, depth: -0.1 });
+                }
+            }
         }
     }
     mesh.push(Face::Polygon { points: outline.to_vec(), fill: shading.color(fill, FaceKind::Front), stroke: None, depth: 0.0 });
@@ -951,12 +979,55 @@ mod tests {
         let shape = Shape3D { bevel_top: Some(Bevel { width: 2.0, height: 2.0, preset: "circle".into() }), ..Shape3D::default() };
         let scene = Scene3D { light: LightRig { rig: "flood".into(), direction: "tl".into(), rotation: None }, ..Scene3D::default() };
         let mesh = extrude_outline(&outline, 6.0, Some(&shape), Some(&scene), [240, 200, 20, 255]);
-        // Four side quads, the front face and the bevel rim: the rim is painted last, over the
-        // opaque front face.
-        assert_eq!(mesh.faces.len(), 6);
+        // Four side quads, the front face and one bevel quad per outline edge, painted last.
+        assert_eq!(mesh.faces.len(), 9);
         assert!(mesh.faces.last().unwrap().depth() < 0.0, "the highlight follows the front face");
-        let front = mesh.faces.iter().position(|f| f.depth() == 0.0).unwrap();
-        assert_eq!(front, mesh.faces.len() - 2);
+        let front = mesh.faces.iter().find(|f| f.depth() == 0.0).unwrap();
+        let Face::Polygon { points: front_points, .. } = front else { panic!() };
+        let area = |points: &[Point]| -> f64 {
+            let mut twice = 0.0;
+            for i in 0..points.len() {
+                let j = (i + 1) % points.len();
+                twice += points[i][0] * points[j][1] - points[j][0] * points[i][1];
+            }
+            twice.abs() / 2.0
+        };
+        let rim: Vec<&Face> = mesh.faces.iter().filter(|f| f.depth() < 0.0).collect();
+        assert_eq!(rim.len(), 4, "one rim quad per outline edge");
+        let band: f64 = rim
+            .iter()
+            .map(|f| {
+                let Face::Polygon { points, .. } = f else { panic!() };
+                area(points)
+            })
+            .sum();
+        let front_area = area(front_points);
+        assert!(band > 0.0 && band < front_area * 0.2, "the highlight is a rim band, not a filled face: {band} of {front_area}");
+    }
+
+    #[test]
+    fn negative_elevation_exposes_the_underside_caps() {
+        let plot = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let view = View3D { rot_x: -30, rot_y: 0, depth_percent: 100, right_angle_axes: true, perspective: None };
+        let shading = Shading::new(None, None);
+        let spans = vec![vec![(0.0, 1.0)]];
+        let top = shading.color(colored_series()[0], FaceKind::Top);
+        for shape in [BarShape::Box, BarShape::Cylinder] {
+            let mesh = bar_faces(&Bars { plot, view: &view, shading, spans: &spans, colors: &colored_series(), horizontal: false, shape });
+            let cap = mesh.faces.iter().find(|f| matches!(f, Face::Polygon { fill, .. } if *fill == top)).unwrap();
+            let Face::Polygon { points, .. } = cap else { panic!() };
+            let top_edge = points.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+            assert!(top_edge >= plot.y + plot.h - 1e-6, "{shape:?}: the cap is the exposed underside, below the front face: {top_edge}");
+        }
+    }
+
+    #[test]
+    fn pie_ignores_non_finite_slices() {
+        let plot = Rect::new(0.0, 0.0, 300.0, 240.0);
+        let view = View3D::default();
+        let finite = pie_faces(plot, &view, &[1.0], &colored_series(), 0.0);
+        let with_inf = pie_faces(plot, &view, &[1.0, f64::INFINITY, f64::NAN], &colored_series(), 0.0);
+        assert_eq!(finite, with_inf);
     }
 
     #[test]
