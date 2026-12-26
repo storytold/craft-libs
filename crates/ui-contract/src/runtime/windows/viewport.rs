@@ -759,8 +759,17 @@ fn note_seen(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
     let held = facts.minimized || facts.maximized || facts.fullscreen;
     let place = place_of(facts).or_else(|| positionless().map(|room| Rect::from_min_size(Pos2::ZERO, room.size())));
     let scale = super::host::scale_of(ctx, facts);
+    let zoom = facts.zoom.unwrap_or_else(|| ctx.zoom_factor());
     PerViewport::<Record>::with(ctx, viewport, |record| {
         record.seen_scale = scale;
+        // A change of the interface zoom changes the window's size in points while its pixels stay. That is no resize
+        // by the user: until the user has resized it, its caller gives its size anew, and the window is not yet seen
+        // standing there.
+        if record.seen_zoom.is_some_and(|seen| seen != zoom) && !record.user_sized {
+            record.given_size = None;
+            record.settled = None;
+        }
+        record.seen_zoom = Some(zoom);
         record.known_held = held;
         record.has_reported_place |= place.is_some();
         let Some(place) = place.filter(|_| !held) else { return };
@@ -857,7 +866,8 @@ fn keeps_size(ctx: &Context, viewport: ViewportId, owner: SizeOwner, size: Vec2)
     keeps
 }
 
-/// Whether the user resized the window: it stood at the size it was given and then, at the same scale, at another.
+/// Whether the user resized the window: it stood at the size it was given and then, at the same scale and interface
+/// zoom, at another (`note_seen` gives the size anew when the zoom changes).
 fn note_user_size(ctx: &Context, viewport: ViewportId) -> bool {
     let (seen, given) = PerViewport::<Record>::with(ctx, viewport, |record| (record.seen, record.given_size));
     let resized = seen.zip(given).map(|(seen, given)| differs(ctx, viewport, seen.size() - given));

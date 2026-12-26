@@ -2954,6 +2954,36 @@ fn a_resizable_dialog_window_still_follows_its_content_after_a_size_not_the_user
     );
 }
 
+/// A change of the interface zoom is no resize by the user: the OS window keeps its pixels, so it reports fewer points
+/// at the same native scale, and a resizable dialog window not yet resized by the user is sent its content's size again.
+/// One the user resized stays the user's.
+#[trial]
+fn a_resizable_dialog_window_follows_its_content_through_a_change_of_the_interface_scale() {
+    const ZOOM: f32 = 1.25;
+    let after_zoom = |user_resizes: bool| {
+        let dialog = SizedDialog::new(Vec2::new(300.0, 200.0), Vec2::new(240.0, 120.0));
+        dialog.frame();
+        dialog.report(Vec2::new(800.0, 600.0));
+        let opened = (0..4).find_map(|_| dialog.sent_in_a_frame()).expect("the window takes its content's size");
+        dialog.report(opened);
+        assert_eq!(dialog.sent(), None, "the window stands at its content's size");
+        if user_resizes {
+            dialog.report(opened + Vec2::splat(100.0));
+            assert_eq!(dialog.sent(), None, "the window keeps the user's size");
+        }
+        let stands = if user_resizes { opened + Vec2::splat(100.0) } else { opened };
+        dialog.windows.root_env(RootEnv::default().scale(Scale::new(ZOOM)));
+        // The OS window keeps its pixels, so it stands at fewer points.
+        let shrunk = stands / ZOOM;
+        dialog.report(shrunk);
+        (shrunk, dialog.sent())
+    };
+    let (shrunk, sent) = after_zoom(false);
+    let sent = sent.expect("the window is sent its content's size again");
+    assert!(sent.x > shrunk.x, "the window is not left cut off at {shrunk:?}: it is sent {sent:?}");
+    assert_eq!(after_zoom(true).1, None, "the size of a window the user resized is kept through a change of the scale");
+}
+
 /// A resizable dialog window with less content than the least size a resize leaves opens at its content's size: the
 /// OS is never told a least size above it.
 #[trial]

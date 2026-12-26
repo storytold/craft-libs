@@ -305,6 +305,9 @@ pub(crate) struct Record {
     seen: Option<Rect>,
     /// The scale of the window as its own pass last saw it.
     seen_scale: Option<f32>,
+    /// The interface zoom the window's reports were last measured at. A change of it moves the window's size in points
+    /// with no resize by the user, so the size its caller gave is given anew (`note_seen`).
+    seen_zoom: Option<f32>,
     /// The size its caller last gave the window once it opened (`keeps_size`).
     given_size: Option<Vec2>,
     /// The scale at which the window was last seen at `given_size`; `None` until it stands there, so that a size the
