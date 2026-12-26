@@ -13,7 +13,7 @@ use craft_plate_test::scene;
 use craft_prepress::flatten::kurbo::{BezPath, PathEl};
 use craft_prepress::flatten::pdf::{ReadOptions, ReadReport, read_page};
 use craft_prepress::flatten::{DisplayList, FillRule, GroupItem, Item, Paint};
-use craft_prepress::{CmsConversion, Options, plates, to_pdf_color};
+use craft_prepress::{CmsConversion, InkColor, InkId, Options, Process, plates, to_pdf_color};
 
 fn scene_pdf(id: &str) -> Vec<u8> {
     let scenes = scene::load_dir(&scene::scenes_dir()).unwrap();
@@ -93,4 +93,46 @@ fn opaque_items_separate_as_the_source() {
             assert!(differ * 100 < pa.len(), "{id}: plate {k} differs in {differ} of {} pixels", pa.len());
         }
     }
+}
+
+/// A one-page PDF with `content` and `resources`; `objects` are numbered from 5.
+fn raw_pdf(content: &str, resources: &str, objects: &[String]) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    out.extend_from_slice(b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+    out.extend_from_slice(b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n");
+    out.extend_from_slice(
+        format!("3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 120] /Contents 4 0 R /Resources << {resources} >> >> endobj\n").as_bytes(),
+    );
+    out.extend_from_slice(format!("4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n", content.len()).as_bytes());
+    for (i, body) in objects.iter().enumerate() {
+        out.extend_from_slice(format!("{} 0 obj {body} endobj\n", i + 5).as_bytes());
+    }
+    out.extend_from_slice(b"trailer << /Root 1 0 R >>\n%%EOF");
+    out
+}
+
+fn stream(dict: &str, data: &str) -> String {
+    format!("<< {dict} /Length {} >> stream\n{data}\nendstream", data.len())
+}
+
+#[test]
+fn device_n_attributes_name_process_inks_and_spot_alternates() {
+    // P1..P4 are the process components (ISO 32000-2 §8.6.6.5, Table 72); Gold alone looks like
+    // its `/Colorants` Separation (Table 71), not like the tint transform's all-zero result.
+    let gold = "[/Separation /Gold /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.3 1 0] /N 1 >>]";
+    let space = format!(
+        "[/DeviceN [/P1 /P2 /P3 /P4 /Gold] /DeviceCMYK 5 0 R << /Process << /ColorSpace /DeviceCMYK /Components [/P1 /P2 /P3 /P4] >> /Colorants << /Gold {gold} >> >>]"
+    );
+    let tint = stream("/FunctionType 4 /Domain [0 1 0 1 0 1 0 1 0 1] /Range [0 1 0 1 0 1 0 1]", "{pop}");
+    let pdf = raw_pdf("/N cs 0.25 0.5 0.75 1 1 scn 0 0 100 100 re f", &format!("/ColorSpace << /N {space} >>"), &[tint]);
+    let (list, _) = read(&pdf);
+    assert!(list.inks.lookup("P1").is_none(), "P1 is process cyan");
+    let gold = list.inks.lookup("Gold").unwrap();
+    let alternate = list.inks.spots().find(|(id, _)| *id == gold).unwrap().1.alternate;
+    assert_eq!(alternate, craft_prepress::Alternate::Cmyk([0.0, 0.3, 1.0, 0.0]));
+    let fill = leaves(&list.items).into_iter().find_map(|(_, item)| if let Item::Fill(f) = item { Some(f) } else { None }).unwrap();
+    let Paint::Solid(InkColor::Tints(tints)) = &fill.paint else { panic!("{:?}", fill.paint) };
+    let ink = InkId::process;
+    let expected = [(ink(Process::Cyan), 0.25), (ink(Process::Magenta), 0.5), (ink(Process::Yellow), 0.75), (ink(Process::Black), 1.0), (gold, 1.0)];
+    assert_eq!(tints[..], expected[..]);
 }
