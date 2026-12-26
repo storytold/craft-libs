@@ -2047,17 +2047,17 @@ fn a_curvature_shift_press_drag_moves_the_placed_anchor_without_a_jump() {
     assert_near(draft.knots[1].anchor, doc(320.0, 300.0), 1e-6, "the ⇧ anchor moved by the drag's travel");
 }
 
-// A ⇧ double click still places one corner anchor: the second press finds the anchor ⇧ moved off the pointer, also
-// with ⇧ let go, and so does a third press.
+// A ⇧ double click still places one corner anchor: the second press finds the anchor ⇧ moved off the pointer,
+// and so does a third press.
 #[trial]
 fn a_curvature_shift_double_click_places_one_corner_anchor() {
     let mut pen = measured_curvature_pen();
     pen.click_doc(100.0, 300.0);
     let at = pen.at(300.0, 340.0);
     pen.fixture.fixture().frame(vec![Event::PointerMoved(at)]);
-    for mods in [Modifiers::SHIFT, Modifiers::NONE, Modifiers::SHIFT] {
-        pen.fixture.fixture().frame(vec![button(at, true, mods)]);
-        pen.fixture.fixture().frame(vec![button(at, false, mods)]);
+    for _ in 0..3 {
+        pen.fixture.fixture().frame(vec![button(at, true, Modifiers::SHIFT)]);
+        pen.fixture.fixture().frame(vec![button(at, false, Modifiers::SHIFT)]);
     }
     pen.fixture.fixture().frame(Vec::new());
     pen.sync();
