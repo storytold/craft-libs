@@ -225,7 +225,7 @@ impl Cr3<'_> {
     }
 }
 
-const CANON_UUID: [u8; 16] = [0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0, 0x81, 0x11, 0xf4, 0xce, 0x46, 0x2b, 0x6a, 0x48];
+pub(crate) const CANON_UUID: [u8; 16] = [0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0, 0x81, 0x11, 0xf4, 0xce, 0x46, 0x2b, 0x6a, 0x48];
 /// The `uuid` of the top-level box holding the XMP packet.
 pub const XMP_UUID: [u8; 16] = [0xbe, 0x7a, 0xcf, 0xcb, 0x97, 0xa9, 0x42, 0xe8, 0x9c, 0x71, 0x99, 0x94, 0x91, 0xe3, 0xaf, 0xac];
 const MAX_DEPTH: usize = 12;
@@ -295,6 +295,54 @@ pub(crate) fn boxes(bytes: &[u8], from: usize, to: usize, budget: &mut usize) ->
         at = end;
     }
     out
+}
+
+/// Walk every box in `[from, to)`, refusing a malformed header, a box outside the range, or a
+/// walk that runs out of box budget instead of stopping early.
+pub(crate) fn checked_boxes(bytes: &[u8], from: usize, to: usize, budget: &mut usize) -> Result<Vec<BoxRef>, &'static str> {
+    if from > to || to > bytes.len() {
+        return Err("box range is outside the file");
+    }
+    let mut out = Vec::new();
+    let mut at = from;
+    while at < to {
+        if at.checked_add(8).is_none_or(|end| end > to) {
+            return Err("truncated box header");
+        }
+        if *budget == 0 {
+            return Err("box count limit exceeded");
+        }
+        *budget -= 1;
+        let size = be32(bytes, at).ok_or("truncated box header")?;
+        let kind = bytes.get(at + 4..at + 8).ok_or("truncated box header")?;
+        let mut kind4 = [0u8; 4];
+        kind4.copy_from_slice(kind);
+        let (len, mut hdr) = match size {
+            0 => (to - at, 8usize),
+            1 => {
+                let len = be64(bytes, at + 8).and_then(|v| usize::try_from(v).ok()).ok_or("truncated 64-bit box size")?;
+                (len, 16usize)
+            }
+            n => (n as usize, 8usize),
+        };
+        if len < hdr {
+            return Err("box is smaller than its header");
+        }
+        let end = at.checked_add(len).filter(|&end| end <= to).ok_or("box extends past its container")?;
+        let mut uuid = None;
+        if &kind4 == b"uuid" {
+            let start = at.checked_add(hdr).ok_or("box offset overflow")?;
+            let stop = start.checked_add(16).filter(|&stop| stop <= end).ok_or("truncated uuid box")?;
+            let u = bytes.get(start..stop).ok_or("truncated uuid box")?;
+            let mut a = [0u8; 16];
+            a.copy_from_slice(u);
+            uuid = Some(a);
+            hdr += 16;
+        }
+        out.push(BoxRef { kind: kind4, body: at + hdr, end, uuid });
+        at = end;
+    }
+    Ok(out)
 }
 
 fn moov<'a>(bytes: &'a [u8], m: &BoxRef, out: &mut Cr3<'a>, budget: &mut usize) {

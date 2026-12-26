@@ -81,8 +81,8 @@ pub fn embedded(bytes: &[u8]) -> Embedded {
     }
 }
 
-const XMP_SIG: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
-const XMP_EXT_SIG: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
+pub(crate) const XMP_SIG: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+pub(crate) const XMP_EXT_SIG: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
 
 /// JPEG frame, marker and metadata details collected before the first scan.
 #[derive(Debug, Default)]

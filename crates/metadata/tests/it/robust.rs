@@ -29,6 +29,7 @@ proptest! {
             data[..h.len()].copy_from_slice(h);
         }
         let _ = extract(&data);
+        let _ = craft_metadata::inventory(&data);
         let _ = read_exif(&data);
         let _ = parse_iptc(&data);
     }

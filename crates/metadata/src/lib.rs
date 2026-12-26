@@ -31,6 +31,7 @@ mod focus_read;
 mod fuji;
 mod geom;
 mod gpx;
+pub mod inventory;
 mod iptc;
 pub mod jxl;
 pub mod mpf;
@@ -46,10 +47,12 @@ pub use focus::FocusPoint;
 pub use fuji::{FujiRecipe, FujiRow, might_hold_fuji_recipe, read_recipe_file, recipe_from_bytes, recipe_from_exif};
 pub use geom::{Orientation, Point, Rect};
 pub use gpx::{GpxError, Match, TrackPoint, Tracklog, parse_gpx};
+pub use inventory::{InventoryError, InventoryXmp, MetadataInventory, XmpKind, inventory};
 pub use iptc::parse_iptc;
 pub use tags::{TagRow, file_tag_rows, tag_rows};
 pub use xmp::{
-    CRS_NS, XmpData, XmpError, XmpNamespace, XmpValue, XmpWrite, parse_gps_position, parse_xmp, parse_xmp_with, write_xmp, write_xmp_with,
+    CRS_NS, XmpData, XmpError, XmpNamespace, XmpValue, XmpWrite, extended_xmp_reference, parse_gps_position, parse_xmp, parse_xmp_with, write_xmp,
+    write_xmp_with,
 };
 pub use xmp_merge::{MergeRules, merge_xmp};
 

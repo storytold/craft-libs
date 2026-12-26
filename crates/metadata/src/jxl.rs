@@ -13,7 +13,7 @@ use crate::cr3::{MAX_BOXES, be32, boxes};
 const SIGNATURE: &[u8; 12] = b"\0\0\0\x0cJXL \r\n\x87\n";
 
 /// A decompressed `brob` payload larger than this is left out, as too large for metadata.
-const MAX_BROB: usize = 32 << 20;
+pub(crate) const MAX_BROB: usize = 32 << 20;
 
 /// Whether `bytes` are a JPEG XL container (a bare codestream is not: it carries no metadata).
 pub fn is_jxl_container(bytes: &[u8]) -> bool {
@@ -65,11 +65,16 @@ pub(crate) fn exif_tiff(payload: &[u8]) -> Option<&[u8]> {
 
 /// Decompress a `brob` stream, giving up on a malformed stream or one past [`MAX_BROB`].
 fn unbrotli(stream: &[u8]) -> Option<Vec<u8>> {
+    unbrotli_limit(stream, MAX_BROB)
+}
+
+/// Decompress a `brob` stream no larger than `max` bytes.
+pub(crate) fn unbrotli_limit(stream: &[u8], max: usize) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut out = Vec::new();
-    let limit = u64::try_from(MAX_BROB).ok()?.checked_add(1)?;
+    let limit = u64::try_from(max).ok()?.checked_add(1)?;
     brotli_decompressor::Decompressor::new(stream, 4096).take(limit).read_to_end(&mut out).ok()?;
-    (out.len() <= MAX_BROB).then_some(out)
+    (out.len() <= max).then_some(out)
 }
 
 #[cfg(test)]
