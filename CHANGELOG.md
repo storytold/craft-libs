@@ -16,6 +16,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A file added with `add_file` and saved again since keeps its faces while the system fails to read a part of it. It lost
   the faces of that part, and no later scan read them.
 
+### craft-pathops: a merged face has one anchor where a curve is cut at its top
+
+- `FaceMerger::merge` and `merge_rest` leave one anchor where an edge cuts a curve at its highest or lowest point.
+  The circle left after its half under a rectangle was erased had two anchors 0.007 pt apart there.
+
 ### craft-ui-widgets: a tile grid's scroll bar covers no tile
 
 - The columns of a `TileGrid` with `ColumnRule::Exactly` or `ColumnRule::FillRow` share the width the scroll bar leaves
@@ -26,6 +31,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `layout_settled` tells the collection that its rows are placed by it. A collection that does not implement them is laid
   out as before.
 - Rows that run past a collection's view by half a point or less, as rounding can make them, show no scroll bar.
+
+### craft-dxf: application-defined groups are left out of what a record says
+
+- The typed readers of `craft_dxf::model` and `acis::text_data` leave out application-defined groups (`102 {` to
+  `102 }`). A code in one could be read as an entity's layer, color or handle, a vertex, a text, a block's name or a
+  dictionary entry. `text::map_text_groups` leaves the text in them as it is.
+- The methods of `Groups` leave them out too. An app that reads its own group through `Groups` has to pass the tags inside
+  the group; an XRECORD, whose 102 groups are its data, has to be read from the tags.
+- After a `102 {` that nothing closes, `outside_app` leaves out only the handles right after it (330 and 360). It left out
+  the rest of the record.
+- `Layout::block_record` and `DimAssoc::dimension` are no longer the record's owner. A record without a subclass marker
+  gave its first group 330, and a LAYOUT with a marker but no 330 after it gave its dictionary; that one now gives `None`.
 
 ### craft-dxf: a table style keeps its true colors
 
@@ -190,6 +207,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - With `MixedMark::QuestionOnWhite`, the caption and the global, spot and inverted marks of the white well are dark in every
   theme. In a dark theme they were white on white.
 
+### craft-ui-widgets: the command search finds short Chinese, Japanese and Korean words of a description
+
+- A search finds a word of one or two characters in `HelpEntry::with_words` when it has Han, kana or Hangul letters, and
+  finds such a word inside a run without spaces. One kana or Hangul letter is found only where a word starts. A Latin
+  word of one or two letters is still not searched there. A command found this way ranks below one found by its label,
+  path or id, as before.
+
 ### craft-ui-widgets: large document tabs are only taller
 
 - `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,
@@ -310,6 +334,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and `tree` refuse a file that declares one with `TooDeep`.
 - `guard::entities_expand_past` and `guard::entity_holds_markup` also count the entities a file declares as parameter
   entities.
+
+### craft-svg, craft-pdf: embedded SVGs share the attribute, node and entity limits
+
+- With `ImageResolver`, `image_resolver` and `ValidatedImageResolver`, the SVG documents embedded in a drawing's `<image>`
+  data URLs may together come to `Limits::attribute_work` and `Limits::xml_nodes`, as they already did for
+  `Limits::entity_bytes`. Each document had as much for itself. The drawing around them keeps its own.
+- `ImageUsage` counts an embedded SVG that needs more than the ones before it left in `svg_limit_images` and
+  `svg_resource_limit_images`. One that is over a limit on its own still counts in `invalid_svg_images`, except that a
+  document with more nodes than are left counts with the first two, however many it has.
+- `tree::EmbeddedAllowance` is new, for a caller that resolves data URLs itself. Its `check_text` checks an embedded
+  document as `tree::check_text` does and takes what it costs from an allowance for all of them.
+- The embedded SVGs of a drawing that craft-pdf's `write::svg` writes share the entity, attribute and node limits too. All of
+  them together may hold `write::svg::Limits::xml_nodes` nodes, 100,000 by default, and one past that is left out. An
+  app whose drawings embed larger SVGs has to raise it. `write::svg::Document::omitted_svgs` is new: how many embedded
+  SVGs a drawing leaves out, for a limit or because they are malformed. An image whose data URL can't be decoded isn't
+  counted.
+- craft-pdf's `write::svg` holds an SVG in a `text/plain` data URL to the limits also when its root element comes after the
+  first 4 KiB. Such a document was read without them, and without the caller's style sheet, which the other embedded SVGs
+  get.
 
 ### craft-svg: the entity limit counts the names a reader compares, and embedded SVGs share it
 
