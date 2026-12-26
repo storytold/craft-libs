@@ -170,7 +170,7 @@ pub trait GlyphSource: Send + Sync {
         Vec::new()
     }
     /// The category list in groups of (id, shown name), with a separator between two groups. Read on every pass. It
-    /// always holds `"Entire Font"`, which the panel falls back to when the list no longer has the chosen category.
+    /// always holds `"Entire Font"`, which the panel shows while the list lacks the chosen category.
     /// One group unless the source overrides it: [`CATEGORIES`], then [`categories`](GlyphSource::categories).
     fn category_groups(&self, words: &GlyphsWords, family: &str, style: &str) -> Vec<Vec<(String, String)>> {
         let shared = CATEGORIES.iter().map(|id| ((*id).to_owned(), words.category_name(id).to_owned()));
@@ -612,12 +612,11 @@ impl<'a> GlyphsPanel<'a> {
             font_changed = face_family != held_family || face_style != held_style;
             let face = (face_family.as_str(), face_style.as_str());
 
-            // A category the face no longer offers shows the whole font.
+            // A category the face does not offer shows the whole font. The choice is kept for a face that offers it.
             let groups = source.category_groups(&words, face.0, face.1);
-            if !groups.iter().flatten().any(|(id, _)| *id == state.category) {
-                state.category = CATEGORIES[0].to_owned();
-            }
-            let mut category = state.category.clone();
+            let offered = groups.iter().flatten().any(|(id, _)| *id == state.category);
+            let shown = if offered { state.category.clone() } else { CATEGORIES[0].to_owned() };
+            let mut category = shown.clone();
             let mut category_controls = |ui: &mut Ui| {
                 Text::new(words.show.clone()).show(ui);
                 let mut entries: Vec<Entry<String>> = Vec::new();
@@ -637,7 +636,9 @@ impl<'a> GlyphsPanel<'a> {
             } else {
                 Row::new().id(picker_ids.with("category-controls")).fill_width().show(ui, |ui, _| category_controls(ui));
             }
-            state.category = category;
+            if category != shown {
+                state.category.clone_from(&category);
+            }
 
             // Recently used.
             Text::new(words.recent.clone()).show(ui);
@@ -667,7 +668,7 @@ impl<'a> GlyphsPanel<'a> {
             // The grid. One revision read serves the pass: a menu cell is stamped with the revision its list was read
             // at, so a source that moves on mid-pass cannot give an old glyph id the new revision.
             let revision = source.revision();
-            let cells = category_cells(cx.memory::<CellsCache>(), source, revision, face.0, face.1, &state.category, &state.recent);
+            let cells = category_cells(cx.memory::<CellsCache>(), source, revision, face.0, face.1, &category, &state.recent);
             let index_of = |cell: GlyphCell| cells.iter().position(|c| *c == cell);
             let mut marked = cx.memory::<Marked>().clone();
             let host = marked_cell.and_then(|cell| index_of(cell).map(|at| (cell, at)));

@@ -492,8 +492,8 @@ fn a_source_replaces_the_category_list_and_a_category_it_lacks_shows_the_entire_
         GlyphsPanel::new("Glyphs", &Grouped, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut *settings)).show(ui);
     });
     fx.in_room(Room::Window).settle();
-    assert_eq!(settings.borrow().category, "Entire Font", "a saved category that is no longer offered");
-    assert!(visible(&fx, 'A'));
+    assert!(visible(&fx, 'A'), "a saved category the source lacks shows the entire font");
+    assert_eq!(settings.borrow().category, "Ornaments", "it is kept for a face that offers it");
 
     let category = fx.by_label("Category").expect("the category list");
     fx.click(&category).settle();
