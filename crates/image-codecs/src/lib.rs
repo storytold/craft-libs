@@ -95,6 +95,8 @@ use crate::codecs::dpx;
 use crate::codecs::exr;
 #[cfg(feature = "fits")]
 use crate::codecs::fits;
+#[cfg(feature = "fits")]
+pub use crate::codecs::fits::images::{FitsImage, FitsImages, FitsPlane, fits_images};
 #[cfg(feature = "iff")]
 use crate::codecs::iff;
 #[cfg(feature = "jp2")]

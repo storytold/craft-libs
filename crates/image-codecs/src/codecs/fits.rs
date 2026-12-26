@@ -21,6 +21,10 @@
 //! (`BITPIX = -32`, 0..1), bottom-to-top with `ROWORDER = 'BOTTOM-UP'`, plus the text cards
 //! (strings longer than one card on `CONTINUE` cards).
 //! Tile-compressed files (fpack `ZIMAGE` tables) are recognised and refused.
+//!
+//! For scientific access to individual arrays and slices see [`crate::fits_images`].
+
+pub(crate) mod images;
 
 use std::collections::HashMap;
 
@@ -64,28 +68,37 @@ struct Card {
     text: String,
     /// A `HIERARCH` keyword (`key` holds its long name).
     hierarch: bool,
+    /// Keep legacy text recovery permissive, but never use a partial name for image lookup.
+    malformed_string: bool,
 }
 
-fn parse_value(field: &str) -> Value {
+/// Return the recovered value and whether the quoted string was malformed.
+/// The display text maps each input byte to one ASCII character. Check the
+/// original value bytes before using recovered text as an array identity.
+fn parse_value(field: &str, raw: &[u8]) -> (Value, bool) {
     let t = field.trim_start();
     if let Some(rest) = t.strip_prefix('\'') {
         let mut s = String::new();
-        let mut chars = rest.chars().peekable();
-        while let Some(c) = chars.next() {
+        let mut chars = rest.char_indices().peekable();
+        while let Some((pos, c)) = chars.next() {
             if c == '\'' {
-                if chars.peek() == Some(&'\'') {
+                if matches!(chars.peek(), Some((_, '\''))) {
                     chars.next();
                     s.push('\'');
                 } else {
-                    break;
+                    // FITS 4.0 §4.1.2 allows only spaces or a slash-delimited comment after the value.
+                    let end = field.len() - rest.len() + pos;
+                    let lossy = raw.iter().take(end).any(|b| !(32..=126).contains(b));
+                    let malformed = lossy || chars.find(|&(_, c)| c != ' ').is_some_and(|(_, c)| c != '/');
+                    return (Value::Str(s.trim_end().to_string()), malformed);
                 }
             } else {
                 s.push(c);
             }
         }
-        Value::Str(s.trim_end().to_string())
+        (Value::Str(s.trim_end().to_string()), true)
     } else {
-        Value::Raw(t.split('/').next().unwrap_or("").trim().to_string())
+        (Value::Raw(t.split('/').next().unwrap_or("").trim().to_string()), false)
     }
 }
 
@@ -96,14 +109,15 @@ fn parse_card(raw: &[u8]) -> Card {
     if key_field == "HIERARCH" {
         let rest = s.get(9..).unwrap_or("");
         if let Some((k, v)) = rest.split_once('=') {
-            return Card { key: k.trim().to_string(), value: Some(parse_value(v)), text: String::new(), hierarch: true };
+            let (value, malformed_string) = parse_value(v, &raw[s.len() - v.len()..]);
+            return Card { key: k.trim().to_string(), value: Some(value), text: String::new(), hierarch: true, malformed_string };
         }
     }
     if s.get(8..10) == Some("= ") {
-        let v = parse_value(s.get(10..).unwrap_or(""));
-        return Card { key: key_field, value: Some(v), text: String::new(), hierarch: false };
+        let (value, malformed_string) = parse_value(&s[10..], &raw[10..]);
+        return Card { key: key_field, value: Some(value), text: String::new(), hierarch: false, malformed_string };
     }
-    Card { key: key_field, value: None, text: s.get(8..).unwrap_or("").trim_end().to_string(), hierarch: false }
+    Card { key: key_field, value: None, text: s.get(8..).unwrap_or("").trim_end().to_string(), hierarch: false, malformed_string: false }
 }
 
 struct Header {
@@ -142,11 +156,16 @@ impl Header {
         matches!(self.get(key), Some(Value::Raw(r)) if r == "T")
     }
 
-    fn string(&self, key: &str) -> Option<&str> {
+    // FITS 4.0 §4.2.1.1 preserves leading spaces. Only the legacy display path trims them.
+    fn string_value(&self, key: &str) -> Option<&str> {
         match self.get(key)? {
-            Value::Str(s) => Some(s.trim()),
+            Value::Str(s) => Some(s),
             Value::Raw(_) => None,
         }
+    }
+
+    fn string(&self, key: &str) -> Option<&str> {
+        self.string_value(key).map(str::trim)
     }
 }
 
@@ -162,12 +181,13 @@ fn parse_header(b: &[u8], start: usize) -> Result<Header, CodecError> {
         let card = parse_card(raw);
         // Long strings (FITS 4.0 section 4.2.1.2): a string ending in '&' goes on in the next
         // `CONTINUE` record. An orphaned `CONTINUE` stays a card of its own (commentary).
-        if let Some(Card { value: Some(Value::Str(s)), .. }) = cards.last_mut()
+        if let Some(Card { value: Some(Value::Str(s)), malformed_string, .. }) = cards.last_mut()
             && s.ends_with('&')
             && card.key == "CONTINUE"
             && card.text.starts_with("  ")
-            && let Value::Str(more) = parse_value(&card.text)
+            && let (Value::Str(more), malformed_part) = parse_value(&card.text, &raw[8..])
         {
+            *malformed_string |= malformed_part;
             s.pop();
             s.push_str(&more);
             continue;
@@ -302,6 +322,19 @@ fn find_image(b: &[u8]) -> Result<(Header, Option<Header>), CodecError> {
     Err(err("the file holds no image"))
 }
 
+fn physical_sample(s: &[u8], bitpix: i64, bscale: f64, bzero: f64, blank: Option<i64>) -> Option<f64> {
+    let raw = match bitpix {
+        8 => i64::from(*s.first()?),
+        16 => i64::from(i16::from_be_bytes(s.try_into().ok()?)),
+        32 => i64::from(i32::from_be_bytes(s.try_into().ok()?)),
+        64 => i64::from_be_bytes(s.try_into().ok()?),
+        -32 => return Some(f64::from(f32::from_be_bytes(s.try_into().ok()?)) * bscale + bzero).filter(|v| v.is_finite()),
+        -64 => return Some(f64::from_be_bytes(s.try_into().ok()?) * bscale + bzero).filter(|v| v.is_finite()),
+        _ => return None,
+    };
+    (blank != Some(raw)).then_some(raw as f64 * bscale + bzero)
+}
+
 pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     let (h, primary) = find_image(bytes)?;
     let bitpix = h.int("BITPIX").ok_or_else(|| err("missing BITPIX"))?;
@@ -335,18 +368,7 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     // Physical value of sample `i` (planar order); `None` for a blank or NaN pixel.
     let physical = |i: usize| -> Option<f64> {
         let s = data.get(i * bps..(i + 1) * bps)?;
-        let raw = match bitpix {
-            8 => s.first().map(|&v| v as i64)?,
-            16 => i16::from_be_bytes([s[0], s[1]]) as i64,
-            32 => i32::from_be_bytes([s[0], s[1], s[2], s[3]]) as i64,
-            64 => i64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]),
-            -32 => return Some(f32::from_be_bytes([s[0], s[1], s[2], s[3]]) as f64 * bscale + bzero).filter(|v| v.is_finite()),
-            _ => return Some(f64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]) * bscale + bzero).filter(|v| v.is_finite()),
-        };
-        if blank == Some(raw) {
-            return None;
-        }
-        Some(raw as f64 * bscale + bzero)
+        physical_sample(s, bitpix, bscale, bzero, blank)
     };
 
     let top_down = h.string("ROWORDER").is_some_and(|r| r.eq_ignore_ascii_case("TOP-DOWN"));
@@ -623,7 +645,7 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
 mod tests {
     use super::*;
 
-    fn header(cards: &[&str]) -> Vec<u8> {
+    pub(super) fn header(cards: &[&str]) -> Vec<u8> {
         let mut w = Writer { out: Vec::new() };
         for c in cards {
             w.card(c);
