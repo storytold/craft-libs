@@ -636,6 +636,17 @@ impl FileService {
 }
 
 impl FilePanels {
+    /// On macOS, present Open and Folder picks submitted by the next pumps as sheets
+    /// on their parent window. See [`Dialogs::set_open_as_sheet`].
+    pub fn set_open_as_sheet(&mut self, sheet: bool) {
+        self.dialogs.set_open_as_sheet(sheet);
+    }
+
+    /// Bring the current Open or Folder panel forward when a repeated command is refused.
+    pub fn raise(&self) {
+        self.dialogs.raise();
+    }
+
     /// Sets how a Save answer without an extension is completed.
     pub fn extension_policy(mut self, policy: ExtensionPolicy) -> Self {
         self.extension_policy = policy;

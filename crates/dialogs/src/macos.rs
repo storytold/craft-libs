@@ -1,8 +1,7 @@
 //! macOS presentation.
 //!
-//! Open and Folder show as a free-standing panel (`-[NSOpenPanel beginWithCompletionHandler:]`),
-//! as native apps show them: the panel doesn't block the window, and it stays where the user moves
-//! it when the window is resized. A sheet stays centred on its window, which feels wrong for Open.
+//! Open and Folder default to a free-standing panel (`-[NSOpenPanel beginWithCompletionHandler:]`).
+//! Document-specific requests can opt into a sheet on the requesting window.
 //! rfd can't show this panel: its async dialogs always begin a sheet, on the main or first window
 //! when no parent is given (rfd 0.17.2 `backend/macos/modal_future.rs:71-102`).
 //!
@@ -37,14 +36,18 @@ use crate::{Answer, DialogAnswer, FORMAT_LABEL, FileDialog, Filter, Kind, Reply,
 const NOT_MAIN: &str = "dialogs show from the main thread only";
 const NOT_RUNNING: &str = "the app isn't running yet, so the dialog can't be shown";
 
-/// The free-standing panel a [`crate::Dialogs`] has on screen.
+/// The Open or Folder panel a [`crate::Dialogs`] has on screen.
 pub(crate) type Panel = Retained<NSOpenPanel>;
 
 /// Brings `panel` to the front, so a command that would show it again shows where it is. A panel
 /// that has closed, but whose answer the app hasn't collected yet, stays closed.
 pub(crate) fn raise(panel: &Panel) {
     if panel.isVisible() {
-        panel.makeKeyAndOrderFront(None);
+        if let Some(parent) = panel.sheetParent() {
+            parent.makeKeyAndOrderFront(None);
+        } else {
+            panel.makeKeyAndOrderFront(None);
+        }
     }
 }
 
@@ -263,9 +266,9 @@ fn accessory(
     (view, popup)
 }
 
-/// Shows an Open or Folder panel that doesn't block the window and answers through `reply` when
+/// Shows an asynchronous Open or Folder panel and answers through `reply` when
 /// it closes. AppKit calls the completion handler on the main thread.
-pub(crate) fn show_panel(d: &FileDialog, reply: Reply) -> Option<Panel> {
+pub(crate) fn show_panel<W: HasWindowHandle>(d: &FileDialog, sheet: bool, parent: Option<&W>, reply: Reply) -> Option<Panel> {
     let Some(mtm) = MainThreadMarker::new() else {
         reply.send(Answer::Unavailable(NOT_MAIN.into()));
         return None;
@@ -275,6 +278,15 @@ pub(crate) fn show_panel(d: &FileDialog, reply: Reply) -> Option<Panel> {
         reply.send(Answer::Unavailable(NOT_RUNNING.into()));
         return None;
     }
+    let window = if sheet {
+        let Some(window) = parent.and_then(|w| window_of(mtm, w)).filter(|w| w.isVisible()) else {
+            reply.send(Answer::Unavailable("no visible window to show the dialog on".into()));
+            return None;
+        };
+        Some(window)
+    } else {
+        None
+    };
     let panel = NSOpenPanel::openPanel(mtm);
     let folder = d.kind == Kind::Folder;
     panel.setCanChooseFiles(!folder);
@@ -308,7 +320,11 @@ pub(crate) fn show_panel(d: &FileDialog, reply: Reply) -> Option<Panel> {
         let paths: Vec<_> = answered.URLs().to_vec().iter().filter_map(|url| url.to_file_path()).collect();
         reply.send(if paths.is_empty() { Answer::Cancelled } else { Answer::Paths(paths) });
     });
-    panel.beginWithCompletionHandler(&handler);
+    if let Some(window) = window {
+        panel.beginSheetModalForWindow_completionHandler(&window, &handler);
+    } else {
+        panel.beginWithCompletionHandler(&handler);
+    }
     Some(panel)
 }
 

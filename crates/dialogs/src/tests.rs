@@ -64,6 +64,23 @@ fn answered(dialogs: &mut Dialogs<Rc<str>>) -> Vec<(String, Answer)> {
     dialogs.take_answers().into_iter().map(|(then, answer)| (then.to_string(), answer)).collect()
 }
 
+#[cfg(target_os = "macos")]
+#[trial]
+fn a_forgotten_document_sheet_cannot_be_bypassed_by_another_pick() {
+    let (mut dialogs, shown, _) = held();
+    dialogs.set_open_as_sheet(true);
+    dialogs.ask(FileDialog::open(), "insert".into());
+    dialogs.set_open_as_sheet(false);
+    dialogs.ask(FileDialog::folder(), "browse".into());
+    dialogs.show_pending(NONE);
+    assert!(!dialogs.cancel_open_if(|_| true));
+    dialogs.show_pending(NONE);
+    assert_eq!(shown.borrow().len(), 1, "wait for the sheet to finish closing");
+    shown.borrow_mut().remove(0).1.send(Answer::Cancelled);
+    dialogs.show_pending(NONE);
+    assert!(dialogs.cancel_open_if(|_| true), "the following free-standing picker can still be set aside");
+}
+
 #[trial]
 fn the_public_queue_reports_the_raw_save_path() {
     let (mut dialogs, shown, _) = held();

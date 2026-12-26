@@ -59,13 +59,19 @@ impl Shown {
     }
 }
 
-pub(crate) fn show<W: HasWindowHandle + HasDisplayHandle>(request: Request, hint: SaveHint, parent: Option<&W>, reply: Reply) -> Shown {
+pub(crate) fn show<W: HasWindowHandle + HasDisplayHandle>(
+    request: Request,
+    hint: SaveHint,
+    open_as_sheet: bool,
+    parent: Option<&W>,
+    reply: Reply,
+) -> Shown {
     // rfd quietly drops a parent whose handles it can't get; the checks below need to know.
     let parent = parent.filter(|w| w.window_handle().is_ok() && w.display_handle().is_ok());
     #[cfg(windows)]
     let blocked = parent.map(crate::blocked::Blocked::beside).unwrap_or_default();
     let shown = match request {
-        Request::File(dialog) => show_file(dialog, hint, parent, reply),
+        Request::File(dialog) => show_file(dialog, hint, open_as_sheet, parent, reply),
         Request::Message(message) => {
             show_message(message, parent, reply);
             Shown::default()
@@ -77,12 +83,14 @@ pub(crate) fn show<W: HasWindowHandle + HasDisplayHandle>(request: Request, hint
 }
 
 /// Shows `d`; only the portal's Save dialog reads `hint`.
-fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, hint: SaveHint, parent: Option<&W>, reply: Reply) -> Shown {
+fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, hint: SaveHint, open_as_sheet: bool, parent: Option<&W>, reply: Reply) -> Shown {
+    #[cfg(not(target_os = "macos"))]
+    let _ = open_as_sheet;
     #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
     let _ = hint;
     #[cfg(target_os = "macos")]
     let (parent, reply) = match d.kind {
-        Kind::Open { .. } | Kind::Folder => return Shown { panel: crate::macos::show_panel(&d, reply) },
+        Kind::Open { .. } | Kind::Folder => return Shown { panel: crate::macos::show_panel(&d, open_as_sheet, parent, reply) },
         Kind::Save => match crate::macos::sheet_parent(parent) {
             Ok(parent) => match crate::macos::show_save_sheet(&d, parent, reply) {
                 Ok(()) => return Shown::default(),
