@@ -2380,6 +2380,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   whether or not it had started to drag, even when the quad comes back before the release.
 - `InfoMeasure::angle` shows an angle A with no length beside it.
 
+### craft-aaf: list external files, keep cuts past a file's declared length
+
+- `turnover::read_with` and `turnover::read_from_with` with `Options::keep_overruns()` keep a cut that reads past its
+  file's declared length, which otherwise refuses the document. `FileSource::holds` tells which cuts those are.
+- `turnover::linked_files` lists the external audio files behind a document's media items, also when other audio is
+  embedded. What the other functions return is unchanged.
+
 ### craft-psd: stricter 1-bit plane and layer RGBA conversion
 
 - `unpack_bits` and `plane_to_u8` at depth 1 now return `PsdError::Invalid` when the packed data is
